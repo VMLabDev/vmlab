@@ -88,6 +88,16 @@ impl DiskImage for RawImage {
         Ok(())
     }
 
+    fn flush_start(&mut self) -> Result<crate::FlushStep> {
+        if self.read_only {
+            return Ok(crate::FlushStep::Done);
+        }
+        self.file.flush()?;
+        Ok(crate::FlushStep::Sync(crate::SyncJob::file(
+            self.file.try_clone()?,
+        )))
+    }
+
     fn discard(&mut self, _offset: u64, _len: u64) -> Result<()> {
         if self.read_only {
             return Err(Error::ReadOnly);
@@ -159,6 +169,22 @@ mod tests {
         let mut zeros = vec![0u8; 512];
         img.read_at(0, &mut zeros).unwrap();
         assert!(zeros.iter().all(|&b| b == 0));
+    }
+
+    /// A flush in steps hands its one sync to the caller, and a read-only
+    /// image has none (card #1625).
+    #[test]
+    fn a_flush_in_steps_is_one_sync() {
+        let (_d, mut img) = tmp_image("steps", 8192);
+        img.write_at(0, &[7; 512]).unwrap();
+        let crate::FlushStep::Sync(job) = img.flush_start().unwrap() else {
+            panic!("a writable image hands out its sync");
+        };
+        job.run().unwrap();
+        assert!(matches!(img.flush_continue().unwrap(), crate::FlushStep::Done));
+        let path = img.path.clone();
+        let mut ro = RawImage::open(&path, true).unwrap();
+        assert!(matches!(ro.flush_start().unwrap(), crate::FlushStep::Done));
     }
 
     #[test]

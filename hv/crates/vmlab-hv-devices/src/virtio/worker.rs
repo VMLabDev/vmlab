@@ -203,6 +203,14 @@ impl QueueWorker {
         let name = format!("{}-queues", device.state_id());
         let device = Arc::new(Mutex::new(device));
         let wake = Arc::new(Wake::new(sizes.len())?);
+        // A request that the device finishes on a thread of its own (a
+        // flush, card #1625) is a kick of its queue, served here.
+        let kicks = wake.queues.clone();
+        device.lock().set_queue_wake(Arc::new(move |index| {
+            if let Some(kick) = kicks.get(usize::from(index)) {
+                let _ = kick.write(1);
+            }
+        }));
         let (sender, receiver) = mpsc::channel();
         let work = wake.clone();
         let inner = device.clone();
@@ -381,6 +389,81 @@ mod tests {
         fn reset(&mut self) {
             self.inner.reset();
         }
+    }
+
+    /// A device that hands on the wake the worker gives it and says on
+    /// which thread each kick reached it.
+    struct Waking {
+        inner: Block,
+        wake: mpsc::Sender<crate::QueueWake>,
+        kicked: mpsc::Sender<(u16, Option<String>)>,
+    }
+    impl Snapshot for Waking {
+        fn state_id(&self) -> String {
+            self.inner.state_id()
+        }
+        fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+            self.inner.save_state()
+        }
+        fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+            self.inner.restore_state(state)
+        }
+    }
+    impl VirtioDevice for Waking {
+        fn device_type(&self) -> u32 {
+            self.inner.device_type()
+        }
+        fn queue_max_sizes(&self) -> &[u16] {
+            self.inner.queue_max_sizes()
+        }
+        fn features(&self) -> u64 {
+            self.inner.features()
+        }
+        fn ack_features(&mut self, features: u64) {
+            self.inner.ack_features(features);
+        }
+        fn read_config(&self, offset: u64, data: &mut [u8]) {
+            self.inner.read_config(offset, data);
+        }
+        fn write_config(&mut self, offset: u64, data: &[u8]) {
+            self.inner.write_config(offset, data);
+        }
+        fn activate(
+            &mut self,
+            mem: GuestMemory,
+            interrupt: Arc<dyn VirtioInterrupt>,
+            queues: Vec<Queue>,
+        ) -> Result<(), DeviceError> {
+            self.inner.activate(mem, interrupt, queues)
+        }
+        fn queue_notify(&mut self, index: u16) {
+            let thread = std::thread::current().name().map(str::to_owned);
+            self.kicked.send((index, thread)).unwrap();
+        }
+        fn set_queue_wake(&mut self, wake: crate::QueueWake) {
+            self.wake.send(wake).unwrap();
+        }
+        fn reset(&mut self) {
+            self.inner.reset();
+        }
+    }
+
+    /// The worker gives its device a wake (card #1625): a call of it from
+    /// any thread is a kick of that queue, served on the worker's thread.
+    #[test]
+    fn the_wake_of_a_device_kicks_its_queue_on_the_worker() {
+        let (wake, woken) = mpsc::channel();
+        let (kicked, kicks) = mpsc::channel();
+        let device = QueueWorker::new(Box::new(Waking {
+            inner: Block::new("test", Box::new(MemDisk::new(4096))),
+            wake,
+            kicked,
+        }))
+        .unwrap();
+        let wake = woken.recv().unwrap();
+        std::thread::spawn(move || wake(0)).join().unwrap();
+        assert_eq!(kicks.recv().unwrap(), (0, Some("test-queues".to_owned())));
+        drop(device);
     }
 
     #[test]

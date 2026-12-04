@@ -210,6 +210,25 @@ pub struct Qcow2Image {
     /// must leave this at zero.
     #[cfg(test)]
     unsynced_writes: u64,
+    /// Where a flush in steps is (card #1625).
+    flush_phase: FlushPhase,
+    /// The writes to `file` so far, the count that the last sync covered,
+    /// and the count when the last `SyncJob` was handed out: a flush in
+    /// steps syncs again for a table that a read evicted between its steps.
+    writes: u64,
+    synced_writes: u64,
+    sync_mark: u64,
+}
+
+/// The phase of a flush in steps: which sync the caller runs now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum FlushPhase {
+    #[default]
+    Idle,
+    /// The refcounts are written: their sync, before any mapping.
+    Refcounts,
+    /// The mappings are written: their sync.
+    Mappings,
 }
 
 /// Backing files in read order, with a raw image only at the end.
@@ -578,6 +597,10 @@ impl Qcow2Image {
             write_started: false,
             #[cfg(test)]
             unsynced_writes: 0,
+            flush_phase: FlushPhase::Idle,
+            writes: 0,
+            synced_writes: 0,
+            sync_mark: 0,
         };
         Ok(img)
     }
@@ -673,6 +696,7 @@ impl Qcow2Image {
         }
         self.begin_write()?;
         self.file.write_all_at(buf, offset)?;
+        self.writes += 1;
         #[cfg(test)]
         {
             self.unsynced_writes += 1;
@@ -683,11 +707,27 @@ impl Qcow2Image {
     /// Make every write to the image file durable.
     fn sync_file(&mut self) -> Result<()> {
         self.file.sync_all()?;
+        self.synced_writes = self.writes;
         #[cfg(test)]
         {
             self.unsynced_writes = 0;
         }
         Ok(())
+    }
+
+    /// The sync of a flush in steps: it covers every write so far.
+    fn sync_job(&mut self) -> Result<crate::SyncJob> {
+        self.sync_mark = self.writes;
+        Ok(crate::SyncJob::file(self.file.try_clone()?))
+    }
+
+    /// The caller ran the last `sync_job` without an error.
+    fn job_synced(&mut self) {
+        self.synced_writes = self.sync_mark;
+        #[cfg(test)]
+        {
+            self.unsynced_writes = self.writes - self.synced_writes;
+        }
     }
 
     // ----- L2 table access -----
@@ -1030,6 +1070,18 @@ impl Qcow2Image {
     // ----- metadata flush -----
 
     fn flush_metadata(&mut self) -> Result<()> {
+        self.flush_refcounts()?;
+        self.sync_file()?;
+        if self.flush_mappings()? {
+            self.sync_file()?;
+        }
+        self.flush_done();
+        Ok(())
+    }
+
+    /// The first phase of a flush: the refcounts, whose sync comes before
+    /// any mapping is written.
+    fn flush_refcounts(&mut self) -> Result<()> {
         self.check_writable()?;
         self.begin_write()?;
         // Refblocks first (their location comes from the refcount table),
@@ -1050,9 +1102,18 @@ impl Qcow2Image {
             self.write_file(self.refcount_table_offset, &bytes)?;
             self.refcount_table_dirty = false;
         }
-        self.sync_file()?;
+        Ok(())
+    }
+
+    /// The second phase, once the refcounts are durable: the L1, the L2s
+    /// and the header. Whether a sync must follow.
+    fn flush_mappings(&mut self) -> Result<bool> {
         #[cfg(test)]
         self.crash_checkpoint("refcounts");
+        // A flush in steps serves reads between its phases, and a read can
+        // evict a dirty L2 table, which writes it: that write needs the
+        // second sync as much as the tables below.
+        let evicted = self.writes != self.synced_writes;
         let dirty_l2 = self.l2_cache.dirty();
         let mappings_changed = self.l1_dirty || !dirty_l2.is_empty() || self.header_dirty;
         if self.l1_dirty {
@@ -1072,14 +1133,16 @@ impl Qcow2Image {
         }
         // The first sync already persisted data and refcounts. Only a
         // write in the mapping phase needs another sync.
-        if mappings_changed {
-            self.sync_file()?;
-        }
+        Ok(mappings_changed || evicted)
+    }
+
+    /// The end of a flush: the old mappings are durable no more, and the
+    /// clusters they held may be used again.
+    fn flush_done(&mut self) {
         #[cfg(test)]
         self.crash_checkpoint("mappings");
         self.retired.clear();
         self.free = FreeClusters::default();
-        Ok(())
     }
 
     fn is_dirty(&self) -> bool {
@@ -1326,6 +1389,10 @@ impl Qcow2Image {
             write_started: false,
             #[cfg(test)]
             unsynced_writes: 0,
+            flush_phase: FlushPhase::Idle,
+            writes: 0,
+            synced_writes: 0,
+            sync_mark: 0,
         };
         // Install the initial header before begin_write updates its marker.
         img.file.write_all_at(&hc, 0)?;
@@ -1617,10 +1684,46 @@ impl DiskImage for Qcow2Image {
     }
 
     fn flush(&mut self) -> Result<()> {
+        self.flush_phase = FlushPhase::Idle;
         if !self.read_only {
             self.flush_metadata()?;
         }
         Ok(())
+    }
+
+    /// `flush` with its two syncs handed to the caller (card #1625). Only
+    /// reads reach the image between the steps, and a read changes no
+    /// table: it can only evict one, which the second phase sees.
+    fn flush_start(&mut self) -> Result<crate::FlushStep> {
+        self.flush_phase = FlushPhase::Idle;
+        if self.read_only {
+            return Ok(crate::FlushStep::Done);
+        }
+        self.flush_refcounts()?;
+        let job = self.sync_job()?;
+        self.flush_phase = FlushPhase::Refcounts;
+        Ok(crate::FlushStep::Sync(job))
+    }
+
+    fn flush_continue(&mut self) -> Result<crate::FlushStep> {
+        let phase = std::mem::take(&mut self.flush_phase);
+        if phase == FlushPhase::Idle {
+            return Ok(crate::FlushStep::Done);
+        }
+        self.job_synced();
+        // After the mappings, a read evicts only clean tables, which writes
+        // nothing: a write since the job is one more round all the same.
+        let again = match phase {
+            FlushPhase::Refcounts => self.flush_mappings()?,
+            _ => self.writes != self.synced_writes,
+        };
+        if again {
+            let job = self.sync_job()?;
+            self.flush_phase = FlushPhase::Mappings;
+            return Ok(crate::FlushStep::Sync(job));
+        }
+        self.flush_done();
+        Ok(crate::FlushStep::Done)
     }
 
     fn discard(&mut self, offset: u64, len: u64) -> Result<()> {
@@ -1809,6 +1912,57 @@ mod tests {
     /// path the flush takes: a new mapping, an overwrite that changes no
     /// mapping (only the first sync covers it), and both over a backing
     /// file.
+    /// A flush in steps (card #1625) hands out its syncs: the refcounts'
+    /// first, and the mappings are written only after the caller ran it.
+    /// A read between the steps is served, and a write that one makes (an
+    /// evicted table) costs one more sync. The flush ends with every write
+    /// synced, as `flush` does.
+    #[test]
+    fn a_flush_in_steps_hands_out_its_syncs_and_ends_synced() {
+        use crate::FlushStep;
+        let (_dir, mut img) = testsupport::blank(8 << 20);
+        let cluster = img.cluster_size;
+        img.write_at(cluster, &[0x61; 512]).unwrap();
+        let FlushStep::Sync(job) = img.flush_start().unwrap() else {
+            panic!("a new mapping starts with the refcount sync");
+        };
+        assert!(img.l1_dirty || !img.l2_cache.dirty().is_empty());
+        let mut back = [0; 512];
+        img.read_at(cluster, &mut back).unwrap();
+        assert_eq!(back, [0x61; 512]);
+        job.run().unwrap();
+        let FlushStep::Sync(job) = img.flush_continue().unwrap() else {
+            panic!("the new mapping needs its sync");
+        };
+        assert!(!img.l1_dirty && img.l2_cache.dirty().is_empty());
+        assert_ne!(img.unsynced_writes, 0);
+        // A table that a read evicts now is written after the job began.
+        let header = img.header_cluster.clone();
+        img.write_file(0, &header).unwrap();
+        job.run().unwrap();
+        let FlushStep::Sync(job) = img.flush_continue().unwrap() else {
+            panic!("a write after the mappings' job needs one more sync");
+        };
+        job.run().unwrap();
+        assert!(matches!(img.flush_continue().unwrap(), FlushStep::Done));
+        assert_eq!(img.unsynced_writes, 0);
+
+        // An overwrite changes no mapping: the refcount sync is the only one.
+        img.write_at(cluster, &[0x62; 512]).unwrap();
+        let FlushStep::Sync(job) = img.flush_start().unwrap() else {
+            panic!("a flush starts with the refcount sync");
+        };
+        job.run().unwrap();
+        assert!(matches!(img.flush_continue().unwrap(), FlushStep::Done));
+        assert_eq!(img.unsynced_writes, 0);
+        // A start abandons a flush in steps that did not end.
+        let FlushStep::Sync(_) = img.flush_start().unwrap() else {
+            panic!("a flush starts with the refcount sync");
+        };
+        img.flush().unwrap();
+        assert!(matches!(img.flush_continue().unwrap(), FlushStep::Done));
+    }
+
     #[test]
     fn flush_returns_only_after_every_write_is_synced() {
         fn exercise(img: &mut Qcow2Image) {

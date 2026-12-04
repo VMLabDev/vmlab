@@ -5,8 +5,18 @@
 //! it in [`super::worker::QueueWorker`] so disk I/O does not block a vCPU.
 //! Read-only images advertise `VIRTIO_BLK_F_RO` and fail
 //! writes, discards included, as the spec requires.
+//!
+//! A flush is the one request whose host work can take seconds: the syncs
+//! of the image file wait for the host's storage, behind whatever else it
+//! writes. Under the worker the syncs run on a thread of their own
+//! (card #1625): reads go on meanwhile, and every other request waits in
+//! ring order until the flush ends, so the image sees nothing but reads
+//! between the steps of its flush ([`vmlab_disk::DiskImage::flush_start`]).
+//! A guest whose processes all wait for a read behind a flush otherwise
+//! sleeps with every vCPU idle until the host's sync returns.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
@@ -20,8 +30,24 @@ use vm_memory::{
 };
 
 use crate::{
-    DeviceError, GuestMemory, GuestRegion, GuestSlice, Snapshot, VirtioDevice, VirtioInterrupt,
+    DeviceError, GuestMemory, GuestRegion, GuestSlice, QueueWake, Snapshot, VirtioDevice,
+    VirtioInterrupt,
 };
+
+/// A request as popped from a queue: it owns its handle on guest memory, so
+/// that it can wait for a flush outside the call that popped it.
+type Chain = DescriptorChain<Arc<GuestMemory>>;
+
+/// A guest flush whose syncs run off the queue thread (card #1625).
+struct Flushing {
+    /// The flush requests it completes, each with its queue.
+    chains: Vec<(usize, Chain)>,
+    /// The result of the sync that runs, put there before its thread kicks
+    /// the queue.
+    result: Arc<parking_lot::Mutex<Option<std::io::Result<()>>>>,
+    /// The thread of that sync.
+    thread: Option<std::thread::JoinHandle<()>>,
+}
 
 /// The bitmap slice of a [`GuestSlice`].
 type Hook<'a> = vm_memory::bitmap::RefSlice<'a, crate::WriteDiscard>;
@@ -125,6 +151,47 @@ struct ReadDescriptors<'a> {
     indirect_allowed: bool,
     indirect: bool,
     finished: bool,
+}
+
+/// The type of the request of `chain`, from a header that its first
+/// descriptor holds whole: `None` for any other layout, which a flush in
+/// flight holds back as it does a write.
+fn request_kind(mem: &GuestMemory, chain: &Chain) -> Option<u32> {
+    let first = chain.clone().next()?;
+    if first.is_write_only() || (first.len() as usize) < size_of::<ReqHeader>() {
+        return None;
+    }
+    let kind: u32 = mem.read_obj(first.addr()).ok()?;
+    Some(u32::from_le(kind) & !T_BARRIER)
+}
+
+/// Write the status of a request that moved no data, a flush: the bytes
+/// written.
+fn finish_request(mem: &GuestMemory, chain: Chain, status: u8) -> usize {
+    match chain.writer(mem) {
+        Ok(mut writer) => write_status(&mut writer, status),
+        Err(_) => 0,
+    }
+}
+
+/// Write `status` at the end of the writable part of a request: the bytes
+/// written in all.
+fn write_status(writer: &mut virtio_queue::Writer<'_, Hook<'_>>, status: u8) -> usize {
+    // The status byte terminates the chain: it belongs at the very end
+    // of the writable descriptors. When the request produced no data
+    // (a failure, or a command with no payload) the writer has not
+    // consumed the data descriptors, so split the tail off and write
+    // there instead of at the front.
+    let remaining = writer.available_bytes();
+    if remaining > 1 {
+        if let Ok(mut tail) = writer.split_at(remaining - 1) {
+            let _ = tail.write_all(&[status]);
+            return writer.bytes_written() + tail.bytes_written();
+        }
+        return writer.bytes_written();
+    }
+    let _ = writer.write_all(&[status]);
+    writer.bytes_written()
 }
 
 /// Cache a region only for this request. The borrowed memory map cannot
@@ -379,7 +446,7 @@ pub struct Block {
     features: u64,
     acked_features: u64,
     /// Present once `activate` ran; cleared by `reset`.
-    mem: Option<GuestMemory>,
+    mem: Option<Arc<GuestMemory>>,
     interrupt: Option<Arc<dyn VirtioInterrupt>>,
     queues: Vec<Queue>,
     queue_sizes: Vec<u16>,
@@ -394,6 +461,14 @@ pub struct Block {
     io_buffer: Vec<u8>,
     /// Coalesced guest ranges for reads, rebuilt without retaining guest pointers.
     read_ranges: Vec<(GuestAddress, usize)>,
+    /// The kick of a queue from the thread of a flush's sync. Without it a
+    /// flush runs in `queue_notify`.
+    wake: Option<QueueWake>,
+    /// The flush in flight.
+    flushing: Option<Flushing>,
+    /// What the queues gave while a flush was in flight, other than reads:
+    /// it waits for the flush's end, in ring order.
+    held: VecDeque<(usize, Chain)>,
 }
 
 impl Block {
@@ -439,6 +514,9 @@ impl Block {
             serial: [0; SERIAL_LEN],
             io_buffer: Vec::new(),
             read_ranges: Vec::new(),
+            wake: None,
+            flushing: None,
+            held: VecDeque::new(),
         }
     }
 
@@ -470,12 +548,14 @@ impl Block {
     }
 
     /// Process every available request on queue `index`, publish them on the
-    /// used ring and raise the queue interrupt once.
+    /// used ring and raise the queue interrupt once. A flush in flight that
+    /// ended goes on first, on whichever queue the kick came.
     fn process_queue(&mut self, index: usize) {
         let Some(mem) = self.mem.clone() else { return };
         let Some(interrupt) = self.interrupt.clone() else {
             return;
         };
+        self.advance_flush(&mem, interrupt.as_ref(), false);
         if !self.queues.get(index).is_some_and(|q| q.ready()) {
             return;
         }
@@ -489,25 +569,32 @@ impl Block {
         loop {
             // An avail index beyond the queue size yields no chain and still
             // reads as "buffers waiting": stop, or this loop never ends.
-            if !super::avail_idx_in_range(&self.queues[index], &mem) {
+            if !super::avail_idx_in_range(&self.queues[index], &*mem) {
                 break;
             }
             while let Some(chain) = self
                 .queues
                 .get_mut(index)
-                .and_then(|q| q.pop_descriptor_chain(&mem))
+                .and_then(|q| q.pop_descriptor_chain(mem.clone()))
             {
-                let head = chain.head_index();
-                let table = self.queues[index].desc_table();
-                let size = self.queues[index].size();
-                let written = self.handle_chain(&mem, chain, table, size);
+                let (head, written) = if self.wake.is_some() {
+                    match self.take_request(&mem, index, chain) {
+                        Some(done) => done,
+                        None => continue,
+                    }
+                } else {
+                    let head = chain.head_index();
+                    let table = self.queues[index].desc_table();
+                    let size = self.queues[index].size();
+                    (head, self.handle_chain(&mem, chain, table, size))
+                };
                 // The used ring lives in guest memory validated at
                 // activation; failing here means the guest corrupted it,
                 // and the only recourse is to drop the request.
                 match self
                     .queues
                     .get_mut(index)
-                    .and_then(|q| q.add_used(&mem, head, written as u32).ok())
+                    .and_then(|q| q.add_used(&*mem, head, written as u32).ok())
                 {
                     Some(()) => used_any = true,
                     None => break,
@@ -516,15 +603,23 @@ impl Block {
             match self
                 .queues
                 .get_mut(index)
-                .and_then(|q| q.enable_notification(&mem).ok())
+                .and_then(|q| q.enable_notification(&*mem).ok())
             {
                 // Buffers arrived while publishing the event: drain them.
                 Some(true) => continue,
                 _ => break,
             }
         }
+        if used_any {
+            self.notify_used(&mem, interrupt.as_ref(), index);
+        }
+    }
+
+    /// Raise the interrupt of queue `index` for the requests it completed,
+    /// unless the driver suppressed it.
+    fn notify_used(&mut self, mem: &GuestMemory, interrupt: &dyn VirtioInterrupt, index: usize) {
         let notified = self.queues.get_mut(index).is_some_and(|q| {
-            q.needs_notification(&mem).unwrap_or(false)
+            q.needs_notification(mem).unwrap_or(false)
                 && (q.event_idx_enabled()
                     || mem
                         .load::<u16>(
@@ -533,20 +628,160 @@ impl Block {
                         )
                         .is_ok_and(|flags| u16::from_le(flags) & AVAIL_F_NO_INTERRUPT == 0))
         });
-        if used_any && notified {
+        if notified {
             interrupt.notify_queue(index as u16);
+        }
+    }
+
+    /// Serve one request of queue `index` under the worker, where a flush
+    /// syncs on a thread of its own (card #1625): the head and the bytes
+    /// written of a request that is done now, or `None` for one that waits
+    /// (a flush in flight, or a request behind one).
+    fn take_request(&mut self, mem: &GuestMemory, index: usize, chain: Chain) -> Option<(u16, usize)> {
+        let kind = request_kind(mem, &chain);
+        if self.flushing.is_some() && !matches!(kind, Some(T_IN | T_GET_ID)) {
+            self.held.push_back((index, chain));
+            return None;
+        }
+        if kind == Some(T_FLUSH) {
+            let (_, chain, status) = self.start_flush(index, chain)?;
+            let head = chain.head_index();
+            return Some((head, finish_request(mem, chain, status)));
+        }
+        let head = chain.head_index();
+        let table = self.queues[index].desc_table();
+        let size = self.queues[index].size();
+        Some((head, self.handle_chain(mem, chain, table, size)))
+    }
+
+    /// Start the flush of `chain`: `None` when its sync went to a thread of
+    /// its own, else the request with its status, done now.
+    fn start_flush(&mut self, queue: usize, chain: Chain) -> Option<(usize, Chain, u8)> {
+        match self.disk.flush_start() {
+            Ok(vmlab_disk::FlushStep::Sync(job)) => {
+                self.flushing = Some(Flushing {
+                    chains: vec![(queue, chain)],
+                    result: Arc::default(),
+                    thread: None,
+                });
+                self.run_sync(job, queue);
+                None
+            }
+            Ok(vmlab_disk::FlushStep::Done) => Some((queue, chain, S_OK)),
+            Err(_) => Some((queue, chain, S_IOERR)),
+        }
+    }
+
+    /// Run the sync of the flush in flight on a thread of its own, which
+    /// kicks `queue` when the sync returned. Where no thread starts, it
+    /// runs here.
+    fn run_sync(&mut self, job: vmlab_disk::SyncJob, queue: usize) {
+        let Some(flushing) = self.flushing.as_mut() else {
+            return;
+        };
+        let result = flushing.result.clone();
+        let wake = self.wake.clone();
+        let job = Arc::new(parking_lot::Mutex::new(Some(job)));
+        let run = {
+            let job = job.clone();
+            move || {
+                if let Some(job) = job.lock().take() {
+                    *result.lock() = Some(job.run());
+                }
+                if let Some(wake) = wake {
+                    wake(queue as u16);
+                }
+            }
+        };
+        match std::thread::Builder::new()
+            .name(format!("{}-flush", self.id))
+            .spawn(run)
+        {
+            Ok(thread) => flushing.thread = Some(thread),
+            Err(_) => {
+                if let Some(job) = job.lock().take() {
+                    *flushing.result.lock() = Some(job.run());
+                }
+            }
+        }
+    }
+
+    /// Take the flush in flight on when its sync returned, or, with
+    /// `wait`, once it returns: its next step, or its end, after which the
+    /// held requests are served in order up to the next flush. Every queue
+    /// that completed a request gets its interrupt.
+    fn advance_flush(&mut self, mem: &GuestMemory, interrupt: &dyn VirtioInterrupt, wait: bool) {
+        let mut completed: Vec<usize> = Vec::new();
+        while let Some(flushing) = self.flushing.as_mut() {
+            if wait && let Some(thread) = flushing.thread.take() {
+                let _ = thread.join();
+            }
+            let Some(synced) = flushing.result.lock().take() else {
+                break;
+            };
+            flushing.thread = None;
+            let status = match synced.map_err(vmlab_disk::Error::from).and_then(|()| self.disk.flush_continue()) {
+                Ok(vmlab_disk::FlushStep::Sync(job)) => {
+                    let queue = self.flushing.as_ref().map_or(0, |f| f.chains[0].0);
+                    self.run_sync(job, queue);
+                    continue;
+                }
+                Ok(vmlab_disk::FlushStep::Done) => S_OK,
+                Err(_) => S_IOERR,
+            };
+            let chains = self.flushing.take().map(|f| f.chains).unwrap_or_default();
+            for (queue, chain) in chains {
+                let head = chain.head_index();
+                let written = finish_request(mem, chain, status);
+                self.complete(mem, queue, head, written, &mut completed);
+            }
+            while let Some((queue, chain)) = self.held.pop_front() {
+                if request_kind(mem, &chain) == Some(T_FLUSH) {
+                    match self.start_flush(queue, chain) {
+                        Some((queue, chain, status)) => {
+                            let head = chain.head_index();
+                            let written = finish_request(mem, chain, status);
+                            self.complete(mem, queue, head, written, &mut completed);
+                            continue;
+                        }
+                        None => break,
+                    }
+                }
+                let Some(q) = self.queues.get(queue) else {
+                    continue;
+                };
+                let (table, size) = (q.desc_table(), q.size());
+                let head = chain.head_index();
+                let written = self.handle_chain(mem, chain, table, size);
+                self.complete(mem, queue, head, written, &mut completed);
+            }
+        }
+        for queue in completed {
+            self.notify_used(mem, interrupt, queue);
+        }
+    }
+
+    /// Put a request of `queue` on its used ring, and the queue in
+    /// `completed` once.
+    fn complete(
+        &mut self,
+        mem: &GuestMemory,
+        queue: usize,
+        head: u16,
+        written: usize,
+        completed: &mut Vec<usize>,
+    ) {
+        if let Some(q) = self.queues.get_mut(queue)
+            && q.add_used(mem, head, written as u32).is_ok()
+            && !completed.contains(&queue)
+        {
+            completed.push(queue);
         }
     }
 
     /// Serve one descriptor chain and return the number of bytes written to
     /// the driver-writable descriptors (data plus status byte).
-    fn handle_chain(
-        &mut self,
-        mem: &GuestMemory,
-        chain: DescriptorChain<&GuestMemory>,
-        table: u64,
-        size: u16,
-    ) -> usize {
+    fn handle_chain(&mut self, mem: &GuestMemory, chain: Chain, table: u64, size: u16) -> usize {
         if let Some(written) = self.read_chain(mem, table, size, chain.head_index()) {
             return written;
         }
@@ -579,21 +814,7 @@ impl Block {
             T_DISCARD => self.discard(&mut reader),
             _ => S_UNSUPP,
         };
-        // The status byte terminates the chain: it belongs at the very end
-        // of the writable descriptors. When the request produced no data
-        // (a failure, or a command with no payload) the writer has not
-        // consumed the data descriptors, so split the tail off and write
-        // there instead of at the front.
-        let remaining = writer.available_bytes();
-        if remaining > 1 {
-            if let Ok(mut tail) = writer.split_at(remaining - 1) {
-                let _ = tail.write_all(&[status]);
-                return writer.bytes_written() + tail.bytes_written();
-            }
-            return writer.bytes_written();
-        }
-        let _ = writer.write_all(&[status]);
-        writer.bytes_written()
+        write_status(&mut writer, status)
     }
 
     /// Read requests normally have one header followed by writable buffers.
@@ -857,7 +1078,7 @@ impl VirtioDevice for Block {
                 }
             }
         }
-        self.mem = Some(mem);
+        self.mem = Some(Arc::new(mem));
         self.interrupt = Some(interrupt);
         self.queues = queues;
         Ok(())
@@ -867,12 +1088,20 @@ impl VirtioDevice for Block {
         self.process_queue(index as usize);
     }
 
+    fn set_queue_wake(&mut self, wake: QueueWake) {
+        self.wake = Some(wake);
+    }
+
     fn reset(&mut self) {
         self.acked_features = 0;
         self.mem = None;
         self.interrupt = None;
         self.queues.clear();
         self.pending_queues = None;
+        // A sync that still runs touches no guest memory, and its kick
+        // finds a device with no queues.
+        self.flushing = None;
+        self.held.clear();
     }
 }
 
@@ -880,6 +1109,15 @@ impl VirtioDevice for Block {
 /// queue-state blob per queue. The transport restores the driver-written
 /// configuration; the device restores its live ring positions.
 impl Snapshot for Block {
+    /// A flush in flight ends here, its sync awaited, with the requests
+    /// held behind it: a snapshot holds no request that left the ring
+    /// without reaching the used ring.
+    fn quiesce(&mut self) {
+        if let (Some(mem), Some(interrupt)) = (self.mem.clone(), self.interrupt.clone()) {
+            self.advance_flush(&mem, interrupt.as_ref(), true);
+        }
+    }
+
     fn state_id(&self) -> String {
         self.id.clone()
     }
@@ -950,6 +1188,8 @@ impl Snapshot for Block {
             });
         }
         self.acked_features = acked & self.features;
+        self.flushing = None;
+        self.held.clear();
         if self.mem.is_some() {
             for (q, s) in self.queues.iter_mut().zip(states) {
                 *q = Queue::try_from(s).map_err(|_| bad())?;
@@ -1468,7 +1708,7 @@ mod tests {
                 (GuestAddress(second_region), 0x10000),
             ])
             .unwrap();
-            f.block.mem = Some(f.mem.clone());
+            f.block.mem = Some(Arc::new(f.mem.clone()));
             f.put_header(T_IN, 2);
             f.write_desc(0, desc(f.headers, 16, NEXT, 1));
             f.write_desc(1, desc(address, 512, NEXT | WRITE, 2));
@@ -1949,5 +2189,286 @@ mod tests {
     fn block_is_send() {
         fn assert_send<T: Send>() {}
         assert_send::<Block>();
+    }
+
+    /// A disk whose flush hands out a sync that waits for the test to let
+    /// it return (card #1625), with the result it gives, and that says
+    /// when its steps ran: the flush ended once `flush_continue` ran.
+    struct HeldSyncDisk {
+        inner: MemDisk,
+        release: Arc<Mutex<std::sync::mpsc::Receiver<std::io::Result<()>>>>,
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl vmlab_disk::DiskImage for HeldSyncDisk {
+        fn size(&self) -> u64 {
+            self.inner.size()
+        }
+        fn read_only(&self) -> bool {
+            false
+        }
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
+            self.log.lock().push("read");
+            self.inner.read_at(offset, buf)
+        }
+        fn write_at(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
+            self.log.lock().push("write");
+            self.inner.write_at(offset, buf)
+        }
+        fn flush(&mut self) -> vmlab_disk::Result<()> {
+            self.log.lock().push("flush");
+            Ok(())
+        }
+        fn flush_start(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
+            self.log.lock().push("flush start");
+            let release = self.release.clone();
+            Ok(vmlab_disk::FlushStep::Sync(vmlab_disk::SyncJob::new(
+                move || release.lock().recv().expect("the test releases the sync"),
+            )))
+        }
+        fn flush_continue(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
+            self.log.lock().push("flush end");
+            Ok(vmlab_disk::FlushStep::Done)
+        }
+        fn discard(&mut self, offset: u64, len: u64) -> vmlab_disk::Result<()> {
+            self.inner.discard(offset, len)
+        }
+        fn snapshots(&self) -> vmlab_disk::Result<Vec<vmlab_disk::SnapshotInfo>> {
+            self.inner.snapshots()
+        }
+        fn snapshot_create(&mut self, name: &str, size: u64, clock: u64) -> vmlab_disk::Result<()> {
+            self.inner.snapshot_create(name, size, clock)
+        }
+        fn snapshot_apply(&mut self, name: &str) -> vmlab_disk::Result<vmlab_disk::SnapshotInfo> {
+            self.inner.snapshot_apply(name)
+        }
+        fn snapshot_delete(&mut self, name: &str) -> vmlab_disk::Result<()> {
+            self.inner.snapshot_delete(name)
+        }
+        fn write_vmstate(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
+            self.inner.write_vmstate(offset, buf)
+        }
+        fn read_vmstate(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
+            self.inner.read_vmstate(offset, buf)
+        }
+    }
+
+    /// Four requests in one ring, each with its own header, data and status
+    /// byte: a flush, a read of sector 0, a write of sector 1 and a read of
+    /// sector 1, at heads 0, 2, 5 and 8, in that order.
+    struct HeldFlush {
+        f: Fixture,
+        content: Arc<Mutex<Vec<u8>>>,
+        release: std::sync::mpsc::Sender<std::io::Result<()>>,
+        log: Arc<Mutex<Vec<&'static str>>>,
+        wakes: std::sync::mpsc::Receiver<u16>,
+    }
+
+    impl HeldFlush {
+        const FLUSH_HEAD: u16 = 0;
+        const READ_HEAD: u16 = 2;
+        const WRITE_HEAD: u16 = 5;
+        const READ_AFTER_HEAD: u16 = 8;
+
+        /// `wake`: whether the device gets the kick of a worker.
+        fn new(wake: bool) -> Self {
+            let inner = MemDisk::new(64 * 1024);
+            let content = inner.content();
+            let (release, held) = std::sync::mpsc::channel();
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let disk = HeldSyncDisk {
+                inner,
+                release: Arc::new(Mutex::new(held)),
+                log: log.clone(),
+            };
+            let mut block = Block::new("virtio-blk@test", Box::new(disk));
+            let (kick, wakes) = std::sync::mpsc::channel();
+            if wake {
+                block.set_queue_wake(Arc::new(move |queue| {
+                    let _ = kick.send(queue);
+                }));
+            }
+            let f = Fixture::with_block(block);
+            let header = |at: u64, kind: u32, sector: u64| {
+                f.mem
+                    .write_obj(
+                        ReqHeader {
+                            kind: Le32::from(kind),
+                            reserved: Le32::from(0),
+                            sector: Le64::from(sector),
+                        },
+                        GuestAddress(at),
+                    )
+                    .unwrap();
+            };
+            header(0x5000, T_FLUSH, 0);
+            f.write_desc(0, desc(0x5000, 16, NEXT, 1));
+            f.write_desc(1, desc(0x6000, 1, WRITE, 0));
+            header(0x5010, T_IN, 0);
+            f.write_desc(2, desc(0x5010, 16, NEXT, 3));
+            f.write_desc(3, desc(0x7000, 512, NEXT | WRITE, 4));
+            f.write_desc(4, desc(0x6001, 1, WRITE, 0));
+            header(0x5020, T_OUT, 1);
+            f.mem.write_slice(&[0xab; 512], GuestAddress(0x7200)).unwrap();
+            f.write_desc(5, desc(0x5020, 16, NEXT, 6));
+            f.write_desc(6, desc(0x7200, 512, NEXT, 7));
+            f.write_desc(7, desc(0x6002, 1, WRITE, 0));
+            header(0x5030, T_IN, 1);
+            f.write_desc(8, desc(0x5030, 16, NEXT, 9));
+            f.write_desc(9, desc(0x7400, 512, NEXT | WRITE, 10));
+            f.write_desc(10, desc(0x6003, 1, WRITE, 0));
+            for status in 0..4 {
+                f.mem.write_obj(0xffu8, GuestAddress(0x6000 + status)).unwrap();
+            }
+            Self {
+                f,
+                content,
+                release,
+                log,
+                wakes,
+            }
+        }
+
+        /// Offer the four requests and kick the queue once.
+        fn submit_all(&mut self) {
+            for (slot, head) in [Self::FLUSH_HEAD, Self::READ_HEAD, Self::WRITE_HEAD, Self::READ_AFTER_HEAD]
+                .into_iter()
+                .enumerate()
+            {
+                self.f
+                    .mem
+                    .write_obj(
+                        Le16::from(head),
+                        GuestAddress(self.f.avail + 4 + slot as u64 * 2),
+                    )
+                    .unwrap();
+            }
+            self.f
+                .mem
+                .write_obj(Le16::from(4u16), GuestAddress(self.f.avail + 2))
+                .unwrap();
+            self.f.block.queue_notify(0);
+        }
+
+        /// The heads on the used ring, in order.
+        fn used(&self) -> Vec<u16> {
+            let idx = self.f.used_slot(0).0;
+            (0..u64::from(idx)).map(|slot| self.f.used_slot(slot).1).collect()
+        }
+
+        fn status(&self, request: u64) -> u8 {
+            self.f.mem.read_obj(GuestAddress(0x6000 + request)).unwrap()
+        }
+    }
+
+    /// Under the worker a flush's sync runs on a thread of its own (card
+    /// #1625): the reads behind it are served while the sync waits, the
+    /// write behind it waits for the flush's end and reaches the disk only
+    /// then, and the end comes on the worker's kick, with the flush
+    /// completed before the write and an interrupt for them.
+    #[test]
+    fn a_flush_syncs_off_the_queue_and_reads_pass_it_while_writes_wait() {
+        let mut h = HeldFlush::new(true);
+        h.submit_all();
+        assert_eq!(h.used(), [HeldFlush::READ_HEAD, HeldFlush::READ_AFTER_HEAD]);
+        assert_eq!((h.status(1), h.status(3)), (S_OK, S_OK));
+        assert_eq!((h.status(0), h.status(2)), (0xff, 0xff));
+        // The read of sector 1 went ahead of the write, which waits.
+        let mut sector1 = vec![0; 512];
+        h.f.mem.read_slice(&mut sector1, GuestAddress(0x7400)).unwrap();
+        assert_eq!(sector1, sector_content(1));
+        assert_eq!(&h.content.lock()[512..1024], &sector_content(1)[..]);
+        assert_eq!(*h.log.lock(), ["flush start", "read", "read"]);
+        let interrupts = h.f.interrupt.notifies.lock().len();
+        assert_eq!(interrupts, 1);
+        // The driver took the two and asks for the interrupt of the next.
+        h.f.mem
+            .write_obj(Le16::from(2u16), GuestAddress(h.f.avail + 4 + 2 * 16))
+            .unwrap();
+
+        h.release.send(Ok(())).unwrap();
+        let queue = h.wakes.recv().unwrap();
+        assert_eq!(queue, 0);
+        h.f.block.queue_notify(queue);
+        assert_eq!(
+            h.used(),
+            [
+                HeldFlush::READ_HEAD,
+                HeldFlush::READ_AFTER_HEAD,
+                HeldFlush::FLUSH_HEAD,
+                HeldFlush::WRITE_HEAD
+            ]
+        );
+        assert_eq!((h.status(0), h.status(2)), (S_OK, S_OK));
+        assert_eq!(&h.content.lock()[512..1024], &[0xab; 512][..]);
+        assert_eq!(
+            *h.log.lock(),
+            ["flush start", "read", "read", "flush end", "write"]
+        );
+        assert_eq!(h.f.interrupt.notifies.lock().len(), interrupts + 1);
+    }
+
+    /// A sync that fails fails its flush, and the requests held behind it
+    /// are served all the same.
+    #[test]
+    fn a_failed_sync_fails_the_flush_and_releases_what_waited() {
+        let mut h = HeldFlush::new(true);
+        h.submit_all();
+        h.release
+            .send(Err(std::io::Error::other("the host's storage failed")))
+            .unwrap();
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!((h.status(0), h.status(2)), (S_IOERR, S_OK));
+        assert_eq!(h.used().len(), 4);
+        assert!(!h.log.lock().contains(&"flush end"));
+    }
+
+    /// A quiesce ends the flush in flight, waiting for its sync, and serves
+    /// what waited behind it: a snapshot holds no request between the ring
+    /// and the used ring.
+    #[test]
+    fn quiesce_ends_a_flush_in_flight_with_the_requests_behind_it() {
+        let mut h = HeldFlush::new(true);
+        h.submit_all();
+        assert_eq!(h.used().len(), 2);
+        h.release.send(Ok(())).unwrap();
+        h.f.block.quiesce();
+        assert_eq!(h.used().len(), 4);
+        assert_eq!((h.status(0), h.status(2)), (S_OK, S_OK));
+        assert_eq!(&h.content.lock()[512..1024], &[0xab; 512][..]);
+        // The kick of the sync's thread finds nothing left to do.
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!(h.used().len(), 4);
+    }
+
+    /// A reset drops the flush in flight and what waited behind it; the
+    /// kick of its sync's thread finds a device with no queues.
+    #[test]
+    fn reset_drops_a_flush_in_flight() {
+        let mut h = HeldFlush::new(true);
+        h.submit_all();
+        h.f.block.reset();
+        h.release.send(Ok(())).unwrap();
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!(h.used().len(), 2);
+        assert!(!h.log.lock().contains(&"write"));
+    }
+
+    /// Without a worker's kick a flush runs whole in `queue_notify`, as
+    /// before, and everything completes in ring order.
+    #[test]
+    fn without_a_wake_a_flush_runs_in_line() {
+        let mut h = HeldFlush::new(false);
+        h.submit_all();
+        assert_eq!(
+            h.used(),
+            [
+                HeldFlush::FLUSH_HEAD,
+                HeldFlush::READ_HEAD,
+                HeldFlush::WRITE_HEAD,
+                HeldFlush::READ_AFTER_HEAD
+            ]
+        );
+        assert_eq!(*h.log.lock(), ["flush", "read", "write", "read"]);
     }
 }
