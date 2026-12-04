@@ -918,18 +918,21 @@ impl GlobalSegments {
     ) -> Result<Option<Ipv4Addr>, crate::proto::CommandError> {
         use crate::sync::LockRecover;
         let segs = self.segs.lock().await;
-        let seg = segs
-            .get(name)
-            .ok_or_else(|| crate::proto::CommandError::not_found(format!("no global segment \"{name}\" on this host")))?;
+        let seg = segs.get(name).ok_or_else(|| {
+            crate::proto::CommandError::not_found(format!(
+                "no global segment \"{name}\" on this host"
+            ))
+        })?;
         let services = seg.services.as_ref().ok_or_else(|| {
             crate::proto::CommandError::unsupported(format!(
                 "global segment \"{name}\" is served by a peer host, which holds its leases"
             ))
         })?;
-        let dhcp = services
-            .gateway
-            .dhcp_server()
-            .ok_or_else(|| crate::proto::CommandError::unsupported(format!("global segment \"{name}\" serves no DHCP")))?;
+        let dhcp = services.gateway.dhcp_server().ok_or_else(|| {
+            crate::proto::CommandError::unsupported(format!(
+                "global segment \"{name}\" serves no DHCP"
+            ))
+        })?;
         let dhcp = dhcp.lock_recover();
         let held = match claimed {
             Some(ip) => dhcp.vouched(mac, ip),

@@ -128,7 +128,8 @@ pub struct LabRuntime {
     /// Each records the port it bound, so an automatic one asks for the same
     /// port again on re-install, and `vmlab status` can say where it is.
     machine_forwards: Mutex<std::collections::HashMap<String, Vec<InstalledForward>>>,
-    global_forward_watches: std::sync::Mutex<HashMap<(String, String), tokio::task::JoinHandle<()>>>,
+    global_forward_watches:
+        std::sync::Mutex<HashMap<(String, String), tokio::task::JoinHandle<()>>>,
     /// A failed stop can leave a running guest. Its listeners stay closed
     /// until another boot, including when a readiness callback was queued.
     stopped_forwards: std::sync::Mutex<BTreeSet<String>>,
@@ -1825,22 +1826,30 @@ impl LabRuntime {
 
     /// Called with the machine's start lock, which also excludes lease
     /// installs. Keep the port records so a restart can reuse its auto ports.
-    pub(super) async fn stop_with_forwards(&self, machine: &dyn Machine, force: bool) -> Result<()> {
+    pub(super) async fn stop_with_forwards(
+        &self,
+        machine: &dyn Machine,
+        force: bool,
+    ) -> Result<()> {
         self.stop_forwarding(machine.name()).await;
         machine.stop(force).await
     }
 
     async fn stop_forwarding(&self, name: &str) {
         let net = self.network.lock().await;
-        self.stopped_forwards.lock_recover().insert(name.to_string());
-        self.global_forward_watches.lock_recover().retain(|(machine, _), watch| {
-            if machine == name {
-                watch.abort();
-                false
-            } else {
-                true
-            }
-        });
+        self.stopped_forwards
+            .lock_recover()
+            .insert(name.to_string());
+        self.global_forward_watches
+            .lock_recover()
+            .retain(|(machine, _), watch| {
+                if machine == name {
+                    watch.abort();
+                    false
+                } else {
+                    true
+                }
+            });
         let mut tracked = self.machine_forwards.lock().await;
         if let Some(forwards) = tracked.get_mut(name) {
             for forward in forwards {
@@ -2513,7 +2522,10 @@ impl LabRuntime {
         let state = machine.state().await;
         if state == PowerState::Stopped
             || self.stopped_forwards.lock_recover().contains(name)
-            || !self.forward_plan_without_leases(scope).missing_leases.contains(key)
+            || !self
+                .forward_plan_without_leases(scope)
+                .missing_leases
+                .contains(key)
         {
             return true;
         }
@@ -2531,9 +2543,15 @@ impl LabRuntime {
                     observed.leases.insert(key.clone(), ip);
                     break;
                 }
-                Ok(Err(error)) if error.downcast_ref::<crate::proto::ProtoError>().is_some_and(
-                    |error| error.code() == crate::proto::ErrorCode::Unsupported
-                ) => return true,
+                Ok(Err(error))
+                    if error
+                        .downcast_ref::<crate::proto::ProtoError>()
+                        .is_some_and(|error| {
+                            error.code() == crate::proto::ErrorCode::Unsupported
+                        }) =>
+                {
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -2541,8 +2559,9 @@ impl LabRuntime {
             return false;
         }
         let net = self.network.lock().await;
-        if machine.state().await != PowerState::Running {
-            return machine.state().await == PowerState::Stopped;
+        let state = machine.state().await;
+        if state != PowerState::Running {
+            return state == PowerState::Stopped;
         }
         let plan = forward_plan::plan(
             &forward_plan::ForwardInputs {
@@ -2556,14 +2575,19 @@ impl LabRuntime {
             tracing::info!("{line}");
         }
         let tracked = self.machine_forwards.lock().await;
-        plan.rules.iter().all(|rule| Self::forward_installed(&tracked, rule))
+        plan.rules
+            .iter()
+            .all(|rule| Self::forward_installed(&tracked, rule))
     }
 
-    fn forward_installed(tracked: &HashMap<String, Vec<InstalledForward>>, rule: &ForwardRule) -> bool {
+    fn forward_installed(
+        tracked: &HashMap<String, Vec<InstalledForward>>,
+        rule: &ForwardRule,
+    ) -> bool {
         tracked.get(&rule.machine).is_some_and(|forwards| {
-            forwards.iter().any(|f| {
-                f.id.is_some() && f.key == rule.key() && f.guest_ip == rule.guest_ip
-            })
+            forwards
+                .iter()
+                .any(|f| f.id.is_some() && f.key == rule.key() && f.guest_ip == rule.guest_ip)
         })
     }
 
@@ -3217,14 +3241,21 @@ impl LabRuntime {
             scope,
         );
         self.announce_forward_plan(&plan);
-        let shifted = self.apply_forward_rules(&net, &plan.rules, scope, false).await;
+        let shifted = self
+            .apply_forward_rules(&net, &plan.rules, scope, false)
+            .await;
         self.update_global_forward_watches(&net, scope, plan).await;
         shifted
     }
 
     /// Reconcile the waiters after readiness, up or reload installs its rules.
     /// The caller holds the network lock through the bind and this update.
-    async fn update_global_forward_watches(&self, net: &LabNetwork, scope: &[String], plan: ForwardPlan) {
+    async fn update_global_forward_watches(
+        &self,
+        net: &LabNetwork,
+        scope: &[String],
+        plan: ForwardPlan,
+    ) {
         let tracked = self.machine_forwards.lock().await;
         let mut pending = plan.missing_leases;
         for rule in &plan.rules {
@@ -3246,7 +3277,8 @@ impl LabRuntime {
             if stopped.contains(&key.0) || watches.contains_key(&key) {
                 continue;
             }
-            let Some(authority @ LeaseAuthority::Global { .. }) = net.segments
+            let Some(authority @ LeaseAuthority::Global { .. }) = net
+                .segments
                 .get(&key.1)
                 .and_then(|segment| LeaseAuthority::of(net, segment))
             else {
@@ -10875,7 +10907,8 @@ lab "t" {
     async fn a_lease_arriving_during_stop_installs_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let stop_hold = Hold::new();
-        let lab = two_forward_nics(dir.path(), |m| m.hold_first_stop = Some(stop_hold.clone())).await;
+        let lab =
+            two_forward_nics(dir.path(), |m| m.hold_first_stop = Some(stop_hold.clone())).await;
         let mut events = lab.events.subscribe();
         let stop = lab.stop_machine("web", false);
         tokio::pin!(stop);
@@ -10928,7 +10961,8 @@ lab "t" {
         let lab = two_forward_nics(dir.path(), |m| {
             m.hold_first_stop = Some(stop_hold.clone());
             m.stop_failure = true;
-        }).await;
+        })
+        .await;
         let host = bind_first_forward(&lab).await;
         let stop = lab.stop_machine("web", false);
         tokio::pin!(stop);
@@ -10937,7 +10971,10 @@ lab "t" {
         stop_hold.release();
         let error = stop.await.unwrap_err();
         assert_eq!(error.to_string(), "injected stop failure");
-        assert_eq!(lab.machine("web").unwrap().state().await, PowerState::Running);
+        assert_eq!(
+            lab.machine("web").unwrap().state().await,
+            PowerState::Running
+        );
         lab.install_leased_forwards("first").await;
         assert!(lab.forward_statuses().await.is_empty());
         assert!(tokio::net::TcpStream::connect(host).await.is_err());
@@ -11227,17 +11264,22 @@ lab "t" {
                 lan.services.as_ref().unwrap().nat.clone().expect("nat"),
             )
         };
-        // The global NIC never reports an address. Its DHCP lease arrives
+        // The global NIC reports no address at readiness. Its DHCP lease arrives
         // after readiness has already installed the LAN listener.
         let hide_corp = Arc::new(AtomicBool::new(true));
-        assert!(machine.on_guest_ips.set(Box::new({
-            let hide_corp = hide_corp.clone();
-            move |claims| {
-                if hide_corp.load(Ordering::SeqCst) {
-                    claims[0] = None;
-                }
-            }
-        })).is_ok());
+        assert!(
+            machine
+                .on_guest_ips
+                .set(Box::new({
+                    let hide_corp = hide_corp.clone();
+                    move |claims| {
+                        if hide_corp.load(Ordering::SeqCst) {
+                            claims[0] = None;
+                        }
+                    }
+                }))
+                .is_ok()
+        );
         dhcp.lock_recover().grant(lan_mac, lan_ip);
         *machine.state.write().await = PowerState::Running;
         *machine.ready.write().await = true;
@@ -11255,8 +11297,11 @@ lab "t" {
         let event = events.recv().await.unwrap();
         assert_eq!(event.event, "forward.installed");
         assert_eq!(event.data["guest"], "10.214.0.20:90");
-        let watch = lab.global_forward_watches.lock_recover()
-            .remove(&("web".into(), "corp".into())).expect("global watcher");
+        let watch = lab
+            .global_forward_watches
+            .lock_recover()
+            .remove(&("web".into(), "corp".into()))
+            .expect("global watcher");
         watch.await.unwrap();
 
         hide_corp.store(false, Ordering::SeqCst);
@@ -11271,7 +11316,11 @@ lab "t" {
         );
         assert_eq!(plan.rules.len(), 2);
         for (segment, ip, mac) in [("corp", corp_ip, corp_mac), ("lan", lan_ip, lan_mac)] {
-            let rule = plan.rules.iter().find(|rule| rule.segment == segment).unwrap();
+            let rule = plan
+                .rules
+                .iter()
+                .find(|rule| rule.segment == segment)
+                .unwrap();
             assert_eq!(rule.guest_ip, ip);
             assert_eq!(rule.prime_mac, Some(mac));
         }
@@ -11291,7 +11340,10 @@ lab "t" {
 
     #[tokio::test]
     async fn a_global_forward_watch_ends_on_peer_refusal_or_guest_exit() {
-        use crate::proto::{CommandError, SupRequest, server::{Handler, Server, Streamer}};
+        use crate::proto::{
+            CommandError, SupRequest,
+            server::{Handler, Server, Streamer},
+        };
 
         struct LeaseReplies {
             attempts: tokio::sync::mpsc::UnboundedSender<()>,
@@ -11300,11 +11352,20 @@ lab "t" {
 
         #[async_trait::async_trait]
         impl Handler<SupRequest> for LeaseReplies {
-            async fn handle(&self, request: SupRequest, _: &Streamer) -> Result<Value, CommandError> {
-                assert!(matches!(request, SupRequest::GlobalLease { claimed: None, .. }));
+            async fn handle(
+                &self,
+                request: SupRequest,
+                _: &Streamer,
+            ) -> Result<Value, CommandError> {
+                assert!(matches!(
+                    request,
+                    SupRequest::GlobalLease { claimed: None, .. }
+                ));
                 self.attempts.send(()).unwrap();
                 if self.peer_serves {
-                    Err(CommandError::unsupported("segment is served by a peer host"))
+                    Err(CommandError::unsupported(
+                        "segment is served by a peer host",
+                    ))
                 } else {
                     Ok(json!({"ip": null}))
                 }
@@ -11316,13 +11377,23 @@ lab "t" {
             let lab = two_forward_nics(dir.path(), |_| {}).await;
             let supervisor = dir.path().join("vmlabd.sock");
             let (attempts, mut requests) = tokio::sync::mpsc::unbounded_channel();
-            let _server = Server::bind(&supervisor, Arc::new(LeaseReplies { attempts, peer_serves }))
-                .await.unwrap();
+            let _server = Server::bind(
+                &supervisor,
+                Arc::new(LeaseReplies {
+                    attempts,
+                    peer_serves,
+                }),
+            )
+            .await
+            .unwrap();
             let watch = tokio::spawn(LabRuntime::watch_global_forward(
                 Arc::downgrade(&lab),
                 lab.script_shutdown.clone(),
                 ("web".into(), "first".into()),
-                LeaseAuthority::Global { supervisor, name: "first".into() },
+                LeaseAuthority::Global {
+                    supervisor,
+                    name: "first".into(),
+                },
             ));
             requests.recv().await.unwrap();
             if !peer_serves {
