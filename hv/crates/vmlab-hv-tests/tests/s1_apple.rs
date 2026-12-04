@@ -690,6 +690,117 @@ fn apple_m1_starts_at_el2_restores_a_snapshot_and_resets_through_the_watchdog() 
     machine.quit();
 }
 
+#[test]
+fn apple_m1_resumes_a_snapshot_from_before_the_pcie_host() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-pre-pcie-")
+        .tempdir()
+        .unwrap();
+    let kernel = dir.path().join("z5.macho");
+    std::fs::write(&kernel, z5_macho()).unwrap();
+    let disk = dir.path().join("state.qcow2");
+    vmlab_disk::ops::create_qcow2(&disk, 16 << 20, None, None).unwrap();
+    let disks = serde_json::json!([
+        {"id": "state", "path": disk, "format": "qcow2", "read_only": false, "vmstate": true}
+    ]);
+    let console = dir.path().join("console.sock");
+    let start = || {
+        Running::start_with_devices(
+            dir.path(),
+            &kernel,
+            &console,
+            2,
+            &disks,
+            &serde_json::json!([]),
+            Some("apple-m1"),
+        )
+    };
+    let mut machine = start();
+    machine.wait_for("apple z5: el=2 e2h=1\n");
+    let mut uart = console_client(&console);
+    uart.write_all(b"xx").unwrap();
+    machine.wait_for("e2h=1\n12");
+    let outcome = machine
+        .control
+        .call(Ctrl::SnapshotSave {
+            name: "modern".into(),
+        })
+        .unwrap();
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    machine.quit();
+
+    let omissions = write_pre_pcie_snapshot(&disk);
+    for name in ["serial.log", "control.sock", "console.sock"] {
+        match std::fs::remove_file(dir.path().join(name)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => panic!("remove {name}: {err}"),
+        }
+    }
+    let mut machine = start();
+    machine.wait_for("apple z5: el=2 e2h=1\n");
+    let mut uart = console_client(&console);
+    let outcome = machine
+        .control
+        .call(Ctrl::SetLogFilter {
+            filter: "info".into(),
+        })
+        .unwrap();
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let outcome = machine
+        .control
+        .call(Ctrl::SnapshotLoad {
+            name: "pre-pcie".into(),
+        })
+        .unwrap();
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    uart.write_all(b"xx").unwrap();
+    machine.wait_for("e2h=1\n34");
+    let log = std::fs::read_to_string(&machine.hv_log).unwrap();
+    for id in omissions {
+        assert!(log.contains(&format!("snapshot lacks section {id}; resetting device")));
+    }
+    machine.quit();
+}
+
+/// Write the same guest state with the section list that J274 used before
+/// #1484. Keep the RAM stream and all other sections intact.
+fn write_pre_pcie_snapshot(disk: &Path) -> [&'static str; 5] {
+    use vmlab_hv_vmm::snapshot::format::{decode_header, encode_header_sections, read_section};
+
+    let omissions = [
+        "apple/regs@68c000000",
+        "apple/dart-apcie0",
+        "apple/dart-apcie1",
+        "apple/dart-apcie2",
+        "apple/pcie",
+    ];
+    let mut image = vmlab_disk::open(disk, vmlab_disk::Format::Qcow2, false).unwrap();
+    let modern = image.snapshot_apply("modern").unwrap();
+    let mut bytes = vec![0; modern.vm_state_size.try_into().unwrap()];
+    image.read_vmstate(0, &mut bytes).unwrap();
+    let (header, mut reader) = decode_header(&bytes).unwrap();
+    let mut sections: Vec<_> = (0..header.section_count)
+        .map(|_| read_section(&mut reader).unwrap())
+        .collect();
+    for id in omissions {
+        let index = sections.iter().position(|(key, _)| key == id).unwrap();
+        sections.remove(index);
+    }
+    let mut legacy = encode_header_sections(
+        header.run_state,
+        &header.hv_version,
+        &header.digest,
+        &sections,
+    );
+    legacy.extend_from_slice(reader.remaining());
+    image.write_vmstate(0, &legacy).unwrap();
+    image
+        .snapshot_create("pre-pcie", legacy.len().try_into().unwrap(), 0)
+        .unwrap();
+    omissions
+}
+
 fn input(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .map(PathBuf::from)

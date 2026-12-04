@@ -195,7 +195,10 @@ impl DeviceNode {
                 let key = dev.state_id();
                 match sections.get(&key) {
                     Some(state) => dev.restore_state(state),
-                    None => dev.reset(),
+                    None => {
+                        log::info!("snapshot lacks section {key}; resetting device");
+                        dev.reset()
+                    }
                 }
                 .map_err(|e| format!("{key}: {e}"))
             }
