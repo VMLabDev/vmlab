@@ -4247,7 +4247,8 @@ async fn a_windows_push_prepares_the_directory_before_it_writes_and_stops_when_i
 
 #[tokio::test(start_paused = true)]
 async fn windows_agent_preparation_retries_a_late_exec_before_staging() {
-    const WINDOWS_VM: &str = r#"vm "dc01" { template = "scratch" arch = "x86_64" profile = "windows-11" disk = 10GiB }"#;
+    const WINDOWS_VM: &str =
+        r#"vm "dc01" { template = "scratch" arch = "x86_64" profile = "windows-11" disk = 10GiB }"#;
     let dirs = Dirs::new();
     let (win, hv) = vm(
         &dirs,
