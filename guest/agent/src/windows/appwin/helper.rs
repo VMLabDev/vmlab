@@ -55,7 +55,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::capture::{Capture, Capturer, StartError};
 use super::device::{self, Device};
-use crate::appwin::{CAPTURE_RETRY_FOR, CaptureRetry, capture_retry};
 use crate::appwin::drops::{DropQueue, drop_points};
 use crate::appwin::lines::{Changed, FromHelper, Opened, ToHelper};
 use crate::appwin::region::{
@@ -63,6 +62,7 @@ use crate::appwin::region::{
     Writer,
 };
 use crate::appwin::tracker::{Change, Seen, Tracker};
+use crate::appwin::{CAPTURE_RETRY_FOR, CaptureRetry, capture_retry};
 use crate::windows::port::wide;
 
 /// The oldest build the helper serves: Windows Server 2022 is 20348, and
