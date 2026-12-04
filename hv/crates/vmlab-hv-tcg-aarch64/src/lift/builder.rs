@@ -53,6 +53,11 @@ pub enum Trap {
     },
     Wfi,
     Wfe,
+    /// `SEV` (`local` false), which sets the event register of every CPU,
+    /// or `SEVL`, which sets the CPU's own (card #1607).
+    Sev {
+        local: bool,
+    },
     /// `CLREX`: the exclusive mark of the CPU ends (card C3).
     ClearExclusive,
     /// `MRS Xt, <register>`, the register by its encoding.

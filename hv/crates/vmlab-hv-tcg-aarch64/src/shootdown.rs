@@ -27,13 +27,19 @@
 //! that it uses while the device runs, and it takes its mail when the
 //! device returns, before the block goes on (`Away`).
 //!
+//! The mailbox also holds what the events of `SEV` and `WFE` need across
+//! CPUs (card #1607): the event register as another CPU's `SEV` sets it,
+//! whether the CPU waits in `WFE` with an exclusive mark, and what wakes
+//! its owner's wait. A CPU that waits in `WFE` is outside its run loop, as
+//! one in `WFI`, so a broadcast does not wait for it.
+//!
 //! The rule is general knowledge of the architecture: a TLB maintenance
 //! operation of the Inner Shareable domain affects every PE of that domain.
 //! No file of S2 to S5 was opened, no QEMU source (X1) and no Arm pseudocode
 //! (X2).
 
 use crate::mmu::Regime;
-use std::sync::atomic::{AtomicBool, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex};
 use vmlab_hv_tcg_jit::seat::Seat;
 
@@ -92,11 +98,25 @@ struct Mailbox {
     mail: Mutex<Mail>,
     /// The seat of the compiled code of the CPU, which a post kicks.
     seat: Mutex<Option<Arc<Seat>>>,
+    /// The event register of the CPU as another CPU's `SEV` set it (card
+    /// #1607). The CPU's own `SEVL` and the other sources it sees itself.
+    event: AtomicBool,
+    /// The CPU waits in `WFE` with an exclusive mark: an exclusive store or
+    /// an atomic of another CPU wakes its owner, which looks at the mark.
+    watching: AtomicBool,
+    /// What wakes the owner of the CPU while it waits outside the loop.
+    wake: Mutex<Option<Wake>>,
 }
+
+/// What a machine gives the mailbox of a CPU to wake its wait in `WFE`.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// The mailboxes of the CPUs of one machine.
 pub struct Shootdown {
     cpus: Vec<Mailbox>,
+    /// How many CPUs wait in `WFE` with an exclusive mark (`watching`): a
+    /// store asks one load of this before it looks for them.
+    watchers: AtomicUsize,
 }
 
 /// The most invalidations that a mailbox keeps one by one. More become one
@@ -107,6 +127,7 @@ impl Shootdown {
     pub fn new(cpus: usize) -> Self {
         Self {
             cpus: (0..cpus).map(|_| Mailbox::default()).collect(),
+            watchers: AtomicUsize::new(0),
         }
     }
 
@@ -223,6 +244,79 @@ impl Shootdown {
             .unwrap_or_else(|e| e.into_inner());
         if !place.as_ref().is_some_and(|now| Arc::ptr_eq(now, seat)) {
             *place = Some(seat.clone());
+        }
+    }
+}
+
+impl Shootdown {
+    /// `SEV` of `from`: set the event register of every other CPU and wake
+    /// those that wait (card #1607).
+    pub(crate) fn send_event(&self, from: usize) {
+        for (id, mailbox) in self.cpus.iter().enumerate() {
+            if id != from {
+                mailbox.event.store(true, Ordering::SeqCst);
+                Self::wake(mailbox);
+            }
+        }
+    }
+
+    /// Take the event that another CPU sent `cpu`: whether there was one.
+    pub(crate) fn take_event(&self, cpu: usize) -> bool {
+        let event = &self.cpus[cpu].event;
+        event.load(Ordering::Relaxed) && event.swap(false, Ordering::SeqCst)
+    }
+
+    /// Whether another CPU sent `cpu` an event that it has not taken.
+    pub fn has_event(&self, cpu: usize) -> bool {
+        self.cpus[cpu].event.load(Ordering::SeqCst)
+    }
+
+    /// What wakes the wait of `cpu` in `WFE`: the machine's waker of it.
+    pub fn set_wake(&self, cpu: usize, wake: Wake) {
+        *self.cpus[cpu]
+            .wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(wake);
+    }
+
+    /// `cpu` starts (`on`) or ends a wait in `WFE` with an exclusive mark.
+    pub(crate) fn watch(&self, cpu: usize, on: bool) {
+        let mailbox = &self.cpus[cpu];
+        if mailbox.watching.swap(on, Ordering::SeqCst) != on {
+            if on {
+                self.watchers.fetch_add(1, Ordering::SeqCst);
+            } else {
+                self.watchers.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        // The waiter looks at its mark after this: a store before it is
+        // seen there, a store after it sees the waiter.
+        fence(Ordering::SeqCst);
+    }
+
+    /// `from` stored where another CPU can hold its mark: wake each CPU
+    /// that waits in `WFE` with one, which looks whether its mark is gone.
+    #[inline]
+    pub(crate) fn nudge(&self, from: usize) {
+        fence(Ordering::SeqCst);
+        if self.watchers.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        for (id, mailbox) in self.cpus.iter().enumerate() {
+            if id != from && mailbox.watching.load(Ordering::SeqCst) {
+                Self::wake(mailbox);
+            }
+        }
+    }
+
+    fn wake(mailbox: &Mailbox) {
+        let wake = mailbox
+            .wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(wake) = wake {
+            wake();
         }
     }
 }
@@ -351,6 +445,43 @@ mod tests {
         away.enter();
         shootdown.post(0, Invalidation::All);
         assert!(!shootdown.outstanding(0));
+    }
+
+    #[test]
+    fn an_event_reaches_every_other_cpu_once_and_wakes_its_wait() {
+        use std::sync::atomic::AtomicU32;
+        let shootdown = Shootdown::new(3);
+        let woken: Arc<[AtomicU32; 3]> = Arc::new(Default::default());
+        for cpu in 0..3 {
+            let woken = woken.clone();
+            shootdown.set_wake(
+                cpu,
+                Arc::new(move || {
+                    woken[cpu].fetch_add(1, Ordering::SeqCst);
+                }),
+            );
+        }
+        shootdown.send_event(1);
+        assert!(shootdown.has_event(0) && shootdown.has_event(2));
+        assert!(!shootdown.has_event(1));
+        let counts = |woken: &[AtomicU32; 3]| woken.each_ref().map(|n| n.load(Ordering::SeqCst));
+        assert_eq!(counts(&woken), [1, 0, 1]);
+        assert!(shootdown.take_event(0));
+        assert!(!shootdown.take_event(0));
+        assert!(!shootdown.take_event(1));
+        // A store wakes only a CPU that waits with a mark, and not the CPU
+        // that stored.
+        shootdown.nudge(1);
+        assert_eq!(counts(&woken), [1, 0, 1]);
+        shootdown.watch(2, true);
+        shootdown.watch(2, true);
+        shootdown.nudge(1);
+        shootdown.nudge(2);
+        assert_eq!(counts(&woken), [1, 0, 2]);
+        shootdown.watch(2, false);
+        shootdown.nudge(1);
+        assert_eq!(counts(&woken), [1, 0, 2]);
+        assert_eq!(shootdown.watchers.load(Ordering::SeqCst), 0);
     }
 
     #[test]

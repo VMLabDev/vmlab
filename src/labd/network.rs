@@ -197,6 +197,10 @@ pub struct LabNetwork {
     /// DNS registration every gateway keeps current (§9.5). Shared with those
     /// tasks, so a machine a reload adds (PRD §7.1) is named by its lease too.
     lease_names: Arc<std::sync::RwLock<HashMap<MacAddr, String>>>,
+    /// The supervisor socket the global segments were attached through, and
+    /// so the one asked which address a NIC holds on one ([`global_lease`]).
+    /// `None` until [`Self::attach_globals_via`] runs: the default socket.
+    pub(crate) supervisor: Option<PathBuf>,
 }
 
 impl LabNetwork {
@@ -298,6 +302,7 @@ impl LabNetwork {
             router: Router::new(),
             isolated: false,
             lease_names: Arc::default(),
+            supervisor: None,
         })
     }
 
@@ -378,6 +383,7 @@ impl LabNetwork {
     }
 
     pub(crate) async fn attach_globals_via(&mut self, supervisor: &Path, lab: &str) {
+        self.supervisor = Some(supervisor.to_path_buf());
         for seg in self.segments.values_mut() {
             if !seg.global {
                 continue;
@@ -416,6 +422,13 @@ impl LabNetwork {
             }
             seg.global_keeper = Some(keep_global(join, seg.switch.clone(), trunk.closed));
         }
+    }
+
+    /// The supervisor socket this lab's global segments are served through.
+    pub(crate) fn supervisor_socket(&self) -> PathBuf {
+        self.supervisor
+            .clone()
+            .unwrap_or_else(crate::paths::supervisor_socket)
     }
 
     /// Everything the supervisor refused this lab's global segments.
@@ -700,6 +713,38 @@ struct GlobalTrunk {
     subnet: Option<Ipv4Net>,
     /// Completes when the trunk closes.
     closed: tokio::sync::oneshot::Receiver<()>,
+}
+
+/// The address the NIC `mac` holds on the global segment the supervisor at
+/// `supervisor` knows as `name`, when its guest says it carries `claimed`:
+/// the supervisor's `global.lease`, which asks the segment's DHCP server
+/// (docs/reviews/containers.md F1). `Ok(None)` is a claim to refuse. An error
+/// is a supervisor that cannot say, which vouches for nothing either.
+pub(crate) async fn global_lease(
+    supervisor: &Path,
+    name: &str,
+    mac: MacAddr,
+    claimed: Ipv4Addr,
+) -> Result<Option<Ipv4Addr>> {
+    let client = crate::proto::client::SupClient::connect(supervisor)
+        .await
+        .context("connecting to supervisor")?;
+    let resp = client
+        .send(crate::proto::SupRequest::GlobalLease {
+            name: name.to_string(),
+            mac,
+            claimed,
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("global.lease: {e}"))?;
+    match &resp["ip"] {
+        serde_json::Value::Null => Ok(None),
+        ip => ip
+            .as_str()
+            .and_then(|ip| ip.parse().ok())
+            .map(Some)
+            .context("malformed global.lease response"),
+    }
 }
 
 /// Attach `join` at the supervisor and bridge `switch` to the trunk it

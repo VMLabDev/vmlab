@@ -812,6 +812,83 @@ fn sub64(rd: u32, rn: u32, imm: u32) -> u32 {
     0xd100_0000 | imm << 10 | rn << 5 | rd
 }
 
+/// `WFE` on the vCPU loop (card #1607): a vCPU that waits in `WFE` sleeps
+/// in `wait` until a kick of the machine, `SEV` of another vCPU, or the
+/// plain store of another vCPU that ends its exclusive mark, which its
+/// sleep looks at again after each short sleep. The waiter runs `SEVL ;
+/// WFE ; LDAXR w1, [x2] ; CBZ w1, back to the WFE ; HVC`.
+#[test]
+fn a_vcpu_in_wfe_sleeps_until_a_kick_an_event_or_a_store_of_another_vcpu() {
+    const CODE: u64 = RAM + 0x10_0000;
+    const DATA: u64 = RAM + 0x2000;
+    let memory = ram();
+    let bus = GuestBus::new(memory.clone(), host_with_latch(), 2).unwrap();
+    let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(2));
+    let waiter = [
+        0xd503_20bf, // sevl
+        0xd503_205f, // wfe
+        ldaxr32(1, 2),
+        0x34ff_ffc1, // cbz w1, -8
+        asm::hvc(0),
+    ];
+    // The other vCPU: `SEV ; HVC`, then `STR w3, [x2] ; HVC`.
+    let other = [0xd503_209f, asm::hvc(0), str32(3, 2, 0), asm::hvc(0)];
+    memory
+        .write_slice(&asm::bytes(&waiter), GuestAddress(CODE))
+        .unwrap();
+    memory
+        .write_slice(&asm::bytes(&other), GuestAddress(CODE + 0x100))
+        .unwrap();
+    let vcpu = |id: u8, at: u64| {
+        let mut state = State::reset(at);
+        state.set_x(2, DATA);
+        state.set_x(3, 1);
+        let mut vcpu = EmulatedVcpu::new(id, bus.clone(), state, Clock::host(0, 62_500_000));
+        vcpu.set_shootdown(shootdown.clone());
+        vcpu
+    };
+    let mut first = vcpu(0, CODE);
+    let mut second = vcpu(1, CODE + 0x100);
+    let kick = first.kick();
+    // Sleep in `wait` on a thread of its own, and hand the vCPU back.
+    let sleep = |mut vcpu: EmulatedVcpu| {
+        std::thread::spawn(move || {
+            vcpu.wait();
+            vcpu
+        })
+    };
+    // A kick also ends the next run at its first block: run again then.
+    fn run(vcpu: &mut EmulatedVcpu) -> Exit {
+        loop {
+            match vcpu.run(true) {
+                Exit::Again => {}
+                exit => return exit,
+            }
+        }
+    }
+    assert!(matches!(run(&mut first), Exit::Halt));
+    assert_eq!(first.cpu().state.pc(), CODE + 8);
+    // A kick ends the sleep, and the vCPU waits again.
+    let thread = sleep(first);
+    kick.kick();
+    let mut first = thread.join().unwrap();
+    assert!(matches!(run(&mut first), Exit::Halt));
+    assert_eq!(first.cpu().state.pc(), CODE + 8);
+    // `SEV` of the other vCPU ends it; the word is clear, so it waits again.
+    let thread = sleep(first);
+    assert!(matches!(run(&mut second), Exit::Hypercall(_)));
+    let mut first = thread.join().unwrap();
+    assert!(matches!(run(&mut first), Exit::Halt));
+    assert_eq!(first.cpu().state.pc(), CODE + 8);
+    // The store of the other vCPU ends the mark of the waiter, which
+    // leaves its loop with the word.
+    let thread = sleep(first);
+    assert!(matches!(run(&mut second), Exit::Hypercall(_)));
+    let mut first = thread.join().unwrap();
+    assert!(matches!(run(&mut first), Exit::Hypercall(_)));
+    assert_eq!(first.cpu().state.x(1), 1);
+}
+
 /// Two CPUs on two threads (card S3): each takes a spinlock with
 /// `LDAXR`/`STXR`, adds one to a counter with plain loads and stores, and
 /// gives the lock back with a plain `STLR`, which writes straight; then adds

@@ -498,6 +498,7 @@ and the IDE, AHCI and USB devices on the same buses.
   with an `Mmio64` BAR of `0x4_0000_0000` bytes, low dword 0x0c, high dword 3.
   Assert the high dword reads 0 and the placement is aligned.
 - Confidence: high.
+- Fixed by card #1610 (`405e13e16`). Both dword writes apply the BAR size mask.
 
 ### F16. pc: every SMBus port write turns the controller back on
 
@@ -512,6 +513,8 @@ and the IDE, AHCI and USB devices on the same buses.
   tests: clear the enable bits through config space, write a port in the
   window, and assert config 0x04 bit 0 and 0x40 bit 0 stay clear.
 - Confidence: high.
+- Fixed by card #1610 (`405e13e16`). The pc chipset sets the initial enable
+  bits during construction and preserves them during port writes.
 
 ### F17. RTC reset clears the SET bit
 
@@ -527,6 +530,8 @@ and the IDE, AHCI and USB devices on the same buses.
 - Confidence: medium. The datasheet behaviour is from the MC146818
   description. Whether QEMU's reset keeps SET was not checked against the
   oracle.
+- Fixed by card #1610 (`405e13e16`). Reset preserves SET while clearing
+  PIE, AIE, UIE and SQWE.
 
 ### F18. Port-I/O BAR service holds the PCI root lock across the device call
 
@@ -545,6 +550,10 @@ and the IDE, AHCI and USB devices on the same buses.
   first is blocked (wait on a channel, no time limit). Today it does not
   return until the first is released.
 - Confidence: high.
+- Fixed by card #1610 (`405e13e16`). Port I/O decodes under the root lock
+  and services the selected function after releasing it. The channel-based
+  test `blocked_io_bar_does_not_delay_another_pci_function` checks that MMIO
+  completes while the port write is blocked.
 
 ## Notes
 

@@ -2280,18 +2280,18 @@ impl LabRuntime {
     /// ([`DhcpServer::vouched`](crate::net::dhcp::DhcpServer::vouched)): a
     /// guest that claims another machine's address gets no forward aimed at
     /// it and no NAT binding for it (docs/reviews/containers.md F1). A global
-    /// segment's DHCP server is the supervisor's, so there the report stands.
+    /// segment's DHCP server is the supervisor's, which is asked through
+    /// `global.lease` ([`LeaseAuthority`]). A claim no server vouches for is
+    /// logged and recorded nowhere.
     async fn forward_observations(&self, scope: &[String]) -> forward_plan::Observed {
         let mut observed = forward_plan::Observed::default();
         // Taken before any guest is asked: an agent may take seconds to
         // answer, and the network is not held for that.
-        let dhcp: HashMap<String, _> = {
+        let authorities: HashMap<String, LeaseAuthority> = {
             let net = self.network.lock().await;
             net.segments
                 .iter()
-                .filter_map(|(name, seg)| {
-                    Some((name.clone(), seg.gateway.as_ref()?.dhcp_server()?))
-                })
+                .filter_map(|(name, seg)| Some((name.clone(), LeaseAuthority::of(&net, seg)?)))
                 .collect()
         };
         for m in self.machines() {
@@ -2311,21 +2311,28 @@ impl LabRuntime {
                 continue;
             };
             let mac = m.macs().get(nic).copied();
-            let server = m
+            let authority = m
                 .nics()
                 .get(nic)
-                .and_then(|n| dhcp.get(nic_segment_name(n)));
-            let ip = match (mac, server) {
-                (Some(mac), Some(server)) => {
-                    let Some(held) = server.lock_recover().vouched(mac, ip) else {
+                .and_then(|n| authorities.get(nic_segment_name(n)));
+            let ip = match (mac, authority) {
+                (Some(mac), Some(authority)) => match authority.vouched(mac, ip).await {
+                    Ok(Some(held)) => held,
+                    Ok(None) => {
                         tracing::warn!(
                             "\"{name}\": its guest reports {ip} on {mac}, an address that NIC \
                              does not hold; no forward follows it"
                         );
                         continue;
-                    };
-                    held
-                }
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "\"{name}\": its guest reports {ip} on {mac}, and no DHCP server \
+                             vouches for it ({e:#}); no forward follows it"
+                        );
+                        continue;
+                    }
+                },
                 _ => ip,
             };
             if let Some(mac) = mac {
@@ -2366,11 +2373,11 @@ impl LabRuntime {
         }
         // Taken before the guest is asked: an agent may take seconds to
         // answer, and the network is not held for that.
-        let server = {
+        let authority = {
             let net = self.network.lock().await;
             net.segments
                 .get(segment)
-                .and_then(|seg| seg.gateway.as_ref()?.dhcp_server())
+                .and_then(|seg| LeaseAuthority::of(&net, seg))
         };
         let ips = m.guest_ips().await.map_err(|e| format!("{e:#}"))?;
         let macs = m.macs();
@@ -2383,19 +2390,22 @@ impl LabRuntime {
                 continue;
             };
             let mac = macs.get(nic).copied();
-            match (mac, &server) {
-                (Some(mac), Some(server)) => {
-                    let held = server.lock_recover().vouched(mac, ip);
-                    match held {
-                        Some(held) => return Ok((held, Some(mac))),
-                        None => {
-                            refused = Some(format!(
-                                "vm {vm}: its guest reports {ip} on {mac}, an address that \
-                                 NIC does not hold; no forward follows it"
-                            ));
-                        }
+            match (mac, &authority) {
+                (Some(mac), Some(authority)) => match authority.vouched(mac, ip).await {
+                    Ok(Some(held)) => return Ok((held, Some(mac))),
+                    Ok(None) => {
+                        refused = Some(format!(
+                            "vm {vm}: its guest reports {ip} on {mac}, an address that \
+                             NIC does not hold; no forward follows it"
+                        ));
                     }
-                }
+                    Err(e) => {
+                        refused = Some(format!(
+                            "vm {vm}: its guest reports {ip} on {mac}, and no DHCP server \
+                             vouches for it ({e:#}); no forward follows it"
+                        ));
+                    }
+                },
                 _ => return Ok((ip, mac)),
             }
         }
@@ -4884,6 +4894,48 @@ async fn fetch_global_peer_states() -> Option<std::collections::HashMap<String, 
             })
             .collect(),
     )
+}
+
+/// Who says which address a NIC holds on a segment, when its guest reports
+/// one (docs/reviews/containers.md F1): the lab segment's own DHCP server, or
+/// for a global segment the supervisor's, asked through `global.lease`. A
+/// segment with neither (no DHCP) has none, and the report stands, as a
+/// frame from that NIC does.
+enum LeaseAuthority {
+    Local(Arc<std::sync::Mutex<crate::net::dhcp::DhcpServer>>),
+    Global {
+        supervisor: PathBuf,
+        /// The name the supervisor knows the segment by (§21.4).
+        name: String,
+    },
+}
+
+impl LeaseAuthority {
+    fn of(net: &LabNetwork, seg: &super::network::SegmentNet) -> Option<Self> {
+        if seg.global {
+            return Some(Self::Global {
+                supervisor: net.supervisor_socket(),
+                name: seg.global_name.clone(),
+            });
+        }
+        Some(Self::Local(seg.gateway.as_ref()?.dhcp_server()?))
+    }
+
+    /// The address the NIC `mac` holds when its guest says `claimed`:
+    /// `Ok(None)` for a claim to refuse, an error when the supervisor cannot
+    /// say, which vouches for nothing either.
+    async fn vouched(
+        &self,
+        mac: crate::config::model::MacAddr,
+        claimed: std::net::Ipv4Addr,
+    ) -> Result<Option<std::net::Ipv4Addr>> {
+        match self {
+            Self::Local(server) => Ok(server.lock_recover().vouched(mac, claimed)),
+            Self::Global { supervisor, name } => {
+                super::network::global_lease(supervisor, name, mac, claimed).await
+            }
+        }
+    }
 }
 
 /// The operations a daemon has under way that its machines' states do not
@@ -10383,6 +10435,117 @@ lab "t" {
             victim_mac,
             "the engine sends victim's address to another NIC"
         );
+    }
+
+    /// On a global segment the address a forward and the NAT binding follow
+    /// is the supervisor's DHCP lease, asked through `global.lease`, and not
+    /// what the guest says (docs/reviews/containers.md F1, the global part).
+    /// `victim` and `rogue` sit on the global segment `corp`, and each is the
+    /// target of a forward on the lab's `lan`. `rogue` claims `victim`'s
+    /// lease on `corp`: its forward targets its own lease, and the engine
+    /// still sends what it originates toward `victim`'s address to `victim`.
+    #[tokio::test]
+    async fn a_global_forward_targets_the_supervisors_lease_not_the_guest_claim() {
+        use crate::supervisor::global::GlobalSegments;
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let sup_sock = dir.path().join("vmlabd.sock");
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        let globals = GlobalSegments::new_at(
+            dir.path().join("global"),
+            "test.internal".into(),
+            None,
+            None,
+            events,
+        );
+        let _supervisor = crate::supervisor::serve_for_test(&sup_sock, globals.clone()).await;
+        // The supervisor numbers `corp` from its own pool; the first /24.
+        let corp = |n: u8| std::net::Ipv4Addr::new(10, 214, 0, n);
+        let (victim_ip, rogue_ip) = (corp(10), corp(11));
+
+        let config = crate::config::load_lab_source(
+            r#"import <vmlab.wcl>
+lab "t" {
+  segment "corp" { global = true }
+  segment "lan" { subnet = "10.0.0.0/24" nat = true
+    forward { to = "victim:80" }
+    forward { to = "rogue:80" }
+  }
+  container "victim" { image = "nginx" nic { segment = "corp" } }
+  container "rogue" { image = "nginx" nic { segment = "corp" } }
+}"#,
+            "<test>",
+            dir.path(),
+        )
+        .expect("lab source");
+        let nics = |name: &str| {
+            let c = config.lab.containers.iter().find(|c| c.name == name);
+            c.expect("declared").nics.clone()
+        };
+        let claim = victim_ip.to_string();
+        let machines: Vec<Arc<dyn Machine>> = vec![
+            FakeMachine::networked("victim", &sh, &nics("victim"), VICTIM_MAC, &claim),
+            FakeMachine::networked("rogue", &sh, &nics("rogue"), ROGUE_MAC, &claim),
+        ];
+        let lab_cfg = config.lab.clone();
+        let lab = LabRuntime::with_machines(config, machines).expect("runtime");
+        let macs = HashMap::from([
+            ("victim".to_string(), vec![VICTIM_MAC]),
+            ("rogue".to_string(), vec![ROGUE_MAC]),
+        ]);
+        let engine = {
+            let mut net = lab.network.lock().await;
+            net.wire_gateways(&lab_cfg, &macs, &lab.host_cfg);
+            net.attach_globals_via(&sup_sock, "t").await;
+            assert!(
+                net.global_warnings().is_empty(),
+                "{:?}",
+                net.global_warnings()
+            );
+            let lan = &net.segments["lan"];
+            lan.services.as_ref().unwrap().nat.clone().expect("nat")
+        };
+        {
+            let dhcp = globals.dhcp_server("corp").await.expect("served here");
+            let mut dhcp = dhcp.lock_recover();
+            dhcp.grant(VICTIM_MAC, victim_ip);
+            dhcp.grant(ROGUE_MAC, rogue_ip);
+        }
+
+        let observed = lab.forward_observations(&[]).await;
+        assert_eq!(observed.leases.get("victim"), Some(&victim_ip));
+        assert_eq!(
+            observed.leases.get("rogue"),
+            Some(&rogue_ip),
+            "rogue is recorded with something other than its own lease"
+        );
+
+        lab.install_forwards(&["victim".to_string()]).await;
+        lab.install_forwards(&["rogue".to_string()]).await;
+
+        let tracked = lab.machine_forwards.lock().await;
+        assert_eq!(tracked["victim"].len(), 1);
+        assert_eq!(tracked["victim"][0].guest_ip, victim_ip);
+        assert!(
+            tracked
+                .get("rogue")
+                .into_iter()
+                .flatten()
+                .all(|f| f.guest_ip == rogue_ip),
+            "rogue's forward targets an address it does not hold: {:?}",
+            tracked.get("rogue")
+        );
+        assert_eq!(
+            engine.guest_mac(victim_ip),
+            VICTIM_MAC,
+            "the engine sends victim's address to another NIC"
+        );
+        drop(tracked);
+
+        // A supervisor that cannot be asked vouches for nothing.
+        lab.network.lock().await.supervisor = Some(dir.path().join("gone.sock"));
+        let observed = lab.forward_observations(&[]).await;
+        assert!(observed.leases.is_empty(), "{observed:?}");
     }
 
     /// A script's `seg.forward()` goes to the address the segment's DHCP
