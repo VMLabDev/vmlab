@@ -10926,7 +10926,7 @@ lab "t" {
         let tasks = crate::lifecycle::TaskGroup::new();
         lab.start_forward_watchers(&tasks).await;
         lab.machine_ready("web").await;
-        assert!(lab.machine_forwards.lock().await.is_empty());
+        assert!(lab.forward_statuses().await.is_empty());
         let mut events = lab.events.subscribe();
         dhcp.lock_recover().grant(lan_mac, lan_ip);
         assert_eq!(events.recv().await.unwrap().event, "forward.installed");
