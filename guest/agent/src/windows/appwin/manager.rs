@@ -754,7 +754,7 @@ fn stop_helper(pid: u32) -> String {
 fn read_lines(replies: File, pid: u32) {
     let mut reader = BufReader::new(replies);
     let mut line = String::new();
-    loop {
+    'read: loop {
         line.clear();
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => break,
@@ -770,9 +770,12 @@ fn read_lines(replies: File, pid: u32) {
             for session in inner.sessions.values_mut().filter(|s| s.pid == pid) {
                 if session.pending.answered(id) {
                     session.reply(&msg);
-                    break;
+                    continue 'read;
                 }
             }
+            log(&format!(
+                "PID {pid} answered a drop on window {id} without a matching pending drop"
+            ));
             continue;
         }
         if inner.running.as_ref().is_none_or(|r| r.pid != pid) {
