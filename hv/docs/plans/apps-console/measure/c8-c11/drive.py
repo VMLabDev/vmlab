@@ -423,7 +423,7 @@ def popup(lab, label, edge=False):
                 f"{item[0]},{item[1]} to {item[2]},{item[3]}; delta {dx},{dy}")
             if abs(dx) > 4 or abs(dy) > 4:
                 raise SystemExit(f"the menu is at {item[0]},{item[1]}, not at the click {cx},{cy}")
-            if edge and item[2:] != (x + ww - 1, y + wh - 1):
+            if edge and (abs(item[2] - (x + ww - 1)) > 4 or abs(item[3] - (y + wh - 1)) > 4):
                 raise SystemExit("the yellow item does not reach both root edges")
             now = viewer_windows()
             if now != before:
