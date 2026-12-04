@@ -2869,15 +2869,21 @@ impl LabRuntime {
     /// Whether any forward — a segment `forward {}` or a container
     /// `port {}` — targets `machine`.
     fn has_forwards(&self, machine: &str) -> bool {
-        let plan = forward_plan::plan(
+        !self
+            .forward_plan_without_leases(&[machine.to_string()])
+            .skipped
+            .is_empty()
+    }
+
+    fn forward_plan_without_leases(&self, scope: &[String]) -> ForwardPlan {
+        forward_plan::plan(
             &forward_plan::ForwardInputs {
                 lab: &self.config().lab,
                 observed: &forward_plan::Observed::default(),
                 isolated: self.isolation.is_some(),
             },
-            &[machine.to_string()],
-        );
-        !plan.skipped.is_empty()
+            scope,
+        )
     }
 
     /// Wire up every forward `scope` requires — segment `forward {}` blocks
@@ -4825,13 +4831,20 @@ impl crate::labd::machine::LabServices for LabRuntime {
     async fn machine_ready(&self, machine: &str) {
         let scope = [machine.to_string()];
         // Readiness is the agent's handshake, which a guest can give before
-        // its DHCP client has a lease. A machine with forwards waits a while
-        // for one rather than having every forward skipped for want of it.
-        if self.has_forwards(machine) {
+        // its DHCP client has a lease. Give the NIC on each forward's
+        // segment a chance to acquire its lease within one shared budget.
+        let targets = self.forward_plan_without_leases(&scope).missing_leases;
+        if !targets.is_empty() {
             let deadline = tokio::time::Instant::now() + LEASE_WAIT;
-            while !self.forward_observations(&scope).await.has_lease(machine)
-                && tokio::time::Instant::now() < deadline
-            {
+            loop {
+                let observed = self.forward_observations(&scope).await;
+                if targets
+                    .iter()
+                    .all(|target| observed.leases.contains_key(target))
+                    || tokio::time::Instant::now() >= deadline
+                {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
@@ -5126,6 +5139,7 @@ mod tests {
         nics: Vec<crate::config::model::Nic>,
         macs: Vec<crate::config::model::MacAddr>,
         claims: Vec<Option<String>>,
+        on_guest_ips: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
         smb_gateway: Mutex<Option<std::net::Ipv4Addr>>,
         /// A share "data" that takes this long to mount once the machine is
         /// ready, under the same wait for readiness a VM's mount task makes.
@@ -5324,6 +5338,7 @@ mod tests {
                 nics: Vec::new(),
                 macs: Vec::new(),
                 claims: Vec::new(),
+                on_guest_ips: std::sync::OnceLock::new(),
                 smb_gateway: Mutex::new(None),
                 mount: None,
                 failing_mount: None,
@@ -5509,6 +5524,9 @@ mod tests {
         /// What the guest says its NICs carry. A double off the network
         /// answers as a machine with no agent does.
         async fn guest_ips(&self) -> Result<Vec<Option<String>>> {
+            if let Some(on_guest_ips) = self.on_guest_ips.get() {
+                on_guest_ips();
+            }
             if !self.claims.is_empty() {
                 return Ok(self.claims.clone());
             }
@@ -10603,17 +10621,17 @@ lab "t" {
         .expect("lab source");
         let nics = config.lab.containers[0].nics.clone();
         let (corp_claim, lan_claim) = (corp_ip.to_string(), lan_ip.to_string());
-        let machines: Vec<Arc<dyn Machine>> = vec![FakeMachine::multi_networked(
+        let machine = FakeMachine::multi_networked(
             "web",
             &sh,
             &nics,
             &[corp_mac, lan_mac],
             &[&corp_claim, &lan_claim],
-        )];
+        );
         let lab_cfg = config.lab.clone();
-        let lab = LabRuntime::with_machines(config, machines).expect("runtime");
+        let lab = LabRuntime::with_machines(config, vec![machine.clone()]).expect("runtime");
         let macs = HashMap::from([("web".to_string(), vec![corp_mac, lan_mac])]);
-        let engine = {
+        let (dhcp, engine) = {
             let mut net = lab.network.lock().await;
             net.wire_gateways(&lab_cfg, &macs, &lab.host_cfg);
             net.attach_globals_via(&sup_sock, "t").await;
@@ -10624,8 +10642,7 @@ lab "t" {
             );
             let lan = &net.segments["lan"];
             let dhcp = lan.gateway.as_ref().unwrap().dhcp_server().unwrap();
-            dhcp.lock_recover().grant(lan_mac, lan_ip);
-            lan.services.as_ref().unwrap().nat.clone().expect("nat")
+            (dhcp, lan.services.as_ref().unwrap().nat.clone().expect("nat"))
         };
         globals
             .dhcp_server("corp")
@@ -10633,6 +10650,38 @@ lab "t" {
             .expect("served here")
             .lock_recover()
             .grant(corp_mac, corp_ip);
+
+        let observed = lab.forward_observations(&[]).await;
+        assert_eq!(observed.lease("web", "corp"), Some(corp_ip));
+        assert_eq!(observed.lease("web", "lan"), None);
+
+        // Let the ready path see the global lease alone on its first two
+        // observations. The old path waited once and then tried to install.
+        let observations = AtomicU32::new(0);
+        assert!(
+            machine
+                .on_guest_ips
+                .set(Box::new(move || {
+                    if observations.fetch_add(1, Ordering::Relaxed) == 2 {
+                        dhcp.lock_recover().grant(lan_mac, lan_ip);
+                    }
+                }))
+                .is_ok()
+        );
+        tokio::time::pause();
+        lab.machine_ready("web").await;
+        tokio::time::resume();
+
+        // The lab daemon serves NAT on lan. Its listener uses the lan lease
+        // and primes the engine with the lan NIC's hardware address.
+        let tracked = lab.machine_forwards.lock().await;
+        let installed: Vec<_> = tracked["web"]
+            .iter()
+            .map(|f| (f.key.segment.as_str(), f.guest_ip))
+            .collect();
+        assert_eq!(installed, vec![("lan", lan_ip)]);
+        assert_eq!(engine.guest_mac(lan_ip), lan_mac);
+        drop(tracked);
 
         let observed = lab.forward_observations(&[]).await;
         assert_eq!(observed.lease("web", "lan"), Some(lan_ip));
@@ -10665,18 +10714,6 @@ lab "t" {
             "the corp forward went to another NIC"
         );
         assert_eq!(on("corp").prime_mac, Some(corp_mac));
-
-        // Installed, the lan forward targets the lan lease, and the lan
-        // engine frames that address to the lan NIC. The lab daemon serves
-        // no NAT on `corp`, so its forward is announced and not installed.
-        lab.install_forwards(&["web".to_string()]).await;
-        let tracked = lab.machine_forwards.lock().await;
-        let installed: Vec<_> = tracked["web"]
-            .iter()
-            .map(|f| (f.key.segment.as_str(), f.guest_ip))
-            .collect();
-        assert_eq!(installed, vec![("lan", lan_ip)]);
-        assert_eq!(engine.guest_mac(lan_ip), lan_mac);
     }
 
     /// A script's `seg.forward()` goes to the address the segment's DHCP
