@@ -98,6 +98,45 @@ pub(crate) fn check_read(offset: u64, len: usize, size: u64) -> Result<()> {
     }
 }
 
+/// A sync of an image file that a flush in steps hands its caller: the
+/// caller runs it off the thread that owns the image, where it may take as
+/// long as the host's storage takes (card #1625).
+pub struct SyncJob(Box<dyn FnOnce() -> std::io::Result<()> + Send>);
+
+impl SyncJob {
+    /// Make every write to `file` durable, with what reads it back: its
+    /// data and its length (`fdatasync`, as QEMU syncs an image). `file` is
+    /// a second handle on the image's file: a sync covers the file,
+    /// whichever handle wrote.
+    pub fn file(file: File) -> Self {
+        Self(Box::new(move || file.sync_data()))
+    }
+
+    /// A job that runs `sync`, for a test disk that holds its sync.
+    pub fn new(sync: impl FnOnce() -> std::io::Result<()> + Send + 'static) -> Self {
+        Self(Box::new(sync))
+    }
+
+    pub fn run(self) -> std::io::Result<()> {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for SyncJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SyncJob")
+    }
+}
+
+/// What a flush in steps needs next ([`DiskImage::flush_start`]).
+#[derive(Debug)]
+pub enum FlushStep {
+    /// Run this sync, then call [`DiskImage::flush_continue`].
+    Sync(SyncJob),
+    /// The flush is complete: every write before `flush_start` is durable.
+    Done,
+}
+
 /// One open disk image. Offsets are guest-visible byte offsets.
 pub trait DiskImage: Send {
     /// Guest-visible size in bytes.
@@ -125,6 +164,23 @@ pub trait DiskImage: Send {
     }
     fn write_at(&mut self, offset: u64, buf: &[u8]) -> Result<()>;
     fn flush(&mut self) -> Result<()>;
+    /// Start a flush that the caller completes in steps: what [`flush`]
+    /// does, with each sync of the image file handed to the caller as a
+    /// [`FlushStep::Sync`], which it may run without the image. Between the
+    /// steps the image serves reads, and nothing else changes it: no write,
+    /// discard, flush or snapshot until [`FlushStep::Done`]. A read may
+    /// write metadata that a cache evicts, and the steps make that durable
+    /// too. A start abandons a flush in steps that did not finish. An error
+    /// ends the flush. The default is the whole [`flush`] at once.
+    ///
+    /// [`flush`]: DiskImage::flush
+    fn flush_start(&mut self) -> Result<FlushStep> {
+        self.flush().map(|()| FlushStep::Done)
+    }
+    /// The step after a [`FlushStep::Sync`] that ran without an error.
+    fn flush_continue(&mut self) -> Result<FlushStep> {
+        Ok(FlushStep::Done)
+    }
     /// Hint that a range is unused. Implementations may ignore it.
     fn discard(&mut self, offset: u64, len: u64) -> Result<()>;
 
