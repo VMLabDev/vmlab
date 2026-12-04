@@ -4689,3 +4689,115 @@ exceptions agreed, the same with `VMLAB_HV_JIT=1`. Logs on helios under
   (`set_running(1, false)`), and the main thread asserts on that mail
   after the join: a wrong mail now fails the test and does not hang it.
   The core is unchanged.
+
+## Card #1607 (2026-12-04): `WFE` waits for an event
+
+- **The finding.** `WFE` completed at once (review of card #1604, N2):
+  the lifter took it as a NOP at EL1 and EL2, and the loop let it go on
+  where it trapped to the loop. So a vCPU that waits with `WFE` spun in
+  its run loop, and each `TLBI ... IS` of another vCPU waited for it to
+  take its mail. On the Fedora Asahi boot of #1598, pinned to 4 host CPUs,
+  the seven secondary vCPUs spun in m1n1's polling loop, and the first 369
+  broadcasts of vCPU 0 waited 744.7 ms (353 of them waited). `SEV` and
+  `SEVL` were NOPs.
+- **The change.**
+  - Each CPU has the event register: `Side::event` for what the CPU sets
+    itself, and `Shootdown`'s mailbox for `SEV` of another CPU, which
+    also calls the wake that the machine gave the mailbox
+    (`Shootdown::set_wake`). `SEVL` sets the CPU's own, `SEV` its own and
+    every other CPU's (`Trap::Sev`).
+  - `WFE` that no trap takes (HCR_EL2.TWE and SCTLR nTWE are as before)
+    clears the register and goes on when an event is pending, or a line is
+    high (as for `WFI`). Else the run ends with `Stop::WaitEvent`, the PC
+    after the instruction. The run loop is left, so the CPU counts as not
+    running for a TLBI broadcast and for code mail, as in `WFI`.
+  - `Cpu::take_event` is the wake test: the register, `SEV` of another CPU,
+    the exclusive mark gone (a stamped write moved its granules, or the
+    RAM no longer holds the value of the load; the mark then ends, so the
+    next `WFE` waits), and the event stream of the generic timer since the
+    register was last cleared: CNTKCTL_EL1 on the virtual counter and, on
+    a model with EL2, CNTHCTL_EL2 on the physical counter (EVNTEN, EVNTDIR,
+    EVNTI; `timer::stream_next`). ECV's EVNTIS is not modelled: no model
+    has ECV.
+  - The vCPU (`EmulatedVcpu::wait_event`) waits outside the run loop until
+    a line, a kick (pause, stop, snapshot, debug port), `SEV`, the mark,
+    or the stream. With an exclusive mark it first looks at the mark for
+    50 us, then sleeps from 20 us doubling to 1 ms between looks. An
+    exclusive store or an LSE atomic of another vCPU wakes it at once
+    (`Shootdown::nudge`); a plain store (`STLR`, the unlock of a Linux
+    spinlock) is seen by the look. A restore or a reset of the state sets
+    the register, so a waiting `WFE` wakes once and loses no event.
+  - The lockstep examples take `Stop::WaitEvent` as a completed `WFE`,
+    which is what QEMU does.
+- **The tests.** `tests/wfe.rs`, in the interpreter and in compiled code
+  where it runs code: `WFE` waits with the register clear; `SEVL` and one
+  `WFE`; `SEV` of another CPU sets the register and calls the wake, once;
+  a high line; the event stream at its transitions; another CPU's plain
+  store ends the mark of a `LDAXR`/`WFE` waiter, which takes one event and
+  leaves its loop; the same on two threads, where only the wake of the
+  other CPU's exclusive store ends the waiter's sleep; and a `TLBI
+  VMALLE1IS` that finds no CPU to wait for (count 1, waited 0) while the
+  other waits in `WFE`. `timer::tests::the_event_stream_sends_at_each_transition_of_its_bit`,
+  `shootdown::tests::an_event_reaches_every_other_cpu_once_and_wakes_its_wait`,
+  and in vmlab-hv-vmm
+  `vcpu::emulated_tests::a_vcpu_in_wfe_sleeps_until_a_kick_an_event_or_a_store_of_another_vcpu`:
+  a kick, `SEV` of another vCPU and its plain store each end the sleep of
+  the vCPU loop.
+- **Fedora Asahi, 8 vCPUs pinned to host CPUs 24-27** (#1598), release
+  builds, before on b7dc46af0 (`next`), after on 6c5221dc (the wait
+  without the spin) and 8053bf92 (with it). The time from the start of
+  the test process, the serial log polled every 50 ms; the TLBI rows are
+  from the vCPUs' `broadcasts` log lines, which come every 10^9
+  instructions of a vCPU. Host load average 11 to 19.
+
+  | | before | after |
+  |---|---|---|
+  | disk of #1604 (U-Boot watchdog off): GRUB to the first line of Linux | 32.6 s | 12.7 s (6c5221dc) |
+  | same: agent ready | 184.2 s | 152.9 s (6c5221dc) |
+  | gate disk (watchdog armed): GRUB to the first line of Linux | reset by the watchdog first | 12.4 s (8053bf92) |
+  | same: agent ready | none: m1n1 started twice in 134 s | 120.4 s (8053bf92) |
+  | vCPU 0, the first 369 TLBI broadcasts | 353 waited, 744.7 ms | 0 waited, 7 us |
+  | vCPU 0, up to `ftrace_init` (about 145,000) | 9,135 waited, 6.14 s | 0 waited, 3.2 ms (6c5221dc) |
+  | log lines of the secondary vCPUs (10^9 instructions each) to agent ready | 564 | 80 (6c5221dc), 75 (8053bf92) |
+  | all vCPUs to agent ready: TLBI broadcasts, waited, time | 224,942, 71,370, 78.4 s | 224,603, 62,698, 75.2 s (6c5221dc) |
+
+  The stall of #1604 is gone: the secondaries sleep in m1n1, and the
+  boot reaches Linux in 12 s from GRUB, under U-Boot's 60 s watchdog. The
+  broadcasts that still wait come once Linux runs its eight vCPUs on four
+  host CPUs: a vCPU that runs and is not on a host CPU takes its mail late.
+  That is the oversubscription of the pin, not `WFE`.
+- **Debian 13 on `virt`, 4 vCPUs, the bench pin of #1205**
+  (`python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 4
+  --repeats 3 --guest debian-13 --suite boot --hv-bin <build>`, firmware
+  `/usr/share/AAVMF`), the same release builds, sets taken one after the
+  other between 14:16 and 14:41, host load average 9 to 19 with an e2e run
+  of another user on the host. `boot_to_agent_ready` in seconds:
+
+  | Build | Set | Repeats | Median |
+  |---|---|---|---|
+  | before, b7dc46af0 | 1 | 28.81, 30.08, 26.02 | 28.81 |
+  | before | 2 | 108.35, 26.65, 24.21 | 26.65 |
+  | before | 3 | BEFORE3 | BEFORE3MED |
+  | after without the spin, 6c5221dc | 1 | 26.56, 87.30, 40.89 | 40.89 |
+  | after, 8053bf92 | 1 | 29.21, 24.57, 32.21 | 29.21 |
+  | after, 8053bf92 | 2 | 26.15, 28.40, 28.28 | 28.28 |
+
+  Repeats of 40 to 108 s come with both builds (before set 2 and 3, the
+  build without the spin): the host, not the change. Over the repeats
+  under 35 s, before and after are the same within their spread. The
+  build without the spin lost 12 s and 22 s of the r2 boot in systemd's
+  start with more instructions on vCPU 0; the vCPU log of 8053bf92 shows
+  why the spin is there: in one boot each vCPU waits 2,000 to 12,000
+  times in `WFE`, every wait with an exclusive mark, and 97 to 99 % of the
+  waits end within the 50 us spin, a few tens of ms per vCPU in all.
+  Without the spin each such wait slept at least 20 us and saw a plain
+  unlock only at its next look.
+- **What this card does not do.** The broadcasts that wait for a vCPU
+  that runs but is off its host CPU (the eight vCPUs on four host CPUs
+  above) still wait. Asahi's `noautostart` guard of #1604 stays.
+- **Sources.** General knowledge of the event register, `SEV`, `SEVL`,
+  the wake-up events of `WFE`, the global monitor's event, and the layout
+  of CNTKCTL_EL1 and CNTHCTL_EL2. No file of S2 to S5, no QEMU source
+  (X1), no Arm ASL, XML or pseudocode (X2), no Unicorn (X3).
+
+The logs and the scripts are on helios under `/home/vmlab/src/stc/b1607/`.

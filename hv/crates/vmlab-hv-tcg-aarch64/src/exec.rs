@@ -5942,8 +5942,6 @@ impl<M: Memory> Cpu<M> {
             .unwrap_or_default()
     }
 
-    /// End the exclusive reservation of the CPU, as `CLREX` and an exception
-    /// return do.
     /// Take the event of `WFE` when one is pending, and clear the event
     /// register (card #1607): `SEV` or `SEVL` of this CPU, `SEV` of
     /// another, the exclusive mark of this CPU gone, which the store of
@@ -6038,6 +6036,8 @@ impl<M: Memory> Cpu<M> {
         }
     }
 
+    /// End the exclusive reservation of the CPU, as `CLREX` and an exception
+    /// return do.
     pub fn clear_exclusive(&mut self) {
         self.side.exclusive = None;
     }
