@@ -62,7 +62,7 @@ use crate::appwin::region::{
     Writer,
 };
 use crate::appwin::tracker::{Change, Seen, Tracker};
-use crate::appwin::{CAPTURE_RETRY_FOR, CaptureRetry, capture_retry};
+use crate::appwin::{CaptureRetry, capture_retry};
 use crate::windows::port::wide;
 
 /// The oldest build the helper serves: Windows Server 2022 is 20348, and
@@ -687,15 +687,19 @@ impl Helper {
                         self.writer.free(window);
                         let message = match e {
                             StartError::WindowNotCapturable(message) => {
-                                match capture_retry(previous_retry, Instant::now()) {
+                                let now = Instant::now();
+                                match capture_retry(previous_retry, now) {
                                     Some(retry) => {
                                         self.pending_capture.insert(hwnd, retry);
                                         return Ok(());
                                     }
-                                    None => format!(
-                                        "the window stayed uncapturable for {} s after it was shown ({message})",
-                                        CAPTURE_RETRY_FOR.as_secs()
-                                    ),
+                                    None => {
+                                        let first = previous_retry.expect("retry expired").first;
+                                        let seconds = now.duration_since(first).as_secs();
+                                        format!(
+                                            "the window stayed uncapturable for {seconds} s after the first refusal ({message})"
+                                        )
+                                    }
                                 }
                             }
                             StartError::Other(message) => message,
