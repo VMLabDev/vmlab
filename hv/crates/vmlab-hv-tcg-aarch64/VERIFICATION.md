@@ -4894,8 +4894,8 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1607/`.
   | after, 243ea357 | 1 | 69.36, 37.39, 48.45, 117.18, 36.31, 40.22, 37.90, 36.17, 33.01, 33.99 | 1 (`systemd-journal-flush`, 90 s) |
   | after, 243ea357 | 4 | 30.19, 61.17, 136.40, 26.20, 28.91, 53.70, 36.44, 29.59, 29.01, 26.58 | 1 (`systemd-journal-flush`, 90 s) |
 
-  The median falls from 51.0 s to 37.6 s at 1 vCPU and from 33.2 s to
-  29.3 s at 4 vCPUs. In the boots after the change, the probe build saw
+  The median falls from 51.9 s to 37.6 s at 1 vCPU and from 33.2 s to
+  29.9 s at 4 vCPUs. In boots of a probe build of the change, the probe saw
   no request on the queue thread wait longer than 236 ms (a write), and
   the vCPUs no longer sit idle behind a flush while the guest has reads to
   do. The crng is ready at 13 to 20 s in every boot without a stall. The
