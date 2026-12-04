@@ -2550,10 +2550,7 @@ mod tests {
         assert_eq!(h.used(), [HeldFlush::READ_HEAD, HeldFlush::READ_AFTER_HEAD]);
         assert_eq!((h.status(0), h.status(2)), (0xff, 0xff));
         assert_eq!(&h.content.lock()[512..1024], &sector_content(1)[..]);
-        assert_eq!(
-            *h.log.lock(),
-            ["flush start", "read", "read", "flush step"]
-        );
+        assert_eq!(*h.log.lock(), ["flush start", "read", "read", "flush step"]);
 
         h.release.send(Ok(())).unwrap();
         h.f.block.queue_notify(h.wakes.recv().unwrap());
@@ -2569,7 +2566,14 @@ mod tests {
         assert_eq!((h.status(0), h.status(2)), (S_OK, S_OK));
         assert_eq!(
             *h.log.lock(),
-            ["flush start", "read", "read", "flush step", "flush end", "write"]
+            [
+                "flush start",
+                "read",
+                "read",
+                "flush step",
+                "flush end",
+                "write"
+            ]
         );
     }
 
@@ -2583,7 +2587,10 @@ mod tests {
             HeldFlush::FLUSH_HEAD,
             HeldFlush::READ_AFTER_HEAD,
         ]);
-        assert_eq!(h.used(), [HeldFlush::WRITE_HEAD, HeldFlush::READ_AFTER_HEAD]);
+        assert_eq!(
+            h.used(),
+            [HeldFlush::WRITE_HEAD, HeldFlush::READ_AFTER_HEAD]
+        );
         assert_eq!((h.status(2), h.status(3), h.status(0)), (S_OK, S_OK, 0xff));
         let mut sector1 = vec![0; 512];
         h.f.mem
@@ -2618,7 +2625,14 @@ mod tests {
         assert_eq!((h.status(0), h.status(2)), (S_OK, S_OK));
         assert_eq!(
             *h.log.lock(),
-            ["flush start", "read", "read", "flush step", "flush end", "write"]
+            [
+                "flush start",
+                "read",
+                "read",
+                "flush step",
+                "flush end",
+                "write"
+            ]
         );
     }
 
