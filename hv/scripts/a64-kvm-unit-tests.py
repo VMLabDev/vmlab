@@ -25,7 +25,8 @@ DESIGN.md V12): QEMU's `gic-version=3,its=off` and a machine description
 with `"gic": "v3-noits"`, and the tests are the `gicv3` variants of `gic`,
 the timer and PSCI. With `--its` both sides have a GICv3 with its ITS
 (DESIGN.md V7, V12): QEMU's `gic-version=3` and `"gic": "v3"`, and the
-tests are those of `--gicv3` and the `its` tests that need no migration.
+tests are those of `--gicv3` and the `its` tests. The migration cases run
+on vmlab-hv alone and must pass after restoring into a fresh process.
 `--max-smp` is the most CPUs of a test (4 by default).
 
 The build needs `aarch64-linux-gnu-gcc`, or clang with ld.lld and the LLVM
@@ -42,6 +43,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -57,8 +59,10 @@ ENVIRONMENT = "ERRATA_6c7a5dce22b3=y\n"
 SELECTED = re.compile(r"^(selftest-.*|gicv2-.*|timer|psci)$")
 # The tests of V12 on a GICv3 without an ITS.
 SELECTED_GICV3 = re.compile(r"^(gicv3-.*|timer|psci)$")
-# The tests of V12 on a GICv3 with its ITS. The other `its` tests migrate.
-SELECTED_ITS = re.compile(r"^(gicv3-.*|timer|psci|its-introspection|its-trigger)$")
+# The tests of V12 on a GICv3 with its ITS.
+SELECTED_ITS = re.compile(r"^(gicv3-.*|timer|psci|its-.*)$")
+ITS_MIGRATION = {"its-migration", "its-pending-migration", "its-migrate-unmapped-collection"}
+MIGRATION_PROMPT = b"Now migrate the VM, then press a key to continue..."
 MAX_SMP = 4
 RESULT = re.compile(r"^(PASS|FAIL|SKIP|XFAIL|XPASS|SUMMARY|EXIT: STATUS)\b")
 # The tools of the GNU cross toolchain, and what LLVM calls them.
@@ -151,6 +155,7 @@ def build(work: Path, revision: str) -> tuple[Path, str]:
 class Test:
     def __init__(self, name: str, section: configparser.SectionProxy):
         self.name = name
+        self.migrate = name in ITS_MIGRATION
         self.file = section["file"]
         smp = section.get("smp", "1").replace("$MAX_SMP", str(MAX_SMP))
         # `$(($MAX_SMP>4?4:$MAX_SMP))` and its kin: the largest count here.
@@ -277,11 +282,23 @@ def on_vmlab_hv(
         },
         "disks": [], "nics": [], "ports": [], "serial_log": str(serial),
     }  # fmt: skip
-    if gic_version_3(test, gicv3 or its):
+    if test.migrate:
+        disk = scratch / "state.qcow2"
+        run(["qemu-img", "create", "-q", "-f", "qcow2", str(disk), "16M"])
+        description["disks"] = [
+            {"id": "state", "path": str(disk), "format": "qcow2", "vmstate": True},
+        ]
+        description["ports"] = [
+            {"transport": "com1", "name": "console", "socket": str(scratch / "uart.sock")},
+        ]
+        description["gic"] = "v3"
+    elif gic_version_3(test, gicv3 or its):
         description["gic"] = "v3" if its else "v3-noits"
     machine = scratch / "machine.json"
     machine.write_text(json.dumps(description))
     argv = [str(binary), "--machine", str(machine), "--control", str(scratch / "c.sock")]
+    if test.migrate:
+        return migrate_vmlab_hv(argv, scratch, timeout)
     process = subprocess.Popen(
         argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
     )
@@ -304,6 +321,79 @@ def on_vmlab_hv(
         output += f"\nEXIT: STATUS=vmlab-hv exit {process.returncode}\n"
         print(f"  vmlab-hv said: {tail}")
     return output
+
+
+def connect(path: Path, process: subprocess.Popen, deadline: float) -> socket.socket:
+    with socket.socket(socket.AF_UNIX) as connection:
+        while process.poll() is None and time.monotonic() < deadline:
+            connection.settimeout(max(0.001, deadline - time.monotonic()))
+            try:
+                connection.connect(str(path))
+            except (FileNotFoundError, ConnectionRefusedError):
+                time.sleep(0.02)
+            else:
+                connected = connection.dup()
+                connected.settimeout(connection.gettimeout())
+                return connected
+    raise RuntimeError(f"vmlab-hv did not serve {path.name}")
+
+
+def control_call(stream, command: str, **fields):
+    request = {"type": "request", "id": 1, "command": {"command": command, **fields}}
+    stream.write(json.dumps(request).encode() + b"\n")
+    while True:
+        reply = json.loads(stream.readline())
+        if reply.get("type") == "reply" and reply.get("id") == 1:
+            if reply.get("outcome") != "ok":
+                raise RuntimeError(f"{command}: {reply}")
+            return
+
+
+def migrate_vmlab_hv(argv: list[str], scratch: Path, timeout: int) -> str:
+    """At the guest prompt, close the source before opening the same disk in a new VMM."""
+    serial = scratch / "serial.log"
+    deadline = time.monotonic() + timeout
+    try:
+        for restoring in (False, True):
+            phase = "restore" if restoring else "source"
+            with (scratch / f"{phase}.log").open("wb") as log, subprocess.Popen(
+                [*argv, "--paused"], stdin=subprocess.DEVNULL, stdout=log, stderr=log
+            ) as process:
+                try:
+                    with connect(scratch / "c.sock", process, deadline) as control, \
+                        control.makefile("rwb", buffering=0) as stream:
+                        stream.write(b'{"type":"hello","proto_version":1}\n')
+                        if json.loads(stream.readline()).get("type") != "hello":
+                            raise RuntimeError("vmlab-hv control handshake failed")
+                        if restoring:
+                            control_call(stream, "snapshot_load", name="migration")
+                            with connect(scratch / "uart.sock", process, deadline) as uart:
+                                uart.sendall(b"\n")
+                                control_call(stream, "resume")
+                                status = process.wait(timeout=max(0, deadline - time.monotonic()))
+                        else:
+                            control_call(stream, "resume")
+                            while process.poll() is None and time.monotonic() < deadline:
+                                if serial.is_file() and MIGRATION_PROMPT in serial.read_bytes():
+                                    break
+                                time.sleep(0.02)
+                            else:
+                                raise RuntimeError("guest did not request migration")
+                            control_call(stream, "pause")
+                            control_call(stream, "snapshot_save", name="migration")
+                            control_call(stream, "quit")
+                            status = process.wait(timeout=max(0, deadline - time.monotonic()))
+                        if status:
+                            raise RuntimeError(f"{phase} vmlab-hv exited {status}")
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        print(f"  migration failed: {error}")
+        print((scratch / f"{phase}.log").read_text(errors="replace")[-2000:])
+        output = serial.read_bytes().decode("latin1") if serial.is_file() else ""
+        return output + "\nEXIT: STATUS=migration failed\n"
+    return serial.read_bytes().decode("latin1")
 
 
 def main() -> int:
@@ -329,10 +419,34 @@ def main() -> int:
         raise SystemExit("no test selected")
     environment = work / "environment"
     environment.write_text(ENVIRONMENT)
+    migration_environment = work / "migration-environment"
+    # The upstream test skips the unmapped collection case unless the fix
+    # is advertised. Assert that behavior in the emulator.
+    migration_environment.write_text(ENVIRONMENT + "ERRATA_8c58be34494b=y\n")
     different = 0
     passes_more = 0
+    migrations = 0
+    migration_failures = 0
     for test in selected:
         timeout = max(arguments.timeout, test.timeout)
+        if test.migrate:
+            output = on_vmlab_hv(
+                arguments.vmlab_hv, source, test, timeout, work / test.name,
+                migration_environment, arguments.gicv3, arguments.its,
+            )
+            lines = results(output)
+            passed = (
+                output.count(MIGRATION_PROMPT.decode()) == 1
+                and "Migration complete" in output
+                and any(line.startswith("PASS:") for line in lines)
+                and not any(line.startswith(("FAIL:", "SKIP:", "XFAIL:", "XPASS:")) for line in lines)
+                and lines[-1] == "EXIT: STATUS=1"
+            )
+            migrations += 1
+            migration_failures += not passed
+            print(f"{'PASS' if passed else 'FAIL'}: {test.name} (smp {test.smp}, vmlab-hv migration)")
+            print(output.rstrip())
+            continue
         started = time.time()
         qemu = results(
             on_qemu(
@@ -371,11 +485,15 @@ def main() -> int:
                 print(f"    vmlab-hv only: {line}")
             if not ours:
                 print("    vmlab-hv wrote: " + ours_output[-400:].replace("\n", " | "))
-    print(
-        f"{len(selected)} tests: {len(selected) - different - passes_more} give the same results "
-        f"as on QEMU, {passes_more} pass subtests that fail on QEMU, {different} differ otherwise"
-    )
-    return 1 if different else 0
+    compared = len(selected) - migrations
+    if compared:
+        print(
+            f"{compared} tests: {compared - different - passes_more} give the same results "
+            f"as on QEMU, {passes_more} pass subtests that fail on QEMU, {different} differ otherwise"
+        )
+    if migrations:
+        print(f"{migrations} migration tests: {migrations - migration_failures} passed, {migration_failures} failed")
+    return 1 if different or migration_failures else 0
 
 
 if __name__ == "__main__":
