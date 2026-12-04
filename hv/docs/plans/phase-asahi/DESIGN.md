@@ -977,6 +977,15 @@ vmlab-hv now has as `com2`, and runs `vmlab exec`. The image names the
 agent's port through m1n1's variable `chosen.vmlab,agent-uart` (its
 finding F3), and the agent now announces itself on `ttySAC` (F1).
 
+Z21 is built (card #1484): its proof is in `Z21-REPORT.md`. N24 holds
+under `apple-m1`: the Apple PCIe host with its port registers, its
+message interrupts and a DART per port, and a `bcm57762` NIC as the
+BCM57762 behind port 2. Linux 6.18's `pcie-apple` brings port 2's link up
+and tg3 binds the function with MSI, gets a lease from the test's DHCP
+server and moves 100 MiB each way with the same SHA-256 on both ends. The
+function's message block keeps its mode over a core reset, which the
+driver relies on (its finding F1).
+
 The lead files the cards. This document creates none.
 
 ## G3 in detail: the display coprocessor (Z19)
