@@ -13,6 +13,7 @@ The template is copied from `VMLAB_E2E_LEGACY_STORE`, as the legacy guests
 are. Without it both features fail on vmlab-hv, naming what is missing.
 """
 
+import base64
 import os
 import pathlib
 import signal
@@ -21,6 +22,9 @@ import subprocess
 from harness import ScenarioFailed
 
 LAB = "apps-windows"
+# The lab's name in `labs/apps-windows/vmlab.wcl`: its daemon logs to
+# `labd-<name>.log` in vmlab's state directory.
+LAB_NAME = "e2e-apps-windows"
 M = "win"
 TEMPLATE = "x86_64/windows-11/26100.1742.11"
 DISPLAY = ":98"
@@ -326,14 +330,55 @@ def console_p2(h, lab) -> bool:
         end_app(h, app)
 
 
+# What the guest says about its agent after a failure: when the agent process
+# started (a start after the feature began is a restart), and what the Service
+# Control Manager and the Application log recorded about it (a crash, a
+# restart, an exit code) in the last half hour.
+AGENT_EVENTS = r"""
+Get-Process vmlab-agent -ErrorAction SilentlyContinue | Format-Table -AutoSize Id, SessionId, StartTime, CPU, WorkingSet64
+$since = (Get-Date).AddMinutes(-30)
+foreach ($log in 'System', 'Application') {
+    Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $since } -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -match 'vmlab' -or $_.ProviderName -match 'Application Error|Windows Error Reporting' } |
+        Format-List TimeCreated, ProviderName, Id, Message
+}
+"""
+
+
+def powershell(script: str) -> list[str]:
+    """`script` as a powershell.exe argv that needs no quoting."""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+
+
 def evidence(h, lab) -> None:
     """The guest's side of a failed feature, into the run's log while the
-    lab still exists: the agent's log of the capture helper and the agent
+    lab still exists: the agent's log of the capture helper, the agent
     processes that run (a helper the agent ended and that is still there is
-    stuck in the kernel)."""
+    stuck in the kernel), whether the agent restarted, and the host's logs of
+    the lab daemon and the machine. A failure often follows a guest whose
+    agent stopped answering, so the guest's side waits for it to answer
+    again first."""
     h.log.write(f"\n[{h.scenario}] evidence from the guest (the run logs each output)\n")
+    labd_log = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")) \
+        / "vmlab" / f"labd-{LAB_NAME}.log"
+    try:
+        lines = labd_log.read_text(errors="replace").splitlines()
+    except OSError as error:
+        lines = [f"cannot read {labd_log}: {error}"]
+    agent_lines = [line for line in lines if "agent" in line][-60:]
+    h.log.write(f"[{h.scenario}] the lab daemon's last agent lines ({labd_log}):\n" + "\n".join(agent_lines) + "\n")
+    h.vmlab("logs", M, "-n", "60", cwd=lab, check=False, timeout=60)
+    try:
+        h.wait_until(lambda: h.vmlab("exec", "--user", "SYSTEM", M, "--", "cmd.exe", "/c", "ver",
+                                     cwd=lab, check=False, timeout=60).code == 0,
+                     timeout=240, interval=10, what="the agent to answer again")
+    except ScenarioFailed as error:
+        h.log.write(f"[{h.scenario}] {error}\n")
+        return
     for argv in (["cmd.exe", "/c", "type", HELPER_LOG],
-                 ["tasklist", "/v", "/fo", "csv", "/fi", "IMAGENAME eq vmlab-agent.exe"]):
+                 ["tasklist", "/v", "/fo", "csv", "/fi", "IMAGENAME eq vmlab-agent.exe"],
+                 powershell(AGENT_EVENTS)):
         h.vmlab("exec", "--user", "SYSTEM", M, "--", *argv, cwd=lab, check=False, timeout=120)
 
 
