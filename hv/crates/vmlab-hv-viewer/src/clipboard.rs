@@ -4,8 +4,7 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
-use std::thread::JoinHandle;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 pub trait HostClipboard {
@@ -241,57 +240,48 @@ fn temporary(error: &anyhow::Error) -> bool {
 }
 
 pub struct Worker {
-    sender: Option<Sender<bool>>,
-    thread: Option<JoinHandle<()>>,
+    sender: Sender<bool>,
 }
 
 impl Worker {
     pub fn start(mut lab: LabClipboard) -> io::Result<Self> {
-        let (sender, receiver) = mpsc::channel();
-        let thread = std::thread::Builder::new()
-            .name("viewer-clipboard".into())
-            .spawn(move || {
-                let mut host = match arboard::Clipboard::new() {
-                    Ok(host) => host,
-                    Err(error) => {
-                        eprintln!("host clipboard unavailable: {error}");
-                        return;
-                    }
-                };
-                let mut bridge = Bridge::default();
-                loop {
-                    match receiver.recv_timeout(Duration::from_millis(100)) {
-                        Ok(focused) => bridge.focus(focused),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    }
-                    if let Err(error) = bridge.tick(Instant::now(), &mut host, &mut lab) {
-                        eprintln!("clipboard: {error}");
-                    }
-                    if bridge.take_recovery() {
-                        eprintln!("clipboard synchronization resumed");
-                    }
+        Self::spawn(move |receiver| {
+            let mut host = match arboard::Clipboard::new() {
+                Ok(host) => host,
+                Err(error) => {
+                    eprintln!("host clipboard unavailable: {error}");
+                    return;
                 }
-            })?;
-        Ok(Self {
-            sender: Some(sender),
-            thread: Some(thread),
+            };
+            let mut bridge = Bridge::default();
+            loop {
+                match receiver.recv_timeout(Duration::from_millis(100)) {
+                    Ok(focused) => bridge.focus(focused),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                if let Err(error) = bridge.tick(Instant::now(), &mut host, &mut lab) {
+                    eprintln!("clipboard: {error}");
+                }
+                if bridge.take_recovery() {
+                    eprintln!("clipboard synchronization resumed");
+                }
+            }
         })
     }
 
-    pub fn focus(&self, focused: bool) {
-        if let Some(sender) = &self.sender {
-            let _ = sender.send(focused);
-        }
+    fn spawn(run: impl FnOnce(Receiver<bool>) + Send + 'static) -> io::Result<Self> {
+        let (sender, receiver) = mpsc::channel();
+        // Detach so closing the viewer only disconnects the focus channel,
+        // even if the thread is waiting for a reply from the lab daemon.
+        std::thread::Builder::new()
+            .name("viewer-clipboard".into())
+            .spawn(move || run(receiver))?;
+        Ok(Self { sender })
     }
-}
 
-impl Drop for Worker {
-    fn drop(&mut self) {
-        self.sender.take();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+    pub fn focus(&self, focused: bool) {
+        let _ = self.sender.send(focused);
     }
 }
 
@@ -299,6 +289,27 @@ impl Drop for Worker {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn dropping_worker_does_not_wait_for_an_open_lab_request() {
+        let (request_started, request_open) = mpsc::channel();
+        let (reply, wait_for_reply) = mpsc::channel();
+        let (finished, worker_finished) = mpsc::channel();
+        let worker = Worker::spawn(move |focus| {
+            assert!(focus.recv().unwrap());
+            request_started.send(()).unwrap();
+            wait_for_reply.recv().unwrap();
+            assert_eq!(focus.recv(), Err(mpsc::RecvError));
+            finished.send(()).unwrap();
+        })
+        .unwrap();
+
+        worker.focus(true);
+        request_open.recv().unwrap();
+        drop(worker);
+        reply.send(()).unwrap();
+        worker_finished.recv().unwrap();
+    }
 
     #[test]
     fn focus_does_not_replace_a_host_clipboard_without_text() {
