@@ -55,7 +55,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::capture::{Capture, Capturer, StartError};
 use super::device::{self, Device};
-use crate::appwin::capture_retry_deadline;
+use crate::appwin::{CAPTURE_RETRY_FOR, CaptureRetry, capture_retry};
 use crate::appwin::drops::{DropQueue, drop_points};
 use crate::appwin::lines::{Changed, FromHelper, Opened, ToHelper};
 use crate::appwin::region::{
@@ -173,8 +173,8 @@ struct Helper {
     /// The duplicated job handle of each app session.
     jobs: BTreeMap<u32, HANDLE>,
     served: BTreeMap<u64, Served>,
-    /// Windows waiting for WGC to accept them, with their retry deadlines.
-    pending_capture: BTreeMap<u64, Instant>,
+    /// Windows waiting for WGC to accept them, with their refusals so far.
+    pending_capture: BTreeMap<u64, CaptureRetry>,
     /// Windows refused a slot, retried when another window closes.
     refused: BTreeSet<u64>,
     /// Windows of an app session already said to be not served.
@@ -363,15 +363,15 @@ impl Helper {
                     let pending: Vec<_> = self
                         .pending_capture
                         .iter()
-                        .map(|(&hwnd, &deadline)| (hwnd, deadline))
+                        .map(|(&hwnd, &retry)| (hwnd, retry))
                         .collect();
                     for change in changes {
                         self.apply(change, replies)?;
                     }
                     // The list runs on a timer even without WinEvents. Apply
                     // closes first so a vanished window is never retried.
-                    for (hwnd, deadline) in pending {
-                        if self.pending_capture.get(&hwnd) == Some(&deadline)
+                    for (hwnd, retry) in pending {
+                        if self.pending_capture.get(&hwnd) == Some(&retry)
                             && let Some(session) = self.tracker.get(hwnd).and_then(|w| w.session)
                         {
                             self.apply(Change::Opened { hwnd, session }, replies)?;
@@ -643,7 +643,7 @@ impl Helper {
     fn apply(&mut self, change: Change, replies: &mut File) -> Result<(), String> {
         match change {
             Change::Opened { hwnd, session } => {
-                let previous_deadline = self.pending_capture.remove(&hwnd);
+                let previous_retry = self.pending_capture.remove(&hwnd);
                 if self.refused.contains(&hwnd) {
                     return Ok(());
                 }
@@ -687,13 +687,16 @@ impl Helper {
                         self.writer.free(window);
                         let message = match e {
                             StartError::WindowNotCapturable(message) => {
-                                if let Some(deadline) =
-                                    capture_retry_deadline(previous_deadline, Instant::now())
-                                {
-                                    self.pending_capture.insert(hwnd, deadline);
-                                    return Ok(());
+                                match capture_retry(previous_retry, Instant::now()) {
+                                    Some(retry) => {
+                                        self.pending_capture.insert(hwnd, retry);
+                                        return Ok(());
+                                    }
+                                    None => format!(
+                                        "the window stayed uncapturable for {} s after it was shown ({message})",
+                                        CAPTURE_RETRY_FOR.as_secs()
+                                    ),
                                 }
-                                message
                             }
                             StartError::Other(message) => message,
                         };
