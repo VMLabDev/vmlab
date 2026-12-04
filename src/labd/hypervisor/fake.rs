@@ -113,6 +113,8 @@ pub struct Run {
     pub agent_journal: bool,
     /// An exec whose argv contains this exits 1 instead of 0.
     pub agent_exec_fails: Option<String>,
+    /// Reply to the first exec only after the host closes it.
+    pub agent_first_exec_late: bool,
 }
 
 impl Run {
@@ -468,6 +470,7 @@ impl Hypervisor for FakeHypervisor {
             agent_ignores_pings: run.agent_ignores_pings,
             agent_journal: run.agent_journal,
             agent_exec_fails: run.agent_exec_fails.clone(),
+            agent_first_exec_late: AtomicBool::new(run.agent_first_exec_late),
             ..FakeProc::new(spec.label.clone())
         });
         serve_guest(&spec.channels, &machine, &run, self.script.agent)?;
@@ -587,6 +590,7 @@ pub(crate) struct FakeProc {
     agent_ignores_pings: bool,
     agent_journal: bool,
     agent_exec_fails: Option<String>,
+    agent_first_exec_late: AtomicBool,
 }
 
 /// Which agent process answers, and what it calls itself.
@@ -619,6 +623,7 @@ impl FakeProc {
             agent_ignores_pings: false,
             agent_journal: false,
             agent_exec_fails: None,
+            agent_first_exec_late: AtomicBool::new(false),
         }
     }
 
@@ -1194,6 +1199,7 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
     let (mut rx, mut tx) = stream.into_split();
     let mut dec = FrameDecoder::new();
     let mut buf = [0u8; 8192];
+    let mut late_exec = None;
     loop {
         let n = match rx.read(&mut buf).await {
             Ok(0) | Err(_) => return,
@@ -1237,6 +1243,10 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
                     if machine.agent_journal {
                         machine.note(format!("agent exec {}", argv.join(" ")));
                     }
+                    if machine.agent_first_exec_late.swap(false, Ordering::Relaxed) {
+                        late_exec = Some(id);
+                        continue;
+                    }
                     let fails = machine
                         .agent_exec_fails
                         .as_deref()
@@ -1245,6 +1255,15 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
                         id,
                         code: i32::from(fails),
                     }
+                }
+                HostMsg::Eof { id } if late_exec == Some(id) => {
+                    machine.note("agent late exec stdin closed".into());
+                    continue;
+                }
+                HostMsg::Close { id } if late_exec == Some(id) => {
+                    late_exec = None;
+                    machine.note("agent late exec reply".into());
+                    AgentMsg::Exited { id, code: 1 }
                 }
                 HostMsg::OpenTail { id, .. } => {
                     let opened = encode_ctrl(&AgentMsg::Opened { id }).unwrap();
