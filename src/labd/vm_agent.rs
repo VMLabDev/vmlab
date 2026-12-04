@@ -4901,8 +4901,8 @@ mod tests {
             panic!("expected the silent exec to open");
         };
         let other_handle = other.handle.clone();
-        let (release, released) = oneshot::channel();
-        let (locked, acquired) = oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let (locked, acquired) = tokio::sync::oneshot::channel();
         let holder = tokio::spawn(async move {
             let _guard = other_handle.inner.writer.lock().await;
             locked.send(()).unwrap();
