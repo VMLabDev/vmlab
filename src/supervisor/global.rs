@@ -759,6 +759,16 @@ impl GlobalSegments {
         Ok((sock, warnings, subnet))
     }
 
+    /// The DHCP server of the segment `name`, where this host serves it.
+    #[cfg(test)]
+    pub(crate) async fn dhcp_server(
+        &self,
+        name: &str,
+    ) -> Option<Arc<std::sync::Mutex<crate::net::dhcp::DhcpServer>>> {
+        let segs = self.segs.lock().await;
+        segs.get(name)?.services.as_ref()?.gateway.dhcp_server()
+    }
+
     async fn create_segment(&self, name: &str, subnet: Ipv4Net) -> Result<GlobalSeg> {
         std::fs::create_dir_all(&self.sock_dir)?;
         let sock = self.sock_dir.join(format!("{name}.sock"));
@@ -876,6 +886,34 @@ impl GlobalSegments {
                 })
             })
             .collect()
+    }
+
+    /// `global.lease`: the address the NIC `mac` holds on the segment `name`
+    /// when its guest says it carries `claimed`, as the segment's DHCP server
+    /// vouches for it ([`DhcpServer::vouched`](crate::net::dhcp::DhcpServer::vouched),
+    /// docs/reviews/containers.md F1). `Ok(None)` is a claim to refuse. An
+    /// error where this host does not serve the segment: no such segment, or
+    /// a peer host's supervisor serves it and holds the leases.
+    pub async fn vouched(
+        &self,
+        name: &str,
+        mac: MacAddr,
+        claimed: Ipv4Addr,
+    ) -> Result<Option<Ipv4Addr>> {
+        use crate::sync::LockRecover;
+        let segs = self.segs.lock().await;
+        let seg = segs
+            .get(name)
+            .with_context(|| format!("no global segment \"{name}\" on this host"))?;
+        let services = seg.services.as_ref().with_context(|| {
+            format!("global segment \"{name}\" is served by a peer host, which holds its leases")
+        })?;
+        let dhcp = services
+            .gateway
+            .dhcp_server()
+            .with_context(|| format!("global segment \"{name}\" serves no DHCP"))?;
+        let held = dhcp.lock_recover().vouched(mac, claimed);
+        Ok(held)
     }
 
     /// Bridge an authenticated peer onto a switch that uses the peer's subnet
@@ -1286,6 +1324,42 @@ mod tests {
     fn globals_without_psk(sock_dir: PathBuf) -> Arc<GlobalSegments> {
         let (events, _) = tokio::sync::broadcast::channel(64);
         GlobalSegments::new_at(sock_dir, "test.internal".into(), None, None, events)
+    }
+
+    /// `global.lease` (docs/reviews/containers.md F1): the segment DHCP
+    /// server's lease for a NIC, whatever its guest claims; with no lease the
+    /// claim, unless it is another NIC's; and no answer at all for a segment
+    /// this host does not serve.
+    #[tokio::test]
+    async fn a_global_claim_never_outranks_the_supervisors_lease() {
+        use crate::sync::LockRecover;
+        let dir = tempfile::tempdir().unwrap();
+        let globals = globals_without_psk(dir.path().join("global"));
+        let (_, _, subnet) = globals.attach("corp", None, None, None).await.unwrap();
+        let host = |n: u32| Ipv4Addr::from(u32::from(subnet.network()) + n);
+        let (victim, rogue, stranger) = (
+            MacAddr([0x52, 0x54, 0, 0, 0, 1]),
+            MacAddr([0x52, 0x54, 0, 0, 0, 2]),
+            MacAddr([0x52, 0x54, 0, 0, 0, 3]),
+        );
+        {
+            let dhcp = globals.dhcp_server("corp").await.expect("served here");
+            let mut dhcp = dhcp.lock_recover();
+            dhcp.grant(victim, host(10));
+            dhcp.grant(rogue, host(11));
+        }
+
+        let vouched = |mac, claimed| globals.vouched("corp", mac, claimed);
+        assert_eq!(vouched(victim, host(10)).await.unwrap(), Some(host(10)));
+        // A NIC with a lease holds it, whatever its guest claims.
+        assert_eq!(vouched(rogue, host(10)).await.unwrap(), Some(host(11)));
+        // A NIC with none: a free address is believed, another NIC's lease
+        // and the gateway's address are not.
+        assert_eq!(vouched(stranger, host(200)).await.unwrap(), Some(host(200)));
+        assert_eq!(vouched(stranger, host(10)).await.unwrap(), None);
+        assert_eq!(vouched(stranger, host(1)).await.unwrap(), None);
+        // A segment this host does not hold vouches for nothing.
+        assert!(globals.vouched("elsewhere", victim, host(10)).await.is_err());
     }
 
     #[tokio::test]
