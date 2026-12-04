@@ -139,6 +139,10 @@ impl TableCache {
             .collect()
     }
 
+    fn has_dirty(&self) -> bool {
+        self.map.values().any(|(_, dirty)| *dirty)
+    }
+
     fn mark_clean(&mut self, key: u64) {
         if let Some(entry) = self.map.get_mut(&key) {
             entry.1 = false;
@@ -218,6 +222,10 @@ pub struct Qcow2Image {
     writes: u64,
     synced_writes: u64,
     sync_mark: u64,
+    /// The writes and syncs that reach `file`, in order, while a test
+    /// records them (card #1637).
+    #[cfg(test)]
+    journal: Option<Vec<testsupport::IoEvent>>,
 }
 
 /// The phase of a flush in steps: which sync the caller runs now.
@@ -601,6 +609,8 @@ impl Qcow2Image {
             writes: 0,
             synced_writes: 0,
             sync_mark: 0,
+            #[cfg(test)]
+            journal: None,
         };
         Ok(img)
     }
@@ -700,6 +710,7 @@ impl Qcow2Image {
         #[cfg(test)]
         {
             self.unsynced_writes += 1;
+            self.record(testsupport::IoEvent::Write(offset, buf.to_vec()));
         }
         Ok(())
     }
@@ -713,6 +724,7 @@ impl Qcow2Image {
         #[cfg(test)]
         {
             self.unsynced_writes = 0;
+            self.record(testsupport::IoEvent::Sync);
         }
         Ok(())
     }
@@ -724,11 +736,14 @@ impl Qcow2Image {
     }
 
     /// The caller ran the last `sync_job` without an error.
+    /// A sync of the image's own between the steps (an evicted L2 table's,
+    /// card #1637) can have covered more.
     fn job_synced(&mut self) {
-        self.synced_writes = self.sync_mark;
+        self.synced_writes = self.synced_writes.max(self.sync_mark);
         #[cfg(test)]
         {
             self.unsynced_writes = self.writes - self.synced_writes;
+            self.record(testsupport::IoEvent::Sync);
         }
     }
 
@@ -750,7 +765,18 @@ impl Qcow2Image {
             }
         }
         self.l2_data_ranges.insert(host_offset, range);
-        let mut evicted = self.l2_cache.put(host_offset, buf, false).into_iter();
+        let evicted = self.l2_cache.put(host_offset, buf, false);
+        if evicted.is_empty() {
+            return Ok(());
+        }
+        // An evicted table can map clusters whose refcounts are only in
+        // the cache, or written and not synced: they become durable first,
+        // as a flush orders them (card #1637).
+        if let Err(e) = self.refcounts_durable() {
+            self.l2_cache.restore_dirty(evicted);
+            return Err(e);
+        }
+        let mut evicted = evicted.into_iter();
         while let Some((host, table)) = evicted.next() {
             if let Err(e) = self.write_file(host, &table) {
                 // Keep the failed table and the unwritten rest dirty.
@@ -758,6 +784,20 @@ impl Qcow2Image {
                     .restore_dirty(std::iter::once((host, table)).chain(evicted));
                 return Err(e);
             }
+        }
+        Ok(())
+    }
+
+    /// Write the dirty refcounts and sync every write so far, so that a
+    /// table written next refers only to clusters whose refcounts are
+    /// durable. An L2 table written outside a flush (an eviction) needs it;
+    /// within a flush the refcounts' phase and its sync come first.
+    fn refcounts_durable(&mut self) -> Result<()> {
+        if self.refcount_table_dirty || self.refblock_cache.has_dirty() {
+            self.write_refcounts()?;
+        }
+        if self.writes != self.synced_writes {
+            self.sync_file()?;
         }
         Ok(())
     }
@@ -1094,6 +1134,11 @@ impl Qcow2Image {
     /// any mapping is written.
     fn flush_refcounts(&mut self) -> Result<()> {
         self.check_writable()?;
+        self.write_refcounts()
+    }
+
+    /// The dirty refblocks and the refcount table, written and not synced.
+    fn write_refcounts(&mut self) -> Result<()> {
         self.begin_write()?;
         // Refblocks first (their location comes from the refcount table),
         // then the refcount table, the L1, the L2s and the header.
@@ -1127,14 +1172,19 @@ impl Qcow2Image {
         let evicted = self.writes != self.synced_writes;
         let dirty_l2 = self.l2_cache.dirty();
         let mappings_changed = self.l1_dirty || !dirty_l2.is_empty() || self.header_dirty;
+        // The L2 tables before the L1 that points at them. A table that a
+        // new L1 entry points at was written whole when it was allocated
+        // (zeros or a copy), before the first sync: an L1 entry that
+        // reaches the file without the table's newer entries points at
+        // that older table, whose clusters all have durable refcounts.
+        for (host, table) in dirty_l2 {
+            self.write_file(host, &table)?;
+            self.l2_cache.mark_clean(host);
+        }
         if self.l1_dirty {
             let bytes: Vec<u8> = self.l1.iter().flat_map(|e| e.to_be_bytes()).collect();
             self.write_file(self.l1_table_offset, &bytes)?;
             self.l1_dirty = false;
-        }
-        for (host, table) in dirty_l2 {
-            self.write_file(host, &table)?;
-            self.l2_cache.mark_clean(host);
         }
         if self.header_dirty {
             self.patch_header_fields();
@@ -1172,6 +1222,8 @@ impl Qcow2Image {
             let features = u64::from_be_bytes(self.header_cluster[72..80].try_into().unwrap())
                 | INCOMPAT_DIRTY;
             self.file.write_all_at(&features.to_be_bytes(), 72)?;
+            #[cfg(test)]
+            self.record(testsupport::IoEvent::Write(72, features.to_be_bytes().to_vec()));
             self.sync_file()?;
             self.header_cluster[72..80].copy_from_slice(&features.to_be_bytes());
         }
@@ -1189,6 +1241,13 @@ impl Qcow2Image {
             self.header_cluster[72..80].copy_from_slice(&features.to_be_bytes());
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn record(&mut self, event: testsupport::IoEvent) {
+        if let Some(journal) = &mut self.journal {
+            journal.push(event);
+        }
     }
 
     #[cfg(test)]
@@ -1404,6 +1463,8 @@ impl Qcow2Image {
             writes: 0,
             synced_writes: 0,
             sync_mark: 0,
+            #[cfg(test)]
+            journal: None,
         };
         // Install the initial header before begin_write updates its marker.
         img.file.write_all_at(&hc, 0)?;
@@ -1922,10 +1983,6 @@ pub(crate) fn probe_format(path: &Path) -> Result<Format> {
 mod tests {
     use super::*;
 
-    /// A flush that returns has synced every write before it, on each
-    /// path the flush takes: a new mapping, an overwrite that changes no
-    /// mapping (only the first sync covers it), and both over a backing
-    /// file.
     /// A flush in steps (card #1625) hands out its syncs: the refcounts'
     /// first, and the mappings are written only after the caller ran it.
     /// A read between the steps is served, and a write that one makes (an
@@ -1985,6 +2042,10 @@ mod tests {
         assert!(matches!(img.flush_continue().unwrap(), FlushStep::Done));
     }
 
+    /// A flush that returns has synced every write before it, on each
+    /// path the flush takes: a new mapping, an overwrite that changes no
+    /// mapping (only the first sync covers it), and both over a backing
+    /// file.
     #[test]
     fn flush_returns_only_after_every_write_is_synced() {
         fn exercise(img: &mut Qcow2Image) {
@@ -2673,8 +2734,18 @@ mod size_limit_tests {
 }
 
 #[cfg(test)]
+mod write_order_tests;
+
+#[cfg(test)]
 mod testsupport {
     use super::*;
+
+    /// One write or sync that reached the image file (card #1637).
+    #[derive(Clone, Debug)]
+    pub(super) enum IoEvent {
+        Write(u64, Vec<u8>),
+        Sync,
+    }
 
     /// Keep the directory alive for the lifetime of the image.
     pub(super) fn blank(size: u64) -> (tempfile::TempDir, Qcow2Image) {
