@@ -312,8 +312,8 @@ watchdog and services it through the cyclic scheduler, with a nominal
 1 s interval. The EFI loader checks timers and calls that scheduler
 cooperatively, for example after a disk operation returns. GRUB's
 pre-Linux boot path went a full machine minute without another feed.
-The register trace does not identify the exact operation that kept
-the firmware from servicing it.
+The register trace alone did not identify where execution was when
+the firmware stopped servicing it. The follow-up below sampled the CPU.
 
 The watchdog and the ARM physical counter both read the same 24 MHz
 `MachineClock`. It follows monotonic host time while the VM is running
@@ -322,6 +322,41 @@ the programmed guest-clock deadline. The device's timing and reset
 behavior stay as specified. To reproduce the register trace, set
 `VMLAB_HV_LOG=warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::wdt=trace`
 when running the pinned Z16 acceptance test.
+
+### CPU samples and acceptance watchdog policy (#1604)
+
+On helios at `8e07f8a4b`, the eight-vCPU guest pinned to host CPUs 24–27
+reproduced the reset. CPU 0 last fed the watchdog at tick 523,464,598.
+It expired at tick 1,963,476,717, 60.000505 machine seconds later.
+The serial console still ended at the GRUB handoff. The control debugger
+sampled CPU 0 by pausing the VM, reading PC and LR and resuming it. Matching
+the instruction bytes against the EFI executables showed GRUB, U-Boot and
+Fedora's compressed kernel stub before the handoff. From 23.351 to
+82.496 host seconds after the sampler connected, 96 of 100 samples had PC
+`0xffff80008011c418` and LR `0xffff80008011c584`. The sampled code and
+Fedora's System.map resolve these to `flush_tlb_kernel_range+0x50`
+(immediately after `TLBI VAALE1IS`) and `__set_fixmap+0x6c`, with a
+`0xa0000` kernel relocation.
+
+A second pinned run armed the hardware watchdog for 170 s. CPU 0's stack
+placed the flush under `aarch64_insn_write_literal_u64`, `ftrace_init_nop`,
+`ftrace_process_locs`, `ftrace_init` and `start_kernel`. The invalidation
+covered one 16 KiB page. All seven secondary PCs were in m1n1's
+`smp_secondary_entry` polling loop, which uses `WFE`. The emulator
+allows that hint to complete without waiting, so the polling vCPUs
+competed for the four host CPUs. At one early JIT report, all 353 page
+invalidation broadcasts had waited for other vCPUs, spending 750,588 µs
+in total, with a maximum of 4,976 µs. The second run also reset, at
+170.001154 machine seconds after the last feed.
+
+Linux had entered `start_kernel` before the reset and was initializing
+ftrace before it printed to the serial console. The observed stall was the
+synchronous TLB shootdowns under CPU contention. The acceptance Mach-O
+now sets `u-boot,noautostart` on the watchdog node of its copied device
+tree. m1n1 disables the power-on watchdog and U-Boot leaves it off
+automatically for this fixture. The 32-bit compare at 24 MHz can represent
+at most 178.956970 s, so even the tested 170 s setting left little room for
+more contention.
 
 ## The gate
 
