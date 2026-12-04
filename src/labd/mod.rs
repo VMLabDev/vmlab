@@ -163,6 +163,7 @@ async fn run_async(lab: String, root: PathBuf) -> Result<()> {
     // Long-lived background tasks register here so the `shutdown` command
     // can cancel and join them deterministically.
     let tasks = Arc::new(crate::lifecycle::TaskGroup::new());
+    runtime.start_forward_watchers(&tasks).await;
 
     let handler: Arc<dyn Handler<LabRequest>> = Arc::new(LabdHandler {
         lab: runtime.clone(),
