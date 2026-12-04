@@ -266,7 +266,7 @@ impl Chipset {
                 }
             }),
         )));
-        let smbus = Arc::new(Mutex::new(Smbus::new(
+        let mut smbus = Smbus::new(
             if a20.is_some() {
                 "piix4-smbus"
             } else {
@@ -286,7 +286,12 @@ impl Chipset {
                 )
                 .map_err(VmmError::Other)?
             },
-        )));
+        );
+        if a20.is_some() {
+            // The pc chipset exposes SMBus through the PIIX4 LPC window.
+            smbus.config_write(1, 0, &[1]);
+            smbus.config_write(0x40 / 4, 0, &[1]);
+        }
         Ok(Arc::new(Self {
             hub,
             bridge: a20
@@ -301,7 +306,7 @@ impl Chipset {
             ps2,
             hpet,
             isa: Arc::new(Mutex::new(IsaDevices::new())),
-            smbus,
+            smbus: Arc::new(Mutex::new(smbus)),
             pirqs,
             power,
             error,
@@ -466,10 +471,7 @@ impl Chipset {
             if let Some(base) = self.lpc.lock().smbus_base()
                 && port.wrapping_sub(base) < 16
             {
-                let mut smbus = self.smbus.lock();
-                smbus.config_write(1, 0, &[1]);
-                smbus.config_write(0x40 / 4, 0, &[1]);
-                smbus.write(u64::from(port - base), data);
+                self.smbus.lock().write(u64::from(port - base), data);
                 return true;
             }
             if matches!(port, 0xb2 | 0xb3) && data.len() == 1 {
@@ -618,6 +620,29 @@ fn install_irq_routes(vm: &VmFd) -> Result<(), VmmError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+    fn smbus_write_keeps_a_cleared_enable() {
+        if !std::path::Path::new("/dev/kvm").exists() {
+            eprintln!("skipping SMBus port test: /dev/kvm is unavailable");
+            return;
+        }
+        let kvm = crate::kvm::KvmVm::new().unwrap();
+        let layout = MemLayout::pc(64).unwrap();
+        let ram = crate::memory::GuestRam::pc(layout.clone(), kvm.vm.clone()).unwrap();
+        let chipset = Chipset::pc(kvm.vm, &layout, 0, ram.a20.unwrap()).unwrap();
+        let base = chipset.lpc.lock().smbus_base().unwrap();
+        {
+            let mut smbus = chipset.smbus.lock();
+            smbus.config_write(1, 0, &[0]);
+            smbus.config_write(0x40 / 4, 0, &[0]);
+        }
+        assert!(chipset.io_write(base + 2, &[0x40]));
+        let mut smbus = chipset.smbus.lock();
+        assert_eq!(smbus.config_read(1) & 1, 0);
+        assert_eq!(smbus.config_read(0x40 / 4) & 1, 0);
+    }
 
     #[test]
     fn unchanged_irq_levels_do_not_take_the_hub_lock() {
