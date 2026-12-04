@@ -730,15 +730,17 @@ fn apple_m1_resumes_a_snapshot_from_before_the_pcie_host() {
     machine.quit();
 
     let omissions = write_pre_pcie_snapshot(&disk);
+    std::fs::remove_file(dir.path().join("serial.log")).unwrap();
     let mut machine = start();
     machine.wait_for("apple z5: el=2 e2h=1\n");
     let mut uart = console_client(&console);
-    machine
+    let outcome = machine
         .control
         .call(Ctrl::SetLogFilter {
             filter: "info".into(),
         })
         .unwrap();
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
     let outcome = machine
         .control
         .call(Ctrl::SnapshotLoad {
@@ -779,8 +781,12 @@ fn write_pre_pcie_snapshot(disk: &Path) -> [&'static str; 5] {
         let index = sections.iter().position(|(key, _)| key == id).unwrap();
         sections.remove(index);
     }
-    let mut legacy =
-        encode_header_sections(header.run_state, &header.hv_version, &header.digest, &sections);
+    let mut legacy = encode_header_sections(
+        header.run_state,
+        &header.hv_version,
+        &header.digest,
+        &sections,
+    );
     legacy.extend_from_slice(reader.remaining());
     image.write_vmstate(0, &legacy).unwrap();
     image

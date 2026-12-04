@@ -192,6 +192,28 @@ No row moves. What the card adds to the boot path: one more word in the
 AIC's pending scan (the edge latch) and the host's regions on the bus,
 which only the PCIe accesses reach.
 
+## Restore of snapshots saved before Z21 (#1643)
+
+On helios, the release build of `a738cec38` (the first parent of the
+`65ebc3154` merge) booted Z5's 16 KiB Linux on J274 with the
+`apple-m1` CPU model, two vCPUs and no NIC. The guest wrote
+`pre-z21` to `/snapshot-marker` in its in-memory filesystem.
+`snapshot_save` saved the running guest to a qcow2 disk. After the old
+VM exited, `snapshot_load` on the unmodified `65ebc3154` build failed
+with `snapshot lacks section "apple/regs@68c000000"`.
+
+The fixed build loaded that same snapshot. It logged a reset for the
+absent AXI register file, each of the three PCIe DARTs, and the PCIe host.
+The restored guest shell ran a new command and printed
+`restored:pre-z21`. A J274 with a configured BCM57762 still requires
+its PCIe sections because that machine description was introduced with
+the host.
+
+`apple_m1_resumes_a_snapshot_from_before_the_pcie_host` in
+`s1_apple.rs` writes a snapshot with the old device section list,
+loads it over the control socket on a fresh VM, and checks the five
+reset messages and the resumed Z5 counter.
+
 ## Shared interfaces changed
 
 - `vmlab-hv-proto`: `NicModel::Bcm57762`.
