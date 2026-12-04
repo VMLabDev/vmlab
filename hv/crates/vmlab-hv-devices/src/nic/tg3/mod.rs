@@ -166,6 +166,11 @@ const GRC_LOCAL_CTRL: usize = 0x6808;
 const GRC_LCLCTRL_CLEARINT: u32 = 1 << 1;
 const GRC_LCLCTRL_SETINT: u32 = 1 << 2;
 const NVRAM_CFG1: usize = 0x7014;
+/// The RX CPU's breakpoint register, where the boot code says it waits in
+/// its service loop (`TG3_SBROM_IN_SERVICE_LOOP`), which the driver polls
+/// before it would patch a 57766's firmware.
+pub const RX_CPU_HWBKPT: usize = 0x5034;
+const SBROM_IN_SERVICE_LOOP: u32 = 0x51;
 /// A vendor field (`FLASH_5787VENDOR_MICRO_EEPROM_64KHZ`) that the 57765
 /// class's NVRAM probe does not take: the driver sets `NO_NVRAM`.
 const NVRAM_CFG1_RESET: u32 = 0x0300_0000;
@@ -626,6 +631,7 @@ impl Tg3 {
         match offset {
             o if o < 256 => self.config_dword(o),
             NVRAM_SWARB => self.reg(offset),
+            RX_CPU_HWBKPT => SBROM_IN_SERVICE_LOOP,
             o if o >= 0x8000 => 0,
             _ => self.reg(offset),
         }

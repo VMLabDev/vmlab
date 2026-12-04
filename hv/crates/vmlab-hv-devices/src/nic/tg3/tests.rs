@@ -254,6 +254,8 @@ fn a_core_reset_runs_the_boot_code_and_the_nvram_is_absent() {
     assert_eq!(nic.read(NVRAM_SWARB) & SWARB_GNT1, 0);
     // tg3_get_57780_nvram_info takes the default case: NO_NVRAM.
     assert_eq!(nic.read(0x7014) & 0x03c0_0003, 0x0300_0000);
+    // tg3_validate_rxcpu_state: the boot code waits in its service loop.
+    assert_eq!(nic.read(RX_CPU_HWBKPT), 0x51);
     // A block's enable bit reads back as written (tg3_stop_block polls it).
     nic.write(0x1400, 2);
     assert_eq!(nic.read(0x1400), 2);

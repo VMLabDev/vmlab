@@ -2554,9 +2554,24 @@ fn linux_gets_a_lease_and_moves_100_mib_each_way_through_the_broadcom_function_o
         "dmesg | grep -i -e pcie -e pci -e tg3 -e dart -e eth0 -e iommu -e msi",
     );
     eprintln!("== the kernel log ==\n{klog}");
-    for line in ["link up", "Adding to iommu group", "tg3"] {
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    for line in hv
+        .lines()
+        .filter(|line| line.contains("apple/pcie") || line.contains("bcm57762"))
+    {
+        eprintln!("vmlab-hv: {line}");
+    }
+    for line in [
+        "Link up on /soc/pcie@690000000/pci@2,0",
+        "Adding to iommu group",
+        "Tigon3 [partno(BCM57762)",
+    ] {
         assert!(klog.contains(line), "the kernel log lacks {line:?}\n{klog}");
     }
+    assert!(
+        !klog.contains("Switching to INTx"),
+        "tg3's test of MSI failed\n{klog}"
+    );
     let msi = shell(
         &mut machine,
         &mut serial,
@@ -2569,7 +2584,6 @@ fn linux_gets_a_lease_and_moves_100_mib_each_way_through_the_broadcom_function_o
             .any(|count| count >= 1),
         "tg3 runs on INTx\n{msi}"
     );
-    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
     let undefined: Vec<&str> = hv
         .lines()
         .filter(|line| line.contains("Undefined") || line.contains("this model does not know"))
