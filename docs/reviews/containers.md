@@ -79,7 +79,7 @@ Not read:
 
 | # | Severity | Finding |
 |---|----------|---------|
-| F1 | security (peer) | A port forward and the NAT engine's MAC binding follow the address the guest claims, so a container takes over another machine's forwards (fixed, card #614, `aa2f580b`) |
+| F1 | security (peer) | A port forward and the NAT engine's MAC binding follow the address the guest claims, so a container takes over another machine's forwards (fixed, card #614, `aa2f580b`; global segments card #1617) |
 | F2 | crash (hang) | A ctl write has no timeout, so a micro-VM that stops reading its ctl port hangs the stop of that machine (fixed, card #642, `c0eb1652`) |
 | F3 | wrong result | Changing `image =` keeps the old image's writable layer over the new image (fixed, card #777, `1934f22f`) |
 | F4 | wrong result, security | The console log grows without bound and `logs` reads all of it, and fails on one byte that is not UTF-8 (fixed, card #643, `2aa410e5`) |
@@ -146,10 +146,21 @@ Not read:
   its forwards are skipped with "no lease". The open question is closed that
   way: a claim of the service address is refused. Proof:
   `a_forward_targets_the_dhcp_lease_not_the_guest_claim` in `src/labd/lab.rs`
-  and `a_claim_never_outranks_a_lease` in `src/net/dhcp.rs`. Not covered: a
-  global segment, whose DHCP server is the supervisor's, and an address
-  nobody holds a lease or a reservation for, which is believed as a frame
-  from it is (`Gateway::may_claim`).
+  and `a_claim_never_outranks_a_lease` in `src/net/dhcp.rs`. Not covered: an
+  address nobody holds a lease or a reservation for, which is believed as a
+  frame from it is (`Gateway::may_claim`).
+- The global part fixed in card #1617. A global segment's DHCP server is the
+  supervisor's, so the lab daemon asks it through the supervisor request
+  `global.lease` (`GlobalSegments::vouched`, `src/supervisor/global.rs`),
+  which applies the same `DhcpServer::vouched` rule to the segment's leases
+  and reservations. `forward_observations` and a script's `seg.forward()`
+  take a NIC on a global segment to hold the address that answer gives. A
+  claim it refuses, or a supervisor that cannot answer (none runs, or a
+  peer host serves the segment), is logged and recorded nowhere, so no
+  forward or NAT binding follows it. Proof:
+  `a_global_forward_targets_the_supervisors_lease_not_the_guest_claim` in
+  `src/labd/lab.rs` and `a_global_claim_never_outranks_the_supervisors_lease`
+  in `src/supervisor/global.rs`.
 
 ### F2. A ctl write has no timeout, so a silent micro-VM hangs its stop (crash)
 
