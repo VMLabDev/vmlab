@@ -10642,7 +10642,10 @@ lab "t" {
             );
             let lan = &net.segments["lan"];
             let dhcp = lan.gateway.as_ref().unwrap().dhcp_server().unwrap();
-            (dhcp, lan.services.as_ref().unwrap().nat.clone().expect("nat"))
+            (
+                dhcp,
+                lan.services.as_ref().unwrap().nat.clone().expect("nat"),
+            )
         };
         globals
             .dhcp_server("corp")
