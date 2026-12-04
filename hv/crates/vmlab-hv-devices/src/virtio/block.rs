@@ -637,7 +637,12 @@ impl Block {
     /// syncs on a thread of its own (card #1625): the head and the bytes
     /// written of a request that is done now, or `None` for one that waits
     /// (a flush in flight, or a request behind one).
-    fn take_request(&mut self, mem: &GuestMemory, index: usize, chain: Chain) -> Option<(u16, usize)> {
+    fn take_request(
+        &mut self,
+        mem: &GuestMemory,
+        index: usize,
+        chain: Chain,
+    ) -> Option<(u16, usize)> {
         let kind = request_kind(mem, &chain);
         if self.flushing.is_some() && !matches!(kind, Some(T_IN | T_GET_ID)) {
             self.held.push_back((index, chain));
@@ -720,7 +725,10 @@ impl Block {
                 break;
             };
             flushing.thread = None;
-            let status = match synced.map_err(vmlab_disk::Error::from).and_then(|()| self.disk.flush_continue()) {
+            let status = match synced
+                .map_err(vmlab_disk::Error::from)
+                .and_then(|()| self.disk.flush_continue())
+            {
                 Ok(vmlab_disk::FlushStep::Sync(job)) => {
                     let queue = self.flushing.as_ref().map_or(0, |f| f.chains[0].0);
                     self.run_sync(job, queue);
@@ -2309,7 +2317,9 @@ mod tests {
             f.write_desc(3, desc(0x7000, 512, NEXT | WRITE, 4));
             f.write_desc(4, desc(0x6001, 1, WRITE, 0));
             header(0x5020, T_OUT, 1);
-            f.mem.write_slice(&[0xab; 512], GuestAddress(0x7200)).unwrap();
+            f.mem
+                .write_slice(&[0xab; 512], GuestAddress(0x7200))
+                .unwrap();
             f.write_desc(5, desc(0x5020, 16, NEXT, 6));
             f.write_desc(6, desc(0x7200, 512, NEXT, 7));
             f.write_desc(7, desc(0x6002, 1, WRITE, 0));
@@ -2318,7 +2328,9 @@ mod tests {
             f.write_desc(9, desc(0x7400, 512, NEXT | WRITE, 10));
             f.write_desc(10, desc(0x6003, 1, WRITE, 0));
             for status in 0..4 {
-                f.mem.write_obj(0xffu8, GuestAddress(0x6000 + status)).unwrap();
+                f.mem
+                    .write_obj(0xffu8, GuestAddress(0x6000 + status))
+                    .unwrap();
             }
             Self {
                 f,
@@ -2331,9 +2343,14 @@ mod tests {
 
         /// Offer the four requests and kick the queue once.
         fn submit_all(&mut self) {
-            for (slot, head) in [Self::FLUSH_HEAD, Self::READ_HEAD, Self::WRITE_HEAD, Self::READ_AFTER_HEAD]
-                .into_iter()
-                .enumerate()
+            for (slot, head) in [
+                Self::FLUSH_HEAD,
+                Self::READ_HEAD,
+                Self::WRITE_HEAD,
+                Self::READ_AFTER_HEAD,
+            ]
+            .into_iter()
+            .enumerate()
             {
                 self.f
                     .mem
@@ -2353,7 +2370,9 @@ mod tests {
         /// The heads on the used ring, in order.
         fn used(&self) -> Vec<u16> {
             let idx = self.f.used_slot(0).0;
-            (0..u64::from(idx)).map(|slot| self.f.used_slot(slot).1).collect()
+            (0..u64::from(idx))
+                .map(|slot| self.f.used_slot(slot).1)
+                .collect()
         }
 
         fn status(&self, request: u64) -> u8 {
@@ -2375,7 +2394,9 @@ mod tests {
         assert_eq!((h.status(0), h.status(2)), (0xff, 0xff));
         // The read of sector 1 went ahead of the write, which waits.
         let mut sector1 = vec![0; 512];
-        h.f.mem.read_slice(&mut sector1, GuestAddress(0x7400)).unwrap();
+        h.f.mem
+            .read_slice(&mut sector1, GuestAddress(0x7400))
+            .unwrap();
         assert_eq!(sector1, sector_content(1));
         assert_eq!(&h.content.lock()[512..1024], &sector_content(1)[..]);
         assert_eq!(*h.log.lock(), ["flush start", "read", "read"]);

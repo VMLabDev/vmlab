@@ -181,7 +181,10 @@ mod tests {
             panic!("a writable image hands out its sync");
         };
         job.run().unwrap();
-        assert!(matches!(img.flush_continue().unwrap(), crate::FlushStep::Done));
+        assert!(matches!(
+            img.flush_continue().unwrap(),
+            crate::FlushStep::Done
+        ));
         let path = img.path.clone();
         let mut ro = RawImage::open(&path, true).unwrap();
         assert!(matches!(ro.flush_start().unwrap(), crate::FlushStep::Done));
