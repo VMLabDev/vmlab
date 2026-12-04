@@ -1515,7 +1515,7 @@ fn run_with(
         cpu.irq = false;
         cpu.fiq = false;
         match cpu.step() {
-            Ok(()) | Err(Stop::Halt) => {}
+            Ok(()) | Err(Stop::Halt | Stop::WaitEvent) => {}
             Err(Stop::Hypercall {
                 conduit,
                 immediate,
