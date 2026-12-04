@@ -461,10 +461,7 @@ impl Tg3 {
         self.regs.fill(0);
         self.set(NVRAM_CFG1, NVRAM_CFG1_RESET);
         let mac = self.mac;
-        self.set(
-            MAC_ADDR_0_HIGH,
-            u32::from(mac[0]) << 8 | u32::from(mac[1]),
-        );
+        self.set(MAC_ADDR_0_HIGH, u32::from(mac[0]) << 8 | u32::from(mac[1]));
         self.set(
             MAC_ADDR_0_HIGH + 4,
             u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]),
@@ -515,8 +512,8 @@ impl Tg3 {
         if self.msi_enabled() {
             let due = due && !self.oneshot;
             if due && !self.due && self.bus_master() {
-                let address = u64::from(self.cfg(MSI_CAP + 4))
-                    | u64::from(self.cfg(MSI_CAP + 8)) << 32;
+                let address =
+                    u64::from(self.cfg(MSI_CAP + 4)) | u64::from(self.cfg(MSI_CAP + 8)) << 32;
                 let data = self.cfg(MSI_CAP + 12) & 0xffff;
                 self.msi.signal(MsiMessage { address, data });
                 if self.reg(MSGINT_MODE) & MSGINT_MODE_ONE_SHOT_DISABLE == 0 {
@@ -907,8 +904,8 @@ impl Tg3 {
         let Some((ret_base, ret_entries)) = self.rcb(SRAM_RCV_RET_RCB as u32) else {
             return true;
         };
-        let std_base = u64::from(self.reg(RCVDBDI_STD_BD)) << 32
-            | u64::from(self.reg(RCVDBDI_STD_BD + 4));
+        let std_base =
+            u64::from(self.reg(RCVDBDI_STD_BD)) << 32 | u64::from(self.reg(RCVDBDI_STD_BD + 4));
         let std_entries = match self.reg(RCVDBDI_STD_BD + 8) >> 16 {
             0 => 512,
             n => n,
@@ -967,7 +964,8 @@ impl Tg3 {
             err_vlan |= u32::from(tag);
         }
         let mut ret = [0u8; 32];
-        let mut put = |i: usize, value: u32| ret[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        let mut put =
+            |i: usize, value: u32| ret[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
         put(0, word(0));
         put(1, word(1));
         put(2, std_index << 16 | frame.len().min(0xffff) as u32);
@@ -1187,7 +1185,10 @@ impl LinkClient for Tg3 {
         }
         self.carrier = up;
         self.phy.istat |= ISTAT_LINKCHG;
-        self.set(MAC_STATUS, self.reg(MAC_STATUS) | MAC_STATUS_LNKSTATE_CHANGED);
+        self.set(
+            MAC_STATUS,
+            self.reg(MAC_STATUS) | MAC_STATUS_LNKSTATE_CHANGED,
+        );
         self.update_status();
     }
 

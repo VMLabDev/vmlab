@@ -61,7 +61,9 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aic::Aic;
-use vmlab_hv_devices::{BusDevice, DeviceError, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot};
+use vmlab_hv_devices::{
+    BusDevice, DeviceError, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot,
+};
 
 use crate::pci::PciRoot;
 
@@ -221,7 +223,11 @@ impl MsiSink for PortIrq {
                 "apple/pcie: port {}: a message to {:#x} with messages {} at {address:#x}: dropped",
                 self.port,
                 msg.address,
-                if cfg & reg::PORT_MSICFG_EN != 0 { "on" } else { "off" },
+                if cfg & reg::PORT_MSICFG_EN != 0 {
+                    "on"
+                } else {
+                    "off"
+                },
             );
             return;
         }
@@ -454,9 +460,7 @@ impl ApplePcie {
                 let state = irq.state.lock();
                 state.intstat | state.intx
             }
-            reg::PORT_INTMSK | reg::PORT_INTMSKSET | reg::PORT_INTMSKCLR => {
-                irq.state.lock().intmsk
-            }
+            reg::PORT_INTMSK | reg::PORT_INTMSKSET | reg::PORT_INTMSKCLR => irq.state.lock().intmsk,
             reg::PORT_MSICFG => irq.state.lock().msicfg,
             reg::PORT_MSIBASE => irq.state.lock().msibase,
             reg::PORT_MSIADDR => irq.state.lock().msiaddr,
@@ -473,9 +477,7 @@ impl ApplePcie {
                     0
                 }
             }
-            o if (reg::PORT_RID2SID..reg::PORT_RID2SID + 4 * reg::RID2SID_ENTRIES)
-                .contains(&o) =>
-            {
+            o if (reg::PORT_RID2SID..reg::PORT_RID2SID + 4 * reg::RID2SID_ENTRIES).contains(&o) => {
                 p.rid2sid[(o - reg::PORT_RID2SID) / 4]
             }
             o if (reg::PORT_RID2SID..reg::PORT_RID2SID + 4 * reg::RID2SID_PROBED).contains(&o) => 0,
@@ -520,14 +522,11 @@ impl ApplePcie {
                 }
             }
             reg::PORT_STATUS => {}
-            o if (reg::PORT_RID2SID..reg::PORT_RID2SID + 4 * reg::RID2SID_ENTRIES)
-                .contains(&o) =>
-            {
+            o if (reg::PORT_RID2SID..reg::PORT_RID2SID + 4 * reg::RID2SID_ENTRIES).contains(&o) => {
                 let p = &mut self.ports[port];
                 p.rid2sid[(o - reg::PORT_RID2SID) / 4] = value;
                 let sid = (value >> 16) & 0xf;
-                if value & reg::PORT_RID2SID_VALID != 0 && sid != FUNCTION_SID && !p.sid_logged
-                {
+                if value & reg::PORT_RID2SID_VALID != 0 && sid != FUNCTION_SID && !p.sid_logged {
                     p.sid_logged = true;
                     log::warn!(
                         "apple/pcie: port {port} maps RID {:#06x} to SID {sid}; the function's \
@@ -560,9 +559,7 @@ impl ApplePcie {
                 .iter()
                 .position(|p| p.link && p.secondary() == bus)
             {
-                Some(port) if device == 0 => {
-                    Target::Function(self.roots[port].clone(), function)
-                }
+                Some(port) if device == 0 => Target::Function(self.roots[port].clone(), function),
                 _ => Target::None,
             }
         };
@@ -675,7 +672,11 @@ impl Window {
 impl BusDevice for Window {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
         let pci = self.pci_base + offset;
-        if !self.roots.iter().any(|root| PciRoot::read_mmio(root, pci, data)) {
+        if !self
+            .roots
+            .iter()
+            .any(|root| PciRoot::read_mmio(root, pci, data))
+        {
             // A master abort.
             data.fill(0xff);
         }

@@ -128,7 +128,9 @@ impl Nic {
 
     fn status(&self) -> [u32; 5] {
         let mut block = [0u8; 20];
-        self.mem.read_slice(&mut block, GuestAddress(STATUS)).unwrap();
+        self.mem
+            .read_slice(&mut block, GuestAddress(STATUS))
+            .unwrap();
         std::array::from_fn(|i| u32::from_le_bytes(block[i * 4..i * 4 + 4].try_into().unwrap()))
     }
 
@@ -192,7 +194,11 @@ fn checksums_verify(frame: &[u8]) -> bool {
 fn identity_is_a_57766_that_the_driver_finds_through_the_product_id_register() {
     let mut nic = Nic::new();
     assert_eq!(nic.dev.config_read(0), 0x1682_14e4);
-    assert_eq!(nic.dev.config_read(2) >> 8, 0x02_0000, "an Ethernet controller");
+    assert_eq!(
+        nic.dev.config_read(2) >> 8,
+        0x02_0000,
+        "an Ethernet controller"
+    );
     // tg3_detect_asic_rev: MISC_HOST_CTRL's revision is "use the product ID".
     assert_eq!(nic.dev.config_read(MISC_HOST_CTRL / 4) >> 28, 0xf);
     assert_eq!(nic.dev.config_read(0xfc / 4), CHIP_REV_ID);
@@ -208,7 +214,8 @@ fn identity_is_a_57766_that_the_driver_finds_through_the_product_id_register() {
     assert_eq!(caps, vec![(0x48, 1), (0x58, 5), (0xac, 0x10)]);
     assert_ne!(nic.dev.config_read(0x58 / 4) & 0x0080_0000, 0, "64-bit MSI");
     // The revision field is read-only; the low half is the driver's.
-    nic.dev.config_write(MISC_HOST_CTRL / 4, 0, &0x0000_0302u32.to_le_bytes());
+    nic.dev
+        .config_write(MISC_HOST_CTRL / 4, 0, &0x0000_0302u32.to_le_bytes());
     assert_eq!(nic.dev.config_read(MISC_HOST_CTRL / 4), 0xf000_0302);
     // The BAR's first 256 bytes are the configuration space.
     assert_eq!(nic.read(0), 0x1682_14e4);
@@ -232,7 +239,10 @@ fn a_core_reset_runs_the_boot_code_and_the_nvram_is_absent() {
     nic.write(HOSTCC_MODE, HOSTCC_MODE_ENABLE);
     nic.write(GRC_MISC_CFG, GRC_MISC_CFG_CORECLK_RESET | 1 << 29);
     // tg3_poll_fw waits for the inverted magic.
-    assert_eq!(nic.read_mem(SRAM_FIRMWARE_MBOX as u32), !FIRMWARE_MBOX_MAGIC1);
+    assert_eq!(
+        nic.read_mem(SRAM_FIRMWARE_MBOX as u32),
+        !FIRMWARE_MBOX_MAGIC1
+    );
     assert_eq!(nic.read(HOSTCC_MODE), 0, "the blocks are reset");
     assert_eq!(nic.read(GRC_MISC_CFG) & GRC_MISC_CFG_CORECLK_RESET, 0);
     assert_eq!(nic.read(MAC_ADDR_0_HIGH), 0x5254);
@@ -276,7 +286,10 @@ fn the_phy_is_a_bcm57765_whose_link_follows_the_switch() {
     assert_eq!(nic.mdio(1, None) & 0x04, 0);
     assert_eq!(nic.mdio(0x19, None), 0);
     // A PHY at another address answers all ones.
-    nic.write(MAC_MI_COM, 2 << 21 | 2 << 16 | MI_COM_CMD_READ | MI_COM_BUSY);
+    nic.write(
+        MAC_MI_COM,
+        2 << 21 | 2 << 16 | MI_COM_CMD_READ | MI_COM_BUSY,
+    );
     assert_eq!(nic.read(MAC_MI_COM) & 0xffff, 0xffff);
 }
 
@@ -285,7 +298,9 @@ fn a_frame_is_sent_and_the_status_block_reports_its_consumer() {
     let mut nic = Nic::new();
     nic.rings();
     let frame = tcp_frame(MAC, PEER, b"hello tigon", 0x18);
-    nic.mem.write_slice(&frame[..20], GuestAddress(BUFFERS)).unwrap();
+    nic.mem
+        .write_slice(&frame[..20], GuestAddress(BUFFERS))
+        .unwrap();
     nic.mem
         .write_slice(&frame[20..], GuestAddress(BUFFERS + 0x100))
         .unwrap();
@@ -310,19 +325,35 @@ fn checksum_vlan_and_segmentation_requests_are_done_from_the_frame() {
     let ip_checksum_before = frame[24..26].to_vec();
     frame[50..52].copy_from_slice(&[0xde, 0xad]);
     nic.mem.write_slice(&frame, GuestAddress(BUFFERS)).unwrap();
-    nic.put_tx(0, BUFFERS, frame.len(), TXD_FLAG_END | TXD_FLAG_TCPUDP_CSUM, 0);
+    nic.put_tx(
+        0,
+        BUFFERS,
+        frame.len(),
+        TXD_FLAG_END | TXD_FLAG_TCPUDP_CSUM,
+        0,
+    );
     nic.write(SND_PROD_MBOX_0, 1);
     let sent = nic.dev.link().take_sent();
     assert_eq!(sent.len(), 1);
     let (flags, csum) = receive_checksums(&sent[0]);
     assert_ne!(flags & RXD_FLAG_TCPUDP_CSUM, 0, "the TCP checksum verifies");
     assert_eq!(csum & 0xffff, 0xffff);
-    assert_eq!(sent[0][24..26], ip_checksum_before[..], "the IP header is the stack's");
+    assert_eq!(
+        sent[0][24..26],
+        ip_checksum_before[..],
+        "the IP header is the stack's"
+    );
 
     // A VLAN tag to insert.
     let frame = tcp_frame(MAC, PEER, b"tagged", 0x18);
     nic.mem.write_slice(&frame, GuestAddress(BUFFERS)).unwrap();
-    nic.put_tx(1, BUFFERS, frame.len(), TXD_FLAG_END | TXD_FLAG_VLAN, 0x0007);
+    nic.put_tx(
+        1,
+        BUFFERS,
+        frame.len(),
+        TXD_FLAG_END | TXD_FLAG_VLAN,
+        0x0007,
+    );
     nic.write(SND_PROD_MBOX_0, 2);
     let sent = nic.dev.link().take_sent();
     assert_eq!(sent[0][12..16], [0x81, 0x00, 0x00, 0x07]);
@@ -348,7 +379,10 @@ fn checksum_vlan_and_segmentation_requests_are_done_from_the_frame() {
         assert!(checksums_verify(segment), "segment {i} verifies");
         let total = u16::from_be_bytes([segment[16], segment[17]]);
         assert_eq!(usize::from(total), segment.len() - 14);
-        assert_eq!(u16::from_be_bytes([segment[18], segment[19]]), 0x1234 + i as u16);
+        assert_eq!(
+            u16::from_be_bytes([segment[18], segment[19]]),
+            0x1234 + i as u16
+        );
         let sequence = u32::from_be_bytes(segment[38..42].try_into().unwrap());
         assert_eq!(sequence, 1000 + 1000 * i as u32);
         let flags = segment[47];
@@ -386,7 +420,9 @@ fn a_received_frame_lands_in_a_standard_buffer_with_its_return_descriptor() {
     assert_ne!(desc[3] & RXD_FLAG_TCPUDP_CSUM, 0);
     assert_eq!(desc[4] & 0xffff, 0xffff, "tg3_rx's CHECKSUM_UNNECESSARY");
     let mut data = vec![0u8; ip.len()];
-    nic.mem.read_slice(&mut data, GuestAddress(BUFFERS)).unwrap();
+    nic.mem
+        .read_slice(&mut data, GuestAddress(BUFFERS))
+        .unwrap();
     assert_eq!(data, ip);
 
     // Another host's frame is filtered; a bad checksum is not flagged.
@@ -463,7 +499,10 @@ fn the_drivers_msi_test_sees_its_interrupt() {
     let mut nic = Nic::new();
     nic.rings();
     nic.enable_msi();
-    nic.write(MSGINT_MODE, MSGINT_MODE_ENABLE | MSGINT_MODE_ONE_SHOT_DISABLE);
+    nic.write(
+        MSGINT_MODE,
+        MSGINT_MODE_ENABLE | MSGINT_MODE_ONE_SHOT_DISABLE,
+    );
     nic.dev
         .config_write(MISC_HOST_CTRL / 4, 0, &0x0000_0202u32.to_le_bytes());
     nic.write(INT_MBOX_0, 1);

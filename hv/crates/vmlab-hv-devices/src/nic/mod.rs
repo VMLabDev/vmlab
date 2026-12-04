@@ -16,8 +16,8 @@ pub mod e1000;
 pub mod gem;
 pub mod genet;
 pub mod pcnet;
-pub mod tg3;
 pub(crate) mod phy;
+pub mod tg3;
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};

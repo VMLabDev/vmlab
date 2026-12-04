@@ -190,7 +190,10 @@ fn a_pulse_is_pending_until_the_event_read_takes_it_and_waits_out_a_mask() {
     guard.pulse_irq(704);
     assert!(!high(&lines[0]), "a masked pulse is latched, not delivered");
     guard.write_register(0, MASK_CLR + (704 / 32) * 4, 1 << (704 % 32));
-    assert!(high(&lines[0]), "the latched pulse is delivered at the unmask");
+    assert!(
+        high(&lines[0]),
+        "the latched pulse is delivered at the unmask"
+    );
     assert_eq!(guard.read_register(0, EVENT), EVENT_IRQ | 704);
     assert!(!high(&lines[0]));
     guard.write_register(0, MASK_CLR + (704 / 32) * 4, 1 << (704 % 32));

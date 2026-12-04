@@ -137,8 +137,8 @@
 //! Apple file and no Apple device tree (D1, V3).
 
 pub mod cpu;
-pub mod pmu;
 pub mod pcie;
+pub mod pmu;
 mod rows;
 
 use std::collections::BTreeSet;
@@ -1124,7 +1124,10 @@ fn validate_virtio(desc: &MachineDescription) -> Result<(), VmmError> {
         ));
     }
     for nic in ethernet {
-        if nic.rom.is_some() || nic.pci.is_some() || !matches!(nic.attachment, NicAttachment::Stream { .. }) {
+        if nic.rom.is_some()
+            || nic.pci.is_some()
+            || !matches!(nic.attachment, NicAttachment::Stream { .. })
+        {
             return Err(invalid(format!(
                 "nic {}: the bcm57762 NIC of an apple machine is the function behind port 2 \
                  of its PCIe host, on a switch socket (`stream`), with no rom and no pci",
@@ -1665,7 +1668,13 @@ fn apcie_host(
         })
         .collect();
     let irqs: Vec<Arc<pcie::PortIrq>> = (0..pcie::PORTS)
-        .map(|port| pcie::PortIrq::new(port, Aic::irq_line(aic, map::APCIE_PORT_IRQ[port]), aic.clone()))
+        .map(|port| {
+            pcie::PortIrq::new(
+                port,
+                Aic::irq_line(aic, map::APCIE_PORT_IRQ[port]),
+                aic.clone(),
+            )
+        })
         .collect();
     let roots: Vec<Arc<Mutex<PciRoot>>> = (0..pcie::PORTS)
         .map(|_| Arc::new(Mutex::new(PciRoot::virt(0))))
@@ -1673,7 +1682,9 @@ fn apcie_host(
     let mut function = None;
     if let Some(nic) = ethernet {
         let NicAttachment::Stream { socket } = &nic.attachment else {
-            return Err(invalid("the bcm57762 NIC of an apple machine is on a switch socket"));
+            return Err(invalid(
+                "the bcm57762 NIC of an apple machine is on a switch socket",
+            ));
         };
         let port = map::APCIE_ETHERNET_PORT;
         let memory = darts[port]
@@ -1709,15 +1720,26 @@ fn apcie_host(
             block,
         }))
     };
-    place(map::APCIE_CONFIG, pcie::ECAM_SIZE, region(pcie::Block::Ecam))?;
+    place(
+        map::APCIE_CONFIG,
+        pcie::ECAM_SIZE,
+        region(pcie::Block::Ecam),
+    )?;
     place(map::APCIE_RC, pcie::RC_SIZE, region(pcie::Block::Rc))?;
     for port in 0..pcie::PORTS {
-        place(map::APCIE_PORT[port], pcie::PORT_SIZE, region(pcie::Block::Port(port)))?;
+        place(
+            map::APCIE_PORT[port],
+            pcie::PORT_SIZE,
+            region(pcie::Block::Port(port)),
+        )?;
     }
     place(
         map::APCIE_MMIO64,
         map::APCIE_MMIO64_SIZE,
-        Arc::new(Mutex::new(pcie::Window::new(roots.clone(), map::APCIE_MMIO64))),
+        Arc::new(Mutex::new(pcie::Window::new(
+            roots.clone(),
+            map::APCIE_MMIO64,
+        ))),
     )?;
     place(
         map::APCIE_MMIO32,

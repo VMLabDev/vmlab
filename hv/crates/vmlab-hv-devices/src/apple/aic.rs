@@ -193,8 +193,7 @@ impl Aic {
     fn pending_irq(&self, cpu: usize) -> Option<usize> {
         let state = &self.state;
         for word in 0..WORDS {
-            let mut bits =
-                (state.hw[word] | state.sw[word] | state.edge[word]) & !state.mask[word];
+            let mut bits = (state.hw[word] | state.sw[word] | state.edge[word]) & !state.mask[word];
             while bits != 0 {
                 let irq = word * 32 + bits.trailing_zeros() as usize;
                 if state.target[irq] & (1 << cpu) != 0 {

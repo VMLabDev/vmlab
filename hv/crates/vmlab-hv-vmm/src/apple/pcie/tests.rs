@@ -101,7 +101,11 @@ fn bring_up(h: &mut Host, port: usize) {
     let phy = (reg::PHY_BASE + reg::PHY_STRIDE * (port + 1)) as u64;
     write(&mut h.rc, phy, reg::PHY_LANE_CFG_REFCLK0REQ);
     assert_ne!(read(&mut h.rc, phy) & reg::PHY_LANE_CFG_REFCLK0ACK, 0);
-    write(&mut h.rc, phy, reg::PHY_LANE_CFG_REFCLK0REQ | reg::PHY_LANE_CFG_REFCLK1REQ);
+    write(
+        &mut h.rc,
+        phy,
+        reg::PHY_LANE_CFG_REFCLK0REQ | reg::PHY_LANE_CFG_REFCLK1REQ,
+    );
     assert_ne!(read(&mut h.rc, phy) & reg::PHY_LANE_CFG_REFCLK1ACK, 0);
     let p = &mut h.ports[port];
     assert_eq!(read(p, reg::PORT_STATUS as u64), 0, "PERST# is asserted");
@@ -124,7 +128,11 @@ fn bring_up(h: &mut Host, port: usize) {
         entries += 1;
     }
     assert_eq!(entries, reg::RID2SID_ENTRIES);
-    write(p, reg::PORT_INTMSKCLR as u64, reg::PORT_INT_LINK_UP | reg::PORT_INT_LINK_DOWN);
+    write(
+        p,
+        reg::PORT_INTMSKCLR as u64,
+        reg::PORT_INT_LINK_UP | reg::PORT_INT_LINK_DOWN,
+    );
     write(p, reg::PORT_LTSSMCTL as u64, reg::PORT_LTSSMCTL_START);
 }
 
@@ -158,10 +166,16 @@ fn the_link_of_the_port_with_the_function_comes_up_and_interrupts() {
     // m1n1's wait: never busy.
     for port in 0..PORTS {
         let p = &mut h.ports[port];
-        assert_eq!(read(p, reg::PORT_LINKSTS as u64) & reg::PORT_LINKSTS_BUSY, 0);
+        assert_eq!(
+            read(p, reg::PORT_LINKSTS as u64) & reg::PORT_LINKSTS_BUSY,
+            0
+        );
     }
     bring_up(&mut h, 0);
-    assert!(!h.host.lock().link_up(0), "an empty port keeps its link down");
+    assert!(
+        !h.host.lock().link_up(0),
+        "an empty port keeps its link down"
+    );
     assert_eq!(read(&mut h.ports[0], reg::PORT_INTSTAT as u64), 0);
     assert!(!h.cpu.0.load(Ordering::SeqCst));
     bring_up(&mut h, 2);
@@ -187,7 +201,10 @@ fn the_ecam_holds_three_root_ports_and_the_function_behind_port_2() {
     for device in 0..3 {
         assert_eq!(read(&mut h.ecam, ecam(0, device, 0, 0)), ROOT_PORT_ID);
         assert_eq!(read(&mut h.ecam, ecam(0, device, 0, 8)) >> 8, 0x06_0400);
-        assert_eq!((read(&mut h.ecam, ecam(0, device, 0, 0x0c)) >> 16) & 0x7f, 1);
+        assert_eq!(
+            (read(&mut h.ecam, ecam(0, device, 0, 0x0c)) >> 16) & 0x7f,
+            1
+        );
     }
     assert_eq!(read(&mut h.ecam, ecam(0, 3, 0, 0)), u32::MAX);
     assert_eq!(read(&mut h.ecam, ecam(0, 0, 1, 0)), u32::MAX);
@@ -222,7 +239,11 @@ fn the_link_capabilities_are_writable_only_while_dbi_allows() {
     let before = read(&mut h.ecam, lnkcap);
     write(&mut h.ecam, lnkcap, before & !0xf | 1);
     assert_eq!(read(&mut h.ecam, lnkcap), before, "read-only");
-    write(&mut h.ecam, ecam(0, 1, 0, reg::DBI_RO_WR as u64), reg::DBI_RO_WR_EN);
+    write(
+        &mut h.ecam,
+        ecam(0, 1, 0, reg::DBI_RO_WR as u64),
+        reg::DBI_RO_WR_EN,
+    );
     write(&mut h.ecam, lnkcap, before & !0xf | 1);
     assert_eq!(read(&mut h.ecam, lnkcap) & 0xf, 1);
     write(&mut h.ecam, ecam(0, 1, 0, 0x710), 0x0001_0120);
@@ -244,15 +265,27 @@ fn the_functions_bar_and_its_message_interrupt_reach_the_cpu() {
     // The window at CPU 0x6_c000_0000 is PCI 0xc000_0000.
     let offset = BAR - 0xc000_0000;
     assert_eq!(read(&mut h.window, offset), tg3::VENDOR_DEVICE);
-    assert_eq!(read(&mut h.window, offset + 0x10_0000), u32::MAX, "no BAR there");
+    assert_eq!(
+        read(&mut h.window, offset + 0x10_0000),
+        u32::MAX,
+        "no BAR there"
+    );
     // The function's MSI to the doorbell, with the data Linux gives it.
     write(&mut h.ecam, function(0x5c), DOORBELL);
     write(&mut h.ecam, function(0x60), 0);
     write(&mut h.ecam, function(0x64), 5);
     let control = read(&mut h.ecam, function(0x58));
     write(&mut h.ecam, function(0x58), 0x0001_0000 | control);
-    write(&mut h.window, offset + tg3::MSGINT_MODE as u64, tg3::MSGINT_MODE_ENABLE);
-    write(&mut h.window, offset + tg3::HOSTCC_STATUS_BLK_HOST_ADDR as u64 + 4, 0x1000);
+    write(
+        &mut h.window,
+        offset + tg3::MSGINT_MODE as u64,
+        tg3::MSGINT_MODE_ENABLE,
+    );
+    write(
+        &mut h.window,
+        offset + tg3::HOSTCC_STATUS_BLK_HOST_ADDR as u64 + 4,
+        0x1000,
+    );
     write(&mut h.window, offset + tg3::MISC_HOST_CTRL as u64, 0x200);
     let aic_pending = |h: &Host| h.aic.lock().read_register(0, EVENT);
     while aic_pending(&h) != 0 {}
