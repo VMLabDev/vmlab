@@ -1,0 +1,36 @@
+[20:34:17] $ vmlab exec --user SYSTEM win -- cmd.exe /c del /f /q C:\Users\Public\e2e\picked.txt
+[20:34:17] $ vmlab exec --user SYSTEM win -- cmd.exe /c del /f /q C:\Users\Public\e2e\quit.txt
+[20:34:17]   Could Not Find C:\Users\Public\e2e\quit.txt
+[20:34:17] $ vmlab app run --via console win -- powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Users\Public\e2e\e2eapp.ps1 -PopupEdge &
+[20:34:25] pixel of `vmlab-e2e-console` at 0.40: (255, 0, 255), want (255, 0, 255)
+[20:34:25] STEP the root's host window, magenta: pass ((639, 284, 642, 512, 'dev.vmlab.viewer'))
+[20:34:25] $ swaymsg [title="^vmlab-e2e-console - win$"] focus
+[20:34:25]   [
+    {
+      "success": true
+    }
+  ]
+[20:34:26] host windows before: [('vmlab-e2e-console - win', 'dev.vmlab.viewer')]
+[20:34:26] $ grim /out/c18-edge-final/host-before.png
+[20:34:26] seat input: rclick 1257 772
+[20:34:26] $ grim /out/c18-edge-final/host-open.png
+[20:34:26] $ vmlab vm screenshot win /out/c18-edge-final/guest-open.png
+[20:34:27]   /out/c18-edge-final/guest-open.png
+[20:34:27] root 642x512 at 639,284 (dev.vmlab.viewer); right click at 1257,772; yellow item 1258,773 to 1280,795; delta 1,1
+[20:34:27] STEP the menu shows in the root at the click, no host window of its own: pass (item 23x23 at 1258,773, click at 1257,772, delta 1,1, host windows [('vmlab-e2e-console - win', 'dev.vmlab.viewer')])
+[20:34:27] seat input: click 1272 784
+[20:34:27] $ vmlab exec --user SYSTEM win -- cmd.exe /c type C:\Users\Public\e2e\picked.txt
+[20:34:27]   picked
+[20:34:27] STEP the click on the item reaches it: pass (click at 1272,784, picked.txt=picked)
+[20:34:27] seat input: move 960 540
+[20:34:28] $ grim /out/c18-edge-final/host-closed.png
+[20:34:28] STEP the menu closes and the root is drawn again: pass (no yellow in the root, 91.5% of the menu's place magenta, host windows [('vmlab-e2e-console - win', 'dev.vmlab.viewer')])
+[20:34:28] $ vmlab exec --user SYSTEM win -- cmd.exe /c echo quit> C:\Users\Public\e2e\quit.txt
+[20:34:28] STEP exit code 7 and the window closes: pass (exit 7)
+[20:34:28] RESULT the root's host window, magenta | pass | (639, 284, 642, 512, 'dev.vmlab.viewer')
+[20:34:28] RESULT the menu shows in the root at the click, no host window of its own | pass | item 23x23 at 1258,773, click at 1257,772, delta 1,1, host windows [('vmlab-e2e-console - win', 'dev.vmlab.viewer')]
+[20:34:28] RESULT the click on the item reaches it | pass | click at 1272,784, picked.txt=picked
+[20:34:28] RESULT the menu closes and the root is drawn again | pass | no yellow in the root, 91.5% of the menu's place magenta, host windows [('vmlab-e2e-console - win', 'dev.vmlab.viewer')]
+[20:34:28] RESULT exit code 7 and the window closes | pass | exit 7
+[20:34:28] POPUP PASSED
+exit=0
