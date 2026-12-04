@@ -286,7 +286,7 @@ def on_vmlab_hv(
         disk = scratch / "state.qcow2"
         run(["qemu-img", "create", "-q", "-f", "qcow2", str(disk), "16M"])
         description["disks"] = [
-            {"id": "state", "path": str(disk), "format": "qcow2", "vmstate": True},
+            {"id": "state", "path": str(disk), "format": "qcow2", "read_only": False, "vmstate": True},
         ]
         description["ports"] = [
             {"transport": "com1", "name": "console", "socket": str(scratch / "uart.sock")},
