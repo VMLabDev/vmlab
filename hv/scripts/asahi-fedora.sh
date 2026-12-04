@@ -25,7 +25,7 @@
 # the installer adds that is Apple's (the APFS stub, iBoot's boot policy, the
 # vendor firmware of `copy_firmware`) is absent (D1).
 #
-# The Mach-O is m1n1 (P7) with the given Linux tree and U-Boot (P7) as its
+# The Mach-O is m1n1 (P7) with a copy of the given Linux tree and U-Boot as its
 # payloads, and two variables: `chosen.asahi,efi-system-partition`, the
 # ESP's partition UUID, as the installer's stage 1 names it, and
 # `chosen.vmlab,agent-uart`, the agent's port (card Z15). U-Boot starts the
@@ -66,7 +66,7 @@ esp_volume_id=EECDB2F5
 esp_bytes=524288000
 block=4096
 
-for tool in unzip mkfs.fat mcopy sfdisk; do
+for tool in unzip mkfs.fat mcopy sfdisk fdtput; do
 	command -v "$tool" >/dev/null || { echo "asahi-fedora: $tool is missing" >&2; exit 1; }
 done
 
@@ -216,9 +216,16 @@ at=$((at + boot_blocks))
 dd if="$root" of="$disk.part" bs="$block" seek="$at" conv=notrunc,sparse status=none
 mv -- "$disk.part" "$disk"
 
+# Early Linux ftrace initialization can outlast U-Boot's hardware watchdog
+# while the secondary vCPUs are still polling in m1n1 (#1604).
+fedora_dtb=$dir/fedora.dtb
+[ -n "$fedora_dtb" ] && [ "$fedora_dtb" != / ] || exit 1
+cp -- "$dtb" "$fedora_dtb"
+fdtput "$fedora_dtb" /soc/watchdog@23d2b0000 u-boot,noautostart
+
 out=$dir/fedora.macho
 {
-	cat "$m1n1" "$dtb" "$uboot"
+	cat "$m1n1" "$fedora_dtb" "$uboot"
 	printf 'chosen.asahi,efi-system-partition=%s\n' "$esp_uuid"
 	printf 'chosen.vmlab,agent-uart=%s\n' /soc/serial@235208000
 } > "$out.part"
