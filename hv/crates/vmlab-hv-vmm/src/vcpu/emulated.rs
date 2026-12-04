@@ -45,11 +45,15 @@ const JIT_REPORT: u64 = 1_000_000_000;
 /// ends the sleep at once, so this bounds only a wake that was lost.
 const IDLE: Duration = Duration::from_millis(100);
 
-/// The first and the longest sleep of a vCPU that waits in `WFE` with an
-/// exclusive mark (card #1607). An exclusive store or an atomic of another
-/// vCPU wakes it at once, a plain store does not: the vCPU looks at its
-/// mark after each sleep, and each sleep doubles, so that a short wait
-/// costs little and a long one wakes the host CPU little.
+/// How a vCPU waits in `WFE` with an exclusive mark (card #1607). An
+/// exclusive store or an atomic of another vCPU wakes it at once, a plain
+/// store (`STLR`, the unlock of a Linux spinlock) does not. So the vCPU
+/// first looks at its mark again and again for `MARK_SPIN`, outside its
+/// run loop, which hands a lock over about as fast as the spin of the
+/// guest did; then it sleeps and looks after each sleep, from
+/// `MARK_POLL_FIRST` doubling to `MARK_POLL_LONGEST`, so that a long wait
+/// wakes the host CPU little.
+const MARK_SPIN: Duration = Duration::from_micros(50);
 const MARK_POLL_FIRST: Duration = Duration::from_micros(20);
 const MARK_POLL_LONGEST: Duration = Duration::from_millis(1);
 
@@ -137,6 +141,19 @@ pub struct EmulatedVcpu {
     /// The last halt was a `WFE`, which waits for an event too (card
     /// #1607).
     event_wait: bool,
+    /// What the waits in `WFE` did, for the log (`log_jit`).
+    wfe: WfeCounts,
+}
+
+/// The waits of a vCPU in `WFE` (card #1607): how many, how many of them
+/// with an exclusive mark, how many ended while the vCPU still spun, and
+/// the host time in them.
+#[derive(Clone, Copy, Debug, Default)]
+struct WfeCounts {
+    waits: u64,
+    marked: u64,
+    spun: u64,
+    ns: u64,
 }
 
 /// What a machine does to the state of a vCPU that a `WFI` stopped: `Some`
@@ -258,6 +275,7 @@ impl EmulatedVcpu {
             watch: None,
             wait: None,
             event_wait: false,
+            wfe: WfeCounts::default(),
         }
     }
 
@@ -465,6 +483,16 @@ impl EmulatedVcpu {
                 .collect::<Vec<_>>()
                 .join(", "),
         );
+        if self.wfe.waits > 0 {
+            log::info!(
+                "vcpu {}: WFE: {} waits, {} with an exclusive mark, {} ended while it spun, {} ms",
+                self.id,
+                self.wfe.waits,
+                self.wfe.marked,
+                self.wfe.spun,
+                self.wfe.ns / 1_000_000
+            );
+        }
         if jit.pan_changes > 0 {
             log::info!(
                 "vcpu {}: PAN: {} changes, {} drops of the fast TLB",
@@ -557,9 +585,18 @@ impl EmulatedVcpu {
     /// or the event stream of the timer. A timer line that rises raises
     /// the line through the interrupt controller.
     fn wait_event(&mut self) {
+        let started = std::time::Instant::now();
         let watching = self.cpu.holds_mark();
+        self.wfe.waits += 1;
         if watching {
+            self.wfe.marked += 1;
             self.cpu.watch_mark(true);
+            if self.spin_on_mark(started) {
+                self.wfe.spun += 1;
+                self.cpu.watch_mark(false);
+                self.wfe.ns += started.elapsed().as_nanos() as u64;
+                return;
+            }
         }
         let shootdown = self.cpu.shootdown.clone();
         let mut poll = MARK_POLL_FIRST;
@@ -590,6 +627,23 @@ impl EmulatedVcpu {
         }
         if watching {
             self.cpu.watch_mark(false);
+        }
+        self.wfe.ns += started.elapsed().as_nanos() as u64;
+    }
+
+    /// Look at the mark, the lines and a kick until one of them ends the
+    /// wait or `MARK_SPIN` passed: whether the wait ended.
+    fn spin_on_mark(&mut self, started: std::time::Instant) -> bool {
+        loop {
+            if self.interrupted() || self.waker.kicked() || self.cpu.take_event() {
+                return true;
+            }
+            if started.elapsed() >= MARK_SPIN {
+                return false;
+            }
+            for _ in 0..64 {
+                std::hint::spin_loop();
+            }
         }
     }
 
