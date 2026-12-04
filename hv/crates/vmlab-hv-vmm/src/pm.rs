@@ -136,18 +136,18 @@ impl BusDevice for PmDevice {
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
-        let value = read_u16(within_register(offset), data);
         match offset {
             0..=1 => {
                 // PM1a_STS is write-1-to-clear.
-                self.sts &= !value;
+                self.sts &= !merge_u16(0, offset, data);
                 self.update_sci();
             }
             2..=3 => {
-                self.en = value & EN_PWRBTN;
+                self.en = merge_u16(self.en, offset, data) & EN_PWRBTN;
                 self.update_sci();
             }
             4..=5 => {
+                let value = merge_u16(self.cnt, offset, data);
                 self.cnt = value & !CNT_SLP_EN;
                 if value & CNT_SLP_EN != 0 {
                     let slp_typ = (value & CNT_SLP_TYP_MASK) >> 10;
@@ -173,10 +173,10 @@ fn within_register(offset: u64) -> usize {
     (offset % 2) as usize
 }
 
-/// Read a u16 register from possibly-partial port data at `offset` within the
-/// register (0 or 1).
-fn read_u16(offset: usize, data: &[u8]) -> u16 {
-    let mut bytes = [0u8; 2];
+/// Replace only the register lanes supplied by this port write.
+fn merge_u16(previous: u16, offset: u64, data: &[u8]) -> u16 {
+    let offset = within_register(offset);
+    let mut bytes = previous.to_le_bytes();
     let n = data.len().min(2 - offset);
     bytes[offset..offset + n].copy_from_slice(&data[..n]);
     u16::from_le_bytes(bytes)
@@ -227,6 +227,34 @@ mod tests {
 
     struct Sink {
         sleeps: Mutex<Vec<SleepState>>,
+    }
+
+    #[test]
+    fn pm_byte_write_keeps_the_other_byte() {
+        let irq = Arc::new(FakeIrq {
+            level: AtomicBool::new(false),
+        });
+        let signal = Arc::new(SleepSignal::default());
+        let mut pm = PmDevice::new(irq.clone(), signal.sink());
+        pm.press_power_button();
+        pm.write(3, &[1]);
+        pm.write(2, &[0]);
+        assert!(irq.level.load(Ordering::SeqCst));
+        pm.write(0, &[0xff]);
+        assert!(irq.level.load(Ordering::SeqCst));
+        pm.write(1, &[1]);
+        assert!(!irq.level.load(Ordering::SeqCst));
+
+        pm.write(4, &[1]);
+        pm.write(5, &[0x34]);
+        assert_eq!(signal.take(), Some(SleepState::S5));
+        let mut cnt = [0; 2];
+        pm.read(4, &mut cnt);
+        assert_eq!(cnt, [1, 0x14]);
+        pm.write(4, &[0]);
+        assert_eq!(signal.take(), None);
+        pm.read(4, &mut cnt);
+        assert_eq!(cnt, [0, 0x14]);
     }
 
     #[test]
