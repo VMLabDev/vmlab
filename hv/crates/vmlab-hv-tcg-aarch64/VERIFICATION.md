@@ -4876,6 +4876,22 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1607/`.
   fails the flush and releases what waited; a quiesce ends a flush in
   flight with the requests behind it; a reset drops it; without a wake a
   flush runs in line; the wake of a device kicks its queue on the worker.
+  The durability contract of the flush path, each with its test in
+  `virtio/block.rs` (the syncs held on a channel the test releases):
+  a flush completes only after its last sync, the qcow2 mappings' too
+  (`a_flush_completes_only_after_its_last_sync`); a write completed
+  before a flush reaches the disk before the flush starts, and a read
+  during the flush returns it
+  (`a_read_during_a_flush_returns_the_write_completed_before_it`); a
+  write given during a flush reaches the disk only after the flush
+  completes, and the flushes given after it cover it
+  (`a_flush_syncs_off_the_queue_and_reads_pass_it_while_writes_wait`,
+  `the_flushes_behind_a_flush_in_flight_share_one_flush`); a quiesce runs
+  every sync before it completes the flush
+  (`quiesce_ends_a_flush_in_flight_with_the_requests_behind_it`,
+  `quiesce_runs_every_sync_of_a_flush_in_flight`); a reset or a restore
+  never reports the flush done (`reset_drops_a_flush_in_flight`,
+  `restore_drops_a_flush_in_flight`).
   In `vmlab-disk`: a raw flush in steps is one sync; a qcow2 flush in
   steps hands out its syncs and ends synced; and at the S2 seam, an image
   copied after a flush in steps and before it is closed passes
@@ -4894,6 +4910,7 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1607/`.
   | after, 243ea357 | 1 | 69.36, 37.39, 48.45, 117.18, 36.31, 40.22, 37.90, 36.17, 33.01, 33.99 | 1 (`systemd-journal-flush`, 90 s) |
   | after, 243ea357 | 4 | 30.19, 61.17, 136.40, 26.20, 28.91, 53.70, 36.44, 29.59, 29.01, 26.58 | 1 (`systemd-journal-flush`, 90 s) |
 
+  The 4-vCPU set before the change has 9 boots: the tenth did not run.
   The median falls from 51.9 s to 37.6 s at 1 vCPU and from 33.2 s to
   29.9 s at 4 vCPUs. In boots of a probe build of the change, the probe saw
   no request on the queue thread wait longer than 236 ms (a write), and
@@ -4907,7 +4924,9 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1607/`.
   data on a host crash. The 4-vCPU stall ran while a test of mine wrote and
   compared a 1 GiB file on the same file system. So the card's bar, 10
   boots at each vCPU count with no stall, is not met on helios as it is
-  loaded now (load average 22 to 29, the file system 93 % full).
+  loaded now (load average 22 to 29, the file system 93 % full). The board
+  lead dropped that bar for this reason: the card is done with the
+  flush path's correctness held by tests and these numbers recorded.
 - **What this card does not do.** It does not give the guest an entropy
   source: entropy is not the cause. The machine has no virtio-rng and the
   firmware no `EFI_RNG_PROTOCOL`, which other work may add. The flush
