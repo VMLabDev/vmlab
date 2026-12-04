@@ -529,6 +529,7 @@ async fn prepare_windows_push(
 ) -> Result<AgentHandle> {
     let deadline = tokio::time::Instant::now() + PREPARE_WAIT;
     tokio::time::timeout_at(deadline, async {
+        let mut attempt = 1;
         loop {
             let error = match agent
                 .exec(prepare.to_vec(), vec![], None, None, SWAP_TIMEOUT, None)
@@ -545,13 +546,14 @@ async fn prepare_windows_push(
                 Err(e) if e.is::<AgentChannelInterrupted>() || !agent.is_open() => e,
                 Err(e) => return Err(e),
             };
-            tracing::debug!(machine = m.name(), %error, "agent preparation interrupted; waiting for the guest");
+            tracing::info!(machine = m.name(), attempt, %error, "agent preparation interrupted; waiting to retry");
             tokio::time::sleep(Duration::from_secs(5)).await;
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             agent = m
                 .wait_agent_during_replacement(remaining)
                 .await
                 .context("waiting for the agent to answer again after the preparation was interrupted")?;
+            attempt += 1;
         }
     })
     .await
