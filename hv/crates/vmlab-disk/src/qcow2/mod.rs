@@ -1849,7 +1849,9 @@ mod tests {
         overlay.flush().unwrap();
         exercise(&mut overlay);
         let mut back = vec![0; 1024];
-        overlay.read_at(overlay.cluster_size - 512, &mut back).unwrap();
+        overlay
+            .read_at(overlay.cluster_size - 512, &mut back)
+            .unwrap();
         assert_eq!(&back[..512], &[0x40; 512]);
         assert_eq!(&back[512..], &[0x52; 512]);
     }

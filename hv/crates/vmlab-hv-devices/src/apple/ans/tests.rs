@@ -393,7 +393,10 @@ fn nvme_doorbells_and_tcb_status_do_not_wait_for_backing_io() {
         .read_slice(&mut completion, GuestAddress(IOCQ + 16))
         .unwrap();
     assert_eq!(&completion[12..16], &[3, 0, 1, 0]);
-    assert!(rig.line.0.load(Ordering::SeqCst), "the CQ entry raised INTx");
+    assert!(
+        rig.line.0.load(Ordering::SeqCst),
+        "the CQ entry raised INTx"
+    );
     let mut data = vec![0; 4096];
     rig.memory
         .read_slice(&mut data, GuestAddress(DATA))
