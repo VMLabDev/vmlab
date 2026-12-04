@@ -1257,16 +1257,17 @@ impl AgentHandle {
         match result {
             Ok(result) => result,
             Err(_) => {
-                // Queue Close before a caller can open another attempt.
                 session.forget().await;
-                if !self
-                    .send_ctrl_by(
-                        &HostMsg::Close { id: session.id },
-                        tokio::time::Instant::now() + Duration::from_secs(2),
-                    )
-                    .await
-                {
-                    self.shutdown().await;
+                let handle = self.clone();
+                let id = session.id;
+                let mut close = Box::pin(async move {
+                    let _ = handle.send_msg(&HostMsg::Close { id }).await;
+                });
+                // Poll once to take a place in the writer queue before a
+                // retry can open another session. Finish the write in the
+                // background if the writer or socket is busy.
+                if futures::poll!(&mut close).is_pending() {
+                    self.inner.rt.spawn(close);
                 }
                 Err(AgentChannelInterrupted::ExecTimedOut { display, timeout }.into())
             }
@@ -4850,6 +4851,94 @@ mod tests {
             .await
             .expect("join");
         (dir, handle, peer)
+    }
+
+    #[tokio::test]
+    async fn exec_timeout_queues_close_behind_another_session() {
+        async fn next_msg(peer: &mut UnixStream, decoder: &mut FrameDecoder) -> HostMsg {
+            loop {
+                if let Some(frame) = decoder.next_frame() {
+                    return serde_json::from_slice(&frame.payload).unwrap();
+                }
+                let mut buf = [0; 4096];
+                let n = peer.read(&mut buf).await.unwrap();
+                assert!(n > 0, "host closed the connection");
+                decoder.push(&buf[..n]);
+            }
+        }
+
+        let (_dir, handle, peer) = deaf_agent().await;
+        peer.set_nonblocking(true).unwrap();
+        let mut peer = UnixStream::from_std(peer).unwrap();
+        let mut decoder = FrameDecoder::new();
+        let (other, ()) = tokio::join!(
+            handle.open_exec(vec!["other".into()], vec![], None, None),
+            async {
+                let HostMsg::OpenExec { id, .. } = next_msg(&mut peer, &mut decoder).await else {
+                    panic!("expected the other session to open");
+                };
+                peer.write_all(&encode_ctrl(&AgentMsg::Opened { id }).unwrap())
+                    .await
+                    .unwrap();
+            }
+        );
+        let mut other = other.unwrap();
+
+        let exec_handle = handle.clone();
+        let exec = tokio::spawn(async move {
+            exec_handle
+                .exec(
+                    vec!["silent".into()],
+                    vec![],
+                    None,
+                    None,
+                    Duration::ZERO,
+                    None,
+                )
+                .await
+        });
+        let HostMsg::OpenExec { id, .. } = next_msg(&mut peer, &mut decoder).await else {
+            panic!("expected the silent exec to open");
+        };
+        let other_handle = other.handle.clone();
+        let (release, released) = oneshot::channel();
+        let (locked, acquired) = oneshot::channel();
+        let holder = tokio::spawn(async move {
+            let _guard = other_handle.inner.writer.lock().await;
+            locked.send(()).unwrap();
+            released.await.unwrap();
+        });
+        acquired.await.unwrap();
+        tokio::time::pause();
+        peer.write_all(&encode_ctrl(&AgentMsg::Opened { id }).unwrap())
+            .await
+            .unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(3), exec)
+            .await
+            .expect("exec timeout waited for the writer")
+            .unwrap()
+            .err()
+            .expect("silent exec should time out");
+        assert!(matches!(
+            error.downcast_ref::<AgentChannelInterrupted>(),
+            Some(AgentChannelInterrupted::ExecTimedOut { .. })
+        ));
+        assert!(handle.is_open());
+
+        release.send(()).unwrap();
+        holder.await.unwrap();
+        handle.send_msg(&HostMsg::Ping).await.unwrap();
+        let mut msg = next_msg(&mut peer, &mut decoder).await;
+        if matches!(msg, HostMsg::Eof { id: eof } if eof == id) {
+            msg = next_msg(&mut peer, &mut decoder).await;
+        }
+        assert!(matches!(msg, HostMsg::Close { id: closed } if closed == id));
+        peer.write_all(&encode_frame(FrameKind::Data, other.id, b"still open"))
+            .await
+            .unwrap();
+        assert!(
+            matches!(other.recv().await, Some(SessionEvent::Data(bytes)) if bytes == b"still open")
+        );
     }
 
     /// QEMU reads the agent socket only while the guest has receive buffers
