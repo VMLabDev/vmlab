@@ -200,14 +200,21 @@ and the IDE, AHCI and USB devices on the same buses.
   attribute changes: the shadow shared while the bank's write enable is set,
   otherwise a private copy-on-write mapping of what the CPU reads there, so a
   device write does not reach the shadow. The ISA DMA controller, the PCI
-  devices, fw_cfg and the Hyper-V hypercall path use it. A passed-through
-  device (vfio) no longer gets SMRAM, but its IOMMU mapping is made once and
-  still holds the shadow writable whatever PAM says: that part is open. The
+  devices, fw_cfg and the Hyper-V hypercall path use it. This also removed
+  SMRAM from the VFIO IOMMU. The
   proof is at the seam the builder wires memory through
   (`q35::attach_firmware_memory`), without KVM:
   `isa_dma_does_not_write_closed_smram`,
   `isa_dma_does_not_write_read_only_shadow_ram` and
   `device_view_of_shadow_ram_follows_the_pam_attributes` in `q35.rs`.
+- Fixed the remaining VFIO mapping in card #1620. The IOMMU maps each PAM
+  bank to the same ROM or shadow backing that PAM selects for CPU reads,
+  and replaces the mapping when its backing or permissions change. DMA
+  writes reach shadow only when the bank enables both reads and writes.
+  In write-only shadow mode, VFIO maps the ROM read-only because one
+  IOMMU mapping cannot direct reads and writes to different pages.
+  `vfio_dma_follows_pam_bank_backing_and_permissions` checks the mappings
+  through a fake VFIO container.
 
 ### F5. Non-secure q35 and pc: the SMRAM lock (D_LCK) is not enforced
 
@@ -391,9 +398,13 @@ and the IDE, AHCI and USB devices on the same buses.
   snapshot from before the section existed leaves the block as it is, and a
   section with a bit the device cannot hold fails the load. A firmware
   machine writes no section, because its block is the LPC's.
-  `legacy_reset_control` is still not saved. Test
-  `snapshot_preserves_pm1_enable` needs KVM, so the merge bar does not run
-  it. `pm::tests::state_round_trips_and_drives_the_sci` runs there.
+  Test `snapshot_preserves_pm1_enable` needs KVM.
+  `pm::tests::state_round_trips_and_drives_the_sci` runs in the merge bar.
+- Fixed the remaining port 0xcf9 latch in card #1620. A direct-kernel
+  snapshot records `legacy-reset-control` version 1. An older snapshot
+  restores the latch to zero. The merge bar checks the section decoder,
+  and `snapshot_restores_legacy_reset_control_and_defaults_for_old_state`
+  covers save and load through the control socket on KVM.
 
 ### F11. I/O BARs placed below 0x1000 are never dispatched
 
