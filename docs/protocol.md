@@ -38,7 +38,9 @@ the code is the contract.
 | `global.attach` | `name: String`, `subnet: Option<Ipv4Net>`, `peer: Option<String>`, `lab: Option<String>`, `members: Vec<GlobalMember>`, `mtu: Option<u16>` | `daemon` | Join a global segment (PRD §9.2), creating it on first use; answers with the trunk socket to bridge to. |
 | `global.detach` | `name: String`, `lab: Option<String>` | `daemon` | Leave a global segment. |
 | `global.list` | — | `daemon` | Every global segment this host knows. |
-| `global.lease` | `name: String`, `mac: crate::config::model::MacAddr`, `claimed: std::net::Ipv4Addr` | `daemon` | The address the NIC `mac` holds on the global segment `name`, when its guest says it carries `claimed` (docs/reviews/containers.md F1): the segment DHCP server's lease, else the claim unless it is another NIC's or the gateway's. Answers `ip`, `null` for a claim to refuse; an error where this supervisor does not serve the segment. |
+| `global.lease` | `name: String`, `mac: crate::config::model::MacAddr`, `claimed: Option<std::net::Ipv4Addr>` | `daemon` | The address the NIC `mac` holds on the global segment `name`, when its guest says it carries `claimed` (docs/reviews/containers.md F1): the segment DHCP server's lease, else the claim unless it is another NIC's or the gateway's. With no claim, returns only an actual grant. Answers `ip`, `null` for a claim to refuse; an error where this supervisor does not serve the segment. |
+| `global.forward_add` | `name: String`, `lab: String`, `mac: crate::config::model::MacAddr`, `host: std::net::SocketAddrV4`, `guest: std::net::SocketAddrV4`, `proto: crate::config::model::Proto` | `daemon` | Bind a host listener to a lab member on the serving supervisor. |
+| `global.forward_remove` | `name: String`, `lab: String`, `id: u64` | `daemon` | Close a host listener owned by this lab. |
 | `usb.list` | — | `cli`, `daemon` | Every USB device plugged into this host (PRD §5.2.1), hubs hidden, each with the `lab/vm` holding it, if one does. |
 | `gpu.keepawake` | `gpu: String`, `address: String` | `daemon` | Hold a host GPU out of runtime suspend until the supervisor stops (ADR-0018), starting its keep-awake helper unless one runs; answers with the helper's `pid`. `failed` when the helper cannot open the GPU. |
 | `template.list` | `lab: String`, `root: std::path::PathBuf`, `file: Option<std::path::PathBuf>` | `cli` | The templates a file declares, with their store and build state. |
@@ -236,5 +238,7 @@ Deliberate, with the reason recorded beside the declaration:
 - `global.detach` — The other half of `global.attach`, and daemon-internal for the same reason.
 - `global.list` — A lab daemon reads it to fold each segment's peer state into the lab status projection, which is how both other surfaces already see it.
 - `global.lease` — Daemon-internal: a lab daemon asks before it aims a forward or a NAT binding at a guest's address on a global segment, whose DHCP server is the supervisor's. Nothing for a person to ask for.
+- `global.forward_add` — Daemon-internal: bind a global segment forward.
+- `global.forward_remove` — Daemon-internal: close a global segment forward.
 - `gpu.keepawake` — Daemon-internal: a lab daemon asks before a `virgl`/`vulkan` VM starts on a GPU whose `keepawake` wants it, so there is nothing for a person to ask for; `vmlab status -v` shows the answer.
 
