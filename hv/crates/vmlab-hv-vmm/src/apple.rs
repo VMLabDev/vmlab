@@ -75,6 +75,11 @@
 //! AIC IRQ 607, with no log, which the trees of the T8103 boards enable.
 //! The guest's tree names it in `/chosen/vmlab,agent-uart`, which m1n1
 //! writes from its variable `chosen.vmlab,agent-uart` in the payloads.
+//! Card Z21 brings the PCIe host (N24, `apple::pcie`): its ECAM, core and
+//! three port blocks with the link training and the MSI controller m1n1
+//! and `pcie-apple` drive, a DART in front of each port, and with a NIC of
+//! the model `bcm57762` the Mac mini's Broadcom function behind port 2
+//! (`nic::tg3`), its DMA through stream 1 of the port's DART.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
@@ -132,6 +137,7 @@
 //! Apple file and no Apple device tree (D1, V3).
 
 pub mod cpu;
+pub mod pcie;
 pub mod pmu;
 mod rows;
 
@@ -156,6 +162,7 @@ use vmlab_hv_devices::apple::smc::{self, Smc, Sram, SramWindow};
 use vmlab_hv_devices::apple::spmi::{self, SpmiController};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
 use vmlab_hv_devices::apple::wdt::{self, Watchdog};
+use vmlab_hv_devices::nic::tg3::Tg3;
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::usb::dwc3::Dwc3;
 use vmlab_hv_devices::usb::net::{Connection, lan78xx::Lan78xx, smsc95xx::Smsc95xx};
@@ -339,13 +346,41 @@ pub mod map {
     /// tree when that names a SEP.
     pub const SEPFW: u64 = RAM + (2 << 20);
     pub const SEPFW_SIZE: u64 = 0x4000;
+    /// The PCIe host (card Z21, N24): `pcie@690000000` of `t8103.dtsi`,
+    /// its ECAM (`config`), its core block (`rc`) and its three port
+    /// blocks with their interrupts, and the DART in front of each port
+    /// (`pcie0_dart_<n>`) with its interrupt.
+    pub const APCIE_CONFIG: u64 = 0x6_9000_0000;
+    pub const APCIE_RC: u64 = 0x6_8000_0000;
+    pub const APCIE_PORT: [u64; 3] = [0x6_8100_0000, 0x6_8200_0000, 0x6_8300_0000];
+    pub const APCIE_PORT_IRQ: [usize; 3] = [695, 698, 701];
+    pub const APCIE_DART: [u64; 3] = [0x6_8100_8000, 0x6_8200_8000, 0x6_8300_8000];
+    pub const APCIE_DART_IRQ: [usize; 3] = [696, 699, 702];
+    /// The blocks that only m1n1 names (W2, `src/pcie.c`): the PHY, the
+    /// PHY IP and each port's PHY inside the core block, each port's LTSSM
+    /// block, and the AXI block (vmlab-hv's own size, a register file).
+    pub const APCIE_PHY: u64 = APCIE_RC + 0x8_0000;
+    pub const APCIE_PHY_IP: u64 = APCIE_RC + 0xc_0000;
+    pub const APCIE_PORT_PHY: [u64; 3] = [0x6_8008_4000, 0x6_8008_8000, 0x6_8008_c000];
+    pub const APCIE_LTSSM: [u64; 3] = [0x6_8101_0000, 0x6_8201_0000, 0x6_8301_0000];
+    pub const APCIE_AXI: u64 = 0x6_8c00_0000;
+    pub const APCIE_AXI_SIZE: u64 = 0x4000;
+    /// The windows of the tree's `ranges`: 64-bit prefetchable memory at
+    /// the same PCI address, and 32-bit memory at PCI 0xc000_0000.
+    pub const APCIE_MMIO64: u64 = 0x6_a000_0000;
+    pub const APCIE_MMIO64_SIZE: u64 = 0x2000_0000;
+    pub const APCIE_MMIO32: u64 = 0x6_c000_0000;
+    pub const APCIE_MMIO32_SIZE: u64 = 0x4000_0000;
+    pub const APCIE_MMIO32_PCI: u64 = 0xc000_0000;
+    /// The port of the Broadcom function, `port02` of the J274's tree.
+    pub const APCIE_ETHERNET_PORT: usize = 2;
 }
 
 /// The power states of `pmgr` that the ADT's power manager tables name for
 /// m1n1 (card Z13): a number of vmlab-hv's own, the offset of the state in
 /// `pmgr` (the nodes of `t8103-pmgr.dtsi`, W4), its parents by number, and
 /// its name.
-const PMGR_DEVICES: [(u16, u32, [u16; 2], &str); 9] = [
+const PMGR_DEVICES: [(u16, u32, [u16; 2], &str); 11] = [
     (1, 0x1c0, [0, 0], "SIO_BUSIF"),
     (2, 0x1c8, [1, 0], "SIO"),
     (3, 0x1f0, [2, 0], "I2C0"),
@@ -355,11 +390,16 @@ const PMGR_DEVICES: [(u16, u32, [u16; 2], &str); 9] = [
     (7, 0x90, [0, 0], "ATC1_USB_AON"),
     (8, 0x448, [0, 0], "ATC1_COMMON"),
     (9, 0xa0, [7, 8], "ATC1_USB"),
+    // The PCIe host (card Z21): `ps_apcie` and `ps_apcie_gp`.
+    (10, 0x348, [0, 0], "APCIE"),
+    (11, 0x3e8, [10, 0], "APCIE_GP"),
 ];
 /// The numbers of the power states of the first I2C controller and of
 /// each type C port.
 const PMGR_I2C0: u32 = 3;
 const PMGR_ATC_USB: [u32; 2] = [6, 9];
+/// The power state of the PCIe host, which m1n1 turns on by `clock-gates`.
+const PMGR_APCIE_GP: u32 = 11;
 
 /// The power manager's `devices` table in the form that m1n1 reads
 /// (`struct pmgr_device` of `src/pmgr.c`, 48 bytes each): the 16-bit number
@@ -960,7 +1000,15 @@ fn is_usb_nic(nic: &Nic) -> bool {
 
 /// The NICs of the description on virtio-mmio (card Z7).
 fn virtio_nics(desc: &MachineDescription) -> impl Iterator<Item = &Nic> {
-    desc.nics.iter().filter(|nic| !is_usb_nic(nic))
+    desc.nics
+        .iter()
+        .filter(|nic| !is_usb_nic(nic) && nic.model != NicModel::Bcm57762)
+}
+
+/// The Broadcom function behind port 2 of the PCIe host (card Z21, N24),
+/// when the description has one.
+fn ethernet_nic(desc: &MachineDescription) -> Option<&Nic> {
+    desc.nics.iter().find(|nic| nic.model == NicModel::Bcm57762)
 }
 
 /// The USB network adapter in each type C port (card Z14): the first USB
@@ -1057,7 +1105,32 @@ fn validate_virtio(desc: &MachineDescription) -> Result<(), VmmError> {
             return Err(invalid(format!(
                 "nic {}: a NIC of an apple machine is a virtio-net NIC on virtio-mmio, on a \
                  switch socket (`stream` or `stream_vnet`), with no rom and no pci, or a USB \
-                 adapter (`lan7800` or `lan9514`)",
+                 adapter (`lan7800` or `lan9514`), or the Broadcom function of its PCIe \
+                 host (`bcm57762`)",
+                nic.mac
+            )));
+        }
+        parse_mac(&nic.mac)?;
+    }
+    let ethernet: Vec<_> = desc
+        .nics
+        .iter()
+        .filter(|nic| nic.model == NicModel::Bcm57762)
+        .collect();
+    if ethernet.len() > 1 {
+        return Err(invalid(
+            "an apple machine has one bcm57762 NIC: the Broadcom function behind port 2 of \
+             its PCIe host",
+        ));
+    }
+    for nic in ethernet {
+        if nic.rom.is_some()
+            || nic.pci.is_some()
+            || !matches!(nic.attachment, NicAttachment::Stream { .. })
+        {
+            return Err(invalid(format!(
+                "nic {}: the bcm57762 NIC of an apple machine is the function behind port 2 \
+                 of its PCIe host, on a switch socket (`stream`), with no rom and no pci",
                 nic.mac
             )));
         }
@@ -1204,6 +1277,70 @@ fn usb_node(port: usize, kind: &str, blocks: &[(u64, u64)]) -> Node {
     }
 }
 
+/// A local tunable of m1n1's form (`struct tunable_local` of
+/// `src/tunables.c`): the offset, the size, the mask to clear and the value
+/// to set. The PCIe host's are vmlab-hv's own (V3 source 4): one entry each
+/// that clears and sets nothing at `offset`, a word the model stores, so
+/// that m1n1 runs its whole bring-up of the host and changes nothing by it.
+fn apcie_tunable(offset: u32) -> Vec<u8> {
+    let mut entry = Vec::with_capacity(24);
+    entry.extend_from_slice(&offset.to_le_bytes());
+    entry.extend_from_slice(&4u32.to_le_bytes());
+    entry.extend_from_slice(&0u64.to_le_bytes());
+    entry.extend_from_slice(&0u64.to_le_bytes());
+    entry
+}
+
+/// The PCIe host for m1n1 (card Z21, W2 `src/pcie.c`): `apcie`, compatible
+/// with `apcie,t8103`, with `#ports`, the six shared blocks of its `reg`
+/// (the ECAM, the core, the PHY, the PHY IP, the AXI block and the fuses)
+/// and four for each port (its block, its LTSSM block, its PHY and, unread
+/// on the T8103, the PHY IP again), its power state in `clock-gates`, the
+/// two PHY IP tunables it refuses to go on without, and a `pci-bridge<n>`
+/// child for each port with that port's four tunables and its speed.
+fn apcie_node() -> Node {
+    let mut blocks = vec![
+        (map::APCIE_CONFIG, pcie::ECAM_SIZE),
+        (map::APCIE_RC, pcie::RC_SIZE),
+        (map::APCIE_PHY, 0x4000),
+        (map::APCIE_PHY_IP, 0x4_0000),
+        (map::APCIE_AXI, map::APCIE_AXI_SIZE),
+        (atcphy::EFUSE, atcphy::EFUSE_SIZE),
+    ];
+    for port in 0..pcie::PORTS {
+        blocks.extend([
+            (map::APCIE_PORT[port], pcie::PORT_SIZE),
+            (map::APCIE_LTSSM[port], 0x4000),
+            (map::APCIE_PORT_PHY[port], 0x4000),
+            (map::APCIE_PHY_IP, 0x4_0000),
+        ]);
+    }
+    let reg: Vec<u32> = blocks
+        .iter()
+        .flat_map(|(base, size)| arm_io_reg(*base, *size))
+        .collect();
+    let node = Node::new("apcie")
+        .string("compatible", "apcie,t8103")
+        .u32("#ports", pcie::PORTS as u32)
+        .cells("reg", &reg)
+        .u32("clock-gates", PMGR_APCIE_GP)
+        .bytes("apcie-phy-ip-pll-tunables", &apcie_tunable(0))
+        .bytes("apcie-phy-ip-auspma-tunables", &apcie_tunable(4));
+    (0..pcie::PORTS).fold(node, |node, port| {
+        node.with(
+            Node::new(&format!("pci-bridge{port}"))
+                .bytes("apcie-config-tunables", &apcie_tunable(0x0))
+                .bytes(
+                    "pcie-rc-tunables",
+                    &apcie_tunable(pcie::reg::DBI_RO_WR as u32),
+                )
+                .bytes("pcie-rc-gen3-shadow-tunables", &apcie_tunable(0x710))
+                .bytes("pcie-rc-gen4-shadow-tunables", &apcie_tunable(0x80c))
+                .u32("maximum-link-speed", 2),
+        )
+    })
+}
+
 /// The device tree of cards Z1 and Z2 (V4), as a table of nodes. Each value
 /// names where it comes from (V3): W4 for an address of the Linux tree,
 /// m1n1 for a name or a form that it reads, vmlab-hv for a value of our
@@ -1251,6 +1388,12 @@ pub fn tree(desc: &MachineDescription) -> Node {
         .u64("dram-base", map::RAM)
         .u64("dram-size", ram)
         .with(Node::new("memory-map").cells("SEPFW", &sepfw));
+    // The Broadcom function's address (card Z21), which m1n1 gives the
+    // Linux tree's `ethernet0` as `local-mac-address` (`src/kboot.c`).
+    let chosen = match ethernet_nic(desc).and_then(|nic| parse_mac(&nic.mac).ok()) {
+        Some(mac) => chosen.bytes("mac-address-ethernet0", &mac),
+        None => chosen,
+    };
     let arm_io = Node::new("arm-io")
         .u32("#address-cells", 2)
         .u32("#size-cells", 2)
@@ -1279,7 +1422,8 @@ pub fn tree(desc: &MachineDescription) -> Node {
                 .bytes("devices", &pmgr_devices()),
         )
         .with(Node::new("wdt").cells("reg", &arm_io_reg(map::WDT, wdt::SIZE)))
-        .with(i2c_node());
+        .with(i2c_node())
+        .with(apcie_node());
     let arm_io = (0..map::USB2PHY.len()).fold(arm_io, |arm_io, port| {
         arm_io
             .with(usb_node(
@@ -1495,6 +1639,129 @@ struct UsbPort {
     dwc3: Arc<Mutex<Dwc3>>,
     xhci: Arc<Mutex<XhciController>>,
     darts: [Arc<Mutex<Dart>>; 2],
+}
+
+/// The PCIe host of card Z21 on the bus: its ECAM, core and port blocks,
+/// its two windows, the AXI block m1n1 names, a DART in front of each port
+/// (stream [`pcie::FUNCTION_SID`] of port 2's is the Broadcom function's
+/// DMA), and the function itself when `ethernet` names one.
+fn apcie_host(
+    ram: &GuestRam,
+    aic: &Arc<Mutex<Aic>>,
+    ethernet: Option<&Nic>,
+    place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
+    files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
+) -> Result<(), VmmError> {
+    let unavailable = |e: vmlab_hv_devices::DeviceError| VmmError::DeviceUnavailable {
+        device: "dart",
+        reason: format!("the PCIe host: {e}"),
+    };
+    let mut darts: Vec<Dart> = (0..pcie::PORTS)
+        .map(|port| {
+            let mut dart = Dart::new(
+                format!("apple/dart-apcie{port}"),
+                ram.device_mem.clone(),
+                true,
+            );
+            dart.set_irq(Aic::irq_line(aic, map::APCIE_DART_IRQ[port]));
+            dart
+        })
+        .collect();
+    let irqs: Vec<Arc<pcie::PortIrq>> = (0..pcie::PORTS)
+        .map(|port| {
+            pcie::PortIrq::new(
+                port,
+                Aic::irq_line(aic, map::APCIE_PORT_IRQ[port]),
+                aic.clone(),
+            )
+        })
+        .collect();
+    let roots: Vec<Arc<Mutex<PciRoot>>> = (0..pcie::PORTS)
+        .map(|_| Arc::new(Mutex::new(PciRoot::virt(0))))
+        .collect();
+    let mut function = None;
+    if let Some(nic) = ethernet {
+        let NicAttachment::Stream { socket } = &nic.attachment else {
+            return Err(invalid(
+                "the bcm57762 NIC of an apple machine is on a switch socket",
+            ));
+        };
+        let port = map::APCIE_ETHERNET_PORT;
+        let memory = darts[port]
+            .window(pcie::FUNCTION_SID as usize)
+            .map_err(unavailable)?;
+        let tg3 = Tg3::new(
+            format!("apple/bcm57762-{}", nic.mac),
+            parse_mac(&nic.mac)?,
+            memory,
+            irqs[port].intx(0),
+            irqs[port].clone(),
+        )
+        .map_err(|e| VmmError::DeviceUnavailable {
+            device: "nic",
+            reason: format!("nic {}: the Broadcom function: {e}", nic.mac),
+        })?;
+        let tg3 = Arc::new(Mutex::new(tg3));
+        Tg3::start(&tg3, socket.clone());
+        roots[port]
+            .lock()
+            .add_device_at(0, 0, tg3.clone())
+            .map_err(VmmError::Other)?;
+        log::info!(
+            "apple: the Broadcom function of nic {} behind port {port} of the PCIe host",
+            nic.mac
+        );
+        function = Some(tg3);
+    }
+    let host = Arc::new(Mutex::new(pcie::ApplePcie::new(roots.clone(), irqs)));
+    let region = |block| -> Arc<Mutex<dyn BusDevice>> {
+        Arc::new(Mutex::new(pcie::Region {
+            host: host.clone(),
+            block,
+        }))
+    };
+    place(
+        map::APCIE_CONFIG,
+        pcie::ECAM_SIZE,
+        region(pcie::Block::Ecam),
+    )?;
+    place(map::APCIE_RC, pcie::RC_SIZE, region(pcie::Block::Rc))?;
+    for port in 0..pcie::PORTS {
+        place(
+            map::APCIE_PORT[port],
+            pcie::PORT_SIZE,
+            region(pcie::Block::Port(port)),
+        )?;
+    }
+    place(
+        map::APCIE_MMIO64,
+        map::APCIE_MMIO64_SIZE,
+        Arc::new(Mutex::new(pcie::Window::new(
+            roots.clone(),
+            map::APCIE_MMIO64,
+        ))),
+    )?;
+    place(
+        map::APCIE_MMIO32,
+        map::APCIE_MMIO32_SIZE,
+        Arc::new(Mutex::new(pcie::Window::new(roots, map::APCIE_MMIO32_PCI))),
+    )?;
+    let axi = Arc::new(Mutex::new(RegisterFile::named(
+        map::APCIE_AXI_SIZE,
+        format!("apple/regs@{:x}", map::APCIE_AXI),
+    )));
+    place(map::APCIE_AXI, map::APCIE_AXI_SIZE, axi.clone())?;
+    files.push(axi);
+    for (port, dart) in darts.drain(..).enumerate() {
+        let dart = Arc::new(Mutex::new(dart));
+        place(map::APCIE_DART[port], dart::SIZE, dart.clone())?;
+        files.push(dart);
+    }
+    files.push(host);
+    if let Some(tg3) = function {
+        files.push(tg3);
+    }
+    Ok(())
 }
 
 /// The MSI sink of a DWC3's xHCI, which no guest can turn on: the front
@@ -1893,6 +2160,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         });
         usb.push(parts);
     }
+
+    // The PCIe host (card Z21, N24) with a DART in front of each port and
+    // the Broadcom function behind port 2 when the description has one.
+    // The DARTs come before the host and the function among the files, so
+    // that a restore has the tables before the function reads its rings.
+    apcie_host(&ram, &aic, ethernet_nic(desc), &mut place, &mut files)?;
 
     // The CPU implementation registers of each CPU (H8). The first CPU's
     // reset address is the page of the entry, locked (B5).

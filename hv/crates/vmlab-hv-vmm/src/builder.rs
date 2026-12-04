@@ -528,11 +528,15 @@ fn validate_legacy_features(desc: &MachineDescription) -> Result<(), VmmError> {
             }
             if matches!(
                 nic.model,
-                NicModel::Genet | NicModel::Lan9514 | NicModel::Lan7800 | NicModel::CadenceGem
+                NicModel::Genet
+                    | NicModel::Lan9514
+                    | NicModel::Lan7800
+                    | NicModel::CadenceGem
+                    | NicModel::Bcm57762
             ) {
                 return invalid(
                     "pc NICs are e1000 or pcnet; GENET, LAN9514, LAN7800 and the Cadence GEM are \
-                     the Raspberry Pi's NICs",
+                     the Raspberry Pi's NICs, the BCM57762 the Mac mini's",
                 );
             }
             if !matches!(

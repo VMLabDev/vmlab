@@ -2376,6 +2376,228 @@ fn linux_gets_a_lease_and_moves_100_mib_each_way_through_a_usb_network_function_
     machine.quit();
 }
 
+/// The proof of row Z21 at the seam: m1n1 v1.9.9 and a 16K Linux with the
+/// PCIe host, the DART and the tg3 driver (`scripts/asahi-linux.sh <dir>
+/// <m1n1> z21` builds them; `VMLAB_HV_TEST_APPLE_Z21_LINUX` names the
+/// Mach-O), on `apple-m1` at EL2 with 2 vCPUs. The machine's NIC is a
+/// BCM57762 on the stream attachment, the Mac mini's Broadcom function
+/// behind port 2 of the PCIe host, and the test hosts the switch socket:
+/// the DHCP server and the TCP peer of `vmlab_hv_tests::tcp_peer`. m1n1
+/// brings the port's link up, `pcie-apple` binds and enumerates the
+/// function at 03:00.0, tg3 binds it with MSI and the MAC the ADT gives,
+/// busybox's udhcpc gets the lease, and busybox's `nc` moves 100 MiB of
+/// the guest's randomness to the peer's sink and the peer's 100 MiB source
+/// back, each with the same SHA-256 on both ends. Every DMA of the function
+/// goes through the port's DART in a domain of type DMA. No DART reports a
+/// fault. It waits with no time limit of its own; `-w 5` is the upload's
+/// `nc` time for its last reads after its input ends.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and a 16K Linux built from their pinned sources (asahi-linux.sh z21)"
+)]
+fn linux_gets_a_lease_and_moves_100_mib_each_way_through_the_broadcom_function_on_the_pcie_host() {
+    use vmlab_hv_tests::switch::{LEASE_IP, SERVER_IP};
+    use vmlab_hv_tests::tcp_peer::{SINK_PORT, SOURCE_PORT, TcpPeer};
+    const TRANSFER: usize = 100 << 20;
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z21_LINUX") else {
+        eprintln!(
+            "skipping the Broadcom function of apple Z21: set VMLAB_HV_TEST_APPLE_Z21_LINUX \
+             (asahi-linux.sh z21)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z21-")
+        .tempdir()
+        .unwrap();
+    let socket = dir.path().join("switch.sock");
+    let peer = TcpPeer::bind(&socket, TRANSFER).expect("the test peer");
+    let mac = vmlab_hv_tests::TEST_MAC
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let nics = serde_json::json!([
+        {"model": "bcm57762", "mac": mac, "attachment": {"kind": "stream", "socket": socket}}
+    ]);
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_devices(
+        dir.path(),
+        &boot,
+        &console,
+        2,
+        &serde_json::json!([]),
+        &nics,
+        Some("apple-m1"),
+    );
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!("the shell after {:.1} s", started.elapsed().as_secs_f64());
+    let m1n1 = log.split("Booting Linux").next().unwrap_or_default();
+    let complaints: Vec<&str> = m1n1
+        .lines()
+        .filter(|line| line.to_lowercase().contains("pcie") && line.to_lowercase().contains("fail"))
+        .collect();
+    assert!(complaints.is_empty(), "m1n1 says {complaints:#?}");
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let bound = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "while ! [ -e /sys/class/net/eth0 ]; do sleep 0.1; done; ls /sys/bus/pci/devices; \
+         cat /sys/class/net/eth0/address; basename $(readlink /sys/class/net/eth0/device); \
+         basename $(readlink /sys/class/net/eth0/device/driver); \
+         cat /sys/class/net/eth0/device/vendor /sys/class/net/eth0/device/device",
+    );
+    eprintln!("== the PCI devices and the function ==\n{bound}");
+    for word in ["0000:03:00.0", mac.as_str(), "tg3", "0x14e4", "0x1682"] {
+        assert!(
+            bound.contains(word),
+            "no {word}\n{bound}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let lease = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "until udhcpc -i eth0 -n -q; do :; done",
+    );
+    eprintln!(
+        "== udhcpc ==\n{lease}\nthe lease after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    assert!(
+        lease.contains(&format!("eth0 has {LEASE_IP} from {SERVER_IP}")),
+        "no lease\n{}",
+        machine.diagnostics()
+    );
+    assert_eq!(
+        peer.report().leased_to,
+        Some(vmlab_hv_tests::TEST_MAC),
+        "the lease went to the function's MAC"
+    );
+
+    // Up: 100 MiB of the guest's randomness to the sink.
+    let sum = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "head -c {TRANSFER} /dev/urandom > /tmp/up; echo UPSUM=$(sha256sum /tmp/up | cut -c1-64)"
+        ),
+    );
+    let up_sum = tagged_sha256(&sum, "UPSUM=").expect("the guest's sum");
+    let up_start = Instant::now();
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("nc -w 5 {SERVER_IP} {SINK_PORT} < /tmp/up; rm /tmp/up"),
+    );
+    while peer.report().sunk.is_empty() {
+        assert!(
+            machine.child.0.try_wait().unwrap().is_none(),
+            "the machine ended\n{}",
+            machine.diagnostics()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let up_secs = up_start.elapsed().as_secs_f64();
+    let (up_len, up_peer_sum) = peer.report().sunk[0].clone();
+    assert_eq!(up_len, TRANSFER as u64, "{:?}", peer.report());
+    assert_eq!(up_peer_sum, up_sum, "the upload arrived intact");
+    eprintln!(
+        "up: {TRANSFER} bytes in {up_secs:.1} s ({:.2} MiB/s), sha256 {up_sum}",
+        100.0 / up_secs
+    );
+
+    // Down: the peer's source to the guest.
+    let down_start = Instant::now();
+    let down = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "echo DOWNSUM=$(nc {SERVER_IP} {SOURCE_PORT} < /dev/null | sha256sum | cut -c1-64)"
+        ),
+    );
+    let down_secs = down_start.elapsed().as_secs_f64();
+    let down_sum = tagged_sha256(&down, "DOWNSUM=").expect("the guest's sum");
+    assert_eq!(
+        down_sum,
+        peer.source_sha256(),
+        "the download arrived intact\n{:?}",
+        peer.report()
+    );
+    eprintln!(
+        "down: {TRANSFER} bytes in {down_secs:.1} s ({:.2} MiB/s), sha256 {down_sum}",
+        100.0 / down_secs
+    );
+    let report = peer.report();
+    eprintln!("== the peer ==\n{report:?}");
+    assert_eq!(report.bad_checksums, 0, "{report:?}");
+
+    // What the kernel says of the path, and its interrupts.
+    let table = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    eprintln!("== /proc/interrupts ==\n{table}");
+    let (count, _) = interrupts(&table, "eth0");
+    assert!(count > 0, "the function took no interrupt\n{table}");
+    let (faults, _) = interrupts(&table, "apple-dart fault handler");
+    assert_eq!(faults, 0, "a DART fault\n{table}");
+    let klog = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep -i -e pcie -e pci -e tg3 -e dart -e eth0 -e iommu -e msi",
+    );
+    eprintln!("== the kernel log ==\n{klog}");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    for line in hv
+        .lines()
+        .filter(|line| line.contains("apple/pcie") || line.contains("bcm57762"))
+    {
+        eprintln!("vmlab-hv: {line}");
+    }
+    for line in [
+        "Link up on /soc/pcie@690000000/pci@2,0",
+        "Adding to iommu group",
+        "Tigon3 [partno(BCM57762)",
+    ] {
+        assert!(klog.contains(line), "the kernel log lacks {line:?}\n{klog}");
+    }
+    assert!(
+        !klog.contains("Switching to INTx"),
+        "tg3's test of MSI failed\n{klog}"
+    );
+    let msi = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "ls /sys/class/net/eth0/device/msi_irqs | wc -l",
+    );
+    assert!(
+        msi.split_whitespace()
+            .filter_map(|word| word.parse::<u64>().ok())
+            .any(|count| count >= 1),
+        "tg3 runs on INTx\n{msi}"
+    );
+    let undefined: Vec<&str> = hv
+        .lines()
+        .filter(|line| line.contains("Undefined") || line.contains("this model does not know"))
+        .collect();
+    assert!(
+        undefined.is_empty(),
+        "an undefined register, instruction or command: {undefined:#?}"
+    );
+    for line in hv.lines().filter(|line| line.contains("no device")) {
+        eprintln!("vmlab-hv: {line}");
+    }
+    machine.quit();
+}
+
 /// The ANS2's disk of card Z11 in a description: the root image of
 /// `asahi-linux.sh ... z11`, copied, or converted to qcow2 to carry the
 /// snapshots.

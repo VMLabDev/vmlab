@@ -852,9 +852,9 @@ impl Board {
             Board::Pi5 | Board::Pi500 | Board::Cm5 => NicModel::CadenceGem,
             Board::Pi4b | Board::Pi400 | Board::Cm4 => NicModel::Genet,
             // The Mac mini's wired port is a Broadcom function behind the
-            // Apple PCIe host, which vmlab-hv does not model (Q6): its NIC
-            // is the LAN7800's network function as a USB adapter in type C
-            // port 0 (card Z14, N20).
+            // Apple PCIe host, which vmlab-hv models since card Z21 as the
+            // NIC model `bcm57762`; a lab VM keeps the LAN7800's network
+            // function as a USB adapter in type C port 0 (card Z14, N20).
             Board::J274 => NicModel::Lan7800,
         }
     }

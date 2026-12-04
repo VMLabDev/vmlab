@@ -28,6 +28,9 @@
 //!   number, and masks it: it reads `1 << 16 | irq`. With none, an unmasked
 //!   pending IPI: the "other" IPI reads `4 << 16 | 1` and the "self" IPI
 //!   `4 << 16 | 2`, and the read masks it. With nothing pending it reads 0.
+//! - An edge on an IRQ ([`Aic::pulse_irq`], card Z21: the message
+//!   interrupts of the PCIe ports, 704 to 735) is latched and pending like
+//!   a high level until the read of `EVENT` that takes it.
 //! - The IPIs, two per CPU: `IPI_SEND` sets the "other" IPI of each CPU of
 //!   bits 0 to 7 and, with bit 31, the "self" IPI of the writer. `IPI_ACK`
 //!   clears and `IPI_MASK_SET` and `IPI_MASK_CLR` mask and unmask the
@@ -97,6 +100,11 @@ struct State {
     hw: [u32; WORDS],
     sw: [u32; WORDS],
     mask: [u32; WORDS],
+    /// Edges latched by [`Aic::pulse_irq`] (card Z21): the message
+    /// interrupts of the PCIe ports. The read of `EVENT` that takes the IRQ
+    /// clears its bit. Absent from an older snapshot, which had none.
+    #[serde(default)]
+    edge: [u32; WORDS],
     target: Vec<u32>,
     cpus: Vec<Cpu>,
     /// The levels given to the IRQ lines last: no part of a snapshot.
@@ -112,6 +120,7 @@ impl State {
             sw: [0; WORDS],
             // Every IRQ and IPI is masked at reset, and targets no CPU.
             mask: [u32::MAX; WORDS],
+            edge: [0; WORDS],
             target: vec![0; IRQS],
             cpus: vec![
                 Cpu {
@@ -170,11 +179,21 @@ impl Aic {
         self.update();
     }
 
+    /// Latch an edge on IRQ `irq`: it is pending, as if its level were
+    /// high, until a read of `EVENT` takes it (card Z21). A pulse while the
+    /// IRQ is masked stays latched and is taken once it is unmasked.
+    pub fn pulse_irq(&mut self, irq: usize) {
+        if irq < IRQS {
+            self.state.edge[irq / 32] |= 1 << (irq % 32);
+            self.update();
+        }
+    }
+
     /// The first IRQ pending at `cpu`, by number.
     fn pending_irq(&self, cpu: usize) -> Option<usize> {
         let state = &self.state;
         for word in 0..WORDS {
-            let mut bits = (state.hw[word] | state.sw[word]) & !state.mask[word];
+            let mut bits = (state.hw[word] | state.sw[word] | state.edge[word]) & !state.mask[word];
             while bits != 0 {
                 let irq = word * 32 + bits.trailing_zeros() as usize;
                 if state.target[irq] & (1 << cpu) != 0 {
@@ -211,6 +230,7 @@ impl Aic {
     fn take_event(&mut self, cpu: usize) -> u32 {
         let event = if let Some(irq) = self.pending_irq(cpu) {
             self.state.mask[irq / 32] |= 1 << (irq % 32);
+            self.state.edge[irq / 32] &= !(1 << (irq % 32));
             EVENT_IRQ | irq as u32
         } else {
             let pending = self.pending_ipi(cpu);
@@ -382,6 +402,7 @@ impl BusDevice for AicRegisters {
 impl Resettable for Aic {
     fn reset(&mut self) -> Result<(), DeviceError> {
         // The levels of the devices stay: they reset themselves, and say so.
+        // A latched edge is lost with the rest of the controller's state.
         let hw = self.state.hw;
         self.state = State::new(self.cpus());
         self.state.hw = hw;

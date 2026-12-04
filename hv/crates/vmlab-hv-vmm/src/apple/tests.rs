@@ -1508,6 +1508,56 @@ fn a_usb_nic_is_an_adapter_in_a_type_c_port_and_three_are_refused() {
     }
 }
 
+#[test]
+fn one_bcm57762_nic_is_the_broadcom_function_behind_port_2_of_the_pcie_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut good = description(dir.path());
+    good.nics = serde_json::from_value(serde_json::json!([
+        {"model": "bcm57762", "mac": "52:54:00:12:34:59",
+         "attachment": {"kind": "stream", "socket": dir.path().join("e.sock")}}
+    ]))
+    .unwrap();
+    validate(&good).unwrap();
+    let refused = |change: &dyn Fn(&mut MachineDescription), words: &str| {
+        let mut desc = good.clone();
+        change(&mut desc);
+        let error = validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    };
+    refused(
+        &|d| {
+            let mut nic = d.nics[0].clone();
+            nic.mac = "52:54:00:12:34:5a".into();
+            d.nics.push(nic);
+        },
+        "one bcm57762 NIC",
+    );
+    refused(
+        &|d| {
+            d.nics[0].attachment = vmlab_hv_proto::machine::NicAttachment::StreamVnet {
+                socket: dir.path().join("e.sock"),
+                queue_pairs: 1,
+            }
+        },
+        "on a switch socket (`stream`)",
+    );
+    // The PCIe host is there with or without the function: three root
+    // ports on bus 0 of the ECAM, and nothing at device 3.
+    for desc in [description(dir.path()), good] {
+        let assembled = assemble(&desc).unwrap();
+        let bus = assembled.shared.mmio_bus();
+        let id = |device: u64| {
+            let mut word = [0u8; 4];
+            bus.read(map::APCIE_CONFIG + (device << 15), &mut word);
+            u32::from_le_bytes(word)
+        };
+        for device in 0..3 {
+            assert_eq!(id(device), pcie::ROOT_PORT_ID, "root port {device}");
+        }
+        assert_eq!(id(3), u32::MAX);
+    }
+}
+
 /// Card Z11: a description with the ANS2's disk.
 fn with_ans(dir: &Path) -> MachineDescription {
     let mut desc = description(dir);
