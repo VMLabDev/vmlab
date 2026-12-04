@@ -81,6 +81,88 @@ impl IrqHub {
         lines.insert((id, gsi), Arc::downgrade(&line));
         line
     }
+
+    fn active_sources(&self) -> Vec<(u32, u32)> {
+        self.sources
+            .lock()
+            .iter()
+            .filter_map(|(&source, &active)| active.then_some(source))
+            .collect()
+    }
+
+    fn restore_sources(&self, active: Vec<(u32, u32)>) {
+        let lines = self.lines.lock();
+        let mut sources = self.sources.lock();
+        let previous = Self::levels(&sources);
+        *sources = active.into_iter().map(|source| (source, true)).collect();
+        let levels = Self::levels(&sources);
+        for (gsi, (old, new)) in previous.into_iter().zip(levels).enumerate() {
+            if old != new {
+                (self.deliver)(gsi as u32, new);
+            }
+        }
+        for (source, line) in lines.iter() {
+            if let Some(line) = line.upgrade() {
+                line.level
+                    .store(sources.contains_key(source), Ordering::Release);
+            }
+        }
+    }
+
+    fn levels(sources: &BTreeMap<(u32, u32), bool>) -> [bool; 32] {
+        let mut levels = [false; 32];
+        for (&(_, gsi), &active) in sources {
+            levels[gsi as usize] |= active;
+        }
+        levels
+    }
+}
+
+/// The input levels behind KVM's aggregate PIC/IOAPIC state.
+pub(crate) struct IrqWiring {
+    hub: Option<Arc<IrqHub>>,
+    pirqs: Arc<Mutex<PirqRouter>>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct IrqWiringState {
+    isa: Vec<(u32, u32)>,
+    pci: Vec<(u8, u8, u8)>,
+}
+
+impl IrqWiring {
+    pub(crate) fn new(pirqs: Arc<Mutex<PirqRouter>>, chipset: Option<&Chipset>) -> Self {
+        Self {
+            hub: chipset.map(|chipset| chipset.hub.clone()),
+            pirqs,
+        }
+    }
+
+    pub(crate) fn save(&self) -> IrqWiringState {
+        IrqWiringState {
+            isa: self
+                .hub
+                .as_ref()
+                .map_or_else(Vec::new, |hub| hub.active_sources()),
+            pci: self.pirqs.lock().active_sources(),
+        }
+    }
+
+    pub(crate) fn restore(&self, state: IrqWiringState) -> Result<(), String> {
+        if (self.hub.is_none() && !state.isa.is_empty())
+            || state.isa.iter().any(|&(_, gsi)| gsi >= 32)
+            || state.pci.iter().any(|&(slot, function, pin)| {
+                function >= 8 || crate::q35::pirq(slot, pin).is_none()
+            })
+        {
+            return Err("invalid shared interrupt source".into());
+        }
+        self.pirqs.lock().restore_sources(state.pci);
+        if let Some(hub) = &self.hub {
+            hub.restore_sources(state.isa);
+        }
+        Ok(())
+    }
 }
 
 struct RtcGate {
@@ -696,6 +778,86 @@ mod tests {
         assert_eq!(*edges.lock(), vec![(4, true)]);
         pci.set_level(false);
         assert_eq!(*edges.lock(), vec![(4, true), (4, false)]);
+    }
+
+    #[test]
+    #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+    fn shared_irq_state_restores_and_resets_kvm_line() {
+        if !std::path::Path::new("/dev/kvm").exists() {
+            return;
+        }
+        let machine = || {
+            let vm = crate::kvm::KvmVm::new().unwrap().vm;
+            let sink = vm.clone();
+            let hub = Arc::new(IrqHub {
+                deliver: Box::new(move |gsi, level| sink.set_irq_line(gsi, level).unwrap()),
+                sources: Mutex::new(BTreeMap::new()),
+                lines: Mutex::new(BTreeMap::new()),
+            });
+            let pirqs = PirqRouter::pc(std::array::from_fn(|gsi| hub.line(0, gsi as u32)));
+            pirqs.lock().set_route(1, 4);
+            let pci = PirqRouter::line(
+                &pirqs,
+                vmlab_hv_proto::machine::PciAddress {
+                    bus: 0,
+                    device: 2,
+                    function: 0,
+                },
+                1,
+            )
+            .unwrap();
+            let uart = hub.line(6, 4);
+            (
+                vm,
+                IrqWiring {
+                    hub: Some(hub),
+                    pirqs,
+                },
+                uart,
+                pci,
+            )
+        };
+        let pic_state = |vm: &VmFd| {
+            let mut state = kvm_bindings::kvm_irqchip {
+                chip_id: kvm_bindings::KVM_IRQCHIP_PIC_MASTER,
+                ..Default::default()
+            };
+            vm.get_irqchip(&mut state).unwrap();
+            state
+        };
+        let high = |vm: &VmFd| {
+            // SAFETY: pic_state reads the master PIC member.
+            unsafe { pic_state(vm).chip.pic.irr & (1 << 4) != 0 }
+        };
+        let (source, wiring, uart, pci) = machine();
+        let mut master = pic_state(&source);
+        // SAFETY: pic_state reads the master PIC member.
+        unsafe { master.chip.pic.elcr |= 1 << 4 };
+        source.set_irqchip(&master).unwrap();
+        uart.set_level(true);
+        pci.set_level(true);
+        assert!(high(&source));
+        let bytes = serde_json::to_vec(&wiring.save()).unwrap();
+
+        let (destination, wiring, uart, pci) = machine();
+        wiring
+            .restore(serde_json::from_slice(&bytes).unwrap())
+            .unwrap();
+        destination.set_irqchip(&pic_state(&source)).unwrap();
+        assert!(high(&destination));
+        pci.set_level(false);
+        assert!(high(&destination));
+        uart.set_level(false);
+        assert!(!high(&destination));
+
+        pci.set_level(true);
+        uart.set_level(true);
+        wiring.restore(IrqWiringState::default()).unwrap();
+        assert!(!high(&destination));
+        uart.set_level(true);
+        assert!(high(&destination));
+        uart.set_level(false);
+        assert!(!high(&destination));
     }
 
     #[test]
