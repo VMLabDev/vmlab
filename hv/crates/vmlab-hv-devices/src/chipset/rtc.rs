@@ -66,7 +66,7 @@ pub struct Rtc {
 impl crate::Resettable for Rtc {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.index = [0; 2];
-        self.cmos[0x0b] &= !0xf8;
+        self.cmos[0x0b] &= !0x78;
         self.cmos[0x0c] = 0;
         self.periodic_phase = 0;
         self.update_irq();
@@ -410,6 +410,14 @@ mod tests {
         let mut b = [0];
         rtc.read(1, &mut b);
         assert_eq!(b[0], 0x42);
+    }
+    #[test]
+    fn reset_keeps_the_set_bit() {
+        use crate::Resettable;
+        let mut rtc = Rtc::new(2 << 30, 1_793_355_112, Arc::new(Line::default()));
+        put(&mut rtc, 0x0b, 0x82);
+        rtc.reset().unwrap();
+        assert_eq!(get(&mut rtc, 0x0b), 0x82);
     }
     #[test]
     fn system_reset_preserves_calendar_and_cmos_but_clears_interrupts() {
