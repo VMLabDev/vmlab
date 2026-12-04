@@ -1079,6 +1079,15 @@ impl Qcow2Image {
         Ok(())
     }
 
+    /// Whether a table waits to be written.
+    fn metadata_dirty(&self) -> bool {
+        self.refcount_table_dirty
+            || self.l1_dirty
+            || self.header_dirty
+            || !self.refblock_cache.dirty().is_empty()
+            || !self.l2_cache.dirty().is_empty()
+    }
+
     /// The first phase of a flush: the refcounts, whose sync comes before
     /// any mapping is written.
     fn flush_refcounts(&mut self) -> Result<()> {
@@ -1696,7 +1705,10 @@ impl DiskImage for Qcow2Image {
     /// table: it can only evict one, which the second phase sees.
     fn flush_start(&mut self) -> Result<crate::FlushStep> {
         self.flush_phase = FlushPhase::Idle;
-        if self.read_only {
+        // An image that nothing wrote to since it was opened has nothing
+        // to make durable, and its first flush would otherwise mark it
+        // dirty with a sync of its own on the caller's thread.
+        if self.read_only || (!self.write_started && !self.metadata_dirty()) {
             return Ok(crate::FlushStep::Done);
         }
         self.flush_refcounts()?;
@@ -1955,7 +1967,15 @@ mod tests {
         job.run().unwrap();
         assert!(matches!(img.flush_continue().unwrap(), FlushStep::Done));
         assert_eq!(img.unsynced_writes, 0);
+        // An image that nothing wrote to has nothing to flush, and stays
+        // clean.
+        let path = img.path.clone();
+        drop(img);
+        let mut img = Qcow2Image::open(&path, false).unwrap();
+        assert!(matches!(img.flush_start().unwrap(), FlushStep::Done));
+        assert!(!img.write_started);
         // A start abandons a flush in steps that did not end.
+        img.write_at(cluster, &[0x63; 512]).unwrap();
         let FlushStep::Sync(_) = img.flush_start().unwrap() else {
             panic!("a flush starts with the refcount sync");
         };
