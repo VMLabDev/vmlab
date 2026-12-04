@@ -12,11 +12,13 @@ struct Region {
     dev: Arc<Mutex<dyn BusDevice>>,
 }
 
+type IoTarget = (Arc<Mutex<dyn BusDevice>>, u64);
+
 /// Port-I/O bus. Unhandled reads fill with `0xFF` and unhandled writes are
 /// dropped, matching x86 convention.
 #[derive(Default)]
 pub struct IoBus {
-    regions: Vec<Region>,
+    regions: Mutex<Vec<Region>>,
 }
 
 impl IoBus {
@@ -32,22 +34,17 @@ impl IoBus {
         dev: Arc<Mutex<dyn BusDevice>>,
     ) -> Result<(), String> {
         let (base, len) = (base as u64, len as u64);
-        self.check_overlap(base, len, "port I/O")?;
-        self.regions.push(Region { base, len, dev });
-        Ok(())
-    }
-
-    fn check_overlap(&self, base: u64, len: u64, what: &str) -> Result<(), String> {
-        if self
-            .regions
+        let regions = self.regions.get_mut();
+        if regions
             .iter()
             .any(|r| base < r.base + r.len && r.base < base + len)
         {
             return Err(format!(
-                "{what} range [{base:#x}, {:#x}) overlaps an existing device",
+                "port I/O range [{base:#x}, {:#x}) overlaps an existing device",
                 base + len
             ));
         }
+        regions.push(Region { base, len, dev });
         Ok(())
     }
 
@@ -55,68 +52,66 @@ impl IoBus {
     pub fn covers(&self, port: u16) -> bool {
         let port = port as u64;
         self.regions
+            .lock()
             .iter()
             .any(|r| r.base <= port && port < r.base + r.len)
     }
 
+    /// The device and offset that decode all of `[port, port+len)`, looked
+    /// up under the region lock and dispatched outside it.
+    fn target(&self, port: u64, len: usize) -> Option<IoTarget> {
+        let end = port + len as u64;
+        self.regions
+            .lock()
+            .iter()
+            .find(|r| {
+                r.base <= port && port < r.base + r.len && end <= (r.base + r.len).min(0x10000)
+            })
+            .map(|r| (r.dev.clone(), port - r.base))
+    }
+
+    /// A multi-byte access that one region does not decode whole is split
+    /// into byte lanes, each to the device that decodes it (or open bus).
     pub fn read(&self, port: u16, data: &mut [u8]) {
         let port = port as u64;
-        if let Some(region) = self.region(port, data.len()) {
-            region.dev.lock().read(port - region.base, data);
+        if let Some((dev, offset)) = self.target(port, data.len()) {
+            dev.lock().read(offset, data);
             return;
         }
         for (i, byte) in data.iter_mut().enumerate() {
-            let lane = port + i as u64;
             *byte = 0xff;
-            if let Some(region) = self.region(lane, 1) {
-                region
-                    .dev
-                    .lock()
-                    .read(lane - region.base, std::slice::from_mut(byte));
+            if let Some((dev, offset)) = self.target(port + i as u64, 1) {
+                dev.lock().read(offset, std::slice::from_mut(byte));
             }
         }
     }
 
     pub fn write(&self, port: u16, data: &[u8]) {
         let port = port as u64;
-        if let Some(region) = self.region(port, data.len()) {
-            region.dev.lock().write(port - region.base, data);
+        if let Some((dev, offset)) = self.target(port, data.len()) {
+            dev.lock().write(offset, data);
             return;
         }
         for (i, byte) in data.iter().enumerate() {
-            let lane = port + i as u64;
-            if let Some(region) = self.region(lane, 1) {
-                region
-                    .dev
-                    .lock()
-                    .write(lane - region.base, std::slice::from_ref(byte));
+            if let Some((dev, offset)) = self.target(port + i as u64, 1) {
+                dev.lock().write(offset, std::slice::from_ref(byte));
             }
         }
     }
 
     /// Read a batch of accesses to a single FIFO port (e.g. REP INSW).
     pub fn read_fifo(&self, port: u16, data: &mut [u8]) {
-        let port = u64::from(port);
-        if let Some(region) = self.region(port, 1) {
-            region.dev.lock().read(port - region.base, data);
-        } else {
-            data.fill(0xff);
+        match self.target(u64::from(port), 1) {
+            Some((dev, offset)) => dev.lock().read(offset, data),
+            None => data.fill(0xff),
         }
     }
 
     /// Write a batch of accesses to a single FIFO port (e.g. REP OUTSW).
     pub fn write_fifo(&self, port: u16, data: &[u8]) {
-        let port = u64::from(port);
-        if let Some(region) = self.region(port, 1) {
-            region.dev.lock().write(port - region.base, data);
+        if let Some((dev, offset)) = self.target(u64::from(port), 1) {
+            dev.lock().write(offset, data);
         }
-    }
-
-    fn region(&self, port: u64, len: usize) -> Option<&Region> {
-        let end = port + len as u64;
-        self.regions.iter().find(|r| {
-            r.base <= port && port < r.base + r.len && end <= (r.base + r.len).min(0x10000)
-        })
     }
 }
 
@@ -281,6 +276,56 @@ mod tests {
         let mut read = [0; 16];
         bus.read_fifo(0x1f0, &mut read);
         assert_eq!(read, written);
+    }
+
+    #[test]
+    fn blocked_port_device_does_not_hold_the_bus() {
+        use std::sync::mpsc::{Receiver, Sender, channel};
+
+        struct Blocked(Sender<()>, Receiver<()>);
+        impl BusDevice for Blocked {
+            fn read(&mut self, _: u64, _: &mut [u8]) {
+                self.0.send(()).unwrap();
+                self.1.recv().unwrap();
+            }
+
+            fn write(&mut self, offset: u64, _: &[u8]) {
+                self.read(offset, &mut []);
+            }
+        }
+
+        for write in [false, true] {
+            let (started, entered) = channel();
+            let (release, released) = channel();
+            let mut bus = IoBus::new();
+            bus.register(0x1f0, 1, Arc::new(Mutex::new(Blocked(started, released))))
+                .unwrap();
+            bus.register(0x300, 2, scratch()).unwrap();
+            let bus = Arc::new(bus);
+            let worker = {
+                let bus = bus.clone();
+                std::thread::spawn(move || {
+                    if write {
+                        bus.write(0x1f0, &[1]);
+                    } else {
+                        bus.read(0x1f0, &mut [0]);
+                    }
+                })
+            };
+            entered.recv().unwrap();
+
+            // Check before dispatch so a regression fails without hanging.
+            let available = bus.regions.try_lock().is_some();
+            let mut bytes = [0; 2];
+            if available {
+                bus.write(0x301, &[42]);
+                bus.read(0x300, &mut bytes);
+            }
+            release.send(()).unwrap();
+            worker.join().unwrap();
+            assert!(available, "device callback held the port bus lock");
+            assert_eq!(bytes, [0, 42]);
+        }
     }
 
     #[test]

@@ -439,6 +439,18 @@ pub(crate) fn save_locked(handle: &VmHandle, name: &str) -> Result<(), SnapshotE
 
 /// The section that records a guest reset waiting for the events thread.
 const RESET_PENDING: &str = "reset-pending";
+pub(crate) const LEGACY_RESET_CONTROL: &str = "legacy-reset-control";
+const LEGACY_RESET_CONTROL_VERSION: u8 = 1;
+
+fn decode_legacy_reset_control(state: Option<&[u8]>) -> Result<u8, SnapshotError> {
+    match state {
+        None => Ok(0),
+        Some(&[LEGACY_RESET_CONTROL_VERSION, value]) if value & !0x0e == 0 => Ok(value),
+        Some(_) => Err(SnapshotError::from_format(FormatError::Corrupt(
+            "invalid legacy reset control state".into(),
+        ))),
+    }
+}
 
 /// The stopped part of a save: sections, RAM stream, disk snapshots.
 fn capture_and_write(
@@ -483,6 +495,15 @@ fn capture_and_write(
             .map_err(SnapshotError::Internal)?
     {
         sections.push(pm);
+    }
+    if shared.virt.get().is_none()
+        && shared.riscv.get().is_none()
+        && let Some(value) = shared.legacy_reset_control()
+    {
+        sections.push((
+            LEGACY_RESET_CONTROL.into(),
+            vec![LEGACY_RESET_CONTROL_VERSION, value],
+        ));
     }
     audit::write(shared, "save");
     let head = format::encode_header_sections(
@@ -961,6 +982,7 @@ fn restore(
         sections.insert(id, body);
     }
     validate_cpu_frequencies(shared, &sections)?;
+    let legacy_reset_control = decode_legacy_reset_control(sections.get(LEGACY_RESET_CONTROL))?;
 
     // Validate the region list and complete stream before replacing memory.
     // Legacy snapshots contain only the original boot layout.
@@ -1067,6 +1089,7 @@ fn restore(
         .transpose()?
         .unwrap_or(false);
     shared.restore_reset_pending(reset_pending);
+    shared.restore_legacy_reset_control(legacy_reset_control);
     // The guest enables the power button event once, at boot. A snapshot
     // from before this section existed leaves the block as it is.
     if let Some(pm) = sections.get(crate::pm::PM_STATE_ID) {
@@ -1482,6 +1505,15 @@ pub(crate) fn restore_kernel_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_reset_control_state_validates_version_and_bits() {
+        assert_eq!(decode_legacy_reset_control(None).unwrap(), 0);
+        assert_eq!(decode_legacy_reset_control(Some(&[1, 0x0e])).unwrap(), 0x0e);
+        for invalid in [&[1][..], &[2, 0], &[1, 0x10]] {
+            assert!(decode_legacy_reset_control(Some(invalid)).is_err());
+        }
+    }
 
     #[test]
     fn decode_msrs_rejects_a_huge_entry_count() {
