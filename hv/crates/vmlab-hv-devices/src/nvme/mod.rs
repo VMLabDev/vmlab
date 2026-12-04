@@ -25,6 +25,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_disk::DiskImage;
 
@@ -119,6 +120,48 @@ impl Cq {
     }
 }
 
+/// Completion state shared with the ANS2 MMIO front end. Its lock covers
+/// publication and acknowledgement, never backing disk I/O.
+pub(crate) struct CompletionQueues {
+    queues: [Option<Cq>; IO_QUEUES + 1],
+    irq: Arc<dyn IrqLine>,
+    mask: u32,
+    intx_enabled: bool,
+    pin_enabled: bool,
+}
+
+impl CompletionQueues {
+    fn update_line(&self) -> bool {
+        let level = self.intx_enabled
+            && self.queues.iter().flatten().any(|cq| {
+                cq.interrupts
+                    && cq.pending()
+                    && (cq.vector >= 32 || self.mask & (1 << cq.vector) == 0)
+            });
+        self.irq.set_level(level && self.pin_enabled);
+        level
+    }
+
+    pub(crate) fn acknowledge(&mut self, qid: usize, head: u32) -> bool {
+        if !self.set_head(qid, head) {
+            return false;
+        }
+        self.update_line();
+        true
+    }
+
+    fn set_head(&mut self, qid: usize, head: u32) -> bool {
+        let Some(cq) = self.queues[qid].as_mut() else {
+            return false;
+        };
+        if head >= cq.size {
+            return false;
+        }
+        cq.head = head;
+        true
+    }
+}
+
 /// The features a Set Features command changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Features {
@@ -194,7 +237,6 @@ fn done(status: u16) -> Outcome {
 pub struct Nvme {
     id: String,
     memory: GuestMemory,
-    irq: Arc<dyn IrqLine>,
     msi: Arc<dyn MsiSink>,
     disk: Box<dyn DiskImage>,
     serial: [u8; SERIAL_BYTES],
@@ -206,15 +248,13 @@ pub struct Nvme {
     asq: u64,
     acq: u64,
     sqs: [Option<Sq>; IO_QUEUES + 1],
-    cqs: [Option<Cq>; IO_QUEUES + 1],
+    cqs: Arc<Mutex<CompletionQueues>>,
     /// Address low, address high, data and vector control of each vector.
     table: [[u32; 4]; VECTORS],
     pending: [bool; VECTORS],
     features: Features,
     counters: Counters,
     events: u32,
-    /// The INTx level last driven, before the disable bit.
-    intx: bool,
     /// The PCI vendor and the model number of identify controller.
     identity: (u16, &'static str),
     /// Whether OAES offers the namespace attribute notices.
@@ -307,7 +347,6 @@ impl Nvme {
         let mut nvme = Self {
             id: id.into(),
             memory,
-            irq,
             msi,
             disk,
             serial: field,
@@ -319,13 +358,18 @@ impl Nvme {
             asq: 0,
             acq: 0,
             sqs: [None; IO_QUEUES + 1],
-            cqs: [None; IO_QUEUES + 1],
+            cqs: Arc::new(Mutex::new(CompletionQueues {
+                queues: [None; IO_QUEUES + 1],
+                irq,
+                mask: 0,
+                intx_enabled: true,
+                pin_enabled: true,
+            })),
             table: [[0, 0, 0, 1]; VECTORS],
             pending: [false; VECTORS],
             features: Features::default(),
             counters: Counters::default(),
             events: 0,
-            intx: false,
             identity: (0x1b36, "QEMU NVMe Ctrl"),
             event_notices: true,
             lba_format: 0,
@@ -424,7 +468,7 @@ impl Nvme {
             return Linear::Ignored;
         }
         let cqid = usize::from(sq.cqid);
-        let Some(cq) = self.cqs[cqid] else {
+        let Some(cq) = self.cqs.lock().queues[cqid] else {
             return Linear::Ignored;
         };
         if (cq.tail + 1) % cq.size == cq.head {
@@ -476,7 +520,7 @@ impl Nvme {
     /// AQA, ASQ and ACQ stay, and so do the features.
     fn controller_reset(&mut self) {
         self.sqs = [None; IO_QUEUES + 1];
-        self.cqs = [None; IO_QUEUES + 1];
+        self.cqs.lock().queues = [None; IO_QUEUES + 1];
         self.events = 0;
         self.intms = 0;
         self.cc = 0;
@@ -509,15 +553,16 @@ impl Nvme {
     /// Recompute INTx: a completion queue with interrupts on, entries the
     /// host has not consumed, and its vector clear in INTMS.
     fn update_interrupts(&mut self) {
-        let level = !self.msix_enabled()
-            && self.cqs.iter().flatten().any(|cq| {
-                cq.interrupts
-                    && cq.pending()
-                    && (cq.vector >= 32 || self.intms & (1 << cq.vector) == 0)
-            });
-        self.intx = level;
+        let mut cqs = self.cqs.lock();
+        cqs.mask = self.intms;
+        cqs.intx_enabled = !self.msix_enabled();
+        cqs.pin_enabled = self.config[5] & 0x04 == 0;
+        let level = cqs.update_line();
         self.config[6] = 0x10 | if level { 0x08 } else { 0 };
-        self.irq.set_level(level && self.config[5] & 0x04 == 0);
+    }
+
+    pub(crate) fn completion_queues(&self) -> Arc<Mutex<CompletionQueues>> {
+        self.cqs.clone()
     }
 
     /// A completion queue with interrupts on received an entry.
@@ -746,7 +791,7 @@ impl Nvme {
             tail: 0,
             cqid: 0,
         });
-        self.cqs[0] = Some(Cq {
+        self.cqs.lock().queues[0] = Some(Cq {
             base: self.acq,
             size: cq_entries,
             head: 0,
@@ -781,13 +826,9 @@ impl Nvme {
             sq.tail = value;
             self.process(qid);
         } else {
-            let Some(cq) = self.cqs[qid].as_mut() else {
-                return;
-            };
-            if value >= cq.size {
+            if !self.cqs.lock().set_head(qid, value) {
                 return;
             }
-            cq.head = value;
             self.update_interrupts();
             // A full queue held its submission queues back.
             for sqid in 0..=IO_QUEUES {
@@ -810,7 +851,7 @@ impl Nvme {
                 return;
             };
             let cqid = usize::from(sq.cqid);
-            let Some(cq) = self.cqs[cqid] else {
+            let Some(cq) = self.cqs.lock().queues[cqid] else {
                 return;
             };
             let room = (cq.head + cq.size - cq.tail - 1) % cq.size;
@@ -856,7 +897,8 @@ impl Nvme {
     }
 
     fn complete(&mut self, cqid: usize, sqid: u16, head: u32, cid: u16, result: u32, status: u16) {
-        let Some(cq) = self.cqs[cqid] else {
+        let mut cqs = self.cqs.lock();
+        let Some(cq) = cqs.queues[cqid].as_mut() else {
             return;
         };
         let mut entry = [0; 16];
@@ -872,15 +914,14 @@ impl Nvme {
             self.csts |= 0x2;
             return;
         }
-        let tail = (cq.tail + 1) % cq.size;
-        if let Some(cq) = self.cqs[cqid].as_mut() {
-            cq.tail = tail;
-            if tail == 0 {
-                cq.phase = !cq.phase;
-            }
+        cq.tail = (cq.tail + 1) % cq.size;
+        if cq.tail == 0 {
+            cq.phase = !cq.phase;
         }
-        if cq.interrupts {
-            self.notify(cq.vector);
+        let interrupt = cq.interrupts.then_some(cq.vector);
+        drop(cqs);
+        if let Some(vector) = interrupt {
+            self.notify(vector);
         }
     }
 
@@ -923,7 +964,7 @@ impl Nvme {
         let size = (command.cdw[0] >> 16) + 1;
         let flags = command.cdw[1];
         let vector = (flags >> 16) as u16;
-        if qid == 0 || qid > IO_QUEUES || self.cqs[qid].is_some() {
+        if qid == 0 || qid > IO_QUEUES || self.cqs.lock().queues[qid].is_some() {
             return done(status::INVALID_QID);
         }
         if !(2..=MAX_ENTRIES).contains(&size) {
@@ -935,7 +976,7 @@ impl Nvme {
         if flags & 1 == 0 || command.prp1 == 0 || !command.prp1.is_multiple_of(self.page_size()) {
             return done(status::INVALID_FIELD);
         }
-        self.cqs[qid] = Some(Cq {
+        self.cqs.lock().queues[qid] = Some(Cq {
             base: command.prp1,
             size,
             head: 0,
@@ -955,7 +996,7 @@ impl Nvme {
         if qid == 0 || qid > IO_QUEUES || self.sqs[qid].is_some() {
             return done(status::INVALID_QID);
         }
-        if cqid == 0 || cqid > IO_QUEUES || self.cqs[cqid].is_none() {
+        if cqid == 0 || cqid > IO_QUEUES || self.cqs.lock().queues[cqid].is_none() {
             return done(status::INVALID_CQ);
         }
         if !(2..=MAX_ENTRIES).contains(&size) {
@@ -985,7 +1026,7 @@ impl Nvme {
 
     fn delete_cq(&mut self, command: &Command) -> Outcome {
         let qid = (command.cdw[0] & 0xffff) as usize;
-        if qid == 0 || qid > IO_QUEUES || self.cqs[qid].is_none() {
+        if qid == 0 || qid > IO_QUEUES || self.cqs.lock().queues[qid].is_none() {
             return done(status::INVALID_CQ);
         }
         if self.sqs[1..]
@@ -995,7 +1036,7 @@ impl Nvme {
         {
             return done(status::INVALID_DELETION);
         }
-        self.cqs[qid] = None;
+        self.cqs.lock().queues[qid] = None;
         self.update_interrupts();
         done(status::SUCCESS)
     }
@@ -1491,7 +1532,7 @@ impl Nvme {
         s.extend(self.asq.to_le_bytes());
         s.extend(self.acq.to_le_bytes());
         s.extend(self.disk.size().to_le_bytes());
-        for (sq, cq) in self.sqs.iter().zip(&self.cqs) {
+        for (sq, cq) in self.sqs.iter().zip(&self.cqs.lock().queues) {
             match sq {
                 Some(sq) => {
                     s.push(1);
@@ -1622,7 +1663,7 @@ impl Nvme {
         self.asq = asq;
         self.acq = acq;
         self.sqs = sqs;
-        self.cqs = cqs;
+        self.cqs.lock().queues = cqs;
         self.table = table;
         self.pending = pending;
         self.features = Features {
