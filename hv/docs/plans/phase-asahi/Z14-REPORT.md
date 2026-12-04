@@ -144,6 +144,70 @@ passed, 12.5 s.
   went through the tables.
 - The log of vmlab-hv has no undefined register or instruction.
 
+### Split command-ring abort under load (#1592)
+
+The xHCI core used to reload the command dequeue and cycle from the
+programmed CRCR base when the upper dword of an abort reached it. The low
+dword had already stopped the command ring. A doorbell could then replay
+completed commands from the base. After a wrap, the stale cycle could
+instead leave the controller waiting at the base with a Stop Endpoint
+command pending. The upper dword now updates only the upper dequeue
+address bits, preserving the live lower address and consumer cycle.
+
+The device tests hold the stopped ring between the two register writes and
+exercise both paths. The first blocks a bulk transfer in the backend and
+checks that restarting the command ring produces the Stopped Transfer
+Event and the Stop Endpoint completion in order. The second wraps the
+command ring before the abort and checks that it still consumes the new
+Stop Endpoint command with cycle 0. On helios, the replay test failed
+against the pre-fix controller. Both tests passed with the fix at
+`a23b6f3b57` using `cargo test --release -p vmlab-hv-devices command_ring_abort`
+(exit 0, two passed).
+
+The earlier Fedora serial logs from #1588 captured the timeout and the
+mismatched completions on separate boots. The mismatch followed an
+ANS2-path soft lockup by 0.38 guest seconds. Those logs contain no CRCR
+trace, so they do not establish whether abort recovery preceded either
+failure. The optional `vmlab_hv_devices::usb::xhci=trace` filter now logs
+command fetch and completion addresses, aborts, event dequeue updates and
+platform interrupt assertions.
+
+On helios the Z14 initramfs test passed on CPUs 24–27, with 100 MiB
+verified in each direction and no bad checksums. Fedora on the same four
+CPUs repeatedly reset at the boot watchdog before Linux. On CPUs 0–11 it
+verified both 100 MiB transfers and the USB replug without either xHCI
+message, then the full acceptance case failed after snapshot restore
+when the agent port closed. The focused
+`fedora_asahi_usb_transfers_at_the_dwc3` case exercises the transfer and
+replug without the snapshot and reboot steps.
+
+The first traced repeat with the fixed controller on CPUs 0–11 hit
+`nvme nvme0: Reset failure status: -62` and stalled waiting for its root
+disk before the agent answered. The trace prefix had 80 command fetches
+and 80 completions, including 20 Stop Endpoint commands. It showed no
+command-ring abort and at most 3 of 512 event entries occupied when a
+command completion was written. This boot is excluded from the completed
+USB runs.
+
+Twenty fresh Fedora boots completed the focused USB test on helios using
+the release controller and test built at `a23b6f3b57`. The runs used
+`taskset` with CPU lists 12–31, 0–15 or 8–31 and overlapped other boots
+or merge-bar work. Each verified the hashes of 100 MiB in each direction
+and checked that the LAN7800 leased again after a replug. The successful
+runs took 167–406 seconds each. Their guest logs contained zero Stop
+Endpoint timeouts and zero mismatched command completions. The host
+traces paired all 1,998 command fetches with completions by address,
+including 492 Stop Endpoint commands. Peak event ring occupancy at
+command completions was four entries. No successful run performed a
+command-ring abort. The device tests cover that sequence.
+
+Two additional attempts failed. Run 6 reached the agent and received a
+lease, then its upload connection failed with `No route to host` before
+the transfer completed. Run 16 exited before the agent answered when a
+guest reset could quiesce only seven of eight vCPUs. Both attempts were
+replaced. Run logs and the successful runs' ring traces and guest logs
+are under `/home/vmlab/src/stc/b1592/wide-*/` on helios.
+
 ### The seams of the stages before
 
 The machine now decodes the DWC3s and their DARTs on every boot, and its
