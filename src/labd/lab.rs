@@ -5139,7 +5139,7 @@ mod tests {
         nics: Vec<crate::config::model::Nic>,
         macs: Vec<crate::config::model::MacAddr>,
         claims: Vec<Option<String>>,
-        on_guest_ips: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+        on_guest_ips: std::sync::OnceLock<GuestIpHook>,
         smb_gateway: Mutex<Option<std::net::Ipv4Addr>>,
         /// A share "data" that takes this long to mount once the machine is
         /// ready, under the same wait for readiness a VM's mount task makes.
@@ -5190,6 +5190,8 @@ mod tests {
         /// `start` makes `disk0.qcow2`, as a real machine makes its clone.
         makes_disk: bool,
     }
+
+    type GuestIpHook = Box<dyn Fn(&mut [Option<String>]) + Send + Sync>;
 
     /// A point a double stops at until the test lets it go, so a test orders
     /// two operations by events and never by a clock.
@@ -5524,11 +5526,12 @@ mod tests {
         /// What the guest says its NICs carry. A double off the network
         /// answers as a machine with no agent does.
         async fn guest_ips(&self) -> Result<Vec<Option<String>>> {
-            if let Some(on_guest_ips) = self.on_guest_ips.get() {
-                on_guest_ips();
-            }
             if !self.claims.is_empty() {
-                return Ok(self.claims.clone());
+                let mut claims = self.claims.clone();
+                if let Some(on_guest_ips) = self.on_guest_ips.get() {
+                    on_guest_ips(&mut claims);
+                }
+                return Ok(claims);
             }
             let agent = self.agent().await?;
             let ifaces = agent.net_interfaces(Duration::from_secs(5)).await?;
@@ -10654,23 +10657,26 @@ lab "t" {
             .lock_recover()
             .grant(corp_mac, corp_ip);
 
-        let observed = lab.forward_observations(&[]).await;
-        assert_eq!(observed.lease("web", "corp"), Some(corp_ip));
-        assert_eq!(observed.lease("web", "lan"), None);
-
-        // Let the ready path see the global lease alone on its first two
-        // observations. The old path waited once and then tried to install.
+        // Report only the global lease for the initial observation and the
+        // first two observations from readiness. The old path waited once
+        // and then tried to install.
         let observations = AtomicU32::new(0);
         assert!(
             machine
                 .on_guest_ips
-                .set(Box::new(move || {
-                    if observations.fetch_add(1, Ordering::Relaxed) == 2 {
-                        dhcp.lock_recover().grant(lan_mac, lan_ip);
+                .set(Box::new(move |claims| {
+                    match observations.fetch_add(1, Ordering::Relaxed) {
+                        0..=2 => claims[1] = None,
+                        3 => dhcp.lock_recover().grant(lan_mac, lan_ip),
+                        _ => {}
                     }
                 }))
                 .is_ok()
         );
+        let observed = lab.forward_observations(&[]).await;
+        assert_eq!(observed.lease("web", "corp"), Some(corp_ip));
+        assert_eq!(observed.lease("web", "lan"), None);
+
         tokio::time::pause();
         lab.machine_ready("web").await;
         tokio::time::resume();
