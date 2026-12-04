@@ -77,7 +77,7 @@ SRC
       | "Group" | "Commands" | "Called by" |
       | "Liveness" | "`ping`, `version`, `fastpath`, `status`, `shutdown`" | "CLI, and daemons for `ping` and `shutdown`" |
       | "Lab daemons" | "`lab.ensure`, `lab.release`, `lab.restart`" | "CLI" |
-      | "Global segments" | "`global.attach`, `global.detach`, `global.list`" | "Lab daemons only" |
+      | "Global segments" | "`global.attach`, `global.detach`, `global.list`, `global.lease`" | "Lab daemons only" |
       | "Host USB" | "`usb.list`" | "CLI, and lab daemons for a script's `lab.usb_devices()`" |
       | "Template builds" | "`template.list`, `template.build`, `template.stop_build`, `template.status`" | "CLI" |
       | "The store" | "`store.list`, `store.remove`, `store.prune`, `store.export`, `store.import`, `store.pull`, `store.push`, `store.stop_push`" | "CLI" |
