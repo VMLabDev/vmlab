@@ -252,6 +252,16 @@ impl DiskImage for SharedDisk {
         self.0.lock().flush()
     }
 
+    // The image is held for each step, never across the sync that a step
+    // hands out (card #1625).
+    fn flush_start(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
+        self.0.lock().flush_start()
+    }
+
+    fn flush_continue(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
+        self.0.lock().flush_continue()
+    }
+
     fn discard(&mut self, offset: u64, len: u64) -> vmlab_disk::Result<()> {
         self.0.lock().discard(offset, len)
     }

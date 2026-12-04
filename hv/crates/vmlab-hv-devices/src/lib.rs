@@ -277,6 +277,12 @@ pub trait VirtioDevice: Snapshot + Send {
     fn queue_events(&self) -> Option<Vec<Arc<vmm_sys_util::eventfd::EventFd>>> {
         None
     }
+    /// How a device that finishes a request off its queue thread gets the
+    /// queue served again: a call of `wake(index)` is the same kick as
+    /// `queue_notify(index)`, on the thread that serves the queues
+    /// ([`QueueWorker`](virtio::worker::QueueWorker) gives it). A device
+    /// that never gets one finishes every request in `queue_notify`.
+    fn set_queue_wake(&mut self, _wake: QueueWake) {}
     /// The driver reset the device. Returns to the pre-activation state.
     fn reset(&mut self);
     /// Whether the last [`reset`](Self::reset) has ended every use of the
@@ -291,6 +297,10 @@ pub trait VirtioDevice: Snapshot + Send {
         true
     }
 }
+
+/// A kick of a queue from a thread of the device itself
+/// ([`VirtioDevice::set_queue_wake`]).
+pub type QueueWake = Arc<dyn Fn(u16) + Send + Sync>;
 
 /// A guest memory address whose writes kick one queue.
 #[derive(Clone)]
