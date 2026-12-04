@@ -5981,8 +5981,8 @@ impl<M: Memory> Cpu<M> {
         let gone = self.memory.reservation_generation(mark.phys, len) != mark.generation
             || ram && self.memory.read(mark.phys, &mut now[..len]).is_err()
             || ram && {
-                let held =
-                    u128::from(self.side.exclusive_value) | u128::from(self.side.exclusive_high) << 64;
+                let held = u128::from(self.side.exclusive_value)
+                    | u128::from(self.side.exclusive_high) << 64;
                 u128::from_le_bytes(now) != held & bits_mask(mark.bytes)
             };
         if gone {

@@ -139,7 +139,11 @@ pub fn stream_next(control: u64, count: u64) -> Option<u64> {
     }
     let bit = (control >> 4) & 15;
     let period = 2u64 << bit;
-    let at = if control & 1 << 3 == 0 { 1u64 << bit } else { 0 };
+    let at = if control & 1 << 3 == 0 {
+        1u64 << bit
+    } else {
+        0
+    };
     let base = count - count % period;
     let next = base.wrapping_add(at);
     Some(if next > count {

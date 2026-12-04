@@ -115,7 +115,11 @@ fn sev_sets_the_register_of_every_cpu_and_wakes_their_waits() {
     // The second sends an event, and its own `WFE` goes on too.
     assert_eq!(second.run(10), Stop::Budget);
     assert_eq!(second.state.pc(), OTHER + 8);
-    assert_eq!(woken.load(Ordering::SeqCst), 1, "the wait of the first was woken");
+    assert_eq!(
+        woken.load(Ordering::SeqCst),
+        1,
+        "the wait of the first was woken"
+    );
     assert!(shootdown.has_event(0));
     assert!(first.take_event());
     assert!(!first.take_event(), "one event, taken once");
@@ -234,8 +238,7 @@ fn an_exclusive_store_of_another_cpu_wakes_a_cpu_that_sleeps_in_wfe() {
 #[test]
 fn a_tlbi_broadcast_does_not_wait_for_a_cpu_in_wfe() {
     for jit in [false, true] {
-        let (mut first, mut second, _shootdown) =
-            pair(&[TLBI_ALL_IS[0], TLBI_ALL_IS[1], SPIN]);
+        let (mut first, mut second, _shootdown) = pair(&[TLBI_ALL_IS[0], TLBI_ALL_IS[1], SPIN]);
         first.set_jit(jit).unwrap();
         second.set_jit(jit).unwrap();
         assert_eq!(first.run(10), Stop::WaitEvent);

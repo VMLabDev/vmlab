@@ -273,7 +273,10 @@ impl Shootdown {
 
     /// What wakes the wait of `cpu` in `WFE`: the machine's waker of it.
     pub fn set_wake(&self, cpu: usize, wake: Wake) {
-        *self.cpus[cpu].wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
+        *self.cpus[cpu]
+            .wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(wake);
     }
 
     /// `cpu` starts (`on`) or ends a wait in `WFE` with an exclusive mark.
@@ -451,9 +454,12 @@ mod tests {
         let woken: Arc<[AtomicU32; 3]> = Arc::new(Default::default());
         for cpu in 0..3 {
             let woken = woken.clone();
-            shootdown.set_wake(cpu, Arc::new(move || {
-                woken[cpu].fetch_add(1, Ordering::SeqCst);
-            }));
+            shootdown.set_wake(
+                cpu,
+                Arc::new(move || {
+                    woken[cpu].fetch_add(1, Ordering::SeqCst);
+                }),
+            );
         }
         shootdown.send_event(1);
         assert!(shootdown.has_event(0) && shootdown.has_event(2));
