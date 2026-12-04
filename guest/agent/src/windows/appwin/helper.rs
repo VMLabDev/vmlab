@@ -13,17 +13,18 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::FromRawHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, FALSE, HANDLE, HWND, INVALID_HANDLE_VALUE,
-    LPARAM, RECT, TRUE,
+    LPARAM, POINT, RECT, TRUE,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::StationsAndDesktops::{
@@ -34,20 +35,28 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetDoubleClickTime, INPUT, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, SendInput,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, DispatchMessageW, EVENT_MAX, EVENT_MIN, EnumWindows, GW_OWNER, GWL_EXSTYLE,
-    GWL_STYLE, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow,
+    BringWindowToTop, DispatchMessageW, EVENT_MAX, EVENT_MIN, EnumWindows, GA_ROOT, GW_OWNER,
+    GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, HTCAPTION, HWND_TOP, IsIconic, IsWindow,
     IsWindowVisible, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
-    QS_ALLINPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
+    QS_ALLINPUT, SM_CXPADDEDBORDER, SM_CXVIRTUALSCREEN, SM_CYCAPTION, SM_CYFRAME,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SW_RESTORE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
     ShowWindow, SwitchToThisWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
-    WS_THICKFRAME,
+    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_NCHITTEST, WS_CAPTION, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME, WindowFromPoint,
 };
 
-use super::capture::{Capture, Capturer};
+use super::capture::{Capture, Capturer, StartError};
 use super::device::{self, Device};
+use crate::appwin::capture_retry_deadline;
+use crate::appwin::drops::{DropQueue, drop_points};
 use crate::appwin::lines::{Changed, FromHelper, Opened, ToHelper};
 use crate::appwin::region::{
     Desktop, FOCUSED, Geometry, MINIMIZED, POPUP, Published, Refusal, SUSPENDED, VISIBLE, Window,
@@ -126,7 +135,14 @@ fn run(request_path: &str) -> Result<(), String> {
         .ok_or("a request pipe path ends in -requests")?;
     let mut replies = open_pipe(&format!("{reply_path}-replies"), PIPE_WRITE)
         .map_err(|e| format!("{reply_path}-replies: {e}"))?;
-    match Helper::new() {
+    // Each step of the start is said before it begins, so a helper that
+    // never says `ready` names the step it hangs in (the agent's timeout
+    // error carries the last one).
+    let mut step = |text: &str| {
+        let _ = send(&mut replies, &FromHelper::Step(text.to_string()));
+    };
+    let started = Helper::new(&mut step);
+    match started {
         Ok(helper) => helper.serve(requests, replies),
         Err(e) => {
             let _ = send(&mut replies, &FromHelper::Failed(e.clone()));
@@ -134,6 +150,9 @@ fn run(request_path: &str) -> Result<(), String> {
         }
     }
 }
+
+/// A drop the host asked for: the point of the window's frame and the files.
+type DropAsk = (u32, u32, Vec<String>);
 
 /// One served window.
 struct Served {
@@ -154,6 +173,8 @@ struct Helper {
     /// The duplicated job handle of each app session.
     jobs: BTreeMap<u32, HANDLE>,
     served: BTreeMap<u64, Served>,
+    /// Windows waiting for WGC to accept them, with their retry deadlines.
+    pending_capture: BTreeMap<u64, Instant>,
     /// Windows refused a slot, retried when another window closes.
     refused: BTreeSet<u64>,
     /// Windows of an app session already said to be not served.
@@ -162,8 +183,9 @@ struct Helper {
     build: u32,
     /// The drop folder of each app session (AC10).
     drop_folders: BTreeMap<u32, String>,
-    /// The drop that runs, if any: one at a time, as there is one cursor.
-    dropping: Option<u64>,
+    /// The drop that runs and the drops that wait for it: one at a time, as
+    /// there is one cursor (C13).
+    drop_queue: DropQueue<DropAsk>,
     drops_tx: mpsc::Sender<(u64, super::drop_files::Outcome)>,
     drops: mpsc::Receiver<(u64, super::drop_files::Outcome)>,
 }
@@ -175,28 +197,32 @@ fn windows_build() -> u32 {
 }
 
 impl Helper {
-    fn new() -> Result<Self, String> {
+    fn new(step: &mut dyn FnMut(&str)) -> Result<Self, String> {
         // Window bounds in physical pixels, as the capture's frames are.
+        step("DPI awareness");
         super::late::per_monitor_dpi_awareness();
         // The frame pools are polled every few milliseconds, which the
         // default timer resolution of 15.6 ms would stretch. The helper runs
         // only while app windows are open.
         // SAFETY: plain call; the period ends with the process.
         unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
+        step("Windows build");
         let build = windows_build();
         if build < OLDEST_BUILD {
             return Err(format!(
                 "Windows build {build}: the apps console needs Windows 11 or Windows Server 2022"
             ));
         }
-        let device = device::open()?;
+        let device = device::open(step)?;
+        step(&format!("slot writer on {}", device.path));
         let writer = Writer::start(device.memory())?;
         // SAFETY: an unnamed auto-reset event.
         let wake = unsafe { CreateEventW(std::ptr::null(), FALSE, FALSE, std::ptr::null()) };
         if wake.is_null() {
             return Err(format!("CreateEventW: {}", std::io::Error::last_os_error()));
         }
-        let capturer = Capturer::new()?;
+        let capturer = Capturer::new(step)?;
+        step("ready");
         let (drops_tx, drops) = mpsc::channel();
         Ok(Self {
             device,
@@ -206,12 +232,13 @@ impl Helper {
             tracker: Tracker::default(),
             jobs: BTreeMap::new(),
             served: BTreeMap::new(),
+            pending_capture: BTreeMap::new(),
             refused: BTreeSet::new(),
             unserved: BTreeSet::new(),
             suspended: false,
             build,
             drop_folders: BTreeMap::new(),
-            dropping: None,
+            drop_queue: DropQueue::default(),
             drops_tx,
             drops,
         })
@@ -310,8 +337,9 @@ impl Helper {
                 }
             }
             while let Ok((id, (ok, detail))) = self.drops.try_recv() {
-                self.dropping = None;
                 send(replies, &FromHelper::Dropped { id, ok, detail })?;
+                let next = self.drop_queue.finished();
+                self.start_drops(next, replies)?;
             }
             self.writer.tick();
             if self.writer.host_epoch_moved() {
@@ -332,8 +360,22 @@ impl Helper {
                         send(replies, &FromHelper::Log(note))?;
                     }
                     let changes = self.tracker.update(list, now);
+                    let pending: Vec<_> = self
+                        .pending_capture
+                        .iter()
+                        .map(|(&hwnd, &deadline)| (hwnd, deadline))
+                        .collect();
                     for change in changes {
                         self.apply(change, replies)?;
+                    }
+                    // The list runs on a timer even without WinEvents. Apply
+                    // closes first so a vanished window is never retried.
+                    for (hwnd, deadline) in pending {
+                        if self.pending_capture.get(&hwnd) == Some(&deadline)
+                            && let Some(session) = self.tracker.get(hwnd).and_then(|w| w.session)
+                        {
+                            self.apply(Change::Opened { hwnd, session }, replies)?;
+                        }
                     }
                 }
                 self.place_all();
@@ -377,16 +419,13 @@ impl Helper {
                     remove_drop_folder(&folder);
                 }
             }
-            ToHelper::Drop { id, x, y, paths } => match self.drop_files(id, x, y, paths) {
-                Ok(None) => {}
-                Ok(Some(note)) => send(replies, &FromHelper::Log(note))?,
-                Err(detail) => send(
+            ToHelper::Drop { id, x, y, paths } => match self.drop_queue.arrive(id, (x, y, paths)) {
+                Ok(first) => self.start_drops(Some(first), replies)?,
+                Err(running) => send(
                     replies,
-                    &FromHelper::Dropped {
-                        id,
-                        ok: false,
-                        detail,
-                    },
+                    &FromHelper::Log(format!(
+                        "drop on window {id:#x} waits for the drop on window {running:#x}"
+                    )),
                 )?,
             },
             ToHelper::Raise { id } => {
@@ -435,20 +474,49 @@ impl Helper {
         Ok(())
     }
 
+    /// Starts `next`, the drop the queue gave to run. One that can not start
+    /// is answered at once and the one after it starts instead.
+    fn start_drops(
+        &mut self,
+        mut next: Option<(u64, DropAsk)>,
+        replies: &mut File,
+    ) -> Result<(), String> {
+        while let Some((id, (x, y, paths))) = next.take() {
+            match self.drop_files(id, x, y, paths) {
+                Ok(notes) => {
+                    for note in notes {
+                        send(replies, &FromHelper::Log(note))?;
+                    }
+                }
+                Err(detail) => {
+                    send(
+                        replies,
+                        &FromHelper::Dropped {
+                            id,
+                            ok: false,
+                            detail,
+                        },
+                    )?;
+                    next = self.drop_queue.finished();
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// AC10, U9: drops files of the window's session folder on the window at
     /// pixel `x`, `y` of its frame. The window comes to the front first, so
-    /// that it is the window under the point. The answer comes when the drag
-    /// thread ends; what `Ok` holds is a line to log.
+    /// that it is the window under the point; where a popup covers that
+    /// point (Notepad's first-run tip), the drop lands on the nearest point
+    /// of the window's client area that is the window's own. The answer
+    /// comes when the drag thread ends; what `Ok` holds are lines to log.
     fn drop_files(
         &mut self,
         id: u64,
         x: u32,
         y: u32,
         paths: Vec<String>,
-    ) -> Result<Option<String>, String> {
-        if let Some(other) = self.dropping {
-            return Err(format!("a drop on window {other:#x} still runs"));
-        }
+    ) -> Result<Vec<String>, String> {
         let (hwnd, session) = self
             .served
             .iter()
@@ -467,11 +535,21 @@ impl Helper {
             seen.y + y.min(height.saturating_sub(1)) as i32,
         );
         let (focused, how) = focus(hwnd as HWND);
-        self.dropping = Some(id);
+        let mut notes = Vec::new();
+        if !focused {
+            notes.push(format!(
+                "drop on window {id:#x}: it did not come to the front ({how}); dropping anyway"
+            ));
+        }
+        let asked = point;
+        let point = own_point(hwnd as HWND, point);
+        if point != asked {
+            notes.push(format!(
+                "drop on window {id:#x}: another window covers {asked:?}; dropping at {point:?}"
+            ));
+        }
         super::drop_files::start(id, point, paths, self.drops_tx.clone());
-        Ok((!focused).then(|| {
-            format!("drop on window {id:#x}: it did not come to the front ({how}); dropping anyway")
-        }))
+        Ok(notes)
     }
 
     fn hwnd_of(&self, id: u64) -> Option<HWND> {
@@ -565,6 +643,7 @@ impl Helper {
     fn apply(&mut self, change: Change, replies: &mut File) -> Result<(), String> {
         match change {
             Change::Opened { hwnd, session } => {
+                let previous_deadline = self.pending_capture.remove(&hwnd);
                 if self.refused.contains(&hwnd) {
                     return Ok(());
                 }
@@ -598,7 +677,7 @@ impl Helper {
                 // Windows.Graphics.Capture refuses popups: theirs is the
                 // screen at their bounds, where they are on top (P2).
                 let started = if seen.popup {
-                    Capture::screen(hwnd as *mut c_void)
+                    Capture::screen(hwnd as *mut c_void).map_err(StartError::Other)
                 } else {
                     self.capturer.start(hwnd as *mut c_void)
                 };
@@ -606,8 +685,20 @@ impl Helper {
                     Ok(capture) => capture,
                     Err(e) => {
                         self.writer.free(window);
+                        let message = match e {
+                            StartError::WindowNotCapturable(message) => {
+                                if let Some(deadline) =
+                                    capture_retry_deadline(previous_deadline, Instant::now())
+                                {
+                                    self.pending_capture.insert(hwnd, deadline);
+                                    return Ok(());
+                                }
+                                message
+                            }
+                            StartError::Other(message) => message,
+                        };
                         self.refused.insert(hwnd);
-                        return send(replies, &refuse(format!("capture: {e}")));
+                        return send(replies, &refuse(format!("capture: {message}")));
                     }
                 };
                 if !capture.cursor_off {
@@ -671,6 +762,7 @@ impl Helper {
                 }
             }
             Change::Closed { hwnd, session } => {
+                self.pending_capture.remove(&hwnd);
                 self.refused.remove(&hwnd);
                 if let Some(served) = self.served.remove(&hwnd) {
                     let id = served.window.id();
@@ -1081,7 +1173,7 @@ fn make_drop_folder(session: u32) -> Result<String, String> {
 
 /// At the end of a session: its drop folder goes when nothing was dropped,
 /// and `vmlab-drops` when it is empty then. A folder with files stays.
-fn remove_drop_folder(folder: &str) {
+pub(super) fn remove_drop_folder(folder: &str) {
     let path = std::path::Path::new(folder);
     if std::fs::remove_dir(path).is_ok()
         && let Some(parent) = path.parent()
@@ -1145,10 +1237,19 @@ fn input_desktop() -> Option<String> {
 /// a background process take the foreground only in some states, so the ways
 /// are tried in order, each checked with `GetForegroundWindow`: a plain
 /// `SetForegroundWindow`; the same with the foreground thread's input
-/// attached; and `SwitchToThisWindow`, the call of the task switcher. On the
-/// AC5 guest, with real input a moment before, the first or the second
-/// worked every time (DESIGN.md, the AC5 result). No way injects input: on the AC5 guest a key the helper sent
-/// left the Start menu open, and while it was open no way worked.
+/// attached; `SwitchToThisWindow`, the call of the task switcher; and a
+/// click on the window's caption. On the AC5 guest, with real input a moment
+/// before, the first or the second worked every time (DESIGN.md, the AC5
+/// result).
+///
+/// With no real input since the first logon of a fresh profile, Windows
+/// refuses the first three (F6: the shell's `Search` window of SearchHost
+/// holds the foreground). An injected empty mouse input, Shift, Alt or Escape
+/// before `SetForegroundWindow` did not change that on the F6 guest; an
+/// injected left click on the window did, as a real click does. So the last
+/// way is that click (`click_caption`), where only the caption can take it.
+/// It types no key: on the AC5 guest a key the helper sent left the Start
+/// menu open. The foreground lock stays on for the rest of the system.
 /// Returns whether the window has the foreground and the way that got it
 /// there, or every way tried.
 fn focus(hwnd: HWND) -> (bool, String) {
@@ -1169,7 +1270,7 @@ fn focus(hwnd: HWND) -> (bool, String) {
         }
     }
     let error = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    let ways: [(&str, &dyn Fn() -> String); 3] = [
+    let ways: [(&str, &dyn Fn() -> String); 4] = [
         ("direct", &|| {
             // SAFETY: as above.
             let ok = unsafe { SetForegroundWindow(hwnd) };
@@ -1197,6 +1298,7 @@ fn focus(hwnd: HWND) -> (bool, String) {
             unsafe { SwitchToThisWindow(hwnd, TRUE) };
             "SwitchToThisWindow".into()
         }),
+        ("click", &|| click_caption(hwnd)),
     ];
     // SAFETY: plain query.
     let before = describe_foreground(unsafe { GetForegroundWindow() });
@@ -1224,6 +1326,164 @@ fn focus(hwnd: HWND) -> (bool, String) {
         false,
         format!("none of: {}; the foreground was {before}", tried.join("; ")),
     )
+}
+
+/// When the helper last clicked a caption, so that a second click never
+/// comes within the double-click time of the first: a double click on a
+/// caption maximizes the window.
+static LAST_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The first point of [`drop_points`] where the window under the cursor
+/// would be `hwnd` itself, or `asked` when there is none (the drop then says
+/// that no window took the files).
+fn own_point(hwnd: HWND, asked: (i32, i32)) -> (i32, i32) {
+    let mut client = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut origin = POINT { x: 0, y: 0 };
+    // SAFETY: queries on a window of this desktop into locals.
+    if unsafe { GetClientRect(hwnd, &mut client) == 0 || ClientToScreen(hwnd, &mut origin) == 0 } {
+        return asked;
+    }
+    let area = (
+        origin.x,
+        origin.y,
+        origin.x + client.right,
+        origin.y + client.bottom,
+    );
+    drop_points(asked, area)
+        .into_iter()
+        .find(|&(x, y)| {
+            // SAFETY: plain queries on windows of this desktop.
+            unsafe {
+                let on = WindowFromPoint(POINT { x, y });
+                !on.is_null() && GetAncestor(on, GA_ROOT) == hwnd
+            }
+        })
+        .unwrap_or(asked)
+}
+
+/// The points along a caption that [`click_caption`] tries, besides its
+/// middle.
+const CAPTION_SAMPLES: i32 = 16;
+
+/// Clicks the middle of the window's caption with the left button and puts
+/// the pointer back where it was, in one `SendInput`, which gives the window
+/// the foreground as a real click does (F6). Where another window covers the
+/// middle, another point along the caption. Only on a point that is the
+/// window's own caption: not covered by another window (`WindowFromPoint`)
+/// and answered with `HTCAPTION` (`WM_NCHITTEST`), so the click presses no
+/// control, button or system menu. Returns what was done, for the caller's words.
+fn click_caption(hwnd: HWND) -> String {
+    let mut last = LAST_CLICK.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: plain query.
+    let gap = Duration::from_millis(2 * u64::from(unsafe { GetDoubleClickTime() }));
+    if last.is_some_and(|at| at.elapsed() < gap) {
+        return "a click came less than twice the double-click time ago".into();
+    }
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut back = POINT { x: 0, y: 0 };
+    // SAFETY: queries on a window of this desktop into locals.
+    let y = unsafe {
+        if GetWindowRect(hwnd, &mut rect) == 0 || GetCursorPos(&mut back) == 0 {
+            return format!(
+                "no window rectangle or pointer: error {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        let caption = GetSystemMetrics(SM_CYFRAME)
+            + GetSystemMetrics(SM_CXPADDEDBORDER)
+            + GetSystemMetrics(SM_CYCAPTION) / 2;
+        rect.top + caption.min((rect.bottom - rect.top) / 2)
+    };
+    // The middle of the caption first, then points along it: the Start
+    // menu of a fresh profile covers the middle of a window behind it (F6).
+    let width = (rect.right - rect.left).max(1);
+    let mut xs = vec![rect.left + width / 2];
+    xs.extend((1..CAPTION_SAMPLES).map(|i| rect.left + width * i / CAPTION_SAMPLES));
+    let mut refused = Vec::new();
+    let Some(point) = xs.into_iter().map(|x| POINT { x, y }).find(|&point| {
+        // SAFETY: queries on a window of this desktop; the message is sent
+        // with a timeout and is not sent to a hung window.
+        unsafe {
+            let on = WindowFromPoint(point);
+            if on.is_null() || GetAncestor(on, GA_ROOT) != hwnd {
+                refused.push(format!("{} covered", point.x));
+                return false;
+            }
+            let lparam = ((point.y as u16 as u32) << 16 | point.x as u16 as u32) as isize;
+            let mut hit = 0usize;
+            let answered = SendMessageTimeoutW(
+                hwnd,
+                WM_NCHITTEST,
+                0,
+                lparam,
+                SMTO_ABORTIFHUNG,
+                200,
+                &mut hit,
+            ) != 0;
+            if !answered || hit != HTCAPTION as usize {
+                refused.push(format!("{} hit {hit}", point.x));
+                return false;
+            }
+            true
+        }
+    }) else {
+        return format!(
+            "no point of the caption at y {y} is the window's own: {}",
+            refused.join(", ")
+        );
+    };
+    // SAFETY: plain queries.
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
+        )
+    };
+    let input = |p: POINT, flags| {
+        // SAFETY: an all-zero INPUT is a valid mouse record.
+        let mut input: INPUT = unsafe { std::mem::zeroed() };
+        input.r#type = INPUT_MOUSE;
+        input.Anonymous.mi.dx = ((i64::from(p.x - vx) * 65535) / i64::from(vw - 1)) as i32;
+        input.Anonymous.mi.dy = ((i64::from(p.y - vy) * 65535) / i64::from(vh - 1)) as i32;
+        input.Anonymous.mi.dwFlags =
+            flags | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        input
+    };
+    let inputs = [
+        input(point, 0),
+        input(point, MOUSEEVENTF_LEFTDOWN),
+        input(point, MOUSEEVENTF_LEFTUP),
+        input(back, 0),
+    ];
+    *last = Some(Instant::now());
+    // SAFETY: the records above, with their count and size.
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent as usize != inputs.len() {
+        return format!(
+            "SendInput sent {sent} of {}: error {}",
+            inputs.len(),
+            std::io::Error::last_os_error()
+        );
+    }
+    format!("clicked the caption at {},{}", point.x, point.y)
 }
 
 /// The foreground window in words, for a focus that failed.

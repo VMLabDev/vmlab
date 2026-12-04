@@ -6,19 +6,25 @@
 //! where the JIT forms are on (`jit`), and keeps this loop for the rest and
 //! for the replay check (`check`).
 //!
-//! Card C2 adds the A extension (G9): an instruction of A ends its block and
-//! runs here as one step, `lr` and `sc` on the reservation of the hart and
-//! the memory's reservation generations, an AMO as one compare-and-store
-//! against the writes of every other hart. The misaligned stores are made
-//! as the model makes them (`store`).
+//! Card C2 adds the A extension (G9): `lr` and `sc` on the reservation of
+//! the hart and the memory's reservation generations, an AMO as one
+//! compare-and-store against the writes of every other hart. The misaligned
+//! stores are made as the model makes them (`store`). Since phase 3c C2
+//! (DESIGN.md H1) an instruction of A is an effect of its block (`atomic`,
+//! `Callee::Atomic`), which the interpreter runs and compiled code calls
+//! directly, and so are the store-before-load `fence` and the reads of the
+//! CSRs of `lift::csr_in_block`; a block that starts at a stop that remains
+//! runs that stop at once (`run_block`).
 //!
 //! Card C4 adds M, S and U (G4 to G7): every load, store, AMO and fetch is
 //! translated on the TLBs of `mmu` with PMP at the fill, an access that
 //! crosses a page under translation is two accesses, the traps are taken
 //! (`trap`), the CSR accesses other than the FP ones, `mret`, `sret`, `wfi`
 //! and `sfence.vma` end their block and run here (G3d), the interrupt lines
-//! are looked at between two blocks, and a block is found by its virtual
-//! and its physical PC. One call of `step` is one step of the model: an
+//! are looked at between two blocks. Phase 3c card C4 finds a block by
+//! its physical PC alone (DESIGN.md H3): a block computes every PC from
+//! the PC at its entry, so it serves its code at every virtual address
+//! that maps it, after the fetch at that address was checked. One call of `step` is one step of the model: an
 //! instruction, a trap, an interrupt taken, or a wait in `wfi`, and
 //! `mcycle` counts each, as the model's clock does.
 //!
@@ -36,16 +42,17 @@ use crate::mmu::{self, Mmu};
 use crate::pmp::Kind;
 use crate::state::{Privilege, State};
 use crate::trap::{self, Exception, Lines, Trap};
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::Hasher;
 use std::sync::Arc;
 use vmlab_hv_tcg::{CodeStamp, Memory};
 
 mod check;
 mod jit;
 mod stats;
+mod store;
 pub use jit::JitCounts;
 pub use stats::{CsrCounts, RUN_BUCKETS, STOP_KIND_NAMES, STOP_KINDS, Stats, StopKind, run_bucket};
+pub use store::DEFAULT_BUDGET as DEFAULT_STORE_BUDGET;
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place};
 use vmlab_hv_tcg_ir::native::block::Event;
 use vmlab_hv_tcg_ir::native::{Graph, HelperFn, Operation, ScalarId, ScalarType, dce, schedule};
@@ -69,45 +76,146 @@ pub enum Exit {
     Trap(Trap),
 }
 
+/// Where an exit goes (`lift::Next`): every PC that a block holds is a
+/// distance from the PC at its entry but that of `jalr` (phase 3c H3a).
 #[derive(Clone, Debug)]
 enum LoweredNext {
     Pc(Place),
-    Stop { pc: u64, stop: Stop },
+    Relative(Place),
+    Stop { distance: u64, stop: Stop },
 }
 
 /// The most arguments of a helper.
 const CALL_ARGUMENTS: usize = 8;
 
-/// One pure helper call of a block, at the place of its `Code::Call`.
-#[derive(Clone, Debug)]
+/// What the `Code::Call` of a block runs.
+#[derive(Clone, Copy, Debug)]
+enum Callee {
+    /// A pure helper.
+    Pure(fn(&[u128]) -> u128),
+    /// The instruction of A `mnemonic` (phase 3c C2, H1a): the address and
+    /// the source in the arguments, the value of `rd` in the result. A
+    /// refused access leaves through the exit `exit`.
+    Atomic { mnemonic: Mnemonic, exit: usize },
+    /// A full fence of the host (H1b).
+    Fence,
+    /// A read of the CSR of this number from the state of the hart (H1c).
+    Csr(u16),
+}
+
+/// One helper call or effect of a block, at the place of its `Code::Call`.
+/// Its arguments are in place, so that a call takes no list of its own
+/// (phase 3c C6).
+#[derive(Clone, Copy, Debug)]
 struct Call {
-    function: fn(&[u128]) -> u128,
-    args: Vec<Place>,
-    result: Place,
+    callee: Callee,
+    places: [Place; CALL_ARGUMENTS],
+    /// The arguments in `places`.
+    arity: u8,
+    /// None for a fence.
+    result: Option<Place>,
     /// The mask of the type of the result.
     mask: u128,
 }
 
 impl Call {
+    fn new(callee: Callee, args: &[Place], result: Option<Place>, mask: u128) -> Self {
+        assert!(
+            args.len() <= CALL_ARGUMENTS,
+            "a helper with too many arguments"
+        );
+        let mut places = [Place::default(); CALL_ARGUMENTS];
+        places[..args.len()].copy_from_slice(args);
+        Self {
+            callee,
+            places,
+            arity: args.len() as u8,
+            result,
+            mask,
+        }
+    }
+
+    /// The places of its arguments.
+    fn args(&self) -> &[Place] {
+        &self.places[..usize::from(self.arity)]
+    }
+
+    /// Run a pure helper call.
     fn run(&self, frame: &mut [u64]) {
+        let Callee::Pure(function) = self.callee else {
+            unreachable!("not a pure helper call: {:?}", self.callee);
+        };
         let mut args = [0u128; CALL_ARGUMENTS];
-        for (arg, place) in args.iter_mut().zip(&self.args) {
+        for (arg, place) in args.iter_mut().zip(self.args()) {
             *arg = place.read(frame);
         }
-        let value = (self.function)(&args[..self.args.len()]) & self.mask;
-        self.result.write(frame, value);
+        let value = function(&args[..self.args().len()]) & self.mask;
+        if let Some(result) = self.result {
+            result.write(frame, value);
+        }
+    }
+
+    /// Run the call on `frame`, whatever it is: the interpreter and
+    /// compiled code both run an effect through here. `Err`: the access of
+    /// an instruction of A was refused, and the block leaves through its
+    /// exit (`Callee::Atomic`).
+    fn effect<M: Memory>(
+        &self,
+        frame: &mut [u64],
+        memory: &mut M,
+        mmu: &mut Mmu,
+        reservation: &mut Option<Reservation>,
+        state: &State,
+    ) -> Result<(), Trap> {
+        let value = match self.callee {
+            Callee::Pure(_) => {
+                self.run(frame);
+                return Ok(());
+            }
+            Callee::Atomic { mnemonic, .. } => {
+                let address = self.places[0].read(frame) as u64;
+                let source = self.places[1].read(frame) as u64;
+                atomic(memory, mmu, state, reservation, mnemonic, address, source)?
+            }
+            Callee::Fence => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                return Ok(());
+            }
+            Callee::Csr(number) => csr::read(state, number, 0),
+        };
+        if let Some(result) = self.result {
+            result.write(frame, u128::from(value));
+        }
+        Ok(())
     }
 }
 
 #[derive(Clone, Debug)]
 struct LoweredExit {
-    /// The register slots that the exit writes (`state::REGISTER_FILE`).
-    writes: Vec<(u8, Place)>,
+    /// The register slots that the exit writes (`state::REGISTER_FILE`):
+    /// a range of `Translated::writes`, so that the exits of a block take
+    /// one list together (phase 3c C6).
+    writes: (u32, u32),
     next: LoweredNext,
     completed: u32,
 }
 
-/// One translated block in the block form.
+impl LoweredExit {
+    /// The next PC of the exit of the block entered at the virtual `entry`,
+    /// whose words are in `frame`: for a stop, the PC of the instruction
+    /// that the loop runs.
+    fn next_pc(&self, frame: &[u64], entry: u64) -> u64 {
+        match &self.next {
+            LoweredNext::Pc(place) => place.read(frame) as u64,
+            LoweredNext::Relative(place) => entry.wrapping_add(place.read(frame) as u64),
+            LoweredNext::Stop { distance, .. } => entry.wrapping_add(*distance),
+        }
+    }
+}
+
+/// One translated block in the block form. It holds no virtual address
+/// (phase 3c H3a): the store keeps it by its physical PC, and it serves its
+/// code at every virtual address that maps it.
 #[derive(Debug)]
 struct Translated {
     frame: Vec<u64>,
@@ -116,6 +224,8 @@ struct Translated {
     calls: Vec<Call>,
     inputs: Vec<(Place, u8)>,
     exits: Vec<LoweredExit>,
+    /// The writes of every exit, each exit's in its range.
+    writes: Vec<(u8, Place)>,
     /// The exit after the last operation.
     last: usize,
     /// The physical guest code that it was translated from.
@@ -138,11 +248,92 @@ struct Translated {
     watched: bool,
     /// Its compiled form (G8), once the JIT ran it.
     compiled: Option<Box<jit::Compiled>>,
+    /// The code mark (and whether the memory was watched) under which a
+    /// served miss of the jump cache last saw its stamp hold (phase 3c
+    /// card C3, DESIGN.md H2d): under the same mark no write ended code
+    /// since, so the stamp still holds.
+    checked: std::cell::Cell<Option<(u64, bool)>>,
+    /// It holds an instruction of A: the replay check (O2) does not run it,
+    /// its memory of a replay having no reservation to replay.
+    atomic: bool,
     /// The times the loop ran it, by the interpreter or by entering its
     /// compiled code, and the misses of the jump cache served with it; not
     /// the runs that a linked jump or a hit of the jump cache made inside
     /// compiled code (`Stats::dropped_runs`).
     runs: std::cell::Cell<u32>,
+    /// The window of the store that it was last used in (`store::Store`).
+    seen: std::cell::Cell<u32>,
+    /// The bytes that it holds, itself, its lists and its compiled form,
+    /// for the bound of the store (`Translated::measure`).
+    bytes: usize,
+}
+
+impl Translated {
+    /// The bytes that the block holds for the bound of the store: itself,
+    /// its entry in the store, the lists that it owns and its compiled form
+    /// (which shares its frame and its operations, H4b), but not the code
+    /// in the region of the JIT, which has its own bound.
+    fn measure(&self) -> usize {
+        use std::mem::size_of;
+        size_of::<Self>()
+            + size_of::<(jit::BlockKey, Box<Self>)>()
+            + jit::COMPILED_BYTES
+            + self.frame.capacity() * size_of::<u64>()
+            + self.ops.capacity() * size_of::<Op>()
+            + self.generics.capacity() * size_of::<Generic>()
+            + self.calls.capacity() * size_of::<Call>()
+            + self.inputs.capacity() * size_of::<(Place, u8)>()
+            + self.exits.capacity() * size_of::<LoweredExit>()
+            + self.writes.capacity() * size_of::<(u8, Place)>()
+    }
+
+    /// The bytes of `measure`, as the store counts them.
+    fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+impl Translated {
+    /// The register slots that the exit `exit` writes, with their places.
+    fn writes(&self, exit: &LoweredExit) -> &[(u8, Place)] {
+        &self.writes[exit.writes.0 as usize..exit.writes.1 as usize]
+    }
+}
+
+/// The buffers of a translation, which the hart keeps from one block to
+/// the next (phase 3c C6, DESIGN.md H5a, as 3e DESIGN.md J11 for aarch64):
+/// the block that the lifter fills and the lists of the writes of its
+/// exits, the pruning, the lowering, and the lists that `lower` gathers.
+/// Once they have grown to the size of the blocks, a translation makes heap
+/// calls only for the lists that the block it makes keeps.
+#[derive(Default)]
+struct Translator {
+    block: vmlab_hv_tcg_ir::native::block::BlockOf<lift::RvExit>,
+    spare: lift::builder::Spare,
+    prune: dce::PruneBuffers,
+    lowering: Lowering,
+    seen: Vec<bool>,
+    roots: Vec<ScalarId>,
+    scheduled: Vec<ScalarId>,
+    inputs: Vec<(Place, u8)>,
+    calls: Vec<Call>,
+    exits: Vec<LoweredExit>,
+    writes: Vec<(u8, Place)>,
+}
+
+impl Translator {
+    /// Take back the block of the lifter, and the lists of its exits, for
+    /// the next translation.
+    fn recycle(
+        &mut self,
+        mut block: vmlab_hv_tcg_ir::native::block::BlockOf<lift::RvExit>,
+        mut spare: lift::builder::Spare,
+    ) {
+        spare.keep(&mut block);
+        block.clear();
+        self.block = block;
+        self.spare = spare;
+    }
 }
 
 /// The bytes of a reservation set of the model of `rv64-3b.json`: its
@@ -197,8 +388,8 @@ impl Hasher for KeyHasher {
     }
 }
 
-/// The block store of a hart.
-type Blocks = HashMap<jit::BlockKey, Box<Translated>, BuildHasherDefault<KeyHasher>>;
+/// The block store of a hart, with its bound (phase 3c H4a).
+type Blocks = store::Store;
 
 /// What the guest asked for that this hart does not have (DESIGN.md G3e):
 /// it took the Illegal Instruction exception, as the architecture says, and
@@ -249,10 +440,13 @@ pub struct Cpu<M> {
     /// Return an exception from `run` and `step` instead of taking it: for
     /// flat programs that end at an `ecall`.
     pub trap_exits: bool,
-    /// The blocks, by their virtual and physical PC, their limit and the
-    /// key of their context (`jit::context_key`).
+    /// The blocks, by their physical PC, their limit and the key of their
+    /// context (`jit::context_key`): one block serves its code at every
+    /// virtual address that maps it (phase 3c H3b).
     blocks: Blocks,
     frame: Vec<u64>,
+    /// The buffers of a translation (phase 3c C6).
+    translator: Translator,
     /// Blocks translated since the CPU was made.
     pub translations: u64,
     /// Instructions retired since the CPU was made, whatever
@@ -269,6 +463,9 @@ pub struct Cpu<M> {
     pub unknown: std::collections::BTreeSet<Unknown>,
     /// The JIT forms are on (G8, `set_jit`).
     jit_on: bool,
+    /// The run of a block at which the JIT compiles it (phase 3c H6,
+    /// `set_compile_at`): its runs before it go to the interpreter.
+    compile_at: u32,
     /// The replay check of the compiled blocks is on (O2, `set_jit_check`).
     jit_check: bool,
     /// The defect of the JIT of the tests of O2 (`seed_jit_defect`).
@@ -284,6 +481,24 @@ pub struct Cpu<M> {
     pub stats: Stats,
 }
 
+/// The run of a block at which the vCPU of a VM compiles it (phase 3c H6,
+/// card C7). The exact runs per block of a Debian boot (the interpreter
+/// alone) put 51 % of the blocks that the JIT compiles below 8 runs; at 8
+/// a boot makes 48 % fewer compiles and half the code, and runs 0.06 % of
+/// its instructions in the interpreter (VERIFICATION.md, card C7).
+pub const VM_COMPILE_AT: u32 = 8;
+
+/// The run of a block at which the vCPU of a VM compiles it:
+/// `VMLAB_HV_RV64_COMPILE_AT` when it is a number above 0 (1 compiles
+/// every block at its first run, as before card C7), else `VM_COMPILE_AT`.
+pub fn vm_compile_at() -> u32 {
+    std::env::var("VMLAB_HV_RV64_COMPILE_AT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|&runs| runs > 0)
+        .unwrap_or(VM_COMPILE_AT)
+}
+
 impl<M: Memory> Cpu<M> {
     pub fn new(memory: M) -> Self {
         Self {
@@ -294,14 +509,16 @@ impl<M: Memory> Cpu<M> {
             lines: Lines::new(),
             waiting: false,
             trap_exits: false,
-            blocks: HashMap::default(),
+            blocks: store::Store::new(store::budget_from_environment()),
             frame: Vec::new(),
+            translator: Translator::default(),
             translations: 0,
             executed: 0,
             pending: None,
             fetched: None,
             unknown: std::collections::BTreeSet::new(),
             jit_on: jit::on_from_environment(),
+            compile_at: 1,
             jit_check: check::on_from_environment(),
             jit_defect: JitDefect::None,
             forms: None,
@@ -329,6 +546,19 @@ impl<M: Memory> Cpu<M> {
     /// the interpreter of the block form.
     pub fn set_jit(&mut self, on: bool) {
         self.jit_on = on;
+    }
+
+    /// Compile a block at its run `runs` (phase 3c H6), from the next run
+    /// on: the interpreter runs it before. 1, a compile at the first run,
+    /// is the default of a `Cpu` (the tests and the lockstep compile every
+    /// block); the vCPU of a VM takes `vm_compile_at`. 0 counts as 1.
+    pub fn set_compile_at(&mut self, runs: u32) {
+        self.compile_at = runs.max(1);
+    }
+
+    /// The run of a block at which the JIT compiles it (`set_compile_at`).
+    pub fn compile_at(&self) -> u32 {
+        self.compile_at
     }
 
     /// Turn the replay check of the compiled blocks on or off (O2): the
@@ -366,6 +596,29 @@ impl<M: Memory> Cpu<M> {
     /// The blocks in the store now.
     pub fn stored_blocks(&self) -> usize {
         self.blocks.len()
+    }
+
+    /// The bytes of the blocks in the store now (`Translated::measure`).
+    pub fn stored_bytes(&self) -> usize {
+        self.blocks.bytes()
+    }
+
+    /// The turns of the store since the CPU was made (phase 3c H4a): each
+    /// dropped the blocks that did not run since the turn before.
+    pub fn store_turns(&self) -> u64 {
+        self.blocks.turns
+    }
+
+    /// The bytes of the young generation of the store at which it turns:
+    /// the store holds twice as much at most. `VMLAB_HV_JIT_STORE_MIB`
+    /// sets it for a new CPU, else `DEFAULT_STORE_BUDGET`.
+    pub fn store_budget(&self) -> usize {
+        self.blocks.budget()
+    }
+
+    /// Set the budget of `store_budget`, from the next block on.
+    pub fn set_store_budget(&mut self, bytes: usize) {
+        self.blocks.set_budget(bytes);
     }
 
     /// The histogram of runs per block (`Stats::dropped_runs`): the blocks
@@ -412,10 +665,11 @@ impl<M: Memory> Cpu<M> {
             "{} instructions, {} of them in the interpreter in {} blocks; {} blocks compiled, \
              {} refused, {} bytes of code, {} resets of the region, {} ms of compiling; \
              translations: {} blocks, {} aliases, {} of them in U-mode, {} ms; compiles: {}; \
-             store: {} blocks; runs: {} of compiled code, {} chained, {} jump cache hits, \
+             store: {} blocks, {} MB, {} turns; runs: {} of compiled code, {} chained, {} jump cache hits, \
              {} misses served, {} links, {} leaves, {} kicks, {} code marks; \
              fast TLB: {} inline accesses, {} misses, {} fills; \
-             fast TLB drops: {} level, {} epoch, {} satp, {} memory; \
+             fast TLB drops: {} level, {} all, {} satp, {} memory, {} page, {} ASID, {} SUM; \
+             fast TLB sets: {} switches; jump cache: {} clears, {} page drops; \
              sfence.vma: {} all, {} ASID, {} page, {} page and ASID; SBI timer: {} calls; \
              stops at a block head: {}; stops at a block end: {}; \
              CSR reads: {}; CSR writes: {}",
@@ -433,6 +687,8 @@ impl<M: Memory> Cpu<M> {
             ms(stats.translate_ns),
             stats.compiles,
             self.blocks.len(),
+            self.blocks.bytes() >> 20,
+            self.blocks.turns,
             jit.runs,
             jit.chained,
             jit.hits,
@@ -448,6 +704,12 @@ impl<M: Memory> Cpu<M> {
             jit.drops_epoch,
             jit.drops_satp,
             jit.drops_memory,
+            jit.drops_page,
+            jit.drops_space,
+            jit.drops_sum,
+            jit.switches,
+            jit.jump_clears,
+            jit.jump_pages,
             stats.sfence_all,
             stats.sfence_asid,
             stats.sfence_page,
@@ -480,6 +742,20 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// A block left the store: its compiled form is no code to go to.
+    /// The store turned (H4a), and `left` left it: their compiled code is
+    /// unlinked, and the jump cache emptied, before they are dropped. One
+    /// unlink of everything costs less than one walk of the jump cache for
+    /// each block (`Forms::drop_compiled`).
+    fn turned(&mut self, left: store::Generation) {
+        for block in left.values() {
+            self.stats.dropped(block.runs.get());
+        }
+        if let Some(forms) = &mut self.forms {
+            forms.forget_blocks();
+        }
+        drop(left);
+    }
+
     fn dropped(&mut self, old: &Translated) {
         self.stats.dropped(old.runs.get());
         if let (Some(forms), Some(compiled)) = (&mut self.forms, &old.compiled) {
@@ -610,14 +886,17 @@ impl<M: Memory> Cpu<M> {
         let physical = fetched.address;
         let limit = if fetched.page_uniform { limit } else { 1 };
         let context = jit::context_key(&self.state);
-        let key = (pc, physical, limit, context);
-        let valid = self.blocks.get(&key).is_some_and(|block| {
+        // The fetch of the virtual PC was translated and checked above
+        // (H3d); only the translation is shared between the virtual
+        // addresses of one physical page.
+        let key = (physical, limit, context);
+        let current = self.blocks.get(&key).filter(|block| {
             block.stamp.is_some()
                 && block.stamp == self.memory.code_stamp(block.start, block.len as usize)
         });
         let fresh;
-        let block: *const Translated = if valid {
-            &*self.blocks[&key]
+        let block: *const Translated = if let Some(current) = current {
+            current
         } else {
             self.stats.translated(pc, physical, context);
             let started = std::time::Instant::now();
@@ -628,10 +907,16 @@ impl<M: Memory> Cpu<M> {
                 Err(trap) => return self.raise(trap, 0),
             };
             if block.keep && fetched.page_uniform {
-                if let Some(old) = self.blocks.insert(key, Box::new(block)) {
+                let block = Box::new(block);
+                let kept: *const Translated = &*block;
+                let inserted = self.blocks.insert(key, block);
+                if let Some(old) = inserted.replaced {
                     self.dropped(&old);
                 }
-                &*self.blocks[&key]
+                if !inserted.left.is_empty() {
+                    self.turned(inserted.left);
+                }
+                kept
             } else {
                 fresh = block;
                 &fresh
@@ -643,7 +928,24 @@ impl<M: Memory> Cpu<M> {
         let block_ref = unsafe { &*block };
         block_ref.runs.set(block_ref.runs.get().saturating_add(1));
         self.fetched = Some(block_ref.first);
-        if self.jit_on && block_ref.keep && fetched.page_uniform {
+        // A block that starts at a stop has nothing to run before it (phase
+        // 3c C2, H1d): the stop runs at once, without the interpreter and
+        // without settling the JIT forms.
+        let head = &block_ref.exits[block_ref.last];
+        if head.completed == 0
+            && let LoweredNext::Stop { distance, stop } = head.next
+        {
+            self.state.pc = pc.wrapping_add(distance);
+            return self.stop(self.state.pc, stop, 0, budget, true);
+        }
+        // A block runs in the interpreter until its run `compile_at` (H6);
+        // the runs that reach it while it has no code all come here, a
+        // miss of the jump cache serving only a compiled block.
+        if self.jit_on
+            && block_ref.keep
+            && fetched.page_uniform
+            && block_ref.runs.get() >= self.compile_at
+        {
             let key_block = key;
             if let Some(outcome) = self.run_compiled(key_block, budget) {
                 return outcome;
@@ -660,7 +962,7 @@ impl<M: Memory> Cpu<M> {
             &mut self.pending,
         );
         let exit = &block_ref.exits[exit];
-        for (register, place) in &exit.writes {
+        for (register, place) in block_ref.writes(exit) {
             self.state
                 .set_slot(usize::from(*register), place.read(&frame) as u64);
         }
@@ -668,15 +970,12 @@ impl<M: Memory> Cpu<M> {
         self.stats.interpreted_blocks += 1;
         self.stats.interpreted_instructions += u64::from(completed);
         self.retire(u64::from(completed));
+        self.state.pc = exit.next_pc(&frame, pc);
         let outcome = match &exit.next {
-            LoweredNext::Pc(place) => {
-                self.state.pc = place.read(&frame) as u64;
-                Outcome::Steps(completed)
+            LoweredNext::Stop { stop, .. } => {
+                self.stop(self.state.pc, *stop, completed, budget, completed == 0)
             }
-            LoweredNext::Stop { pc, stop } => {
-                self.state.pc = *pc;
-                self.stop(*pc, *stop, completed, budget, completed == 0)
-            }
+            _ => Outcome::Steps(completed),
         };
         self.frame = frame;
         outcome
@@ -692,7 +991,6 @@ impl<M: Memory> Cpu<M> {
             return Outcome::Steps(completed);
         }
         let result = match stop {
-            Stop::Atomic(raw) => self.atomic(raw, head),
             Stop::System(raw) => self.system(raw, head),
             Stop::AccessFault { .. } => {
                 self.stats.stop(StopKind::Fault, head);
@@ -733,7 +1031,6 @@ impl<M: Memory> Cpu<M> {
             Mret | Sret => StopKind::Return,
             Wfi => StopKind::Wfi,
             SfenceVma => StopKind::SfenceVma,
-            Fence => StopKind::Fence,
             _ => StopKind::Csr,
         };
         self.stats.stop(kind, head);
@@ -775,14 +1072,6 @@ impl<M: Memory> Cpu<M> {
                 let asid = (insn.rs2 != 0).then(|| self.state.x[usize::from(insn.rs2)] as u16);
                 self.stats.sfence(address.is_some(), asid.is_some());
                 self.mmu.sfence(address, asid);
-                self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
-                self.retire(1);
-                Ok(())
-            }
-            // A `fence` that orders stores before loads (`lift`): the full
-            // fence of the host.
-            Fence => {
-                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
                 self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
                 self.retire(1);
                 Ok(())
@@ -853,132 +1142,6 @@ impl<M: Memory> Cpu<M> {
         Ok(())
     }
 
-    /// Run the instruction of A at the PC, whose bits are `raw`, as one step:
-    /// `Err` with the exception that it raises.
-    ///
-    /// The order of the model: for `lr` and `sc` the alignment first (a
-    /// misaligned one is an access fault, `misaligned.lrsc`), then the
-    /// translation and PMP; for an AMO the translation, then the alignment
-    /// (the `amo` of the RAM region of `rv64-3b.json`); then the access. An `sc` that does not match the reservation writes
-    /// nothing and gives 1, and every `sc` that retires ends the
-    /// reservation.
-    fn atomic(&mut self, raw: u32, head: bool) -> Result<(), Trap> {
-        use Mnemonic::*;
-        let insn = decode::decode(raw as u16, (raw >> 16) as u16);
-        self.stats.stop(
-            match insn.mnemonic {
-                LrW | LrD => StopKind::Lr,
-                ScW | ScD => StopKind::Sc,
-                _ => StopKind::Amo,
-            },
-            head,
-        );
-        let vaddr = self.state.x[usize::from(insn.rs1)];
-        let source = self.state.x[usize::from(insn.rs2)];
-        let len: usize = match insn.mnemonic {
-            LrW | ScW | AmoswapW | AmoaddW | AmoxorW | AmoandW | AmoorW | AmominW | AmomaxW
-            | AmominuW | AmomaxuW => 4,
-            _ => 8,
-        };
-        let kind = match insn.mnemonic {
-            LrW | LrD => Kind::Load,
-            ScW | ScD => Kind::Store,
-            _ => Kind::Amo,
-        };
-        // A misaligned `lr` or `sc` faults before its translation
-        // (`misaligned.lrsc`); a misaligned AMO is translated first, and then
-        // the RAM region refuses it (its `amo` of `misaligned_exceptions`).
-        let misaligned = !vaddr.is_multiple_of(len as u64);
-        if misaligned && kind != Kind::Amo {
-            return Err(mmu::access_fault(kind, vaddr));
-        }
-        let privilege = mmu::data_privilege(&self.state);
-        let address = self
-            .mmu
-            .translate(
-                &mut self.memory,
-                &self.state,
-                vaddr,
-                len as u64,
-                kind,
-                privilege,
-            )?
-            .address;
-        if misaligned {
-            return Err(mmu::access_fault(kind, vaddr));
-        }
-        let fault = mmu::access_fault(kind, vaddr);
-        let result = match insn.mnemonic {
-            LrW | LrD => {
-                let mut buffer = [0u8; 8];
-                let generation = self
-                    .memory
-                    .load_reserved(address, &mut buffer[..len])
-                    .map_err(|_| fault)?;
-                self.reservation = Some(Reservation {
-                    address,
-                    len,
-                    generation,
-                    value: buffer,
-                });
-                extend(u64::from_le_bytes(buffer), len)
-            }
-            ScW | ScD => {
-                let bytes = source.to_le_bytes();
-                let held = self
-                    .reservation
-                    .filter(|held| held.set() == address & !(RESERVATION_SET - 1));
-                let stored = match held {
-                    // Without a reservation the model still checks the
-                    // access (`phys_access_check`): memory that is not RAM
-                    // reserves nothing, and the `sc` faults.
-                    None => {
-                        let ram = self.memory.ram_bounds(address).is_some_and(|(low, high)| {
-                            low <= address && address + len as u64 - 1 <= high
-                        });
-                        if !ram {
-                            return Err(fault);
-                        }
-                        false
-                    }
-                    // The `sc` of its own `lr`: no stamped write reached
-                    // the granules, and then one compare and exchange of
-                    // the host against the value of the `lr`. Another hart
-                    // writes RAM straight and moves no stamp (card S3), so
-                    // the exchange is what fails the `sc` after its store
-                    // (C10); one that wrote the same value back is taken
-                    // as made before the `lr`, as for aarch64 (card #1232).
-                    Some(held) if held.address == address && held.len == len => {
-                        memory_intact(&self.memory, &held)
-                            && self
-                                .memory
-                                .compare_and_store(address, &held.value[..len], &bytes[..len])
-                                .map_err(|_| fault)?
-                    }
-                    Some(held) => self
-                        .memory
-                        .store_conditional(address, &bytes[..len], held.generation)
-                        .map_err(|_| fault)?,
-                };
-                self.reservation = None;
-                u64::from(!stored)
-            }
-            m => {
-                let old = own_write(&mut self.memory, &mut self.reservation, |memory| {
-                    amo(memory, m, address, source, len)
-                })
-                .ok_or(fault)?;
-                extend(old, len)
-            }
-        };
-        if insn.rd != 0 {
-            self.state.x[usize::from(insn.rd)] = result;
-        }
-        self.state.pc = self.state.pc.wrapping_add(u64::from(insn.len));
-        self.retire(1);
-        Ok(())
-    }
-
     /// Fetch the instruction at the virtual `pc`, whose first two bytes are
     /// at the physical `physical`: its bits and its decoding, and whether
     /// it crosses into the next page. The second half of an instruction
@@ -1041,7 +1204,14 @@ impl<M: Memory> Cpu<M> {
         // block stays valid over the new bytes.
         let watch = self.memory.watch_code(physical);
         let stamp = self.memory.code_stamp(physical, 1);
-        let mut builder = Builder::new(entry);
+        // The lifter fills the block of the translation before, which the
+        // translator keeps (phase 3c C6).
+        let mut builder = Builder::with_block(
+            std::mem::take(&mut self.translator.block),
+            std::mem::take(&mut self.translator.spare),
+            entry,
+        );
+        builder.privilege = self.state.privilege;
         if jit::context_reads_time(context) {
             builder.time = Some(self.lines.clock_address());
         }
@@ -1058,7 +1228,11 @@ impl<M: Memory> Cpu<M> {
             }
             let (raw, insn, crosses) = match self.fetch(pc, physical + (pc - entry)) {
                 Ok(fetched) => fetched,
-                Err(trap) if builder.completed == 0 => return Err(trap),
+                Err(trap) if builder.completed == 0 => {
+                    let (block, spare) = builder.finish();
+                    self.translator.recycle(block, spare);
+                    return Err(trap);
+                }
                 Err(_) => {
                     builder.leave(pc);
                     break;
@@ -1081,8 +1255,8 @@ impl<M: Memory> Cpu<M> {
                 }
             }
         }
-        let mut block = builder.block;
-        dce::prune_scalars(&mut block);
+        let (mut block, spare) = builder.finish();
+        dce::prune_scalars_with(&mut block, &mut self.translator.prune);
         let len = end.wrapping_sub(entry).max(2);
         let start = physical;
         // A block is kept inside the page of its entry. A write that ended
@@ -1096,14 +1270,17 @@ impl<M: Memory> Cpu<M> {
         let held = watch.is_none_or(|word| self.memory.watch_holds(physical, word));
         let mut translated = lower(
             &block,
+            &mut self.translator,
             start,
             len,
             stamp.filter(|_| held && same_page),
             keep,
         );
+        self.translator.recycle(block, spare);
         translated.first = first.unwrap_or(0);
         translated.fence = fence;
         translated.watched = held;
+        translated.bytes = translated.measure();
         if let (Some(forms), true) = (&mut self.forms, watch.is_some()) {
             forms.code_page(physical);
         }
@@ -1148,7 +1325,14 @@ fn interpret<M: Memory>(
                 continue;
             }
             Code::Call => {
-                block.calls[op.imm as usize].run(frame);
+                let call = &block.calls[op.imm as usize];
+                if let Err(trap) = call.effect(frame, memory, mmu, reservation, state) {
+                    let Callee::Atomic { exit, .. } = call.callee else {
+                        unreachable!("only an instruction of A refuses its access");
+                    };
+                    *pending = Some(trap);
+                    return exit;
+                }
                 continue;
             }
             _ => {}
@@ -1277,6 +1461,107 @@ fn extend(value: u64, len: usize) -> u64 {
     }
 }
 
+/// Run the instruction of A `m` with the address `vaddr` and the operand
+/// `source` (phase 3c C2, H1a: an effect of its block, `Callee::Atomic`):
+/// the value of `rd`, or the exception that it raises.
+///
+/// The order of the model: for `lr` and `sc` the alignment first (a
+/// misaligned one is an access fault, `misaligned.lrsc`), then the
+/// translation and PMP; for an AMO the translation, then the alignment
+/// (the `amo` of the RAM region of `rv64-3b.json`); then the access. An
+/// `sc` that does not match the reservation writes nothing and gives 1, and
+/// every `sc` that retires ends the reservation.
+fn atomic<M: Memory>(
+    memory: &mut M,
+    mmu: &mut Mmu,
+    state: &State,
+    reservation: &mut Option<Reservation>,
+    m: Mnemonic,
+    vaddr: u64,
+    source: u64,
+) -> Result<u64, Trap> {
+    use Mnemonic::*;
+    let len = usize::from(lift::atomic::bytes(m));
+    let kind = match m {
+        LrW | LrD => Kind::Load,
+        ScW | ScD => Kind::Store,
+        _ => Kind::Amo,
+    };
+    // A misaligned `lr` or `sc` faults before its translation
+    // (`misaligned.lrsc`); a misaligned AMO is translated first, and then
+    // the RAM region refuses it (its `amo` of `misaligned_exceptions`).
+    let misaligned = !vaddr.is_multiple_of(len as u64);
+    if misaligned && kind != Kind::Amo {
+        return Err(mmu::access_fault(kind, vaddr));
+    }
+    let privilege = mmu::data_privilege(state);
+    let address = mmu
+        .translate(memory, state, vaddr, len as u64, kind, privilege)?
+        .address;
+    if misaligned {
+        return Err(mmu::access_fault(kind, vaddr));
+    }
+    let fault = mmu::access_fault(kind, vaddr);
+    Ok(match m {
+        LrW | LrD => {
+            let mut buffer = [0u8; 8];
+            let generation = memory
+                .load_reserved(address, &mut buffer[..len])
+                .map_err(|_| fault)?;
+            *reservation = Some(Reservation {
+                address,
+                len,
+                generation,
+                value: buffer,
+            });
+            extend(u64::from_le_bytes(buffer), len)
+        }
+        ScW | ScD => {
+            let bytes = source.to_le_bytes();
+            let held = reservation.filter(|held| held.set() == address & !(RESERVATION_SET - 1));
+            let stored = match held {
+                // Without a reservation the model still checks the access
+                // (`phys_access_check`): memory that is not RAM reserves
+                // nothing, and the `sc` faults.
+                None => {
+                    let ram = memory.ram_bounds(address).is_some_and(|(low, high)| {
+                        low <= address && address + len as u64 - 1 <= high
+                    });
+                    if !ram {
+                        return Err(fault);
+                    }
+                    false
+                }
+                // The `sc` of its own `lr`: no stamped write reached the
+                // granules, and then one compare and exchange of the host
+                // against the value of the `lr`. Another hart writes RAM
+                // straight and moves no stamp (card S3), so the exchange is
+                // what fails the `sc` after its store (C10); one that wrote
+                // the same value back is taken as made before the `lr`, as
+                // for aarch64 (card #1232).
+                Some(held) if held.address == address && held.len == len => {
+                    memory_intact(memory, &held)
+                        && memory
+                            .compare_and_store(address, &held.value[..len], &bytes[..len])
+                            .map_err(|_| fault)?
+                }
+                Some(held) => memory
+                    .store_conditional(address, &bytes[..len], held.generation)
+                    .map_err(|_| fault)?,
+            };
+            *reservation = None;
+            u64::from(!stored)
+        }
+        m => {
+            let old = own_write(memory, reservation, |memory| {
+                amo(memory, m, address, source, len)
+            })
+            .ok_or(fault)?;
+            extend(old, len)
+        }
+    })
+}
+
 /// The AMO `m` of `len` bytes at `address` with the operand `source`: the
 /// old value, zero-extended, after the new one is in memory. One
 /// compare-and-store against the writes of every other hart, again until
@@ -1386,20 +1671,36 @@ fn store<M: Memory>(memory: &mut M, address: u64, value: &[u8]) -> bool {
         .all(|(i, part)| memory.write(address + i as u64 * piece, part).is_ok())
 }
 
+/// Lower `block`, which the lifter made, into the block form, with the
+/// buffers of `translator` (phase 3c C6). The block takes lists of its own
+/// size, and the buffers keep theirs.
 fn lower(
     block: &vmlab_hv_tcg_ir::native::block::BlockOf<lift::RvExit>,
+    translator: &mut Translator,
     start: u64,
     len: u64,
     stamp: Option<CodeStamp>,
     keep: bool,
 ) -> Translated {
     let graph = &block.graph;
-    let mut lowering = Lowering::new(graph).expect("a block of C1 fits the frame");
-    let mut seen = vec![false; graph.scalars.len()];
-    let mut inputs = Vec::new();
-    let mut calls = Vec::new();
-    let mut roots = Vec::new();
+    let Translator {
+        lowering,
+        seen,
+        roots,
+        scheduled,
+        inputs,
+        calls,
+        exits,
+        writes,
+        ..
+    } = translator;
+    lowering.reset(graph).expect("a block of C1 fits the frame");
+    seen.clear();
+    seen.resize(graph.scalars.len(), false);
+    inputs.clear();
+    calls.clear();
     let mut last = None;
+    let mut atomic = false;
     for event in &block.events {
         roots.clear();
         match event {
@@ -1407,11 +1708,11 @@ fn lower(
                 condition, exit, ..
             } => {
                 roots.push(*condition);
-                exit_roots(&block.exits[*exit], &mut roots);
+                exit_roots(&block.exits[*exit], roots);
             }
             Event::ReadMemory { address, error, .. } => {
                 roots.push(*address);
-                exit_roots(&block.exits[*error], &mut roots);
+                exit_roots(&block.exits[*error], roots);
             }
             Event::WriteMemory {
                 address,
@@ -1420,19 +1721,22 @@ fn lower(
                 ..
             } => {
                 roots.extend([*address, *value]);
-                exit_roots(&block.exits[*error], &mut roots);
+                exit_roots(&block.exits[*error], roots);
             }
-            Event::Exit(exit) => exit_roots(&block.exits[*exit], &mut roots),
+            Event::AtomicMemory {
+                address,
+                operands,
+                error,
+                ..
+            } => {
+                roots.extend([*address, operands[0]]);
+                exit_roots(&block.exits[*error], roots);
+            }
+            Event::Call { args, .. } => roots.extend(args.iter().copied()),
+            Event::Exit(exit) => exit_roots(&block.exits[*exit], roots),
             other => unreachable!("an event that the lifters do not make: {other:?}"),
         }
-        emit(
-            graph,
-            &mut lowering,
-            &mut seen,
-            &mut inputs,
-            &mut calls,
-            &roots,
-        );
+        emit(graph, lowering, seen, scheduled, inputs, calls, roots);
         match event {
             Event::Guard {
                 condition,
@@ -1474,6 +1778,49 @@ fn lower(
                 let (a, b) = (lowering.word(*address), lowering.word(*value));
                 lowering.effect(code, 0, 0, a, b, *error as u64);
             }
+            Event::AtomicMemory {
+                address,
+                operands,
+                op,
+                result,
+                error,
+                ..
+            } => {
+                atomic = true;
+                lowering.effect(Code::Call, 0, 0, 0, 0, calls.len() as u64);
+                calls.push(Call::new(
+                    Callee::Atomic {
+                        mnemonic: lift::atomic::MNEMONICS[usize::from(*op)],
+                        exit: *error,
+                    },
+                    &[lowering.place(*address), lowering.place(operands[0])],
+                    Some(lowering.place(*result)),
+                    u128::from(u64::MAX),
+                ));
+            }
+            Event::Call {
+                helper,
+                args,
+                results,
+            } => {
+                let callee = if std::ptr::eq(helper.0, &crate::helpers::FENCE) {
+                    Callee::Fence
+                } else if std::ptr::eq(helper.0, &crate::helpers::CSR_READ) {
+                    let number = graph
+                        .literal(args[0])
+                        .expect("the number of a CSR read is a constant");
+                    Callee::Csr(number as u16)
+                } else {
+                    unreachable!("an ordered helper that the lifters do not call");
+                };
+                lowering.effect(Code::Call, 0, 0, 0, 0, calls.len() as u64);
+                calls.push(Call::new(
+                    callee,
+                    &[],
+                    results.first().map(|result| lowering.place(*result)),
+                    u128::from(u64::MAX),
+                ));
+            }
             Event::Exit(exit) => {
                 last = Some(*exit);
                 break;
@@ -1481,26 +1828,29 @@ fn lower(
             _ => unreachable!(),
         }
     }
-    let exits = block
-        .exits
-        .iter()
-        .map(|exit| LoweredExit {
-            writes: exit
-                .writeback
+    exits.clear();
+    writes.clear();
+    for exit in &block.exits {
+        let first = writes.len() as u32;
+        writes.extend(
+            exit.writeback
                 .writes
                 .iter()
-                .map(|(slot, scalar)| (*slot as u8, lowering.place(*scalar)))
-                .collect(),
+                .map(|(slot, scalar)| (*slot as u8, lowering.place(*scalar))),
+        );
+        exits.push(LoweredExit {
+            writes: (first, writes.len() as u32),
             next: match &exit.next {
                 Next::Pc(scalar) => LoweredNext::Pc(lowering.place(*scalar)),
-                Next::Stop { pc, stop, .. } => LoweredNext::Stop {
-                    pc: *pc,
+                Next::Relative(scalar) => LoweredNext::Relative(lowering.place(*scalar)),
+                Next::Stop { distance, stop, .. } => LoweredNext::Stop {
+                    distance: *distance,
                     stop: *stop,
                 },
             },
             completed: exit.completed,
-        })
-        .collect();
+        });
+    }
     let words = lowering.frame.len();
     let generics = lowering.generics.len();
     let in_frame = |place: Place| usize::from(place.slot) + usize::from(place.wide) < words;
@@ -1515,18 +1865,19 @@ fn lower(
         }
     }
     let in_frame_call =
-        |call: &Call| call.args.iter().copied().all(in_frame) && in_frame(call.result);
+        |call: &Call| call.args().iter().copied().all(in_frame) && call.result.is_none_or(in_frame);
     assert!(
         calls.iter().all(in_frame_call),
         "a helper call outside its frame"
     );
     Translated {
-        frame: lowering.frame,
-        ops: lowering.ops,
-        generics: lowering.generics,
-        calls,
-        inputs,
-        exits,
+        frame: lowering.frame.clone(),
+        ops: lowering.ops.clone(),
+        generics: lowering.generics.clone(),
+        calls: calls.clone(),
+        inputs: inputs.clone(),
+        exits: exits.clone(),
+        writes: writes.clone(),
         last: last.expect("a block ends with an exit"),
         start,
         len,
@@ -1536,14 +1887,18 @@ fn lower(
         fence: false,
         watched: false,
         compiled: None,
+        checked: std::cell::Cell::new(None),
+        atomic,
         runs: std::cell::Cell::new(0),
+        seen: std::cell::Cell::new(0),
+        bytes: 0,
     }
 }
 
 fn exit_roots(exit: &lift::RvExit, roots: &mut Vec<ScalarId>) {
     roots.extend(exit.writeback.writes.iter().map(|(_, scalar)| *scalar));
     match &exit.next {
-        Next::Pc(scalar) => roots.push(*scalar),
+        Next::Pc(scalar) | Next::Relative(scalar) => roots.push(*scalar),
         Next::Stop { .. } => {}
     }
 }
@@ -1552,11 +1907,14 @@ fn emit(
     graph: &Graph,
     lowering: &mut Lowering,
     seen: &mut [bool],
+    scheduled: &mut Vec<ScalarId>,
     inputs: &mut Vec<(Place, u8)>,
     calls: &mut Vec<Call>,
     roots: &[ScalarId],
 ) {
-    for id in schedule::scalars(graph, roots, seen) {
+    scheduled.clear();
+    schedule::scalars_into(graph, roots, seen, scheduled);
+    for &id in scheduled.iter() {
         match &graph.scalars[id].operation {
             Operation::Constant(value) => lowering.constant(id, *value),
             Operation::Input(register) => inputs.push((lowering.place(id), *register as u8)),
@@ -1566,22 +1924,26 @@ fn emit(
                 let HelperFn::Pure(function) = helper.0.function else {
                     unreachable!("the lifters call pure helpers only");
                 };
-                assert!(
-                    args.len() <= CALL_ARGUMENTS,
-                    "a helper with too many arguments"
-                );
                 let mask = match graph.scalars[id].ty {
                     ScalarType::Bits(width) if width < 128 => (1u128 << width) - 1,
                     ScalarType::Bool => 1,
                     _ => u128::MAX,
                 };
                 lowering.effect(Code::Call, 0, 0, 0, 0, calls.len() as u64);
-                calls.push(Call {
-                    function,
-                    args: args.iter().map(|arg| lowering.place(*arg)).collect(),
-                    result: lowering.place(id),
+                assert!(
+                    args.len() <= CALL_ARGUMENTS,
+                    "a helper with too many arguments"
+                );
+                let mut places = [Place::default(); CALL_ARGUMENTS];
+                for (place, arg) in places.iter_mut().zip(args) {
+                    *place = lowering.place(*arg);
+                }
+                calls.push(Call::new(
+                    Callee::Pure(function),
+                    &places[..args.len()],
+                    Some(lowering.place(id)),
                     mask,
-                });
+                ));
             }
             _ => lowering.scalar(graph, id),
         }

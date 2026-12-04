@@ -2105,8 +2105,12 @@ impl VmInstance {
     }
 
     /// The agent the stop ladder's first rung asks, dialled until it answers
-    /// or `within` runs out — one attempt when `within` is zero. `None` once
-    /// the time is up, or as soon as the guest has powered off by itself.
+    /// or `within` runs out — one attempt when `within` is zero. When the
+    /// time is up, the connection of an agent that is only slow to answer:
+    /// its ping went unanswered but its channel is open, as on an emulated
+    /// guest busy with its first boot on a loaded host (card #1577), and it
+    /// reads the shutdown when it catches up. `None` when there is no such
+    /// connection, or as soon as the guest has powered off by itself.
     async fn agent_for_stop(
         &self,
         proc: &dyn Process,
@@ -2121,7 +2125,18 @@ impl VmInstance {
                 return Some(agent);
             }
             if tokio::time::Instant::now() >= deadline {
-                return None;
+                if self.agent.replacing() {
+                    return None;
+                }
+                let slow = self.agent.cached().await.filter(|agent| agent.is_open());
+                if slow.is_some() {
+                    tracing::info!(
+                        "{}: the agent did not answer its ping; asking it to shut down on its \
+                         open connection",
+                        self.cfg.name
+                    );
+                }
+                return slow;
             }
             // Doubles as the pause between attempts.
             if proc.wait_exit(Duration::from_secs(1)).await.is_ok() {
@@ -2233,23 +2248,22 @@ impl VmInstance {
             self.wake(WakeCause::Restore).await?;
             let snapshots = self.capability(|c| c.snapshots()).await?;
             let control = self.running_control().await?;
-            control.pause().await?;
             let nodes = disk_nodes(self.all_disk_paths().len());
             let refs: Vec<&str> = nodes.iter().map(String::as_str).collect();
-            if let Err(error) = snapshots.load(name, "disk0", &refs).await {
-                // A failed load must not strand a previously running VM.
-                let resume = control.resume().await;
-                return Err(error.context(format!("snapshot load failed, resume: {resume:?}")));
-            }
-            // Drop the agent connection BEFORE resuming: the rewound guest
-            // replays virtio-serial response bytes the host already
-            // consumed. With no client attached QEMU discards the replayed
-            // bytes; the lazy reconnect on next use re-handshakes with a
-            // fresh token, and the frame magic resyncs any mid-frame
-            // garbage — see guest/agent-proto.
-            self.drop_agent().await;
-            control.resume().await?;
-            Ok(())
+            // Connecting during the pause can reuse the pre-restore agent
+            // or start a handshake on a guest that cannot answer yet.
+            self.agent
+                .rewind(control.pause(), async {
+                    if let Err(error) = snapshots.load(name, "disk0", &refs).await {
+                        // A failed load must not strand a running VM.
+                        let resume = control.resume().await;
+                        return Err(
+                            error.context(format!("snapshot load failed, resume: {resume:?}"))
+                        );
+                    }
+                    control.resume().await
+                })
+                .await
         } else {
             let guard = super::machine::snapshot_guard(&self.snapshot_gate, &self.cfg.name)?;
             let vm = Arc::clone(self);
@@ -2869,6 +2883,25 @@ impl super::machine::Machine for VmInstance {
             bail!(crate::usb::no_controller_refusal(&self.cfg.name));
         }
         Ok(())
+    }
+
+    async fn typec_plug(&self, port: u8, plugged: bool) -> Result<()> {
+        if self.template().resolved.board != Some(model::Board::J274) {
+            bail!(
+                "{}: Type C USB network adapters require an Apple M1 VM",
+                self.cfg.name
+            );
+        }
+        if self.power_state().await != PowerState::Running {
+            bail!(
+                "{}: Type C adapters can only be hot-plugged on a running VM",
+                self.cfg.name
+            );
+        }
+        self.running_control()
+            .await?
+            .typec_plug(port, plugged)
+            .await
     }
 
     async fn usb_attach(&self, plan: &crate::usb::AttachPlan) -> Result<crate::usb::Attachment> {

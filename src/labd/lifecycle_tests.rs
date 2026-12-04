@@ -867,6 +867,63 @@ async fn usb_attaches_only_to_a_running_vm_with_the_controller() {
     usb.stop(true).await.expect("stop");
 }
 
+#[tokio::test]
+async fn typec_plug_refuses_a_non_j274_vm() {
+    let dirs = Dirs::new();
+    let (vm, _hv) = vm(&dirs, LINUX_VM, Script::healthy());
+    let (cbs, _observed) = callbacks();
+    start_vm(&vm, cbs).await.expect("start");
+    let result = vm.typec_plug(0, true).await;
+    vm.stop(true).await.expect("stop");
+
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "dc01: Type C USB network adapters require an Apple M1 VM"
+    );
+}
+
+#[tokio::test]
+async fn typec_plug_refuses_a_stopped_j274_vm() {
+    let dirs = Dirs::new();
+    let (vm, _hv) = vm(
+        &dirs,
+        r#"vm "mac" { template = "scratch" arch = "aarch64" profile = "asahi" board = "j274" m1n1 = "m1n1.macho" disk = 10GiB }"#,
+        Script::healthy(),
+    );
+
+    assert_eq!(
+        vm.typec_plug(0, true).await.unwrap_err().to_string(),
+        "mac: Type C adapters can only be hot-plugged on a running VM"
+    );
+}
+
+#[tokio::test]
+async fn typec_plug_handler_rejects_port_two() {
+    use crate::proto::server::{Handler, Streamer};
+    use crate::proto::{CommandError, LabRequest};
+
+    let dirs = Dirs::new();
+    let (vm, _hv) = vm(&dirs, LINUX_VM, Script::healthy());
+    let handler = super::LabdHandler {
+        lab: lab_of_the_vm(&dirs, &vm),
+        tasks: Arc::new(crate::lifecycle::TaskGroup::new()),
+    };
+    let (stream, _chunks) = Streamer::test_channel();
+    let error = handler
+        .handle(
+            LabRequest::MachineTypecPlug {
+                machine: "dc01".into(),
+                port: 2,
+                plugged: true,
+            },
+            &stream,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, CommandError::invalid("Type C port must be 0 or 1"));
+}
+
 // ---- the VM start ladder ----------------------------------------------------
 
 #[tokio::test]
@@ -2061,6 +2118,40 @@ async fn a_seal_fails_when_the_guest_does_not_power_off_by_itself() {
     assert_eq!(observed.exit().await.status, "exit status: 0");
     let error = result.expect_err("emulator quit must fail the seal");
     assert!(error.to_string().contains("quit rung"), "{error}");
+}
+
+/// Card #1577: an agent that answered at boot and is then too busy to
+/// answer a ping within its wait (an emulated board in its first boot on a
+/// loaded host) is still asked to shut down on its open connection, and the
+/// seal ends at the agent rung. Before, the stop took one unanswered ping
+/// for no agent, skipped to the next rung and refused to seal at the quit.
+#[tokio::test(start_paused = true)]
+async fn a_seal_asks_an_agent_that_is_slow_to_answer_its_ping() {
+    let dirs = Dirs::new();
+    let (vm, hv) = vm(
+        &dirs,
+        LINUX_VM,
+        Script {
+            runs: vec![Run {
+                agent_ignores_pings: true,
+                agent_journal: true,
+                ignores_powerdown: true,
+                ..Run::forever()
+            }],
+            ..Script::healthy()
+        },
+    );
+    let (cbs, mut observed) = callbacks();
+    start_vm(&vm, cbs).await.expect("start");
+    // The agent has answered once (its handshake), so the stop's first
+    // rung gives it no time to answer again: one ping, which it misses.
+    vm.wait_ready(SETTLE).await.expect("ready");
+    let result = crate::template::build::shutdown_for_seal(&vm).await;
+
+    result.expect("the seal ends at the agent rung");
+    assert_eq!(hv.journal(), ["agent shutdown"]);
+    let exit = observed.exit().await;
+    assert_eq!(exit.status, "exit status: 0");
 }
 
 #[tokio::test(start_paused = true)]

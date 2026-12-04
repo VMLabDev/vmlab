@@ -1306,6 +1306,12 @@ impl Mmu {
             .then_some((entry.phys | offset, entry.flags as u8))
     }
 
+    /// The entry of the TLB of the regime of now for the page of `va` under
+    /// the ASID of now, whatever its permissions.
+    pub fn entry(&self, va: u64) -> Option<Entry> {
+        self.tlbs[0].lookup(va >> PAGE_BITS, self.asid).copied()
+    }
+
     /// The entry of the page of `va` when it has one of the bits `need`, the
     /// access stays inside the page and the page is RAM that the host
     /// reaches straight (`Entry::host`).

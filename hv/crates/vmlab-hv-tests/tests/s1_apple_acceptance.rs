@@ -28,6 +28,15 @@
 //!   `phy-apple-atc` and `dwc3-apple` bind both ports with no error line,
 //!   the adapter enumerates behind the DWC3, the peer acknowledges a lease
 //!   to the adapter's MAC, and NetworkManager's log in the guest names it.
+//!   After agent ready the control socket unplugs the adapter and plugs it
+//!   back (card #1555): the port controller's interrupt reaches the kernel
+//!   through the pin controller, the interface leaves and comes back on
+//!   `lan78xx` behind the first DWC3, NetworkManager takes a new lease, and
+//!   no driver of the type C ports prints an error.
+//! - RO7 5 (card #1554, Z17's F2): the USB keyboard and the tablet are
+//!   behind one hub in the first type C port, on ports 1 and 2 of the hub
+//!   in the second USB 2 root port; keys sent on the display socket reach
+//!   the keyboard's event device and a movement and a click the tablet's.
 //! - RO7 7: a reboot through the agent comes back to the agent, and a
 //!   power-off ends the machine with exit 0 (the SMC of Z12).
 //! - RO7 8 and P6: a file copy runs while an online snapshot is saved; the
@@ -41,8 +50,9 @@
 //!   line of `/proc/cpuinfo` is the public line (C3, with C4 since Z22).
 //!
 //! What the machine cannot show yet, Z16-REPORT.md records with its reason:
-//! `perf` from the package archive, and the framebuffer and keyboard of
-//! RO7 3 and 5, which the test prints but does not require.
+//! `perf` from the package archive, and the framebuffer of RO7 3, which a
+//! distribution kernel's DRM driver shows only with the display
+//! coprocessor (Z19).
 //!
 //! The package is not committed. `asahi-fedora.sh` pins it by URL and
 //! sha256; the installer data lists it only for a few days, so the copy is
@@ -67,6 +77,9 @@ use vmlab_hv_proto::client::Client;
 use vmlab_hv_proto::control::{Command as Ctrl, Outcome};
 use vmlab_hv_tests::agent::{AgentClient, ExecOutput};
 use vmlab_hv_tests::hv_binary;
+
+#[path = "asahi/serial.rs"]
+mod guest_serial;
 
 /// What a call to the agent may take: not a limit of the test, only what
 /// the client's calls are given so that they return at all.
@@ -218,12 +231,24 @@ struct Run {
     serial_log: PathBuf,
     hv_log: PathBuf,
     agent_sock: PathBuf,
+    /// Where the control socket is, and the display sockets beside it.
+    control_dir: PathBuf,
     started: Instant,
 }
 
 impl Run {
     fn serial(&self) -> String {
         String::from_utf8_lossy(&std::fs::read(&self.serial_log).unwrap_or_default()).into_owned()
+    }
+
+    fn save_logs(&self, dmesg: &str) {
+        if let Some(out) = std::env::var_os("VMLAB_HV_TEST_APPLE_Z16_OUT") {
+            let out = PathBuf::from(out);
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(out.join("fedora.dmesg"), dmesg).unwrap();
+            std::fs::write(out.join("fedora.serial"), self.serial()).unwrap();
+            std::fs::copy(&self.hv_log, out.join("fedora.hv.log")).unwrap();
+        }
     }
 
     fn diagnostics(&self) -> String {
@@ -284,6 +309,138 @@ fn ok(agent: &mut AgentClient, script: &str) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The event device of the input device whose name has `name`.
+fn event_device(agent: &mut AgentClient, name: &str) -> String {
+    let events = ok(
+        agent,
+        "for e in /sys/class/input/event*; do echo $(basename $e) $(cat $e/device/name); done",
+    );
+    events
+        .lines()
+        .find(|line| line.contains(name))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or_else(|| panic!("RO7 5: the {name} has no event device\n{events}"))
+        .to_string()
+}
+
+/// The bytes that a reader of an event device has written to `file` once
+/// it holds `least`, waiting for them in the guest with no limit: the test
+/// ends when they arrive, or when the machine ends.
+fn events_read(agent: &mut AgentClient, file: &str, least: u64) -> u64 {
+    ok(
+        agent,
+        &format!("until [ $(wc -c < {file}) -ge {least} ]; do sleep 0.1; done; wc -c < {file}"),
+    )
+    .trim()
+    .parse()
+    .unwrap_or(0)
+}
+
+/// RO7 5 (card #1554): the keyboard and the tablet enumerate behind one
+/// hub on the first DWC3, keys sent on the display socket reach the
+/// keyboard's event device, and a movement and a click the tablet's. Each
+/// event is 24 bytes on arm64. The keys are letters with no Enter: they
+/// reach the console's prompt and run nothing.
+fn input_proof(agent: &mut AgentClient, control_dir: &Path) {
+    use vmlab_hv_display::{Capabilities, Client as Display, Message};
+    let devices = ok(
+        agent,
+        "until [ $(grep -c 'QEMU USB' /proc/bus/input/devices) -ge 2 ]; do sleep 0.5; done; \
+         cat /proc/bus/input/devices",
+    );
+    for (name, port) in [("Keyboard", "-2.1/input0"), ("Tablet", "-2.2/input0")] {
+        let block = devices
+            .split("\n\n")
+            .find(|block| block.contains(&format!("QEMU USB {name}")))
+            .unwrap_or_else(|| panic!("RO7 5: no USB {name}\n{devices}"));
+        assert!(
+            block
+                .lines()
+                .any(|l| l.starts_with("P: Phys=") && l.trim().ends_with(port)),
+            "RO7 5: the {name} is not on port {port} of the hub\n{block}"
+        );
+    }
+    let hub = ok(
+        agent,
+        "for d in /sys/bus/usb/devices/*; do [ \"$(cat $d/bDeviceClass 2>/dev/null)\" = 09 ] \
+         && [ \"$(cat $d/devpath)\" = 2 ] && readlink -f $d; done; true",
+    );
+    assert!(
+        hub.contains("382280000.usb"),
+        "RO7 5: a hub in root port 2 of the first DWC3: {hub:?}"
+    );
+    let keyboard = event_device(agent, "Keyboard");
+    let tablet = event_device(agent, "Tablet");
+    ok(
+        agent,
+        &format!(
+            "rm -f /tmp/ro7-kbd /tmp/ro7-tablet; \
+             setsid sh -c 'cat /dev/input/{keyboard} > /tmp/ro7-kbd' </dev/null >/dev/null 2>&1 & \
+             setsid sh -c 'cat /dev/input/{tablet} > /tmp/ro7-tablet' </dev/null >/dev/null 2>&1 & true"
+        ),
+    );
+    // The input is sent only once each reader (a `cat`, so that another
+    // holder such as logind does not count) holds its event device open:
+    // an event before the open is not read. No limit: the guest opens
+    // them, or the machine ends.
+    for event in [&keyboard, &tablet] {
+        ok(
+            agent,
+            &format!(
+                "until for p in /proc/[0-9]*; do c=; read -r c < $p/comm 2>/dev/null; \
+                 [ \"$c\" = cat ] && readlink $p/fd/* 2>/dev/null; done \
+                 | grep -qx /dev/input/{event}; do sleep 0.1; done"
+            ),
+        );
+    }
+    let display = control_dir.join("display.sock");
+    let input =
+        Display::connect(&display, Capabilities(Capabilities::INPUT)).expect("the display socket");
+    for qcode in ["z", "q", "x", "j"] {
+        for down in [true, false] {
+            input
+                .send(&Message::Key {
+                    qcode: qcode.into(),
+                    down,
+                })
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // Eight key events, each with its report (EV_SYN) at least.
+    let keys = events_read(agent, "/tmp/ro7-kbd", 8 * 2 * 24);
+    assert!(
+        keys >= 8 * 2 * 24 && keys.is_multiple_of(24),
+        "RO7 5: the keyboard's events: {keys} bytes"
+    );
+    for (x, y) in [(100, 200), (512, 384)] {
+        input
+            .send(&Message::PointerAbs {
+                x,
+                y,
+                width: 1024,
+                height: 768,
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for mask in [1, 0] {
+        input.send(&Message::Buttons { mask }).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let moved = events_read(agent, "/tmp/ro7-tablet", 120);
+    assert!(
+        moved >= 120 && moved.is_multiple_of(24),
+        "RO7 5: the tablet's events: {moved} bytes"
+    );
+    // By name: `pkill -f` would match the shell that runs it.
+    ok(agent, "pkill -x cat; true");
+    eprintln!(
+        "RO7 5: the keyboard and the tablet on ports 1 and 2 of the hub in root port 2 of 382280000.usb; \
+         the keyboard's event device read {keys} bytes, the tablet's {moved}"
+    );
 }
 
 fn call(control: &mut Client, command: Ctrl) {
@@ -351,6 +508,19 @@ fn mac() -> String {
     ignore = "requires the Fedora Asahi Remix disk of hv/scripts/asahi-fedora.sh (just asahi-z16)"
 )]
 fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
+    fedora_asahi_run(false);
+}
+
+#[test]
+#[ignore = "focused repeat of the USB phase of Fedora acceptance"]
+fn fedora_asahi_usb_transfers_at_the_dwc3() {
+    fedora_asahi_run(true);
+}
+
+fn fedora_asahi_run(usb_only: bool) {
+    use vmlab_hv_tests::switch::SERVER_IP;
+    use vmlab_hv_tests::tcp_peer::{SINK_PORT, SOURCE_PORT, TcpPeer};
+    const TRANSFER: usize = 100 << 20;
     let Some(fedora) = std::env::var_os("VMLAB_HV_TEST_APPLE_FEDORA")
         .map(PathBuf::from)
         .filter(|dir| dir.join("disk.img").is_file() && dir.join("fedora.macho").is_file())
@@ -367,7 +537,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         .unwrap();
     // The peer of the USB adapter: the switch socket's DHCP server (RO7 4).
     let switch = dir.path().join("switch.sock");
-    let peer = vmlab_hv_tests::tcp_peer::TcpPeer::bind(&switch, 0).expect("the test peer");
+    let peer = TcpPeer::bind(&switch, TRANSFER).expect("the test peer");
     let (machine, serial_log, agent_sock) = write_description(dir.path(), &fedora, &switch);
     let control_path = dir.path().join("control.sock");
     let hv_log = dir.path().join("hv.log");
@@ -375,7 +545,11 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
     let started = Instant::now();
     let mut child = Machine(
         Command::new(release_binary())
-            .env("VMLAB_HV_LOG", "warn,vmlab_hv_vmm::apple=info")
+            .env(
+                "VMLAB_HV_LOG",
+                std::env::var("VMLAB_HV_LOG")
+                    .unwrap_or_else(|_| "warn,vmlab_hv_vmm::apple=info".into()),
+            )
             .arg("--machine")
             .arg(&machine)
             .arg("--control")
@@ -403,6 +577,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         serial_log,
         hv_log,
         agent_sock,
+        control_dir: dir.path().to_path_buf(),
         started,
     };
 
@@ -520,6 +695,148 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         run.secs()
     );
 
+    let up = ok(
+        &mut agent,
+        &format!(
+            "set -eu; file=$(mktemp); test -n \"$file\"; test \"$file\" != /; \
+             trap 'rm -f -- \"$file\"' EXIT; \
+             head -c {TRANSFER} /dev/urandom > \"$file\"; \
+             bash -c 'cat \"$1\" > /dev/tcp/{SERVER_IP}/{SINK_PORT}' bash \"$file\"; \
+             sha256sum \"$file\""
+        ),
+    );
+    let up_sum = up.split_whitespace().next().expect("the upload checksum");
+    let down = ok(
+        &mut agent,
+        &format!("bash -c 'sha256sum < /dev/tcp/{SERVER_IP}/{SOURCE_PORT}'"),
+    );
+    let down_sum = down
+        .split_whitespace()
+        .next()
+        .expect("the download checksum");
+    let report = peer.report();
+    assert_eq!(report.sunk, [(TRANSFER as u64, up_sum.to_owned())]);
+    assert_eq!(down_sum, peer.source_sha256());
+    assert_eq!(report.bad_checksums, 0, "{report:?}");
+    eprintln!("RO7 4: verified 100 MiB each way over the LAN7800");
+
+    // RO7 4, card #1555 (Z13's F3): after agent ready the control socket
+    // unplugs the adapter and plugs it back. The port controller's
+    // interrupt reaches the kernel through pin 106 of the pin controller:
+    // tipd follows the plug, the adapter leaves and comes back behind the
+    // first DWC3, and NetworkManager takes a new lease on it.
+    let has_nic = format!(
+        "grep -lx {} /sys/class/net/*/address 2>/dev/null | wc -l",
+        mac()
+    );
+    let leases = format!(
+        "journalctl -b -u NetworkManager | grep -c 'new lease, address={lease_ip}' || true"
+    );
+    let number = |text: &str| -> u64 {
+        text.split_whitespace()
+            .last()
+            .and_then(|word| word.parse().ok())
+            .unwrap_or(0)
+    };
+    let hpm_irqs = "grep -e 0-0038 /proc/interrupts || true";
+    let irqs_before = ok(&mut agent, hpm_irqs);
+    let leases_before = number(&ok(&mut agent, &leases));
+    // The platform bus symlink disappears before the driver is removed.
+    let host = "ls -d /sys/devices/platform/soc/382280000.usb/xhci-hcd.*.auto";
+    ok(&mut agent, host);
+    call(
+        &mut run.control,
+        Ctrl::DeviceDel {
+            id: "typec0".into(),
+        },
+    );
+    // tipd and DWC3 can still be processing the disconnect after lan78xx
+    // removes the interface. Wait for the old xHCI host to go away before
+    // asking the guest to enumerate the adapter again.
+    ok(
+        &mut agent,
+        &format!("while [ $({has_nic}) != 0 ] || {host} >/dev/null 2>&1; do sleep 0.2; done"),
+    );
+    eprintln!(
+        "RO7 4: the adapter unplugged, its interface and xHCI host gone at {:.1} s",
+        run.secs()
+    );
+    call(
+        &mut run.control,
+        Ctrl::DeviceAdd {
+            id: "typec0".into(),
+            driver: "typec-adapter".into(),
+            bus: None,
+            hostbus: 0,
+            hostaddr: 0,
+            hostport: String::new(),
+        },
+    );
+    let back = ok(
+        &mut agent,
+        &format!(
+            "while [ $({has_nic}) != 1 ]; do sleep 0.2; done; \
+             until [ $({leases}) -gt {leases_before} ]; do sleep 1; done; \
+             for n in /sys/class/net/*; do if [ \"$(cat $n/address)\" = {} ]; then \
+             basename $(readlink $n/device/driver); readlink -f $n/device; fi; done",
+            mac()
+        ),
+    );
+    let irqs_after = ok(&mut agent, hpm_irqs);
+    eprintln!(
+        "RO7 4: the adapter plugged back and leased again at {:.1} s: {}\nthe port controllers' interrupts before: {}\nafter: {}",
+        run.secs(),
+        back.trim().replace('\n', ", "),
+        irqs_before.trim(),
+        irqs_after.trim()
+    );
+    assert!(
+        back.contains("lan78xx") && back.contains("382280000.usb"),
+        "RO7 4: the adapter is back behind the first DWC3: {back}"
+    );
+    assert!(
+        interrupts(&irqs_after, "0-0038") >= interrupts(&irqs_before, "0-0038") + 2,
+        "RO7 4: the port controller interrupted on the unplug and on the plug\n{irqs_before}\n{irqs_after}"
+    );
+    // `lan78xx` reads its registers and sends once more as the adapter
+    // goes: those fail with -ENODEV (-19), as on a real unplug. Every other line must
+    // be clean.
+    let dmesg = ok(&mut agent, "dmesg");
+    if usb_only {
+        run.save_logs(&dmesg);
+    }
+    let xhci_failures: Vec<_> = dmesg
+        .lines()
+        .filter(|line| {
+            line.contains("not responding to stop endpoint command")
+                || line.contains("mismatched command completion event")
+        })
+        .collect();
+    assert!(
+        xhci_failures.is_empty(),
+        "xHCI: {xhci_failures:#?}\n{}",
+        run.diagnostics()
+    );
+    let errors: Vec<&str> = device_errors(&dmesg, USB_DEVICES)
+        .into_iter()
+        .filter(|line| {
+            !(line.contains("lan78xx") && (line.contains("ENODEV") || line.contains(" -19")))
+        })
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "RO7 4: error lines of the type C ports' drivers after the plugs:\n{}",
+        errors.join("\n")
+    );
+    if usb_only {
+        call(&mut run.control, Ctrl::Quit);
+        assert!(run.child.0.wait().unwrap().success());
+        return;
+    }
+
+    // RO7 5: the keyboard and the tablet behind one hub.
+    input_proof(&mut agent, &run.control_dir);
+
     // RO7 2.
     let root = ok(&mut agent, "findmnt -n -o SOURCE /");
     assert!(
@@ -552,13 +869,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
 
     // P6: the kernel log.
     let dmesg = ok(&mut agent, "dmesg");
-    if let Some(out) = std::env::var_os("VMLAB_HV_TEST_APPLE_Z16_OUT") {
-        let out = PathBuf::from(out);
-        std::fs::create_dir_all(&out).unwrap();
-        std::fs::write(out.join("fedora.dmesg"), &dmesg).unwrap();
-        std::fs::write(out.join("fedora.serial"), run.serial()).unwrap();
-        let _ = std::fs::copy(&run.hv_log, out.join("fedora.hv.log"));
-    }
+    run.save_logs(&dmesg);
     for line in PROBED {
         assert!(
             dmesg.contains(line),
@@ -682,6 +993,7 @@ fn fedora_asahi_remix_boots_through_m1n1_u_boot_and_grub_to_agent_ready() {
         "RO7 7: a power-off ends the machine with exit 0: {status}\n{}",
         run.diagnostics()
     );
+    guest_serial::assert_no_call_traces(&run.serial());
     eprintln!(
         "RO7 7: the power-off ended the machine at {:.1} s",
         run.secs()

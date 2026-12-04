@@ -34,7 +34,7 @@ MIRROR="${VMLAB_ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
 
 # Pinned packages: repo|name|version|sha256(x86_64)|sha256(aarch64)
 PACKAGES=(
-  "main|linux-virt|6.12.119-r0|e38b6ba4c80d4c99f1130418154d8d4dd02d9adc1fbb9eaeae330e8430de8875|fd99135b2f9a75edfa1947a3eb51c41f1b3d5674d98404a764fdafdd7796dcab"
+  "main|linux-virt|6.12.120-r0|39f7de2e7b08e25a79f39b87c6f21ac23eaa65e9e36cb9dc5351b5e4ca28979c|132433447d0470f36d56d4141abaddcae99abe8d21f198d06d416dcb6c795a4d"
   "main|busybox-static|1.37.0-r20|488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b|ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2"
   "main|musl|1.2.5-r13|359890bc7c4dc5fee7a85192de60a471c987e4664767288578beca60a44db2c8|d616c430bcbe0bf452b7f6ea2669f2cad14e85644a7599f4f495115d021742ef"
   "main|e2fsprogs|1.47.2-r2|4e59067f388ba8338dca3babd5784799d2d434eb6c19076d17ff96e50fbb1a49|3f57194ef8a75326d95ea2ab72ef92a82349230b1686c988c09e7ee869a1d24f"
@@ -63,7 +63,7 @@ WANTED_MODULES=(
 )
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CACHE_DIR="$SCRIPT_DIR/.cache/apk"
+CACHE_DIR="${VMLAB_APK_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME:?}/.cache}/vmlab/alpine-apk}"
 DIST_DIR="$SCRIPT_DIR/dist"
 AGENT_DIST_DIR="${VMLAB_AGENT_DIST_DIR:-$DIST_DIR/agent}"
 
@@ -91,35 +91,86 @@ rust_target_for() {
   esac
 }
 
-# Download (once, into the cache) and checksum-verify one package.
-# Prints the cached file path.
-fetch_pkg() {
-  local repo="$1" name="$2" ver="$3" sha="$4" arch="$5"
+package_dir() {
+  printf '%s/v%s/%s/%s\n' "$MIRROR" "$ALPINE_VERSION" "$1" "$2"
+}
+
+# The directory listing includes subpackages. Match only this package's APK.
+latest_version() {
+  local name="$1"
+  sed -nE "s/.*href=\"$name-([0-9][0-9A-Za-z._+]*-r[0-9]+)\\.apk\".*/\\1/p" |
+    LC_ALL=C sort -V | tail -n 1
+}
+
+verify_pkg() {
+  local sha="$1" file="$2"
+  [[ -n "$sha" ]] && printf '%s  %s\n' "$sha" "$file" |
+    sha256sum -c --quiet - >/dev/null 2>&1
+}
+
+# Only publish verified downloads. Each writer uses a separate temporary file.
+fetch_pkg() (
+  local repo="$1" name="$2" ver="$3" sha="$4" arch="$5" temp url
   local file="$CACHE_DIR/${arch}--${name}-${ver}.apk"
   if [[ ! -f "$file" ]]; then
+    mkdir -p -- "$CACHE_DIR"
+    temp="$(mktemp "$CACHE_DIR/.download.XXXXXX")" || die "cannot write to $CACHE_DIR"
+    [ -n "$temp" ] && [ "$temp" != / ] || exit 1
+    trap 'rm -f -- "$temp"' EXIT
     log "fetching $name-$ver ($arch)"
-    local url="$MIRROR/v$ALPINE_VERSION/$repo/$arch/$name-$ver.apk"
-    if ! curl -fsSL -o "$file.tmp" "$url"; then
-      rm -f "$file.tmp"
-      # An Alpine release repo only ever carries the *current* build of each
-      # package, so a pin here rots as soon as upstream rebuilds it — a plain
-      # "404" leaves the reader guessing. Say what happened, and what to pin to.
-      local available
-      available="$(curl -fsSL "$MIRROR/v$ALPINE_VERSION/$repo/$arch/" 2>/dev/null \
-        | grep -oE "$name-[0-9][^\"]*\.apk" | sort -u | tr '\n' ' ')"
-      if [[ -n "$available" ]]; then
-        die "$name-$ver ($arch) is gone from the mirror — the pin has been
-     superseded. Available now: ${available% }
-     Re-pin the PACKAGES entry above (version + both sha256s):
-       curl -fsSL $MIRROR/v$ALPINE_VERSION/$repo/<arch>/<new>.apk | sha256sum"
-      fi
-      die "download failed: $url"
-    fi
-    mv "$file.tmp" "$file"
+    url="$(package_dir "$repo" "$arch")/$name-$ver.apk"
+    curl -fsSL -o "$temp" "$url" ||
+      die "download failed: $url (restore the pinned APK in $CACHE_DIR or run just assets-repin $name)"
+    verify_pkg "$sha" "$temp" || die "sha256 mismatch for $url"
+    [ -n "$file" ] && [ "$file" != / ] || exit 1
+    chmod 0644 "$temp"
+    mv -fT -- "$temp" "$file" || die "cannot publish $file"
+  else
+    verify_pkg "$sha" "$file" || die "sha256 mismatch for $file (delete it to re-download)"
   fi
-  echo "$sha  $file" | sha256sum -c --quiet - >/dev/null 2>&1 \
-    || die "sha256 mismatch for $file (delete it to re-download)"
-  echo "$file"
+  printf '%s\n' "$file"
+)
+
+arch_sha() {
+  case "$1" in
+    x86_64) printf '%s\n' "$2" ;;
+    aarch64) printf '%s\n' "$3" ;;
+    *) die "unsupported arch '$1' (supported: x86_64 aarch64)" ;;
+  esac
+}
+
+cache_packages() {
+  local arch entry repo name ver sha_x86 sha_arm sha
+  for arch in "$@"; do
+    for entry in "${PACKAGES[@]}"; do
+      IFS='|' read -r repo name ver sha_x86 sha_arm <<<"$entry"
+      sha="$(arch_sha "$arch" "$sha_x86" "$sha_arm")"
+      fetch_pkg "$repo" "$name" "$ver" "$sha" "$arch" >/dev/null
+    done
+  done
+}
+
+# Upstream checks are separate from fetch_pkg so a cache hit needs no network.
+# Check one listing per repository/architecture and warn once per pin.
+check_upstream() {
+  local arch entry repo name ver latest
+  local -A listings=() warned=()
+  for arch in "$@"; do
+    for entry in "${PACKAGES[@]}"; do
+      IFS='|' read -r repo name ver _ <<<"$entry"
+      [[ ! -v 'warned[$name]' ]] || continue
+      if [[ ! -v 'listings[$repo/$arch]' ]]; then
+        listings[$repo/$arch]="$(curl -fsSL --connect-timeout 5 --max-time 15 \
+          "$(package_dir "$repo" "$arch")/" 2>/dev/null)" || listings[$repo/$arch]=''
+      fi
+      latest="$(latest_version "$name" <<<"${listings[$repo/$arch]}")"
+      if [[ -n "$latest" && "$latest" != "$ver" &&
+        "$(printf '%s\n' "$ver" "$latest" | LC_ALL=C sort -V | tail -n 1)" == "$latest" ]]; then
+        log "warning: Alpine lists $name-$latest for $arch in place of $name-$ver. Using the cached pin. Run just assets-repin $name to update it."
+        warned[$name]=1
+      fi
+    done
+  done
 }
 
 build_guest_bin() {
@@ -286,7 +337,7 @@ build_arch() {
   local entry repo name ver sha_x86 sha_arm sha apk
   for entry in "${PACKAGES[@]}"; do
     IFS='|' read -r repo name ver sha_x86 sha_arm <<<"$entry"
-    if [[ "$arch" == "x86_64" ]]; then sha="$sha_x86"; else sha="$sha_arm"; fi
+    sha="$(arch_sha "$arch" "$sha_x86" "$sha_arm")"
     apk="$(fetch_pkg "$repo" "$name" "$ver" "$sha" "$arch")"
     local dest="$extract"
     [[ "$name" == "linux-virt" ]] && dest="$kextract"
@@ -383,15 +434,27 @@ build_arch() {
 }
 
 main() {
-  need curl tar gzip cpio sha256sum awk cargo rustup git install find
-  mkdir -p "$CACHE_DIR" "$DIST_DIR"
+  local mode=build
+  case "${1:-}" in
+    --package-cache-dir) printf '%s\n' "$CACHE_DIR"; return ;;
+    --cache-packages|--check-upstream) mode="$1"; shift ;;
+  esac
   local -a arches=("$@")
   [[ ${#arches[@]} -gt 0 ]] || arches=(x86_64 aarch64)
+  case "$mode" in
+    --cache-packages) cache_packages "${arches[@]}"; return ;;
+    --check-upstream) check_upstream "${arches[@]}"; return ;;
+  esac
+  need curl tar gzip cpio sha256sum awk cargo rustup git install find
+  mkdir -p "$DIST_DIR"
   local arch
   for arch in "${arches[@]}"; do
     log "building guest asset for $arch"
     build_arch "$arch"
   done
+  if [[ "${VMLAB_APK_CHECK_UPSTREAM:-1}" == 1 ]]; then
+    check_upstream "${arches[@]}"
+  fi
   if [[ "${VMLAB_SKIP_FIRMWARE:-}" == 1 ]]; then
     log "skipping firmware build (VMLAB_SKIP_FIRMWARE=1)"
   else
@@ -400,4 +463,6 @@ main() {
   log "done"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

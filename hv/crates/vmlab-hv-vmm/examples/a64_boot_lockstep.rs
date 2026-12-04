@@ -78,6 +78,13 @@
 //!   a device of the leader read from the disk, such as a program run from
 //!   the page cache.
 //!
+//! A load that crosses a page has one physical address in the stream, that
+//! of its first byte: the bytes in the first page are adopted there, and
+//! those in the second page at the physical address that our CPU's
+//! translation gives the second page. When that changed our RAM, our CPU
+//! runs the load again (card #1570: an `LDP` of `/sbin/init`'s loader read
+//! a page that only the leader's SD card had written).
+//!
 //! The stores of every instruction are still compared, so our RAM differs
 //! from the leader's only where a device of the leader wrote, and an
 //! adoption cannot hide a store of ours that was wrong. A load of ours from
@@ -117,6 +124,22 @@
 //! with `--disk`. `--past-missing 1` goes past a read of a device that our
 //! machine lacks: its answer is taken from the leader as every device read
 //! is, each such page is named once, and the run ends at `--until`.
+//!
+//! `--tlb-trace <text>` (card #1570) keeps, from the moment our serial log
+//! holds the text, every `TLBI`, every write of TTBR0_EL1, TTBR1_EL1,
+//! TCR_EL1 and CONTEXTIDR_EL1, every `ERET` and every exception of our CPU,
+//! and the last 8 Mi stores of eight bytes. At each CPU difference while it
+//! keeps them, the follower writes to `--tlb-trace-out` (default
+//! `tlb-trace.txt` in the scratch directory) the walk of our PC in our RAM,
+//! the entry of our TLB for it, every kept store to a descriptor of that
+//! walk, and the kept events.
+//!
+//! An exception that the leader takes at the fetch of an instruction (an
+//! instruction abort) has no record of that instruction: the record after
+//! the one before is at the vector. Our CPU then takes it in a step of its
+//! own before the compare, as the window lockstep does (card #1570, D1 of
+//! RO2: the first fetch of `/sbin/init`'s loader, whose page was not
+//! mapped yet).
 //!
 //! QEMU is the test oracle only (S6). Nothing here is a product path.
 
@@ -338,6 +361,11 @@ struct Arguments {
     /// leader's answer as for every device, and list each such page
     /// (`--past-missing 1`, card RC11).
     past_missing: bool,
+    /// Keep the trace of the translation from the moment our serial log
+    /// holds this text (`--tlb-trace`, card #1570), and write it here
+    /// (`--tlb-trace-out`).
+    tlb_trace: Option<String>,
+    tlb_trace_out: Option<PathBuf>,
 }
 
 /// Why the stream of the leader ended: its QEMU exited, or it still runs
@@ -381,6 +409,8 @@ fn arguments() -> Result<Arguments, Error> {
         raspi_board: RaspiBoard::Pi4b,
         counter_hz: 62_500_000,
         gicv3: false,
+        tlb_trace: None,
+        tlb_trace_out: None,
     };
     let (mut raspi_kernel, mut raspi_dtb, mut append) = (None, None, String::new());
     let mut raspi_sd = None;
@@ -406,6 +436,8 @@ fn arguments() -> Result<Arguments, Error> {
             "--raspi-dtb" => raspi_dtb = Some(PathBuf::from(value)),
             "--raspi-sd" => raspi_sd = Some(PathBuf::from(value)),
             "--past-missing" => parsed.past_missing = value == "1",
+            "--tlb-trace" => parsed.tlb_trace = Some(value),
+            "--tlb-trace-out" => parsed.tlb_trace_out = Some(value.into()),
             "--append" => append = value,
             "--raspi-board" => raspi_board = value,
             "--counter-hz" => parsed.counter_hz = value.parse()?,
@@ -549,7 +581,11 @@ fn adopt_loads<M: Memory>(
     adopted: &mut RamAdoptions,
 ) {
     for load in loads {
-        let size = (load.size as usize).min(16);
+        // The bytes in the page of the address: those of a second page
+        // are at another physical address (`adopt_crossing`).
+        let size = (load.size as usize)
+            .min(16)
+            .min(in_page(load.address, load.size));
         if size == 0 || !in_ram(load.address, size as u64, ram_bytes) {
             continue;
         }
@@ -564,6 +600,59 @@ fn adopt_loads<M: Memory>(
             *adopted.pages.entry(load.address >> 12).or_default() += 1;
         }
     }
+}
+
+/// The bytes of an access of `size` bytes at `address` that are in the
+/// page of `address`.
+fn in_page(address: u64, size: u32) -> usize {
+    (0x1000 - (address & 0xfff) as usize).min(size as usize)
+}
+
+/// Write the bytes of a load of the leader that crosses a page into our RAM
+/// where they are in the second page: at the physical address of the page
+/// after the one of our CPU's load whose first byte has the leader's
+/// physical address. Whether our RAM changed.
+fn adopt_crossing<M: Memory>(
+    cpu: &mut Cpu<M>,
+    loads: &[DeviceRead],
+    accesses: &[Access],
+    ram_bytes: (u64, u64),
+    adopted: &mut RamAdoptions,
+) -> bool {
+    let mut changed = false;
+    for load in loads {
+        let size = (load.size as usize).min(16);
+        let first = in_page(load.address, load.size);
+        if first >= size {
+            continue;
+        }
+        let Some(ours) = accesses.iter().find(|access| {
+            !access.write
+                && usize::from(access.bytes) == size
+                && cpu.physical_address(access.address) == Some(load.address)
+        }) else {
+            continue;
+        };
+        let Some(second) = cpu.physical_address((ours.address | 0xfff).wrapping_add(1)) else {
+            continue;
+        };
+        let theirs = &load.value.to_le_bytes()[first..size];
+        if !in_ram(second, theirs.len() as u64, ram_bytes) {
+            continue;
+        }
+        let mut now = [0u8; 16];
+        let now = &mut now[..theirs.len()];
+        if cpu.memory.read(second, now).is_err() || now == theirs {
+            continue;
+        }
+        if cpu.memory.write(second, theirs).is_ok() {
+            adopted.loads += 1;
+            adopted.bytes += theirs.len() as u64;
+            *adopted.pages.entry(second >> 12).or_default() += 1;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Write the encoding of the leader at the physical address of the PC when
@@ -607,6 +696,195 @@ fn adopt_fetch<M: Memory>(
     {
         adopted.fetches += 1;
         *adopted.pages.entry(physical >> 12).or_default() += 1;
+    }
+}
+
+/// The stores of eight bytes that `TlbTrace` keeps, the last ones.
+const STORES_KEPT: usize = 1 << 23;
+
+/// The trace of the translation of our CPU (`--tlb-trace`, card #1570):
+/// what changes a translation or the address space, and the stores that
+/// can be a descriptor, from a point of the boot on.
+struct TlbTrace {
+    /// Kept from now on.
+    on: bool,
+    /// Events: the instruction count, the PC and what happened.
+    events: Vec<(u64, u64, String)>,
+    /// Stores of eight bytes: the instruction count, the PC, the physical
+    /// address (the virtual one where our TLB has no entry for it) and the
+    /// value.
+    stores: VecDeque<(u64, u64, u64, u64)>,
+    /// The dumps written so far.
+    dumps: u32,
+}
+
+impl TlbTrace {
+    fn new() -> Self {
+        Self {
+            on: false,
+            events: Vec::new(),
+            stores: VecDeque::new(),
+            dumps: 0,
+        }
+    }
+
+    /// Note what the instruction `encoding` at `pc` did, with the registers
+    /// `x` before it, as our CPU `cpu` left it after it.
+    fn note<M: Memory>(
+        &mut self,
+        count: u64,
+        pc: u64,
+        encoding: u32,
+        x: &[u64; 31],
+        cpu: &Cpu<M>,
+        accesses: &[Access],
+    ) {
+        if !self.on {
+            return;
+        }
+        let rt = (encoding & 31) as usize;
+        let value = if rt == 31 { 0 } else { x[rt] };
+        let regs = &cpu.state.system.regs;
+        if is_tlbi(encoding) {
+            self.events
+                .push((count, pc, format!("{} {value:#x}", name_of(encoding))));
+        } else if let Some(name) = match encoding & !31 {
+            0xd518_2000 => Some("TTBR0_EL1"),
+            0xd518_2020 => Some("TTBR1_EL1"),
+            0xd518_2040 => Some("TCR_EL1"),
+            0xd518_d020 => Some("CONTEXTIDR_EL1"),
+            _ => None,
+        } {
+            self.events
+                .push((count, pc, format!("MSR {name}, {value:#x}")));
+        } else if encoding == 0xd69f_03e0 {
+            self.events.push((
+                count,
+                pc,
+                format!(
+                    "ERET to {:#x}, PSTATE {:#x}",
+                    cpu.state.pc(),
+                    cpu.state.cpsr()
+                ),
+            ));
+        }
+        if let Some(taken) = cpu.taken {
+            self.events.push((count, pc, Self::exception(&taken, regs)));
+        }
+        for access in accesses.iter().filter(|access| access.write) {
+            // The physical address, from the entry that the store used.
+            let address = cpu
+                .tlb_entry(access.address)
+                .1
+                .map_or(access.address, |entry| {
+                    entry.phys | (access.address & 0xfff)
+                });
+            let halves = match access.bytes {
+                8 => 1,
+                16 => 2,
+                _ => 0,
+            };
+            for half in 0..halves {
+                if self.stores.len() == STORES_KEPT {
+                    self.stores.pop_front();
+                }
+                self.stores.push_back((
+                    count,
+                    pc,
+                    address + half * 8,
+                    (access.value >> (half * 64)) as u64,
+                ));
+            }
+        }
+    }
+
+    /// An exception of our CPU, as an event.
+    fn exception(taken: &vmlab_hv_tcg_aarch64::exec::Taken, regs: &[u64]) -> String {
+        format!(
+            "exception from {:#x} to {:#x}: {:?}, ESR_EL1 {:#x}, FAR_EL1 {:#x}",
+            taken.from,
+            taken.to,
+            taken.cause,
+            regs[sysreg::reg::ESR_EL1],
+            regs[sysreg::reg::FAR_EL1]
+        )
+    }
+
+    /// Note an exception that our CPU took in a step of its own: an
+    /// interrupt where the leader took one, or a fault at a fetch.
+    fn note_taken<M: Memory>(&mut self, count: u64, cpu: &Cpu<M>) {
+        if let (true, Some(taken)) = (self.on, cpu.taken) {
+            self.events.push((
+                count,
+                taken.from,
+                Self::exception(&taken, &cpu.state.system.regs),
+            ));
+        }
+    }
+
+    /// The dump at a CPU difference: the walk of our PC in our RAM, our
+    /// TLB entry for it, the kept stores to the descriptors of that walk,
+    /// and every kept event. What is short goes to standard output too.
+    fn dump<M: Memory>(&mut self, cpu: &mut Cpu<M>, count: u64, found: &[String]) -> String {
+        self.dumps += 1;
+        let pc = cpu.state.pc();
+        let regs = &cpu.state.system.regs;
+        let mut text = format!(
+            "== dump {} at the CPU difference after {count} instructions\n\
+             our PC {pc:#x}, PSTATE {:#x}, TTBR0_EL1 {:#x}, TTBR1_EL1 {:#x}, TCR_EL1 {:#x}\n",
+            self.dumps,
+            cpu.state.cpsr(),
+            regs[sysreg::reg::TTBR0_EL1],
+            regs[sysreg::reg::TTBR1_EL1],
+            regs[sysreg::reg::TCR_EL1],
+        );
+        for line in found {
+            text.push_str(&format!("  ours / leader: {line}\n"));
+        }
+        let (asid, entry) = cpu.tlb_entry(pc);
+        text.push_str(&format!(
+            "our TLB looks up with ASID {asid:#x}; its entry for the PC: {entry:x?}\n"
+        ));
+        if let Some(fast) = cpu.fast_tlb() {
+            for level in [0, 1] {
+                text.push_str(&format!(
+                    "  fast TLB, level {level}, read: {:x?}\n",
+                    fast.lookup(level, false, pc, 4)
+                ));
+            }
+        }
+        let (descriptors, physical) = cpu.walk_trace(pc);
+        text.push_str(&format!(
+            "the walk of the PC in our RAM now: {physical:x?}\n"
+        ));
+        for (level, (address, value)) in descriptors.iter().enumerate() {
+            text.push_str(&format!(
+                "  descriptor {level} at {address:#x}: {value:#x}\n"
+            ));
+        }
+        for (address, _) in &descriptors {
+            let kept: Vec<_> = self
+                .stores
+                .iter()
+                .filter(|store| store.2 == *address)
+                .collect();
+            text.push_str(&format!(
+                "kept stores to {address:#x} (of {} kept, the first after {} instructions): {}\n",
+                self.stores.len(),
+                self.stores.front().map_or(0, |store| store.0),
+                kept.len()
+            ));
+            for (at, pc, _, value) in kept {
+                text.push_str(&format!("  after {at} at {pc:#x}: {value:#x}\n"));
+            }
+        }
+        let short = text.clone();
+        text.push_str(&format!("events ({}):\n", self.events.len()));
+        for (at, pc, what) in &self.events {
+            text.push_str(&format!("{at} {pc:#x} {what}\n"));
+        }
+        print!("{short}");
+        text
     }
 }
 
@@ -697,7 +975,12 @@ fn run(arguments: &Arguments) -> Result<bool, Error> {
     } else {
         virt::map::RAM_BASE
     };
-    let ram_bytes = (ram_base, u64::from(arguments.ram_mib) << 20);
+    let mut ram_bytes = (ram_base, u64::from(arguments.ram_mib) << 20);
+    // The Pi 3B's peripherals are inside its 1 GiB, from 0x3f00_0000: a
+    // load of the leader there is no RAM to adopt (card #1570).
+    if arguments.raspi.is_some() && arguments.raspi_board == RaspiBoard::Pi3b {
+        ram_bytes.1 = ram_bytes.1.min(raspi::b1::PERIPHERAL_BASE);
+    }
 
     let compared: Vec<_> = compared()
         .into_iter()
@@ -930,6 +1213,12 @@ fn run_with(
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut adopted = RamAdoptions::default();
     let mut fetch_page = FetchPage::default();
+    let mut tlb_trace = TlbTrace::new();
+    let tlb_trace_out = arguments
+        .tlb_trace_out
+        .clone()
+        .unwrap_or_else(|| directory.join("tlb-trace.txt"));
+    let mut tlb_dumps = String::new();
     // The agent port of the leader (`--disk`): the hello goes out at once
     // and waits in the socket until the agent opens its port.
     let mut agent = match &guest {
@@ -1055,6 +1344,10 @@ fn run_with(
     let mut ended = "the stream of the leader ended";
     // Why the stream ended: the QEMU of the leader exited, or went silent.
     let mut stream_end = String::new();
+    // Loads run again after a page of a crossing load was adopted.
+    let mut crossings = 0u64;
+    // Exceptions that the leader took at the fetch of an instruction.
+    let mut fetch_aborts = 0u64;
 
     'run: loop {
         // The state before the instruction.
@@ -1086,11 +1379,40 @@ fn run_with(
             for line in &found {
                 println!("  {line}");
             }
+            // The RAM loads of the leader in that instruction, and what our
+            // RAM holds there now (card #1570).
+            for load in &loads {
+                let size = (load.size as usize).min(16);
+                let mut ours = [0u8; 16];
+                let read = vcpu
+                    .cpu()
+                    .memory
+                    .read(load.address, &mut ours[..size])
+                    .is_ok();
+                println!(
+                    "  the leader loaded {:#x} from {:#x} ({size} bytes); our RAM there now: {}",
+                    load.value,
+                    load.address,
+                    if read {
+                        format!("{:x?}", &ours[..size])
+                    } else {
+                        "not RAM".into()
+                    }
+                );
+            }
             let mut text = String::new();
             for (pc, encoding) in &kept {
                 text.push_str(&format!("{pc:#x} {encoding:08x} {}\n", name_of(*encoding)));
             }
             std::fs::write(directory.join("last-instructions.txt"), text)?;
+            if tlb_trace.on {
+                tlb_dumps.push_str(&tlb_trace.dump(vcpu.cpu(), instructions, &found));
+                std::fs::write(&tlb_trace_out, &tlb_dumps)?;
+                println!(
+                    "the trace of the translation is in {}",
+                    tlb_trace_out.display()
+                );
+            }
             if differences > arguments.resync {
                 ended = "a CPU difference";
                 break 'run;
@@ -1122,8 +1444,25 @@ fn run_with(
             &mut writes,
             &mut discontinuities,
         )?;
-        if !reads.is_empty() {
-            *host.reads.lock() = reads.iter().copied().collect();
+        // A load of the leader from a device of our raspi machine is a read
+        // of that device, whose answer is led as the leader's device reads
+        // are: QEMU's raspi3b has no ASB at 0x3f00_a000 and reads 0 there
+        // as memory, where our power manager's ASB answers its ID (card
+        // #1565; the first difference of RO2's run 1 of card #1570).
+        let led: Vec<DeviceRead> = if arguments.raspi.is_some() {
+            loads
+                .iter()
+                .filter(|load| {
+                    !in_ram(load.address, u64::from(load.size), ram_bytes)
+                        && raspi::models_on(arguments.raspi_board, load.address)
+                })
+                .copied()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !reads.is_empty() || !led.is_empty() {
+            *host.reads.lock() = reads.iter().chain(&led).copied().collect();
         }
         // RO2 of phase raspi ends at the first device that this machine
         // does not have.
@@ -1160,6 +1499,16 @@ fn run_with(
             adopt_fetch(cpu, &current, &mut fetch_page, ram_bytes, &mut adopted);
             adopt_loads(cpu, &loads, ram_bytes, &mut adopted);
         }
+
+        // A load of the leader that crosses a page: our CPU may run the
+        // instruction again (`adopt_crossing`), from the state before it.
+        let crossing = (guest.is_some() || arguments.raspi.is_some())
+            && reads.is_empty()
+            && writes.is_empty()
+            && loads
+                .iter()
+                .any(|load| in_page(load.address, load.size) < (load.size as usize).min(16));
+        let before_crossing = crossing.then(|| vcpu.cpu().state.clone());
 
         // Our instruction.
         let cpu = vcpu.cpu();
@@ -1205,7 +1554,7 @@ fn run_with(
             fetch_page.entry = None;
         }
         instructions += 1;
-        let left = if reads.is_empty() {
+        let left = if reads.is_empty() && led.is_empty() {
             VecDeque::new()
         } else {
             std::mem::take(&mut *host.reads.lock())
@@ -1225,7 +1574,27 @@ fn run_with(
         // The memory writes. The leader does not report every kind of
         // write (`DC ZVA`), so only an instruction that it reports is
         // compared.
-        let accesses: Vec<Access> = cpu.take_accesses();
+        let mut accesses: Vec<Access> = cpu.take_accesses();
+        if let Some(state) = before_crossing
+            && cpu.taken.is_none()
+            && !accesses.iter().any(|access| access.write)
+            && adopt_crossing(cpu, &loads, &accesses, ram_bytes, &mut adopted)
+        {
+            crossings += 1;
+            cpu.state = state;
+            if let Err(stop) = cpu.step() {
+                return Err(format!("our CPU stopped in a load run again: {stop:?}").into());
+            }
+            accesses = cpu.take_accesses();
+        }
+        tlb_trace.note(
+            instructions,
+            current.core.pc,
+            current.encoding,
+            &current.core.x,
+            cpu,
+            &accesses,
+        );
         let same = accesses
             .iter()
             .filter(|access| access.write)
@@ -1285,6 +1654,7 @@ fn run_with(
             cpu.irq = false;
             cpu.fiq = false;
             let _ = cpu.take_accesses();
+            tlb_trace.note_taken(instructions, cpu);
             if stepped.is_err() || cpu.taken.is_none_or(|taken| taken.to != to) {
                 println!(
                     "the leader took an interrupt from {from:#x} to {to:#x}, and our CPU did not: {:?}, PSTATE {:#x}",
@@ -1357,6 +1727,28 @@ fn run_with(
             }
             None => {}
         }
+        // The leader took an exception at the fetch of the next instruction
+        // (an instruction abort): it has no record of its own, and the next
+        // record is at the vector. Our CPU takes it in its next step, before
+        // the compare (D1 of RO2, card #1570).
+        if cpu.taken.is_none()
+            && cpu.state.pc() != next.core.pc
+            && discontinuities
+                .iter()
+                .any(|(kind, from, _)| *kind == 2 && *from == cpu.state.pc())
+        {
+            fetch_aborts += 1;
+            cpu.irq = false;
+            cpu.fiq = false;
+            if let Err(stop) = cpu.step() {
+                return Err(format!("our CPU stopped at a fetch: {stop:?}").into());
+            }
+            let _ = cpu.take_accesses();
+            if cpu.taken.is_some() {
+                exceptions += 1;
+            }
+            tlb_trace.note_taken(instructions, cpu);
+        }
         current = next;
 
         if instructions.is_multiple_of(1 << 16) {
@@ -1405,6 +1797,13 @@ fn run_with(
                 }
             }
             let log = std::fs::read(&description.serial_log).unwrap_or_default();
+            if let Some(text) = &arguments.tlb_trace
+                && !tlb_trace.on
+                && String::from_utf8_lossy(&log).contains(text.as_str())
+            {
+                tlb_trace.on = true;
+                println!("the trace of the translation starts after {instructions} instructions");
+            }
             if !arguments.until.is_empty()
                 && String::from_utf8_lossy(&log).contains(&arguments.until)
             {
@@ -1432,8 +1831,13 @@ fn run_with(
         instructions as f64 / seconds / 1e6
     );
     println!(
-        "CPU differences: {differences}. Exceptions {exceptions}, interrupts {interrupts} ({interrupts_not_pending} not pending in our controller), host calls {calls}, resets {resets}."
+        "CPU differences: {differences}. Exceptions {exceptions} ({fetch_aborts} at a fetch), interrupts {interrupts} ({interrupts_not_pending} not pending in our controller), host calls {calls}, resets {resets}."
     );
+    if crossings != 0 {
+        println!(
+            "Loads that crossed a page and ran again after the adoption of the second page: {crossings}."
+        );
+    }
     for (record, count) in &by_record {
         println!("  differences after {record}: {count}");
     }

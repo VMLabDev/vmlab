@@ -203,11 +203,19 @@ const B1_BOARDS: [Board; 6] = [
     },
 ];
 
-/// Boot `image` on `board` through the firmware stage to the login, reboot
-/// it from inside with Alt+SysRq+B, wait for the login of the second boot,
-/// stop the machine, and give what the logs hold.
-fn boot(image: &Path, board: &Board) -> Run {
+enum BootTest {
+    Reboot,
+    SingleCpuLogin,
+}
+
+/// Boot through the firmware stage to the login, optionally reboot with
+/// Alt+SysRq+B and wait for the second login, then stop and return the logs.
+fn boot(image: &Path, board: &Board, test: BootTest) -> Run {
     use vmlab_hv_display::{Capabilities, Client as Display, Message};
+    let vcpus = match test {
+        BootTest::Reboot => 4,
+        BootTest::SingleCpuLogin => 1,
+    };
     let dir = tempfile::Builder::new()
         .prefix("hv-s1-raspi-firmware-")
         .tempdir()
@@ -220,7 +228,7 @@ fn boot(image: &Path, board: &Board) -> Run {
     let desc = serde_json::json!({
         "name": board.name, "arch": "aarch64", "accel": "tcg",
         "machine": {"raspi": board.name},
-        "vcpus": 4, "memory_mib": board.memory_mib,
+        "vcpus": vcpus, "memory_mib": board.memory_mib,
         "boot": {"kind": "board_firmware"},
         "disks": [{"bus": "sd", "id": "sd0", "path": card, "format": "qcow2",
                    "read_only": false}],
@@ -280,49 +288,52 @@ fn boot(image: &Path, board: &Board) -> Run {
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    let keys = Display::connect(
-        dir.path().join("display.sock"),
-        Capabilities(Capabilities::INPUT),
-    )
-    .expect("the display socket");
     let login = wait(&mut child, 0, LOGIN);
     eprintln!(
-        "{} reached the login in {:.1} s",
+        "{} on {} with {vcpus} vCPU(s) reached the login in {:.1} s",
         image.display(),
+        board.name,
         started.elapsed().as_secs_f64()
     );
     let first = serial()
         .get(..login)
         .map(str::to_string)
         .unwrap_or_else(serial);
-    // Alt+SysRq+B on the USB keyboard: SysRq is Alt with Print Screen.
-    let typed = Instant::now();
-    for (qcode, down) in [
-        ("alt", true),
-        ("print", true),
-        ("b", true),
-        ("b", false),
-        ("print", false),
-        ("alt", false),
-    ] {
-        keys.send(&Message::Key {
-            qcode: qcode.into(),
-            down,
-        })
-        .unwrap();
-        std::thread::sleep(Duration::from_millis(50));
+    if matches!(test, BootTest::Reboot) {
+        let keys = Display::connect(
+            dir.path().join("display.sock"),
+            Capabilities(Capabilities::INPUT),
+        )
+        .expect("the display socket");
+        // Alt+SysRq+B on the USB keyboard: SysRq is Alt with Print Screen.
+        let typed = Instant::now();
+        for (qcode, down) in [
+            ("alt", true),
+            ("print", true),
+            ("b", true),
+            ("b", false),
+            ("print", false),
+            ("alt", false),
+        ] {
+            keys.send(&Message::Key {
+                qcode: qcode.into(),
+                down,
+            })
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let again = wait(&mut child, login, BOOTING);
+        eprintln!(
+            "the reboot started inside the guest reached the kernel again {:.1} s after the keys",
+            typed.elapsed().as_secs_f64()
+        );
+        wait(&mut child, again, LOGIN);
+        eprintln!(
+            "the second boot reached the login {:.1} s after the keys",
+            typed.elapsed().as_secs_f64()
+        );
+        drop(keys);
     }
-    let again = wait(&mut child, login, BOOTING);
-    eprintln!(
-        "the reboot started inside the guest reached the kernel again {:.1} s after the keys",
-        typed.elapsed().as_secs_f64()
-    );
-    wait(&mut child, again, LOGIN);
-    eprintln!(
-        "the second boot reached the login {:.1} s after the keys",
-        typed.elapsed().as_secs_f64()
-    );
-    drop(keys);
     let log = serial();
     let outcome = control.call(Ctrl::Quit).expect("quit");
     assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
@@ -524,6 +535,44 @@ fn usb_adapter(run: Option<Run>) {
     }
 }
 
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_reaches_login_on_the_pi_3b_with_one_vcpu() {
+    let Some(image) = input("VMLAB_HV_TEST_RASPIOS_IMAGE") else {
+        eprintln!("skipping: set VMLAB_HV_TEST_RASPIOS_IMAGE (just raspi-s1-firmware)");
+        return;
+    };
+    let board = &B1_BOARDS[0];
+    let run = boot(&image, board, BootTest::SingleCpuLogin);
+    assert_common(&run.first, board);
+    assert!(run.first.contains("SMP: Total of 1 processors activated."));
+    assert!(!command_line(&run.first).contains("dwc_otg.fiq"));
+    assert!(run.first.contains("FIQ FSM acceleration enabled"));
+    assert!(run.first.contains("hub 1-1:1.0: 5 ports detected"));
+}
+
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the Raspberry Pi OS Lite image (just raspi-s1-firmware)"
+)]
+fn raspberry_pi_os_lite_reaches_login_on_the_pi_4b_with_one_vcpu() {
+    let Some(image) = input("VMLAB_HV_TEST_RASPIOS_IMAGE") else {
+        eprintln!("skipping: set VMLAB_HV_TEST_RASPIOS_IMAGE (just raspi-s1-firmware)");
+        return;
+    };
+    let run = boot(&image, &PI4B, BootTest::SingleCpuLogin);
+    assert_common(&run.first, &PI4B);
+    assert!(run.first.contains("SMP: Total of 1 processors activated."));
+    assert!(
+        run.first
+            .contains("iproc-rng200 fe104000.rng: hwrng registered")
+    );
+}
+
 /// The Raspberry Pi OS Lite boot of `board`, or `None` when the test
 /// skips for want of the image.
 fn raspberry_pi_os_lite_on(board: &Board) -> Option<Run> {
@@ -531,7 +580,7 @@ fn raspberry_pi_os_lite_on(board: &Board) -> Option<Run> {
         eprintln!("skipping: set VMLAB_HV_TEST_RASPIOS_IMAGE (just raspi-s1-firmware)");
         return None;
     };
-    let run = boot(&image, board);
+    let run = boot(&image, board, BootTest::Reboot);
     let (log, hv) = (&run.first, &run.hv);
     assert_common(log, board);
     assert!(command_line(log).contains("root=PARTUUID=27b94958-02"));
@@ -559,7 +608,7 @@ fn ubuntu_server_boots_from_its_os_prefix_through_the_firmware_stage() {
         eprintln!("skipping: set VMLAB_HV_TEST_UBUNTU_RASPI_IMAGE (just raspi-s1-firmware)");
         return;
     };
-    let run = boot(&image, &PI4B);
+    let run = boot(&image, &PI4B, BootTest::Reboot);
     let (log, hv) = (&run.first, &run.hv);
     assert_common(log, &PI4B);
     assert!(log.contains("Running in initrd."), "{log}");

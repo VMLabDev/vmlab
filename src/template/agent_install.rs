@@ -4,7 +4,8 @@
 //! (cloud-init runcmd / subiquity late-commands / autounattend
 //! FirstLogonCommands) runs its install script. This side only proves the
 //! channel end-to-end — wait for the agent's handshake on `vmlab.agent.0` —
-//! and returns the answering agent's version for the sealed metadata.
+//! and returns the answering agent's version for the sealed metadata. Fresh
+//! Windows builds also read the bootstrap report through the agent.
 //!
 //! Skips are non-fatal (logged loudly): templates opting out (`agent =
 //! false`) and vintage guests without an agent channel. The sealed metadata
@@ -60,6 +61,7 @@ pub async fn verify(
     machine: &Arc<dyn Machine>,
     wants_agent: bool,
     staged: Option<&StagedGuestIso>,
+    fresh_install: bool,
     wait: Option<Duration>,
     log: &(dyn Fn(String) + Sync),
 ) -> Result<Option<String>> {
@@ -92,12 +94,48 @@ pub async fn verify(
          install script?)",
     )?;
 
+    let info = handle.info();
+    if fresh_install && info.os == "windows" && !is_legacy_agent(&info.agent_version) {
+        let (_, report) = handle
+            .pull_bytes(r"C:\ProgramData\vmlab\install-report.log", 64 * 1024)
+            .await
+            .context("cannot verify IVSHMEM driver staging: could not read the Windows install.cmd report")?;
+        verify_windows_install(&String::from_utf8_lossy(&report), log)?;
+    }
+
     Ok(Some(verified_version(
-        handle.info(),
+        info,
         staged,
         machine.profile().as_deref(),
         log,
     )))
+}
+
+fn verify_windows_install(report: &str, log: &(dyn Fn(String) + Sync)) -> Result<()> {
+    let mut lines: Vec<_> = report.lines().collect();
+    let exit = lines
+        .last()
+        .and_then(|line| line.strip_prefix("vmlab-install-exit="))
+        .and_then(|code| code.trim().parse::<i32>().ok());
+    if exit.is_some() {
+        lines.pop();
+    }
+    let tail = lines[lines.len().saturating_sub(12)..].join("\n");
+    log(format!("install.cmd output (last lines):\n{tail}\n"));
+    let exit = exit.context(
+        "cannot verify IVSHMEM driver staging: the Windows install.cmd report has no valid exit code",
+    )?;
+    log(format!("install.cmd exited {exit}\n"));
+    anyhow::ensure!(
+        exit == 0,
+        "the IVSHMEM driver was not staged (install.cmd exited {exit})"
+    );
+    if lines.contains(&"vmlab-ivshmem: skipped") {
+        log("IVSHMEM driver staging skipped on this Windows guest\n".into());
+    } else {
+        log("IVSHMEM driver staged\n".into());
+    }
+    Ok(())
 }
 
 fn verified_version(
@@ -142,6 +180,37 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_install_report_records_staging_and_reports_failures() {
+        let output = std::sync::Mutex::new(String::new());
+        let log = |line: String| output.lock().unwrap().push_str(&line);
+
+        let report = format!(
+            "{}driver store updated\r\nvmlab-install-exit=0\r\n",
+            "older output\r\n".repeat(12)
+        );
+        verify_windows_install(&report, &log).unwrap();
+        let success = std::mem::take(&mut *output.lock().unwrap());
+        assert!(
+            success.contains("driver store updated\ninstall.cmd exited 0\nIVSHMEM driver staged")
+        );
+        assert_eq!(success.matches("older output").count(), 11);
+
+        verify_windows_install("vmlab-ivshmem: skipped\r\nvmlab-install-exit=0\r\n", &log).unwrap();
+        let skipped = std::mem::take(&mut *output.lock().unwrap());
+        assert!(skipped.contains("IVSHMEM driver staging skipped"));
+
+        let error =
+            verify_windows_install("Package file missing\r\nvmlab-install-exit=1\r\n", &log)
+                .unwrap_err();
+        assert!(error.to_string().contains("IVSHMEM driver was not staged"));
+        let failure = std::mem::take(&mut *output.lock().unwrap());
+        assert!(failure.contains("Package file missing\ninstall.cmd exited 1"));
+
+        let error = verify_windows_install("vmlab-install-exit=invalid\r\n", &log).unwrap_err();
+        assert!(error.to_string().contains("no valid exit code"));
+    }
 
     #[test]
     fn the_sealed_version_is_the_one_the_agent_reports() {

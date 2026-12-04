@@ -406,6 +406,24 @@ fn the_its_and_the_pending_lpis_survive_a_snapshot() {
     assert!(guest.its.restore_state(&bytes).is_err());
 }
 
+#[test]
+fn a_translation_to_an_unmapped_collection_survives_a_snapshot() {
+    let mut guest = Guest::new(false);
+    guest.mapd(2, ITT, true);
+    guest.mapti(2, 20, 8195, 3);
+    let state = guest.its.save_state().unwrap();
+
+    // The device and translation tables are in the restored guest RAM.
+    guest.its = Its::new("its", guest.gic.clone(), guest.memory.clone());
+    guest.its.restore_state(&state).unwrap();
+    guest.device_command(0x03, 2, 20, 0);
+    assert_eq!(guest.acknowledge(3), 1023);
+
+    guest.mapc(3, 3);
+    guest.device_command(0x03, 2, 20, 0);
+    assert_eq!(guest.acknowledge(3), 8195);
+}
+
 /// The events of device 2 that the threads of the lock tests use: event `e`
 /// is LPI 8192 + `e` on collection `e % 4`, of CPU `e % 4`.
 const EVENTS: u32 = 16;

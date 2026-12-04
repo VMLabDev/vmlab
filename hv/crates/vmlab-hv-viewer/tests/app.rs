@@ -881,17 +881,29 @@ fn a_drop_is_planned_into_the_drop_folder_and_lands_under_the_point() {
         .unwrap_err();
     assert!(refused.contains("only files"), "{refused}");
     assert!(core.plan_drop(2, &[b], (0., 0.), (80, 40)).is_err());
-    // The answer is said in the window's title.
-    assert_eq!(
-        core.event(AppEvent::Dropped {
-            id: 1,
-            ok: false,
-            detail: "the window under the drop point took no files".into(),
-        })
-        .unwrap(),
-        vec![Change::Log(
-            "the drop on \"Notepad\" failed: the window under the drop point took no files".into()
-        )]
-    );
+    fixture.stop();
+}
+
+#[test]
+fn failed_drops_are_logged_with_the_window_title_and_reason() {
+    let mut fixture = Fixture::new();
+    let mut core = fixture.core();
+    core.event(opened(1, "Notepad", 40, 20)).unwrap();
+    for reason in [
+        "the capture helper ended",
+        "the window under the drop point took no files",
+    ] {
+        assert_eq!(
+            core.event(AppEvent::Dropped {
+                id: 1,
+                ok: false,
+                detail: reason.into(),
+            })
+            .unwrap(),
+            vec![Change::Log(format!(
+                "the drop on \"Notepad\" failed: {reason}"
+            ))]
+        );
+    }
     fixture.stop();
 }

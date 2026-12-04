@@ -206,6 +206,7 @@ FEATURES: dict[str, str] = {
     "app.waypipe": "`vmlab app run` over waypipe on a Wayland host",
     "app.console": "`vmlab app run` with no `--via` takes the console path on a Windows 11 guest whose profile gives it the window device by default (AC11) and shows its windows through it: title and picture, typed text, a click, a second surface, the clipboard both ways and the exit code",
     "app.console.p2": "the console path's P2 (AC9): a host resize sizes the guest window, a resize past the guest desktop is taken back, and a context menu shows as a popup at its place against its window and takes a click",
+    "app.console.restore": "the first console app launched immediately after an online restore shows its window (C6)",
     # -- worktree labs -----------------------------------------------------
     "worktree.clone": "`up` in a linked worktree clones each machine from the main checkout's freeze",
     "worktree.clone.macs": "a worktree machine keeps the frozen MACs, and the main and worktree labs run at once",
@@ -217,7 +218,7 @@ FEATURES: dict[str, str] = {
     "vm.legacy.templeos": "TempleOS: HolyC agent, exec, disk roundtrip, display and stop",
     "vm.legacy.server2016": "Windows Server 2016: exec after agent readiness and online restore",
     "vm.macos": "macOS Tahoe on the `macos` profile: the selected hypervisor, agent, exec, display and stop",
-    "vm.raspi": "a Raspberry Pi 4B built from Raspberry Pi OS Lite reaches agent ready and `vmlab exec` runs",
+    "vm.raspi": "a Raspberry Pi 4B built from Raspberry Pi OS Lite reaches agent ready and runs `apt update` through NAT",
     "vm.asahi": "an Apple M1 machine (`board = \"j274\"`) boots its m1n1 Mach-O, reaches agent ready on the second serial port and `vmlab exec` runs",
 }
 
@@ -296,7 +297,7 @@ _GROUPS: dict[str, list[str]] = {
         "script.run", "script.provision", "script.as_login", "script.segment-api", "script.vision-api",
         "script.terminal", "script.snapshot-api", "events.handlers", "logs.streams", "logs.follow",
         "playbook.up", "playbook.list", "playbook.check-apply", "playbook.timeout", "app.console",
-        "app.console.p2",
+        "app.console.p2", "app.console.restore",
     ],
     "2d": ["vm.hw.gpu"],
     "2e": ["share.virtiofs", "share.readonly", "share.unmountable", "vm.hw.audio"],

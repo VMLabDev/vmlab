@@ -307,8 +307,8 @@ channel 8. vmlab-hv answers each tag as the firmware would:
 | SDHCI of the radio | `0xfe30_0000` | T2 | No card present. |
 | PCIe host | `0xfd50_0000` | T1, new | Not an ECAM: an index register selects the function, a data window reads its configuration space. Link-up status, the bridge reset, one outbound window, and its own MSI controller of 32 vectors. A front end of the existing `PciRoot`. |
 | VL805 xHCI | bus 1 of the PCIe host | T1, exists | The existing xHCI function with the IDs of the VL805 (`1106:3483`). Pi 4B and Pi 400. |
-| xHCI of the SoC | `0xfe9c_0000` (*measured*, RC7: `xhci@7e9c0000` under `/scb`, SPI 176) | T1, new front end | CM4, which has no VL805: the same xHCI core behind an MMIO front end. The CM4 tree has it and the DWC2 disabled. Raspberry Pi OS turns it on with `otg_mode=1` under `[cm4]`, which the firmware stage honours; Ubuntu asks for the DWC2 in host mode (`dtoverlay=dwc2,dr_mode=host`), which waits for RC12 and RC18 (`RC7-REPORT.md`). |
-| DWC2 | `0xfe98_0000` | T3 | The USB-C port in device mode. Not used as a host on the 4B. |
+| xHCI of the SoC | `0xfe9c_0000` (*measured*, RC7: `xhci@7e9c0000` under `/scb`, SPI 176) | T1, new front end | CM4, which has no VL805: the same xHCI core behind an MMIO front end. The CM4 tree has it and the DWC2 disabled. Raspberry Pi OS turns it on with `otg_mode=1` under `[cm4]`, which the firmware stage honours; Ubuntu asks for the DWC2 in host mode (`dtoverlay=dwc2,dr_mode=host`), which card #1562 built (the row below). |
+| DWC2 (`usb@7e980000`, SPI 73) | `0xfe98_0000` | T1, exists (#1562) | The DWC2 of RD3. Disabled in the trees; `dtoverlay=dwc2` (Ubuntu's `[all]`, with `dr_mode=host` under `[cm4]`) turns it on for the upstream `dwc2` driver. On the 4B and the 400 its root port, the USB-C port, is empty. On the CM4 the one USB 2.0 port, with the IO board's USB2514 hub and the keyboard and tablet, is on the DWC2 when the tree of the boot turns the DWC2 on and the SoC's xHCI off, else on the xHCI; a reset follows the new tree. |
 | GENET v5 | `0xfd58_0000` | T1, new | With MDIO and a Gigabit PHY that reports link up. Not in QEMU (RM2). |
 | RNG200 | `0xfe10_4000` | T1, new | Small. It gives the kernel entropy early. |
 | AVS monitor and thermal | `0xfd5d_2000` | T2 | A constant temperature. |
@@ -503,7 +503,8 @@ x86_64 host.
   2. The root file system mounts from the SD card and first boot resizes it.
   3. A login prompt comes on the serial console and on the framebuffer.
   4. The network interface gets an address from the lab's DHCP and `apt
-     update` runs.
+     update` runs. The `raspi` e2e scenario covers the APT step on Raspberry
+     Pi OS Lite on the Pi 4B through the lab's NAT.
   5. The keyboard types at the framebuffer console and the pointer moves on
      the desktop.
   6. `vcgencmd get_throttled` and `cat /proc/cpuinfo` answer, with the board

@@ -746,6 +746,14 @@ vocabulary! {
             #[serde(default)] selector: Option<String>,
             #[serde(default)] all: bool,
         },
+        /// Plug or unplug the configured USB network adapter on an Apple M1
+        /// Type C port. Plugging it back preserves its MAC address.
+        #[one_way("cli", "The USB attach and detach verbs control the emulated adapter.")]
+        MachineTypecPlug = "machine.typec_plug" {
+            machine: String,
+            port: u8,
+            plugged: bool,
+        },
         /// The host USB devices one machine holds — or, with `machine`
         /// omitted, every machine in the lab.
         #[one_way(

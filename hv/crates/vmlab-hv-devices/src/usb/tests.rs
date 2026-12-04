@@ -1491,6 +1491,77 @@ fn stop_endpoint_delivers_a_finished_backend_transfer() {
     );
 }
 
+#[test]
+fn command_ring_abort_does_not_replay_a_completed_command() {
+    let mut d = Driver::new();
+    let (_ready, _started) = bulk_in_in_flight(&mut d);
+    let retired = d.command;
+    let stop = retired + 16;
+    assert_eq!(d.command(23, 0, 0).parameter, retired);
+
+    // The guest's low dword stops the command ring before the high dword
+    // of the same abort request reaches the controller.
+    d.write(0x58, stop as u32 | 4);
+    assert_eq!(d.read(0x58) & 8, 0);
+    let stopped_ring = d.event(33);
+    assert_eq!(stopped_ring.status >> 24, 24);
+    assert_eq!(stopped_ring.parameter, stop);
+    d.write(0x5c, 0);
+
+    d.trb(stop, 0, 0, (15 << 10) | (d.slot << 24) | (3 << 16));
+    d.write(0x2000, 0);
+    let completion = Trb::read(&d.mem, d.event).unwrap();
+    assert_eq!(
+        completion.kind(),
+        32,
+        "Stop Endpoint must run before any further command completion"
+    );
+    let stopped_transfer = d.event(32);
+    assert_eq!(stopped_transfer.status >> 24, 26);
+    let completion = d.event(33);
+    assert_eq!(completion.parameter, stop);
+    assert_eq!(completion.status >> 24, 1);
+    assert_eq!(bulk_in_state(&d), 3);
+}
+
+#[test]
+fn command_ring_abort_keeps_the_wrapped_cycle_for_stop_endpoint() {
+    let mut d = Driver::new();
+    let (_ready, _started) = bulk_in_in_flight(&mut d);
+    let base = 0x1000;
+    d.trb(d.command, base, 0, (6 << 10) | 2);
+    d.write(0x2000, 0);
+
+    // The command ring is now waiting at its base with consumer cycle 0.
+    // Give it one command and then split the abort while the next is idle.
+    Trb {
+        control: 23 << 10,
+        ..Trb::default()
+    }
+    .write(&d.mem, base)
+    .unwrap();
+    d.write(0x2000, 0);
+    assert_eq!(d.event(33).parameter, base);
+    let stop = base + 16;
+    d.write(0x58, stop as u32 | 4);
+    assert_eq!(d.event(33).status >> 24, 24);
+    d.write(0x5c, 0);
+
+    Trb {
+        control: (15 << 10) | (d.slot << 24) | (3 << 16),
+        ..Trb::default()
+    }
+    .write(&d.mem, stop)
+    .unwrap();
+    d.write(0x2000, 0);
+    let stopped_transfer = Trb::read(&d.mem, d.event).unwrap();
+    assert_eq!(stopped_transfer.control & 1, 1, "Stop Endpoint stalled");
+    assert_eq!(d.event(32).status >> 24, 26);
+    let completion = d.event(33);
+    assert_eq!(completion.parameter, stop);
+    assert_eq!(completion.status >> 24, 1);
+}
+
 /// F15: a transfer that finished with a stall halts the endpoint, and Stop
 /// Endpoint on a halted endpoint is a Context State Error (xHCI 4.6.9).
 #[test]
@@ -1855,4 +1926,95 @@ fn a_platform_controller_masters_the_bus_without_a_command_register_write() {
     assert_eq!(hc.config_read(1) & 0x6, 0x6);
     hc.reset().unwrap();
     assert_eq!(hc.config_read(1) & 0x6, 0x6, "kept across a reset");
+}
+
+/// Address Device on `port` and the route string `route` for a new slot
+/// whose output context is at `output` and whose control ring is at
+/// `ring`; the completion code.
+fn address_behind(d: &mut Driver, port: u32, route: u32, output: u64, ring: u64) -> u32 {
+    let t = d.command(9, 0, 0);
+    assert_eq!(t.status >> 24, 1);
+    d.slot = t.control >> 24;
+    d.control = ring;
+    d.mem64(0x4000 + u64::from(d.slot) * 8, output);
+    d.mem32(0x6000, 0);
+    d.mem32(0x6004, 3);
+    d.mem32(0x6020, (3 << 20) | (1 << 27) | route);
+    d.mem32(0x6024, port << 16);
+    d.mem32(0x6044, (4 << 3) | (64 << 16));
+    d.mem64(0x6048, ring | 1);
+    d.command(11, 0x6000, d.slot << 24).status >> 24
+}
+
+/// Asahi Z17's F2: the keyboard and the tablet behind a hub in one root
+/// port. The xHCI reaches each through the route string of its Slot
+/// Context once the hub has enabled its port: Address Device, control
+/// transfers and the keyboard's reports. A route to an empty or disabled
+/// hub port fails Address Device, a second slot on the same route is a
+/// context error, and the display's input finds both devices on the hub.
+#[test]
+fn a_keyboard_and_a_tablet_behind_a_hub_are_reached_by_their_route_strings() {
+    let mut d = Driver::new();
+    d.hc.detach(5).unwrap();
+    let mut hub = super::Hub::new(super::LAN7515_HUB);
+    hub.attach(1, Box::new(super::Keyboard::new("k"))).unwrap();
+    hub.attach(2, Box::new(super::Tablet::new("t"))).unwrap();
+    d.hc.attach(6, Box::new(hub)).unwrap();
+    assert!(d.hc.has_keyboard());
+    d.start();
+    d.write(0x490, 0x210);
+    assert_eq!(d.event(34).parameter, 6 << 24);
+    // The hub: configured, its ports 1 and 2 powered and reset.
+    assert_eq!(address_behind(&mut d, 6, 0, 0x5000, 0x7000), 1);
+    let hub_slot = d.slot;
+    d.control([0, 9, 1, 0, 0, 0, 0, 0], 0);
+    // Port 1 powered but not reset: its device is not reachable yet.
+    d.control([0x23, 3, 8, 0, 1, 0, 0, 0], 0);
+    let hub_ring = d.control;
+    assert_eq!(address_behind(&mut d, 6, 1, 0x5400, 0xb000), 4);
+    assert_eq!(d.command(10, 0, d.slot << 24).status >> 24, 1);
+    d.slot = hub_slot;
+    d.control = hub_ring;
+    for port in [1, 2] {
+        d.control([0x23, 3, 8, 0, port, 0, 0, 0], 0);
+        d.control([0x23, 3, 4, 0, port, 0, 0, 0], 0);
+    }
+    // Hub port 3 is empty.
+    assert_eq!(address_behind(&mut d, 6, 3, 0x5400, 0xb000), 4);
+    assert_eq!(d.command(10, 0, d.slot << 24).status >> 24, 1);
+
+    // The tablet on hub port 2: its device descriptor.
+    assert_eq!(address_behind(&mut d, 6, 2, 0x5800, 0xc000), 1);
+    d.control([0x80, 6, 0, 1, 0, 0, 18, 0], 18);
+    let mut descriptor = [0; 18];
+    d.mem
+        .read_slice(&mut descriptor, GuestAddress(0x9000))
+        .unwrap();
+    assert_eq!(&descriptor[8..12], &[0x27, 6, 1, 0]);
+    // A second slot on the same route.
+    assert_eq!(address_behind(&mut d, 6, 2, 0x5c00, 0xd000), 19);
+    assert_eq!(d.command(10, 0, d.slot << 24).status >> 24, 1);
+
+    // The keyboard on hub port 1: configured, and a key reaches its
+    // interrupt endpoint.
+    assert_eq!(address_behind(&mut d, 6, 1, 0x5400, 0xb000), 1);
+    d.control([0x80, 6, 0, 2, 0, 0, 18, 0], 18);
+    d.mem
+        .read_slice(&mut descriptor, GuestAddress(0x9000))
+        .unwrap();
+    // The interface's protocol: a boot keyboard.
+    assert_eq!(descriptor[16], 1);
+    d.configure();
+    d.queue_report();
+    d.hc.inject_key("a", true).unwrap();
+    assert_eq!(d.event(32).parameter, 0x8000);
+    assert_eq!(d.report()[2], 4);
+    // The tablet takes the display's pointer through the hub.
+    d.hc.inject_pointer(PointerEvent {
+        x: 1,
+        y: 2,
+        buttons: 0,
+        wheel: 0,
+    })
+    .unwrap();
 }

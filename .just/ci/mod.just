@@ -1,9 +1,8 @@
 # The merge bar: everything a change must pass before it can be merged.
 #
-# `ci::check` is the whole gate; every part is its own recipe so
-# .github/workflows/ci.yml can fan them out across parallel jobs and still have
-# one definition of what each part does. The exit code is the only signal a
-# caller needs.
+# `ci::check` runs before each merge. The full group test also runs `ci::slow`
+# before hv-gate and e2e. Individual recipes let .github/workflows/ci.yml
+# fan out checks across parallel jobs.
 #
 # The gate is self-sufficient from a clean checkout. External tooling is
 # guarded by the require-* helpers in ../shared.just, so a missing tool reports
@@ -31,13 +30,33 @@ main:
 
 # Everything a change must pass before it can merge
 [group('ci')]
-check: path-check shell-paths release-version release-dry-run guest-install-test kvm-policy-test lint fmt-check test tap-test wscript-test guest-check guest-windows-check guest-macos-check ebpf-verify agent-conformance hv-desktop-test hv-fmt-check hv-lint hv-test win3d-check
+check: path-check shell-paths ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test hv-fmt-check lint test tap-test wscript-test guest-check guest-windows-check guest-macos-check ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
 	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap wscript guest-cinit-proto guest-cinit guest-agent-proto guest-agent agent-conformance
+
+# Run the long emulator differential and stress suites in the full group test
+[group('ci')]
+slow: (hv-test 'slow')
+
+# Test the CI runner's evidence handling and test partitioning
+[group('ci')]
+ci-runner-test:
+	python3 -m unittest discover -s scripts -p 'test_ci_test.py'
 
 # Prove absent-device skip and required-device failure without booting a guest
 [group('ci')]
 kvm-policy-test: require-cargo require-bwrap
 	python3 -m unittest discover -s scripts -p 'test_kvm_policy.py'
+
+# Test the e2e harness without booting guests
+[group('ci')]
+e2e-unit-test:
+	python3 -m unittest discover -s e2e -p 'test_*.py'
+	python3 -m unittest discover -s hv/docs/plans/apps-console/measure/c8-c11 -p 'test_drive.py'
+
+# Test the Asahi proxy transport with fake peers
+[group('ci')]
+asahi-proxy-test:
+	python3 -m unittest discover -s hv/scripts -p 'test_asahi_proxy_p4.py'
 
 # The excluded TAP helper and patched wscript dependencies are not swept by host tests
 [group('ci')]
@@ -76,6 +95,11 @@ release-dry-run: require-uv
 [group('ci')]
 guest-install-test:
 	python3 -m unittest discover -s scripts -p 'test_guest_install.py'
+
+# Exercise pinned APK fetching, upstream detection, and repinning offline
+[group('ci')]
+guest-apk-test:
+	python3 -m unittest discover -s scripts -p 'test_guest_apk.py'
 
 # Run clippy with warnings as errors
 [group('ci')]
@@ -161,7 +185,7 @@ hv-virgl-build: require-uv
 hv-package version='': require-cargo hv-virgl-build
 	uv run --no-project --with meson --with PyYAML python build/hv.py package {{quote(version)}}
 
-# Check hypervisor formatting with the root toolchain
+# Check formatting across the root workspace, including the host and hypervisor
 [group('ci')]
 hv-fmt-check: require-cargo
 	cargo fmt --all --check
@@ -171,10 +195,10 @@ hv-fmt-check: require-cargo
 hv-lint: require-cargo hv-virgl-build
 	{{hv_target_env}}PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" RUSTFLAGS="--cfg vmlab_ci_no_kvm --cfg vmlab_ci_no_host_assets" cargo clippy --workspace --exclude vmlab --all-targets -- -D warnings
 
-# Run hypervisor tests, ignoring KVM guests and host-asset acceptance cases
+# Run hypervisor tests (all, fast, or slow) without KVM guests and host assets
 [group('ci')]
-hv-test: require-cargo hv-virgl-build hv-ipxe-build
-	{{hv_target_env}}PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" LD_LIBRARY_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib" RENDER_SERVER_EXEC_PATH="{{ci_cache}}/{{hv_virgl_key}}/libexec/virgl_render_server" RUSTFLAGS="--cfg vmlab_ci_no_kvm --cfg vmlab_ci_no_host_assets" RUST_TEST_THREADS=2 python3 scripts/ci_test.py hv --workspace --exclude vmlab
+hv-test partition='all': require-cargo hv-virgl-build hv-ipxe-build
+	{{hv_target_env}}PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" LD_LIBRARY_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib" RENDER_SERVER_EXEC_PATH="{{ci_cache}}/{{hv_virgl_key}}/libexec/virgl_render_server" RUSTFLAGS="--cfg vmlab_ci_no_kvm --cfg vmlab_ci_no_host_assets" RUST_TEST_THREADS=2 python3 scripts/ci_test.py {{ if partition == 'slow' { 'hv-slow' } else { 'hv' } }} --hv-partition {{quote(partition)}} --workspace --exclude vmlab
 
 # Build the hypervisor's pinned iPXE option ROMs for non-guest tests
 [group('ci')]

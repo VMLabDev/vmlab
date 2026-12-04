@@ -23,14 +23,16 @@
 //! 2. The root is the SD card's second partition, and the first boot grew it.
 //! 3. The login prompt is on the serial console, and on the framebuffer
 //!    once Enter is typed there (read back through `tesseract`, where the
-//!    host has it).
+//!    host has it). On the desktop image, the framebuffer shows an X11
+//!    session using fbdev.
 //! 4. The board's network function (the LAN9514's on the Pi 3B and on the
 //!    USB adapter of Q4, the LAN7800 on the 3B+) gets a lease from the DHCP
 //!    of the test's peer (RC12's).
 //! 5. The USB keyboard behind the DWC2's hub enumerates in the kernel's
 //!    log, and a name typed on it reaches the getty of tty1, which asks for
-//!    its password (not on the desktop, whose tty1 is the display
-//!    manager's). Ubuntu's `config.txt` loads the `dwc2` overlay, so there
+//!    its password. On the desktop, the USB tablet moves the X11 cursor
+//!    and clicks a target whose colour changes in the captured framebuffer.
+//!    Ubuntu's `config.txt` loads the `dwc2` overlay, so there
 //!    the upstream `dwc2` driver runs the controller in place of `dwc_otg`.
 //! 6. `/proc/cpuinfo` names the board and its revision; what `vcgencmd
 //!    get_throttled` answers is printed, and must be `throttled=0x0` when it
@@ -531,6 +533,113 @@ fn frame(path: &Path) -> (u32, u32, Vec<u8>) {
     }
 }
 
+/// RO7 3 and 5 on the desktop image. The guest-side target makes the screen
+/// assertions independent of the wallpaper, fonts and desktop theme.
+fn check_desktop(agent: &mut AgentClient, display: &Path) {
+    use vmlab_hv_display::{Capabilities, Client, Message};
+
+    let fb = ok(agent, include_str!("support/raspi_fbdev_session.sh"));
+    eprintln!("RO7 3: Raspberry Pi Desktop on X\n{fb}");
+    let (width, height, desktop) = frame(display);
+    assert!(
+        desktop
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[..3] != desktop[..3]),
+        "the desktop framebuffer is blank"
+    );
+
+    let probe = include_str!("support/raspi_fbdev_target.py");
+    let target = ok(
+        agent,
+        &format!(
+            "set -eu
+cat > /var/tmp/ro7-target.py <<'PY'
+{probe}
+PY
+systemd-run --quiet --unit=ro7-target --uid=pi \
+    -p StandardOutput=truncate:/var/tmp/ro7-target.log -p StandardError=journal \
+    --setenv=DISPLAY=:0 --setenv=XAUTHORITY=/home/pi/.Xauthority \
+    --setenv=NO_AT_BRIDGE=1 \
+    /usr/bin/python3 /var/tmp/ro7-target.py
+until grep '^target ' /var/tmp/ro7-target.log 2>/dev/null; do
+    if ! systemctl is-active --quiet ro7-target; then
+        journalctl -u ro7-target -b --no-pager >&2
+        exit 1
+    fi
+    sleep 1
+done"
+        ),
+    );
+    let point: Vec<u32> = target
+        .split_whitespace()
+        .skip(1)
+        .map(|part| part.parse().unwrap())
+        .collect();
+    let &[x, y] = point.as_slice() else {
+        panic!("expected the X11 target coordinates, got {target:?}");
+    };
+    assert!(x >= 120 && y >= 3 && x + 40 < width && y + 40 < height);
+
+    let input = Client::connect(display, Capabilities(Capabilities::INPUT)).unwrap();
+    let move_to = |x, y| {
+        input
+            .send(&Message::PointerAbs {
+                x,
+                y,
+                width,
+                height,
+            })
+            .unwrap();
+    };
+    let pixel = |pixels: &[u8], x, y| {
+        let offset = ((y * width + x) * 4) as usize;
+        <[u8; 3]>::try_from(&pixels[offset..offset + 3]).unwrap()
+    };
+    let blue = [255, 0, 0];
+    let green = [0, 255, 0];
+    let target_colour = |pixels: &[u8]| pixel(pixels, x + 40, y + 40);
+    let cursor_visible = |pixels: &[u8]| {
+        (y - 3..y + 16).any(|row| (x - 3..x + 16).any(|col| pixel(pixels, col, row) != blue))
+    };
+    let see = |description, matches: &dyn Fn(&[u8]) -> bool| {
+        let mut last = ([0; 3], [0; 3]);
+        for _ in 0..SCREENS {
+            let (w, h, pixels) = frame(display);
+            assert_eq!((w, h), (width, height), "X11 display mode changed");
+            if matches(&pixels) {
+                return;
+            }
+            last = (target_colour(&pixels), pixel(&pixels, x, y));
+            // Let the USB report and X11 repaint reach the next capture.
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        panic!("RO7: screenshot did not show {description} (target and center BGR: {last:?})");
+    };
+
+    assert_ne!(
+        target_colour(&desktop),
+        blue,
+        "the target covers the desktop"
+    );
+    move_to(x - 120, y);
+    see("the blue target with the pointer outside it", &|pixels| {
+        target_colour(pixels) == blue && !cursor_visible(pixels)
+    });
+    move_to(x, y);
+    see("the pointer over the blue target", &|pixels| {
+        target_colour(pixels) == blue && cursor_visible(pixels)
+    });
+    input.send(&Message::Buttons { mask: 1 }).unwrap();
+    see("the target turning green after the click", &|pixels| {
+        target_colour(pixels) == green
+    });
+    input.send(&Message::Buttons { mask: 0 }).unwrap();
+    ok(agent, "systemctl stop ro7-target ro7-desktop");
+    eprintln!("RO7 5: {width}x{height} framebuffer shows USB pointer motion and a click");
+}
+
 /// The machine of one test, its paths and its logs.
 struct Run {
     child: Machine,
@@ -841,6 +950,32 @@ fn acceptance(which: &Image, board: &Board) {
         "RO3: probe errors of T1 devices:\n{}",
         errors.join("\n")
     );
+    if board.name == PI3B.name && which.name == LITE.name {
+        let domains = "Broadcom BCM2835 power domains driver";
+        assert!(
+            dmesg.contains(domains),
+            "BCM2837 power domains did not register"
+        );
+        let deferred: Vec<_> = dmesg
+            .lines()
+            .filter(|line| line.contains("deferred probe pending"))
+            .filter(|line| {
+                ["led-act", "virtgpio", "power domain", "3f980000.usb"]
+                    .iter()
+                    .any(|device| line.contains(device))
+            })
+            .collect();
+        assert!(deferred.is_empty(), "deferred BCM2837 probes: {deferred:?}");
+        let led = ok(
+            &mut agent,
+            "test -r /sys/class/leds/ACT/brightness && ls /sys/class/leds",
+        );
+        assert!(
+            led.lines().any(|line| line == "ACT"),
+            "activity LED missing: {led}"
+        );
+        eprintln!("RO3 {tag}: {domains}; leds-gpio registered ACT");
+    }
     eprintln!(
         "RO3 {tag}: each T1 device bound ({} lines), no probe error",
         PROBED.len()
@@ -904,11 +1039,7 @@ fn acceptance(which: &Image, board: &Board) {
             text.as_deref().unwrap_or("(no tesseract)")
         );
     } else {
-        let (width, height, pixels) = frame(&display);
-        eprintln!(
-            "RO7 3 {tag}: no keys at tty1 on this image (the display manager's); the framebuffer, {width}x{height}, reads:\n{}",
-            recognize(width, height, &pixels).unwrap_or_else(|| "(no tesseract)".into())
-        );
+        check_desktop(&mut agent, &display);
     }
 
     // RO7 8: an online snapshot while a copy runs.

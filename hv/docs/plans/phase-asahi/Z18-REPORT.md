@@ -12,6 +12,25 @@ the design. Every number is *measured* on helios on 2026-12-01 at the
 commits of the branch `card-1468` that each section names, unless it says
 otherwise.
 
+## COM1 backpressure (#1586)
+
+Commit `625eafd1b` kept the P4 `readmem` response intact by letting a
+blocked COM1 socket hold bytes in the guest UART's transmit FIFO. A client
+that stopped reading could then keep the guest waiting on TXBE.
+
+COM1 now drains a 64 KiB host backlog per connection in order, including
+on machine polls after the guest stops writing. This covers the complete
+4096-byte P4 response even if the client pauses reads for the entire burst.
+If the backlog would exceed the limit, COM1 disconnects that client and
+logs the number of unsent bytes discarded. A reconnect starts with an
+empty backlog. The limit measures bytes and uses no timeout.
+
+The serial log receives every byte independently of the socket, subject to
+its existing file retention cap. This follows the console policy of
+`virt::Tee` while giving COM1 a queue to absorb socket backpressure.
+COM2 keeps UART backpressure as in #1519 because it carries the guest
+agent protocol and has no independent log sink.
+
 ## What the card built
 
 Each part has its mark (S1): E with the guest that exercises it, or D for

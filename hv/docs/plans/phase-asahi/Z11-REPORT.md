@@ -237,8 +237,21 @@ helios.
 - ANS2 without linear queues (the T8015's ring submission) is not built.
 - Apple's vendor commands (admin opcode 0xd8), whose buffers the SART
   allows: no open guest sends one.
-- The pmgr reset of `ps_ans2` does not reset the coprocessor; a stop of
-  its CPU does.
+- Resolved in #1584. The Asahi NVMe driver asserts reset while it
+  reinitializes RTKit, then releases reset before starting the CPU. The
+  T8103 PMGR asserts it with bit 31 of `ps_ans2` at offset `0x3f0`.
+  That assertion now synchronously resets the ANS2 and its SART. The
+  Apple machine device test arms NVMe admin queues and leaves a mailbox
+  reply pending, then checks that a PMGR reset clears the queues, mailbox
+  and SART and that the ASC can send a fresh RTKit hello. This test
+  (`the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections`)
+  exited 0 on helios (1 passed).
+  On helios at `eef3dc0ad`, the release `s1_apple` test
+  `linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_and_a_snapshot`
+  exited 0 (1 passed). The pinned Z11 guest mounted ext4 from
+  `nvme0n1p1` on both boots, preserved its checksum and resumed writes
+  after restoring the snapshot. The test drains the console socket so
+  the UART can continue delivering output to the serial log.
 
 ## Sources read
 
@@ -256,3 +269,152 @@ helios.
 - W2, m1n1 v1.9.9 (MIT): `src/nvme.c`, `src/main.c`, `src/kboot.c`
   (that it touches the ANS2 only from its proxy and disables no NVMe node).
 - No Apple file, no Apple device tree, no macOS boot chain (D1, D2, O32).
+
+## Guest call traces (#1588)
+
+The first Z11 run of #1584 at `4c11f6ce75` reported two `Call trace`
+headers while CI was running. Z11's assertion already rejected those
+headers, but its failure output listed only the matching lines. The
+available worklog and gate log do not carry the corresponding stacks.
+The supplied `next` at `fd44cdde5` did not yet include #1584, so the
+investigation also rebuilt the original merge and ran its Z11 test on
+helios. Four of six replays passed. The other two stopped earlier at
+the write loop's one-second progress sample after snapshot restore.
+None printed a call trace, so the original stacks could not be
+attributed to ANS2 reset or PMGR.
+
+Fedora Asahi's USB test captured a distinct warning and call trace on
+`7.3.4-401.asahi.fc44.aarch64+16k`. The test plugged in the LAN7800
+as soon as its network interface disappeared. The old xHCI host was
+still up, so enumeration began before the DWC3 driver's USB role
+change removed that host. A read of LAN7800's MII access register
+(`MII_ACC`, `0x120`) over USB returned `-ENODEV` during PHY probe.
+The old adapter's shutdown also received `-ENODEV` on reads of
+`MII_ACC`, `MAC_CR` (`0x100`), and `FCT_TX_CTL` (`0x0c4`).
+The failed probe in `lan78xx_phy_init` called
+`phylink_disconnect_phy` without RTNL, triggering its assertion in
+`drivers/net/phy/phylink.c:2362`. The acceptance test waits for the
+first DWC3's xHCI platform device to disappear before replugging.
+
+The overlapping Fedora runs also logged an xHCI Stop Endpoint timeout
+and command completion mismatches. After the host timed out a Stop
+Endpoint command, a LAN7800 `MII_ACC` read returned `-ETIMEDOUT`.
+`phy_check_link_status` passed that error to the generic PHY state
+machine, which emitted a warning at `drivers/net/phy/phy.c:1352`.
+The guest log identifies the timed-out command and the failed USB
+register read. It gives no cause for the missed completion.
+
+The watchdog also reported soft lockups in `apple_nvme_queue_rq`
+and in an expedited RCU grace period waiting in
+`__smp_call_function_single`. The NVMe submission path writes the
+ANS2 I/O doorbell at offset `0x24910` with local interrupts disabled.
+The model serviced that write synchronously, including backing
+disk I/O. During an isolated rerun, host thread samples placed
+vCPU 3 in Btrfs log commit waits for 27.4 consecutive seconds while
+other vCPUs waited on futexes. Fedora printed a soft lockup on CPU 3
+in the NVMe path. The RCU stack shows a cross-CPU call wait with no
+device access in the captured frames.
+
+The ANS2 posts submission doorbells and TCB invalidations to a worker.
+Completion doorbells update the queue head and recompute the interrupt
+line immediately. The worker resumes submissions that were waiting for
+room in a completion queue. A device test blocks backing I/O, acknowledges
+both completion queues and checks the line drops before I/O resumes.
+Reading the fixed-zero TCB status does not wait for a disk operation.
+Other register accesses and snapshot capture drain the posted writes,
+and a coprocessor reset invalidates any writes still queued for the
+old controller state. A device test holds the backing disk lock while
+posting a read and checking TCB status, then verifies completion and
+the DMA data after releasing the disk.
+
+Fedora's `dracut-pre-udev` also prints a userspace warning that vendor
+firmware is missing from the EFI partition. The fixture deliberately
+omits Apple firmware. This message has no kernel stack or register
+access.
+
+The shared serial check runs after VM exit in the Z tests and in the
+Fedora Asahi acceptance test. It rejects Linux's `Call trace:` header,
+including timestamped and colorized serial output, and prints the
+complete guest transcript on failure. The allow list is empty.
+
+On helios at `3522998c2`, the Fedora acceptance suite passed all four
+tests, including USB replug, snapshot restore, reboot and power-off.
+Host samples caught Btrfs log commit waits on the ANS2 worker only.
+The Z suite passed all 21 tests with every guest input, including Z7
+and Z9. The 22 serial transcripts had no `Call trace`, `WARNING:`,
+`BUG:` or `Oops` markers. The blocked-disk device test passed.
+
+#1584 has since merged as `bd9249e2e5`. With that merge and the
+completion acknowledgement fix in the branch, the focused Z11 U-Boot
+test passed. The Linux test completed snapshot restore and reboot but
+logged one NVMe completion-polled timeout while the merge gate was
+running concurrently. The same Linux test passed in isolation. The
+cause of that timeout remains open. The two original headers remain
+unattributed because their stacks are missing from the retained logs
+and the replays did not reproduce them.
+
+## Restore progress and NVMe timeout under load (#1593)
+
+The restore check samples a cumulative byte count that the guest updates
+after each successful, flushed 256 KiB write. It waits for the count to
+increase and fails if the writer exits before it observes an increase.
+The former one-second sample could fail while a write was still in flight.
+
+On helios, with four CPU burners and two concurrent file writers calling
+`fsync`, consecutive samples over an 8.88-second interval placed the
+ANS2 worker in Btrfs's `wait_log_commit`. Linux 6.18.36 reads CSTS in
+`apple_nvme_timeout` before it polls the completion queue. In this model
+the register read drains posted writes, so a completion that arrives
+while the timeout handler waits on the worker can produce the same
+message as a missed interrupt.
+
+Eight loaded Linux runs with the revised restore check and the old
+flush path passed at `ee1835891`. Their elapsed times ranged from 20.39
+to 157.51 seconds. None of them reproduced the timeout.
+
+**The completion is late, not lost.** A diagnostic build held one fsync
+of the ANS2 worker for 35 seconds through an `LD_PRELOAD` shim
+(`b1593/delay-sync.so` on helios). The run logged exactly the message
+of the original failure, `I/O 30(aq:0) timeout: completion polled`.
+`aq:0` is the I/O queue, whose timeout in Linux is `NVME_IO_TIMEOUT`,
+30 seconds. The handler's CSTS read waited for the worker, the worker
+posted the completion and raised INTx when the fsync returned, and the
+handler's poll then found the entry. No completion or interrupt was
+dropped. The source of the delay is the host: an NVMe Flush ends in
+host fsyncs, and on a loaded Btrfs a single fsync waited 8.88 seconds in
+`wait_log_commit`. The fix is to issue fewer host syncs per Flush.
+
+**Fewer syncs per Flush, with the same durability.** Before, a qcow2
+Flush synced the image file up to three times: after the refcounts,
+after the mappings, and once more in `flush`. Now:
+
+- qcow2, with or without a backing file: `flush_metadata` always syncs
+  after the refblocks and the refcount table are written. That sync
+  covers every guest data write before the Flush, the dirty marker, and
+  the refcounts. It then writes the L1, the dirty L2s and the header,
+  and syncs again when it wrote any of them. Nothing is written after
+  the last sync, so a Flush completes only after every write before it
+  is durable. The third sync in `flush` covered nothing new and is gone.
+  A backing file is opened read-only and is never written.
+- raw: unchanged, `flush` calls `sync_all`.
+
+`qcow2::tests::flush_returns_only_after_every_write_is_synced` counts
+writes to the image file since its last sync and asserts the count is
+zero after each Flush: after a write that maps a new cluster, after an
+overwrite that changes no mapping (only the first sync covers it), after
+a Flush with nothing written, and the same three over a backing file.
+With the first sync removed, the test fails on the overwrite. A device
+test,
+`flush_posts_its_completion_and_interrupt_after_backing_io_returns`,
+holds a backing flush and observes an empty completion slot and low
+INTx, then releases it and observes the completion, the asserted INTx,
+and the line lowered when the entry is acknowledged.
+
+**Twenty loaded runs pass.** On helios at `d647e7457`, the Z11 Linux
+test (`cargo test --release -p vmlab-hv-tests --test s1_apple --
+linux_mounts_its_root_from_the_nvme`) ran 20 times in a row beside four
+CPU burners and two writers of 64 MiB files with `conv=fsync` on the
+same Btrfs, with the host load average between 20 and 41. 20 of 20
+passed, each in 25.14 to 127.36 seconds. No log has an NVMe timeout or
+a `Call trace`, and every run printed `the loop runs on` after the
+restore. The script and the logs are in `b1593/trials` on helios.

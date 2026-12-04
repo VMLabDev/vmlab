@@ -524,6 +524,22 @@ impl VmShared {
         self.virt.get().is_some_and(|virt| virt.raspi.is_some())
     }
 
+    /// Unplug or plug back the USB network adapter of an Apple machine's
+    /// type C port (card #1555), confirming an unplug with
+    /// `device_deleted`. `None` on another machine.
+    pub(crate) fn typec_plug(
+        &self,
+        id: &str,
+        plugged: bool,
+    ) -> Option<Result<(), (vmlab_hv_proto::control::ErrorCode, String)>> {
+        let apple = self.virt.get()?.apple.as_ref()?;
+        let result = apple.typec_plug(id, plugged);
+        if result.is_ok() && !plugged {
+            self.emit(Event::DeviceDeleted { id: id.to_owned() });
+        }
+        Some(result)
+    }
+
     /// Whether hot-plug commands may run: the description asked for the
     /// `usbx` controller.
     pub(crate) fn usb_hotplug(&self) -> bool {
@@ -2220,6 +2236,16 @@ impl VmHandle {
         open: &dyn Fn() -> Result<Box<dyn UsbDevice>, String>,
     ) -> Result<u8, (vmlab_hv_proto::control::ErrorCode, String)> {
         self.0.attach_usb(id, hostbus, hostaddr, hostport, open)
+    }
+
+    /// `device_del` and `device_add` of the adapter of an Apple machine's
+    /// type C port (card #1555); `None` on another machine.
+    pub fn typec_plug(
+        &self,
+        id: &str,
+        plugged: bool,
+    ) -> Option<Result<(), (vmlab_hv_proto::control::ErrorCode, String)>> {
+        self.0.typec_plug(id, plugged)
     }
 
     /// `device_del`: detach the device with qdev id `id` back to the host.

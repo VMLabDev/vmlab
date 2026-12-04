@@ -964,6 +964,7 @@ fn random_block_with(random: &mut Random, count: usize, memory: Memory) -> Block
                     direct,
                     condition: None,
                     registers,
+                    fence: false,
                 });
             }
             1 => {
@@ -1299,6 +1300,7 @@ fn lazy_conditions_run_their_forms_inline_and_call_for_other_kinds() {
                     direct: None,
                     condition: Some(lazy),
                     registers: None,
+                    fence: false,
                 }];
                 let block = Block {
                     generics: Vec::new(),
@@ -1365,6 +1367,7 @@ fn a_lazy_condition_for_another_code_is_a_call() {
             direct: None,
             condition: Some(lazy),
             registers: None,
+            fence: false,
         }],
         leaves: Vec::new(),
         inputs: vec![(word(1), 0), (word(2), 1), (word(3), 2)],
@@ -1856,6 +1859,30 @@ fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
     jit.fill(pc, 9, &entry);
     assert_eq!(jit.jump_target(pc, 9), Some(entry.address));
     assert_eq!(jit.jump_target(pc, 8), None);
+}
+
+#[test]
+fn a_page_drop_of_the_jump_cache_drops_that_page_in_every_space_and_no_other() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let mut block = Looping::new();
+    let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
+    // Two PCs of the page, one of each space; the page after it; and a
+    // page 16 KiB away, whose PCs share the places of the first page.
+    let (first, last) = (0x4000_0000u64, 0x4000_0ffeu64);
+    let (next, alias) = (0x4000_1000u64, 0x4000_4000u64);
+    jit.set_jump_space(1);
+    jit.fill(first, 9, &entry);
+    jit.fill(next, 9, &entry);
+    jit.set_jump_space(2);
+    jit.fill(last, 9, &entry);
+    jit.fill(alias + 8, 9, &entry);
+    jit.drop_jump_page(0x4000_0abc);
+    assert_eq!(jit.jump_target(last, 9), None);
+    assert_eq!(jit.jump_target(alias + 8, 9), Some(entry.address));
+    jit.set_jump_space(1);
+    assert_eq!(jit.jump_target(first, 9), None);
+    assert_eq!(jit.jump_target(next, 9), Some(entry.address));
+    assert_eq!((jit.stats.page_drops, jit.stats.page_dropped), (1, 2));
 }
 
 #[test]
@@ -2483,6 +2510,7 @@ fn a_direct_call_runs_its_function_and_not_the_thunk() {
         direct: Some((direct as Thunk as usize as u64, 0)),
         condition: None,
         registers: None,
+        fence: false,
     };
     let block = Block {
         ops: vec![Op {
@@ -2512,6 +2540,59 @@ fn a_direct_call_runs_its_function_and_not_the_thunk() {
     assert_eq!((ran.thunk_calls, ran.direct_calls), (0, 1));
 }
 
+/// An effect with `Effect::fence` is an `mfence` inline (riscv64 3c H1b):
+/// no thunk call and no direct call, and the words live across it keep
+/// their values.
+#[test]
+fn a_fence_effect_is_inline_and_calls_nothing() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let fence = Effect {
+        // A function that the fence must not call.
+        direct: Some((direct as Thunk as usize as u64, 0)),
+        fence: true,
+        ..Effect::default()
+    };
+    let call = Op {
+        code: Code::Call,
+        aux: 0,
+        dst: 0,
+        a: 0,
+        b: 0,
+        imm: 0,
+    };
+    let block = Block {
+        ops: vec![
+            call,
+            Op {
+                code: Code::Add,
+                aux: 0,
+                dst: 3,
+                a: 1,
+                b: 2,
+                imm: u64::MAX,
+            },
+            call,
+        ],
+        generics: Vec::new(),
+        frame: vec![0; 4],
+        calls: vec![fence],
+        leaves: Vec::new(),
+        inputs: vec![(word(1), 1), (word(2), 2)],
+        outputs: vec![(0, word(3)), (3, word(1))],
+        memory: Memory::Thunk,
+        narrow: 0,
+    };
+    let slots = [0, 0x1234, 0x5678_9abc_def0, 7];
+    let mut expected = slots;
+    interpret(&block, &mut expected, &mut []);
+    let mut got = slots;
+    let mut ram = vec![0u8; PAGES * 4096];
+    let ran = compiled_on(&mut jit, &block, &mut got, 10, &mut ram, None);
+    assert_eq!((ran.code, got), (DONE, expected));
+    assert_eq!(got[0], 0x1234 + 0x5678_9abc_def0);
+    assert_eq!((ran.thunk_calls, ran.direct_calls), (0, 0));
+}
+
 /// A helper call with `Effect::registers` takes six words in the argument
 /// registers and gives two in RAX and RDX, with no thunk and no direct
 /// call (3e DESIGN.md J13), while other words stay live in the registers
@@ -2534,6 +2615,7 @@ fn a_register_call_takes_its_words_in_registers() {
                 // A word that the effect does not write: the call does not fit.
                 results: if fits { vec![7, 8] } else { vec![7, 9] },
             }),
+            fence: false,
         };
         // Words 1 to 6 are read again after the call, from the registers
         // that the allocator gave them.

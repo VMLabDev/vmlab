@@ -89,6 +89,12 @@ if [[ -n "$common" && "$common" != "$ROOT"/* ]]; then
 fi
 
 env_args=(-e TERM="${TERM:-xterm}" -e VMLAB_BUILD_ENV=1 -e VMLAB_BUILD_IDS="$(id -u):$(id -g)" -e VMLAB_BUILD_OWNED="${#owned[@]}")
+apk_cache="$(bash "$ROOT/guest/build-asset.sh" --package-cache-dir)"
+mkdir -p -- "$apk_cache"
+apk_cache="$(realpath -- "$apk_cache")"
+[ -n "$apk_cache" ] && [ "$apk_cache" != / ] || exit 1
+mounts+=(-v "$apk_cache:/var/cache/vmlab-apk")
+env_args+=(-e VMLAB_APK_CACHE_DIR=/var/cache/vmlab-apk)
 [[ -z "${SOURCE_DATE_EPOCH:-}" ]] || env_args+=(-e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH")
 
 # Root for the chown alone; everything after setpriv runs as the host uid:gid.

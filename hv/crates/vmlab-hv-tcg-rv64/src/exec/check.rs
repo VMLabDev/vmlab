@@ -14,7 +14,7 @@
 //!
 //! Sources read: none. This file holds no instruction semantics.
 
-use super::{LoweredNext, Reservation, Translated, interpret};
+use super::{Reservation, Translated, interpret};
 use crate::mmu::Mmu;
 use crate::state::{SLOTS, State};
 use crate::trap::Trap;
@@ -224,13 +224,10 @@ pub(super) fn replay(
         &mut pending,
     );
     let lowered = &owner.exits[exit];
-    for (register, place) in &lowered.writes {
+    for (register, place) in owner.writes(lowered) {
         state.set_slot(usize::from(*register), place.read(&frame) as u64);
     }
-    state.pc = match &lowered.next {
-        LoweredNext::Pc(place) => place.read(&frame) as u64,
-        LoweredNext::Stop { pc, .. } => *pc,
-    };
+    state.pc = lowered.next_pc(&frame, state.pc);
     let mut found = Vec::new();
     if let Some(wrong) = memory.wrong {
         found.push(wrong);

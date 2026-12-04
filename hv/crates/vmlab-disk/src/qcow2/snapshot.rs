@@ -279,7 +279,7 @@ impl Qcow2Image {
         });
         self.rewrite_snapshot_table(&new_entries)?;
         self.flush_metadata()?;
-        self.file.sync_all()?;
+        self.sync_file()?;
         Ok(())
     }
 
@@ -470,7 +470,7 @@ impl Qcow2Image {
 
         self.rewrite_copied_bits(Some(&changed))?;
         self.flush_metadata()?;
-        self.file.sync_all()?;
+        self.sync_file()?;
         Ok(info)
     }
 
@@ -507,7 +507,7 @@ impl Qcow2Image {
         // exclusively owned by the active layer again.
         self.rewrite_copied_bits(Some(&changed))?;
         self.flush_metadata()?;
-        self.file.sync_all()?;
+        self.sync_file()?;
         Ok(())
     }
 

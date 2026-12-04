@@ -15,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 $build = [Environment]::OSVersion.Version.Build
 if (-not [Environment]::Is64BitOperatingSystem -or $build -lt 20348) {
     if ($Stage) {
+        Write-Output 'vmlab-ivshmem: skipped'
         Write-Output "The IVSHMEM driver needs x64 Windows 11 or Windows Server 2022 (build 20348 or later); this guest is build $build, so it is not staged."
         exit 0
     }

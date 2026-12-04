@@ -6,10 +6,11 @@
 //! channel's mode `console` (`console.rs`) is the user of this module.
 
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
@@ -21,7 +22,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
     PIPE_ACCESS_OUTBOUND,
@@ -42,6 +43,7 @@ use windows_sys::Win32::System::Threading::{
     TerminateProcess, WaitForSingleObject,
 };
 
+use crate::appwin::drops::PendingDrops;
 use crate::appwin::lines::{FromHelper, ToHelper};
 use crate::clipboard::{NO_DESKTOP_LOGON, helper::PIPE_SECURITY, token_failure};
 use crate::windows::port::wide;
@@ -49,6 +51,13 @@ use crate::windows::proc::Owned;
 
 /// How long a new helper may take to map the device and say `ready`.
 const READY: Duration = Duration::from_secs(20);
+/// How long a helper ended with `TerminateProcess` may take to go. One that
+/// takes longer is stuck in the kernel, most likely in a driver call.
+const ENDED: Duration = Duration::from_secs(5);
+/// The size past which `appwin.log` is moved to `appwin.log.1`.
+const LOG_LIMIT: u64 = 1 << 20;
+/// The name of the helper's log beside the agent's executable.
+pub const LOG_NAME: &str = "appwin.log";
 /// `JOB_OBJECT_QUERY`: all the helper needs of a session's job.
 const JOB_OBJECT_QUERY: u32 = 0x0004;
 
@@ -56,11 +65,54 @@ fn os_failure(stage: &str) -> String {
     format!("{stage}: {}", std::io::Error::last_os_error())
 }
 
+fn log_path() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join(LOG_NAME))
+}
+
+/// One line of the capture helper's log, `appwin.log` beside the agent's
+/// executable (`C:\ProgramData\vmlab`): every start and end of a helper,
+/// each step of its start and every line it says that is not a window's.
+/// The service has no stderr, so this file is where a helper that failed or
+/// hung is read back (`vmlab exec ... type`).
+fn log(text: &str) {
+    eprintln!("vmlab-agent: capture helper: {text}");
+    static ONE_WRITER: Mutex<()> = Mutex::new(());
+    let _one = ONE_WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(path) = log_path() else {
+        return;
+    };
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT) {
+        let _ = std::fs::rename(&path, path.with_extension("log.1"));
+    }
+    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) else {
+        return;
+    };
+    // SAFETY: fills a plain structure.
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetSystemTime(&mut t);
+        t
+    };
+    let _ = writeln!(
+        file,
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z {text}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+    );
+}
+
+/// Waits for an ended helper to go. `false` when it is still there after
+/// `ENDED`.
+fn gone(process: &Owned) -> bool {
+    // SAFETY: a live process handle of ours.
+    unsafe { WaitForSingleObject(process.0, ENDED.as_millis() as u32) == 0 }
+}
+
 /// The running helper.
 struct Running {
     process: Owned,
     pid: u32,
     session: u32,
+    token: Arc<Owned>,
     requests: File,
 }
 
@@ -71,15 +123,130 @@ impl Drop for Running {
     }
 }
 
+struct Session {
+    pid: u32,
+    events: mpsc::Sender<FromHelper>,
+    token: Arc<Owned>,
+    folder: Option<String>,
+    pending: PendingDrops,
+}
+
+impl Session {
+    fn reply(&self, msg: &FromHelper) {
+        let _ = self.events.send(msg.clone());
+    }
+
+    fn cancel_drops(&mut self, reason: &str) {
+        let folder = self.folder.take();
+        for msg in self.pending.cancel(reason, |paths| {
+            if let Some(folder) = &folder {
+                as_console_user(&self.token, || remove_staged_files(folder, &paths));
+            }
+        }) {
+            let _ = self.events.send(msg);
+        }
+        if let Some(folder) = folder {
+            as_console_user(&self.token, || super::helper::remove_drop_folder(&folder));
+        }
+    }
+}
+
+fn as_console_user(token: &Owned, clean: impl FnOnce()) {
+    // SAFETY: a live token from WTSQueryUserToken, retained across logoff.
+    if unsafe { ImpersonateLoggedOnUser(token.0) } == 0 {
+        log(&os_failure(
+            "impersonating the console user for drop cleanup",
+        ));
+        return;
+    }
+    clean();
+    // SAFETY: paired with the impersonation above, on the same thread.
+    if unsafe { RevertToSelf() } == 0 {
+        std::process::abort();
+    }
+}
+
+fn remove_staged_files(folder: &str, paths: &[String]) {
+    for path in paths {
+        let file = Path::new(path);
+        if !path.contains("..")
+            && file
+                .parent()
+                .is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(folder))
+            && let Err(e) = std::fs::remove_file(file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log(&format!("removing a staged drop file {path}: {e}"));
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     running: Option<Running>,
     /// Where each app session's lines go.
-    sessions: BTreeMap<u32, mpsc::Sender<FromHelper>>,
+    sessions: BTreeMap<u32, Session>,
     /// The session of each served window id, for `focused`.
     windows: BTreeMap<u64, u32>,
     /// The helper's `ready` line, for whoever waits on a start.
     ready: Option<mpsc::Sender<Result<FromHelper, String>>>,
+    /// The last step of its start the starting helper said it began.
+    step: String,
+}
+
+/// A helper that `TerminateProcess` did not end within `ENDED`, and the step
+/// it was in. The next start says so, as such a helper is stuck in the
+/// kernel and may hold the window device.
+struct Lingering {
+    process: Owned,
+    pid: u32,
+    step: String,
+}
+
+static LINGERING: Mutex<Option<Lingering>> = Mutex::new(None);
+
+/// Ends a helper that did not start, waits for it to go, and says how it
+/// went: the end of the error of its start.
+fn end_failed_start(process: Owned, pid: u32, step: String) -> String {
+    // SAFETY: our own child.
+    unsafe { TerminateProcess(process.0, 1) };
+    let ended = gone(&process);
+    let reached = match step.is_empty() {
+        true => "it said no step of its start".to_string(),
+        false => format!("its last step: {step}"),
+    };
+    let how = match ended {
+        true => format!("{reached}; it was ended"),
+        false => format!(
+            "{reached}; it did not end within {} s of TerminateProcess, so it is stuck in \
+             the kernel (a driver call), and a guest restart ends it",
+            ENDED.as_secs()
+        ),
+    };
+    log(&format!("PID {pid} did not start: {how}"));
+    if !ended {
+        *LINGERING.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Lingering { process, pid, step });
+    }
+    how
+}
+
+/// A note for the start of a new helper when one that was ended before is
+/// still there, `None` when there is none (any more).
+fn lingering() -> Option<String> {
+    let mut slot = LINGERING.lock().unwrap_or_else(|e| e.into_inner());
+    let old = slot.as_ref()?;
+    if gone(&old.process) {
+        log(&format!("PID {} ended at last", old.pid));
+        *slot = None;
+        return None;
+    }
+    let note = format!(
+        "the capture helper before it (PID {}) still runs after TerminateProcess, in the step: {}",
+        old.pid, old.step
+    );
+    log(&note);
+    Some(note)
 }
 
 static STATE: OnceLock<Arc<Mutex<Inner>>> = OnceLock::new();
@@ -103,55 +270,91 @@ impl Watch {
 
     /// Puts the window on top without the focus (B5, `raise`).
     pub fn raise(&self, id: u64) -> Result<(), String> {
-        send(&ToHelper::Raise { id })
+        self.send(&ToHelper::Raise { id })
     }
 
     /// Asks for the foreground; the helper answers `focused` with `seq`.
     pub fn focus(&self, id: u64, seq: u64) -> Result<(), String> {
-        send(&ToHelper::Focus { id, seq })
+        self.send(&ToHelper::Focus { id, seq })
     }
 
     /// Posts `WM_CLOSE` to the window.
     pub fn close(&self, id: u64) -> Result<(), String> {
-        send(&ToHelper::Close { id })
+        self.send(&ToHelper::Close { id })
     }
 
     /// Sizes the window to its host window (W9, `resize`).
     pub fn resize(&self, id: u64, width: u32, height: u32) -> Result<(), String> {
-        send(&ToHelper::Resize { id, width, height })
+        self.send(&ToHelper::Resize { id, width, height })
     }
 
     /// Drops files of the session's drop folder on the window (AC10); the
     /// helper answers `dropped`.
     pub fn drop_files(&self, id: u64, x: u32, y: u32, paths: Vec<String>) -> Result<(), String> {
-        send(&ToHelper::Drop { id, x, y, paths })
+        let mut inner = state().lock().unwrap();
+        let owns_window = inner.windows.get(&id) == Some(&self.session);
+        let session = inner
+            .sessions
+            .get_mut(&self.session)
+            .ok_or("the session is closed")?;
+        if !owns_window {
+            if let Some(folder) = &session.folder {
+                as_console_user(&session.token, || remove_staged_files(folder, &paths));
+            }
+            session.reply(&FromHelper::Dropped {
+                id,
+                ok: false,
+                detail: "no such window in the session".into(),
+            });
+            return Ok(());
+        }
+        let pid = session.pid;
+        session.pending.push(id, paths.clone());
+        // A broken pipe is handled by the reply reader, which cancels every
+        // outstanding drop before it reports the helper's exit.
+        let _ = inner.send(pid, &ToHelper::Drop { id, x, y, paths });
+        Ok(())
+    }
+
+    fn send(&self, request: &ToHelper) -> Result<(), String> {
+        let mut inner = state().lock().unwrap();
+        let pid = inner
+            .sessions
+            .get(&self.session)
+            .ok_or("the session is closed")?
+            .pid;
+        inner.send(pid, request)
     }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
         let mut inner = state().lock().unwrap();
-        inner.sessions.remove(&self.session);
         let session = self.session;
-        inner.windows.retain(|_, s| *s != session);
-        drop(inner);
-        let _ = send(&ToHelper::Unwatch { session });
+        if let Some(mut ended) = inner.sessions.remove(&session) {
+            ended.cancel_drops("the app session ended");
+            inner.windows.retain(|_, s| *s != session);
+            let _ = inner.send(ended.pid, &ToHelper::Unwatch { session });
+        }
     }
 }
 
-fn send(request: &ToHelper) -> Result<(), String> {
-    let mut inner = state().lock().unwrap();
-    let Some(running) = inner.running.as_mut() else {
-        return Err("the capture helper is not running".into());
-    };
-    if let Err(e) = running
-        .requests
-        .write_all(format!("{}\n", request.line()).as_bytes())
-    {
-        inner.running = None;
-        return Err(format!("the capture helper's pipe: {e}"));
+impl Inner {
+    fn send(&mut self, pid: u32, request: &ToHelper) -> Result<(), String> {
+        let running = self
+            .running
+            .as_mut()
+            .filter(|r| r.pid == pid)
+            .ok_or("the capture helper is not running")?;
+        running
+            .requests
+            .write_all(format!("{}\n", request.line()).as_bytes())
+            .map_err(|e| {
+                // SAFETY: our own child. Leave the reader to drain its replies.
+                unsafe { TerminateProcess(running.process.0, 1) };
+                format!("the capture helper's pipe: {e}")
+            })
     }
-    Ok(())
 }
 
 /// A job for one app session's programs, which ends them when it closes
@@ -280,7 +483,15 @@ pub fn launch_in_console(
 /// runs in the current console session. The helper's lines for the session
 /// arrive on `events`.
 pub fn watch(job: &Owned, events: mpsc::Sender<FromHelper>) -> Result<Watch, String> {
-    let helper_process = ensure_helper()?;
+    let (helper_process, pid) = ensure_helper()?;
+    let mut inner = state().lock().unwrap();
+    let token = inner
+        .running
+        .as_ref()
+        .filter(|r| r.pid == pid)
+        .ok_or("the capture helper ended before the session started")?
+        .token
+        .clone();
     let mut duplicate: HANDLE = std::ptr::null_mut();
     // SAFETY: two live process handles and a live job handle; the duplicate
     // lives in the helper, which closes it on `unwatch`.
@@ -301,12 +512,26 @@ pub fn watch(job: &Owned, events: mpsc::Sender<FromHelper>) -> Result<Watch, Str
         ));
     }
     let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-    state().lock().unwrap().sessions.insert(session, events);
-    let watch = Watch { session };
-    send(&ToHelper::Watch {
+    inner.sessions.insert(
         session,
-        job: duplicate as u64,
-    })?;
+        Session {
+            pid,
+            events,
+            token,
+            folder: None,
+            pending: PendingDrops::default(),
+        },
+    );
+    let result = inner.send(
+        pid,
+        &ToHelper::Watch {
+            session,
+            job: duplicate as u64,
+        },
+    );
+    drop(inner);
+    let watch = Watch { session };
+    result?;
     Ok(watch)
 }
 
@@ -317,7 +542,7 @@ pub fn watch(job: &Owned, events: mpsc::Sender<FromHelper>) -> Result<Watch, Str
 /// and two opened together after a guest restart would otherwise each start
 /// a helper, the second replacing the first and every watch on it. The
 /// second waits for the first's helper and uses it.
-fn ensure_helper() -> Result<Owned, String> {
+fn ensure_helper() -> Result<(Owned, u32), String> {
     static STARTING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = STARTING.lock().unwrap_or_else(|e| e.into_inner());
     let (session, token) = console_token()?;
@@ -327,12 +552,17 @@ fn ensure_helper() -> Result<Owned, String> {
             // SAFETY: our own child's handle.
             let alive = unsafe { WaitForSingleObject(running.process.0, 0) } != 0;
             if alive && running.session == session {
-                return duplicate_process(running.process.0);
+                return Ok((duplicate_process(running.process.0)?, running.pid));
             }
             inner.running = None;
+            inner.windows.clear();
         }
     }
-    start_helper(session, &token)
+    let before = lingering();
+    start_helper(session, token).map_err(|e| match before {
+        Some(note) => format!("{e} ({note})"),
+        None => e,
+    })
 }
 
 fn duplicate_process(process: HANDLE) -> Result<Owned, String> {
@@ -414,7 +644,7 @@ fn connect(pipe: &File, expected: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
+fn start_helper(session: u32, token: Owned) -> Result<(Owned, u32), String> {
     let n = NEXT_HELPER.fetch_add(1, Ordering::Relaxed);
     let base = format!(r"\\.\pipe\vmlab-agent-appwin-{}-{n}", std::process::id());
     let request_path = format!("{base}-requests");
@@ -430,7 +660,7 @@ fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
         request_path.clone(),
     ]);
     let (process, pid) = start_as_console_user(
-        token,
+        &token,
         Some(&application),
         &command_line,
         CREATE_NO_WINDOW,
@@ -438,6 +668,8 @@ fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
         None,
     )
     .map_err(|e| format!("capture helper in console session {session}: {e}"))?;
+    log(&format!("PID {pid} started in console session {session}"));
+    state().lock().unwrap().step.clear();
     let (connected_tx, connected_rx) = mpsc::channel();
     thread::spawn(move || {
         let result = connect(&requests, pid)
@@ -448,13 +680,11 @@ fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
     let (requests, replies) = match connected_rx.recv_timeout(READY) {
         Ok(Ok(pipes)) => pipes,
         Ok(Err(e)) => {
-            // SAFETY: our own child.
-            unsafe { TerminateProcess(process.0, 1) };
-            return Err(e);
+            let how = end_failed_start(process, pid, String::new());
+            return Err(format!("{e}: {how}"));
         }
         Err(_) => {
-            // SAFETY: our own child.
-            unsafe { TerminateProcess(process.0, 1) };
+            let how = end_failed_start(process, pid, String::new());
             // End the waiting connect: open both pipes as a client, which the
             // PID check then refuses.
             for path in [&request_path, &reply_path] {
@@ -475,7 +705,7 @@ fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
                 }
             }
             return Err(format!(
-                "the capture helper (PID {pid}) did not connect within {} s",
+                "the capture helper (PID {pid}) did not connect within {} s: {how}",
                 READY.as_secs()
             ));
         }
@@ -489,35 +719,42 @@ fn start_helper(session: u32, token: &Owned) -> Result<Owned, String> {
             process,
             pid,
             session,
+            token: Arc::new(token),
             requests,
         });
     }
     thread::spawn(move || read_lines(replies, pid));
     match ready_rx.recv_timeout(READY) {
-        Ok(Ok(_)) => Ok(handle),
+        Ok(Ok(_)) => Ok((handle, pid)),
         Ok(Err(e)) => Err(format!("capture helper: {e}")),
         Err(_) => {
-            stop_helper(pid);
+            let step = stop_helper(pid);
+            let how = end_failed_start(handle, pid, step);
             Err(format!(
-                "the capture helper (PID {pid}) did not map the window device within {} s",
+                "the capture helper (PID {pid}) did not say ready within {} s: {how}",
                 READY.as_secs()
             ))
         }
     }
 }
 
-fn stop_helper(pid: u32) {
+/// Forgets the helper `pid` when it is the running one, and gives the last
+/// step of its start it said.
+fn stop_helper(pid: u32) -> String {
     let mut inner = state().lock().unwrap();
+    inner.ready = None;
     if inner.running.as_ref().is_some_and(|r| r.pid == pid) {
+        // Dropping it calls TerminateProcess; the caller waits for the end.
         inner.running = None;
     }
+    std::mem::take(&mut inner.step)
 }
 
 /// The helper's lines, routed to their session.
 fn read_lines(replies: File, pid: u32) {
     let mut reader = BufReader::new(replies);
     let mut line = String::new();
-    loop {
+    'read: loop {
         line.clear();
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => break,
@@ -527,62 +764,101 @@ fn read_lines(replies: File, pid: u32) {
             continue;
         };
         let mut inner = state().lock().unwrap();
+        // Drain any replies already written by a helper that was replaced.
+        // Window ids can be reused by the next helper.
+        if let FromHelper::Dropped { id, .. } = msg {
+            for session in inner.sessions.values_mut().filter(|s| s.pid == pid) {
+                if session.pending.answered(id) {
+                    session.reply(&msg);
+                    continue 'read;
+                }
+            }
+            log(&format!(
+                "PID {pid} answered a drop on window {id} without a matching pending drop"
+            ));
+            continue;
+        }
+        if inner.running.as_ref().is_none_or(|r| r.pid != pid) {
+            continue;
+        }
         match &msg {
-            FromHelper::Ready { .. } => {
+            FromHelper::Ready {
+                slots,
+                adapter,
+                build,
+            } => {
+                log(&format!(
+                    "PID {pid} ready: {slots} slots, adapter {adapter}, Windows build {build}"
+                ));
                 if let Some(ready) = inner.ready.take() {
                     let _ = ready.send(Ok(msg.clone()));
                 }
             }
+            FromHelper::Step(step) => {
+                log(&format!("PID {pid} step: {step}"));
+                inner.step = step.clone();
+            }
             FromHelper::Failed(why) => {
-                eprintln!("vmlab-agent: capture helper: {why}");
+                log(&format!("PID {pid} failed: {why}"));
                 if let Some(ready) = inner.ready.take() {
                     let _ = ready.send(Err(why.clone()));
                 }
-                for sender in inner.sessions.values() {
-                    let _ = sender.send(msg.clone());
+                for session in inner.sessions.values_mut().filter(|s| s.pid == pid) {
+                    session.cancel_drops(why);
+                    session.reply(&msg);
                 }
             }
             FromHelper::Log(text) => {
-                eprintln!("vmlab-agent: capture helper: {text}");
-                for sender in inner.sessions.values() {
-                    let _ = sender.send(msg.clone());
+                log(&format!("PID {pid}: {text}"));
+                for session in inner.sessions.values().filter(|s| s.pid == pid) {
+                    session.reply(&msg);
                 }
             }
-            FromHelper::Focused { id, .. } | FromHelper::Dropped { id, .. } => {
-                if let Some(sender) = inner.windows.get(id).and_then(|s| inner.sessions.get(s)) {
-                    let _ = sender.send(msg.clone());
+            FromHelper::Focused { id, .. } => {
+                if let Some(session) = inner.windows.get(id).and_then(|s| inner.sessions.get(s)) {
+                    session.reply(&msg);
                 }
             }
             _ => {
-                let session = msg.session().expect("a line of a session");
+                let id = msg.session().expect("a line of a session");
+                if !inner.sessions.contains_key(&id) {
+                    continue;
+                }
                 match &msg {
                     FromHelper::Opened(o) => {
-                        inner.windows.insert(o.id, session);
+                        inner.windows.insert(o.id, id);
                     }
                     FromHelper::Closed { id, .. } => {
                         inner.windows.remove(id);
                     }
                     _ => {}
                 }
-                if let Some(sender) = inner.sessions.get(&session) {
-                    let _ = sender.send(msg.clone());
+                if let Some(session) = inner.sessions.get_mut(&id) {
+                    if let FromHelper::DropFolder { path, .. } = &msg {
+                        session.folder = Some(path.clone());
+                    }
+                    session.reply(&msg);
                 }
             }
         }
     }
     // The helper ended: every session hears it once.
+    log(&format!("PID {pid}: its pipe closed"));
     let mut inner = state().lock().unwrap();
+    let reason = format!("the capture helper (PID {pid}) ended (the user may have logged off)");
     if inner.running.as_ref().is_some_and(|r| r.pid == pid) {
         inner.running = None;
-        let gone = FromHelper::Failed(format!(
-            "the capture helper (PID {pid}) ended (the user may have logged off)"
-        ));
         if let Some(ready) = inner.ready.take() {
             let _ = ready.send(Err("the capture helper ended before it was ready".into()));
         }
-        for sender in inner.sessions.values() {
-            let _ = sender.send(gone.clone());
-        }
         inner.windows.clear();
     }
+    inner.sessions.retain(|_, session| {
+        if session.pid != pid {
+            return true;
+        }
+        session.cancel_drops(&reason);
+        session.reply(&FromHelper::Failed(reason.clone()));
+        false
+    });
 }

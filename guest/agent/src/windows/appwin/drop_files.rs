@@ -19,10 +19,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::POINT;
-use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GUITHREADINFO, GetCursorPos, GetGUIThreadInfo, PostMessageW, PostThreadMessageW, SetCursorPos,
+    WM_MOUSEMOVE,
+};
 use winrt::core::GUID;
 
 use super::late;
+use crate::appwin::drops::{drop_folder, mouse_lparam};
 
 /// An HRESULT at the ABI: the vtable entries below return it as it is.
 type Hresult = i32;
@@ -46,8 +52,8 @@ const IID_IDATAOBJECT: GUID = GUID::from_u128(0x0000010e_0000_0000_c000_00000000
 const SETTLE: Duration = Duration::from_millis(150);
 /// The drag is given up after this long with no drop.
 const GIVE_UP: Duration = Duration::from_secs(5);
-/// How often the cursor is nudged while the drag runs, so that OLE's modal
-/// loop gets mouse messages and asks the source again.
+/// How often the cursor is nudged and a mouse move posted while the drag
+/// runs, so that OLE's modal loop asks the source again ([`post_move`]).
 const NUDGE: Duration = Duration::from_millis(20);
 
 /// The answer of a drop: whether the window took the files, and how.
@@ -77,6 +83,8 @@ fn drag_initialized(point: (i32, i32), paths: &[String]) -> Result<Outcome, Stri
         y: point.1,
     });
     // The nudge keeps OLE's loop turning; it stops when the drag returns.
+    // SAFETY: plain call.
+    let drag_thread = unsafe { GetCurrentThreadId() };
     let running = Arc::new(AtomicBool::new(true));
     let nudge = {
         let running = Arc::clone(&running);
@@ -86,6 +94,7 @@ fn drag_initialized(point: (i32, i32), paths: &[String]) -> Result<Outcome, Stri
                 odd = !odd;
                 // SAFETY: plain call; it fails off the input desktop.
                 unsafe { SetCursorPos(point.0 + i32::from(odd), point.1) };
+                post_move(drag_thread);
                 thread::sleep(NUDGE);
             }
         })
@@ -130,19 +139,45 @@ fn drag_initialized(point: (i32, i32), paths: &[String]) -> Result<Outcome, Stri
     })
 }
 
-/// A shell data object of absolute item ids (`CF_HDROP` and the shell's own
-/// formats), released on drop.
+/// Posts a mouse move to the drag's capture window, or to the drag thread
+/// before it has one. OLE's loop asks the source only when it gets a mouse or
+/// key message, and with no button down the system gives the hidden capture
+/// window of a thread that is not in the foreground no mouse input while the
+/// cursor is over the target's window: a moved cursor alone left
+/// `DoDragDrop` waiting for ever (C13 of the checklist).
+fn post_move(thread: u32) {
+    // SAFETY: plain calls on a zeroed, sized struct and a point of ours.
+    unsafe {
+        let mut info: GUITHREADINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        let mut at = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut at);
+        if GetGUIThreadInfo(thread, &mut info) != 0 && !info.hwndCapture.is_null() {
+            ScreenToClient(info.hwndCapture, &mut at);
+            PostMessageW(info.hwndCapture, WM_MOUSEMOVE, 0, mouse_lparam(at.x, at.y));
+        } else {
+            PostThreadMessageW(thread, WM_MOUSEMOVE, 0, mouse_lparam(at.x, at.y));
+        }
+    }
+}
+
+/// A shell data object of files in one folder (`CF_HDROP` and the shell's
+/// own formats), released on drop.
 struct DataObject(*mut c_void);
 
 impl DataObject {
     fn of(paths: &[String]) -> Result<Self, String> {
-        let mut ids = Vec::with_capacity(paths.len());
+        let folder = drop_folder(paths)?;
+        let mut ids = Vec::with_capacity(paths.len() + 1);
         let made = (|| {
+            ids.push(late::il_create_from_path(&folder)?);
+            let mut children = Vec::with_capacity(paths.len());
             for path in paths {
-                ids.push(late::il_create_from_path(path)?);
+                let id = late::il_create_from_path(path)?;
+                ids.push(id);
+                children.push(late::il_find_last_id(id)?);
             }
-            // No folder: each id is absolute, relative to the desktop.
-            late::sh_create_data_object(&ids, &IID_IDATAOBJECT)
+            late::sh_create_data_object(ids[0], &children, &IID_IDATAOBJECT)
         })();
         for id in ids {
             late::il_free(id);

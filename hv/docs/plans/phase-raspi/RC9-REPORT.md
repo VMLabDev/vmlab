@@ -138,11 +138,14 @@ checks, for each image on each board:
 | 9. The agent answers, `vmlab exec` runs | The agent's handshake and every exec above, over the same wire as `vmlab exec` (RC8's e2e run is `vmlab exec` itself on the Pi 4B) | Holds on all three | Holds on all three | Holds on all three |
 | 10. Four cores online | `nproc` is 4 | Holds on all three | Holds on all three | Holds on all three |
 
-What RO7 asks of a person and the test does not do:
+Card #1563 adds the APT part of item 4 to `vm.raspi`. The e2e scenario
+waits for the agent on Raspberry Pi OS Lite on the Pi 4B, then requires
+`apt update` to exit zero through the lab's NAT. It uses the image's
+configured repositories, omits optional translation indexes to fit the
+Lite image's disk, and fails on any fetch error.
 
-- **`apt update`** (item 4) needs a way out of the lab, which an S1 test has
-  not. RC8's e2e scenario has the lab's NAT; this card did not run
-  `apt update` through it.
+What RO7 asks of a person and the RC9 test does not do:
+
 - **The desktop** (items 3 and 5) does not come up. The framebuffer of
   every desktop run shows the text console of tty1 (grey, green and blue
   on black). The Raspberry Pi OS kernel has no `simpledrm` (RU1,
@@ -155,13 +158,13 @@ What RO7 asks of a person and the test does not do:
   (`dtoverlay=dwc2,dr_mode=host`), which the firmware stage applies (RC18),
   but group B2 does not model the DWC2 (RD2, tier T3): the kernel logs
   `dwc2 fe980000.usb: Bad value for GSNPSID: 0x00000000`. Raspberry Pi OS
-  on the CM4 uses the SoC's xHCI (`otg_mode=1`) and has keys.
+  on the CM4 uses the SoC's xHCI (`otg_mode=1`) and has keys. Card #1562
+  gave group B2 its DWC2 (the last section).
 - **A power-off that did not end, once.** In one of five runs of Ubuntu on
   the CM4 (commit `e9b51e10`), the agent acknowledged the power-off and the
   machine was still running 8 minutes later, with nothing more on the
   serial console. The four other runs ended 15 to 19 s after the request.
-  The test now turns the kernel's and systemd's messages to the console
-  before it asks for the power-off, so that a repeat says where it stops.
+  Card #1561 found where it stops and fixed it (the section on it below).
 
 ### RO3 without the QEMU side, and against the real Pi 4B
 
@@ -242,9 +245,143 @@ Pi OS Lite on the Pi 4B) against the real board's:
 | RO7 per board | The table above: items 1, 2, 6, 7, 8, 9, 10 hold on every image and board; item 4 holds without `apt update`; items 3 and 5 hold on Lite everywhere and on Ubuntu on the 4B and the 400, and not on the desktop or on Ubuntu on the CM4. |
 | `just ci::check` | See the card's result. |
 
-## Left for later cards
+## The power-off of Ubuntu on the CM4 that did not end (card #1561)
 
-The desktop on the firmware framebuffer (an X11 session on `fbdev`, or the
-KMS phase of RQ3). The DWC2 on group B2 for Ubuntu on the CM4. The one
-power-off of Ubuntu on the CM4 that did not end. `apt update` through a
-lab's NAT, as an e2e step.
+Measured on helios on 2026-12-03, release `vmlab-hv` and the
+`linux-aarch64` agent of the card's branch.
+
+- **Reproduced.** The RO4 test of Ubuntu Server on the CM4
+  (`ubuntu_server_reaches_agent_ready_on_the_cm4`), four at a time, four
+  rounds: 15 of 16 power-offs ended, 17 to 33 s after the request. One
+  (round 3) did not end: the guest went on running, at a few million
+  instructions a second per vCPU, until the run's limit killed it 17
+  minutes later.
+- **Where it stopped: in the guest, before the kernel's power-off.** The
+  serial log (systemd logging to the kernel's log, below) and the guest's
+  journal, read from the SD card's overlay with `debugfs`, show it.
+  logind took the power-off at 133.3 s. Ubuntu's
+  `unattended-upgrade-shutdown` (the main process of
+  `unattended-upgrades.service`, which has `TimeoutStopSec=1800`) had been
+  started at 117.9 s and was still starting. It reached
+  `GLib.unix_signal_add` at 135.3 s, systemd sent it SIGTERM about 0.3 s
+  later, and it never handled it: it logged nothing more, and of the units
+  that began to stop it alone never stopped. systemd waits 30 minutes for
+  it. The vmlab-hv log has no access to the power manager's watchdog after
+  the request, so the kernel never reached its power-off. The PSCI path
+  (the CM4 has none), the mailbox's power tags and the watchdog were not
+  involved, and no device blocked the kernel's shutdown.
+- **What does not reproduce it.** A power-off from a snapshot of the guest
+  at agent ready after the reboot, each in a new vmlab-hv: 30 of 30 ended.
+  The same after a restart of `unattended-upgrades.service` and a wait of
+  0 to 17 s in steps of 1 s (44 power-offs), and of 0 to 4.9 s in steps of
+  0.1 s (10): all ended. 150 restarts each followed by a plain stop after a
+  random wait of 0 to 6 s: every stop ended. The hang needs the slow boot,
+  where the helper takes 17 s to start, and the power-off within it. On
+  the emulator that window is wide; on a real board it is narrow.
+- **The fix is in the agent** (`guest/agent/src/unix/linux.rs`). Before it
+  asks systemd for a power-off, a reboot or a halt, the agent starts a
+  shutdown guard as a transient unit with no default dependencies, which
+  the shutdown therefore does not stop. From 60 s after the request it
+  looks at systemd's jobs every 15 s, and kills with SIGKILL the unit of a
+  stop job that is running in two looks in a row. The rest of the shutdown
+  then goes on as systemd plans it, with its unmounts. A unit that never
+  stops is killed at most 90 s after the request, within the 120 s that
+  the host's agent rung gives a guest with no ACPI power button (the
+  `raspios` and `ubuntu-raspi` profiles) before it cuts the power. A guard
+  that cannot start does not stop the shutdown.
+- **Its tests.** The agent's unit test
+  `the_shutdown_guard_kills_only_a_stop_job_that_stays_running` runs the
+  guard against a `systemctl` that plays back systemd's jobs: only the stop
+  jobs that run in two looks in a row are killed, and the guard ends when
+  systemd stops answering. RO7 7 of the three Ubuntu tests now starts a
+  unit that ignores SIGTERM with `TimeoutStopSec=1800`, which is the
+  failing path every time, before the power-off, and requires the
+  power-off to end. Before it asks for the power-off the test sets
+  systemd's log target to the kernel's log, not to `/dev/console`: Ubuntu's
+  last `console=` is `tty1`, so systemd's shutdown showed only on the
+  framebuffer.
+
+## Raspberry Pi Desktop on the firmware framebuffer (card #1572)
+
+On helios the pinned Raspberry Pi OS desktop image from RC13b booted on
+the Pi 3B. Xorg's fbdev driver opened `/dev/fb0` (BCM2708 FB) at
+1024×768 and ran the image's Raspberry Pi Desktop on X session. The
+test starts that session with `xinit` because the firmware framebuffer
+alone does not make the seat graphical to logind.
+
+`vmlab vm screenshot` captured the desktop and a blue target with the
+pointer over it after `vmlab vm mouse-move`. A `vmlab vm click` then turned
+the target green in the next capture. The desktop-image case of
+`s1_raspi_b1_acceptance` checks the same framebuffer and USB tablet path
+in `just ci::hv-gate`, including the visible cursor movement and the color
+change on a click. The KMS work remains in RQ3.
+
+## Card #1562: the DWC2 of group B2, and Ubuntu on the CM4 with USB
+
+Measured on helios on 2026-12-03.
+
+- **What the trees say.** Ubuntu Server's `current/bcm2711-rpi-cm4-io.dtb`
+  (read with `dtc` on helios) has the DWC2 as `usb@7e980000`:
+  `brcm,bcm2835-usb`, one register range `<0x7e980000 0x10000>`, SPI 73
+  level high (`<0x00 0x49 0x04>`), `dr_mode = "host"`, disabled until
+  `overlays/dwc2.dtbo` sets `status = "okay"`. That tree has no
+  `xhci@7e9c0000`. Ubuntu's `config.txt` has `dtoverlay=dwc2` under `[all]`
+  (OTG mode, so on the 4B and the 400 too) and `dtoverlay=dwc2,dr_mode=host`
+  under `[cm4]`. Raspberry Pi OS has no `dtoverlay=dwc2` for B2 and
+  `otg_mode=1` under `[cm4]`.
+- **The machine** (`vmlab-hv-vmm/src/raspi.rs`, `map::DWC2`). Every board
+  of B2 has the DWC2 model of RC12 at `0xfe98_0000` on SPI 73, with no MPHI.
+  Its DMA goes through the `/soc` alias, as the DMA engine's
+  (`map::BUS_RAM_MASK`). On the 4B and the 400 its root port, the USB-C
+  port, is empty. On the CM4 its root port has the IO board's USB2514 hub
+  with a keyboard on port 1 and a tablet on port 2. The CM4 has one USB 2.0
+  port, which `otg_mode` gives to the DWC2 or to the SoC's xHCI: the display's
+  keys and pointer go to the DWC2 when the tree that the firmware stage
+  loads turns the DWC2 on and leaves the xHCI off
+  (`cm4_port_on_dwc2`), else to the xHCI as before. A reset runs the stage
+  again and moves the port with the new tree. The DWC2 is reset with the
+  machine and kept by a snapshot (section `dwc2`). An online snapshot of a
+  B2 machine saved by an older vmlab-hv has no such section, so loading it
+  fails with `snapshot lacks section "dwc2"`, as for the ASB register files
+  that RC9 added to B2. Offline snapshots are not affected.
+- **Unit tests** (`raspi/tests.rs`).
+  `the_dwc2_of_the_pi_4b_answers_and_raises_spi_73` reads `GSNPSID` and the
+  empty powered port, then raises and lowers SPI 73.
+  `the_cm4s_usb_port_is_on_the_host_that_its_tree_turns_on` boots a CM4
+  through the stage: `dtoverlay=dwc2,dr_mode=host` puts the port on the DWC2
+  and its root port shows the hub, then `otg_mode=1` moves it to the xHCI
+  across a reset, and so does a `config.txt` with neither line.
+- **RO4 in `ci::hv-gate`** (`s1_raspi_acceptance.rs`, the same nine tests).
+  The exception for Ubuntu on the CM4 is gone: it types at tty1 like the
+  others. Where the image turns the DWC2 on (Ubuntu, `dwc2_on`), RO3 requires
+  the `dwc2` driver on `fe980000.usb` and its `DWC OTG Controller` line.
+  `fe980000.usb` is a T1 device, and `bad value` is a probe error (the
+  `GSNPSID` line). The two dummy-regulator lines are allowed, as on B3. On
+  Ubuntu on the CM4 the test also requires the keyboard bound on the DWC2's
+  bus.
+- **The runs** on `511c8cbb`, with the images of `hv/scripts/raspi-images.sh`
+  and two machines at a time beside other cards' builds:
+
+  | Image | Board | Serial login (s) | Agent ready (s) | Reboot back at the agent (s) | Power-off ended (s) | Result |
+  |---|---|---|---|---|---|---|
+  | Ubuntu Server | CM4 | 123.2 | 145.7 | 337.5 | 376.8 | pass |
+  | Ubuntu Server | Pi 4B | 123.7 | 148.0 | 333.1 | 370.7 | pass |
+  | Lite | CM4 | 181.8 | 205.5 | 357.4 | 364.8 | pass (the port on the xHCI: the keyboard on `fe9c0000.xhci`, no DWC2 line) |
+  | Ubuntu Server | Pi 400 | 229.4 | 272.1 | 533.7 | did not end | the power-off hang below |
+  | Ubuntu Server | Pi 400, run again alone | 92.7 | 139.0 | 284.9 | 305.7 | pass |
+
+  Ubuntu on the CM4, from its `dmesg`: `dwc2 fe980000.usb: DWC OTG
+  Controller`, `new USB bus registered, assigned bus number 1`, then
+  `QEMU QEMU USB Keyboard as /devices/platform/soc/fe980000.usb/usb1/1-1/1-1.1/...`
+  and the tablet on `1-1.2`. A name typed on the keyboard reached the getty
+  of tty1, which asked for the password (read off the framebuffer). On the
+  4B in OTG mode the driver says `Configuration mismatch. dr_mode forced to
+  host` and registers bus 3 with nothing on it. On both, `dwc2_check_params`
+  warns of `max_packet_count=511` and `max_transfer_size=65535`, as on B1
+  (RC13b) and B3 (RC17b).
+- **The power-off of Ubuntu on the Pi 400 that did not end.** Every step
+  passed to the reboot. After the power-off request the serial console
+  printed nothing more, and the vCPUs went on running for 15 minutes until
+  the run was stopped. Run again alone, the same test passed. This is the
+  hang of RO7 7 above, seen on the CM4 before the DWC2 existed, now on the
+  400. It stays left for later.

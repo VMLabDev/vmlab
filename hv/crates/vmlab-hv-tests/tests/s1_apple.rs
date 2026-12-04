@@ -60,7 +60,11 @@
 //! USB network adapter in the first type C port, Linux brings up the DWC3
 //! hosts behind their DARTs, gets a lease from the DHCP server of the test
 //! peer on the switch socket, and moves 100 MiB to the peer and 100 MiB
-//! back over TCP, each with the same SHA-256 on both ends.
+//! back over TCP, each with the same SHA-256 on both ends. Card #1555
+//! adds the hot-plug to it: the control socket unplugs the adapter and
+//! plugs it back, the port controller's interrupt reaches Linux through
+//! the pin controller, the adapter and the type C partner leave and come
+//! back, and the adapter gets a lease again.
 //!
 //! Card Z17 adds the proof of its row, skipped with a printed reason
 //! without its input (`just asahi-z17` builds it): with the boot
@@ -95,6 +99,9 @@ use std::time::{Duration, Instant};
 use vmlab_hv_proto::client::Client;
 use vmlab_hv_proto::control::{Command as Ctrl, Outcome};
 use vmlab_hv_tests::hv_binary;
+
+#[path = "asahi/serial.rs"]
+mod guest_serial;
 
 /// The process of the machine, killed when the test ends early.
 struct Machine(std::process::Child);
@@ -407,6 +414,7 @@ impl Running {
             "quit must exit 0: {status}\n{}",
             self.diagnostics()
         );
+        guest_serial::assert_no_call_traces(&self.serial());
     }
 }
 
@@ -436,6 +444,105 @@ fn the_boot_stage_hands_a_mach_o_its_boot_arguments_and_adt_and_the_serial_port_
     }
     assert_eq!(echoed, b"echo through the Samsung UART\n");
     machine.quit();
+}
+
+/// Wait for a byte on COM1, then send that many 4 KiB blocks followed by a
+/// newline. A watchdog reset reports failure if TXBE stays clear for 4096
+/// polls. The bound counts guest operations, independent of host speed.
+const COM1_BURST: [u32; 26] = [
+    0xd2a6_a401, // mov x1, #0x35200000
+    0xf2c0_0041, // movk x1, #0x2, lsl #32
+    0xb940_1024, // receive: ldr w4, [x1, #0x10]
+    0x3607_ffe4, // tbz w4, #0, receive
+    0xb940_2422, // ldr w2, [x1, #0x24]
+    0x5314_4c42, // lsl w2, w2, #12
+    0x1200_1443, // next: and w3, w2, #63
+    0x1100_8063, // add w3, w3, #32
+    0x5282_0005, // mov w5, #4096
+    0xb940_1024, // ready: ldr w4, [x1, #0x10]
+    0x3708_0084, // tbnz w4, #1, send
+    0x7100_04a5, // subs w5, w5, #1
+    0x54ff_ffa1, // b.ne ready
+    0x1400_0007, // b stalled
+    0xb900_2023, // send: str w3, [x1, #0x20]
+    0x7100_0442, // subs w2, w2, #1
+    0x54ff_fec1, // b.ne next
+    0x5280_0143, // mov w3, #10
+    0xb900_2023, // str w3, [x1, #0x20]
+    0x1400_0000, // b .
+    0xd2a7_a568, // stalled: mov x8, #0x3d2b0000
+    0xf2c0_0048, // movk x8, #0x2, lsl #32
+    0xb900_151f, // str wzr, [x8, #0x14]
+    0x5280_0084, // mov w4, #4
+    0xb900_1d04, // str w4, [x8, #0x1c]
+    0x1400_0000, // b .
+];
+
+fn com1_burst(blocks: u8, expect_disconnect: bool) {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-com1-")
+        .tempdir()
+        .unwrap();
+    let kernel = dir.path().join("stage.macho");
+    let code: Vec<u8> = COM1_BURST
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    std::fs::write(&kernel, macho_of(&code)).unwrap();
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start_with_model(dir.path(), &kernel, &console, 1, "apple-m1");
+    let mut client = UnixStream::connect(&console).unwrap();
+    client.write_all(&[blocks]).unwrap();
+
+    // Leave the client unread until the guest completes the entire burst.
+    let logged = loop {
+        let logged = std::fs::read(&machine.serial_log).unwrap();
+        if logged.ends_with(b"\n") {
+            break logged;
+        }
+        let hv = std::fs::read_to_string(&machine.hv_log).unwrap();
+        assert!(
+            !hv.contains("the watchdog bit"),
+            "the guest stalled at {} bytes\n{hv}",
+            logged.len()
+        );
+        assert!(machine.child.0.try_wait().unwrap().is_none(), "{hv}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let count = usize::from(blocks) * 4096;
+    let mut expected: Vec<u8> = (1..=count).rev().map(|n| 32 + (n % 64) as u8).collect();
+    expected.push(b'\n');
+    assert_eq!(logged.len(), expected.len());
+    assert!(logged == expected, "the serial log lost or reordered bytes");
+
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap();
+    if expect_disconnect {
+        let dropped = hv.lines().find_map(|line| {
+            let record: serde_json::Value = serde_json::from_str(line).ok()?;
+            let message = record.get("message")?.as_str()?;
+            let (_, count) = message.split_once("disconnecting slow client, dropping ")?;
+            count.strip_suffix(" bytes")?.parse::<usize>().ok()
+        });
+        assert!(
+            dropped.is_some_and(|count| (64 * 1024 + 1..=expected.len()).contains(&count)),
+            "{hv}"
+        );
+    } else {
+        let mut output = vec![0; expected.len()];
+        client.read_exact(&mut output).unwrap();
+        assert_eq!(output, expected);
+    }
+    machine.quit();
+}
+
+#[test]
+fn apple_com1_an_unread_client_cannot_stall_the_guest() {
+    com1_burst(32, true);
+}
+
+#[test]
+fn apple_com1_a_slow_client_gets_the_entire_4kib_burst() {
+    com1_burst(1, false);
 }
 
 /// The program of card Z5 (assembled with clang `--target=aarch64-linux-gnu`
@@ -539,7 +646,7 @@ fn apple_m1_starts_at_el2_restores_a_snapshot_and_resets_through_the_watchdog() 
         Some("apple-m1"),
     );
     machine.wait_for(BANNER);
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     // One byte, and the count that it brings back.
     fn send(machine: &mut Running, serial: &mut UnixStream, expected: &str) {
         let before = machine.serial();
@@ -805,6 +912,19 @@ fn m1n1_starts_gxf_at_boot_on_apple_m1_and_makes_guarded_calls_through_its_proxy
     machine.quit();
 }
 
+/// A client of the console that types into it while a thread reads and
+/// drops what the guest prints. The tests read the serial log, and draining
+/// the socket keeps the connection open for input even during large bursts.
+fn console_client(console: &Path) -> UnixStream {
+    let serial = UnixStream::connect(console).unwrap();
+    let mut drain = serial.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut bytes = [0u8; 4096];
+        while matches!(drain.read(&mut bytes), Ok(count) if count > 0) {}
+    });
+    serial
+}
+
 /// One command typed into the shell of the initramfs, and its output: the
 /// text between two markers that the shell prints and its echo of the
 /// command does not hold (`$((...))` is expanded only in the output).
@@ -890,7 +1010,7 @@ fn linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_co
             "{vcpus} vCPUs: {} instructions to the shell ({counts:?})",
             counts.iter().sum::<u64>()
         );
-        let mut serial = UnixStream::connect(&console).unwrap();
+        let mut serial = console_client(&console);
         let mut n = 0;
         let first = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
         let second = shell(
@@ -1025,7 +1145,7 @@ fn m1n1_names_both_core_types_and_linux_prints_the_feature_line_of_apple_m1() {
         "apple-m1: {} instructions to the shell ({counts:?})",
         counts.iter().sum::<u64>()
     );
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let cpuinfo = shell(&mut machine, &mut serial, &mut n, "cat /proc/cpuinfo");
     eprintln!("== /proc/cpuinfo ==\n{cpuinfo}");
@@ -1150,7 +1270,7 @@ fn linux_mounts_its_root_from_virtio_blk_and_gets_a_lease_on_virtio_net() {
         "no virtio-blk disk vda\n{}",
         machine.diagnostics()
     );
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let lease = shell(
         &mut machine,
@@ -1243,7 +1363,7 @@ fn linux_does_dma_through_the_test_dart_from_a_virtio_blk_device_behind_it() {
             machine.diagnostics()
         );
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let group = shell(
         &mut machine,
@@ -1362,7 +1482,7 @@ fn linux_with_16k_pages_reaches_the_shell_at_el2_on_8_vcpus_and_restores_a_snaps
         "apple-m1 at EL2: {} instructions to the shell ({counts:?})",
         counts.iter().sum::<u64>()
     );
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let page = shell(
         &mut machine,
@@ -1546,7 +1666,7 @@ fn linux_perf_counts_instructions_and_takes_the_overflow_fiq_of_the_apple_pmu() 
             machine.diagnostics()
         );
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let stat = |machine: &mut Running, serial: &mut UnixStream, n: &mut u32, loops: u32| {
         let output = shell(
@@ -1674,7 +1794,7 @@ fn linux_reports_a_device_on_each_type_c_port() {
             machine.diagnostics()
         );
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     // The partner comes from the driver's debounce work, half a second
     // after its probe: the shell waits for both, at most 100 rounds.
@@ -1782,7 +1902,7 @@ fn linux_kvm_runs_a_small_guest_under_stage_2_of_apple_m1() {
     for line in log.lines().filter(|line| line.contains("kvm [")) {
         eprintln!("{line}");
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     for round in 0..2 {
         let output = shell(&mut machine, &mut serial, &mut n, "/bin/kvm-guest 2>&1");
@@ -1836,7 +1956,7 @@ fn m1n1_starts_u_boot_which_reaches_its_prompt_at_el2() {
     let started = Instant::now();
     let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
     machine.wait_for("U-Boot 20");
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     // A key at the autoboot countdown, then until the prompt comes.
     loop {
         serial.write_all(b" ").unwrap();
@@ -1902,7 +2022,7 @@ fn linux_rtkit_boots_the_test_coprocessor_which_comes_back_from_shutdown_and_res
         "apple Z8: the shell after {:.1} s",
         started.elapsed().as_secs_f64()
     );
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let log = shell(
         &mut machine,
@@ -2038,7 +2158,7 @@ fn linux_gets_a_lease_and_moves_100_mib_each_way_through_a_usb_network_function_
         .filter(|line| line.contains("Disabling") && line.contains("usb@"))
         .collect();
     assert!(disabled.is_empty(), "m1n1 says {disabled:#?}");
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let bound = shell(
         &mut machine,
@@ -2134,6 +2254,90 @@ fn linux_gets_a_lease_and_moves_100_mib_each_way_through_a_usb_network_function_
     let report = peer.report();
     eprintln!("== the peer ==\n{report:?}");
     assert_eq!(report.bad_checksums, 0, "{report:?}");
+
+    // Card #1555 (Z13's F3): the control socket unplugs the adapter and
+    // plugs it back. The port controller's interrupt reaches the AIC
+    // through pin 106 of the pin controller, so tipd drops the type C
+    // partner of port 0 and registers it again, while the xHCI core drops
+    // the adapter and enumerates it again; the adapter gets a lease again.
+    let partners = "ls -d /sys/class/typec/*-partner 2>/dev/null | wc -l";
+    let count = |text: &str| -> u64 {
+        text.split_whitespace()
+            .last()
+            .and_then(|word| word.parse().ok())
+            .unwrap_or(u64::MAX)
+    };
+    let before = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    let (hpm_before, _) = interrupts(&before, "0-0038");
+    let both = shell(&mut machine, &mut serial, &mut n, partners);
+    assert_eq!(count(&both), 2, "a partner in each port at boot\n{both}");
+    let outcome = machine
+        .control
+        .call(Ctrl::DeviceDel {
+            id: "typec0".into(),
+        })
+        .expect("device_del");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let gone = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "while [ -e /sys/class/net/eth0 ]; do sleep 0.1; done; \
+             while [ $({partners}) != 1 ]; do sleep 0.1; done; echo UNPLUGGED"
+        ),
+    );
+    assert!(gone.contains("UNPLUGGED"), "{gone}");
+    eprintln!(
+        "unplugged: eth0 and the partner of port 0 gone after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let outcome = machine
+        .control
+        .call(Ctrl::DeviceAdd {
+            id: "typec0".into(),
+            driver: "typec-adapter".into(),
+            bus: None,
+            hostbus: 0,
+            hostaddr: 0,
+            hostport: String::new(),
+        })
+        .expect("device_add");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let back = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "while ! [ -e /sys/class/net/eth0 ]; do sleep 0.1; done; \
+             while [ $({partners}) != 2 ]; do sleep 0.1; done; \
+             cat /sys/class/net/eth0/address; until udhcpc -i eth0 -n -q; do :; done"
+        ),
+    );
+    eprintln!(
+        "== the adapter plugged back ==\n{back}\nthe lease after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    assert!(back.contains(mac.as_str()), "the adapter came back\n{back}");
+    assert!(
+        back.contains(&format!("eth0 has {LEASE_IP} from {SERVER_IP}")),
+        "no lease after the plug\n{back}"
+    );
+    let after = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
+    let (hpm_after, _) = interrupts(&after, "0-0038");
+    eprintln!("== the port controller's interrupt ==\n{hpm_before} before, {hpm_after} after");
+    assert!(
+        hpm_after >= hpm_before + 2,
+        "the port controller interrupted on the unplug and on the plug\n{after}"
+    );
+    let hotplug = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "dmesg | grep -i -e 'USB disconnect' -e 'new high-speed' -e typec -e tps6598x -e cd321x",
+    );
+    eprintln!("== the kernel log of the plugs ==\n{hotplug}");
+    assert!(hotplug.contains("USB disconnect"), "{hotplug}");
 
     // What the kernel says of the path, and its interrupts.
     let table = shell(&mut machine, &mut serial, &mut n, "cat /proc/interrupts");
@@ -2246,7 +2450,7 @@ fn u_boot_lists_the_nvme_disk_of_the_ans2_and_its_partition() {
         Some("apple-m1"),
     );
     machine.wait_for("U-Boot 20");
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     loop {
         serial.write_all(b" ").unwrap();
         let log = machine.serial();
@@ -2358,7 +2562,7 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
             machine.diagnostics()
         );
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let model = shell(
         &mut machine,
@@ -2391,8 +2595,8 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
         &mut machine,
         &mut serial,
         &mut n,
-        "(i=0; while true; do i=$((i+1)); echo $i > /next; mv /next /count; \
-         dd if=/dev/urandom of=/load.bin bs=64k count=4 conv=fsync 2>/dev/null; done) & \
+        "(bytes=0; while dd if=/dev/urandom of=/load.bin bs=64k count=4 conv=fsync 2>/dev/null; \
+         do bytes=$((bytes+262144)); echo $bytes > /next && mv /next /count || exit 1; done) & \
          echo $! > /tmp/loop; echo before > /mark; sync",
     );
     let outcome = machine
@@ -2420,7 +2624,10 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
         &mut machine,
         &mut serial,
         &mut n,
-        "cat /mark; a=$(cat /count); sleep 1; b=$(cat /count); [ \"$b\" -gt \"$a\" ] && echo the loop runs on",
+        "cat /mark; a=$(cat /count 2>/dev/null || echo 0); pid=$(cat /tmp/loop); \
+         while kill -0 \"$pid\" 2>/dev/null; do \
+         b=$(cat /count 2>/dev/null || echo 0); \
+         if [ \"$b\" -gt \"$a\" ]; then echo the loop runs on; break; fi; sleep 0.1; done",
     );
     eprintln!("== after the load ==\n{back}");
     assert!(
@@ -2458,7 +2665,6 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
         .lines()
         .filter(|line| {
             line.contains("Internal error")
-                || line.contains("Call trace")
                 || ((line.contains("nvme") || line.contains("RTKit") || line.contains("sart"))
                     && (line.contains("fail")
                         || line.contains("error")
@@ -2466,7 +2672,7 @@ fn linux_mounts_its_root_from_the_nvme_disk_of_the_ans2_which_keeps_a_checksum_a
         })
         .map(String::from)
         .collect();
-    assert!(failed.is_empty(), "{failed:#?}");
+    assert!(failed.is_empty(), "{failed:#?}\n{}", machine.diagnostics());
     let complaints = hv_complaints(&machine);
     assert!(complaints.is_empty(), "{complaints:#?}");
     eprintln!("== serial ==\n{}", machine.serial());
@@ -2528,7 +2734,7 @@ fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock(
         "apple Z12: the shell after {:.1} s",
         started.elapsed().as_secs_f64()
     );
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     let log = shell(
         &mut machine,
@@ -2666,6 +2872,20 @@ fn linux_reboots_and_powers_off_through_the_smc_and_its_clock_is_the_host_clock(
         !hv.contains("smc: message"),
         "the SMC refused a message\n{hv}"
     );
+    guest_serial::assert_no_call_traces(&machine.serial());
+}
+
+#[test]
+fn a_guest_call_trace_fails_the_serial_check() {
+    guest_serial::assert_no_call_traces("[    1.000000] booted\r\n# echo Call trace:\r\n");
+    for header in [
+        "Call trace:",
+        "[    2.000000] Call trace (EL1):",
+        "\x1b[0;21;33mCall trace:\x1b[0m",
+    ] {
+        let serial = format!("{header}\r\n[    2.000001]  dump_backtrace+0x0/0x100\r\n");
+        assert!(std::panic::catch_unwind(|| guest_serial::assert_no_call_traces(&serial)).is_err());
+    }
 }
 
 /// One frame of the native frame protocol on a new connection, which
@@ -2744,6 +2964,20 @@ fn screen_words(width: u32, height: u32, pixels: &[u8]) -> String {
     words(&String::from_utf8_lossy(&result.stdout))
 }
 
+/// The `Phys` of the input device whose name has `name` in
+/// `/proc/bus/input/devices`.
+/// The serial shell's lines end in "\r\n", so the device's block is found
+/// by its lines and not by the blank line between blocks.
+fn input_phys<'a>(devices: &'a str, name: &str) -> Option<&'a str> {
+    devices
+        .lines()
+        .skip_while(|l| !(l.starts_with("N: ") && l.contains(name)))
+        .skip(1)
+        .take_while(|l| !l.starts_with("N: "))
+        .find_map(|l| l.strip_prefix("P: Phys="))
+        .map(str::trim)
+}
+
 /// Lower case, with every run of other characters one space.
 fn words(text: &str) -> String {
     text.to_lowercase()
@@ -2765,7 +2999,7 @@ const Z17_TEXT: [&str; 2] = [
 /// arrive"): m1n1 v1.9.9 and the 16K Linux of the stage z17 (`just
 /// asahi-z17` builds them and sets `VMLAB_HV_TEST_APPLE_Z17_LINUX`), on
 /// `apple-m1` at EL2 with 2 vCPUs, the boot framebuffer as the display, and
-/// a USB keyboard and a tablet in the first type C port. m1n1 makes the
+/// a USB keyboard and a tablet behind one hub in the first type C port. m1n1 makes the
 /// framebuffer of the video record a `simple-framebuffer`, Linux puts its
 /// text console on it, and a screenshot read with `tesseract` holds the
 /// lines that the serial shell writes to the console. The control socket
@@ -2838,7 +3072,7 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
             machine.diagnostics()
         );
     }
-    let mut serial = UnixStream::connect(&console).unwrap();
+    let mut serial = console_client(&console);
     let mut n = 0;
     // The keyboard and the tablet on the first DWC3, as the USB HID
     // driver names them, each with its event device.
@@ -2853,6 +3087,14 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
         assert!(
             devices.contains(name),
             "no {name} in /proc/bus/input/devices\n{devices}"
+        );
+    }
+    // Both behind one hub in the second USB 2 root port (F2 of the Z17
+    // report): ports 1 and 2 of that hub.
+    for (name, path) in [("Keyboard", "-2.1/input0"), ("Tablet", "-2.2/input0")] {
+        assert!(
+            input_phys(&devices, name).is_some_and(|phys| phys.ends_with(path)),
+            "the {name} is not on {path}\n{devices}"
         );
     }
     // The tablet's event device, by its name in sysfs.

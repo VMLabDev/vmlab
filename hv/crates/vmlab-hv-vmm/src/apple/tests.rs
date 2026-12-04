@@ -624,6 +624,146 @@ fn the_machine_places_the_test_dart_and_its_device_outside_the_adt() {
     }
 }
 
+#[test]
+fn test_disk_rewinds_through_the_control_socket_and_survives_legacy_restore() {
+    use vm_memory::GuestAddress;
+    use vmlab_hv_proto::client::Client;
+    use vmlab_hv_proto::control::{Command, Outcome};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.cpu_model = Some("apple-m1".into());
+    let disk = dir.path().join("state.qcow2");
+    vmlab_disk::ops::create_qcow2(&disk, 16 << 20, None, None).unwrap();
+    desc.disks = serde_json::from_value(serde_json::json!([
+        {"id": "state", "path": disk, "format": "qcow2", "read_only": false, "vmstate": true}
+    ]))
+    .unwrap();
+    let machine = build(&desc, true).unwrap();
+    let handle = machine.handle();
+    let shared = handle.shared();
+    let socket = dir.path().join("control.sock");
+    let server = crate::control::serve(&socket, &handle).unwrap();
+    let mut client = Client::connect(&socket).unwrap();
+    let mut call = |command| {
+        let outcome = client.call(command).unwrap();
+        assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    };
+
+    let bus = shared.mmio_bus();
+    bus.write(
+        map::TEST_DART + dart::reg::TCR,
+        &dart::TCR_BYPASS.to_le_bytes(),
+    );
+    bus.write(
+        map::TEST_DART + dart::reg::STREAMS_ENABLE,
+        &1u32.to_le_bytes(),
+    );
+    bus.write(
+        map::TEST_DART + dart::reg::STREAM_SELECT,
+        &1u32.to_le_bytes(),
+    );
+    bus.write(
+        map::TEST_DART + dart::reg::STREAM_COMMAND,
+        &dart::COMMAND_INVALIDATE.to_le_bytes(),
+    );
+    let write_reg = |offset, value: u32| {
+        bus.write(map::TEST_VIRTIO + offset, &value.to_le_bytes());
+    };
+    let descriptors = map::RAM + 0x10000;
+    let available = descriptors + 0x1000;
+    let used = descriptors + 0x2000;
+    let header = descriptors + 0x3000;
+    let data = descriptors + 0x4000;
+    let status = data + 512;
+    write_reg(0x70, 3); // ACKNOWLEDGE | DRIVER
+    write_reg(0x24, 1); // high driver features
+    write_reg(0x20, 3); // VERSION_1 | ACCESS_PLATFORM
+    write_reg(0x70, 11); // FEATURES_OK
+    write_reg(0x38, 8); // queue size
+    for (low, address) in [(0x80, descriptors), (0x90, available), (0xa0, used)] {
+        write_reg(low, address as u32);
+        write_reg(low + 4, (address >> 32) as u32);
+    }
+    write_reg(0x44, 1); // queue ready
+    write_reg(0x70, 15); // DRIVER_OK
+
+    let ram = &shared.ram().unwrap().mem;
+    let write = |address, bytes: &[u8]| ram.write_slice(bytes, GuestAddress(address)).unwrap();
+    let read = |address, bytes: &mut [u8]| ram.read_slice(bytes, GuestAddress(address)).unwrap();
+    let request = |write_to_disk: bool, byte: u8| {
+        let mut index = [0; 2];
+        read(available + 2, &mut index);
+        let index = u16::from_le_bytes(index);
+        let mut request_header = [0; 16]; // sector 0
+        request_header[0] = u8::from(write_to_disk); // IN = 0, OUT = 1
+        write(header, &request_header);
+        write(data, &[byte; 512]);
+        write(status, &[0xff]);
+        for (slot, address, len, flags) in [
+            (0, header, 16u32, 1u16),
+            (1, data, 512, if write_to_disk { 1 } else { 3 }),
+            (2, status, 1, 2),
+        ] {
+            let mut descriptor = [0; 16];
+            descriptor[..8].copy_from_slice(&address.to_le_bytes());
+            descriptor[8..12].copy_from_slice(&len.to_le_bytes());
+            descriptor[12..14].copy_from_slice(&flags.to_le_bytes());
+            descriptor[14..].copy_from_slice(&(slot as u16 + 1).to_le_bytes());
+            write(descriptors + slot * 16, &descriptor);
+        }
+        write(available + 4 + 2 * u64::from(index % 8), &[0; 2]);
+        write(available + 2, &(index + 1).to_le_bytes());
+        write_reg(0x50, 0); // notify queue 0
+        let mut result = [0xff];
+        read(status, &mut result);
+        assert_eq!(result, [0], "virtio-blk request status");
+        let mut contents = [0; 512];
+        read(data, &mut contents);
+        contents
+    };
+
+    request(true, 0x11);
+    call(Command::SnapshotSave {
+        name: "current".into(),
+    });
+
+    // Produce the same section set as the old Apple builder.
+    let current = shared.snapshot_registry().unwrap();
+    shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
+        digest: current.digest,
+        disks: current.disks.clone(),
+        nodes: current
+            .nodes
+            .iter()
+            .filter(|node| !matches!(node, DeviceNode::PersistentStorage(_)))
+            .cloned()
+            .collect(),
+    }));
+    call(Command::SnapshotSave {
+        name: "legacy".into(),
+    });
+    shared.set_snapshot_registry(current);
+
+    request(true, 0x22);
+    assert_eq!(request(false, 0), [0x22; 512]);
+    call(Command::SnapshotLoad {
+        name: "current".into(),
+    });
+    assert_eq!(request(false, 0), [0x11; 512]);
+
+    request(true, 0x33);
+    call(Command::SnapshotLoad {
+        name: "legacy".into(),
+    });
+    assert_eq!(request(false, 0), [0x33; 512]);
+
+    drop(client);
+    handle.quit();
+    machine.wait();
+    server.join().unwrap();
+}
+
 /// Card Z5 (E1): under `apple-m1` every CPU starts at EL2 with E2H set, the
 /// first at the entry and a secondary at the reset address that m1n1 gives
 /// it; the CPU of the bring-up starts at EL1.
@@ -1568,6 +1708,50 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     );
     assert_eq!(read32(map::ANS_NVME + ans::LINEAR_SQ_CTRL), 1);
     assert_eq!(read32(map::SART + sart::CONFIG + 4), 0xff00_0001);
+
+    // Program live admin queues, and leave a reply pending in the mailbox.
+    let nvme = map::ANS_NVME;
+    let write32 = |address, word: u32| bus.write(address, &word.to_le_bytes());
+    write32(nvme + 0x24, 0x0001_0001); // AQA: two entries per queue.
+    bus.write(nvme + 0x28, &(map::RAM + 0x20_0000).to_le_bytes());
+    bus.write(nvme + 0x30, &(map::RAM + 0x20_1000).to_le_bytes());
+    write32(nvme + 0x14, 0x0046_0001); // CC.EN.
+    assert_eq!(read32(nvme + 0x1c), 1); // CSTS.RDY.
+    send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+    assert_eq!(
+        read32(mbox + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY,
+        0
+    );
+
+    let domain = map::PMGR + pmgr::PS_ANS2;
+    let disabled = (1 << 30) | pmgr::PS_ACTIVE;
+    write32(domain, disabled);
+    write32(
+        map::PMGR_MINI + pmgr::PS_ANS2,
+        pmgr::PS_RESET | pmgr::PS_ACTIVE,
+    );
+    assert_eq!(read32(nvme + 0x1c), 1);
+    write32(domain, pmgr::PS_RESET | disabled);
+    assert_eq!(read32(domain) & pmgr::PS_RESET, pmgr::PS_RESET);
+    for offset in [0x14, 0x1c, 0x24, ans::BOOT_STATUS, ans::LINEAR_SQ_CTRL] {
+        assert_eq!(read32(nvme + offset), 0, "ANS2 register {offset:#x}");
+    }
+    assert_eq!(bus_read64(bus, nvme + 0x28), 0);
+    assert_eq!(bus_read64(bus, nvme + 0x30), 0);
+    assert_eq!(read32(map::ANS_ASC + asc::CPU_CTRL), 0);
+    assert_eq!(levels(), [1, 0, 1, 0]);
+    assert!(poll().is_empty());
+    for n in 0..3 {
+        assert_eq!(read32(map::SART + sart::CONFIG + 4 * n), 0);
+        assert_eq!(read32(map::SART + sart::PADDR + 4 * n), 0);
+    }
+    write32(domain, disabled);
+    write32(domain, pmgr::PS_ACTIVE);
+    write32(map::ANS_ASC + asc::CPU_CTRL, asc::CPU_CTRL_START);
+    assert_eq!(
+        poll(),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
 }
 
 /// Card Z12: the PMIC on the SPMI bus and the SMC behind its mailbox, where
@@ -1886,8 +2070,9 @@ fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
     let i = (50 * FB_WIDTH as usize + 100) * 4;
     assert_eq!(&frame.pixels[i..i + 4], &[0x10, 0x20, 0x30, 0]);
 
-    // PORTSC of the USB 2 root ports of port 0: the adapter, the keyboard
-    // and the tablet are connected; nothing is in port 1 but its own.
+    // PORTSC of the USB 2 root ports of port 0: the adapter and the hub of
+    // the keyboard and the tablet are connected, and the root port after
+    // them is free (Z17's F2); nothing is in port 1 but its own.
     let bus = shared.mmio_bus();
     let connected = |port: usize, root: u8| {
         let mut word = [0u8; 4];
@@ -1897,10 +2082,14 @@ fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
         );
         u32::from_le_bytes(word) & 1 == 1
     };
-    for root in [TABLET_PORT, KEYBOARD_ROOT_PORT, TABLET_ROOT_PORT] {
+    for root in [TABLET_PORT, INPUT_HUB_ROOT_PORT] {
         assert!(connected(0, root), "root port {root}");
     }
-    for root in [KEYBOARD_ROOT_PORT, TABLET_ROOT_PORT] {
+    assert!(
+        !connected(0, INPUT_HUB_ROOT_PORT + 1),
+        "one root port for both"
+    );
+    for root in [INPUT_HUB_ROOT_PORT, INPUT_HUB_ROOT_PORT + 1] {
         assert!(!connected(1, root), "root port {root} of port 1");
     }
     // The display's input reaches that xHCI.
@@ -1913,6 +2102,171 @@ fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
 fn assembled_xhci(assembled: &crate::virt::Assembled, port: usize) -> Arc<Mutex<XhciController>> {
     let virt = assembled.shared.virt.get().unwrap();
     virt.apple.as_ref().unwrap().xhci[port].clone()
+}
+
+/// Card #1555 (Z13's F3): the control socket unplugs the USB network
+/// adapter of type C port 0 and plugs it back. The xHCI core's root port
+/// follows, the port controller's status follows, and its interrupt
+/// reaches the AIC through pin 106 of `pinctrl_ap` on IRQ 190, as Linux
+/// sets the pin up (level low, group 0) and the mask of the cd321x. A port
+/// with no adapter, or an adapter that is where it is asked to go, is
+/// refused.
+#[test]
+fn the_control_socket_unplugs_and_plugs_the_adapter_and_the_port_controller_interrupts() {
+    use vmlab_hv_devices::apple::cd321x;
+    use vmlab_hv_devices::apple::i2c::{
+        MRXFIFO, MTXFIFO, MTXFIFO_READ, MTXFIFO_START, MTXFIFO_STOP, SMSTA,
+    };
+    use vmlab_hv_proto::control::{Command, Event, Outcome};
+    let dir = tempfile::tempdir().unwrap();
+    // With the hub of the keyboard and the tablet (card #1554): the adapter
+    // comes and goes beside it, in a root port of its own.
+    let mut desc = with_display(dir.path());
+    desc.nics = serde_json::from_value(serde_json::json!([
+        {"model": "lan7800", "mac": "52:54:00:12:34:57",
+         "attachment": {"kind": "stream", "socket": dir.path().join("switch.sock")}}
+    ]))
+    .unwrap();
+    let assembled = assemble(&desc).unwrap();
+    let shared = assembled.shared.clone();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    {
+        let events = events.clone();
+        shared.set_event_sink(Arc::new(move |event: Event| events.lock().push(event)));
+    }
+    let bus = shared.mmio_bus();
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let address = u32::from(map::HPM[0]);
+    let smbus_read = |register: u8, len: u32| -> Vec<u8> {
+        write32(map::I2C + SMSTA, 0xffff_ffff);
+        write32(map::I2C + MTXFIFO, MTXFIFO_START | address << 1);
+        write32(map::I2C + MTXFIFO, u32::from(register));
+        write32(map::I2C + MTXFIFO, MTXFIFO_START | address << 1 | 1);
+        write32(map::I2C + MTXFIFO, MTXFIFO_READ | MTXFIFO_STOP | (len + 1));
+        (0..=len)
+            .map(|_| read32(map::I2C + MRXFIFO) as u8)
+            .collect()
+    };
+    let smbus_write = |register: u8, bytes: &[u8]| {
+        write32(map::I2C + SMSTA, 0xffff_ffff);
+        write32(map::I2C + MTXFIFO, MTXFIFO_START | address << 1);
+        write32(map::I2C + MTXFIFO, u32::from(register));
+        write32(map::I2C + MTXFIFO, bytes.len() as u32);
+        for (at, byte) in bytes.iter().enumerate() {
+            let stop = if at + 1 == bytes.len() {
+                MTXFIFO_STOP
+            } else {
+                0
+            };
+            write32(map::I2C + MTXFIFO, u32::from(*byte) | stop);
+        }
+    };
+    let status = || smbus_read(cd321x::STATUS, 4)[1] & 1;
+    let pin = map::PINCTRL[0].0 + pinctrl::pin_register(map::HPM_PIN);
+    let pending = map::PINCTRL[0].0 + pinctrl::pending_register(0, map::HPM_PIN);
+    let bit = 1u32 << (map::HPM_PIN % 32);
+    // Linux: the pin an input of group 0, level low; IRQ 190 to CPU 0.
+    write32(
+        pin,
+        pinctrl::MODE_IRQ_LOW << pinctrl::MODE_SHIFT | pinctrl::INPUT_ENABLE,
+    );
+    let irq = map::PINCTRL_AP_IRQ as u64;
+    write32(map::AIC + aic::TARGET_CPU + irq * 4, 1);
+    write32(map::AIC + aic::MASK_CLR + irq / 32 * 4, 1 << (irq % 32));
+    // The probe: the mask, and the events of power-on cleared.
+    let mut mask = [0u8; cd321x::IRQ_WIDTH];
+    mask[..8].copy_from_slice(&cd321x::EVENTS_OF_PLUG.to_le_bytes());
+    smbus_write(cd321x::INT_MASK1, &mask);
+    assert_eq!(read32(pending) & bit, bit, "the events of power-on");
+    smbus_write(cd321x::INT_CLEAR1, &[0xff; cd321x::IRQ_WIDTH]);
+    write32(pending, bit);
+    assert_eq!(read32(pending) & bit, 0);
+    assert_eq!(
+        read32(pin) & pinctrl::DATA,
+        pinctrl::DATA,
+        "the pin is high"
+    );
+    // Swallow what the AIC took meanwhile.
+    while read32(map::AIC + aic::EVENT) != 0 {}
+    assert_eq!(status(), 1);
+
+    let handler = crate::control::ControlHandler::new(crate::VmHandle::from_shared(shared.clone()));
+    let xhci = assembled_xhci(&assembled, 0);
+    assert!(!xhci.lock().port_free(TABLET_PORT));
+    assert_eq!(
+        handler.handle(Command::DeviceDel {
+            id: "typec0".into()
+        }),
+        Outcome::Ok { status: None }
+    );
+    assert!(xhci.lock().port_free(TABLET_PORT), "the adapter left");
+    assert!(
+        !xhci.lock().port_free(INPUT_HUB_ROOT_PORT),
+        "the hub stays in its root port"
+    );
+    assert!(
+        xhci.lock().has_keyboard(),
+        "the keyboard stays behind the hub"
+    );
+    assert!(events.lock().contains(&Event::DeviceDeleted {
+        id: "typec0".into()
+    }));
+    assert_eq!(read32(pin) & pinctrl::DATA, 0, "the cd321x pulls the pin");
+    assert_eq!(read32(pending) & bit, bit);
+    assert_eq!(read32(map::AIC + aic::EVENT), aic::EVENT_IRQ | 190);
+    assert_eq!(status(), 0, "no plug");
+    smbus_write(cd321x::INT_CLEAR1, &[0xff; cd321x::IRQ_WIDTH]);
+    write32(pending, bit);
+    assert_eq!(read32(pending) & bit, 0, "the pin let go");
+
+    let refused = |command: Command, code: vmlab_hv_proto::control::ErrorCode| match handler
+        .handle(command)
+    {
+        Outcome::Error { code: got, .. } => assert_eq!(got, code),
+        other => panic!("{other:?}"),
+    };
+    use vmlab_hv_proto::control::ErrorCode;
+    refused(
+        Command::DeviceDel {
+            id: "typec0".into(),
+        },
+        ErrorCode::InvalidState,
+    );
+    refused(
+        Command::DeviceDel {
+            id: "typec1".into(),
+        },
+        ErrorCode::DeviceNotFound,
+    );
+    let add = |id: &str| Command::DeviceAdd {
+        id: id.into(),
+        driver: TYPEC_DRIVER.into(),
+        bus: None,
+        hostbus: 0,
+        hostaddr: 0,
+        hostport: String::new(),
+    };
+    refused(add("typec1"), ErrorCode::DeviceNotFound);
+    // Without the host fields, as a client sends it.
+    let command: Command = serde_json::from_value(serde_json::json!({
+        "command": "device_add", "id": "typec0", "driver": "typec-adapter"
+    }))
+    .unwrap();
+    assert_eq!(handler.handle(command), Outcome::Ok { status: None });
+    assert!(!xhci.lock().port_free(TABLET_PORT), "the adapter is back");
+    assert!(!xhci.lock().port_free(INPUT_HUB_ROOT_PORT), "the hub too");
+    assert_eq!(read32(pending) & bit, bit, "the plug");
+    assert_eq!(status(), 1);
+    refused(add("typec0"), ErrorCode::InvalidState);
+    // A reset keeps the adapter in its port.
+    assembled.reset().unwrap();
+    assert!(!xhci.lock().port_free(TABLET_PORT));
+    assert_eq!(status(), 1);
 }
 
 /// Card Z15: the agent's port. `com2` of a description is the second

@@ -32,13 +32,18 @@ RUN --mount=type=cache,id=vmlab-e2e-firmware-deb,target=/src/guest/.cache/deb,sh
     --mount=type=cache,id=vmlab-e2e-firmware-uv,target=/src/guest/.cache/uv,sharing=locked \
     UV_CACHE_DIR=/src/guest/.cache/uv bash guest/build-firmware.sh x86_64 aarch64 riscv64
 
+# The image recipe supplies the host cache as a named context. Direct Docker
+# builds can use this empty stage and download from the mirror.
+FROM scratch AS apk-cache
 FROM ${VMLAB_BUILD_IMAGE} AS build
 WORKDIR /src
 COPY . .
+ARG VMLAB_ALPINE_MIRROR
 RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
     --mount=type=cache,target=/src/target \
     --mount=type=cache,target=/src/guest/agent/target \
     --mount=type=cache,target=/src/guest/cinit/target \
+    --mount=type=bind,from=apk-cache,target=/var/cache/vmlab-apk,rw \
     set -eux; \
     # The target caches are shared by every checkout's image build, and cargo
     # judges freshness by mtime: stamp this checkout's sources as newest so a
@@ -47,7 +52,7 @@ RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
     cargo build --release --locked --bin vmlab --bin vmlab-fastpath; \
     install -D target/release/vmlab /out/vmlab; \
     install -D target/release/vmlab-fastpath /out/vmlab-fastpath; \
-    VMLAB_SKIP_FIRMWARE=1 ./guest/build-asset.sh x86_64; \
+    VMLAB_APK_CACHE_DIR=/var/cache/vmlab-apk VMLAB_APK_CHECK_UPSTREAM=0 VMLAB_SKIP_FIRMWARE=1 ./guest/build-asset.sh x86_64; \
     test ! -e guest/dist/firmware; \
     # linux-aarch64 for the Raspberry Pi template's boot partition (raspi).
     ./guest/build-agent.sh linux-x86_64 linux-aarch64; \

@@ -7,7 +7,9 @@
 //! with the memory copies of the DMA engine that its console uses (RD7,
 //! card RC4), the PCIe host with the VL805 xHCI behind it, which carries
 //! a USB keyboard and tablet (card RC5), the GENET network device with its
-//! PHY on the machine's one NIC (card RC6), and the register files of tier
+//! PHY on the machine's one NIC (card RC6), the SoC's DWC2, which
+//! `dtoverlay=dwc2` turns on, with the CM4's USB port on it when the tree
+//! leaves the SoC's xHCI off (card #1562), and the register files of tier
 //! T2 (RD2). Every
 //! other address of the peripheral range reads 0 and ignores a write (tier
 //! T3); the first access to each page of it is logged.
@@ -223,6 +225,15 @@ pub mod map {
     pub const SOC_XHCI: u64 = 0xfe9c_0000;
     pub const SOC_XHCI_SIZE: u64 = 0x10_0000;
     pub const SOC_XHCI_SPI: u32 = 176;
+    /// The SoC's DWC2 (`usb@7e980000`, `brcm,bcm2835-usb`, SPI 73 of the
+    /// trees of the Pi 4B, the 400 and the CM4; card #1562). The trees leave
+    /// it disabled and `dtoverlay=dwc2` turns it on (Ubuntu's `[all]`, and
+    /// `dr_mode=host` under its `[cm4]`). It is the DWC2 model of the Pi 3B
+    /// (RC12), with no MPHI: the BCM2711's node has one register range. Its
+    /// DMA goes through the `dma-ranges` of `/soc`, the alias of
+    /// [`BUS_RAM_ALIAS`] that [`BUS_RAM_MASK`] takes off.
+    pub const DWC2: u64 = 0xfe98_0000;
+    pub const DWC2_SPI: u32 = 73;
     /// The `dma-ranges` of `emmc2bus` in the tree of the Pi 4B: the EMMC2
     /// sees the first GiB of RAM at bus address 0xc000_0000.
     pub const EMMC2_DMA_BUS: u64 = 0xc000_0000;
@@ -264,6 +275,7 @@ pub const DEVICES: &[(u64, u64)] = &[
     (map::MMCNR, sdhci::SIZE),
     (map::EMMC2, sdhci::SIZE),
     (map::GENET, genet::SIZE),
+    (map::DWC2, dwc2::SIZE),
     (map::AVS, 0xf00),
     (map::PCIE, pcie::SIZE),
     (map::PCIE_WINDOW, map::PCIE_WINDOW_SIZE),
@@ -285,6 +297,7 @@ pub mod b1 {
     /// The MPHI, the second register range of the USB node (RC12).
     pub const MPHI: u64 = 0x3f00_6000;
     pub const DMA: u64 = 0x3f00_7000;
+    pub const ASB: u64 = 0x3f00_a000;
     pub const ARMCTRL: u64 = 0x3f00_b200;
     pub const MAILBOX: u64 = 0x3f00_b880;
     pub const PM: u64 = 0x3f10_0000;
@@ -327,6 +340,7 @@ pub mod b1 {
 pub const B1_DEVICES: &[(u64, u64)] = &[
     (b1::SYSTEM_TIMER, systimer::SIZE),
     (b1::DMA, dma::SIZE),
+    (b1::ASB, 0x100),
     (b1::ARMCTRL, armctrl::SIZE),
     (b1::MAILBOX, mailbox::SIZE),
     (b1::PM, pm::SIZE),
@@ -691,7 +705,8 @@ pub struct Peripherals {
     agent_uart: Option<Arc<Mutex<Pl011>>>,
     files: Vec<Arc<Mutex<RegisterFile>>>,
     /// The DWC2 of the Pi 3B with its hub, and the MPHI beside it (RC12);
-    /// the DWC2 of group B3 with its root port empty (card #1527).
+    /// the DWC2 of group B3 with its root port empty (card #1527); the
+    /// DWC2 of group B2, with the CM4's hub (card #1562).
     dwc2: Option<Arc<Mutex<Dwc2>>>,
     mphi: Option<Arc<Mutex<Mphi>>>,
     /// The ARM-local controller of the Pi 3B, whose local timer the poll
@@ -840,12 +855,19 @@ impl Peripherals {
     }
 
     /// Run the firmware stage again at a reset (RF9): `None` on a machine
-    /// that boots directly (RF8), whose images do not change.
-    pub(crate) fn restage(&self) -> Result<Option<Images>, String> {
+    /// that boots directly (RF8), whose images do not change. The CM4's
+    /// USB port goes to the host that the new tree turns on (card #1562).
+    pub(crate) fn restage(&self, shared: &VmShared) -> Result<Option<Images>, String> {
         let Some(stage) = &self.stage else {
             return Ok(None);
         };
         let (images, prepared) = stage.run().map_err(|e| e.to_string())?;
+        if self.board == RaspiBoard::Cm4 {
+            let on_dwc2 = cm4_port_on_dwc2(self.board, &prepared.tree);
+            let (xhci, dwc2) = cm4_port(&self.soc_xhci, &self.dwc2, on_dwc2);
+            *shared.xhci.lock() = xhci;
+            *shared.dwc2.lock() = dwc2;
+        }
         self.mailbox.lock().property_mut().set_boot(
             prepared.cmdline,
             prepared.arm_memory,
@@ -1530,13 +1552,14 @@ fn gic_interrupts(
             virtual_: Gic::ppi_line(&gic, id, map::TIMER_VIRTUAL_INTID),
         })
         .collect();
+    let dwc2 = spi(map::DWC2_SPI);
     Ok(Interrupts {
         controller: crate::virt::Controller::V2(gic.clone()),
         lines,
         timers,
         gic: Some((gic, sd[0].clone())),
         local: None,
-        usb: None,
+        usb: Some((dwc2, None)),
     })
 }
 
@@ -1695,6 +1718,8 @@ pub fn assemble(
         None => None,
     };
     let mut info = board_info(desc, board);
+    // Whether the CM4's USB port is on its DWC2 this boot (card #1562).
+    let mut port_on_dwc2 = false;
     let (images, stage) = match (&desc.boot, &card_image) {
         (Boot::BoardFirmware {}, Some(card)) => {
             let stage = Stage {
@@ -1706,6 +1731,7 @@ pub fn assemble(
             info.cmdline = prepared.cmdline;
             info.arm_memory = prepared.arm_memory;
             info.vc_memory = prepared.vc_memory;
+            port_on_dwc2 = cm4_port_on_dwc2(board, &prepared.tree);
             (images, Some(stage))
         }
         (Boot::BoardFirmware {}, None) => unreachable!("validated: one disk"),
@@ -1914,6 +1940,14 @@ pub fn assemble(
         on_bus(base, size, file.clone())?;
         files.push(file);
     }
+    // Older B1 snapshots predate the ASB block and restore its reset state.
+    let b1_asb = if !is_b2(board) && !is_b3(board) {
+        let asb = Arc::new(Mutex::new(RegisterFile::new(Kind::Asb, 0x100, &[])));
+        on_bus(b1::ASB, 0x100, asb.clone())?;
+        Some(asb)
+    } else {
+        None
+    };
 
     // The RNG of group B1, which `/dev/hwrng` reads: the first boot of
     // Raspberry Pi OS takes its new disk ID from it (RC13).
@@ -1927,7 +1961,9 @@ pub fn assemble(
 
     // The DWC2 of the Pi 3B with the board's USB devices, and the MPHI
     // that its driver wakes its slow handler with (RC12); the DWC2 of group
-    // B3 with its root port empty (card #1527).
+    // B3 with its root port empty (card #1527); the DWC2 of group B2, with
+    // the CM4's IO board hub on its root port and the root port of the Pi
+    // 4B and the 400 empty (card #1562).
     let (dwc2, mphi) = match interrupts.usb {
         Some((usb_line, soft_line)) => {
             let mphi = match soft_line {
@@ -1941,7 +1977,7 @@ pub fn assemble(
             let (base, bus_mask) = if is_b3(board) {
                 (b3::DWC2, b3::DWC2_BUS_MASK)
             } else {
-                (b1::DWC2, map::BUS_RAM_MASK)
+                (at(map::DWC2, b1::DWC2, 0), map::BUS_RAM_MASK)
             };
             let mut host = Dwc2::new(
                 "dwc2",
@@ -1950,8 +1986,15 @@ pub fn assemble(
                 usb_line,
                 clock.clone(),
             );
-            if !is_b3(board) {
-                host.attach(b1_usb(desc, board, board_mac)?)
+            let devices = if board == RaspiBoard::Cm4 {
+                Some(cm4_usb()?)
+            } else if !is_b2(board) && !is_b3(board) {
+                Some(b1_usb(desc, board, board_mac)?)
+            } else {
+                None
+            };
+            if let Some(devices) = devices {
+                host.attach(devices)
                     .map_err(|e| VmmError::Other(e.to_string()))?;
             }
             let dwc2 = Arc::new(Mutex::new(host));
@@ -2040,6 +2083,10 @@ pub fn assemble(
             DeviceNode::Plain(mmcnr.clone()),
         ]);
         nodes.extend(files.iter().map(|file| DeviceNode::Plain(file.clone())));
+        if let Some(asb) = b1_asb {
+            nodes.push(DeviceNode::NewResettable(asb.clone()));
+            files.push(asb);
+        }
         if let Some(sdhost) = &sdhost {
             nodes.push(DeviceNode::Plain(sdhost.clone()));
         }
@@ -2118,10 +2165,19 @@ pub fn assemble(
         },
     };
     let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
-    *shared.xhci.lock() = xhci;
     // The keyboard and the tablet of the Pi 3B are on its DWC2; those of
-    // group B3 are on RP1's first DWC3 host, and its DWC2 has none.
-    *shared.dwc2.lock() = dwc2.clone().filter(|_| !is_b3(board));
+    // group B3 are on RP1's first DWC3 host, and its DWC2 has none; those
+    // of the Pi 4B and the 400 on the VL805, and its DWC2 has none; those
+    // of the CM4 on the host that its tree turns on this boot.
+    let (input_xhci, input_dwc2) = if board == RaspiBoard::Cm4 {
+        cm4_port(&soc_xhci, &dwc2, port_on_dwc2)
+    } else if is_b2(board) || is_b3(board) {
+        (xhci, None)
+    } else {
+        (xhci, dwc2.clone())
+    };
+    *shared.xhci.lock() = input_xhci;
+    *shared.dwc2.lock() = input_dwc2;
     *shared.vga.lock() = framebuffer.map(crate::display::Video::Raspi);
     shared.set_reset_description(desc.clone());
     crate::snapshot::remove_stale_checkpoints(&disks).map_err(|error| {
@@ -2297,6 +2353,54 @@ pub const USB2514_HUB: vmlab_hv_devices::usb::HubIdentity = vmlab_hv_devices::us
     fixed: 0,
     ..LAN7515_HUB
 };
+
+/// The USB devices of the CM4's IO board on the DWC2's root port (card
+/// #1562): the board's USB2514 hub (the generic hub of Q4), with the
+/// keyboard on its port 1 and the tablet on its port 2. The CM4 has one
+/// USB 2.0 port, on the DWC2 or on the SoC's xHCI as `otg_mode` says
+/// ([`cm4_port`]); the xHCI has its own keyboard and tablet.
+fn cm4_usb() -> Result<Box<dyn UsbDevice>, VmmError> {
+    let usb = |e: vmlab_hv_devices::DeviceError| VmmError::Other(e.to_string());
+    let mut hub = Hub::new(USB2514_HUB);
+    hub.attach(1, Box::new(Keyboard::new("1-1.1")))
+        .map_err(usb)?;
+    hub.attach(2, Box::new(Tablet::new("1-1.2"))).map_err(usb)?;
+    Ok(Box::new(hub))
+}
+
+/// Whether a node of the tree is on: no `status`, or `okay`.
+fn node_on(tree: &stage::tree::Tree, unit: &str) -> bool {
+    tree.paths(|node| node.name == unit)
+        .first()
+        .and_then(|path| tree.node(path))
+        .is_some_and(|node| matches!(node.string("status"), None | Some("okay" | "ok")))
+}
+
+/// Whether the CM4's USB port is on its DWC2 for the tree that the firmware
+/// stage loads (card #1562): the tree turns the DWC2 on (`dtoverlay=dwc2`,
+/// Ubuntu's `config.txt`) and leaves the SoC's xHCI off (no `otg_mode=1`,
+/// which turns the xHCI on and the DWC2 off). On every other tree, and on
+/// every other board, the port stays where it was before: the xHCI.
+fn cm4_port_on_dwc2(board: RaspiBoard, tree: &stage::tree::Tree) -> bool {
+    board == RaspiBoard::Cm4 && node_on(tree, stage::DWC2) && !node_on(tree, stage::SOC_XHCI)
+}
+
+/// The hosts that the display's keys and pointer reach: an xHCI or a DWC2.
+type InputHosts = (Option<Arc<Mutex<XhciController>>>, Option<Arc<Mutex<Dwc2>>>);
+
+/// The host that the display's keys and pointer reach on a CM4: the DWC2
+/// when its USB port is on it, else the SoC's xHCI.
+fn cm4_port(
+    soc_xhci: &Option<Arc<Mutex<XhciController>>>,
+    dwc2: &Option<Arc<Mutex<Dwc2>>>,
+    on_dwc2: bool,
+) -> InputHosts {
+    if on_dwc2 && dwc2.is_some() {
+        (None, dwc2.clone())
+    } else {
+        (soc_xhci.clone(), None)
+    }
+}
 
 /// The USB host of a board of group B2, which carries its keyboard and
 /// tablet.
