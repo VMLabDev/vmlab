@@ -4245,7 +4245,7 @@ async fn a_windows_push_prepares_the_directory_before_it_writes_and_stops_when_i
     win.stop(true).await.expect("stop");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn windows_agent_preparation_retries_a_late_exec_before_staging() {
     const WINDOWS_VM: &str =
         r#"vm "dc01" { template = "scratch" arch = "x86_64" profile = "windows-11" disk = 10GiB }"#;
@@ -4271,7 +4271,21 @@ async fn windows_agent_preparation_retries_a_late_exec_before_staging() {
         version: "agent=new".into(),
     };
     let m: Arc<dyn Machine> = win.clone();
-    let err = super::agent_repair::push(&m, &asset)
+    let mut push = std::pin::pin!(super::agent_repair::push(&m, &asset));
+    tokio::select! {
+        result = &mut push => panic!("push ended before exec began: {result:?}"),
+        () = async {
+            while !hv.journal().iter().any(|entry| entry == "agent late exec stdin closed") {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+    // Advance the exec timer only once the fake has received its stdin EOF.
+    // Let socket I/O run on the normal clock so it cannot race auto-advance.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    let err = push
         .await
         .expect_err("the fake agent serves no file session");
     assert!(format!("{err:#}").contains("file session"), "{err:#}");
@@ -4283,6 +4297,7 @@ async fn windows_agent_preparation_retries_a_late_exec_before_staging() {
         hv.journal(),
         [
             format!("agent exec {prepare}"),
+            "agent late exec stdin closed".into(),
             "agent late exec reply".into(),
             format!("agent exec {prepare}"),
             "agent fileops".into(),
