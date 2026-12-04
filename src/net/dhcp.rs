@@ -130,6 +130,7 @@ const OFFER_HOLD: Duration = Duration::from_secs(60);
 struct Lease {
     ip: Ipv4Addr,
     expiry: Instant,
+    acknowledged: bool,
 }
 
 /// What the caller has seen of the segment: the MAC that last used an
@@ -141,6 +142,7 @@ pub type Seen<'a> = dyn Fn(Ipv4Addr) -> Option<MacAddr> + 'a;
 pub struct DhcpServer {
     config: DhcpConfig,
     leases: HashMap<MacAddr, Lease>,
+    grants: tokio::sync::watch::Sender<()>,
     /// Addresses quarantined by client DECLINEs (duplicate detection), each
     /// with the time its quarantine ends. Only an address the declining
     /// client held gets here, and an entry lasts one lease time. A client
@@ -168,6 +170,7 @@ impl DhcpServer {
         Self {
             config,
             leases: HashMap::new(),
+            grants: tokio::sync::watch::channel(()).0,
             declined: HashMap::new(),
         }
     }
@@ -283,6 +286,20 @@ impl DhcpServer {
             .map(|l| l.ip)
     }
 
+    /// Wake observers when an ACK gives a NIC a new address. Observers
+    /// read the current table, so several grants can share one wakeup.
+    pub(crate) fn watch_grants(&self) -> tokio::sync::watch::Receiver<()> {
+        self.grants.subscribe()
+    }
+
+    /// The address acknowledged to this NIC, excluding outstanding offers.
+    pub(crate) fn granted_lease(&self, mac: MacAddr) -> Option<Ipv4Addr> {
+        self.leases
+            .get(&mac)
+            .filter(|l| l.acknowledged && l.expiry > Instant::now())
+            .map(|l| l.ip)
+    }
+
     /// Whether `ip` is under a valid lease and `mac` does not hold it: the
     /// address then has an owner, and it is not `mac`. The gateway checks a
     /// frame's source against this (review F9). An honest frame costs one
@@ -335,7 +352,7 @@ impl DhcpServer {
         // The offer holds the address only until the REQUEST is due. A
         // client that already has this address keeps the time it has.
         if self.lease_of(req.chaddr) != Some(ip) {
-            self.hold(req.chaddr, ip, OFFER_HOLD);
+            self.hold(req.chaddr, ip, OFFER_HOLD, false);
         }
         debug!(mac = %req.chaddr, %ip, "DHCP offer");
         self.build_reply(req, DHCP_OFFER, Some(ip))
@@ -479,17 +496,29 @@ impl DhcpServer {
     /// Give `mac` a full lease of `ip`, as an ACK does. Visible to the crate
     /// for the tests that need a lease table without a client.
     pub(crate) fn grant(&mut self, mac: MacAddr, ip: Ipv4Addr) {
+        let changed = self.granted_lease(mac) != Some(ip);
         self.hold(
             mac,
             ip,
             Duration::from_secs(u64::from(self.config.lease_secs)),
+            true,
         );
+        if changed {
+            self.grants.send_replace(());
+        }
     }
 
     /// Give `ip` to `mac` for `time`, replacing what it held.
-    fn hold(&mut self, mac: MacAddr, ip: Ipv4Addr, time: Duration) {
+    fn hold(&mut self, mac: MacAddr, ip: Ipv4Addr, time: Duration, acknowledged: bool) {
         let expiry = Instant::now() + time;
-        self.leases.insert(mac, Lease { ip, expiry });
+        self.leases.insert(
+            mac,
+            Lease {
+                ip,
+                expiry,
+                acknowledged,
+            },
+        );
     }
 
     fn purge_expired(&mut self) {
@@ -969,8 +998,14 @@ mod tests {
     #[test]
     fn request_acks_and_records_lease() {
         let mut s = DhcpServer::new(config());
+        let mut grants = s.watch_grants();
         let offer = parse_reply(&s.handle(&discover(mac(1))).unwrap());
+        assert_eq!(s.granted_lease(mac(1)), None);
+        assert!(!grants.has_changed().unwrap());
         let ack = parse_reply(&s.handle(&request(mac(1), offer.yiaddr)).unwrap());
+        assert!(grants.has_changed().unwrap());
+        grants.borrow_and_update();
+        assert_eq!(s.granted_lease(mac(1)), Some(offer.yiaddr));
         assert_eq!(ack.opts[&OPT_MSG_TYPE], vec![DHCP_ACK]);
         assert_eq!(ack.yiaddr, offer.yiaddr);
         assert_eq!(s.leases(), vec![(mac(1), offer.yiaddr)]);
@@ -982,6 +1017,7 @@ mod tests {
         let ack2 = parse_reply(&s.handle(&renew).unwrap());
         assert_eq!(ack2.opts[&OPT_MSG_TYPE], vec![DHCP_ACK]);
         assert_eq!(ack2.yiaddr, offer.yiaddr);
+        assert!(!grants.has_changed().unwrap());
     }
 
     #[test]
