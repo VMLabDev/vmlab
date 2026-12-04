@@ -4993,7 +4993,7 @@ impl crate::labd::machine::LabServices for LabRuntime {
                     _ = tokio::time::sleep_until(retry_at) => {}
                     _ = async {
                         let changes: Vec<_> = grants.iter_mut().map(|rx| Box::pin(rx.changed())).collect();
-                        futures::future::select_all(changes).await;
+                        let _ = futures::future::select_all(changes).await;
                     }, if !grants.is_empty() => {}
                 }
             }
