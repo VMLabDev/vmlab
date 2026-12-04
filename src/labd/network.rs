@@ -204,6 +204,16 @@ pub struct LabNetwork {
 }
 
 impl LabNetwork {
+    pub(crate) async fn global_forward_request(
+        &self,
+        request: crate::proto::SupRequest,
+    ) -> Result<serde_json::Value, String> {
+        let client = crate::proto::client::SupClient::connect(&self.supervisor_socket())
+            .await
+            .map_err(|e| format!("connecting to supervisor: {e}"))?;
+        client.send(request).await.map_err(|e| e.to_string())
+    }
+
     /// Each assembled segment's effective MTU, by name — what a machine's
     /// NICs on it inherit.
     pub fn mtus(&self) -> HashMap<String, u16> {
@@ -724,7 +734,7 @@ pub(crate) async fn global_lease(
     supervisor: &Path,
     name: &str,
     mac: MacAddr,
-    claimed: Ipv4Addr,
+    claimed: Option<Ipv4Addr>,
 ) -> Result<Option<Ipv4Addr>> {
     let client = crate::proto::client::SupClient::connect(supervisor)
         .await

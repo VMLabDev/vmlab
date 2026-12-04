@@ -502,8 +502,8 @@ pub fn sticky_bind(host: HostBinding, previous: Option<u16>) -> Vec<u16> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledForward {
     pub key: ForwardKey,
-    /// The segment services' forward id.
-    pub id: u64,
+    /// The segment services' forward id while the listener is open.
+    pub id: Option<u64>,
     /// The host address it listens on.
     pub bind: Ipv4Addr,
     /// The host port actually bound.
@@ -985,7 +985,7 @@ lab "l" {
     fn installed(rule: &ForwardRule, host_port: u16) -> InstalledForward {
         InstalledForward {
             key: rule.key(),
-            id: 1,
+            id: Some(1),
             bind: rule.bind,
             host_port,
             auto: rule.host.is_auto(),

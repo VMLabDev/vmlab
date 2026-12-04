@@ -1151,7 +1151,8 @@ vocabulary! {
         /// The address the NIC `mac` holds on the global segment `name`,
         /// when its guest says it carries `claimed` (docs/reviews/containers.md
         /// F1): the segment DHCP server's lease, else the claim unless it is
-        /// another NIC's or the gateway's. Answers `ip`, `null` for a claim
+        /// another NIC's or the gateway's. With no claim, returns only an
+        /// actual grant. Answers `ip`, `null` for a claim
         /// to refuse; an error where this supervisor does not serve the segment.
         #[one_way(
             "daemon",
@@ -1162,7 +1163,26 @@ vocabulary! {
         GlobalLease = "global.lease" {
             name: String,
             #[serde(with = "mac_str")] mac: crate::config::model::MacAddr,
-            claimed: std::net::Ipv4Addr,
+            #[serde(default)] claimed: Option<std::net::Ipv4Addr>,
+        },
+
+        /// Bind a host listener to a lab member on the serving supervisor.
+        #[one_way("daemon", "Daemon-internal: bind a global segment forward.")]
+        GlobalForwardAdd = "global.forward_add" {
+            name: String,
+            lab: String,
+            #[serde(with = "mac_str")] mac: crate::config::model::MacAddr,
+            host: std::net::SocketAddrV4,
+            guest: std::net::SocketAddrV4,
+            proto: crate::config::model::Proto,
+        },
+
+        /// Close a host listener owned by this lab.
+        #[one_way("daemon", "Daemon-internal: close a global segment forward.")]
+        GlobalForwardRemove = "global.forward_remove" {
+            name: String,
+            lab: String,
+            id: u64,
         },
 
         /// Every USB device plugged into this host (PRD §5.2.1), hubs

@@ -477,6 +477,8 @@ struct GlobalSeg {
 
 struct GlobalServices {
     gateway: GatewayHandle,
+    forwards: Arc<crate::labd::netservices::SegmentServices>,
+    forward_owners: HashMap<u64, String>,
     directory: Arc<std::sync::Mutex<Directory>>,
     /// Keeps the zone following the leases.
     dns_sync: tokio::task::JoinHandle<()>,
@@ -814,6 +816,8 @@ impl GlobalSegments {
         let dns_sync = spawn_dns_sync(&gateway, directory.clone());
 
         GlobalServices {
+            forwards: crate::labd::netservices::SegmentServices::global_forwards(&gateway),
+            forward_owners: HashMap::new(),
             gateway,
             directory,
             dns_sync,
@@ -831,10 +835,10 @@ impl GlobalSegments {
     /// changes nothing: it cannot take the segment from the labs on it.
     pub async fn detach(self: &Arc<Self>, name: &str, lab: Option<&str>) {
         let mut segs = self.segs.lock().await;
-        Self::detach_locked(&mut segs, name, lab);
+        Self::detach_locked(&mut segs, name, lab).await;
     }
 
-    fn detach_locked(segs: &mut HashMap<String, GlobalSeg>, name: &str, lab: Option<&str>) {
+    async fn detach_locked(segs: &mut HashMap<String, GlobalSeg>, name: &str, lab: Option<&str>) {
         if let Some(seg) = segs.get_mut(name) {
             if !seg.holders.give_back(lab) {
                 tracing::debug!(
@@ -843,8 +847,19 @@ impl GlobalSegments {
                 );
                 return;
             }
-            match (&seg.services, lab) {
-                (Some(services), _) => services.leave(lab),
+            match (&mut seg.services, lab) {
+                (Some(services), _) => {
+                    services.leave(lab);
+                    let ids: Vec<_> = services
+                        .forward_owners
+                        .iter()
+                        .filter_map(|(&id, owner)| (Some(owner.as_str()) == lab).then_some(id))
+                        .collect();
+                    for id in ids {
+                        services.forward_owners.remove(&id);
+                        services.forwards.remove_forward(id).await;
+                    }
+                }
                 (None, Some(lab)) => {
                     seg.parked.members.remove(lab);
                 }
@@ -894,11 +909,11 @@ impl GlobalSegments {
     /// docs/reviews/containers.md F1). `Ok(None)` is a claim to refuse. An
     /// error where this host does not serve the segment: no such segment, or
     /// a peer host's supervisor serves it and holds the leases.
-    pub async fn vouched(
+    pub async fn lease(
         &self,
         name: &str,
         mac: MacAddr,
-        claimed: Ipv4Addr,
+        claimed: Option<Ipv4Addr>,
     ) -> Result<Option<Ipv4Addr>> {
         use crate::sync::LockRecover;
         let segs = self.segs.lock().await;
@@ -912,8 +927,51 @@ impl GlobalSegments {
             .gateway
             .dhcp_server()
             .with_context(|| format!("global segment \"{name}\" serves no DHCP"))?;
-        let held = dhcp.lock_recover().vouched(mac, claimed);
+        let dhcp = dhcp.lock_recover();
+        let held = match claimed {
+            Some(ip) => dhcp.vouched(mac, ip),
+            None => dhcp.granted_lease(mac),
+        };
         Ok(held)
+    }
+
+    pub async fn add_forward(
+        &self,
+        name: &str,
+        lab: &str,
+        mac: MacAddr,
+        host: std::net::SocketAddrV4,
+        guest: std::net::SocketAddrV4,
+        proto: crate::config::model::Proto,
+    ) -> Result<(u64, u16)> {
+        use crate::sync::LockRecover;
+        let mut segs = self.segs.lock().await;
+        let seg = segs.get_mut(name).context("no such global segment")?;
+        let services = seg.services.as_mut().context("global segment is served by a peer")?;
+        let dhcp = services.gateway.dhcp_server().context("global segment serves no DHCP")?;
+        let member = services.directory.lock_recover().members.get(lab)
+            .is_some_and(|members| members.iter().any(|member| member.mac == mac));
+        if !member || dhcp.lock_recover().vouched(mac, *guest.ip()) != Some(*guest.ip()) {
+            bail!("forward target {guest} is not held by {lab}'s NIC {mac}");
+        }
+        services.forwards.learn_mac(*guest.ip(), mac);
+        let (id, port) = services.forwards
+            .add_forward(host.into(), *guest.ip(), guest.port(), proto)
+            .map_err(anyhow::Error::msg)?;
+        services.forward_owners.insert(id, lab.to_string());
+        Ok((id, port))
+    }
+
+    pub async fn remove_forward(&self, name: &str, lab: &str, id: u64) -> bool {
+        let mut segs = self.segs.lock().await;
+        let Some(services) = segs.get_mut(name).and_then(|seg| seg.services.as_mut()) else {
+            return false;
+        };
+        if services.forward_owners.get(&id).is_none_or(|owner| owner != lab) {
+            return false;
+        }
+        services.forward_owners.remove(&id);
+        services.forwards.remove_forward(id).await
     }
 
     /// Bridge an authenticated peer onto a switch that uses the peer's subnet
@@ -983,7 +1041,7 @@ impl GlobalSegments {
                 .get(&name)
                 .is_some_and(|seg| Arc::ptr_eq(&seg.trunks, &trunks))
             {
-                Self::detach_locked(&mut segs, &name, None);
+                Self::detach_locked(&mut segs, &name, None).await;
                 if let Some(seg) = segs.get_mut(&name)
                     && seg.services.is_none()
                     && Arc::ptr_eq(&seg.trunks, &trunks)
@@ -1349,7 +1407,7 @@ mod tests {
             dhcp.grant(rogue, host(11));
         }
 
-        let vouched = |mac, claimed| globals.vouched("corp", mac, claimed);
+        let vouched = |mac, claimed| globals.lease("corp", mac, Some(claimed));
         assert_eq!(vouched(victim, host(10)).await.unwrap(), Some(host(10)));
         // A NIC with a lease holds it, whatever its guest claims.
         assert_eq!(vouched(rogue, host(10)).await.unwrap(), Some(host(11)));
@@ -1361,7 +1419,7 @@ mod tests {
         // A segment this host does not hold vouches for nothing.
         assert!(
             globals
-                .vouched("elsewhere", victim, host(10))
+                .lease("elsewhere", victim, Some(host(10)))
                 .await
                 .is_err()
         );

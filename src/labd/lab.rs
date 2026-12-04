@@ -1636,7 +1636,7 @@ impl LabRuntime {
             let started = Arc::clone(&m).start(me.services(), output.as_ref()).await;
             if started.is_ok() && was_stopped && abandoned.get() {
                 tracing::info!("{name}: its start was abandoned, stopping it");
-                if let Err(e) = m.stop(true).await {
+                if let Err(e) = me.stop_with_forwards(m.as_ref(), true).await {
                     tracing::warn!("{name}: stopping it after an abandoned start: {e:#}");
                 }
                 wait_settled(&*m).await;
@@ -1807,8 +1807,22 @@ impl LabRuntime {
     /// for a start of it that is under way, then stop the instance that
     /// start made, which may have rebuilt the machine (§7.1).
     async fn stop_behind_starts(&self, name: &str, force: bool) -> Result<()> {
-        drop(self.starts.hold(name).await);
-        self.machine(name)?.stop(force).await
+        let _hold = self.starts.hold(name).await;
+        self.stop_with_forwards(self.machine(name)?.as_ref(), force).await
+    }
+
+    /// Called with the machine's start lock, which also excludes lease
+    /// installs. Keep the port records so a restart can reuse its auto ports.
+    async fn stop_with_forwards(&self, machine: &dyn Machine, force: bool) -> Result<()> {
+        machine.stop(force).await?;
+        let net = self.network.lock().await;
+        let mut tracked = self.machine_forwards.lock().await;
+        if let Some(forwards) = tracked.get_mut(machine.name()) {
+            for forward in forwards {
+                self.close_forward(&net, forward).await;
+            }
+        }
+        Ok(())
     }
 
     /// End `name`'s share-mount task, if one is still running (§7.5). The
@@ -1845,7 +1859,7 @@ impl LabRuntime {
         self.workspaces.stop(name).await;
         self.record_finalise_machine(name, "machine destroyed")
             .await;
-        m.stop(true).await?;
+        self.stop_with_forwards(m.as_ref(), true).await?;
         // Settle before removing disks out from under a still-running QEMU.
         wait_settled(&*m).await;
         remove_tree(m.local_dir()).await?;
@@ -2323,7 +2337,7 @@ impl LabRuntime {
                 };
                 let mac = macs.get(nic).copied();
                 let ip = match (mac, authorities.get(&key.1)) {
-                    (Some(mac), Some(authority)) => match authority.vouched(mac, ip).await {
+                    (Some(mac), Some(authority)) => match authority.address(mac, Some(ip)).await {
                         Ok(Some(held)) => held,
                         Ok(None) => {
                             tracing::warn!(
@@ -2385,10 +2399,15 @@ impl LabRuntime {
     pub(super) async fn start_forward_watchers(&self, tasks: &crate::lifecycle::TaskGroup) {
         let net = self.network.lock().await;
         for (name, segment) in &net.segments {
-            let Some(server) = segment.gateway.as_ref().and_then(|g| g.dhcp_server()) else {
-                continue;
+            let mut grants = segment.gateway.as_ref().and_then(|g| g.dhcp_server())
+                .map(|server| server.lock_recover().watch_grants());
+            let global = match LeaseAuthority::of(&net, segment) {
+                Some(authority @ LeaseAuthority::Global { .. }) => Some(authority),
+                _ => None,
             };
-            let mut grants = server.lock_recover().watch_grants();
+            if grants.is_none() && global.is_none() {
+                continue;
+            }
             let cancel = tasks.cancel_token();
             let lab = self.arc();
             let name = name.clone();
@@ -2396,46 +2415,75 @@ impl LabRuntime {
                 loop {
                     tokio::select! {
                         _ = cancel.cancelled() => break,
-                        result = grants.changed() => {
-                            if result.is_err() {
-                                break;
+                        changed = async {
+                            match &mut grants {
+                                Some(grants) => grants.changed().await.is_ok(),
+                                None => {
+                                    tokio::time::sleep(Duration::from_secs(1)).await;
+                                    true
+                                }
                             }
+                        } => {
+                            if !changed { break; }
                         }
                     }
-                    lab.install_leased_forwards(&name).await;
+                    lab.install_leased_forwards(&name, global.as_ref()).await;
                 }
             });
         }
     }
 
-    async fn install_leased_forwards(&self, segment: &str) {
-        let mut ready = Vec::new();
-        for machine in self.machines() {
-            if machine
-                .nics()
-                .iter()
-                .any(|n| nic_segment_name(n) == segment)
-                && machine.is_ready().await
-                && machine.state().await == PowerState::Running
-            {
-                ready.push(machine);
+    async fn install_leased_forwards(&self, segment: &str, global: Option<&LeaseAuthority>) {
+        let targets = self.forward_plan_without_leases(&[]).missing_leases;
+        for (name, target) in targets {
+            if target != segment {
+                continue;
             }
-        }
-        let net = self.network.lock().await;
-        let mut observed = forward_plan::Observed::default();
-        for machine in ready {
-            Self::observe_local_leases(&net, machine.as_ref(), Some(segment), &mut observed);
-        }
-        let plan = forward_plan::plan(
-            &forward_plan::ForwardInputs {
-                lab: &self.config().lab,
-                observed: &observed,
-                isolated: self.isolation.is_some(),
-            },
-            &[],
-        );
-        for line in self.apply_forward_rules(&net, &plan.rules, &[], true).await {
-            tracing::info!("{line}");
+            // Keep the lock through the listener bind. A stop can only run
+            // before this readiness check, or after the bind and then close it.
+            let _hold = self.starts.hold(&name).await;
+            let Ok(machine) = self.machine(&name) else {
+                continue;
+            };
+            if machine.state().await != PowerState::Running || !machine.is_ready().await {
+                continue;
+            }
+            let mut observed = forward_plan::Observed::default();
+            if let Some(authority) = global {
+                let key = (name.clone(), target);
+                // The readiness path may already have installed this segment.
+                if self.machine_forwards.lock().await.get(&name).is_some_and(|forwards| {
+                    forwards.iter().any(|f| f.key.segment == segment && f.id.is_some())
+                }) {
+                    continue;
+                }
+                for (nic, &mac) in machine.nics().iter().zip(machine.macs()) {
+                    if nic_segment_name(nic) == segment
+                        && let Ok(Ok(Some(ip))) = tokio::time::timeout(
+                            Duration::from_secs(1), authority.address(mac, None),
+                        ).await
+                    {
+                        observed.macs.insert(key.clone(), mac);
+                        observed.leases.insert(key, ip);
+                        break;
+                    }
+                }
+            }
+            let net = self.network.lock().await;
+            if global.is_none() {
+                Self::observe_local_leases(&net, machine.as_ref(), Some(segment), &mut observed);
+            }
+            let plan = forward_plan::plan(
+                &forward_plan::ForwardInputs {
+                    lab: &self.config().lab,
+                    observed: &observed,
+                    isolated: self.isolation.is_some(),
+                },
+                &[name],
+            );
+            for line in self.apply_forward_rules(&net, &plan.rules, &[], true).await {
+                tracing::info!("{line}");
+            }
         }
     }
 
@@ -2487,7 +2535,7 @@ impl LabRuntime {
             };
             let mac = macs.get(nic).copied();
             match (mac, &authority) {
-                (Some(mac), Some(authority)) => match authority.vouched(mac, ip).await {
+                (Some(mac), Some(authority)) => match authority.address(mac, Some(ip)).await {
                     Ok(Some(held)) => return Ok((held, Some(mac))),
                     Ok(None) => {
                         refused = Some(format!(
@@ -2526,23 +2574,40 @@ impl LabRuntime {
         rule: &ForwardRule,
         ports: &[u16],
     ) -> Result<(u64, u16), String> {
-        let services = net
+        let segment = net
             .segments
             .get(&rule.segment)
-            .and_then(|s| s.services.as_ref())
             .ok_or_else(|| {
                 format!(
                     "segment \"{}\" has no services — is the lab up?",
                     rule.segment
                 )
             })?;
-        if let Some(mac) = rule.prime_mac {
+        let services = segment.services.as_ref();
+        if let (Some(services), Some(mac)) = (services, rule.prime_mac) {
             services.learn_mac(rule.guest_ip, mac);
         }
         let mut last = String::from("no host port to bind");
         for &port in ports {
-            let host_addr = std::net::SocketAddr::from((rule.bind, port));
-            match services.add_forward(host_addr, rule.guest_ip, rule.guest_port, rule.proto) {
+            let host = std::net::SocketAddrV4::new(rule.bind, port);
+            let result = if segment.global {
+                let mac = rule.prime_mac.ok_or("global forward has no target NIC")?;
+                let reply = net.global_forward_request(crate::proto::SupRequest::GlobalForwardAdd {
+                    name: segment.global_name.clone(),
+                    lab: self.config().lab.name.clone(),
+                    mac,
+                    host,
+                    guest: std::net::SocketAddrV4::new(rule.guest_ip, rule.guest_port),
+                    proto: rule.proto,
+                }).await;
+                reply.and_then(|reply| serde_json::from_value(reply).map_err(|e| e.to_string()))
+            } else {
+                let services = services.ok_or_else(|| {
+                    format!("segment \"{}\" has no services — is the lab up?", rule.segment)
+                })?;
+                services.add_forward(host.into(), rule.guest_ip, rule.guest_port, rule.proto)
+            };
+            match result {
                 Ok(installed) => return Ok(installed),
                 Err(e) => {
                     tracing::debug!("{}: {e}; trying the next candidate", rule.machine);
@@ -2551,6 +2616,26 @@ impl LabRuntime {
             }
         }
         Err(last)
+    }
+
+    async fn close_forward(&self, net: &LabNetwork, forward: &mut InstalledForward) {
+        let Some(id) = forward.id else { return };
+        if let Some(segment) = net.segments.get(&forward.key.segment) {
+            if segment.global {
+                let result = net.global_forward_request(crate::proto::SupRequest::GlobalForwardRemove {
+                    name: segment.global_name.clone(),
+                    lab: self.config().lab.name.clone(),
+                    id,
+                }).await;
+                if let Err(e) = result {
+                    tracing::warn!("closing global forward {}: {e}", forward.host_port);
+                    return;
+                }
+            } else if let Some(services) = &segment.services {
+                services.remove_forward(id).await;
+            }
+        }
+        forward.id = None;
     }
 
     /// Announce everything a plan left out, and every host port it found
@@ -2993,7 +3078,7 @@ impl LabRuntime {
     /// Returns a line for each forward a frozen family's port slot bound off
     /// its declared port (§21.7), for `up` to print.
     async fn install_forwards(self: &Arc<Self>, scope: &[String]) -> Vec<String> {
-        self.install_observed_forwards(scope, self.forward_observations(scope).await)
+        self.install_observed_forwards(scope, self.forward_observations(scope).await, false)
             .await
     }
 
@@ -3001,8 +3086,17 @@ impl LabRuntime {
         &self,
         scope: &[String],
         mut observed: forward_plan::Observed,
+        from_ready: bool,
     ) -> Vec<String> {
         let net = self.network.lock().await;
+        if from_ready {
+            let Ok(machine) = self.machine(&scope[0]) else {
+                return Vec::new();
+            };
+            if machine.state().await != PowerState::Running || !machine.is_ready().await {
+                return Vec::new();
+            }
+        }
         // A grant can arrive while a guest is answering. Read the live
         // leases before deciding which existing listeners to replace.
         for machine in self.machines() {
@@ -3046,14 +3140,8 @@ impl LabRuntime {
             .cloned()
             .collect();
         for machine in bare {
-            for old in tracked.remove(&machine).unwrap_or_default() {
-                if let Some(s) = net
-                    .segments
-                    .get(&old.key.segment)
-                    .and_then(|s| s.services.as_ref())
-                {
-                    s.remove_forward(old.id).await;
-                }
+            for mut old in tracked.remove(&machine).unwrap_or_default() {
+                self.close_forward(net, &mut old).await;
             }
         }
         let mut shifted = Vec::new();
@@ -3066,7 +3154,7 @@ impl LabRuntime {
                 rules.retain(|rule| {
                     !installed
                         .iter()
-                        .any(|old| old.key == rule.key() && old.guest_ip == rule.guest_ip)
+                        .any(|old| old.id.is_some() && old.key == rule.key() && old.guest_ip == rule.guest_ip)
                 });
                 if rules.is_empty() {
                     continue;
@@ -3079,15 +3167,9 @@ impl LabRuntime {
                 .into_iter()
                 .partition(|old| !lease_update || rules.iter().any(|rule| old.key == rule.key()));
             *installed = kept;
-            let previous: Vec<InstalledForward> = previous;
-            for old in &previous {
-                if let Some(s) = net
-                    .segments
-                    .get(&old.key.segment)
-                    .and_then(|s| s.services.as_ref())
-                {
-                    s.remove_forward(old.id).await;
-                }
+            let mut previous: Vec<InstalledForward> = previous;
+            for old in &mut previous {
+                self.close_forward(net, old).await;
             }
             // In a frozen family a fixed port is shifted by the lab's port
             // slot (§21.7), chosen and recorded under the family record's
@@ -3126,7 +3208,7 @@ impl LabRuntime {
                     Ok((id, host_port)) => {
                         let forward = InstalledForward {
                             key: rule.key(),
-                            id,
+                            id: Some(id),
                             bind: rule.bind,
                             host_port,
                             auto: rule.host.is_auto(),
@@ -3558,8 +3640,7 @@ impl LabRuntime {
             self.workspaces.stop_before_machine(name, !force).await;
             self.record_finalise_machine(name, "machine stopped").await;
             // A start under way finishes first, so there is something to stop.
-            drop(self.starts.hold(name).await);
-            self.machine(name)?.stop(force).await?;
+            self.stop_behind_starts(name, force).await?;
         }
 
         // Before the machines go: a syncer whose guest has gone would spend
@@ -3588,10 +3669,7 @@ impl LabRuntime {
                     // A start under way finishes first: before it has an
                     // emulator a stop finds nothing to stop, and the machine
                     // would boot behind this `down`.
-                    drop(me.starts.hold(&name).await);
-                    // The instance that start made: it may have rebuilt the
-                    // machine (§7.1).
-                    me.machine(&name)?.stop(force).await
+                    me.stop_behind_starts(&name, force).await
                 }));
             }
             for h in handles {
@@ -3620,8 +3698,7 @@ impl LabRuntime {
         };
         tracing::warn!("stopping the lab: {e:#}; stopping every machine by force");
         for m in self.machines() {
-            drop(self.starts.hold(m.name()).await);
-            if let Err(e) = m.stop(true).await {
+            if let Err(e) = self.stop_behind_starts(m.name(), true).await {
                 tracing::warn!("{}: {e:#}", m.name());
             }
         }
@@ -4138,6 +4215,7 @@ impl LabRuntime {
         machines
             .into_iter()
             .flat_map(|m| &tracked[m])
+            .filter(|f| f.id.is_some())
             .map(|f| crate::status::ForwardStatus {
                 machine: f.key.machine.clone(),
                 segment: f.key.segment.clone(),
@@ -5010,7 +5088,7 @@ impl crate::labd::machine::LabServices for LabRuntime {
         // `up` may have returned before this machine took its lease, so a
         // shifted port is announced here too; `status` and the
         // `forward.installed` event carry it either way (§21.7).
-        for line in self.install_observed_forwards(&scope, observed).await {
+        for line in self.install_observed_forwards(&scope, observed, true).await {
             tracing::info!("{line}");
         }
     }
@@ -5095,13 +5173,19 @@ impl LeaseAuthority {
     /// The address the NIC `mac` holds when its guest says `claimed`:
     /// `Ok(None)` for a claim to refuse, an error when the supervisor cannot
     /// say, which vouches for nothing either.
-    async fn vouched(
+    async fn address(
         &self,
         mac: crate::config::model::MacAddr,
-        claimed: std::net::Ipv4Addr,
+        claimed: Option<std::net::Ipv4Addr>,
     ) -> Result<Option<std::net::Ipv4Addr>> {
         match self {
-            Self::Local(server) => Ok(server.lock_recover().vouched(mac, claimed)),
+            Self::Local(server) => {
+                let server = server.lock_recover();
+                Ok(match claimed {
+                    Some(ip) => server.vouched(mac, ip),
+                    None => server.granted_lease(mac),
+                })
+            }
             Self::Global { supervisor, name } => {
                 super::network::global_lease(supervisor, name, mac, claimed).await
             }
@@ -10536,7 +10620,7 @@ lab "t" {
     const VICTIM_IP: std::net::Ipv4Addr = std::net::Ipv4Addr::new(10, 0, 0, 10);
     const ROGUE_IP: std::net::Ipv4Addr = std::net::Ipv4Addr::new(10, 0, 0, 11);
 
-    async fn two_forward_nics(root: &std::path::Path) -> Arc<LabRuntime> {
+    async fn two_forward_nics(root: &std::path::Path, stop: Option<Hold>) -> Arc<LabRuntime> {
         let config = crate::config::load_lab_source(
             r#"import <vmlab.wcl>
 lab "t" {
@@ -10562,6 +10646,7 @@ lab "t" {
             // DHCP observations must work even when the agent never reports
             // any address, regardless of when it is queried.
             m.claims = vec![None, None];
+            m.hold_first_stop = stop;
             *m.state.get_mut() = PowerState::Running;
             *m.ready.get_mut() = true;
         });
@@ -10578,7 +10663,7 @@ lab "t" {
     #[tokio::test(start_paused = true)]
     async fn readiness_waits_for_the_first_lease_and_warns_about_the_missing_second() {
         let dir = tempfile::tempdir().unwrap();
-        let lab = two_forward_nics(dir.path()).await;
+        let lab = two_forward_nics(dir.path(), None).await;
         let mut events = lab.events.subscribe();
         let dhcp = lab.network.lock().await.segments["first"]
             .gateway
@@ -10605,7 +10690,7 @@ lab "t" {
     #[tokio::test(start_paused = true)]
     async fn a_lease_after_the_ready_wait_installs_its_forward() {
         let dir = tempfile::tempdir().unwrap();
-        let lab = two_forward_nics(dir.path()).await;
+        let lab = two_forward_nics(dir.path(), None).await;
         let tasks = crate::lifecycle::TaskGroup::new();
         lab.start_forward_watchers(&tasks).await;
         super::super::machine::LabServices::machine_ready(lab.as_ref(), "web").await;
@@ -10627,6 +10712,32 @@ lab "t" {
         assert_eq!(tracked["web"][0].key.segment, "second");
         drop(tracked);
         tasks.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
+    async fn a_lease_arriving_during_stop_installs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let stop_hold = Hold::new();
+        let lab = two_forward_nics(dir.path(), Some(stop_hold.clone())).await;
+        let mut events = lab.events.subscribe();
+        let stop = lab.stop_machine("web", false);
+        tokio::pin!(stop);
+        assert!(futures::poll!(&mut stop).is_pending());
+        stop_hold.reached().await;
+
+        let dhcp = lab.network.lock().await.segments["first"]
+            .gateway.as_ref().unwrap().dhcp_server().unwrap();
+        dhcp.lock_recover().grant(VICTIM_MAC, VICTIM_IP);
+        let install = lab.install_leased_forwards("first", None);
+        tokio::pin!(install);
+        assert!(futures::poll!(&mut install).is_pending());
+        assert!(lab.forward_statuses().await.is_empty());
+
+        stop_hold.release();
+        stop.await.unwrap();
+        install.await;
+        assert!(lab.forward_statuses().await.is_empty());
+        assert!(events.try_recv().is_err(), "the watcher announced a forward");
     }
 
     /// A lab whose segment `lan` leased [`VICTIM_IP`] to `victim` and
@@ -10838,7 +10949,7 @@ lab "t" {
     /// not the first NIC's; a forward of `corp` goes to the `corp` NIC's
     /// lease (docs/reviews/containers.md F1, review of card #1617).
     #[tokio::test]
-    async fn a_forward_follows_the_nic_on_its_own_segment() {
+    async fn a_late_global_lease_installs_the_forward_for_its_own_nic() {
         use crate::supervisor::global::GlobalSegments;
         let dir = tempfile::tempdir().unwrap();
         let sh = shared(dir.path());
@@ -10902,78 +11013,39 @@ lab "t" {
                 lan.services.as_ref().unwrap().nat.clone().expect("nat"),
             )
         };
-        globals
-            .dhcp_server("corp")
-            .await
-            .expect("served here")
-            .lock_recover()
-            .grant(corp_mac, corp_ip);
-
-        // Report only the global address. The LAN lease is granted after
-        // readiness returns and is learned directly from DHCP.
+        // The global NIC never reports an address. Its DHCP lease arrives
+        // after readiness has already installed the LAN listener.
         assert!(
             machine
                 .on_guest_ips
-                .set(Box::new(|claims| claims[1] = None))
+                .set(Box::new(|claims| claims[0] = None))
                 .is_ok()
         );
-        let observed = lab.forward_observations(&[]).await;
-        assert_eq!(observed.lease("web", "corp"), Some(corp_ip));
-        assert_eq!(observed.lease("web", "lan"), None);
-
+        dhcp.lock_recover().grant(lan_mac, lan_ip);
         *machine.state.write().await = PowerState::Running;
         *machine.ready.write().await = true;
         let tasks = crate::lifecycle::TaskGroup::new();
         lab.start_forward_watchers(&tasks).await;
         lab.machine_ready("web").await;
-        assert!(lab.forward_statuses().await.is_empty());
+        assert_eq!(lab.forward_statuses().await.len(), 1);
         let mut events = lab.events.subscribe();
-        dhcp.lock_recover().grant(lan_mac, lan_ip);
-        assert_eq!(events.recv().await.unwrap().event, "forward.installed");
-        tasks.shutdown(Duration::from_secs(1)).await;
-
-        // The lab daemon serves NAT on lan. Its listener uses the lan lease
-        // and primes the engine with the lan NIC's hardware address.
-        let tracked = lab.machine_forwards.lock().await;
-        let installed: Vec<_> = tracked["web"]
-            .iter()
-            .map(|f| (f.key.segment.as_str(), f.guest_ip))
-            .collect();
-        assert_eq!(installed, vec![("lan", lan_ip)]);
+        globals
+            .dhcp_server("corp").await.expect("served here")
+            .lock_recover().grant(corp_mac, corp_ip);
+        let event = events.recv().await.unwrap();
+        assert_eq!(event.event, "forward.installed");
+        assert_eq!(event.data["guest"], "10.214.0.20:90");
+        let installed = lab.forward_statuses().await;
+        assert_eq!(installed.len(), 2);
+        assert_eq!(installed[1].segment, "corp");
+        let host = (std::net::Ipv4Addr::LOCALHOST, installed[1].host_port);
+        let connection = tokio::net::TcpStream::connect(host).await.unwrap();
         assert_eq!(engine.guest_mac(lan_ip), lan_mac);
-        drop(tracked);
-
-        let observed = lab.forward_observations(&[]).await;
-        assert_eq!(observed.lease("web", "lan"), Some(lan_ip));
-        assert_eq!(observed.mac("web", "lan"), Some(lan_mac));
-        assert_eq!(observed.lease("web", "corp"), Some(corp_ip));
-        assert_eq!(observed.mac("web", "corp"), Some(corp_mac));
-
-        let plan = forward_plan::plan(
-            &forward_plan::ForwardInputs {
-                lab: &lab.config().lab,
-                observed: &observed,
-                isolated: false,
-            },
-            &[],
-        );
-        assert!(plan.skipped.is_empty(), "{:#?}", plan.skipped);
-        let on = |segment: &str| {
-            let r = plan.rules.iter().find(|r| r.segment == segment);
-            r.unwrap_or_else(|| panic!("no rule on {segment}: {plan:#?}"))
-        };
-        assert_eq!(
-            on("lan").guest_ip,
-            lan_ip,
-            "the lan forward went to another NIC"
-        );
-        assert_eq!(on("lan").prime_mac, Some(lan_mac));
-        assert_eq!(
-            on("corp").guest_ip,
-            corp_ip,
-            "the corp forward went to another NIC"
-        );
-        assert_eq!(on("corp").prime_mac, Some(corp_mac));
+        drop(connection);
+        lab.stop_machine("web", false).await.unwrap();
+        assert!(lab.forward_statuses().await.is_empty());
+        assert!(tokio::net::TcpStream::connect(host).await.is_err());
+        lab.network.lock().await.detach_globals("t").await;
     }
 
     /// A script's `seg.forward()` goes to the address the segment's DHCP

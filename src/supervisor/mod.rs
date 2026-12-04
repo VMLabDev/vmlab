@@ -1210,8 +1210,15 @@ impl Handler<SupRequest> for SupervisorHandler {
             }
             SupRequest::GlobalList {} => Ok(json!(sup.globals.list().await)),
             SupRequest::GlobalLease { name, mac, claimed } => {
-                let held = sup.globals.vouched(&name, mac, claimed).await?;
+                let held = sup.globals.lease(&name, mac, claimed).await?;
                 Ok(json!({"ip": held}))
+            }
+            SupRequest::GlobalForwardAdd { name, lab, mac, host, guest, proto } => {
+                let (id, port) = sup.globals.add_forward(&name, &lab, mac, host, guest, proto).await?;
+                Ok(json!([id, port]))
+            }
+            SupRequest::GlobalForwardRemove { name, lab, id } => {
+                Ok(json!(sup.globals.remove_forward(&name, &lab, id).await))
             }
             SupRequest::UsbList {} => Ok(json!(sup.usb_list().await?)),
             SupRequest::GpuKeepAwake { gpu, address } => {

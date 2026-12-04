@@ -42,7 +42,51 @@ pub struct SegmentServices {
     pub next_forward_id: std::sync::atomic::AtomicU64,
 }
 
+impl Drop for SegmentServices {
+    fn drop(&mut self) {
+        for (_, listener) in self.forwards.lock_recover().drain(..) {
+            listener.abort();
+        }
+    }
+}
+
 impl SegmentServices {
+    /// Use the supervisor's gateway for host-initiated flows on a global
+    /// segment. Only packets addressed to that gateway can reach the engine.
+    pub(crate) fn global_forwards(gateway: &GatewayHandle) -> Arc<Self> {
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(1024);
+        let ip = gateway.gw_ip();
+        let engine = NatEngine::new(NatConfig::new(ip, gateway.gw_mac()), out_tx);
+        let gateway_tx = gateway.sender();
+        tokio::spawn(async move {
+            while let Some(frame) = out_rx.recv().await {
+                if gateway_tx.send(frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let uplink = engine.clone();
+        gateway.set_uplink(Arc::new(move |frame| {
+            let uplink = uplink.clone();
+            Box::pin(async move {
+                if EthView::parse(&frame)
+                    .filter(|eth| eth.ethertype() == ETHERTYPE_IPV4)
+                    .and_then(|eth| Ipv4View::parse(eth.payload()))
+                    .is_some_and(|packet| packet.dst() == ip)
+                {
+                    uplink.handle_frame(frame).await;
+                }
+            })
+        }));
+        Arc::new(Self {
+            rules: Arc::default(),
+            nat: Some(engine),
+            host_services: Arc::default(),
+            forwards: Mutex::new(Vec::new()),
+            next_forward_id: std::sync::atomic::AtomicU64::new(1),
+        })
+    }
+
     /// Install NAT (when the segment has egress) and the L3 rule hook on the
     /// switch. `gateway` is this segment's gateway handle; `router` routes
     /// what it can of the gateway's off-segment frames, as `segment`'s.
