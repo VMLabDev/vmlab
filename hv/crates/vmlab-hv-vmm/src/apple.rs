@@ -644,6 +644,7 @@ pub struct Peripherals {
     /// The register files that only a reset touches, and the virtio-mmio
     /// transports.
     files: Vec<Arc<Mutex<dyn ResetSnapshot>>>,
+    pcie_files: Vec<Arc<Mutex<dyn ResetSnapshot>>>,
     /// The SMC, whose `MBSE` resets the machine or powers it off.
     smc: Arc<Mutex<Asc>>,
     /// The xHCI core of each DWC3 (card Z14), which the poll drives.
@@ -760,7 +761,7 @@ impl Peripherals {
         }
         self.wdt.lock().reset().map_err(device)?;
         self.pmgr.lock().reset().map_err(device)?;
-        for file in &self.files {
+        for file in self.files.iter().chain(&self.pcie_files) {
             file.lock().reset().map_err(device)?;
         }
         for (id, block) in self.cpu_impl.iter().enumerate() {
@@ -2165,7 +2166,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // the Broadcom function behind port 2 when the description has one.
     // The DARTs come before the host and the function among the files, so
     // that a restore has the tables before the function reads its rings.
-    apcie_host(&ram, &aic, ethernet_nic(desc), &mut place, &mut files)?;
+    let ethernet = ethernet_nic(desc);
+    let mut pcie_files = Vec::new();
+    apcie_host(&ram, &aic, ethernet, &mut place, &mut pcie_files)?;
 
     // The CPU implementation registers of each CPU (H8). The first CPU's
     // reset address is the page of the entry, locked (B5).
@@ -2469,6 +2472,13 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             .iter()
             .map(|file| DeviceNode::Resettable(file.clone())),
     );
+    // J274 snapshots predating the host have no PCIe sections. A machine
+    // with the Broadcom function could only have been saved with PCIe.
+    nodes.extend(pcie_files.iter().cloned().map(if ethernet.is_none() {
+        DeviceNode::NewResettable
+    } else {
+        DeviceNode::Resettable
+    }));
     shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
         digest: crate::builder::machine_digest(desc),
         disks,
@@ -2504,6 +2514,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             pmgr,
             cpu_impl: cpu_impls.clone(),
             files,
+            pcie_files,
             smc,
             xhci: usb.into_iter().map(|port| port.xhci).collect(),
             typec,
