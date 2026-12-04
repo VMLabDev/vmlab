@@ -4917,8 +4917,7 @@ mod tests {
             .await
             .expect("exec timeout waited for the writer")
             .unwrap()
-            .err()
-            .expect("silent exec should time out");
+            .expect_err("silent exec should time out");
         assert!(matches!(
             error.downcast_ref::<AgentChannelInterrupted>(),
             Some(AgentChannelInterrupted::ExecTimedOut { .. })
