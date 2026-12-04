@@ -947,15 +947,26 @@ impl GlobalSegments {
         use crate::sync::LockRecover;
         let mut segs = self.segs.lock().await;
         let seg = segs.get_mut(name).context("no such global segment")?;
-        let services = seg.services.as_mut().context("global segment is served by a peer")?;
-        let dhcp = services.gateway.dhcp_server().context("global segment serves no DHCP")?;
-        let member = services.directory.lock_recover().members.get(lab)
+        let services = seg
+            .services
+            .as_mut()
+            .context("global segment is served by a peer")?;
+        let dhcp = services
+            .gateway
+            .dhcp_server()
+            .context("global segment serves no DHCP")?;
+        let member = services
+            .directory
+            .lock_recover()
+            .members
+            .get(lab)
             .is_some_and(|members| members.iter().any(|member| member.mac == mac));
         if !member || dhcp.lock_recover().vouched(mac, *guest.ip()) != Some(*guest.ip()) {
             bail!("forward target {guest} is not held by {lab}'s NIC {mac}");
         }
         services.forwards.learn_mac(*guest.ip(), mac);
-        let (id, port) = services.forwards
+        let (id, port) = services
+            .forwards
             .add_forward(host.into(), *guest.ip(), guest.port(), proto)
             .map_err(anyhow::Error::msg)?;
         services.forward_owners.insert(id, lab.to_string());
@@ -967,7 +978,11 @@ impl GlobalSegments {
         let Some(services) = segs.get_mut(name).and_then(|seg| seg.services.as_mut()) else {
             return false;
         };
-        if services.forward_owners.get(&id).is_none_or(|owner| owner != lab) {
+        if services
+            .forward_owners
+            .get(&id)
+            .is_none_or(|owner| owner != lab)
+        {
             return false;
         }
         services.forward_owners.remove(&id);

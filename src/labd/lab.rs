@@ -1808,7 +1808,8 @@ impl LabRuntime {
     /// start made, which may have rebuilt the machine (§7.1).
     async fn stop_behind_starts(&self, name: &str, force: bool) -> Result<()> {
         let _hold = self.starts.hold(name).await;
-        self.stop_with_forwards(self.machine(name)?.as_ref(), force).await
+        self.stop_with_forwards(self.machine(name)?.as_ref(), force)
+            .await
     }
 
     /// Called with the machine's start lock, which also excludes lease
@@ -2399,7 +2400,10 @@ impl LabRuntime {
     pub(super) async fn start_forward_watchers(&self, tasks: &crate::lifecycle::TaskGroup) {
         let net = self.network.lock().await;
         for (name, segment) in &net.segments {
-            let mut grants = segment.gateway.as_ref().and_then(|g| g.dhcp_server())
+            let mut grants = segment
+                .gateway
+                .as_ref()
+                .and_then(|g| g.dhcp_server())
                 .map(|server| server.lock_recover().watch_grants());
             let global = match LeaseAuthority::of(&net, segment) {
                 Some(authority @ LeaseAuthority::Global { .. }) => Some(authority),
@@ -2452,16 +2456,26 @@ impl LabRuntime {
             if let Some(authority) = global {
                 let key = (name.clone(), target);
                 // The readiness path may already have installed this segment.
-                if self.machine_forwards.lock().await.get(&name).is_some_and(|forwards| {
-                    forwards.iter().any(|f| f.key.segment == segment && f.id.is_some())
-                }) {
+                if self
+                    .machine_forwards
+                    .lock()
+                    .await
+                    .get(&name)
+                    .is_some_and(|forwards| {
+                        forwards
+                            .iter()
+                            .any(|f| f.key.segment == segment && f.id.is_some())
+                    })
+                {
                     continue;
                 }
                 for (nic, &mac) in machine.nics().iter().zip(machine.macs()) {
                     if nic_segment_name(nic) == segment
                         && let Ok(Ok(Some(ip))) = tokio::time::timeout(
-                            Duration::from_secs(1), authority.address(mac, None),
-                        ).await
+                            Duration::from_secs(1),
+                            authority.address(mac, None),
+                        )
+                        .await
                     {
                         observed.macs.insert(key.clone(), mac);
                         observed.leases.insert(key, ip);
@@ -2574,15 +2588,12 @@ impl LabRuntime {
         rule: &ForwardRule,
         ports: &[u16],
     ) -> Result<(u64, u16), String> {
-        let segment = net
-            .segments
-            .get(&rule.segment)
-            .ok_or_else(|| {
-                format!(
-                    "segment \"{}\" has no services — is the lab up?",
-                    rule.segment
-                )
-            })?;
+        let segment = net.segments.get(&rule.segment).ok_or_else(|| {
+            format!(
+                "segment \"{}\" has no services — is the lab up?",
+                rule.segment
+            )
+        })?;
         let services = segment.services.as_ref();
         if let (Some(services), Some(mac)) = (services, rule.prime_mac) {
             services.learn_mac(rule.guest_ip, mac);
@@ -2592,18 +2603,23 @@ impl LabRuntime {
             let host = std::net::SocketAddrV4::new(rule.bind, port);
             let result = if segment.global {
                 let mac = rule.prime_mac.ok_or("global forward has no target NIC")?;
-                let reply = net.global_forward_request(crate::proto::SupRequest::GlobalForwardAdd {
-                    name: segment.global_name.clone(),
-                    lab: self.config().lab.name.clone(),
-                    mac,
-                    host,
-                    guest: std::net::SocketAddrV4::new(rule.guest_ip, rule.guest_port),
-                    proto: rule.proto,
-                }).await;
+                let reply = net
+                    .global_forward_request(crate::proto::SupRequest::GlobalForwardAdd {
+                        name: segment.global_name.clone(),
+                        lab: self.config().lab.name.clone(),
+                        mac,
+                        host,
+                        guest: std::net::SocketAddrV4::new(rule.guest_ip, rule.guest_port),
+                        proto: rule.proto,
+                    })
+                    .await;
                 reply.and_then(|reply| serde_json::from_value(reply).map_err(|e| e.to_string()))
             } else {
                 let services = services.ok_or_else(|| {
-                    format!("segment \"{}\" has no services — is the lab up?", rule.segment)
+                    format!(
+                        "segment \"{}\" has no services — is the lab up?",
+                        rule.segment
+                    )
                 })?;
                 services.add_forward(host.into(), rule.guest_ip, rule.guest_port, rule.proto)
             };
@@ -2622,11 +2638,13 @@ impl LabRuntime {
         let Some(id) = forward.id else { return };
         if let Some(segment) = net.segments.get(&forward.key.segment) {
             if segment.global {
-                let result = net.global_forward_request(crate::proto::SupRequest::GlobalForwardRemove {
-                    name: segment.global_name.clone(),
-                    lab: self.config().lab.name.clone(),
-                    id,
-                }).await;
+                let result = net
+                    .global_forward_request(crate::proto::SupRequest::GlobalForwardRemove {
+                        name: segment.global_name.clone(),
+                        lab: self.config().lab.name.clone(),
+                        id,
+                    })
+                    .await;
                 if let Err(e) = result {
                     tracing::warn!("closing global forward {}: {e}", forward.host_port);
                     return;
@@ -3093,7 +3111,7 @@ impl LabRuntime {
             let Ok(machine) = self.machine(&scope[0]) else {
                 return Vec::new();
             };
-            if machine.state().await != PowerState::Running || !machine.is_ready().await {
+            if machine.state().await != PowerState::Running {
                 return Vec::new();
             }
         }
@@ -3152,9 +3170,9 @@ impl LabRuntime {
                 // An unchanged target may already have been installed by
                 // readiness or an overlapping up.
                 rules.retain(|rule| {
-                    !installed
-                        .iter()
-                        .any(|old| old.id.is_some() && old.key == rule.key() && old.guest_ip == rule.guest_ip)
+                    !installed.iter().any(|old| {
+                        old.id.is_some() && old.key == rule.key() && old.guest_ip == rule.guest_ip
+                    })
                 });
                 if rules.is_empty() {
                     continue;
@@ -8050,10 +8068,9 @@ lab "t" {
         );
     }
 
-    /// F21's second half. A `down` of the machine that runs to its end while
-    /// a restart is still stopping it is later than the restart's start, so
-    /// the restart boots nothing. Before the fix the restart took its start
-    /// ticket after its stop, and booted "a" behind the `down`.
+    /// F21's second half. A `down` requested while a restart is still
+    /// stopping the machine invalidates the restart's start ticket, even
+    /// while the two stops wait for the same machine lock.
     #[tokio::test]
     async fn a_restart_boots_nothing_behind_a_down() {
         let dir = tempfile::tempdir().unwrap();
@@ -8069,8 +8086,12 @@ lab "t" {
             async move { lab.restart_machine("a", false, &quiet()).await }
         });
         hold.reached().await;
-        lab.down(&["a".to_string()], false).await.expect("down");
+        let subset = ["a".to_string()];
+        let down = lab.down(&subset, false);
+        tokio::pin!(down);
+        assert!(futures::poll!(&mut down).is_pending());
         hold.release();
+        down.await.expect("down");
         let restarted = restart.await.unwrap();
 
         assert_eq!(
@@ -10726,7 +10747,11 @@ lab "t" {
         stop_hold.reached().await;
 
         let dhcp = lab.network.lock().await.segments["first"]
-            .gateway.as_ref().unwrap().dhcp_server().unwrap();
+            .gateway
+            .as_ref()
+            .unwrap()
+            .dhcp_server()
+            .unwrap();
         dhcp.lock_recover().grant(VICTIM_MAC, VICTIM_IP);
         let install = lab.install_leased_forwards("first", None);
         tokio::pin!(install);
@@ -10737,7 +10762,10 @@ lab "t" {
         stop.await.unwrap();
         install.await;
         assert!(lab.forward_statuses().await.is_empty());
-        assert!(events.try_recv().is_err(), "the watcher announced a forward");
+        assert!(
+            events.try_recv().is_err(),
+            "the watcher announced a forward"
+        );
     }
 
     /// A lab whose segment `lan` leased [`VICTIM_IP`] to `victim` and
@@ -11030,8 +11058,11 @@ lab "t" {
         assert_eq!(lab.forward_statuses().await.len(), 1);
         let mut events = lab.events.subscribe();
         globals
-            .dhcp_server("corp").await.expect("served here")
-            .lock_recover().grant(corp_mac, corp_ip);
+            .dhcp_server("corp")
+            .await
+            .expect("served here")
+            .lock_recover()
+            .grant(corp_mac, corp_ip);
         let event = events.recv().await.unwrap();
         assert_eq!(event.event, "forward.installed");
         assert_eq!(event.data["guest"], "10.214.0.20:90");
@@ -11045,6 +11076,7 @@ lab "t" {
         lab.stop_machine("web", false).await.unwrap();
         assert!(lab.forward_statuses().await.is_empty());
         assert!(tokio::net::TcpStream::connect(host).await.is_err());
+        tasks.cancel_token().cancel();
         lab.network.lock().await.detach_globals("t").await;
     }
 

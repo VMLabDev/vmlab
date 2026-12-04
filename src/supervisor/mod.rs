@@ -1213,8 +1213,18 @@ impl Handler<SupRequest> for SupervisorHandler {
                 let held = sup.globals.lease(&name, mac, claimed).await?;
                 Ok(json!({"ip": held}))
             }
-            SupRequest::GlobalForwardAdd { name, lab, mac, host, guest, proto } => {
-                let (id, port) = sup.globals.add_forward(&name, &lab, mac, host, guest, proto).await?;
+            SupRequest::GlobalForwardAdd {
+                name,
+                lab,
+                mac,
+                host,
+                guest,
+                proto,
+            } => {
+                let (id, port) = sup
+                    .globals
+                    .add_forward(&name, &lab, mac, host, guest, proto)
+                    .await?;
                 Ok(json!([id, port]))
             }
             SupRequest::GlobalForwardRemove { name, lab, id } => {
