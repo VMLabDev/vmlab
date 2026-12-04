@@ -58,8 +58,8 @@ LPIs, the IORT and `msi-map`. Every run was on helios (QEMU 11.1.3) on
 `4e8011ea`, release build: QEMU `-machine virt,gic-version=3 -cpu
 cortex-a53` against a machine description with `"gic": "v3"`. The tests are
 those of `--gicv3` and the two `its` tests that do not migrate,
-`its-introspection` and `its-trigger`. The three other `its` tests of
-`arm/unittests.cfg` need a migration, which the script does not drive.
+`its-introspection` and `its-trigger`. The three migration cases were
+verified separately below.
 
 | `--max-smp` | Same result lines as QEMU | Differ |
 |---|---|---|
@@ -166,8 +166,23 @@ case; it does not exist yet.
 
 ## Open
 
-- The three `its` tests of kvm-unit-tests that migrate are not run: the
-  script drives no migration.
+- Closed by #1597. On helios at four vCPUs, pinned kvm-unit-tests
+  `32f8ad45` passed all three cases through vmlab-hv snapshot and restore
+  (3 cases, 6 guest assertions). At the guest's migration prompt, the
+  runner pauses and saves to a writable qcow2 disk, waits for the source
+  process to exit, loads the snapshot into a fresh paused process, then
+  sends the continuation byte through the PL011 and resumes.
+
+  | Case | Verified after restore |
+  |---|---|
+  | `its-migration` | LPI 8195 reaches CPU 3 and LPI 8196 reaches CPU 2. |
+  | `its-pending-migration` | Both target CPUs handle 128 LPIs each. |
+  | `its-migrate-unmapped-collection` | The existing mapping still works, LPI 8192 retains its configuration, and the restored translation delivers LPI 8192 once its collection is mapped. |
+
+  Run just these cases with
+  `python3 hv/scripts/a64-kvm-unit-tests.py --work /path/to/work --vmlab-hv /path/to/vmlab-hv --its its-migration its-pending-migration its-migrate-unmapped-collection`.
+  The runner enables the pinned suite's `ERRATA_8c58be34494b` gate for the
+  unmapped collection test so the guest exercises it.
 - The ITS caches nothing: each message reads the device table entry, the
   ITT entry and the collection table entry from guest memory.
 - V4 is still open: one lock for the controller, which the ITS takes after
