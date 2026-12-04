@@ -67,3 +67,33 @@ itself, which is the acceptance seam (S2).
   clusters we allocate are plain, zero-flag descriptors carry the zero case.
 - The refcount engine supports arbitrary `refcount_order` 0–6 so images made
   with `qemu-img create -o refcount_bits=1…64` round-trip.
+
+## Metadata write order
+
+A crash may keep any subset of the writes since the last sync, so the order
+that matters is the order of syncs. A flush writes the refcounts (refblocks,
+then the refcount table) and syncs, then writes the L2 tables, the L1 and the
+header, and syncs again. A new L2 table is written whole (zeros, or a copy of
+a shared table) when it is allocated, so the first sync makes it durable
+before any L1 entry points at it.
+
+The L2 cache can write a dirty table outside a flush, when a load evicts it
+(card #1637). That table can map clusters whose refcounts are still in the
+refblock cache, or written and not synced. The eviction writes the dirty
+refcounts and syncs first, and only then writes the table. This is the
+dependency QEMU's qcow2 keeps between its L2 and refcount caches, written here
+from the format, not from QEMU's code.
+
+`src/qcow2/write_order_tests.rs` records every write and sync that reaches the
+file in a run whose L2 cache holds one table (each new mapping evicts the last
+dirty table), with reads, a flush and a flush in steps. A reader of its own
+checks that no L2 table maps a cluster, and no L1 entry points at a table,
+before that cluster's refcount is durable, and that a crash after each write
+(the record cut there) leaves no cluster with a reference and a refcount of 0.
+
+A refcount that falls to 0 (a discard, a rewritten compressed cluster) is
+still written in the flush's first phase, before the mapping that dropped the
+reference. A crash between the two leaves a referenced cluster with a refcount
+of 0 on the file. The image carries the dirty marker from its first write
+until a clean close, and a writable open of a dirty image rebuilds every
+refcount from the mappings (`recovery.rs`), so no cluster is handed out twice.
