@@ -104,10 +104,12 @@ pub(crate) fn check_read(offset: u64, len: usize, size: u64) -> Result<()> {
 pub struct SyncJob(Box<dyn FnOnce() -> std::io::Result<()> + Send>);
 
 impl SyncJob {
-    /// Make every write to `file` durable. `file` is a second handle on the
-    /// image's file: a sync covers the file, whichever handle wrote.
+    /// Make every write to `file` durable, with what reads it back: its
+    /// data and its length (`fdatasync`, as QEMU syncs an image). `file` is
+    /// a second handle on the image's file: a sync covers the file,
+    /// whichever handle wrote.
     pub fn file(file: File) -> Self {
-        Self(Box::new(move || file.sync_all()))
+        Self(Box::new(move || file.sync_data()))
     }
 
     /// A job that runs `sync`, for a test disk that holds its sync.

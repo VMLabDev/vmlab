@@ -83,7 +83,7 @@ impl DiskImage for RawImage {
     fn flush(&mut self) -> Result<()> {
         if !self.read_only {
             self.file.flush()?;
-            self.file.sync_all()?;
+            self.file.sync_data()?;
         }
         Ok(())
     }

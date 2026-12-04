@@ -704,9 +704,11 @@ impl Qcow2Image {
         Ok(())
     }
 
-    /// Make every write to the image file durable.
+    /// Make every write to the image file durable: its data and its length,
+    /// which is what the image needs (`fdatasync`, as QEMU syncs an image;
+    /// card #1625). A full `fsync` writes the inode's times too.
     fn sync_file(&mut self) -> Result<()> {
-        self.file.sync_all()?;
+        self.file.sync_data()?;
         self.synced_writes = self.writes;
         #[cfg(test)]
         {
