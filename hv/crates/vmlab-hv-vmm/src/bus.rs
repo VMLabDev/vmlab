@@ -69,7 +69,10 @@ impl IoBus {
             let lane = port + i as u64;
             *byte = 0xff;
             if let Some(region) = self.region(lane, 1) {
-                region.dev.lock().read(lane - region.base, std::slice::from_mut(byte));
+                region
+                    .dev
+                    .lock()
+                    .read(lane - region.base, std::slice::from_mut(byte));
             }
         }
     }
@@ -83,7 +86,10 @@ impl IoBus {
         for (i, byte) in data.iter().enumerate() {
             let lane = port + i as u64;
             if let Some(region) = self.region(lane, 1) {
-                region.dev.lock().write(lane - region.base, std::slice::from_ref(byte));
+                region
+                    .dev
+                    .lock()
+                    .write(lane - region.base, std::slice::from_ref(byte));
             }
         }
     }

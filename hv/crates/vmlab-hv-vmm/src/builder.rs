@@ -1842,7 +1842,9 @@ pub fn build(
     *shared.mch.lock() = mch;
     *shared.serials.lock() = serials;
     *shared.vfio.lock() = vfio;
-    let _ = shared.irq_wiring.set(crate::chipset::IrqWiring::new(pirqs, chipset.as_deref()));
+    let _ = shared
+        .irq_wiring
+        .set(crate::chipset::IrqWiring::new(pirqs, chipset.as_deref()));
     *shared.chipset.lock() = chipset;
     *shared.vga.lock() = vga;
     *shared.virtual_display.lock() = virtual_display;

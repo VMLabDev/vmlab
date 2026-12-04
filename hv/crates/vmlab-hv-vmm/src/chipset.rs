@@ -103,7 +103,8 @@ impl IrqHub {
         }
         for (source, line) in lines.iter() {
             if let Some(line) = line.upgrade() {
-                line.level.store(sources.contains_key(source), Ordering::Release);
+                line.level
+                    .store(sources.contains_key(source), Ordering::Release);
             }
         }
     }
@@ -139,7 +140,10 @@ impl IrqWiring {
 
     pub(crate) fn save(&self) -> IrqWiringState {
         IrqWiringState {
-            isa: self.hub.as_ref().map_or_else(Vec::new, |hub| hub.active_sources()),
+            isa: self
+                .hub
+                .as_ref()
+                .map_or_else(Vec::new, |hub| hub.active_sources()),
             pci: self.pirqs.lock().active_sources(),
         }
     }
@@ -803,7 +807,15 @@ mod tests {
             )
             .unwrap();
             let uart = hub.line(6, 4);
-            (vm, IrqWiring { hub: Some(hub), pirqs }, uart, pci)
+            (
+                vm,
+                IrqWiring {
+                    hub: Some(hub),
+                    pirqs,
+                },
+                uart,
+                pci,
+            )
         };
         let pic_state = |vm: &VmFd| {
             let mut state = kvm_bindings::kvm_irqchip {
@@ -828,7 +840,9 @@ mod tests {
         let bytes = serde_json::to_vec(&wiring.save()).unwrap();
 
         let (destination, wiring, uart, pci) = machine();
-        wiring.restore(serde_json::from_slice(&bytes).unwrap()).unwrap();
+        wiring
+            .restore(serde_json::from_slice(&bytes).unwrap())
+            .unwrap();
         destination.set_irqchip(&pic_state(&source)).unwrap();
         assert!(high(&destination));
         pci.set_level(false);

@@ -1228,19 +1228,15 @@ impl VmShared {
         // KVM services guest PIT programming inside KVM_RUN. Drain those
         // runs before the chipset reads and replaces the PIT state.
         let pit_update = port == 0x61 && self.chipset.lock().is_some();
-        let _memory_update = if pit_update || (((0xcfc..=0xcff).contains(&port)
+        let memory_mapping_update = ((0xcfc..=0xcff).contains(&port)
             || (matches!(port, 0x60 | 0x64 | 0x92)
                 && self
                     .ram
                     .lock()
                     .as_ref()
                     .is_some_and(|ram| ram.a20.is_some())))
-            && self.mch.lock().is_some())
-        {
-            Some(self.memory_update())
-        } else {
-            None
-        };
+            && self.mch.lock().is_some();
+        let _memory_update = (pit_update || memory_mapping_update).then(|| self.memory_update());
         if matches!(port, 0x3b0..=0x3df | 0x1ce..=0x1d0)
             && let Some(vga) = self.vga.lock().as_ref()
         {
@@ -1253,9 +1249,7 @@ impl VmShared {
             .as_ref()
             .is_some_and(|chipset| chipset.io_write(port, data));
         if handled {
-            if _memory_update.is_some() && !pit_update
-                && let Err(error) = self.sync_vga_mapping()
-            {
+            if memory_mapping_update && let Err(error) = self.sync_vga_mapping() {
                 self.request_exit(ExitReason::Error(error.to_string()));
             }
             self.poll_chipset();
@@ -1279,9 +1273,7 @@ impl VmShared {
         {
             self.request_exit(ExitReason::Error(error));
         }
-        if _memory_update.is_some()
-            && let Err(error) = self.sync_vga_mapping()
-        {
+        if memory_mapping_update && let Err(error) = self.sync_vga_mapping() {
             self.request_exit(ExitReason::Error(error.to_string()));
         }
         if let Some(chipset) = self.chipset.lock().as_ref() {
@@ -1364,7 +1356,7 @@ impl VmShared {
         let _pit_update = (addr < 0xfed00018
             && addr.saturating_add(data.len() as u64) > 0xfed00010
             && self.chipset.lock().is_some())
-            .then(|| self.memory_update());
+        .then(|| self.memory_update());
         self.mmio_bus.write(addr, data);
     }
 
