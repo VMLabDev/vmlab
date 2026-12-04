@@ -4768,33 +4768,58 @@ exceptions agreed, the same with `VMLAB_HV_JIT=1`. Logs on helios under
   That is the oversubscription of the pin, not `WFE`.
 - **Debian 13 on `virt`, 4 vCPUs, the bench pin of #1205**
   (`python3 bench/run.py --backend vmlab-hv --arch aarch64 --vcpus 4
-  --repeats 3 --guest debian-13 --suite boot --hv-bin <build>`, firmware
-  `/usr/share/AAVMF`), the same release builds, sets taken one after the
-  other between 14:16 and 14:41, host load average 9 to 19 with an e2e run
-  of another user on the host. `boot_to_agent_ready` in seconds:
+  --repeats <n> --guest debian-13 --suite boot --hv-bin <build>`, firmware
+  `/usr/share/AAVMF`), the same release builds. Sets 1 to 3 one after the
+  other between 14:16 and 14:41, set 4 of each build from 15:01 to 15:22,
+  then five rounds of one repeat of each build in turn from 15:23 with a
+  boot deadline of 180 s (`--timeout-scale 0.1`). Host load average 9 to
+  33, with e2e runs and VMs of other users on the host. `boot_to_agent_ready`
+  in seconds, "stall" for a boot that the guest stall below held up:
 
   | Build | Set | Repeats | Median |
   |---|---|---|---|
   | before, b7dc46af0 | 1 | 28.81, 30.08, 26.02 | 28.81 |
-  | before | 2 | 108.35, 26.65, 24.21 | 26.65 |
-  | before | 3 | BEFORE3 | BEFORE3MED |
+  | before | 2 | 108.35 (stall), 26.65, 24.21 | 26.65 |
+  | before | 3 | 39.07, 47.07, the third cut off by the end of the run | |
+  | before | 4 | 29.76, 77.66, 26.75, 32.49, 25.26 | 29.76 |
+  | before | in turn | 45.89, 29.75, 33.46, 45.01 | 39.24 |
   | after without the spin, 6c5221dc | 1 | 26.56, 87.30, 40.89 | 40.89 |
   | after, 8053bf92 | 1 | 29.21, 24.57, 32.21 | 29.21 |
   | after, 8053bf92 | 2 | 26.15, 28.40, 28.28 | 28.28 |
+  | after, 8053bf92 | 3 | 28.17, 32.34, none (stall, emergency mode) | |
+  | after, 8053bf92 | 4 | 71.23, 53.05, 32.44, none (stall, emergency mode) | |
+  | after, 8053bf92 | in turn | 112.86 (stall), 36.79, none in 180 s (stall), 32.20 | |
 
-  Repeats of 40 to 108 s come with both builds (before set 2 and 3, the
-  build without the spin): the host, not the change. Over the repeats
-  under 35 s, before and after are the same within their spread. The
-  build without the spin lost 12 s and 22 s of the r2 boot in systemd's
+  Round 5 in turn started no VM: the VM slots of the bench were taken by
+  VMs of other users. Over every boot that reached the agent, the median
+  is 30.08 s before (17 boots) and 32.2 s after (14 boots).
+
+  The guest stall. In some boots systemd's starts of `systemd-udevd`,
+  `systemd-journal-flush` and `systemd-resolved` and the device of the
+  ESP hang until systemd's 90 s job timeout. Twice the device timed out
+  first and the guest went to emergency mode. In such a boot all four
+  vCPUs are idle (no vCPU logs 10^9 instructions for 80 s and more), the
+  time in `WFE` stays at 30 to 50 ms per vCPU for the whole boot, and
+  `random: crng init done` comes late (40 to 114 s, against 12 to 18 s in
+  a boot without it). The stall is not a vCPU that waits in `WFE`: the
+  vCPUs sleep in `WFI`. It comes with the build before too (set 2, 108 s,
+  the same jobs, crng at 27.7 s). Boots with a stall of 90 s: before 1 of
+  18, after 4 of 17. Its cause is not found. This card does not show that
+  the change causes it, nor that the change has nothing to do with how
+  often it comes.
+
+  The build without the spin lost 12 s and 22 s of the r2 boot in systemd's
   start with more instructions on vCPU 0; the vCPU log of 8053bf92 shows
-  why the spin is there: in one boot each vCPU waits 2,000 to 12,000
+  why the spin is there: in one boot each vCPU waits 2,000 to 15,000
   times in `WFE`, every wait with an exclusive mark, and 97 to 99 % of the
   waits end within the 50 us spin, a few tens of ms per vCPU in all.
   Without the spin each such wait slept at least 20 us and saw a plain
   unlock only at its next look.
 - **What this card does not do.** The broadcasts that wait for a vCPU
   that runs but is off its host CPU (the eight vCPUs on four host CPUs
-  above) still wait. Asahi's `noautostart` guard of #1604 stays.
+  above) still wait. Asahi's `noautostart` guard of #1604 stays. A plain
+  store of another vCPU does not wake a `WFE` wait at once (only the look
+  of the spin and the polls sees it). The guest stall above is open.
 - **Sources.** General knowledge of the event register, `SEV`, `SEVL`,
   the wake-up events of `WFE`, the global monitor's event, and the layout
   of CNTKCTL_EL1 and CNTHCTL_EL2. No file of S2 to S5, no QEMU source
