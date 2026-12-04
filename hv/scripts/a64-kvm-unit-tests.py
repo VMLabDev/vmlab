@@ -385,6 +385,10 @@ def migrate_vmlab_hv(argv: list[str], scratch: Path, timeout: int) -> str:
                             status = process.wait(timeout=max(0, deadline - time.monotonic()))
                         if status:
                             raise RuntimeError(f"{phase} vmlab-hv exited {status}")
+                        if not restoring:
+                            # A clean exit can leave the bound socket files behind.
+                            for name in ("c.sock", "uart.sock"):
+                                (scratch / name).unlink(missing_ok=True)
                 finally:
                     if process.poll() is None:
                         process.kill()
@@ -445,7 +449,10 @@ def main() -> int:
             migrations += 1
             migration_failures += not passed
             print(f"{'PASS' if passed else 'FAIL'}: {test.name} (smp {test.smp}, vmlab-hv migration)")
-            print(output.rstrip())
+            for line in lines:
+                print(f"    {line}")
+            if not passed:
+                print(f"    serial tail: {output[-600:].strip()}")
             continue
         started = time.time()
         qemu = results(
