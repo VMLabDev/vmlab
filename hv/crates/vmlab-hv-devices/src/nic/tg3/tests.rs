@@ -497,14 +497,18 @@ fn msi_follows_the_tagged_status_protocol_in_one_shot_mode() {
 
 #[test]
 fn the_drivers_msi_test_sees_its_interrupt() {
-    // tg3_test_interrupt with one shot off: the ISR writes the mailbox.
+    // tg3_ints_init turns the message block on once, and the chip reset
+    // of tg3_init_hw that follows keeps it on: only the 5780 class puts it
+    // back after a reset.
     let mut nic = Nic::new();
-    nic.rings();
     nic.enable_msi();
-    nic.write(
-        MSGINT_MODE,
-        MSGINT_MODE_ENABLE | MSGINT_MODE_ONE_SHOT_DISABLE,
-    );
+    nic.write(MSGINT_MODE, MSGINT_MODE_ENABLE);
+    nic.write(GRC_MISC_CFG, GRC_MISC_CFG_CORECLK_RESET | 1 << 29);
+    assert_eq!(nic.read(MSGINT_MODE), MSGINT_MODE_ENABLE);
+    nic.rings();
+    // tg3_test_interrupt with one shot off: the ISR writes the mailbox.
+    let mode = nic.read(MSGINT_MODE);
+    nic.write(MSGINT_MODE, mode | MSGINT_MODE_ONE_SHOT_DISABLE);
     nic.dev
         .config_write(MISC_HOST_CTRL / 4, 0, &0x0000_0202u32.to_le_bytes());
     nic.write(INT_MBOX_0, 1);

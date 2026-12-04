@@ -218,7 +218,6 @@ impl MsiSink for PortIrq {
             let state = self.state.lock();
             (state.msicfg, state.msibase, state.msiaddr)
         };
-        log::info!("DBG apple/pcie: port {} msg {:x?} cfg {cfg:#x} base {base:#x} addr {address:#x}", self.port, msg);
         if cfg & reg::PORT_MSICFG_EN == 0 || msg.address != u64::from(address) {
             log::warn!(
                 "apple/pcie: port {}: a message to {:#x} with messages {} at {address:#x}: dropped",

@@ -463,7 +463,12 @@ impl Tg3 {
 
     /// The core clock reset, and the emulated boot code after it.
     fn core_reset(&mut self) {
+        // The message block keeps its mode: the driver turns MSI on once,
+        // before the reset of each bring-up, and puts it back after one
+        // only on the 5780 class (`tg3_restore_pci_state`).
+        let msgint = self.reg(MSGINT_MODE);
         self.regs.fill(0);
+        self.set(MSGINT_MODE, msgint);
         self.set(NVRAM_CFG1, NVRAM_CFG1_RESET);
         let mac = self.mac;
         self.set(MAC_ADDR_0_HIGH, u32::from(mac[0]) << 8 | u32::from(mac[1]));
@@ -514,8 +519,6 @@ impl Tg3 {
     /// Give the interrupt its level or send its message.
     fn drive(&mut self) {
         let due = self.interrupt_due();
-        static DBG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        if DBG.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 300 { log::info!("DBG apple/pcie tg3 drive due {due} msi {} oneshot {} self.due {} bm {} mbox {:#x} misc {:#x} tag {} msgint {:#x} cap {:#x}", self.msi_enabled(), self.oneshot, self.due, self.bus_master(), self.reg(INT_MBOX_0), self.cfg(MISC_HOST_CTRL), self.status_tag, self.reg(MSGINT_MODE), self.cfg(MSI_CAP)); }
         if self.msi_enabled() {
             let due = due && !self.oneshot;
             if due && !self.due && self.bus_master() {
