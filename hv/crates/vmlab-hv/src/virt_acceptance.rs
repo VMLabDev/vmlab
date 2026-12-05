@@ -3,6 +3,8 @@
 //! asset, and AAVMF to its UEFI shell on the serial log. With a display
 //! (#1225): the display sockets beside the control socket, and AAVMF to its
 //! shell on the virtio GPU and the USB keyboard.
+//! Every case starts a VM through the shared memory permit, so the light
+//! CI build skips them even when they have no firmware prerequisite.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -115,6 +117,10 @@ fn description(
 
 /// A kernel of a few words: write to the PL011, then PSCI `SYSTEM_OFF`.
 #[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires 56 GiB of available host memory for the test VM permit"
+)]
 fn a_virt_machine_runs_without_kvm_and_powers_off() {
     use vmlab_hv_tcg_aarch64::oracle::asm;
     let dir = tempfile::Builder::new()
@@ -343,11 +349,19 @@ impl Machine {
 /// refused as a load, and the machine runs on. With the JIT, as a machine
 /// runs by default (3e DESIGN.md K7), and with the interpreter.
 #[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires 56 GiB of available host memory for the test VM permit"
+)]
 fn snapshots_of_an_emulated_aarch64_machine_online_and_offline() {
     snapshots_online_and_offline(true);
 }
 
 #[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires 56 GiB of available host memory for the test VM permit"
+)]
 fn snapshots_of_an_emulated_aarch64_machine_online_and_offline_on_the_interpreter() {
     snapshots_online_and_offline(false);
 }
@@ -506,6 +520,10 @@ fn tap(client: &vmlab_hv_display::Client, qcode: &str) {
 /// pointer go in while the guest runs, and an online snapshot of the
 /// machine with the two functions saves and loads.
 #[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires 56 GiB of available host memory for the test VM permit"
+)]
 fn a_virt_machine_with_a_display_serves_its_screen_and_its_input() {
     use vmlab_hv_display::{FrameFlags, Message};
     use vmlab_hv_proto::control::Capability;
