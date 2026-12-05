@@ -17,6 +17,8 @@ SLOW_HV_BINARIES = {
     ("vmlab-hv-tcg-rv64", "lockstep_model"),
 }
 
+HV_BINARY_PREFIX = "ci_test hv-gate binary: "
+
 
 def main():
     if sys.argv[1] == "--run":
@@ -28,6 +30,13 @@ def main():
             is_slow = target in SLOW_HV_BINARIES
             if is_slow != (partition == "slow"):
                 return 0
+        if os.environ.get("VMLAB_CI_TEST_HV_SUMMARY") == "1":
+            import tomllib
+
+            # Cargo runs one test binary at a time from its package directory.
+            with Path("Cargo.toml").open("rb") as manifest:
+                package = tomllib.load(manifest)["package"]["name"]
+            print(HV_BINARY_PREFIX + f"{package} / {Path(binary).name}", flush=True)
         os.execvpe(binary, [binary, *args, "-Z", "unstable-options",
                            "--format", "json", "--report-time"],
                    dict(os.environ, RUSTC_BOOTSTRAP="1"))
@@ -56,25 +65,47 @@ def main():
     env[runner_key] = shlex.join([
         sys.executable, str(Path(__file__).resolve()), "--run", partition,
     ])
+    hv_summary = name == "hv-gate"
+    if hv_summary:
+        env["VMLAB_CI_TEST_HV_SUMMARY"] = "1"
     # Keep the runner out of rustdoc as well. Cargo otherwise passes it as
     # --test-runtool, which breaks dependency loading on the pinned toolchain.
     selected = "--lib" in args or "--bins" in args
     targets = [] if selected else ["--tests"]
     cargo_test = ["cargo", "test", "--no-fail-fast", *args]
     failures = []
+    counts = []
+    binary = None
     with result.open("w") as output:
         with subprocess.Popen([*cargo_test, *targets, *harness], env=env, stdout=subprocess.PIPE,
                               text=True) as process:
             for line in process.stdout:
+                if hv_summary and line.startswith(HV_BINARY_PREFIX):
+                    binary = line.removeprefix(HV_BINARY_PREFIX).rstrip()
+                    continue
                 output.write(line)
-                print(line, end="", flush=True)
                 try:
                     event = json.loads(line)
                 except json.JSONDecodeError:
-                    continue
-                if (isinstance(event, dict) and event.get("type") == "test"
-                        and event.get("event") == "failed"):
-                    failures.append(event["name"])
+                    event = None
+                event_type = event.get("type") if isinstance(event, dict) else None
+                if not hv_summary or event_type not in ("test", "suite"):
+                    print(line, end="", flush=True)
+                if event_type == "test" and event.get("event") == "failed":
+                    failure = event["name"]
+                    if hv_summary:
+                        failure = f"{binary} / {failure}"
+                        if event.get("stdout"):
+                            failure += "\n" + event["stdout"].rstrip("\n")
+                    failures.append(failure)
+                elif hv_summary and event_type in ("test", "suite"):
+                    if event.get("stdout"):
+                        print(event["stdout"], end="", flush=True)
+                    if event_type == "suite" and event["event"] in {"ok", "failed"}:
+                        counts.append(
+                            f"{binary}: {event['passed']} passed, "
+                            f"{event['failed']} failed, {event['ignored']} ignored"
+                        )
             status = process.wait()
     if partition != "slow" and "--no-run" not in args and not selected:
         with subprocess.Popen([*cargo_test, "--doc", *harness],
@@ -85,6 +116,10 @@ def main():
                     failures.append(line.strip().removeprefix("test ").removesuffix(" ... FAILED"))
             docs_status = process.wait()
         status = status or docs_status
+    if counts:
+        print("Test binary counts:", flush=True)
+        for count in counts:
+            print(f"  {count}", flush=True)
     if failures:
         print(f"Failed tests ({len(failures)}) in {name}:", flush=True)
         for failure in failures:
