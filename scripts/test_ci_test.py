@@ -11,6 +11,49 @@ import ci_test
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_hv_gate_summary_distinguishes_binaries_with_the_same_test_name(self):
+        stream = (
+            'ci_test hv-gate binary: vmlab-hv-tcg-aarch64 / jit-0123456789abcdef\n'
+            '{ "type": "suite", "event": "started", "test_count": 1 }\n'
+            '{ "type": "test", "event": "started", "name": "same_test" }\n'
+            r'''{ "type": "test", "name": "same_test", "event": "failed", "exec_time": 0.001, "stdout": "\nthread 'same_test' panicked at tests/jit.rs:10:5:\nfirst panic\n" }''' "\n"
+            '{ "type": "suite", "event": "failed", "passed": 0, "failed": 1, "ignored": 0, "measured": 0, "filtered_out": 0, "exec_time": 0.001 }\n'
+            'ci_test hv-gate binary: vmlab-hv-tcg-rv64 / jit-fedcba9876543210\n'
+            '{ "type": "suite", "event": "started", "test_count": 3 }\n'
+            '{ "type": "test", "event": "started", "name": "same_test" }\n'
+            r'''{ "type": "test", "name": "same_test", "event": "failed", "exec_time": 0.001, "stdout": "\nthread 'same_test' panicked at tests/jit.rs:20:5:\nsecond panic\n" }''' "\n"
+            r'{ "type": "test", "name": "passing", "event": "ok", "exec_time": 0.001, "stdout": "guest ready\n" }' "\n"
+            '{ "type": "test", "name": "skipped", "event": "ignored" }\n'
+            '{ "type": "suite", "event": "failed", "passed": 1, "failed": 1, "ignored": 1, "measured": 0, "filtered_out": 0, "exec_time": 0.002 }\n'
+        )
+        with tempfile.TemporaryDirectory() as root, \
+                patch.dict(os.environ, VMLAB_TARGET_ROOT=root), \
+                patch("sys.argv", ["ci_test.py", "hv-gate", "--workspace", "--", "--show-output"]), \
+                patch("subprocess.check_output", return_value="host: x86_64-unknown-linux-gnu\n"), \
+                patch("subprocess.Popen") as popen, \
+                contextlib.redirect_stdout(io.StringIO()) as console:
+            popen.return_value.__enter__.side_effect = [
+                Mock(stdout=stream.splitlines(keepends=True), wait=Mock(return_value=101)),
+                Mock(stdout=["test result: ok. 0 passed; 0 failed; 0 ignored\n"],
+                     wait=Mock(return_value=0)),
+            ]
+            self.assertEqual(ci_test.main(), 101)
+            self.assertEqual(
+                (Path(root) / "test-results/hv-gate.json").read_text(),
+                "".join(line for line in stream.splitlines(keepends=True) if line.startswith("{")))
+            self.assertIn(
+                "guest ready\n"
+                "test result: ok. 0 passed; 0 failed; 0 ignored\n"
+                "Test binary counts:\n"
+                "  vmlab-hv-tcg-aarch64 / jit-0123456789abcdef: 0 passed, 1 failed, 0 ignored\n"
+                "  vmlab-hv-tcg-rv64 / jit-fedcba9876543210: 1 passed, 1 failed, 1 ignored\n"
+                "Failed tests (2) in hv-gate:\n"
+                "  vmlab-hv-tcg-aarch64 / jit-0123456789abcdef / same_test\n"
+                "\nthread 'same_test' panicked at tests/jit.rs:10:5:\nfirst panic\n"
+                "  vmlab-hv-tcg-rv64 / jit-fedcba9876543210 / same_test\n"
+                "\nthread 'same_test' panicked at tests/jit.rs:20:5:\nsecond panic\n",
+                console.getvalue())
+
     def test_raw_output_and_failure_status(self):
         for status in (0, 101):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as root:
