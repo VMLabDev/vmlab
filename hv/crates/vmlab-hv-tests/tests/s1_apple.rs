@@ -1884,7 +1884,9 @@ fn linux_reports_a_device_on_each_type_c_port() {
     // port controllers or the USB complex, before Linux's log starts.
     let m1n1 = log.split("Booting Linux").next().unwrap_or_default();
     assert!(
-        m1n1.contains("pmgr: initialized, 9 devices on 1 dies found."),
+        // Nine states of Z13 and the PCIe host's two of Z21
+        // (`PMGR_DEVICES` of `vmlab-hv-vmm`'s `apple.rs`).
+        m1n1.contains("pmgr: initialized, 11 devices on 1 dies found."),
         "m1n1 has no power manager tables\n{}",
         machine.diagnostics()
     );
