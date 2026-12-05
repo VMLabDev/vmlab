@@ -540,15 +540,24 @@ fn check_desktop(agent: &mut AgentClient, display: &Path) {
 
     let fb = ok(agent, include_str!("support/raspi_fbdev_session.sh"));
     eprintln!("RO7 3: Raspberry Pi Desktop on X\n{fb}");
-    let (width, height, desktop) = frame(display);
-    assert!(
-        desktop
+    // lxpanel-pi running does not mean the desktop has painted yet: wait for
+    // a frame that is not one colour.
+    let blank = |pixels: &[u8]| {
+        pixels
             .as_chunks::<4>()
             .0
             .iter()
-            .any(|pixel| pixel[..3] != desktop[..3]),
-        "the desktop framebuffer is blank"
-    );
+            .all(|pixel| pixel[..3] == pixels[..3])
+    };
+    let (mut width, mut height, mut desktop) = frame(display);
+    for _ in 0..SCREENS {
+        if !blank(&desktop) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        (width, height, desktop) = frame(display);
+    }
+    assert!(!blank(&desktop), "the desktop framebuffer is blank");
 
     let probe = include_str!("support/raspi_fbdev_target.py");
     let target = ok(
