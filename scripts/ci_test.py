@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run cargo test with raw libtest JSON evidence, preserving its exit status."""
 
+import json
 import os
 from pathlib import Path
 import shlex
@@ -59,17 +60,35 @@ def main():
     # --test-runtool, which breaks dependency loading on the pinned toolchain.
     selected = "--lib" in args or "--bins" in args
     targets = [] if selected else ["--tests"]
-    command = ["cargo", "test", *args, *targets, *harness]
+    cargo_test = ["cargo", "test", "--no-fail-fast", *args]
+    failures = []
     with result.open("w") as output:
-        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
+        with subprocess.Popen([*cargo_test, *targets, *harness], env=env, stdout=subprocess.PIPE,
                               text=True) as process:
             for line in process.stdout:
                 output.write(line)
                 print(line, end="", flush=True)
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if (isinstance(event, dict) and event.get("type") == "test"
+                        and event.get("event") == "failed"):
+                    failures.append(event["name"])
             status = process.wait()
-    if status == 0 and partition != "slow" and "--no-run" not in args and not harness and not selected:
-        status = subprocess.run(["cargo", "test", *args, "--doc"],
-                                env=os.environ.copy()).returncode
+    if partition != "slow" and "--no-run" not in args and not selected:
+        with subprocess.Popen([*cargo_test, "--doc", *harness],
+                              stdout=subprocess.PIPE, text=True) as process:
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                if line.startswith("test ") and line.rstrip().endswith(" ... FAILED"):
+                    failures.append(line.strip().removeprefix("test ").removesuffix(" ... FAILED"))
+            docs_status = process.wait()
+        status = status or docs_status
+    if failures:
+        print(f"Failed tests ({len(failures)}) in {name}:", flush=True)
+        for failure in failures:
+            print(f"  {failure}", flush=True)
     print(f"Test results ({name}, exit {status}): {result}", flush=True)
     return status
 

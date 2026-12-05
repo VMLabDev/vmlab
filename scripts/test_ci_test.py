@@ -5,7 +5,7 @@ from pathlib import Path
 import shlex
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import ci_test
 
@@ -17,28 +17,42 @@ class EvidenceTests(unittest.TestCase):
                 with patch.dict(os.environ, VMLAB_TARGET_ROOT=root), \
                         patch("sys.argv", ["ci_test.py", "main", "--all-features"]), \
                         patch("subprocess.check_output", return_value="host: x86_64-unknown-linux-gnu\n"), \
-                        patch("subprocess.run") as docs, \
                         patch("subprocess.Popen") as popen, \
                         contextlib.redirect_stdout(io.StringIO()) as console:
                     process = popen.return_value.__enter__.return_value
-                    process.stdout = ['{"type":"suite","event":"started"}\n']
+                    binary_output = [
+                        '{"type":"test","event":"failed","name":"first_failure"}\n',
+                        '{"type":"test","event":"ok","name":"later_test"}\n',
+                        '{"type":"test","event":"failed","name":"last_failure"}\n',
+                    ] if status else ['{"type":"suite","event":"started"}\n']
+                    docs_output = [
+                        "test src/lib.rs - doctest (line 1) ... FAILED\n"
+                        if status else "running 0 tests\n",
+                    ]
+                    process.stdout = binary_output
                     process.wait.return_value = status
-                    docs.return_value.returncode = 0
+                    popen.return_value.__enter__.side_effect = [
+                        process, Mock(stdout=docs_output, wait=Mock(return_value=1 if status else 0)),
+                    ]
                     self.assertEqual(ci_test.main(), status)
                     self.assertEqual(
                         (Path(root) / "test-results/main.json").read_text(),
-                        '{"type":"suite","event":"started"}\n')
+                        "".join(binary_output))
                     self.assertIn("main.json", console.getvalue())
-                    self.assertIn("--all-features", popen.call_args.args[0])
-                    self.assertNotIn("RUSTC_BOOTSTRAP", popen.call_args.kwargs["env"])
-                    self.assertIn("--run", popen.call_args.kwargs["env"][
+                    binaries, docs = popen.call_args_list
+                    self.assertIn("--all-features", binaries.args[0])
+                    self.assertIn("--no-fail-fast", binaries.args[0])
+                    self.assertNotIn("RUSTC_BOOTSTRAP", binaries.kwargs["env"])
+                    self.assertIn("--run", binaries.kwargs["env"][
                         "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"])
-                    if status == 0:
-                        self.assertIn("--doc", docs.call_args.args[0])
-                        self.assertNotIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
-                                         docs.call_args.kwargs["env"])
-                    else:
-                        docs.assert_not_called()
+                    self.assertIn("--doc", docs.args[0])
+                    self.assertIn("--no-fail-fast", docs.args[0])
+                    self.assertNotIn("env", docs.kwargs)
+                    if status:
+                        self.assertIn(
+                            "Failed tests (3) in main:\n"
+                            "  first_failure\n  last_failure\n  src/lib.rs - doctest (line 1)",
+                            console.getvalue())
 
     def test_runner_sets_bootstrap_only_for_binary(self):
         with patch("sys.argv", ["ci_test.py", "--run", "all", "/tmp/test", "arg"]), \
@@ -77,22 +91,20 @@ class EvidenceTests(unittest.TestCase):
                     patch("sys.argv", ["ci_test.py", "hv", "--hv-partition", partition,
                                        "--workspace", "--exclude", "vmlab"]), \
                     patch("subprocess.check_output", return_value="host: x86_64-unknown-linux-gnu\n"), \
-                    patch("subprocess.run") as docs, \
                     patch("subprocess.Popen") as popen, \
                     contextlib.redirect_stdout(io.StringIO()):
                 process = popen.return_value.__enter__.return_value
                 process.stdout = []
                 process.wait.return_value = 0
-                docs.return_value.returncode = 0
                 self.assertEqual(ci_test.main(), 0)
-                runner = popen.call_args.kwargs["env"][runner_key]
+                runner = popen.call_args_list[0].kwargs["env"][runner_key]
                 self.assertEqual(shlex.split(runner)[-2:], ["--run", partition])
                 if partition == "fast":
-                    docs.assert_called_once()
-                    self.assertEqual(docs.call_args.args[0], [
-                        "cargo", "test", "--workspace", "--exclude", "vmlab", "--doc"])
+                    self.assertEqual(popen.call_count, 2)
+                    self.assertEqual(popen.call_args.args[0], [
+                        "cargo", "test", "--no-fail-fast", "--workspace", "--exclude", "vmlab", "--doc"])
                 else:
-                    docs.assert_not_called()
+                    popen.assert_called_once()
 
     def test_selected_conformance_keeps_harness_arguments(self):
         with tempfile.TemporaryDirectory() as root, \
@@ -101,16 +113,15 @@ class EvidenceTests(unittest.TestCase):
                                    "external_agent", "--", "--ignored",
                                    "--nocapture", "--test-threads=1"]), \
                 patch("subprocess.check_output", return_value="host: x86_64-unknown-linux-gnu\n"), \
-                patch("subprocess.run") as docs, \
                 patch("subprocess.Popen") as popen:
             process = popen.return_value.__enter__.return_value
             process.stdout = []
             process.wait.return_value = 0
             self.assertEqual(ci_test.main(), 0)
             self.assertEqual(popen.call_args.args[0], [
-                "cargo", "test", "--lib", "external_agent", "--", "--ignored",
+                "cargo", "test", "--no-fail-fast", "--lib", "external_agent", "--", "--ignored",
                 "--nocapture", "--test-threads=1"])
-            docs.assert_not_called()
+            popen.assert_called_once()
 
     def test_refuses_root(self):
         with patch.dict(os.environ, VMLAB_TARGET_ROOT="/"), \
