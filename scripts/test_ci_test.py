@@ -11,6 +11,57 @@ import ci_test
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_hv_gate_summary_distinguishes_binaries_with_the_same_test_name(self):
+        # Recorded from two rustc --test binaries on helios, with runner markers.
+        stream = r"""ci_test hv-gate binary: fixture-first / jit-first
+{ "type": "suite", "event": "started", "test_count": 3 }
+{ "type": "test", "event": "started", "name": "passing" }
+{ "type": "test", "name": "passing", "event": "ok", "exec_time": 0.000001112, "stdout": "guest ready\n" }
+{ "type": "test", "event": "started", "name": "same_test" }
+{ "type": "test", "name": "same_test", "event": "failed", "exec_time": 0.000023193, "stdout": "\nthread 'same_test' (3477868) panicked at <anon>:1:26:\nfirst panic\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n" }
+{ "type": "test", "event": "started", "name": "skipped" }
+{ "type": "test", "name": "skipped", "event": "ignored" }
+{ "type": "suite", "event": "failed", "passed": 1, "failed": 1, "ignored": 1, "measured": 0, "filtered_out": 0, "exec_time": 0.00013262 }
+ci_test hv-gate binary: fixture-second / jit-second
+{ "type": "suite", "event": "started", "test_count": 3 }
+{ "type": "test", "event": "started", "name": "passing" }
+{ "type": "test", "name": "passing", "event": "ok", "exec_time": 0.000000621, "stdout": "guest ready\n" }
+{ "type": "test", "event": "started", "name": "same_test" }
+{ "type": "test", "name": "same_test", "event": "failed", "exec_time": 0.000014788, "stdout": "\nthread 'same_test' (3477906) panicked at <anon>:1:26:\nsecond panic\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n" }
+{ "type": "test", "event": "started", "name": "skipped" }
+{ "type": "test", "name": "skipped", "event": "ignored" }
+{ "type": "suite", "event": "failed", "passed": 1, "failed": 1, "ignored": 1, "measured": 0, "filtered_out": 0, "exec_time": 0.000123342 }
+"""
+        with tempfile.TemporaryDirectory() as root, \
+                patch.dict(os.environ, VMLAB_TARGET_ROOT=root), \
+                patch("sys.argv", ["ci_test.py", "hv-gate", "--workspace", "--", "--show-output"]), \
+                patch("subprocess.check_output", return_value="host: x86_64-unknown-linux-gnu\n"), \
+                patch("subprocess.Popen") as popen, \
+                contextlib.redirect_stdout(io.StringIO()) as console:
+            popen.return_value.__enter__.side_effect = [
+                Mock(stdout=stream.splitlines(keepends=True), wait=Mock(return_value=101)),
+                Mock(stdout=["test result: ok. 0 passed; 0 failed; 0 ignored\n"],
+                     wait=Mock(return_value=0)),
+            ]
+            self.assertEqual(ci_test.main(), 101)
+            self.assertEqual(
+                (Path(root) / "test-results/hv-gate.json").read_text(),
+                "".join(line for line in stream.splitlines(keepends=True) if line.startswith("{")))
+            self.assertIn(
+                "guest ready\nguest ready\n"
+                "test result: ok. 0 passed; 0 failed; 0 ignored\n"
+                "Test binary counts:\n"
+                "  fixture-first / jit-first: 1 passed, 1 failed, 1 ignored\n"
+                "  fixture-second / jit-second: 1 passed, 1 failed, 1 ignored\n"
+                "Failed tests (2) in hv-gate:\n"
+                "  fixture-first / jit-first / same_test\n"
+                "\nthread 'same_test' (3477868) panicked at <anon>:1:26:\nfirst panic\n"
+                "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+                "  fixture-second / jit-second / same_test\n"
+                "\nthread 'same_test' (3477906) panicked at <anon>:1:26:\nsecond panic\n"
+                "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+                console.getvalue())
+
     def test_raw_output_and_failure_status(self):
         for status in (0, 101):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as root:

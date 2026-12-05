@@ -18,8 +18,13 @@ cd "$VMLAB_TARGET_ROOT/src"
 
 Use `terrarium run vmlab-helios-vmlab --name release-hv-gate -- sh -c '<script above>'`
 to retain the log. Record the release branch, exact commit, command, exit
-code, passed/failed/ignored counts and run ID on the release card. Only then
-start the release e2e. The wrapper waits for a shared heavy-run slot and
+code, passed/failed/ignored counts and run ID on the release card. Near the
+end of the log, `Test binary counts` gives those counts per package and
+binary. Doctest counts appear in the preceding `test result:` lines.
+The failure summary lists each failed test with its binary and captured
+panic text. The raw libtest stream is in `test-results/hv-gate.json` under
+`VMLAB_TARGET_ROOT` (or `target` when unset). Only then start the release
+e2e. The wrapper waits for a shared heavy-run slot and
 applies the target resource limits. Obey target GPU and
 VFIO reservations. In particular, no GPU use before 14:15 UTC on 2026-11-10.
 
