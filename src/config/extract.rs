@@ -1040,6 +1040,7 @@ fn extract_template(b: &Block, issues: &mut IssueList) -> Option<TemplateDef> {
     let secure_boot = r.bool("secure_boot").unspan();
     let secure_boot_keys = r.keyword("secure_boot_keys", SECURE_BOOT_KEYS).unspan();
     let secure_boot_vars = r.path("secure_boot_vars").unspan();
+    let m1n1 = r.path("m1n1").unspan();
     let nested = r.bool("nested").unspan().unwrap_or(false);
     let gui = r.bool("gui").unspan().unwrap_or(false);
     let qemu_args = r.string_list("qemu_args");
@@ -1072,6 +1073,7 @@ fn extract_template(b: &Block, issues: &mut IssueList) -> Option<TemplateDef> {
         secure_boot,
         secure_boot_keys,
         secure_boot_vars,
+        m1n1,
         nested,
         gui,
         qemu_args,

@@ -525,7 +525,9 @@ async fn build_variant(
         )
     })?;
     let build_vm = "build";
-    let hw = EffectiveHardware::for_variant(v, &base.meta).locate_vars(Some(&base.dir));
+    let hw = EffectiveHardware::for_variant(v, &base.meta)
+        .locate_vars(Some(&base.dir))
+        .locate_m1n1(Some(&base.dir));
     hw.ensure_known_display()?;
     let spec = BuildSpec::variant(def, v, base.meta.disk);
     check_spec_hardware(def, &spec, &hw, build_vm, root, profiles)?;
@@ -1148,7 +1150,8 @@ async fn run_build(
         .map(|resolved| resolved.meta.logins.clone())
         .unwrap_or_default();
     let hw = EffectiveHardware::resolve(def, layered.as_ref().map(|r| &r.meta))
-        .locate_vars(layered.as_ref().map(|r| r.dir.as_path()));
+        .locate_vars(layered.as_ref().map(|r| r.dir.as_path()))
+        .locate_m1n1(layered.as_ref().map(|r| r.dir.as_path()));
     hw.ensure_known_display()?;
 
     // That hardware decides how the build VM boots, so resolve it before the
@@ -1208,14 +1211,29 @@ async fn run_build(
     // A board has no CD drive, so the agent reaches it the way Raspberry Pi
     // Imager's settings do: files on the SD card's boot partition that the
     // image's cloud-init reads at its first boot (phase raspi RV2, RU2).
+    // The M1 machine's distribution image has no cloud-init seed to read:
+    // its agent is written into the root before the first boot, as the
+    // Fedora Asahi acceptance writes it (card #1676).
     if let (Some(board), SeedDisk::Image(card), Some(staged), TemplateSource::Image(_)) =
         (hw.board, &seed_disk, &staged, &def.source)
     {
-        log(format!(
-            "{}: writing the agent's first-boot files to the boot partition\n",
-            board.as_str()
-        ));
-        super::sdcard::write_first_boot(card, &staged.dir, &def.arch).await?;
+        if board.is_apple() {
+            log(format!(
+                "{}: writing the agent into the image's root (guestfish)\n",
+                board.as_str()
+            ));
+            cancelable(
+                &run.control.cancel,
+                super::asahi::install_agent(card, &staged.dir, &def.arch, log),
+            )
+            .await?;
+        } else {
+            log(format!(
+                "{}: writing the agent's first-boot files to the boot partition\n",
+                board.as_str()
+            ));
+            super::sdcard::write_first_boot(card, &staged.dir, &def.arch).await?;
+        }
     }
 
     // Synthesize a one-VM scratch lab for the build.
@@ -1616,6 +1634,17 @@ async fn seal_base(
         std::fs::copy(&from, staging.join(super::store::VARS_FILE))
             .with_context(|| format!("copying secure_boot_vars {}", from.display()))?;
     }
+    // The m1n1 Mach-O the build booted is sealed beside the disk, so a
+    // clone that names none boots the same (card #1676).
+    if hw.board.is_some_and(|b| b.is_apple()) {
+        let from = root.join(
+            hw.m1n1
+                .as_ref()
+                .context("a board = \"j274\" build without an m1n1 Mach-O to seal")?,
+        );
+        std::fs::copy(&from, staging.join(super::store::M1N1_FILE))
+            .with_context(|| format!("copying the m1n1 Mach-O {}", from.display()))?;
+    }
     anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
     store
         .install_build(&staging, &meta, cancel)
@@ -1756,6 +1785,11 @@ struct EffectiveHardware {
     /// The single-board computer the build VM is (phase raspi RV1). A
     /// variant inherits its base's: the disk is the same SD card.
     board: Option<crate::config::model::Board>,
+    /// The m1n1 Mach-O a `board = "j274"` build VM boots (card #1676): the
+    /// block's `m1n1`, relative to the template root, or the source
+    /// template's stored one once [`Self::locate_m1n1`] has found it. It is
+    /// sealed beside the disk for the clones.
+    m1n1: Option<PathBuf>,
 }
 
 impl EffectiveHardware {
@@ -1803,6 +1837,7 @@ impl EffectiveHardware {
             tsc: v.tsc,
             accel: v.accel,
             board: None,
+            m1n1: None,
         }
         .over(Some(base))
     }
@@ -1829,6 +1864,7 @@ impl EffectiveHardware {
             tsc: def.tsc,
             accel: def.accel,
             board: def.board,
+            m1n1: def.m1n1.clone(),
         }
     }
 
@@ -1837,6 +1873,18 @@ impl EffectiveHardware {
     fn locate_vars(mut self, dir: Option<&Path>) -> Self {
         if let (Some(KeyStore::Template), Some(dir)) = (&self.key_store, dir) {
             self.key_store = Some(KeyStore::File(dir.join(super::store::VARS_FILE)));
+        }
+        self
+    }
+
+    /// Point a j274 build that names no m1n1 of its own at the one its
+    /// source template carries in `dir`, its version directory.
+    fn locate_m1n1(mut self, dir: Option<&Path>) -> Self {
+        if self.m1n1.is_none()
+            && self.board.is_some_and(|b| b.is_apple())
+            && let Some(dir) = dir
+        {
+            self.m1n1 = Some(dir.join(super::store::M1N1_FILE));
         }
         self
     }
@@ -1876,6 +1924,8 @@ impl EffectiveHardware {
             tsc: self.tsc.or_else(|| source.and_then(|m| m.tsc)),
             accel: self.accel.or_else(|| source.and_then(|m| m.accel)),
             board: self.board.or_else(|| source.and_then(|m| m.board)),
+            // A file, not metadata: [`Self::locate_m1n1`] finds the source's.
+            m1n1: self.m1n1,
         }
     }
 
@@ -2376,6 +2426,7 @@ fn synth_spec_lab(
         tsc,
         accel,
         board,
+        m1n1,
     } = hw;
     let mut s = String::from("import <vmlab.wcl>\n\n");
     writeln!(s, "lab {} {{", wcl_str(lab_name)).unwrap();
@@ -2433,6 +2484,9 @@ fn synth_spec_lab(
     }
     if let Some(b) = board {
         writeln!(s, "    board = {}", wcl_str(b.as_str())).unwrap();
+    }
+    if let Some(m) = m1n1 {
+        writeln!(s, "    m1n1 = {}", wcl_str(root.join(m).display())).unwrap();
     }
     if let Some(f) = firmware {
         writeln!(s, "    firmware = {}", wcl_str(f.as_str())).unwrap();

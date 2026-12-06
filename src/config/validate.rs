@@ -848,9 +848,12 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             _ => {}
         }
         if let Some(board) = t.board {
-            for why in board_template_refusals(t, board) {
+            for why in board_template_refusals(t, board, &file.root) {
                 issues.push(Issue::at(t.span, why));
             }
+        }
+        if let Some(why) = template_m1n1_refusal(t) {
+            issues.push(Issue::at(t.span, why));
         }
         for m in &t.media {
             check_media(&file.root, m, &mut issues);
@@ -2238,16 +2241,22 @@ fn check_hypervisors(lab: &Lab, ctx: &dyn ValidationContext, issues: &mut IssueL
 /// board template) and attaches no media or second disk.
 /// The boot file of an Apple M1 machine (phase asahi B3, card Z15): a
 /// `board = "j274"` VM names its m1n1 Mach-O in `m1n1`, which must be a
-/// file, and no other VM names one.
+/// file, unless it clones a template, whose stored m1n1 it boots then
+/// (card #1676); no other VM names one.
 fn m1n1_issues(vm: &Vm, root: &Path) -> Vec<String> {
     let name = &vm.name;
     let apple = vm.board.is_some_and(|b| b.is_apple());
     let mut why = Vec::new();
     match &vm.m1n1 {
-        None if apple => why.push(format!(
-            "vm \"{name}\": a board = \"j274\" machine boots an m1n1 Mach-O with its payloads \
-             appended, as Asahi installs it (phase asahi B3) — set `m1n1 = \"<path>\"`"
-        )),
+        // A clone of a j274 template boots the m1n1 the template stored
+        // (card #1676); the start says so when the store holds none.
+        None if apple && vm.template == crate::config::model::TemplateRef::Scratch => {
+            why.push(format!(
+                "vm \"{name}\": a board = \"j274\" machine boots an m1n1 Mach-O with its \
+                 payloads appended, as Asahi installs it (phase asahi B3) — set `m1n1 = \
+                 \"<path>\"`, or clone a j274 template, which carries one"
+            ))
+        }
         None => {}
         Some(path) if !apple => why.push(format!(
             "vm \"{name}\": `m1n1 = \"{}\"` is the boot file of a board = \"j274\" machine \
@@ -2263,17 +2272,15 @@ fn m1n1_issues(vm: &Vm, root: &Path) -> Vec<String> {
     why
 }
 
-fn board_template_refusals(t: &TemplateDef, board: crate::config::model::Board) -> Vec<String> {
+fn board_template_refusals(
+    t: &TemplateDef,
+    board: crate::config::model::Board,
+    root: &Path,
+) -> Vec<String> {
     let name = &t.name;
     let b = board.as_str();
+    let apple = board.is_apple();
     let mut why = Vec::new();
-    if board.is_apple() {
-        why.push(format!(
-            "template \"{name}\": a board = \"{b}\" machine builds no template yet (phase \
-             asahi Z16) — declare it on a lab VM with `template = \"scratch\"` and `m1n1`"
-        ));
-        return why;
-    }
     if t.arch != "aarch64" {
         why.push(format!(
             "template \"{name}\": board = \"{b}\" is aarch64, and this template is {} — set \
@@ -2281,23 +2288,70 @@ fn board_template_refusals(t: &TemplateDef, board: crate::config::model::Board) 
             t.arch
         ));
     }
+    // The M1 machine boots its one disk, the ANS2's namespace, through
+    // m1n1 (card #1676); a Raspberry Pi its SD card. Neither has a CD drive.
+    let (disk, start) = if apple {
+        (
+            "boots its one disk, the ANS2's namespace, through m1n1",
+            "a raw GPT disk in blocks of 4096 bytes (`source \"image\" { url = … }`), a \
+             prepared disk (`qcow2`) or another j274 template",
+        )
+    } else {
+        (
+            "boots its SD card",
+            "a published image (`source \"image\" { url = … }`), a prepared card (`qcow2`) \
+             or another board template",
+        )
+    };
     if matches!(
         t.source,
         TemplateSource::Iso(_) | TemplateSource::Scratch { .. }
     ) {
         why.push(format!(
-            "template \"{name}\": a board = \"{b}\" build boots its SD card and has no CD \
-             drive — start it from a published image (`source \"image\" {{ url = … }}`), a \
-             prepared card (`qcow2`) or another board template"
+            "template \"{name}\": a board = \"{b}\" build {disk} and has no CD drive — start \
+             it from {start}"
         ));
     }
     if !t.media.is_empty() || !t.extra_disks.is_empty() {
+        let one = if apple { "its one disk" } else { "one disk, its SD card," };
         why.push(format!(
-            "template \"{name}\": a board = \"{b}\" build has one disk, its SD card, and no \
-             drive for media — remove the `media` and `disk` blocks"
+            "template \"{name}\": a board = \"{b}\" build has {one} and no drive for media \
+             — remove the `media` and `disk` blocks"
         ));
     }
+    if apple {
+        let layered = matches!(t.source, TemplateSource::Template { .. });
+        match &t.m1n1 {
+            // A layered build boots the m1n1 its source template stored.
+            None if !layered => why.push(format!(
+                "template \"{name}\": a board = \"{b}\" build boots an m1n1 Mach-O with its \
+                 payloads appended (phase asahi B3) — set `m1n1 = \"<path>\"`"
+            )),
+            Some(path) if !root.join(path).is_file() => why.push(format!(
+                "template \"{name}\": the m1n1 Mach-O {} does not exist",
+                path.display()
+            )),
+            _ => {}
+        }
+    }
     why
+}
+
+/// A template's `m1n1` without `board = "j274"`: the boot file of the M1
+/// machine only (card #1676). A layered template inherits its board, so
+/// the build checks that one against its source.
+fn template_m1n1_refusal(t: &TemplateDef) -> Option<String> {
+    let path = t.m1n1.as_ref()?;
+    match t.board {
+        Some(b) if b.is_apple() => None,
+        None if matches!(t.source, TemplateSource::Template { .. }) => None,
+        _ => Some(format!(
+            "template \"{}\": `m1n1 = \"{}\"` is the boot file of a board = \"j274\" machine \
+             only — remove it, or set board = \"j274\"",
+            t.name,
+            path.display()
+        )),
+    }
 }
 
 fn selected_hypervisor(machine: MachineCfg<'_>, ctx: &dyn ValidationContext) -> HypervisorKind {

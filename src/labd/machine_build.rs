@@ -93,8 +93,8 @@ pub(super) async fn build_vm(
     let mut pending = None;
     // Backing disk + effective metadata: the variant the reference
     // resolves to, or the base (§6.6).
-    let (backing, meta, variant, disk_size, template_vars) = match &vm_cfg.template {
-        TemplateRef::Scratch => (None, None, None, vm_cfg.disk, None),
+    let (backing, meta, variant, disk_size, (template_vars, template_m1n1)) = match &vm_cfg.template {
+        TemplateRef::Scratch => (None, None, None, vm_cfg.disk, (None, None)),
         TemplateRef::Store {
             arch,
             name: tname,
@@ -113,12 +113,14 @@ pub(super) async fn build_vm(
                 .with_context(|| format!("vm \"{}\"", vm_cfg.name))?;
             let template_vars =
                 crate::template::store::template_vars(&resolved.dir, &resolved.meta);
+            let template_m1n1 =
+                crate::template::store::template_m1n1(&resolved.dir, &resolved.meta);
             (
                 Some(resolved.disk_path),
                 Some(resolved.meta),
                 resolved.variant,
                 None,
-                template_vars,
+                (template_vars, template_m1n1),
             )
         }
         TemplateRef::Registry { reference, variant } => {
@@ -145,12 +147,14 @@ pub(super) async fn build_vm(
                         .with_context(|| format!("vm \"{}\"", vm_cfg.name))?;
                     let template_vars =
                         crate::template::store::template_vars(&resolved.dir, &resolved.meta);
+                    let template_m1n1 =
+                        crate::template::store::template_m1n1(&resolved.dir, &resolved.meta);
                     (
                         Some(resolved.disk_path),
                         Some(resolved.meta),
                         resolved.variant,
                         None,
-                        template_vars,
+                        (template_vars, template_m1n1),
                     )
                 }
                 None => {
@@ -158,7 +162,7 @@ pub(super) async fn build_vm(
                         reference: reference.clone(),
                         arch,
                     });
-                    (None, None, None, None, None)
+                    (None, None, None, None, (None, None))
                 }
             }
         }
@@ -254,6 +258,7 @@ pub(super) async fn build_vm(
             logins: meta.as_ref().map(|m| m.logins.clone()).unwrap_or_default(),
             variant,
             template_vars,
+            template_m1n1,
         },
     )
     .on_hypervisor(hypervisor, super::hypervisor::for_machine(cx.host, true));
