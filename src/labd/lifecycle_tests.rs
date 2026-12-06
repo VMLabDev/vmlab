@@ -775,7 +775,7 @@ async fn a_vms_status_reports_its_resolved_hardware() {
         logins: parts.logins.clone(),
         variant: None,
         template_vars: None,
-            template_m1n1: None,
+        template_m1n1: None,
     });
 
     let m: Arc<dyn Machine> = vm.clone();
@@ -2565,7 +2565,7 @@ async fn an_agentless_clone_is_ready_once_it_is_running() {
         agent_version: None,
         variant: None,
         template_vars: None,
-            template_m1n1: None,
+        template_m1n1: None,
         logins: parts.logins.clone(),
     });
 
@@ -2604,7 +2604,7 @@ async fn a_clone_with_an_agent_still_waits_for_the_handshake() {
         logins: parts.logins.clone(),
         variant: None,
         template_vars: None,
-            template_m1n1: None,
+        template_m1n1: None,
     });
 
     let (cbs, _observed) = callbacks();

@@ -127,7 +127,11 @@ written to its boot partition as cloud-init first-boot files
 its boot stage loading that m1n1 Mach-O with its payloads, the CPU
 `apple-m1`, the one disk the ANS2's namespace, and the agent on the second
 serial port (`com2`, the `asahi` profile), which the image names through
-m1n1's variable `chosen.vmlab,agent-uart`; no `j274` template yet (Z16).
+m1n1's variable `chosen.vmlab,agent-uart`. A `j274` **template** (#1676)
+names its `m1n1` and a raw GPT disk (`source "image"`); the build writes the
+agent into the image's btrfs root with guestfish (`template/asahi.rs`) and
+seals the Mach-O beside the disk (`store::M1N1_FILE`), which a clone boots
+unless it names its own.
 **riscv64 VMs run on vmlab-hv's emulator** (§22.7, phase 3b C11): the
 riscv64 `virt` machine (`describe::riscv_virt`), OpenSBI in M-mode and then
 vmlab's own EDK2 `RISCV_VIRT` with the vmlab logo and the UEFI shell, both

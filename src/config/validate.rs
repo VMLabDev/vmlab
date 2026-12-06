@@ -2313,7 +2313,11 @@ fn board_template_refusals(
         ));
     }
     if !t.media.is_empty() || !t.extra_disks.is_empty() {
-        let one = if apple { "its one disk" } else { "one disk, its SD card," };
+        let one = if apple {
+            "its one disk"
+        } else {
+            "one disk, its SD card,"
+        };
         why.push(format!(
             "template \"{name}\": a board = \"{b}\" build has {one} and no drive for media \
              — remove the `media` and `disk` blocks"
@@ -5744,7 +5748,7 @@ lab "l" {
     /// Card Z15 (phase asahi N27): a `board = "j274"` VM validates on the
     /// `asahi` profile with its m1n1 Mach-O; the Mach-O is required there,
     /// must exist and is refused on any other VM; the machine's limits are
-    /// its own (eight cores, 8 or 16 GiB), and it builds no template yet.
+    /// its own (eight cores, 8 or 16 GiB).
     #[test]
     fn a_j274_vm_names_its_m1n1_and_takes_the_limits_of_the_machine() {
         let dir = tempfile::tempdir().unwrap();
@@ -5783,6 +5787,91 @@ lab "l" {
                 .any(|e| e.contains("board = \"j274\" machine only")),
             "{es:#?}"
         );
+    }
+
+    /// Card #1676: a `board = "j274"` template validates with its m1n1
+    /// Mach-O and a raw disk, and keeps the refusals of a board build that
+    /// still hold, each with its reason: aarch64 only, no CD drive (so no
+    /// `iso` or `scratch` source), no media or second disk, the m1n1
+    /// required and existing. `m1n1` on any other template is refused, and
+    /// a clone of a j274 template names no `m1n1` of its own.
+    #[test]
+    fn a_j274_template_names_its_m1n1_and_keeps_the_board_refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let m1n1 = dir.path().join("fedora.macho");
+        let disk = dir.path().join("disk.img");
+        std::fs::write(&m1n1, b"macho").unwrap();
+        std::fs::write(&disk, b"gpt").unwrap();
+        let errs = |template: &str| -> Vec<String> {
+            let src = format!("import <vmlab.wcl>\n{template}\nlab \"l\" {{ }}");
+            validate(&lab(&src), &HvHost::kvm())
+                .into_iter()
+                .map(|i| i.message)
+                .collect()
+        };
+        let mac = |head: &str, tail: &str| {
+            errs(&format!(
+                r#"template "fedora-asahi" {{ version = "44" board = "j274" profile = "asahi" {head} {tail} }}"#
+            ))
+        };
+        let image = format!(r#"source "image" {{ path = "{}" }}"#, disk.display());
+        let named = format!(r#"arch = "aarch64" m1n1 = "{}""#, m1n1.display());
+        let es = mac(&named, &image);
+        assert!(es.is_empty(), "{es:#?}");
+        assert!(
+            !es.iter().any(|e| e.contains("builds no template")),
+            "{es:#?}"
+        );
+
+        let es = mac(r#"arch = "aarch64""#, &image);
+        assert!(
+            es.iter().any(|e| e.contains("set `m1n1 = ")),
+            "{es:#?}"
+        );
+        let es = mac(r#"arch = "aarch64" m1n1 = "absent.macho""#, &image);
+        assert!(
+            es.iter()
+                .any(|e| e.contains("the m1n1 Mach-O absent.macho does not exist")),
+            "{es:#?}"
+        );
+        let es = mac(
+            &format!(r#"arch = "x86_64" m1n1 = "{}""#, m1n1.display()),
+            &image,
+        );
+        assert!(es.iter().any(|e| e.contains("set arch = \"aarch64\"")), "{es:#?}");
+        let es = mac(&named, r#"disk = 8GiB source "scratch" {}"#);
+        assert!(
+            es.iter()
+                .any(|e| e.contains("has no CD drive") && e.contains("ANS2")),
+            "{es:#?}"
+        );
+        let es = mac(
+            &named,
+            &format!(
+                r#"{image} disk "data" {{ size = 1GiB }}"#
+            ),
+        );
+        assert!(
+            es.iter().any(|e| e.contains("no drive for media")),
+            "{es:#?}"
+        );
+
+        let es = errs(&format!(
+            r#"template "pi" {{ arch = "aarch64" version = "1" board = "pi4b" profile = "raspios" m1n1 = "{}" {image} }}"#,
+            m1n1.display()
+        ));
+        assert!(
+            es.iter()
+                .any(|e| e.contains("board = \"j274\" machine only")),
+            "{es:#?}"
+        );
+
+        // A clone takes the template's m1n1; a scratch VM still names one.
+        let es = hv_errs(
+            &HvHost::kvm(),
+            r#"vm "mac" { template = "aarch64/fedora-asahi" arch = "aarch64" board = "j274" profile = "asahi" }"#,
+        );
+        assert!(!es.iter().any(|e| e.contains("m1n1")), "{es:#?}");
     }
 
     /// A microphone with no sound card is refused (hv-audio D7).

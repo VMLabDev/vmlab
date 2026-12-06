@@ -39,7 +39,8 @@ WantedBy=multi-user.target
 /// The bootstrap's device timeout drop-in (card #1491): the machine runs
 /// on an emulated CPU, where the first boot's hwdb rebuild outlasts the 45 s
 /// systemd waits for the disks of fstab.
-const DEVICE_TIMEOUT: &str = "# vmlab: this guest runs on an emulated CPU, where udev can take longer
+const DEVICE_TIMEOUT: &str =
+    "# vmlab: this guest runs on an emulated CPU, where udev can take longer
 # than the distro's device timeout to name a disk that is there, and a
 # mount longer than its start timeout.
 [Manager]
@@ -247,9 +248,7 @@ fn guestfish(script: &str) -> Result<String> {
         .context("guestfish has no standard input")?
         .write_all(script.as_bytes())
         .context("writing the guestfish script")?;
-    let out = child
-        .wait_with_output()
-        .context("waiting for guestfish")?;
+    let out = child.wait_with_output().context("waiting for guestfish")?;
     if !out.status.success() {
         bail!(
             "guestfish failed ({}): {}",
@@ -340,6 +339,9 @@ mod tests {
     fn the_unit_is_the_bootstraps() {
         let install = include_str!("bootstrap/install.sh");
         assert!(install.contains(UNIT), "install.sh's unit differs");
-        assert!(install.contains(DEVICE_TIMEOUT.trim_end()), "install.sh's drop-in differs");
+        assert!(
+            install.contains(DEVICE_TIMEOUT.trim_end()),
+            "install.sh's drop-in differs"
+        );
     }
 }

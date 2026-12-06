@@ -93,7 +93,8 @@ pub(super) async fn build_vm(
     let mut pending = None;
     // Backing disk + effective metadata: the variant the reference
     // resolves to, or the base (§6.6).
-    let (backing, meta, variant, disk_size, (template_vars, template_m1n1)) = match &vm_cfg.template {
+    let (backing, meta, variant, disk_size, (template_vars, template_m1n1)) = match &vm_cfg.template
+    {
         TemplateRef::Scratch => (None, None, None, vm_cfg.disk, (None, None)),
         TemplateRef::Store {
             arch,
