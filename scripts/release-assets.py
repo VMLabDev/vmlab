@@ -2,8 +2,9 @@
 """The checksum manifest and SLSA provenance of a locally built release.
 
   release-assets.py prepare DIR VERSION --commit SHA --builder HOST [--image ID]
-      Refuse a directory that lacks one of the four release assets, then
-      write provenance.json and SHA256SUMS into it. Signing comes after
+      Refuse a directory that lacks one of the four release assets, or whose
+      assets are or carry an Apple file (scripts/apple_assets.py, PRD §22.9
+      rule C2), then write provenance.json and SHA256SUMS into it. Signing comes after
       (scripts/release-sign.sh).
   release-assets.py verify DIR
       Check that every asset is there and that SHA256SUMS and provenance.json
@@ -17,6 +18,9 @@ import json
 from pathlib import Path
 import re
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import apple_assets  # noqa: E402
 
 REPO = 'https://github.com/VMLabDev/vmlab'
 BUILD_TYPE = REPO + '/scripts/release-local.sh'
@@ -54,6 +58,15 @@ def subjects(root, version):
     return found
 
 
+def refuse_apple_files(root, version):
+    """No release carries a file licensed by Apple (PRD §22.9, rule C2)."""
+    entries = apple_assets.load_manifest()
+    found = apple_assets.release_refusals([root / name for name in asset_names(version)], entries)
+    if found:
+        raise ValueError('a release carries no Apple file: '
+                         + '; '.join(f'{name} {why}' for name, why in found))
+
+
 def prepare(directory, version, commit, builder, image=None, started=None):
     root = release_dir(directory)
     if not re.fullmatch(VERSION, version):
@@ -62,10 +75,12 @@ def prepare(directory, version, commit, builder, image=None, started=None):
         raise ValueError('the commit must be a full 40-digit hash')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', builder):
         raise ValueError('invalid builder host name')
+    subject = subjects(root, version)
+    refuse_apple_files(root, version)
     started = started or datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     statement = {
         '_type': 'https://in-toto.io/Statement/v1',
-        'subject': subjects(root, version),
+        'subject': subject,
         'predicateType': 'https://slsa.dev/provenance/v1',
         'predicate': {
             'buildDefinition': {

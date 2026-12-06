@@ -87,7 +87,8 @@ class Machine:
         self.tmp = tmp_path
         self.checkout = tmp_path / 'checkout'
         for name in ['scripts/release-sign.sh', 'scripts/release-verify.sh', 'scripts/release-publish.sh',
-                     'scripts/release-cosign.sh', 'scripts/release-assets.py', 'scripts/release-keygen.sh',
+                     'scripts/release-cosign.sh', 'scripts/release-assets.py', 'scripts/apple_assets.py',
+                     'hv/apple-assets/MANIFEST.toml', 'scripts/release-keygen.sh',
                      'scripts/release-trust.sh', 'scripts/release-doctor.sh', 'scripts/install-cosign.sh',
                      'install.sh']:
             (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)

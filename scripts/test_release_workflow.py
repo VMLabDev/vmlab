@@ -85,6 +85,7 @@ class Signing:
         self.tmp = tmp_path
         self.checkout = tmp_path / 'checkout'
         for name in ['scripts/release-publish.sh', 'scripts/release-sign.sh', 'scripts/release-assets.py',
+                     'scripts/apple_assets.py', 'hv/apple-assets/MANIFEST.toml',
                      'scripts/release-cosign.sh', 'scripts/release-verify.sh']:
             (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
             (self.checkout / name).write_bytes((ROOT / name).read_bytes())
@@ -491,6 +492,7 @@ def signed_release(tmp_path, *args, **extra):
     checkout, env, state = release_checkout(tmp_path, docker=STUB_DOCKER_IMAGES, scripts=(
         'build/run.sh', 'build/release-signing.pub', 'scripts/release-local.sh',
         'scripts/release-sign.sh', 'scripts/release-cosign.sh', 'scripts/release-assets.py',
+        'scripts/apple_assets.py', 'hv/apple-assets/MANIFEST.toml',
         'scripts/release-publish.sh', 'scripts/release-verify.sh'))
     package = checkout / 'target/display-package'
     package.mkdir(parents=True)

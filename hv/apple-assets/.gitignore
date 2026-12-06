@@ -1,0 +1,7 @@
+# Apple files never enter git (PRD §22.9, rule C2). Everything the user puts
+# here is ignored; only this file, README.md and MANIFEST.toml are tracked,
+# and `just ci::apple-assets` fails when anything else is.
+*
+!.gitignore
+!README.md
+!MANIFEST.toml
