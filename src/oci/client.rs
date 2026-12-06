@@ -417,6 +417,16 @@ impl Registry {
                 template_dir.display()
             )
         })?;
+        // The m1n1 Mach-O of a j274 template is a file beside its disk that
+        // no layer of the image carries (card #1676): a pull could not boot it.
+        anyhow::ensure!(
+            crate::template::store::template_m1n1(template_dir, &meta).is_none(),
+            "{}/{}@{} is a board = \"j274\" template, whose m1n1 Mach-O a registry push does not \
+             carry yet — move it with `vmlab template export` and `import`",
+            meta.arch,
+            meta.name,
+            meta.version
+        );
         if let Some(stale) = meta.variants.iter().find(|v| meta.is_stale(v)) {
             bail!(
                 "variant `{}` of {}/{}@{} is stale — it was built on an earlier base; rebuild it \

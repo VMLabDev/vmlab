@@ -6,6 +6,7 @@
 
 pub mod agent_install;
 pub mod artefact;
+pub mod asahi;
 pub mod bootstrap;
 pub mod build;
 pub mod catalog;

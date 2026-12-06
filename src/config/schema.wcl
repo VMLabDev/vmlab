@@ -619,8 +619,10 @@ type TemplateDef {
   @options(["host"]) tsc: utf8?
   @doc("Accelerator for the build VM: `kvm` | `tcg`; inherited by clones; `tcg` conflicts with `nested`")
   @options(["kvm", "tcg"]) accel: utf8?
-  @doc("Single-board computer the build VM is (phase raspi); inherited by clones; a board template starts from an `image` source")
-  @options(["pi3b", "pi3bplus", "pi3aplus", "cm3", "cm3plus", "zero2w", "pi4b", "pi400", "cm4", "pi5", "pi500", "cm5"]) board: utf8?
+  @doc("Single-board computer the build VM is: a Raspberry Pi (phase raspi) or `j274`, the Mac mini of 2020 with the M1 (phase asahi); inherited by clones; a board template starts from an `image` source, and a `j274` one names its `m1n1`")
+  @options(["pi3b", "pi3bplus", "pi3aplus", "cm3", "cm3plus", "zero2w", "pi4b", "pi400", "cm4", "pi5", "pi500", "cm5", "j274"]) board: utf8?
+  @doc("The m1n1 Mach-O, with its payloads appended, that boots a `board = \"j274\"` build VM (relative to the template root); stored with the template, so its clones boot it unless they name their own; required on a `j274` template that does not layer on another, refused elsewhere")
+  m1n1: utf8?
   @doc("Firmware: `ovmf` | `seabios`")
   @options(["ovmf", "seabios"]) firmware: utf8?
   @doc("Enable a TPM 2.0 device")

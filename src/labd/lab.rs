@@ -996,6 +996,7 @@ impl LabRuntime {
                 logins: resolved.meta.logins.clone(),
                 variant: resolved.variant.clone(),
                 template_vars: crate::template::store::template_vars(&resolved.dir, &resolved.meta),
+                template_m1n1: crate::template::store::template_m1n1(&resolved.dir, &resolved.meta),
             });
         }
         Ok(())

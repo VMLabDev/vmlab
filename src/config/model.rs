@@ -1381,6 +1381,10 @@ pub struct TemplateDef {
     /// A pre-enrolled VARS file (relative to the template root) the build
     /// boots with, stored with the sealed template for its clones (§5.2).
     pub secure_boot_vars: Option<PathBuf>,
+    /// The m1n1 Mach-O (relative to the template root) that boots a
+    /// `board = "j274"` build VM (card #1676), sealed beside the disk as
+    /// [`crate::template::store::M1N1_FILE`] for the clones.
+    pub m1n1: Option<PathBuf>,
     pub nested: bool,
     /// Watch the build VM in QEMU's own window (§11).
     pub gui: bool,

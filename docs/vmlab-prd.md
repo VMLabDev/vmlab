@@ -3372,9 +3372,19 @@ m1n1, U-Boot and Linux.
   power-on and at each reset. `m1n1` is required on a `j274` VM, must name a
   file, and is refused on every other VM. The machine resolves to `apple`.
   The VM is `aarch64` and runs on vmlab-hv's emulator only, with no QEMU
-  fallback. A `j274` template is refused for now (the template path is
-  card Z16's): declare the machine on a lab VM, usually `template =
-  "scratch"`.
+  fallback. A VM that clones a `j274` template needs no `m1n1` of its
+  own: it boots the one the template sealed, unless it names one.
+- **Templates (card #1676).** A template may set `board = "j274"` with
+  `m1n1 = "<path>"`, relative to the template root. It is `aarch64`, starts
+  from an `image` (a raw GPT disk in blocks of 4096 bytes), `qcow2` or
+  `template` source, and attaches no media or second disk. Before the first
+  boot of an `image` source the build writes the agent into the image's
+  btrfs root with guestfish, as the bootstrap's `install.sh --root` installs
+  it, with the device timeout drop-in, a drop-in that keeps `initial-setup`
+  off the agent's port, and the image's SELinux labels. The seal stores the
+  Mach-O beside the disk as `m1n1.macho`; a layered template boots its
+  source's unless it names one. Export and import carry the Mach-O; a
+  registry push refuses the template.
 - **Validation.** The board refusals of §22.6, with the machine's own
   limits: eight cores (unset `cpus` is four), 8 or 16 GiB (unset `memory` is
   the profile's where it is one of them, else 8 GiB), and the agent on the
