@@ -30,7 +30,7 @@ main:
 
 # Everything a change must pass before it can merge
 [group('ci')]
-check: path-check shell-paths ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test hv-fmt-check lint test tap-test wscript-test guest-check guest-windows-check guest-macos-check ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
+check: path-check apple-assets shell-paths ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test hv-fmt-check lint test tap-test wscript-test guest-check guest-windows-check guest-macos-check ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
 	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap wscript guest-cinit-proto guest-cinit guest-agent-proto guest-agent agent-conformance
 
 # Run the long emulator differential and stress suites in the full group test
@@ -72,6 +72,12 @@ wscript-test: require-cargo
 path-check:
 	python3 -m unittest discover -s scripts -p 'test_check_paths.py'
 	python3 scripts/check_paths.py
+
+# Refuse a tracked Apple file: anything in hv/apple-assets beyond its README, manifest and .gitignore, an Apple extension or container signature anywhere, a workflow caching the directory, docs that do not name the manifest (PRD §22.9, C2 and C3; the check's own tests come first)
+[group('ci')]
+apple-assets:
+	python3 -m unittest discover -s scripts -p 'test_check_apple_assets.py'
+	python3 scripts/check_apple_assets.py
 
 # Refuse shell scripts and just recipes that copy, move or remove a variable path
 # that is not guarded, or that run without errexit (VML-88; the check's own tests come first)
