@@ -1,6 +1,7 @@
 """Offline release dry-run. Cosign is a contract stub, not a crypto test."""
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -122,6 +123,22 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((self.root / 'executed').exists())
         self.assertFalse((self.root / 'installed/vmlab').exists())
+
+    def test_prepare_refuses_an_asset_carrying_an_apple_file(self):
+        # Made-up bytes with the IM4P header magic, never a real Apple file.
+        fake = b'\x30\x20\x16\x04IM4P' + b'\x00' * 26
+        guest = self.dist / 'vmlab-guest-1.2.3.tar.gz'
+        with tarfile.open(guest, 'w:gz') as archive:
+            info = tarfile.TarInfo('guest/firmware/kernel.bin')
+            info.size = len(fake)
+            archive.addfile(info, io.BytesIO(fake))
+        with self.assertRaisesRegex(ValueError, 'vmlab-guest-1.2.3.tar.gz:guest/firmware/kernel.bin'):
+            self.prepare()
+
+    def test_prepare_refuses_an_asset_with_an_apple_signature(self):
+        (self.dist / self.helper).write_bytes(b'\x00' * 32 + b'NXSB' + b'\x00' * 64)
+        with self.assertRaisesRegex(ValueError, 'APFS'):
+            self.prepare()
 
     def test_valid_binary(self):
         result = self.install('--no-guest')

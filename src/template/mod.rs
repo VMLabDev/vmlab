@@ -5,6 +5,7 @@
 //! - [`store`] — the on-disk store at `~/.local/share/vmlab/templates`.
 
 pub mod agent_install;
+pub mod apple_assets;
 pub mod artefact;
 pub mod asahi;
 pub mod bootstrap;
