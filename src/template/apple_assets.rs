@@ -229,7 +229,14 @@ pub fn file_refusal(path: &Path, entries: &[Asset]) -> Result<Option<String>> {
         if digest.is_none() {
             file.seek(SeekFrom::Start(0))?;
             let mut hasher = Sha256::new();
-            std::io::copy(&mut file, &mut hasher)?;
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
             digest = Some(hex::encode(hasher.finalize()));
         }
         if digest.as_deref() == Some(entry.sha256.as_str()) {
