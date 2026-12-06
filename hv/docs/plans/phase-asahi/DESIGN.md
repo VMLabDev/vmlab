@@ -738,7 +738,8 @@ about 45 units, and N25 is a phase of its own after that. The cards below
 cut that work into 16 cards to the end of G2, so several of them are large.
 Z4, Z5, Z11 and Z14 are the first to split.
 
-Not in the list, and not designed: the GPU (X4), audio, the radios, the SEP
+Not in the list: the GPU, which `GS1-GPU.md` designs with cards of its own
+(GZ1 to GZ12). Not in the list, and not designed: audio, the radios, the SEP
 (X3), the video codecs, the neural engine, Thunderbolt, the other boards of
 T8103, the other SoCs.
 
@@ -757,7 +758,10 @@ D2 asks that the design stops where only an Apple binary could answer.
   encrypted (W1). Absent: no node, no mailbox.
 - **X4. The GPU.** The open driver gives the firmware of the GPU coprocessor
   work that only that firmware can do. A model would have to be that
-  firmware. Not designed. The desktop of G3 renders in software.
+  firmware. Not designed here. The desktop of G3 renders in software.
+  Replaced by scope GS1 (card #1683, thread 2, posts 303 and 305): a model
+  that answers the open driver's conversation and renders on host Vulkan is
+  designed in `GS1-GPU.md`, with the lines where it stops (its GX1 to GX9).
 - **X5. The display protocol in versions that the driver of W5 does not
   speak.** N25 builds one version that the driver speaks and no other.
 - **X6. The boot ROM, iBoot, the boot policy, the trust cache.** Absent by
@@ -985,6 +989,10 @@ and tg3 binds the function with MSI, gets a lease from the test's DHCP
 server and moves 100 MiB each way with the same SHA-256 on both ends. The
 function's message block keeps its mode over a core reset, which the
 driver relies on (its finding F1).
+
+The GPU is designed in `GS1-GPU.md` (card #1683): the firmware interface of
+G13 at 13.5, the command stream, the shader translator and the frame path,
+as the cards GZ1 to GZ12. GZ2 waits for Z8 and Z23.
 
 The lead files the cards. This document creates none.
 
