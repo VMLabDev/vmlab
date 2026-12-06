@@ -177,7 +177,7 @@ page guide_templates {
   list {
     li "`iso` — an installer ISO, by local path or by URL with a required `sha256`. A URL is downloaded into the artefact cache and verified before use."
     li "`qcow2` — an existing disk image, by path or URL and hash, imported as the base."
-    li "`image` — a published raw disk image, `.img` or `.img.xz`, by path or URL and hash, imported as the base. It is how a Raspberry Pi template starts; see below."
+    li "`image` — a published raw disk image, `.img` or `.img.xz`, by path or URL and hash, imported as the base. It is how a Raspberry Pi or an Apple M1 template starts; see below."
     li "`template` — another template in the store, named by `from`. A **layered build** starts from that template's disk and its recorded hardware, runs more provisioning, and seals a new template."
     li "`scratch` — a blank disk of the declared `disk` size. The attached media and the provision script do everything."
   }
@@ -234,6 +234,70 @@ SRC
     [Guest OS profiles](guide_profiles). A lab VM on the template is a plain
     `vm` block; `board` is inherited, and the rules a board machine follows
     are in [vm and its children](ref_vm).
+  DOC
+
+  h3 "Apple M1 templates"
+
+  p <<DOC
+    A template with `board = "j274"` builds the disk of the Apple M1
+    machine, the Mac mini of 2020, which vmlab-hv runs on its emulator. No
+    Apple file takes part. The template names two files: its `image`
+    source, a raw GPT disk in blocks of 4096 bytes, the M1's own, and its
+    `m1n1`, the m1n1 Mach-O with its payloads appended (a device tree of the
+    J274, U-Boot, and m1n1's variables) that boots the machine in place of
+    iBoot. The Mach-O must carry `chosen.vmlab,agent-uart=/soc/serial@235208000`,
+    so the agent finds its port.
+  DOC
+
+  p <<DOC
+    The machine has no CD drive, and Fedora Asahi Remix reads no cloud-init
+    seed, so the agent reaches it neither way. Before the first boot the
+    build writes it into the image's root with guestfish (libguestfs), the
+    one host tool a `j274` build needs and no other build does: the binary
+    at `/usr/local/lib/vmlab/vmlab-agent` and the unit
+    `vmlab-agent.service`, enabled, as the bootstrap's `install.sh` installs
+    them; the bootstrap's drop-in that gives systemd's device jobs five
+    minutes, because the machine is emulated; and a drop-in that keeps the
+    image's `initial-setup` on the serial console and off the agent's port.
+    Each file carries the SELinux label the image's policy gives its path.
+    The root is the image's one btrfs file system, its `root` subvolume, as
+    Fedora lays it out; another layout is refused by name. From there the
+    build is any build's: the first boot, the agent's handshake, the
+    provisions, the seal. The seal stores the Mach-O beside the disk as
+    `m1n1.macho`.
+  DOC
+
+  code wcl { source = <<'SRC'
+template "fedora-asahi" {
+  arch    = "aarch64"
+  version = "44"
+  board   = "j274"
+  profile = "asahi"
+  cpus    = 8
+  m1n1    = "fedora/fedora.macho"
+
+  source "image" {
+    path = "fedora/disk.img"
+  }
+}
+SRC
+  }
+
+  p <<DOC
+    `hv/scripts/asahi-fedora.sh <directory> <m1n1.macho> <t8103-j274.dtb>
+    <u-boot-nodtb.bin.gz>`, given no agent, writes both files: `disk.img`,
+    the published Fedora Asahi Remix package (pinned there by URL and
+    sha256) laid out as its installer lays it out less Apple's steps, and
+    `fedora.macho`; the tree it takes is the one `hv/scripts/asahi-g1.sh`
+    passes (`linux-z12/t8103-j274.dtb`), and with the kernel build's own
+    tree m1n1 stops with "Failed to prepare FDT". `cpus = 8` gives the
+    machine its eight cores, as the Fedora Asahi acceptance runs it, and the
+    clones inherit the count. A disk published at a URL is named with `url` and
+    `sha256` as any `image` is. A lab VM on the template is a plain `vm`
+    block: `board` is inherited and so is the Mach-O, unless the block names
+    an `m1n1` of its own. A layered template on a `j274` template boots and
+    seals its source's Mach-O unless it names one. `vmlab template export`
+    and `import` carry the Mach-O; `push` refuses a `j274` template.
   DOC
 
   h3 "Watching a running build"

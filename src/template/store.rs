@@ -35,6 +35,19 @@ pub fn template_vars(dir: &Path, meta: &TemplateMeta) -> Option<PathBuf> {
     (meta.secure_boot_keys == Some(crate::config::model::SecureBootKeys::Vars))
         .then(|| dir.join(VARS_FILE))
 }
+/// The m1n1 Mach-O a `board = "j274"` version carries beside its disk (card
+/// #1676): the boot file its build VM booted, which its clones boot unless
+/// they name their own. Present exactly when the metadata records that
+/// board.
+pub const M1N1_FILE: &str = "m1n1.macho";
+
+/// The m1n1 Mach-O a version directory carries, when the effective metadata
+/// says it is a `board = "j274"` machine.
+pub fn template_m1n1(dir: &Path, meta: &TemplateMeta) -> Option<PathBuf> {
+    meta.board
+        .is_some_and(|b| b.is_apple())
+        .then(|| dir.join(M1N1_FILE))
+}
 const LOCK_FILE: &str = ".lock";
 
 /// One installed template version, as stored: its directory, its base disk,
@@ -508,6 +521,15 @@ impl TemplateStore {
             meta.version,
             staging.display()
         );
+        ensure!(
+            template_m1n1(staging, meta).is_none_or(|m1n1| m1n1.is_file()),
+            "template {}/{}@{} records board = \"j274\" but its staging directory {} carries no \
+             {M1N1_FILE}",
+            meta.arch,
+            meta.name,
+            meta.version,
+            staging.display()
+        );
         let dest = self.version_dir(&meta.arch, &meta.name, &meta.version);
         // An install interrupted mid-swap left the old version beside `dest`.
         recover_swap(&dest)?;
@@ -790,6 +812,11 @@ impl TemplateStore {
         if vars.is_file() {
             tar.append_path_with_name(&vars, VARS_FILE)
                 .context("cannot archive the template's UEFI VARS")?;
+        }
+        let m1n1 = resolved.dir.join(M1N1_FILE);
+        if m1n1.is_file() {
+            tar.append_path_with_name(&m1n1, M1N1_FILE)
+                .context("cannot archive the template's m1n1 Mach-O")?;
         }
         for v in &resolved.meta.variants {
             let rel = variant_disk_rel(&v.name);
@@ -1251,7 +1278,7 @@ fn unpack_template(reader: impl std::io::Read, dest: &Path) -> Result<()> {
             }
             _ => false,
         };
-        let allowed = matches!(text, META_FILE | DISK_FILE | VARS_FILE) || variant_disk;
+        let allowed = matches!(text, META_FILE | DISK_FILE | VARS_FILE | M1N1_FILE) || variant_disk;
         // Exports may include the two directory levels for variants.
         if entry.header().entry_type().is_dir() {
             ensure!(

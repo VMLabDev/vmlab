@@ -302,6 +302,9 @@ pub struct TemplateParts {
     /// (§5.2) — what [`qemu::resolve::KeyStore::Template`] starts a clone's
     /// variable store from. `None` when the template carries none.
     pub template_vars: Option<PathBuf>,
+    /// The m1n1 Mach-O a `board = "j274"` template carries beside its disk
+    /// (card #1676): what a clone that names no `m1n1` of its own boots.
+    pub template_m1n1: Option<PathBuf>,
 }
 
 /// Whether an agent connect waits on a replacement of the agent in progress
@@ -1103,7 +1106,8 @@ impl VmInstance {
             },
             firmware_boot_hints: firmware_features.boot_hints,
             ovmf_vars: firmware.map(|_| self.dirs.ovmf_vars()),
-            m1n1: self.cfg.m1n1.clone(),
+            // The vm block's own, else the one its template stored.
+            m1n1: self.cfg.m1n1.clone().or_else(|| t.template_m1n1.clone()),
             // OpenSBI before EDK2 on vmlab-hv's riscv64 `virt` (phase 3b F4).
             sbi_firmware: if self.hypervisor() == HypervisorKind::Vmlab
                 && crate::config::hypervisor::riscv_guest(&t.resolved.arch)
