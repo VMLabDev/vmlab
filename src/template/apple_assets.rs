@@ -126,11 +126,15 @@ pub fn name_refusal(name: &str) -> Option<String> {
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?)))
+    Some(u64::from(u16::from_le_bytes(
+        b.get(at..at + 2)?.try_into().ok()?,
+    )))
 }
 
 fn u32_at(b: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?)))
+    Some(u64::from(u32::from_le_bytes(
+        b.get(at..at + 4)?.try_into().ok()?,
+    )))
 }
 
 fn u64_at(b: &[u8], at: usize) -> Option<u64> {
@@ -396,7 +400,10 @@ mod tests {
         let why = file_refusal(&hit, std::slice::from_ref(&entry))
             .unwrap()
             .unwrap();
-        assert!(why.contains("hv/apple-assets/macos/99.0/restore.ipsw"), "{why}");
+        assert!(
+            why.contains("hv/apple-assets/macos/99.0/restore.ipsw"),
+            "{why}"
+        );
         let miss = write(dir.path(), "other", &[b'y'; 31]);
         assert_eq!(file_refusal(&miss, &[entry]).unwrap(), None);
     }
