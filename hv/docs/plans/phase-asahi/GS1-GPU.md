@@ -47,7 +47,7 @@ conversation stays outside (GX1 to GX9).
   U5 chose for the display coprocessor, and m1n1 gives both coprocessors the
   same version from one string. So GS1 needs Z23.
 - **GP-a** is the firmware interface: an ASC with two RTKit endpoints, a
-  shared lock, seven message rings, work queues, and jobs that are small
+  shared lock, nine message rings, work queues, and jobs that are small
   programs of ten operations (GF3 to GF9). Size L.
 - **GP-b** is the command stream: 84 structures in three streams (GF11).
   Size two L.
