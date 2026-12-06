@@ -1380,6 +1380,7 @@ async fn run_build(
             logins: inherited_logins.clone(),
             variant: parts.variant.clone(),
             template_vars: parts.template_vars.clone(),
+            template_m1n1: parts.template_m1n1.clone(),
         });
     }
 

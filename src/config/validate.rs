@@ -5824,10 +5824,7 @@ lab "l" {
         );
 
         let es = mac(r#"arch = "aarch64""#, &image);
-        assert!(
-            es.iter().any(|e| e.contains("set `m1n1 = ")),
-            "{es:#?}"
-        );
+        assert!(es.iter().any(|e| e.contains("set `m1n1 = ")), "{es:#?}");
         let es = mac(r#"arch = "aarch64" m1n1 = "absent.macho""#, &image);
         assert!(
             es.iter()
@@ -5838,19 +5835,17 @@ lab "l" {
             &format!(r#"arch = "x86_64" m1n1 = "{}""#, m1n1.display()),
             &image,
         );
-        assert!(es.iter().any(|e| e.contains("set arch = \"aarch64\"")), "{es:#?}");
+        assert!(
+            es.iter().any(|e| e.contains("set arch = \"aarch64\"")),
+            "{es:#?}"
+        );
         let es = mac(&named, r#"disk = 8GiB source "scratch" {}"#);
         assert!(
             es.iter()
                 .any(|e| e.contains("has no CD drive") && e.contains("ANS2")),
             "{es:#?}"
         );
-        let es = mac(
-            &named,
-            &format!(
-                r#"{image} disk "data" {{ size = 1GiB }}"#
-            ),
-        );
+        let es = mac(&named, &format!(r#"{image} disk "data" {{ size = 1GiB }}"#));
         assert!(
             es.iter().any(|e| e.contains("no drive for media")),
             "{es:#?}"
