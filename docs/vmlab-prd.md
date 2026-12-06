@@ -3412,3 +3412,26 @@ m1n1, U-Boot and Linux.
   `hv/scripts/asahi-linux.sh`'s stage `z15` (Linux with the agent in its
   initramfs), waits for agent readiness and runs `vmlab exec` (`vm.asahi`).
   It takes the Mach-O from `VMLAB_E2E_ASAHI_M1N1` and skips without it.
+- **Apple files (card #1682, macOS C2, C3, G11).** No file licensed by
+  Apple is in the repository, a registry template, a release or CI,
+  including a CI cache (C2). Each Apple file a build or boot of macOS on
+  this machine needs is named by `hv/apple-assets/MANIFEST.toml`: what it
+  is, where the user gets it, the path under `hv/apple-assets/` where the
+  user puts it, the stage that reads it, and its size and sha256 as facts
+  when known. Its one entry today is the restore image of the Macmini9,1,
+  which the user downloads from Apple, at
+  `hv/apple-assets/macos/{version}/restore.ipsw`; the version is a field to
+  fill once QM1 is answered. git ignores the directory except `README.md`,
+  `MANIFEST.toml` and `.gitignore` (C3). vmlab reads such a file at
+  template build or boot into the lab's `.vmlab` cache, never into the
+  checkout, and the vmlab build needs none (RA3). `just ci::apple-assets`,
+  a step of `ci::check`, fails when the directory tracks anything else, when
+  a tracked file anywhere has an Apple extension (`.ipsw`, `.im4p`, `.img4`,
+  `.im4m`, `.trustcache`) or container signature (an IMG4, IM4P or IM4M
+  header, an IPSW archive, an Apple disk image), when a workflow caches the
+  directory, or when this section or the manual does not name the manifest
+  and each of its paths. `scripts/release-assets.py prepare` refuses a
+  release asset that is or carries such a file, and `vmlab template push`
+  refuses a template holding one or a file whose size and sha256 a manifest
+  entry records. A test that needs an Apple file skips, naming its manifest
+  path, when the file is absent.

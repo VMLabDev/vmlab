@@ -427,6 +427,16 @@ impl Registry {
             meta.name,
             meta.version
         );
+        // No registry template carries a file licensed by Apple (PRD §22.9,
+        // rule C2, hv/apple-assets/MANIFEST.toml).
+        if let Some(why) = crate::template::apple_assets::template_refusal(template_dir)? {
+            bail!(
+                "{}/{}@{} holds an Apple file, which no registry template may carry: {why}",
+                meta.arch,
+                meta.name,
+                meta.version
+            );
+        }
         if let Some(stale) = meta.variants.iter().find(|v| meta.is_stale(v)) {
             bail!(
                 "variant `{}` of {}/{}@{} is stale — it was built on an earlier base; rebuild it \
@@ -3346,6 +3356,27 @@ mod tests {
         assert!(format!("{err:#}").contains("records the digest"), "{err:#}");
         assert!(fake.puts.lock().unwrap().is_empty(), "nothing was uploaded");
         assert!(fake.manifests.lock().unwrap().is_empty());
+    }
+
+    /// PRD §22.9, rule C2: a template holding an Apple file (here made-up
+    /// bytes with the IM4P header magic) is not pushed.
+    #[tokio::test]
+    async fn a_push_refuses_a_template_holding_an_apple_file() {
+        let fake = std::sync::Arc::new(FakeRegistry::default());
+        let work = tempfile::tempdir().unwrap();
+        let tdir = work.path().join("tmpl");
+        let m = meta("x86_64");
+        let mut disk = b"\x30\x20\x16\x04IM4P".to_vec();
+        disk.resize(64, 0);
+        make_template(&tdir, &m, &disk);
+        let err = registry_with_fake("ghcr.io/owner/alpine:3.20", fake.clone())
+            .push(&tdir, 1024, "x86_64", &work.path().join("push"), None, None)
+            .await
+            .expect_err("a template holding an Apple file is not pushed");
+        let err = format!("{err:#}");
+        assert!(err.contains("holds an Apple file"), "{err}");
+        assert!(err.contains("IM4P container"), "{err}");
+        assert!(fake.puts.lock().unwrap().is_empty(), "nothing was uploaded");
     }
 
     /// Push a template under `reference`, with the name and version its

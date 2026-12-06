@@ -300,6 +300,40 @@ SRC
     and `import` carry the Mach-O; `push` refuses a `j274` template.
   DOC
 
+  h3 "Apple files"
+
+  p <<DOC
+    vmlab never carries a file licensed by Apple: not in the repository,
+    not in a registry template, not in a release, not in CI. macOS on the
+    Apple M1 machine will need some, and the user supplies them. They go in
+    one directory of the checkout, `hv/apple-assets/`, which git ignores
+    except for its `README.md`, its `.gitignore` and its manifest,
+    `hv/apple-assets/MANIFEST.toml`. The manifest names each Apple file a
+    template build or boot needs, where the user gets it, the path under
+    `hv/apple-assets/` where the user puts it, the stage that reads it, and
+    its size and sha256 once they are known. vmlab reads such a file at
+    template build or boot into the lab's `.vmlab` cache, never into the
+    checkout, and building vmlab itself needs none.
+  DOC
+
+  p <<DOC
+    Today the manifest has one entry: the macOS restore image (IPSW) of the
+    Mac mini (M1, 2020), model Macmini9,1, which the user downloads from
+    Apple and puts at `hv/apple-assets/macos/{version}/restore.ipsw`. The
+    macOS version is still open, so the entry's `version` is empty and
+    `{version}` stands in the path until it is chosen.
+  DOC
+
+  p <<DOC
+    `just ci::check` fails when an Apple file is tracked anywhere: a file in
+    `hv/apple-assets/` beyond the three, the extensions `.ipsw`, `.im4p`,
+    `.img4`, `.im4m` and `.trustcache`, an IMG4, IM4P or IM4M header, an
+    IPSW archive, or an Apple disk image. A release refuses an asset that is
+    or carries such a file, and `vmlab template push` refuses a template
+    that holds one, or a file whose size and sha256 a manifest entry
+    records.
+  DOC
+
   h3 "Watching a running build"
 
   p <<DOC

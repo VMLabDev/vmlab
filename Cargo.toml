@@ -98,6 +98,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 tar = "0.4"
 glob = "0.3"
 tempfile = "3"
+# hv/apple-assets/MANIFEST.toml, which `vmlab template push` refuses by (§22.9).
+toml = "1"
 ipnet = "2.12.0"
 async-trait = "0.1.91"
 # `net` is for sockopt::socket_cookie (SO_COOKIE), the sockmap fast path's
