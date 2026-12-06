@@ -273,6 +273,7 @@ template "fedora-asahi" {
   version = "44"
   board   = "j274"
   profile = "asahi"
+  cpus    = 8
   m1n1    = "fedora/fedora.macho"
 
   source "image" {
@@ -287,7 +288,11 @@ SRC
     <u-boot-nodtb.bin.gz>`, given no agent, writes both files: `disk.img`,
     the published Fedora Asahi Remix package (pinned there by URL and
     sha256) laid out as its installer lays it out less Apple's steps, and
-    `fedora.macho`. A disk published at a URL is named with `url` and
+    `fedora.macho`; the tree it takes is the one `hv/scripts/asahi-g1.sh`
+    passes (`linux-z12/t8103-j274.dtb`), and with the kernel build's own
+    tree m1n1 stops with "Failed to prepare FDT". `cpus = 8` gives the
+    machine its eight cores, as the Fedora Asahi acceptance runs it, and the
+    clones inherit the count. A disk published at a URL is named with `url` and
     `sha256` as any `image` is. A lab VM on the template is a plain `vm`
     block: `board` is inherited and so is the Mach-O, unless the block names
     an `m1n1` of its own. A layered template on a `j274` template boots and
