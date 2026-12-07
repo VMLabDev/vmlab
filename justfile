@@ -12,6 +12,9 @@ mod buildbox '.just/buildbox'
 # A release built on this host in the build container, and its upload (`just release::local`)
 mod release '.just/release'
 
+# The Apple files of hv/apple-assets/MANIFEST.toml, fetched on this machine by its user, never in CI (`just apple-assets` lists the recipes)
+mod apple-assets '.just/apple-assets'
+
 [default, private]
 main:
 	@just --list

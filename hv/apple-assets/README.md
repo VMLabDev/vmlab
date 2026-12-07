@@ -25,10 +25,33 @@ this directory.
 
 Each `[[asset]]` of `MANIFEST.toml` gives the file's `name`, what it is
 (`file`), where the user gets it (`source`), where the user puts it (`path`,
-relative to this directory), the `stage` that reads it, and its `size` and
-`sha256` as facts once they are known.
+relative to this directory), the `stage` that reads it, its `size`,
+`sha256` and `sha1` as facts once they are known, and the `url` the fetch
+recipe downloads it from.
 
 The version is 13.5 (MD1). A later version is a new entry.
+
+## Fetching the files
+
+The user fetches the files on their own machine (MD7):
+
+- `just apple-assets::fetch` downloads an entry from its `url` (the restore
+  image by default). It checks the free space first, downloads to
+  `<path>.part` and resumes it when run again, checks the `size` and `sha1`
+  (and the `sha256` once the manifest records one), renames the file to its
+  `path`, makes it read-only and prints its SHA-256. A file already there
+  and correct is left alone.
+- `just apple-assets::verify` checks a file already there, downloaded
+  another way.
+- `just apple-assets::link` links the manifest path of this checkout to the
+  file in `VMLAB_APPLE_ASSETS`, for a machine with several checkouts.
+
+The files go to this directory, or to the directory in `VMLAB_APPLE_ASSETS`
+when it is set. The recipes refuse to run when `CI` is set, and no workflow
+or gate recipe calls them (C2). The size and SHA-1 of the 13.5 restore image
+come from api.ipsw.me, not from Apple directly. The work is
+`scripts/apple_assets_fetch.py`, whose tests run it against a local HTTP
+server with made-up bytes.
 
 ## The check
 
@@ -41,7 +64,9 @@ tests. It fails when:
    (an IMG4, IM4P or IM4M header, an IPSW archive, an Apple disk image) or the
    extension `.ipsw`, `.im4p`, `.img4`, `.im4m` or `.trustcache`;
 3. the manifest is malformed, a workflow caches this directory, or the manual
-   or PRD §22.9 does not name a path of the manifest.
+   or PRD §22.9 does not name a path of the manifest;
+4. a workflow or a gate recipe calls `apple-assets::fetch`, `::verify` or
+   `::link`, or the script behind them does not refuse under `CI`.
 
 `scripts/release-assets.py prepare` refuses a release asset that is, or
 carries, such a file, and `vmlab template push` refuses a template that holds

@@ -11333,9 +11333,22 @@ lab "t" {
         let connection = tokio::net::TcpStream::connect(host).await.unwrap();
         assert_eq!(engine.guest_mac(lan_ip), lan_mac);
         drop(connection);
+        let forward_id = lab.machine_forwards.lock().await["web"]
+            .iter()
+            .find(|forward| forward.key.segment == "corp")
+            .and_then(|forward| forward.id)
+            .expect("installed corp forward");
+        assert_eq!(
+            globals.forward_presence("corp", forward_id).await,
+            Some((true, true))
+        );
         lab.stop_machine("web", false).await.unwrap();
         assert!(lab.forward_statuses().await.is_empty());
-        assert!(tokio::net::TcpStream::connect(host).await.is_err());
+        // The kernel can reuse the listener's port as soon as it closes.
+        assert_eq!(
+            globals.forward_presence("corp", forward_id).await,
+            Some((false, false))
+        );
         tasks.cancel_token().cancel();
         lab.network.lock().await.detach_globals("t").await;
     }
