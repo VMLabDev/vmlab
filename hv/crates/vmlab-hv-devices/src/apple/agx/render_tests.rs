@@ -779,15 +779,8 @@ fn a_target_or_a_job_past_the_byte_limits_is_refused_by_name() {
     let why = target::decode_pbe(2, &huge_stride).unwrap_err();
     assert!(why.starts_with("render target 2: "), "{why}");
     assert!(why.contains("past the 268435456 of one target"), "{why}");
-    let huge_tiled = target::encode_pbe(
-        0x38,
-        values::FLOAT,
-        RGBA,
-        16384,
-        16384,
-        0,
-        Layout::GpuTiled,
-    );
+    let huge_tiled =
+        target::encode_pbe(0x38, values::FLOAT, RGBA, 16384, 16384, 0, Layout::GpuTiled);
     let why = target::decode_pbe(0, &huge_tiled).unwrap_err();
     assert!(why.contains("of one target (GR8)"), "{why}");
     // At the limit of one target: 8192 by 8192 of 4 bytes, linear.
