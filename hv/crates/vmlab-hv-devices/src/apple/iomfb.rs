@@ -509,6 +509,10 @@ pub struct IomfbState {
     /// from before has it on.
     #[serde(default)]
     off: bool,
+    /// The surfaces of m1n1's swap in progress (card Z29), each with its
+    /// layer number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    staged: Option<Vec<(usize, scanout::Layer)>>,
 }
 
 /// The DCP's side of IOMFB.
@@ -583,6 +587,51 @@ impl Iomfb {
             ..IomfbState::default()
         };
         self.publish();
+    }
+
+    /// The display takes `mode`: its size, and its frame time from the
+    /// next blank. A scene keeps its surfaces in the new size.
+    pub fn set_mode(&mut self, mode: &'static Mode) {
+        self.state.mode = Some(mode.id);
+        if let Some(scene) = &mut self.state.scene {
+            scene.width = mode.horizontal.active;
+            scene.height = mode.vertical.active;
+        }
+        self.publish();
+        log::info!(
+            "{}: the mode is {}x{} at {} Hz",
+            self.name,
+            mode.horizontal.active,
+            mode.vertical.active,
+            mode.refresh
+        );
+    }
+
+    /// The next swap ID, counting up from 1 (`A407`, and the
+    /// `SWAP_BEGIN` of m1n1's interface, card Z29).
+    pub fn next_swap_id(&mut self) -> u32 {
+        self.state.swap_id = self.state.swap_id.wrapping_add(1).max(1);
+        self.state.swap_id
+    }
+
+    /// The scene of a swap without the AP's shared memory (card Z29, I12:
+    /// m1n1's `disp0-service`): `change` on the scene on the display, a
+    /// black one of the mode's size when there is none, which the display
+    /// then shows. No `D589` is owed: m1n1 waits for none.
+    pub fn show(&mut self, change: impl FnOnce(&mut Scene)) {
+        let mode = self.mode();
+        let scene = self
+            .state
+            .scene
+            .get_or_insert_with(|| Scene::new(mode.horizontal.active, mode.vertical.active));
+        change(scene);
+        self.publish();
+    }
+
+    /// The surfaces set since m1n1's last `SWAP_BEGIN`, which its
+    /// `SWAP_END` shows (card Z29); `None` outside a swap.
+    pub fn staged(&mut self) -> &mut Option<Vec<(usize, scanout::Layer)>> {
+        &mut self.state.staged
     }
 
     /// The bus address of the shared memory, once the AP gave it.
@@ -773,19 +822,7 @@ impl Iomfb {
                     .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
                 let ret = match timing.and_then(mode) {
                     Some(mode) => {
-                        self.state.mode = Some(mode.id);
-                        if let Some(scene) = &mut self.state.scene {
-                            scene.width = mode.horizontal.active;
-                            scene.height = mode.vertical.active;
-                        }
-                        self.publish();
-                        log::info!(
-                            "{}: the mode is {}x{} at {} Hz",
-                            self.name,
-                            mode.horizontal.active,
-                            mode.vertical.active,
-                            mode.refresh
-                        );
+                        self.set_mode(mode);
                         0u32
                     }
                     None => {
@@ -799,8 +836,7 @@ impl Iomfb {
             Call::SwapStart => {
                 // A swap ID of ours, the client as it came, and a return
                 // of 0.
-                self.state.swap_id = self.state.swap_id.wrapping_add(1).max(1);
-                let id = self.state.swap_id.to_le_bytes();
+                let id = self.next_swap_id().to_le_bytes();
                 let n = out_len.min(4);
                 output[..n].copy_from_slice(&id[..n]);
                 let client = input.len().min(out_len).min(scanout::START_RET);
