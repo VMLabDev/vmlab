@@ -1,0 +1,8 @@
+gu2 hash 4096 B pages = 1.87 ms per 64 MiB (35.8 GB/s)
+gu2 hash 16384 B pages = 1.90 ms per 64 MiB (35.4 GB/s)
+gu2 shadow compare = 3.03 ms per 64 MiB, plus a 64 MiB copy kept
+gu2 store loop, no page watched = 2.90 ms per 64 MiB of 8-byte stores
+gu2 store loop, every page armed = 3.71 ms (+0.81 ms, 49.5 ns per armed page of 16384)
+gu2 arm 16384 watch words = 0.064 ms
+gu2 membarrier = 0.1 us (no other thread runs)
+gu2 pages marked = 16384 of 16384

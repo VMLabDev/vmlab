@@ -284,10 +284,13 @@ oracle of GP-c (GD5), as QEMU is the oracle of the CPU core.
   of the context. Images are copied: the model converts a texture from its
   layout (GF16) into a host image, keyed by its descriptor, and converts it
   again when its pages change. Which import the host driver allows for the
-  backing of guest RAM is GU1, and GZ1 measures it before any code. The
-  fallback is to copy the ranges that a job names, found from the uniform
-  words and attachments, which is exact for Mesa's GL driver and loses the
-  generality.
+  backing of guest RAM is GU1, and GZ1 measured it (`GZ1-REPORT.md`): a
+  udmabuf of the RAM's memfd, imported as a dma-buf, on RADV and on
+  lavapipe. The shader reaches it by device address, in windows of at most
+  4 GiB, because lavapipe's storage buffer range is 128 MiB. The fallback,
+  not needed on helios, is to copy the ranges that a job names, found from
+  the uniform words and attachments, which is exact for Mesa's GL driver
+  and loses the generality.
 - **GD5. Mesa's compiler is the oracle of GP-c, as a running program.** A
   test shader goes two ways: straight to the host Vulkan as SPIR-V, and
   through Mesa's AGX compiler (built on the x86 host, which Mesa supports
@@ -441,21 +444,28 @@ with a `render_node` (GF19). This changes a shared type of `vmlab-hv-proto`.
 Without a `gpu`, the machine has no `sgx` node and behaves as today.
 
 - **GH1.** Vulkan 1.3 with dynamic rendering.
-- **GH2.** Guest RAM as buffer memory: `VK_EXT_external_memory_host`, or an
-  import of the file that backs the RAM. GU1.
+- **GH2.** Guest RAM as buffer memory: a udmabuf of the memfd that backs
+  the RAM, imported with `VK_EXT_external_memory_dma_buf`, and
+  `bufferDeviceAddress`. RADV refuses `VK_EXT_external_memory_host` on that
+  shared mapping. Lavapipe takes both. GU1.
 - **GH3.** A fragment shader that reads the colour attachment it writes:
   `VK_KHR_dynamic_rendering_local_read`. Without it, blending needs a copy
   of the attachment before each such draw.
 - **GH4.** `VK_KHR_fragment_shader_barycentric`, for `ldcf` on a varying
   that is not flat. Mesa uses `ldcf` for flat shading, where a flat input is
-  enough, and for interpolation at an offset.
+  enough, and for interpolation at an offset. Lavapipe does not have it
+  (`GZ1-REPORT.md`): GZ9 chooses a geometry stage that hands the three
+  vertices' values over, or a test of those shaders on the host GPU only.
 - **GH5.** `VK_EXT_shader_stencil_export`, 16-bit integers and floats in
   shaders, `shaderInt64`, sample-rate shading.
 - **GH6.** The block-compressed formats of GF16 that the host lacks are
   decoded on the host CPU at upload.
 
-That RADV and the software Vulkan have GH2 to GH5 is *from memory*. GZ1
-checks each on helios (C2) and on the CI's software Vulkan.
+GZ1 *measured* GH1 to GH6 on helios's RADV (Mesa 26.2.6, `renderD129`,
+the AMD iGPU) and on the CI's lavapipe (Mesa 25.2.8 of Ubuntu 24.04): both
+have GH1, GH3 and GH5, GH2 by the udmabuf of GU1, and no ETC2 (GH6).
+Lavapipe lacks GH4. Helios has no `renderD130` and no lavapipe installed
+(`GZ1-REPORT.md`, F1 and F2).
 
 ## Where the offload stops
 
@@ -501,8 +511,9 @@ with a chip.
 
 ## Risks
 
-- **GR1. The memory import fails on the host driver** (GU1). Then GD4 falls
-  back to copying, which is correct for the GL driver's uses that were read
+- **GR1. The memory import fails on the host driver** (GU1). GZ1 found an
+  import that works on RADV and lavapipe, so this is a risk for other host
+  drivers only. Then GD4 falls back to copying, which is correct for the GL driver's uses that were read
   and unknown for the rest. GZ1 is first for this reason.
 - **GR2. The oracle and the model agree and both differ from the chip.**
   GD5 proves that the translator inverts Mesa's compiler. It cannot prove
@@ -540,16 +551,24 @@ with a chip.
 ## Unknowns, and the card that settles each
 
 - **GU1.** Which import of guest RAM the host Vulkan driver takes, for the
-  backing that vmlab-hv gives the RAM of an apple machine. GZ1.
+  backing that vmlab-hv gives the RAM of an apple machine. GZ1. Settled in
+  `GZ1-REPORT.md`: a udmabuf of the memfd as a dma-buf, measured to 8 GiB
+  on both drivers, with device addresses.
 - **GU2.** How the model learns that the guest wrote a page: a write log of
   the emulator's memory path, or a hash of the pages at each use. GZ1
-  measures the cost of both on a 64 MiB texture set.
+  measures the cost of both on a 64 MiB texture set. Settled in
+  `GZ1-REPORT.md`: a write log on the emulator's per-page watch words,
+  which every store already reads (0.064 ms to arm 64 MiB, 30 to 50 ns for
+  each armed page written), against 2 ms for each use of a hash.
 - **GU3.** The time of a frame by part (translation, conversion, draws,
   write-back). GZ7 measures the first, GZ11 the whole.
 - **GU4.** Whether the pinned Fedora Asahi image (U7) has a kernel with the
   GPU driver and a Mesa with `asahi` that match the tag of GW1 in UAPI. GZ1
   reads the packages. If not, the proof uses the P7 kernel and a Mesa built
-  for the guest from the pin of GW2.
+  for the guest from the pin of GW2. Settled in `GZ1-REPORT.md`: yes. Kernel
+  7.3.4-401.asahi.fc44 with `DRM_ASAHI` as a module, and Mesa 26.2.7 with
+  `asahi_dri.so`, whose UAPI header is the same file as that of the tag. The
+  image has no Mesa Vulkan driver.
 - **GU5.** Which ID register values the driver and Mesa need beyond the
   checks of GF3 (Mesa prints a renderer name from them). GZ2.
 - **GU6.** How many of the 136 instructions the GL driver emits for the
@@ -624,6 +643,8 @@ Each has a recommendation. The design follows it until the operator answers.
   CI has no GPU that a test may take (C2 gives rules for helios by hand).
   Recommended: yes. Every seam test runs on the software Vulkan in
   `ci::hv-gate`, and GZ11's checklist runs on `renderD129` or `renderD130`.
+  Helios has only `renderD129` and no software Vulkan yet (GZ1-REPORT.md,
+  F1 and F2).
 - **GQ3. Snapshots of a machine with this GPU.** HV D9 refuses a snapshot
   of a VM with a GPU. GD7 makes the model's state small, so an online
   snapshot between jobs is possible. Recommended: refuse as HV D9 in GS1,
