@@ -14,8 +14,9 @@ design: it adds no feature code, creates no card, and no Apple file was
 downloaded, opened or handled to write it.
 
 The codes of this document (`T`, `M`, `L`, `V`, `P`, `H`, `K`, `E`, `B`,
-`Y`, `A`, `F`, `MS`, `DP`, `ST`, `MN`, `MR`, `MU`, `MC`, `MQ`, `AM`) are
-stable. `S1` to `S12` are the questions of the card, and each has a section.
+`Y`, `A`, `F`, `MS`, `DP`, `ST`, `MN`, `MR`, `MU`, `MC`, `MQ`, `AM`, and
+`TD`, `BD`, `AW`, `BR` of the addition of MC10) are stable. `S1` to `S12`
+are the questions of the card, and each has a section.
 `G1` to `G11` are the gaps of thread 2 as the card names them: G1 kernel
 entry, G2 CPU, G3 platform devices, G4 coprocessors, G5 the SEP, G6 trust
 caches, G7 the disk, G8 display and GPU, G9 the vmlab side, G10 speed, G11
@@ -101,7 +102,9 @@ the design stops" (ST1 to ST6) and in the questions for the operator.
 - **S6.** The static trust cache is a region that the boot stage fills from
   the user's file (M7). Two things may stop the root: a ticket signed by
   Apple for the identity of one machine (ST3), and a data volume whose keys
-  the SEP holds (ST4). The disk has no cheap route (B6).
+  the SEP holds (ST4). The disk has no cheap route (B6). MC10 read the
+  public texts for all three: the results are BD1 to BD9, and the writer
+  of B6b is about 22 units (AW1 to AW12).
 - **S7.** The display and the GPU are outside the first goal line. The
   desktop of macOS needs the GPU, and Apple's GPU driver sends what
   `gs1:` does not cover. Sized, not carded.
@@ -129,7 +132,7 @@ the design stops" (ST1 to ST6) and in the questions for the operator.
 | T3 | The XNU source of macOS 13.5 (`apple-oss-distributions/xnu`, tag `xnu-8796.141.3`) | APSL 2.0 | Facts only, by MD2: the entry state, the boot arguments, the names the kernel reads from the device tree, the trust cache region. Nothing is copied. Its facts go into factory memory, not into git. |
 | T4 | `asahi:W4` and `asahi:W5`: the Linux drivers for the same hardware | GPL-2.0, facts by `asahi:D3` | What each device does, as far as an open driver uses it. |
 | T5 | `asahi:W7`: OpenBSD's drivers | ISC | A second text for device behaviour. |
-| T6 | Apple's published documents: "Apple File System Reference", the "Apple Platform Security" guide (*from memory*, MC10 checks that each is public and what it covers) | documents | The on-disk format of the root, and what Apple says of the boot chain, the SEP and sealed volumes. |
+| T6 | Apple's published documents: "Apple File System Reference" (2020-06-22), the "Apple Platform Security" guide (August 2026, and its edition of May 2022). Both are public, *measured* by MC10 (TD1 to TD4) | documents | The on-disk format of the root, and what Apple says of the boot chain, the SEP and sealed volumes. What each covers and leaves out is in TD1 to TD4. |
 | T7 | The LZFSE reference implementation (`lzfse/lzfse`, BSD-3-Clause, *from memory*) | BSD-3 | The compression of the kernel file. The card that first reads it checks its `LICENSE`. |
 | T8 | A trace of the unmodified guest on our model: the loud log, the serial output of the kernel, the messages on a mailbox | not a source text | By MD2. The record stays on helios (F4). |
 | T9 | `3d:S1` to `3d:S7` | as 3d | The CPU core. |
@@ -544,21 +547,21 @@ With macOS the other side is Apple's driver.
   the platform (*from memory*). The Intel agent is signed that way today.
   No check of the guest is passed around.
 - **B3. The sealed system volume.** The kernel checks the root volume
-  against a hash that the boot chain hands it (T6, *from memory*). With an
+  against a hash that the boot chain hands it (T6: BD1, BD3). With an
   unmodified system image and the matching value of the restore image the
   check holds by itself. Where our stage gets the value is MU14.
 - **B4. Signed for one machine: the likely hard stop.** From macOS 13 a part
   of the system that every program needs, the shared library cache, is in a
   separate image that is attached at boot with a manifest. On a real Mac
   that manifest is signed by Apple for the identity of the one machine,
-  when macOS is installed (*from memory*: T6, MC10 checks). The model has
+  when macOS is installed (T6: BD7). The model has
   an identity of its own (V3d, V3j), and no manifest for it exists. Whether
   13.5 refuses to attach the image without one, on the path that our stage
   takes, cannot be read anywhere. MS4 measures it. If it refuses, that is
   ST3: the design builds nothing that makes the guest accept it.
 - **B5. The keys of the data volume.** On an internal disk the data volume
   is encrypted with keys that the SEP holds, even with no password set
-  (T6, *from memory*). So a data volume as Apple's installer makes it needs
+  (T6: BD5). So a data volume as Apple's installer makes it needs
   the key store of the SEP (EM4). Whether the kernel mounts a data volume
   that was made without encryption on the internal disk is MU15. If not,
   that is ST4, and it is tied to DP2.
@@ -566,13 +569,14 @@ With macOS the other side is Apple's driver.
 
   | Code | Route | What it needs | Size | Stops at |
   |---|---|---|---|---|
-  | B6a | A RAM disk as root | The restore image has a small system for the installer that boots from a RAM disk (*from memory*). The boot stage loads it as one more region (V3a). No disk format, no data volume. | S to M | It is not an installed macOS. It proves B1, B4 and the first user process early. |
-  | B6b | Compose the disk on the host | A GPT disk with one APFS container: the system volume as the image holds it, a data volume, the boot volume. vmlab has no APFS code. A writer of our own from T6. The system volume is copied whole and stays sealed. | L to XL | MU15, and what a first boot expects on a data volume that no installer filled. |
+  | B6a | A RAM disk as root | The restore image has a small system for the installer that boots from a RAM disk (*from memory*). The boot stage loads it as one more region (V3a). No disk format, no data volume. | S to M | It is not an installed macOS. It proves B1 and the first user process early. It does not prove B3 (BD3), and whether it proves B4 is MU21. |
+  | B6b | Compose the disk on the host | A GPT disk with one APFS container: the system volume as the image holds it, a data volume, the boot volume. vmlab has no APFS code. A writer of our own from T6. The system volume is copied whole and stays sealed. | XL, about 22 units (AW1 to AW12) | MU15, and what a first boot expects on a data volume that no installer filled. |
   | B6c | Run Apple's installer system on the model | It expects a host on a USB cable that sends the images and asks Apple's server for the signatures of B4 (*from memory*). A USB device mode, the host side of that protocol. | XL | ST3 by construction: it asks Apple to sign for the machine. |
 
   **The plan:** MS4 runs on B6a. MC10 is a paper spike on B6b, started
   early, because B6b decides whether MS5 is reachable at all. B6c is not
-  planned.
+  planned. The spike is done: section "MC10" below. It asks three changes
+  of the plan (BR1 to BR3).
 - **B7. The disk device under macOS** is K3.
 
 ## S7. Display and GPU (G8), beyond `asahi:Z23` to `asahi:Z30` and `gs1:`
@@ -788,7 +792,9 @@ stage decides.
 
 In sum (*est.*), to MS5 and without MN23 and MN24: about 50 units, a little
 more than `asahi:` to the end of its G2 (45). MN20 is the widest estimate
-in it. The sum holds only if none of ST1 to ST4 stops the path.
+in it. The sum holds only if none of ST1 to ST4 stops the path. MC10 sized
+MN20 by its parts at about 22 units (AW1 to AW12). If the 50 counted MN20
+as one L, the sum to MS5 is about 66.
 
 ### Where the design stops
 
@@ -836,6 +842,11 @@ in it. The sum holds only if none of ST1 to ST4 stops the path.
 - **MR7.** A worker handles the operator's file wrongly. F5 step 2 and the
   check of #1682 are the guard, and no card but the ones marked "manual"
   touches the file.
+- **MR8.** The disk composer is built and its first full boot stops at
+  ST3. MC10 found that on paper ST3 is expected (BD9), and that the boot
+  which measures it comes after about 19 of the 22 units (BR3). The
+  mitigation is BR3: only the reader is built before the operator
+  decides.
 
 ### Unknowns, and the card that settles each
 
@@ -863,12 +874,33 @@ in it. The sum holds only if none of ST1 to ST4 stops the path.
 - **MU13.** What the code security driver checks of the static trust
   cache. MC11.
 - **MU14.** Where the hash of the sealed volume comes from, and how the
-  boot stage hands it over. MC10 on paper, MC11 by a boot.
+  boot stage hands it over. MC10 on paper, MC11 by a boot. On paper: BD1
+  to BD4. Where it comes from is answered. How the driver gets it on this
+  chip is in no public text, and a boot from the RAM disk does not ask
+  (BD3), so the boot that answers is one of MC12 (BR1, BR2).
 - **MU15.** Whether macOS mounts a data volume on the internal disk that
-  has no encryption. MC10 on paper, MC12 by a boot.
+  has no encryption. MC10 on paper, MC12 by a boot. On paper: BD5 and
+  BD6. Not answered: the format allows it, and no text says what Apple's
+  driver does with it on internal storage.
 - **MU16.** What a headless system does without the window server. MC15.
 - **MU17.** Whether 13.5 attaches the shared library image without a
-  manifest for the machine (B4). MC10 on paper, MC11 by a boot.
+  manifest for the machine (B4). MC10 on paper, MC11 by a boot. On paper:
+  BD7 to BD9. Every public text says the manifest is signed for one
+  machine, and none describes an attach without it. ST3 is expected, not
+  proven.
+- **MU18.** The form in which the restore image holds the system volume:
+  the kind of disk image, whether the volume in it is sealed and has its
+  snapshot, and whether the image gives content for a data volume. MC2.
+- **MU19.** Whether the seal depends on where the blocks of the volume
+  lie (BD2). MC12c, and AW7 is planned so that the answer does not matter.
+- **MU20.** How strictly Apple's driver checks the space manager and the
+  reaper of a container that another writer made (AW2, AW9). MC12c by a
+  boot.
+- **MU21.** Whether the installer system of B6a attaches a shared library
+  image of its own, which decides whether MS4 measures MU17 at all. MC11.
+- **MU22.** Whether a boot needs the volumes of the second container of a
+  real disk: the firmware's boot data, the store of the SEP, the hardware
+  volume (BD6). MC12d by a boot, with EM4.
 
 ### Cards
 
@@ -894,7 +926,7 @@ same time.
 | | **DP2** | | | | | |
 | MC10 | macos-m1: the disk and the signatures, a paper spike | B3 to B6 from T6 and other public texts: MU14, MU15, MU17 as far as paper goes, the size of the APFS writer of B6b by its parts. No feature code and no Apple file. The result is an addition to this document. | The addition, with its sources. | S | none | any |
 | MC11 | macos-m1 MS4: the first user process (manual) | MN19. MU13, MU14, MU17 by a boot. | F1 for the region writer. The pass line of MS4, or the stop with its cause (ST3). `MS4-REPORT.md`. | M | MC8, DP2 | MC12, MC13 |
-| MC12 | macos-m1: the disk composer | MN20, by the addition of MC10. MU15. | Tests of the writer against a reader written apart, on made-up volumes. Manual: the kernel mounts the composed root. | L to XL, split by MC10 | MC10, DP2 | MC11, MC13 |
+| MC12 | macos-m1: the disk composer | MN20, by the addition of MC10. MU15. | Tests of the writer against a reader written apart, on made-up volumes. Manual: the kernel mounts the composed root. | XL, about 22 units (*est.*): MC12a to MC12d of the addition of MC10 | MC10, DP2 | MC11, MC13 |
 | MC13 | The agent for `aarch64-apple-darwin` | The build target with its signature in `build-agent.sh`, the bundle, the macOS policy for the new architecture. | The cross-build in `ci::check`. The policy tests of `darwin.rs`. | S | none | any |
 | MC14 | vmlab: declare, build and refuse a macOS M1 machine | MN22, and the transport of MN21. The mark of A3. | Unit tests of validation, of the mark and of each refusal with made-up files. A test that skips by F3. | M | MC12 | MC13 |
 | MC15 | macos-m1 MS5: acceptance (manual) | What the boots still miss. MU16. The instruction budgets of A8. | The checklist F5 to `vmlab exec`. `MS5-REPORT.md`. | M | MC11 to MC14 | MC16 |
@@ -968,6 +1000,23 @@ operator answers, except where the question itself gates a card.
   MD1 names, with another kernel file and none of the model of `asahi:`.
   Recommended: stay with MD1. It is named because it is the route that
   remains if DP2 ends in EO4.
+- **MQ13. May MC12 read the open implementations of APFS for facts?** The
+  Linux driver `linux-apfs-rw` and the tools `apfsprogs` (both GPL-2.0,
+  *from memory*, the card checks). T6 gives the layouts of the space
+  manager and the reaper with no description (TD2), and these are the
+  only second texts for them. Recommended: yes, read and not copied, as
+  `asahi:D3` allows for drivers. MC10 did not read them.
+- **MQ14. Is a writer made from the "Apple File System Reference"
+  acceptable?** Its notice says that the document grants no licence to
+  the technology it describes and that it is meant to help developers of
+  applications for Apple's products. Its first page of text names "an
+  implementation of Apple File System on another platform" among its
+  readers (TD1). MC10 cannot judge this. Recommended: the operator
+  decides before MC12b starts.
+- **MQ15. Build the disk composer with ST3 expected on paper (BR3)?** The
+  composer is about 22 units, and the boot that measures the ticket of
+  B4 comes after about 19 of them. Recommended: file MC12a now, and hold
+  MC12b to MC12d until MS4 has reported MU21 and MQ7 is answered.
 
 ## S12. The amendments
 
@@ -999,6 +1048,255 @@ Text for card MC1. This card changes no file but this one.
   `hv/docs/plans/phase-macos-m1/DESIGN.md`: no disassembly of an Apple
   binary, no patch for one, no Apple file in the repo or in CI."
 
+## MC10. The disk and the signatures, on paper (card #1700)
+
+The addition of card MC10 to S6. It is a paper spike: no feature code, and
+no Apple file was downloaded, opened or handled. The two documents of T6
+are published texts and not files of a restore image. They were read in
+the sandbox of the card on 2026-12-07 and are not in the repo. Nothing of
+them is copied here: a statement gives the document and its page.
+
+The codes: `TD` is a check of a T6 document, `BD` a result for B3 to B6,
+`AW` a part of the APFS writer, `BR` a change that the result asks of the
+plan. The texts, short: "the reference" is the "Apple File System
+Reference", "the guide" is "Apple Platform Security" of August 2026, "the
+old guide" is its edition of May 2022.
+
+### The documents of T6
+
+- **TD1. The "Apple File System Reference" is public** (*measured*).
+  Apple's developer site serves it as a PDF without a login: 181 pages,
+  dated 2020-06-22, SHA-256 `74c3db58...`. Its last revision added the
+  chapter on sealed volumes. Page 7 names its readers, among them the
+  author of "an implementation of Apple File System on another platform".
+  Its notice on page 181 grants no licence to the technology and says the
+  document is meant for developers of applications for Apple's products.
+  That is MQ14.
+- **TD2. What the reference covers** (*measured*, by chapter). In full:
+  objects and their checksum, the container superblock and its
+  checkpoints, object maps, the volume superblock with roles and volume
+  groups, the records of the file system, data streams, B-trees, sealed
+  volumes (9 pages), and software encryption. As layouts with no
+  description ("No overview available", 47 times): the space manager (15
+  of them in 5 pages), the reaper (7), encryption rolling (9), Fusion (8),
+  snapshot metadata (5).
+- **TD3. What the reference leaves out.** Hardware encryption: page 135
+  says the document describes software encryption only, and that internal
+  storage of a device with hardware encryption is used by the kernel
+  alone. It is older than macOS 13, so it has no word on the separate
+  image of B4. It does not say how a boot loader hands a root hash to the
+  driver. It describes the format and not what Apple's driver refuses.
+- **TD4. The "Apple Platform Security" guide is public** (*measured*).
+  Apple's help site serves it as a PDF without a login: 266 pages, August
+  2026, SHA-256 `b52f6882...`. It describes the present systems and not
+  13.5. So the edition of May 2022 was read beside it, from the Internet
+  Archive (219 pages, SHA-256 `0e5352e4...`). No edition of 2023 was
+  found. The guide covers the boot chain of a Mac with Apple silicon
+  (pages 30 to 47), the signed system volume (53, 54), the separate images
+  of B4 (57), trust caches (69, 70), and the keys of the volumes (86 to
+  106). It gives no format and no protocol, and it describes a real Mac
+  that runs iBoot. What our stage must do in place of iBoot is an
+  inference from it at every point.
+
+Other public texts that this addition uses: T1 at `91f1406`, the pages
+"Stock SSD Partition Layout" and "Security". T3, for what the published
+kernel does at the root mount: by the rule of T3 the names are in factory
+memory, entry 648.
+
+### B3 on paper: the sealed system volume (MU14)
+
+- **BD1. Where the hash is.** Three places.
+  - In the volume. A sealed volume has the role of a system volume, a
+    hashed file system tree and an integrity object that holds the root
+    hash (the reference, pages 150 and 151). SHA-256 is the default (153).
+  - In the manifest of the system. The guide (page 42) says the manifest
+    of a macOS holds the measurements of the boot objects, and names the
+    root hash of the system volume among them.
+  - In a file of its own. T1 lists two root hash files, in Apple's
+    container, among the boot objects on the Preboot volume of an
+    installed Mac. That the restore image carries the same files is *from
+    memory* (MU4, MC2).
+- **BD2. What the seal covers.** The hash of a tree node is taken over the
+  whole node, and a parent holds the hash and the identifier of each child
+  (the reference, page 127). File data is hashed in records of the tree
+  (156, 157). The tree that maps a file to its blocks is a second tree
+  with physical block numbers (154, 155), and the reference does not say
+  that the seal covers it. If the identifiers in the hashed tree are
+  virtual, a sealed volume can lie at other block addresses and keep its
+  seal. The reference does not settle this. It is MU19, and AW7 does not
+  depend on it.
+- **BD3. Who checks, and when.**
+  - The guide, page 54, and the old guide, page 52, in the same words: on
+    a Mac with Apple silicon the boot loader verifies the seal before the
+    kernel runs. On an Intel Mac with a T2 chip the boot loader hands the
+    measurement and the signature to the kernel, and the kernel verifies.
+    At run time the driver hashes what it reads and compares it with the
+    tree (page 53).
+  - T3 agrees for Intel: the published hand-over of a root hash is in the
+    Intel boot arguments only. For Apple silicon the published kernel has
+    one step: after the root mount it asks the file system of the root to
+    authenticate it, and it stops the boot when that fails. What the
+    driver compares against is in the driver, which is not published.
+  - **The published kernel does not take that step when the root is a RAM
+    disk** (T3, *measured*). So a boot on B6a does not ask about the seal.
+- **BD4. What this means for our stage.** By RA3 nobody runs the check of
+  the boot loader. The template build can make the same comparison itself,
+  with the reader of AW7: the root hash in the volume against the payload
+  of the root hash file. Size S, inside MC12a. It verifies no signature of
+  Apple, as L2a does not. What stays open of MU14 is the second half: how
+  Apple's driver gets the value on this chip. Three candidates: it reads
+  the file from the Preboot volume, under the folder that the tree names
+  for the boot objects (T3 shows that the kernel reads such a path). It
+  reads a property that iBoot fills, which MC2 would see among the
+  template properties (M9). Or it trusts the volume and the boot loader.
+  The first boot from a disk decides (BR2).
+
+### B5 on paper: the keys of the data volume (MU15)
+
+- **BD5. A data volume as Apple's installer makes it needs the SEP.**
+  Certain, from three texts.
+  - The guide, page 105, and the old guide, pages 91 and 92: every volume
+    is made with a volume key. With FileVault off the volume is still
+    encrypted, and its key is protected by the hardware key of the Secure
+    Enclave alone.
+  - The guide, page 92: the kernel never gets the key of the metadata of
+    the data volume. The Secure Enclave gives the disk hardware a key for
+    one boot. A Mac with Apple silicon has no class without protection.
+  - T1, the stock layout: on a real M1 the data volume, and the system
+    volume too, show "FileVault: No (Encrypted at rest)".
+
+  So B6b cannot copy such a volume and cannot make one: its key is in a
+  SEP. That form is ST4 with no measurement needed.
+- **BD6. A data volume without encryption: the format has it, and no text
+  says what Apple's driver does with it.**
+  - For: the volume superblock has a flag for "not encrypted" (the
+    reference, page 62). Software encryption, and so also no encryption,
+    is the rule for external storage (135), and a Mac with Apple silicon
+    starts macOS from an external disk (T1 "Introduction").
+  - Against: the guide's "every volume" and "no class without
+    protection". Both describe what Apple's tools make, not what the
+    driver accepts.
+  - So MU15 is not answered on paper. MC12d answers it by a boot.
+  - A variant, named and not planned: the same composed volumes on a USB
+    disk, where no hardware encryption is expected. It needs K4 before
+    MS5, and the root device is then not the ANS2.
+  - A mounted data volume is not a login. The keys of a user's keychain
+    and the unlock of an account are services of the SEP (EM4). And a real
+    disk has a second container with the firmware's boot data, the store
+    of the SEP and a hardware volume (T1). Whether a boot looks for them
+    is MU22.
+
+### B4 on paper: the image that is signed for one machine (MU17)
+
+- **BD7. What the guide says** (pages 42 and 57).
+  - The images are sealed disk images on the Preboot volume. They are
+    attached after the kernel has started.
+  - Their measurements, their seals and their trust caches are in a
+    ticket of their own. The ticket is bound to the one device, and the
+    device asks Apple's signing service for it.
+  - At start the kernel and its protected layer check that the hash of
+    that ticket equals the value that iBoot published from the local boot
+    policy (the field `spih`).
+  - A signature for one device demands the unique chip number in the
+    signed data (page 39).
+- **BD8. What T3 adds** (*measured*, memory entry 648). The published
+  kernel of 13.5 has kinds of trust cache for these images. Their comments
+  call each one personalized, with a nonce that the ticket carries, and
+  say of one that macOS needs it to load the shared library cache. Kinds
+  with a signature for all devices exist too, for other uses.
+- **BD9. The conclusion, and its limits.**
+  - Every public text says the ticket is signed for one machine. None
+    describes an attach without a ticket, or with a ticket for all
+    machines. The model's identity is its own (V3d), so no ticket for it
+    exists. On paper the installed system stops at ST3.
+  - It is expected and not proven. The text on `spih` came into the guide
+    in its revision of May 2024, and the old guide does not have it. That
+    the kernel of 13.5 makes this check is an inference, which BD8
+    supports: the kinds are in its source. What the kernel does when the
+    ticket is absent, a stop or a boot without the image, is in no text.
+    Without the shared library cache no program starts (*from memory*).
+  - One part our stage can do honestly: publish the hash of the ticket
+    that is on the disk, as iBoot does. That is a measurement and turns no
+    check off. It does not make a ticket.
+  - The guide names fields of the boot policy that lower what the boot
+    chain demands. They are settings of the kind ST5 speaks of. This
+    addition proposes none.
+  - The options at ST3 stay those of MQ7. With the ticket of a Mac that
+    the operator owns, the model would have to carry that Mac's chip
+    number, and the nonce of BD8 may be held by the SEP. That is not
+    designed.
+
+### B6 on paper: the routes
+
+- **B6a, the RAM disk.** The published kernel makes a root device from a
+  region that the memory map names, when the command line asks for it
+  (T3, memory 648). That fits L2d. Two limits: it does not measure the
+  seal (BD3), and whether the installer system attaches a shared library
+  image of its own is MU21. So MS4 on B6a proves the static trust cache
+  and the first process, and may prove nothing of B3 and B4.
+- **B6b, the composed disk.** Sized below. Its data volume cannot have the
+  installer's form (BD5).
+- **B6c, Apple's installer.** The guide, page 56: an install always asks
+  Apple's server, which signs the measurements with the chip number. ST3
+  by construction, as B6 said. Still not planned.
+- **A fourth route was looked at and is not possible:** let the installer
+  system format the disk inside the guest. It runs only what its image
+  holds, and a program of ours in it is a change of an Apple file (RA1).
+
+### The APFS writer of B6b, by its parts
+
+S is 1 unit, M is 2.5, L is 6 (*est.* for each). "Text" is what the
+reference gives for the part (TD2).
+
+| Code | Part | Text | Size |
+|---|---|---|---|
+| AW1 | The GPT, the container superblock with its copy at block 0, the checkpoint areas and maps, the object checksum | Full (18 pages) | S |
+| AW2 | The space manager: the bitmaps, the chunk tables, the internal pool, the free queues | Layouts only | M |
+| AW3 | The object maps of the container and of each volume | Full | S |
+| AW4 | The B-tree writer: fixed and variable records, several levels, the info block. Every other part uses it | Full (13 pages) | M |
+| AW5 | The volume superblock: roles, the volume group of system and data, the feature flags | Full | S |
+| AW6 | The records of a writable volume: inodes, directory entries with their name hash (Unicode normalisation and case folding), attributes, data streams, extents and the extent reference tree | Full (about 45 pages) | L, counted as 4 |
+| AW7 | The reader, and the sealed system volume in place. The reader walks the user's container to find the blocks of the system volume. The writer puts them at the same block addresses and builds its own space manager and object map around them, so that MU19 does not matter | Full for the reader | M |
+| AW8 | The snapshot that the system boots from (the guide, page 101), if the image does not bring it (MU18) | Partly, 5 layouts with no description | S to M, 1.5 |
+| AW9 | The reaper and the other objects that a valid checkpoint must hold, empty | Layouts only | S |
+| AW10 | Encryption | Not built. A volume is written without encryption or not at all (BD5, BD6) | none |
+| AW11 | The content: the Preboot volume with the boot objects as the image holds them (RA1), the data volume with the folders that the system volume links to, the agent with its launch description, an empty VM volume | Format full. What a first boot expects is in no text (B6b) | M |
+| AW12 | Proof: the reader written apart from the writer, a checker of every invariant the reference states, made-up volumes, a fuzz target for the reader, which parses a file from outside | | M |
+
+Sum: about 22 units (*est.*), which is XL, a phase of its own. The widest
+parts are AW6 and AW11. The risk is not in the sizes: it is in AW2 and
+AW9, where the reference has layouts and no rules (MU20, MQ13), and in
+what Apple's driver refuses of a container that Apple's code did not make
+(TD3).
+
+The cards of MC12, for the lead to file:
+
+| Card | Parts | Proof | Size |
+|---|---|---|---|
+| MC12a | The reader and the checker (AW7 reader, AW12), the comparison of BD4 | The checker on made-up containers that the test builds by hand. Fuzz. | about 5 |
+| MC12b | The container writer (AW1 to AW5, AW9) | Reader and checker accept what the writer makes. No file content yet. | about 8.5 |
+| MC12c | The sealed volume in place, the snapshot, the Preboot volume (AW7, AW8, the file records of AW6) (manual) | The first boot from a composed disk: MU14, MU17, MU19, MU20. | about 5 |
+| MC12d | The data volume and its content (the rest of AW6, AW11) (manual) | MU15, MU22. The kernel mounts the composed root with its data volume. | about 3.5 |
+
+### What the result asks of the plan
+
+- **BR1. MS4 does not measure what MR1 hoped.** A RAM disk root is not
+  asked for its seal (BD3), and perhaps not for a ticket (MU21). MC11
+  stays as it is and reports MU21. MU14 and MU17 by a boot move to MC12c.
+- **BR2. One cheap boot before MC12b.** If the restore image holds the
+  system volume as an APFS container in a form that needs no writer
+  (MU18), that container behind a GPT of ours is a disk. The kernel can
+  take its root from it, and the step of BD3 runs. It measures MU14, and
+  it shows what the boot looks for next. It is one S card after MC12a and
+  writes no APFS structure. It does not measure MU17: the ticket and its
+  images are on a Preboot volume, which needs the writer.
+- **BR3. The 22 units are a decision for the operator, with BD9 known.**
+  MU17 is measured after MC12a to MC12c, about 19 of the 22 units, unless
+  MU21 says yes and MS4 measures it first. On paper the answer is ST3.
+  Recommended: file MC12a now, since the reader serves BR2 and the
+  comparison of BD4. Hold MC12b to MC12d until MS4 has reported MU21 and
+  the operator has answered MQ7, MQ14 and MQ15.
+
 ## How to read again
 
 ```sh
@@ -1016,4 +1314,17 @@ grep -n is_template m1n1/proxyclient/m1n1/adt.py
 # M10
 grep -n 'macOS 13.5' docs/docs/sw/m1n1-hypervisor.md
 grep -n 'encrypted\|Boot25' docs/docs/hw/soc/sep.md
+
+# MC10. The documents are read and not kept: none is in the repo.
+curl -sSo apfs.pdf https://developer.apple.com/support/downloads/Apple-File-System-Reference.pdf
+curl -sSLo aps.pdf https://help.apple.com/pdf/security/en_US/apple-platform-security-guide.pdf
+curl -sSLo aps2022.pdf 'http://web.archive.org/web/20230716234859id_/https://help.apple.com/pdf/security/en_US/apple-platform-security-guide.pdf'
+sha256sum apfs.pdf aps.pdf aps2022.pdf   # 74c3db58..., b52f6882..., 0e5352e4...
+# Text with pypdf, a marker line per page. Then, for TD2 and BD1 to BD9:
+grep -c 'No overview available' apfs.txt                      # 47
+grep -n 'APFS_FS_UNENCRYPTED\|describes only software' apfs.txt
+grep -n 'verifies the seal\|bound to the device\|spih\|only by the hardware UID' aps.txt
+grep -n 'spih\|verifies the seal' aps2022.txt                  # no spih
+grep -n 'Encrypted at rest\|root_hash' docs/docs/platform/stock-partition-layout.md
+# T3 for BD3, BD8 and B6a: the commands are in factory memory, entry 648.
 ```

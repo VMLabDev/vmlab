@@ -9,8 +9,12 @@
 # as a missing tool rather than as a confusing build failure.
 #
 # The agent's Windows and macOS code is inside the bar: `guest-windows-check`
-# and `guest-macos-check` lint it for x86_64-pc-windows-gnu and
-# x86_64-apple-darwin, which need those two rustup targets and no linker.
+# and `guest-macos-check` lint it for x86_64-pc-windows-gnu and both
+# apple-darwin targets, which need those rustup targets and no linker.
+# `guest-macos-cross-build` links and signs the Apple-silicon agent with zig
+# and cargo-zigbuild, which uv fetches pinned, and no Apple SDK, then checks
+# the binary's ad-hoc signature (the Apple-silicon kernel runs no unsigned
+# arm64 code).
 #
 # Deliberately outside the bar: the privileged fast-path tests
 # (`just fastpath-test` — sudo, CAP_BPF, an XDP-capable kernel), the guest asset
@@ -30,7 +34,7 @@ main:
 
 # Everything a change must pass before it can merge
 [group('ci')]
-check: path-check apple-assets shell-paths ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test hv-fmt-check lint test tap-test wscript-test guest-check guest-windows-check guest-macos-check ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
+check: path-check apple-assets shell-paths ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test hv-fmt-check lint test tap-test wscript-test guest-check guest-windows-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
 	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap wscript guest-cinit-proto guest-cinit guest-agent-proto guest-agent agent-conformance
 
 # Run the long emulator differential and stress suites in the full group test
@@ -144,10 +148,18 @@ guest-check: (guest-crate-check 'cinit-proto') (guest-crate-check 'cinit') (gues
 guest-windows-check: require-cargo (require-rust-target 'x86_64-pc-windows-gnu')
 	{{agent_target_env}}cargo clippy --target x86_64-pc-windows-gnu --manifest-path guest/agent/Cargo.toml -- -D warnings
 
-# Lint the agent's macOS code (type-checks without zig or an Apple SDK)
+# Lint the agent's macOS code for Intel and Apple silicon (type-checks without zig or an Apple SDK)
 [group('ci')]
-guest-macos-check: require-cargo (require-rust-target 'x86_64-apple-darwin')
+guest-macos-check: require-cargo (require-rust-target 'x86_64-apple-darwin') (require-rust-target 'aarch64-apple-darwin')
 	{{agent_target_env}}cargo clippy --target x86_64-apple-darwin --manifest-path guest/agent/Cargo.toml -- -D warnings
+	{{agent_target_env}}cargo clippy --target aarch64-apple-darwin --manifest-path guest/agent/Cargo.toml -- -D warnings
+
+# Cross-build the Apple-silicon agent and check its ad-hoc signature (zig and cargo-zigbuild from uv, no Apple SDK)
+[group('ci')]
+guest-macos-cross-build: require-cargo require-uv (require-rust-target 'aarch64-apple-darwin')
+	python3 -m unittest discover -s scripts -p 'test_macho_signature.py'
+	{{agent_target_env}}VMLAB_AGENT_DIST_DIR={{quote(agent_dist)}} VMLAB_REQUIRE_ALL_TARGETS=0 uv run --no-project --with ziglang=={{zig_version}} --with cargo-zigbuild=={{cargo_zigbuild_version}} ./guest/build-agent.sh macos-aarch64
+	python3 scripts/macho_signature.py {{quote(agent_dist / 'macos-aarch64' / 'vmlab-agent')}} --arch arm64
 
 # Cross-build the Linux agent binaries (musl targets; CI only)
 [group('ci')]
@@ -249,6 +261,12 @@ hv_gate_target_env := if _target_root == '' { '' } else { 'CARGO_TARGET_DIR=' + 
 hv_gate_target := if _target_root == '' { justfile_directory() / 'target' } else { _target_root / 'hv-gate' }
 agent_target := if _target_root == '' { 'guest/agent/target' } else { _target_root / 'guest-agent' }
 agent_target_env := if _target_root == '' { '' } else { 'CARGO_TARGET_DIR=' + quote(agent_target) + ' ' }
+# Where guest-macos-cross-build puts the agent it builds: out of guest/dist,
+# which holds what a developer built, and out of the checkout under VMLAB_TARGET_ROOT.
+agent_dist := if _target_root == '' { 'target/ci-agent-dist' } else { _target_root / 'ci-agent-dist' }
+# The zig and cargo-zigbuild of scripts/guest-toolchains.sh, as PyPI packages.
+zig_version := `sed -n 's/^ZIG_VERSION="\(.*\)"/\1/p' scripts/guest-toolchains.sh`
+cargo_zigbuild_version := `sed -n 's/^CARGO_ZIGBUILD_VERSION="\(.*\)"/\1/p' scripts/guest-toolchains.sh`
 
 hv_virgl_key := `python3 build/hv.py cache-key | cut -d= -f2`
 

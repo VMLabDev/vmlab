@@ -11,7 +11,19 @@
 //! that its `m1n1.ld` writes; W8, the Mach-O format as LLVM documents it.
 //! Read for facts, nothing copied. No Apple file and no Apple device tree
 //! was read (D1, V3).
+//!
+//! The boot stage for a macOS kernel collection (phase macos-m1, L2a to
+//! L2c, card MC3, `hv/docs/plans/phase-macos-m1/DESIGN.md`) adds the
+//! Image4 container reader (`im4p`), the LZFSE decoder (`lzfse`), the file
+//! set of `macho`, and the readers of the boot set's files (`boot_set`),
+//! with the fuzz body (`fuzzing`) and made-up files for tests (`testing`).
+//! Its sources are in each module; no Apple file was read for them (C2).
 
 pub mod adt;
 pub mod boot_args;
+pub mod boot_set;
+pub mod fuzzing;
+pub mod im4p;
+pub mod lzfse;
 pub mod macho;
+pub mod testing;

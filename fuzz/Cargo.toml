@@ -74,3 +74,10 @@ path = "fuzz_targets/raspi_stage.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "apple_boot_set"
+path = "fuzz_targets/apple_boot_set.rs"
+test = false
+doc = false
+bench = false

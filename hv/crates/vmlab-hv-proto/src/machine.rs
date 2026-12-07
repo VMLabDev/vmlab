@@ -345,6 +345,25 @@ pub enum Boot {
     /// that its `config.txt` names, edits the tree, and starts the kernel,
     /// at power-on and again at each reset. Only a `raspi` machine takes it.
     BoardFirmware {},
+    /// vmlab-hv's boot stage enters a macOS kernel collection itself, in
+    /// iBoot's place (phase macos-m1, L2): it unwraps the kernel file,
+    /// unpacks it, lays out the device tree, the static trust cache, the
+    /// kernel, the SEP firmware and the boot arguments, and starts the
+    /// first CPU at the kernel's entry. The files are those of the user's
+    /// restore image, as it holds them: no Apple file is in vmlab (C2).
+    /// Only an `apple` machine with `cpu_model = "apple-m1"` takes it.
+    AppleKernelCollection {
+        /// The kernel file: an Image4 payload, packed with LZFSE or not, or
+        /// the Mach-O file set itself.
+        kernelcache: PathBuf,
+        /// The static trust cache: an Image4 payload, or its bytes.
+        trust_cache: PathBuf,
+        /// The SEP firmware, loaded as the file holds it.
+        sep_firmware: PathBuf,
+        /// The command line of the boot arguments.
+        #[serde(default)]
+        cmdline: String,
+    },
     Firmware {
         /// Enable the firmware boot menu, including SeaBIOS's splash delay.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
