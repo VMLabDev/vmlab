@@ -550,8 +550,7 @@ impl Gpu {
                 instance.get_physical_device_features2(physical, &mut features);
                 features.features.shader_int64
             };
-            if f13.dynamic_rendering == 0 || f12.buffer_device_address == 0 || int64 == 0
-            {
+            if f13.dynamic_rendering == 0 || f12.buffer_device_address == 0 || int64 == 0 {
                 return Err(format!(
                     "{name} lacks dynamicRendering (GH1), bufferDeviceAddress or shaderInt64 (GH2, GD4)"
                 ));
