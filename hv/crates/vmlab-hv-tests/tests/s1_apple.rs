@@ -4093,6 +4093,9 @@ fn dpms_and_an_unbind_and_bind_of_appledrm_each_return_the_picture() {
     let log = machine.serial();
     for line in [
         "Failed to boot RTKit",
+        "already exists",
+        "copy_edid failed",
+        "Timed out shutting down AFK",
         "wait for power timed out",
         "setPowerState(0) timeout",
         "swap failed",
