@@ -425,6 +425,8 @@ impl Gpu {
         memory: &GuestMemory,
         mode: ImportMode,
     ) -> VkResult<Self> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             let selected = match Self::select(&instance, node) {
                 Ok(selected) => selected,
@@ -487,6 +489,8 @@ impl Gpu {
     /// The physical device of `node`, checked for GH1 and GH2, and its
     /// logical device with the extensions of the import.
     unsafe fn select(instance: &ash::Instance, node: &Node) -> VkResult<Selected> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             let physicals = instance
                 .enumerate_physical_devices()
@@ -621,6 +625,8 @@ impl Gpu {
     }
 
     unsafe fn shaders(&mut self) -> VkResult<()> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             let module = |bytes: &[u8]| -> VkResult<vk::ShaderModule> {
                 let words = ash::util::read_spv(&mut std::io::Cursor::new(bytes))
@@ -672,6 +678,8 @@ impl Gpu {
         size: u64,
         external: Option<vk::ExternalMemoryHandleTypeFlags>,
     ) -> VkResult<vk::Buffer> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             let mut ext = vk::ExternalMemoryBufferCreateInfo::default()
                 .handle_types(external.unwrap_or_default());
@@ -688,6 +696,8 @@ impl Gpu {
     }
 
     unsafe fn address(&self, buffer: vk::Buffer) -> u64 {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             self.device
                 .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
@@ -736,6 +746,8 @@ impl Gpu {
         kind: vk::ExternalMemoryHandleTypeFlags,
         window: u64,
     ) -> VkResult<u32> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             let probe = self.buffer(window.min(uat::PAGE), Some(kind))?;
             let req = self.device.get_buffer_memory_requirements(probe);
@@ -757,6 +769,8 @@ impl Gpu {
         kind: vk::ExternalMemoryHandleTypeFlags,
         window: u64,
     ) -> VkResult<()> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             self.memories.push(memory);
             let mut at = 0;
@@ -793,6 +807,8 @@ impl Gpu {
     }
 
     unsafe fn import_udmabuf(&mut self, region: &crate::GuestRegion, window: u64) -> VkResult<()> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             let file = region.file_offset().ok_or("the region has no memfd")?;
             let size = region.len();
@@ -830,6 +846,8 @@ impl Gpu {
         align: u64,
         window: u64,
     ) -> VkResult<()> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             let size = region.len();
             let pointer = region
@@ -881,6 +899,8 @@ impl Gpu {
 
     /// A host-visible buffer of `size` bytes with a device address.
     unsafe fn host_buffer(&self, size: u64) -> VkResult<Allocation> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             let buffer = self.buffer(size, None)?;
             let req = self.device.get_buffer_memory_requirements(buffer);
@@ -932,6 +952,8 @@ impl Gpu {
     }
 
     unsafe fn free(&self, allocation: &Allocation) {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             self.device.destroy_buffer(allocation.buffer, None);
             self.device.free_memory(allocation.memory, None);
@@ -943,6 +965,8 @@ impl Gpu {
         if let Some(pipeline) = self.pipelines.get(formats) {
             return Ok(*pipeline);
         }
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             let stages = [
                 vk::PipelineShaderStageCreateInfo::default()
@@ -1007,6 +1031,8 @@ impl Gpu {
         slot: u32,
         named: &[u64],
     ) -> VkResult<(Allocation, Option<Allocation>)> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             let (pages, complete) = users
                 .pages(slot, MAX_TABLE_PAGES)
@@ -1193,6 +1219,8 @@ impl Gpu {
         table: Option<u64>,
         images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
     ) -> VkResult<()> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             let formats: Vec<vk::Format> = targets.iter().map(|t| vk_format(t.format)).collect();
             for (target, format) in targets.iter().zip(&formats) {
@@ -1463,6 +1491,8 @@ impl Gpu {
                     .subresource_range(Self::RANGE)
             })
             .collect();
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
         unsafe {
             self.device.cmd_pipeline_barrier(
                 cb,

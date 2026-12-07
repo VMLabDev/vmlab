@@ -325,10 +325,12 @@ impl UserVm {
             {
                 return Vec::new();
             }
-            raw.chunks_exact(8)
+            raw.as_chunks::<8>()
+                .0
+                .iter()
                 .enumerate()
                 .filter_map(|(index, bytes)| {
-                    let entry = u64::from_le_bytes(bytes.try_into().unwrap());
+                    let entry = u64::from_le_bytes(*bytes);
                     (entry & TYPE_MASK == TYPE_VALID).then_some((index as u64, entry & OUTPUT))
                 })
                 .collect()

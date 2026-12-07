@@ -310,7 +310,7 @@ fn the_address_table_maps_each_page_to_its_device_address() {
         (0x1_0000_0000, 0x8_0040_0000),
         (0x1_0000_4000, 0x8_0090_0000),
         (0x1_0200_0000, 0x8_0041_0000),
-        (0x7f_fffc_000, 0x8_0042_0000),
+        (0x7f_ffff_c000, 0x8_0042_0000),
         (0x2_0000_0000, 0x9_0000_0000),
     ];
     let base = 0xdead_0000;
@@ -332,7 +332,7 @@ fn the_address_table_maps_each_page_to_its_device_address() {
         Some(0x40_0041_0010)
     );
     assert_eq!(
-        vulkan::look_up(&table, base, 0x7f_fffc_008),
+        vulkan::look_up(&table, base, 0x7f_ffff_c008),
         Some(0x40_0042_0008)
     );
     assert_eq!(vulkan::look_up(&table, base, 0x1_0000_8000), None);
