@@ -378,3 +378,38 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
     assert_eq!(corpus.len(), PROGRAMS);
     assert_eq!(formats.len(), FORMATS);
 }
+
+/// Check E fails for a program that computes the wrong thing: the clear of
+/// `r32_uint`, which does not clamp, checked as the clear of `r8_uint`.
+#[test]
+fn the_result_check_catches_a_program_of_another_format() {
+    let corpus = corpus();
+    let find = |format: &str| {
+        corpus
+            .iter()
+            .find(|p| {
+                p["keys"].as_array().unwrap().iter().any(|k| {
+                    k["format"] == format && k["op"] == "clear" && k["samples"] == 1
+                })
+            })
+            .unwrap_or_else(|| panic!("{format}"))
+    };
+    let wide = find("r32_uint");
+    let narrow_key = find("r8_uint")["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["format"] == "r8_uint" && k["samples"] == 1)
+        .unwrap()
+        .clone();
+    let code = hex(wide["code"].as_str().unwrap());
+    let program = decode_program(&code, None, num(wide, "main_offset") as usize).unwrap();
+    let bindings = Bindings {
+        textures: vec![(0, Class::Uint)],
+        tile: vec![(0, 0)],
+        samples: 1,
+    };
+    let t = translate(&program, Stage::Fragment, &bindings).unwrap();
+    let caught = std::panic::catch_unwind(|| check_result(&t, &narrow_key, "mutant"));
+    assert!(caught.is_err(), "an unclamped clear passed as r8_uint");
+}
