@@ -228,6 +228,27 @@ file is in the repo or in CI (C2).
   translated modules of GD5 now run on two Vulkan drivers, not only on the
   executor of the harness.
 
+### The review's fixes (GR8)
+
+- **The shader readers have a fuzz target**, T12 `apple_agx_shaders`
+  (`fuzz/fuzz_targets/`, row P80 of `docs/reviews/fuzz-coverage.md`). Its
+  body `agx::fuzzing::shaders` writes an input's patches over a page that
+  holds the USC word lists, Mesa's clear and store and the uniforms of a
+  fragment job, then reads and translates both programs as the renderer
+  does, and gives the whole input to `usc_list`, `decode_run` and
+  `translate` as it is. The tests run it over a seeded mutator, 2000 inputs
+  of two runs each, in the merge bar. helios has no `cargo-fuzz`, so the
+  target was compiled (`cargo check` of `fuzz/` with `--cfg fuzzing`) but
+  not run under libFuzzer there.
+- **The cache of translated pipelines has a limit**,
+  `MAX_GUEST_PIPELINES` (64). At the limit the cache is dropped and starts
+  again (GD7). No command is pending then, as each job waits for its fence.
+  `the_cache_of_translated_programs_has_a_limit` runs 70 jobs whose clears
+  differ by an immediate: the cache reaches 64 and never passes it, and the
+  last job still clears. It passed on lavapipe (`apple::agx`, 51 passed, 0
+  failed) and on RADV `renderD129` under C2 (render tests, 21 passed, 0
+  failed) at `169538348` (`measure/gz6/logs/run3-*`).
+
 ### Findings
 
 - **F4. The background program is `bg.address` at offset 0x10 of
@@ -254,8 +275,11 @@ file is in the repo or in CI (C2).
 ### What the seam does not show
 
 - One render target, one sample. The tile offsets of several targets
-  follow Mesa's layout rule, but the corpus has only programs of one
-  target at offset 0, so that rule is not checked against Mesa's compiler.
+  follow Mesa's layout rule as read in `agx_build_tilebuffer_layout`
+  (`lib/agx_tilebuffer.c`): an insertion sort by descending alignment, then
+  packed. The corpus has only programs of one target at offset 0, so that
+  rule is not checked against Mesa's compiler output. A card with several
+  render targets should add them to the corpus.
 - The end-of-tile program is checked, not run (above). The VDM stream is
   still not walked (GZ7), so a draw between the clear and the store is not
   rendered.
