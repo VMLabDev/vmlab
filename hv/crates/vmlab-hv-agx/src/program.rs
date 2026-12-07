@@ -11,7 +11,8 @@
 //! coordinate in the background programs of a load.
 //!
 //! After the `stop` of a part, up to the next part or the end of the binary,
-//! the bytes are `trap` padding. Mesa's compiler puts the main program first
+//! the bytes are `trap` padding, then zero bytes where the next part is
+//! aligned. Mesa's compiler puts the main program first
 //! and the preamble after it, at an aligned offset; either order is taken.
 
 use crate::isa::{DecodeError, Instr, Op, decode_one};
@@ -54,8 +55,14 @@ pub fn decode_part(code: &[u8], part: &'static str) -> Result<Vec<Instr>, Progra
             while offset < code.len() {
                 match decode_one(code, offset) {
                     Ok(t) if t.op == Op::Trap => offset += t.len(),
-                    _ => return Err(ProgramError::Padding { part, offset }),
+                    _ => break,
                 }
+            }
+            if let Some(nonzero) = code[offset..].iter().position(|b| *b != 0) {
+                return Err(ProgramError::Padding {
+                    part,
+                    offset: offset + nonzero,
+                });
             }
             return Ok(out);
         }
@@ -96,7 +103,7 @@ mod tests {
 
     #[test]
     fn a_part_ends_at_stop_and_trap_padding_follows() {
-        let code = hex("7e01840980000901000210fc000388000800");
+        let code = hex("7e01840980000901000210fc0003880008000000");
         let part = decode_part(&code, "main").unwrap();
         let ops: Vec<Op> = part.iter().map(|i| i.op).collect();
         assert_eq!(ops, [Op::Mov, Op::StTile, Op::Stop]);
