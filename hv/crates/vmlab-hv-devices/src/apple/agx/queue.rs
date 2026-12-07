@@ -241,6 +241,9 @@ pub struct QueueState {
     /// The stamp slots that fired and wait for room in the event channel.
     #[serde(default)]
     pub fired: [u32; 4],
+    /// How many jobs of each pipe completed, for the log.
+    #[serde(default)]
+    pub jobs: [u64; 3],
 }
 
 /// A job as the renderer sees it.
@@ -321,6 +324,8 @@ pub struct Engine<'a> {
     pub clock: &'a dyn Fn() -> u64,
     /// Lines for the log, one for each refusal or oddity.
     pub notes: Vec<String>,
+    /// The jobs of each pipe that completed through this engine.
+    pub jobs: [u64; 3],
 }
 
 fn fault(what: &str, va: u64) -> impl Fn(Fault) -> String + '_ {
@@ -523,7 +528,11 @@ impl Engine<'_> {
             // model does not tile (GD3, GX3).
             command::INIT_BUFFER if fits => Step::Done,
             command::RUN_VERTEX | command::RUN_FRAGMENT | command::RUN_COMPUTE if fits => {
-                self.job(queue.pipe, command, fired)
+                let step = self.job(queue.pipe, command, fired);
+                if step == Step::Done {
+                    self.jobs[queue.pipe as usize] += 1;
+                }
+                step
             }
             command::RUN_BLITTER => Step::Refused(format!(
                 "a RunBlitter at {command:#x}, which the driver never queues"

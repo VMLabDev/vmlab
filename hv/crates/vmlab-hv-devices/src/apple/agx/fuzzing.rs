@@ -475,6 +475,7 @@ pub fn one(data: &[u8]) {
         renderer: &mut renderer,
         clock: &clock,
         notes: Vec::new(),
+        jobs: [0; 3],
     };
     let mut state = QueueState::default();
     for which in 0..0x10 {

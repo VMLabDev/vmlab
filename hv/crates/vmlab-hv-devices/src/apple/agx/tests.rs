@@ -941,6 +941,7 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
     assert_eq!(handoff.current_slot(), fuzzing::VM_SLOT);
     assert!(asc.agx_function().unwrap().state().queues.queues.is_empty());
     assert_eq!(asc.agx_function().unwrap().state().queues.fired, [0; 4]);
+    assert_eq!(asc.agx_function().unwrap().state().queues.jobs, [1, 1, 0]);
 }
 
 /// GP-a step 5: a flush request of the bound context drops the cached

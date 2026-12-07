@@ -3971,8 +3971,13 @@ fn a_gl_program_on_mesa_asahi_submits_a_frame_and_its_gl_finish_returns() {
     );
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
     eprintln!("== vmlab-hv's GPU lines ==");
-    for line in hv.lines().filter(|line| line.contains("agx")) {
+    for line in hv.lines().filter(|line| line.contains("agx") || line.contains("job")) {
         eprintln!("{line}");
+    }
+    // The firmware model ran the frame's jobs: glFinish did not return on
+    // an error.
+    for line in ["the first vertex job is done", "the first fragment job is done"] {
+        assert!(hv.contains(line), "vmlab-hv's log lacks {line:?}\n{hv}");
     }
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());

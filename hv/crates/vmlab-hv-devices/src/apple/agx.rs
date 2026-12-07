@@ -332,12 +332,21 @@ impl Firmware {
             renderer: self.renderer.as_mut(),
             clock: &*clock,
             notes: Vec::new(),
+            jobs: [0; 3],
         };
         f(&mut engine, &mut self.state, &init);
         let sent = engine.send_events(&init.event, &mut self.state.queues);
         let notes = std::mem::take(&mut engine.notes);
+        let jobs = engine.jobs;
         for note in notes {
             self.once(note);
+        }
+        for (pipe, (total, new)) in self.state.queues.jobs.iter_mut().zip(jobs).enumerate() {
+            if *total == 0 && new > 0 {
+                let name = ["vertex", "fragment", "compute"][pipe];
+                log::info!("{}: the first {name} job is done", self.id);
+            }
+            *total += new;
         }
         sent
     }
