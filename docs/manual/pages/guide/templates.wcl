@@ -325,6 +325,20 @@ SRC
   DOC
 
   p <<DOC
+    `just apple-assets::fetch` downloads the restore image from Apple to
+    that path, on the user's own machine. It checks the free space first
+    (about 13 GB), downloads to `restore.ipsw.part` and resumes it when run
+    again, checks the size and SHA-1 the manifest records, renames the file
+    to `restore.ipsw`, makes it read-only and prints its SHA-256. When the
+    file is already there and correct it does nothing. With
+    `VMLAB_APPLE_ASSETS` set the files go to that directory instead of the
+    checkout's `hv/apple-assets/`, and `just apple-assets::link` links the
+    checkout's manifest path to the file there, so that several checkouts
+    share one download. `just apple-assets::verify` checks a file that came
+    another way. The three recipes refuse to run when `CI` is set.
+  DOC
+
+  p <<DOC
     `just ci::check` fails when an Apple file is tracked anywhere: a file in
     `hv/apple-assets/` beyond the three, the extensions `.ipsw`, `.im4p`,
     `.img4`, `.im4m` and `.trustcache`, an IMG4, IM4P or IM4M header, an

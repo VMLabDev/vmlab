@@ -3,8 +3,9 @@
 # repository, a registry template, a release or CI (rule C2): the user gets
 # each one and puts it at `path` under hv/apple-assets/, which git ignores.
 #
-# Read by scripts/apple_assets.py (the check of `just ci::apple-assets` and
-# the refusal of scripts/release-assets.py) and by src/template/apple_assets.rs
+# Read by scripts/apple_assets.py (the check of `just ci::apple-assets`, the
+# refusal of scripts/release-assets.py and the `just apple-assets::fetch`,
+# `::verify` and `::link` recipes of scripts/apple_assets_fetch.py) and by src/template/apple_assets.rs
 # (the refusal of `vmlab template push`). The manual and PRD §22.9 name every
 # `path`; the check fails when one of them does not.
 #
@@ -18,15 +19,24 @@
 #   stage    the vmlab stage that reads it: "template build" or "boot"
 #   size     the size in bytes, a fact when known; 0 while unknown
 #   sha256   the SHA-256 in lower-case hex, a fact when known; "" while unknown
+#   url      where `just apple-assets::fetch` downloads it from; "" when the
+#            user gets it another way
+#   sha1     the SHA-1 in lower-case hex that fetch and verify check; "" while
+#            unknown
 
 schema = 1
 
 [[asset]]
 name = "restore-image"
 file = "the macOS restore image (IPSW) of the Mac mini (M1, 2020), board J274, model Macmini9,1"
-source = "downloaded from Apple by the user: the IPSW of the chosen macOS version for Macmini9,1, from Apple's software update service"
+source = "downloaded from Apple by the user on their own machine with `just apple-assets::fetch` (from url), or another way and checked with `just apple-assets::verify`"
 path = "macos/{version}/restore.ipsw"
 version = "13.5"
 stage = "template build"
-size = 0
+size = 12893195726
 sha256 = ""
+# The URL is Apple's (updates.cdn-apple.com). The size and the SHA-1 come
+# from api.ipsw.me for Macmini9,1, macOS 13.5 (22G74), not from Apple
+# directly. sha256 stays empty until a download has measured it.
+url = "https://updates.cdn-apple.com/2023SummerFCS/fullrestores/032-69606/D3E05CDF-E105-434C-A4A1-4E3DC7668DD0/UniversalMac_13.5_22G74_Restore.ipsw"
+sha1 = "bb9eac118d987b43ac0f5b5fcbe496822a2e033a"

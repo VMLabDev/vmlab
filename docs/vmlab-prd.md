@@ -3437,3 +3437,18 @@ m1n1, U-Boot and Linux.
   refuses a template holding one or a file whose size and sha256 a manifest
   entry records. A test that needs an Apple file skips, naming its manifest
   path, when the file is absent.
+- **Fetching the restore image (card #1725, MD7).** The user fetches it on
+  their own machine with `just apple-assets::fetch`: the manifest entry
+  carries Apple's `url`, the `size` and a `sha1` (from api.ipsw.me for the
+  Macmini9,1, not from Apple directly; `sha256` stays empty until a
+  download has measured it). The recipe checks the free space first,
+  downloads to `restore.ipsw.part` with resume, checks the size and SHA-1,
+  renames it to `restore.ipsw`, makes it read-only and prints its SHA-256;
+  a file already there and correct it leaves alone. The files live in
+  `hv/apple-assets/` of the checkout, or in the directory that
+  `VMLAB_APPLE_ASSETS` names. `just apple-assets::verify` checks a file
+  that came another way, and `just apple-assets::link` links the manifest
+  path of a checkout to the file in `VMLAB_APPLE_ASSETS`, for a machine
+  with several checkouts. The recipes refuse to run when `CI` is set, and
+  `just ci::apple-assets` fails when a workflow or a gate recipe calls them
+  (C2).

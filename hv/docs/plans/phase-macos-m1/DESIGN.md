@@ -712,7 +712,10 @@ Outside the first goal line (MD5). Sized, not carded.
   document) follows it:
   1. The operator's file is at the manifest path
      `hv/apple-assets/macos/13.5/restore.ipsw` of the checkout of the run.
-     Its size and SHA-256 are recorded (facts, AM4).
+     On helios, with its several checkouts, the file is fetched once into
+     the directory of `VMLAB_APPLE_ASSETS` and `just apple-assets::link`
+     links the checkout's manifest path to it. Its size and SHA-256 are
+     recorded (facts, AM4).
   2. `git status --porcelain` is empty and `just ci::apple-assets` passes,
      before and after.
   3. The template is built into the lab's `.vmlab` cache under the work

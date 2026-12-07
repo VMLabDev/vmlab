@@ -77,10 +77,10 @@ path-check:
 	python3 -m unittest discover -s scripts -p 'test_check_paths.py'
 	python3 scripts/check_paths.py
 
-# Refuse a tracked Apple file: anything in hv/apple-assets beyond its README, manifest and .gitignore, an Apple extension or container signature anywhere, a workflow caching the directory, docs that do not name the manifest (PRD §22.9, C2 and C3; the check's own tests come first)
+# Refuse a tracked Apple file: anything in hv/apple-assets beyond its README, manifest and .gitignore, an Apple extension or container signature anywhere, a workflow caching the directory or a gate fetching into it, docs that do not name the manifest (PRD §22.9, C2 and C3; the tests of the check and of the fetch, against a local server, come first)
 [group('ci')]
 apple-assets:
-	python3 -m unittest discover -s scripts -p 'test_check_apple_assets.py'
+	python3 -m unittest discover -s scripts -p 'test_*apple_assets*.py'
 	python3 scripts/check_apple_assets.py
 
 # Refuse shell scripts and just recipes that copy, move or remove a variable path
