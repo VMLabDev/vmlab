@@ -262,21 +262,20 @@ impl Enc {
     /// The operand that the field value `v` names, or `None` for a value
     /// that no case of the encoding takes.
     fn decode(self, v: u64) -> Option<Operand> {
-        use Kind::*;
         Some(match self {
             Enc::Dalu => {
-                let mut op = Operand::new(Reg, bits(v, 2, 9)).size(size32(bit(v, 1)));
+                let mut op = Operand::new(Kind::Reg, bits(v, 2, 9)).size(size32(bit(v, 1)));
                 op.cache = bit(v, 0) != 0;
                 op
             }
             Enc::Alu => {
                 let low = bits(v, 0, 5) | bits(v, 10, 11) << 6;
                 if bits(v, 6, 9) == 0 {
-                    Operand::new(Imm, low)
+                    Operand::new(Kind::Imm, low)
                 } else if bits(v, 8, 9) == 0b01 {
-                    Operand::new(Uniform, low | bit(v, 6) << 8).size(size32(bit(v, 7)))
+                    Operand::new(Kind::Uniform, low | bit(v, 6) << 8).size(size32(bit(v, 7)))
                 } else if bit(v, 8) == 0 {
-                    let mut op = Operand::new(Reg, low).size(size32(bit(v, 9)));
+                    let mut op = Operand::new(Kind::Reg, low).size(size32(bit(v, 9)));
                     op.hint = hint(bits(v, 6, 7))?;
                     op
                 } else {
@@ -286,77 +285,77 @@ impl Enc {
             Enc::Cmpsel => {
                 let low = bits(v, 0, 5) | bits(v, 9, 10) << 6;
                 if bits(v, 6, 8) == 0b100 {
-                    Operand::new(Imm, low)
+                    Operand::new(Kind::Imm, low)
                 } else if bit(v, 8) == 0 {
-                    let mut op = Operand::new(Reg, low).size(size32(bit(v, 11)));
+                    let mut op = Operand::new(Kind::Reg, low).size(size32(bit(v, 11)));
                     op.hint = hint(bits(v, 6, 7))?;
                     op
                 } else if bits(v, 7, 8) == 0b11 {
-                    Operand::new(Uniform, low | bit(v, 6) << 8).size(size32(bit(v, 11)))
+                    Operand::new(Kind::Uniform, low | bit(v, 6) << 8).size(size32(bit(v, 11)))
                 } else {
                     return None;
                 }
             }
             Enc::UniformDest => uniform_vector(
-                Operand::new(Uniform, bits(v, 0, 15)),
+                Operand::new(Kind::Uniform, bits(v, 0, 15)),
                 bits(v, 16, 19),
                 bit(v, 0),
             )?,
             Enc::UniformSrc => uniform_vector(
-                Operand::new(Reg, bits(v, 0, 7)),
+                Operand::new(Kind::Reg, bits(v, 0, 7)),
                 bits(v, 8, 11),
                 bit(v, 0),
             )?,
-            Enc::Memory => Operand::new(Reg, bits(v, 0, 7))
+            Enc::Memory => Operand::new(Kind::Reg, bits(v, 0, 7))
                 .size(size32(bit(v, 8)))
                 .count(bits(v, 9, 12).count_ones() as u8),
             Enc::Tilecoord => {
                 if bit(v, 8) == 0 {
-                    Operand::new(Imm, bits(v, 0, 7))
+                    Operand::new(Kind::Imm, bits(v, 0, 7))
                 } else {
-                    Operand::new(Reg, bits(v, 0, 7)).count(2)
+                    Operand::new(Kind::Reg, bits(v, 0, 7)).count(2)
                 }
             }
             Enc::Samples => {
                 if bit(v, 8) == 1 {
-                    Operand::new(Reg, bits(v, 0, 7))
+                    Operand::new(Kind::Reg, bits(v, 0, 7))
                 } else {
-                    Operand::new(Imm, bits(v, 0, 7))
+                    Operand::new(Kind::Imm, bits(v, 0, 7))
                 }
             }
             Enc::Heap => {
                 if bits(v, 0, 5) == 0 {
                     Operand::NONE
                 } else if bit(v, 5) == 1 {
-                    Operand::new(Uniform, bits(v, 0, 4) << 2).size(64)
+                    Operand::new(Kind::Uniform, bits(v, 0, 4) << 2).size(64)
                 } else {
                     return None;
                 }
             }
             Enc::Texture => match bits(v, 8, 9) {
-                0b00 => Operand::new(Ts, bits(v, 0, 7)),
-                0b01 => Operand::new(Reg, bits(v, 0, 7)),
-                0b10 => Operand::new(Imm, bits(v, 0, 7)),
-                _ => Operand::new(Reg, bits(v, 0, 7)).size(32),
+                0b00 => Operand::new(Kind::Ts, bits(v, 0, 7)),
+                0b01 => Operand::new(Kind::Reg, bits(v, 0, 7)),
+                0b10 => Operand::new(Kind::Imm, bits(v, 0, 7)),
+                _ => Operand::new(Kind::Reg, bits(v, 0, 7)).size(32),
             },
             Enc::Sampler => {
                 if bit(v, 8) == 0 {
-                    Operand::new(Ss, bits(v, 0, 7))
+                    Operand::new(Kind::Ss, bits(v, 0, 7))
                 } else {
-                    Operand::new(Reg, bits(v, 0, 7))
+                    Operand::new(Kind::Reg, bits(v, 0, 7))
                 }
             }
             Enc::Coord => {
-                let mut op = Operand::new(Reg, bits(v, 0, 7))
+                let mut op = Operand::new(Kind::Reg, bits(v, 0, 7))
                     .size(if bit(v, 9) == 0 { 32 } else { 16 });
                 op.lu = bit(v, 8) != 0;
                 op
             }
             Enc::Lod => {
-                let reg = Operand::new(Reg, bits(v, 0, 7));
-                let uniform = Operand::new(Uniform, bits(v, 0, 7));
+                let reg = Operand::new(Kind::Reg, bits(v, 0, 7));
+                let uniform = Operand::new(Kind::Uniform, bits(v, 0, 7));
                 if bits(v, 0, 11) == 0 {
-                    Operand::new(Imm, 0)
+                    Operand::new(Kind::Imm, 0)
                 } else {
                     match bits(v, 8, 11) {
                         0b0100 => reg.size(32).count(2),
@@ -373,7 +372,7 @@ impl Enc {
                 if bits(v, 0, 9) == 0 {
                     Operand::NONE
                 } else {
-                    let reg = Operand::new(Reg, bits(v, 0, 7));
+                    let reg = Operand::new(Kind::Reg, bits(v, 0, 7));
                     match bits(v, 8, 9) {
                         0b01 => reg.size(32),
                         0b10 => reg,
@@ -382,12 +381,12 @@ impl Enc {
                     }
                 }
             }
-            Enc::Exreg16 => Operand::new(Reg, bits(v, 0, 7)),
+            Enc::Exreg16 => Operand::new(Kind::Reg, bits(v, 0, 7)),
             Enc::Uvs => {
                 if bit(v, 8) == 0 {
-                    Operand::new(Reg, bits(v, 0, 7))
+                    Operand::new(Kind::Reg, bits(v, 0, 7))
                 } else {
-                    Operand::new(Imm, bits(v, 0, 7))
+                    Operand::new(Kind::Imm, bits(v, 0, 7))
                 }
             }
         })
