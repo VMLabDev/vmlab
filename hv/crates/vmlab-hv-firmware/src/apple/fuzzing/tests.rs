@@ -24,7 +24,11 @@ impl Rng {
     }
 
     fn below(&mut self, n: usize) -> usize {
-        if n == 0 { 0 } else { (self.next() % n as u64) as usize }
+        if n == 0 {
+            0
+        } else {
+            (self.next() % n as u64) as usize
+        }
     }
 }
 
@@ -108,9 +112,16 @@ fn seeds() -> Vec<Vec<u8>> {
         input(Mode::Kernel, &collection),
         input(
             Mode::Kernel,
-            &im4p("krnl", &lzfse_raw(&collection), Some((1, collection.len() as u64))),
+            &im4p(
+                "krnl",
+                &lzfse_raw(&collection),
+                Some((1, collection.len() as u64)),
+            ),
         ),
-        input(Mode::TrustCache, &im4p("trst", &lzfse_raw(b"a trust cache"), None)),
+        input(
+            Mode::TrustCache,
+            &im4p("trst", &lzfse_raw(b"a trust cache"), None),
+        ),
     ]
 }
 
@@ -124,7 +135,10 @@ fn the_seeds_are_read_by_their_modes() {
     assert_eq!(collection.kind.as_deref(), Some("krnl"));
     assert_eq!(collection.image.entries.len(), 1);
     assert_eq!(collection.image.entries[0].id, "com.apple.kernel");
-    assert_eq!(boot_set::trust_cache(&seeds[9][1..]).unwrap(), b"a trust cache");
+    assert_eq!(
+        boot_set::trust_cache(&seeds[9][1..]).unwrap(),
+        b"a trust cache"
+    );
     for seed in &seeds {
         one(seed);
     }

@@ -80,7 +80,9 @@ fn element(bytes: &[u8]) -> Result<(u8, &[u8], &[u8]), String> {
             }
             let (digits, rest) = rest.split_at(count);
             if digits[0] == 0 || (count == 1 && digits[0] < 0x80) {
-                return Err("an Image4 element has a length in a form that DER does not use".into());
+                return Err(
+                    "an Image4 element has a length in a form that DER does not use".into(),
+                );
             }
             let length = digits
                 .iter()
@@ -156,7 +158,9 @@ pub fn parse(file: &[u8]) -> Result<Im4p<'_>, String> {
     };
     let (kind, rest) = string(body, "the type")?;
     if kind.len() != 4 {
-        return Err(format!("the type {kind:?} of the IM4P is not four characters"));
+        return Err(format!(
+            "the type {kind:?} of the IM4P is not four characters"
+        ));
     }
     let (description, rest) = string(rest, "the description")?;
     let (payload, mut rest) = expect(rest, OCTET_STRING, "the payload")?;

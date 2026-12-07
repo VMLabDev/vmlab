@@ -22,8 +22,16 @@ fn program() -> Vec<u8> {
 fn description(dir: &Path, cpu_model: &str) -> MachineDescription {
     let collection = testing::kernel_collection(LINK, &program(), 2);
     let kernel = dir.join("kernelcache");
-    std::fs::write(&kernel, testing::im4p("krnl", &testing::lzfse_raw(&collection), None)).unwrap();
-    std::fs::write(dir.join("trust-cache"), testing::im4p("trst", b"made up", None)).unwrap();
+    std::fs::write(
+        &kernel,
+        testing::im4p("krnl", &testing::lzfse_raw(&collection), None),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("trust-cache"),
+        testing::im4p("trst", b"made up", None),
+    )
+    .unwrap();
     std::fs::write(dir.join("sep-firmware"), [0x5e; 100]).unwrap();
     serde_json::from_value(serde_json::json!({
         "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
@@ -57,9 +65,21 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
     let trust = vec![0x77; 100];
     let sep = vec![0x5e; 0x5000];
     for slide in [0, 3 * BLOCK, (SLIDES - 1) * BLOCK] {
-        let stage = stage(&kc.image, &trust, &sep, &super::super::tree(&desc), RAM, "-v", slide).unwrap();
+        let stage = stage(
+            &kc.image,
+            &trust,
+            &sep,
+            &super::super::tree(&desc),
+            RAM,
+            "-v",
+            slide,
+        )
+        .unwrap();
         let names: Vec<&str> = stage.memory_map.iter().map(|(name, ..)| *name).collect();
-        assert_eq!(names, [DEVICE_TREE, TRUST_CACHE, KERNEL, SEP_FIRMWARE, BOOT_ARGS]);
+        assert_eq!(
+            names,
+            [DEVICE_TREE, TRUST_CACHE, KERNEL, SEP_FIRMWARE, BOOT_ARGS]
+        );
         let (_, tree_at, tree_size) = stage.memory_map[0];
         let (_, trust_at, trust_size) = stage.memory_map[1];
         let (_, image_at, image_size) = stage.memory_map[2];
@@ -82,7 +102,10 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
         assert_eq!(load(&stage, trust_at), trust.as_slice());
         assert_eq!(load(&stage, sep_at), sep.as_slice());
         // The zeros of __DATA are loaded too: the stack of a kernel.
-        assert_eq!(load(&stage, image_at + 2 * PAGE), vec![0; 2 * PAGE as usize].as_slice());
+        assert_eq!(
+            load(&stage, image_at + 2 * PAGE),
+            vec![0; 2 * PAGE as usize].as_slice()
+        );
 
         // The boot arguments.
         let args = &stage.args;
@@ -193,7 +216,11 @@ fn a_description_of_the_boot_set_is_checked() {
     assert!(error.contains("apple_kernel_collection"), "{error}");
 
     // A kernel file that is not a kernel collection is refused by name.
-    std::fs::write(dir.path().join("kernelcache"), testing::im4p("krnl", b"not a Mach-O", None)).unwrap();
+    std::fs::write(
+        dir.path().join("kernelcache"),
+        testing::im4p("krnl", b"not a Mach-O", None),
+    )
+    .unwrap();
     let error = super::super::kernel_collection_images(
         &good,
         &dir.path().join("kernelcache"),

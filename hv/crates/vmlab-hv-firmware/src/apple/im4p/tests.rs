@@ -25,7 +25,13 @@ fn int(value: u64) -> Vec<u8> {
 /// An `IM4P` of `kind` around `payload`, with a key bag and a compression
 /// field when given.
 fn im4p(kind: &str, payload: &[u8], keybag: bool, compression: Option<(u64, u64)>) -> Vec<u8> {
-    let mut body = [ia5("IM4P"), ia5(kind), ia5("made up by vmlab-hv's tests"), der(OCTET_STRING, payload)].concat();
+    let mut body = [
+        ia5("IM4P"),
+        ia5(kind),
+        ia5("made up by vmlab-hv's tests"),
+        der(OCTET_STRING, payload),
+    ]
+    .concat();
     if keybag {
         body.extend(der(OCTET_STRING, &[0x5a; 40]));
     }
@@ -60,14 +66,20 @@ fn an_lzfse_payload_is_unpacked_with_and_without_its_size() {
         let unwrapped = unwrap(&file, MAX_UNPACKED).unwrap();
         assert_eq!(unwrapped.bytes, vec![b'a'; 100_000]);
         assert!(unwrapped.unpacked);
-        assert_eq!(parse(&file).unwrap().compression.is_some(), compression.is_some());
+        assert_eq!(
+            parse(&file).unwrap().compression.is_some(),
+            compression.is_some()
+        );
     }
 }
 
 #[test]
 fn an_img4_gives_its_payload_and_its_manifest_is_not_read() {
     let manifest = der(0xa0, &der(SEQUENCE, &[ia5("IM4M"), int(0)].concat()));
-    let file = der(SEQUENCE, &[ia5("IMG4"), im4p("krnl", b"payload", false, None), manifest].concat());
+    let file = der(
+        SEQUENCE,
+        &[ia5("IMG4"), im4p("krnl", b"payload", false, None), manifest].concat(),
+    );
     let found = parse(&file).unwrap();
     assert_eq!(found.kind, "krnl");
     assert_eq!(found.payload, b"payload");
@@ -91,16 +103,28 @@ fn the_refusals_name_their_cause() {
     refuse(im4p("sepi", b"secret", true, None), "encrypted");
     refuse(im4p("krnl", RUN, false, Some((2, 100_000))), "algorithm 2");
     refuse(im4p("krnl", RUN, false, Some((1, 99_999))), "more than");
-    refuse(im4p("krnl", RUN, false, Some((1, 100_001))), "container says");
-    refuse(im4p("krnl", b"plain", false, Some((1, 5))), "no LZFSE stream");
+    refuse(
+        im4p("krnl", RUN, false, Some((1, 100_001))),
+        "container says",
+    );
+    refuse(
+        im4p("krnl", b"plain", false, Some((1, 5))),
+        "no LZFSE stream",
+    );
     refuse(im4p("krnl", RUN, false, Some((1, 1 << 40))), "more than");
     refuse(im4p("krnl", b"complzss....", false, None), "LZSS");
     refuse(im4p("kernel", b"x", false, None), "four characters");
-    refuse(der(SEQUENCE, &[ia5("IM4M"), int(0)].concat()), "not an IM4P");
+    refuse(
+        der(SEQUENCE, &[ia5("IM4M"), int(0)].concat()),
+        "not an IM4P",
+    );
     refuse(der(OCTET_STRING, b"x"), "outer SEQUENCE");
     refuse(Vec::new(), "ends where an element starts");
     // The length 5 in two bytes, and the indefinite form.
-    refuse(vec![SEQUENCE, 0x81, 0x05, 0, 0, 0, 0, 0], "form that DER does not use");
+    refuse(
+        vec![SEQUENCE, 0x81, 0x05, 0, 0, 0, 0, 0],
+        "form that DER does not use",
+    );
     refuse(vec![SEQUENCE, 0x80, 0, 0], "length form 0x80");
     // An element that runs past its container.
     let mut file = im4p("krnl", b"payload", false, None);
@@ -108,11 +132,27 @@ fn the_refusals_name_their_cause() {
     refuse(file, "more than its container");
     // A string that is not ASCII.
     refuse(
-        der(SEQUENCE, &[ia5("IM4P"), ia5("krnl"), der(IA5_STRING, &[0xff]), der(OCTET_STRING, b"")].concat()),
+        der(
+            SEQUENCE,
+            &[
+                ia5("IM4P"),
+                ia5("krnl"),
+                der(IA5_STRING, &[0xff]),
+                der(OCTET_STRING, b""),
+            ]
+            .concat(),
+        ),
         "not ASCII",
     );
     // A negative size.
-    let body = [ia5("IM4P"), ia5("krnl"), ia5(""), der(OCTET_STRING, RUN), der(SEQUENCE, &[int(1), der(INTEGER, &[0x80])].concat())].concat();
+    let body = [
+        ia5("IM4P"),
+        ia5("krnl"),
+        ia5(""),
+        der(OCTET_STRING, RUN),
+        der(SEQUENCE, &[int(1), der(INTEGER, &[0x80])].concat()),
+    ]
+    .concat();
     refuse(der(SEQUENCE, &body), "negative");
 }
 

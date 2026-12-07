@@ -71,7 +71,9 @@ fn magics(stream: &[u8]) -> Vec<[u8; 4]> {
     loop {
         let magic: [u8; 4] = stream[at..at + 4].try_into().unwrap();
         out.push(magic);
-        let word = |offset: usize| u32::from_le_bytes(stream[at + offset..at + offset + 4].try_into().unwrap()) as usize;
+        let word = |offset: usize| {
+            u32::from_le_bytes(stream[at + offset..at + offset + 4].try_into().unwrap()) as usize
+        };
         let step = match &magic {
             b"bvx$" => return out,
             b"bvx-" => 8 + word(4),
@@ -144,7 +146,10 @@ fn every_prefix_is_refused() {
         }
     }
     for end in (0..FSE_FIXTURE.len()).step_by(97) {
-        assert!(decode(&FSE_FIXTURE[..end], 1 << 20).is_err(), "prefix {end}");
+        assert!(
+            decode(&FSE_FIXTURE[..end], 1 << 20).is_err(),
+            "prefix {end}"
+        );
     }
 }
 
@@ -211,11 +216,17 @@ fn the_refusals_name_their_cause() {
     ops.extend(EOS);
     refuse([lzvn(3, &ops), b"bvx$".to_vec()].concat(), "past the start");
     // An undefined opcode.
-    refuse([lzvn(3, &[0x70]), b"bvx$".to_vec()].concat(), "undefined opcode");
+    refuse(
+        [lzvn(3, &[0x70]), b"bvx$".to_vec()].concat(),
+        "undefined opcode",
+    );
     // An LZVN block that makes fewer bytes than its header says.
     let mut ops = vec![0xe1, b'z'];
     ops.extend(EOS);
-    refuse([lzvn(2, &ops), b"bvx$".to_vec()].concat(), "its header says");
+    refuse(
+        [lzvn(2, &ops), b"bvx$".to_vec()].concat(),
+        "its header says",
+    );
     // An end opcode that is not at the end of the block.
     let mut ops = EOS.to_vec();
     ops.push(0);

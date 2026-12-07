@@ -93,7 +93,13 @@ pub fn kernel_collection(base: u64, program: &[u8], data_pages: u64) -> Vec<u8> 
     let mut commands = Vec::new();
     commands.extend(segment("__TEXT", base, PAGE, 0, PAGE));
     commands.extend(segment("__TEXT_EXEC", exec, text_size, PAGE, text_size));
-    commands.extend(segment("__DATA", data, data_pages * PAGE, PAGE + text_size, 0));
+    commands.extend(segment(
+        "__DATA",
+        data,
+        data_pages * PAGE,
+        PAGE + text_size,
+        0,
+    ));
     // LC_FILESET_ENTRY: vmaddr, fileoff, the name's offset, reserved, the
     // name, padded to 8.
     let mut entry = Vec::new();

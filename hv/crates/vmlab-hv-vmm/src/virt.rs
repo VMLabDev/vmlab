@@ -910,9 +910,9 @@ pub fn assemble(
         performance_interrupt: options.performance_interrupt,
         bootorder: match &desc.boot {
             Boot::Firmware { bootorder, .. } => bootorder.clone(),
-            Boot::Kernel { .. }
-            | Boot::BoardFirmware {}
-            | Boot::AppleKernelCollection { .. } => Vec::new(),
+            Boot::Kernel { .. } | Boot::BoardFirmware {} | Boot::AppleKernelCollection { .. } => {
+                Vec::new()
+            }
         },
         gicv3: gicv3(desc),
         its: its(desc),

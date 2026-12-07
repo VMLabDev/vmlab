@@ -174,8 +174,8 @@ use vmlab_hv_devices::virtio::net::{Net, NetConfig};
 use vmlab_hv_devices::virtio::worker::QueueWorker;
 use vmlab_hv_devices::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot, VirtioDevice};
 use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
-use vmlab_hv_firmware::apple::boot_set;
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
+use vmlab_hv_firmware::apple::boot_set;
 use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_proto::control::ErrorCode;
 use vmlab_hv_proto::machine::{
@@ -1665,7 +1665,9 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
             cmdline,
             kernel_collection::random_slide(),
         ),
-        _ => Err(invalid("an apple machine boots an m1n1 Mach-O or a kernel collection")),
+        _ => Err(invalid(
+            "an apple machine boots an m1n1 Mach-O or a kernel collection",
+        )),
     }
 }
 
@@ -1679,7 +1681,10 @@ fn kernel_collection_images(
     cmdline: &str,
     slide: u64,
 ) -> Result<Images, VmmError> {
-    let read = |name: &str, path: &std::path::Path, limit: u64, parse: &dyn Fn(&[u8]) -> Result<Vec<u8>, String>| {
+    let read = |name: &str,
+                path: &std::path::Path,
+                limit: u64,
+                parse: &dyn Fn(&[u8]) -> Result<Vec<u8>, String>| {
         let file = read_boot_file(name, path, limit)?;
         parse(&file).map_err(|e| invalid(format!("{name} {}: {e}", path.display())))
     };
@@ -1715,7 +1720,11 @@ fn kernel_collection_images(
         kc.kind.as_deref().unwrap_or("a plain Mach-O"),
         kc.image.entries.len(),
         kc.size,
-        if kc.unpacked { ", unpacked from LZFSE" } else { "" },
+        if kc.unpacked {
+            ", unpacked from LZFSE"
+        } else {
+            ""
+        },
         stage.entry,
         stage.boot_args,
         stage.args.virt_base

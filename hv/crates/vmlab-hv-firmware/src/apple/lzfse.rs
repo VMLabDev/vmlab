@@ -346,7 +346,10 @@ impl BlockHeader {
                 self.matches
             ));
         }
-        if self.literal_state.iter().any(|s| usize::from(*s) >= LITERAL_STATES)
+        if self
+            .literal_state
+            .iter()
+            .any(|s| usize::from(*s) >= LITERAL_STATES)
             || usize::from(self.l_state) >= L_STATES
             || usize::from(self.m_state) >= M_STATES
             || usize::from(self.d_state) >= D_STATES
@@ -368,7 +371,12 @@ fn u32_at(bytes: &[u8], at: usize) -> Result<u32> {
     bytes
         .get(at..at + 4)
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-        .ok_or_else(|| format!("the LZFSE stream ends at {:#x}, inside a block header", bytes.len()))
+        .ok_or_else(|| {
+            format!(
+                "the LZFSE stream ends at {:#x}, inside a block header",
+                bytes.len()
+            )
+        })
 }
 
 fn u64_at(bytes: &[u8], at: usize) -> u64 {
@@ -380,8 +388,11 @@ fn header_v1(block: &[u8]) -> Result<BlockHeader> {
     if block.len() < V1_HEADER {
         return Err("the LZFSE stream ends inside a bvx1 header".into());
     }
-    let word = |index: usize| u32::from_le_bytes(block[index * 4..index * 4 + 4].try_into().unwrap());
-    let freq = (0..ALL_SYMBOLS).map(|i| u16_at(block, 50 + 2 * i)).collect();
+    let word =
+        |index: usize| u32::from_le_bytes(block[index * 4..index * 4 + 4].try_into().unwrap());
+    let freq = (0..ALL_SYMBOLS)
+        .map(|i| u16_at(block, 50 + 2 * i))
+        .collect();
     Ok(BlockHeader {
         raw_bytes: word(1),
         literals: word(3),
@@ -607,7 +618,12 @@ fn lzvn_block(src: &[u8], raw: usize, out: &mut Output) -> Result<()> {
             0xf1..=0xff => (1, 0, usize::from(op & 15), None),
             _ if op & 7 == 7 => {
                 let word = usize::from(u16::from_le_bytes([byte(at + 1)?, byte(at + 2)?]));
-                (3, usize::from(op >> 6), usize::from((op >> 3) & 7) + 3, Some(word))
+                (
+                    3,
+                    usize::from(op >> 6),
+                    usize::from((op >> 3) & 7) + 3,
+                    Some(word),
+                )
             }
             0x06 => {
                 if src.len() != at + 8 {
@@ -619,11 +635,21 @@ fn lzvn_block(src: &[u8], raw: usize, out: &mut Output) -> Result<()> {
             _ if op & 7 == 6 && (0x1e..=0x3e).contains(&op) => {
                 return Err(format!("an LZVN block has the undefined opcode {op:#04x}"));
             }
-            _ if op & 7 == 6 => (1, usize::from(op >> 6), usize::from((op >> 3) & 7) + 3, None),
+            _ if op & 7 == 6 => (
+                1,
+                usize::from(op >> 6),
+                usize::from((op >> 3) & 7) + 3,
+                None,
+            ),
             _ => {
                 let low = usize::from(byte(at + 1)?);
                 let d = (usize::from(op & 7) << 8) | low;
-                (2, usize::from(op >> 6), usize::from((op >> 3) & 7) + 3, Some(d))
+                (
+                    2,
+                    usize::from(op >> 6),
+                    usize::from((op >> 3) & 7) + 3,
+                    Some(d),
+                )
             }
         };
         at += len;
@@ -706,9 +732,7 @@ pub fn decode(input: &[u8], limit: usize) -> Result<Vec<u8>> {
                 at += size + payload_len;
             }
             _ => {
-                return Err(format!(
-                    "the LZFSE stream has no block magic at {at:#x}"
-                ));
+                return Err(format!("the LZFSE stream has no block magic at {at:#x}"));
             }
         }
     }
