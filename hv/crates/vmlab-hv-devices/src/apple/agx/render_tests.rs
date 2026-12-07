@@ -946,9 +946,12 @@ fn the_tile_offsets_follow_mesas_tilebuffer_layout() {
 /// compiler's output for `format`, `op` and one sample: its code, the main
 /// program's offset and the preamble's.
 fn corpus_program(format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vmlab-hv-agx/tests/corpus/bg_eot.jsonl");
-    let text = std::fs::read_to_string(&path).unwrap();
+    // In the test binary: the render tests also run in a container that
+    // has the binary alone.
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/bg_eot.jsonl"
+    ));
     for line in text.lines() {
         let p: serde_json::Value = serde_json::from_str(line).unwrap();
         let hit = p["keys"].as_array().unwrap().iter().any(|k| {
