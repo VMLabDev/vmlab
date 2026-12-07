@@ -253,14 +253,8 @@ mod tests {
     #[test]
     fn uname_names_the_two_macs() {
         assert_eq!(MacArch::from_machine("x86_64"), Some(MacArch::Intel));
-        assert_eq!(
-            MacArch::from_machine("arm64"),
-            Some(MacArch::AppleSilicon)
-        );
-        assert_eq!(
-            MacArch::from_machine("arm64e"),
-            Some(MacArch::AppleSilicon)
-        );
+        assert_eq!(MacArch::from_machine("arm64"), Some(MacArch::AppleSilicon));
+        assert_eq!(MacArch::from_machine("arm64e"), Some(MacArch::AppleSilicon));
         assert_eq!(MacArch::from_machine("i386"), None);
         assert_eq!(MacArch::Intel.vmlab_name(), "x86_64");
         assert_eq!(MacArch::AppleSilicon.vmlab_name(), "aarch64");
