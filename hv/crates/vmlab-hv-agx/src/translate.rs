@@ -5,7 +5,8 @@
 //! operand is a pair of them read or written together, so the halves alias
 //! as they do on the chip (GP-c slice 1). The uniform registers are a second
 //! such array, filled from a uniform buffer (descriptor set 0, binding 0)
-//! of 32-bit words, two halves each, before the preamble runs. The preamble
+//! of 32-bit words, two halves each and four words to an array element,
+//! before the preamble runs. The preamble
 //! of a straight program is uniform across the threads of a draw, so it is
 //! translated in front of the main program: every invocation computes the
 //! same uniform values the firmware's single run would have.
@@ -219,9 +220,12 @@ impl<'a> Tx<'a> {
             num::SC_PRIVATE,
             &Type::Array(Box::new(u16_type()), uniform_halves),
         );
+        // Four words to an array element: the stride of a uniform array is
+        // 16 bytes under the standard layout.
+        let uvec4 = Type::Vector(Box::new(u32_type()), 4);
         let words = Type::Block(Box::new(Type::Array(
-            Box::new(u32_type()),
-            uniform_halves / 2,
+            Box::new(uvec4),
+            uniform_halves.div_ceil(8),
         )));
         let ubo = m.variable(num::SC_UNIFORM, &words);
         m.decorate(ubo, num::DEC_DESCRIPTOR_SET, &[0]);
@@ -251,8 +255,11 @@ impl<'a> Tx<'a> {
         let zero = t.m.constant_u32(0);
         let sixteen = t.m.constant_u32(16);
         for w in 0..uniform_halves / 2 {
-            let index = t.m.constant_u32(w);
-            let ptr = t.m.emit(op::ACCESS_CHAIN, &word_ptr, &[ubo, zero, index]);
+            let element = t.m.constant_u32(w / 4);
+            let component = t.m.constant_u32(w % 4);
+            let ptr = t
+                .m
+                .emit(op::ACCESS_CHAIN, &word_ptr, &[ubo, zero, element, component]);
             let word = t.m.emit(op::LOAD, &u32_type(), &[ptr]);
             let high = t
                 .m
@@ -405,6 +412,7 @@ impl<'a> Tx<'a> {
             None => {
                 self.m.capability(num::CAP_SAMPLE_RATE_SHADING);
                 let v = self.input(&int, num::BUILTIN_SAMPLE_ID);
+                self.m.decorate(v, num::DEC_FLAT, &[]);
                 self.sample_id = Some(v);
                 v
             }

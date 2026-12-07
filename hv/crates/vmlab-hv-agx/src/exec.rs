@@ -301,17 +301,16 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                 _ => return Err(ExecError(format!("input {id} is not a known built-in"))),
             },
             num::SC_UNIFORM => {
-                let mut v = zero(&types, pointee);
-                if let Val::Composite(members) = &mut v
-                    && let Some(Val::Composite(array)) = members.first_mut()
-                {
-                    for (k, slot) in array.iter_mut().enumerate() {
-                        *slot = Val::Int {
-                            bits: u64::from(env.uniforms.get(k).copied().unwrap_or(0)),
-                            width: 32,
-                        };
+                // The words of the buffer fill its integers in order.
+                fn fill(v: &mut Val, words: &mut impl Iterator<Item = u32>) {
+                    match v {
+                        Val::Composite(parts) => parts.iter_mut().for_each(|p| fill(p, words)),
+                        Val::Int { bits, .. } => *bits = u64::from(words.next().unwrap_or(0)),
+                        _ => {}
                     }
                 }
+                let mut v = zero(&types, pointee);
+                fill(&mut v, &mut env.uniforms.iter().copied());
                 v
             }
             num::SC_UNIFORM_CONSTANT => {

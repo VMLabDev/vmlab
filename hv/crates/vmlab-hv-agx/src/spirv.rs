@@ -271,6 +271,7 @@ impl Module {
                 let array = self.ty(e);
                 let stride = match inner.as_ref() {
                     Type::Int { width, .. } => width / 8,
+                    Type::Vector(_, n) => 4 * n,
                     _ => 4,
                 };
                 self.decorate(array, num::DEC_ARRAY_STRIDE, &[stride]);
