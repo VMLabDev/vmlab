@@ -1184,6 +1184,10 @@ fn the_stop_mode_stops_at_the_first_read_of_a_row_marked_d() {
     assert_eq!(fixture.mrs(0, hid1), Some(0));
     let seen = lines.lock().clone();
     assert_eq!(seen.len(), 1, "{seen:?}");
-    assert!(seen[0].contains("reads HID1 (S3_0_C15_C1_0)"), "{}", seen[0]);
+    assert!(
+        seen[0].contains("reads HID1 (S3_0_C15_C1_0)"),
+        "{}",
+        seen[0]
+    );
     assert!(seen[0].contains("EL1,"), "{}", seen[0]);
 }

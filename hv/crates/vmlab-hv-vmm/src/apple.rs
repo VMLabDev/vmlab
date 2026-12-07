@@ -2041,7 +2041,8 @@ fn random_bytes(bytes: &mut [u8]) {
     let mut done = 0;
     while done < bytes.len() {
         // SAFETY: the rest of `bytes`, a writable buffer of that length.
-        let read = unsafe { libc::getrandom(bytes[done..].as_mut_ptr().cast(), bytes.len() - done, 0) };
+        let read =
+            unsafe { libc::getrandom(bytes[done..].as_mut_ptr().cast(), bytes.len() - done, 0) };
         if read <= 0 {
             log::warn!("apple: getrandom failed: the random seed of the tree is zeros");
             bytes.fill(0);
@@ -2212,7 +2213,8 @@ fn user_tree(
         log::info!("apple: the device tree has no {node}, a device of this machine (V4)");
     }
     let ram = desc.memory_mib << 20;
-    let framebuffer = framebuffer_base(ram).ok_or_else(|| failed("RAM has no room for the framebuffer".into()))?;
+    let framebuffer = framebuffer_base(ram)
+        .ok_or_else(|| failed("RAM has no room for the framebuffer".into()))?;
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
         ram_size: ram,
@@ -2235,7 +2237,9 @@ fn user_tree(
         log::info!("apple: the device tree's {node} {name} stays as the file has it: {card}");
     }
     for (node, name) in &filled.zeroed {
-        log::debug!("apple: the device tree's {node} {name} is a template that no row fills: zeros");
+        log::debug!(
+            "apple: the device tree's {node} {name} is a template that no row fills: zeros"
+        );
     }
     Ok(filled.tree)
 }

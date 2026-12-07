@@ -137,7 +137,11 @@ fn made_up_tree() -> Vec<u8> {
                 .cells("ranges", &[0, 0, 0, 2, 0, 6])
                 .with(Node::new("uart0").cells("reg", &[0x3520_0000, 0, 0x4000, 0])),
         )
-        .with(Node::new("chosen").u64("dram-size", 0).bytes("random-seed", &[0; 8]))
+        .with(
+            Node::new("chosen")
+                .u64("dram-size", 0)
+                .bytes("random-seed", &[0; 8]),
+        )
         .with(Node::new("vmlab"));
     encode_foreign(&Foreign {
         root,

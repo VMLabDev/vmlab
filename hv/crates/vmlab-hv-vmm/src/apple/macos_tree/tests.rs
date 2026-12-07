@@ -74,7 +74,10 @@ fn the_fills_write_the_table_of_v3_into_the_tree() {
     let out = &filled.tree;
 
     // V3b: RAM, and a seed of the size the tree gives it.
-    assert_eq!(property(out, "/chosen", "dram-base"), map::RAM.to_le_bytes());
+    assert_eq!(
+        property(out, "/chosen", "dram-base"),
+        map::RAM.to_le_bytes()
+    );
     assert_eq!(property(out, "/chosen", "dram-size"), RAM.to_le_bytes());
     let mut expected = vec![0; 32];
     seed(&mut expected);
@@ -83,10 +86,7 @@ fn the_fills_write_the_table_of_v3_into_the_tree() {
     let version = property(out, "/chosen", "firmware-version");
     assert_eq!(version, format!("{FIRMWARE_VERSION}\0").as_bytes());
     // The tree lacks the second string, and the row writes it always.
-    assert_eq!(
-        property(out, "/chosen", "system-firmware-version"),
-        version
-    );
+    assert_eq!(property(out, "/chosen", "system-firmware-version"), version);
     // V3d: the chip and the board stay as the tree has them; the unique
     // number is the machine's.
     assert_eq!(property(out, "/chosen", "chip-id"), CHIP_ID.to_le_bytes());
@@ -98,7 +98,12 @@ fn the_fills_write_the_table_of_v3_into_the_tree() {
         1u32.to_le_bytes()
     );
     // ... and a name of V3e that the tree lacks is not added.
-    assert!(out.at("/chosen").unwrap().property("security-domain").is_none());
+    assert!(
+        out.at("/chosen")
+            .unwrap()
+            .property("security-domain")
+            .is_none()
+    );
     // V3f and V3g: pending, the placeholder stays, named by its card.
     for name in ["boot-manifest-hash", "nvram-proxy-data"] {
         assert!(
@@ -144,13 +149,19 @@ fn the_fills_write_the_table_of_v3_into_the_tree() {
     );
     // V3h, V3k: a template that no row names is zeros of its size.
     assert_eq!(property(out, "/chosen/memory-map", "preoslog"), [0; 16]);
-    assert_eq!(property(out, "/arm-io/made-up0", "calibration-blob"), [0; 12]);
+    assert_eq!(
+        property(out, "/arm-io/made-up0", "calibration-blob"),
+        [0; 12]
+    );
     let mut zeroed = filled.zeroed.clone();
     zeroed.sort();
     assert_eq!(
         zeroed,
         [
-            ("/arm-io/made-up0".to_string(), "calibration-blob".to_string()),
+            (
+                "/arm-io/made-up0".to_string(),
+                "calibration-blob".to_string()
+            ),
             ("/chosen/memory-map".to_string(), "preoslog".to_string()),
         ]
     );
@@ -158,8 +169,14 @@ fn the_fills_write_the_table_of_v3_into_the_tree() {
     assert_eq!(property(out, "/chosen", "made-up-note"), b"kept\0");
     // Every template of the tree is filled, pending, the layout's or zeros.
     for (node, name) in &tree.templates {
-        let done = filled.written.iter().any(|(n, p, _)| n == node && p == name)
-            || filled.pending.iter().any(|(n, p, _)| n == node && p == name)
+        let done = filled
+            .written
+            .iter()
+            .any(|(n, p, _)| n == node && p == name)
+            || filled
+                .pending
+                .iter()
+                .any(|(n, p, _)| n == node && p == name)
             || filled.zeroed.iter().any(|(n, p)| n == node && p == name)
             || node == "/chosen/memory-map";
         assert!(done, "{node} {name}");
@@ -185,7 +202,9 @@ fn the_network_function_gives_ethernet0_and_a_tree_without_chosen_is_refused() {
     );
 
     let mut bare = made_up_tree();
-    bare.root.children.retain(|node| node.name() != Some("chosen"));
+    bare.root
+        .children
+        .retain(|node| node.name() != Some("chosen"));
     let error = fill(&bare, &inputs()).unwrap_err();
     assert!(error.contains("no /chosen"), "{error}");
 }
@@ -213,13 +232,21 @@ fn every_row_of_the_table_is_a_class_of_v3() {
 #[test]
 fn the_made_up_tree_agrees_with_the_machine() {
     let tree = made_up_tree();
-    let missing = check(&tree.root, &crate::apple::model_map(&description(false)), &machine())
-        .unwrap();
+    let missing = check(
+        &tree.root,
+        &crate::apple::model_map(&description(false)),
+        &machine(),
+    )
+    .unwrap();
     assert!(missing.is_empty(), "{missing:?}");
     // With an NVMe disk the map has `ans` and `sart-ans`, which the tree
     // lacks: no difference, the nodes are named.
-    let missing =
-        check(&tree.root, &crate::apple::model_map(&description(true)), &machine()).unwrap();
+    let missing = check(
+        &tree.root,
+        &crate::apple::model_map(&description(true)),
+        &machine(),
+    )
+    .unwrap();
     assert_eq!(missing, ["/arm-io/ans", "/arm-io/sart-ans"]);
 }
 
@@ -244,7 +271,11 @@ fn a_tree_that_disagrees_with_the_map_is_refused_by_name() {
     let refused = |tree: &Foreign| check(&tree.root, &map, &machine()).unwrap_err();
 
     // The serial port one page off.
-    let moved = with_node(device("uart0", map::UART0 + 0x4000, &[map::UART0_IRQ as u32]));
+    let moved = with_node(device(
+        "uart0",
+        map::UART0 + 0x4000,
+        &[map::UART0_IRQ as u32],
+    ));
     let error = refused(&moved);
     assert!(error.contains("macos-m1 V4"), "{error}");
     assert!(
@@ -259,14 +290,18 @@ fn a_tree_that_disagrees_with_the_map_is_refused_by_name() {
     let i2c = tree.root.at_mut("/arm-io/i2c3").unwrap();
     i2c.properties.retain(|(name, _)| name != "interrupts");
     let error = refused(&tree);
-    assert!(error.contains("/arm-io/wdt interrupt 0 is not 338"), "{error}");
-    assert!(error.contains("/arm-io/i2c3 interrupt 0 is not 630"), "{error}");
+    assert!(
+        error.contains("/arm-io/wdt interrupt 0 is not 338"),
+        "{error}"
+    );
+    assert!(
+        error.contains("/arm-io/i2c3 interrupt 0 is not 630"),
+        "{error}"
+    );
     assert!(!error.contains("uart0"), "{error}");
 
     // A reg outside the ranges of /arm-io.
-    let outside = with_node(
-        Node::new("aic").cells("reg", &[0, 0x10, 0x4000, 0]),
-    );
+    let outside = with_node(Node::new("aic").cells("reg", &[0, 0x10, 0x4000, 0]));
     let error = refused(&outside);
     assert!(
         error.contains("/arm-io/aic reg: it is outside the ranges of its parents"),

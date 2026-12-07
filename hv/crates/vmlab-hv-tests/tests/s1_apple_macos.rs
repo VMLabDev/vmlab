@@ -336,15 +336,21 @@ fn boot_with_tree(dir: &Path, tree: &adt::Foreign, stop: bool) -> serde_json::Va
 fn printed(log: &str, node: &str) -> BTreeMap<String, (u64, u64)> {
     let hex = |text: &str| u64::from_str_radix(text, 16).unwrap();
     log.lines()
-        .filter_map(|line| match line.split(' ').collect::<Vec<_>>().as_slice() {
-            [label, name, size, value] if *label == node && size.len() == 16 => {
-                let size = hex(size);
-                let value = hex(value);
-                let kept = if size >= 8 { value } else { value & ((1 << (8 * size)) - 1) };
-                Some((name.to_string(), (size, kept)))
-            }
-            _ => None,
-        })
+        .filter_map(
+            |line| match line.split(' ').collect::<Vec<_>>().as_slice() {
+                [label, name, size, value] if *label == node && size.len() == 16 => {
+                    let size = hex(size);
+                    let value = hex(value);
+                    let kept = if size >= 8 {
+                        value
+                    } else {
+                        value & ((1 << (8 * size)) - 1)
+                    };
+                    Some((name.to_string(), (size, kept)))
+                }
+                _ => None,
+            },
+        )
         .collect()
 }
 
@@ -387,10 +393,7 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
     assert_eq!(&version.to_le_bytes(), b"iBoot-84");
     // V3d: the tree's chip and board, the machine's unique number.
     assert_eq!(get(&chosen, "chip-id"), (4, 0x8103));
-    assert_eq!(
-        get(&chosen, "board-id"),
-        (4, u64::from(made_up::BOARD_ID))
-    );
+    assert_eq!(get(&chosen, "board-id"), (4, u64::from(made_up::BOARD_ID)));
     let (size, unique) = get(&chosen, "unique-chip-id");
     assert_eq!(size, 8);
     assert_ne!(unique, placeholder);

@@ -235,8 +235,8 @@ fn a_description_of_the_boot_set_is_checked() {
     .unwrap();
     let error = super::super::kernel_collection_images(&good, files(dir.path()), "-v", 0, zeros)
         .err()
-    .unwrap()
-    .to_string();
+        .unwrap()
+        .to_string();
     assert!(error.contains("kernelcache"), "{error}");
 }
 
@@ -320,7 +320,10 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
         .unwrap()
         .to_string();
     assert!(error.contains("device_tree"), "{error}");
-    assert!(error.contains("/arm-io/wdt interrupt 0 is not 338"), "{error}");
+    assert!(
+        error.contains("/arm-io/wdt interrupt 0 is not 338"),
+        "{error}"
+    );
 
     // A file that is no tree is refused as the device tree.
     std::fs::write(&path, b"not a tree").unwrap();

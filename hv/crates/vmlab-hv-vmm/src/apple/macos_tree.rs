@@ -128,8 +128,20 @@ use Presence::{Always, IfPresent};
 /// The fills of V3, by class.
 pub const FILLS: &[Fill] = &[
     // V3a: the memory map, the layout of L2d (M6, M7, M8).
-    row("V3a", "/chosen/memory-map", "DeviceTree", Always, Source::Layout),
-    row("V3a", "/chosen/memory-map", "TrustCache", Always, Source::Layout),
+    row(
+        "V3a",
+        "/chosen/memory-map",
+        "DeviceTree",
+        Always,
+        Source::Layout,
+    ),
+    row(
+        "V3a",
+        "/chosen/memory-map",
+        "TrustCache",
+        Always,
+        Source::Layout,
+    ),
     row(
         "V3a",
         "/chosen/memory-map",
@@ -138,13 +150,25 @@ pub const FILLS: &[Fill] = &[
         Source::Layout,
     ),
     row("V3a", "/chosen/memory-map", "SEPFW", Always, Source::Layout),
-    row("V3a", "/chosen/memory-map", "BootArgs", Always, Source::Layout),
+    row(
+        "V3a",
+        "/chosen/memory-map",
+        "BootArgs",
+        Always,
+        Source::Layout,
+    ),
     // V3b: RAM and the random seed (M6; m1n1's `kboot.c`).
     row("V3b", "/chosen", "dram-base", Always, Source::RamBase),
     row("V3b", "/chosen", "dram-size", Always, Source::RamSize),
     row("V3b", "/chosen", "random-seed", Always, Source::RandomSeed),
     // V3c: the two firmware version strings (M6, `asahi:I1`).
-    row("V3c", "/chosen", "firmware-version", Always, Source::FirmwareVersion),
+    row(
+        "V3c",
+        "/chosen",
+        "firmware-version",
+        Always,
+        Source::FirmwareVersion,
+    ),
     row(
         "V3c",
         "/chosen",
@@ -156,7 +180,13 @@ pub const FILLS: &[Fill] = &[
     // machine (`asahi:V4`, T1).
     row("V3d", "/chosen", "chip-id", IfPresent, Source::Tree),
     row("V3d", "/chosen", "board-id", IfPresent, Source::Tree),
-    row("V3d", "/chosen", "unique-chip-id", Always, Source::UniqueChipId),
+    row(
+        "V3d",
+        "/chosen",
+        "unique-chip-id",
+        Always,
+        Source::UniqueChipId,
+    ),
     // V3e: the security state of a production machine at full security
     // (*from memory*, MU5: MC2 reads the names, MC5 the kernel's reaction).
     row(
@@ -250,7 +280,13 @@ pub const FILLS: &[Fill] = &[
         IfPresent,
         Source::Mac(1),
     ),
-    row("V3j", "/chosen", "mac-address-wifi0", IfPresent, Source::Mac(2)),
+    row(
+        "V3j",
+        "/chosen",
+        "mac-address-wifi0",
+        IfPresent,
+        Source::Mac(2),
+    ),
     row(
         "V3j",
         "/chosen",
@@ -269,7 +305,13 @@ pub const FILLS: &[Fill] = &[
         Source::Pending("MC16 (Y2)"),
     ),
     // V3n: the console, by the transport of H1 (M8, MU6).
-    row("V3n", "/defaults", "serial-device", Always, Source::ConsolePhandle),
+    row(
+        "V3n",
+        "/defaults",
+        "serial-device",
+        Always,
+        Source::ConsolePhandle,
+    ),
 ];
 
 /// What the fills read of the machine.
@@ -363,7 +405,10 @@ fn boot_cpu(root: &Node) -> Option<String> {
     let boot = cpus
         .children
         .iter()
-        .find(|cpu| cpu.property("cpu-id").is_some_and(|id| id.iter().all(|b| *b == 0)))
+        .find(|cpu| {
+            cpu.property("cpu-id")
+                .is_some_and(|id| id.iter().all(|b| *b == 0))
+        })
         .unwrap_or(first);
     Some(join("/cpus", boot.name()?))
 }
@@ -418,10 +463,7 @@ fn value(
             cells.extend(cells64(size));
             cells.iter().flat_map(|cell| cell.to_le_bytes()).collect()
         }
-        Source::ConsolePhandle => root
-            .at("/arm-io/uart0")?
-            .property("AAPL,phandle")?
-            .to_vec(),
+        Source::ConsolePhandle => root.at("/arm-io/uart0")?.property("AAPL,phandle")?.to_vec(),
     })
 }
 
@@ -460,14 +502,9 @@ pub fn fill(tree: &Foreign, inputs: &Inputs) -> Result<Filled, String> {
                     pending.push((path.clone(), name, card));
                     continue;
                 }
-                let Some(bytes) = value(
-                    fill.source,
-                    &root,
-                    &path,
-                    existing,
-                    inputs,
-                    boot.as_deref(),
-                ) else {
+                let Some(bytes) =
+                    value(fill.source, &root, &path, existing, inputs, boot.as_deref())
+                else {
                     continue;
                 };
                 root.at_mut(&path)
@@ -622,7 +659,9 @@ pub fn check(
     {
         differences.push(format!("/ target-type is not {}", identity.target_type));
     }
-    if let Some(value) = root.at("/chosen").and_then(|chosen| chosen.property("chip-id"))
+    if let Some(value) = root
+        .at("/chosen")
+        .and_then(|chosen| chosen.property("chip-id"))
         && value.get(..4) != Some(&identity.chip_id.to_le_bytes()[..])
     {
         differences.push(format!("/chosen chip-id is not {:#x}", identity.chip_id));
@@ -651,10 +690,7 @@ pub fn check(
         let interrupts = node.property("interrupts").map(cells).unwrap_or_default();
         for (index, irq) in &expect.interrupts {
             if interrupts.get(*index) != Some(irq) {
-                differences.push(format!(
-                    "{} interrupt {index} is not {irq}",
-                    expect.path
-                ));
+                differences.push(format!("{} interrupt {index} is not {irq}", expect.path));
             }
         }
     }
@@ -783,9 +819,8 @@ pub mod testing {
                 &[(map::I2C_IRQ + index) as u32],
             ));
         }
-        let arm_io = arm_io.with(
-            device("made-up0", ABSENT, &[]).bytes("calibration-blob", &placeholder(12)),
-        );
+        let arm_io = arm_io
+            .with(device("made-up0", ABSENT, &[]).bytes("calibration-blob", &placeholder(12)));
         let memory_map = Node::new("memory-map")
             .bytes("DeviceTree", &placeholder(16))
             .bytes("preoslog", &placeholder(16));

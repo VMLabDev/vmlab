@@ -193,7 +193,8 @@ fn encode_node(
         out.extend(field);
         let flag = if templates
             .iter()
-            .any(|(at, flagged)| *at == path && flagged == key) {
+            .any(|(at, flagged)| *at == path && flagged == key)
+        {
             TEMPLATE
         } else {
             0
