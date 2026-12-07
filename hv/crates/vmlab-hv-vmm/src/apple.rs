@@ -884,6 +884,10 @@ pub struct Peripherals {
     display_files: Vec<Arc<Mutex<dyn ResetSnapshot>>>,
     /// The SMC, whose `MBSE` resets the machine or powers it off.
     smc: Arc<Mutex<Asc>>,
+    /// The DCP, whose swaps complete at the vertical blanks of the
+    /// machine's clock (card Z26).
+    dcp: Arc<Mutex<Asc>>,
+    clock: Arc<MachineClock>,
     /// The xHCI core of each DWC3 (card Z14), which the poll drives.
     xhci: Vec<Arc<Mutex<XhciController>>>,
     /// Each type C port, with its port controller and its adapter, which
@@ -1064,6 +1068,8 @@ impl Peripherals {
             }
             None => {}
         }
+        // The DCP's vertical blank (card Z26).
+        self.dcp.lock().tick(self.clock.now_ns());
         let starts = self.pmgr.lock().take_starts();
         for id in (0..self.cpu_impl.len()).filter(|id| starts & (1 << id) != 0) {
             let entry = self.cpu_impl[id].lock().read_u64(0) & RVBAR_ADDRESS;
@@ -2325,14 +2331,16 @@ pub fn build(desc: &MachineDescription, paused: bool) -> Result<Vm, VmmError> {
 /// The display's two DARTs on their shared interrupt, each translating its
 /// streams of [`DISPLAY_STREAMS`] through the boot stage's tables from
 /// power-on, and the DCP behind its ASC mailbox, its DMA through stream 0
-/// of `dcp_dart` (card Z24, I4, I9).
+/// of `dcp_dart` (card Z24, I4, I9). The DCP comes back with a reader of
+/// stream 0 of `disp0_dart`, through which the display reads the surfaces
+/// of its swaps (card Z26).
 fn display_parts(
     ram: &GuestRam,
     aic: &Arc<Mutex<Aic>>,
     ram_size: u64,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
-) -> Result<(), VmmError> {
+) -> Result<(Arc<Mutex<Asc>>, vmlab_hv_devices::apple::iomfb::DmaRead), VmmError> {
     let memory = DisplayMemory::of(ram_size)
         .ok_or_else(|| invalid("RAM has no room for the display memory"))?;
     let shared = Arc::new(SharedLine {
@@ -2364,6 +2372,17 @@ fn display_parts(
             device: "dart",
             reason: format!("the DCP's DART: {e}"),
         })?;
+    let surfaces = darts[1]
+        .window(0)
+        .map_err(|e| VmmError::DeviceUnavailable {
+            device: "dart",
+            reason: format!("the display's DART: {e}"),
+        })?;
+    let surfaces: vmlab_hv_devices::apple::iomfb::DmaRead =
+        Arc::new(move |iova, bytes: &mut [u8]| {
+            use vm_memory::{Bytes, GuestAddress};
+            surfaces.read_slice(bytes, GuestAddress(iova)).is_ok()
+        });
     for (base, dart) in [map::DCP_DART, map::DISP0_DART]
         .into_iter()
         .zip(darts.drain(..))
@@ -2388,7 +2407,7 @@ fn display_parts(
     }));
     let dcp = Arc::new(Mutex::new(dcp));
     place(map::DCP, asc::SIZE, dcp.clone())?;
-    files.push(dcp);
+    files.push(dcp.clone());
     log::info!(
         "apple: the DCP at {:#x}, its DARTs at {:#x} and {:#x}, the display memory from {:#x}",
         map::DCP,
@@ -2396,7 +2415,7 @@ fn display_parts(
         map::DISP0_DART,
         memory.tables
     );
-    Ok(())
+    Ok((dcp, surfaces))
 }
 
 /// The DWC3 host of a type C port (card Z14): the front end, its xHCI
@@ -2941,7 +2960,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // the DCP among the files, so that a restore has the tables when the
     // coprocessor writes again.
     let mut display_files = Vec::new();
-    display_parts(&ram, &aic, ram_size, &mut place, &mut display_files)?;
+    let (dcp, surfaces) = display_parts(&ram, &aic, ram_size, &mut place, &mut display_files)?;
 
     // The CPU implementation registers of each CPU (H8). The first CPU's
     // reset address is the page of the entry, locked (B5).
@@ -3158,6 +3177,10 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 height: FB_HEIGHT as u32,
                 stride: FB_STRIDE as u32,
             },
+        )
+        .with_dcp(
+            dcp.lock().scanout().expect("the DCP has a scanout"),
+            surfaces.clone(),
         );
         *shared.vga.lock() = Some(crate::display::Video::Apple(Arc::new(Mutex::new(
             framebuffer,
@@ -3299,6 +3322,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         nodes,
     }));
 
+    let dcp_clock = clock.clone();
     let virt = Arc::new(Virt {
         vcpus: vcpus.clone(),
         powered: Mutex::new(vec![false; cpus]),
@@ -3331,6 +3355,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             pcie_files,
             display_files,
             smc,
+            dcp,
+            clock: dcp_clock,
             xhci: usb.into_iter().map(|port| port.xhci).collect(),
             typec,
             cores: cores.clone(),

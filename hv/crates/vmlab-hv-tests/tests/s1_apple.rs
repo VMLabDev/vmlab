@@ -58,6 +58,11 @@
 //! asahi-z25`): the DCP serves IOMFB, Linux prints "DCP booted" and
 //! `is_main_display: 0`, and `HDMI-A-1` is connected with the modes of
 //! ours.
+//! Card Z26 adds the proof of its row (`just asahi-z26` builds its input):
+//! the DCP sets the mode 1280x720 that the command line asks for and shows
+//! its swaps, the text console on `appledrm` holds the text written to it
+//! in a screenshot, a snapshot restores the picture, and keys typed on the
+//! USB keyboard of Z17 arrive.
 //!
 //! Card Z8 adds the proof of its row, skipped with a printed reason
 //! without its input (`just asahi-z8` builds it): Linux's RTKit library
@@ -3744,6 +3749,214 @@ fn the_dcp_boots_iomfb_and_hdmi_a_1_is_connected_with_the_modes_of_ours() {
     let mut sorted = modes.clone();
     sorted.sort_unstable();
     assert_eq!(sorted, ["1024x768", "1280x720", "1920x1080"], "{drm}");
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The text that the test of row Z26 writes to the console, and the line
+/// that it writes after the snapshot. No word has a "v" (see
+/// [`Z17_TEXT`]).
+const Z26_TEXT: [&str; 2] = [
+    "the display coprocessor of the apple machine",
+    "shows the text console on its own swaps",
+];
+const Z26_AFTER: &str = "this line is written after the snapshot";
+
+/// A screenshot whose text holds each of `lines`, polled once a second:
+/// its width, height and pixels.
+fn screen_with(machine: &mut Running, display: &Path, lines: &[&str]) -> (u32, u32, Vec<u8>) {
+    let mut last = String::new();
+    loop {
+        let (width, height, pixels, placeholder) = screenshot(display);
+        if !placeholder {
+            let seen = screen_words(width, height, &pixels);
+            if lines.iter().all(|line| seen.contains(&words(line))) {
+                eprintln!("the console, {width}x{height}: {seen}");
+                return (width, height, pixels);
+            }
+            if seen != last {
+                eprintln!("the console, {width}x{height}: {seen}");
+                last = seen;
+            }
+        }
+        if machine.child.0.try_wait().unwrap().is_some() {
+            panic!("the machine ended\n{}", machine.diagnostics());
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// The proof of row Z26 at the seam (I6 steps 4 and 5, I13): the fork
+/// with DRM's fbdev emulation and USB HID, and a tree whose first type C
+/// port is z17's generic DWC3 (`just asahi-z26` builds it and sets
+/// `VMLAB_HV_TEST_APPLE_Z26_LINUX`), under `apple-m1` at 8 vCPUs with the
+/// boot framebuffer as the display and a USB keyboard and tablet. The
+/// command line asks for 1280x720, which is not the boot framebuffer's
+/// 1024x768: the driver sets that mode through `A412`, puts fbdev's buffer
+/// on the DCP's primary surface with its swaps, and the frame of the
+/// display becomes the DCP's at the mode's size, the text console on
+/// `appledrm` in it. A snapshot is saved, other text written, and the
+/// snapshot loaded: the screenshot holds the first text again. Then the
+/// keys of `touch /tmp/z26keys` and Enter, typed at a shell on the
+/// console, make the file.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of Z26 built from their pinned sources and tesseract (just asahi-z26)"
+)]
+fn the_dcp_sets_the_mode_shows_the_console_on_appledrm_and_a_snapshot_restores_the_picture() {
+    use vmlab_hv_display::{Capabilities, Client as Display, Message};
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z26_LINUX") else {
+        eprintln!(
+            "skipping the frame of the DCP of apple Z26: set VMLAB_HV_TEST_APPLE_Z26_LINUX (just asahi-z26)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z26-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    // The disk that holds the snapshot's machine state, as row Z5's.
+    let disk = dir.path().join("state.qcow2");
+    vmlab_disk::ops::create_qcow2(&disk, 16 << 20, None, None).unwrap();
+    let disks = serde_json::json!([
+        {"id": "state", "path": disk, "format": "qcow2", "read_only": false, "vmstate": true}
+    ]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0},
+                    "rom": null},
+        "usb_keyboard": true,
+        "tablet": {"bus": 0, "device": 0, "function": 0},
+    });
+    let started = Instant::now();
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &disks,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let display = dir.path().join("display.sock");
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple Z26: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    for line in [
+        "DCP booted",
+        "set_digital_out_mode(color:1 timing:2)",
+        "set_digital_out_mode finished",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    for line in [
+        "swap failed",
+        "swap_clear failed",
+        "set_digital_out_mode timed out",
+        "received unknown callback",
+    ] {
+        assert!(!log.contains(line), "the log has {line:?}\n{log}");
+    }
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let fb = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "cat /sys/class/graphics/fb0/name /sys/class/graphics/fb0/virtual_size",
+    );
+    eprintln!("== fb0 ==\n{fb}");
+    assert!(fb.contains("drmfb"), "fb0 is DRM's: {fb}");
+    assert!(fb.contains("1280,720"), "fb0 is in the mode set: {fb}");
+
+    // The text on the console, from a clear screen at its top left.
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "printf '\\033[2J\\033[H{}\\n{}\\n' > /dev/tty1",
+            Z26_TEXT[0], Z26_TEXT[1]
+        ),
+    );
+    let (width, height, _) = screen_with(&mut machine, &display, &Z26_TEXT);
+    assert_eq!((width, height), (1280, 720), "the frame is in the mode set");
+
+    // The snapshot restores the picture.
+    let outcome = machine
+        .control
+        .call(Ctrl::SnapshotSave {
+            name: "picture".into(),
+        })
+        .expect("snapshot_save");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("printf '\\033[2J\\033[H{Z26_AFTER}\\n' > /dev/tty1"),
+    );
+    screen_with(&mut machine, &display, &[Z26_AFTER]);
+    let outcome = machine
+        .control
+        .call(Ctrl::SnapshotLoad {
+            name: "picture".into(),
+        })
+        .expect("snapshot_load");
+    assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
+    let (width, height, pixels) = screen_with(&mut machine, &display, &Z26_TEXT);
+    assert_eq!((width, height), (1280, 720));
+    assert!(
+        !screen_words(width, height, &pixels).contains(&words(Z26_AFTER)),
+        "the line written after the snapshot is gone"
+    );
+
+    // A shell on the console, which the keys of the USB keyboard reach.
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "setsid sh -c 'exec sh </dev/tty1 >/dev/tty1 2>&1' & sleep 1",
+    );
+    let keys =
+        Display::connect(&display, Capabilities(Capabilities::INPUT)).expect("the display socket");
+    let mut typed = vec![
+        "t", "o", "u", "c", "h", "spc", "slash", "t", "m", "p", "slash",
+    ];
+    typed.extend(["z", "2", "6", "k", "e", "y", "s", "ret"]);
+    for qcode in typed {
+        for down in [true, false] {
+            keys.send(&Message::Key {
+                qcode: qcode.into(),
+                down,
+            })
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let file = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "i=0; while [ $i -lt 100 ] && [ ! -e /tmp/z26keys ]; do i=$((i+1)); sleep 0.1; done; ls /tmp",
+    );
+    assert!(
+        file.contains("z26keys"),
+        "the keys did not make the file: {file}\n{}",
+        machine.diagnostics()
+    );
+    drop(keys);
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");

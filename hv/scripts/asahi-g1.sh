@@ -20,7 +20,8 @@
 # adds the 16K Linux of the stage z23, the Asahi fork with the driver of the
 # display coprocessor and the DCP's node disabled. Card Z24 adds the same
 # kernel with the fork's tree that keeps the DCP (the stage z24, built in
-# the directory of z23). Card GZ2 adds the 16K Linux of the stage gz2, the
+# the directory of z23). Card Z26 adds the fork with DRM's fbdev emulation
+# and USB HID (the stage z26). Card GZ2 adds the 16K Linux of the stage gz2, the
 # fork with the Rust GPU driver, which needs the Rust toolchain of that
 # stage (scripts/asahi-linux.sh). Card Z16 adds, with
 # the agent given, the disk of the Fedora Asahi Remix package with the agent
@@ -35,7 +36,8 @@
 # linux.macho, linux16k.macho, linux-z6.macho, linuxz8.macho,
 # linux-z12.macho, linux-z13.macho, linux-z11.macho, root-z11.img,
 # linux-z14.macho, linux-z17.macho, linux-z20.macho, linux-z21.macho,
-# linux-z23.macho, linux-z24.macho, linux-gz2.macho and uboot.macho, and
+# linux-z23.macho, linux-z24.macho, linux-z26.macho, linux-gz2.macho and
+# uboot.macho, and
 # with the agent the directory fedora (disk.img and fedora.macho).
 set -euo pipefail
 
@@ -64,6 +66,7 @@ linuxz20=$("$here/asahi-linux.sh" "$dir/linux-z20" "$src/build/m1n1.macho" z20 "
 linuxz21=$("$here/asahi-linux.sh" "$dir/linux-z21" "$src/build/m1n1.macho" z21)
 linuxz23=$("$here/asahi-linux.sh" "$dir/linux-z23" "$src/build/m1n1.macho" z23)
 linuxz24=$("$here/asahi-linux.sh" "$dir/linux-z23" "$src/build/m1n1.macho" z24)
+linuxz26=$("$here/asahi-linux.sh" "$dir/linux-z26" "$src/build/m1n1.macho" z26)
 linuxgz2=$("$here/asahi-linux.sh" "$dir/linux-gz2" "$src/build/m1n1.macho" gz2)
 uboot=$("$here/asahi-uboot.sh" "$dir/u-boot" "$src/build/m1n1.macho" "$(dirname "$linux16k")/t8103-j274.dtb")
 fedora=
@@ -89,6 +92,7 @@ ln -sfn "$linuxz20" "$inputs/linux-z20.macho"
 ln -sfn "$linuxz21" "$inputs/linux-z21.macho"
 ln -sfn "$linuxz23" "$inputs/linux-z23.macho"
 ln -sfn "$linuxz24" "$inputs/linux-z24.macho"
+ln -sfn "$linuxz26" "$inputs/linux-z26.macho"
 ln -sfn "$linuxgz2" "$inputs/linux-gz2.macho"
 ln -sfn "$uboot" "$inputs/uboot.macho"
 if [ -n "$fedora" ]; then
