@@ -13,7 +13,7 @@
 #           link), mingw-w64 (i686 + x86_64), cpio/xz/curl/git/bzip2/make
 #   rust    rustup's pinned stable (rust-toolchain.toml) + the four musl
 #           targets (rust-lld rides along with that toolchain) and
-#           x86_64-apple-darwin, and the nightly ebpf/rust-toolchain.toml
+#           x86_64-apple-darwin and aarch64-apple-darwin, and the nightly ebpf/rust-toolchain.toml
 #           pins, with rust-src, for the win7 targets' build-std
 #   uv      pinned Python environment runner for the Secure Boot template build
 #   zig     the macOS agent's linker and signer, all pinned below: zig into
@@ -66,7 +66,7 @@ UV_VERSION="0.10.6"
 UV_SHA256="aaa402e19d14a6b9a4267fcf4ec35380f804c68923525cea67cd6ee05bb4e930"
 UV_URL="https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz"
 
-# The macOS agent (x86_64-apple-darwin) links through zig, which carries the
+# The macOS agents (x86_64- and aarch64-apple-darwin) link through zig, which carries the
 # libSystem stubs an Apple SDK would otherwise provide, and is ad-hoc signed
 # by rcodesign. cargo-zigbuild 0.24 is the release built against zig 0.16.
 ZIG_VERSION="0.16.0"
@@ -150,7 +150,7 @@ stage_rust() {
   rustup target add --toolchain "$stable" \
     x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
     riscv64gc-unknown-linux-musl i686-unknown-linux-musl \
-    x86_64-apple-darwin
+    x86_64-apple-darwin aarch64-apple-darwin
   local nightly
   nightly="$(pinned_nightly)"
   log "rust: $nightly + rust-src (win7 targets)"
