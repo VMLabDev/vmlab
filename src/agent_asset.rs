@@ -26,7 +26,8 @@ const VERSION_FILE: &str = "VERSION";
 pub enum AgentOs {
     Linux,
     Windows,
-    /// Intel macOS: the Rust agent built for `x86_64-apple-darwin`.
+    /// macOS: the Rust agent built for `x86_64-apple-darwin` (Intel) or
+    /// `aarch64-apple-darwin` (Apple silicon), under `macos-<arch>`.
     Macos,
     /// NT4 through XP/2003.
     WindowsNt,
@@ -280,6 +281,26 @@ mod tests {
         let err = find_in(&[], AgentOs::Macos, "x86_64").unwrap_err();
         assert!(
             format!("{err}").contains("build-agent.sh macos-x86_64"),
+            "{err}"
+        );
+    }
+
+    /// The Apple-silicon agent sits beside the Intel one under vmlab's name
+    /// for the arch, `aarch64`, and each guest gets its own.
+    #[test]
+    fn finds_the_apple_silicon_macos_agent_by_vmlabs_arch_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_asset(tmp.path(), "macos-x86_64", "vmlab-agent", Some("agent=i"));
+        write_asset(tmp.path(), "macos-aarch64", "vmlab-agent", Some("agent=a"));
+        let dirs = vec![tmp.path().to_path_buf()];
+        let m1 = find_in(&dirs, AgentOs::Macos, "aarch64").unwrap();
+        assert!(m1.path.ends_with("agent/macos-aarch64/vmlab-agent"));
+        assert_eq!(m1.version, "agent=a");
+        let intel = find_in(&dirs, AgentOs::Macos, "x86_64").unwrap();
+        assert_eq!(intel.version, "agent=i");
+        let err = find_in(&[], AgentOs::Macos, "aarch64").unwrap_err();
+        assert!(
+            format!("{err}").contains("build-agent.sh macos-aarch64"),
             "{err}"
         );
     }

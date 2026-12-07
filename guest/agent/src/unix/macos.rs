@@ -242,8 +242,12 @@ pub(super) struct Clipboard;
 impl Clipboard {
     /// Every macOS install has both tools; whether anyone is at the console
     /// is asked per request, since a person logs in and out under a running
-    /// agent.
+    /// agent. The Apple-silicon build offers none: its machine has no display
+    /// ([`darwin::MacArch::serves_pasteboard`]).
     pub(super) fn probe() -> Option<Clipboard> {
+        if !darwin::MacArch::built().serves_pasteboard() {
+            return None;
+        }
         (Path::new("/usr/bin/pbcopy").exists() && Path::new("/usr/bin/pbpaste").exists())
             .then_some(Clipboard)
     }
