@@ -53,14 +53,25 @@
 //! machine to the power manager): the ASC's CPU is stopped when the
 //! driver binds again. The timestamps of jobs carry on from the last one
 //! after a restore in a new process (reviewer note N2 of #1711).
+//!
+//! Card GZ7 adds GP-b steps 1 and 3 as values: the table of the 84
+//! structures of the command stream with its reader (`agx/cmdbuf.rs`), and
+//! the walk of a vertex job's VDM stream to its draws, each with the vertex
+//! and PPP state current at it (`agx/vdm.rs`). The renderer does not draw
+//! them yet.
 
 pub mod background;
+pub mod cmdbuf;
+pub mod cmdbuf_table;
 #[cfg(test)]
 pub mod fuzzing;
 pub mod initdata;
 pub mod queue;
 pub mod target;
 pub mod uat;
+pub mod vdm;
+#[cfg(test)]
+pub mod vdm_fuzzing;
 pub mod vulkan;
 
 use std::collections::BTreeSet;
@@ -632,3 +643,7 @@ impl Firmware {
 mod render_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod cmdbuf_tests;
+#[cfg(test)]
+mod vdm_tests;
