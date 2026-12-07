@@ -4382,6 +4382,11 @@ fn a_gpu_fault_is_reported_the_next_context_completes_and_the_driver_binds_again
          echo 206400000.gpu > $d/bind; echo bind $?; ls /dev/dri",
     );
     eprintln!("== unbind and bind ==\n{rebind}");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    eprintln!("== vmlab-hv's GPU lines ==");
+    for line in hv.lines().filter(|line| line.contains("agx")) {
+        eprintln!("{line}");
+    }
     assert!(
         rebind.contains("unbind 0") && rebind.contains("bind 0"),
         "{rebind}\n{}",
@@ -4402,10 +4407,6 @@ fn a_gpu_fault_is_reported_the_next_context_completes_and_the_driver_binds_again
         "the driver bound twice\n{kernel}"
     );
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
-    eprintln!("== vmlab-hv's GPU lines ==");
-    for line in hv.lines().filter(|line| line.contains("agx")) {
-        eprintln!("{line}");
-    }
     for line in [
         "a fault: a job of pipe 2",
         "the firmware halts on a job of pipe 2 with Fault",
