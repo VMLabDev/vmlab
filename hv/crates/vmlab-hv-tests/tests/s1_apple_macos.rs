@@ -170,9 +170,12 @@ impl Running {
     }
 }
 
-/// The lines `<name> <hex>` of the kernel's output, by name, and its
-/// memory map, each name with its address and size.
-fn fields(log: &str) -> (BTreeMap<String, u64>, BTreeMap<String, (u64, u64)>, String) {
+/// The memory map the kernel prints: each name with its address and size.
+type MemoryMap = BTreeMap<String, (u64, u64)>;
+
+/// The lines `<name> <hex>` of the kernel's output, by name, its memory
+/// map and its command line.
+fn fields(log: &str) -> (BTreeMap<String, u64>, MemoryMap, String) {
     let mut values = BTreeMap::new();
     let mut memory_map = BTreeMap::new();
     let mut cmdline = String::new();
