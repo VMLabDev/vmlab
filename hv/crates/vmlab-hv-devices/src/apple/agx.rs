@@ -37,11 +37,22 @@
 //! their write-back to guest RAM in their guest layouts (GD3, GD4, GD6).
 //!
 //! What the firmware model does with what the driver sends, by GD8: a
-//! message it does not handle yet is one log line and no answer. The
-//! device control messages are consumed, so the driver that waits for its
-//! read pointer sees them taken: `Initialize`, and `DestroyContext`, whose
-//! effect on the model is the cache flush it also is for the driver (its
-//! translations are dropped); `GrowTVBAck` and `RecoverChannel` are GZ4's.
+//! message it does not handle is one log line and no answer. The device
+//! control messages are consumed, so the driver that waits for its read
+//! pointer sees them taken: `Initialize`; `DestroyContext`, which drops
+//! the translations and the queues of the context it names; and
+//! `RecoverChannel`. `GrowTVBAck` is taken with no effect (GX3).
+//!
+//! Card GZ4 adds GP-a step 7, the error conversation (`agx/queue.rs`): the
+//! fault information register of `sgx` ([`FaultRegister`], shared by the
+//! block and the firmware), `Fault` and `Timeout` with the firmware's halt
+//! and the driver's `resume`, which [`Firmware::poll`] looks for because
+//! the driver rings no doorbell for it, `ChannelError` and
+//! `RecoverChannel`, and `DestroyContext`. The power domain `ps_gfx` going
+//! off takes the GPU's state with it ([`Firmware::power_off`], wired by the
+//! machine to the power manager): the ASC's CPU is stopped when the
+//! driver binds again. The timestamps of jobs carry on from the last one
+//! after a restore in a new process (reviewer note N2 of #1711).
 
 #[cfg(test)]
 pub mod fuzzing;
@@ -53,11 +64,12 @@ pub mod vulkan;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::apple::rtkit::{Dma, Rtkit};
 use crate::{BusDevice, GuestMemory};
 
-use initdata::{InitData, device_control, state};
+use initdata::{InitData, device_control, device_control_fields, state};
 use queue::{Engine, NullRenderer, QueueState, Renderer};
 use uat::{Handoff, KernelVm, UserVm};
 
@@ -67,6 +79,7 @@ pub const SGX_SIZE: u64 = 0x100_0000;
 /// The registers of `sgx` that the driver reads (`regs.rs`).
 pub mod regs {
     pub const FAULT_INFO: u64 = 0x1_7030;
+    pub const FAULT_INFO_HIGH: u64 = 0x1_7034;
     pub const CORE_MASK_0: u64 = 0xd0_1500;
     pub const CORE_MASK_1: u64 = 0xd0_1514;
     pub const ID_VERSION: u64 = 0xd0_4000;
@@ -137,16 +150,29 @@ pub struct Regions {
     pub ttbs: u64,
 }
 
+/// The fault information register (card GZ4): the firmware writes it, and
+/// the driver reads it through `sgx` after a `Fault`.
+pub type FaultRegister = Arc<AtomicU64>;
+
 /// The `sgx` block: the nine registers, every other offset reads 0 and is
 /// logged once (`3d:G3f`).
 #[derive(Default)]
 pub struct Sgx {
     logged: BTreeSet<u64>,
+    fault: FaultRegister,
 }
 
 impl Sgx {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The block whose fault information is the firmware's register.
+    pub fn with_fault(fault: FaultRegister) -> Self {
+        Self {
+            logged: BTreeSet::new(),
+            fault,
+        }
     }
 
     pub fn read_register(&mut self, offset: u64) -> u32 {
@@ -159,8 +185,9 @@ impl Sgx {
             regs::ID_CLUSTERS => ID_CLUSTERS,
             regs::CORE_MASK_0 => CORE_MASK_0,
             regs::CORE_MASK_1 => CORE_MASK_1,
-            // No fault: bit 0 clear (GZ4 sets it).
-            regs::FAULT_INFO | 0x1_7034 => 0,
+            // Bit 0 says a fault is held (GZ4).
+            regs::FAULT_INFO => self.fault.load(Ordering::SeqCst) as u32,
+            regs::FAULT_INFO_HIGH => (self.fault.load(Ordering::SeqCst) >> 32) as u32,
             _ => {
                 if self.logged.insert(offset) {
                     log::warn!("apple/sgx: a read of {offset:#x}, which the model does not decode");
@@ -211,6 +238,12 @@ pub struct FirmwareState {
     /// The work queues with work, and the slots that fired (GZ3).
     #[serde(default)]
     pub queues: QueueState,
+    /// The fault information register (GZ4).
+    #[serde(default)]
+    pub fault_info: u64,
+    /// The last timestamp a job wrote, from which the next carries on.
+    #[serde(default)]
+    pub last_timestamp: u64,
 }
 
 /// Host time in nanoseconds for the timestamps of jobs (GX4): monotonic,
@@ -231,6 +264,10 @@ pub struct Firmware {
     clock: Clock,
     regions: Regions,
     state: FirmwareState,
+    fault: FaultRegister,
+    /// What is added to the clock so that the timestamps carry on after a
+    /// restore.
+    clock_offset: u64,
     /// What was logged once already.
     logged: BTreeSet<String>,
     id: String,
@@ -245,6 +282,8 @@ impl Firmware {
             clock: host_clock(),
             regions,
             state: FirmwareState::default(),
+            fault: FaultRegister::default(),
+            clock_offset: 0,
             logged: BTreeSet::new(),
             id: id.into(),
         }
@@ -269,6 +308,11 @@ impl Firmware {
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// The fault information register, for the `sgx` block.
+    pub fn fault_register(&self) -> FaultRegister {
+        self.fault.clone()
     }
 
     pub fn users(&self) -> &UserVm {
@@ -302,7 +346,23 @@ impl Firmware {
     /// The ASC's CPU stops: the firmware forgets everything.
     pub fn cpu_stopped(&mut self) {
         self.state = FirmwareState::default();
+        self.fault.store(0, Ordering::SeqCst);
         self.users.clear();
+    }
+
+    /// The power domain `ps_gfx` goes off: the GPU keeps nothing.
+    pub fn power_off(&mut self) {
+        log::info!(
+            "{}: the power domain is off: the GPU keeps nothing",
+            self.id
+        );
+        self.cpu_stopped();
+    }
+
+    /// The power domain `ps_gfx` is on again: the firmware waits for the
+    /// driver to start its CPU.
+    pub fn power_on(&mut self) {
+        log::info!("{}: the power domain is on", self.id);
     }
 
     /// What waits is done when it can be: the magic number when the
@@ -317,10 +377,13 @@ impl Firmware {
                 log::info!("{}: the firmware is in the handoff", self.id);
             }
         }
-        if self.state.queues.queues.is_empty() && self.state.queues.fired == [0; 4] {
+        if self.state.queues.idle() {
             return false;
         }
-        self.with_engine(|engine, state, _| engine.run(&mut state.queues))
+        self.with_engine(|engine, state, _| {
+            engine.resume(&mut state.queues);
+            engine.run(&mut state.queues);
+        })
     }
 
     /// Run `f` with the job engine over the firmware's state, and then send
@@ -333,21 +396,39 @@ impl Firmware {
             return false;
         };
         let clock = self.clock.clone();
+        let offset = self.clock_offset;
+        let latest = std::cell::Cell::new(self.state.last_timestamp);
+        let now = || {
+            // Monotonic across a restore: never before the last one.
+            let now = clock().wrapping_add(offset).max(latest.get());
+            latest.set(now);
+            now
+        };
         let mut engine = Engine {
             vm: &self.vm,
             users: &mut self.users,
             handoff: self.regions.handoff,
             renderer: self.renderer.as_mut(),
-            clock: &*clock,
+            clock: &now,
             notes: Vec::new(),
             jobs: [0; 3],
+            globals: init.globals,
+            fw_status: init.fw_status,
+            fault_info: &self.fault,
+            said: Vec::new(),
         };
         f(&mut engine, &mut self.state, &init);
         let sent = engine.send_events(&init.event, &mut self.state.queues);
         let notes = std::mem::take(&mut engine.notes);
+        let said = std::mem::take(&mut engine.said);
         let jobs = engine.jobs;
+        drop(engine);
+        self.state.last_timestamp = latest.get();
         for note in notes {
             self.once(note);
+        }
+        for line in said {
+            log::info!("{}: {line}", self.id);
         }
         for (pipe, (total, new)) in self.state.queues.jobs.iter_mut().zip(jobs).enumerate() {
             if *total == 0 && new > 0 {
@@ -406,10 +487,7 @@ impl Firmware {
             return false;
         }
         match which {
-            DOORBELL_DEVCTRL => {
-                self.device_control();
-                false
-            }
+            DOORBELL_DEVCTRL => self.device_control(),
             DOORBELL_KICKFW => self.with_engine(|engine, state, _| engine.run(&mut state.queues)),
             0..=0xb => self.with_engine(|engine, state, init| {
                 engine.pipe_doorbell(&init.pipes, &mut state.queues, which);
@@ -426,11 +504,12 @@ impl Firmware {
 
     /// Take every message of the device control channel, from the read
     /// pointer in its state, which only the firmware writes, to the write
-    /// pointer.
-    fn device_control(&mut self) {
+    /// pointer. `true` when the driver is to get the receive doorbell.
+    fn device_control(&mut self) -> bool {
         let Some(ring) = self.state.init.as_ref().map(|init| init.device_control) else {
-            return;
+            return false;
         };
+        let mut ring_ap = false;
         let pointers = self
             .vm
             .read_u32(ring.state + state::READ_PTR)
@@ -439,7 +518,7 @@ impl Firmware {
             Ok(pointers) => pointers,
             Err(fault) => {
                 self.once(format!("the device control channel does not map: {fault}"));
-                return;
+                return false;
             }
         };
         if rptr >= ring.count || wptr >= ring.count {
@@ -447,7 +526,7 @@ impl Firmware {
                 "the device control channel's pointers {rptr} and {wptr} are past its {} messages",
                 ring.count
             ));
-            return;
+            return false;
         }
         while rptr != wptr {
             let at = ring.ring + u64::from(rptr) * device_control::SIZE;
@@ -457,21 +536,64 @@ impl Firmware {
                     self.state.initialized = true;
                 }
                 Ok(device_control::DESTROY_CONTEXT) => {
-                    // A cache flush for the driver, and for the model: its
-                    // translations go (GF7).
-                    log::debug!("{}: DestroyContext", self.id);
-                    self.users.clear();
+                    // A cache flush for the driver when either context
+                    // byte is 0xff, and for the model: its translations go
+                    // (GF7). Otherwise the queues of the context go too.
+                    let read = || -> Result<(u8, u8, u64), uat::Fault> {
+                        let mut ctx = [0u8; 2];
+                        self.vm
+                            .read(at + device_control_fields::DESTROY_CTX_0, &mut ctx)?;
+                        Ok((
+                            ctx[0],
+                            ctx[1],
+                            self.vm
+                                .read_u64(at + device_control_fields::DESTROY_GPU_CONTEXT)?,
+                        ))
+                    };
+                    let context = match read() {
+                        Ok((0xff, _, _) | (_, 0xff, _) | (_, _, 0)) => None,
+                        Ok((_, _, context)) => Some(context),
+                        Err(fault) => {
+                            self.once(format!("a DestroyContext does not map: {fault}"));
+                            None
+                        }
+                    };
+                    log::debug!("{}: DestroyContext {context:x?}", self.id);
+                    ring_ap |= self.with_engine(|engine, state, _| {
+                        engine.destroy_context(&mut state.queues, context)
+                    });
                 }
-                Ok(kind @ (device_control::GROW_TVB_ACK | device_control::RECOVER_CHANNEL)) => self
-                    .once(format!(
-                        "device control {kind:#x} is taken with no effect yet (GZ4)"
-                    )),
+                Ok(device_control::RECOVER_CHANNEL) => {
+                    let read = || -> Result<(u32, u64, u32), uat::Fault> {
+                        Ok((
+                            self.vm.read_u32(at + device_control_fields::RECOVER_PIPE)?,
+                            self.vm
+                                .read_u64(at + device_control_fields::RECOVER_QUEUE)?,
+                            self.vm
+                                .read_u32(at + device_control_fields::RECOVER_VALUE)?,
+                        ))
+                    };
+                    match read() {
+                        Ok((pipe_type, queue, value)) => {
+                            ring_ap |= self.with_engine(|engine, state, _| {
+                                engine.recover_channel(&mut state.queues, pipe_type, queue, value);
+                                engine.run(&mut state.queues);
+                            });
+                        }
+                        Err(fault) => {
+                            self.once(format!("a RecoverChannel does not map: {fault}"));
+                        }
+                    }
+                }
+                Ok(kind @ device_control::GROW_TVB_ACK) => self.once(format!(
+                    "device control {kind:#x} is taken with no effect (GX3)"
+                )),
                 Ok(kind) => self.once(format!(
                     "device control {kind:#x}, which the driver does not send"
                 )),
                 Err(fault) => {
                     self.once(format!("a device control message does not map: {fault}"));
-                    return;
+                    return ring_ap;
                 }
             }
             rptr = (rptr + 1) % ring.count;
@@ -479,18 +601,27 @@ impl Firmware {
         if let Err(fault) = self.vm.write_u32(ring.state + state::READ_PTR, rptr) {
             self.once(format!("the device control channel does not map: {fault}"));
         }
+        ring_ap
     }
 
     pub fn reset(&mut self) {
         self.state = FirmwareState::default();
+        self.fault.store(0, Ordering::SeqCst);
         self.users.clear();
     }
 
     pub fn save(&self) -> FirmwareState {
-        self.state.clone()
+        FirmwareState {
+            fault_info: self.fault.load(Ordering::SeqCst),
+            ..self.state.clone()
+        }
     }
 
+    /// The state of a snapshot. Its timestamps carry on from the last one
+    /// a job wrote, also in a new process whose clock starts at 0.
     pub fn restore(&mut self, state: FirmwareState) {
+        self.fault.store(state.fault_info, Ordering::SeqCst);
+        self.clock_offset = state.last_timestamp.saturating_sub((self.clock)());
         self.state = state;
         self.users.clear();
     }

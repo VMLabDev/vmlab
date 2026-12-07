@@ -23,7 +23,8 @@
 //!
 //! Everything here is a value computed from guest bytes, with bounds
 //! (GR8): an encoding that Mesa's GL driver does not emit is refused by
-//! name (GD8), and the job completes with nothing written.
+//! name (GD8): the job is refused, its queue takes a channel error (GZ4),
+//! and nothing is written.
 
 /// The longest USC word list the model reads: Mesa's end-of-tile program
 /// has at most three words and one for each of eight render targets.

@@ -982,6 +982,17 @@ impl GlobalSegments {
         Ok((id, port, removed))
     }
 
+    /// Whether the locally served segment records the forward's owner and listener.
+    #[cfg(test)]
+    pub(crate) async fn forward_presence(&self, name: &str, id: u64) -> Option<(bool, bool)> {
+        let segs = self.segs.lock().await;
+        let services = segs.get(name)?.services.as_ref()?;
+        Some((
+            services.forward_owners.contains_key(&id),
+            services.forwards.has_forward(id),
+        ))
+    }
+
     pub async fn remove_forward(&self, name: &str, lab: &str, id: u64) -> bool {
         let mut segs = self.segs.lock().await;
         let Some(services) = segs.get_mut(name).and_then(|seg| seg.services.as_mut()) else {

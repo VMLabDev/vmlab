@@ -36,7 +36,7 @@ use std::path::PathBuf;
 use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 
-use super::queue::{Job, Renderer, pipe};
+use super::queue::{Job, RenderError, Renderer, pipe};
 use super::target::{self, Format, Target};
 use super::uat::{self, UserVm};
 use crate::GuestMemory;
@@ -223,6 +223,7 @@ impl VulkanRenderer {
                 }
                 Err(why) => {
                     let why = format!("the Vulkan device does not open: {why}");
+                    log::warn!("apple/agx: {why}; jobs complete with nothing drawn");
                     self.failed = Some(why.clone());
                     return Err(why);
                 }
@@ -233,7 +234,30 @@ impl VulkanRenderer {
 }
 
 impl Renderer for VulkanRenderer {
-    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), String> {
+    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
+        // GZ4: every address the job names must map in its context, else
+        // the job is a GPU fault, as with the renderer of GZ3.
+        let mut checked = Vec::with_capacity(job.attachments.len() + 1);
+        if job.stream != 0 {
+            checked.push(job.stream);
+        }
+        checked.extend(job.attachments.iter().map(|(address, _)| *address));
+        for va in checked {
+            users
+                .translate(job.vm_slot, va)
+                .map_err(|fault| RenderError::Fault {
+                    va,
+                    write: false,
+                    fault,
+                })?;
+        }
+        // What the renderer does not take is refused by name (GD8).
+        self.draw(job, users).map_err(RenderError::Refused)
+    }
+}
+
+impl VulkanRenderer {
+    fn draw(&mut self, job: &Job, users: &mut UserVm) -> Result<(), String> {
         // GD3: the vertex job only completes its stamp; the fragment job
         // draws. Compute is GZ8's.
         if job.pipe != pipe::FRAGMENT {
@@ -257,7 +281,11 @@ impl Renderer for VulkanRenderer {
             return Ok(());
         }
         let program = self.program;
-        self.open()?;
+        if self.open().is_err() {
+            // The device did not open: the job completes with nothing
+            // drawn; `open` said why once.
+            return Ok(());
+        }
         let extent = targets
             .iter()
             .fold((fragment.width, fragment.height), |(w, h), target| {

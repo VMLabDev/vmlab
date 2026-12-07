@@ -548,10 +548,18 @@ fn open(renderer: &mut VulkanRenderer) -> Option<Vec<Imported>> {
 /// the fragment queue's kick, then the vertex queue's, as the driver
 /// kicks them. The engine's notes, which hold every refusal.
 fn run_job(scene: &Scene, renderer: &mut VulkanRenderer) -> Vec<String> {
+    run_job_to(scene, renderer, true)
+}
+
+/// The same; `done` says whether the fragment job completes, or the
+/// renderer refuses it and its queue takes a channel error (GZ4) while the
+/// vertex job completes.
+fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: bool) -> Vec<String> {
     let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
     let init = initdata::read(&vm, fuzzing::INIT).unwrap();
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     let clock = || 7u64;
+    let fault_info = std::sync::atomic::AtomicU64::new(0);
     let mut engine = Engine {
         vm: &vm,
         users: &mut users,
@@ -560,6 +568,10 @@ fn run_job(scene: &Scene, renderer: &mut VulkanRenderer) -> Vec<String> {
         clock: &clock,
         notes: Vec::new(),
         jobs: [0; 3],
+        globals: init.globals,
+        fw_status: init.fw_status,
+        fault_info: &fault_info,
+        said: Vec::new(),
     };
     let mut state = QueueState::default();
     let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
@@ -568,8 +580,13 @@ fn run_job(scene: &Scene, renderer: &mut VulkanRenderer) -> Vec<String> {
     let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
     engine.pipe_doorbell(&init.pipes, &mut state, vtx);
     engine.run(&mut state);
-    assert_eq!(engine.jobs, [1, 1, 0], "both jobs ran: {:?}", engine.notes);
-    assert!(state.queues.is_empty());
+    if done {
+        assert_eq!(engine.jobs, [1, 1, 0], "both jobs ran: {:?}", engine.notes);
+        assert!(state.queues.is_empty());
+    } else {
+        assert_eq!(engine.jobs, [1, 0, 0], "the fragment job is refused: {:?}", engine.notes);
+        assert_eq!(state.errored.len(), 1, "{:?}", engine.said);
+    }
     engine.notes
 }
 
@@ -714,8 +731,9 @@ fn the_default_program_writes_every_attachment_back_unchanged() {
     check_targets(&scene, pattern);
 }
 
-/// A render target that GZ5 does not write back ends in one note naming
-/// it (GD8), the job completes, and guest RAM is untouched.
+/// A render target that GZ5 does not write back is refused by name (GD8):
+/// the fragment queue takes a channel error (GZ4), and guest RAM is
+/// untouched.
 #[test]
 fn a_twiddled_render_target_is_refused_and_nothing_is_written() {
     let scene = render_scene(memfd_memory());
@@ -732,10 +750,11 @@ fn a_twiddled_render_target_is_refused_and_nothing_is_written() {
     // No device is opened for a refused job: this runs on every host.
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node())
         .with_program(Program::Test { word: WORD });
-    let notes = run_job(&scene, &mut renderer);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    let notes = run_job_to(&scene, &mut renderer, false);
     assert!(
-        notes[0].contains("render target 1: the twiddled layout"),
+        notes
+            .iter()
+            .any(|n| n.contains("the renderer: render target 1: the twiddled layout")),
         "{notes:?}"
     );
     check_targets(&scene, |_, _, _| [0xee; 4]);
@@ -806,8 +825,9 @@ fn a_target_or_a_job_past_the_byte_limits_is_refused_by_name() {
     assert!(why.contains("past the 536870912 of a job"), "{why}");
 }
 
-/// The same through the job engine: a PBE with the largest stride ends in
-/// one note, the job completes, and nothing is allocated or written.
+/// The same through the job engine: a PBE with the largest stride is
+/// refused by name, the fragment queue takes a channel error (GZ4), and
+/// nothing is allocated or written.
 #[test]
 fn a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written() {
     let scene = render_scene(memfd_memory());
@@ -828,10 +848,11 @@ fn a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written() {
         .unwrap();
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node())
         .with_program(Program::Test { word: WORD });
-    let notes = run_job(&scene, &mut renderer);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    let notes = run_job_to(&scene, &mut renderer, false);
     assert!(
-        notes[0].contains("render target 0:") && notes[0].contains("(GR8)"),
+        notes
+            .iter()
+            .any(|n| n.contains("the renderer: render target 0:") && n.contains("(GR8)")),
         "{notes:?}"
     );
     check_targets(&scene, |_, _, _| [0xee; 4]);

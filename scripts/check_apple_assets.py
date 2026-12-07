@@ -7,6 +7,9 @@
    and sha256 of a manifest entry (scripts/apple_assets.py).
 3. The manifest is well formed, no workflow caches hv/apple-assets, and the
    manual and PRD §22.9 name the manifest and each of its paths.
+4. No workflow and no gate recipe (the justfile and .just/ outside the
+   apple-assets module) calls `apple-assets::fetch`, `::verify` or `::link`
+   or the script behind them, and that script refuses to run when CI is set.
 
 Usage: check_apple_assets.py [REPO]   (default: the current directory)
 """
@@ -115,6 +118,33 @@ def workflow_problems(repo):
     return problems
 
 
+FETCH_SCRIPT = 'scripts/apple_assets_fetch.py'
+FETCH_MODULE = '.just/apple-assets/'
+GATE_CALLS = ('apple-assets::', 'apple_assets_fetch')
+
+
+def gate_problems(repo):
+    """Rule C2 for the fetch recipes: no workflow or gate recipe calls them,
+    and the script refuses under CI."""
+    problems = []
+    for path in tracked(repo, '.github', '.just', 'justfile'):
+        if path.startswith(FETCH_MODULE):
+            continue
+        try:
+            text = Path(repo, path).read_text()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for call in GATE_CALLS:
+            if call in text:
+                problems.append(f'{path}: calls {call} (the Apple file fetch runs on the '
+                                'user\'s machine, never in CI or a gate)')
+                break
+    script = Path(repo, FETCH_SCRIPT)
+    if script.is_file() and "os.environ.get('CI')" not in script.read_text():
+        problems.append(f'{FETCH_SCRIPT}: does not refuse to run when CI is set')
+    return problems
+
+
 def prd_section(text):
     start = text.find(PRD_SECTION)
     if start < 0:
@@ -148,7 +178,7 @@ def problems(repo):
     except ValueError as error:
         return [str(error)]
     return (directory_problems(repo, entries) + file_problems(repo, entries)
-            + workflow_problems(repo) + doc_problems(repo, entries))
+            + workflow_problems(repo) + gate_problems(repo) + doc_problems(repo, entries))
 
 
 def main(argv):

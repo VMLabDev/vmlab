@@ -113,8 +113,9 @@ for facts (D3), and nothing was copied. The raw output is in
 - **Beside P3**: `the_default_program_writes_every_attachment_back_unchanged`
   (the load and the store of `Preserve` are exact on both layouts),
   `each_layout_alone_arrives_in_guest_ram`, and
-  `a_twiddled_render_target_is_refused_and_nothing_is_written` (one note,
-  the job completes, guest RAM is untouched), and
+  `a_twiddled_render_target_is_refused_and_nothing_is_written` (the refusal
+  is named, and after the merge with GZ4 the fragment queue takes a channel
+  error; guest RAM is untouched), and
   `a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written`
   and `a_target_or_a_job_past_the_byte_limits_is_refused_by_name` (GR8). These tests need no device:
   the GPU-tiled offsets against a reference written from the description

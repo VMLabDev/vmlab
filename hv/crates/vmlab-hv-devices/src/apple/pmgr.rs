@@ -23,6 +23,9 @@
 //!   the boot hands the machine over with its devices on. A driver that
 //!   finds a domain off at boot that must stay on warns (Linux's
 //!   `apple,always-on`), and none does here.
+//! - A domain wired to a device (card GZ4: `ps_gfx` to the GPU) tells it
+//!   when its target goes to power gated (0) and when it leaves it, so the
+//!   device loses its state as the M1's does.
 //! - The CPU start block: a write of the start word of a cluster with bit
 //!   `core` set starts that core at its reset address
 //!   ([`PowerManager::take_starts`] gives the machine the cores to start).
@@ -49,6 +52,8 @@ pub const PS_ACTUAL: u32 = 0xf0;
 pub const PS_WAS_GATED: u32 = 0x300;
 pub const PS_ACTIVE: u32 = 0xf;
 pub const PS_RESET: u32 = 1 << 31;
+/// The target of a power gated domain (`APPLE_PMGR_PS_PWRGATE`).
+pub const PS_PWRGATE: u32 = 0;
 /// The ANS2 power state register in the T8103 main PMGR.
 pub const PS_ANS2: u64 = 0x3f0;
 
@@ -72,7 +77,14 @@ pub struct PowerManager {
     /// yet, by `cluster * 4 + core`.
     starts: u32,
     ans2_reset: Option<Box<dyn FnMut() -> Result<(), DeviceError> + Send>>,
+    /// The devices of the domains wired to one, by the offset of the
+    /// domain's register: told `false` when it is gated, `true` when it is
+    /// on again.
+    power_hooks: Vec<(u64, PowerHook)>,
 }
+
+/// What a domain tells its device.
+pub type PowerHook = Box<dyn FnMut(bool) + Send>;
 
 impl PowerManager {
     /// `pmgr`, with its CPU start block.
@@ -92,6 +104,7 @@ impl PowerManager {
             words: HashMap::new(),
             starts: 0,
             ans2_reset: None,
+            power_hooks: Vec::new(),
         }
     }
 
@@ -101,6 +114,11 @@ impl PowerManager {
         reset: impl FnMut() -> Result<(), DeviceError> + Send + 'static,
     ) {
         self.ans2_reset = Some(Box::new(reset));
+    }
+
+    /// Wire the domain whose register is at `offset` to its device.
+    pub fn set_power_hook(&mut self, offset: u64, hook: impl FnMut(bool) + Send + 'static) {
+        self.power_hooks.push((offset, Box::new(hook)));
     }
 
     /// The size of the block on the bus.
@@ -131,6 +149,8 @@ impl PowerManager {
             let asserting_ans2_reset = offset == PS_ANS2
                 && value & PS_RESET != 0
                 && self.read_register(offset) & PS_RESET == 0;
+            let was_gated = self.read_register(offset) & PS_TARGET == PS_PWRGATE;
+            let gated = target == PS_PWRGATE;
             self.words
                 .insert(offset, (value & !(PS_ACTUAL | PS_WAS_GATED)) | target << 4);
             if asserting_ans2_reset
@@ -138,6 +158,11 @@ impl PowerManager {
                 && let Err(err) = reset()
             {
                 log::error!("apple/pmgr: ANS2 reset failed: {err}");
+            }
+            if was_gated != gated {
+                for (_, hook) in self.power_hooks.iter_mut().filter(|(at, _)| *at == offset) {
+                    hook(!gated);
+                }
             }
             return;
         }
