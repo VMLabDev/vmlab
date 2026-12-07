@@ -1684,7 +1684,7 @@ fn kernel_collection_images(
     let read = |name: &str,
                 path: &std::path::Path,
                 limit: u64,
-                parse: &dyn Fn(&[u8]) -> Result<Vec<u8>, String>| {
+                parse: fn(&[u8]) -> Result<Vec<u8>, String>| {
         let file = read_boot_file(name, path, limit)?;
         parse(&file).map_err(|e| invalid(format!("{name} {}: {e}", path.display())))
     };
@@ -1695,13 +1695,13 @@ fn kernel_collection_images(
         "trust_cache",
         trust_cache,
         boot_set::MAX_TRUST_CACHE as u64,
-        &boot_set::trust_cache,
+        boot_set::trust_cache,
     )?;
     let sep = read(
         "sep_firmware",
         sep_firmware,
         boot_set::MAX_SEP_FIRMWARE as u64,
-        &boot_set::sep_firmware,
+        boot_set::sep_firmware,
     )?;
     let stage = kernel_collection::stage(
         &kc.image,

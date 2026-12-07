@@ -47,7 +47,7 @@ fn description(dir: &Path, cpu_model: &str) -> MachineDescription {
     .unwrap()
 }
 
-fn load<'a>(stage: &'a Stage, at: u64) -> &'a [u8] {
+fn load(stage: &Stage, at: u64) -> &[u8] {
     &stage
         .loads
         .iter()

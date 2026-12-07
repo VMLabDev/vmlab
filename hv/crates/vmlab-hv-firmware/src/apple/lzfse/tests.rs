@@ -54,7 +54,11 @@ fn text(seed: u64, length: usize) -> Vec<u8> {
     while out.len() < length {
         let value = draws.next().unwrap();
         out.extend_from_slice(WORDS[(value % WORDS.len() as u64) as usize].as_bytes());
-        out.push(if (value >> 32).is_multiple_of(11) { b'\n' } else { b' ' });
+        out.push(if (value >> 32).is_multiple_of(11) {
+            b'\n'
+        } else {
+            b' '
+        });
     }
     out.truncate(length);
     out
