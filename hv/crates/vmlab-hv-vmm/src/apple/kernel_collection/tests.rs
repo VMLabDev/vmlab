@@ -210,7 +210,7 @@ fn the_first_cpu_starts_at_the_entry_with_the_entry_state() {
     let dir = tempfile::tempdir().unwrap();
     let desc = description(dir.path(), "apple-m1");
     let assembled = super::super::assemble(&desc).unwrap();
-    let vcpu = assembled.vcpus[0].lock();
+    let mut vcpu = assembled.vcpus[0].lock();
     let crate::vcpu::VcpuState::Aarch64(state) = vcpu.state().unwrap() else {
         panic!("no aarch64 CPU");
     };
