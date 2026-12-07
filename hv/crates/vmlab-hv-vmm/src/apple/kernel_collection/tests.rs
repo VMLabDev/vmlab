@@ -1,0 +1,224 @@
+//! The layout of a kernel collection's boot (L2d to L2f) on made-up files,
+//! read back from the loads: the tree with its memory map, the boot
+//! arguments, the regions and the entry.
+
+use std::path::Path;
+
+use vmlab_hv_firmware::apple::{adt, boot_set, testing};
+use vmlab_hv_proto::machine::{Boot, MachineDescription};
+
+use super::*;
+
+const LINK: u64 = 0xffff_fe00_0700_4000;
+const RAM: u64 = 8 << 30;
+
+fn program() -> Vec<u8> {
+    [0xd503_201fu32, 0x1400_0000]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect()
+}
+
+fn description(dir: &Path, cpu_model: &str) -> MachineDescription {
+    let collection = testing::kernel_collection(LINK, &program(), 2);
+    let kernel = dir.join("kernelcache");
+    std::fs::write(&kernel, testing::im4p("krnl", &testing::lzfse_raw(&collection), None)).unwrap();
+    std::fs::write(dir.join("trust-cache"), testing::im4p("trst", b"made up", None)).unwrap();
+    std::fs::write(dir.join("sep-firmware"), [0x5e; 100]).unwrap();
+    serde_json::from_value(serde_json::json!({
+        "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
+        "cpu_model": cpu_model, "vcpus": 1, "memory_mib": RAM >> 20,
+        "boot": {
+            "kind": "apple_kernel_collection", "kernelcache": kernel,
+            "trust_cache": dir.join("trust-cache"), "sep_firmware": dir.join("sep-firmware"),
+            "cmdline": "-v",
+        },
+        "disks": [], "nics": [], "ports": [],
+        "serial_log": dir.join("serial.log"),
+    }))
+    .unwrap()
+}
+
+fn load<'a>(stage: &'a Stage, at: u64) -> &'a [u8] {
+    &stage
+        .loads
+        .iter()
+        .find(|(address, _)| *address == at)
+        .unwrap_or_else(|| panic!("no load at {at:#x}"))
+        .1
+}
+
+#[test]
+fn the_parts_follow_each_other_and_the_tree_names_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let file = testing::kernel_collection(LINK, &program(), 2);
+    let kc = boot_set::kernel_collection(&file).unwrap();
+    let trust = vec![0x77; 100];
+    let sep = vec![0x5e; 0x5000];
+    for slide in [0, 3 * BLOCK, (SLIDES - 1) * BLOCK] {
+        let stage = stage(&kc.image, &trust, &sep, &super::super::tree(&desc), RAM, "-v", slide).unwrap();
+        let names: Vec<&str> = stage.memory_map.iter().map(|(name, ..)| *name).collect();
+        assert_eq!(names, [DEVICE_TREE, TRUST_CACHE, KERNEL, SEP_FIRMWARE, BOOT_ARGS]);
+        let (_, tree_at, tree_size) = stage.memory_map[0];
+        let (_, trust_at, trust_size) = stage.memory_map[1];
+        let (_, image_at, image_size) = stage.memory_map[2];
+        let (_, sep_at, sep_size) = stage.memory_map[3];
+        let (_, args_at, args_size) = stage.memory_map[4];
+        assert_eq!(tree_at, REGION);
+        assert_eq!(tree_size % PAGE, 0);
+        assert_eq!(trust_at, tree_at + tree_size);
+        assert_eq!(trust_size, 100);
+        assert_eq!(image_at, (trust_at + 100).next_multiple_of(PAGE));
+        assert_eq!(image_size, 0);
+        assert_eq!(sep_at, image_at + 4 * PAGE);
+        assert_eq!(sep_size, 0x5000);
+        assert_eq!(args_at, sep_at + 0x8000);
+        assert_eq!(args_size, PAGE);
+        assert_eq!(stage.boot_args, args_at);
+        // The entry is the first instruction of the text segment.
+        assert_eq!(stage.entry, image_at + PAGE);
+        assert_eq!(&load(&stage, image_at + PAGE)[..8], program().as_slice());
+        assert_eq!(load(&stage, trust_at), trust.as_slice());
+        assert_eq!(load(&stage, sep_at), sep.as_slice());
+        // The zeros of __DATA are loaded too: the stack of a kernel.
+        assert_eq!(load(&stage, image_at + 2 * PAGE), vec![0; 2 * PAGE as usize].as_slice());
+
+        // The boot arguments.
+        let args = &stage.args;
+        assert_eq!(args.virt_base, KVA_BASE + slide);
+        assert_eq!(args.phys_base, map::RAM);
+        assert_eq!(args.devtree, args.virt_base + (REGION - map::RAM));
+        assert_eq!(u64::from(args.devtree_size), tree_size);
+        assert_eq!(args.top_of_kernel_data, args_at + PAGE);
+        assert_eq!(args.mem_size, framebuffer_base(RAM).unwrap() - map::RAM);
+        assert_eq!(args.mem_size_actual, RAM);
+        assert_eq!(load(&stage, args_at), args.encode().unwrap().as_slice());
+
+        // The tree, read back: its memory map is the layout, each entry
+        // two 64-bit words.
+        let tree = load(&stage, tree_at);
+        assert_eq!(tree.len() as u64, tree_size);
+        let root = adt::decode(tree).unwrap();
+        let map_node = root.at("chosen/memory-map").expect("/chosen/memory-map");
+        for (name, address, size) in &stage.memory_map {
+            let mut value = address.to_le_bytes().to_vec();
+            value.extend(size.to_le_bytes());
+            assert_eq!(map_node.property(name), Some(value.as_slice()), "{name}");
+        }
+        // The m1n1 path's fixed SEP region is not there.
+        assert_eq!(map_node.properties.len(), 6);
+    }
+}
+
+#[test]
+fn a_slide_off_its_steps_and_a_set_past_ram_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let file = testing::kernel_collection(LINK, &program(), 2);
+    let kc = boot_set::kernel_collection(&file).unwrap();
+    let tree = super::super::tree(&desc);
+    for slide in [PAGE, BLOCK + 1, SLIDES * BLOCK] {
+        let error = stage(&kc.image, &[], &[], &tree, RAM, "", slide).unwrap_err();
+        assert!(error.contains("not a multiple"), "{error}");
+    }
+    let huge = vec![0; 64 << 20];
+    let error = stage(&kc.image, &huge, &[], &tree, 64 << 20, "", 0).unwrap_err();
+    assert!(error.contains("past the framebuffer"), "{error}");
+    let long = "x".repeat(boot_args::CMDLINE_LEN);
+    assert!(stage(&kc.image, &[], &[], &tree, RAM, &long, 0).is_err());
+}
+
+#[test]
+fn the_random_slide_is_one_of_its_steps() {
+    for _ in 0..64 {
+        let slide = random_slide();
+        assert_eq!(slide % BLOCK, 0);
+        assert!(slide < SLIDES * BLOCK);
+    }
+}
+
+#[test]
+fn the_entry_state_turns_sprr_and_gxf_on() {
+    let mut state = State::default();
+    entry_state(&mut state);
+    assert!(state.gxf.sprr_on());
+    assert_eq!(state.gxf.gxf_config, gxf::GXF_EN);
+}
+
+#[test]
+fn a_description_of_the_boot_set_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = description(dir.path(), "apple-m1");
+    super::super::validate(&good).unwrap();
+    crate::builder::validate(&good).unwrap();
+    let images = super::super::kernel_collection_images(
+        &good,
+        &dir.path().join("kernelcache"),
+        &dir.path().join("trust-cache"),
+        &dir.path().join("sep-firmware"),
+        "-v",
+        2 * BLOCK,
+    )
+    .unwrap();
+    assert!(images.entry_state.is_some());
+    assert_eq!(images.x0 % PAGE, 0);
+
+    let refused = |desc: MachineDescription, words: &str| {
+        let error = super::super::validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    };
+    refused(description(dir.path(), "vmlab-v8.0"), "cpu_model apple-m1");
+    let mut missing = good.clone();
+    if let Boot::AppleKernelCollection { sep_firmware, .. } = &mut missing.boot {
+        *sep_firmware = dir.path().join("absent");
+    }
+    refused(missing, "sep_firmware");
+    let mut long = good.clone();
+    if let Boot::AppleKernelCollection { cmdline, .. } = &mut long.boot {
+        *cmdline = "x".repeat(boot_args::CMDLINE_LEN);
+    }
+    refused(long, "at most 607 bytes");
+    // Another machine refuses the boot.
+    let mut virt = good.clone();
+    virt.machine = vmlab_hv_proto::machine::Machine::Virt;
+    let error = crate::builder::validate(&virt).unwrap_err().to_string();
+    assert!(error.contains("apple_kernel_collection"), "{error}");
+
+    // A kernel file that is not a kernel collection is refused by name.
+    std::fs::write(dir.path().join("kernelcache"), testing::im4p("krnl", b"not a Mach-O", None)).unwrap();
+    let error = super::super::kernel_collection_images(
+        &good,
+        &dir.path().join("kernelcache"),
+        &dir.path().join("trust-cache"),
+        &dir.path().join("sep-firmware"),
+        "-v",
+        0,
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(error.contains("kernelcache"), "{error}");
+}
+
+/// The machine runs the test of the entry state in process: the first CPU
+/// starts at EL2 at the entry of the collection, with `x0` at the boot
+/// arguments, and SPRR and GXF on.
+#[test]
+fn the_first_cpu_starts_at_the_entry_with_the_entry_state() {
+    use crate::vcpu::VcpuBackend;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let assembled = super::super::assemble(&desc).unwrap();
+    let vcpu = assembled.vcpus[0].lock();
+    let crate::vcpu::VcpuState::Aarch64(state) = vcpu.state().unwrap() else {
+        panic!("no aarch64 CPU");
+    };
+    assert_eq!(state.context.el, 2);
+    // The interrupts masked (LE1).
+    assert_eq!(state.cpsr() >> 6 & 0xf, 0xf);
+    assert!(state.gxf.sprr_on());
+    assert_eq!(state.gxf.gxf_config, gxf::GXF_EN);
+    assert_eq!(state.x(0) % PAGE, 0);
+    assert_eq!(state.pc() % PAGE, 0);
+}
