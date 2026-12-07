@@ -161,6 +161,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use vmlab_hv_devices::apple::agx::vulkan::{Node, VulkanRenderer};
 use vmlab_hv_devices::apple::agx::{self, Firmware, Sgx};
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::ans::{self, Ans, AnsAsc, AnsNvme};
@@ -3045,7 +3046,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             .ok_or_else(|| invalid("RAM has no room for the GPU's regions"))?;
         place(map::SGX, agx::SGX_SIZE, Arc::new(Mutex::new(Sgx::new())))?;
         let id = format!("apple/agx@{:x}", map::GPU_ASC);
-        let firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions);
+        // The host renderer of GZ5 on the render node of the host pick
+        // (GF18); its device opens at the first fragment job.
+        let node = desc
+            .display
+            .as_ref()
+            .and_then(|display| display.render_node.clone())
+            .ok_or_else(|| invalid("the agx GPU has no render_node"))?;
+        let renderer = VulkanRenderer::new(ram.device_mem.clone(), Node::Render(node));
+        let firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions)
+            .with_renderer(Box::new(renderer));
         let mut gpu = Asc::agx(id, firmware, Firmware::dma(ram.device_mem.clone(), regions));
         gpu.mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::GPU_MBOX_IRQ + n)

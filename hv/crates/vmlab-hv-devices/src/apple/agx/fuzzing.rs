@@ -147,7 +147,13 @@ impl Scene {
     /// RAM with the kernel's half, the init data, the user context and the
     /// render job, none of it kicked yet.
     pub fn new() -> Self {
-        let scene = Self::empty();
+        Self::with_memory(Self::empty().memory)
+    }
+
+    /// The same, in `memory`, which holds [`RAM_BYTES`] at [`RAM`]: a
+    /// memfd for the tests of the import (GZ5).
+    pub fn with_memory(memory: GuestMemory) -> Self {
+        let scene = Self { memory };
         scene.map_kernel();
         scene.write_init_data(initdata::VER_INFO);
         scene.map_user();

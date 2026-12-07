@@ -30,6 +30,12 @@
 //! user contexts of the UAT (`uat::UserVm`) and the flush requests of the
 //! firmware control channel. The renderer draws nothing (`NullRenderer`).
 //!
+//! Card GZ5 adds the host renderer (`agx/vulkan.rs`): a Vulkan device on
+//! the render node of the description, guest RAM imported as buffer memory,
+//! the address table from the UAT, the render pass of a fragment job with
+//! the attachments its end-of-tile program stores (`agx/target.rs`), and
+//! their write-back to guest RAM in their guest layouts (GD3, GD4, GD6).
+//!
 //! What the firmware model does with what the driver sends, by GD8: a
 //! message it does not handle yet is one log line and no answer. The
 //! device control messages are consumed, so the driver that waits for its
@@ -490,5 +496,7 @@ impl Firmware {
     }
 }
 
+#[cfg(test)]
+mod render_tests;
 #[cfg(test)]
 mod tests;
