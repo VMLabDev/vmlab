@@ -1026,6 +1026,15 @@ in the `0xd3` format (1024x768 preferred, 1280x720, 1920x1080). The fork's
 Linux prints "DCP booted" and `is_main_display: 0`, and `HDMI-A-1` is
 connected with the three modes. The DCP declines swaps until Z26.
 
+Z28 is built (card #1720): its proof is in `Z28-REPORT.md`. The DCP
+serves AFK on `0x20` and `0x28` (I7): the buffer of `GETBUF`, the two
+rings, the queue entries and the EPIC headers, the system service, and the
+DP-AV service matched by its `EPICName`, whose call of group 1 and command
+7 hands the AP an EDID of ours: one base block with a detailed timing for
+each of Z25's modes, the preferred first, and Z25's image size. Neither
+endpoint times out in the fork's Linux, and the connector's `edid` in sysfs
+is the model's.
+
 The GPU is designed in `GS1-GPU.md` (card #1683): the firmware interface of
 G13 at 13.5, the command stream, the shader translator and the frame path,
 as the cards GZ1 to GZ12. GZ2 waits for Z8 and Z23.

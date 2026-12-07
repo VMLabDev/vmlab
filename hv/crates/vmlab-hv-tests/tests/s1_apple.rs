@@ -3821,7 +3821,12 @@ fn the_dcp_serves_afk_and_the_edid_of_ours_reads_back_from_sysfs() {
         .lines()
         .find_map(|l| l.trim().strip_prefix("EDID="))
         .unwrap_or_default();
-    assert_eq!(got, ours, "the EDID in sysfs\n{drm}");
+    assert_eq!(
+        got,
+        ours,
+        "the EDID in sysfs\n{drm}\n{}",
+        machine.diagnostics()
+    );
     assert!(!drm.contains("copy_edid failed"), "{drm}");
     let mut modes: Vec<&str> = drm
         .lines()
