@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# The harness of GD5 for asahi GZ6 (hv/docs/plans/phase-asahi/GS1-GPU.md):
+# build Mesa's AGX compiler on the host from the pin of GW2 and compile the
+# background and end-of-tile programs of every render target format that
+# Mesa's GL driver makes. The result is the corpus that the translator's
+# harness test reads (hv/crates/vmlab-hv-agx/tests/bg_eot.rs), one line for
+# each distinct program with the keys that make it (agx-oracle/group.py).
+#
+#   hv/scripts/agx-oracle.sh <work-dir> [<corpus-out>]
+#
+# Everything runs in an archlinux container (docker): the packages Mesa's
+# build needs, the clone of Mesa at the pin, the build of its static
+# libraries and its asahi drm-shim, and corpus.c linked against them. The
+# drm-shim answers every device call, and the container is given no device
+# of the host, so no GPU is opened. Nothing of Mesa enters the repo but the
+# corpus, which is the output of Mesa's compiler as a running program.
+set -eu
+
+MESA_TAG=mesa-26.3.1
+MESA_COMMIT=fec8830e
+IMAGE=${AGX_ORACLE_IMAGE:-archlinux:latest}
+
+work=${1:-}
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+out=${2:-$repo/hv/crates/vmlab-hv-agx/tests/corpus/bg_eot.jsonl}
+
+if [ -z "$work" ] || [ "$work" = "/" ]; then
+	echo "usage: $0 <work-dir> [<corpus-out>]" >&2
+	exit 2
+fi
+mkdir -p "$work"
+work=$(cd "$work" && pwd)
+cp "$here/agx-oracle/corpus.c" "$work/corpus.c"
+
+docker run --rm --network host \
+	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
+	-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+	-v "$work:/w" "$IMAGE" bash -euc '
+trap "chown -R \"\$HOST_UID:\$HOST_GID\" /w" EXIT
+pacman -Syu --noconfirm --needed >/w/pacman.log 2>&1 \
+	base-devel git meson ninja python-mako python-yaml python-packaging \
+	python-ply llvm clang libclc spirv-llvm-translator spirv-tools \
+	spirv-headers libdrm glslang zstd expat
+if [ ! -d /w/mesa ]; then
+	git clone -q --depth 1 --branch "$MESA_TAG" \
+		https://gitlab.freedesktop.org/mesa/mesa.git /w/mesa
+fi
+case "$(git -c safe.directory=/w/mesa -C /w/mesa rev-parse HEAD)" in
+"$MESA_COMMIT"*) ;;
+*) echo "mesa is not at $MESA_COMMIT" >&2; exit 1 ;;
+esac
+if [ ! -f /w/build/build.ninja ]; then
+	rm -rf /w/build
+	meson setup /w/build /w/mesa --buildtype=debugoptimized \
+		-Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+		-Dopengl=false -Dgles1=disabled -Dgles2=disabled \
+		-Dgallium-drivers=asahi -Dvulkan-drivers= -Dtools=drm-shim \
+		-Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
+		-Dxmlconfig=disabled -Dzstd=disabled -Dllvm=enabled \
+		-Dmesa-clc=enabled >/w/meson.log 2>&1
+fi
+# Every static library of this configuration: libasahi_lib links with
+# its siblings (decode, layout, vdrm, poly) only when an executable does.
+targets=$(ninja -C /w/build -t targets all | sed -n "s/^\(src\/[^:]*\.a\):.*/\1/p" |
+	grep -v -e drm-shim -e gallium)
+ninja -C /w/build $targets src/asahi/drm-shim/libasahi_noop_drm_shim.so \
+	>/w/ninja.log 2>&1
+libs=$(find /w/build/src -name "*.a" -not -path "*drm-shim*" -not -path "*gallium*" | sort)
+# corpus.c is compiled with the flags Mesa compiles agx_bg_eot.c with, so
+# it sees the same configuration of Mesa headers.
+flags=$(python3 - <<"PY"
+import json, shlex
+for e in json.load(open("/w/build/compile_commands.json")):
+    if e["file"].endswith("asahi/lib/agx_bg_eot.c"):
+        args, out, skip = shlex.split(e["command"])[1:], [], False
+        for x in args:
+            if skip:
+                skip = False
+            elif x in ("-o", "-c", "-MF", "-MQ"):
+                skip = True
+            elif not (x.endswith(".c") or x == "-MD"):
+                out.append(x)
+        print(" ".join(shlex.quote(x) for x in out))
+        break
+PY
+)
+cd /w/build
+eval "cc $flags -I../mesa/src/asahi/libagx -c -o /w/corpus.o /w/corpus.c"
+cc -o /w/corpus /w/corpus.o -Wl,--start-group $libs -Wl,--end-group \
+	$(pkg-config --libs libdrm) -lstdc++ -lm -lpthread -lexpat -lz -ldl
+LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
+	/w/corpus >/w/bg_eot.jsonl 2>/w/corpus.log
+'
+cat "$work/corpus.log"
+if [ -z "$out" ] || [ "$out" = "/" ]; then
+	echo "refusing an empty corpus path" >&2
+	exit 2
+fi
+mkdir -p "$(dirname "$out")"
+python3 "$here/agx-oracle/group.py" "$work/bg_eot.jsonl" "$out"
+echo "corpus: $out"

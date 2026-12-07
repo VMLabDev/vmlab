@@ -1,0 +1,618 @@
+//! An executor of the SPIR-V that [`crate::translate`] emits, for one
+//! invocation, so that the harness of GD5 can check what a translated
+//! program computes on hosts with no Vulkan driver (the CI of helios has
+//! none that a test may take, GQ2). It reads the module's words, not the
+//! translator's structures: it takes the instructions of
+//! [`crate::spirv::op`] in a function with one block, and refuses others.
+//!
+//! The comparison on a real Vulkan is the seam of GZ6 and needs GZ5's
+//! renderer.
+
+use std::collections::HashMap;
+
+use crate::spirv::{num, op};
+
+/// A value of the executor.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Val {
+    Undef,
+    Bool(bool),
+    Int { bits: u64, width: u32 },
+    Float(f32),
+    Composite(Vec<Val>),
+    Ptr { var: u32, path: Vec<usize> },
+    /// An image, by its binding.
+    Image(u32),
+}
+
+impl Val {
+    fn int(&self) -> Result<(u64, u32), ExecError> {
+        match self {
+            Val::Int { bits, width } => Ok((*bits, *width)),
+            Val::Undef => Ok((0, 32)),
+            v => Err(ExecError(format!("{v:?} is not an integer"))),
+        }
+    }
+
+    /// The 32 bits of a scalar.
+    pub fn bits32(&self) -> u32 {
+        match self {
+            Val::Int { bits, .. } => *bits as u32,
+            Val::Float(f) => f.to_bits(),
+            Val::Bool(b) => u32::from(*b),
+            _ => 0,
+        }
+    }
+
+    fn parts(&self) -> Result<&Vec<Val>, ExecError> {
+        match self {
+            Val::Composite(v) => Ok(v),
+            v => Err(ExecError(format!("{v:?} is not a composite"))),
+        }
+    }
+}
+
+/// A failure to execute: an instruction or form the executor does not take.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("spirv execution: {0}")]
+pub struct ExecError(pub String);
+
+/// What an invocation sees.
+pub struct Env<'a> {
+    pub frag_coord: [f32; 4],
+    pub sample_id: i32,
+    pub invocation: [u32; 3],
+    /// The words of the uniform buffer.
+    pub uniforms: &'a [u32],
+    /// A texel fetch: binding, x, y, sample (or level), the four
+    /// components as bits.
+    pub fetch: &'a dyn Fn(u32, u32, u32, u32) -> [u32; 4],
+    /// A read of a storage image: binding, x, y, sample.
+    pub read: &'a dyn Fn(u32, u32, u32, u32) -> [u32; 4],
+}
+
+/// What an invocation did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Effects {
+    /// The colour outputs by location, as bits.
+    pub outputs: HashMap<u32, [u32; 4]>,
+    /// The writes of storage images: binding, x, y, sample, components.
+    pub writes: Vec<(u32, u32, u32, u32, [u32; 4])>,
+}
+
+#[derive(Clone, Debug)]
+enum Ty {
+    Void,
+    Bool,
+    Int(u32),
+    Float,
+    Vector(u32, u32),
+    Array(u32, u32),
+    Struct(Vec<u32>),
+    Image,
+    Pointer(u32),
+    Other,
+}
+
+struct Ins<'w> {
+    opcode: u16,
+    w: &'w [u32],
+}
+
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = u32::from(h >> 15) << 31;
+    let exp = u32::from((h >> 10) & 0x1f);
+    let man = u32::from(h & 0x3ff);
+    let bits = match (exp, man) {
+        (0, 0) => sign,
+        (0, m) => {
+            // A subnormal half: normalise.
+            let shift = m.leading_zeros() - 21;
+            let m = (m << shift) & 0x3ff;
+            sign | ((113 - shift) << 23) | (m << 13)
+        }
+        (31, 0) => sign | 0x7f80_0000,
+        (31, m) => sign | 0x7fc0_0000 | (m << 13),
+        (e, m) => sign | ((e + 112) << 23) | (m << 13),
+    };
+    f32::from_bits(bits)
+}
+
+fn f32_to_f16(f: f32) -> u16 {
+    let b = f.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32;
+    let man = b & 0x7f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if man != 0 { 0x200 } else { 0 };
+    }
+    let e = exp - 127 + 15;
+    if e >= 31 {
+        return sign | 0x7c00;
+    }
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        let m = man | 0x80_0000;
+        let shift = (14 - e) as u32;
+        let half = m >> shift;
+        let rest = m & ((1 << shift) - 1);
+        let mid = 1 << (shift - 1);
+        let round = rest > mid || (rest == mid && half & 1 == 1);
+        return sign | (half + u32::from(round)) as u16;
+    }
+    let half = ((e as u32) << 10) | (man >> 13);
+    let rest = man & 0x1fff;
+    let round = rest > 0x1000 || (rest == 0x1000 && half & 1 == 1);
+    sign | (half + u32::from(round)) as u16
+}
+
+fn sext(bits: u64, width: u32) -> i64 {
+    let shift = 64 - width;
+    ((bits << shift) as i64) >> shift
+}
+
+fn mask(width: u32) -> u64 {
+    if width >= 64 {
+        u64::MAX
+    } else {
+        (1 << width) - 1
+    }
+}
+
+/// Run the entry point of `words` once in `env`.
+pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
+    if words.len() < 5 || words[0] != 0x0723_0203 {
+        return Err(ExecError("not a SPIR-V module".into()));
+    }
+    let mut insts = Vec::new();
+    let mut i = 5;
+    while i < words.len() {
+        let count = (words[i] >> 16) as usize;
+        if count == 0 || i + count > words.len() {
+            return Err(ExecError(format!("bad instruction at word {i}")));
+        }
+        insts.push(Ins {
+            opcode: words[i] as u16,
+            w: &words[i + 1..i + count],
+        });
+        i += count;
+    }
+
+    let mut types: HashMap<u32, Ty> = HashMap::new();
+    let mut values: HashMap<u32, Val> = HashMap::new();
+    let mut vars: HashMap<u32, (u32, u32)> = HashMap::new();
+    let mut decorations: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
+    let mut body = Vec::new();
+    let mut in_function = false;
+    for ins in &insts {
+        let w = ins.w;
+        match ins.opcode {
+            op::TYPE_VOID => {
+                types.insert(w[0], Ty::Void);
+            }
+            op::TYPE_BOOL => {
+                types.insert(w[0], Ty::Bool);
+            }
+            op::TYPE_INT => {
+                types.insert(w[0], Ty::Int(w[1]));
+            }
+            op::TYPE_FLOAT => {
+                types.insert(w[0], Ty::Float);
+            }
+            op::TYPE_VECTOR => {
+                types.insert(w[0], Ty::Vector(w[1], w[2]));
+            }
+            op::TYPE_ARRAY => {
+                let len = values.get(&w[2]).map(Val::bits32).unwrap_or(0);
+                types.insert(w[0], Ty::Array(w[1], len));
+            }
+            op::TYPE_STRUCT => {
+                types.insert(w[0], Ty::Struct(w[1..].to_vec()));
+            }
+            op::TYPE_IMAGE => {
+                types.insert(w[0], Ty::Image);
+            }
+            op::TYPE_POINTER => {
+                types.insert(w[0], Ty::Pointer(w[2]));
+            }
+            op::TYPE_FUNCTION => {
+                types.insert(w[0], Ty::Other);
+            }
+            op::CONSTANT => {
+                let v = match types.get(&w[0]) {
+                    Some(Ty::Int(width)) => Val::Int {
+                        bits: u64::from(w[2]) & mask(*width),
+                        width: *width,
+                    },
+                    Some(Ty::Float) => Val::Float(f32::from_bits(w[2])),
+                    _ => return Err(ExecError("constant of an unknown type".into())),
+                };
+                values.insert(w[1], v);
+            }
+            op::CONSTANT_TRUE => {
+                values.insert(w[1], Val::Bool(true));
+            }
+            op::CONSTANT_FALSE => {
+                values.insert(w[1], Val::Bool(false));
+            }
+            op::VARIABLE => {
+                let pointee = match types.get(&w[0]) {
+                    Some(Ty::Pointer(p)) => *p,
+                    _ => return Err(ExecError("variable without a pointer type".into())),
+                };
+                vars.insert(w[1], (w[2], pointee));
+            }
+            op::DECORATE => {
+                decorations
+                    .entry(w[0])
+                    .or_default()
+                    .push((w[1], w.get(2).copied().unwrap_or(0)));
+            }
+            op::FUNCTION => in_function = true,
+            op::FUNCTION_END => in_function = false,
+            op::LABEL => {}
+            _ if in_function => body.push(ins),
+            _ => {}
+        }
+    }
+
+    let decoration = |id: u32, d: u32| -> Option<u32> {
+        decorations
+            .get(&id)
+            .and_then(|v| v.iter().find(|(k, _)| *k == d).map(|(_, x)| *x))
+    };
+
+    fn zero(types: &HashMap<u32, Ty>, t: u32) -> Val {
+        match types.get(&t) {
+            Some(Ty::Int(w)) => Val::Int { bits: 0, width: *w },
+            Some(Ty::Float) => Val::Float(0.0),
+            Some(Ty::Bool) => Val::Bool(false),
+            Some(Ty::Vector(e, n)) | Some(Ty::Array(e, n)) => {
+                Val::Composite((0..*n).map(|_| zero(types, *e)).collect())
+            }
+            Some(Ty::Struct(m)) => Val::Composite(m.iter().map(|e| zero(types, *e)).collect()),
+            _ => Val::Undef,
+        }
+    }
+
+    let mut memory: HashMap<u32, Val> = HashMap::new();
+    let mut outputs: Vec<(u32, u32)> = Vec::new();
+    for (&id, &(sc, pointee)) in &vars {
+        let v = match sc {
+            num::SC_INPUT => match decoration(id, num::DEC_BUILTIN) {
+                Some(num::BUILTIN_FRAG_COORD) => {
+                    Val::Composite(env.frag_coord.iter().map(|f| Val::Float(*f)).collect())
+                }
+                Some(num::BUILTIN_SAMPLE_ID) => Val::Int {
+                    bits: env.sample_id as u32 as u64,
+                    width: 32,
+                },
+                Some(num::BUILTIN_GLOBAL_INVOCATION_ID) => Val::Composite(
+                    env.invocation
+                        .iter()
+                        .map(|x| Val::Int {
+                            bits: u64::from(*x),
+                            width: 32,
+                        })
+                        .collect(),
+                ),
+                _ => return Err(ExecError(format!("input {id} is not a known built-in"))),
+            },
+            num::SC_UNIFORM => {
+                let mut v = zero(&types, pointee);
+                if let Val::Composite(members) = &mut v
+                    && let Some(Val::Composite(array)) = members.first_mut()
+                {
+                    for (k, slot) in array.iter_mut().enumerate() {
+                        *slot = Val::Int {
+                            bits: u64::from(env.uniforms.get(k).copied().unwrap_or(0)),
+                            width: 32,
+                        };
+                    }
+                }
+                v
+            }
+            num::SC_UNIFORM_CONSTANT => {
+                Val::Image(decoration(id, num::DEC_BINDING).unwrap_or(u32::MAX))
+            }
+            num::SC_OUTPUT => {
+                outputs.push((id, decoration(id, num::DEC_LOCATION).unwrap_or(0)));
+                zero(&types, pointee)
+            }
+            _ => zero(&types, pointee),
+        };
+        memory.insert(id, v);
+    }
+
+    let mut effects = Effects::default();
+    let get = |values: &HashMap<u32, Val>, id: u32| -> Result<Val, ExecError> {
+        values
+            .get(&id)
+            .cloned()
+            .or_else(|| vars.contains_key(&id).then(|| Val::Ptr { var: id, path: vec![] }))
+            .ok_or_else(|| ExecError(format!("id {id} has no value")))
+    };
+    let result_width = |t: u32| -> u32 {
+        match types.get(&t) {
+            Some(Ty::Int(w)) => *w,
+            _ => 32,
+        }
+    };
+
+    for ins in body {
+        let w = ins.w;
+        let v = match ins.opcode {
+            op::RETURN => break,
+            op::LOAD => {
+                let Val::Ptr { var, path } = get(&values, w[2])? else {
+                    return Err(ExecError("load of a non-pointer".into()));
+                };
+                let mut v = memory.get(&var).cloned().unwrap_or(Val::Undef);
+                for p in path {
+                    v = v.parts()?.get(p).cloned().unwrap_or(Val::Undef);
+                }
+                v
+            }
+            op::STORE => {
+                let Val::Ptr { var, path } = get(&values, w[0])? else {
+                    return Err(ExecError("store to a non-pointer".into()));
+                };
+                let value = get(&values, w[1])?;
+                let mut slot = memory
+                    .get_mut(&var)
+                    .ok_or_else(|| ExecError("store target".into()))?;
+                for p in path {
+                    slot = match slot {
+                        Val::Composite(v) => v
+                            .get_mut(p)
+                            .ok_or_else(|| ExecError("store index out of range".into()))?,
+                        _ => return Err(ExecError("store into a scalar".into())),
+                    };
+                }
+                *slot = value;
+                continue;
+            }
+            op::ACCESS_CHAIN => {
+                let Val::Ptr { var, mut path } = get(&values, w[2])? else {
+                    return Err(ExecError("access chain of a non-pointer".into()));
+                };
+                for idx in &w[3..] {
+                    path.push(get(&values, *idx)?.bits32() as usize);
+                }
+                Val::Ptr { var, path }
+            }
+            op::COMPOSITE_CONSTRUCT => Val::Composite(
+                w[2..]
+                    .iter()
+                    .map(|id| get(&values, *id))
+                    .collect::<Result<_, _>>()?,
+            ),
+            op::COMPOSITE_EXTRACT => {
+                let mut v = get(&values, w[2])?;
+                for idx in &w[3..] {
+                    v = v.parts()?.get(*idx as usize).cloned().unwrap_or(Val::Undef);
+                }
+                v
+            }
+            op::COMPOSITE_INSERT => {
+                let object = get(&values, w[2])?;
+                let mut c = get(&values, w[3])?;
+                if let Val::Composite(parts) = &mut c
+                    && let Some(slot) = parts.get_mut(w[4] as usize)
+                {
+                    *slot = object;
+                }
+                c
+            }
+            op::U_CONVERT => {
+                let (bits, _) = get(&values, w[2])?.int()?;
+                let width = result_width(w[0]);
+                Val::Int {
+                    bits: bits & mask(width),
+                    width,
+                }
+            }
+            op::S_CONVERT => {
+                let (bits, from) = get(&values, w[2])?.int()?;
+                let width = result_width(w[0]);
+                Val::Int {
+                    bits: sext(bits, from) as u64 & mask(width),
+                    width,
+                }
+            }
+            op::BITCAST => {
+                let bits = get(&values, w[2])?.bits32();
+                match types.get(&w[0]) {
+                    Some(Ty::Float) => Val::Float(f32::from_bits(bits)),
+                    _ => Val::Int {
+                        bits: u64::from(bits),
+                        width: 32,
+                    },
+                }
+            }
+            op::CONVERT_F_TO_U => match get(&values, w[2])? {
+                Val::Float(f) => Val::Int {
+                    bits: u64::from(f as u32),
+                    width: 32,
+                },
+                v => return Err(ExecError(format!("convert of {v:?}"))),
+            },
+            op::SHIFT_LEFT_LOGICAL
+            | op::SHIFT_RIGHT_LOGICAL
+            | op::BITWISE_OR
+            | op::BITWISE_AND => {
+                let (a, width) = get(&values, w[2])?.int()?;
+                let (b, _) = get(&values, w[3])?.int()?;
+                let r = match ins.opcode {
+                    op::SHIFT_LEFT_LOGICAL => a.checked_shl(b as u32).unwrap_or(0),
+                    op::SHIFT_RIGHT_LOGICAL => a.checked_shr(b as u32).unwrap_or(0),
+                    op::BITWISE_OR => a | b,
+                    _ => a & b,
+                };
+                Val::Int {
+                    bits: r & mask(width),
+                    width,
+                }
+            }
+            op::NOT => {
+                let (a, width) = get(&values, w[2])?.int()?;
+                Val::Int {
+                    bits: !a & mask(width),
+                    width,
+                }
+            }
+            op::I_EQUAL
+            | op::I_NOT_EQUAL
+            | op::U_GREATER_THAN
+            | op::S_GREATER_THAN
+            | op::U_GREATER_THAN_EQUAL
+            | op::S_GREATER_THAN_EQUAL
+            | op::U_LESS_THAN
+            | op::S_LESS_THAN
+            | op::U_LESS_THAN_EQUAL
+            | op::S_LESS_THAN_EQUAL => {
+                let (a, width) = get(&values, w[2])?.int()?;
+                let (b, _) = get(&values, w[3])?.int()?;
+                let (sa, sb) = (sext(a, width), sext(b, width));
+                Val::Bool(match ins.opcode {
+                    op::I_EQUAL => a == b,
+                    op::I_NOT_EQUAL => a != b,
+                    op::U_GREATER_THAN => a > b,
+                    op::S_GREATER_THAN => sa > sb,
+                    op::U_GREATER_THAN_EQUAL => a >= b,
+                    op::S_GREATER_THAN_EQUAL => sa >= sb,
+                    op::U_LESS_THAN => a < b,
+                    op::S_LESS_THAN => sa < sb,
+                    op::U_LESS_THAN_EQUAL => a <= b,
+                    _ => sa <= sb,
+                })
+            }
+            op::SELECT => {
+                let c = get(&values, w[2])?;
+                let (x, y) = (get(&values, w[3])?, get(&values, w[4])?);
+                match c {
+                    Val::Bool(b) => {
+                        if b {
+                            x
+                        } else {
+                            y
+                        }
+                    }
+                    Val::Composite(cs) => {
+                        let (xs, ys) = (x.parts()?.clone(), y.parts()?.clone());
+                        Val::Composite(
+                            cs.iter()
+                                .zip(xs.into_iter().zip(ys))
+                                .map(|(c, (x, y))| if *c == Val::Bool(true) { x } else { y })
+                                .collect(),
+                        )
+                    }
+                    v => return Err(ExecError(format!("select on {v:?}"))),
+                }
+            }
+            op::EXT_INST => match w[3] {
+                num::GLSL_UNPACK_HALF_2X16 => {
+                    let bits = get(&values, w[4])?.bits32();
+                    Val::Composite(vec![
+                        Val::Float(f16_to_f32(bits as u16)),
+                        Val::Float(f16_to_f32((bits >> 16) as u16)),
+                    ])
+                }
+                num::GLSL_PACK_HALF_2X16 => {
+                    let v = get(&values, w[4])?;
+                    let p = v.parts()?;
+                    let lo = f32_to_f16(f32::from_bits(p[0].bits32()));
+                    let hi = f32_to_f16(f32::from_bits(p[1].bits32()));
+                    Val::Int {
+                        bits: u64::from(lo) | u64::from(hi) << 16,
+                        width: 32,
+                    }
+                }
+                n => return Err(ExecError(format!("GLSL.std.450 instruction {n}"))),
+            },
+            op::IMAGE_FETCH | op::IMAGE_READ => {
+                let Val::Image(binding) = get(&values, w[2])? else {
+                    return Err(ExecError("fetch from a non-image".into()));
+                };
+                let coord = get(&values, w[3])?;
+                let c = coord.parts()?;
+                let (x, y) = (c[0].bits32(), c[1].bits32());
+                let extra = match w.get(5) {
+                    Some(id) => get(&values, *id)?.bits32(),
+                    None => 0,
+                };
+                let texel = if ins.opcode == op::IMAGE_FETCH {
+                    (env.fetch)(binding, x, y, extra)
+                } else {
+                    (env.read)(binding, x, y, extra)
+                };
+                let elem = match types.get(&w[0]) {
+                    Some(Ty::Vector(e, _)) => types.get(e).cloned().unwrap_or(Ty::Other),
+                    _ => Ty::Other,
+                };
+                Val::Composite(
+                    texel
+                        .iter()
+                        .map(|b| match elem {
+                            Ty::Float => Val::Float(f32::from_bits(*b)),
+                            _ => Val::Int {
+                                bits: u64::from(*b),
+                                width: 32,
+                            },
+                        })
+                        .collect(),
+                )
+            }
+            op::IMAGE_WRITE => {
+                let Val::Image(binding) = get(&values, w[0])? else {
+                    return Err(ExecError("write to a non-image".into()));
+                };
+                let coord = get(&values, w[1])?;
+                let c = coord.parts()?;
+                let texel = get(&values, w[2])?;
+                let t = texel.parts()?;
+                let sample = match w.get(4) {
+                    Some(id) => get(&values, *id)?.bits32(),
+                    None => 0,
+                };
+                effects.writes.push((
+                    binding,
+                    c[0].bits32(),
+                    c[1].bits32(),
+                    sample,
+                    [t[0].bits32(), t[1].bits32(), t[2].bits32(), t[3].bits32()],
+                ));
+                continue;
+            }
+            n => return Err(ExecError(format!("opcode {n} is not taken"))),
+        };
+        values.insert(w[1], v);
+    }
+
+    for (id, location) in outputs {
+        let v = memory.get(&id).cloned().unwrap_or(Val::Undef);
+        let p = v.parts()?;
+        effects.outputs.insert(
+            location,
+            [p[0].bits32(), p[1].bits32(), p[2].bits32(), p[3].bits32()],
+        );
+    }
+    Ok(effects)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halves_convert_both_ways() {
+        for f in [0.0f32, 1.0, -2.5, 0.333_251_95, 65504.0, 6.1035156e-5, 5.96e-8] {
+            let h = f32_to_f16(f);
+            assert_eq!(f32_to_f16(f16_to_f32(h)), h, "{f}");
+        }
+        assert_eq!(f32_to_f16(1.0), 0x3c00);
+        assert_eq!(f16_to_f32(0xc100), -2.5);
+    }
+}

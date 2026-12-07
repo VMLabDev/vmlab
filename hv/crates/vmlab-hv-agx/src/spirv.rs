@@ -1,0 +1,407 @@
+//! A small SPIR-V 1.0 module builder: the words of the instructions that the
+//! translator emits, written from the SPIR-V specification (GW5). Types and
+//! constants are made once and shared.
+
+use std::collections::HashMap;
+
+/// A result id.
+pub type Id = u32;
+
+/// The opcodes the translator emits (SPIR-V specification, section 3.49).
+#[allow(missing_docs)]
+pub mod op {
+    pub const EXTENSION: u16 = 10;
+    pub const EXT_INST_IMPORT: u16 = 11;
+    pub const EXT_INST: u16 = 12;
+    pub const MEMORY_MODEL: u16 = 14;
+    pub const ENTRY_POINT: u16 = 15;
+    pub const EXECUTION_MODE: u16 = 16;
+    pub const CAPABILITY: u16 = 17;
+    pub const TYPE_VOID: u16 = 19;
+    pub const TYPE_BOOL: u16 = 20;
+    pub const TYPE_INT: u16 = 21;
+    pub const TYPE_FLOAT: u16 = 22;
+    pub const TYPE_VECTOR: u16 = 23;
+    pub const TYPE_IMAGE: u16 = 25;
+    pub const TYPE_ARRAY: u16 = 28;
+    pub const TYPE_STRUCT: u16 = 30;
+    pub const TYPE_POINTER: u16 = 32;
+    pub const TYPE_FUNCTION: u16 = 33;
+    pub const CONSTANT_TRUE: u16 = 41;
+    pub const CONSTANT_FALSE: u16 = 42;
+    pub const CONSTANT: u16 = 43;
+    pub const FUNCTION: u16 = 54;
+    pub const FUNCTION_END: u16 = 56;
+    pub const VARIABLE: u16 = 59;
+    pub const LOAD: u16 = 61;
+    pub const STORE: u16 = 62;
+    pub const ACCESS_CHAIN: u16 = 65;
+    pub const DECORATE: u16 = 71;
+    pub const MEMBER_DECORATE: u16 = 72;
+    pub const COMPOSITE_CONSTRUCT: u16 = 80;
+    pub const COMPOSITE_EXTRACT: u16 = 81;
+    pub const COMPOSITE_INSERT: u16 = 82;
+    pub const IMAGE_FETCH: u16 = 95;
+    pub const IMAGE_READ: u16 = 98;
+    pub const IMAGE_WRITE: u16 = 99;
+    pub const CONVERT_F_TO_U: u16 = 109;
+    pub const U_CONVERT: u16 = 113;
+    pub const S_CONVERT: u16 = 114;
+    pub const BITCAST: u16 = 124;
+    pub const SELECT: u16 = 169;
+    pub const I_EQUAL: u16 = 170;
+    pub const I_NOT_EQUAL: u16 = 171;
+    pub const U_GREATER_THAN: u16 = 172;
+    pub const S_GREATER_THAN: u16 = 173;
+    pub const U_GREATER_THAN_EQUAL: u16 = 174;
+    pub const S_GREATER_THAN_EQUAL: u16 = 175;
+    pub const U_LESS_THAN: u16 = 176;
+    pub const S_LESS_THAN: u16 = 177;
+    pub const U_LESS_THAN_EQUAL: u16 = 178;
+    pub const S_LESS_THAN_EQUAL: u16 = 179;
+    pub const SHIFT_RIGHT_LOGICAL: u16 = 194;
+    pub const SHIFT_LEFT_LOGICAL: u16 = 196;
+    pub const BITWISE_OR: u16 = 197;
+    pub const BITWISE_AND: u16 = 199;
+    pub const NOT: u16 = 200;
+    pub const LABEL: u16 = 248;
+    pub const RETURN: u16 = 253;
+}
+
+/// Enumerants of the specification that the translator uses.
+#[allow(missing_docs)]
+pub mod num {
+    pub const CAP_SHADER: u32 = 1;
+    pub const CAP_INT16: u32 = 22;
+    pub const CAP_STORAGE_IMAGE_MULTISAMPLE: u32 = 27;
+    pub const CAP_SAMPLE_RATE_SHADING: u32 = 35;
+    pub const CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT: u32 = 55;
+    pub const CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT: u32 = 56;
+    pub const MODEL_FRAGMENT: u32 = 4;
+    pub const MODEL_GL_COMPUTE: u32 = 5;
+    pub const MODE_ORIGIN_UPPER_LEFT: u32 = 7;
+    pub const MODE_LOCAL_SIZE: u32 = 17;
+    pub const SC_UNIFORM_CONSTANT: u32 = 0;
+    pub const SC_INPUT: u32 = 1;
+    pub const SC_UNIFORM: u32 = 2;
+    pub const SC_OUTPUT: u32 = 3;
+    pub const SC_PRIVATE: u32 = 6;
+    pub const DEC_BLOCK: u32 = 2;
+    pub const DEC_ARRAY_STRIDE: u32 = 6;
+    pub const DEC_BUILTIN: u32 = 11;
+    pub const DEC_FLAT: u32 = 14;
+    pub const DEC_LOCATION: u32 = 30;
+    pub const DEC_BINDING: u32 = 33;
+    pub const DEC_DESCRIPTOR_SET: u32 = 34;
+    pub const DEC_OFFSET: u32 = 35;
+    pub const BUILTIN_FRAG_COORD: u32 = 15;
+    pub const BUILTIN_SAMPLE_ID: u32 = 18;
+    pub const BUILTIN_GLOBAL_INVOCATION_ID: u32 = 28;
+    pub const DIM_2D: u32 = 1;
+    pub const IMAGE_OPERANDS_LOD: u32 = 0x2;
+    pub const IMAGE_OPERANDS_SAMPLE: u32 = 0x40;
+    /// GLSL.std.450 `UnpackHalf2x16`.
+    pub const GLSL_UNPACK_HALF_2X16: u32 = 62;
+    /// GLSL.std.450 `PackHalf2x16`.
+    pub const GLSL_PACK_HALF_2X16: u32 = 58;
+}
+
+/// A type, the key of the type cache.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Type {
+    Void,
+    Bool,
+    Int { width: u32, signed: bool },
+    Float,
+    Vector(Box<Type>, u32),
+    Array(Box<Type>, u32),
+    /// A struct with one member of the given type at offset 0, decorated as
+    /// a uniform block.
+    Block(Box<Type>),
+    Image { sampled_type: Box<Type>, ms: bool, storage: bool },
+    Pointer(u32, Box<Type>),
+    Function(Box<Type>),
+}
+
+/// The 32-bit unsigned type, which most of the translation computes in.
+pub fn u32_type() -> Type {
+    Type::Int {
+        width: 32,
+        signed: false,
+    }
+}
+
+/// The 16-bit unsigned type of a register half.
+pub fn u16_type() -> Type {
+    Type::Int {
+        width: 16,
+        signed: false,
+    }
+}
+
+fn inst(out: &mut Vec<u32>, opcode: u16, operands: &[u32]) {
+    out.push(((operands.len() as u32 + 1) << 16) | u32::from(opcode));
+    out.extend_from_slice(operands);
+}
+
+fn string_words(s: &str) -> Vec<u32> {
+    let mut bytes = s.as_bytes().to_vec();
+    bytes.push(0);
+    while bytes.len() % 4 != 0 {
+        bytes.push(0);
+    }
+    bytes
+        .chunks(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+/// A module under construction.
+#[derive(Default)]
+pub struct Module {
+    bound: u32,
+    capabilities: Vec<u32>,
+    extensions: Vec<u32>,
+    imports: Vec<u32>,
+    entry: Vec<u32>,
+    modes: Vec<u32>,
+    annotations: Vec<u32>,
+    globals: Vec<u32>,
+    body: Vec<u32>,
+    types: HashMap<Type, Id>,
+    constants: HashMap<(Id, u32), Id>,
+    glsl: Option<Id>,
+}
+
+impl Module {
+    pub fn new() -> Module {
+        Module {
+            bound: 1,
+            ..Module::default()
+        }
+    }
+
+    /// A fresh result id.
+    pub fn id(&mut self) -> Id {
+        let id = self.bound;
+        self.bound += 1;
+        id
+    }
+
+    pub fn capability(&mut self, cap: u32) {
+        if !self.capabilities.contains(&cap) {
+            self.capabilities.push(cap);
+        }
+    }
+
+    pub fn extension(&mut self, name: &str) {
+        inst(&mut self.extensions, op::EXTENSION, &string_words(name));
+    }
+
+    /// The id of the GLSL.std.450 instruction set.
+    pub fn glsl(&mut self) -> Id {
+        if let Some(id) = self.glsl {
+            return id;
+        }
+        let id = self.id();
+        let mut operands = vec![id];
+        operands.extend(string_words("GLSL.std.450"));
+        inst(&mut self.imports, op::EXT_INST_IMPORT, &operands);
+        self.glsl = Some(id);
+        id
+    }
+
+    pub fn ty(&mut self, t: &Type) -> Id {
+        if let Some(id) = self.types.get(t) {
+            return *id;
+        }
+        let operands: Vec<u32> = match t {
+            Type::Void | Type::Bool | Type::Float => Vec::new(),
+            Type::Int { width, signed } => vec![*width, u32::from(*signed)],
+            Type::Vector(e, n) => vec![self.ty(e), *n],
+            Type::Array(e, n) => {
+                let e = self.ty(e);
+                let n = self.constant_u32(*n);
+                vec![e, n]
+            }
+            Type::Block(e) => vec![self.ty(e)],
+            Type::Image {
+                sampled_type,
+                ms,
+                storage,
+            } => vec![
+                self.ty(sampled_type),
+                num::DIM_2D,
+                0,
+                0,
+                u32::from(*ms),
+                if *storage { 2 } else { 1 },
+                0,
+            ],
+            Type::Pointer(sc, e) => vec![*sc, self.ty(e)],
+            Type::Function(r) => vec![self.ty(r)],
+        };
+        let id = self.id();
+        let opcode = match t {
+            Type::Void => op::TYPE_VOID,
+            Type::Bool => op::TYPE_BOOL,
+            Type::Int { .. } => op::TYPE_INT,
+            Type::Float => op::TYPE_FLOAT,
+            Type::Vector(..) => op::TYPE_VECTOR,
+            Type::Array(..) => op::TYPE_ARRAY,
+            Type::Block(..) => op::TYPE_STRUCT,
+            Type::Image { .. } => op::TYPE_IMAGE,
+            Type::Pointer(..) => op::TYPE_POINTER,
+            Type::Function(..) => op::TYPE_FUNCTION,
+        };
+        let mut words = vec![id];
+        if matches!(t, Type::Float) {
+            words.push(32);
+        }
+        words.extend(operands);
+        inst(&mut self.globals, opcode, &words);
+        if let Type::Block(e) = t {
+            inst(&mut self.annotations, op::DECORATE, &[id, num::DEC_BLOCK]);
+            inst(
+                &mut self.annotations,
+                op::MEMBER_DECORATE,
+                &[id, 0, num::DEC_OFFSET, 0],
+            );
+            if let Type::Array(inner, _) = e.as_ref() {
+                let array = self.ty(e);
+                let stride = match inner.as_ref() {
+                    Type::Int { width, .. } => width / 8,
+                    _ => 4,
+                };
+                self.decorate(array, num::DEC_ARRAY_STRIDE, &[stride]);
+            }
+        }
+        self.types.insert(t.clone(), id);
+        id
+    }
+
+    fn constant_bits(&mut self, t: &Type, bits: u32) -> Id {
+        let ty = self.ty(t);
+        if let Some(id) = self.constants.get(&(ty, bits)) {
+            return *id;
+        }
+        let id = self.id();
+        inst(&mut self.globals, op::CONSTANT, &[ty, id, bits]);
+        self.constants.insert((ty, bits), id);
+        id
+    }
+
+    pub fn constant_u32(&mut self, v: u32) -> Id {
+        self.constant_bits(&u32_type(), v)
+    }
+
+    pub fn constant_u16(&mut self, v: u16) -> Id {
+        self.constant_bits(&u16_type(), u32::from(v))
+    }
+
+    pub fn constant_i32(&mut self, v: i32) -> Id {
+        self.constant_bits(
+            &Type::Int {
+                width: 32,
+                signed: true,
+            },
+            v as u32,
+        )
+    }
+
+    pub fn constant_f32(&mut self, v: f32) -> Id {
+        self.constant_bits(&Type::Float, v.to_bits())
+    }
+
+    pub fn decorate(&mut self, target: Id, decoration: u32, extra: &[u32]) {
+        let mut operands = vec![target, decoration];
+        operands.extend_from_slice(extra);
+        inst(&mut self.annotations, op::DECORATE, &operands);
+    }
+
+    /// A global variable of `storage` class holding a `t`.
+    pub fn variable(&mut self, storage: u32, t: &Type) -> Id {
+        let ptr = self.ty(&Type::Pointer(storage, Box::new(t.clone())));
+        let id = self.id();
+        inst(&mut self.globals, op::VARIABLE, &[ptr, id, storage]);
+        id
+    }
+
+    /// An instruction of the function body with a result of type `t`.
+    pub fn emit(&mut self, opcode: u16, t: &Type, operands: &[u32]) -> Id {
+        let ty = self.ty(t);
+        let id = self.id();
+        let mut words = vec![ty, id];
+        words.extend_from_slice(operands);
+        inst(&mut self.body, opcode, &words);
+        id
+    }
+
+    /// An instruction of the function body with no result.
+    pub fn emit_void(&mut self, opcode: u16, operands: &[u32]) {
+        inst(&mut self.body, opcode, operands);
+    }
+
+    /// The finished module: one entry point `main` of `model` whose body is
+    /// what was emitted, with the interface variables `interface`.
+    pub fn finish(mut self, model: u32, interface: &[Id], modes: &[Vec<u32>]) -> Vec<u32> {
+        let void = self.ty(&Type::Void);
+        let fn_ty = self.ty(&Type::Function(Box::new(Type::Void)));
+        let main = self.id();
+        let label = self.id();
+        let mut entry = vec![model, main];
+        entry.extend(string_words("main"));
+        entry.extend_from_slice(interface);
+        inst(&mut self.entry, op::ENTRY_POINT, &entry);
+        for m in modes {
+            let mut operands = vec![main];
+            operands.extend_from_slice(m);
+            inst(&mut self.modes, op::EXECUTION_MODE, &operands);
+        }
+        let mut function = Vec::new();
+        inst(&mut function, op::FUNCTION, &[void, main, 0, fn_ty]);
+        inst(&mut function, op::LABEL, &[label]);
+        function.extend(std::mem::take(&mut self.body));
+        inst(&mut function, op::RETURN, &[]);
+        inst(&mut function, op::FUNCTION_END, &[]);
+
+        let mut words = vec![0x0723_0203, 0x0001_0000, 0, self.bound, 0];
+        for cap in &self.capabilities {
+            inst(&mut words, op::CAPABILITY, &[*cap]);
+        }
+        words.extend(self.extensions);
+        words.extend(self.imports);
+        inst(&mut words, op::MEMORY_MODEL, &[0, 1]);
+        words.extend(self.entry);
+        words.extend(self.modes);
+        words.extend(self.annotations);
+        words.extend(self.globals);
+        words.extend(function);
+        words
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_type_and_a_constant_are_made_once() {
+        let mut m = Module::new();
+        let a = m.ty(&u32_type());
+        let b = m.ty(&u32_type());
+        assert_eq!(a, b);
+        assert_eq!(m.constant_u32(7), m.constant_u32(7));
+        assert_ne!(m.constant_u32(7), m.constant_u16(7));
+    }
+
+    #[test]
+    fn the_header_carries_the_bound() {
+        let mut m = Module::new();
+        let _ = m.ty(&Type::Bool);
+        let words = m.finish(num::MODEL_GL_COMPUTE, &[], &[]);
+        assert_eq!(words[0], 0x0723_0203);
+        assert_eq!(words[1], 0x0001_0000);
+        assert!(words[3] > 1);
+    }
+}

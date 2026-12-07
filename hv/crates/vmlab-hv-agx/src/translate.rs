@@ -1,0 +1,820 @@
+//! The first slices of GP-c as one translation: a straight [`Program`] of
+//! the table to a SPIR-V module for the host Vulkan.
+//!
+//! The register file is a private array of 16-bit halves, and a 32-bit
+//! operand is a pair of them read or written together, so the halves alias
+//! as they do on the chip (GP-c slice 1). The uniform registers are a second
+//! such array, filled from a uniform buffer (descriptor set 0, binding 0)
+//! of 32-bit words, two halves each, before the preamble runs. The preamble
+//! of a straight program is uniform across the threads of a draw, so it is
+//! translated in front of the main program: every invocation computes the
+//! same uniform values the firmware's single run would have.
+//!
+//! The instructions of the background and end-of-tile programs:
+//!
+//! - `mov` of a special register: `thread_in_grid_x`/`_y` are the pixel of
+//!   a fragment invocation (`FragCoord`) or the invocation of a compute
+//!   dispatch (`GlobalInvocationId`).
+//! - `ldimm`, `mov` and `not` of registers, uniforms and immediates, and the
+//!   `mov` into uniform registers of a preamble (`uniform_store`).
+//! - `csel` with an integer condition.
+//! - `st_tile` (GH3): a write of the colour output of the render target
+//!   that its tile offset names, as float components for the normalised and
+//!   float tile formats and as unsigned components for the integer ones. A
+//!   sample mask other than all samples writes only when the invocation's
+//!   `SampleId` is in the mask, so a multisampled program runs per sample.
+//! - `smpi` with an immediate level 0: a texel fetch (`OpImageFetch`) of
+//!   the texture whose state slot it names, 2D or 2D multisampled.
+//! - `imgwblk` (GD6): the end-of-tile write of a render target's tile into
+//!   the image of its state slot, for every sample, in a compute dispatch
+//!   of one invocation per pixel.
+//! - `wait` has no meaning in SPIR-V, where a fetch completes in order.
+//!
+//! Everything else, and every operand form these instructions take that
+//! the background and end-of-tile programs do not use, is refused with the
+//! offset and the reason (GD8).
+
+use std::collections::HashMap;
+
+use crate::isa::{Instr, Kind, Op, Operand, enum_name};
+use crate::program::Program;
+use crate::spirv::{Id, Module, Type, num, op, u16_type, u32_type};
+
+/// The register file: 256 halves (r0l to r127h).
+const REG_HALVES: u32 = 256;
+/// The binding of the uniform buffer.
+pub const UNIFORM_BINDING: u32 = 0;
+/// The binding of texture state slot `ts`: `TEXTURE_BINDING + ts`.
+pub const TEXTURE_BINDING: u32 = 1;
+/// The binding of the tile of render target `rt`: `TILE_BINDING + rt`.
+pub const TILE_BINDING: u32 = 64;
+
+/// Where a translated program runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// A background program (and a fragment shader later): one invocation
+    /// per pixel, or per sample when it writes single samples.
+    Fragment,
+    /// An end-of-tile program: one invocation per pixel.
+    Compute,
+}
+
+/// The component type of a texture, a tile or an output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Float,
+    Uint,
+    Sint,
+}
+
+/// What the translation needs to know of the state a program runs with:
+/// the words of GD7 that change the meaning of the code.
+#[derive(Clone, Debug, Default)]
+pub struct Bindings {
+    /// The component type of each texture state slot a program samples.
+    pub textures: Vec<(u32, Class)>,
+    /// The render target behind each tile offset that `st_tile` or
+    /// `imgwblk` names.
+    pub tile: Vec<(u32, u32)>,
+    /// The samples per pixel of the tile and its images.
+    pub samples: u32,
+}
+
+/// A colour output of a fragment program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub rt: u32,
+    pub location: u32,
+    pub class: Class,
+}
+
+/// An image of the module: a sampled texture, a tile or a written image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Image {
+    /// The texture state slot, or the render target of a tile.
+    pub slot: u32,
+    pub binding: u32,
+    pub class: Class,
+    pub ms: bool,
+}
+
+/// The interface of a translated module: how to bind it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Interface {
+    /// The 16-bit halves of the uniform buffer the module reads.
+    pub uniform_halves: u32,
+    pub outputs: Vec<Output>,
+    pub textures: Vec<Image>,
+    pub tiles: Vec<Image>,
+    pub images: Vec<Image>,
+}
+
+/// A translated program.
+#[derive(Clone, Debug)]
+pub struct Translation {
+    pub stage: Stage,
+    pub spirv: Vec<u32>,
+    pub interface: Interface,
+}
+
+/// Why a program is outside what the translation takes.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{part} offset {offset:#x}: {op}: {why}")]
+pub struct TranslateError {
+    pub part: &'static str,
+    pub offset: usize,
+    pub op: &'static str,
+    pub why: String,
+}
+
+/// Translate `program` for `stage`.
+pub fn translate(
+    program: &Program,
+    stage: Stage,
+    bindings: &Bindings,
+) -> Result<Translation, TranslateError> {
+    let mut uniform_halves = 2;
+    for ins in program.preamble.iter().flatten().chain(&program.main) {
+        for o in ins.dests.iter().chain(&ins.srcs) {
+            if o.kind == Kind::Uniform
+                && let Some(last) = o.halves().last()
+            {
+                uniform_halves = uniform_halves.max((u32::from(last) + 2) & !1);
+            }
+        }
+    }
+    let mut t = Tx::new(stage, bindings, uniform_halves);
+    if let Some(pre) = &program.preamble {
+        for ins in pre {
+            t.instr(ins, "preamble")?;
+        }
+    }
+    for ins in &program.main {
+        t.instr(ins, "main")?;
+    }
+    Ok(t.finish())
+}
+
+struct Tx<'a> {
+    m: Module,
+    stage: Stage,
+    bindings: &'a Bindings,
+    regs: Id,
+    unis: Id,
+    interface: Vec<Id>,
+    frag_coord: Option<Id>,
+    sample_id: Option<Id>,
+    invocation: Option<Id>,
+    outputs: HashMap<u32, (Id, Class)>,
+    textures: HashMap<u32, (Id, Class, bool)>,
+    tiles: HashMap<u32, (Id, Class, bool)>,
+    images: HashMap<u32, (Id, Class, bool)>,
+    /// Register halves whose value the translation knows.
+    known: HashMap<u16, u16>,
+    iface: Interface,
+}
+
+fn outside(ins: &Instr, part: &'static str, why: impl Into<String>) -> TranslateError {
+    TranslateError {
+        part,
+        offset: ins.offset,
+        op: ins.op.name(),
+        why: why.into(),
+    }
+}
+
+fn class_type(class: Class) -> Type {
+    match class {
+        Class::Float => Type::Float,
+        Class::Uint => u32_type(),
+        Class::Sint => Type::Int {
+            width: 32,
+            signed: true,
+        },
+    }
+}
+
+fn vec4(class: Class) -> Type {
+    Type::Vector(Box::new(class_type(class)), 4)
+}
+
+/// The class of the components a tile or image format holds in registers.
+fn format_class(format: u32) -> Class {
+    match enum_name(crate::isa::FORMAT, format) {
+        Some("i8" | "i16" | "i32") => Class::Uint,
+        _ => Class::Float,
+    }
+}
+
+impl<'a> Tx<'a> {
+    fn new(stage: Stage, bindings: &'a Bindings, uniform_halves: u32) -> Tx<'a> {
+        let mut m = Module::new();
+        m.capability(num::CAP_SHADER);
+        m.capability(num::CAP_INT16);
+        let regs = m.variable(
+            num::SC_PRIVATE,
+            &Type::Array(Box::new(u16_type()), REG_HALVES),
+        );
+        let unis = m.variable(
+            num::SC_PRIVATE,
+            &Type::Array(Box::new(u16_type()), uniform_halves),
+        );
+        let words = Type::Block(Box::new(Type::Array(
+            Box::new(u32_type()),
+            uniform_halves / 2,
+        )));
+        let ubo = m.variable(num::SC_UNIFORM, &words);
+        m.decorate(ubo, num::DEC_DESCRIPTOR_SET, &[0]);
+        m.decorate(ubo, num::DEC_BINDING, &[UNIFORM_BINDING]);
+        let mut t = Tx {
+            m,
+            stage,
+            bindings,
+            regs,
+            unis,
+            interface: Vec::new(),
+            frag_coord: None,
+            sample_id: None,
+            invocation: None,
+            outputs: HashMap::new(),
+            textures: HashMap::new(),
+            tiles: HashMap::new(),
+            images: HashMap::new(),
+            known: HashMap::new(),
+            iface: Interface {
+                uniform_halves,
+                ..Interface::default()
+            },
+        };
+        // The uniform file from the buffer, two halves a word.
+        let word_ptr = Type::Pointer(num::SC_UNIFORM, Box::new(u32_type()));
+        let zero = t.m.constant_u32(0);
+        let sixteen = t.m.constant_u32(16);
+        for w in 0..uniform_halves / 2 {
+            let index = t.m.constant_u32(w);
+            let ptr = t.m.emit(op::ACCESS_CHAIN, &word_ptr, &[ubo, zero, index]);
+            let word = t.m.emit(op::LOAD, &u32_type(), &[ptr]);
+            let high = t
+                .m
+                .emit(op::SHIFT_RIGHT_LOGICAL, &u32_type(), &[word, sixteen]);
+            let lo = t.m.emit(op::U_CONVERT, &u16_type(), &[word]);
+            let hi = t.m.emit(op::U_CONVERT, &u16_type(), &[high]);
+            t.store_half(false, (w * 2) as u16, lo);
+            t.store_half(false, (w * 2 + 1) as u16, hi);
+        }
+        t
+    }
+
+    fn half_ptr(&mut self, reg: bool, half: u16) -> Id {
+        let file = if reg { self.regs } else { self.unis };
+        let index = self.m.constant_u32(u32::from(half));
+        self.m.emit(
+            op::ACCESS_CHAIN,
+            &Type::Pointer(num::SC_PRIVATE, Box::new(u16_type())),
+            &[file, index],
+        )
+    }
+
+    fn load_half(&mut self, reg: bool, half: u16) -> Id {
+        let ptr = self.half_ptr(reg, half);
+        self.m.emit(op::LOAD, &u16_type(), &[ptr])
+    }
+
+    fn store_half(&mut self, reg: bool, half: u16, value: Id) {
+        let ptr = self.half_ptr(reg, half);
+        self.m.emit_void(op::STORE, &[ptr, value]);
+        if reg {
+            self.known.remove(&half);
+        }
+    }
+
+    /// Element `i` of a register or uniform operand, or an immediate, as a
+    /// 32-bit value; a 16-bit element is sign-extended when `signed`.
+    fn read(&mut self, o: &Operand, i: u16, signed: bool) -> Option<Id> {
+        match o.kind {
+            Kind::Imm => Some(self.m.constant_u32(o.value as u32)),
+            Kind::Reg | Kind::Uniform => {
+                let reg = o.kind == Kind::Reg;
+                let base = o.value as u16 + i * u16::from(o.size / 16);
+                match o.size {
+                    16 => {
+                        let h = self.load_half(reg, base);
+                        let opcode = if signed { op::S_CONVERT } else { op::U_CONVERT };
+                        Some(self.m.emit(opcode, &u32_type(), &[h]))
+                    }
+                    32 => {
+                        let lo = self.load_half(reg, base);
+                        let hi = self.load_half(reg, base + 1);
+                        let lo = self.m.emit(op::U_CONVERT, &u32_type(), &[lo]);
+                        let hi = self.m.emit(op::U_CONVERT, &u32_type(), &[hi]);
+                        let sixteen = self.m.constant_u32(16);
+                        let hi = self
+                            .m
+                            .emit(op::SHIFT_LEFT_LOGICAL, &u32_type(), &[hi, sixteen]);
+                        Some(self.m.emit(op::BITWISE_OR, &u32_type(), &[lo, hi]))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Write a 32-bit value into element `i` of a register or uniform dest,
+    /// truncated to its size.
+    fn write(&mut self, o: &Operand, i: u16, value: Id) -> Option<()> {
+        let reg = match o.kind {
+            Kind::Reg => true,
+            Kind::Uniform => false,
+            _ => return None,
+        };
+        let base = o.value as u16 + i * u16::from(o.size / 16);
+        let lo = self.m.emit(op::U_CONVERT, &u16_type(), &[value]);
+        match o.size {
+            16 => self.store_half(reg, base, lo),
+            32 => {
+                let sixteen = self.m.constant_u32(16);
+                let high = self
+                    .m
+                    .emit(op::SHIFT_RIGHT_LOGICAL, &u32_type(), &[value, sixteen]);
+                let hi = self.m.emit(op::U_CONVERT, &u16_type(), &[high]);
+                self.store_half(reg, base, lo);
+                self.store_half(reg, base + 1, hi);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    /// Note a constant written to a register dest.
+    fn know(&mut self, o: &Operand, value: u64) {
+        if o.kind == Kind::Reg {
+            for (i, h) in o.halves().enumerate() {
+                self.known.insert(h, (value >> (16 * i)) as u16);
+            }
+        }
+    }
+
+    fn input(&mut self, t: &Type, builtin: u32) -> Id {
+        let v = self.m.variable(num::SC_INPUT, t);
+        self.m.decorate(v, num::DEC_BUILTIN, &[builtin]);
+        self.interface.push(v);
+        v
+    }
+
+    /// Component `c` of the invocation's pixel, as a 32-bit unsigned value.
+    fn pixel(&mut self, c: u32) -> Id {
+        match self.stage {
+            Stage::Fragment => {
+                let v4 = Type::Vector(Box::new(Type::Float), 4);
+                let var = match self.frag_coord {
+                    Some(v) => v,
+                    None => {
+                        let v = self.input(&v4, num::BUILTIN_FRAG_COORD);
+                        self.frag_coord = Some(v);
+                        v
+                    }
+                };
+                let coord = self.m.emit(op::LOAD, &v4, &[var]);
+                let f = self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[coord, c]);
+                self.m.emit(op::CONVERT_F_TO_U, &u32_type(), &[f])
+            }
+            Stage::Compute => {
+                let v3 = Type::Vector(Box::new(u32_type()), 3);
+                let var = match self.invocation {
+                    Some(v) => v,
+                    None => {
+                        let v = self.input(&v3, num::BUILTIN_GLOBAL_INVOCATION_ID);
+                        self.invocation = Some(v);
+                        v
+                    }
+                };
+                let id = self.m.emit(op::LOAD, &v3, &[var]);
+                self.m.emit(op::COMPOSITE_EXTRACT, &u32_type(), &[id, c])
+            }
+        }
+    }
+
+    fn sample_bit(&mut self) -> Id {
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        let var = match self.sample_id {
+            Some(v) => v,
+            None => {
+                self.m.capability(num::CAP_SAMPLE_RATE_SHADING);
+                let v = self.input(&int, num::BUILTIN_SAMPLE_ID);
+                self.sample_id = Some(v);
+                v
+            }
+        };
+        let id = self.m.emit(op::LOAD, &int, &[var]);
+        let id = self.m.emit(op::BITCAST, &u32_type(), &[id]);
+        let one = self.m.constant_u32(1);
+        self.m
+            .emit(op::SHIFT_LEFT_LOGICAL, &u32_type(), &[one, id])
+    }
+
+    fn image(&mut self, which: u8, slot: u32, class: Class, ms: bool) -> Id {
+        let map = match which {
+            0 => &self.textures,
+            1 => &self.tiles,
+            _ => &self.images,
+        };
+        if let Some((id, _, _)) = map.get(&slot) {
+            return *id;
+        }
+        let storage = which != 0;
+        if storage {
+            self.m.capability(num::CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT);
+            self.m.capability(num::CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT);
+            if ms {
+                self.m.capability(num::CAP_STORAGE_IMAGE_MULTISAMPLE);
+            }
+        }
+        let t = Type::Image {
+            sampled_type: Box::new(class_type(class)),
+            ms,
+            storage,
+        };
+        let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &t);
+        let binding = if which == 1 {
+            TILE_BINDING + slot
+        } else {
+            TEXTURE_BINDING + slot
+        };
+        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+        self.m.decorate(var, num::DEC_BINDING, &[binding]);
+        let image = Image {
+            slot,
+            binding,
+            class,
+            ms,
+        };
+        match which {
+            0 => {
+                self.textures.insert(slot, (var, class, ms));
+                self.iface.textures.push(image);
+            }
+            1 => {
+                self.tiles.insert(slot, (var, class, ms));
+                self.iface.tiles.push(image);
+            }
+            _ => {
+                self.images.insert(slot, (var, class, ms));
+                self.iface.images.push(image);
+            }
+        }
+        var
+    }
+
+    fn image_type(class: Class, ms: bool, storage: bool) -> Type {
+        Type::Image {
+            sampled_type: Box::new(class_type(class)),
+            ms,
+            storage,
+        }
+    }
+
+    fn render_target(&self, offset: u32) -> Option<u32> {
+        self.bindings
+            .tile
+            .iter()
+            .find(|(o, _)| *o == offset)
+            .map(|(_, rt)| *rt)
+    }
+
+    fn instr(&mut self, ins: &Instr, part: &'static str) -> Result<(), TranslateError> {
+        let bad = |why: &str| outside(ins, part, why);
+        match ins.op {
+            Op::Stop | Op::Trap | Op::Wait => {}
+            Op::Ldimm16 | Op::Ldimm32 => {
+                let d = ins.dests[0];
+                let value = ins.immediate("imm").unwrap_or(0);
+                let c = self.m.constant_u32(value as u32);
+                self.write(&d, 0, c).ok_or_else(|| bad("dest"))?;
+                self.know(&d, value);
+            }
+            Op::Mfsr => {
+                let d = ins.dests[0];
+                let c = match ins.modifier("sr") {
+                    Some(80) => 0,
+                    Some(81) => 1,
+                    _ => return Err(bad("only thread_in_grid_x and _y")),
+                };
+                let v = self.pixel(c);
+                self.write(&d, 0, v).ok_or_else(|| bad("dest"))?;
+            }
+            Op::Mov | Op::Not => {
+                let (d, s) = (ins.dests[0], ins.srcs[0]);
+                let v = self.read(&s, 0, false).ok_or_else(|| bad("source"))?;
+                let v = if ins.op == Op::Not {
+                    self.m.emit(op::NOT, &u32_type(), &[v])
+                } else {
+                    v
+                };
+                self.write(&d, 0, v).ok_or_else(|| bad("dest"))?;
+                if ins.op == Op::Mov && s.kind == Kind::Imm {
+                    self.know(&d, s.value as u64);
+                }
+            }
+            Op::UniformStore => {
+                let (d, s) = (ins.dests[0], ins.srcs[0]);
+                let to: Vec<u16> = d.halves().collect();
+                let from: Vec<u16> = s.halves().collect();
+                if d.kind != Kind::Uniform || s.kind != Kind::Reg || to.len() != from.len() {
+                    return Err(bad("the uniform and the registers differ in size"));
+                }
+                for (u, r) in to.into_iter().zip(from) {
+                    let v = self.load_half(true, r);
+                    self.store_half(false, u, v);
+                }
+            }
+            Op::Icsel => self.csel(ins).map_err(|w| bad(&w))?,
+            Op::StTile => self.st_tile(ins).map_err(|w| bad(&w))?,
+            Op::Smpi => self.smpi(ins).map_err(|w| bad(&w))?,
+            Op::Imgwblk => self.imgwblk(ins).map_err(|w| bad(&w))?,
+            Op::NotA | Op::MovA | Op::Smpf => {
+                return Err(bad("not used by the background and end-of-tile programs"));
+            }
+        }
+        Ok(())
+    }
+
+    fn csel(&mut self, ins: &Instr) -> Result<(), String> {
+        let cond = enum_name(crate::isa::ICOND, ins.modifier("condition").unwrap_or(0))
+            .ok_or("condition")?;
+        let signed = matches!(cond, "seq" | "slt" | "sgt" | "nseq" | "sgte" | "slte");
+        let opcode = match cond {
+            "ieq" | "seq" => op::I_EQUAL,
+            "ine" | "nseq" => op::I_NOT_EQUAL,
+            "ult" => op::U_LESS_THAN,
+            "ugt" => op::U_GREATER_THAN,
+            "ugte" => op::U_GREATER_THAN_EQUAL,
+            "ulte" => op::U_LESS_THAN_EQUAL,
+            "slt" => op::S_LESS_THAN,
+            "sgt" => op::S_GREATER_THAN,
+            "sgte" => op::S_GREATER_THAN_EQUAL,
+            _ => op::S_LESS_THAN_EQUAL,
+        };
+        let d = ins.dests[0];
+        let a = self.read(&ins.srcs[0], 0, signed).ok_or("first source")?;
+        let b = self.read(&ins.srcs[1], 0, signed).ok_or("second source")?;
+        let x = self.read(&ins.srcs[2], 0, false).ok_or("third source")?;
+        let y = self.read(&ins.srcs[3], 0, false).ok_or("fourth source")?;
+        let c = self.m.emit(opcode, &Type::Bool, &[a, b]);
+        let r = self.m.emit(op::SELECT, &u32_type(), &[c, x, y]);
+        self.write(&d, 0, r).ok_or("dest")?;
+        Ok(())
+    }
+
+    fn st_tile(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage != Stage::Fragment {
+            return Err("st_tile outside a fragment program".into());
+        }
+        let (value, coord, samples) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
+        if coord.kind != Kind::Imm || coord.value != 0 || ins.modifier("explicit_coords") != Some(0)
+        {
+            return Err("only the invocation's own pixel".into());
+        }
+        if samples.kind != Kind::Imm {
+            return Err("only an immediate sample mask".into());
+        }
+        let offset = ins.immediate("offset").unwrap_or(0) as u32;
+        let rt = self
+            .render_target(offset)
+            .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
+        let class = format_class(ins.modifier("format").unwrap_or(0));
+        let out_ty = vec4(class);
+        let var = match self.outputs.get(&rt) {
+            Some((v, c)) if *c == class => *v,
+            Some(_) => return Err(format!("render target {rt} written as two classes")),
+            None => {
+                let v = self.m.variable(num::SC_OUTPUT, &out_ty);
+                self.m.decorate(v, num::DEC_LOCATION, &[rt]);
+                self.interface.push(v);
+                self.outputs.insert(rt, (v, class));
+                self.iface.outputs.push(Output {
+                    rt,
+                    location: rt,
+                    class,
+                });
+                v
+            }
+        };
+        let mask = ins.modifier("mask").unwrap_or(0);
+        let old = self.m.emit(op::LOAD, &out_ty, &[var]);
+        let mut new = old;
+        let mut element = 0;
+        for ch in 0..4 {
+            if mask & (1 << ch) == 0 {
+                continue;
+            }
+            let bits = self.read(&value, element, false).ok_or("value")?;
+            element += 1;
+            let comp = match class {
+                Class::Uint => bits,
+                Class::Sint => self.m.emit(op::BITCAST, &class_type(class), &[bits]),
+                Class::Float if value.size == 16 => {
+                    let glsl = self.m.glsl();
+                    let v2 = Type::Vector(Box::new(Type::Float), 2);
+                    let pair = self.m.emit(
+                        op::EXT_INST,
+                        &v2,
+                        &[glsl, num::GLSL_UNPACK_HALF_2X16, bits],
+                    );
+                    self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, 0])
+                }
+                Class::Float => self.m.emit(op::BITCAST, &Type::Float, &[bits]),
+            };
+            new = self
+                .m
+                .emit(op::COMPOSITE_INSERT, &out_ty, &[comp, new, ch]);
+        }
+        let all = (samples.value as u32 & 0xff) == 0xff;
+        if !all {
+            let bit = self.sample_bit();
+            let m = self.m.constant_u32(samples.value as u32);
+            let zero = self.m.constant_u32(0);
+            let hit = self.m.emit(op::BITWISE_AND, &u32_type(), &[bit, m]);
+            let hit = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[hit, zero]);
+            let b4 = Type::Vector(Box::new(Type::Bool), 4);
+            let hit = self
+                .m
+                .emit(op::COMPOSITE_CONSTRUCT, &b4, &[hit, hit, hit, hit]);
+            new = self.m.emit(op::SELECT, &out_ty, &[hit, new, old]);
+        }
+        self.m.emit_void(op::STORE, &[var, new]);
+        Ok(())
+    }
+
+    fn smpi(&mut self, ins: &Instr) -> Result<(), String> {
+        let dest = ins.dests[0];
+        let (heap, texture, coord, lod, zs) =
+            (ins.srcs[0], ins.srcs[1], ins.srcs[3], ins.srcs[4], ins.srcs[5]);
+        if heap.kind != Kind::None || zs.kind != Kind::None {
+            return Err("a heap or a compare/offset operand".into());
+        }
+        if texture.kind != Kind::Ts {
+            return Err("only a texture state slot".into());
+        }
+        if lod.kind != Kind::Imm || lod.value != 0 {
+            return Err("only level 0".into());
+        }
+        for flag in ["shadow", "query_lod", "sparse", "kill"] {
+            if ins.modifier(flag) != Some(0) {
+                return Err(flag.to_string());
+            }
+        }
+        if ins.modifier("lod_type") != Some(0) || ins.modifier("gather") != Some(0) {
+            return Err("only a plain fetch".into());
+        }
+        let ms = match enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) {
+            Some("2d") => false,
+            Some("2d_ms") => true,
+            other => return Err(format!("dimension {}", other.unwrap_or("?"))),
+        };
+        if coord.kind != Kind::Reg {
+            return Err("coordinates not in registers".into());
+        }
+        let slot = texture.value as u32;
+        let class = self
+            .bindings
+            .textures
+            .iter()
+            .find(|(ts, _)| *ts == slot)
+            .map(|(_, c)| *c)
+            .ok_or_else(|| format!("no binding for ts{slot}"))?;
+        let var = self.image(0, slot, class, ms);
+        let image = self
+            .m
+            .emit(op::LOAD, &Self::image_type(class, ms, false), &[var]);
+        let x = self.read(&coord, 0, false).ok_or("coordinate")?;
+        let y = self.read(&coord, 1, false).ok_or("coordinate")?;
+        let v2 = Type::Vector(Box::new(u32_type()), 2);
+        let xy = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y]);
+        let texel = if ms {
+            let s = self.read(&coord, 2, false).ok_or("sample")?;
+            self.m.emit(
+                op::IMAGE_FETCH,
+                &vec4(class),
+                &[image, xy, num::IMAGE_OPERANDS_SAMPLE, s],
+            )
+        } else {
+            let zero = self.m.constant_u32(0);
+            self.m.emit(
+                op::IMAGE_FETCH,
+                &vec4(class),
+                &[image, xy, num::IMAGE_OPERANDS_LOD, zero],
+            )
+        };
+        let mask = ins.modifier("mask").unwrap_or(0);
+        let mut element = 0;
+        for ch in 0..4u32 {
+            if mask & (1 << ch) == 0 {
+                continue;
+            }
+            let comp = self
+                .m
+                .emit(op::COMPOSITE_EXTRACT, &class_type(class), &[texel, ch]);
+            let bits = match (class, dest.size) {
+                (Class::Float, 16) => {
+                    let glsl = self.m.glsl();
+                    let zero = self.m.constant_f32(0.0);
+                    let v2f = Type::Vector(Box::new(Type::Float), 2);
+                    let pair = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2f, &[comp, zero]);
+                    self.m.emit(
+                        op::EXT_INST,
+                        &u32_type(),
+                        &[glsl, num::GLSL_PACK_HALF_2X16, pair],
+                    )
+                }
+                (Class::Uint, _) => comp,
+                _ => self.m.emit(op::BITCAST, &u32_type(), &[comp]),
+            };
+            self.write(&dest, element, bits).ok_or("dest")?;
+            element += 1;
+        }
+        Ok(())
+    }
+
+    fn imgwblk(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage != Stage::Compute {
+            return Err("imgwblk outside an end-of-tile program".into());
+        }
+        let (offset, heap, texture, lod) = (ins.srcs[0], ins.srcs[1], ins.srcs[2], ins.srcs[4]);
+        if heap.kind != Kind::None || texture.kind != Kind::Ts {
+            return Err("only a texture state slot".into());
+        }
+        if lod.kind != Kind::Imm || lod.value != 0 {
+            return Err("only level 0".into());
+        }
+        if ins.modifier("explicit_coords") != Some(0) || ins.modifier("rtz") != Some(0) {
+            return Err("explicit coordinates or rtz".into());
+        }
+        let ms = match enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) {
+            Some("2d") => false,
+            Some("2d_ms") => true,
+            other => return Err(format!("dimension {}", other.unwrap_or("?"))),
+        };
+        let offset = match offset.kind {
+            Kind::Reg => self
+                .known
+                .get(&(offset.value as u16))
+                .copied()
+                .ok_or("a tile offset that is not a known constant")?,
+            _ => return Err("tile offset".into()),
+        };
+        let rt = self
+            .render_target(u32::from(offset))
+            .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
+        let class = format_class(ins.modifier("format").unwrap_or(0));
+        let tile = self.image(1, rt, class, ms);
+        let target = self.image(2, texture.value as u32, class, ms);
+        let ty = Self::image_type(class, ms, true);
+        let x = self.pixel(0);
+        let y = self.pixel(1);
+        let v2 = Type::Vector(Box::new(u32_type()), 2);
+        let xy = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y]);
+        let samples = if ms { self.bindings.samples.max(1) } else { 1 };
+        for s in 0..samples {
+            let tile_img = self.m.emit(op::LOAD, &ty, &[tile]);
+            let target_img = self.m.emit(op::LOAD, &ty, &[target]);
+            if ms {
+                let s = self.m.constant_u32(s);
+                let v = self.m.emit(
+                    op::IMAGE_READ,
+                    &vec4(class),
+                    &[tile_img, xy, num::IMAGE_OPERANDS_SAMPLE, s],
+                );
+                self.m.emit_void(
+                    op::IMAGE_WRITE,
+                    &[target_img, xy, v, num::IMAGE_OPERANDS_SAMPLE, s],
+                );
+            } else {
+                let v = self.m.emit(op::IMAGE_READ, &vec4(class), &[tile_img, xy]);
+                self.m.emit_void(op::IMAGE_WRITE, &[target_img, xy, v]);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Translation {
+        let (model, modes) = match self.stage {
+            Stage::Fragment => (
+                num::MODEL_FRAGMENT,
+                vec![vec![num::MODE_ORIGIN_UPPER_LEFT]],
+            ),
+            Stage::Compute => (
+                num::MODEL_GL_COMPUTE,
+                vec![vec![num::MODE_LOCAL_SIZE, 1, 1, 1]],
+            ),
+        };
+        Translation {
+            stage: self.stage,
+            spirv: self.m.finish(model, &self.interface, &modes),
+            interface: self.iface,
+        }
+    }
+}
