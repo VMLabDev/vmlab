@@ -3705,7 +3705,11 @@ fn the_dcp_boots_iomfb_and_hdmi_a_1_is_connected_with_the_modes_of_ours() {
         "apple Z25: the shell after {:.1} s",
         started.elapsed().as_secs_f64()
     );
-    for line in ["DCP booted", "DCP is_main_display: 0"] {
+    for line in [
+        "DCP booted",
+        "DCP is_main_display: 0",
+        "dcp_hotplug() connected:1 valid_mode:0 nr_modes:3",
+    ] {
         assert!(
             log.contains(line),
             "the log lacks {line:?}\n{}",
@@ -3714,13 +3718,15 @@ fn the_dcp_boots_iomfb_and_hdmi_a_1_is_connected_with_the_modes_of_ours() {
     }
     assert!(!log.contains("not ready"), "{log}");
     assert!(!log.contains("received unknown callback"), "{log}");
+    // DRM probes the connector when it is asked: the write of `detect`
+    // to its status asks.
     let mut serial = console_client(&console);
     let mut n = 0;
     let drm = shell(
         &mut machine,
         &mut serial,
         &mut n,
-        "for c in /sys/class/drm/card*-HDMI-A-1; do echo \"${c##*/} $(cat $c/status)\"; cat $c/modes; done; dmesg | grep -i dcp | cat",
+        "for c in /sys/class/drm/card*-HDMI-A-1; do echo detect > $c/status; echo \"${c##*/} $(cat $c/status)\"; cat $c/modes; done; dmesg | grep -i dcp | cat",
     );
     eprintln!("== DRM ==\n{drm}");
     let mut lines = drm.lines();
