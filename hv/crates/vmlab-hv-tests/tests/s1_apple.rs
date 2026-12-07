@@ -3608,7 +3608,9 @@ fn the_dcp_binds_and_boots_its_rtkit_behind_the_display_darts_and_memory_of_the_
         "OS FW version: 13.5 (iBoot-8422.141.2)",
         "dart: dart iommu@23130c000 at 0x23130c000 is a t8020",
         "dart: dart iommu@231304000 at 0x231304000 is a t8020 (locked)",
-        "RTKit: syslog message: vmlab-hv: the DCP is on (1)",
+        // The DCP's second boot: m1n1 boots it first and sets the
+        // display's mode (card Z29, I12).
+        "RTKit: syslog message: vmlab-hv: the DCP is on (2)",
     ] {
         assert!(
             log.contains(line),
