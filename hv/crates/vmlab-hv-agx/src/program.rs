@@ -11,7 +11,8 @@
 //! coordinate in the background programs of a load.
 //!
 //! After the `stop` of a part, up to the next part or the end of the binary,
-//! the bytes are `trap` padding.
+//! the bytes are `trap` padding. Mesa's compiler puts the main program first
+//! and the preamble after it, at an aligned offset; either order is taken.
 
 use crate::isa::{DecodeError, Instr, Op, decode_one};
 
@@ -27,7 +28,7 @@ pub enum ProgramError {
     NoStop { part: &'static str },
     #[error("{part}: offset {offset:#x} after the stop is not trap padding")]
     Padding { part: &'static str, offset: usize },
-    #[error("the preamble at {preamble:#x} does not come before the main program at {main:#x}")]
+    #[error("the preamble at {preamble:#x} and the main program at {main:#x} overlap or leave the binary")]
     Layout { preamble: usize, main: usize },
 }
 
@@ -69,14 +70,16 @@ pub fn decode_program(
     preamble: Option<usize>,
     main: usize,
 ) -> Result<Program, ProgramError> {
-    let preamble = match preamble {
-        Some(p) if p < main && main <= binary.len() => {
-            Some(decode_part(&binary[p..main], "preamble")?)
+    let end = binary.len();
+    let (main_end, preamble) = match preamble {
+        Some(p) if p == main || p >= end || main >= end => {
+            return Err(ProgramError::Layout { preamble: p, main });
         }
-        Some(p) => return Err(ProgramError::Layout { preamble: p, main }),
-        None => None,
+        Some(p) if p < main => (end, Some(decode_part(&binary[p..main], "preamble")?)),
+        Some(p) => (p, Some(decode_part(&binary[p..], "preamble")?)),
+        None => (end, None),
     };
-    let main = decode_part(binary.get(main..).unwrap_or(&[]), "main")?;
+    let main = decode_part(binary.get(main..main_end).unwrap_or(&[]), "main")?;
     Ok(Program { preamble, main })
 }
 
@@ -131,16 +134,19 @@ mod tests {
     }
 
     #[test]
-    fn a_preamble_comes_before_the_main_program() {
+    fn a_preamble_comes_before_or_after_the_main_program() {
         let code = hex("c500c03d0080100088000800080008007e000c098000880008000800");
         let p = decode_program(&code, Some(0), 16).unwrap();
         assert_eq!(p.preamble.unwrap().len(), 2);
         assert_eq!(p.main.len(), 2);
+        let p = decode_program(&code, Some(16), 0).unwrap();
+        assert_eq!(p.main[0].op, Op::UniformStore);
+        assert_eq!(p.preamble.unwrap()[0].op, Op::Mov);
         assert_eq!(
-            decode_program(&code, Some(16), 0),
+            decode_program(&code, Some(16), 16),
             Err(ProgramError::Layout {
                 preamble: 16,
-                main: 0
+                main: 16
             })
         );
     }
