@@ -10,6 +10,13 @@
 //! its file, and the payloads that are appended fill only a part of it, or
 //! none (B3). The bytes past the end of the file are not loaded, so they
 //! are what RAM holds.
+//!
+//! A kernel collection (phase macos-m1, L2c) is a Mach-O file set
+//! (`MH_FILESET`): its outer header names every segment of every file in
+//! it, and its `LC_UNIXTHREAD` the entry, so it loads as any other Mach-O,
+//! and no fixup is applied (M3: the kernel slides and signs its own image).
+//! The `LC_FILESET_ENTRY` commands name the files in it; [`parse`] lists
+//! them and reads nothing of their own headers.
 
 /// `MH_MAGIC_64`.
 pub const MAGIC: u32 = 0xfeed_facf;
@@ -18,6 +25,9 @@ pub const CPU_TYPE_ARM64: u32 = 0x0100_000c;
 const HEADER: usize = 32;
 const LC_UNIXTHREAD: u32 = 0x5;
 const LC_SEGMENT_64: u32 = 0x19;
+const LC_FILESET_ENTRY: u32 = 0x8000_0035;
+/// The file type of a file set, which a kernel collection is.
+pub const MH_FILESET: u32 = 0xc;
 /// `ARM_THREAD_STATE64`: x0 to x28, fp, lr, sp, pc, cpsr.
 const ARM_THREAD_STATE64: u32 = 6;
 /// The offset of `pc` in that state: after 32 registers of 8 bytes.
@@ -38,12 +48,24 @@ pub struct Segment {
     pub bytes: Vec<u8>,
 }
 
+/// One file of a file set, by its `LC_FILESET_ENTRY`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilesetEntry {
+    pub id: String,
+    pub vmaddr: u64,
+    pub fileoff: u64,
+}
+
 /// A parsed Mach-O.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
+    /// The file type of the header: [`MH_FILESET`] for a kernel collection.
+    pub filetype: u32,
     pub segments: Vec<Segment>,
     /// The virtual address of the entry point.
     pub entry: u64,
+    /// The files of a file set, in the order of their commands.
+    pub entries: Vec<FilesetEntry>,
 }
 
 impl Image {
@@ -95,6 +117,7 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
             "the Mach-O is for CPU type {cputype:#x}, not arm64"
         ));
     }
+    let filetype = u32_at(file, 12)?;
     let ncmds = u32_at(file, 16)? as usize;
     let sizeofcmds = u32_at(file, 20)? as usize;
     let commands_end = HEADER
@@ -103,6 +126,7 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
         .ok_or("the Mach-O load commands run past the end of the file")?;
     let mut segments = Vec::new();
     let mut entry = None;
+    let mut entries = Vec::new();
     let mut at = HEADER;
     for _ in 0..ncmds {
         let cmd = u32_at(file, at)?;
@@ -163,6 +187,27 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
                 }
                 entry = Some(u64_at(file, at + 16 + PC_OFFSET)?);
             }
+            LC_FILESET_ENTRY => {
+                if cmdsize < 32 {
+                    return Err(format!("the file set entry at {at:#x} is too short"));
+                }
+                let vmaddr = u64_at(file, at + 8)?;
+                let fileoff = u64_at(file, at + 16)?;
+                let name_at = u32_at(file, at + 24)? as usize;
+                if !(32..cmdsize).contains(&name_at) {
+                    return Err(format!(
+                        "the file set entry at {at:#x} has its name at {name_at:#x}, outside it"
+                    ));
+                }
+                let name = &file[at + name_at..at + cmdsize];
+                let id = String::from_utf8_lossy(name.split(|b| *b == 0).next().unwrap_or(&[]))
+                    .into_owned();
+                entries.push(FilesetEntry {
+                    id,
+                    vmaddr,
+                    fileoff,
+                });
+            }
             _ => {}
         }
         at += cmdsize;
@@ -171,7 +216,12 @@ pub fn parse(file: &[u8]) -> Result<Image, String> {
     if segments.is_empty() {
         return Err("the Mach-O has no segment".into());
     }
-    let image = Image { segments, entry };
+    let image = Image {
+        filetype,
+        segments,
+        entry,
+        entries,
+    };
     if image.end() - image.base() > MAX_SPAN {
         return Err(format!("the Mach-O spans more than {MAX_SPAN:#x} bytes"));
     }
