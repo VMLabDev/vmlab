@@ -6502,8 +6502,17 @@ impl<M: Memory> Cpu<M> {
                 }
                 Ok(())
             }
-            Trap::Mrs { encoding, rt } => self.register(encoding, rt, false),
-            Trap::Msr { encoding, rt } => self.register(encoding, rt, true),
+            // The machine's hook reads the PC of the access from the state
+            // (the stop mode of phase macos-m1 P2, card MC4); the PC moves
+            // on below once the access is done.
+            Trap::Mrs { encoding, rt } => {
+                self.state.set_pc(pc);
+                self.register(encoding, rt, false)
+            }
+            Trap::Msr { encoding, rt } => {
+                self.state.set_pc(pc);
+                self.register(encoding, rt, true)
+            }
             Trap::MsrPstate { field, immediate } => self.pstate(field, immediate),
             Trap::Sys { encoding, rt, read } => self.operation(encoding, rt, read)?,
             Trap::BranchRegister { rn, link, auth } => {

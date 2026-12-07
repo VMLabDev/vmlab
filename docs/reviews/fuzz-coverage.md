@@ -23,7 +23,7 @@ has a proptest, quickcheck or other randomised test.
 | T6 | `net_frame` | `fuzz/` | #382 | the userspace fabric: header views, ICMP builders, `DhcpServer::handle`, `DnsServer::handle`, `RuleSet::eval` and `eval_return` |
 | T7 | `oci_document` | `fuzz/` | #382 | `parse_manifest_or_index` and what a pull reads from it, `TemplateConfig::from_json`/`vars`/`into_meta`, `ImageConfig`, `parse_bearer_challenge`, both reference grammars |
 | T8 | `raspi_stage` | `fuzz/` | #1525 | the Raspberry Pi firmware stage (`vmlab-hv-firmware/src/raspi/`, compiled by its path): `config.txt` with `include`, the MBR, GPT and FAT readers, the kernel forms, `Tree::parse` and its writer, `dtparam` and `dtoverlay` |
-| T9 | `apple_boot_set` | `fuzz/` | #1699 | the macOS boot set of the Apple M1 machine (`vmlab-hv-firmware/src/apple/`, compiled by its paths): `im4p::parse` and `unwrap`, `lzfse::decode`, `macho::parse` with its file set, `boot_set::kernel_collection_within` and `trust_cache` |
+| T9 | `apple_boot_set` | `fuzz/` | #1699, #1704 | the macOS boot set of the Apple M1 machine (`vmlab-hv-firmware/src/apple/`, compiled by its paths): `im4p::parse` and `unwrap`, `lzfse::decode`, `macho::parse` with its file set, `boot_set::kernel_collection_within`, `trust_cache` and `device_tree` with `adt::decode_foreign` |
 | T10 | `apple_agx` | `fuzz/` | GZ3 | the M1's GPU firmware model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `initdata::read`, the UAT walkers of the kernel and the user contexts, the pipe channels, work queues, commands and microsequences of `queue::Engine`, the flush requests and the event channel |
 
 `just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9 and T10. The bodies of
