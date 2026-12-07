@@ -561,8 +561,10 @@ fn cells_of(node: &Node) -> (usize, usize) {
 /// The 32-bit cells of a value.
 fn cells(value: &[u8]) -> Vec<u32> {
     value
-        .chunks_exact(4)
-        .map(|cell| u32::from_le_bytes(cell.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|cell| u32::from_le_bytes(*cell))
         .collect()
 }
 
