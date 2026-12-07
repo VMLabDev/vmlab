@@ -92,6 +92,13 @@
 //! below the carveouts and leaves the DARTs translating through
 //! ([`DisplayMemory`]). The ADT names both DARTs (`dart-dcp`,
 //! `dart-disp0`), and m1n1 locks the second.
+//! Card Z29 names the DCP to m1n1 as a real J274 does (I12): `/arm-io/dcp`
+//! with its ASC and a first child for RTKit, the stream of `dart-dcp` in
+//! its child `mapper-dcp`, and `/arm-io/disp0` with `external`. m1n1 then
+//! boots the DCP's RTKit, sets the display's mode through `disp0-service`
+//! on endpoint `0x23` (`apple::afk::disp0`), puts the framebuffer of the
+//! video record on it in its 30-bit format, and puts the DCP to sleep
+//! before Linux.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
@@ -1753,15 +1760,36 @@ pub fn tree(desc: &MachineDescription) -> Node {
         // The display's two DARTs (card Z24, I9): m1n1 locks `dart-disp0`
         // by its compatible and its first `reg` (`dart_lock_adt`), and its
         // display code names `dart-dcp` beside it.
+        // m1n1's DCP code reads the DCP's stream from the `reg` of the
+        // first child of `dart-dcp` (`dcp_init`, card Z29).
         .with(
             Node::new("dart-dcp")
                 .string("compatible", "dart,t8020")
-                .cells("reg", &arm_io_reg(map::DCP_DART, dart::SIZE)),
+                .cells("reg", &arm_io_reg(map::DCP_DART, dart::SIZE))
+                .with(Node::new("mapper-dcp").u32("reg", 0)),
         )
         .with(
             Node::new("dart-disp0")
                 .string("compatible", "dart,t8020")
                 .cells("reg", &arm_io_reg(map::DISP0_DART, dart::SIZE)),
+        )
+        // The DCP and the display of a J274 (card Z29, I12): m1n1 starts
+        // the DCP's ASC from the first `reg` of `dcp` and reads RTKit's
+        // `asc-dram-mask` from its first child, which names no firmware
+        // segments (`src/dcp.c`, `src/rtkit.c`); `disp0` with `external`
+        // makes m1n1 set the mode of the display through the DCP
+        // (`display_init`). The names are a J274's; the values vmlab-hv's
+        // own (V3 source 4).
+        .with(
+            Node::new("dcp")
+                .string("compatible", "dcp,t8103")
+                .cells("reg", &arm_io_reg(map::DCP, asc::SIZE))
+                .with(Node::new("iop-dcp-nub").u64("asc-dram-mask", 0)),
+        )
+        .with(
+            Node::new("disp0")
+                .string("compatible", "disp0,t8103")
+                .u32("external", 1),
         );
     let arm_io = (0..map::USB2PHY.len()).fold(arm_io, |arm_io, port| {
         arm_io

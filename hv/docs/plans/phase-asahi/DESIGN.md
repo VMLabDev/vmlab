@@ -1053,6 +1053,15 @@ it while the display keeps its power, mode and scene. AFK tears its
 service down before `SHUTDOWN_ACK`. DPMS off and on, and an unbind and a
 bind of `apple-drm`, each return the picture in the fork's Linux.
 
+Z29 is built (card #1740): its proof is in `Z29-REPORT.md`. The ADT
+names the DCP to m1n1 as a J274 does: `/arm-io/dcp` with its first child,
+the stream of `dart-dcp` in `mapper-dcp`, and `/arm-io/disp0` with
+`external`. m1n1 v1.9.9 boots the DCP's RTKit, starts `disp0-service` on
+endpoint `0x23` over AFK, finds the display with Z25's modes and one
+colour mode of 24 bits, sets 1024x768, puts its framebuffer on the display
+in its 30-bit format and puts the DCP to sleep. The fork's Linux boots the
+DCP again after it.
+
 The GPU is designed in `GS1-GPU.md` (card #1683): the firmware interface of
 G13 at 13.5, the command stream, the shader translator and the frame path,
 as the cards GZ1 to GZ12. GZ2 waits for Z8 and Z23.
