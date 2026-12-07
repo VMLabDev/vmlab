@@ -3641,7 +3641,10 @@ fn the_asahi_fork_kernel_reaches_the_shell_at_el2_with_the_dcp_disabled_under_th
     for name in ["apple-dcp", "apple-dart", "apple-mailbox"] {
         assert!(driver.lines().any(|got| got == name), "{name}\n{driver}");
     }
-    assert!(!driver.contains("231c00000.dcp"), "the DCP is bound\n{driver}");
+    assert!(
+        !driver.contains("231c00000.dcp"),
+        "the DCP is bound\n{driver}"
+    );
     let nproc = shell(&mut machine, &mut serial, &mut n, "nproc");
     assert_eq!(nproc.trim(), "8");
     let failed: Vec<String> = machine
