@@ -29,7 +29,11 @@
 //! IOMFB on `0x37` (`iomfb.rs`), card Z26 its mode set, swaps and frame,
 //! the swaps completed at the vertical blanks of [`Asc::tick`], and card Z28
 //! AFK on `0x20` and `0x28` (`afk.rs`): the system service and the DP-AV
-//! service with the EDID of the display of ours. Its CPU is stopped until the driver sets `RUN`, as the test
+//! service with the EDID of the display of ours. Card Z27 gives it power
+//! and teardown: when RTKit loses its context, as at the `HELLO` that a
+//! driver bound again gets, IOMFB's and AFK's conversations end, and the
+//! display keeps its power, its mode and its scene ([`Asc::follow_epoch`]).
+//! Its CPU is stopped until the driver sets `RUN`, as the test
 //! coprocessor's: no software before Linux speaks to it on the J274
 //! without `/arm-io/disp0` in the ADT (I12).
 //!
