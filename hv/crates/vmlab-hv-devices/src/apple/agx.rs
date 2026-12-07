@@ -95,6 +95,18 @@ pub fn msg_type(msg: u64) -> u64 {
     msg >> MSG_SHIFT
 }
 
+/// The kernel VA of the low 44 bits of `value`, sign-extended from bit 43
+/// into the upper half (`INIT_DATA_MASK` of `gpu.rs`, and the 44 bits of
+/// RTKit's buffer messages).
+pub fn kernel_va(value: u64) -> u64 {
+    let low = value & ((1 << INIT_DATA_BITS) - 1);
+    if low & (1 << (INIT_DATA_BITS - 1)) != 0 {
+        low | !((1 << INIT_DATA_BITS) - 1)
+    } else {
+        low
+    }
+}
+
 /// The UAT regions the boot stage reserves (GF2), as physical addresses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Regions {
@@ -202,10 +214,11 @@ impl Firmware {
 
     /// RTKit's buffers are in the kernel's half of the UAT: the driver maps
     /// them there (`shmem_alloc`), so the coprocessor writes them through
-    /// it.
+    /// it. A buffer message carries the low 44 bits of the VA, which the
+    /// firmware extends into the upper half as it does the init data's.
     pub fn dma(memory: GuestMemory, regions: Regions) -> Dma {
         let vm = KernelVm::new(memory, regions.ttbs);
-        Arc::new(move |va, bytes: &[u8]| vm.write(va, bytes).is_ok())
+        Arc::new(move |va, bytes: &[u8]| vm.write(kernel_va(va), bytes).is_ok())
     }
 
     pub fn state(&self) -> &FirmwareState {
@@ -263,15 +276,9 @@ impl Firmware {
         }
     }
 
-    /// The init message: the init data's kernel VA in its low 44 bits,
-    /// sign-extended into the upper half.
+    /// The init message: the init data's kernel VA in its low 44 bits.
     fn init(&mut self, msg: u64) {
-        let low = msg & ((1 << INIT_DATA_BITS) - 1);
-        let address = if low & (1 << (INIT_DATA_BITS - 1)) != 0 {
-            low | !((1 << INIT_DATA_BITS) - 1)
-        } else {
-            low
-        };
+        let address = kernel_va(msg);
         match initdata::read(&self.vm, address) {
             Ok(init) => {
                 log::info!(

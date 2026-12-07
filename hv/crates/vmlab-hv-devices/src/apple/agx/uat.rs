@@ -37,7 +37,6 @@ const TYPE_VALID: u64 = 3;
 
 /// The contexts of the context table, each a pair of table bases.
 pub const CONTEXTS: usize = 64;
-const CONTEXT_SIZE: u64 = 16;
 /// The low bit of a table base says that it is valid; the context number
 /// is in bits 63 to 48.
 const TTB_VALID: u64 = 1;

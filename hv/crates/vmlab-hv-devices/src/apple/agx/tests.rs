@@ -325,6 +325,13 @@ fn probe(asc: &mut Asc, memory: &GuestMemory) -> u64 {
 }
 
 #[test]
+fn kernel_vas_of_44_bits_are_extended_into_the_upper_half() {
+    assert_eq!(kernel_va(KVA & ((1 << 44) - 1)), KVA);
+    assert_eq!(kernel_va(SYSLOG_VA), SYSLOG_VA);
+    assert_eq!(kernel_va(0x1234_0000), 0x1234_0000);
+}
+
+#[test]
 fn the_sgx_registers_decode_as_a_g13g_b1_with_one_cluster_of_eight_cores() {
     let mut sgx = Sgx::new();
     let read = |sgx: &mut Sgx, offset| {
@@ -386,7 +393,7 @@ fn the_uat_walk_finds_kernel_pages_and_says_why_others_are_not() {
     memory
         .write_obj(0x1122u16, GuestAddress(BACKING + uat::PAGE))
         .unwrap();
-    assert_eq!(vm.read_u32(KVA + uat::PAGE - 2), Ok(0x1122_aabb));
+    assert_eq!(vm.read_u32(KVA + uat::PAGE - 2), Ok(0x1122_ccdd));
 }
 
 #[test]
