@@ -360,7 +360,10 @@ impl SegmentServices {
 
     #[cfg(test)]
     pub(crate) fn has_forward(&self, id: u64) -> bool {
-        self.forwards.lock_recover().iter().any(|(fid, _)| *fid == id)
+        self.forwards
+            .lock_recover()
+            .iter()
+            .any(|(fid, _)| *fid == id)
     }
 
     /// Tear down a forward spawned by [`Self::add_forward`]. Declared
