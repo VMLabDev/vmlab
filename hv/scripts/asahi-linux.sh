@@ -346,12 +346,14 @@ g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24 | z
 		install -m 0755 "$perf" "$root/bin/kvm-guest"
 	fi
 	# The userland of gz3: glibc's loader and libraries in /lib, Mesa in
-	# /usr/lib, the GL program in /bin.
+	# /usr/lib, the GL program and GZ4's fault program in /bin.
 	if [ "$stage" = gz3 ]; then
 		mkdir -p "$root/lib" "$root/usr" "$root/tmp"
 		cp -a "$perf/lib/." "$root/lib/"
 		cp -a "$perf/usr/." "$root/usr/"
-		install -m 0755 "$perf/bin/gz3-gl" "$root/bin/gz3-gl"
+		for program in "$perf"/bin/*; do
+			install -m 0755 "$program" "$root/bin/$(basename "$program")"
+		done
 	fi
 	(cd "$root" && find . | LC_ALL=C sort | cpio -o -H newc --quiet -R 0:0 | gzip -9n) > "$dir/initramfs.cpio.gz"
 	payloads=("$dir/initramfs.cpio.gz")

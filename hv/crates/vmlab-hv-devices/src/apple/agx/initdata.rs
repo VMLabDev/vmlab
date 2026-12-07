@@ -69,6 +69,33 @@ pub mod fw_status {
     pub const RESUME: u64 = FLAGS + 0x20;
 }
 
+/// The fields of the device control messages the firmware reads, from
+/// the start of the message (its type at 0).
+pub mod device_control_fields {
+    /// `RecoverChannel`.
+    pub const RECOVER_PIPE: u64 = 0x04;
+    pub const RECOVER_QUEUE: u64 = 0x08;
+    pub const RECOVER_VALUE: u64 = 0x10;
+    /// `DestroyContext` at 13.3 and later.
+    pub const DESTROY_CTX_0: u64 = 0x11;
+    pub const DESTROY_CTX_1: u64 = 0x12;
+    pub const DESTROY_GPU_CONTEXT: u64 = 0x14;
+}
+
+/// `Globals` of G13 at 13.5: the stamps of the jobs in flight, which the
+/// driver reads after a fault or a timeout (`mark_pending_events` of
+/// `gpu.rs`). The offset is ours, counted from the order, the types and
+/// the version conditions of the fields of `fw/initdata.rs` (card GZ4).
+pub mod globals {
+    pub const PENDING_STAMPS: u64 = 0x1_11a8;
+    /// Each is `info` (bit 0 valid, the slot in bits 10:4 at 13.5) and the
+    /// value the driver waits for.
+    pub const PENDING_STAMP_SIZE: u64 = 8;
+    pub const PENDING_STAMP_COUNT: u32 = 0x100;
+    pub const PENDING_VALID: u32 = 1;
+    pub const PENDING_SLOT_SHIFT: u32 = 4;
+}
+
 /// A `ChannelRing`: the address of its state and of its messages.
 pub const RING: u64 = 16;
 

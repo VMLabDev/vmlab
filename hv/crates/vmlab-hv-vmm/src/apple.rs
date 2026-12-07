@@ -887,6 +887,9 @@ pub struct Peripherals {
     /// The DCP, whose swaps complete at the vertical blanks of the
     /// machine's clock (card Z26).
     dcp: Arc<Mutex<Asc>>,
+    /// The GPU's ASC (card GZ4): its firmware looks at the driver's
+    /// `resume` at each poll.
+    gpu: Option<Arc<Mutex<Asc>>>,
     clock: Arc<MachineClock>,
     /// The xHCI core of each DWC3 (card Z14), which the poll drives.
     xhci: Vec<Arc<Mutex<XhciController>>>,
@@ -1070,6 +1073,9 @@ impl Peripherals {
         }
         // The DCP's vertical blank (card Z26).
         self.dcp.lock().tick(self.clock.now_ns());
+        if let Some(gpu) = &self.gpu {
+            gpu.lock().poll_firmware();
+        }
         let starts = self.pmgr.lock().take_starts();
         for id in (0..self.cpu_impl.len()).filter(|id| starts & (1 << id) != 0) {
             let entry = self.cpu_impl[id].lock().read_u64(0) & RVBAR_ADDRESS;
@@ -3040,18 +3046,31 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // The GPU of card GZ2 (GS1-GPU.md, GP-a steps 1 to 3): `sgx` and the
     // ASC with the firmware behind it, which reads the driver's structures
     // through the UAT in its regions below the framebuffer.
+    // Card GZ4: `sgx`'s fault information is the firmware's register, the
+    // poll lets the firmware see the driver's `resume`, and `ps_gfx` going
+    // off takes the GPU's state.
+    let mut gpu_asc = None;
     if has_agx(desc) {
         let regions = gpu_regions(ram_size)
             .ok_or_else(|| invalid("RAM has no room for the GPU's regions"))?;
-        place(map::SGX, agx::SGX_SIZE, Arc::new(Mutex::new(Sgx::new())))?;
         let id = format!("apple/agx@{:x}", map::GPU_ASC);
         let firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions);
+        place(
+            map::SGX,
+            agx::SGX_SIZE,
+            Arc::new(Mutex::new(Sgx::with_fault(firmware.fault_register()))),
+        )?;
         let mut gpu = Asc::agx(id, firmware, Firmware::dma(ram.device_mem.clone(), regions));
         gpu.mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::GPU_MBOX_IRQ + n)
         }));
         let gpu = Arc::new(Mutex::new(gpu));
         place(map::GPU_ASC, asc::SIZE, gpu.clone())?;
+        pmgr.lock().set_power_hook(u64::from(PMGR_GFX_DEVICE.1), {
+            let gpu = gpu.clone();
+            move |on| gpu.lock().power(on)
+        });
+        gpu_asc = Some(gpu.clone());
         files.push(gpu);
         log::info!(
             "apple: the GPU's ASC at {:#x}, its sgx at {:#x}, its UAT regions at {:#x}",
@@ -3356,6 +3375,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             display_files,
             smc,
             dcp,
+            gpu: gpu_asc,
             clock: dcp_clock,
             xhci: usb.into_iter().map(|port| port.xhci).collect(),
             typec,

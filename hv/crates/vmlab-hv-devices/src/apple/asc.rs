@@ -200,6 +200,34 @@ impl Asc {
         }
     }
 
+    /// The power domain of the coprocessor goes off or on (card GZ4: the
+    /// GPU's `ps_gfx`). Off, the GPU's ASC loses its CPU, its queues and
+    /// its firmware's state, so the driver that binds again starts it as
+    /// at the first probe. On changes nothing: the driver starts the CPU.
+    /// Only the GPU's ASC is wired to its domain.
+    pub fn power(&mut self, on: bool) {
+        let Function::Agx(firmware) = &mut self.function else {
+            return;
+        };
+        if on {
+            firmware.power_on();
+            return;
+        }
+        self.cpu_ctrl = 0;
+        firmware.power_off();
+        // The mailbox is the AP's as well, and keeps its state.
+        self.rtkit.stop();
+    }
+
+    /// The GPU's firmware looks at what waits for it: on the GPU, the
+    /// driver's `resume` after a halt, which comes with no message (card
+    /// GZ4).
+    pub fn poll_firmware(&mut self) {
+        if matches!(self.function, Function::Agx(_)) {
+            self.pump();
+        }
+    }
+
     /// The SMC's function, on the SMC.
     pub fn smc_function(&mut self) -> Option<&mut Smc> {
         match &mut self.function {
@@ -242,6 +270,12 @@ impl Asc {
                 .send_app(agx::EP_FIRMWARE, agx::MSG_RX_DOORBELL << agx::MSG_SHIFT);
         }
         while let Some(message) = self.mailbox.iop_receive() {
+            log::trace!(
+                "{}: from the AP on endpoint {:#x}: {:#x}",
+                self.id,
+                message.msg1 as u8,
+                message.msg0
+            );
             if let Some((ep, msg)) = self.rtkit.receive(message.msg1 as u8, message.msg0) {
                 match &mut self.function {
                     // The test endpoint has no function: it echoes.
@@ -263,6 +297,7 @@ impl Asc {
             let Some((ep, msg0)) = self.rtkit.take() else {
                 break;
             };
+            log::trace!("{}: to the AP on endpoint {ep:#x}: {msg0:#x}", self.id);
             self.mailbox.iop_send(Message {
                 msg0,
                 msg1: u32::from(ep),
