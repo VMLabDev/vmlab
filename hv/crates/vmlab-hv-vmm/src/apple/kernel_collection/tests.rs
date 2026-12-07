@@ -334,8 +334,7 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
         .unwrap()
         .set("chip-id", vec![0; 4]);
     write(&blank);
-    let (images, _) =
-        super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
+    let (images, _) = super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
     let (_, bytes) = images
         .loads
         .iter()
