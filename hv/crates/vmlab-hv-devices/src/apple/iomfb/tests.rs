@@ -1418,7 +1418,11 @@ fn the_colour_matrix_of_a_422_applies_to_both_planes_blended() {
     assert_eq!(at(&compose(&ap), 0, 0), [0xff, 0, 0x30]);
 
     // The identity, as the driver sends it without a CTM, takes it off.
-    ap.call("A422", &scanout::encode_matrix(9, Some(&scanout::IDENTITY)), 4);
+    ap.call(
+        "A422",
+        &scanout::encode_matrix(9, Some(&scanout::IDENTITY)),
+        4,
+    );
     assert_eq!(ap.asc.iomfb().unwrap().matrix(), None);
     assert_eq!(at(&compose(&ap), 0, 0), [0xc0, 0x40, 0x20]);
     // `matrix_null` too.

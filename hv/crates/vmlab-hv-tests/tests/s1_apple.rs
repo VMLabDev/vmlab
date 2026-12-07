@@ -278,7 +278,9 @@ impl Running {
         cpu_model: Option<&str>,
         extra: &serde_json::Value,
     ) -> Self {
-        Self::start_logged(dir, kernel, console, vcpus, disks, nics, cpu_model, extra, None)
+        Self::start_logged(
+            dir, kernel, console, vcpus, disks, nics, cpu_model, extra, None,
+        )
     }
 
     /// A machine as [`Running::start_with_extra`] makes it, whose log
@@ -4155,7 +4157,10 @@ fn dcp_swaps(log: &str) -> (Vec<u32>, usize) {
         match words.next() {
             Some(word) if word.starts_with("completes") => completed += 1,
             Some(word) if word.starts_with("0x") => {
-                let hex: String = word[2..].chars().take_while(char::is_ascii_hexdigit).collect();
+                let hex: String = word[2..]
+                    .chars()
+                    .take_while(char::is_ascii_hexdigit)
+                    .collect();
                 let mask = u32::from_str_radix(&hex, 16);
                 masks.push(mask.unwrap_or_else(|_| panic!("a swap's mask in {line:?}")));
             }
@@ -4275,7 +4280,12 @@ fn a_wayland_desktop_on_the_dcp_flips_both_planes_through_the_matrix_once_for_ea
     let line = report
         .lines()
         .find(|line| line.contains("page flips,"))
-        .unwrap_or_else(|| panic!("the compositor did not finish\n{report}\n{}", machine.diagnostics()));
+        .unwrap_or_else(|| {
+            panic!(
+                "the compositor did not finish\n{report}\n{}",
+                machine.diagnostics()
+            )
+        });
     let flips: usize = line
         .split("z30 compositor: ")
         .nth(1)
@@ -4348,10 +4358,18 @@ fn a_wayland_desktop_on_the_dcp_flips_both_planes_through_the_matrix_once_for_ea
         ("the panel's edge", 962, 530, [0xff, 0xff, 0xff]),
     ] {
         let got = rgb_at(&pixels, width, x, y);
-        assert!(near(got, want), "{what} at ({x}, {y}) is {got:02x?}, not {want:02x?}");
+        assert!(
+            near(got, want),
+            "{what} at ({x}, {y}) is {got:02x?}, not {want:02x?}"
+        );
     }
 
-    shell(&mut machine, &mut serial, &mut n, "killall z30-compositor; sleep 1");
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "killall z30-compositor; sleep 1",
+    );
     let log = machine.serial();
     for line in [
         "swap failed",

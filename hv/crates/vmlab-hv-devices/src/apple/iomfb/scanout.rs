@@ -155,7 +155,11 @@ pub fn encode_matrix(location: u32, matrix: Option<&Matrix>) -> Vec<u8> {
 /// 16 bits of fraction and 31 of integer, saturated.
 fn coefficient(value: u64) -> i64 {
     let magnitude = ((value & !(1 << 63)) >> 16).min(i64::MAX as u64 >> 8) as i64;
-    if value >> 63 != 0 { -magnitude } else { magnitude }
+    if value >> 63 != 0 {
+        -magnitude
+    } else {
+        magnitude
+    }
 }
 
 /// `pixels` (XRGB8888) through `matrix`, each channel clamped to 0..=255.

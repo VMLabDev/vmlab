@@ -907,7 +907,11 @@ impl Iomfb {
                             log::info!(
                                 "{}: the colour matrix at location {location} is {}",
                                 self.name,
-                                if matrix.is_some() { "set" } else { "the identity" }
+                                if matrix.is_some() {
+                                    "set"
+                                } else {
+                                    "the identity"
+                                }
                             );
                         }
                         self.state.matrix = matrix;
