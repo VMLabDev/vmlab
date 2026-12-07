@@ -238,7 +238,8 @@ fn a_reset_stops_the_cpu_and_empties_the_mailbox_and_a_snapshot_restores_both() 
 /// reset stops its CPU.
 #[test]
 fn the_dcp_announces_its_endpoints_boots_and_answers_nothing_on_them() {
-    let writes: Arc<Mutex<Vec<(u64, Vec<u8>)>>> = Arc::default();
+    type Writes = Arc<Mutex<Vec<(u64, Vec<u8>)>>>;
+    let writes: Writes = Arc::default();
     let dma = {
         let writes = writes.clone();
         Arc::new(move |address, bytes: &[u8]| {

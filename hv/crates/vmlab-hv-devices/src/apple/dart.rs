@@ -505,7 +505,7 @@ impl Dart {
 /// The TTBR value of a first-level table at `table`, a 16K-aligned
 /// address below the output addresses.
 pub fn ttbr(table: u64) -> u32 {
-    assert!(table % PAGE == 0 && table < 1 << OUTPUT_BITS);
+    assert!(table.is_multiple_of(PAGE) && table < 1 << OUTPUT_BITS);
     TTBR_VALID | (table >> 12) as u32
 }
 
