@@ -99,7 +99,13 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
         // two 64-bit words.
         let tree = load(&stage, tree_at);
         assert_eq!(tree.len() as u64, tree_size);
-        let root = adt::decode(tree).unwrap();
+        // The tree is padded with zeros to its page; the reader takes the
+        // tree alone.
+        let root = (8..=tree.len())
+            .rev()
+            .step_by(4)
+            .find_map(|end| adt::decode(&tree[..end]).ok())
+            .expect("the tree reads back");
         let map_node = root.at("chosen/memory-map").expect("/chosen/memory-map");
         for (name, address, size) in &stage.memory_map {
             let mut value = address.to_le_bytes().to_vec();
@@ -182,6 +188,7 @@ fn a_description_of_the_boot_set_is_checked() {
     // Another machine refuses the boot.
     let mut virt = good.clone();
     virt.machine = vmlab_hv_proto::machine::Machine::Virt;
+    virt.cpu_model = None;
     let error = crate::builder::validate(&virt).unwrap_err().to_string();
     assert!(error.contains("apple_kernel_collection"), "{error}");
 
