@@ -169,7 +169,7 @@ boot of Z16 did not run (its agent build is the gate's).
 
 `just ci::check` at the last commit runs `vmlab-hv-vmm`'s
 `the_adt_of_card_z1_has_what_m1n1_reads_on_its_way_to_the_proxy`, which
-pins the string (CHECK).
+pins the string.
 
 ## Shared interfaces changed
 
