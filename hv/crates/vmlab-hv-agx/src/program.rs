@@ -1,0 +1,163 @@
+//! Slice 2 of GP-c, for straight code: a shader binary as its parts, each a
+//! run of instructions that ends at `stop`.
+//!
+//! A part is straight code when no instruction of it changes the flow of
+//! control. The table of [`crate::isa`] holds no control flow instruction,
+//! so a part that decodes is straight, and a part with a jump, an `if` or a
+//! `pop_exec` fails to decode (GX6, GD8). In straight code every instruction
+//! runs for every thread, and `r0l`, the nesting counter of the control flow
+//! instructions (GF12), is an ordinary register: Mesa's compiler allocates
+//! it to values of programs that have no control flow, such as the pixel
+//! coordinate in the background programs of a load.
+//!
+//! After the `stop` of a part, up to the next part or the end of the binary,
+//! the bytes are `trap` padding, then zero bytes where the next part is
+//! aligned. Mesa's compiler puts the main program first
+//! and the preamble after it, at an aligned offset; either order is taken.
+
+use crate::isa::{DecodeError, Instr, Op, decode_one};
+
+/// Why a binary is not straight code of the table.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProgramError {
+    #[error("{part}: {source}")]
+    Decode {
+        part: &'static str,
+        source: DecodeError,
+    },
+    #[error("{part}: the code ends with no stop")]
+    NoStop { part: &'static str },
+    #[error("{part}: offset {offset:#x} after the stop is not trap padding")]
+    Padding { part: &'static str, offset: usize },
+    #[error(
+        "the preamble at {preamble:#x} and the main program at {main:#x} overlap or leave the binary"
+    )]
+    Layout { preamble: usize, main: usize },
+}
+
+/// A program of the GPU: the preamble, run once for a draw to fill uniform
+/// registers, and the main program, run for each thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    pub preamble: Option<Vec<Instr>>,
+    pub main: Vec<Instr>,
+}
+
+/// Decode one part: instructions up to and including `stop`, then trap
+/// padding to the end of `code`.
+pub fn decode_part(code: &[u8], part: &'static str) -> Result<Vec<Instr>, ProgramError> {
+    let mut out = Vec::new();
+    let mut offset = 0;
+    while offset < code.len() {
+        let ins =
+            decode_one(code, offset).map_err(|source| ProgramError::Decode { part, source })?;
+        offset += ins.len();
+        let stop = ins.op == Op::Stop;
+        out.push(ins);
+        if stop {
+            while offset < code.len() {
+                match decode_one(code, offset) {
+                    Ok(t) if t.op == Op::Trap => offset += t.len(),
+                    _ => break,
+                }
+            }
+            if let Some(nonzero) = code[offset..].iter().position(|b| *b != 0) {
+                return Err(ProgramError::Padding {
+                    part,
+                    offset: offset + nonzero,
+                });
+            }
+            return Ok(out);
+        }
+    }
+    Err(ProgramError::NoStop { part })
+}
+
+/// Decode a binary whose main program starts at `main` and whose preamble,
+/// when it has one, starts at `preamble`.
+pub fn decode_program(
+    binary: &[u8],
+    preamble: Option<usize>,
+    main: usize,
+) -> Result<Program, ProgramError> {
+    let end = binary.len();
+    let (main_end, preamble) = match preamble {
+        Some(p) if p == main || p >= end || main >= end => {
+            return Err(ProgramError::Layout { preamble: p, main });
+        }
+        Some(p) if p < main => (end, Some(decode_part(&binary[p..main], "preamble")?)),
+        Some(p) => (p, Some(decode_part(&binary[p..], "preamble")?)),
+        None => (end, None),
+    };
+    let main = decode_part(binary.get(main..main_end).unwrap_or(&[]), "main")?;
+    Ok(Program { preamble, main })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_part_ends_at_stop_and_trap_padding_follows() {
+        let code = hex("7e01840980000901000210fc0003880008000000");
+        let part = decode_part(&code, "main").unwrap();
+        let ops: Vec<Op> = part.iter().map(|i| i.op).collect();
+        assert_eq!(ops, [Op::Mov, Op::StTile, Op::Stop]);
+    }
+
+    #[test]
+    fn a_part_without_stop_is_refused() {
+        let code = hex("7e0184098000");
+        assert_eq!(
+            decode_part(&code, "main"),
+            Err(ProgramError::NoStop { part: "main" })
+        );
+    }
+
+    #[test]
+    fn code_after_the_stop_is_refused() {
+        let code = hex("88007e0184098000");
+        assert_eq!(
+            decode_part(&code, "main"),
+            Err(ProgramError::Padding {
+                part: "main",
+                offset: 2
+            })
+        );
+    }
+
+    #[test]
+    fn control_flow_is_outside_straight_code() {
+        // jmp_any -634, then stop.
+        let code = hex("00c086fdffff8800");
+        assert!(matches!(
+            decode_part(&code, "main"),
+            Err(ProgramError::Decode { .. })
+        ));
+    }
+
+    #[test]
+    fn a_preamble_comes_before_or_after_the_main_program() {
+        let code = hex("c500c03d0080100088000800080008007e000c098000880008000800");
+        let p = decode_program(&code, Some(0), 16).unwrap();
+        assert_eq!(p.preamble.unwrap().len(), 2);
+        assert_eq!(p.main.len(), 2);
+        let p = decode_program(&code, Some(16), 0).unwrap();
+        assert_eq!(p.main[0].op, Op::UniformStore);
+        assert_eq!(p.preamble.unwrap()[0].op, Op::Mov);
+        assert_eq!(
+            decode_program(&code, Some(16), 16),
+            Err(ProgramError::Layout {
+                preamble: 16,
+                main: 16
+            })
+        );
+    }
+}

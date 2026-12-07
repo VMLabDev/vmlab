@@ -589,10 +589,12 @@ const MAX_MACHO: u64 = 512 << 20;
 /// which m1n1 tests for "Mac"; the target type, from which it makes the
 /// compatible `apple,j274` of the Linux tree that it picks; and the
 /// firmware version, which it parses (`src/firmware.c` knows this one as
-/// macOS 12.1).
+/// macOS 13.5) and from which it writes the protocol version of the
+/// display coprocessor into the Linux tree (U5 of the design: the version
+/// is 13.5, card Z23).
 pub const MODEL: &str = "Macmini9,1";
 pub const TARGET_TYPE: &str = "J274";
-pub const FIRMWARE_VERSION: &str = "iBoot-7429.61.2";
+pub const FIRMWARE_VERSION: &str = "iBoot-8422.141.2";
 /// The chip number in `/chosen`: m1n1 selects its per-chip paths by it.
 pub const CHIP_ID: u32 = 0x8103;
 /// The manufacturer in the root of the ADT, which m1n1 copies into the

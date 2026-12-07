@@ -3552,3 +3552,110 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
     assert!(complaints.is_empty(), "{complaints:#?}");
     machine.quit();
 }
+
+/// The proof of row Z23: the kernel of stage G3, the Asahi fork of Linux
+/// (W5 at `asahi-7.3.4-2`) with the driver of the display coprocessor,
+/// 16K pages and the fork's J274 tree with the DCP's node, its mailbox
+/// and its DART disabled, and the GPU's reserved memory with them
+/// (`just asahi-z23` builds it and sets
+/// `VMLAB_HV_TEST_APPLE_Z23_LINUX`), under `apple-m1` at 8 vCPUs. m1n1
+/// reads the ADT's firmware version as macOS 13.5 (U5) and hands it to
+/// Linux in `/chosen`, the kernel is the fork's and runs at EL2 to the
+/// shell, the DCP's node is disabled in the tree that Linux got, the
+/// driver of the display coprocessor is built in, and the kernel log has
+/// no failed probe.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and the fork kernel of Z23 built from their pinned sources (just asahi-z23)"
+)]
+fn the_asahi_fork_kernel_reaches_the_shell_at_el2_with_the_dcp_disabled_under_the_13_5_identity() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z23_LINUX") else {
+        eprintln!(
+            "skipping the fork kernel of apple Z23: set VMLAB_HV_TEST_APPLE_Z23_LINUX (just asahi-z23)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z23-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple Z23: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    for line in [
+        "OS FW version: 13.5 (iBoot-8422.141.2)",
+        "Running in EL2",
+        "CPU: All CPU(s) started at EL2",
+        "asahi init: 8 CPUs online",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let version = shell(&mut machine, &mut serial, &mut n, "cat /proc/version");
+    eprintln!("== the kernel ==\n{version}");
+    assert!(version.contains("Linux version 7.3.4"), "{version}");
+    let page = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "awk '/KernelPageSize/ { print $2 * 1024; exit }' /proc/self/smaps",
+    );
+    assert_eq!(page.trim(), "16384", "{}", machine.diagnostics());
+    let chosen = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "cd /sys/firmware/devicetree/base; cat chosen/asahi,os-fw-version; echo; cat chosen/asahi,iboot2-version; echo; for node in dcp@231c00000 mbox@231c08000 iommu@23130c000; do echo \"$node $(cat soc/$node/status)\"; done; cd /",
+    );
+    eprintln!("== the tree that Linux got ==\n{chosen}");
+    for line in [
+        "13.5",
+        "iBoot-8422.141.2",
+        "dcp@231c00000 disabled",
+        "mbox@231c08000 disabled",
+        "iommu@23130c000 disabled",
+    ] {
+        assert!(
+            chosen.lines().any(|got| got.trim_end_matches('\0') == line),
+            "{line:?}\n{chosen}"
+        );
+    }
+    let driver = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "ls /sys/bus/platform/drivers | grep -x -e apple-dcp -e apple-dart -e apple-mailbox; ls /sys/bus/platform/drivers/apple-dcp",
+    );
+    eprintln!("== the drivers ==\n{driver}");
+    for name in ["apple-dcp", "apple-dart", "apple-mailbox"] {
+        assert!(driver.lines().any(|got| got == name), "{name}\n{driver}");
+    }
+    assert!(
+        !driver.contains("231c00000.dcp"),
+        "the DCP is bound\n{driver}"
+    );
+    let nproc = shell(&mut machine, &mut serial, &mut n, "nproc");
+    assert_eq!(nproc.trim(), "8");
+    let failed: Vec<String> = machine
+        .serial()
+        .lines()
+        .filter(|line| line.contains("probe") && (line.contains("fail") || line.contains("error")))
+        .map(String::from)
+        .collect();
+    assert!(failed.is_empty(), "failed probes: {failed:?}");
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
