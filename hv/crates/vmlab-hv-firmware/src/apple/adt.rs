@@ -328,6 +328,11 @@ fn decode_node(
             .get(*at..*at + size)
             .ok_or_else(|| format!("the ADT ends inside the property {key}"))?
             .to_vec();
+        if *at + size.next_multiple_of(4) > bytes.len() {
+            return Err(format!(
+                "the ADT ends inside the padding of the property {key}"
+            ));
+        }
         *at += size.next_multiple_of(4);
         if template {
             flagged.push(key.clone());

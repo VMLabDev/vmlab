@@ -153,3 +153,12 @@ fn a_node_is_found_and_changed_by_its_path() {
     assert_eq!(cpu.properties[2].0, "cpu-id");
     assert!(tree.at_mut("/cpus/cpu1").is_none());
 }
+
+#[test]
+fn a_tree_cut_inside_the_padding_of_its_last_property_is_refused() {
+    // `chosen` and its NUL is 7 bytes, padded to 8: cut the padding.
+    let bytes = encode(&Node::new("chosen")).unwrap();
+    let error = decode_foreign(&bytes[..bytes.len() - 1]).unwrap_err();
+    assert!(error.contains("padding"), "{error}");
+    assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+}
