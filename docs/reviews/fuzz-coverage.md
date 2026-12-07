@@ -24,10 +24,11 @@ has a proptest, quickcheck or other randomised test.
 | T7 | `oci_document` | `fuzz/` | #382 | `parse_manifest_or_index` and what a pull reads from it, `TemplateConfig::from_json`/`vars`/`into_meta`, `ImageConfig`, `parse_bearer_challenge`, both reference grammars |
 | T8 | `raspi_stage` | `fuzz/` | #1525 | the Raspberry Pi firmware stage (`vmlab-hv-firmware/src/raspi/`, compiled by its path): `config.txt` with `include`, the MBR, GPT and FAT readers, the kernel forms, `Tree::parse` and its writer, `dtparam` and `dtoverlay` |
 | T9 | `apple_boot_set` | `fuzz/` | #1699 | the macOS boot set of the Apple M1 machine (`vmlab-hv-firmware/src/apple/`, compiled by its paths): `im4p::parse` and `unwrap`, `lzfse::decode`, `macho::parse` with its file set, `boot_set::kernel_collection_within` and `trust_cache` |
+| T10 | `apple_agx` | `fuzz/` | GZ3 | the M1's GPU firmware model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `initdata::read`, the UAT walkers of the kernel and the user contexts, the pipe channels, work queues, commands and microsequences of `queue::Engine`, the flush requests and the event channel |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8 and T9. The bodies of
-T8 and T9 are `raspi::fuzzing::one` and `apple::fuzzing::one`, which the tests
-of `vmlab-hv-firmware` also run for a fixed number of iterations over a
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9 and T10. The bodies of
+T8, T9 and T10 are `raspi::fuzzing::one`, `apple::fuzzing::one` and `agx::fuzzing::one`, which the tests
+of `vmlab-hv-firmware` (T8, T9) and `vmlab-hv-devices` (T10) also run for a fixed number of iterations over a
 seeded mutator, so the merge bar fuzzes them. T6 and T7 reach private
 modules of the main crate through `vmlab::fuzzing` (`src/fuzzing.rs`), which is
 compiled under `--cfg fuzzing` only.

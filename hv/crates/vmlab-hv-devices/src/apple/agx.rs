@@ -24,13 +24,23 @@
 //! value of these registers (GU5, Mesa's `agx_device.c`). Mark D for
 //! `ID_UNK08` and `ID_UNK18`, which the driver only prints.
 //!
+//! Card GZ3 adds GP-a steps 4 to 6 (`agx/queue.rs`): the pipe doorbells
+//! and the work queues they name, the jobs and their microsequences, the
+//! stamps, timestamps and the `Flag` event with the receive doorbell, the
+//! user contexts of the UAT (`uat::UserVm`) and the flush requests of the
+//! firmware control channel. The renderer draws nothing (`NullRenderer`).
+//!
 //! What the firmware model does with what the driver sends, by GD8: a
-//! message it does not handle yet is one log line and no answer. The pipe
-//! doorbells, the kick and the firmware control channel are GZ3's; the
-//! device control messages other than `Initialize` are consumed, so the
-//! driver that waits for its read pointer sees them taken, and logged.
+//! message it does not handle yet is one log line and no answer. The
+//! device control messages are consumed, so the driver that waits for its
+//! read pointer sees them taken: `Initialize`, and `DestroyContext`, whose
+//! effect on the model is the cache flush it also is for the driver (its
+//! translations are dropped); `GrowTVBAck` and `RecoverChannel` are GZ4's.
 
+#[cfg(any(test, fuzzing))]
+pub mod fuzzing;
 pub mod initdata;
+pub mod queue;
 pub mod uat;
 
 use std::collections::BTreeSet;
@@ -40,7 +50,8 @@ use crate::apple::rtkit::{Dma, Rtkit};
 use crate::{BusDevice, GuestMemory};
 
 use initdata::{InitData, device_control, state};
-use uat::{Handoff, KernelVm};
+use queue::{Engine, NullRenderer, QueueState, Renderer};
+use uat::{Handoff, KernelVm, UserVm};
 
 /// The size of the `sgx` block (`reg` of the Linux node).
 pub const SGX_SIZE: u64 = 0x100_0000;
@@ -189,11 +200,27 @@ pub struct FirmwareState {
     /// The driver's `Initialize` arrived.
     #[serde(default)]
     pub initialized: bool,
+    /// The work queues with work, and the slots that fired (GZ3).
+    #[serde(default)]
+    pub queues: QueueState,
+}
+
+/// Host time in nanoseconds for the timestamps of jobs (GX4): monotonic,
+/// from the first use in this process.
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+fn host_clock() -> Clock {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let origin = *ORIGIN.get_or_init(std::time::Instant::now);
+    Arc::new(move || origin.elapsed().as_nanos() as u64)
 }
 
 /// The GPU's firmware, as the function of its ASC.
 pub struct Firmware {
     vm: KernelVm,
+    users: UserVm,
+    renderer: Box<dyn Renderer>,
+    clock: Clock,
     regions: Regions,
     state: FirmwareState,
     /// What was logged once already.
@@ -204,7 +231,10 @@ pub struct Firmware {
 impl Firmware {
     pub fn new(id: impl Into<String>, memory: GuestMemory, regions: Regions) -> Self {
         Self {
-            vm: KernelVm::new(memory, regions.ttbs),
+            vm: KernelVm::new(memory.clone(), regions.ttbs),
+            users: UserVm::new(memory, regions.ttbs),
+            renderer: Box::new(NullRenderer::default()),
+            clock: host_clock(),
             regions,
             state: FirmwareState::default(),
             logged: BTreeSet::new(),
@@ -219,6 +249,22 @@ impl Firmware {
     pub fn dma(memory: GuestMemory, regions: Regions) -> Dma {
         let vm = KernelVm::new(memory, regions.ttbs);
         Arc::new(move |va, bytes: &[u8]| vm.write(kernel_va(va), bytes).is_ok())
+    }
+
+    /// Another renderer in place of the one that draws nothing.
+    pub fn with_renderer(mut self, renderer: Box<dyn Renderer>) -> Self {
+        self.renderer = renderer;
+        self
+    }
+
+    /// Another clock for the timestamps, for a test.
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn users(&self) -> &UserVm {
+        &self.users
     }
 
     pub fn state(&self) -> &FirmwareState {
@@ -248,10 +294,14 @@ impl Firmware {
     /// The ASC's CPU stops: the firmware forgets everything.
     pub fn cpu_stopped(&mut self) {
         self.state = FirmwareState::default();
+        self.users.clear();
     }
 
-    /// What waits for the handoff lock is done when the lock is free.
-    pub fn poll(&mut self) {
+    /// What waits is done when it can be: the magic number when the
+    /// handoff lock is free, the queues whose jobs wait for the lock or a
+    /// barrier, the `Flag` that waits for room in the event channel.
+    /// `true` when the driver is to get the receive doorbell.
+    pub fn poll(&mut self) -> bool {
         if self.state.magic_pending {
             let handoff = Handoff::new(self.vm.memory(), self.regions.handoff);
             if handoff.write_magic() {
@@ -259,20 +309,54 @@ impl Firmware {
                 log::info!("{}: the firmware is in the handoff", self.id);
             }
         }
+        if self.state.queues.queues.is_empty() && self.state.queues.fired == [0; 4] {
+            return false;
+        }
+        self.with_engine(|engine, state, _| engine.run(&mut state.queues))
+    }
+
+    /// Run `f` with the job engine over the firmware's state, and then send
+    /// what fired: `true` when a `Flag` went into the event channel.
+    fn with_engine(
+        &mut self,
+        f: impl FnOnce(&mut Engine<'_>, &mut FirmwareState, &InitData),
+    ) -> bool {
+        let Some(init) = self.state.init.clone() else {
+            return false;
+        };
+        let clock = self.clock.clone();
+        let mut engine = Engine {
+            vm: &self.vm,
+            users: &mut self.users,
+            handoff: self.regions.handoff,
+            renderer: self.renderer.as_mut(),
+            clock: &*clock,
+            notes: Vec::new(),
+        };
+        f(&mut engine, &mut self.state, &init);
+        let sent = engine.send_events(&init.event, &mut self.state.queues);
+        let notes = std::mem::take(&mut engine.notes);
+        for note in notes {
+            self.once(note);
+        }
+        sent
     }
 
     /// A message of the AP to a started application endpoint.
-    pub fn receive(&mut self, _rtkit: &mut Rtkit, ep: u8, msg: u64) {
-        self.poll();
+    pub fn receive(&mut self, rtkit: &mut Rtkit, ep: u8, msg: u64) {
+        let mut ring = self.poll();
         match (ep, msg_type(msg)) {
             (EP_FIRMWARE, MSG_INIT) => self.init(msg),
-            (EP_DOORBELL, MSG_TX_DOORBELL) => self.doorbell(msg & 0xffff_ffff_ffff),
+            (EP_DOORBELL, MSG_TX_DOORBELL) => ring |= self.doorbell(msg & 0xffff_ffff_ffff),
             (EP_DOORBELL, MSG_FWCTL) => {
-                self.once("the firmware control channel is not modelled yet (GZ3)".into())
+                ring |= self.with_engine(|engine, _, init| engine.fwctl(&init.fwctl))
             }
             _ => self.once(format!(
                 "a message {msg:#x} on endpoint {ep:#x}, which the driver does not send"
             )),
+        }
+        if ring {
+            rtkit.send_app(EP_FIRMWARE, MSG_RX_DOORBELL << MSG_SHIFT);
         }
     }
 
@@ -298,18 +382,28 @@ impl Firmware {
         }
     }
 
-    fn doorbell(&mut self, which: u64) {
+    /// A doorbell: `true` when the driver is to get the receive doorbell.
+    fn doorbell(&mut self, which: u64) -> bool {
         if self.state.init.is_none() {
             self.once(format!("a doorbell {which:#x} before the init message"));
-            return;
+            return false;
         }
         match which {
-            DOORBELL_DEVCTRL => self.device_control(),
-            DOORBELL_KICKFW => {}
-            0..=0xb => self.once("the pipe channels are not modelled yet (GZ3)".into()),
-            _ => self.once(format!(
-                "a doorbell {which:#x}, which the driver does not ring"
-            )),
+            DOORBELL_DEVCTRL => {
+                self.device_control();
+                false
+            }
+            DOORBELL_KICKFW => self.with_engine(|engine, state, _| engine.run(&mut state.queues)),
+            0..=0xb => self.with_engine(|engine, state, init| {
+                engine.pipe_doorbell(&init.pipes, &mut state.queues, which);
+                engine.run(&mut state.queues);
+            }),
+            _ => {
+                self.once(format!(
+                    "a doorbell {which:#x}, which the driver does not ring"
+                ));
+                false
+            }
         }
     }
 
@@ -345,9 +439,12 @@ impl Firmware {
                     log::info!("{}: Initialize", self.id);
                     self.state.initialized = true;
                 }
-                Ok(kind @ device_control::DESTROY_CONTEXT) => self.once(format!(
-                    "device control {kind:#x} (DestroyContext) is taken with no effect yet (GZ3)"
-                )),
+                Ok(device_control::DESTROY_CONTEXT) => {
+                    // A cache flush for the driver, and for the model: its
+                    // translations go (GF7).
+                    log::debug!("{}: DestroyContext", self.id);
+                    self.users.clear();
+                }
                 Ok(kind @ (device_control::GROW_TVB_ACK | device_control::RECOVER_CHANNEL)) => self
                     .once(format!(
                         "device control {kind:#x} is taken with no effect yet (GZ4)"
@@ -369,6 +466,7 @@ impl Firmware {
 
     pub fn reset(&mut self) {
         self.state = FirmwareState::default();
+        self.users.clear();
     }
 
     pub fn save(&self) -> FirmwareState {
@@ -377,6 +475,7 @@ impl Firmware {
 
     pub fn restore(&mut self, state: FirmwareState) {
         self.state = state;
+        self.users.clear();
     }
 }
 
