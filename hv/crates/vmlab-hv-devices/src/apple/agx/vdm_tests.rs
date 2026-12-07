@@ -243,7 +243,14 @@ fn fragment_record(m: &mut Memory, pipeline: u64) -> (u64, u64) {
         pack("Output Select", &[("Varyings", 1)]),
         pack("Varying Counts", &[("Smooth", 4)]),
         pack("Varying Counts", &[]),
-        pack("Cull", &[("Front face CCW", 1), ("Depth clip", 1), ("Flat shading vertex", 3)]),
+        pack(
+            "Cull",
+            &[
+                ("Front face CCW", 1),
+                ("Depth clip", 1),
+                ("Flat shading vertex", 3),
+            ],
+        ),
         pack("Cull 2", &[]),
         pack(
             "Fragment Shader Word 0",
