@@ -607,7 +607,11 @@ fn translate(nodes: &[&Node], mut address: u64) -> Result<u64, String> {
             let child = number(&range[..child_cells])?;
             let parent = number(&range[child_cells..child_cells + parent_cells])?;
             let size = number(&range[child_cells + parent_cells..])?;
-            (address >= child && address - child < size).then(|| parent + (address - child))
+            if address >= child && address - child < size {
+                parent.checked_add(address - child)
+            } else {
+                None
+            }
         });
         address = found.ok_or("it is outside the ranges of its parents")?;
     }

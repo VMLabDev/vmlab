@@ -379,3 +379,15 @@ fn an_address_is_named_by_the_smallest_node_that_holds_it() {
     assert_eq!(node_of(&wide, 0x1810), Some("/small"));
     assert_eq!(node_of(&wide, 0x1010), Some("/big"));
 }
+
+#[test]
+fn a_range_that_would_overflow_is_outside() {
+    // A range whose parent base plus the offset passes 2^64 places nothing.
+    let root = Node::new("device-tree").with(
+        Node::new("soc")
+            .cells("ranges", &[0, 0, u32::MAX, u32::MAX, 0x1000, 0])
+            .with(Node::new("leaf").cells("reg", &[0x800, 0, 0x10, 0])),
+    );
+    let error = reg(&root, "/soc/leaf").unwrap_err();
+    assert!(error.contains("outside the ranges"), "{error}");
+}

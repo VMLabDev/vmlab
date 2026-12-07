@@ -13,6 +13,11 @@
 //! | The SEP firmware | `SEPFW` | its bytes |
 //! | The boot arguments | `BootArgs` | one page |
 //!
+//! The tree is the user's tree file of the J274 when the boot names one,
+//! checked and filled by `macos_tree` (card MC4), else the tree that the
+//! machine makes for m1n1. The layout sets the five entries of the memory
+//! map in their places and keeps the tree's others.
+//!
 //! `top_of_kernel_data` is the end of the boot arguments' page. The order
 //! is that of the m1n1 hypervisor's loader (M8), which puts the SEP
 //! firmware before the boot arguments; the design's L2d lists the SEP
