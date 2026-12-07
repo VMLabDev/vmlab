@@ -122,8 +122,10 @@ class FileTest(unittest.TestCase):
                                          'bundle.tar.gz:fw/x.zip'])
 
     def test_require_skips_naming_the_path(self):
+        # An empty root: a checkout where the user has linked the file (F5)
+        # must still pass this test.
         with self.assertRaises(unittest.SkipTest) as caught:
-            apple_assets.require('restore-image')
+            apple_assets.require('restore-image', root=self.dir)
         self.assertIn('hv/apple-assets/macos/', str(caught.exception))
         manifest = self.dir / 'MANIFEST.toml'
         manifest.write_text(apple_assets.MANIFEST.read_text().replace('version = "13.5"',
