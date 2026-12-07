@@ -1,0 +1,6 @@
+Glslang Version: 11:16.6.0
+linux-cachyos 7.3.1-1
+mesa 3:26.2.6-1
+vulkan-radeon 3:26.2.6-1
+vulkan-icd-loader 1.4.363.0-1.1
+7.3.1-1-cachyos
