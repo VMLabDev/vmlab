@@ -1159,8 +1159,11 @@ fn a_job_with_an_unmapped_address_faults_halts_and_retires_after_resume() {
     assert_eq!(queues.jobs, [0, 1, 0]);
 }
 
-/// A renderer that takes three seconds of the clock it shares.
+/// A renderer that takes three seconds of the clock it shares, more than
+/// `JOB_TIMEOUT_NS`.
 struct Slow(Arc<std::sync::atomic::AtomicU64>);
+
+const _: () = assert!(3_000_000_000 > JOB_TIMEOUT_NS);
 
 impl Renderer for Slow {
     fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
@@ -1179,7 +1182,6 @@ fn a_job_that_runs_too_long_gives_timeout_and_retires_after_resume() {
         let now = now.clone();
         Arc::new(move || now.load(Ordering::SeqCst))
     };
-    assert!(3_000_000_000 > JOB_TIMEOUT_NS);
     let (mut asc, scene) = gpu_with(Box::new(Slow(now)), clock);
     doorbell(
         &mut asc,
