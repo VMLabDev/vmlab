@@ -31,6 +31,8 @@ if [ -z "$work" ] || [ "$work" = "/" ]; then
 fi
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
+[ -n "$work" ] && [ -d "$work" ] || exit 1
+[ -n "$here" ] && [ -d "$here" ] || exit 1
 cp "$here/agx-oracle/corpus.c" "$work/corpus.c"
 
 docker run --rm --network host \
