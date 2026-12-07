@@ -640,10 +640,10 @@ impl Firmware {
 }
 
 #[cfg(test)]
+mod cmdbuf_tests;
+#[cfg(test)]
 mod render_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod cmdbuf_tests;
 #[cfg(test)]
 mod vdm_tests;

@@ -223,10 +223,7 @@ impl Struct {
                 ));
             }
         }
-        Ok(Unpacked {
-            of: self,
-            bytes,
-        })
+        Ok(Unpacked { of: self, bytes })
     }
 
     /// The bytes of the structure with `values` in their fields (the value,

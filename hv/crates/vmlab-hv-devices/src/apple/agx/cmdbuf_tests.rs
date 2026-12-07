@@ -24,7 +24,11 @@ fn put(bytes: &mut [u8], start: u32, size: u32, raw: u64) {
 }
 
 fn all_ones(size: u32) -> u64 {
-    if size == 64 { u64::MAX } else { (1 << size) - 1 }
+    if size == 64 {
+        u64::MAX
+    } else {
+        (1 << size) - 1
+    }
 }
 
 /// The bytes every check starts from: the fixed fields at their values, an
@@ -57,7 +61,12 @@ fn tries(f: &cmdbuf::Field) -> Vec<u64> {
             .filter(|v| *v <= all_ones(f.size))
             .collect(),
         _ => {
-            let mut v = vec![0, 1, all_ones(f.size), 0x5a5a_5a5a_5a5a_5a5a & all_ones(f.size)];
+            let mut v = vec![
+                0,
+                1,
+                all_ones(f.size),
+                0x5a5a_5a5a_5a5a_5a5a & all_ones(f.size),
+            ];
             v.dedup();
             v
         }
@@ -107,7 +116,12 @@ fn check(name: &str, size: usize) {
                 );
                 continue;
             };
-            assert_eq!(u.get(f.name), f.decode(raw), "{name}: {} at {raw:#x}", f.name);
+            assert_eq!(
+                u.get(f.name),
+                f.decode(raw),
+                "{name}: {} at {raw:#x}",
+                f.name
+            );
             // The modifier's two ways agree.
             let fits = match f.modifier {
                 Modifier::Log2 => raw < 64,
@@ -143,7 +157,10 @@ fn check(name: &str, size: usize) {
         }
     }
     for bit in 0..size as u32 * 8 {
-        if s.fields.iter().all(|f| bit < f.start || bit >= f.start + f.size) {
+        if s.fields
+            .iter()
+            .all(|f| bit < f.start || bit >= f.start + f.size)
+        {
             let mut bytes = zero.clone();
             put(&mut bytes, bit, 1, 1);
             assert!(s.unpack(&bytes).is_err(), "{name}: bit {bit} has no field");
@@ -295,7 +312,9 @@ fn a_vertex_shader_state_update_reads_back() {
     // 64 uniform halves (1 group), 16 preshader registers (1), samplers
     // "4 compact" (1), no textures.
     let bytes = word(1 << 1 | 1 << 9 | 1 << 12);
-    let w = by_name("VDM State Vertex Shader Word 0").unpack(&bytes).unwrap();
+    let w = by_name("VDM State Vertex Shader Word 0")
+        .unpack(&bytes)
+        .unwrap();
     assert_eq!(w.get("Uniform register count"), 64);
     assert_eq!(w.get("Preshader register count"), 16);
     assert_eq!(w.get("Sampler state register count"), 1);
@@ -303,7 +322,9 @@ fn a_vertex_shader_state_update_reads_back() {
     assert_eq!(w.get("Texture state register count"), 32 * 8);
     // The pipeline's address in units of 64 bytes.
     let bytes = word(0x1234 << 6);
-    let w = by_name("VDM State Vertex Shader Word 1").unpack(&bytes).unwrap();
+    let w = by_name("VDM State Vertex Shader Word 1")
+        .unpack(&bytes)
+        .unwrap();
     assert_eq!(w.get("Pipeline"), 0x1234 << 6);
 }
 
@@ -320,7 +341,11 @@ fn a_direct_draw_of_three_vertices_reads_back() {
     assert!(l.flag("Start present"));
     assert!(!l.flag("Index buffer present"));
     // A primitive with no name is refused.
-    assert!(by_name("Index List").unpack(&word(3 << 29 | 2 << 8)).is_err());
+    assert!(
+        by_name("Index List")
+            .unpack(&word(3 << 29 | 2 << 8))
+            .is_err()
+    );
     // An index buffer of 6 bytes rounded to 8, held in units of 4.
     let bytes = word(2);
     let s = by_name("Index List: Buffer size").unpack(&bytes).unwrap();
@@ -334,7 +359,10 @@ fn a_ppp_state_update_reads_back() {
     let mut bytes = word(0x01 | 5 << 8).to_vec();
     bytes.extend_from_slice(&word(0x2345_6780));
     let p = by_name("PPP State").unpack(&bytes).unwrap();
-    assert_eq!(p.get("Pointer (hi)") << 32 | p.get("Pointer (lo)"), 0x1_2345_6780);
+    assert_eq!(
+        p.get("Pointer (hi)") << 32 | p.get("Pointer (lo)"),
+        0x1_2345_6780
+    );
     assert_eq!(p.get("Size (words)"), 5);
     // A block type other than its own is refused.
     let mut bad = bytes.clone();
@@ -348,7 +376,10 @@ fn a_stream_link_reads_back() {
     let mut bytes = word(4 << 29 | 1 << 28 | 0x12).to_vec();
     bytes.extend_from_slice(&word(0x3456_7890));
     let l = by_name("VDM Stream Link").unpack(&bytes).unwrap();
-    assert_eq!(l.get("Target hi") << 32 | l.get("Target lo"), 0x12_3456_7890);
+    assert_eq!(
+        l.get("Target hi") << 32 | l.get("Target lo"),
+        0x12_3456_7890
+    );
     assert!(l.flag("With return"));
 }
 
@@ -385,7 +416,9 @@ fn a_half_reads_back() {
     assert_eq!(cmdbuf::half(0xc000), -2.0);
     assert_eq!(cmdbuf::half(0x0001), 2f32.powi(-24));
     // The sampler's levels of detail are in 1/64.
-    let s = by_name("Sampler").unpack(&(64u64 << 10).to_le_bytes()).unwrap();
+    let s = by_name("Sampler")
+        .unpack(&(64u64 << 10).to_le_bytes())
+        .unwrap();
     assert_eq!(s.float("Maximum LOD"), 1.0);
 }
 
@@ -427,7 +460,10 @@ fn a_pbe_of_target_rs_reads_the_same_through_the_table() {
     );
     let p = pbe.unpack(&linear).unwrap();
     assert_eq!(cmdbuf::LAYOUT.name_of(p.get("Layout")), Some("Linear"));
-    assert_eq!(cmdbuf::CHANNELS.name_of(p.get("Channels")), Some("R8G8B8A8"));
+    assert_eq!(
+        cmdbuf::CHANNELS.name_of(p.get("Channels")),
+        Some("R8G8B8A8")
+    );
     assert_eq!((p.get("Width"), p.get("Height")), (100, 70));
     assert_eq!(p.get("Buffer"), 0x1_2345_6780);
     // The stride of a linear PBE is written less 4 (GZ5).

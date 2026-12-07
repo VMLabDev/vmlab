@@ -184,7 +184,14 @@ fn init_record(m: &mut Memory) -> (u64, u64) {
 /// `width` by `height`, scissor `index`.
 fn viewport_record(m: &mut Memory, width: f32, height: f32, index: u64) -> (u64, u64) {
     let mut viewport = Vec::new();
-    for v in [width / 2.0, width / 2.0, height / 2.0, height / 2.0, 0.5, 0.5] {
+    for v in [
+        width / 2.0,
+        width / 2.0,
+        height / 2.0,
+        height / 2.0,
+        0.5,
+        0.5,
+    ] {
         viewport.extend_from_slice(&v.to_le_bytes());
     }
     m.record(&[
@@ -225,8 +232,14 @@ fn fragment_record(m: &mut Memory, pipeline: u64) -> (u64, u64) {
             ("Viewport count", 1),
         ]),
         pack("Fragment control", &[("Unk 1", 1), ("Scissor enable", 1)]),
-        pack("Fragment face", &[("Depth function", 7), ("Disable depth write", 1)]),
-        pack("Fragment face", &[("Depth function", 7), ("Disable depth write", 1)]),
+        pack(
+            "Fragment face",
+            &[("Depth function", 7), ("Disable depth write", 1)],
+        ),
+        pack(
+            "Fragment face",
+            &[("Depth function", 7), ("Disable depth write", 1)],
+        ),
         pack("Output Select", &[("Varyings", 1)]),
         pack("Varying Counts", &[("Smooth", 4)]),
         pack("Varying Counts", &[]),
@@ -275,7 +288,10 @@ fn a_triangle_as_mesa_emits_it_is_one_draw_with_its_state() {
     assert_eq!(d.vertex.outputs, Some((8, 8)));
     assert_eq!(d.vertex.flat_vertex, Some(2));
     let counts = d.vertex.counts.unwrap();
-    assert_eq!((counts.uniforms, counts.textures, counts.preshader), (64, 8, 16));
+    assert_eq!(
+        (counts.uniforms, counts.textures, counts.preshader),
+        (64, 8, 16)
+    );
     assert_eq!(d.ppp.viewports.len(), 1);
     assert_eq!(d.ppp.viewports[0].translate, [50.0, 35.0, 0.5]);
     assert_eq!(d.ppp.viewports[0].scale, [50.0, 35.0, 0.5]);
@@ -291,12 +307,14 @@ fn a_triangle_as_mesa_emits_it_is_one_draw_with_its_state() {
     let cull = d.ppp.part(Part::Cull).unwrap();
     assert!(cull.flag("Front face CCW"));
     assert!(!cull.flag("Cull back"));
-    assert!(d.ppp.part(Part::FragmentControl).unwrap().flag("Scissor enable"));
-    assert_eq!(d.ppp.part(Part::WClamp).unwrap().float("W Clamp"), 1e-10);
-    assert_eq!(
-        d.ppp.part(Part::VaryingCounts32).unwrap().get("Smooth"),
-        4
+    assert!(
+        d.ppp
+            .part(Part::FragmentControl)
+            .unwrap()
+            .flag("Scissor enable")
     );
+    assert_eq!(d.ppp.part(Part::WClamp).unwrap().float("W Clamp"), 1e-10);
+    assert_eq!(d.ppp.part(Part::VaryingCounts32).unwrap().get("Smooth"), 4);
     assert!(d.ppp.part(Part::BackStencil).is_none());
 }
 
@@ -317,7 +335,10 @@ fn state_carries_from_draw_to_draw() {
     assert_eq!(draws[1].ppp.scissor(), Some(1));
     assert_eq!(draws[1].ppp.fragment_shader, draws[0].ppp.fragment_shader);
     assert_eq!(draws[1].vertex, draws[0].vertex);
-    assert_eq!((draws[1].primitive, draws[1].count, draws[1].start), (9, 4, 3));
+    assert_eq!(
+        (draws[1].primitive, draws[1].count, draws[1].start),
+        (9, 4, 3)
+    );
 }
 
 /// An indexed draw with primitive restart (`agx_draw_vbo`, `agx_vdm_draw`):
@@ -364,7 +385,10 @@ fn an_indexed_draw_reads_its_index_buffer() {
     let d = &draws[0];
     assert_eq!(d.vertex.restart_index, Some(0xffff));
     let i = d.indices.unwrap();
-    assert_eq!((i.va, i.bytes, i.size, i.restart), (0x12_3456_0000, 12, 2, true));
+    assert_eq!(
+        (i.va, i.bytes, i.size, i.restart),
+        (0x12_3456_0000, 12, 2, true)
+    );
     assert_eq!((d.count, d.instances, d.start), (5, 2, 7));
 }
 
@@ -433,7 +457,11 @@ fn what_gs1_does_not_model_is_refused_by_name() {
     refused(
         &pack(
             "Index List",
-            &[("Primitive", 6), ("Instance count present", 1), ("Start present", 1)],
+            &[
+                ("Primitive", 6),
+                ("Instance count present", 1),
+                ("Start present", 1),
+            ],
         ),
         "without its Index count present",
     );
@@ -467,7 +495,11 @@ fn what_gs1_does_not_model_is_refused_by_name() {
 fn a_ppp_record_must_be_exactly_its_parts() {
     let mut m = Memory::new();
     // A header that marks the cull word, in a record one word too long.
-    let rec = m.record(&[header(&[("Cull", 1), ("Viewport count", 1)]), pack("Cull", &[]), vec![0; 4]]);
+    let rec = m.record(&[
+        header(&[("Cull", 1), ("Viewport count", 1)]),
+        pack("Cull", &[]),
+        vec![0; 4],
+    ]);
     let mut s = Stream::new();
     s.ppp(rec).terminate();
     m.at(BASE, &s.words);
@@ -475,7 +507,10 @@ fn a_ppp_record_must_be_exactly_its_parts() {
     assert!(e.contains("whose parts take 8"), "{e}");
     // One word too short.
     let mut m = Memory::new();
-    let rec = m.record(&[header(&[("Cull", 1), ("Cull 2", 1), ("Viewport count", 1)]), pack("Cull", &[])]);
+    let rec = m.record(&[
+        header(&[("Cull", 1), ("Cull 2", 1), ("Viewport count", 1)]),
+        pack("Cull", &[]),
+    ]);
     let mut s = Stream::new();
     s.ppp(rec).terminate();
     m.at(BASE, &s.words);
@@ -498,10 +533,7 @@ fn the_walk_has_limits() {
     m.at(BASE, &s.words);
     assert!(m.walk(BASE).unwrap_err().contains("nested deeper than 8"));
     // A return with no call.
-    refused(
-        &pack("VDM Barrier", &[("Returns", 1)]),
-        "returning barrier",
-    );
+    refused(&pack("VDM Barrier", &[("Returns", 1)]), "returning barrier");
     // A stream that runs into memory the context does not map.
     let mut m = Memory::new();
     let mut s = Stream::new();

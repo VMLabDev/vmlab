@@ -431,6 +431,7 @@ pub static ZLS_TILING: Enum = Enum {
 };
 
 /// The structures, in the order of the genxml.
+#[rustfmt::skip]
 pub static STRUCTS: [Struct; 84] = [
     Struct {
         name: "CF binding header",

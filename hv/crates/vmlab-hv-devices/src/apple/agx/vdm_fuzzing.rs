@@ -31,7 +31,10 @@ pub fn one(data: &[u8]) -> Option<Vec<vdm::Draw>> {
         let from = va
             .checked_sub(BASE)
             .and_then(|o| usize::try_from(o).ok())
-            .filter(|o| o.checked_add(buf.len()).is_some_and(|end| end <= data.len()))
+            .filter(|o| {
+                o.checked_add(buf.len())
+                    .is_some_and(|end| end <= data.len())
+            })
             .ok_or_else(|| format!("{va:#x} is not mapped"))?;
         buf.copy_from_slice(&data[from..from + buf.len()]);
         Ok(())

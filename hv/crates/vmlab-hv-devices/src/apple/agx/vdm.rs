@@ -300,7 +300,8 @@ pub fn walk(read: &mut Read, va: u64) -> Result<Vec<Draw>, String> {
                 let pointer = (s.get("Pointer (hi)") << 32) | s.get("Pointer (lo)");
                 let size = s.get("Size (words)") as usize * 4;
                 let record = read_bytes(read, pointer, size, "a PPP record")?;
-                ppp_record(&mut ppp, &record).map_err(|e| format!("{e}, in the PPP record at {pointer:#x}"))?;
+                ppp_record(&mut ppp, &record)
+                    .map_err(|e| format!("{e}, in the PPP record at {pointer:#x}"))?;
                 at += 8;
             }
             block::BARRIER => {
@@ -377,7 +378,8 @@ fn vdm_state(read: &mut Read, at: u64, vertex: &mut VertexState) -> Result<u64, 
     let mut next = at + 4;
     if hdr.flag("Restart index present") {
         let w = word(read, next, "VDM State Restart Index")?;
-        vertex.restart_index = Some(by_name("VDM State Restart Index").unpack(&w)?.get("Value") as u32);
+        vertex.restart_index =
+            Some(by_name("VDM State Restart Index").unpack(&w)?.get("Value") as u32);
         next += 4;
     }
     if hdr.flag("Vertex shader word 0 present") {
@@ -389,7 +391,11 @@ fn vdm_state(read: &mut Read, at: u64, vertex: &mut VertexState) -> Result<u64, 
     }
     if hdr.flag("Vertex shader word 1 present") {
         let w = word(read, next, "VDM State Vertex Shader Word 1")?;
-        vertex.pipeline = Some(by_name("VDM State Vertex Shader Word 1").unpack(&w)?.get("Pipeline"));
+        vertex.pipeline = Some(
+            by_name("VDM State Vertex Shader Word 1")
+                .unpack(&w)?
+                .get("Pipeline"),
+        );
         next += 4;
     }
     if hdr.flag("Vertex outputs present") {
@@ -470,7 +476,10 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
             restart: hdr.flag("Restart enable"),
         })
     } else {
-        if hdr.flag("Restart enable") || hdr.get("Index buffer hi") != 0 || hdr.get("Index size") != 0 {
+        if hdr.flag("Restart enable")
+            || hdr.get("Index buffer hi") != 0
+            || hdr.get("Index size") != 0
+        {
             return Err(format!(
                 "a direct draw at {at:#x} with the fields of an index buffer"
             ));
@@ -501,9 +510,12 @@ pub fn ppp_record(state: &mut PppState, record: &[u8]) -> Result<(), String> {
     let mut at = 4usize;
     let mut take = |name: &'static str| -> Result<&[u8], String> {
         let s = by_name(name);
-        let bytes = record
-            .get(at..at + s.size)
-            .ok_or_else(|| format!("a PPP record of {} bytes ends inside its {name}", record.len()))?;
+        let bytes = record.get(at..at + s.size).ok_or_else(|| {
+            format!(
+                "a PPP record of {} bytes ends inside its {name}",
+                record.len()
+            )
+        })?;
         s.unpack(bytes)?;
         at += s.size;
         Ok(bytes)
@@ -556,9 +568,15 @@ pub fn ppp_record(state: &mut PppState, record: &[u8]) -> Result<(), String> {
         state.fragment_shader = Some(FragmentShader {
             counts: ShaderCounts::read(&w0),
             cf_binding_count: w0.get("CF binding count") as u32,
-            pipeline: by_name("Fragment Shader Word 1").unpack(&w1)?.get("Pipeline"),
-            cf_bindings: by_name("Fragment Shader Word 2").unpack(&w2)?.get("CF bindings"),
-            word3: by_name("Fragment Shader Word 3").unpack(&w3)?.get("Unknown") as u32,
+            pipeline: by_name("Fragment Shader Word 1")
+                .unpack(&w1)?
+                .get("Pipeline"),
+            cf_bindings: by_name("Fragment Shader Word 2")
+                .unpack(&w2)?
+                .get("CF bindings"),
+            word3: by_name("Fragment Shader Word 3")
+                .unpack(&w3)?
+                .get("Unknown") as u32,
         });
     }
     for part in Part::AFTER_SHADER {
