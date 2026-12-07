@@ -230,3 +230,101 @@ fn a_reset_stops_the_cpu_and_empties_the_mailbox_and_a_snapshot_restores_both() 
         vec![(EP_MGMT, with_kind(MGMT_EPMAP, 0b1_0110))]
     );
 }
+
+/// Card Z24 (I4): the DCP announces the service endpoints and 0x20, 0x28
+/// and 0x37 in the second group of its map, boots as Linux's RTKit drives
+/// it, writes "the DCP is on" into its system log through its DMA, and
+/// answers nothing on its application endpoints once they are started. A
+/// reset stops its CPU.
+#[test]
+fn the_dcp_announces_its_endpoints_boots_and_answers_nothing_on_them() {
+    type Writes = Arc<Mutex<Vec<(u64, Vec<u8>)>>>;
+    let writes: Writes = Arc::default();
+    let dma = {
+        let writes = writes.clone();
+        Arc::new(move |address, bytes: &[u8]| {
+            writes.lock().unwrap().push((address, bytes.to_vec()));
+            true
+        })
+    };
+    let mut asc = Asc::dcp("apple/dcp", dma);
+    assert!(!asc.running(), "its CPU waits for the driver's RUN");
+    asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
+    assert_eq!(
+        poll(&mut asc),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
+    send(
+        &mut asc,
+        EP_MGMT,
+        with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)),
+    );
+    let services = (1 << EP_CRASHLOG) | (1 << EP_SYSLOG) | (1 << EP_IOREPORT);
+    assert_eq!(
+        poll(&mut asc),
+        vec![(EP_MGMT, with_kind(MGMT_EPMAP, services))]
+    );
+    send(&mut asc, EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
+    let apps = (1 << (0x20 - 32)) | (1 << (0x28 - 32)) | (1 << (0x37 - 32));
+    assert_eq!(
+        poll(&mut asc),
+        vec![(
+            EP_MGMT,
+            with_kind(MGMT_EPMAP, apps | (1 << 32) | EPMAP_LAST)
+        )]
+    );
+    send(
+        &mut asc,
+        EP_MGMT,
+        with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST),
+    );
+    for ep in SERVICES {
+        send(
+            &mut asc,
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    assert_eq!(poll(&mut asc).len(), 4);
+    for (n, ep) in SERVICES.into_iter().enumerate() {
+        send(
+            &mut asc,
+            ep,
+            with_kind(BUFFER_REQUEST, (1 << 44) | (0x4000 + n as u64 * 0x4000)),
+        );
+    }
+    assert_eq!(
+        poll(&mut asc),
+        vec![(
+            EP_MGMT,
+            with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON))
+        )]
+    );
+    send(
+        &mut asc,
+        EP_MGMT,
+        with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
+    );
+    assert_eq!(poll(&mut asc).len(), 2);
+    let entry = writes.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        entry.0, 0x8000,
+        "the system log's buffer, a bus address of its DART"
+    );
+    assert!(entry.1[0x20..].starts_with(b"the DCP is on (1)"));
+    for ep in DCP_ENDPOINTS {
+        send(
+            &mut asc,
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+        assert!(asc.rtkit().is_started(ep));
+        send(&mut asc, ep, 0x0123_4567_89ab_cdef);
+        assert_eq!(poll(&mut asc), vec![], "endpoint {ep:#x} answers nothing");
+    }
+    asc.reset().unwrap();
+    assert!(!asc.running());
+    assert_eq!(asc.rtkit().phase(), Phase::Stopped);
+    let saved = asc.save_state().unwrap();
+    asc.restore_state(&saved).unwrap();
+}
