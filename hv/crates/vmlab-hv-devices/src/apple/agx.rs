@@ -56,6 +56,7 @@
 
 #[cfg(test)]
 pub mod fuzzing;
+pub mod background;
 pub mod initdata;
 pub mod queue;
 pub mod target;

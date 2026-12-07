@@ -11,13 +11,18 @@
 //! and the write-back of each attachment to guest RAM in its guest layout
 //! at the end of the job (GD6).
 //!
-//! Until the shader translator (GZ6) the render pass runs one of two fixed
-//! programs ([`Program`]): `Preserve`, the default, loads each attachment
-//! from guest RAM and stores it back, so the guest sees its pixels
-//! unchanged; `Test` draws the fixed test shader of the proof (P3) over
-//! the whole framebuffer: red is the pixel's column, green its row (both
-//! modulo 256), blue and alpha are bytes 2 and 3 of a word the shader reads
-//! from guest RAM by its GPU address through the address table.
+//! The render pass runs a [`Program`]. `Guest`, the default (GZ6), is the
+//! job's own background program through the shader translator
+//! ([`super::background`]): each attachment is loaded from guest RAM, the
+//! translated program is drawn over the whole framebuffer with its uniform
+//! words and the textures of the targets it loads, and the end-of-tile
+//! program, translated and checked to be the store, is the write-back.
+//! The two fixed programs of GZ5 stay for the tests: `Preserve` loads each
+//! attachment and stores it back unchanged; `Test` draws the fixed test
+//! shader of the proof (P3) over the whole framebuffer: red is the pixel's
+//! column, green its row (both modulo 256), blue and alpha are bytes 2 and
+//! 3 of a word the shader reads from guest RAM by its GPU address through
+//! the address table.
 //!
 //! The Vulkan objects are caches (GD7): the device, the import and the
 //! pipelines live as long as the renderer, the images and the table of a
@@ -36,6 +41,7 @@ use std::path::PathBuf;
 use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 
+use super::background::{self, Background};
 use super::queue::{Job, RenderError, Renderer, pipe};
 use super::target::{self, Format, Target};
 use super::uat::{self, UserVm};
@@ -71,9 +77,11 @@ pub enum Imported {
     Copy,
 }
 
-/// The fixed program of the render pass until GZ6.
+/// The program of the render pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Program {
+    /// The job's background program, translated (GZ6).
+    Guest,
     /// Load each attachment, draw nothing, store it.
     Preserve,
     /// The test shader, with the GPU address of its word.
@@ -192,7 +200,7 @@ impl VulkanRenderer {
             memory,
             node,
             mode: ImportMode::Auto,
-            program: Program::Preserve,
+            program: Program::Guest,
             gpu: None,
             failed: None,
         }
@@ -204,7 +212,7 @@ impl VulkanRenderer {
         self
     }
 
-    /// Another fixed program, for a test.
+    /// One of the fixed programs, for a test.
     pub fn with_program(mut self, program: Program) -> Self {
         self.program = program;
         self
@@ -281,6 +289,20 @@ impl VulkanRenderer {
             return Ok(());
         }
         let program = self.program;
+        // GZ6: the guest's programs, translated, before the device opens:
+        // a program the translation refuses fails the job by name (GD8).
+        let bg = match program {
+            Program::Guest => {
+                background::end_of_tile(users, job.vm_slot, &fragment, &targets)?;
+                Some(background::background(
+                    users,
+                    job.vm_slot,
+                    &fragment,
+                    &targets,
+                )?)
+            }
+            _ => None,
+        };
         if self.open().is_err() {
             // The device did not open: the job completes with nothing
             // drawn; `open` said why once.
@@ -294,7 +316,7 @@ impl VulkanRenderer {
         self.gpu
             .as_mut()
             .unwrap()
-            .render(users, job.vm_slot, &targets, extent, program)
+            .render(users, job.vm_slot, &targets, extent, program, bg.as_ref())
     }
 }
 
@@ -313,6 +335,15 @@ struct Allocation {
     memory: vk::DeviceMemory,
     map: *mut u8,
     address: u64,
+}
+
+/// The Vulkan objects of a translated background program (GD7: cached).
+#[derive(Clone, Copy)]
+struct GuestPipeline {
+    module: vk::ShaderModule,
+    set_layout: vk::DescriptorSetLayout,
+    layout: vk::PipelineLayout,
+    pipeline: vk::Pipeline,
 }
 
 /// What [`Gpu::select`] found and made.
@@ -344,6 +375,9 @@ pub struct Gpu {
     frag: vk::ShaderModule,
     layout: vk::PipelineLayout,
     pipelines: HashMap<Vec<vk::Format>, vk::Pipeline>,
+    /// The pipelines of translated background programs, by their SPIR-V
+    /// and attachment formats (GD7: a cache).
+    guest: HashMap<(Vec<u32>, Vec<vk::Format>), GuestPipeline>,
     /// The RAM the import maps: kept until the device is gone.
     _memory: GuestMemory,
 }
@@ -490,6 +524,7 @@ impl Gpu {
                 frag: vk::ShaderModule::null(),
                 layout: vk::PipelineLayout::null(),
                 pipelines: HashMap::new(),
+                guest: HashMap::new(),
                 _memory: memory.clone(),
             };
             // From here Drop destroys what was made, the instance included.
@@ -697,6 +732,7 @@ impl Gpu {
     const USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
         vk::BufferUsageFlags::STORAGE_BUFFER.as_raw()
             | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw()
+            | vk::BufferUsageFlags::UNIFORM_BUFFER.as_raw()
             | vk::BufferUsageFlags::TRANSFER_SRC.as_raw()
             | vk::BufferUsageFlags::TRANSFER_DST.as_raw(),
     );
@@ -1020,6 +1056,20 @@ impl Gpu {
         if let Some(pipeline) = self.pipelines.get(formats) {
             return Ok(*pipeline);
         }
+        // SAFETY: the function's contract.
+        let pipeline = unsafe { self.graphics(self.frag, self.layout, formats)? };
+        self.pipelines.insert(formats.to_vec(), pipeline);
+        Ok(pipeline)
+    }
+
+    /// A pipeline of one triangle over the framebuffer, with the fragment
+    /// shader `frag`, for attachments of `formats` (`UNDEFINED` for none).
+    unsafe fn graphics(
+        &self,
+        frag: vk::ShaderModule,
+        layout: vk::PipelineLayout,
+        formats: &[vk::Format],
+    ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
@@ -1030,7 +1080,7 @@ impl Gpu {
                     .name(c"main"),
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::FRAGMENT)
-                    .module(self.frag)
+                    .module(frag)
                     .name(c"main"),
             ];
             let vertex = vk::PipelineVertexInputStateCreateInfo::default();
@@ -1066,14 +1116,12 @@ impl Gpu {
                 .multisample_state(&multisample)
                 .color_blend_state(&blending)
                 .dynamic_state(&dynamic)
-                .layout(self.layout)
+                .layout(layout)
                 .push_next(&mut rendering);
-            let pipeline = self
+            Ok(self
                 .device
                 .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
-                .map_err(|(_, e)| format!("vkCreateGraphicsPipelines: {e}"))?[0];
-            self.pipelines.insert(formats.to_vec(), pipeline);
-            Ok(pipeline)
+                .map_err(|(_, e)| format!("vkCreateGraphicsPipelines: {e}"))?[0])
         }
     }
 
@@ -1160,6 +1208,7 @@ impl Gpu {
         targets: &[Target],
         extent: (u32, u32),
         program: Program,
+        bg: Option<&Background>,
     ) -> Result<(), String> {
         // Each target as it is in guest RAM, for the load and the
         // write-back of the padding.
@@ -1208,7 +1257,7 @@ impl Gpu {
             }
             let named = match program {
                 Program::Test { word } => vec![word & !(uat::PAGE - 1)],
-                Program::Preserve => Vec::new(),
+                Program::Preserve | Program::Guest => Vec::new(),
             };
             let tables = match program {
                 Program::Test { .. } => match self.table(users, slot, &named) {
@@ -1218,9 +1267,33 @@ impl Gpu {
                         return Err(why);
                     }
                 },
-                Program::Preserve => None,
+                Program::Preserve | Program::Guest => None,
+            };
+            let uniforms = match bg {
+                Some(bg) => match self.host_buffer(bg.uniforms.len() as u64) {
+                    Ok(buffer) => {
+                        std::ptr::copy_nonoverlapping(
+                            bg.uniforms.as_ptr(),
+                            buffer.map,
+                            bg.uniforms.len(),
+                        );
+                        Some(buffer)
+                    }
+                    Err(why) => {
+                        if let Some((table, copies)) = &tables {
+                            self.free(table);
+                            if let Some(copies) = copies {
+                                self.free(copies);
+                            }
+                        }
+                        self.free(&staging);
+                        return Err(why);
+                    }
+                },
+                None => None,
             };
             let mut images = Vec::new();
+            let mut pool = vk::DescriptorPool::null();
             let result = self.record_and_wait(
                 targets,
                 &offsets,
@@ -1228,8 +1301,16 @@ impl Gpu {
                 extent,
                 program,
                 tables.as_ref().map(|(t, _)| t.address),
+                bg.zip(uniforms.as_ref()),
                 &mut images,
+                &mut pool,
             );
+            if pool != vk::DescriptorPool::null() {
+                self.device.destroy_descriptor_pool(pool, None);
+            }
+            if let Some(uniforms) = &uniforms {
+                self.free(uniforms);
+            }
             for (image, view, memory) in images {
                 self.device.destroy_image_view(view, None);
                 self.device.destroy_image(image, None);
@@ -1272,80 +1353,59 @@ impl Gpu {
         extent: (u32, u32),
         program: Program,
         table: Option<u64>,
+        bg: Option<(&Background, &Allocation)>,
         images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
+        pool: &mut vk::DescriptorPool,
     ) -> VkResult<()> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
-            let formats: Vec<vk::Format> = targets.iter().map(|t| vk_format(t.format)).collect();
-            for (target, format) in targets.iter().zip(&formats) {
-                let image = self
-                    .device
-                    .create_image(
-                        &vk::ImageCreateInfo::default()
-                            .image_type(vk::ImageType::TYPE_2D)
-                            .format(*format)
-                            .extent(vk::Extent3D {
-                                width: target.width,
-                                height: target.height,
-                                depth: 1,
-                            })
-                            .mip_levels(1)
-                            .array_layers(1)
-                            .samples(vk::SampleCountFlags::TYPE_1)
-                            .tiling(vk::ImageTiling::OPTIMAL)
-                            .usage(
-                                vk::ImageUsageFlags::COLOR_ATTACHMENT
-                                    | vk::ImageUsageFlags::TRANSFER_SRC
-                                    | vk::ImageUsageFlags::TRANSFER_DST,
-                            ),
-                        None,
-                    )
-                    .map_err(vkerr("vkCreateImage"))?;
-                let req = self.device.get_image_memory_requirements(image);
-                let Some(index) =
-                    self.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
-                else {
-                    self.device.destroy_image(image, None);
-                    return Err("no device-local memory type for an image".into());
-                };
-                let memory = match self.device.allocate_memory(
-                    &vk::MemoryAllocateInfo::default()
-                        .allocation_size(req.size)
-                        .memory_type_index(index),
-                    None,
-                ) {
-                    Ok(memory) => memory,
-                    Err(e) => {
-                        self.device.destroy_image(image, None);
-                        return Err(format!("vkAllocateMemory of an image: {e}"));
-                    }
-                };
-                if let Err(e) = self.device.bind_image_memory(image, memory, 0) {
-                    self.device.destroy_image(image, None);
-                    self.device.free_memory(memory, None);
-                    return Err(format!("vkBindImageMemory: {e}"));
-                }
-                let view = match self.device.create_image_view(
-                    &vk::ImageViewCreateInfo::default()
-                        .image(image)
-                        .view_type(vk::ImageViewType::TYPE_2D)
-                        .format(*format)
-                        .subresource_range(Self::RANGE),
-                    None,
-                ) {
-                    Ok(view) => view,
-                    Err(e) => {
-                        self.device.destroy_image(image, None);
-                        self.device.free_memory(memory, None);
-                        return Err(format!("vkCreateImageView: {e}"));
-                    }
-                };
-                images.push((image, view, memory));
+            let n = targets.len();
+            for target in targets {
+                let made = self.image(
+                    target,
+                    vk::ImageUsageFlags::COLOR_ATTACHMENT
+                        | vk::ImageUsageFlags::TRANSFER_SRC
+                        | vk::ImageUsageFlags::TRANSFER_DST,
+                )?;
+                images.push(made);
             }
-            let pipeline = match program {
-                Program::Test { .. } => Some(self.pipeline(&formats)?),
-                Program::Preserve => None,
+            // The textures of a background program that loads: a copy of
+            // each render target it loads, as guest RAM holds it.
+            let mut textures = Vec::new();
+            if let Some((bg, _)) = bg {
+                for (binding, rt) in &bg.textures {
+                    let at = targets
+                        .iter()
+                        .position(|t| t.index == *rt)
+                        .ok_or_else(|| format!("no render target {rt} to load"))?;
+                    let made = self.image(
+                        &targets[at],
+                        vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+                    )?;
+                    images.push(made);
+                    textures.push((*binding, at, images.len() - 1));
+                }
+            }
+            // The attachments by render target: the output at location
+            // `rt` is attachment `rt`, and a render target the job does
+            // not store is no attachment.
+            let slots = targets.iter().map(|t| t.index + 1).max().unwrap_or(0) as usize;
+            let mut formats = vec![vk::Format::UNDEFINED; slots];
+            let mut views = vec![vk::ImageView::null(); slots];
+            for (target, (_, view, _)) in targets.iter().zip(images.iter()) {
+                formats[target.index as usize] = vk_format(target.format);
+                views[target.index as usize] = *view;
+            }
+            let mut set = vk::DescriptorSet::null();
+            let pipeline = match (program, bg) {
+                (Program::Test { .. }, _) => Some((self.pipeline(&formats)?, self.layout)),
+                (Program::Guest, Some((bg, uniforms))) => {
+                    let guest = self.guest_pipeline(bg, &formats)?;
+                    set = self.descriptors(&guest, uniforms, &textures, images, pool)?;
+                    Some((guest.pipeline, guest.layout))
+                }
+                _ => None,
             };
             let cb = self
                 .device
@@ -1400,9 +1460,30 @@ impl Gpu {
                         &[copy(target, *at)],
                     );
                 }
+                for (_, at, image) in &textures {
+                    d.cmd_copy_buffer_to_image(
+                        cb,
+                        staging.buffer,
+                        images[*image].0,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        &[copy(&targets[*at], offsets[*at])],
+                    );
+                }
+                if !textures.is_empty() {
+                    self.barrier(
+                        cb,
+                        &images[n..],
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                        vk::AccessFlags::TRANSFER_WRITE,
+                        vk::AccessFlags::SHADER_READ,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    );
+                }
                 self.barrier(
                     cb,
-                    images,
+                    &images[..n],
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                     vk::AccessFlags::TRANSFER_WRITE,
@@ -1411,9 +1492,9 @@ impl Gpu {
                     vk::PipelineStageFlags::TRANSFER,
                     vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
                 );
-                let attachments: Vec<_> = images
+                let attachments: Vec<_> = views
                     .iter()
-                    .map(|(_, view, _)| {
+                    .map(|view| {
                         vk::RenderingAttachmentInfo::default()
                             .image_view(*view)
                             .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -1435,9 +1516,7 @@ impl Gpu {
                         .layer_count(1)
                         .color_attachments(&attachments),
                 );
-                if let (Some(pipeline), Program::Test { word }, Some(table)) =
-                    (pipeline, program, table)
-                {
+                if let Some((pipeline, layout)) = pipeline {
                     d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
                     d.cmd_set_viewport(
                         cb,
@@ -1452,17 +1531,29 @@ impl Gpu {
                         }],
                     );
                     d.cmd_set_scissor(cb, 0, &[area]);
-                    let mut push = [0u8; 16];
-                    push[..8].copy_from_slice(&table.to_le_bytes());
-                    push[8..].copy_from_slice(&word.to_le_bytes());
-                    d.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::FRAGMENT, 0, &push);
+                    if let (Program::Test { word }, Some(table)) = (program, table) {
+                        let mut push = [0u8; 16];
+                        push[..8].copy_from_slice(&table.to_le_bytes());
+                        push[8..].copy_from_slice(&word.to_le_bytes());
+                        d.cmd_push_constants(cb, layout, vk::ShaderStageFlags::FRAGMENT, 0, &push);
+                    }
+                    if set != vk::DescriptorSet::null() {
+                        d.cmd_bind_descriptor_sets(
+                            cb,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            layout,
+                            0,
+                            &[set],
+                            &[],
+                        );
+                    }
                     d.cmd_draw(cb, 3, 1, 0, 0);
                 }
                 d.cmd_end_rendering(cb);
                 // The store, then the write-back's read.
                 self.barrier(
                     cb,
-                    images,
+                    &images[..n],
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                     vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
@@ -1509,6 +1600,242 @@ impl Gpu {
             })();
             self.device.free_command_buffers(self.pool, &[cb]);
             result
+        }
+    }
+
+    /// A 2D image of `target`'s format and size, with its memory and view.
+    unsafe fn image(
+        &self,
+        target: &Target,
+        usage: vk::ImageUsageFlags,
+    ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
+        let format = vk_format(target.format);
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
+            let image = self
+                .device
+                .create_image(
+                    &vk::ImageCreateInfo::default()
+                        .image_type(vk::ImageType::TYPE_2D)
+                        .format(format)
+                        .extent(vk::Extent3D {
+                            width: target.width,
+                            height: target.height,
+                            depth: 1,
+                        })
+                        .mip_levels(1)
+                        .array_layers(1)
+                        .samples(vk::SampleCountFlags::TYPE_1)
+                        .tiling(vk::ImageTiling::OPTIMAL)
+                        .usage(usage),
+                    None,
+                )
+                .map_err(vkerr("vkCreateImage"))?;
+            let req = self.device.get_image_memory_requirements(image);
+            let Some(index) =
+                self.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+            else {
+                self.device.destroy_image(image, None);
+                return Err("no device-local memory type for an image".into());
+            };
+            let memory = match self.device.allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(req.size)
+                    .memory_type_index(index),
+                None,
+            ) {
+                Ok(memory) => memory,
+                Err(e) => {
+                    self.device.destroy_image(image, None);
+                    return Err(format!("vkAllocateMemory of an image: {e}"));
+                }
+            };
+            if let Err(e) = self.device.bind_image_memory(image, memory, 0) {
+                self.device.destroy_image(image, None);
+                self.device.free_memory(memory, None);
+                return Err(format!("vkBindImageMemory: {e}"));
+            }
+            match self.device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(format)
+                    .subresource_range(Self::RANGE),
+                None,
+            ) {
+                Ok(view) => Ok((image, view, memory)),
+                Err(e) => {
+                    self.device.destroy_image(image, None);
+                    self.device.free_memory(memory, None);
+                    Err(format!("vkCreateImageView: {e}"))
+                }
+            }
+        }
+    }
+
+    /// The pipeline of a translated background program for these
+    /// attachment formats (by render target), with its layout: the uniform
+    /// buffer and each texture the program samples.
+    unsafe fn guest_pipeline(
+        &mut self,
+        bg: &Background,
+        formats: &[vk::Format],
+    ) -> VkResult<GuestPipeline> {
+        let key = (bg.spirv.clone(), formats.to_vec());
+        if let Some(guest) = self.guest.get(&key) {
+            return Ok(*guest);
+        }
+        let mut bindings = vec![
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(vmlab_hv_agx::translate::UNIFORM_BINDING)
+                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+        ];
+        for (binding, _) in &bg.textures {
+            bindings.push(
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(*binding)
+                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            );
+        }
+        let mut guest = GuestPipeline {
+            module: vk::ShaderModule::null(),
+            set_layout: vk::DescriptorSetLayout::null(),
+            layout: vk::PipelineLayout::null(),
+            pipeline: vk::Pipeline::null(),
+        };
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        let made = unsafe {
+            (|| -> VkResult<()> {
+                guest.module = self
+                    .device
+                    .create_shader_module(
+                        &vk::ShaderModuleCreateInfo::default().code(&bg.spirv),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreateShaderModule of a translated program"))?;
+                guest.set_layout = self
+                    .device
+                    .create_descriptor_set_layout(
+                        &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
+                let sets = [guest.set_layout];
+                guest.layout = self
+                    .device
+                    .create_pipeline_layout(
+                        &vk::PipelineLayoutCreateInfo::default().set_layouts(&sets),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreatePipelineLayout"))?;
+                guest.pipeline = self.graphics(guest.module, guest.layout, formats)?;
+                Ok(())
+            })()
+        };
+        match made {
+            Ok(()) => {
+                self.guest.insert(key, guest);
+                Ok(guest)
+            }
+            Err(why) => {
+                // SAFETY: the handles are this device's, or null.
+                unsafe { self.destroy_guest(&guest) };
+                Err(why)
+            }
+        }
+    }
+
+    /// The descriptor set of a job's background program, from a pool of
+    /// its own that the caller destroys after the job.
+    unsafe fn descriptors(
+        &self,
+        guest: &GuestPipeline,
+        uniforms: &Allocation,
+        textures: &[(u32, usize, usize)],
+        images: &[(vk::Image, vk::ImageView, vk::DeviceMemory)],
+        pool: &mut vk::DescriptorPool,
+    ) -> VkResult<vk::DescriptorSet> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
+            let mut sizes = vec![
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::UNIFORM_BUFFER)
+                    .descriptor_count(1),
+            ];
+            if !textures.is_empty() {
+                sizes.push(
+                    vk::DescriptorPoolSize::default()
+                        .ty(vk::DescriptorType::SAMPLED_IMAGE)
+                        .descriptor_count(textures.len() as u32),
+                );
+            }
+            *pool = self
+                .device
+                .create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default()
+                        .max_sets(1)
+                        .pool_sizes(&sizes),
+                    None,
+                )
+                .map_err(vkerr("vkCreateDescriptorPool"))?;
+            let layouts = [guest.set_layout];
+            let set = self
+                .device
+                .allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(*pool)
+                        .set_layouts(&layouts),
+                )
+                .map_err(vkerr("vkAllocateDescriptorSets"))?[0];
+            let buffer = [vk::DescriptorBufferInfo::default()
+                .buffer(uniforms.buffer)
+                .offset(0)
+                .range(vk::WHOLE_SIZE)];
+            let infos: Vec<[vk::DescriptorImageInfo; 1]> = textures
+                .iter()
+                .map(|(_, _, image)| {
+                    [vk::DescriptorImageInfo::default()
+                        .image_view(images[*image].1)
+                        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
+                })
+                .collect();
+            let mut writes = vec![
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(vmlab_hv_agx::translate::UNIFORM_BINDING)
+                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                    .buffer_info(&buffer),
+            ];
+            for ((binding, _, _), info) in textures.iter().zip(&infos) {
+                writes.push(
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(*binding)
+                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                        .image_info(info),
+                );
+            }
+            self.device.update_descriptor_sets(&writes, &[]);
+            Ok(set)
+        }
+    }
+
+    unsafe fn destroy_guest(&self, guest: &GuestPipeline) {
+        // SAFETY: the function's contract: handles of this device, or null,
+        // that no pending command uses.
+        unsafe {
+            self.device.destroy_pipeline(guest.pipeline, None);
+            self.device.destroy_pipeline_layout(guest.layout, None);
+            self.device
+                .destroy_descriptor_set_layout(guest.set_layout, None);
+            self.device.destroy_shader_module(guest.module, None);
         }
     }
 
@@ -1570,6 +1897,9 @@ impl Drop for Gpu {
             let _ = self.device.device_wait_idle();
             for pipeline in self.pipelines.values() {
                 self.device.destroy_pipeline(*pipeline, None);
+            }
+            for guest in self.guest.values() {
+                self.destroy_guest(guest);
             }
             for window in &self.windows {
                 self.device.destroy_buffer(window.buffer, None);

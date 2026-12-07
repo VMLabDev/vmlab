@@ -17,6 +17,7 @@ use std::os::fd::FromRawFd;
 
 use vm_memory::{Bytes, FileOffset, GuestAddress};
 
+use super::background;
 use super::fuzzing::{self, Scene};
 use super::initdata;
 use super::queue::{Engine, QueueState, layout, pipe};
@@ -690,10 +691,10 @@ fn p3_an_attachment_filled_by_the_test_shader_arrives_in_guest_ram_in_both_layou
     }
 }
 
-/// With the default program the render pass loads each attachment and
+/// With the program `Preserve` the render pass loads each attachment and
 /// stores it again: guest RAM is as it was, padding and pixels.
 #[test]
-fn the_default_program_writes_every_attachment_back_unchanged() {
+fn the_preserve_program_writes_every_attachment_back_unchanged() {
     let scene = render_scene(memfd_memory());
     let pattern = |x: u32, y: u32, bgra: bool| [x as u8 ^ 0x5a, y as u8, (x + y) as u8, bgra as u8];
     // Fill the pixels with a pattern; the padding stays 0xee.
@@ -727,7 +728,8 @@ fn the_default_program_writes_every_attachment_back_unchanged() {
             done += take;
         }
     }
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let mut renderer =
+        VulkanRenderer::new(scene.memory.clone(), node()).with_program(Program::Preserve);
     if open(&mut renderer).is_none() {
         return;
     }
@@ -861,4 +863,361 @@ fn a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written() {
         "{notes:?}"
     );
     check_targets(&scene, |_, _, _| [0xee; 4]);
+}
+
+// ---------------------------------------------------------------------
+// GZ6: the guest's background and end-of-tile programs, translated.
+
+/// The USC words of a background program: the uniform words, the code of
+/// the main program and of the preamble.
+#[test]
+fn the_usc_words_of_a_background_program_name_its_code_and_uniforms() {
+    let mut words = Vec::new();
+    words.extend_from_slice(&target::encode_uniform_word(4, 8, 0x1_0002_0400));
+    words.extend_from_slice(&target::encode_uniform_word(12, 64, 0x1_0002_0480));
+    words.extend_from_slice(&target::encode_texture_word(0, 1, 0x1_0002_0100));
+    words.extend_from_slice(&[target::usc::SHARED, 0x01, 0xbc, 0x10]);
+    words.extend_from_slice(&[target::usc::SHADER, 0, 0x40, 0x12, 0x03, 0]);
+    words.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+    words.extend_from_slice(&[target::usc::PRESHADER, 0, 0x80, 0xc0, 0x80, 0x12, 0x03, 0]);
+    let list = target::usc_list(&words).unwrap();
+    assert_eq!(
+        list.uniforms,
+        [
+            target::UniformWord {
+                start: 4,
+                size: 8,
+                buffer: 0x1_0002_0400
+            },
+            // The field's 0 is 64 halves.
+            target::UniformWord {
+                start: 12,
+                size: 64,
+                buffer: 0x1_0002_0480
+            },
+        ]
+    );
+    assert_eq!(list.shader, Some(0x0003_1240));
+    assert_eq!(list.preshader, Some(0x0003_1280));
+    assert_eq!(list.textures.len(), 1);
+    // No preshader ends the list too.
+    let n = words.len();
+    words.truncate(n - 8);
+    words.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+    assert_eq!(target::usc_list(&words).unwrap().preshader, None);
+}
+
+/// Mesa's tilebuffer layout: the targets in descending order of their
+/// pixel size, stable, each after the ones before; past 64 bytes a sample
+/// a target would spill, which is refused by name.
+#[test]
+fn the_tile_offsets_follow_mesas_tilebuffer_layout() {
+    let at = |index, format| Target {
+        index,
+        format,
+        layout: Layout::GpuTiled,
+        width: 8,
+        height: 8,
+        address: 0,
+    };
+    let targets = [
+        at(0, Format::Rgba8Unorm),
+        at(1, Format::Rgba32Float),
+        at(2, Format::R8Unorm),
+        at(3, Format::R32Uint),
+        at(5, Format::Rgba16Float),
+    ];
+    assert_eq!(
+        target::tile_offsets(&targets),
+        Ok(vec![(24, 0), (0, 1), (32, 2), (28, 3), (16, 5)])
+    );
+    let spilled = [
+        at(0, Format::Rgba32Float),
+        at(1, Format::Rgba32Float),
+        at(2, Format::Rgba32Float),
+        at(3, Format::Rgba32Float),
+        at(4, Format::R8Unorm),
+    ];
+    let why = target::tile_offsets(&spilled).unwrap_err();
+    assert!(why.contains("a spilled render target"), "{why}");
+}
+
+/// A program of the corpus of GD5 (`vmlab-hv-agx/tests/corpus`), Mesa's
+/// compiler's output for `format`, `op` and one sample: its code, the main
+/// program's offset and the preamble's.
+fn corpus_program(format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../vmlab-hv-agx/tests/corpus/bg_eot.jsonl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    for line in text.lines() {
+        let p: serde_json::Value = serde_json::from_str(line).unwrap();
+        let hit = p["keys"].as_array().unwrap().iter().any(|k| {
+            k["format"] == format && k["op"] == op && k["samples"] == 1
+        });
+        if hit {
+            let code = p["code"].as_str().unwrap();
+            let code = (0..code.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
+                .collect();
+            let main = p["main_offset"].as_u64().unwrap() as usize;
+            let preamble = p["has_preamble"]
+                .as_bool()
+                .unwrap()
+                .then(|| p["preamble_offset"].as_u64().unwrap() as usize);
+            return (code, main, preamble);
+        }
+    }
+    panic!("no {format} {op} in the corpus");
+}
+
+/// Where the guest's programs of [`guest_scene`] are, in the job's USC
+/// page (`usc_exec_base_isp` is `fuzzing::UVA`).
+const BG_WORDS: u64 = USC_PAGE + 0x800;
+const EOT_WORDS: u64 = USC_PAGE + 0x880;
+const BG_CODE: u64 = USC_PAGE + 0x900;
+const EOT_CODE: u64 = USC_PAGE + 0xc00;
+const CLEAR: u64 = USC_PAGE + 0x600;
+/// The clear colour, as Mesa uploads it for a normalised format: four
+/// 32-bit floats at uniform halves 4 to 11 (`agx_build_bg_eot`).
+const COLOUR: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
+
+/// The words of a USC list naming the corpus program at `code`, after
+/// `before`.
+fn program_words(before: &[[u8; 8]], code: u64, main: usize, preamble: Option<usize>) -> Vec<u8> {
+    let mut words: Vec<u8> = before.iter().flatten().copied().collect();
+    let rel = |at: usize| ((code - fuzzing::UVA) as u32 + at as u32).to_le_bytes();
+    words.extend_from_slice(&[target::usc::SHARED, 0x01, 0xbc, 0x10]);
+    words.extend_from_slice(&[target::usc::SHADER, 0]);
+    words.extend_from_slice(&rel(main));
+    words.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+    match preamble {
+        Some(at) => {
+            words.extend_from_slice(&[target::usc::PRESHADER, 0, 0x80, 0xc0]);
+            words.extend_from_slice(&rel(at));
+        }
+        None => words.extend_from_slice(&[target::usc::NO_PRESHADER, 0]),
+    }
+    words
+}
+
+/// The scene of the render tests with one stored render target, `pbe`, as
+/// render target 0 of `format`, and the guest's programs of Mesa's
+/// compiler for it: the background program of `op` (a clear from the
+/// uniform colour, or a load from the target's own texture) and the
+/// end-of-tile program's store.
+fn guest_scene(pbe: u64, format: &str, op: &str) -> Scene {
+    let scene = render_scene_of(memfd_memory(), &[pbe]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    // Mesa's `bg.usc = pipeline_clear.usc | 4` for fewer than four
+    // targets, as for the store.
+    scene.kwrite32(
+        params + layout::fragment::BG_USC,
+        (BG_WORDS - fuzzing::UVA) as u32 | 4,
+    );
+    scene.kwrite32(
+        params + 0x348 + layout::fragment::EOT_USC,
+        (EOT_WORDS - fuzzing::UVA) as u32 | 4,
+    );
+    let (code, main, preamble) = corpus_program(format, op);
+    write(BG_CODE, &code);
+    let before = match op {
+        "clear" => {
+            let colour: Vec<u8> = COLOUR.iter().flat_map(|c| c.to_le_bytes()).collect();
+            write(CLEAR, &colour);
+            vec![target::encode_uniform_word(4, 8, CLEAR)]
+        }
+        // The texture is a descriptor of the target's memory in Mesa's
+        // driver; the model binds the target's copy, so the descriptor's
+        // bytes are not read.
+        _ => vec![target::encode_texture_word(0, 1, USC_PAGE + 0x700)],
+    };
+    write(BG_WORDS, &program_words(&before, BG_CODE, main, preamble));
+    let (code, main, preamble) = corpus_program(format, "store");
+    write(EOT_CODE, &code);
+    let pbe_word = target::encode_texture_word(0, 1, pbe);
+    write(EOT_WORDS, &program_words(&[pbe_word], EOT_CODE, main, preamble));
+    scene
+}
+
+/// The seam of GZ6 on the host: the driver's render job with the
+/// background program of Mesa's compiler that clears an RGBA8 render
+/// target, and the end-of-tile program that stores it, runs through the
+/// translator on the software Vulkan; every pixel of the target is the
+/// clear colour in guest RAM, in the linear layout and in the GPU-tiled
+/// one (a BGRA8 target there), and no byte of padding is written.
+#[test]
+fn a_clear_of_mesas_background_program_arrives_in_guest_ram_in_both_layouts() {
+    for (pbe, format, which) in [
+        (PBE0, "r8g8b8a8_unorm", 0usize),
+        (PBE1, "b8g8r8a8_unorm", 1),
+    ] {
+        let scene = guest_scene(pbe, format, "clear");
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{format}: {notes:?}");
+        let [r, g, b, a] = COLOUR.map(|c| (c * 255.0).round() as u8);
+        check_targets_near(&scene, which, |bgra| {
+            if bgra { [b, g, r, a] } else { [r, g, b, a] }
+        });
+    }
+}
+
+/// The background program of a load samples the target's own texture: the
+/// render pass binds a copy of the target as guest RAM holds it, so every
+/// pixel comes back as it was.
+#[test]
+fn a_load_of_mesas_background_program_keeps_every_pixel() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "load");
+    let image = Target {
+        index: 0,
+        format: Format::Rgba8Unorm,
+        layout: Layout::Linear { stride: STRIDE },
+        width: WIDTH,
+        height: HEIGHT,
+        address: LINEAR,
+    };
+    let pattern = |x: u32, y: u32| [x as u8, y as u8 ^ 0x33, (x * y) as u8, 0x81];
+    let mut bytes = read(&scene, LINEAR, image.span());
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = image.offset(x, y);
+            bytes[at..at + 4].copy_from_slice(&pattern(x, y));
+        }
+    }
+    let mut done = 0;
+    while done < bytes.len() {
+        let at = LINEAR + done as u64;
+        let take = ((uat::PAGE - (at & (uat::PAGE - 1))) as usize).min(bytes.len() - done);
+        scene
+            .memory
+            .write_slice(&bytes[done..done + take], GuestAddress(more_phys(at)))
+            .unwrap();
+        done += take;
+    }
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    check_targets_of(&scene, &[0], |x, y, _| pattern(x, y));
+}
+
+/// The guest's programs are translated before the device opens: a
+/// background program the translation refuses fails the job by name (GD8),
+/// the fragment queue takes a channel error (GZ4), and nothing is written.
+/// This needs no device.
+#[test]
+fn a_background_program_outside_the_translation_is_refused_and_nothing_is_written() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    // jmp_any, then stop: control flow is outside straight code (GX6).
+    scene
+        .memory
+        .write_slice(
+            &[0x00, 0xc0, 0x86, 0xfd, 0xff, 0xff, 0x88, 0x00],
+            GuestAddress(more_phys(BG_CODE)),
+        )
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("the renderer: the background program: the main at")),
+        "{notes:?}"
+    );
+    check_targets_of(&scene, &[0], |_, _, _| [0xee; 4]);
+}
+
+/// The end-of-tile program must be the store of the targets it names: one
+/// whose `imgwblk` names another texture slot is refused by name.
+#[test]
+fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let fragment = super::queue::Fragment {
+        width: WIDTH,
+        height: HEIGHT,
+        usc_base: fuzzing::UVA,
+        eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
+        bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
+    };
+    let linear = Target {
+        index: 0,
+        format: Format::Rgba8Unorm,
+        layout: Layout::Linear { stride: STRIDE },
+        width: WIDTH,
+        height: HEIGHT,
+        address: LINEAR,
+    };
+    let slot = fuzzing::VM_SLOT;
+    background::end_of_tile(&mut users, slot, &fragment, &[linear]).unwrap();
+    let bg = background::background(&mut users, slot, &fragment, &[linear]).unwrap();
+    assert_eq!(bg.outputs, [0]);
+    assert!(bg.textures.is_empty());
+    // Halves 4 to 11 hold the colour.
+    let colour: Vec<u8> = COLOUR.iter().flat_map(|c| c.to_le_bytes()).collect();
+    assert_eq!(bg.uniforms[8..24], colour[..]);
+    // The store of render target 0 checked against render target 1.
+    let other = Target { index: 1, ..linear };
+    let why = background::end_of_tile(&mut users, slot, &fragment, &[other]).unwrap_err();
+    assert!(why.starts_with("the end-of-tile program: "), "{why}");
+}
+
+/// Every pixel of target `which` of the scene is `pixel` (by whether the
+/// target is BGRA) within one step of each channel, and no byte of padding
+/// is written.
+fn check_targets_near(scene: &Scene, which: usize, pixel: impl Fn(bool) -> [u8; 4]) {
+    let image = if which == 0 {
+        Target {
+            index: 0,
+            format: Format::Rgba8Unorm,
+            layout: Layout::Linear { stride: STRIDE },
+            width: WIDTH,
+            height: HEIGHT,
+            address: LINEAR,
+        }
+    } else {
+        Target {
+            index: 0,
+            format: Format::Bgra8Unorm,
+            layout: Layout::GpuTiled,
+            width: WIDTH,
+            height: HEIGHT,
+            address: TILED,
+        }
+    };
+    let bgra = which == 1;
+    let bytes = read(scene, image.address, image.span());
+    let mut pixels = std::collections::BTreeSet::new();
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = image.offset(x, y);
+            let want = pixel(bgra);
+            for c in 0..4 {
+                assert!(
+                    bytes[at + c].abs_diff(want[c]) <= 1,
+                    "{:?} at ({x}, {y}): {:?} for {want:?}",
+                    image.layout,
+                    &bytes[at..at + 4]
+                );
+            }
+            pixels.extend(at..at + 4);
+        }
+    }
+    for (at, byte) in bytes.iter().enumerate() {
+        if !pixels.contains(&at) {
+            assert_eq!(*byte, 0xee, "{:?}: padding at {at} was written", image.layout);
+        }
+    }
 }
