@@ -24,7 +24,7 @@ MANIFEST = ROOT / ASSET_DIR / 'MANIFEST.toml'
 TRACKED = ('.gitignore', 'MANIFEST.toml', 'README.md')
 EXTENSIONS = ('.ipsw', '.im4p', '.img4', '.im4m', '.trustcache')
 FIELDS = {'name': str, 'file': str, 'source': str, 'path': str, 'version': str,
-          'stage': str, 'size': int, 'sha256': str}
+          'stage': str, 'size': int, 'sha256': str, 'url': str, 'sha1': str}
 STAGES = ('template build', 'boot')
 # The IA5String tags that open an Image4 container: an IMG4, its payload
 # (IM4P), its manifest (IM4M) and its restore info (IM4R).
@@ -69,9 +69,10 @@ def load_manifest(path=MANIFEST):
             raise ValueError(f'{where}: stage must be one of {", ".join(STAGES)}')
         if entry['size'] < 0:
             raise ValueError(f'{where}: size must not be negative')
-        sha = entry['sha256']
-        if sha and (len(sha) != 64 or any(c not in '0123456789abcdef' for c in sha)):
-            raise ValueError(f'{where}: sha256 must be 64 lower-case hex digits')
+        for field, digits in (('sha256', 64), ('sha1', 40)):
+            sha = entry[field]
+            if sha and (len(sha) != digits or any(c not in '0123456789abcdef' for c in sha)):
+                raise ValueError(f'{where}: {field} must be {digits} lower-case hex digits')
     return entries
 
 
