@@ -519,6 +519,17 @@ fn a_description_that_is_not_a_riscv64_virt_machine_is_refused_by_name() {
             }),
             "no ROM",
         ),
+        // `agx` is the GPU of the apple machine (card GZ2 of phase asahi).
+        (
+            Box::new(|d| {
+                d.display = Some(Display {
+                    gpu: Some(vmlab_hv_proto::machine::GpuMode::Agx),
+                    render_node: Some("/dev/dri/renderD129".into()),
+                    ..display(at(6))
+                })
+            }),
+            "no GPU acceleration",
+        ),
         (Box::new(|d| d.usb_keyboard = true), "usb_keyboard"),
         (Box::new(|d| d.usb = Some(at(7))), "`usb`"),
     ];

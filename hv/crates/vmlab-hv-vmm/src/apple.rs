@@ -160,6 +160,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use vmlab_hv_devices::apple::agx::{self, Firmware, Sgx};
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::ans::{self, Ans, AnsAsc, AnsNvme};
 use vmlab_hv_devices::apple::asc::{self, Asc};
@@ -193,8 +194,8 @@ use vmlab_hv_firmware::apple::boot_set;
 use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_proto::control::ErrorCode;
 use vmlab_hv_proto::machine::{
-    Accel, AppleBoard, Arch, Boot, ComPort, DiskBus, DisplayDevice, Machine, MachineDescription,
-    Nic, NicAttachment, NicModel, PciAddress,
+    Accel, AppleBoard, Arch, Boot, ComPort, DiskBus, DisplayDevice, GpuMode, Machine,
+    MachineDescription, Nic, NicAttachment, NicModel, PciAddress,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::timer::Clock;
@@ -355,6 +356,12 @@ pub mod map {
     pub const ANS_IRQ: usize = 590;
     /// The SART in front of the coprocessor, `iommu@27bc50000` (K4).
     pub const SART: u64 = 0x2_7bc5_0000;
+    /// The GPU of card GZ2 (GS1-GPU.md, GF3): `gpu@206400000`'s `asc`,
+    /// with its mailbox `mbox@206408000` at +0x8000 on AIC IRQs 575 to
+    /// 578, and its `sgx`.
+    pub const GPU_ASC: u64 = 0x2_0640_0000;
+    pub const GPU_MBOX_IRQ: usize = 575;
+    pub const SGX: u64 = 0x2_0400_0000;
     /// The SEP firmware's range that the ADT's `/chosen/memory-map` names
     /// (card Z16): vmlab-hv's own place in RAM below the ADT, 16 KiB of
     /// zeros. No SEP runs (X4); m1n1's chainloader copies the range to the
@@ -420,6 +427,12 @@ const PMGR_DEVICES: [(u16, u32, [u16; 2], &str); 11] = [
     (10, 0x348, [0, 0], "APCIE"),
     (11, 0x3e8, [10, 0], "APCIE_GP"),
 ];
+/// The power state of the GPU (card GZ2): `ps_gfx` at 0x3f8 of
+/// `t8103-pmgr.dtsi`, which m1n1 turns on by the `clock-gates` of
+/// `/arm-io/sgx` before it reads the core mask (`src/kboot_gpu.c`). In the
+/// table only with the GPU, so the ADT without one is as before.
+const PMGR_GFX_DEVICE: (u16, u32, [u16; 2], &str) = (12, 0x3f8, [0, 0], "GFX");
+const PMGR_GFX: u32 = 12;
 /// The numbers of the power states of the first I2C controller and of
 /// each type C port.
 const PMGR_I2C0: u32 = 3;
@@ -433,9 +446,10 @@ const PMGR_APCIE_GP: u32 = 11;
 /// of 8 from the base that the first triple of `ps-regs` (+11) gives, and
 /// the name at +32. The first byte of a number (+3) is 0 in every entry,
 /// so m1n1 takes the numbers as 16 bits.
-fn pmgr_devices() -> Vec<u8> {
+fn pmgr_devices(gpu: bool) -> Vec<u8> {
     let mut table = Vec::new();
-    for (id, offset, parents, name) in PMGR_DEVICES {
+    let gfx = gpu.then_some(PMGR_GFX_DEVICE);
+    for (id, offset, parents, name) in PMGR_DEVICES.into_iter().chain(gfx) {
         let mut entry = [0u8; 48];
         entry[4..6].copy_from_slice(&parents[0].to_le_bytes());
         entry[6..8].copy_from_slice(&parents[1].to_le_bytes());
@@ -595,6 +609,78 @@ const FB_SIZE: u64 = (FB_STRIDE * FB_HEIGHT).next_multiple_of(PAGE);
 /// [`FB_SIZE`] bytes.
 pub fn framebuffer_base(ram: u64) -> Option<u64> {
     (map::RAM + ram).checked_sub(FB_SIZE)
+}
+
+/// Whether the machine has the GPU of card GZ2: a display with `gpu =
+/// "agx"`.
+pub fn has_agx(desc: &MachineDescription) -> bool {
+    desc.display
+        .as_ref()
+        .is_some_and(|display| display.gpu == Some(GpuMode::Agx))
+}
+
+/// The room of the three UAT regions of the GPU (GF2): a page each, the
+/// sizes of vmlab-hv's own (V3) that hold what the driver needs: the
+/// handoff structure, the first table of the kernel's half, and the
+/// context table of 64 pairs.
+pub const GPU_REGIONS_SIZE: u64 = 3 * PAGE;
+
+/// Where the GPU's UAT regions are in RAM of `ram` bytes: below the
+/// display memory of card Z24, outside `mem_size`, where iBoot keeps them
+/// out of the memory it hands on. m1n1 names them in the Linux tree's
+/// reserved memory and adds them to its RAM map (`dt_set_gpu`,
+/// `dt_set_memory`).
+pub fn gpu_regions(ram: u64) -> Option<agx::Regions> {
+    let base = DisplayMemory::of(ram)?
+        .tables
+        .checked_sub(GPU_REGIONS_SIZE)?;
+    if base < map::RAM {
+        return None;
+    }
+    Some(agx::Regions {
+        handoff: base,
+        pagetables: base + PAGE,
+        ttbs: base + 2 * PAGE,
+    })
+}
+
+/// The GPU's operating points in the ADT's `perf-states` (GF2): each a
+/// frequency in Hz and a voltage in mV, of vmlab-hv's own (V3). m1n1 needs
+/// seven in one table on the T8103 and writes them into the Linux tree's
+/// `opp-table-gpu` with the power it computes from them. None is measured
+/// on a chip.
+pub const GPU_PERF_STATES: [(u32, u32); 7] = [
+    (0, 400),
+    (400_000_000, 600),
+    (525_000_000, 640),
+    (700_000_000, 690),
+    (900_000_000, 780),
+    (1_100_000_000, 860),
+    (1_250_000_000, 930),
+];
+
+/// `/arm-io/sgx` as m1n1 reads it (`src/kboot_gpu.c`): its `reg`, its
+/// power state, the operating points, and the three regions as the
+/// `-base` and `-size` of each, which m1n1 turns into the Linux tree's
+/// `uat-handoff`, `uat-pagetables` and `uat-ttbs`.
+fn sgx_node(regions: agx::Regions) -> Node {
+    let states: Vec<u8> = GPU_PERF_STATES
+        .iter()
+        .flat_map(|(freq, volt)| freq.to_le_bytes().into_iter().chain(volt.to_le_bytes()))
+        .collect();
+    Node::new("sgx")
+        .cells("reg", &arm_io_reg(map::SGX, agx::SGX_SIZE))
+        .u32("clock-gates", PMGR_GFX)
+        .u32("perf-state-count", GPU_PERF_STATES.len() as u32)
+        .u32("perf-state-table-count", 1)
+        .bytes("perf-states", &states)
+        .bytes("perf-states-sram", &states)
+        .u64("gfx-handoff-base", regions.handoff)
+        .u64("gfx-handoff-size", PAGE)
+        .u64("gfx-shared-region-base", regions.pagetables)
+        .u64("gfx-shared-region-size", PAGE)
+        .u64("gpu-region-base", regions.ttbs)
+        .u64("gpu-region-size", PAGE)
 }
 
 /// The carveouts of iBoot's display memory that m1n1 v1.9.9 reads for the
@@ -1151,16 +1237,34 @@ fn validate_display(desc: &MachineDescription) -> Result<(), VmmError> {
     };
     if let Some(display) = &desc.display
         && (display.device != DisplayDevice::AppleBootFb
-            || display.gpu.is_some()
-            || display.render_node.is_some()
             || display.rom.is_some()
             || display.vram_bytes != vmlab_hv_proto::machine::default_gpu_vram_bytes()
             || display.pci != UNUSED)
     {
         return Err(invalid(
             "the display of an apple machine is `apple-boot-fb` at pci 00:00.0, the boot \
-             framebuffer, with no ROM and no GPU acceleration",
+             framebuffer, with no ROM and no vram_bytes",
         ));
+    }
+    // The GPU of the machine is the M1's own (card GZ2): `gpu = "agx"` with
+    // the render node of the host GPU it will render on (GS1-GPU.md, GF18).
+    // Card GZ2 opens no host device: the render node is GZ5's.
+    if let Some(display) = &desc.display {
+        match (display.gpu, &display.render_node) {
+            (None, None) | (Some(GpuMode::Agx), Some(_)) => {}
+            (Some(GpuMode::Agx), None) | (None, Some(_)) => {
+                return Err(invalid(
+                    "the GPU of an apple machine is `gpu = \"agx\"` with a render_node, the \
+                     two together",
+                ));
+            }
+            (Some(_), _) => {
+                return Err(invalid(
+                    "the GPU of an apple machine is agx, its own: virgl and venus are \
+                     virtio-gpu's",
+                ));
+            }
+        }
     }
     if desc.tablet.is_some_and(|tablet| tablet != UNUSED) {
         return Err(invalid(
@@ -1617,7 +1721,7 @@ pub fn tree(desc: &MachineDescription) -> Node {
             Node::new("pmgr")
                 .cells("reg", &arm_io_reg(map::PMGR, pmgr::PMGR_SIZE))
                 .cells("ps-regs", &[0, 0, 0])
-                .bytes("devices", &pmgr_devices()),
+                .bytes("devices", &pmgr_devices(has_agx(desc))),
         )
         .with(Node::new("wdt").cells("reg", &arm_io_reg(map::WDT, wdt::SIZE)))
         .with(i2c_node())
@@ -1703,6 +1807,11 @@ pub fn tree(desc: &MachineDescription) -> Node {
     } else {
         arm_io
     };
+    // The GPU of card GZ2, with its regions below the display memory.
+    let arm_io = match gpu_regions(ram).filter(|_| has_agx(desc)) {
+        Some(regions) => arm_io.with(sgx_node(regions)),
+        None => arm_io,
+    };
     // The last node of the tree is a leaf of the root. m1n1's loop over
     // the children of a node (`ADT_FOREACH_CHILD`) reads the header after
     // its last child, and its reader refuses one past the end of the tree
@@ -1757,15 +1866,30 @@ pub struct BootStage {
 
 /// Lay out a boot of `file`, an m1n1 Mach-O, with the tree `adt`, in RAM of
 /// `ram` bytes.
-pub fn boot_stage(file: &[u8], adt: &Node, ram: u64, cmdline: &str) -> Result<BootStage, String> {
+/// With `gpu` the GPU's UAT regions are below the framebuffer, and
+/// outside `mem_size` too (card GZ2).
+pub fn boot_stage(
+    file: &[u8],
+    adt: &Node,
+    ram: u64,
+    cmdline: &str,
+    gpu: bool,
+) -> Result<BootStage, String> {
     let image = macho::parse(file)?;
     let base = image.base();
     let span = image.end() - base;
     let framebuffer = framebuffer_base(ram).ok_or("RAM has no room for the framebuffer")?;
     let display = DisplayMemory::of(ram).ok_or("RAM has no room for the display memory")?;
     // What the boot stage keeps for the display (card Z24) is outside the
-    // memory it hands on, as iBoot keeps its carveouts.
-    let ram_end = display.tables;
+    // memory it hands on, as iBoot keeps its carveouts, and so are the
+    // GPU's regions below it (card GZ2).
+    let ram_end = if gpu {
+        gpu_regions(ram)
+            .ok_or("RAM has no room for the GPU's regions")?
+            .handoff
+    } else {
+        display.tables
+    };
     let boot_args_at = (map::IMAGE + span).next_multiple_of(PAGE);
     let top = (boot_args_at + boot_args::SIZE as u64).next_multiple_of(PAGE);
     if top > ram_end {
@@ -1834,8 +1958,14 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
             kernel, cmdline, ..
         } => {
             let file = read_boot_file("kernel", kernel, MAX_MACHO)?;
-            let stage = boot_stage(&file, &tree(desc), desc.memory_mib << 20, cmdline)
-                .map_err(|e| invalid(format!("kernel {}: {e}", kernel.display())))?;
+            let stage = boot_stage(
+                &file,
+                &tree(desc),
+                desc.memory_mib << 20,
+                cmdline,
+                has_agx(desc),
+            )
+            .map_err(|e| invalid(format!("kernel {}: {e}", kernel.display())))?;
             log::info!(
                 "apple: the boot stage loads {} at {:#x}, the ADT at {:#x}, the boot arguments at {:#x}",
                 kernel.display(),
@@ -2645,6 +2775,30 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let test_asc = Arc::new(Mutex::new(test_asc));
     place(map::TEST_ASC, asc::SIZE, test_asc.clone())?;
     files.push(test_asc);
+
+    // The GPU of card GZ2 (GS1-GPU.md, GP-a steps 1 to 3): `sgx` and the
+    // ASC with the firmware behind it, which reads the driver's structures
+    // through the UAT in its regions below the framebuffer.
+    if has_agx(desc) {
+        let regions = gpu_regions(ram_size)
+            .ok_or_else(|| invalid("RAM has no room for the GPU's regions"))?;
+        place(map::SGX, agx::SGX_SIZE, Arc::new(Mutex::new(Sgx::new())))?;
+        let id = format!("apple/agx@{:x}", map::GPU_ASC);
+        let firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions);
+        let mut gpu = Asc::agx(id, firmware, Firmware::dma(ram.device_mem.clone(), regions));
+        gpu.mailbox().set_irqs(std::array::from_fn(|n| {
+            Aic::irq_line(&aic, map::GPU_MBOX_IRQ + n)
+        }));
+        let gpu = Arc::new(Mutex::new(gpu));
+        place(map::GPU_ASC, asc::SIZE, gpu.clone())?;
+        files.push(gpu);
+        log::info!(
+            "apple: the GPU's ASC at {:#x}, its sgx at {:#x}, its UAT regions at {:#x}",
+            map::GPU_ASC,
+            map::SGX,
+            regions.handoff
+        );
+    }
 
     // The PMIC on the SPMI bus (card Z12, N14), and the SMC behind its
     // mailbox (N15), which reads the PMIC's RTC counter and shutdown flag.

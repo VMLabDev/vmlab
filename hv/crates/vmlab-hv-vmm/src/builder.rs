@@ -123,6 +123,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                 "apple-boot-fb is the display of the apple machine".into(),
             ));
         }
+        if display.gpu == Some(vmlab_hv_proto::machine::GpuMode::Agx) {
+            return Err(VmmError::InvalidMachine(
+                "gpu agx is the GPU of the apple machine".into(),
+            ));
+        }
         vmlab_hv_proto::machine::validate_gpu_vram_bytes(display.vram_bytes)
             .map_err(VmmError::InvalidMachine)?;
         if display.gpu.is_none()
@@ -1167,6 +1172,11 @@ pub fn build(
                     }
                     vmlab_hv_proto::machine::GpuMode::Venus => {
                         vmlab_hv_devices::virtio::gpu::GpuMode::Venus
+                    }
+                    vmlab_hv_proto::machine::GpuMode::Agx => {
+                        return Err(VmmError::InvalidMachine(
+                            "gpu agx is the GPU of the apple machine".into(),
+                        ));
                     }
                 };
                 let node = display.render_node.clone().ok_or_else(|| {
@@ -2345,6 +2355,26 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("specified together")
+        );
+    }
+
+    /// `agx` is the GPU of the Apple M1 (card GZ2 of phase asahi): an x86
+    /// machine refuses it, also on virtio-vga with a render node.
+    #[test]
+    fn the_agx_gpu_is_refused_by_the_x86_machines() {
+        let mut machine = desc();
+        machine.display = Some(
+            serde_json::from_value(serde_json::json!({
+                "device": "virtio-vga", "gpu": "agx", "render_node": "/dev/dri/renderD129",
+                "pci": {"bus": 0, "device": 4, "function": 0}, "rom": null,
+            }))
+            .unwrap(),
+        );
+        assert!(
+            validate(&machine)
+                .unwrap_err()
+                .to_string()
+                .contains("gpu agx is the GPU of the apple machine")
         );
     }
 

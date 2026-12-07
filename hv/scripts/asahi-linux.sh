@@ -115,6 +115,16 @@
 # without the alias `dcp` m1n1 v1.9.9 looks for no display memory in the
 # ADT (DESIGN.md I10; card Z23, its U10).
 #
+# The stage `gz2` (card GZ2 of GS1-GPU.md) is the fork of z23 with the
+# GPU's driver DRM_ASAHI, which is Rust (GR6): linux-gz2.config over the
+# configurations of z23, and the kernel built with the Rust toolchain
+# `$LINUX_RUSTUP_TOOLCHAIN` (default nightly-2026-07-21, which has the
+# rust-src component the kernel builds `core` from) and `bindgen` from the
+# PATH. Its tree keeps the alias `gpu` and the GPU's reserved memory, which
+# m1n1 fills in from the ADT's `/arm-io/sgx`: the machine of the stage has
+# `gpu = "agx"`, and m1n1 v1.9.9 stops preparing the tree without the
+# `sgx` node (card Z2's finding).
+#
 # The stage `z24` (card Z24, I9 and I10 of the design) is the kernel and
 # the initramfs of z23 with the fork's J274 tree less only the GPU's alias
 # and reserved memory and the four DARTs of absent devices: the alias
@@ -124,7 +134,7 @@
 # `apple,firmware-compat`. Given the directory of z23 it reuses its kernel
 # build, and writes its Mach-O beside z23's as m1n1-linux-z24.macho.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20|z21|z23|z24] [perf|kvm-guest|agent]
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20|z21|z23|z24|gz2] [perf|kvm-guest|agent]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -151,7 +161,8 @@ z15) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z1
 z20) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z20.config") ;;
 z21) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z21.config") ;;
 z23 | z24) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17, z20, z21, z23 or z24" >&2; exit 1 ;;
+gz2) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config" "$tests/linux-gz2.config") ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17, z20, z21, z23, z24 or gz2" >&2; exit 1 ;;
 esac
 perf=${4:-}
 case "$stage" in
@@ -176,7 +187,7 @@ fi
 linux_url=https://cdn.kernel.org/pub/linux/kernel/$linux_series/linux-$linux.tar.xz
 linux_tar=linux-$linux.tar.xz
 # W5: the Asahi fork at its tag (commit 201be96d), as DESIGN.md read it.
-if [ "$stage" = z23 ] || [ "$stage" = z24 ]; then
+if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = gz2 ]; then
 	linux=asahi-7.3.4-2
 	linux_sum=726c1ba2a9e0ba2481f2e73372d5d3849d41a3478f2580d92af66b3fe7722401
 	linux_url=https://github.com/AsahiLinux/linux/archive/refs/tags/$linux.tar.gz
@@ -187,7 +198,7 @@ busybox=busybox-static-1.37.0-r20
 busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
 busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z20 | z21 | z23 | z24) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z20 | z21 | z23 | z24 | gz2) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z17) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
 z11) bootargs="earlycon console=ttySAC0,115200 root=/dev/nvme0n1p1 rootfstype=ext4 rw rootwait init=/init" ;;
@@ -244,6 +255,23 @@ fi
 # must hold in the result. Of two lines for one option the later one wins,
 # as in merge_config.sh.
 make_linux() { make -C "$src" O="$build" ARCH=arm64 LLVM=1 "$@" >&2; }
+# The Rust toolchain of the stage gz2 (GR6), pinned by name: rustup's
+# rustc of it, its rust-src, and bindgen. The kernel checks the versions
+# (`make rustavailable`).
+if [ "$stage" = gz2 ]; then
+	toolchain=${LINUX_RUSTUP_TOOLCHAIN:-nightly-2026-07-21}
+	command -v rustup >/dev/null || { echo "asahi-linux: the stage gz2 needs rustup" >&2; exit 1; }
+	command -v bindgen >/dev/null || { echo "asahi-linux: the stage gz2 needs bindgen (cargo install bindgen-cli)" >&2; exit 1; }
+	rustc_bin=$(rustup which --toolchain "$toolchain" rustc)
+	sysroot=$("$rustc_bin" --print sysroot)
+	[ -d "$sysroot/lib/rustlib/src/rust/library/core" ] ||
+		{ echo "asahi-linux: the toolchain $toolchain has no rust-src; set LINUX_RUSTUP_TOOLCHAIN" >&2; exit 1; }
+	make_linux() {
+		make -C "$src" O="$build" ARCH=arm64 LLVM=1 RUSTC="$rustc_bin" BINDGEN=bindgen \
+			RUST_LIB_SRC="$sysroot/lib/rustlib/src/rust/library" "$@" >&2
+	}
+	make_linux rustavailable
+fi
 merged=$(cat "${configs[@]}")
 if [ "$merged" != "$(cat "$build/.tests.config" 2>/dev/null)" ]; then
 	mkdir -p "$build"
@@ -267,7 +295,7 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24)
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24 | gz2)
 	if [ "$stage" = z15 ]; then
 		install -m 0755 "$tests/init-z15" "$root/init"
 		mkdir -p "$root/usr/sbin" "$root/etc" "$root/root" "$root/tmp" "$root/run"
@@ -329,7 +357,10 @@ esac
 # GPU (DESIGN.md X4; finding of card Z2).
 command -v fdtput >/dev/null || { echo "asahi-linux: fdtput (dtc) is missing" >&2; exit 1; }
 cp -- "$build/arch/arm64/boot/dts/apple/t8103-j274.dtb" "$dir/t8103-j274.dtb"
-fdtput -d "$dir/t8103-j274.dtb" /aliases gpu
+# The stage gz2 keeps it: its machine has the GPU (card GZ2).
+if [ "$stage" != gz2 ]; then
+	fdtput -d "$dir/t8103-j274.dtb" /aliases gpu
+fi
 # The tree of Linux 7.3.7 (stage z12) also names the type C PHYs by the
 # aliases `atcphy0` and `atcphy1`, through which m1n1 v1.9.9 copies the
 # PHY's fuses and tunables from the ADT into the tree. Card Z12 removed
@@ -367,6 +398,20 @@ if [ "$stage" = z23 ] || [ "$stage" = z24 ]; then
 	for node in "${nodes[@]}"; do
 		fdtget "$dtb" "$node" reg >/dev/null || { echo "asahi-linux: the tree has no $node" >&2; exit 1; }
 		fdtput -t s "$dtb" "$node" status disabled
+	done
+fi
+# The stage gz2: the tree of z23 with the GPU. Its reserved memory stays as
+# the fork has it, for m1n1 to fill in from `/arm-io/sgx` (`dt_set_gpu`).
+if [ "$stage" = gz2 ]; then
+	dtb=$dir/t8103-j274.dtb
+	fdtput -d "$dtb" /aliases dcp
+	for node in /soc/dcp@231c00000 /soc/mbox@231c08000 /soc/iommu@23130c000 \
+		/soc/iommu@235004000 /soc/iommu@263200000 /soc/iommu@269010000 /soc/iommu@2412c0000; do
+		fdtget "$dtb" "$node" reg >/dev/null || { echo "asahi-linux: the tree has no $node" >&2; exit 1; }
+		fdtput -t s "$dtb" "$node" status disabled
+	done
+	for node in /soc/gpu@206400000 /soc/mbox@206408000 /reserved-memory/uat-handoff@10; do
+		fdtget "$dtb" "$node" reg >/dev/null || { echo "asahi-linux: the tree has no $node" >&2; exit 1; }
 	done
 fi
 

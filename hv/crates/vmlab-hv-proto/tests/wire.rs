@@ -485,6 +485,16 @@ fn accelerated_display_wire_is_explicit_and_backward_compatible() {
     }
 }
 
+/// The GPU of the Apple M1 (card GZ2 of phase asahi) on the wire: `agx`.
+#[test]
+fn the_agx_gpu_mode_is_agx_on_the_wire() {
+    use vmlab_hv_proto::machine::{Display, GpuMode};
+    let json = r#"{"device":"apple-boot-fb","gpu":"agx","render_node":"/dev/dri/renderD129","pci":{"bus":0,"device":0,"function":0},"rom":null}"#;
+    let display: Display = serde_json::from_str(json).unwrap();
+    assert_eq!(display.gpu, Some(GpuMode::Agx));
+    wire(&display, json);
+}
+
 #[test]
 fn pinned_firmware_boot() {
     use vmlab_hv_proto::machine::FirmwareKind;
