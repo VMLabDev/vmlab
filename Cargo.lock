@@ -4231,6 +4231,7 @@ dependencies = [
  "vm-memory",
  "vm-superio",
  "vmlab-disk",
+ "vmlab-hv-agx",
  "vmlab-hv-display",
  "vmlab-hv-proto",
  "vmm-sys-util",

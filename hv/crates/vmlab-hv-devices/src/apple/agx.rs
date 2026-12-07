@@ -54,6 +54,7 @@
 //! driver binds again. The timestamps of jobs carry on from the last one
 //! after a restore in a new process (reviewer note N2 of #1711).
 
+pub mod background;
 #[cfg(test)]
 pub mod fuzzing;
 pub mod initdata;

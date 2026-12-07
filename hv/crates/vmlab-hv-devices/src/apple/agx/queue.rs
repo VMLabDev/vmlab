@@ -142,6 +142,10 @@ pub mod layout {
         pub const WIDTH: u64 = 0x38;
         pub const HEIGHT: u64 = 0x3c;
         pub const USC_EXEC_BASE: u64 = 0x140;
+        /// Within `JobParameters1` (GZ6): the background program's USC
+        /// words (`bg.address`, after `utile_config`, `unk_4` and
+        /// `bg.rsrc_spec`), relative to `usc_exec_base_isp`.
+        pub const BG_USC: u64 = 0x10;
         /// Within `JobParameters2`: `eot_usc`, the end-of-tile program's
         /// USC words, relative to `usc_exec_base_isp`.
         pub const EOT_USC: u64 = 0x04;
@@ -425,6 +429,9 @@ pub struct Fragment {
     pub usc_base: u64,
     /// `eot_usc`, relative to `usc_base`, with Mesa's flag bits.
     pub eot_usc: u32,
+    /// The background program's USC words, relative to `usc_base`, with
+    /// Mesa's flag bits (GZ6).
+    pub bg_usc: u32,
 }
 
 /// Why a renderer did not run a job.
@@ -1191,6 +1198,7 @@ impl Engine<'_> {
                 height: self.vm.read_u32(params1 + HEIGHT)?,
                 usc_base: self.vm.read_u64(params1 + USC_EXEC_BASE)?,
                 eot_usc: self.vm.read_u32(params2 + EOT_USC)?,
+                bg_usc: self.vm.read_u32(params1 + BG_USC)?,
             })
         };
         read().map_err(fault("the fragment job's parameters", params1))
