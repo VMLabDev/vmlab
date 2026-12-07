@@ -1,0 +1,14 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+// GZ1 (GS1-GPU.md): the same as fill.comp, through a 64-bit device address
+// that the host computes as the base of the imported RAM plus an offset, as
+// GD4's address table would. The indices are words from that address.
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+layout(push_constant) uniform P { Words src; Words dst; uint count; } p;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i < p.count) {
+        p.dst.w[i] = p.src.w[i] ^ 0xa5a5a5a5u;
+    }
+}

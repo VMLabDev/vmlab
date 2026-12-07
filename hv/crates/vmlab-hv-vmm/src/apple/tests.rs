@@ -190,6 +190,8 @@ fn the_adt_of_card_z1_has_what_m1n1_reads_on_its_way_to_the_proxy() {
     assert!(string("/", "model").contains("Mac"), "m1n1 tests for Mac");
     assert_eq!(string("/", "target-type"), "J274");
     assert_eq!(word("/chosen", "chip-id"), 0x8103);
+    // U5: the string that m1n1 v1.9.9 names macOS 13.5 (card Z23).
+    assert_eq!(FIRMWARE_VERSION, "iBoot-8422.141.2");
     assert_eq!(string("/chosen", "firmware-version"), FIRMWARE_VERSION);
     assert_eq!(
         string("/chosen", "system-firmware-version"),

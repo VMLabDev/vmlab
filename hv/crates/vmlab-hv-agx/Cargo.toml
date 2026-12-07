@@ -1,0 +1,16 @@
+[package]
+name = "vmlab-hv-agx"
+description = "The shader translator of the asahi GPU model: AGX machine code to SPIR-V (GS1 GP-c)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

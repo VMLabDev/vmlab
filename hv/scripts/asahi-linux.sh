@@ -102,7 +102,20 @@
 # whose `pcie@690000000` names the three ports, their DARTs and the
 # Ethernet function behind port 2.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20|z21] [perf|kvm-guest|agent]
+# The stage `z23` (card Z23, I11 of the design) builds the Asahi fork of
+# Linux (W5, `AsahiLinux/linux` at the tag asahi-7.3.4-2, GitHub's tarball
+# of the tag pinned by sha256) in place of kernel.org's, the kernel of
+# stage G3 with the driver of the display coprocessor: linux-z5.config and
+# then linux-z23.config over the configuration of the tests, the 16K kernel
+# at EL2 with DRM_APPLE, APPLE_RTKIT, APPLE_MAILBOX and APPLE_DART, and the
+# initramfs of g1. The tree is the fork's J274 tree without its aliases
+# `gpu` and `dcp`, and with the DCP's node, its mailbox and its DART
+# disabled, and the GPU's reserved memory: the machine has none of them yet
+# (cards Z24 and later, and the GPU's), and
+# without the alias `dcp` m1n1 v1.9.9 looks for no display memory in the
+# ADT (DESIGN.md I10; card Z23, its U10).
+#
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20|z21|z23] [perf|kvm-guest|agent]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -128,7 +141,8 @@ z17) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z1
 z15) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z15.config") ;;
 z20) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z20.config") ;;
 z21) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z21.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17, z20 or z21" >&2; exit 1 ;;
+z23) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config") ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17, z20, z21 or z23" >&2; exit 1 ;;
 esac
 perf=${4:-}
 case "$stage" in
@@ -150,12 +164,21 @@ if [ "$stage" = z12 ]; then
 	linux_sum=c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d
 	linux_series=v7.x
 fi
+linux_url=https://cdn.kernel.org/pub/linux/kernel/$linux_series/linux-$linux.tar.xz
+linux_tar=linux-$linux.tar.xz
+# W5: the Asahi fork at its tag (commit 201be96d), as DESIGN.md read it.
+if [ "$stage" = z23 ]; then
+	linux=asahi-7.3.4-2
+	linux_sum=726c1ba2a9e0ba2481f2e73372d5d3849d41a3478f2580d92af66b3fe7722401
+	linux_url=https://github.com/AsahiLinux/linux/archive/refs/tags/$linux.tar.gz
+	linux_tar=linux-$linux.tar.gz
+fi
 alpine=https://dl-cdn.alpinelinux.org/alpine/v3.22/main
 busybox=busybox-static-1.37.0-r20
 busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
 busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z20 | z21) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z20 | z21 | z23) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z17) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
 z11) bootargs="earlycon console=ttySAC0,115200 root=/dev/nvme0n1p1 rootfstype=ext4 rw rootwait init=/init" ;;
@@ -174,7 +197,7 @@ fetch() {
 	fi
 }
 
-fetch "https://cdn.kernel.org/pub/linux/kernel/$linux_series/linux-$linux.tar.xz" "$dir/linux-$linux.tar.xz" "$linux_sum"
+fetch "$linux_url" "$dir/$linux_tar" "$linux_sum"
 for arch in x86_64 aarch64; do
 	sum=busybox_$arch
 	fetch "$alpine/$arch/$busybox.apk" "$dir/$busybox-$arch.apk" "${!sum}"
@@ -198,7 +221,7 @@ src=$dir/linux-$linux
 build=$dir/build
 if [ ! -f "$src/Makefile" ]; then
 	case "$src" in "$dir"/linux-?*) rm -rf -- "$src" ;; *) exit 1 ;; esac
-	tar -xJf "$dir/linux-$linux.tar.xz" -C "$dir"
+	tar -xf "$dir/$linux_tar" -C "$dir"
 fi
 
 # The test driver of card Z8, built beside the RTKit library.
@@ -235,7 +258,7 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21)
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23)
 	if [ "$stage" = z15 ]; then
 		install -m 0755 "$tests/init-z15" "$root/init"
 		mkdir -p "$root/usr/sbin" "$root/etc" "$root/root" "$root/tmp" "$root/run"
@@ -305,6 +328,33 @@ fdtput -d "$dir/t8103-j274.dtb" /aliases gpu
 # machine's `atc-phy` nodes have it since card Z16 and the tunables since
 # card #1529, and mainline's `phy-apple-atc` of a distribution kernel
 # probes only with the tunables, so the aliases stay.
+
+# The fork's tree of stage z23 (card Z23): the DCP's aliases and nodes are
+# for the cards that build the DCP (Z24 to Z30). Without the alias `dcp`
+# m1n1 v1.9.9 reads no carveouts and no `/vram` from the ADT
+# (`dt_set_display`), and with the node, its mailbox and its DART disabled
+# no driver probes a device that the machine does not have yet. The fork's
+# tree also carries the GPU's three `/reserved-memory` nodes `uat-*` with
+# placeholder addresses (0x10, 0x20, 0x30, size 0), which m1n1 fills in
+# through the alias `gpu`. Without that alias m1n1 v1.9.9 finds them below
+# RAM and not page-aligned and stops preparing the tree ("Failed to
+# prepare FDT!", `dt_set_memory`; card Z23, its U10), so they are disabled
+# until the GPU's cards (GS1-GPU.md). The fork's tree also enables four
+# DARTs of devices that the machine does not have: the SIO coprocessor's
+# (`iommu@235004000`), the scaler's (`iommu@263200000`) and the video
+# decoder's (`iommu@269010000`), on which apple-dart's probe fails with
+# -ENOMEM, and the SEP's (`iommu@2412c0000`), which it takes for a DART of
+# page size 1 (card Z23, its U10). They are disabled with the DCP's.
+if [ "$stage" = z23 ]; then
+	dtb=$dir/t8103-j274.dtb
+	fdtput -d "$dtb" /aliases dcp
+	for node in /soc/dcp@231c00000 /soc/mbox@231c08000 /soc/iommu@23130c000 \
+		/soc/iommu@235004000 /soc/iommu@263200000 /soc/iommu@269010000 /soc/iommu@2412c0000 \
+		/reserved-memory/uat-handoff@10 /reserved-memory/uat-pagetables@20 /reserved-memory/uat-ttbs@30; do
+		fdtget "$dtb" "$node" reg >/dev/null || { echo "asahi-linux: the tree has no $node" >&2; exit 1; }
+		fdtput -t s "$dtb" "$node" status disabled
+	done
+fi
 
 # The test coprocessor of card Z8: its mailbox at 0x7_1000_8000 on AIC
 # IRQs 876 to 879 (0x36c to 0x36f), and its ASC at 0x7_1000_0000, under
