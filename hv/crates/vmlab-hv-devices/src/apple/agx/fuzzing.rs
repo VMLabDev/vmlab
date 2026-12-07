@@ -18,8 +18,10 @@
 
 use vm_memory::{Bytes, GuestAddress};
 
+use super::background;
 use super::initdata::{self, device_control, runtime};
 use super::queue::{self, Engine, NullRenderer, QueueState, layout, op, pipe};
+use super::target::{self, Format, Layout, Target};
 use super::uat::{self, KernelVm, UserVm};
 use crate::GuestMemory;
 
@@ -519,6 +521,133 @@ pub fn one(data: &[u8]) {
     assert!(engine.users.cached() <= uat::CACHED_PAGES);
 }
 
+/// The user page of [`shaders`]: the USC word lists, the code and the
+/// uniforms of a fragment job's background and end-of-tile programs.
+pub const SHADER_PAGE: u64 = UVA + 7 * uat::PAGE;
+const BG_WORDS: u64 = 0x000;
+const EOT_WORDS: u64 = 0x100;
+const UNIFORMS: u64 = 0x200;
+const BG_CODE: u64 = 0x400;
+const EOT_CODE: u64 = 0x800;
+/// The clear of an RGBA8 target and its store, as Mesa's compiler writes
+/// them (the corpus of GD5, `vmlab-hv-agx/tests/corpus`).
+const CLEAR_CODE: [u8; 34] = [
+    0x7e, 0x01, 0x84, 0x09, 0x80, 0x00, 0x7e, 0x05, 0x86, 0x09, 0x80, 0x00, 0x7e, 0x09, 0x88, 0x09,
+    0x80, 0x00, 0x7e, 0x0d, 0x8a, 0x09, 0x80, 0x00, 0x09, 0x01, 0x00, 0x04, 0xf0, 0xfc, 0x00, 0x03,
+    0x88, 0x00,
+];
+const STORE_CODE: [u8; 18] = [
+    0x62, 0x01, 0x00, 0x00, 0x00, 0x00, 0xb1, 0x80, 0x00, 0x80, 0x00, 0x4a, 0x00, 0x00, 0x0a, 0x00,
+    0x88, 0x00,
+];
+
+/// A USC word list naming the code at `code` of [`SHADER_PAGE`].
+fn shader_words(first: [u8; 8], code: u64) -> Vec<u8> {
+    let mut words = first.to_vec();
+    let rel = ((SHADER_PAGE - UVA + code) as u32).to_le_bytes();
+    words.extend_from_slice(&[target::usc::SHADER, 0]);
+    words.extend_from_slice(&rel);
+    words.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+    words.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+    words
+}
+
+/// Run one input through the readers of the guest's shader programs (card
+/// GZ6, GR8): the USC word list, the decoder of straight code and the
+/// translation. The input's first byte picks the render targets, the
+/// rest is patches of six bytes, a 16-bit offset into [`SHADER_PAGE`] and
+/// a 32-bit value, written over a job whose background program clears an
+/// RGBA8 target and whose end-of-tile program stores it; then the
+/// background and end-of-tile programs are read and translated as the
+/// renderer does before it opens a device. The whole input is also given
+/// to each reader as it is. It must neither panic nor hang. True when both
+/// programs translate.
+pub fn shaders(data: &[u8]) -> bool {
+    let _ = target::usc_list(data);
+    if let Ok(main) = vmlab_hv_agx::program::decode_run(data, "main") {
+        let program = vmlab_hv_agx::program::Program {
+            preamble: None,
+            main,
+        };
+        for stage in [
+            vmlab_hv_agx::translate::Stage::Fragment,
+            vmlab_hv_agx::translate::Stage::Compute,
+        ] {
+            let bindings = vmlab_hv_agx::translate::Bindings {
+                textures: vec![(0, vmlab_hv_agx::translate::Class::Float)],
+                tile: vec![(0, 0)],
+                samples: 1 + u32::from(data.first().copied().unwrap_or(0) & 3),
+            };
+            let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
+        }
+    }
+
+    let scene = Scene::new();
+    let write = |at: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(user_phys(SHADER_PAGE + at)))
+            .unwrap();
+    };
+    write(
+        BG_WORDS,
+        &shader_words(
+            target::encode_uniform_word(4, 8, SHADER_PAGE + UNIFORMS),
+            BG_CODE,
+        ),
+    );
+    write(
+        EOT_WORDS,
+        &shader_words(target::encode_texture_word(0, 1, SHADER_PAGE), EOT_CODE),
+    );
+    write(UNIFORMS, &[0x3f; 16]);
+    write(BG_CODE, &CLEAR_CODE);
+    write(EOT_CODE, &STORE_CODE);
+    let (pick, patches) = data.split_first().unwrap_or((&0, &[]));
+    for patch in patches.as_chunks::<6>().0 {
+        let at = u64::from(u16::from_le_bytes([patch[0], patch[1]])) % (uat::PAGE - 4);
+        write(at, &patch[2..]);
+    }
+    const FORMATS: [Format; 4] = [
+        Format::Rgba8Unorm,
+        Format::R32Uint,
+        Format::Rgba16Float,
+        Format::R8Unorm,
+    ];
+    let targets: Vec<Target> = (0..1 + u32::from(pick >> 6))
+        .map(|n| Target {
+            index: n * u32::from(1 + (pick & 1)),
+            format: FORMATS[usize::from((pick >> (2 * (n % 3))) & 3)],
+            layout: Layout::GpuTiled,
+            width: 8,
+            height: 8,
+            address: SHADER_PAGE,
+        })
+        .collect();
+    let fragment = queue::Fragment {
+        width: 8,
+        height: 8,
+        usc_base: UVA,
+        eot_usc: (SHADER_PAGE - UVA + EOT_WORDS) as u32 | 4,
+        bg_usc: (SHADER_PAGE - UVA + BG_WORDS) as u32 | 4,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), TTBS);
+    let eot = background::end_of_tile(&mut users, VM_SLOT, &fragment, &targets).is_ok();
+    match background::background(&mut users, VM_SLOT, &fragment, &targets) {
+        Ok(bg) => {
+            // The uniform file is 512 halves at most.
+            assert!(bg.uniforms.len() <= 1024 + 16);
+            assert!(
+                bg.outputs
+                    .iter()
+                    .all(|rt| targets.iter().any(|t| t.index == *rt))
+            );
+            eot
+        }
+        Err(_) => false,
+    }
+}
+
 /// A mutator with a seed, for the tests: xorshift.
 pub struct Mutator(u64);
 
@@ -585,6 +714,38 @@ mod tests {
         let mut mutator = Mutator::new(0x1711);
         for _ in 0..300 {
             one(&mutator.input(6));
+        }
+    }
+
+    /// The scene of [`shaders`] untouched: its programs read and translate.
+    #[test]
+    fn the_shader_scene_untouched_translates_its_programs() {
+        // One RGBA8 target: the clear and the store of the corpus.
+        assert!(shaders(&[0]));
+    }
+
+    /// The merge bar's fuzzing of the shader readers (GZ6): a fixed count
+    /// of mutated inputs, with no wall-clock limit. Each patch hits the
+    /// word lists or the code more often than the rest of the page.
+    #[test]
+    fn the_shader_readers_take_mutated_programs_without_a_panic() {
+        let mut mutator = Mutator::new(0x1738);
+        for _ in 0..2000 {
+            let mut input = vec![mutator.step() as u8];
+            for _ in 0..(mutator.step() % 6) + 1 {
+                let pick = mutator.step();
+                let at = match pick % 4 {
+                    0 => BG_WORDS + (pick >> 8) % 0x20,
+                    1 => EOT_WORDS + (pick >> 8) % 0x20,
+                    2 => BG_CODE + (pick >> 8) % 0x24,
+                    _ => EOT_CODE + (pick >> 8) % 0x14,
+                };
+                input.extend_from_slice(&(at as u16).to_le_bytes());
+                input.extend_from_slice(&(mutator.step() as u32).to_le_bytes());
+            }
+            shaders(&input);
+            // The raw readers on the input's bytes after the first.
+            shaders(&input[1..]);
         }
     }
 }

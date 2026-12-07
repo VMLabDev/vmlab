@@ -88,10 +88,34 @@ pub struct TextureWord {
     pub buffer: u64,
 }
 
-/// The `Texture` words of a USC word list, up to its end (`Preshader` or
-/// `No preshader`).
-pub fn texture_words(bytes: &[u8]) -> Result<Vec<TextureWord>, String> {
-    let mut out = Vec::new();
+/// A `Uniform` or `Uniform high` word: `size` 16-bit halves of the
+/// uniform file from `start` on, read from `buffer` (GZ6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UniformWord {
+    /// The first half: a `Uniform high` word's `Start` counts from half
+    /// 256.
+    pub start: u32,
+    /// 1 to 64: the field's 0 is 64 (`groups(1)` of Mesa's genxml).
+    pub size: u32,
+    pub buffer: u64,
+}
+
+/// The words of a USC word list that the renderer reads (GZ5, GZ6).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UscList {
+    pub textures: Vec<TextureWord>,
+    pub uniforms: Vec<UniformWord>,
+    /// The main program's code, relative to `usc_exec_base_isp`.
+    pub shader: Option<u32>,
+    /// The preamble's code, relative to the same base, when the list ends
+    /// with `Preshader`.
+    pub preshader: Option<u32>,
+}
+
+/// The words of a USC word list, up to its end (`Preshader` or `No
+/// preshader`).
+pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
+    let mut out = UscList::default();
     let mut at = 0usize;
     loop {
         let Some(&tag) = bytes.get(at) else {
@@ -106,20 +130,82 @@ pub fn texture_words(bytes: &[u8]) -> Result<Vec<TextureWord>, String> {
         let Some(word) = bytes.get(at..at + size) else {
             return Err(format!("the USC word at +{at:#x} runs past the list"));
         };
+        let mut wide = [0u8; 8];
+        wide[..size].copy_from_slice(word);
+        let value = u64::from_le_bytes(wide);
         match tag {
-            usc::TEXTURE => {
-                let value = u64::from_le_bytes(word.try_into().unwrap());
-                out.push(TextureWord {
-                    start: ((value >> 8) & 0xff) as u32,
-                    count: ((value >> 20) & 0x7f) as u32,
-                    buffer: ((value >> 27) & ((1 << 36) - 1)) << 3,
+            usc::TEXTURE => out.textures.push(TextureWord {
+                start: ((value >> 8) & 0xff) as u32,
+                count: ((value >> 20) & 0x7f) as u32,
+                buffer: ((value >> 27) & ((1 << 36) - 1)) << 3,
+            }),
+            usc::UNIFORM | usc::UNIFORM_HIGH => {
+                let size = ((value >> 20) & 0x3f) as u32;
+                out.uniforms.push(UniformWord {
+                    start: ((value >> 8) & 0xff) as u32
+                        + if tag == usc::UNIFORM_HIGH { 256 } else { 0 },
+                    size: if size == 0 { 64 } else { size },
+                    buffer: ((value >> 26) & ((1 << 38) - 1)) << 2,
                 });
             }
-            usc::PRESHADER | usc::NO_PRESHADER => return Ok(out),
+            usc::SHADER => out.shader = Some((value >> 16) as u32),
+            usc::PRESHADER => {
+                out.preshader = Some((value >> 32) as u32);
+                return Ok(out);
+            }
+            usc::NO_PRESHADER => return Ok(out),
             _ => {}
         }
         at += size;
     }
+}
+
+/// The `Texture` words of a USC word list, up to its end.
+pub fn texture_words(bytes: &[u8]) -> Result<Vec<TextureWord>, String> {
+    usc_list(bytes).map(|list| list.textures)
+}
+
+/// The bytes of one sample of the tilebuffer (Mesa's
+/// `MAX_BYTES_PER_SAMPLE`): past it a render target is spilled to memory.
+pub const MAX_TILE_BYTES: u32 = 64;
+
+/// Where each render target is in a sample of the tilebuffer, in bytes:
+/// the tile offset that `st_tile` and `imgwblk` name, and the render
+/// target's index. Mesa's GL driver (`agx_build_tilebuffer_layout` in
+/// `lib/agx_tilebuffer.c` at `mesa-26.3.1`, read for this card) sorts the
+/// targets by descending alignment, the block size of the renderable
+/// format, with an insertion sort, so the order is stable, and places each
+/// at the end of the ones before it, so none needs padding. For the formats
+/// of GZ5 the alignment is the pixel size. Only layouts of one target at
+/// offset 0 are checked against Mesa's compiler (the corpus of GD5). A layout
+/// past [`MAX_TILE_BYTES`] would spill a target to memory, which GZ6 does
+/// not model: it is refused by name (GD8).
+pub fn tile_offsets(targets: &[Target]) -> Result<Vec<(u32, u32)>, String> {
+    let mut order: Vec<&Target> = targets.iter().collect();
+    order.sort_by_key(|t| std::cmp::Reverse(t.format.bytes()));
+    let mut at = 0u32;
+    let mut out = Vec::with_capacity(targets.len());
+    for t in order {
+        out.push((at, t.index));
+        at += t.format.bytes() as u32;
+    }
+    if at > MAX_TILE_BYTES {
+        return Err(format!(
+            "render targets of {at} bytes a sample, past the {MAX_TILE_BYTES} of the tilebuffer: a spilled render target"
+        ));
+    }
+    out.sort_by_key(|(_, rt)| *rt);
+    Ok(out)
+}
+
+/// A `Uniform` word of a USC word list, for the tests and the script of a
+/// job.
+pub fn encode_uniform_word(start: u32, size: u32, buffer: u64) -> [u8; 8] {
+    let value = u64::from(usc::UNIFORM)
+        | u64::from(start) << 8
+        | u64::from(size & 0x3f) << 20
+        | (buffer >> 2) << 26;
+    value.to_le_bytes()
 }
 
 /// The `Layout` of an image.
@@ -487,6 +573,7 @@ pub fn encode_texture_word(start: u32, count: u32, buffer: u64) -> [u8; 8] {
 }
 
 /// The PBE values of the formats a test names.
+#[allow(unused_imports)]
 pub mod values {
     pub use super::pbe::{FLOAT, R8G8B8A8, R32, UINT, UNORM};
 }

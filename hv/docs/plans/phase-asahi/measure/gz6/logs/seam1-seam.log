@@ -1,0 +1,30 @@
+running 1 test
+test a_gl_clear_on_mesa_asahi_reads_back_its_colour_in_both_layouts ... == gz6-clear ==
+gz6-clear: GL_RENDERER Apple M1 (G13G B1)
+gz6-clear: linear: modifier 0x0, stride 512
+gz6-clear: linear: 0 of 7000 pixels are not 64 128 191 255
+gz6-clear: linear: every pixel is the clear colour
+gz6-clear: gpu-tiled: modifier 0xc00000000000001, stride 400
+gz6-clear: gpu-tiled: 0 of 7000 pixels are not 255 0 128 64
+gz6-clear: gpu-tiled: every pixel is the clear colour
+gz6-clear: done
+gz6-clear exit 0
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796677119775448827,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796677121846483623,"vcpu":5}
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796677121848167411,"vcpu":5}
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796677121910209013,"vcpu":5}
+{"level":"INFO","message":"apple/agx@206400000: Initialize","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796677121910235894,"vcpu":5}
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796677124385303851,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796677124491420775,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the first fragment job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796677124491438558,"vcpu":0}
+ue HOME=/tmp /bin/gz6-clear; echo gz6-clear exit $?; echo @@E$((1))@@
+gz6-clear: GL_RENDERER Apple M1 (G13G B1)
+gz6-clear: linear: modifier 0x0, stride 512
+gz6-clear: linear: 0 of 7000 pixels are not 64 128 191 255
+gz6-clear: linear: every pixel is the clear colour
+gz6-clear: gpu-tiled: modifier 0xc00000000000001, stride 400
+gz6-clear: gpu-tiled: 0 of 7000 pixels are not 255 0 128 64
+gz6-clear: gpu-tiled: every pixel is the clear colour
+gz6-clear: done
+gz6-clear exit 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 33 filtered out; finished in 6.60s

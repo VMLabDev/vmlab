@@ -10,6 +10,11 @@
 /// The guest memory of the device models, with no dirty bitmap.
 pub type GuestMemory = vm_memory::GuestMemoryMmap<()>;
 
+// `fuzzing.rs` also holds the body of `apple_agx_shaders`, which reads
+// through `background.rs` and `target.rs`.
+#[allow(dead_code)]
+#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/background.rs"]
+mod background;
 #[allow(dead_code)]
 #[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/fuzzing.rs"]
 mod fuzzing;
@@ -19,6 +24,9 @@ mod initdata;
 #[allow(dead_code)]
 #[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/queue.rs"]
 mod queue;
+#[allow(dead_code)]
+#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/target.rs"]
+mod target;
 #[allow(dead_code)]
 #[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/uat.rs"]
 mod uat;
