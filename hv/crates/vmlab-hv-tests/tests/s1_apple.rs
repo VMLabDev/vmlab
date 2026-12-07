@@ -4572,12 +4572,17 @@ fn a_gpu_fault_is_reported_the_next_context_completes_and_ps_gfx_goes_off_and_on
 )]
 fn a_gl_clear_on_mesa_asahi_reads_back_its_colour_in_both_layouts() {
     let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ3_LINUX") else {
-        eprintln!("skipping the clear of apple GZ6: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz6)");
+        eprintln!(
+            "skipping the clear of apple GZ6: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz6)"
+        );
         return;
     };
     let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
         .unwrap_or_else(|_| "/dev/dri/renderD129".into());
-    assert_ne!(node, "/dev/dri/renderD128", "C2: the tests never take renderD128");
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
     let dir = tempfile::Builder::new()
         .prefix("hv-s1-apple-gz6-")
         .tempdir()

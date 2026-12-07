@@ -954,9 +954,11 @@ fn corpus_program(format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
     ));
     for line in text.lines() {
         let p: serde_json::Value = serde_json::from_str(line).unwrap();
-        let hit = p["keys"].as_array().unwrap().iter().any(|k| {
-            k["format"] == format && k["op"] == op && k["samples"] == 1
-        });
+        let hit = p["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k["format"] == format && k["op"] == op && k["samples"] == 1);
         if hit {
             let code = p["code"].as_str().unwrap();
             let code = (0..code.len())
@@ -1045,7 +1047,10 @@ fn guest_scene(pbe: u64, format: &str, op: &str) -> Scene {
     let (code, main, preamble) = corpus_program(format, "store");
     write(EOT_CODE, &code);
     let pbe_word = target::encode_texture_word(0, 1, pbe);
-    write(EOT_WORDS, &program_words(&[pbe_word], EOT_CODE, main, preamble));
+    write(
+        EOT_WORDS,
+        &program_words(&[pbe_word], EOT_CODE, main, preamble),
+    );
     scene
 }
 
@@ -1220,7 +1225,11 @@ fn check_targets_near(scene: &Scene, which: usize, pixel: impl Fn(bool) -> [u8; 
     }
     for (at, byte) in bytes.iter().enumerate() {
         if !pixels.contains(&at) {
-            assert_eq!(*byte, 0xee, "{:?}: padding at {at} was written", image.layout);
+            assert_eq!(
+                *byte, 0xee,
+                "{:?}: padding at {at} was written",
+                image.layout
+            );
         }
     }
 }

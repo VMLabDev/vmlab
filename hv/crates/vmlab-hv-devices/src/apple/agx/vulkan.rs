@@ -313,10 +313,14 @@ impl VulkanRenderer {
             .fold((fragment.width, fragment.height), |(w, h), target| {
                 (w.min(target.width), h.min(target.height))
             });
-        self.gpu
-            .as_mut()
-            .unwrap()
-            .render(users, job.vm_slot, &targets, extent, program, bg.as_ref())
+        self.gpu.as_mut().unwrap().render(
+            users,
+            job.vm_slot,
+            &targets,
+            extent,
+            program,
+            bg.as_ref(),
+        )
     }
 }
 
