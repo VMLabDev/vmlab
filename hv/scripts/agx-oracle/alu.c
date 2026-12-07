@@ -424,15 +424,22 @@ encodings(void)
    unsigned nshapes = 0;
 
    for (unsigned first = 0; first < 65536; ++first) {
-      for (unsigned t = 0; t < 6; ++t) {
+      for (unsigned t = 0; t < 12; ++t) {
          uint8_t word[32] = {0};
          word[0] = first & 0xff;
          word[1] = first >> 8;
+         /* Dense tails, and sparse ones (the AND of three draws), which
+          * reach the instructions that have many bits that must be zero.
+          */
          for (unsigned i = 2; i < 16; ++i) {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            word[i] = state >> 24;
+            uint8_t b = 0xff;
+            for (unsigned d = 0; d < (t & 1 ? 3 : 1); ++d) {
+               state ^= state << 13;
+               state ^= state >> 7;
+               state ^= state << 17;
+               b &= state >> 24;
+            }
+            word[i] = b;
          }
          char *text = NULL;
          size_t size = 0;
