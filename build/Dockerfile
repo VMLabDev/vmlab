@@ -59,7 +59,7 @@ RUN VMLAB_BIN_DIR=/usr/local/bin ./scripts/guest-toolchains.sh zig \
 # The merge bar's extras over the bundle's toolchains: ci.yml's check job adds
 # rustfmt + clippy, its guest-crates job the windows-gnu target the agent's
 # Windows code is linted against (`ci::guest-windows-check`). The darwin
-# target `ci::guest-macos-check` lints against comes with the rust stage.
+# targets `ci::guest-macos-check` lints against come with the rust stage.
 RUN rustup component add --toolchain "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" rustfmt clippy \
  && rustup target add --toolchain "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" x86_64-pc-windows-gnu
 

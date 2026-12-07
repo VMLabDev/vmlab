@@ -25,6 +25,12 @@
 #                   warning when cargo-zigbuild or zig is absent, and left
 #                   unsigned with a warning when rcodesign is — an Intel Mac
 #                   runs an unsigned binary, an Apple-silicon one would not)
+#   macos-aarch64   aarch64-apple-darwin        (Apple-silicon macOS 11+; the
+#                   same link, no Apple SDK. zig's linker signs an arm64
+#                   binary ad hoc by itself, because the kernel runs no
+#                   unsigned arm64 code; rcodesign then re-signs it under the
+#                   stable identifier, and without rcodesign the linker's
+#                   signature stays, with a warning)
 #
 # Usage: guest/build-agent.sh [target-key...]   (default: all of the above)
 #
@@ -54,6 +60,12 @@ log() {
 }
 
 STRICT="${VMLAB_REQUIRE_ALL_TARGETS:-0}"
+
+ALL_KEYS="linux-x86_64 linux-aarch64 linux-riscv64 windows-x86_64 windows-x86 linux-x86 macos-x86_64 macos-aarch64"
+
+# Where cargo puts the agent: CARGO_TARGET_DIR when the caller set one (the
+# merge bar keeps its builds out of the checkout), else the crate's own.
+AGENT_TARGET_DIR="${CARGO_TARGET_DIR:-$SCRIPT_DIR/agent/target}"
 
 # A target whose toolchain is absent: a warning by default, fatal in strict
 # mode. Callers `return 0` after it, which strict mode never reaches.
@@ -88,7 +100,8 @@ target_spec() {
     windows-x86) echo "i686-win7-windows-gnu|vmlab-agent.exe|0" ;;
     linux-x86) echo "i686-unknown-linux-musl|vmlab-agent|0" ;;
     macos-x86_64) echo "x86_64-apple-darwin|vmlab-agent|0" ;;
-    *) die "unknown target key '$1' (known: linux-x86_64 linux-aarch64 linux-riscv64 windows-x86_64 windows-x86 linux-x86 macos-x86_64)" ;;
+    macos-aarch64) echo "aarch64-apple-darwin|vmlab-agent|0" ;;
+    *) die "unknown target key '$1' (known: $ALL_KEYS)" ;;
   esac
 }
 
@@ -154,7 +167,7 @@ build_one() {
   # what the link resolves against, and the binary needs no framework.
   local -a build=(build)
   if [[ "$target" == *-apple-darwin ]]; then
-    if ! command -v cargo-zigbuild >/dev/null 2>&1 || ! command -v zig >/dev/null 2>&1; then
+    if ! command -v cargo-zigbuild >/dev/null 2>&1 || ! have_zig; then
       skip "$key: cargo-zigbuild and zig are needed (scripts/guest-toolchains.sh zig)"
       return 0
     fi
@@ -189,6 +202,14 @@ build_one() {
         "CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=-Clink-arg=-Wl,-headerpad_max_install_names"
       )
       ;;
+    macos-aarch64)
+      # 11.0 is the first macOS for Apple silicon. The header room is for
+      # rcodesign's signature, which replaces the linker's.
+      env_args+=(
+        "MACOSX_DEPLOYMENT_TARGET=11.0"
+        "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS=-Clink-arg=-Wl,-headerpad_max_install_names"
+      )
+      ;;
   esac
 
   # One stamp for both halves: compiled into the binary's handshake and
@@ -207,7 +228,7 @@ build_one() {
   mkdir -p "$out"
   [ -n "$SCRIPT_DIR" ] && [ "$SCRIPT_DIR" != / ] || { echo "VML-88: SCRIPT_DIR is empty or /" >&2; exit 1; }
   [ -n "$out" ] && [ "$out" != / ] || { echo "VML-88: out is empty or /" >&2; exit 1; }
-  install -m 0755 "$SCRIPT_DIR/agent/target/$target/release/$binary" "$out/$binary"
+  install -m 0755 "$AGENT_TARGET_DIR/$target/release/$binary" "$out/$binary"
   if [[ "$target" == *-apple-darwin ]]; then
     sign_apple "$key" "$out/$binary"
   fi
@@ -215,13 +236,23 @@ build_one() {
   log "$key: $(du -h "$out/$binary" | cut -f1) → $out/$binary"
 }
 
+# zig on PATH, or the `ziglang` Python package, which cargo-zigbuild runs
+# as `python3 -m ziglang` (the merge bar gets both from uv).
+have_zig() {
+  command -v zig >/dev/null 2>&1 && return 0
+  command -v python3 >/dev/null 2>&1 && python3 -c 'import ziglang' >/dev/null 2>&1
+}
+
 # Ad-hoc sign a Mach-O in place: a stable code identity (what TCC and
 # `codesign -dv` key on) with no Apple certificate behind it.
 sign_apple() {
   local key="$1" bin="$2"
   if ! command -v rcodesign >/dev/null 2>&1; then
-    [[ "$STRICT" == "1" ]] && die "$key: rcodesign not found — VMLAB_REQUIRE_ALL_TARGETS=1 ships no unsigned macOS agent (scripts/guest-toolchains.sh zig)"
-    log "$key: rcodesign not found — leaving the binary unsigned (Intel macOS runs it)"
+    [[ "$STRICT" == "1" ]] && die "$key: rcodesign not found — VMLAB_REQUIRE_ALL_TARGETS=1 ships no macOS agent without the stable identifier (scripts/guest-toolchains.sh zig)"
+    case "$key" in
+      macos-aarch64) log "$key: rcodesign not found — keeping the linker's ad-hoc signature, whose identifier is the name cargo linked it under" ;;
+      *) log "$key: rcodesign not found — leaving the binary unsigned (Intel macOS runs it)" ;;
+    esac
     return 0
   fi
   local out
@@ -234,7 +265,8 @@ main() {
   command -v rustup >/dev/null 2>&1 || die "missing host tool: rustup"
   mkdir -p "$DIST_DIR"
   local -a keys=("$@")
-  [[ ${#keys[@]} -gt 0 ]] || keys=(linux-x86_64 linux-aarch64 linux-riscv64 windows-x86_64 windows-x86 linux-x86 macos-x86_64)
+  # shellcheck disable=SC2206 # ALL_KEYS is a fixed list of plain words
+  [[ ${#keys[@]} -gt 0 ]] || keys=($ALL_KEYS)
   local key
   for key in "${keys[@]}"; do
     build_one "$key"
