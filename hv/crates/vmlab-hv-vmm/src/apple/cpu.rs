@@ -210,6 +210,14 @@ pub fn identify(state: &mut State, id: usize) {
     let mpidr = &mut state.system.regs[reg::MPIDR_EL1];
     *mpidr = (*mpidr & !0xff_ffff) | affinity(id);
     state.system.regs[sysreg::index("MIDR_EL1")] = midr(id);
+    // iBoot hands its next stage FP and AdvSIMD on at EL2: m1n1 v1.9.9 never
+    // writes CPTR_EL2, and its `get_core_counts` (`kboot_gpu.c`, reached
+    // when the ADT has an `sgx`, card GZ2) counts the cores with `cnt`.
+    // CPTR_EL2.FPEN = 3, in the layout with E2H set.
+    if state.has_el2() {
+        state.system.regs[reg::CPTR_EL2] |= 3 << 20;
+        state.refresh();
+    }
 }
 
 const fn row(op1: u16, crn: u16, crm: u16, op2: u16) -> u16 {
