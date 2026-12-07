@@ -468,6 +468,7 @@ pub fn one(data: &[u8]) {
     let mut users = UserVm::new(scene.memory.clone(), TTBS);
     let mut renderer = NullRenderer::default();
     let clock = || 7u64;
+    let fault_info = std::sync::atomic::AtomicU64::new(0);
     let mut engine = Engine {
         vm: &vm,
         users: &mut users,
@@ -476,6 +477,10 @@ pub fn one(data: &[u8]) {
         clock: &clock,
         notes: Vec::new(),
         jobs: [0; 3],
+        globals: init.globals,
+        fw_status: init.fw_status,
+        fault_info: &fault_info,
+        said: Vec::new(),
     };
     let mut state = QueueState::default();
     for which in 0..0x10 {
@@ -486,6 +491,25 @@ pub fn one(data: &[u8]) {
     engine.fwctl(&init.fwctl);
     engine.run(&mut state);
     let _ = engine.send_events(&init.event, &mut state);
+    // The error conversation (card GZ4): the driver's answers, whatever
+    // the queues came to.
+    let _ = engine
+        .vm
+        .write_u32(init.fw_status + initdata::fw_status::RESUME, 1);
+    engine.resume(&mut state);
+    for errored in state.errored.clone() {
+        engine.recover_channel(
+            &mut state,
+            errored.pipe,
+            errored.queue,
+            errored.retire.value,
+        );
+    }
+    engine.destroy_context(&mut state, Some(0));
+    engine.run(&mut state);
+    let _ = engine.send_events(&init.event, &mut state);
+    assert!(state.errored.len() <= queue::MAX_QUEUES);
+    assert!(state.events.len() <= queue::MAX_EVENTS);
     assert!(engine.users.cached() <= uat::CACHED_PAGES);
 }
 

@@ -767,7 +767,7 @@ fn the_offsets_of_g13_at_13_5_match_the_sizes_the_driver_asserts() {
 // Card GZ3: the job path, as a script in the order of the driver.
 
 use super::fuzzing::{self, Scene};
-use super::queue::{Job, Renderer, pipe};
+use super::queue::{Job, RenderError, Renderer, pipe};
 use crate::apple::agx::uat::UserVm;
 
 /// A renderer that draws nothing and keeps what it was given.
@@ -775,7 +775,7 @@ use crate::apple::agx::uat::UserVm;
 struct Seen(Arc<Mutex<Vec<Job>>>);
 
 impl Renderer for Seen {
-    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), String> {
+    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
         self.0.lock().unwrap().push(job.clone());
         for va in std::iter::once(job.stream)
             .filter(|va| *va != 0)
@@ -783,7 +783,11 @@ impl Renderer for Seen {
         {
             users
                 .translate(job.vm_slot, va)
-                .map_err(|f| f.to_string())?;
+                .map_err(|fault| RenderError::Fault {
+                    va,
+                    write: false,
+                    fault,
+                })?;
         }
         Ok(())
     }
@@ -793,6 +797,16 @@ impl Renderer for Seen {
 /// that keeps its jobs; probed to `Initialize`, with the render job of
 /// [`Scene`] written and not kicked.
 fn gpu_with_job() -> (Asc, Scene, Seen) {
+    let seen = Seen::default();
+    let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let clock: Clock = Arc::new(move || ticks.fetch_add(1000, Ordering::SeqCst) + 1000);
+    let (asc, scene) = gpu_with(Box::new(seen.clone()), clock);
+    (asc, scene, seen)
+}
+
+/// The GPU with `renderer` and `clock`, probed to `Initialize`, with the
+/// render job of [`Scene`] written and not kicked.
+fn gpu_with(renderer: Box<dyn Renderer>, clock: Clock) -> (Asc, Scene) {
     let scene = Scene::empty();
     // The scene's layout is the probe's.
     assert_eq!(
@@ -808,13 +822,9 @@ fn gpu_with_job() -> (Asc, Scene, Seen) {
         (fuzzing::ring_state(3), fuzzing::ring_messages(3)),
         (ring_state(3), ring_messages(3))
     );
-    let seen = Seen::default();
-    let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let firmware = Firmware::new("apple/agx-test", scene.memory.clone(), REGIONS)
-        .with_renderer(Box::new(seen.clone()))
-        .with_clock(Arc::new(move || {
-            ticks.fetch_add(1000, Ordering::SeqCst) + 1000
-        }));
+        .with_renderer(renderer)
+        .with_clock(clock);
     let mut asc = Asc::agx(
         "apple/asc-agx-test",
         firmware,
@@ -826,7 +836,7 @@ fn gpu_with_job() -> (Asc, Scene, Seen) {
     probe(&mut asc, &scene.memory);
     scene.map_user();
     scene.write_render_job();
-    (asc, scene, seen)
+    (asc, scene)
 }
 
 fn doorbell(asc: &mut Asc, which: u64) {
@@ -936,9 +946,18 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
     assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS), start);
     assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS + 8), end);
     assert_eq!(scene.kread64(fuzzing::RUN_FRAGMENT + 0x918), start);
-    // The firmware bound the job's context for the lower half.
+    // The firmware bound the job's context for the lower half, and uses
+    // none once the jobs are over (card GZ4).
     let handoff = Handoff::new(&scene.memory, REGIONS.handoff);
-    assert_eq!(handoff.current_slot(), fuzzing::VM_SLOT);
+    assert_eq!(handoff.current_slot(), 0);
+    assert_eq!(
+        asc.agx_function()
+            .unwrap()
+            .users()
+            .bound()
+            .map(|(slot, _)| slot),
+        Some(fuzzing::VM_SLOT)
+    );
     assert!(asc.agx_function().unwrap().state().queues.queues.is_empty());
     assert_eq!(asc.agx_function().unwrap().state().queues.fired, [0; 4]);
     assert_eq!(asc.agx_function().unwrap().state().queues.jobs, [1, 1, 0]);
@@ -1014,21 +1033,216 @@ fn a_user_translation_changes_only_after_its_flush() {
     assert_eq!(users.translate(64, va), Err(Fault::NotUser));
 }
 
-/// GD8: an operation the driver does not emit refuses its job, which
-/// writes no stamp and lets the queue move on; a RunBlitter is refused;
-/// an address the context does not map is the renderer's line, and the
-/// job completes (the fault conversation is GZ4's).
+// Card GZ4: the error conversation, as a script in the order of the
+// driver's `channel.rs` and `gpu.rs`.
+
+use super::initdata::{device_control_fields, fw_status, globals};
+use super::queue::{JOB_TIMEOUT_NS, event_msg, queue_info};
+
+/// An address of the user context that no table maps.
+const UNMAPPED: u64 = fuzzing::UVA + fuzzing::USER_PAGES * uat::PAGE;
+
+/// The driver's device control message `kind` with `fields` at their
+/// offsets.
+fn put_device_control_with(memory: &GuestMemory, kind: u32, fields: &[(u64, &[u8])]) -> u32 {
+    let wptr = put_device_control(memory, kind);
+    let previous = (wptr + device_control::COUNT - 1) % device_control::COUNT;
+    let at = ring_messages(DEVICE_CONTROL) + u64::from(previous) * device_control::SIZE;
+    for (offset, bytes) in fields {
+        kwrite(memory, at + offset, bytes);
+    }
+    wptr
+}
+
+/// The pending stamp entry `n` of the globals: its info and value.
+fn pending(scene: &Scene, n: u64) -> (u32, u32) {
+    let at = fuzzing::GLOBALS + globals::PENDING_STAMPS + n * globals::PENDING_STAMP_SIZE;
+    (scene.kread32(at), scene.kread32(at + 4))
+}
+
+/// The fault information through `sgx`, as `regs.rs` reads it: 64 bits
+/// at 0x17030.
+fn fault_register(asc: &mut Asc) -> u64 {
+    let mut sgx = Sgx::with_fault(asc.agx_function().unwrap().fault_register());
+    let mut bytes = [0u8; 8];
+    sgx.read(regs::FAULT_INFO, &mut bytes);
+    u64::from_le_bytes(bytes)
+}
+
+/// `recover` of `gpu.rs`, after `mark_pending_events`: the driver clears
+/// the pending stamps it read, then `halted` and sets `resume`. It rings
+/// nothing.
+fn driver_recovers(scene: &Scene) {
+    for n in 0..4 {
+        let at = fuzzing::GLOBALS + globals::PENDING_STAMPS + n * globals::PENDING_STAMP_SIZE;
+        scene.kwrite64(at, 0);
+    }
+    scene.kwrite32(fuzzing::FW_STATUS + fw_status::HALTED, 0);
+    scene.kwrite32(fuzzing::FW_STATUS + fw_status::RESUME, 1);
+}
+
+/// The firmware's next look, at any access of the mailbox (the machine's
+/// poll), and what it sent.
+fn look(asc: &mut Asc) -> Vec<(u8, u64)> {
+    asc.poll_firmware();
+    poll(asc)
+}
+
+/// P3: the vertex job's control stream is outside its context. The
+/// firmware says where in the fault information register, puts the job's
+/// stamp among the pending stamps, halts and sends `Fault`; the fragment
+/// job, whose barrier waits for the vertex job, does not run. The driver
+/// fails the pending stamp and sets `resume`: at its next look the
+/// firmware clears the register, retires the vertex job (its stamps get
+/// their values, its slot fires, so the driver completes it with the
+/// error), and the fragment job runs.
 #[test]
-fn refused_jobs_and_commands_are_taken_with_no_effect() {
-    use super::queue::queue_info::*;
+fn a_job_with_an_unmapped_address_faults_halts_and_retires_after_resume() {
+    use queue_info::*;
     let (mut asc, scene, _) = gpu_with_job();
-    // The vertex job's control stream outside the context.
-    scene.kwrite64(
-        fuzzing::RUN_VERTEX + 0x40 + 0x90,
-        fuzzing::UVA + fuzzing::USER_PAGES * uat::PAGE,
+    scene.kwrite64(fuzzing::RUN_VERTEX + 0x40 + 0x90, UNMAPPED);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
     );
-    // The fragment job's microsequence starts with an unknown operation.
-    scene.kwrite32(fuzzing::FRAG_MICROSEQ, 0x33);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    // The event: Fault, alone.
+    assert_eq!(event(&scene, 0).0, event_msg::FAULT);
+    assert_eq!(scene.kread32(fuzzing::ring_state(fuzzing::EVENT) + 0x20), 1);
+    // The register as `get_fault_info` decodes it.
+    let info = fault_register(&mut asc);
+    assert_eq!(info & 1, 1, "a fault is held");
+    assert_eq!((info >> 1) & 7, 0, "the reason: not mapped");
+    assert_ne!(info & 1 << 4, 0, "a read");
+    assert_eq!(((info >> 17) & 0x3f) as u32, fuzzing::VM_SLOT);
+    assert_eq!((info >> 30) << 6, UNMAPPED);
+    // The pending stamp of the job, and the halt.
+    assert_eq!(
+        pending(&scene, 0),
+        (1 | fuzzing::VTX_SLOT << 4, fuzzing::VTX_VALUE)
+    );
+    assert_eq!(scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT), 1);
+    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED), 1);
+    // Nothing completed: no stamp, and the fragment job did not run.
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT),
+        fuzzing::VTX_SLOT << 24
+    );
+    assert_eq!(stamp(&scene, fuzzing::FW_STAMPS, fuzzing::VTX_SLOT), 0);
+    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_DONEPTR), 0);
+    // The faulted command is taken.
+    assert_eq!(scene.kread32(fuzzing::VTX_RING_STATE + GPU_DONEPTR), 2);
+    // Halted, a doorbell runs nothing, and looks before the driver's
+    // resume change nothing.
+    doorbell(&mut asc, DOORBELL_KICKFW);
+    assert_eq!(look(&mut asc), vec![]);
+    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_DONEPTR), 0);
+
+    driver_recovers(&scene);
+    assert_eq!(look(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(fault_register(&mut asc), 0);
+    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::RESUME), 0);
+    for (slot, value) in [
+        (fuzzing::VTX_SLOT, fuzzing::VTX_VALUE),
+        (fuzzing::FRAG_SLOT, fuzzing::FRAG_VALUE),
+    ] {
+        assert_eq!(stamp(&scene, fuzzing::STAMPS, slot), value);
+        assert_eq!(stamp(&scene, fuzzing::FW_STAMPS, slot), value);
+    }
+    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_DONEPTR), 2);
+    assert_eq!(
+        event(&scene, 1),
+        (
+            event_msg::FLAG,
+            [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0]
+        )
+    );
+    let queues = &asc.agx_function().unwrap().state().queues;
+    assert_eq!(queues.halt, None);
+    assert!(queues.queues.is_empty());
+    // The faulted job is not counted among the completed ones.
+    assert_eq!(queues.jobs, [0, 1, 0]);
+}
+
+/// A renderer that takes three seconds of the clock it shares, more than
+/// `JOB_TIMEOUT_NS`.
+struct Slow(Arc<std::sync::atomic::AtomicU64>);
+
+const _: () = assert!(3_000_000_000 > JOB_TIMEOUT_NS);
+
+impl Renderer for Slow {
+    fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        self.0.fetch_add(3_000_000_000, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A job that runs past `JOB_TIMEOUT_NS` of host time: `Timeout` with its
+/// count and slot, the halt and the pending stamp, no fault information;
+/// it retires after `resume`. The clock is the test's, not the wall's.
+#[test]
+fn a_job_that_runs_too_long_gives_timeout_and_retires_after_resume() {
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let clock: Clock = {
+        let now = now.clone();
+        Arc::new(move || now.load(Ordering::SeqCst))
+    };
+    let (mut asc, scene) = gpu_with(Box::new(Slow(now)), clock);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    let at = fuzzing::ring_messages(fuzzing::EVENT);
+    assert_eq!(scene.kread32(at), event_msg::TIMEOUT);
+    assert_eq!(scene.kread32(at + event_msg::TIMEOUT_COUNTER), 1);
+    assert_eq!(
+        scene.kread32(at + event_msg::TIMEOUT_SLOT),
+        fuzzing::VTX_SLOT
+    );
+    assert_eq!(fault_register(&mut asc), 0);
+    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED), 1);
+    assert_eq!(
+        pending(&scene, 0),
+        (1 | fuzzing::VTX_SLOT << 4, fuzzing::VTX_VALUE)
+    );
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT),
+        fuzzing::VTX_SLOT << 24
+    );
+    driver_recovers(&scene);
+    assert_eq!(look(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT),
+        fuzzing::VTX_VALUE
+    );
+    assert_eq!(
+        event(&scene, 1),
+        (event_msg::FLAG, [1 << fuzzing::VTX_SLOT, 0, 0, 0])
+    );
+}
+
+/// GD8 and reviewer note N3 of #1711: the fragment job's finalize names a
+/// firmware stamp that does not map. Its microsequence fails at the end,
+/// so none of its timestamps is written; the job gives `ChannelError`
+/// (`Aborted`, its pipe, slot and value) after the vertex job's `Flag`,
+/// and its queue waits. The driver's `RecoverChannel` names the queue: the
+/// job retires with the driver's value, the queue moves on, and a `Flag`
+/// says so.
+#[test]
+fn a_refused_job_gives_channel_error_and_its_queue_waits_for_recover_channel() {
+    use queue_info::*;
+    let (mut asc, scene, _) = gpu_with_job();
+    let finalize = fuzzing::FRAG_MICROSEQ + 0x1ac + 2 * 0x3c + 4;
+    assert_eq!(
+        scene.kread32(finalize) & 0xff,
+        super::queue::op::FINALIZE_FRAGMENT
+    );
+    scene.kwrite64(finalize + 0xc, KVA + PAGES * uat::PAGE);
     doorbell(
         &mut asc,
         scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
@@ -1039,31 +1253,291 @@ fn refused_jobs_and_commands_are_taken_with_no_effect() {
     );
     assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
     assert_eq!(
-        stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT),
-        fuzzing::VTX_VALUE
+        event(&scene, 0),
+        (event_msg::FLAG, [1 << fuzzing::VTX_SLOT, 0, 0, 0])
     );
+    let at = fuzzing::ring_messages(fuzzing::EVENT) + initdata::event::SIZE;
+    assert_eq!(scene.kread32(at), event_msg::CHANNEL_ERROR);
+    assert_eq!(
+        scene.kread32(at + event_msg::ERROR_TYPE),
+        event_msg::ABORTED
+    );
+    assert_eq!(scene.kread32(at + event_msg::ERROR_PIPE), pipe::FRAGMENT);
+    assert_eq!(
+        scene.kread32(at + event_msg::ERROR_SLOT),
+        fuzzing::FRAG_SLOT
+    );
+    assert_eq!(
+        scene.kread32(at + event_msg::ERROR_VALUE),
+        fuzzing::FRAG_VALUE
+    );
+    // N3: no timestamp of the failed job, and no stamp.
+    assert_eq!(scene.kread64(fuzzing::TIMESTAMPS + 0x10), 0);
+    assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS), 0);
+    assert_eq!(scene.kread64(fuzzing::RUN_FRAGMENT + 0x918), 0);
     assert_eq!(
         stamp(&scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT),
         fuzzing::FRAG_SLOT << 24
     );
+    // The queue waits on the job: the barrier is done, the job is not.
+    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_DONEPTR), 1);
+    doorbell(&mut asc, DOORBELL_KICKFW);
+    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_DONEPTR), 1);
+    // A RecoverChannel of another queue changes nothing.
+    put_device_control_with(
+        &scene.memory,
+        device_control::RECOVER_CHANNEL,
+        &[
+            (
+                device_control_fields::RECOVER_PIPE,
+                &pipe::FRAGMENT.to_le_bytes(),
+            ),
+            (
+                device_control_fields::RECOVER_QUEUE,
+                &fuzzing::VTX_INFO.to_le_bytes(),
+            ),
+            (
+                device_control_fields::RECOVER_VALUE,
+                &fuzzing::FRAG_VALUE.to_le_bytes(),
+            ),
+        ],
+    );
+    doorbell(&mut asc, DOORBELL_DEVCTRL);
+    assert_eq!(poll(&mut asc), vec![]);
+    let wptr = put_device_control_with(
+        &scene.memory,
+        device_control::RECOVER_CHANNEL,
+        &[
+            (
+                device_control_fields::RECOVER_PIPE,
+                &pipe::FRAGMENT.to_le_bytes(),
+            ),
+            (
+                device_control_fields::RECOVER_QUEUE,
+                &fuzzing::FRAG_INFO.to_le_bytes(),
+            ),
+            (
+                device_control_fields::RECOVER_VALUE,
+                &fuzzing::FRAG_VALUE.to_le_bytes(),
+            ),
+        ],
+    );
+    doorbell(&mut asc, DOORBELL_DEVCTRL);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(
+        kread32(&scene.memory, ring_state(DEVICE_CONTROL) + state::READ_PTR),
+        wptr
+    );
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT),
+        fuzzing::FRAG_VALUE
+    );
     assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_DONEPTR), 2);
-    assert_eq!(event(&scene, 0), (1, [1 << fuzzing::VTX_SLOT, 0, 0, 0]));
-    // A RunBlitter on the fragment queue.
-    scene.kwrite32(fuzzing::RUN_FRAGMENT, super::queue::command::RUN_BLITTER);
-    scene.kwrite64(fuzzing::FRAG_RING + 16, fuzzing::RUN_FRAGMENT);
-    scene.kwrite32(fuzzing::FRAG_RING_STATE + CPU_WPTR, 3);
+    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_RPTR), 2);
+    assert_eq!(
+        event(&scene, 2),
+        (event_msg::FLAG, [1 << fuzzing::FRAG_SLOT, 0, 0, 0])
+    );
+    let queues = &asc.agx_function().unwrap().state().queues;
+    assert!(queues.errored.is_empty() && queues.queues.is_empty());
+}
+
+/// GD8 with no stamp to fail: an operation the driver does not emit gives
+/// `ChannelError`; a RunBlitter and a command of no type are taken with no
+/// effect; a pipe message with an event slot past the 128 is not a queue.
+#[test]
+fn commands_the_driver_does_not_queue_are_refused_by_name() {
+    use queue_info::*;
+    let (mut asc, scene, _) = gpu_with_job();
+    // The vertex job's microsequence starts with an unknown operation.
+    scene.kwrite32(fuzzing::VTX_MICROSEQ, 0x33);
     doorbell(
         &mut asc,
-        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 3, fuzzing::FRAG_SLOT),
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(event(&scene, 0).0, event_msg::CHANNEL_ERROR);
+    assert_eq!(scene.kread32(fuzzing::VTX_RING_STATE + GPU_DONEPTR), 1);
+    // A RunBlitter on the fragment queue, after its barrier.
+    scene.kwrite32(fuzzing::RUN_FRAGMENT, super::queue::command::RUN_BLITTER);
+    scene.kwrite64(fuzzing::FRAG_RING, fuzzing::RUN_FRAGMENT);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
     );
     assert_eq!(poll(&mut asc), vec![]);
-    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_DONEPTR), 3);
+    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_DONEPTR), 2);
     // A pipe message with an event slot past the 128 is not a queue.
     doorbell(
         &mut asc,
-        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, 200),
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, 200),
     );
-    assert!(asc.agx_function().unwrap().state().queues.queues.is_empty());
+    let queues = &asc.agx_function().unwrap().state().queues;
+    assert_eq!(queues.queues.len(), 1, "the vertex queue that waits");
+}
+
+/// `DestroyContext` of a context drops its queues, also one that waits
+/// at its barrier; one that is a cache flush (a context byte of 0xff)
+/// keeps them.
+#[test]
+fn destroy_context_drops_the_queues_of_its_context() {
+    let (mut asc, scene, _) = gpu_with_job();
+    const CONTEXT: u64 = KVA + 0xe_0000;
+    scene.kwrite64(fuzzing::FRAG_INFO + queue_info::GPU_CONTEXT, CONTEXT);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    let queues = |asc: &mut Asc| asc.agx_function().unwrap().state().queues.queues.len();
+    assert_eq!(queues(&mut asc), 1);
+    let destroy = |ctx: u8| {
+        put_device_control_with(
+            &scene.memory,
+            device_control::DESTROY_CONTEXT,
+            &[
+                (device_control_fields::DESTROY_CTX_0, &[ctx]),
+                (device_control_fields::DESTROY_CTX_1, &[1]),
+                (
+                    device_control_fields::DESTROY_GPU_CONTEXT,
+                    &CONTEXT.to_le_bytes(),
+                ),
+            ],
+        )
+    };
+    destroy(0xff);
+    doorbell(&mut asc, DOORBELL_DEVCTRL);
+    assert_eq!(queues(&mut asc), 1);
+    let wptr = destroy(0);
+    doorbell(&mut asc, DOORBELL_DEVCTRL);
+    assert_eq!(queues(&mut asc), 0);
+    assert_eq!(asc.agx_function().unwrap().users().cached(), 0);
+    assert_eq!(
+        kread32(&scene.memory, ring_state(DEVICE_CONTROL) + state::READ_PTR),
+        wptr
+    );
+}
+
+/// Reviewer note N2 of #1711: after a restore in a new process, whose
+/// clock starts again near 0, the next job's timestamps are not before
+/// the last ones of the snapshot.
+#[test]
+fn timestamps_carry_on_after_a_restore_in_a_new_process() {
+    let (mut asc, scene, _) = gpu_with_job();
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    let end = scene.kread64(fuzzing::TIMESTAMPS + 0x18);
+    assert!(end > 0);
+    let saved = asc.save_state().unwrap();
+    assert!(asc.agx_function().unwrap().save().last_timestamp >= end);
+    // The new process: a clock that reads 5.
+    let firmware =
+        Firmware::new("apple/agx-test", scene.memory.clone(), REGIONS).with_clock(Arc::new(|| 5));
+    let mut other = Asc::agx(
+        "apple/asc-agx-test",
+        firmware,
+        Firmware::dma(scene.memory.clone(), REGIONS),
+    );
+    let lines: [Arc<Line>; 4] = Default::default();
+    other
+        .mailbox()
+        .set_irqs(lines.map(|line| line as Arc<dyn IrqLine>));
+    other.restore_state(&saved).unwrap();
+    // The same job again, as the driver queues its next one.
+    scene.write_render_job();
+    doorbell(
+        &mut other,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    doorbell(
+        &mut other,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    let start = scene.kread64(fuzzing::TIMESTAMPS + 0x10);
+    assert!(start >= end, "{start} after {end}");
+    assert!(scene.kread64(fuzzing::TIMESTAMPS + 0x18) >= start);
+}
+
+/// A snapshot taken while the firmware is halted keeps the halt and the
+/// fault information: the restored firmware resumes on the driver's
+/// `resume`.
+#[test]
+fn a_snapshot_keeps_the_halt_and_the_fault_information() {
+    let (mut asc, scene, _) = gpu_with_job();
+    scene.kwrite64(fuzzing::RUN_VERTEX + 0x40 + 0x90, UNMAPPED);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    let info = fault_register(&mut asc);
+    assert_ne!(info, 0);
+    let saved = asc.save_state().unwrap();
+    let mut other = gpu(&scene.memory);
+    other.restore_state(&saved).unwrap();
+    assert_eq!(fault_register(&mut other), info);
+    assert!(other.agx_function().unwrap().state().queues.halt.is_some());
+    driver_recovers(&scene);
+    other.poll_firmware();
+    assert_eq!(fault_register(&mut other), 0);
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT),
+        fuzzing::VTX_VALUE
+    );
+}
+
+/// The power domain `ps_gfx` goes off under the driver (an unbind): the
+/// GPU's CPU stops and the firmware keeps nothing, the fault information
+/// included. On again, the driver's next `RUN` brings the magic back, as
+/// at the first probe.
+#[test]
+fn ps_gfx_off_takes_the_gpu_state_and_the_next_run_starts_it_again() {
+    let (mut asc, scene, _) = gpu_with_job();
+    scene.kwrite64(fuzzing::RUN_VERTEX + 0x40 + 0x90, UNMAPPED);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_ne!(fault_register(&mut asc), 0);
+    asc.power(false);
+    assert!(!asc.running());
+    assert_eq!(fault_register(&mut asc), 0);
+    assert_eq!(
+        asc.agx_function().unwrap().state(),
+        &FirmwareState::default()
+    );
+    asc.power(true);
+    assert!(!asc.running());
+    scene
+        .memory
+        .write_obj(0u64, GuestAddress(REGIONS.handoff + handoff::MAGIC_FW))
+        .unwrap();
+    start_cpu(&mut asc);
+    let handoff = Handoff::new(&scene.memory, REGIONS.handoff);
+    assert_eq!(handoff.read_u64(handoff::MAGIC_FW), MAGIC);
+}
+
+/// The power manager tells the GPU when `ps_gfx` is gated and when it is
+/// on again, once each.
+#[test]
+fn the_power_manager_tells_a_wired_domain_when_it_is_gated() {
+    use crate::apple::pmgr::{PS_ACTIVE, PowerManager};
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let mut pmgr = PowerManager::pmgr();
+    pmgr.set_power_hook(0x3f8, {
+        let told = told.clone();
+        move |on| told.lock().unwrap().push(on)
+    });
+    pmgr.write_register(0x3f8, PS_ACTIVE);
+    pmgr.write_register(0x3f8, 0);
+    pmgr.write_register(0x3f8, 0);
+    pmgr.write_register(0x3f0, 0);
+    pmgr.write_register(0x3f8, PS_ACTIVE);
+    assert_eq!(*told.lock().unwrap(), vec![false, true]);
 }
 
 /// A full event channel keeps the fired slots until the driver reads, and
