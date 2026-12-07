@@ -8,8 +8,10 @@
 //! `D589` on the asynchronous context. Card Z27 adds DPMS off and on as
 //! `iomfb_poweroff` and `iomfb_poweron` hold them, and the unbind and bind
 //! of `apple-drm`: `iomfb_shutdown`, then a new RTKit instance whose wake
-//! finds the coprocessor on. Written again from those facts, nothing
-//! copied.
+//! finds the coprocessor on. Card Z30 adds the colour matrix of `A422`
+//! as `iomfb_flush` sends it before the swap of a commit whose CTM
+//! changed, with a desktop's two planes. Written again from those facts,
+//! nothing copied.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -1267,4 +1269,162 @@ fn a_snapshot_keeps_the_power() {
         .unwrap();
     assert!(ap.asc.iomfb().unwrap().powered());
     assert!(shows_the_surface(&ap, &memory));
+}
+
+/// A coefficient of DRM's CTM: S31.32 in sign and magnitude.
+fn ctm(value: f64) -> u64 {
+    let magnitude = (value.abs() * (1u64 << 32) as f64) as u64;
+    if value < 0.0 {
+        magnitude | (1 << 63)
+    } else {
+        magnitude
+    }
+}
+
+/// The colour matrix of a desktop (card Z30, I7). `iomfb_flush` of a
+/// commit whose CTM changed sends `A422` at location 9 with the CTM, and
+/// then the swap: here the primary plane (surface 0, `XRGB8888` over the
+/// whole mode) and the overlay plane (surface 1, `ARGB8888` with half
+/// alpha, premultiplied). The display blends the two and puts the result
+/// through the matrix, which swaps red and blue. The matrix stays for the
+/// commits that do not change it, a restart of the conversation and a
+/// snapshot; the identity takes it off, a section from before the card
+/// has none, and a request of another size returns 1.
+#[test]
+fn the_colour_matrix_of_a_422_applies_to_both_planes_blended() {
+    let mut ap = Ap::new();
+    let memory: Memory = Arc::new(Mutex::new(vec![0; 0x4_0000]));
+    // The primary: 64 by 32, blue 0xc0, green 0x40, red 0x20, X 0. The
+    // overlay at 0x2_0000: 32 by 32 of green 0x80 at alpha 0x80,
+    // premultiplied.
+    let overlay_at = 0x2_0000;
+    {
+        let mut memory = memory.lock().unwrap();
+        for pixel in memory[SURFACE as usize..SURFACE as usize + 64 * 32 * 4].chunks_mut(4) {
+            pixel.copy_from_slice(&[0xc0, 0x40, 0x20, 0]);
+        }
+        for pixel in memory[overlay_at..overlay_at + 32 * 32 * 4].chunks_mut(4) {
+            pixel.copy_from_slice(&[0, 0x80, 0, 0x80]);
+        }
+    }
+    let read = surfaces(&memory);
+    ap.set_shmem();
+    let swap_rb = [
+        ctm(0.0),
+        ctm(0.0),
+        ctm(1.0),
+        ctm(0.0),
+        ctm(1.0),
+        ctm(0.0),
+        ctm(1.0),
+        ctm(0.0),
+        ctm(0.0),
+    ];
+    assert_eq!(
+        ap.call("A422", &scanout::encode_matrix(9, Some(&swap_rb)), 4),
+        vec![0; 4],
+        "set_matrix returns 0"
+    );
+    assert_eq!(ap.asc.iomfb().unwrap().matrix(), Some(&swap_rb));
+    assert!(
+        ap.asc.scanout().unwrap().lock().is_none(),
+        "a matrix alone swaps nothing: the boot framebuffer stays"
+    );
+    let mut primary = layer(scanout::FORMAT_BGRA, 64, 32, 0, 0);
+    primary.dst.w = 1024;
+    primary.dst.h = 768;
+    let mut overlay = layer(scanout::FORMAT_BGRA, 32, 32, 100, 200);
+    overlay.iova = overlay_at as u64;
+    let mut layers = [None; scanout::SURFACES];
+    layers[0] = Some(primary);
+    layers[1] = Some(overlay);
+    swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: 3,
+            background: 0,
+            layers,
+            clear: false,
+        },
+    );
+    let compose = |ap: &Ap| {
+        let scene = ap.asc.scanout().unwrap().lock().clone().unwrap();
+        scanout::compose(&scene, &read, &mut |w| panic!("{w}"))
+    };
+    let at = |pixels: &[u8], x: usize, y: usize| {
+        pixels[(y * 1024 + x) * 4..(y * 1024 + x) * 4 + 3].to_vec()
+    };
+    let pixels = compose(&ap);
+    // Blue, green, red in memory order: the primary's red 0x20 and blue
+    // 0xc0 trade places.
+    assert_eq!(at(&pixels, 0, 0), [0x20, 0x40, 0xc0]);
+    assert_eq!(at(&pixels, 1023, 767), [0x20, 0x40, 0xc0]);
+    // Under the overlay: 0x80 + c * 0x7f / 255 on green, c * 0x7f / 255
+    // on the others, then red and blue traded.
+    let under = |c: u32| (c * 0x7f / 255) as u8;
+    let blended = [under(0x20), 0x80 + under(0x40), under(0xc0)];
+    assert_eq!(at(&pixels, 100, 200), blended);
+    assert_eq!(at(&pixels, 131, 231), blended);
+    assert_eq!(at(&pixels, 132, 231), [0x20, 0x40, 0xc0]);
+
+    // A commit that keeps the CTM swaps without `A422`; the matrix stays,
+    // and stays over a new conversation.
+    swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: 1,
+            background: 0,
+            layers,
+            clear: false,
+        },
+    );
+    ap.set_shmem();
+    assert_eq!(at(&compose(&ap), 0, 0), [0x20, 0x40, 0xc0]);
+
+    // The snapshot keeps it, and a section from before the card has none.
+    let saved = ap.asc.save_state().unwrap();
+    let mut fresh = dcp(&ap.memory);
+    fresh.restore_state(&saved).unwrap();
+    ap.asc = fresh;
+    assert_eq!(ap.asc.iomfb().unwrap().matrix(), Some(&swap_rb));
+    assert_eq!(at(&compose(&ap), 0, 0), [0x20, 0x40, 0xc0]);
+    let mut old: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    old["iomfb"].as_object_mut().unwrap().remove("matrix");
+    ap.asc
+        .restore_state(&serde_json::to_vec(&old).unwrap())
+        .unwrap();
+    assert_eq!(ap.asc.iomfb().unwrap().matrix(), None);
+    assert_eq!(at(&compose(&ap), 0, 0), [0xc0, 0x40, 0x20]);
+    ap.asc.restore_state(&saved).unwrap();
+
+    // Halves and a negative coefficient: grey from the three channels,
+    // clamped at 0.
+    let grey = [
+        ctm(0.5),
+        ctm(0.5),
+        ctm(0.0),
+        ctm(-1.0),
+        ctm(0.0),
+        ctm(0.0),
+        ctm(0.0),
+        ctm(0.0),
+        ctm(2.0),
+    ];
+    ap.call("A422", &scanout::encode_matrix(9, Some(&grey)), 4);
+    // Red 0x20 / 2 + green 0x40 / 2 = 0x30, green -0x20 clamped to 0,
+    // blue 2 * 0xc0 clamped to 0xff.
+    assert_eq!(at(&compose(&ap), 0, 0), [0xff, 0, 0x30]);
+
+    // The identity, as the driver sends it without a CTM, takes it off.
+    ap.call("A422", &scanout::encode_matrix(9, Some(&scanout::IDENTITY)), 4);
+    assert_eq!(ap.asc.iomfb().unwrap().matrix(), None);
+    assert_eq!(at(&compose(&ap), 0, 0), [0xc0, 0x40, 0x20]);
+    // `matrix_null` too.
+    ap.call("A422", &scanout::encode_matrix(9, Some(&swap_rb)), 4);
+    ap.call("A422", &scanout::encode_matrix(9, None), 4);
+    assert_eq!(ap.asc.iomfb().unwrap().matrix(), None);
+    // A request of another size.
+    assert_eq!(ap.call("A422", &[0; 12], 4), 1u32.to_le_bytes());
 }
