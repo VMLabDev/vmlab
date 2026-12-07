@@ -424,7 +424,10 @@ fn a_moved_usb_controller_pcie_host_or_smc_is_refused_by_name() {
         error.contains("/arm-io/smc reg 1 is not at 0x23fe00000"),
         "{error}"
     );
-    assert!(error.contains("/arm-io/smc has no interrupt 403"), "{error}");
+    assert!(
+        error.contains("/arm-io/smc has no interrupt 403"),
+        "{error}"
+    );
 
     // The order of the mailbox's interrupts is not checked.
     let reordered = with_node(device_regs(
@@ -463,7 +466,11 @@ fn the_map_has_every_modelled_device_at_a_fixed_address() {
     ] {
         assert!(plain.iter().any(|p| p == path), "{path} in {plain:?}");
     }
-    assert!(!plain.iter().any(|p| p == "/arm-io/ans" || p == "/arm-io/sgx"));
+    assert!(
+        !plain
+            .iter()
+            .any(|p| p == "/arm-io/ans" || p == "/arm-io/sgx")
+    );
     // The ANS2 with its mailbox and NVMe interrupts, with an NVMe disk.
     let map = crate::apple::model_map(&description(true));
     let ans = map.iter().find(|e| e.path == "/arm-io/ans").unwrap();

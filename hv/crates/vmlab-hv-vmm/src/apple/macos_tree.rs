@@ -657,11 +657,7 @@ pub struct Identity {
 /// V4: check the user's tree against the machine's map and identity. `Ok`:
 /// the nodes of the map that the tree lacks. `Err`: every difference, by
 /// node and property, with the machine's value.
-pub fn check(
-    root: &Node,
-    map: &[Expect],
-    identity: &Identity,
-) -> Result<Vec<String>, String> {
+pub fn check(root: &Node, map: &[Expect], identity: &Identity) -> Result<Vec<String>, String> {
     let mut differences = Vec::new();
     if let Some(value) = root.property("target-type")
         && value.split(|b| *b == 0).next() != Some(identity.target_type.as_bytes())
@@ -888,7 +884,11 @@ pub mod testing {
         for port in 0..2 {
             arm_io = arm_io
                 .with(device(&format!("atc-phy{port}"), map::USB2PHY[port], &[]))
-                .with(device(&format!("dart-usb{port}"), map::DWC3_DART[port], &[]))
+                .with(device(
+                    &format!("dart-usb{port}"),
+                    map::DWC3_DART[port],
+                    &[],
+                ))
                 .with(usb_drd(port, map::DWC3[port]));
         }
         let smc_irqs: Vec<u32> = (0..4).map(|n| (map::SMC_IRQ + n) as u32).collect();
