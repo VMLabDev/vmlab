@@ -44,6 +44,18 @@
 //!   with `ON`; from `SLEEP` or `QUIESCED` the coprocessor starts the
 //!   conversation again with `HELLO`; from `OFF` it does not answer, as
 //!   the driver's "cannot be restarted" says (mark D).
+//! - **A wake while it is on** (card Z27, R5): Linux's `apple_rtkit_wake`
+//!   refuses to run while its own instance thinks the coprocessor runs, so
+//!   an `INIT` that finds the IOP `ON` comes from a new instance of the
+//!   AP's side: a driver bound again (`apple-dcp`'s component bind after
+//!   an unbind of `apple-drm`, which sends no shutdown first) or an OS
+//!   after the one before it. That instance waits for the endpoint map,
+//!   so the coprocessor starts the conversation again with `HELLO`, its
+//!   context lost (mark D).
+//!
+//! Each loss of the context counts up [`Rtkit::epoch`], from which the
+//! coprocessor's function learns that its conversation on the application
+//! endpoints is over (card Z27: the DCP's IOMFB and AFK).
 //! - **Stop** (the ASC's CPU stops): everything is forgotten, and messages
 //!   that were not yet in the mailbox are lost.
 //!
@@ -176,6 +188,9 @@ pub struct RtkitState {
     /// The messages for the AP that are not yet in the mailbox: the
     /// endpoint and the first half.
     pub outbox: VecDeque<(u8, u64)>,
+    /// How many times the coprocessor lost its context (card Z27).
+    #[serde(default)]
+    pub epoch: u64,
 }
 
 /// Where the buffers of the service endpoints come from.
@@ -328,12 +343,22 @@ impl Rtkit {
         self.state = RtkitState {
             ap_on: self.state.ap_on,
             syslog_index: self.state.syslog_index,
+            epoch: self.state.epoch,
             ..RtkitState::default()
         };
         self.hello();
     }
 
+    /// How many times the coprocessor lost its context: a start or stop
+    /// of its CPU, a `HELLO` after a wake, and the power states that lose
+    /// it. The function's conversation on the application endpoints ends
+    /// with each.
+    pub fn epoch(&self) -> u64 {
+        self.state.epoch
+    }
+
     fn hello(&mut self) {
+        self.state.epoch += 1;
         self.state.phase = Phase::Hello;
         self.state.iop = PWR_INIT;
         self.state.started.clear();
@@ -349,6 +374,7 @@ impl Rtkit {
         self.state = RtkitState {
             ap_on: self.state.ap_on,
             syslog_index: self.state.syslog_index,
+            epoch: self.state.epoch + 1,
             ..RtkitState::default()
         };
     }
@@ -513,10 +539,17 @@ impl Rtkit {
     fn iop_power_state(&mut self, state: u16) {
         match state {
             PWR_INIT => match self.state.iop {
-                PWR_IDLE | PWR_ON => {
+                PWR_IDLE => {
                     self.state.iop = PWR_ON;
                     self.state.phase = Phase::Running;
                     self.mgmt(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON));
+                }
+                PWR_ON if self.state.phase == Phase::Running => {
+                    log::info!(
+                        "{}: a wake while it is on: a new AP, the conversation starts again",
+                        self.name
+                    );
+                    self.hello();
                 }
                 PWR_SLEEP | PWR_QUIESCED => self.hello(),
                 PWR_OFF => log::warn!("{}: a wake from OFF: no answer", self.name),
@@ -526,6 +559,7 @@ impl Rtkit {
                 log::debug!("{}: ON while it starts: answered at ON", self.name);
             }
             PWR_SLEEP | PWR_QUIESCED | PWR_OFF => {
+                self.state.epoch += 1;
                 self.state.iop = state;
                 self.state.phase = Phase::Asleep;
                 self.state.started.clear();

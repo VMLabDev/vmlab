@@ -32,8 +32,9 @@
 //! `SEND` (the AP) or `RECV` (the DCP); the reader moves the read pointer.
 //! The AP's command names two buffers of its own, one the DCP reads and one
 //! it writes, and the DCP's reply carries the command back with its return
-//! code. `SHUTDOWN` is answered with `SHUTDOWN_ACK`, and the DCP forgets
-//! the buffer. The DCP reads and writes all of it through `dcp_dart`.
+//! code. `SHUTDOWN` is answered with a teardown report of the service on
+//! its channel (card Z27), then `SHUTDOWN_ACK`, and the DCP forgets the
+//! buffer. The DCP reads and writes all of it through `dcp_dart`.
 
 pub mod edid;
 
@@ -327,6 +328,14 @@ impl Afk {
             }
             SEND => self.drain(rtkit),
             SHUTDOWN => {
+                // The service goes first with a teardown report on its
+                // channel (card Z27): the driver's teardown forgets the
+                // service, and a driver bound again takes the next
+                // announce (`dcpavserv_teardown`, else "unit 0 already
+                // exists" and the EDID's wait of one second).
+                if self.state.started {
+                    self.post(rtkit, TYPE_NOTIFY, CAT_REPORT, SUBTYPE_TEARDOWN, 0, &[]);
+                }
                 log::info!("{}: shut down", self.name);
                 self.state = AfkState::default();
                 self.send(rtkit, SHUTDOWN_ACK, 0);

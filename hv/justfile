@@ -512,6 +512,19 @@ asahi-z26 dir='target/asahi-z26':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z26_LINUX="$fork" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 the_dcp_sets_the_mode
 
+# Run the proof of asahi Z27 on the input of Z26, built in dir (P7): DPMS off blacks the display and DPMS on returns the console, and an unbind and a bind of apple-drm restart the DCP's RTKit and IOMFB and return the picture
+[group('test')]
+asahi-z27 dir='target/asahi-z26':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	fork=$(scripts/asahi-linux.sh "{{dir}}/linux-z26" "$src/build/m1n1.macho" z26)
+	[ -n "$fork" ] && [ -s "$fork" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z26_LINUX="$fork" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 dpms_and_an_unbind
+
 # Run the proof of asahi Z28 on the input of Z24, built in dir (P7): the DCP serves AFK on 0x20 and 0x28, Linux starts both without a timeout, and the EDID of ours reads back from sysfs
 [group('test')]
 asahi-z28 dir='target/asahi-z24':
