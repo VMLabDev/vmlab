@@ -945,6 +945,10 @@ impl Engine<'_> {
                 "the context {vm_slot} of a job at {command:#x}: {f}"
             ))),
         };
+        // The job is over: the firmware uses no context, so the driver may
+        // drop the job's VM without finding its slot in use (`VmInner`'s
+        // drop in `mmu.rs`, card GZ4).
+        handoff.set_current_slot(0);
         handoff.unlock();
         let result = result.and_then(|effects| self.apply(effects, fired));
         match result {

@@ -946,9 +946,14 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
     assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS), start);
     assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS + 8), end);
     assert_eq!(scene.kread64(fuzzing::RUN_FRAGMENT + 0x918), start);
-    // The firmware bound the job's context for the lower half.
+    // The firmware bound the job's context for the lower half, and uses
+    // none once the jobs are over (card GZ4).
     let handoff = Handoff::new(&scene.memory, REGIONS.handoff);
-    assert_eq!(handoff.current_slot(), fuzzing::VM_SLOT);
+    assert_eq!(handoff.current_slot(), 0);
+    assert_eq!(
+        asc.agx_function().unwrap().users().bound().map(|(slot, _)| slot),
+        Some(fuzzing::VM_SLOT)
+    );
     assert!(asc.agx_function().unwrap().state().queues.queues.is_empty());
     assert_eq!(asc.agx_function().unwrap().state().queues.fired, [0; 4]);
     assert_eq!(asc.agx_function().unwrap().state().queues.jobs, [1, 1, 0]);

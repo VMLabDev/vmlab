@@ -344,7 +344,17 @@ impl Firmware {
 
     /// The power domain `ps_gfx` goes off: the GPU keeps nothing.
     pub fn power_off(&mut self) {
+        log::info!(
+            "{}: the power domain is off: the GPU keeps nothing",
+            self.id
+        );
         self.cpu_stopped();
+    }
+
+    /// The power domain `ps_gfx` is on again: the firmware waits for the
+    /// driver to start its CPU.
+    pub fn power_on(&mut self) {
+        log::info!("{}: the power domain is on", self.id);
     }
 
     /// What waits is done when it can be: the magic number when the

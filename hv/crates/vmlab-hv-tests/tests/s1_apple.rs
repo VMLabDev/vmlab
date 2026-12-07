@@ -4289,16 +4289,26 @@ fn a_gl_program_on_mesa_asahi_submits_a_frame_and_its_gl_finish_returns() {
 /// submits a compute job through the Asahi UAPI whose control stream is at
 /// an address its VM does not map. The firmware model faults: the kernel
 /// reports the fault with the information register it reads, fails the
-/// job (its fence has an error) and resumes the firmware. Then a GL frame
-/// of another process, so another context, completes. The driver is
-/// unbound, which gates `ps_gfx`, and bound again, and a frame completes
-/// after it.
+/// job (its fence has -EIO) and resumes the firmware. Then a GL frame of
+/// another process, so another context, completes.
+///
+/// Then the driver is unbound and bound again. The unbind gates `ps_gfx`,
+/// which takes the GPU's state, and the bind powers it on and starts the
+/// ASC's CPU: the firmware writes its magic again and RTKit says hello
+/// again. The driver at `asahi-7.3.4-2` does not bind a second time: its
+/// `GpuManager` holds its `RtKit` and both the `RtKit` and the event
+/// channel hold the `GpuManager` (`gpu.rs`, `GpuManager::new`), so the
+/// unbind frees neither. The RTKit of the first probe answers the
+/// restarted firmware's crash log request with "co-processor has crashed"
+/// and the second probe fails with -ETIME, also on a machine that ran no
+/// job (finding F1 of `GZ4-REPORT.md`). The test asserts the model's half
+/// of the rebind and prints the driver's.
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
     ignore = "requires m1n1, the fork kernel of GZ2 and Mesa for aarch64 built from their pinned sources (just asahi-gz4)"
 )]
-fn a_gpu_fault_is_reported_the_next_context_completes_and_the_driver_binds_again() {
+fn a_gpu_fault_is_reported_the_next_context_completes_and_ps_gfx_goes_off_and_on() {
     let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ3_LINUX") else {
         eprintln!("skipping the GPU faults of apple GZ4: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz4)");
         return;
@@ -4373,49 +4383,70 @@ fn a_gpu_fault_is_reported_the_next_context_completes_and_the_driver_binds_again
         assert!(frame.contains(line), "the frame lacks {line:?}\n{frame}");
     }
     // Unbind, and bind again: ps_gfx goes off under the driver and on.
-    let rebind = shell(
+    let count = |what: &str| {
+        std::fs::read_to_string(&machine.hv_log)
+            .unwrap_or_default()
+            .matches(what)
+            .count()
+    };
+    let (offs, magics) = (
+        count("the power domain is off"),
+        count("the firmware is in the handoff"),
+    );
+    let unbind = shell(
         &mut machine,
         &mut serial,
         &mut n,
         "d=$(dirname $(ls -d /sys/bus/platform/drivers/*/206400000.gpu)); echo driver $d; \
-         echo 206400000.gpu > $d/unbind; echo unbind $?; ls /dev/dri; \
-         echo 206400000.gpu > $d/bind; echo bind $?; ls /dev/dri",
+         echo 206400000.gpu > $d/unbind; echo unbind $?; ls /dev/dri",
     );
-    eprintln!("== unbind and bind ==\n{rebind}");
+    eprintln!("== unbind ==\n{unbind}");
+    assert!(unbind.contains("unbind 0"), "{unbind}");
+    let rebind = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "echo 206400000.gpu > /sys/bus/platform/drivers/asahi/bind; echo bind $?",
+    );
+    eprintln!("== bind ==\n{rebind}");
+    let kernel = shell(&mut machine, &mut serial, &mut n, "dmesg");
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
     eprintln!("== vmlab-hv's GPU lines ==");
     for line in hv.lines().filter(|line| line.contains("agx")) {
         eprintln!("{line}");
     }
-    assert!(
-        rebind.contains("unbind 0") && rebind.contains("bind 0"),
-        "{rebind}\n{}",
-        machine.diagnostics()
-    );
-    let frame = shell(&mut machine, &mut serial, &mut n, gl);
-    eprintln!("== gz3-gl after the bind ==\n{frame}");
-    let kernel = shell(&mut machine, &mut serial, &mut n, "dmesg");
-    for line in ["gz3-gl: glFinish returned", "gz3-gl exit 0"] {
-        assert!(
-            frame.contains(line),
-            "the frame lacks {line:?}\n{frame}\n{kernel}"
-        );
-    }
+    // The unbind gated ps_gfx, which took the GPU's state.
+    assert!(count("the power domain is off") > offs, "ps_gfx stayed on");
+    assert!(hv.contains("the power domain is on"));
+    // The bind started the CPU: the firmware's magic again, and RTKit's
+    // hello, which the kernel answered.
+    assert_eq!(count("the firmware is in the handoff"), magics + 1);
     assert_eq!(
-        kernel.matches("Initialized asahi").count(),
+        kernel.matches("RTKit: Initializing").count(),
         2,
-        "the driver bound twice\n{kernel}"
+        "the restarted firmware said hello\n{kernel}"
     );
-    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    eprintln!(
+        "== the driver's second probe ==\n{}",
+        kernel
+            .lines()
+            .filter(|line| line.contains("probe with driver") || line.contains("crashed"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
     for line in [
         "a fault: a job of pipe 2",
         "the firmware halts on a job of pipe 2 with Fault",
         "the firmware resumes after Fault",
-        "the power domain is off",
-        "the power domain is on",
     ] {
         assert!(hv.contains(line), "vmlab-hv's log lacks {line:?}");
     }
+    // The firmware uses no context once a job is over, so the driver
+    // drops a VM without finding its slot in use.
+    assert!(
+        !kernel.contains("currently in use by the ASC"),
+        "{kernel}"
+    );
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");

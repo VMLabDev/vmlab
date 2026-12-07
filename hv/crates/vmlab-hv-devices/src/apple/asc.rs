@@ -210,13 +210,9 @@ impl Asc {
             return;
         };
         if on {
-            log::info!("{}: the power domain is on", self.id);
+            firmware.power_on();
             return;
         }
-        log::info!(
-            "{}: the power domain is off: the GPU keeps nothing",
-            self.id
-        );
         self.cpu_ctrl = 0;
         firmware.power_off();
         // The mailbox is the AP's as well, and keeps its state.
