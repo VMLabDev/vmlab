@@ -553,7 +553,7 @@ fn the_edid_agrees_with_the_mode_list() {
             v.active
         );
     }
-    assert_eq!(timings.iter().map(|t| t.0).collect::<Vec<_>>(), [6500, 14850, 7425]);
+    assert_eq!(timings.iter().map(|t| t.0).collect::<Vec<_>>(), [6500, 7425, 14850]);
     // Established 1024x768 at 60 Hz, and the standard 16:9 timings.
     assert_eq!(e[36] & 0x08, 0x08);
     assert_eq!(&e[38..42], &[0x81, 0xc0, 0xd1, 0xc0]);

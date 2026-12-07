@@ -3571,9 +3571,8 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
 /// and writes it into `/reserved-memory` with `apple,firmware-compat =
 /// 13.5.0` on the DCP; Linux reports `disp0_dart` locked, binds
 /// `apple-dcp`, and boots its RTKit through the DCP's mailbox and DART,
-/// to the coprocessor's line in its system log. The DCP answers nothing on
-/// its AFK endpoints yet (Z28), so the driver's wait for the DP-AV service
-/// times out and the boot goes on to the shell.
+/// to the coprocessor's line in its system log. Its AFK endpoints answer
+/// since card Z28, whose seam proves them.
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
@@ -3744,6 +3743,102 @@ fn the_dcp_boots_iomfb_and_hdmi_a_1_is_connected_with_the_modes_of_ours() {
     let mut sorted = modes.clone();
     sorted.sort_unstable();
     assert_eq!(sorted, ["1024x768", "1280x720", "1920x1080"], "{drm}");
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The proof of row Z28 at the seam, on the input of Z24: the DCP serves
+/// AFK on its endpoints `0x20` and `0x28`. Linux's `apple-dcp` starts both
+/// without a timeout, matches the system service and the DP-AV service,
+/// and reads the EDID of the display of ours through the latter when DRM
+/// probes `HDMI-A-1`: the connector's `edid` in sysfs is
+/// `afk::edid::edid()` byte for byte, and its modes stay those of IOMFB.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and the fork kernel of Z24 built from their pinned sources (just asahi-z28)"
+)]
+fn the_dcp_serves_afk_and_the_edid_of_ours_reads_back_from_sysfs() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z24_LINUX") else {
+        eprintln!("skipping AFK of apple Z28: set VMLAB_HV_TEST_APPLE_Z24_LINUX (just asahi-z28)");
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z28-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple Z28: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    for line in [
+        "AFK[ep:20]: new service system on channel 0",
+        "AFK[ep:28]: new service vmlab-hv,dcpav on channel 0",
+        "DCP booted",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    // The two waits of I7 are gone: neither endpoint times out.
+    for line in [
+        "Failed to start DPAVSERV endpoint",
+        "Failed to start system endpoint",
+        "unable to match service",
+    ] {
+        assert!(!log.contains(line), "the log has {line:?}\n{log}");
+    }
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let drm = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for c in /sys/class/drm/card*-HDMI-A-1; do echo detect > $c/status; echo \"${c##*/} $(cat $c/status)\"; cat $c/modes; echo EDID=$(od -An -v -tx1 $c/edid | tr -d ' \\n'); done; dmesg | grep -i -e afk -e edid | cat",
+    );
+    eprintln!("== DRM ==\n{drm}");
+    let connector = drm
+        .lines()
+        .map(str::trim)
+        .find(|l| l.contains("-HDMI-A-1 "));
+    assert!(
+        connector.is_some_and(|l| l.ends_with(" connected")),
+        "{connector:?}\n{drm}"
+    );
+    let ours: String = vmlab_hv_devices::apple::afk::edid::edid()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let got = drm
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("EDID="))
+        .unwrap_or_default();
+    assert_eq!(got, ours, "the EDID in sysfs\n{drm}");
+    assert!(!drm.contains("copy_edid failed"), "{drm}");
+    let mut modes: Vec<&str> = drm
+        .lines()
+        .map(str::trim)
+        .filter(|l| ["1024x768", "1280x720", "1920x1080"].contains(l))
+        .collect();
+    assert_eq!(modes.first().copied(), Some("1024x768"), "{drm}");
+    modes.sort_unstable();
+    modes.dedup();
+    assert_eq!(modes, ["1024x768", "1280x720", "1920x1080"], "{drm}");
+    let afk: Vec<String> = std::fs::read_to_string(&machine.hv_log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("AFK"))
+        .map(String::from)
+        .collect();
+    assert!(afk.is_empty(), "vmlab-hv complains of AFK: {afk:#?}");
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");
