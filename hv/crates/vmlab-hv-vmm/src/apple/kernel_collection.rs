@@ -138,7 +138,7 @@ pub fn stage(
     cmdline: &str,
     slide: u64,
 ) -> Result<Stage, String> {
-    if slide % BLOCK != 0 || slide >= SLIDES * BLOCK {
+    if !slide.is_multiple_of(BLOCK) || slide >= SLIDES * BLOCK {
         return Err(format!(
             "the slide {slide:#x} is not a multiple of {BLOCK:#x} below {:#x}",
             SLIDES * BLOCK

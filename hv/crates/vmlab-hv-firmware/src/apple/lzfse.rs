@@ -337,7 +337,7 @@ impl BlockHeader {
                 self.literals
             ));
         }
-        if self.literals % 4 != 0 {
+        if !self.literals.is_multiple_of(4) {
             return Err("the literal count of an LZFSE block is not a multiple of 4".into());
         }
         if self.matches as usize > MATCHES_PER_BLOCK {
