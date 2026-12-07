@@ -763,3 +763,399 @@ fn the_offsets_of_g13_at_13_5_match_the_sizes_the_driver_asserts() {
     );
     assert_eq!(handoff::SIZE, 0x648);
 }
+
+// Card GZ3: the job path, as a script in the order of the driver.
+
+use super::fuzzing::{self, Scene};
+use super::queue::{Job, Renderer, pipe};
+use crate::apple::agx::uat::UserVm;
+
+/// A renderer that draws nothing and keeps what it was given.
+#[derive(Clone, Default)]
+struct Seen(Arc<Mutex<Vec<Job>>>);
+
+impl Renderer for Seen {
+    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), String> {
+        self.0.lock().unwrap().push(job.clone());
+        for va in std::iter::once(job.stream)
+            .filter(|va| *va != 0)
+            .chain(job.attachments.iter().map(|(va, _)| *va))
+        {
+            users
+                .translate(job.vm_slot, va)
+                .map_err(|f| f.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+/// The GPU with a clock that counts 1000 ns at each look, and a renderer
+/// that keeps its jobs; probed to `Initialize`, with the render job of
+/// [`Scene`] written and not kicked.
+fn gpu_with_job() -> (Asc, Scene, Seen) {
+    let scene = Scene::empty();
+    // The scene's layout is the probe's.
+    assert_eq!(
+        (
+            fuzzing::KVA,
+            fuzzing::BACKING,
+            fuzzing::TTBS,
+            fuzzing::HANDOFF
+        ),
+        (KVA, BACKING, REGIONS.ttbs, REGIONS.handoff)
+    );
+    assert_eq!(
+        (fuzzing::ring_state(3), fuzzing::ring_messages(3)),
+        (ring_state(3), ring_messages(3))
+    );
+    let seen = Seen::default();
+    let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let firmware = Firmware::new("apple/agx-test", scene.memory.clone(), REGIONS)
+        .with_renderer(Box::new(seen.clone()))
+        .with_clock(Arc::new(move || {
+            ticks.fetch_add(1000, Ordering::SeqCst) + 1000
+        }));
+    let mut asc = Asc::agx(
+        "apple/asc-agx-test",
+        firmware,
+        Firmware::dma(scene.memory.clone(), REGIONS),
+    );
+    let lines: [Arc<Line>; 4] = Default::default();
+    asc.mailbox()
+        .set_irqs(lines.map(|line| line as Arc<dyn IrqLine>));
+    probe(&mut asc, &scene.memory);
+    scene.map_user();
+    scene.write_render_job();
+    (asc, scene, seen)
+}
+
+fn doorbell(asc: &mut Asc, which: u64) {
+    send(asc, EP_DOORBELL, (MSG_TX_DOORBELL << MSG_SHIFT) | which);
+}
+
+const RX_DOORBELL: (u8, u64) = (EP_FIRMWARE, MSG_RX_DOORBELL << MSG_SHIFT);
+
+fn stamp(scene: &Scene, base: u64, slot: u32) -> u32 {
+    scene.kread32(base + 4 * u64::from(slot))
+}
+
+/// The event message at index `n` of the event channel: its tag and the
+/// four words of fired slots.
+fn event(scene: &Scene, n: u64) -> (u32, [u32; 4]) {
+    let at = fuzzing::ring_messages(fuzzing::EVENT) + n * initdata::event::SIZE;
+    let words = [0, 1, 2, 3].map(|w| scene.kread32(at + 4 + 4 * w));
+    (scene.kread32(at), words)
+}
+
+/// P3: one render job of `submit_render`, kicked as `queue/mod.rs` kicks
+/// it, the fragment queue first. The fragment queue's barrier waits for
+/// the vertex job's firmware stamp, so nothing completes until the vertex
+/// queue's doorbell; then both jobs run in order, write their stamps and
+/// timestamps and the done pointers, and one `Flag` names both slots with
+/// the receive doorbell.
+#[test]
+fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps() {
+    use super::queue::queue_info::*;
+    let (mut asc, scene, seen) = gpu_with_job();
+    let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+    assert_eq!(frag, 1 | 2 << 2);
+    doorbell(&mut asc, frag);
+    // The pipe message is taken: the read pointer is the write pointer.
+    let pipe_state = fuzzing::ring_state(fuzzing::pipe_ring(pipe::FRAGMENT, fuzzing::PRIORITY));
+    assert_eq!(scene.kread32(pipe_state), 1);
+    // The barrier waits: no stamp, no done pointer, no event.
+    assert_eq!(poll(&mut asc), vec![]);
+    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_RPTR), 0);
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT),
+        fuzzing::FRAG_SLOT << 24
+    );
+    assert!(seen.0.lock().unwrap().is_empty());
+    assert_eq!(
+        asc.agx_function().unwrap().state().queues.queues.len(),
+        1,
+        "the fragment queue waits"
+    );
+    // A kick of the firmware moves nothing either.
+    doorbell(&mut asc, DOORBELL_KICKFW);
+    assert_eq!(poll(&mut asc), vec![]);
+
+    let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    doorbell(&mut asc, vtx);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    // The jobs in order: the vertex job, then the fragment job its barrier
+    // let through, each with its context's addresses.
+    let jobs = seen.0.lock().unwrap().clone();
+    assert_eq!(
+        jobs,
+        vec![
+            Job {
+                pipe: pipe::VERTEX,
+                command: fuzzing::RUN_VERTEX,
+                vm_slot: fuzzing::VM_SLOT,
+                stream: fuzzing::VDM_STREAM,
+                attachments: vec![],
+            },
+            Job {
+                pipe: pipe::FRAGMENT,
+                command: fuzzing::RUN_FRAGMENT,
+                vm_slot: fuzzing::VM_SLOT,
+                stream: 0,
+                attachments: vec![(fuzzing::ATTACHMENT, fuzzing::ATTACHMENT_SIZE)],
+            },
+        ]
+    );
+    // The firmware's stamps (Finalize*) and the driver's (RetireStamp).
+    for (slot, value) in [
+        (fuzzing::VTX_SLOT, fuzzing::VTX_VALUE),
+        (fuzzing::FRAG_SLOT, fuzzing::FRAG_VALUE),
+    ] {
+        assert_eq!(stamp(&scene, fuzzing::FW_STAMPS, slot), value);
+        assert_eq!(stamp(&scene, fuzzing::STAMPS, slot), value);
+    }
+    // Every command is done, barrier and InitBuffer included.
+    for ring_state in [fuzzing::VTX_RING_STATE, fuzzing::FRAG_RING_STATE] {
+        assert_eq!(scene.kread32(ring_state + GPU_DONEPTR), 2);
+        assert_eq!(scene.kread32(ring_state + GPU_RPTR), 2);
+    }
+    // One Flag with both slots, and the write pointer past it.
+    let event_state = fuzzing::ring_state(fuzzing::EVENT);
+    assert_eq!(scene.kread32(event_state + 0x20), 1);
+    assert_eq!(
+        event(&scene, 0),
+        (
+            1,
+            [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0]
+        )
+    );
+    // The timestamps of the fragment job, host time: the kernel's start
+    // and end, the user's, and the command time, in the order written.
+    let start = scene.kread64(fuzzing::TIMESTAMPS + 0x10);
+    let end = scene.kread64(fuzzing::TIMESTAMPS + 0x18);
+    assert!(start > 0 && end > start, "{start} {end}");
+    assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS), start);
+    assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS + 8), end);
+    assert_eq!(scene.kread64(fuzzing::RUN_FRAGMENT + 0x918), start);
+    // The firmware bound the job's context for the lower half.
+    let handoff = Handoff::new(&scene.memory, REGIONS.handoff);
+    assert_eq!(handoff.current_slot(), fuzzing::VM_SLOT);
+    assert!(asc.agx_function().unwrap().state().queues.queues.is_empty());
+    assert_eq!(asc.agx_function().unwrap().state().queues.fired, [0; 4]);
+    assert_eq!(asc.agx_function().unwrap().state().queues.jobs, [1, 1, 0]);
+}
+
+/// GP-a step 5: a flush request of the bound context drops the cached
+/// translations of its range and says so in the slot; the kernel's slot
+/// 64 is answered too; a `DestroyContext` drops them all.
+#[test]
+fn flush_requests_drop_the_translations_of_their_range_and_are_answered() {
+    let (mut asc, scene, _) = gpu_with_job();
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    let cached = |asc: &mut Asc| asc.agx_function().unwrap().users().cached();
+    // The control stream's page and the attachment's.
+    assert_eq!(cached(&mut asc), 2);
+    scene.request_flush(fuzzing::VM_SLOT, fuzzing::ATTACHMENT, 1);
+    send(&mut asc, EP_DOORBELL, MSG_FWCTL << MSG_SHIFT);
+    assert_eq!(
+        scene.flush_state(fuzzing::VM_SLOT),
+        uat::handoff::FLUSH_DONE
+    );
+    assert_eq!(cached(&mut asc), 1);
+    let fwctl = fuzzing::ring_state(fuzzing::FWCTL);
+    assert_eq!(scene.kread32(fwctl), scene.kread32(fwctl + 0x10));
+    // A flush of another context leaves the cache, and is answered.
+    scene.request_flush(7, fuzzing::VDM_STREAM, 1);
+    scene.request_flush(64, KVA, 4);
+    send(&mut asc, EP_DOORBELL, MSG_FWCTL << MSG_SHIFT);
+    assert_eq!(scene.flush_state(7), uat::handoff::FLUSH_DONE);
+    assert_eq!(scene.flush_state(64), uat::handoff::FLUSH_DONE);
+    assert_eq!(cached(&mut asc), 1);
+    // DestroyContext, also the driver's cache flush.
+    let wptr = put_device_control(&scene.memory, device_control::DESTROY_CONTEXT);
+    doorbell(&mut asc, DOORBELL_DEVCTRL);
+    assert_eq!(
+        kread32(&scene.memory, ring_state(DEVICE_CONTROL) + state::READ_PTR),
+        wptr
+    );
+    assert_eq!(cached(&mut asc), 0);
+}
+
+/// The translations follow the tables only through a flush: a remapped
+/// page reads the old one until the driver flushes it, then the new one.
+#[test]
+fn a_user_translation_changes_only_after_its_flush() {
+    let scene = Scene::new();
+    let mut users = UserVm::new(scene.memory.clone(), REGIONS.ttbs);
+    let va = fuzzing::ATTACHMENT + 0x10;
+    let before = users.translate(fuzzing::VM_SLOT, va).unwrap();
+    assert_eq!(before, fuzzing::user_phys(va));
+    let entry = super::fuzzing::USER_L0 + 8;
+    scene
+        .memory
+        .write_obj((RAM + 0x80_0000) | 3, GuestAddress(entry))
+        .unwrap();
+    assert_eq!(users.translate(fuzzing::VM_SLOT, va), Ok(before));
+    users.flush(fuzzing::VM_SLOT, fuzzing::ATTACHMENT, uat::PAGE);
+    assert_eq!(users.translate(fuzzing::VM_SLOT, va), Ok(RAM + 0x80_0010));
+    // Bounds: the upper half, slot 0 and a slot with no table.
+    assert_eq!(
+        users.translate(fuzzing::VM_SLOT, 1 << 39),
+        Err(Fault::NotUser)
+    );
+    assert_eq!(users.translate(0, va), Err(Fault::NotUser));
+    assert_eq!(users.translate(2, va), Err(Fault::NoTable));
+    assert_eq!(users.translate(64, va), Err(Fault::NotUser));
+}
+
+/// GD8: an operation the driver does not emit refuses its job, which
+/// writes no stamp and lets the queue move on; a RunBlitter is refused;
+/// an address the context does not map is the renderer's line, and the
+/// job completes (the fault conversation is GZ4's).
+#[test]
+fn refused_jobs_and_commands_are_taken_with_no_effect() {
+    use super::queue::queue_info::*;
+    let (mut asc, scene, _) = gpu_with_job();
+    // The vertex job's control stream outside the context.
+    scene.kwrite64(
+        fuzzing::RUN_VERTEX + 0x40 + 0x90,
+        fuzzing::UVA + fuzzing::USER_PAGES * uat::PAGE,
+    );
+    // The fragment job's microsequence starts with an unknown operation.
+    scene.kwrite32(fuzzing::FRAG_MICROSEQ, 0x33);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT),
+        fuzzing::VTX_VALUE
+    );
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT),
+        fuzzing::FRAG_SLOT << 24
+    );
+    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_DONEPTR), 2);
+    assert_eq!(event(&scene, 0), (1, [1 << fuzzing::VTX_SLOT, 0, 0, 0]));
+    // A RunBlitter on the fragment queue.
+    scene.kwrite32(fuzzing::RUN_FRAGMENT, super::queue::command::RUN_BLITTER);
+    scene.kwrite64(fuzzing::FRAG_RING + 16, fuzzing::RUN_FRAGMENT);
+    scene.kwrite32(fuzzing::FRAG_RING_STATE + CPU_WPTR, 3);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 3, fuzzing::FRAG_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![]);
+    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_DONEPTR), 3);
+    // A pipe message with an event slot past the 128 is not a queue.
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, 200),
+    );
+    assert!(asc.agx_function().unwrap().state().queues.queues.is_empty());
+}
+
+/// A full event channel keeps the fired slots until the driver reads, and
+/// the firmware's next look delivers them.
+#[test]
+fn fired_slots_wait_for_room_in_the_event_channel() {
+    let (mut asc, scene, _) = gpu_with_job();
+    let event_state = fuzzing::ring_state(fuzzing::EVENT);
+    // The firmware's write pointer one behind the driver's read pointer.
+    scene.kwrite32(event_state + 0x20, 9);
+    scene.kwrite32(event_state, 10);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![]);
+    assert_ne!(asc.agx_function().unwrap().state().queues.fired, [0; 4]);
+    // The driver reads one message. The firmware's next look (at any
+    // access of the mailbox) writes the Flag, whose doorbell the look after
+    // finds.
+    scene.kwrite32(event_state, 11);
+    read32(&mut asc, M + mailbox::I2A_CONTROL);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(
+        event(&scene, 9),
+        (
+            1,
+            [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0]
+        )
+    );
+    assert_eq!(scene.kread32(event_state + 0x20), 10);
+}
+
+/// A snapshot between the fragment kick and the vertex kick keeps the
+/// waiting queue: the restored firmware completes both jobs.
+#[test]
+fn a_snapshot_keeps_a_queue_that_waits_at_its_barrier() {
+    let (mut asc, scene, _) = gpu_with_job();
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    let saved = asc.save_state().unwrap();
+    let mut other = gpu(&scene.memory);
+    other.restore_state(&saved).unwrap();
+    assert_eq!(other.agx_function().unwrap().state().queues.queues.len(), 1);
+    doorbell(
+        &mut other,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut other), vec![RX_DOORBELL]);
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT),
+        fuzzing::FRAG_VALUE
+    );
+}
+
+/// The layouts of G13 at 13.5: the sizes of the commands and operations,
+/// and the offsets that the driver's field names give where they are of
+/// an older layout plus the fields 13.5 added before them.
+#[test]
+fn the_job_layouts_of_g13_at_13_5_match_the_driver() {
+    use super::queue::{layout, op};
+    assert_eq!(super::queue::pipe::SIZE, 0x30);
+    assert_eq!(super::queue::queue_info::SIZE, 0xb8);
+    assert_eq!(super::queue::fwctl::SIZE, 0x14);
+    assert_eq!(layout::barrier::SIZE, 0x40);
+    assert_eq!(layout::init_buffer::SIZE, 0x20);
+    assert_eq!(layout::meta::SIZE, 0x2c);
+    assert_eq!(layout::vertex::SIZE, 0x608);
+    // RunFragment: `unk_878` is named by its offset before `counter` and
+    // the two `unk3` of `AuxFBInfo` (8 bytes each) came in; after it the
+    // encoder parameters (0x28) and five words, then the meta.
+    assert_eq!(layout::fragment::SIZE, 0x96c);
+    assert_eq!(layout::fragment::META, 0x878 + 0x18 + 4 + 0x28 + 5 * 4);
+    assert_eq!(layout::compute::SIZE, 0x31c);
+    // The operations: `unk_178` of StartVertex is at 0x178 before
+    // `counter` and `notifier_buf` came in.
+    assert_eq!(op::size(op::START_VERTEX), Some(0x178 + 0x10 + 4));
+    assert_eq!(op::size(op::START_FRAGMENT), Some(0x1ac));
+    assert_eq!(op::size(op::START_COMPUTE), Some(0x16c));
+    assert_eq!(op::size(op::FINALIZE_VERTEX), Some(0x84));
+    assert_eq!(op::size(op::FINALIZE_FRAGMENT), Some(0xb4));
+    assert_eq!(op::size(op::FINALIZE_COMPUTE), Some(0x7c));
+    assert_eq!(op::size(op::TIMESTAMP), Some(0x3c));
+    assert_eq!(op::size(0x33), None);
+    assert_eq!(
+        op::start_fragment::ATTACHMENTS + op::ATTACHMENTS_COUNT + 4 + 4 + 8 + 8,
+        0x1ac
+    );
+}

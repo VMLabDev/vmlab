@@ -53,6 +53,9 @@ pub enum Fault {
     NotMapped(u8),
     /// The entry names an address outside RAM.
     NotRam(u64),
+    /// The VA is not of a user context's lower half, or the context is
+    /// not a user context (1 to 63).
+    NotUser,
 }
 
 impl std::fmt::Display for Fault {
@@ -62,6 +65,7 @@ impl std::fmt::Display for Fault {
             Fault::NoTable => write!(f, "the context has no table"),
             Fault::NotMapped(level) => write!(f, "no entry at level {level}"),
             Fault::NotRam(address) => write!(f, "{address:#x} is not RAM"),
+            Fault::NotUser => write!(f, "not an address of a user context"),
         }
     }
 }
@@ -181,6 +185,128 @@ impl KernelVm {
     pub fn write_u32(&self, va: u64, value: u32) -> Result<(), Fault> {
         self.write(va, &value.to_le_bytes())
     }
+
+    pub fn write_u64(&self, va: u64, value: u64) -> Result<(), Fault> {
+        self.write(va, &value.to_le_bytes())
+    }
+}
+
+/// How many translations the firmware keeps before it drops them all: a
+/// bound on the host memory a guest can make it hold (GR8).
+pub const CACHED_PAGES: usize = 1 << 14;
+
+/// The firmware's view of the user contexts (GF4, GP-a step 5): the lower
+/// half of a context of the table at `ttbs`, its first table base, walked
+/// as the kernel's half is, with the translations kept in a cache that a
+/// flush request of the driver, a `DestroyContext`, or a change of the
+/// bound context drops. The cache is the firmware's TLB: the model reads
+/// the tables again after any of those, and only then.
+pub struct UserVm {
+    memory: GuestMemory,
+    ttbs: u64,
+    /// The context and its table base that the cache holds pages of.
+    bound: Option<(u32, u64)>,
+    cache: std::collections::HashMap<u64, u64>,
+}
+
+impl UserVm {
+    pub fn new(memory: GuestMemory, ttbs: u64) -> Self {
+        Self {
+            memory,
+            ttbs,
+            bound: None,
+            cache: std::collections::HashMap::new(),
+        }
+    }
+
+    /// The first table base of context `slot`, with its ASID, when valid.
+    pub fn ttb0(&self, slot: u32) -> Result<u64, Fault> {
+        if slot == 0 || slot as usize >= CONTEXTS {
+            return Err(Fault::NotUser);
+        }
+        let at = self.ttbs + u64::from(slot) * 16;
+        let ttb = self
+            .memory
+            .read_obj::<u64>(GuestAddress(at))
+            .map_err(|_| Fault::NotRam(at))?;
+        if ttb & TTB_VALID == 0 {
+            return Err(Fault::NoTable);
+        }
+        Ok(ttb)
+    }
+
+    /// The context the cache holds, with its table base.
+    pub fn bound(&self) -> Option<(u32, u64)> {
+        self.bound
+    }
+
+    /// Bind context `slot`: the cache is dropped when the context or its
+    /// table base changed since the last bind.
+    pub fn bind(&mut self, slot: u32) -> Result<(), Fault> {
+        let ttb = self.ttb0(slot)?;
+        if self.bound != Some((slot, ttb)) {
+            self.cache.clear();
+            self.bound = Some((slot, ttb));
+        }
+        Ok(())
+    }
+
+    /// The physical address of `va` in context `slot`.
+    pub fn translate(&mut self, slot: u32, va: u64) -> Result<u64, Fault> {
+        if va >> VA_BITS != 0 {
+            return Err(Fault::NotUser);
+        }
+        self.bind(slot)?;
+        let page = va & !(PAGE - 1);
+        if let Some(phys) = self.cache.get(&page) {
+            return Ok(phys | (va & (PAGE - 1)));
+        }
+        let ttb = self.ttb0(slot)?;
+        let phys = translate(&self.memory, ttb & TTB_ADDRESS, page)?;
+        if self.cache.len() >= CACHED_PAGES {
+            self.cache.clear();
+        }
+        self.cache.insert(page, phys);
+        Ok(phys | (va & (PAGE - 1)))
+    }
+
+    /// `buf.len()` bytes at `va` of context `slot`, page by page.
+    pub fn read(&mut self, slot: u32, va: u64, buf: &mut [u8]) -> Result<(), Fault> {
+        let mut done = 0usize;
+        while done < buf.len() {
+            let at = va.checked_add(done as u64).ok_or(Fault::NotUser)?;
+            let room = (PAGE - (at & (PAGE - 1))) as usize;
+            let take = room.min(buf.len() - done);
+            let phys = self.translate(slot, at)?;
+            self.memory
+                .read_slice(&mut buf[done..done + take], GuestAddress(phys))
+                .map_err(|_| Fault::NotRam(phys))?;
+            done += take;
+        }
+        Ok(())
+    }
+
+    /// How many translations the cache holds.
+    pub fn cached(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// A flush request: drop the translations of `size` bytes from `start`
+    /// when they are of the bound context `slot`.
+    pub fn flush(&mut self, slot: u32, start: u64, size: u64) {
+        if self.bound.map(|(bound, _)| bound) != Some(slot) {
+            return;
+        }
+        let end = start.saturating_add(size);
+        self.cache
+            .retain(|page, _| *page + PAGE <= start || *page >= end);
+    }
+
+    /// Drop every translation.
+    pub fn clear(&mut self) {
+        self.cache.clear();
+        self.bound = None;
+    }
 }
 
 /// The number that the driver and the firmware each write into the
@@ -200,6 +326,10 @@ pub mod handoff {
     pub const FLUSH: u64 = 0x20;
     pub const FLUSH_SLOTS: u64 = super::CONTEXTS as u64 + 1;
     pub const FLUSH_SIZE: u64 = 24;
+    /// The states of a flush slot: the driver writes 1 with the range,
+    /// the firmware 2 when it flushed, and the driver 0 after.
+    pub const FLUSH_REQUESTED: u64 = 1;
+    pub const FLUSH_DONE: u64 = 2;
     pub const UNK2: u64 = FLUSH + FLUSH_SLOTS * FLUSH_SIZE;
     pub const UNK3: u64 = UNK2 + 8;
     /// The size of the structure, which the region must hold.
@@ -301,6 +431,32 @@ impl<'a> Handoff<'a> {
     /// none.
     pub fn current_slot(&self) -> u32 {
         self.load_u32(handoff::CUR_SLOT)
+    }
+
+    /// The firmware binds context `slot` for the lower half (under the
+    /// lock, which the caller holds).
+    pub fn set_current_slot(&self, slot: u32) {
+        self.store_u32(handoff::CUR_SLOT, slot);
+    }
+
+    /// The state, the address and the size of flush slot `slot`.
+    pub fn flush_request(&self, slot: u32) -> (u64, u64, u64) {
+        let at = handoff::FLUSH + u64::from(slot) * handoff::FLUSH_SIZE;
+        (
+            self.read_u64(at),
+            self.read_u64(at + 8),
+            self.read_u64(at + 16),
+        )
+    }
+
+    /// The firmware says it did flush slot `slot`'s range: state 2.
+    pub fn flush_done(&self, slot: u32) {
+        let at = handoff::FLUSH + u64::from(slot) * handoff::FLUSH_SIZE;
+        let _ = self.memory.store(
+            handoff::FLUSH_DONE,
+            GuestAddress(self.base + at),
+            Ordering::SeqCst,
+        );
     }
 
     /// What is at the field `offset`, for a test.
