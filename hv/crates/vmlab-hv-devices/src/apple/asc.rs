@@ -26,9 +26,10 @@
 //! +0x8000. Its RTKit announces the service endpoints and the application
 //! endpoints [`DCP_ENDPOINTS`], which Linux's `apple-dcp` starts: `0x20`
 //! (system), `0x28` (DP-AV service) and `0x37` (IOMFB). Card Z25 gives it
-//! IOMFB on `0x37` (`iomfb.rs`), card Z28 AFK on `0x20` and `0x28`
-//! (`afk.rs`): the system service and the DP-AV service with the EDID of
-//! the display of ours. Its CPU is stopped until the driver sets `RUN`, as the test
+//! IOMFB on `0x37` (`iomfb.rs`), card Z26 its mode set, swaps and frame,
+//! the swaps completed at the vertical blanks of [`Asc::tick`], and card Z28
+//! AFK on `0x20` and `0x28` (`afk.rs`): the system service and the DP-AV
+//! service with the EDID of the display of ours. Its CPU is stopped until the driver sets `RUN`, as the test
 //! coprocessor's: no software before Linux speaks to it on the J274
 //! without `/arm-io/disp0` in the ADT (I12).
 //!
@@ -206,6 +207,24 @@ impl Asc {
         match &self.function {
             Function::Dcp(iomfb) => Some(iomfb),
             _ => None,
+        }
+    }
+
+    /// The scene on the DCP's display (card Z26), on the DCP.
+    pub fn scanout(&self) -> Option<iomfb::Scanout> {
+        self.iomfb().map(Iomfb::scanout)
+    }
+
+    /// The machine's clock at `now` nanoseconds (card Z26): on the DCP,
+    /// a swap owed completes at the mode's vertical blank, and what the
+    /// coprocessor sends goes into I2A.
+    pub fn tick(&mut self, now: u64) {
+        if !self.running() {
+            return;
+        }
+        if let Function::Dcp(iomfb) = &mut self.function {
+            iomfb.tick(&mut self.rtkit, now);
+            self.pump();
         }
     }
 

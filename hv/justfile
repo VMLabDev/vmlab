@@ -467,6 +467,19 @@ asahi-z25 dir='target/asahi-z24':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z24_LINUX="$fork" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 the_dcp_boots_iomfb
 
+# Run the proof of asahi Z26: m1n1 v1.9.9 and the Asahi fork of Linux at asahi-7.3.4-2 with DRM's fbdev emulation and USB HID, built from their pinned sources in dir (P7); the DCP sets the mode 1280x720 and shows its swaps, a screenshot of the text console on appledrm holds the text, keys typed on the USB keyboard arrive, and a snapshot restores the picture
+[group('test')]
+asahi-z26 dir='target/asahi-z26':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	fork=$(scripts/asahi-linux.sh "{{dir}}/linux-z26" "$src/build/m1n1.macho" z26)
+	[ -n "$fork" ] && [ -s "$fork" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z26_LINUX="$fork" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 the_dcp_sets_the_mode
+
 # Run the proof of asahi Z28 on the input of Z24, built in dir (P7): the DCP serves AFK on 0x20 and 0x28, Linux starts both without a timeout, and the EDID of ours reads back from sysfs
 [group('test')]
 asahi-z28 dir='target/asahi-z24':
