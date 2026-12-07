@@ -391,3 +391,81 @@ fn a_range_that_would_overflow_is_outside() {
     let error = reg(&root, "/soc/leaf").unwrap_err();
     assert!(error.contains("outside the ranges"), "{error}");
 }
+
+#[test]
+fn a_moved_usb_controller_pcie_host_or_smc_is_refused_by_name() {
+    use super::testing::{apcie, device_regs, usb_drd};
+    let map = crate::apple::model_map(&description(false));
+    let refused = |tree: &Foreign| check(&tree.root, &map, &machine()).unwrap_err();
+
+    // The DWC3 of the first type C port one block off.
+    let error = refused(&with_node(usb_drd(0, map::DWC3[0] + 0x10_0000)));
+    assert!(
+        error.contains("/arm-io/usb-drd0 reg 0 is not at 0x382280000"),
+        "{error}"
+    );
+    assert!(!error.contains("usb-drd1"), "{error}");
+
+    // The PCIe host's ECAM elsewhere.
+    let error = refused(&with_node(apcie(map::APCIE_CONFIG + 0x100_0000)));
+    assert!(
+        error.contains("/arm-io/apcie reg 0 is not at 0x690000000"),
+        "{error}"
+    );
+
+    // The SMC's SRAM elsewhere, and its mailbox without its last
+    // interrupt.
+    let error = refused(&with_node(device_regs(
+        "smc",
+        &[map::SMC, map::SMC_SRAM + 0x4000],
+        &[400, 401, 402],
+    )));
+    assert!(
+        error.contains("/arm-io/smc reg 1 is not at 0x23fe00000"),
+        "{error}"
+    );
+    assert!(error.contains("/arm-io/smc has no interrupt 403"), "{error}");
+
+    // The order of the mailbox's interrupts is not checked.
+    let reordered = with_node(device_regs(
+        "smc",
+        &[map::SMC, map::SMC_SRAM],
+        &[403, 402, 401, 400],
+    ));
+    assert!(check(&reordered.root, &map, &machine()).is_ok());
+}
+
+#[test]
+fn the_map_has_every_modelled_device_at_a_fixed_address() {
+    let paths = |desc: &MachineDescription| -> Vec<String> {
+        crate::apple::model_map(desc)
+            .into_iter()
+            .map(|expect| expect.path)
+            .collect()
+    };
+    let plain = paths(&description(false));
+    for path in [
+        "/arm-io/uart0",
+        "/arm-io/aic",
+        "/arm-io/pmgr",
+        "/arm-io/wdt",
+        "/arm-io/apcie",
+        "/arm-io/smc",
+        "/arm-io/dart-dcp",
+        "/arm-io/dart-disp0",
+        "/arm-io/i2c4",
+        "/arm-io/atc-phy0",
+        "/arm-io/atc-phy1",
+        "/arm-io/dart-usb0",
+        "/arm-io/dart-usb1",
+        "/arm-io/usb-drd0",
+        "/arm-io/usb-drd1",
+    ] {
+        assert!(plain.iter().any(|p| p == path), "{path} in {plain:?}");
+    }
+    assert!(!plain.iter().any(|p| p == "/arm-io/ans" || p == "/arm-io/sgx"));
+    // The ANS2 with its mailbox and NVMe interrupts, with an NVMe disk.
+    let map = crate::apple::model_map(&description(true));
+    let ans = map.iter().find(|e| e.path == "/arm-io/ans").unwrap();
+    assert_eq!(ans.among, [583, 584, 585, 586, 590]);
+}

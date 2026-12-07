@@ -539,11 +539,14 @@ pub fn fill(tree: &Foreign, inputs: &Inputs) -> Result<Filled, String> {
 /// A node of the machine's map, as V4 checks the user's tree against it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expect {
-    pub path: &'static str,
+    pub path: String,
     /// The physical address of each `reg` entry by its index.
     pub regs: Vec<(usize, u64)>,
     /// The AIC interrupt at each index of `interrupts`.
     pub interrupts: Vec<(usize, u32)>,
+    /// AIC interrupts that `interrupts` holds at some index: those of a
+    /// node whose order of interrupts no open text fixes.
+    pub among: Vec<u32>,
 }
 
 /// The `#address-cells` and `#size-cells` of a node: 2 and 2 where it
@@ -658,7 +661,7 @@ pub fn check(
     root: &Node,
     map: &[Expect],
     identity: &Identity,
-) -> Result<Vec<&'static str>, String> {
+) -> Result<Vec<String>, String> {
     let mut differences = Vec::new();
     if let Some(value) = root.property("target-type")
         && value.split(|b| *b == 0).next() != Some(identity.target_type.as_bytes())
@@ -674,12 +677,12 @@ pub fn check(
     }
     let mut missing = Vec::new();
     for expect in map {
-        let Some(node) = root.at(expect.path) else {
-            missing.push(expect.path);
+        let Some(node) = root.at(&expect.path) else {
+            missing.push(expect.path.clone());
             continue;
         };
         if !expect.regs.is_empty() {
-            match reg(root, expect.path) {
+            match reg(root, &expect.path) {
                 Ok(found) => {
                     for (index, address) in &expect.regs {
                         if found.get(*index).map(|(at, _)| at) != Some(address) {
@@ -697,6 +700,11 @@ pub fn check(
         for (index, irq) in &expect.interrupts {
             if interrupts.get(*index) != Some(irq) {
                 differences.push(format!("{} interrupt {index} is not {irq}", expect.path));
+            }
+        }
+        for irq in &expect.among {
+            if !interrupts.contains(irq) {
+                differences.push(format!("{} has no interrupt {irq}", expect.path));
             }
         }
     }
@@ -799,6 +807,58 @@ pub mod testing {
         }
     }
 
+    /// A node of `/arm-io` with a `reg` entry of 16 KiB at each address of
+    /// `addresses`, in order, and `interrupts`.
+    pub fn device_regs(name: &str, addresses: &[u64], interrupts: &[u32]) -> Node {
+        let reg: Vec<u64> = addresses
+            .iter()
+            .flat_map(|address| [io(*address), 0x4000])
+            .collect();
+        let node = Node::new(name).cells("reg", &cells(&reg));
+        if interrupts.is_empty() {
+            node
+        } else {
+            node.cells("interrupts", interrupts)
+        }
+    }
+
+    /// The made-up `apcie` with its ECAM at `config`: the six shared entries
+    /// and four of each port, as our own tree has them.
+    pub fn apcie(config: u64) -> Node {
+        let mut addresses = vec![
+            config,
+            map::APCIE_RC,
+            map::APCIE_PHY,
+            map::APCIE_PHY_IP,
+            map::APCIE_AXI,
+            0x2_3d2b_c000,
+        ];
+        for port in 0..3 {
+            addresses.extend([
+                map::APCIE_PORT[port],
+                map::APCIE_LTSSM[port],
+                map::APCIE_PORT_PHY[port],
+                map::APCIE_PHY_IP,
+            ]);
+        }
+        device_regs("apcie", &addresses, &[]).u32("#ports", 3)
+    }
+
+    /// The made-up `usb-drd<port>` with its DWC3 at `dwc3`, and the four
+    /// entries of our own tree.
+    pub fn usb_drd(port: usize, dwc3: u64) -> Node {
+        device_regs(
+            &format!("usb-drd{port}"),
+            &[
+                dwc3,
+                map::DWC3[port] + map::DWC3_APPLE,
+                map::DWC3_DART[port],
+                map::PIPEHANDLER[port],
+            ],
+            &[],
+        )
+    }
+
     /// The tree.
     pub fn made_up_tree() -> Foreign {
         let placeholder = |size: usize| vec![PLACEHOLDER; size];
@@ -825,7 +885,16 @@ pub mod testing {
                 &[(map::I2C_IRQ + index) as u32],
             ));
         }
+        for port in 0..2 {
+            arm_io = arm_io
+                .with(device(&format!("atc-phy{port}"), map::USB2PHY[port], &[]))
+                .with(device(&format!("dart-usb{port}"), map::DWC3_DART[port], &[]))
+                .with(usb_drd(port, map::DWC3[port]));
+        }
+        let smc_irqs: Vec<u32> = (0..4).map(|n| (map::SMC_IRQ + n) as u32).collect();
         let arm_io = arm_io
+            .with(apcie(map::APCIE_CONFIG))
+            .with(device_regs("smc", &[map::SMC, map::SMC_SRAM], &smc_irqs))
             .with(device("made-up0", ABSENT, &[]).bytes("calibration-blob", &placeholder(12)));
         let memory_map = Node::new("memory-map")
             .bytes("DeviceTree", &placeholder(16))

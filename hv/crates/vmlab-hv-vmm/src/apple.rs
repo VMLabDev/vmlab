@@ -2053,54 +2053,116 @@ fn random_bytes(bytes: &mut [u8]) {
 }
 
 /// The machine's map that V4 checks the user's tree against (phase
-/// macos-m1, card MC4): the nodes of the devices that this machine has, by
-/// the names m1n1 reads and the addresses and interrupts of `asahi:W4`
-/// (the Linux tree of the T8103), the same that our own tree gives m1n1.
-/// Only the entries that come from W4 or that m1n1 reads at an index are
-/// checked: the others of our own tree are vmlab-hv's own order (V3 source
-/// 4), which a real tree need not share.
+/// macos-m1, card MC4): every node of a device at a fixed address that this
+/// machine models, by the name m1n1 reads, with the addresses and
+/// interrupts of `asahi:W4` (the Linux tree of the T8103), the same that our
+/// own tree gives m1n1. A `reg` entry is checked at each index that m1n1
+/// reads it at (T2: `src/nvme.c`, `sart.c`, `usb.c`, `pcie.c`, `smc.c`,
+/// `dart.c`); an interrupt at its index where the node has one, and else as
+/// one that the node's `interrupts` holds, where no open text fixes their
+/// order (the mailboxes of the SMC, the ANS2 and the GPU, and the NVMe
+/// block's). What is not checked, and why:
+///
+/// - the other entries of our own tree, vmlab-hv's own order (V3 source 4),
+///   which a real tree need not share; among them `apcie`'s PHY, PHY IP,
+///   AXI and fuse blocks, whose addresses only m1n1 gives, and its port
+///   entries, whose stride m1n1 computes from the length of the tree's
+///   `reg` and `#ports`;
+/// - the interrupts of the USB, PCIe and DART nodes: their order in the ADT
+///   is in no open text, and the Linux tree gives each controller one;
+/// - the SPMI controller and the clock and pin blocks: m1n1 reads no node of
+///   them, and W4 gives addresses inside blocks whose ADT base no open text
+///   fixes;
+/// - the CPU implementation registers: vmlab-hv's own addresses (MC7, H4);
+/// - the virtio-mmio transports and the test devices: vmlab-hv's own, in no
+///   real tree.
 pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
     use macos_tree::Expect;
-    let node = |path: &'static str, regs: &[(usize, u64)], interrupts: &[(usize, usize)]| Expect {
+    let node = |path: String, regs: &[(usize, u64)], interrupts: &[(usize, usize)]| Expect {
         path,
         regs: regs.to_vec(),
         interrupts: interrupts
             .iter()
             .map(|(index, irq)| (*index, *irq as u32))
             .collect(),
+        among: Vec::new(),
     };
-    const I2C: [&str; map::I2C_COUNT] = [
-        "/arm-io/i2c0",
-        "/arm-io/i2c1",
-        "/arm-io/i2c2",
-        "/arm-io/i2c3",
-        "/arm-io/i2c4",
-    ];
+    let among = |first: usize, count: usize| (first..first + count).map(|irq| irq as u32);
     let mut expects = vec![
-        node("/arm-io/uart0", &[(0, map::UART0)], &[(0, map::UART0_IRQ)]),
-        node("/arm-io/aic", &[(0, map::AIC)], &[]),
-        node("/arm-io/pmgr", &[(0, map::PMGR)], &[]),
-        node("/arm-io/wdt", &[(0, map::WDT)], &[(0, map::WDT_IRQ)]),
-        node("/arm-io/dart-dcp", &[(0, map::DCP_DART)], &[]),
-        node("/arm-io/dart-disp0", &[(0, map::DISP0_DART)], &[]),
-    ];
-    expects.extend(I2C.iter().enumerate().map(|(index, path)| {
         node(
-            path,
+            "/arm-io/uart0".into(),
+            &[(0, map::UART0)],
+            &[(0, map::UART0_IRQ)],
+        ),
+        node("/arm-io/aic".into(), &[(0, map::AIC)], &[]),
+        node("/arm-io/pmgr".into(), &[(0, map::PMGR)], &[]),
+        node("/arm-io/wdt".into(), &[(0, map::WDT)], &[(0, map::WDT_IRQ)]),
+        node("/arm-io/dart-dcp".into(), &[(0, map::DCP_DART)], &[]),
+        node("/arm-io/dart-disp0".into(), &[(0, map::DISP0_DART)], &[]),
+        // The PCIe host's ECAM and core block (`pcie.c`: `config_idx` 0 and
+        // `rc_idx` 1 of the T8103).
+        node(
+            "/arm-io/apcie".into(),
+            &[(0, map::APCIE_CONFIG), (1, map::APCIE_RC)],
+            &[],
+        ),
+    ];
+    // The SMC's ASC, its SRAM at the second `reg`, and its mailbox's four
+    // interrupts.
+    let mut smc = node(
+        "/arm-io/smc".into(),
+        &[(0, map::SMC), (1, map::SMC_SRAM)],
+        &[],
+    );
+    smc.among.extend(among(map::SMC_IRQ, 4));
+    expects.push(smc);
+    expects.extend((0..map::I2C_COUNT).map(|index| {
+        node(
+            format!("/arm-io/i2c{index}"),
             &[(0, map::I2C + index as u64 * map::I2C_STRIDE)],
             &[(0, map::I2C_IRQ + index)],
         )
     }));
+    // Each type C port: the PHY's first `reg`, the DART's first, and the
+    // DWC3's first and fourth (`usb.c`).
+    for port in 0..map::USB2PHY.len() {
+        expects.push(node(
+            format!("/arm-io/atc-phy{port}"),
+            &[(0, map::USB2PHY[port])],
+            &[],
+        ));
+        expects.push(node(
+            format!("/arm-io/dart-usb{port}"),
+            &[(0, map::DWC3_DART[port])],
+            &[],
+        ));
+        expects.push(node(
+            format!("/arm-io/usb-drd{port}"),
+            &[(0, map::DWC3[port]), (3, map::PIPEHANDLER[port])],
+            &[],
+        ));
+    }
     if desc.disks.iter().any(|disk| disk.bus == DiskBus::AppleNvme) {
         // m1n1 reads the ASC at the first `reg` of `ans` and the NVMe
         // block at its fourth (`src/nvme.c`), and the SART at the first of
         // `sart-ans` (`src/sart.c`).
-        expects.push(node(
-            "/arm-io/ans",
+        let mut ans = node(
+            "/arm-io/ans".into(),
             &[(0, map::ANS_ASC), (3, map::ANS_NVME)],
             &[],
-        ));
-        expects.push(node("/arm-io/sart-ans", &[(0, map::SART)], &[]));
+        );
+        ans.among.extend(among(map::ANS_MBOX_IRQ, 4));
+        ans.among.push(map::ANS_IRQ as u32);
+        expects.push(ans);
+        expects.push(node("/arm-io/sart-ans".into(), &[(0, map::SART)], &[]));
+    }
+    if has_agx(desc) {
+        // The GPU of card GZ2: its `sgx`, and its coprocessor's ASC with the
+        // four interrupts of its mailbox.
+        expects.push(node("/arm-io/sgx".into(), &[(0, map::SGX)], &[]));
+        let mut asc = node("/arm-io/gfx-asc".into(), &[(0, map::GPU_ASC)], &[]);
+        asc.among.extend(among(map::GPU_MBOX_IRQ, 4));
+        expects.push(asc);
     }
     expects
 }
