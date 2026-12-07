@@ -3556,7 +3556,8 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
 /// The proof of row Z23: the kernel of stage G3, the Asahi fork of Linux
 /// (W5 at `asahi-7.3.4-2`) with the driver of the display coprocessor,
 /// 16K pages and the fork's J274 tree with the DCP's node, its mailbox
-/// and its DART disabled (`just asahi-z23` builds it and sets
+/// and its DART disabled, and the GPU's reserved memory with them
+/// (`just asahi-z23` builds it and sets
 /// `VMLAB_HV_TEST_APPLE_Z23_LINUX`), under `apple-m1` at 8 vCPUs. m1n1
 /// reads the ADT's firmware version as macOS 13.5 (U5) and hands it to
 /// Linux in `/chosen`, the kernel is the fork's and runs at EL2 to the
@@ -3568,8 +3569,7 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
     vmlab_ci_no_host_assets,
     ignore = "requires m1n1 and the fork kernel of Z23 built from their pinned sources (just asahi-z23)"
 )]
-fn the_asahi_fork_kernel_reaches_the_shell_at_el2_with_the_dcp_disabled_under_the_13_5_identity()
-{
+fn the_asahi_fork_kernel_reaches_the_shell_at_el2_with_the_dcp_disabled_under_the_13_5_identity() {
     let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z23_LINUX") else {
         eprintln!(
             "skipping the fork kernel of apple Z23: set VMLAB_HV_TEST_APPLE_Z23_LINUX (just asahi-z23)"
@@ -3641,10 +3641,7 @@ fn the_asahi_fork_kernel_reaches_the_shell_at_el2_with_the_dcp_disabled_under_th
     for name in ["apple-dcp", "apple-dart", "apple-mailbox"] {
         assert!(driver.lines().any(|got| got == name), "{name}\n{driver}");
     }
-    assert!(
-        !driver.contains("231c00000.dcp"),
-        "the DCP is bound\n{driver}"
-    );
+    assert!(!driver.contains("231c00000.dcp"), "the DCP is bound\n{driver}");
     let nproc = shell(&mut machine, &mut serial, &mut n, "nproc");
     assert_eq!(nproc.trim(), "8");
     let failed: Vec<String> = machine

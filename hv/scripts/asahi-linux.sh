@@ -110,7 +110,8 @@
 # at EL2 with DRM_APPLE, APPLE_RTKIT, APPLE_MAILBOX and APPLE_DART, and the
 # initramfs of g1. The tree is the fork's J274 tree without its aliases
 # `gpu` and `dcp`, and with the DCP's node, its mailbox and its DART
-# disabled: the machine has none of them yet (cards Z24 and later), and
+# disabled, and the GPU's reserved memory: the machine has none of them yet
+# (cards Z24 and later, and the GPU's), and
 # without the alias `dcp` m1n1 v1.9.9 looks for no display memory in the
 # ADT (DESIGN.md I10; card Z23, its U10).
 #
@@ -332,13 +333,20 @@ fdtput -d "$dir/t8103-j274.dtb" /aliases gpu
 # for the cards that build the DCP (Z24 to Z30). Without the alias `dcp`
 # m1n1 v1.9.9 reads no carveouts and no `/vram` from the ADT
 # (`dt_set_display`), and with the node, its mailbox and its DART disabled
-# no driver probes a device that the machine does not have yet.
+# no driver probes a device that the machine does not have yet. The fork's
+# tree also carries the GPU's three `/reserved-memory` nodes `uat-*` with
+# placeholder addresses (0x10, 0x20, 0x30, size 0), which m1n1 fills in
+# through the alias `gpu`. Without that alias m1n1 v1.9.9 finds them below
+# RAM and not page-aligned and stops preparing the tree ("Failed to
+# prepare FDT!", `dt_set_memory`; card Z23, its U10), so they are disabled
+# until the GPU's cards (GS1-GPU.md).
 if [ "$stage" = z23 ]; then
 	dtb=$dir/t8103-j274.dtb
 	fdtput -d "$dtb" /aliases dcp
-	for node in dcp@231c00000 mbox@231c08000 iommu@23130c000; do
-		fdtget "$dtb" "/soc/$node" compatible >/dev/null || { echo "asahi-linux: the tree has no /soc/$node" >&2; exit 1; }
-		fdtput -t s "$dtb" "/soc/$node" status disabled
+	for node in /soc/dcp@231c00000 /soc/mbox@231c08000 /soc/iommu@23130c000 \
+		/reserved-memory/uat-handoff@10 /reserved-memory/uat-pagetables@20 /reserved-memory/uat-ttbs@30; do
+		fdtget "$dtb" "$node" reg >/dev/null || { echo "asahi-linux: the tree has no $node" >&2; exit 1; }
+		fdtput -t s "$dtb" "$node" status disabled
 	done
 fi
 
