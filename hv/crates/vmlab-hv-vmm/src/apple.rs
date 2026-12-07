@@ -161,7 +161,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use vmlab_hv_devices::apple::agx::vulkan::{Node, VulkanRenderer};
+use vmlab_hv_devices::apple::agx::vulkan::{Node as RenderNode, VulkanRenderer};
 use vmlab_hv_devices::apple::agx::{self, Firmware, Sgx};
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::ans::{self, Ans, AnsAsc, AnsNvme};
@@ -3053,7 +3053,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             .as_ref()
             .and_then(|display| display.render_node.clone())
             .ok_or_else(|| invalid("the agx GPU has no render_node"))?;
-        let renderer = VulkanRenderer::new(ram.device_mem.clone(), Node::Render(node));
+        let renderer = VulkanRenderer::new(ram.device_mem.clone(), RenderNode::Render(node));
         let firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions)
             .with_renderer(Box::new(renderer));
         let mut gpu = Asc::agx(id, firmware, Firmware::dma(ram.device_mem.clone(), regions));
