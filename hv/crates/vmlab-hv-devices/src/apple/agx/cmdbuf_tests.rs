@@ -409,16 +409,14 @@ fn a_viewport_reads_back() {
 /// The tessellation scale is an IEEE half.
 #[test]
 fn a_half_reads_back() {
-    let s = by_name("VDM State Tessellation Scale")
-        .unpack(&word(0x3c00))
-        .unwrap();
+    let bytes = word(0x3c00);
+    let s = by_name("VDM State Tessellation Scale").unpack(&bytes).unwrap();
     assert_eq!(s.float("Scale"), 1.0);
     assert_eq!(cmdbuf::half(0xc000), -2.0);
     assert_eq!(cmdbuf::half(0x0001), 2f32.powi(-24));
     // The sampler's levels of detail are in 1/64.
-    let s = by_name("Sampler")
-        .unpack(&(64u64 << 10).to_le_bytes())
-        .unwrap();
+    let bytes = (64u64 << 10).to_le_bytes();
+    let s = by_name("Sampler").unpack(&bytes).unwrap();
     assert_eq!(s.float("Maximum LOD"), 1.0);
 }
 
