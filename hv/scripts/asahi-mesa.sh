@@ -3,7 +3,9 @@
 # Mesa at the pin of GW2 (mesa-26.3.1, commit fec8830e) built for aarch64
 # with its Gallium driver `asahi`, EGL and GLES 2, and the GL program of the
 # card (asahi-mesa/gz3-gl.c, ours) linked against it, as a tree of files for
-# the initramfs of the stage gz3 of asahi-linux.sh (P7).
+# the initramfs of the stage gz3 of asahi-linux.sh (P7). Card GZ4 adds its
+# fault program (asahi-mesa/gz4-fault.c, ours), built against the UAPI
+# header of Mesa's tree.
 #
 #   hv/scripts/asahi-mesa.sh <work-dir>
 #
@@ -31,6 +33,7 @@ work=$(cd "$work" && pwd)
 [ -n "$work" ] && [ -d "$work" ] && [ "$work" != "/" ] || exit 1
 [ -n "$here" ] && [ -d "$here" ] || exit 1
 cp "$here/asahi-mesa/gz3-gl.c" "$work/gz3-gl.c"
+cp "$here/asahi-mesa/gz4-fault.c" "$work/gz4-fault.c"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -104,11 +107,13 @@ rm -rf /w/root/usr/lib/pkgconfig
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz3-gl /w/gz3-gl.c \
 	-I/w/install/usr/include -L/w/install/usr/lib -lEGL -lGLESv2 \
 	-Wl,-rpath-link,/w/install/usr/lib
+aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz4-fault /w/gz4-fault.c \
+	-I/w/mesa/include
 # glibc and every library that the program and Mesa need, by their
 # DT_NEEDED entries, from the arm64 libraries of the distribution.
 python3 - <<"PY"
 import os, shutil, subprocess
-roots = ["/w/root/bin/gz3-gl"]
+roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault"]
 for d, _, files in os.walk("/w/root/usr/lib"):
     roots += [os.path.join(d, f) for f in files if ".so" in f and not os.path.islink(os.path.join(d, f))]
 search = ["/w/root/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/lib"]
