@@ -19,12 +19,14 @@
 //! Card GZ2 brings the GPU's `sgx` block and its firmware behind an ASC
 //! (GS1-GPU.md, GP-a steps 1 to 3).
 //! Card Z25 brings IOMFB, the DCP's framebuffer service, up to its modes.
+//! Card Z28 brings AFK, the DCP's system and DP-AV services, and the EDID.
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
 //! device tree `t8103.dtsi` for the addresses and interrupt numbers. Nothing
 //! of them is copied. Each file names what it follows.
 
+pub mod afk;
 pub mod agx;
 pub mod aic;
 pub mod ans;
