@@ -33,9 +33,16 @@ eight, XL is a phase of its own.
 - **D1.** The guest software is m1n1, U-Boot and Linux. No Apple file takes
   part in the boot, and none is in the repo or in CI: no boot ROM, no iBoot,
   no Apple device tree, no coprocessor firmware, no SEP firmware.
+  For the macOS path of `../phase-macos-m1/DESIGN.md` (C1, MD3) Apple files
+  of the user take part in the boot, at run time, from the paths of
+  `hv/apple-assets/`. None is in the repo or in CI (C2). The path of m1n1
+  and Linux stays as this row says.
 - **D2.** No macOS boot path (O32). Nothing here designs one or prepares one.
   Where a question can only be answered with an Apple binary, this document
   says so and stops (section "Where the open sources end").
+  Replaced by C1 (thread 2, post 302): `../phase-macos-m1/DESIGN.md`
+  designs a macOS boot path. `X3` and `X6` hold for the path of m1n1 and
+  Linux.
 - **D3.** The source of m1n1 and of the Linux drivers for Apple hardware may
   be read for facts (Q1 of the card, answered yes). Nothing of them is copied
   into the repo. `3d:X1` to `3d:X3` stay for the CPU core.
@@ -114,6 +121,9 @@ a part compare the model with our reading of a document, not with a chip.
 Not a source: any Apple binary, any Apple device tree, XNU source, and QEMU
 source under `target/arm`, `fpu`, `tcg` and `accel/tcg` (`3d:X1`). No card
 reads a dump of an Apple device tree to get a value (V3).
+For phase macos-m1 the XNU source may be read for facts (MD2), and the
+user's device tree is data at run time (its V1). `V3` holds for the tree
+that this design builds.
 
 Each device file names in its header the sources that its author read. A fact
 that a later card needs goes into factory memory, not into git.

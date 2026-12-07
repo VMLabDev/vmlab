@@ -47,6 +47,10 @@ LLVM AArch64 TableGen tables (Apache-2.0 WITH LLVM-exception). The generated
 files and the helpers ported by hand from LLVM carry the LLVM notice and have
 an entry in `THIRD_PARTY_NOTICES`.
 
+For phase macos-m1 the sources and the rules for Apple files are in
+`hv/docs/plans/phase-macos-m1/DESIGN.md`: no disassembly of an Apple
+binary, no patch for one, no Apple file in the repo or in CI.
+
 The aarch64 CPU core (`vmlab-hv-tcg-aarch64`) has a stricter rule than the
 device rule above. X1: do not read, copy or translate QEMU source under
 `target/arm`, `fpu`, `tcg` and `accel/tcg`. X2: do not use sail-arm, Arm's
