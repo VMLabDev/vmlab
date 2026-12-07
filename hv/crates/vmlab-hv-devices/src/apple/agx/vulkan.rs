@@ -315,6 +315,8 @@ pub struct Gpu {
     frag: vk::ShaderModule,
     layout: vk::PipelineLayout,
     pipelines: HashMap<Vec<vk::Format>, vk::Pipeline>,
+    /// The RAM the import maps: kept until the device is gone.
+    _memory: GuestMemory,
 }
 
 // SAFETY: the handles are used from one thread at a time, under the
@@ -457,6 +459,7 @@ impl Gpu {
                 frag: vk::ShaderModule::null(),
                 layout: vk::PipelineLayout::null(),
                 pipelines: HashMap::new(),
+                _memory: memory.clone(),
             };
             // From here Drop destroys what was made, the instance included.
             let made = (|| -> VkResult<()> {
@@ -536,13 +539,14 @@ impl Gpu {
             }
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
-            let mut features = vk::PhysicalDeviceFeatures2::default()
-                .push_next(&mut f12)
-                .push_next(&mut f13);
-            instance.get_physical_device_features2(physical, &mut features);
-            if f13.dynamic_rendering == 0
-                || f12.buffer_device_address == 0
-                || features.features.shader_int64 == 0
+            let int64 = {
+                let mut features = vk::PhysicalDeviceFeatures2::default()
+                    .push_next(&mut f12)
+                    .push_next(&mut f13);
+                instance.get_physical_device_features2(physical, &mut features);
+                features.features.shader_int64
+            };
+            if f13.dynamic_rendering == 0 || f12.buffer_device_address == 0 || int64 == 0
             {
                 return Err(format!(
                     "{name} lacks dynamicRendering (GH1), bufferDeviceAddress or shaderInt64 (GH2, GD4)"
@@ -706,13 +710,16 @@ impl Gpu {
             let size = region.len();
             let mut how = Imported::Copy;
             if mode == ImportMode::Auto && dmabuf {
-                match self.import_udmabuf(region, window) {
+                // SAFETY: the region is of guest RAM, which outlives the
+                // renderer.
+                match unsafe { self.import_udmabuf(region, window) } {
                     Ok(()) => how = Imported::Udmabuf,
                     Err(why) => log::info!("apple/agx: RAM at {guest:#x} by udmabuf: {why}"),
                 }
             }
             if how == Imported::Copy && mode != ImportMode::Copy && host_pointer {
-                match self.import_host(region, host_align, window) {
+                // SAFETY: as above.
+                match unsafe { self.import_host(region, host_align, window) } {
                     Ok(()) => how = Imported::HostPointer,
                     Err(why) => log::info!("apple/agx: RAM at {guest:#x} by host pointer: {why}"),
                 }
@@ -835,8 +842,14 @@ impl Gpu {
             let kind = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
             let api = ash::ext::external_memory_host::Device::new(&self.instance, &self.device);
             let mut props = vk::MemoryHostPointerPropertiesEXT::default();
-            api.get_memory_host_pointer_properties(kind, pointer as *const c_void, &mut props)
-                .map_err(vkerr("vkGetMemoryHostPointerPropertiesEXT"))?;
+            (api.fp().get_memory_host_pointer_properties_ext)(
+                self.device.handle(),
+                kind,
+                pointer as *const c_void,
+                &mut props,
+            )
+            .result()
+            .map_err(vkerr("vkGetMemoryHostPointerPropertiesEXT"))?;
             let index = self.import_type(props.memory_type_bits, kind, window)?;
             let mut import = vk::ImportMemoryHostPointerInfoEXT::default()
                 .handle_type(kind)
