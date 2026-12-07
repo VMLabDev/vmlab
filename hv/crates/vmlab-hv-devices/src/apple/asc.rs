@@ -274,6 +274,12 @@ impl Asc {
                 .send_app(agx::EP_FIRMWARE, agx::MSG_RX_DOORBELL << agx::MSG_SHIFT);
         }
         while let Some(message) = self.mailbox.iop_receive() {
+            log::trace!(
+                "{}: from the AP on endpoint {:#x}: {:#x}",
+                self.id,
+                message.msg1 as u8,
+                message.msg0
+            );
             if let Some((ep, msg)) = self.rtkit.receive(message.msg1 as u8, message.msg0) {
                 match &mut self.function {
                     // The test endpoint has no function: it echoes.
@@ -295,6 +301,7 @@ impl Asc {
             let Some((ep, msg0)) = self.rtkit.take() else {
                 break;
             };
+            log::trace!("{}: to the AP on endpoint {ep:#x}: {msg0:#x}", self.id);
             self.mailbox.iop_send(Message {
                 msg0,
                 msg1: u32::from(ep),
