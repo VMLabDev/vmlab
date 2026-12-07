@@ -444,6 +444,12 @@ fn memfd_memory() -> GuestMemory {
 /// end-of-tile program's USC words, two PBEs, the word, and render targets
 /// whose every byte is 0xee.
 fn render_scene(memory: GuestMemory) -> Scene {
+    render_scene_of(memory, &[PBE0, PBE1])
+}
+
+/// The same with the end-of-tile program storing the render targets of
+/// `pbes` only.
+fn render_scene_of(memory: GuestMemory, pbes: &[u64]) -> Scene {
     let scene = Scene::with_memory(memory);
     let index = |va: u64| (va >> 14) & 0x7ff;
     for n in 0..MORE {
@@ -471,7 +477,7 @@ fn render_scene(memory: GuestMemory) -> Scene {
     scene.kwrite64(params + layout::fragment::USC_EXEC_BASE, fuzzing::UVA);
     // Mesa's `eot.usc = pipeline_store.usc | 4`.
     scene.kwrite32(params + 0x348 + layout::fragment::EOT_USC, EOT_USC | 4);
-    write(USC_PAGE + 0x40, &eot_words(&[PBE0, PBE1]));
+    write(USC_PAGE + 0x40, &eot_words(pbes));
     write(
         PBE0,
         &target::encode_pbe(
@@ -579,6 +585,10 @@ fn expected(x: u32, y: u32, bgra: bool) -> [u8; 4] {
 }
 
 fn check_targets(scene: &Scene, pixel: impl Fn(u32, u32, bool) -> [u8; 4]) {
+    check_targets_of(scene, &[0, 1], pixel)
+}
+
+fn check_targets_of(scene: &Scene, which: &[usize], pixel: impl Fn(u32, u32, bool) -> [u8; 4]) {
     let linear = Target {
         index: 0,
         format: Format::Rgba8Unorm,
@@ -593,7 +603,8 @@ fn check_targets(scene: &Scene, pixel: impl Fn(u32, u32, bool) -> [u8; 4]) {
         layout: Layout::GpuTiled,
         ..linear
     };
-    for (image, bgra) in [(linear, false), (tiled, true)] {
+    let all = [(linear, false), (tiled, true)];
+    for (image, bgra) in which.iter().map(|n| all[*n]) {
         let bytes = read(scene, image.address, image.span());
         let mut pixels = std::collections::BTreeSet::new();
         for y in 0..HEIGHT {
@@ -727,4 +738,21 @@ fn a_twiddled_render_target_is_refused_and_nothing_is_written() {
         "{notes:?}"
     );
     check_targets(&scene, |_, _, _| [0xee; 4]);
+}
+
+/// Each render target alone, with the test shader: the linear one as
+/// render target 0, and the tiled one as render target 0 too.
+#[test]
+fn each_layout_alone_arrives_in_guest_ram() {
+    for (pbes, which) in [(&[PBE0][..], 0usize), (&[PBE1][..], 1)] {
+        let scene = render_scene_of(memfd_memory(), pbes);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node())
+            .with_program(Program::Test { word: WORD });
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{notes:?}");
+        check_targets_of(&scene, &[which], expected);
+    }
 }
