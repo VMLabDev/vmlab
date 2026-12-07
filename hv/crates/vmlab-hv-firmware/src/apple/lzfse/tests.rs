@@ -88,9 +88,12 @@ fn magics(stream: &[u8]) -> Vec<[u8; 4]> {
     }
 }
 
+/// A fixture, the input it was made from, and the magics of its blocks.
+type Case = (&'static [u8], Vec<u8>, &'static [&'static [u8; 4]]);
+
 #[test]
 fn the_streams_of_the_reference_encoder_decode_to_their_inputs() {
-    let cases: [(&[u8], Vec<u8>, &[&[u8; 4]]); 4] = [
+    let cases: [Case; 4] = [
         (LZVN_FIXTURE, text(1, 3000), &[b"bvxn", b"bvx$"]),
         (FSE_FIXTURE, text(2, 120_000), &[b"bvx2", b"bvx2", b"bvx$"]),
         (RAW_FIXTURE, noise(3, 3000), &[b"bvx-", b"bvx$"]),
