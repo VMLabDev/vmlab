@@ -24,6 +24,17 @@
 //! log at `info`, with its name and its direction: the registers that a
 //! guest touches, read off a boot (U2).
 //!
+//! **The stop mode (phase macos-m1, P2, card MC4).** With a stop given
+//! ([`Cores::set_stop`]) the machine stops at the first access to a vendor
+//! encoding (`S3_<op1>_C11_*` and `S3_<op1>_C15_*`) that the core has no
+//! row for, and at the first read of a row that nothing has written whose
+//! reset value is marked D: vmlab-hv's own and not the page's
+//! ([`RESET_D`], and every row of the CPU of the bring-up, whose rows start
+//! at 0). The line names the encoding, the PC, the level with the guarded
+//! flag, the direction and the value, and the stop ends the machine with
+//! it as its error. The access itself is then undefined, as without the
+//! mode.
+//!
 //! Sources: W1, the Asahi pages "System Registers" (the fast IPI
 //! registers, their fields and the four kinds of a request; `SIQ_CFG`;
 //! `CYC_OVRD`) and "Apple Interrupt Controller (AIC)" (the timers bypass
@@ -82,6 +93,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::IrqLine;
@@ -428,11 +440,39 @@ impl IrqLine for FiqSource {
 const KIND_RETRACT: u64 = 1;
 const KIND_DEFERRED: u64 = 2;
 
+/// The rows whose reset value is vmlab-hv's own under `apple-m1` (mark D),
+/// which the stop mode stops at when they are read before any write (P2):
+/// `ICH_VTR_EL2`, which reads 0 with no open text for the M1's value.
+pub const RESET_D: &[u16] = &[ICH_VTR];
+
+/// What the stop mode calls with its line (P2): it ends the machine.
+pub type Stop = Arc<dyn Fn(String) + Send + Sync>;
+
+/// Whether `encoding` is in the space of the implementation: op0 3 with
+/// CRn 11 or 15.
+pub fn vendor(encoding: u16) -> bool {
+    encoding >> 14 == 3 && matches!((encoding >> 7) & 0xf, 11 | 15)
+}
+
+/// `S3_<op1>_C<n>_C<m>_<op2>`, the name of an encoding.
+pub fn encoding_name(encoding: u16) -> String {
+    format!(
+        "S{}_{}_C{}_C{}_{}",
+        encoding >> 14,
+        (encoding >> 11) & 7,
+        (encoding >> 7) & 0xf,
+        (encoding >> 3) & 0xf,
+        encoding & 7
+    )
+}
+
 /// The Apple registers of one core: its rows by encoding, and their values.
 struct CoreRows {
     /// Encoding, access, name and reset value, sorted by the encoding.
     rows: Vec<(u16, Access, &'static str, u64)>,
     values: Vec<u64>,
+    /// Each row has been written since the core started (P2).
+    written: Vec<bool>,
     /// The slots of the PMU registers under `apple-m1` (card Z6).
     pmu: Option<pmu::Slots>,
     /// The instruction count of the core at which the counters hold their
@@ -467,6 +507,7 @@ impl CoreRows {
         };
         rows.sort_by_key(|row| row.0);
         let values = rows.iter().map(|row| row.3).collect();
+        let written = vec![false; rows.len()];
         let slot = |encoding: u16| rows.binary_search_by_key(&encoding, |row| row.0).ok();
         let pmu = match model {
             Model::Bringup => None,
@@ -478,6 +519,7 @@ impl CoreRows {
         Self {
             rows,
             values,
+            written,
             pmu,
             pmu_base: None,
             pmu_deadline: None,
@@ -488,6 +530,7 @@ impl CoreRows {
         for (value, row) in self.values.iter_mut().zip(&self.rows) {
             *value = row.3;
         }
+        self.written.fill(false);
         self.pmu_base = None;
         self.pmu_deadline = None;
     }
@@ -545,6 +588,9 @@ pub struct Cores {
     leave: Vec<Mutex<Option<Leave>>>,
     /// What raises an SError on each core (card Z22, N29).
     serror: Vec<Mutex<Option<Leave>>>,
+    /// The stop mode (P2): what ends the machine, and whether it has.
+    stop: Mutex<Option<Stop>>,
+    stopped: AtomicBool,
 }
 
 /// What ends the slice that a vCPU runs, or raises an SError on it.
@@ -606,7 +652,68 @@ impl Cores {
             touched: Mutex::new(BTreeSet::new()),
             leave: (0..cpus).map(|_| Mutex::new(None)).collect(),
             serror: (0..cpus).map(|_| Mutex::new(None)).collect(),
+            stop: Mutex::new(None),
+            stopped: AtomicBool::new(false),
         }
+    }
+
+    /// Turn the stop mode on (P2): `stop` ends the machine with the line of
+    /// the first access it stops at.
+    pub fn set_stop(&self, stop: Stop) {
+        *self.stop.lock() = Some(stop);
+    }
+
+    /// Whether core `id` has a row for `encoding`, behaviour or stored.
+    fn has_row(&self, id: usize, encoding: u16) -> bool {
+        matches!(
+            encoding,
+            IPI_RR_LOCAL | IPI_RR_GLOBAL | IPI_SR | IPI_CR | ICH_VTR
+        ) || self.rows[id]
+            .lock()
+            .rows
+            .binary_search_by_key(&encoding, |row| row.0)
+            .is_ok()
+    }
+
+    /// Whether the reset value of the row `encoding` is marked D (P2).
+    fn reset_d(&self, encoding: u16) -> bool {
+        self.model == Model::Bringup || RESET_D.contains(&encoding)
+    }
+
+    /// Stop the machine at an access of core `id`, in the stop mode (P2):
+    /// once, with a line that names it. `value` is what the access wrote,
+    /// or what it would read.
+    #[allow(clippy::too_many_arguments)]
+    fn stop_at(
+        &self,
+        id: usize,
+        state: &State,
+        name: &str,
+        encoding: u16,
+        write: bool,
+        value: Option<u64>,
+        why: &str,
+    ) {
+        let Some(stop) = self.stop.lock().clone() else {
+            return;
+        };
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let line = format!(
+            "apple: P2 stop: core {id} {} {name} ({}) at pc {:#x}, EL{}{}, {}: {why}",
+            if write { "writes" } else { "reads" },
+            encoding_name(encoding),
+            state.pc(),
+            state.context.el,
+            if state.gxf.guarded { " guarded" } else { "" },
+            match value {
+                Some(value) => format!("value {value:#x}"),
+                None => "no value".into(),
+            },
+        );
+        log::error!("{line}");
+        stop(line);
     }
 
     /// Give core `id` what raises an SError on it (card Z22).
@@ -826,6 +933,17 @@ impl Cores {
         encoding: u16,
         write: Option<u64>,
     ) -> Option<u64> {
+        if self.stop.lock().is_some() && vendor(encoding) && !self.has_row(id, encoding) {
+            self.stop_at(
+                id,
+                state,
+                &encoding_name(encoding),
+                encoding,
+                write.is_some(),
+                write,
+                "a vendor encoding with no row",
+            );
+        }
         if state.context.el == 0 {
             return None;
         }
@@ -845,6 +963,16 @@ impl Cores {
             }
             ICH_VTR if state.context.el == 2 && write.is_none() => {
                 self.touch(id, "ICH_VTR_EL2", encoding, false);
+                // A row that nothing writes: its read is always the first.
+                self.stop_at(
+                    id,
+                    state,
+                    "ICH_VTR_EL2",
+                    encoding,
+                    false,
+                    Some(0),
+                    "a read of a row that nothing wrote, whose reset value is marked D",
+                );
                 Some(0)
             }
             IPI_CR => {
@@ -867,6 +995,23 @@ impl Cores {
                     _ => {}
                 }
                 self.touch(id, name, encoding, write.is_some());
+                if write.is_some() {
+                    rows.written[at] = true;
+                } else if !rows.written[at] && self.reset_d(encoding) && self.stop.lock().is_some()
+                {
+                    let value = rows.values[at];
+                    drop(rows);
+                    self.stop_at(
+                        id,
+                        state,
+                        name,
+                        encoding,
+                        false,
+                        Some(value),
+                        "a read of a row that nothing wrote, whose reset value is marked D",
+                    );
+                    rows = self.rows[id].lock();
+                }
                 if rows.pmu.is_some() && pmu::REGISTERS.contains(&encoding) {
                     return Some(self.pmu_register(id, rows, state.retired, encoding, write));
                 }

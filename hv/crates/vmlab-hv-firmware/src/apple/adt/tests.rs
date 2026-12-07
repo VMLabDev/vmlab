@@ -77,3 +77,88 @@ fn the_reader_refuses_a_cut_tree_and_a_bad_size() {
     bad[at..at + 4].copy_from_slice(&0x0010_0004u32.to_le_bytes());
     assert!(decode(&bad).is_err());
 }
+
+/// A made-up tree in the form of a user's tree file (macos-m1 F1): two
+/// properties of `/chosen` and one of `/cpus/cpu0` with the template flag.
+fn foreign() -> Foreign {
+    Foreign {
+        root: Node::new("device-tree")
+            .string("target-type", "J274")
+            .with(
+                Node::new("chosen")
+                    .u64("dram-size", 0)
+                    .u32("chip-id", 0x8103)
+                    .bytes("random-seed", &[0; 16]),
+            )
+            .with(Node::new("cpus").with(Node::new("cpu0").string("state", "")))
+            .with(Node::new("vmlab")),
+        templates: vec![
+            ("/chosen".into(), "dram-size".into()),
+            ("/chosen".into(), "random-seed".into()),
+            ("/cpus/cpu0".into(), "state".into()),
+        ],
+    }
+}
+
+#[test]
+fn the_foreign_reader_keeps_the_template_flag_apart() {
+    let tree = foreign();
+    let bytes = encode_foreign(&tree).unwrap();
+    // The size of `dram-size` carries bit 31 in the file. The root is its
+    // counts, `name` (36 and 12 bytes) and `target-type` (36 and 8); `/chosen`
+    // is its counts and `name` (36 and 8), then `dram-size`'s name field.
+    let chosen = 8 + 36 + 12 + 36 + 8;
+    let size_at = chosen + 8 + 36 + 8 + 32;
+    assert_eq!(&bytes[size_at - 32..size_at - 23], b"dram-size");
+    assert_eq!(
+        u32::from_le_bytes(bytes[size_at..size_at + 4].try_into().unwrap()),
+        8 | TEMPLATE
+    );
+    let back = decode_foreign(&bytes).unwrap();
+    assert_eq!(back, tree);
+    assert!(back.is_template("/chosen", "random-seed"));
+    assert!(back.is_template("/cpus/cpu0", "state"));
+    assert!(!back.is_template("/chosen", "chip-id"));
+    assert!(!back.is_template("/", "target-type"));
+    // Our own reader drops the flag and reads the same nodes.
+    assert_eq!(decode(&bytes).unwrap(), tree.root);
+    // Our own writer writes no flag.
+    let plain = decode_foreign(&encode(&tree.root).unwrap()).unwrap();
+    assert!(plain.templates.is_empty());
+}
+
+#[test]
+fn the_foreign_reader_takes_zeros_after_the_tree_and_nothing_else() {
+    let mut bytes = encode_foreign(&foreign()).unwrap();
+    bytes.extend([0; 0x40]);
+    assert_eq!(decode_foreign(&bytes).unwrap(), foreign());
+    assert!(decode(&bytes).is_err());
+    bytes.push(1);
+    let error = decode_foreign(&bytes).unwrap_err();
+    assert!(error.contains("more than zeros"), "{error}");
+    let cut = encode_foreign(&foreign()).unwrap();
+    assert!(decode_foreign(&cut[..cut.len() - 4]).is_err());
+}
+
+#[test]
+fn a_node_is_found_and_changed_by_its_path() {
+    let mut tree = foreign().root;
+    let cpu = tree.at_mut("/cpus/cpu0").unwrap();
+    cpu.set("state", b"running\0".to_vec());
+    cpu.set("cpu-id", vec![0; 4]);
+    let cpu = tree.at("cpus/cpu0").unwrap();
+    assert_eq!(cpu.property("state"), Some(&b"running\0"[..]));
+    // A new property goes after the others; a known one stays in place.
+    assert_eq!(cpu.properties[1].0, "state");
+    assert_eq!(cpu.properties[2].0, "cpu-id");
+    assert!(tree.at_mut("/cpus/cpu1").is_none());
+}
+
+#[test]
+fn a_tree_cut_inside_the_padding_of_its_last_property_is_refused() {
+    // `chosen` and its NUL is 7 bytes, padded to 8: cut the padding.
+    let bytes = encode(&Node::new("chosen")).unwrap();
+    let error = decode_foreign(&bytes[..bytes.len() - 1]).unwrap_err();
+    assert!(error.contains("padding"), "{error}");
+    assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+}

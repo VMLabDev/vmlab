@@ -2,7 +2,13 @@
 // stage for a kernel collection with the MMU off and x0 at the boot
 // arguments, it prints on the first serial port the fields of the boot
 // arguments, its exception level, SPRR_CONFIG_EL1 and GXF_CONFIG_EL1, and
-// each entry of /chosen/memory-map of the device tree, then waits.
+// each entry of /chosen/memory-map of the device tree. Then (card #1704,
+// MC4) each property of /chosen, /cpus/cpu0, /cpus/cpu1 and /defaults as
+// "<node> <name> <size> <first 8 bytes>", reads 0x2_9000_0000, where the
+// made-up tree of the test names a node and the machine has no device
+// (HM2), and prints its end. When /chosen has `vmlab-p2-probe` it then
+// reads S3_7_C15_C3_0, an Apple encoding with no row, for the stop mode
+// of P2. Then it waits.
 // Its stack is the 2 pages of zeros of the __DATA segment that follows
 // its 16K __TEXT_EXEC segment (vmlab_hv_firmware::apple::testing).
 _start:
@@ -67,7 +73,51 @@ _start:
     bl child
     cbz x0, missing
     bl memory_map
+    // The filled properties (card MC4).
+    mov x21, #0
+    bl tree_root
+    adr x1, n_chosen
+    bl child
+    cbz x0, 1f
+    mov x21, x0                       // /chosen, for the probe
+    adr x1, n_chosen
+    bl dump
+1:  bl tree_root
+    adr x1, n_cpus
+    bl child
+    cbz x0, 3f
+    mov x28, x0
+    adr x1, n_cpu0
+    bl child
+    cbz x0, 2f
+    adr x1, n_cpu0
+    bl dump
+2:  mov x0, x28
+    adr x1, n_cpu1
+    bl child
+    cbz x0, 3f
+    adr x1, n_cpu1
+    bl dump
+3:  bl tree_root
+    adr x1, n_defaults
+    bl child
+    cbz x0, 4f
+    adr x1, n_defaults
+    bl dump
+4:  movz x9, #0x9000, lsl #16
+    movk x9, #0x2, lsl #32            // HM2: no device at 0x2_9000_0000
+    ldr w10, [x9]
     adr x0, s_end
+    bl puts
+    cbz x21, halt
+    mov x0, x21
+    adr x1, n_probe
+    bl prop
+    cbz x0, halt
+    adr x0, s_probe
+    bl puts
+    mrs x1, s3_7_c15_c3_0             // P2: an Apple encoding with no row
+    adr x0, s_went_on
     bl puts
 halt:
     wfi
@@ -182,6 +232,91 @@ child:
     ldp x30, x23, [sp], #32
     ret
 
+// tree_root: x0 the root of the tree, devtree - virt_base + phys_base.
+tree_root:
+    ldr x1, [x19, #96]
+    ldr x2, [x19, #8]
+    ldr x3, [x19, #16]
+    sub x0, x1, x2
+    add x0, x0, x3
+    ret
+
+// dump: x0 the node, x1 a label; each property but `name` as
+// "<label> <name> <size> <first 8 bytes>".
+dump:
+    stp x30, x26, [sp, #-32]!
+    stp x27, x28, [sp, #16]
+    mov x28, x1
+    ldr w26, [x0]
+    add x27, x0, #8
+1:  cbz w26, 3f
+    ldr w4, [x27]
+    movz w5, #0x616e
+    movk w5, #0x656d, lsl #16         // "name"
+    cmp w4, w5
+    b.ne 2f
+    ldrb w4, [x27, #4]
+    cbz w4, 4f
+2:  mov x0, x28
+    bl puts
+    mov w0, #32
+    bl putc
+    mov x0, x27
+    bl puts
+    mov w0, #32
+    bl putc
+    ldr w1, [x27, #32]
+    and w1, w1, #0x7fffffff
+    bl hex
+    mov w0, #32
+    bl putc
+    ldr w1, [x27, #36]
+    ldr w2, [x27, #40]
+    orr x1, x1, x2, lsl #32
+    bl hex
+    bl newline
+4:  ldr w3, [x27, #32]
+    and w3, w3, #0xfffff
+    add w3, w3, #3
+    and w3, w3, #0xfffffffc
+    add x27, x27, #36
+    add x27, x27, x3
+    sub w26, w26, #1
+    b 1b
+3:  ldp x27, x28, [sp, #16]
+    ldp x30, x26, [sp], #32
+    ret
+
+// prop: x0 the node, x1 a name; out: x0 the property of that name, or 0.
+prop:
+    stp x30, x26, [sp, #-32]!
+    stp x27, x28, [sp, #16]
+    mov x28, x1
+    ldr w26, [x0]
+    add x27, x0, #8
+1:  cbz w26, 4f
+    mov x2, x27
+    mov x3, x28
+2:  ldrb w4, [x2], #1
+    ldrb w5, [x3], #1
+    cmp w4, w5
+    b.ne 3f
+    cbnz w4, 2b
+    mov x0, x27
+    b 5f
+3:  ldr w3, [x27, #32]
+    and w3, w3, #0xfffff
+    add w3, w3, #3
+    and w3, w3, #0xfffffffc
+    add x27, x27, #36
+    add x27, x27, x3
+    sub w26, w26, #1
+    b 1b
+4:  mov x0, #0
+5:  ldp x27, x28, [sp, #16]
+    ldp x30, x26, [sp], #32
+    ret
+
 // memory_map: x0 the node; each property but `name` as
 // "memory-map <name> <address> <size>".
 memory_map:
@@ -245,3 +380,10 @@ s_end: .asciz "macos test kernel: end\n"
 s_missing: .asciz "macos test kernel: no /chosen/memory-map\n"
 n_chosen: .asciz "chosen"
 n_memory_map: .asciz "memory-map"
+n_cpus: .asciz "cpus"
+n_cpu0: .asciz "cpu0"
+n_cpu1: .asciz "cpu1"
+n_defaults: .asciz "defaults"
+n_probe: .asciz "vmlab-p2-probe"
+s_probe: .asciz "macos test kernel: p2 probe\n"
+s_went_on: .asciz "macos test kernel: p2 went on\n"

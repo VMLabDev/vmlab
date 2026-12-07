@@ -1,0 +1,967 @@
+//! The user's tree of the J274, filled and checked (phase macos-m1, V1 to
+//! V5 and HM2, card MC4, `hv/docs/plans/phase-macos-m1/DESIGN.md`): the
+//! boot stage of a kernel collection hands the kernel the user's own tree
+//! file, read by `adt::decode_foreign`, with what iBoot fills in filled by
+//! vmlab-hv (V3), after the tree has been checked against the machine
+//! (V4). Each step is a pure function of its inputs (ADR-0003).
+//!
+//! **The fills (V3)** are the table [`FILLS`]: one row per property, with
+//! the class of V3 that it belongs to, the node, whether the row writes the
+//! property always or only where the tree has it, and the source of the
+//! value. The classes become exact names here from three places that a
+//! card may read: the names that m1n1 reads from iBoot's tree (`asahi:M5`,
+//! T2: `kboot.c`, `hv/__init__.py`), the names our own tree of the m1n1
+//! path already uses, and, marked *from memory* in the table, names of
+//! public descriptions of the ADT that MC2 checks against the user's
+//! tree. A row whose source does not exist yet (`Source::Pending`) writes
+//! nothing and names the card that brings the source. After the rows, every
+//! property with the template flag (M9) that no row names is set to zeros
+//! of its size (V3h, V3k, V3m): what a loader that fills nothing of it
+//! leaves. The memory map of V3a is the layout's, and
+//! `kernel_collection::stage` writes it.
+//!
+//! **The check (V4)** compares `reg` and `interrupts` of every node of the
+//! user's tree whose device the machine has with the machine's map
+//! ([`Expect`], made by `apple::model_map` from the addresses of
+//! `asahi:W4`), and the tree's identity (`target-type`, `chip-id`) with the
+//! machine's. An address of a node is its `reg` translated through the
+//! `ranges` of each parent, with the cells of each parent, as m1n1 reads
+//! the ADT (T2). A difference refuses the boot and names each node and
+//! property that differs, with the machine's value and not the tree's: a
+//! value of the user's tree is in no message (V6). A node of the map that
+//! the tree lacks is not a difference: it is logged by its path. The
+//! machine's addresses never come from the user's file.
+//!
+//! **The node names of HM2** ([`address_names`]): each range that a node's
+//! `reg` names, by the node's path, for the log line of an access that no
+//! device decodes.
+//!
+//! Sources: T2, m1n1 v1.9.9 (MIT): `proxyclient/m1n1/hv/__init__.py` (the
+//! memory map entries and `/defaults` `serial-device`, the `AAPL,phandle`
+//! of `/arm-io/uart0`), `src/kboot.c` (`random-seed`, `dram-base`,
+//! `dram-size`, the `mac-address-*` names, `serial-number`), `src/adt.c`
+//! (the cells and `ranges` of a `reg`); T1, the Asahi page "ADT". Read for
+//! facts, nothing copied. No Apple file and no user's tree was read: the
+//! tests use made-up trees only (F1).
+
+use std::collections::BTreeSet;
+
+use vmlab_hv_firmware::apple::adt::{Foreign, Node, cells64};
+
+/// Whether a row writes its property where the node lacks it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    /// The row writes the property, on each node that its path names.
+    Always,
+    /// The row writes the property only where the user's tree has it.
+    IfPresent,
+}
+
+/// Where the value of a row comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The layout of L2d: `kernel_collection::stage` writes it.
+    Layout,
+    /// The base and the size of RAM.
+    RamBase,
+    RamSize,
+    /// The host's random source, of the size the tree gives the property
+    /// (64 bytes where it lacks it).
+    RandomSeed,
+    /// `iBoot-8422.141.2`, the version of `asahi:U5`, which names 13.5.
+    FirmwareVersion,
+    /// Kept as the user's tree has it: V4 checks it.
+    Tree,
+    /// The machine's identity in the lab (`asahi:V5`).
+    UniqueChipId,
+    /// The value of a production machine at full security (MU5). Never a
+    /// value that turns a check of the guest off (ST5).
+    Production(u64),
+    /// No source yet: the property stays as the tree has it, and the card
+    /// named here brings the source.
+    Pending(&'static str),
+    /// `running` for the boot CPU, `waiting` for the others.
+    CpuState,
+    /// The serial number of the m1n1 path, from the machine's identity.
+    SerialNumber,
+    /// A MAC address: index 0 is the machine's network function's, the
+    /// others are made from the machine's identity.
+    Mac(u8),
+    /// The framebuffer of `asahi:N23` in the cells of the root.
+    Framebuffer,
+    /// The `AAPL,phandle` of `/arm-io/uart0`, the kernel's console (H1).
+    ConsolePhandle,
+}
+
+/// One row of the fills.
+#[derive(Clone, Copy, Debug)]
+pub struct Fill {
+    /// The class of V3.
+    pub code: &'static str,
+    /// The path of the node; a path that ends in `/*` names each child of
+    /// the node before it.
+    pub node: &'static str,
+    /// The property; `*` names each property of the node.
+    pub property: &'static str,
+    pub presence: Presence,
+    pub source: Source,
+}
+
+const fn row(
+    code: &'static str,
+    node: &'static str,
+    property: &'static str,
+    presence: Presence,
+    source: Source,
+) -> Fill {
+    Fill {
+        code,
+        node,
+        property,
+        presence,
+        source,
+    }
+}
+
+use Presence::{Always, IfPresent};
+
+/// The fills of V3, by class.
+pub const FILLS: &[Fill] = &[
+    // V3a: the memory map, the layout of L2d (M6, M7, M8).
+    row(
+        "V3a",
+        "/chosen/memory-map",
+        "DeviceTree",
+        Always,
+        Source::Layout,
+    ),
+    row(
+        "V3a",
+        "/chosen/memory-map",
+        "TrustCache",
+        Always,
+        Source::Layout,
+    ),
+    row(
+        "V3a",
+        "/chosen/memory-map",
+        "Kernel-mach_header",
+        Always,
+        Source::Layout,
+    ),
+    row("V3a", "/chosen/memory-map", "SEPFW", Always, Source::Layout),
+    row(
+        "V3a",
+        "/chosen/memory-map",
+        "BootArgs",
+        Always,
+        Source::Layout,
+    ),
+    // V3b: RAM and the random seed (M6; m1n1's `kboot.c`).
+    row("V3b", "/chosen", "dram-base", Always, Source::RamBase),
+    row("V3b", "/chosen", "dram-size", Always, Source::RamSize),
+    row("V3b", "/chosen", "random-seed", Always, Source::RandomSeed),
+    // V3c: the two firmware version strings (M6, `asahi:I1`).
+    row(
+        "V3c",
+        "/chosen",
+        "firmware-version",
+        Always,
+        Source::FirmwareVersion,
+    ),
+    row(
+        "V3c",
+        "/chosen",
+        "system-firmware-version",
+        Always,
+        Source::FirmwareVersion,
+    ),
+    // V3d: the chip and the board from the tree, the unique number from the
+    // machine (`asahi:V4`, T1).
+    row("V3d", "/chosen", "chip-id", IfPresent, Source::Tree),
+    row("V3d", "/chosen", "board-id", IfPresent, Source::Tree),
+    row(
+        "V3d",
+        "/chosen",
+        "unique-chip-id",
+        Always,
+        Source::UniqueChipId,
+    ),
+    // V3e: the security state of a production machine at full security
+    // (*from memory*, MU5: MC2 reads the names, MC5 the kernel's reaction).
+    row(
+        "V3e",
+        "/chosen",
+        "effective-production-status-ap",
+        IfPresent,
+        Source::Production(1),
+    ),
+    row(
+        "V3e",
+        "/chosen",
+        "effective-security-mode-ap",
+        IfPresent,
+        Source::Production(1),
+    ),
+    row(
+        "V3e",
+        "/chosen",
+        "certificate-production-status",
+        IfPresent,
+        Source::Production(1),
+    ),
+    row(
+        "V3e",
+        "/chosen",
+        "certificate-security-mode",
+        IfPresent,
+        Source::Production(1),
+    ),
+    row(
+        "V3e",
+        "/chosen",
+        "security-domain",
+        IfPresent,
+        Source::Production(1),
+    ),
+    // V3f: the boot volume, the manifest hash and the nonce (*from
+    // memory*): B6, B3 and ST3.
+    row(
+        "V3f",
+        "/chosen",
+        "boot-uuid",
+        IfPresent,
+        Source::Pending("MC12 (B6)"),
+    ),
+    row(
+        "V3f",
+        "/chosen",
+        "boot-manifest-hash",
+        IfPresent,
+        Source::Pending("MC11 (B3, MU14)"),
+    ),
+    row(
+        "V3f",
+        "/chosen",
+        "boot-objects-nonce",
+        IfPresent,
+        Source::Pending("MC11 (ST3)"),
+    ),
+    // V3g: the content of the NVRAM (*from memory*): the store of H7.
+    row(
+        "V3g",
+        "/chosen",
+        "nvram-proxy-data",
+        IfPresent,
+        Source::Pending("MC8 (H7, MU10)"),
+    ),
+    row(
+        "V3g",
+        "/chosen",
+        "nvram-total-size",
+        IfPresent,
+        Source::Pending("MC8 (H7, MU10)"),
+    ),
+    // V3i: the state of each CPU (M6, m1n1's `smp.c`).
+    row("V3i", "/cpus/*", "state", Always, Source::CpuState),
+    // V3j: the identity (`asahi:V5`, M9; m1n1's `kboot.c`).
+    row("V3j", "/", "serial-number", IfPresent, Source::SerialNumber),
+    row(
+        "V3j",
+        "/chosen",
+        "mac-address-ethernet0",
+        IfPresent,
+        Source::Mac(0),
+    ),
+    row(
+        "V3j",
+        "/chosen",
+        "mac-address-ethernet1",
+        IfPresent,
+        Source::Mac(1),
+    ),
+    row(
+        "V3j",
+        "/chosen",
+        "mac-address-wifi0",
+        IfPresent,
+        Source::Mac(2),
+    ),
+    row(
+        "V3j",
+        "/chosen",
+        "mac-address-bluetooth0",
+        IfPresent,
+        Source::Mac(3),
+    ),
+    // V3l: the video record's memory and the display's carveouts
+    // (`asahi:I10`). No display coprocessor runs on this path (Y2).
+    row("V3l", "/vram", "reg", IfPresent, Source::Framebuffer),
+    row(
+        "V3l",
+        "/chosen/carveout-memory-map",
+        "*",
+        IfPresent,
+        Source::Pending("MC16 (Y2)"),
+    ),
+    // V3n: the console, by the transport of H1 (M8, MU6).
+    row(
+        "V3n",
+        "/defaults",
+        "serial-device",
+        Always,
+        Source::ConsolePhandle,
+    ),
+];
+
+/// What the fills read of the machine.
+#[derive(Clone, Copy, Debug)]
+pub struct Inputs {
+    pub ram_base: u64,
+    pub ram_size: u64,
+    pub unique_chip_id: u64,
+    /// The address of the machine's network function, if it has one.
+    pub ethernet0: Option<[u8; 6]>,
+    /// The framebuffer's base and size.
+    pub framebuffer: (u64, u64),
+    /// Fills a buffer from the random source: the host's at a boot, a fixed
+    /// pattern under test.
+    pub seed: fn(&mut [u8]),
+}
+
+/// The tree after the fills, and what they did.
+#[derive(Clone, Debug)]
+pub struct Filled {
+    pub tree: Node,
+    /// Each property written: its node, its name and its class.
+    pub written: Vec<(String, String, &'static str)>,
+    /// Each property that the tree has and a pending row leaves: its node,
+    /// its name and the card that brings its source.
+    pub pending: Vec<(String, String, &'static str)>,
+    /// Each property with the template flag that no row names, now zeros.
+    pub zeroed: Vec<(String, String)>,
+}
+
+/// The size of a random seed where the tree lacks one.
+pub const SEED_SIZE: usize = 64;
+/// The largest random seed that the fills write.
+pub const MAX_SEED: usize = 4096;
+
+/// `serial-number` of the machine of identity `id`: the m1n1 path's form,
+/// never Apple's form of a real number (V3j).
+pub fn serial_number(id: u64) -> String {
+    format!("VM{:010X}", id & 0xff_ffff_ffff)
+}
+
+fn cstring(text: &str) -> Vec<u8> {
+    let mut bytes = text.as_bytes().to_vec();
+    bytes.push(0);
+    bytes
+}
+
+/// An integer in the size that the tree gives the property (4 or 8
+/// bytes), else in `default` bytes.
+fn integer(existing: Option<&[u8]>, value: u64, default: usize) -> Vec<u8> {
+    let size = match existing.map(<[u8]>::len) {
+        Some(4) => 4,
+        Some(8) => 8,
+        _ => default,
+    };
+    value.to_le_bytes()[..size].to_vec()
+}
+
+/// The path of the child `name` of the node at `parent`.
+fn join(parent: &str, name: &str) -> String {
+    if parent == "/" {
+        format!("/{name}")
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+/// The nodes that a row's path names: the node, or each child of the node
+/// before `/*`.
+fn targets(root: &Node, path: &str) -> Vec<String> {
+    match path.strip_suffix("/*") {
+        Some(parent) => root
+            .at(parent)
+            .map(|node| {
+                node.children
+                    .iter()
+                    .filter_map(Node::name)
+                    .map(|name| join(parent, name))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        None => vec![path.to_string()],
+    }
+}
+
+/// The CPU that boots: the child of `/cpus` whose `cpu-id` is 0, else the
+/// first.
+fn boot_cpu(root: &Node) -> Option<String> {
+    let cpus = root.at("/cpus")?;
+    let first = cpus.children.first()?;
+    let boot = cpus
+        .children
+        .iter()
+        .find(|cpu| {
+            cpu.property("cpu-id")
+                .is_some_and(|id| id.iter().all(|b| *b == 0))
+        })
+        .unwrap_or(first);
+    Some(join("/cpus", boot.name()?))
+}
+
+/// The value of a row for the property `property` of the node `path`, which
+/// has `existing` there now. `None`: the row writes nothing.
+fn value(
+    source: Source,
+    root: &Node,
+    path: &str,
+    existing: Option<&[u8]>,
+    inputs: &Inputs,
+    boot: Option<&str>,
+) -> Option<Vec<u8>> {
+    Some(match source {
+        Source::Layout | Source::Tree | Source::Pending(_) => return None,
+        Source::RamBase => integer(existing, inputs.ram_base, 8),
+        Source::RamSize => integer(existing, inputs.ram_size, 8),
+        Source::RandomSeed => {
+            let size = match existing.map(<[u8]>::len) {
+                Some(size @ 1..=MAX_SEED) => size,
+                _ => SEED_SIZE,
+            };
+            let mut seed = vec![0; size];
+            (inputs.seed)(&mut seed);
+            seed
+        }
+        Source::FirmwareVersion => cstring(super::FIRMWARE_VERSION),
+        Source::UniqueChipId => integer(existing, inputs.unique_chip_id, 8),
+        Source::Production(value) => integer(existing, value, 4),
+        Source::CpuState => cstring(if Some(path) == boot {
+            "running"
+        } else {
+            "waiting"
+        }),
+        Source::SerialNumber => cstring(&serial_number(inputs.unique_chip_id)),
+        Source::Mac(index) => {
+            let id = inputs.unique_chip_id.to_le_bytes();
+            let made = [0x02, id[0], id[1], id[2], id[3], index];
+            let mac = match (index, inputs.ethernet0) {
+                (0, Some(mac)) => mac,
+                _ => made,
+            };
+            let mut bytes = mac.to_vec();
+            bytes.resize(existing.map_or(6, <[u8]>::len).max(6), 0);
+            bytes
+        }
+        Source::Framebuffer => {
+            let (base, size) = inputs.framebuffer;
+            let mut cells = Vec::new();
+            cells.extend(cells64(base));
+            cells.extend(cells64(size));
+            cells.iter().flat_map(|cell| cell.to_le_bytes()).collect()
+        }
+        Source::ConsolePhandle => root.at("/arm-io/uart0")?.property("AAPL,phandle")?.to_vec(),
+    })
+}
+
+/// Fill the user's tree `tree` by [`FILLS`] with the machine's `inputs`.
+/// Fails when the tree has no `/chosen`.
+pub fn fill(tree: &Foreign, inputs: &Inputs) -> Result<Filled, String> {
+    let mut root = tree.root.clone();
+    if root.at("/chosen").is_none() {
+        return Err("the device tree has no /chosen".into());
+    }
+    let boot = boot_cpu(&root);
+    let mut claimed = BTreeSet::new();
+    let mut written = Vec::new();
+    let mut pending = Vec::new();
+    for fill in FILLS {
+        for path in targets(&root, fill.node) {
+            let Some(node) = root.at(&path) else {
+                continue;
+            };
+            let names: Vec<String> = if fill.property == "*" {
+                node.properties
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .filter(|name| name != "name")
+                    .collect()
+            } else {
+                vec![fill.property.to_string()]
+            };
+            for name in names {
+                claimed.insert((path.clone(), name.clone()));
+                let existing = root.at(&path).and_then(|node| node.property(&name));
+                if fill.presence == IfPresent && existing.is_none() {
+                    continue;
+                }
+                if let Source::Pending(card) = fill.source {
+                    pending.push((path.clone(), name, card));
+                    continue;
+                }
+                let Some(bytes) =
+                    value(fill.source, &root, &path, existing, inputs, boot.as_deref())
+                else {
+                    continue;
+                };
+                root.at_mut(&path)
+                    .expect("the node of a row")
+                    .set(&name, bytes);
+                written.push((path.clone(), name, fill.code));
+            }
+        }
+    }
+    let mut zeroed = Vec::new();
+    for (path, name) in &tree.templates {
+        if claimed.contains(&(path.clone(), name.clone())) {
+            continue;
+        }
+        let Some(node) = root.at_mut(path) else {
+            continue;
+        };
+        let Some(size) = node.property(name).map(<[u8]>::len) else {
+            continue;
+        };
+        node.set(name, vec![0; size]);
+        zeroed.push((path.clone(), name.clone()));
+    }
+    Ok(Filled {
+        tree: root,
+        written,
+        pending,
+        zeroed,
+    })
+}
+
+/// A node of the machine's map, as V4 checks the user's tree against it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expect {
+    pub path: String,
+    /// The physical address of each `reg` entry by its index.
+    pub regs: Vec<(usize, u64)>,
+    /// The AIC interrupt at each index of `interrupts`.
+    pub interrupts: Vec<(usize, u32)>,
+    /// AIC interrupts that `interrupts` holds at some index: those of a
+    /// node whose order of interrupts no open text fixes.
+    pub among: Vec<u32>,
+}
+
+/// The `#address-cells` and `#size-cells` of a node: 2 and 2 where it
+/// lacks them, as m1n1 reads the ADT.
+fn cells_of(node: &Node) -> (usize, usize) {
+    let read = |name: &str| {
+        node.property(name)
+            .and_then(|value| value.get(..4))
+            .map(|value| u32::from_le_bytes(value.try_into().unwrap()) as usize)
+            .unwrap_or(2)
+    };
+    (read("#address-cells"), read("#size-cells"))
+}
+
+/// The 32-bit cells of a value.
+fn cells(value: &[u8]) -> Vec<u32> {
+    value
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|cell| u32::from_le_bytes(*cell))
+        .collect()
+}
+
+/// A number of `count` cells, low word first, at most two.
+fn number(cells: &[u32]) -> Option<u64> {
+    match cells {
+        [] => Some(0),
+        [low] => Some(u64::from(*low)),
+        [low, high] => Some(u64::from(*low) | u64::from(*high) << 32),
+        _ => None,
+    }
+}
+
+/// The nodes from the root to the node at `path`.
+fn chain<'a>(root: &'a Node, path: &str) -> Option<Vec<&'a Node>> {
+    let mut nodes = vec![root];
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        nodes.push(nodes.last()?.child(part)?);
+    }
+    Some(nodes)
+}
+
+/// Translate `address` of the space of `nodes[last]`'s children up to the
+/// root's, through the `ranges` of each node of the chain but the root.
+fn translate(nodes: &[&Node], mut address: u64) -> Result<u64, String> {
+    for level in (1..nodes.len()).rev() {
+        let node = nodes[level];
+        let Some(ranges) = node.property("ranges") else {
+            continue;
+        };
+        let (child_cells, size_cells) = cells_of(node);
+        let (parent_cells, _) = cells_of(nodes[level - 1]);
+        let entry = child_cells + parent_cells + size_cells;
+        let ranges = cells(ranges);
+        if ranges.is_empty() {
+            continue;
+        }
+        if entry == 0 || child_cells > 2 || parent_cells > 2 || size_cells > 2 {
+            return Err("its parent has cells that are not one or two words".into());
+        }
+        let found = ranges.chunks_exact(entry).find_map(|range| {
+            let child = number(&range[..child_cells])?;
+            let parent = number(&range[child_cells..child_cells + parent_cells])?;
+            let size = number(&range[child_cells + parent_cells..])?;
+            if address >= child && address - child < size {
+                parent.checked_add(address - child)
+            } else {
+                None
+            }
+        });
+        address = found.ok_or("it is outside the ranges of its parents")?;
+    }
+    Ok(address)
+}
+
+/// The physical ranges that `reg` of the node at `path` names, each its
+/// address and its size.
+pub fn reg(root: &Node, path: &str) -> Result<Vec<(u64, u64)>, String> {
+    let nodes = chain(root, path).ok_or("the node is not in the tree")?;
+    if nodes.len() < 2 {
+        return Err("the root has no reg".into());
+    }
+    let node = nodes[nodes.len() - 1];
+    let value = node.property("reg").ok_or("it has no reg")?;
+    let (address_cells, size_cells) = cells_of(nodes[nodes.len() - 2]);
+    let entry = address_cells + size_cells;
+    if entry == 0 || address_cells > 2 || size_cells > 2 {
+        return Err("its parent has cells that are not one or two words".into());
+    }
+    let parent = &nodes[..nodes.len() - 1];
+    cells(value)
+        .chunks_exact(entry)
+        .map(|cells| {
+            let address = number(&cells[..address_cells]).expect("two cells");
+            let size = number(&cells[address_cells..]).expect("two cells");
+            Ok((translate(parent, address)?, size))
+        })
+        .collect()
+}
+
+/// The identity of the machine that V4 checks the tree's against.
+pub struct Identity {
+    pub target_type: &'static str,
+    pub chip_id: u32,
+}
+
+/// V4: check the user's tree against the machine's map and identity. `Ok`:
+/// the nodes of the map that the tree lacks. `Err`: every difference, by
+/// node and property, with the machine's value.
+pub fn check(root: &Node, map: &[Expect], identity: &Identity) -> Result<Vec<String>, String> {
+    let mut differences = Vec::new();
+    if let Some(value) = root.property("target-type")
+        && value.split(|b| *b == 0).next() != Some(identity.target_type.as_bytes())
+    {
+        differences.push(format!("/ target-type is not {}", identity.target_type));
+    }
+    if let Some(value) = root
+        .at("/chosen")
+        .and_then(|chosen| chosen.property("chip-id"))
+        && value.get(..4) != Some(&identity.chip_id.to_le_bytes()[..])
+    {
+        differences.push(format!("/chosen chip-id is not {:#x}", identity.chip_id));
+    }
+    let mut missing = Vec::new();
+    for expect in map {
+        let Some(node) = root.at(&expect.path) else {
+            missing.push(expect.path.clone());
+            continue;
+        };
+        if !expect.regs.is_empty() {
+            match reg(root, &expect.path) {
+                Ok(found) => {
+                    for (index, address) in &expect.regs {
+                        if found.get(*index).map(|(at, _)| at) != Some(address) {
+                            differences.push(format!(
+                                "{} reg {index} is not at {address:#x}",
+                                expect.path
+                            ));
+                        }
+                    }
+                }
+                Err(error) => differences.push(format!("{} reg: {error}", expect.path)),
+            }
+        }
+        let interrupts = node.property("interrupts").map(cells).unwrap_or_default();
+        for (index, irq) in &expect.interrupts {
+            if interrupts.get(*index) != Some(irq) {
+                differences.push(format!("{} interrupt {index} is not {irq}", expect.path));
+            }
+        }
+        for irq in &expect.among {
+            if !interrupts.contains(irq) {
+                differences.push(format!("{} has no interrupt {irq}", expect.path));
+            }
+        }
+    }
+    if differences.is_empty() {
+        Ok(missing)
+    } else {
+        Err(format!(
+            "the device tree disagrees with the machine (macos-m1 V4): {}",
+            differences.join("; ")
+        ))
+    }
+}
+
+/// HM2: each range that a node's `reg` names, by the node's path, sorted
+/// by the address. The subtrees of `/cpus` and `/chosen` name no device
+/// addresses, and a `reg` that does not translate is left out.
+pub fn address_names(root: &Node) -> Vec<(u64, u64, String)> {
+    fn walk(root: &Node, node: &Node, path: &str, out: &mut Vec<(u64, u64, String)>) {
+        for child in &node.children {
+            let Some(name) = child.name() else {
+                continue;
+            };
+            let path = join(path, name);
+            if path == "/cpus" || path == "/chosen" {
+                continue;
+            }
+            if child.property("reg").is_some()
+                && let Ok(ranges) = reg(root, &path)
+            {
+                for (address, size) in ranges {
+                    if size > 0 {
+                        out.push((address, size, path.clone()));
+                    }
+                }
+            }
+            walk(root, child, &path, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, "/", &mut out);
+    out.sort();
+    out
+}
+
+/// The node of `names` that holds `address`: the smallest range that does.
+pub fn node_of(names: &[(u64, u64, String)], address: u64) -> Option<&str> {
+    names
+        .iter()
+        .filter(|(base, size, _)| address >= *base && address - base < *size)
+        .min_by_key(|(_, size, _)| *size)
+        .map(|(_, _, path)| path.as_str())
+}
+
+/// A made-up tree in the form of a user's tree file of the J274, for the
+/// tests of this crate and the seam test (F1): the nodes of the machine's
+/// map at the machine's addresses, through `ranges` of two entries, with
+/// the template flag on the properties that the fills write and on a few
+/// that no row names. No value of it comes from an Apple tree.
+pub mod testing {
+    use vmlab_hv_firmware::apple::adt::{Foreign, Node, cells64};
+
+    use crate::apple::map;
+
+    /// The address of `/arm-io/made-up0`, which no device of the machine
+    /// decodes (HM2).
+    pub const ABSENT: u64 = 0x2_9000_0000;
+    /// The `AAPL,phandle` of `/arm-io/uart0`.
+    pub const UART0_PHANDLE: u32 = 0x42;
+    /// The bytes of a template property before the fills.
+    pub const PLACEHOLDER: u8 = 0xee;
+    /// The board number of the made-up tree.
+    pub const BOARD_ID: u32 = 0x5a;
+
+    /// The two ranges of `/arm-io`: child 0 is physical `0x2_0000_0000`
+    /// for 256 MiB, and child `0x4000_0000` physical `0x2_1000_0000` to RAM.
+    const LOW: (u64, u64, u64) = (0, 0x2_0000_0000, 0x1000_0000);
+    const HIGH: (u64, u64, u64) = (0x4000_0000, 0x2_1000_0000, map::RAM - 0x2_1000_0000);
+
+    /// The child address in `/arm-io` of the physical address `address`.
+    pub fn io(address: u64) -> u64 {
+        if address < HIGH.1 {
+            address - LOW.1 + LOW.0
+        } else {
+            address - HIGH.1 + HIGH.0
+        }
+    }
+
+    fn cells(values: &[u64]) -> Vec<u32> {
+        values.iter().flat_map(|value| cells64(*value)).collect()
+    }
+
+    /// A node of `/arm-io` with one `reg` entry of 16 KiB at `address` and
+    /// `interrupts`.
+    pub fn device(name: &str, address: u64, interrupts: &[u32]) -> Node {
+        let node = Node::new(name).cells("reg", &cells(&[io(address), 0x4000]));
+        if interrupts.is_empty() {
+            node
+        } else {
+            node.cells("interrupts", interrupts)
+        }
+    }
+
+    /// A node of `/arm-io` with a `reg` entry of 16 KiB at each address of
+    /// `addresses`, in order, and `interrupts`.
+    pub fn device_regs(name: &str, addresses: &[u64], interrupts: &[u32]) -> Node {
+        let reg: Vec<u64> = addresses
+            .iter()
+            .flat_map(|address| [io(*address), 0x4000])
+            .collect();
+        let node = Node::new(name).cells("reg", &cells(&reg));
+        if interrupts.is_empty() {
+            node
+        } else {
+            node.cells("interrupts", interrupts)
+        }
+    }
+
+    /// The made-up `apcie` with its ECAM at `config`: the six shared entries
+    /// and four of each port, as our own tree has them.
+    pub fn apcie(config: u64) -> Node {
+        let mut addresses = vec![
+            config,
+            map::APCIE_RC,
+            map::APCIE_PHY,
+            map::APCIE_PHY_IP,
+            map::APCIE_AXI,
+            0x2_3d2b_c000,
+        ];
+        for port in 0..3 {
+            addresses.extend([
+                map::APCIE_PORT[port],
+                map::APCIE_LTSSM[port],
+                map::APCIE_PORT_PHY[port],
+                map::APCIE_PHY_IP,
+            ]);
+        }
+        device_regs("apcie", &addresses, &[]).u32("#ports", 3)
+    }
+
+    /// The made-up `usb-drd<port>` with its DWC3 at `dwc3`, and the four
+    /// entries of our own tree.
+    pub fn usb_drd(port: usize, dwc3: u64) -> Node {
+        device_regs(
+            &format!("usb-drd{port}"),
+            &[
+                dwc3,
+                map::DWC3[port] + map::DWC3_APPLE,
+                map::DWC3_DART[port],
+                map::PIPEHANDLER[port],
+            ],
+            &[],
+        )
+    }
+
+    /// The tree.
+    pub fn made_up_tree() -> Foreign {
+        let placeholder = |size: usize| vec![PLACEHOLDER; size];
+        let mut arm_io = Node::new("arm-io")
+            .u32("#address-cells", 2)
+            .u32("#size-cells", 2)
+            .cells(
+                "ranges",
+                &cells(&[LOW.0, LOW.1, LOW.2, HIGH.0, HIGH.1, HIGH.2]),
+            )
+            .with(
+                device("uart0", map::UART0, &[map::UART0_IRQ as u32])
+                    .u32("AAPL,phandle", UART0_PHANDLE),
+            )
+            .with(device("aic", map::AIC, &[]))
+            .with(device("pmgr", map::PMGR, &[]))
+            .with(device("wdt", map::WDT, &[map::WDT_IRQ as u32]))
+            .with(device("dart-dcp", map::DCP_DART, &[]))
+            .with(device("dart-disp0", map::DISP0_DART, &[]));
+        for index in 0..map::I2C_COUNT {
+            arm_io = arm_io.with(device(
+                &format!("i2c{index}"),
+                map::I2C + index as u64 * map::I2C_STRIDE,
+                &[(map::I2C_IRQ + index) as u32],
+            ));
+        }
+        for port in 0..2 {
+            arm_io = arm_io
+                .with(device(&format!("atc-phy{port}"), map::USB2PHY[port], &[]))
+                .with(device(
+                    &format!("dart-usb{port}"),
+                    map::DWC3_DART[port],
+                    &[],
+                ))
+                .with(usb_drd(port, map::DWC3[port]));
+        }
+        let smc_irqs: Vec<u32> = (0..4).map(|n| (map::SMC_IRQ + n) as u32).collect();
+        let arm_io = arm_io
+            .with(apcie(map::APCIE_CONFIG))
+            .with(device_regs("smc", &[map::SMC, map::SMC_SRAM], &smc_irqs))
+            .with(device("made-up0", ABSENT, &[]).bytes("calibration-blob", &placeholder(12)));
+        let memory_map = Node::new("memory-map")
+            .bytes("DeviceTree", &placeholder(16))
+            .bytes("preoslog", &placeholder(16));
+        let chosen = Node::new("chosen")
+            .bytes("dram-base", &placeholder(8))
+            .bytes("dram-size", &placeholder(8))
+            .bytes("random-seed", &placeholder(32))
+            .bytes("unique-chip-id", &placeholder(8))
+            .bytes("firmware-version", &placeholder(32))
+            .u32("chip-id", 0x8103)
+            .u32("board-id", BOARD_ID)
+            .bytes("effective-production-status-ap", &placeholder(4))
+            .bytes("boot-manifest-hash", &placeholder(48))
+            .bytes("nvram-proxy-data", &placeholder(64))
+            .bytes("mac-address-wifi0", &placeholder(6))
+            .string("made-up-note", "kept")
+            .with(memory_map);
+        let cpus = Node::new("cpus")
+            .with(
+                Node::new("cpu0")
+                    .u32("cpu-id", 0)
+                    .bytes("state", &placeholder(8)),
+            )
+            .with(
+                Node::new("cpu1")
+                    .u32("cpu-id", 1)
+                    .bytes("state", &placeholder(8)),
+            );
+        let root = Node::new("device-tree")
+            .u32("#address-cells", 2)
+            .u32("#size-cells", 2)
+            .string("target-type", "J274")
+            .bytes("serial-number", &placeholder(16))
+            .with(cpus)
+            .with(arm_io)
+            .with(chosen)
+            .with(Node::new("defaults").bytes("serial-device", &placeholder(4)))
+            .with(Node::new("vram").cells("reg", &cells(&[0, 0])))
+            .with(Node::new("vmlab"));
+        let templates = [
+            ("/", "serial-number"),
+            ("/chosen", "dram-base"),
+            ("/chosen", "dram-size"),
+            ("/chosen", "random-seed"),
+            ("/chosen", "unique-chip-id"),
+            ("/chosen", "firmware-version"),
+            ("/chosen", "effective-production-status-ap"),
+            ("/chosen", "boot-manifest-hash"),
+            ("/chosen", "nvram-proxy-data"),
+            ("/chosen", "mac-address-wifi0"),
+            ("/chosen/memory-map", "DeviceTree"),
+            ("/chosen/memory-map", "preoslog"),
+            ("/cpus/cpu0", "state"),
+            ("/cpus/cpu1", "state"),
+            ("/defaults", "serial-device"),
+            ("/arm-io/made-up0", "calibration-blob"),
+        ];
+        Foreign {
+            root,
+            templates: templates
+                .iter()
+                .map(|(node, name)| (node.to_string(), name.to_string()))
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
