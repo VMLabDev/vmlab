@@ -35,6 +35,7 @@
 //! answers into I2A as room allows: so a message of the AP is answered in
 //! the write that sends it. While its CPU is stopped A2I fills up.
 
+use crate::apple::agx::{self, Firmware, FirmwareState};
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
 use crate::apple::rtkit::{Buffers, Dma, Rtkit, RtkitState};
 use crate::apple::smc::{self, Smc, SmcState};
@@ -71,6 +72,9 @@ struct State {
     /// The SMC's keys, on the SMC (card Z12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     smc: Option<SmcState>,
+    /// The GPU's firmware, on the GPU (card GZ2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agx: Option<FirmwareState>,
 }
 
 /// What the coprocessor does on its application endpoints.
@@ -79,6 +83,8 @@ enum Function {
     Test,
     /// The SMC.
     Smc(Smc),
+    /// The GPU's firmware (card GZ2).
+    Agx(Box<Firmware>),
     /// A coprocessor that answers nothing on its application endpoints:
     /// the DCP until its endpoints are built (card Z24).
     Silent,
@@ -132,6 +138,22 @@ impl Asc {
         asc
     }
 
+    /// The GPU's ASC (card GZ2): its firmware on the endpoints 0x20 and
+    /// 0x21, RTKit's buffers in the kernel's half of the UAT. Its CPU is
+    /// stopped until the driver starts it.
+    pub fn agx(id: impl Into<String>, firmware: Firmware, dma: Dma) -> Self {
+        let id = id.into();
+        let rtkit = Rtkit::new(id.clone(), &[agx::EP_FIRMWARE, agx::EP_DOORBELL], dma)
+            .labelled("the GPU firmware");
+        Self {
+            cpu_ctrl: 0,
+            mailbox: Mailbox::new(),
+            rtkit,
+            function: Function::Agx(Box::new(firmware)),
+            id,
+        }
+    }
+
     /// The DCP (card Z24), writing guest memory through `dma` (its DART),
     /// with the key `id` for its snapshot section. Its CPU is stopped, and
     /// it answers nothing on [`DCP_ENDPOINTS`].
@@ -148,7 +170,15 @@ impl Asc {
     pub fn smc_function(&mut self) -> Option<&mut Smc> {
         match &mut self.function {
             Function::Smc(smc) => Some(smc),
-            Function::Test | Function::Silent => None,
+            _ => None,
+        }
+    }
+
+    /// The GPU's firmware, on the GPU.
+    pub fn agx_function(&mut self) -> Option<&mut Firmware> {
+        match &mut self.function {
+            Function::Agx(firmware) => Some(firmware),
+            _ => None,
         }
     }
 
@@ -171,6 +201,9 @@ impl Asc {
         if !self.running() {
             return;
         }
+        if let Function::Agx(firmware) = &mut self.function {
+            firmware.poll();
+        }
         while let Some(message) = self.mailbox.iop_receive() {
             if let Some((ep, msg)) = self.rtkit.receive(message.msg1 as u8, message.msg0) {
                 match &mut self.function {
@@ -179,6 +212,7 @@ impl Asc {
                         self.rtkit.send_app(ep, msg);
                     }
                     Function::Smc(smc) => smc.receive(&mut self.rtkit, msg),
+                    Function::Agx(firmware) => firmware.receive(&mut self.rtkit, ep, msg),
                     Function::Silent => {
                         log::debug!("{}: endpoint {ep:#x}: {msg:#x}, no answer", self.id);
                     }
@@ -226,10 +260,16 @@ impl Asc {
                 match (was, self.running()) {
                     (false, true) => {
                         log::info!("{}: the CPU starts", self.id);
+                        if let Function::Agx(firmware) = &mut self.function {
+                            firmware.cpu_started();
+                        }
                         self.rtkit.start();
                     }
                     (true, false) => {
                         log::info!("{}: the CPU stops", self.id);
+                        if let Function::Agx(firmware) = &mut self.function {
+                            firmware.cpu_stopped();
+                        }
                         self.rtkit.stop();
                     }
                     _ => {}
@@ -274,6 +314,11 @@ impl Resettable for Asc {
                 self.cpu_ctrl = 0;
                 self.rtkit.stop();
             }
+            Function::Agx(firmware) => {
+                self.cpu_ctrl = 0;
+                firmware.reset();
+                self.rtkit.stop();
+            }
             Function::Smc(smc) => {
                 self.cpu_ctrl = CPU_CTRL_START;
                 smc.reset();
@@ -300,7 +345,11 @@ impl Snapshot for Asc {
                 rtkit: self.rtkit.save(),
                 smc: match &self.function {
                     Function::Smc(smc) => Some(smc.save()),
-                    Function::Test | Function::Silent => None,
+                    _ => None,
+                },
+                agx: match &self.function {
+                    Function::Agx(firmware) => Some(firmware.save()),
+                    _ => None,
                 },
             },
         )
@@ -311,9 +360,10 @@ impl Snapshot for Asc {
         self.cpu_ctrl = state.cpu_ctrl;
         self.mailbox.restore(state.mailbox);
         self.rtkit.restore(state.rtkit);
-        match (&mut self.function, state.smc) {
-            (Function::Smc(smc), Some(state)) => smc.restore(state),
-            (Function::Test | Function::Silent, None) => {}
+        match (&mut self.function, state.smc, state.agx) {
+            (Function::Smc(smc), Some(state), None) => smc.restore(state),
+            (Function::Agx(firmware), None, Some(state)) => firmware.restore(state),
+            (Function::Test | Function::Silent, None, None) => {}
             _ => {
                 return Err(DeviceError::State(format!(
                     "{}: the section is of another coprocessor",

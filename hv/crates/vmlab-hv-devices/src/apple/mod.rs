@@ -16,12 +16,15 @@
 //! Card #1529 (Z14 F3) brings the type C PHY blocks of mainline's driver.
 //! Card #1555 (Z13 F3) brings the interrupts of the GPIO pin controller,
 //! and the plug and unplug of the type C port controller.
+//! Card GZ2 brings the GPU's `sgx` block and its firmware behind an ASC
+//! (GS1-GPU.md, GP-a steps 1 to 3).
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
 //! device tree `t8103.dtsi` for the addresses and interrupt numbers. Nothing
 //! of them is copied. Each file names what it follows.
 
+pub mod agx;
 pub mod aic;
 pub mod ans;
 pub mod asc;

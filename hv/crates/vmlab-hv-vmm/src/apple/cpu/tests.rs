@@ -77,6 +77,20 @@ fn the_cores_have_the_part_numbers_and_affinities_of_an_m1() {
     assert_eq!(state.system.regs[reg::MPIDR_EL1], 0x8001_0102);
 }
 
+/// m1n1 runs AdvSIMD at EL2 without enabling it (card GZ2): the cores
+/// start with CPTR_EL2.FPEN = 3, as iBoot leaves them.
+#[test]
+fn the_cores_start_at_el2_with_fp_on_as_iboot_leaves_them() {
+    use vmlab_hv_tcg_aarch64::sysreg::{APPLE_M1_FIRESTORM, APPLE_M1_ICESTORM, reg};
+    for (id, model) in [(0, &APPLE_M1_ICESTORM), (4, &APPLE_M1_FIRESTORM)] {
+        let mut state = State::reset_at_el2(0, model);
+        assert!(!state.context.fp, "a reset traps FP");
+        identify(&mut state, id);
+        assert_eq!(state.system.regs[reg::CPTR_EL2] >> 20 & 3, 3);
+        assert!(state.context.fp, "core {id}");
+    }
+}
+
 #[test]
 fn the_stored_rows_are_no_rows_of_the_core_and_keep_what_is_written_per_core() {
     for (name, encoding) in STORED {

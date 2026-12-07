@@ -1,0 +1,384 @@
+//! The GPU of the Apple M1 (AGX, the G13G of T8103; phase asahi GS1, card
+//! GZ2 of `hv/docs/plans/phase-asahi/GS1-GPU.md`): GP-a steps 1 to 3. The
+//! `sgx` block with the nine registers the driver reads (GF3), the GPU's
+//! firmware as a program of ours behind its ASC (GD1): the magic number in
+//! the handoff when the CPU starts (GF5), the endpoints 0x20 and 0x21
+//! (GF6), the init data read through the kernel's half of the UAT
+//! (`agx/uat.rs`, `agx/initdata.rs`), and `Initialize` on the device
+//! control channel (GF7). The ASC and its mailbox are those of Z8
+//! (`asc.rs`, `mailbox.rs`, `rtkit.rs`).
+//!
+//! Sources: GW1, the Asahi fork at `asahi-7.3.4-2`: `regs.rs` (the
+//! registers and how the driver decodes them), `gpu.rs` (the endpoints,
+//! the messages and their fields, the order of `init`, the RTKit buffers in
+//! the kernel's half), `driver.rs` (the order of the probe), `hw/t8103.rs`
+//! (the limits of T8103) and the files of `uat.rs` and `initdata.rs`; GW3,
+//! m1n1 v1.9.9 `src/kboot_gpu.c` (the core mask it reads at +0xd01500).
+//! Read for facts under D3, nothing copied. No Apple file (C1).
+//!
+//! The ID registers hold values of ours inside the driver's table of T8103
+//! (V3, GU5): generation 4 (G13), variant 2 (G), revision 0x11 (B1), one
+//! cluster of eight cores with eight fragment units, four GPs, and every
+//! core in the first mask. Mesa names the GPU from the kernel's generation,
+//! variant and revision alone ("Apple M1 (G13G B1)"); it needs no other
+//! value of these registers (GU5, Mesa's `agx_device.c`). Mark D for
+//! `ID_UNK08` and `ID_UNK18`, which the driver only prints.
+//!
+//! What the firmware model does with what the driver sends, by GD8: a
+//! message it does not handle yet is one log line and no answer. The pipe
+//! doorbells, the kick and the firmware control channel are GZ3's; the
+//! device control messages other than `Initialize` are consumed, so the
+//! driver that waits for its read pointer sees them taken, and logged.
+
+pub mod initdata;
+pub mod uat;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use crate::apple::rtkit::{Dma, Rtkit};
+use crate::{BusDevice, GuestMemory};
+
+use initdata::{InitData, device_control, state};
+use uat::{Handoff, KernelVm};
+
+/// The size of the `sgx` block (`reg` of the Linux node).
+pub const SGX_SIZE: u64 = 0x100_0000;
+
+/// The registers of `sgx` that the driver reads (`regs.rs`).
+pub mod regs {
+    pub const FAULT_INFO: u64 = 0x1_7030;
+    pub const CORE_MASK_0: u64 = 0xd0_1500;
+    pub const CORE_MASK_1: u64 = 0xd0_1514;
+    pub const ID_VERSION: u64 = 0xd0_4000;
+    pub const ID_UNK08: u64 = 0xd0_4008;
+    pub const ID_COUNTS_1: u64 = 0xd0_4010;
+    pub const ID_COUNTS_2: u64 = 0xd0_4014;
+    pub const ID_UNK18: u64 = 0xd0_4018;
+    pub const ID_CLUSTERS: u64 = 0xd0_401c;
+}
+
+/// The values of the ID registers: generation 4 in bits 31:24, variant 2
+/// in 23:16, revision B1 (0x11) in 15:8.
+pub const ID_VERSION: u32 = 0x0402_1100;
+pub const ID_UNK08: u32 = 0;
+/// Cores per cluster in bits 7:0, fragment units in 15:8.
+pub const ID_COUNTS_1: u32 = 0x0808;
+/// GPs in bits 23:16.
+pub const ID_COUNTS_2: u32 = 0x4 << 16;
+pub const ID_UNK18: u32 = 0;
+/// Clusters in bits 19:12.
+pub const ID_CLUSTERS: u32 = 1 << 12;
+/// Every core of the one cluster is there.
+pub const CORE_MASK_0: u32 = 0xff;
+pub const CORE_MASK_1: u32 = 0;
+
+/// The endpoints of the firmware (GF6).
+pub const EP_FIRMWARE: u8 = 0x20;
+pub const EP_DOORBELL: u8 = 0x21;
+
+/// The type of a message of the endpoints, in bits 63:48.
+pub const MSG_SHIFT: u32 = 48;
+pub const MSG_INIT: u64 = 0x81;
+pub const MSG_TX_DOORBELL: u64 = 0x83;
+pub const MSG_FWCTL: u64 = 0x84;
+/// The one message the driver takes from the firmware: on 0x20.
+pub const MSG_RX_DOORBELL: u64 = 0x42;
+/// The init data's kernel VA, its low 44 bits.
+pub const INIT_DATA_BITS: u32 = 44;
+/// The doorbells of the driver's channels.
+pub const DOORBELL_KICKFW: u64 = 0x10;
+pub const DOORBELL_DEVCTRL: u64 = 0x11;
+
+/// The type field of a message of the firmware's endpoints.
+pub fn msg_type(msg: u64) -> u64 {
+    msg >> MSG_SHIFT
+}
+
+/// The kernel VA of the low 44 bits of `value`, sign-extended from bit 43
+/// into the upper half (`INIT_DATA_MASK` of `gpu.rs`, and the 44 bits of
+/// RTKit's buffer messages).
+pub fn kernel_va(value: u64) -> u64 {
+    let low = value & ((1 << INIT_DATA_BITS) - 1);
+    if low & (1 << (INIT_DATA_BITS - 1)) != 0 {
+        low | !((1 << INIT_DATA_BITS) - 1)
+    } else {
+        low
+    }
+}
+
+/// The UAT regions the boot stage reserves (GF2), as physical addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Regions {
+    /// `gfx-handoff`, Linux's `uat-handoff`.
+    pub handoff: u64,
+    /// `gfx-shared-region`, Linux's `uat-pagetables`: the kernel's table.
+    pub pagetables: u64,
+    /// `gpu-region`, Linux's `uat-ttbs`: the context table.
+    pub ttbs: u64,
+}
+
+/// The `sgx` block: the nine registers, every other offset reads 0 and is
+/// logged once (`3d:G3f`).
+#[derive(Default)]
+pub struct Sgx {
+    logged: BTreeSet<u64>,
+}
+
+impl Sgx {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn read_register(&mut self, offset: u64) -> u32 {
+        match offset {
+            regs::ID_VERSION => ID_VERSION,
+            regs::ID_UNK08 => ID_UNK08,
+            regs::ID_COUNTS_1 => ID_COUNTS_1,
+            regs::ID_COUNTS_2 => ID_COUNTS_2,
+            regs::ID_UNK18 => ID_UNK18,
+            regs::ID_CLUSTERS => ID_CLUSTERS,
+            regs::CORE_MASK_0 => CORE_MASK_0,
+            regs::CORE_MASK_1 => CORE_MASK_1,
+            // No fault: bit 0 clear (GZ4 sets it).
+            regs::FAULT_INFO | 0x1_7034 => 0,
+            _ => {
+                if self.logged.insert(offset) {
+                    log::warn!("apple/sgx: a read of {offset:#x}, which the model does not decode");
+                }
+                0
+            }
+        }
+    }
+}
+
+impl BusDevice for Sgx {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        let aligned = offset & !3;
+        let mut value = u64::from(self.read_register(aligned));
+        if data.len() == 8 {
+            value |= u64::from(self.read_register(aligned + 4)) << 32;
+        }
+        let bytes = value.to_le_bytes();
+        let within = (offset - aligned) as usize;
+        for (byte, value) in data
+            .iter_mut()
+            .zip(bytes[within..].iter().chain(std::iter::repeat(&0)))
+        {
+            *byte = *value;
+        }
+    }
+
+    fn write(&mut self, offset: u64, _data: &[u8]) {
+        // The driver writes no register of `sgx` (GF3).
+        if self.logged.insert(offset | 1 << 63) {
+            log::warn!("apple/sgx: a write of {offset:#x}, which the model does not decode");
+        }
+    }
+}
+
+/// What the firmware model keeps between messages, in a snapshot.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FirmwareState {
+    /// The magic number waits for the handoff lock.
+    #[serde(default)]
+    pub magic_pending: bool,
+    /// What the init message gave, once it was read.
+    #[serde(default)]
+    pub init: Option<InitData>,
+    /// The driver's `Initialize` arrived.
+    #[serde(default)]
+    pub initialized: bool,
+}
+
+/// The GPU's firmware, as the function of its ASC.
+pub struct Firmware {
+    vm: KernelVm,
+    regions: Regions,
+    state: FirmwareState,
+    /// What was logged once already.
+    logged: BTreeSet<String>,
+    id: String,
+}
+
+impl Firmware {
+    pub fn new(id: impl Into<String>, memory: GuestMemory, regions: Regions) -> Self {
+        Self {
+            vm: KernelVm::new(memory, regions.ttbs),
+            regions,
+            state: FirmwareState::default(),
+            logged: BTreeSet::new(),
+            id: id.into(),
+        }
+    }
+
+    /// RTKit's buffers are in the kernel's half of the UAT: the driver maps
+    /// them there (`shmem_alloc`), so the coprocessor writes them through
+    /// it. A buffer message carries the low 44 bits of the VA, which the
+    /// firmware extends into the upper half as it does the init data's.
+    pub fn dma(memory: GuestMemory, regions: Regions) -> Dma {
+        let vm = KernelVm::new(memory, regions.ttbs);
+        Arc::new(move |va, bytes: &[u8]| vm.write(kernel_va(va), bytes).is_ok())
+    }
+
+    pub fn state(&self) -> &FirmwareState {
+        &self.state
+    }
+
+    pub fn regions(&self) -> Regions {
+        self.regions
+    }
+
+    fn once(&mut self, what: String) {
+        if self.logged.insert(what.clone()) {
+            log::warn!("{}: {what}", self.id);
+        }
+    }
+
+    /// The ASC's CPU starts (`RUN`): the firmware writes its magic number
+    /// into the handoff before RTKit boots (GF5).
+    pub fn cpu_started(&mut self) {
+        self.state = FirmwareState {
+            magic_pending: true,
+            ..FirmwareState::default()
+        };
+        self.poll();
+    }
+
+    /// The ASC's CPU stops: the firmware forgets everything.
+    pub fn cpu_stopped(&mut self) {
+        self.state = FirmwareState::default();
+    }
+
+    /// What waits for the handoff lock is done when the lock is free.
+    pub fn poll(&mut self) {
+        if self.state.magic_pending {
+            let handoff = Handoff::new(self.vm.memory(), self.regions.handoff);
+            if handoff.write_magic() {
+                self.state.magic_pending = false;
+                log::info!("{}: the firmware is in the handoff", self.id);
+            }
+        }
+    }
+
+    /// A message of the AP to a started application endpoint.
+    pub fn receive(&mut self, _rtkit: &mut Rtkit, ep: u8, msg: u64) {
+        self.poll();
+        match (ep, msg_type(msg)) {
+            (EP_FIRMWARE, MSG_INIT) => self.init(msg),
+            (EP_DOORBELL, MSG_TX_DOORBELL) => self.doorbell(msg & 0xffff_ffff_ffff),
+            (EP_DOORBELL, MSG_FWCTL) => {
+                self.once("the firmware control channel is not modelled yet (GZ3)".into())
+            }
+            _ => self.once(format!(
+                "a message {msg:#x} on endpoint {ep:#x}, which the driver does not send"
+            )),
+        }
+    }
+
+    /// The init message: the init data's kernel VA in its low 44 bits.
+    fn init(&mut self, msg: u64) {
+        let address = kernel_va(msg);
+        match initdata::read(&self.vm, address) {
+            Ok(init) => {
+                log::info!(
+                    "{}: the init data at {address:#x}: device control at {:#x}, events at {:#x}",
+                    self.id,
+                    init.device_control.ring,
+                    init.event.ring
+                );
+                self.state.init = Some(init);
+                self.state.initialized = false;
+            }
+            Err(refusal) => {
+                // GD8: one line, and the firmware stays without init data.
+                log::warn!("{}: the init data is refused: {refusal}", self.id);
+                self.state.init = None;
+            }
+        }
+    }
+
+    fn doorbell(&mut self, which: u64) {
+        if self.state.init.is_none() {
+            self.once(format!("a doorbell {which:#x} before the init message"));
+            return;
+        }
+        match which {
+            DOORBELL_DEVCTRL => self.device_control(),
+            DOORBELL_KICKFW => {}
+            0..=0xb => self.once("the pipe channels are not modelled yet (GZ3)".into()),
+            _ => self.once(format!(
+                "a doorbell {which:#x}, which the driver does not ring"
+            )),
+        }
+    }
+
+    /// Take every message of the device control channel, from the read
+    /// pointer in its state, which only the firmware writes, to the write
+    /// pointer.
+    fn device_control(&mut self) {
+        let Some(ring) = self.state.init.as_ref().map(|init| init.device_control) else {
+            return;
+        };
+        let pointers = self
+            .vm
+            .read_u32(ring.state + state::READ_PTR)
+            .and_then(|r| Ok((r, self.vm.read_u32(ring.state + state::WRITE_PTR)?)));
+        let (mut rptr, wptr) = match pointers {
+            Ok(pointers) => pointers,
+            Err(fault) => {
+                self.once(format!("the device control channel does not map: {fault}"));
+                return;
+            }
+        };
+        if rptr >= ring.count || wptr >= ring.count {
+            self.once(format!(
+                "the device control channel's pointers {rptr} and {wptr} are past its {} messages",
+                ring.count
+            ));
+            return;
+        }
+        while rptr != wptr {
+            let at = ring.ring + u64::from(rptr) * device_control::SIZE;
+            match self.vm.read_u32(at) {
+                Ok(device_control::INITIALIZE) => {
+                    log::info!("{}: Initialize", self.id);
+                    self.state.initialized = true;
+                }
+                Ok(kind @ device_control::DESTROY_CONTEXT) => self.once(format!(
+                    "device control {kind:#x} (DestroyContext) is taken with no effect yet (GZ3)"
+                )),
+                Ok(kind @ (device_control::GROW_TVB_ACK | device_control::RECOVER_CHANNEL)) => self
+                    .once(format!(
+                        "device control {kind:#x} is taken with no effect yet (GZ4)"
+                    )),
+                Ok(kind) => self.once(format!(
+                    "device control {kind:#x}, which the driver does not send"
+                )),
+                Err(fault) => {
+                    self.once(format!("a device control message does not map: {fault}"));
+                    return;
+                }
+            }
+            rptr = (rptr + 1) % ring.count;
+        }
+        if let Err(fault) = self.vm.write_u32(ring.state + state::READ_PTR, rptr) {
+            self.once(format!("the device control channel does not map: {fault}"));
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.state = FirmwareState::default();
+    }
+
+    pub fn save(&self) -> FirmwareState {
+        self.state.clone()
+    }
+
+    pub fn restore(&mut self, state: FirmwareState) {
+        self.state = state;
+    }
+}
+
+#[cfg(test)]
+mod tests;

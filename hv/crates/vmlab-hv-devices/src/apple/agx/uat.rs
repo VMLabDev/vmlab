@@ -1,0 +1,312 @@
+//! The UAT of the M1's GPU as its firmware sees it (phase asahi GS1, GF4
+//! and GF5, card GZ2): the table of the 64 contexts in `uat-ttbs`, the
+//! page tables in the format of ARM64 with 16K pages and three levels, and
+//! the handoff structure in `uat-handoff` with its lock of two parties.
+//!
+//! Sources: GW1, the Asahi fork's `drivers/gpu/drm/asahi/mmu.rs` (the
+//! handoff's fields and order, the magic number, the lock of the AP's side,
+//! the context table and `TTBR_VALID`) and `pgtable.rs` (the 16K pages, a
+//! VA of 39 bits, the three levels of 11 bits, type 3 for a table and for a
+//! page, an output address of 40 bits). Read for facts under D3, nothing
+//! copied. The firmware's side of the lock is the mirror of the AP's that
+//! the driver's comments name (Dekker's algorithm with `turn`): which value
+//! of `turn` gives the firmware its priority follows from the AP's code,
+//! which yields while `turn` is not 0 and sets 1 when it unlocks.
+//!
+//! Every access is to guest physical memory through [`GuestMemory`]: a
+//! table or a page outside RAM is a fault, never a host access (GR8).
+
+use std::sync::atomic::Ordering;
+
+use vm_memory::{Bytes, GuestAddress};
+
+use crate::GuestMemory;
+
+/// The page of the UAT.
+pub const PAGE: u64 = 0x4000;
+const PAGE_BITS: u32 = 14;
+/// The bits of an index into a table of one page of 8-byte entries.
+const LEVEL_BITS: u32 = 11;
+/// The bits of a VA that the tables translate.
+pub const VA_BITS: u32 = 39;
+/// The output address of an entry: 40 bits, page-aligned.
+const OUTPUT: u64 = ((1 << 40) - 1) & !(PAGE - 1);
+/// The type of a valid entry, a table and a page alike.
+const TYPE_MASK: u64 = 3;
+const TYPE_VALID: u64 = 3;
+
+/// The contexts of the context table, each a pair of table bases.
+pub const CONTEXTS: usize = 64;
+/// The low bit of a table base says that it is valid; the context number
+/// is in bits 63 to 48.
+const TTB_VALID: u64 = 1;
+const TTB_ADDRESS: u64 = ((1 << 48) - 1) & !(PAGE - 1);
+
+/// Why a VA does not reach RAM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The VA is not of the kernel's upper half.
+    NotKernel,
+    /// The context has no valid table base.
+    NoTable,
+    /// No valid entry at this level (2 is the first table, 0 the page).
+    NotMapped(u8),
+    /// The entry names an address outside RAM.
+    NotRam(u64),
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fault::NotKernel => write!(f, "not an address of the kernel's half"),
+            Fault::NoTable => write!(f, "the context has no table"),
+            Fault::NotMapped(level) => write!(f, "no entry at level {level}"),
+            Fault::NotRam(address) => write!(f, "{address:#x} is not RAM"),
+        }
+    }
+}
+
+/// The page of `va` in the tables at `ttb`: the physical address of the
+/// byte.
+pub fn translate(memory: &GuestMemory, ttb: u64, va: u64) -> Result<u64, Fault> {
+    let va = va & ((1 << VA_BITS) - 1);
+    let mut table = ttb & OUTPUT;
+    for level in (0..3u32).rev() {
+        let shift = PAGE_BITS + level * LEVEL_BITS;
+        let index = (va >> shift) & ((1 << LEVEL_BITS) - 1);
+        let at = table + index * 8;
+        let entry = memory
+            .read_obj::<u64>(GuestAddress(at))
+            .map_err(|_| Fault::NotRam(at))?;
+        if entry & TYPE_MASK != TYPE_VALID {
+            return Err(Fault::NotMapped(level as u8));
+        }
+        table = entry & OUTPUT;
+    }
+    Ok(table | (va & (PAGE - 1)))
+}
+
+/// The firmware's view of the kernel's half of the UAT: context 0's second
+/// table base in the context table at `ttbs`.
+#[derive(Clone)]
+pub struct KernelVm {
+    memory: GuestMemory,
+    ttbs: u64,
+}
+
+impl KernelVm {
+    pub fn new(memory: GuestMemory, ttbs: u64) -> Self {
+        Self { memory, ttbs }
+    }
+
+    pub fn memory(&self) -> &GuestMemory {
+        &self.memory
+    }
+
+    /// Context 0's table of the upper half, when the driver set it.
+    fn ttb1(&self) -> Result<u64, Fault> {
+        let ttb = self
+            .memory
+            .read_obj::<u64>(GuestAddress(self.ttbs + 8))
+            .map_err(|_| Fault::NotRam(self.ttbs + 8))?;
+        if ttb & TTB_VALID == 0 {
+            return Err(Fault::NoTable);
+        }
+        Ok(ttb & TTB_ADDRESS)
+    }
+
+    /// The physical address of the kernel VA `va`.
+    pub fn translate(&self, va: u64) -> Result<u64, Fault> {
+        if va >> VA_BITS != (u64::MAX >> VA_BITS) {
+            return Err(Fault::NotKernel);
+        }
+        translate(&self.memory, self.ttb1()?, va)
+    }
+
+    /// Each piece of `len` bytes at `va` that lies in one page, as a
+    /// physical address and a length.
+    fn pieces(&self, va: u64, len: usize) -> Result<Vec<(u64, usize)>, Fault> {
+        let mut pieces = Vec::new();
+        let mut done = 0usize;
+        while done < len {
+            let at = va.wrapping_add(done as u64);
+            let room = (PAGE - (at & (PAGE - 1))) as usize;
+            let take = room.min(len - done);
+            pieces.push((self.translate(at)?, take));
+            done += take;
+        }
+        Ok(pieces)
+    }
+
+    pub fn read(&self, va: u64, buf: &mut [u8]) -> Result<(), Fault> {
+        let mut done = 0;
+        for (phys, take) in self.pieces(va, buf.len())? {
+            self.memory
+                .read_slice(&mut buf[done..done + take], GuestAddress(phys))
+                .map_err(|_| Fault::NotRam(phys))?;
+            done += take;
+        }
+        Ok(())
+    }
+
+    pub fn write(&self, va: u64, buf: &[u8]) -> Result<(), Fault> {
+        let mut done = 0;
+        for (phys, take) in self.pieces(va, buf.len())? {
+            self.memory
+                .write_slice(&buf[done..done + take], GuestAddress(phys))
+                .map_err(|_| Fault::NotRam(phys))?;
+            done += take;
+        }
+        Ok(())
+    }
+
+    pub fn read_u16(&self, va: u64) -> Result<u16, Fault> {
+        let mut bytes = [0; 2];
+        self.read(va, &mut bytes)?;
+        Ok(u16::from_le_bytes(bytes))
+    }
+
+    pub fn read_u32(&self, va: u64) -> Result<u32, Fault> {
+        let mut bytes = [0; 4];
+        self.read(va, &mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    pub fn read_u64(&self, va: u64) -> Result<u64, Fault> {
+        let mut bytes = [0; 8];
+        self.read(va, &mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    pub fn write_u32(&self, va: u64, value: u32) -> Result<(), Fault> {
+        self.write(va, &value.to_le_bytes())
+    }
+}
+
+/// The number that the driver and the firmware each write into the
+/// handoff when they are there.
+pub const MAGIC: u64 = 0x4b1d_0000_0000_0002;
+
+/// The fields of the handoff (`struct Handoff` of `mmu.rs`).
+pub mod handoff {
+    pub const MAGIC_AP: u64 = 0x00;
+    pub const MAGIC_FW: u64 = 0x08;
+    pub const LOCK_AP: u64 = 0x10;
+    pub const LOCK_FW: u64 = 0x11;
+    pub const TURN: u64 = 0x14;
+    pub const CUR_SLOT: u64 = 0x18;
+    /// The flush slots: one for each context and one more, each a state,
+    /// an address and a size of 8 bytes.
+    pub const FLUSH: u64 = 0x20;
+    pub const FLUSH_SLOTS: u64 = super::CONTEXTS as u64 + 1;
+    pub const FLUSH_SIZE: u64 = 24;
+    pub const UNK2: u64 = FLUSH + FLUSH_SLOTS * FLUSH_SIZE;
+    pub const UNK3: u64 = UNK2 + 8;
+    /// The size of the structure, which the region must hold.
+    pub const SIZE: u64 = UNK3 + 8;
+}
+
+/// How many times the firmware looks at the AP's side of the lock before
+/// it gives up for now: a count, not a time, so a guest that holds the lock
+/// cannot stall the device model.
+pub const LOCK_TRIES: u32 = 1 << 16;
+
+/// The handoff at the physical address `base`, from the firmware's side.
+pub struct Handoff<'a> {
+    memory: &'a GuestMemory,
+    base: u64,
+}
+
+impl<'a> Handoff<'a> {
+    pub fn new(memory: &'a GuestMemory, base: u64) -> Self {
+        Self { memory, base }
+    }
+
+    fn load_u8(&self, offset: u64) -> u8 {
+        self.memory
+            .load(GuestAddress(self.base + offset), Ordering::SeqCst)
+            .unwrap_or(0)
+    }
+
+    fn load_u32(&self, offset: u64) -> u32 {
+        self.memory
+            .load(GuestAddress(self.base + offset), Ordering::SeqCst)
+            .unwrap_or(0)
+    }
+
+    fn store_u8(&self, offset: u64, value: u8) {
+        let _ = self
+            .memory
+            .store(value, GuestAddress(self.base + offset), Ordering::SeqCst);
+    }
+
+    fn store_u32(&self, offset: u64, value: u32) {
+        let _ = self
+            .memory
+            .store(value, GuestAddress(self.base + offset), Ordering::SeqCst);
+    }
+
+    /// The firmware takes the lock: `false` when the AP held it through
+    /// [`LOCK_TRIES`] looks, and then the firmware does not hold it.
+    pub fn try_lock(&self) -> bool {
+        self.store_u8(handoff::LOCK_FW, 1);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        let mut tries = 0u32;
+        while self.load_u8(handoff::LOCK_AP) != 0 {
+            if self.load_u32(handoff::TURN) != 1 {
+                // The AP's turn: step back until it gives the turn over.
+                self.store_u8(handoff::LOCK_FW, 0);
+                while self.load_u32(handoff::TURN) != 1 {
+                    tries += 1;
+                    if tries > LOCK_TRIES {
+                        return false;
+                    }
+                    std::hint::spin_loop();
+                }
+                self.store_u8(handoff::LOCK_FW, 1);
+                std::sync::atomic::fence(Ordering::SeqCst);
+            }
+            tries += 1;
+            if tries > LOCK_TRIES {
+                self.store_u8(handoff::LOCK_FW, 0);
+                return false;
+            }
+            std::hint::spin_loop();
+        }
+        std::sync::atomic::fence(Ordering::Acquire);
+        true
+    }
+
+    /// The firmware gives the lock back, and the turn to the AP.
+    pub fn unlock(&self) {
+        self.store_u32(handoff::TURN, 0);
+        std::sync::atomic::fence(Ordering::Release);
+        self.store_u8(handoff::LOCK_FW, 0);
+    }
+
+    /// The firmware says it is there: [`MAGIC`] in its field, under the
+    /// lock. `false` when the lock was not to be had.
+    pub fn write_magic(&self) -> bool {
+        if !self.try_lock() {
+            return false;
+        }
+        let _ = self
+            .memory
+            .write_obj(MAGIC, GuestAddress(self.base + handoff::MAGIC_FW));
+        self.unlock();
+        true
+    }
+
+    /// The context that the firmware has bound for the lower half: 0 for
+    /// none.
+    pub fn current_slot(&self) -> u32 {
+        self.load_u32(handoff::CUR_SLOT)
+    }
+
+    /// What is at the field `offset`, for a test.
+    pub fn read_u64(&self, offset: u64) -> u64 {
+        self.memory
+            .read_obj(GuestAddress(self.base + offset))
+            .unwrap_or(0)
+    }
+}
