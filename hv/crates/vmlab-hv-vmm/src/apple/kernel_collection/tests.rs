@@ -47,6 +47,22 @@ fn description(dir: &Path, cpu_model: &str) -> MachineDescription {
     .unwrap()
 }
 
+/// The boot set that [`description`] writes into `dir`, with no tree.
+fn files(dir: &Path) -> super::super::BootSet<'static> {
+    let leak = |name: &str| -> &'static Path { Box::leak(dir.join(name).into_boxed_path()) };
+    super::super::BootSet {
+        kernelcache: leak("kernelcache"),
+        trust_cache: leak("trust-cache"),
+        sep_firmware: leak("sep-firmware"),
+        device_tree: None,
+    }
+}
+
+/// A random source of zeros.
+fn zeros(bytes: &mut [u8]) {
+    bytes.fill(0);
+}
+
 fn load(stage: &Stage, at: u64) -> &[u8] {
     &stage
         .loads
@@ -181,15 +197,11 @@ fn a_description_of_the_boot_set_is_checked() {
     let good = description(dir.path(), "apple-m1");
     super::super::validate(&good).unwrap();
     crate::builder::validate(&good).unwrap();
-    let images = super::super::kernel_collection_images(
-        &good,
-        &dir.path().join("kernelcache"),
-        &dir.path().join("trust-cache"),
-        &dir.path().join("sep-firmware"),
-        "-v",
-        2 * BLOCK,
-    )
-    .unwrap();
+    let (images, names) =
+        super::super::kernel_collection_images(&good, files(dir.path()), "-v", 2 * BLOCK, zeros)
+            .unwrap();
+    // No user's tree: no node names (HM2).
+    assert!(names.is_empty());
     assert!(images.entry_state.is_some());
     assert_eq!(images.x0 % PAGE, 0);
 
@@ -221,15 +233,8 @@ fn a_description_of_the_boot_set_is_checked() {
         testing::im4p("krnl", b"not a Mach-O", None),
     )
     .unwrap();
-    let error = super::super::kernel_collection_images(
-        &good,
-        &dir.path().join("kernelcache"),
-        &dir.path().join("trust-cache"),
-        &dir.path().join("sep-firmware"),
-        "-v",
-        0,
-    )
-    .err()
+    let error = super::super::kernel_collection_images(&good, files(dir.path()), "-v", 0, zeros)
+        .err()
     .unwrap()
     .to_string();
     assert!(error.contains("kernelcache"), "{error}");
@@ -255,4 +260,73 @@ fn the_first_cpu_starts_at_the_entry_with_the_entry_state() {
     assert_eq!(state.gxf.gxf_config, gxf::GXF_EN);
     assert_eq!(state.x(0) % PAGE, 0);
     assert_eq!(state.pc() % PAGE, 0);
+}
+
+/// The user's tree (card MC4): checked against the machine, filled, and
+/// laid out with the layout's memory map, its node names kept for HM2.
+#[test]
+fn a_user_tree_is_checked_filled_and_laid_out() {
+    use super::super::macos_tree::{node_of, testing as tree};
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let path = dir.path().join("device-tree");
+    let write = |foreign: &adt::Foreign| {
+        let bytes = adt::encode_foreign(foreign).unwrap();
+        std::fs::write(&path, testing::im4p("dtre", &bytes, None)).unwrap();
+    };
+    write(&tree::made_up_tree());
+    let mut set = files(dir.path());
+    set.device_tree = Some(Box::leak(path.clone().into_boxed_path()));
+    let (images, names) =
+        super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
+    assert_eq!(node_of(&names, tree::ABSENT), Some("/arm-io/made-up0"));
+
+    let (_, bytes) = images
+        .loads
+        .iter()
+        .find(|(at, _)| *at == REGION)
+        .expect("the tree at the start of the layout");
+    let out = adt::decode_foreign(bytes).unwrap().root;
+    // The layout's entries, the one the tree had in its place.
+    let memory_map = out.at("/chosen/memory-map").unwrap();
+    assert_eq!(memory_map.properties[1].0, DEVICE_TREE);
+    let entry = memory_map.property(DEVICE_TREE).unwrap();
+    assert_eq!(&entry[..8], REGION.to_le_bytes());
+    assert_eq!(
+        u64::from_le_bytes(entry[8..].try_into().unwrap()),
+        bytes.len() as u64
+    );
+    for name in [TRUST_CACHE, KERNEL, SEP_FIRMWARE, BOOT_ARGS] {
+        assert!(memory_map.property(name).is_some(), "{name}");
+    }
+    // A template of the memory map that the layout does not name: zeros.
+    assert_eq!(memory_map.property("preoslog"), Some(&[0u8; 16][..]));
+    // The fills.
+    let chosen = out.at("/chosen").unwrap();
+    assert_eq!(chosen.property("random-seed"), Some(&[0u8; 32][..]));
+    assert_eq!(chosen.property("dram-size"), Some(&RAM.to_le_bytes()[..]));
+    assert_eq!(
+        out.at("/cpus/cpu0").unwrap().property("state"),
+        Some(&b"running\0"[..])
+    );
+
+    // A tree that disagrees with the machine refuses the boot, by name.
+    let mut moved = tree::made_up_tree();
+    let wdt = moved.root.at_mut("/arm-io/wdt").unwrap();
+    *wdt = tree::device("wdt", map::WDT, &[1]);
+    write(&moved);
+    let error = super::super::kernel_collection_images(&desc, set, "-v", 0, zeros)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("device_tree"), "{error}");
+    assert!(error.contains("/arm-io/wdt interrupt 0 is not 338"), "{error}");
+
+    // A file that is no tree is refused as the device tree.
+    std::fs::write(&path, b"not a tree").unwrap();
+    let error = super::super::kernel_collection_images(&desc, set, "-v", 0, zeros)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("the device tree"), "{error}");
 }

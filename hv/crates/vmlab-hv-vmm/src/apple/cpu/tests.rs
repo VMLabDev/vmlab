@@ -1083,3 +1083,107 @@ mod pmu {
         assert_eq!(f.cores.pmu_deadline(0), None);
     }
 }
+
+/// The lines of a stop mode, and the stop that keeps them.
+fn recorder() -> (Arc<Mutex<Vec<String>>>, Stop) {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let kept = lines.clone();
+    (lines, Arc::new(move |line| kept.lock().push(line)))
+}
+
+/// A vendor encoding that core 0 of `cores` has no row for, which the core
+/// itself does not answer either.
+fn unknown_vendor_encoding(cores: &Cores) -> u16 {
+    let rows: BTreeSet<u16> = cores.rows(0).iter().map(|row| row.1).collect();
+    (0..8u16)
+        .flat_map(|op1| (0..16u16).flat_map(move |crm| (0..8u16).map(move |op2| (op1, crm, op2))))
+        .map(|(op1, crm, op2)| encoding(3, op1, 15, crm, op2))
+        .find(|e| {
+            !rows.contains(e)
+                && !cores.has_row(0, *e)
+                && !vmlab_hv_tcg_aarch64::gxf::owns(*e)
+                && sysreg::find(*e).is_none()
+        })
+        .expect("an encoding with no row")
+}
+
+#[test]
+fn the_stop_mode_stops_once_at_a_vendor_encoding_with_no_row() {
+    let line = Arc::new(Line::default());
+    let m1 = Cores::with_model(
+        Model::AppleM1,
+        vec![Arc::new(CoreFiq::new(line))],
+        Arc::new(|| 0),
+    );
+    let state = State::reset_at_el2(0x8_0123_4560, model(0));
+    let unknown = unknown_vendor_encoding(&m1);
+    assert!(vendor(unknown));
+    // Without the mode the access is undefined, and nothing stops.
+    assert_eq!(m1.register(0, &state, unknown, None), None);
+    let (lines, stop) = recorder();
+    m1.set_stop(stop);
+    // A row of the page read before any write is no stop: its reset value
+    // is the page's (mark E).
+    assert_eq!(m1.register(0, &state, VM_TMR_FIQ_ENA, None), Some(3));
+    assert!(lines.lock().is_empty());
+    // A write of an encoding with no row stops, with its value.
+    assert_eq!(m1.register(0, &state, unknown, Some(0x55)), None);
+    let seen = lines.lock().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let name = encoding_name(unknown);
+    for words in [
+        "P2 stop: core 0 writes",
+        name.as_str(),
+        "at pc 0x801234560",
+        "EL2,",
+        "value 0x55",
+        "a vendor encoding with no row",
+    ] {
+        assert!(seen[0].contains(words), "{words} in {}", seen[0]);
+    }
+    // The machine stops once: a second access adds no line.
+    m1.register(0, &state, unknown, None);
+    m1.register(0, &state, ICH_VTR, None);
+    assert_eq!(lines.lock().len(), 1);
+}
+
+#[test]
+fn the_stop_mode_stops_at_the_first_read_of_a_row_marked_d() {
+    let line = Arc::new(Line::default());
+    let m1 = Cores::with_model(
+        Model::AppleM1,
+        vec![Arc::new(CoreFiq::new(line))],
+        Arc::new(|| 0),
+    );
+    let mut state = State::reset_at_el2(0x8_0000_4000, model(0));
+    state.gxf.guarded = true;
+    let (lines, stop) = recorder();
+    m1.set_stop(stop);
+    assert_eq!(m1.register(0, &state, ICH_VTR, None), Some(0));
+    let seen = lines.lock().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    for words in [
+        "reads ICH_VTR_EL2 (S3_4_C12_C11_1)",
+        "EL2 guarded",
+        "value 0x0",
+        "marked D",
+    ] {
+        assert!(seen[0].contains(words), "{words} in {}", seen[0]);
+    }
+
+    // On the CPU of the bring-up every stored row starts at vmlab-hv's 0:
+    // a read after a write is no stop, a read before one is.
+    let fixture = cores(1);
+    let (lines, stop) = recorder();
+    fixture.cores.set_stop(stop);
+    let hid0 = row(0, 15, 0, 0);
+    let hid1 = row(0, 15, 1, 0);
+    fixture.msr(0, hid0, 7);
+    assert_eq!(fixture.mrs(0, hid0), Some(7));
+    assert!(lines.lock().is_empty());
+    assert_eq!(fixture.mrs(0, hid1), Some(0));
+    let seen = lines.lock().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].contains("reads HID1 (S3_0_C15_C1_0)"), "{}", seen[0]);
+    assert!(seen[0].contains("EL1,"), "{}", seen[0]);
+}

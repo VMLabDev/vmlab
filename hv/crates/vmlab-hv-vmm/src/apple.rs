@@ -152,6 +152,7 @@
 
 pub mod cpu;
 pub mod kernel_collection;
+pub mod macos_tree;
 pub mod pcie;
 pub mod pmu;
 mod rows;
@@ -894,6 +895,9 @@ pub struct Peripherals {
     /// The end of RAM: from `map::ARM_IO` to it the M1 decodes devices,
     /// and outside that range nothing (card Z22, N29).
     ram_end: u64,
+    /// The ranges that the user's tree names, by node (phase macos-m1,
+    /// HM2): empty on the m1n1 path, whose tree is ours.
+    node_names: Vec<(u64, u64, String)>,
 }
 
 /// A type C port as the control socket sees it (card #1555): the USB
@@ -1087,6 +1091,10 @@ impl Peripherals {
                     "no device of this machine decodes"
                 }
             );
+            // HM2: the node of the user's tree that names the address.
+            if let Some(node) = macos_tree::node_of(&self.node_names, address) {
+                log::info!("apple: {address:#x} is in the tree's node {node} (HM2)");
+            }
         }
         if unmapped && let Some(id) = crate::vcpu::emulated::current() {
             self.cores.unmapped(usize::from(id), address, write);
@@ -1187,7 +1195,9 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             kernelcache,
             trust_cache,
             sep_firmware,
+            device_tree,
             cmdline,
+            ..
         } => {
             if cpu::Model::named(desc.cpu_model.as_deref()) != Some(cpu::Model::AppleM1) {
                 return Err(invalid(
@@ -1195,14 +1205,15 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                      with SPRR and GXF on (macos-m1 LE2, LE3)",
                 ));
             }
-            (
-                vec![
-                    ("kernelcache", kernelcache),
-                    ("trust_cache", trust_cache),
-                    ("sep_firmware", sep_firmware),
-                ],
-                cmdline,
-            )
+            let mut files = vec![
+                ("kernelcache", kernelcache),
+                ("trust_cache", trust_cache),
+                ("sep_firmware", sep_firmware),
+            ];
+            if let Some(tree) = device_tree {
+                files.push(("device_tree", tree));
+            }
+            (files, cmdline)
         }
         _ => {
             return Err(invalid(
@@ -1952,7 +1963,11 @@ fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<
     std::fs::read(path).map_err(|e| invalid(format!("{name} {}: {e}", path.display())))
 }
 
-fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
+/// What the boot stage writes, and the ranges that the user's tree names by
+/// node (HM2), empty for a tree of our own.
+type Staged = (Images, Vec<(u64, u64, String)>);
+
+fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
     match &desc.boot {
         Boot::Kernel {
             kernel, cmdline, ..
@@ -1973,26 +1988,35 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
                 map::ADT,
                 stage.boot_args
             );
-            Ok(Images {
-                loads: stage.loads,
-                entry: stage.entry,
-                x0: stage.boot_args,
-                secondary: None,
-                entry_state: None,
-            })
+            Ok((
+                Images {
+                    loads: stage.loads,
+                    entry: stage.entry,
+                    x0: stage.boot_args,
+                    secondary: None,
+                    entry_state: None,
+                },
+                Vec::new(),
+            ))
         }
         Boot::AppleKernelCollection {
             kernelcache,
             trust_cache,
             sep_firmware,
+            device_tree,
             cmdline,
+            ..
         } => kernel_collection_images(
             desc,
-            kernelcache,
-            trust_cache,
-            sep_firmware,
+            BootSet {
+                kernelcache,
+                trust_cache,
+                sep_firmware,
+                device_tree: device_tree.as_deref(),
+            },
             cmdline,
             kernel_collection::random_slide(),
+            random_bytes,
         ),
         _ => Err(invalid(
             "an apple machine boots an m1n1 Mach-O or a kernel collection",
@@ -2000,16 +2024,103 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
     }
 }
 
+/// The files of a macOS boot set (phase macos-m1, L2, V1).
+#[derive(Clone, Copy)]
+struct BootSet<'a> {
+    kernelcache: &'a std::path::Path,
+    trust_cache: &'a std::path::Path,
+    sep_firmware: &'a std::path::Path,
+    /// The user's tree file; without it the boot stage hands the kernel the
+    /// tree of the m1n1 path.
+    device_tree: Option<&'a std::path::Path>,
+}
+
+/// Fill `bytes` from the host's random source. Without one the bytes stay
+/// zeros, with a warning.
+fn random_bytes(bytes: &mut [u8]) {
+    let mut done = 0;
+    while done < bytes.len() {
+        // SAFETY: the rest of `bytes`, a writable buffer of that length.
+        let read = unsafe { libc::getrandom(bytes[done..].as_mut_ptr().cast(), bytes.len() - done, 0) };
+        if read <= 0 {
+            log::warn!("apple: getrandom failed: the random seed of the tree is zeros");
+            bytes.fill(0);
+            return;
+        }
+        done += read as usize;
+    }
+}
+
+/// The machine's map that V4 checks the user's tree against (phase
+/// macos-m1, card MC4): the nodes of the devices that this machine has, by
+/// the names m1n1 reads and the addresses and interrupts of `asahi:W4`
+/// (the Linux tree of the T8103), the same that our own tree gives m1n1.
+/// Only the entries that come from W4 or that m1n1 reads at an index are
+/// checked: the others of our own tree are vmlab-hv's own order (V3 source
+/// 4), which a real tree need not share.
+pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
+    use macos_tree::Expect;
+    let node = |path: &'static str, regs: &[(usize, u64)], interrupts: &[(usize, usize)]| Expect {
+        path,
+        regs: regs.to_vec(),
+        interrupts: interrupts
+            .iter()
+            .map(|(index, irq)| (*index, *irq as u32))
+            .collect(),
+    };
+    const I2C: [&str; map::I2C_COUNT] = [
+        "/arm-io/i2c0",
+        "/arm-io/i2c1",
+        "/arm-io/i2c2",
+        "/arm-io/i2c3",
+        "/arm-io/i2c4",
+    ];
+    let mut expects = vec![
+        node("/arm-io/uart0", &[(0, map::UART0)], &[(0, map::UART0_IRQ)]),
+        node("/arm-io/aic", &[(0, map::AIC)], &[]),
+        node("/arm-io/pmgr", &[(0, map::PMGR)], &[]),
+        node("/arm-io/wdt", &[(0, map::WDT)], &[(0, map::WDT_IRQ)]),
+        node("/arm-io/dart-dcp", &[(0, map::DCP_DART)], &[]),
+        node("/arm-io/dart-disp0", &[(0, map::DISP0_DART)], &[]),
+    ];
+    expects.extend(I2C.iter().enumerate().map(|(index, path)| {
+        node(
+            path,
+            &[(0, map::I2C + index as u64 * map::I2C_STRIDE)],
+            &[(0, map::I2C_IRQ + index)],
+        )
+    }));
+    if desc.disks.iter().any(|disk| disk.bus == DiskBus::AppleNvme) {
+        // m1n1 reads the ASC at the first `reg` of `ans` and the NVMe
+        // block at its fourth (`src/nvme.c`), and the SART at the first of
+        // `sart-ans` (`src/sart.c`).
+        expects.push(node(
+            "/arm-io/ans",
+            &[(0, map::ANS_ASC), (3, map::ANS_NVME)],
+            &[],
+        ));
+        expects.push(node("/arm-io/sart-ans", &[(0, map::SART)], &[]));
+    }
+    expects
+}
+
 /// The boot of a macOS kernel collection (phase macos-m1, L2): the files
 /// of the boot set read and unwrapped, laid out with the slide `slide`.
+/// The user's tree, when the set names one, is checked against the
+/// machine (V4) and filled (V3), with `seed` as the random source.
 fn kernel_collection_images(
     desc: &MachineDescription,
-    kernelcache: &std::path::Path,
-    trust_cache: &std::path::Path,
-    sep_firmware: &std::path::Path,
+    files: BootSet<'_>,
     cmdline: &str,
     slide: u64,
-) -> Result<Images, VmmError> {
+    seed: fn(&mut [u8]),
+) -> Result<Staged, VmmError> {
+    let BootSet {
+        kernelcache,
+        trust_cache,
+        sep_firmware,
+        device_tree,
+    } = files;
     let read = |name: &str,
                 path: &std::path::Path,
                 limit: u64,
@@ -2032,11 +2143,19 @@ fn kernel_collection_images(
         boot_set::MAX_SEP_FIRMWARE as u64,
         boot_set::sep_firmware,
     )?;
+    let (adt, node_names) = match device_tree {
+        Some(path) => {
+            let filled = user_tree(desc, path, seed)?;
+            let names = macos_tree::address_names(&filled);
+            (filled, names)
+        }
+        None => (tree(desc), Vec::new()),
+    };
     let stage = kernel_collection::stage(
         &kc.image,
         &trust,
         &sep,
-        &tree(desc),
+        &adt,
         desc.memory_mib << 20,
         cmdline,
         slide,
@@ -2061,13 +2180,64 @@ fn kernel_collection_images(
     for (name, address, size) in &stage.memory_map {
         log::info!("apple: memory-map {name} at {address:#x}, {size:#x} bytes");
     }
-    Ok(Images {
-        loads: stage.loads,
-        entry: stage.entry,
-        x0: stage.boot_args,
-        secondary: None,
-        entry_state: Some(kernel_collection::entry_state),
-    })
+    Ok((
+        Images {
+            loads: stage.loads,
+            entry: stage.entry,
+            x0: stage.boot_args,
+            secondary: None,
+            entry_state: Some(kernel_collection::entry_state),
+        },
+        node_names,
+    ))
+}
+
+/// The user's tree at `path`, read (V1), checked against the machine (V4)
+/// and filled (V3). What the fills did is logged by names and counts: no
+/// value of the user's tree is in a line (V6).
+fn user_tree(
+    desc: &MachineDescription,
+    path: &std::path::Path,
+    seed: fn(&mut [u8]),
+) -> Result<Node, VmmError> {
+    let failed = |e: String| invalid(format!("device_tree {}: {e}", path.display()));
+    let file = read_boot_file("device_tree", path, boot_set::MAX_DEVICE_TREE as u64)?;
+    let foreign = boot_set::device_tree(&file).map_err(failed)?;
+    let machine = macos_tree::Identity {
+        target_type: TARGET_TYPE,
+        chip_id: CHIP_ID,
+    };
+    let missing = macos_tree::check(&foreign.root, &model_map(desc), &machine).map_err(failed)?;
+    for node in missing {
+        log::info!("apple: the device tree has no {node}, a device of this machine (V4)");
+    }
+    let ram = desc.memory_mib << 20;
+    let framebuffer = framebuffer_base(ram).ok_or_else(|| failed("RAM has no room for the framebuffer".into()))?;
+    let inputs = macos_tree::Inputs {
+        ram_base: map::RAM,
+        ram_size: ram,
+        unique_chip_id: identity(desc),
+        ethernet0: ethernet_nic(desc).and_then(|nic| parse_mac(&nic.mac).ok()),
+        framebuffer: (framebuffer, FB_SIZE),
+        seed,
+    };
+    let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;
+    log::info!(
+        "apple: the device tree {}: {} template properties, {} written by V3, {} pending, {} \
+         zeroed",
+        path.display(),
+        foreign.templates.len(),
+        filled.written.len(),
+        filled.pending.len(),
+        filled.zeroed.len()
+    );
+    for (node, name, card) in &filled.pending {
+        log::info!("apple: the device tree's {node} {name} stays as the file has it: {card}");
+    }
+    for (node, name) in &filled.zeroed {
+        log::debug!("apple: the device tree's {node} {name} is a template that no row fills: zeros");
+    }
+    Ok(filled.tree)
 }
 
 /// Build the machine and its vCPU threads.
@@ -2461,7 +2631,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             )
         };
     }
-    let images = images(desc)?;
+    let (images, node_names) = images(desc)?;
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
         let clock = clock.clone();
@@ -2977,6 +3147,20 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // instructions of `apple-m1`.
     let model = cpu::Model::named(desc.cpu_model.as_deref()).unwrap_or(cpu::Model::Bringup);
     let cores = Arc::new(Cores::with_model(model, fiqs, counter));
+    // The stop mode of the loud log (phase macos-m1, P2): the first access
+    // it stops at ends the machine, with its line as the error.
+    if let Boot::AppleKernelCollection {
+        stop_at_unknown: true,
+        ..
+    } = desc.boot
+    {
+        let machine = Arc::downgrade(&shared);
+        cores.set_stop(Arc::new(move |line| {
+            if let Some(shared) = machine.upgrade() {
+                shared.request_exit(crate::vm::ExitReason::Error(line));
+            }
+        }));
+    }
     for (id, vcpu) in vcpus.iter().enumerate() {
         let mut vcpu = vcpu.lock();
         let hook = cores.clone();
@@ -3080,6 +3264,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             cores: cores.clone(),
             boot_rvbar,
             ram_end: map::RAM + (desc.memory_mib << 20),
+            node_names,
         }),
     });
     // What the cores do besides their registers (card Z22): an access

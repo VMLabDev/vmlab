@@ -55,7 +55,7 @@
 //! and its memory map entry, the 32 MiB blocks of the first page tables.
 //! Nothing copied. No Apple file was read.
 
-use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
+use vmlab_hv_firmware::apple::adt::{self, Node};
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_tcg_aarch64::State;
@@ -94,33 +94,23 @@ pub struct Stage {
     pub memory_map: Vec<(&'static str, u64, u64)>,
 }
 
-/// Set `/chosen/memory-map` of `root` to `entries`, in place of what it
-/// had; the node is made when `/chosen` lacks it.
+/// Set the entries of `/chosen/memory-map` of `root` that the layout
+/// names to `entries`, each in its place where the node has it, as m1n1's
+/// loader sets them in iBoot's tree (T2): the other entries of a user's
+/// tree stay (card MC4). The node is made when `/chosen` lacks it.
 fn set_memory_map(root: &mut Node, entries: &[(&str, u64, u64)]) -> Result<(), String> {
     let chosen = root
-        .children
-        .iter_mut()
-        .find(|node| node.name() == Some("chosen"))
+        .at_mut("/chosen")
         .ok_or("the device tree has no /chosen")?;
-    let index = match chosen
-        .children
-        .iter()
-        .position(|node| node.name() == Some("memory-map"))
-    {
-        Some(index) => index,
-        None => {
-            chosen.children.push(Node::new("memory-map"));
-            chosen.children.len() - 1
-        }
-    };
-    let mut map = Node::new("memory-map");
-    for (name, address, size) in entries {
-        let mut cells = Vec::new();
-        cells.extend(cells64(*address));
-        cells.extend(cells64(*size));
-        map = map.cells(name, &cells);
+    if chosen.child("memory-map").is_none() {
+        chosen.children.push(Node::new("memory-map"));
     }
-    chosen.children[index] = map;
+    let map = chosen.at_mut("memory-map").expect("the memory map");
+    for (name, address, size) in entries {
+        let mut value = address.to_le_bytes().to_vec();
+        value.extend(size.to_le_bytes());
+        map.set(name, value);
+    }
     Ok(())
 }
 

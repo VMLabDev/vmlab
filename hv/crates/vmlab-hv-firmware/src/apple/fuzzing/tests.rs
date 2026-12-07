@@ -3,6 +3,7 @@
 //! memory. No test here has a wall-clock limit: each runs a fixed count of
 //! inputs.
 
+use super::super::adt::{Foreign, Node, encode_foreign};
 use super::super::testing::{im4p, kernel_collection, lzfse_raw};
 use super::*;
 
@@ -122,7 +123,30 @@ fn seeds() -> Vec<Vec<u8>> {
             Mode::TrustCache,
             &im4p("trst", &lzfse_raw(b"a trust cache"), None),
         ),
+        input(Mode::DeviceTree, &made_up_tree()),
+        input(Mode::DeviceTree, &im4p("dtre", &made_up_tree(), None)),
     ]
+}
+
+/// A made-up tree with the template flag on two properties (card MC4).
+fn made_up_tree() -> Vec<u8> {
+    let root = Node::new("device-tree")
+        .u32("#address-cells", 2)
+        .with(
+            Node::new("arm-io")
+                .cells("ranges", &[0, 0, 0, 2, 0, 6])
+                .with(Node::new("uart0").cells("reg", &[0x3520_0000, 0, 0x4000, 0])),
+        )
+        .with(Node::new("chosen").u64("dram-size", 0).bytes("random-seed", &[0; 8]))
+        .with(Node::new("vmlab"));
+    encode_foreign(&Foreign {
+        root,
+        templates: vec![
+            ("/chosen".into(), "dram-size".into()),
+            ("/chosen".into(), "random-seed".into()),
+        ],
+    })
+    .unwrap()
 }
 
 #[test]
@@ -139,6 +163,9 @@ fn the_seeds_are_read_by_their_modes() {
         boot_set::trust_cache(&seeds[9][1..]).unwrap(),
         b"a trust cache"
     );
+    let tree = boot_set::device_tree(&seeds[11][1..]).unwrap();
+    assert_eq!(tree.templates.len(), 2);
+    assert_eq!(boot_set::device_tree(&seeds[10][1..]).unwrap(), tree);
     for seed in &seeds {
         one(seed);
     }

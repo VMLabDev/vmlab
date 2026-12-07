@@ -1,0 +1,346 @@
+//! The fills of V3, the check of V4 and the node names of HM2 on made-up
+//! trees only (macos-m1 F1): no user's tree and no Apple file.
+
+use std::path::Path;
+
+use vmlab_hv_firmware::apple::adt::{self, Foreign, Node};
+use vmlab_hv_proto::machine::MachineDescription;
+
+use super::testing::{ABSENT, BOARD_ID, PLACEHOLDER, UART0_PHANDLE, device, io, made_up_tree};
+use super::*;
+use crate::apple::{CHIP_ID, FIRMWARE_VERSION, TARGET_TYPE, map};
+
+const RAM: u64 = 8 << 30;
+const ID: u64 = 0x1122_3344_5566_7788;
+const FRAMEBUFFER: (u64, u64) = (0x9_ff40_0000, 0x30_0000);
+
+fn seed(bytes: &mut [u8]) {
+    for (at, byte) in bytes.iter_mut().enumerate() {
+        *byte = 0xa0 ^ at as u8;
+    }
+}
+
+fn inputs() -> Inputs {
+    Inputs {
+        ram_base: map::RAM,
+        ram_size: RAM,
+        unique_chip_id: ID,
+        ethernet0: None,
+        framebuffer: FRAMEBUFFER,
+        seed,
+    }
+}
+
+fn machine() -> Identity {
+    Identity {
+        target_type: TARGET_TYPE,
+        chip_id: CHIP_ID,
+    }
+}
+
+fn description(nvme: bool) -> MachineDescription {
+    let disks = if nvme {
+        serde_json::json!([{
+            "id": "disk0", "path": "/dev/null", "format": "raw", "read_only": false,
+            "bus": "apple_nvme",
+        }])
+    } else {
+        serde_json::json!([])
+    };
+    serde_json::from_value(serde_json::json!({
+        "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
+        "cpu_model": "apple-m1", "vcpus": 2, "memory_mib": RAM >> 20,
+        "boot": {
+            "kind": "apple_kernel_collection", "kernelcache": "/k",
+            "trust_cache": "/t", "sep_firmware": "/s",
+        },
+        "disks": disks, "nics": [], "ports": [],
+        "serial_log": Path::new("/dev/null"),
+    }))
+    .unwrap()
+}
+
+fn property<'a>(tree: &'a Node, path: &str, name: &str) -> &'a [u8] {
+    tree.at(path)
+        .unwrap_or_else(|| panic!("no {path}"))
+        .property(name)
+        .unwrap_or_else(|| panic!("no {path} {name}"))
+}
+
+#[test]
+fn the_fills_write_the_table_of_v3_into_the_tree() {
+    let tree = made_up_tree();
+    let filled = fill(&tree, &inputs()).unwrap();
+    let out = &filled.tree;
+
+    // V3b: RAM, and a seed of the size the tree gives it.
+    assert_eq!(property(out, "/chosen", "dram-base"), map::RAM.to_le_bytes());
+    assert_eq!(property(out, "/chosen", "dram-size"), RAM.to_le_bytes());
+    let mut expected = vec![0; 32];
+    seed(&mut expected);
+    assert_eq!(property(out, "/chosen", "random-seed"), expected.as_slice());
+    // V3c: the version string of 13.5.
+    let version = property(out, "/chosen", "firmware-version");
+    assert_eq!(version, format!("{FIRMWARE_VERSION}\0").as_bytes());
+    // The tree lacks the second string, and the row writes it always.
+    assert_eq!(
+        property(out, "/chosen", "system-firmware-version"),
+        version
+    );
+    // V3d: the chip and the board stay as the tree has them; the unique
+    // number is the machine's.
+    assert_eq!(property(out, "/chosen", "chip-id"), CHIP_ID.to_le_bytes());
+    assert_eq!(property(out, "/chosen", "board-id"), BOARD_ID.to_le_bytes());
+    assert_eq!(property(out, "/chosen", "unique-chip-id"), ID.to_le_bytes());
+    // V3e: production, in the size of the tree's property.
+    assert_eq!(
+        property(out, "/chosen", "effective-production-status-ap"),
+        1u32.to_le_bytes()
+    );
+    // ... and a name of V3e that the tree lacks is not added.
+    assert!(out.at("/chosen").unwrap().property("security-domain").is_none());
+    // V3f and V3g: pending, the placeholder stays, named by its card.
+    for name in ["boot-manifest-hash", "nvram-proxy-data"] {
+        assert!(
+            property(out, "/chosen", name)
+                .iter()
+                .all(|byte| *byte == PLACEHOLDER)
+        );
+        assert!(
+            filled
+                .pending
+                .iter()
+                .any(|(node, pending, _)| node == "/chosen" && pending == name),
+            "{name}"
+        );
+    }
+    // V3i: the boot CPU runs, the others wait.
+    assert_eq!(property(out, "/cpus/cpu0", "state"), b"running\0");
+    assert_eq!(property(out, "/cpus/cpu1", "state"), b"waiting\0");
+    // V3j: the m1n1 path's serial number, and a made-up MAC address.
+    assert_eq!(
+        property(out, "/", "serial-number"),
+        format!("{}\0", serial_number(ID)).as_bytes()
+    );
+    assert_eq!(
+        property(out, "/chosen", "mac-address-wifi0"),
+        [0x02, 0x88, 0x77, 0x66, 0x55, 2]
+    );
+    // V3l: the framebuffer in the cells of the root.
+    let mut vram = FRAMEBUFFER.0.to_le_bytes().to_vec();
+    vram.extend(FRAMEBUFFER.1.to_le_bytes());
+    assert_eq!(property(out, "/vram", "reg"), vram.as_slice());
+    // V3n: the console is uart0.
+    assert_eq!(
+        property(out, "/defaults", "serial-device"),
+        UART0_PHANDLE.to_le_bytes()
+    );
+    // V3a is the layout's: the fills leave the memory map's entries of the
+    // layout to `kernel_collection::stage`.
+    assert!(
+        property(out, "/chosen/memory-map", "DeviceTree")
+            .iter()
+            .all(|byte| *byte == PLACEHOLDER)
+    );
+    // V3h, V3k: a template that no row names is zeros of its size.
+    assert_eq!(property(out, "/chosen/memory-map", "preoslog"), [0; 16]);
+    assert_eq!(property(out, "/arm-io/made-up0", "calibration-blob"), [0; 12]);
+    let mut zeroed = filled.zeroed.clone();
+    zeroed.sort();
+    assert_eq!(
+        zeroed,
+        [
+            ("/arm-io/made-up0".to_string(), "calibration-blob".to_string()),
+            ("/chosen/memory-map".to_string(), "preoslog".to_string()),
+        ]
+    );
+    // What no row and no flag names stays.
+    assert_eq!(property(out, "/chosen", "made-up-note"), b"kept\0");
+    // Every template of the tree is filled, pending, the layout's or zeros.
+    for (node, name) in &tree.templates {
+        let done = filled.written.iter().any(|(n, p, _)| n == node && p == name)
+            || filled.pending.iter().any(|(n, p, _)| n == node && p == name)
+            || filled.zeroed.iter().any(|(n, p)| n == node && p == name)
+            || node == "/chosen/memory-map";
+        assert!(done, "{node} {name}");
+    }
+    // The filled tree is written and read back by the boot stage's form.
+    let bytes = adt::encode(out).unwrap();
+    assert_eq!(&adt::decode(&bytes).unwrap(), out);
+}
+
+#[test]
+fn the_network_function_gives_ethernet0_and_a_tree_without_chosen_is_refused() {
+    let mut tree = made_up_tree();
+    tree.root
+        .at_mut("/chosen")
+        .unwrap()
+        .set("mac-address-ethernet0", vec![0; 6]);
+    let mut with_nic = inputs();
+    with_nic.ethernet0 = Some([0x52, 0x54, 0, 1, 2, 3]);
+    let filled = fill(&tree, &with_nic).unwrap();
+    assert_eq!(
+        property(&filled.tree, "/chosen", "mac-address-ethernet0"),
+        [0x52, 0x54, 0, 1, 2, 3]
+    );
+
+    let mut bare = made_up_tree();
+    bare.root.children.retain(|node| node.name() != Some("chosen"));
+    let error = fill(&bare, &inputs()).unwrap_err();
+    assert!(error.contains("no /chosen"), "{error}");
+}
+
+#[test]
+fn every_row_of_the_table_is_a_class_of_v3() {
+    let classes: BTreeSet<&str> = FILLS.iter().map(|fill| fill.code).collect();
+    // V3h, V3k and V3m are the zeros of a template that no row names.
+    let expected: BTreeSet<&str> = [
+        "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(classes, expected);
+    for fill in FILLS {
+        assert!(fill.node.starts_with('/'), "{fill:?}");
+        assert!(!fill.property.is_empty(), "{fill:?}");
+        // A security value is never 0: no row turns a check off (ST5).
+        if let Source::Production(value) = fill.source {
+            assert_ne!(value, 0, "{fill:?}");
+        }
+    }
+}
+
+#[test]
+fn the_made_up_tree_agrees_with_the_machine() {
+    let tree = made_up_tree();
+    let missing = check(&tree.root, &crate::apple::model_map(&description(false)), &machine())
+        .unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    // With an NVMe disk the map has `ans` and `sart-ans`, which the tree
+    // lacks: no difference, the nodes are named.
+    let missing =
+        check(&tree.root, &crate::apple::model_map(&description(true)), &machine()).unwrap();
+    assert_eq!(missing, ["/arm-io/ans", "/arm-io/sart-ans"]);
+}
+
+/// The made-up tree with its child of `/arm-io` of the name of `node`
+/// replaced by `node`.
+fn with_node(node: Node) -> Foreign {
+    let mut tree = made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    let name = node.name().unwrap().to_string();
+    let at = arm_io
+        .children
+        .iter()
+        .position(|child| child.name() == Some(name.as_str()))
+        .unwrap();
+    arm_io.children[at] = node;
+    tree
+}
+
+#[test]
+fn a_tree_that_disagrees_with_the_map_is_refused_by_name() {
+    let map = crate::apple::model_map(&description(false));
+    let refused = |tree: &Foreign| check(&tree.root, &map, &machine()).unwrap_err();
+
+    // The serial port one page off.
+    let moved = with_node(device("uart0", map::UART0 + 0x4000, &[map::UART0_IRQ as u32]));
+    let error = refused(&moved);
+    assert!(error.contains("macos-m1 V4"), "{error}");
+    assert!(
+        error.contains("/arm-io/uart0 reg 0 is not at 0x235200000"),
+        "{error}"
+    );
+    // The tree's own value is in no message (V6).
+    assert!(!error.contains("235204000"), "{error}");
+
+    // The watchdog on another interrupt, and an I2C controller without one.
+    let mut tree = with_node(device("wdt", map::WDT, &[map::WDT_IRQ as u32 + 1]));
+    let i2c = tree.root.at_mut("/arm-io/i2c3").unwrap();
+    i2c.properties.retain(|(name, _)| name != "interrupts");
+    let error = refused(&tree);
+    assert!(error.contains("/arm-io/wdt interrupt 0 is not 338"), "{error}");
+    assert!(error.contains("/arm-io/i2c3 interrupt 0 is not 630"), "{error}");
+    assert!(!error.contains("uart0"), "{error}");
+
+    // A reg outside the ranges of /arm-io.
+    let outside = with_node(
+        Node::new("aic").cells("reg", &[0, 0x10, 0x4000, 0]),
+    );
+    let error = refused(&outside);
+    assert!(
+        error.contains("/arm-io/aic reg: it is outside the ranges of its parents"),
+        "{error}"
+    );
+
+    // The tree of another board, and of another chip.
+    let mut other = made_up_tree();
+    other.root.set("target-type", b"J293\0".to_vec());
+    other
+        .root
+        .at_mut("/chosen")
+        .unwrap()
+        .set("chip-id", 0x8112u32.to_le_bytes().to_vec());
+    let error = refused(&other);
+    assert!(error.contains("/ target-type is not J274"), "{error}");
+    assert!(error.contains("/chosen chip-id is not 0x8103"), "{error}");
+}
+
+#[test]
+fn a_reg_is_translated_through_the_ranges_and_cells_of_its_parents() {
+    let tree = made_up_tree();
+    assert_eq!(
+        reg(&tree.root, "/arm-io/uart0").unwrap(),
+        [(map::UART0, 0x4000)]
+    );
+    // The child address of the low range is the physical one less its base.
+    assert_eq!(io(0x2_0640_0000), 0x0640_0000);
+    // One-word cells, and a bus inside the bus with its own ranges.
+    let root = Node::new("device-tree").with(
+        Node::new("soc")
+            .u32("#address-cells", 1)
+            .u32("#size-cells", 1)
+            .cells("ranges", &[0x1000, 0, 2, 0x100])
+            .with(
+                Node::new("bus")
+                    .u32("#address-cells", 1)
+                    .u32("#size-cells", 1)
+                    .cells("ranges", &[0, 0x1040, 0x40])
+                    .with(Node::new("leaf").cells("reg", &[0x8, 0x4, 0x10, 0x4])),
+            ),
+    );
+    assert_eq!(
+        reg(&root, "/soc/bus/leaf").unwrap(),
+        [(0x2_0000_0048, 4), (0x2_0000_0050, 4)]
+    );
+    // Cells of three words are refused, and so is a node with no reg.
+    let wide = Node::new("device-tree").with(
+        Node::new("soc")
+            .u32("#address-cells", 3)
+            .with(Node::new("leaf").cells("reg", &[0; 5])),
+    );
+    assert!(reg(&wide, "/soc/leaf").is_err());
+    assert!(reg(&tree.root, "/chosen").is_err());
+}
+
+#[test]
+fn an_address_is_named_by_the_smallest_node_that_holds_it() {
+    let tree = made_up_tree();
+    let names = address_names(&tree.root);
+    assert_eq!(node_of(&names, ABSENT + 0x10), Some("/arm-io/made-up0"));
+    assert_eq!(node_of(&names, map::UART0), Some("/arm-io/uart0"));
+    assert_eq!(node_of(&names, ABSENT + 0x4000), None);
+    // The subtrees of /cpus and /chosen name no addresses.
+    assert!(
+        names
+            .iter()
+            .all(|(_, _, path)| !path.starts_with("/cpus") && !path.starts_with("/chosen"))
+    );
+    // A node inside another's range is the one named.
+    let wide = vec![
+        (0x1000, 0x1000, "/big".to_string()),
+        (0x1800, 0x100, "/small".to_string()),
+    ];
+    assert_eq!(node_of(&wide, 0x1810), Some("/small"));
+    assert_eq!(node_of(&wide, 0x1010), Some("/big"));
+}
