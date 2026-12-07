@@ -1,10 +1,12 @@
 
-running 32 tests
+running 34 tests
 test apple::agx::fuzzing::tests::the_job_path_takes_mutated_scenes_without_a_panic ... ok
 test apple::agx::fuzzing::tests::the_scene_untouched_runs_the_render_job ... ok
 test apple::agx::render_tests::a_pbe_decodes_to_the_render_target_it_names ... ok
 test apple::agx::render_tests::a_pbe_that_gz5_does_not_render_is_refused_by_name ... ok
+test apple::agx::render_tests::a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written ... ok
 test apple::agx::render_tests::a_store_and_a_load_are_inverse_and_keep_the_padding ... ok
+test apple::agx::render_tests::a_target_or_a_job_past_the_byte_limits_is_refused_by_name ... ok
 test apple::agx::render_tests::a_twiddled_render_target_is_refused_and_nothing_is_written ... ok
 test apple::agx::render_tests::each_layout_alone_arrives_in_guest_ram ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
 agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
@@ -42,6 +44,6 @@ test apple::agx::tests::the_offsets_of_g13_at_13_5_match_the_sizes_the_driver_as
 test apple::agx::tests::the_sgx_registers_decode_as_a_g13g_b1_with_one_cluster_of_eight_cores ... ok
 test apple::agx::tests::the_uat_walk_finds_kernel_pages_and_says_why_others_are_not ... ok
 
-test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 1217 filtered out; finished in 0.73s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 1217 filtered out; finished in 0.79s
 
 exit 0

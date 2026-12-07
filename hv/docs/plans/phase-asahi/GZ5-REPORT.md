@@ -56,6 +56,11 @@ for facts (D3), and nothing was copied. The raw output is in
   GPU-tiled. The formats are R8, RG8, RGBA8 and BGRA8 (both with sRGB),
   RGB10A2, R32F, R32UI, RGBA16F and RGBA32F. Anything else is refused by
   name (GD8). Twiddled is GZ10's, and compressed is GD6's exception.
+  The bytes are bounded (GR8): a target whose span in guest RAM or whose
+  packed rows pass 256 MiB is refused by name, and so is a job whose targets
+  together pass 512 MiB, before anything is allocated. A PBE names its
+  stride and size, so without the bound a guest program could ask for about
+  34 GB per target (the review of this card, F1).
 - **The render pass of a fragment job** (GD3). One Vulkan render pass with
   dynamic rendering, one colour attachment for each stored render target.
   Each attachment is first loaded from guest RAM in its layout, as a
@@ -98,18 +103,20 @@ for facts (D3), and nothing was copied. The raw output is in
   GD4's fallback.
   - On lavapipe (Arch `vulkan-swrast` 26.3.1, LLVM 23.1.5, in an
     `archlinux:latest` container with `/dev/udmabuf`, F3), the tests of
-    `apple::agx` pass: 32 passed, 0 failed, at `e1dd4b834`. `Auto` used
+    `apple::agx` pass: 34 passed, 0 failed, at `dee1c8167`. `Auto` used
     the udmabuf, `HostPointer` the host pointer, and `Copy` the copies.
   - On RADV, `renderD129` under C2 (`VK_DRIVER_FILES` with RADV's ICD alone,
     `flock win3d-gpu-AMD1.lock`, `timeout 1800`), the render tests pass:
-    12 passed, 0 failed. `Auto` used the udmabuf. In `HostPointer` mode
+    14 passed, 0 failed. `Auto` used the udmabuf. In `HostPointer` mode
     RADV refused the host pointer, as GZ1 found, and the region was
     copied (F2).
 - **Beside P3**: `the_default_program_writes_every_attachment_back_unchanged`
   (the load and the store of `Preserve` are exact on both layouts),
   `each_layout_alone_arrives_in_guest_ram`, and
   `a_twiddled_render_target_is_refused_and_nothing_is_written` (one note,
-  the job completes, guest RAM is untouched). These tests need no device:
+  the job completes, guest RAM is untouched), and
+  `a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written`
+  and `a_target_or_a_job_past_the_byte_limits_is_refused_by_name` (GR8). These tests need no device:
   the GPU-tiled offsets against a reference written from the description
   of the layout, for six formats and both tile sizes; store and load as
   inverse, with the padding kept; the PBE and the USC words decoded and
@@ -169,4 +176,4 @@ root of a checkout, as the account vmlab on helios, after
 `vmlab-hv-devices` with the flags of `ci::hv-test`, runs the tests of
 `apple::agx` on lavapipe in `archlinux:latest`, then the render tests on
 RADV `renderD129` under C2. On helios the work folder was
-`/home/vmlab/src/stc/b1713/run2`.
+`/home/vmlab/src/stc/b1713/run3`.
