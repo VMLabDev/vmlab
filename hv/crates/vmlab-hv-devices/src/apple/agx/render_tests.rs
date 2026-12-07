@@ -757,3 +757,89 @@ fn each_layout_alone_arrives_in_guest_ram() {
         check_targets_of(&scene, &[which], expected);
     }
 }
+
+/// GR8: a guest's PBE names a target's stride and size, so the bytes the
+/// model allocates for it have a limit. The largest stride of the field on
+/// the largest height (34 GB) and the largest tiled image of 16 bytes
+/// (4 GiB) are refused by name; so is a job whose targets together pass
+/// the job's limit.
+#[test]
+fn a_target_or_a_job_past_the_byte_limits_is_refused_by_name() {
+    let huge_stride = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        RGBA,
+        16384,
+        16384,
+        0,
+        Layout::Linear {
+            stride: (1 << 21) - 1 + 4,
+        },
+    );
+    let why = target::decode_pbe(2, &huge_stride).unwrap_err();
+    assert!(why.starts_with("render target 2: "), "{why}");
+    assert!(why.contains("past the 268435456 of one target"), "{why}");
+    let huge_tiled = target::encode_pbe(
+        0x38,
+        values::FLOAT,
+        RGBA,
+        16384,
+        16384,
+        0,
+        Layout::GpuTiled,
+    );
+    let why = target::decode_pbe(0, &huge_tiled).unwrap_err();
+    assert!(why.contains("of one target (GR8)"), "{why}");
+    // At the limit of one target: 8192 by 8192 of 4 bytes, linear.
+    let at_limit = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        RGBA,
+        8192,
+        8192,
+        0,
+        Layout::Linear { stride: 8192 * 4 },
+    );
+    let one = target::decode_pbe(0, &at_limit).unwrap();
+    assert_eq!(one.span(), target::MAX_TARGET_BYTES);
+    // Two targets of 128 MiB each way fill a job; a third passes it.
+    let half = Target {
+        width: 8192,
+        height: 4096,
+        ..one
+    };
+    assert_eq!(target::job_bytes(&[half, half]), Ok(target::MAX_JOB_BYTES));
+    let why = target::job_bytes(&[half, half, half]).unwrap_err();
+    assert!(why.contains("past the 536870912 of a job"), "{why}");
+}
+
+/// The same through the job engine: a PBE with the largest stride ends in
+/// one note, the job completes, and nothing is allocated or written.
+#[test]
+fn a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written() {
+    let scene = render_scene(memfd_memory());
+    let pbe = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        RGBA,
+        WIDTH,
+        16384,
+        LINEAR,
+        Layout::Linear {
+            stride: (1 << 21) - 1 + 4,
+        },
+    );
+    scene
+        .memory
+        .write_slice(&pbe, GuestAddress(more_phys(PBE0)))
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node())
+        .with_program(Program::Test { word: WORD });
+    let notes = run_job(&scene, &mut renderer);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("render target 0:") && notes[0].contains("(GR8)"),
+        "{notes:?}"
+    );
+    check_targets(&scene, |_, _, _| [0xee; 4]);
+}

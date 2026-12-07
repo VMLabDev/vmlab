@@ -171,6 +171,7 @@ pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
             out.push(target::decode_pbe(word.start + n, &pbe)?);
         }
     }
+    target::job_bytes(&out)?;
     Ok(out)
 }
 
@@ -772,6 +773,33 @@ impl Gpu {
         // structures that ash builds.
         unsafe {
             self.memories.push(memory);
+            let first = self.windows.len();
+            let made = self.bind_windows(memory, guest, size, kind, window);
+            if made.is_err() {
+                // A region is imported whole or not at all: the windows
+                // already bound go with the memory, so `device_address`
+                // and `imported` agree.
+                for window in self.windows.drain(first..) {
+                    self.device.destroy_buffer(window.buffer, None);
+                }
+                self.memories.pop();
+                self.device.free_memory(memory, None);
+            }
+            made
+        }
+    }
+
+    unsafe fn bind_windows(
+        &mut self,
+        memory: vk::DeviceMemory,
+        guest: u64,
+        size: u64,
+        kind: vk::ExternalMemoryHandleTypeFlags,
+        window: u64,
+    ) -> VkResult<()> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
             let mut at = 0;
             while at < size {
                 let len = window.min(size - at);

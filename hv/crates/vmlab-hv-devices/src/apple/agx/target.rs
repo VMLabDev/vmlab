@@ -34,6 +34,14 @@ pub const MAX_TARGETS: u32 = 8;
 pub const PBE_SIZE: u64 = 24;
 /// The largest framebuffer of the driver (`queue/render.rs`).
 pub const MAX_SIZE: u32 = 16384;
+/// The most bytes of guest RAM one render target spans, and the most its
+/// packed rows on the host take (GR8): a 16384 by 4096 image of 4 bytes, or
+/// 8192 by 8192. A guest's PBE names its stride and size; past this the
+/// target is refused, so a guest cannot make the model allocate gigabytes.
+pub const MAX_TARGET_BYTES: usize = 256 << 20;
+/// The most bytes the render targets of one job take together, guest spans
+/// and packed rows summed (GR8).
+pub const MAX_JOB_BYTES: usize = 512 << 20;
 /// The GPU's page: one tile of the GPU-tiled layout.
 pub const PAGE: usize = 0x4000;
 
@@ -293,14 +301,34 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
             format.bytes()
         )));
     }
-    Ok(Target {
+    let target = Target {
         index,
         format,
         layout,
         width,
         height,
         address,
-    })
+    };
+    if target.span() > MAX_TARGET_BYTES || target.packed_size() > MAX_TARGET_BYTES {
+        return Err(name(format!(
+            "{} bytes in guest RAM and {} packed, past the {MAX_TARGET_BYTES} of one target (GR8)",
+            target.span(),
+            target.packed_size()
+        )));
+    }
+    Ok(target)
+}
+
+/// The bytes the render targets of a job take, guest spans and packed rows
+/// summed, refused past [`MAX_JOB_BYTES`] (GR8).
+pub fn job_bytes(targets: &[Target]) -> Result<usize, String> {
+    let total: usize = targets.iter().map(|t| t.span() + t.packed_size()).sum();
+    if total > MAX_JOB_BYTES {
+        return Err(format!(
+            "the render targets of the job take {total} bytes, past the {MAX_JOB_BYTES} of a job (GR8)"
+        ));
+    }
+    Ok(total)
 }
 
 /// The tile of a GPU-tiled level 0 of `width` by `height` pixels of
