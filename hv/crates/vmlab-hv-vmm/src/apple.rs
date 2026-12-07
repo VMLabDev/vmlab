@@ -80,6 +80,18 @@
 //! and `pcie-apple` drive, a DART in front of each port, and with a NIC of
 //! the model `bcm57762` the Mac mini's Broadcom function behind port 2
 //! (`nic::tg3`), its DMA through stream 1 of the port's DART.
+//! Card Z24 brings the display's two DARTs, its memory and the ASC of its
+//! coprocessor (I9, I10, `phase-asahi/DESIGN.md`): `dcp_dart` and
+//! `disp0_dart` of the fork's `t8103.dtsi` on their shared AIC IRQ 445,
+//! the DCP at `dcp@231c00000` with its mailbox on AIC IRQs 427 to 430
+//! (`Asc::dcp`, an RTKit coprocessor that answers nothing on its
+//! application endpoints yet), and the part of iBoot that m1n1's
+//! `dt_set_display` reads: four carveouts below the boot framebuffer,
+//! named in `/chosen/carveout-memory-map`, the framebuffer as `/vram`,
+//! and tables in both DARTs that map them, which the boot stage writes
+//! below the carveouts and leaves the DARTs translating through
+//! ([`DisplayMemory`]). The ADT names both DARTs (`dart-dcp`,
+//! `dart-disp0`), and m1n1 locks the second.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
@@ -115,7 +127,9 @@
 //! | 4 MiB | The ADT, at most 4 MiB |
 //! | 8 MiB | The Mach-O, from its lowest segment to the end of its highest |
 //! | after it, 16K-aligned | The boot arguments, in a 16K page |
-//! | after that | Free: `top_of_kernel_data`, where m1n1's heap starts |
+//! | after that | Free: `top_of_kernel_data`, where m1n1's heap starts, to `mem_size` |
+//! | below the carveouts, 96 KiB | The display DARTs' tables (Z24), outside `mem_size` |
+//! | below the framebuffer, 64 KiB | The four display carveouts (Z24), outside `mem_size` |
 //! | the top 3 MiB | The framebuffer of the video record, outside `mem_size`: the display (Z17) |
 //!
 //! Sources read: W2, m1n1 v1.9.9 (MIT): what it reads of the boot
@@ -383,6 +397,16 @@ pub mod map {
     pub const APCIE_MMIO32_PCI: u64 = 0xc000_0000;
     /// The port of the Broadcom function, `port02` of the J274's tree.
     pub const APCIE_ETHERNET_PORT: usize = 2;
+    /// The display coprocessor (card Z24, I4): its ASC, `dcp@231c00000` of
+    /// the fork's `t8103.dtsi` (W5), with its mailbox at +0x8000
+    /// (`mbox@231c08000`) on AIC IRQs 427 to 430.
+    pub const DCP: u64 = 0x2_31c0_0000;
+    pub const DCP_IRQ: usize = 427;
+    /// The display's two DARTs (I9): `dcp_dart`, in front of the DCP, and
+    /// `disp0_dart`, in front of the display pipe, on one AIC interrupt.
+    pub const DCP_DART: u64 = 0x2_3130_c000;
+    pub const DISP0_DART: u64 = 0x2_3130_4000;
+    pub const DISP_DART_IRQ: usize = 445;
 }
 
 /// The power states of `pmgr` that the ADT's power manager tables name for
@@ -602,11 +626,17 @@ pub fn has_agx(desc: &MachineDescription) -> bool {
 pub const GPU_REGIONS_SIZE: u64 = 3 * PAGE;
 
 /// Where the GPU's UAT regions are in RAM of `ram` bytes: below the
-/// framebuffer, outside `mem_size`, where iBoot keeps them out of the
-/// memory it hands on. m1n1 names them in the Linux tree's reserved memory
-/// and adds them to its RAM map (`dt_set_gpu`, `dt_set_memory`).
+/// display memory of card Z24, outside `mem_size`, where iBoot keeps them
+/// out of the memory it hands on. m1n1 names them in the Linux tree's
+/// reserved memory and adds them to its RAM map (`dt_set_gpu`,
+/// `dt_set_memory`).
 pub fn gpu_regions(ram: u64) -> Option<agx::Regions> {
-    let base = framebuffer_base(ram)?.checked_sub(GPU_REGIONS_SIZE)?;
+    let base = DisplayMemory::of(ram)?
+        .tables
+        .checked_sub(GPU_REGIONS_SIZE)?;
+    if base < map::RAM {
+        return None;
+    }
     Some(agx::Regions {
         handoff: base,
         pagetables: base + PAGE,
@@ -651,6 +681,126 @@ fn sgx_node(regions: agx::Regions) -> Node {
         .u64("gfx-shared-region-size", PAGE)
         .u64("gpu-region-base", regions.ttbs)
         .u64("gpu-region-size", PAGE)
+}
+
+/// The carveouts of iBoot's display memory that m1n1 v1.9.9 reads for the
+/// T8103 (card Z24, I10; `disp_reserved_regions_t8103` of `src/kboot.c`):
+/// the number of the region in `/chosen/carveout-memory-map`, and the
+/// streams of [`DISPLAY_STREAMS`] that map it: `dcp_dart`'s 0, `disp0_dart`'s
+/// 0 and `disp0_dart`'s 4 (the PIO DMA). One 16K page each: the sizes are
+/// vmlab-hv's own (V3 source 4), and the regions hold nothing for a DCP of
+/// Rust (I8).
+pub const CARVEOUTS: [(u32, [bool; 3]); 4] = [
+    (50, [true, false, false]),
+    (57, [true, false, false]),
+    (94, [true, true, false]),
+    (95, [true, false, true]),
+];
+/// The size of each carveout.
+pub const CARVEOUT_SIZE: u64 = PAGE;
+/// The streams that the boot stage leaves translating (I9): the DART and
+/// the stream that the Linux tree's `iommus` names for the DCP, the
+/// display subsystem and its PIO DMA.
+pub const DISPLAY_STREAMS: [(u64, usize); 3] = [
+    (map::DCP_DART, 0),
+    (map::DISP0_DART, 0),
+    (map::DISP0_DART, 4),
+];
+/// The streams that map the boot framebuffer, `/vram`: m1n1's
+/// `disp_reserved_regions_vram` maps it in the DCP's and the display's.
+const VRAM_STREAMS: [bool; 3] = [true, true, false];
+/// The bus address of the first carveout in each stream; the carveouts and
+/// the framebuffer follow at the distances they have in RAM, so that one
+/// region has one bus address in every stream that maps it, as m1n1 wants
+/// for the framebuffer (`src/display.c`). vmlab-hv's own value (V3 source
+/// 4): the second 32 MiB of the 32-bit window of the tree's `iommus`, one
+/// second-level table, away from the last entry of either table, which
+/// m1n1's `dart_search` does not read.
+pub const DISPLAY_IOVA: u64 = 0x200_0000;
+
+/// What the boot stage puts below the framebuffer for the display (card
+/// Z24, I10): a value (ADR-0003).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayMemory {
+    /// The first byte the boot stage keeps: the end of `mem_size`. The
+    /// tables of [`DISPLAY_STREAMS`] start here, a first-level and a
+    /// second-level table of 16K for each, in that order.
+    pub tables: u64,
+    /// Each carveout: its region number, its address and its size.
+    pub carveouts: Vec<(u32, u64, u64)>,
+    /// The boot framebuffer, `/vram`.
+    pub vram: (u64, u64),
+}
+
+impl DisplayMemory {
+    /// The display memory of RAM of `ram` bytes, below its framebuffer.
+    pub fn of(ram: u64) -> Option<Self> {
+        let vram = framebuffer_base(ram)?;
+        let first = vram.checked_sub(CARVEOUTS.len() as u64 * CARVEOUT_SIZE)?;
+        let tables = first.checked_sub(2 * DISPLAY_STREAMS.len() as u64 * PAGE)?;
+        if tables < map::RAM {
+            return None;
+        }
+        let carveouts = CARVEOUTS
+            .iter()
+            .enumerate()
+            .map(|(n, (id, _))| (*id, first + n as u64 * CARVEOUT_SIZE, CARVEOUT_SIZE))
+            .collect();
+        Some(Self {
+            tables,
+            carveouts,
+            vram: (vram, FB_SIZE),
+        })
+    }
+
+    /// The bus address of `address`, in every stream that maps it.
+    pub fn iova(&self, address: u64) -> u64 {
+        DISPLAY_IOVA + (address - self.carveouts[0].1)
+    }
+
+    /// The first-level table of stream `n` of [`DISPLAY_STREAMS`].
+    pub fn l1(&self, n: usize) -> u64 {
+        self.tables + 2 * n as u64 * PAGE
+    }
+
+    /// The regions that stream `n` maps: each with its address and size.
+    pub fn regions(&self, n: usize) -> Vec<(u64, u64)> {
+        let mut regions: Vec<(u64, u64)> = CARVEOUTS
+            .iter()
+            .zip(&self.carveouts)
+            .filter(|((_, streams), _)| streams[n])
+            .map(|(_, (_, address, size))| (*address, *size))
+            .collect();
+        if VRAM_STREAMS[n] {
+            regions.push(self.vram);
+        }
+        regions
+    }
+
+    /// The tables as the boot stage writes them: for each stream a
+    /// first-level table whose entry for [`DISPLAY_IOVA`] points at the
+    /// second-level table after it, which maps each page of the stream's
+    /// regions at its bus address, readable and writable (`dart::pte`).
+    pub fn loads(&self) -> Vec<(u64, Vec<u8>)> {
+        let mut loads = Vec::new();
+        for n in 0..DISPLAY_STREAMS.len() {
+            let (l1, l2) = (self.l1(n), self.l1(n) + PAGE);
+            let mut first = vec![0u8; PAGE as usize];
+            let mut second = vec![0u8; PAGE as usize];
+            let (index, _) = dart::indices(DISPLAY_IOVA);
+            first[index * 8..index * 8 + 8].copy_from_slice(&dart::pte(l2).to_le_bytes());
+            for (address, size) in self.regions(n) {
+                for page in (address..address + size).step_by(PAGE as usize) {
+                    let (_, entry) = dart::indices(self.iova(page));
+                    second[entry * 8..entry * 8 + 8]
+                        .copy_from_slice(&dart::pte(page).to_le_bytes());
+                }
+            }
+            loads.push((l1, first));
+            loads.push((l2, second));
+        }
+        loads
+    }
 }
 
 /// The root port of the xHCI core of type C port 0 that the hub of the USB
@@ -729,6 +879,8 @@ pub struct Peripherals {
     /// transports.
     files: Vec<Arc<Mutex<dyn ResetSnapshot>>>,
     pcie_files: Vec<Arc<Mutex<dyn ResetSnapshot>>>,
+    /// The display's DARTs and its coprocessor (card Z24).
+    display_files: Vec<Arc<Mutex<dyn ResetSnapshot>>>,
     /// The SMC, whose `MBSE` resets the machine or powers it off.
     smc: Arc<Mutex<Asc>>,
     /// The xHCI core of each DWC3 (card Z14), which the poll drives.
@@ -845,7 +997,12 @@ impl Peripherals {
         }
         self.wdt.lock().reset().map_err(device)?;
         self.pmgr.lock().reset().map_err(device)?;
-        for file in self.files.iter().chain(&self.pcie_files) {
+        for file in self
+            .files
+            .iter()
+            .chain(&self.pcie_files)
+            .chain(&self.display_files)
+        {
             file.lock().reset().map_err(device)?;
         }
         for (id, block) in self.cpu_impl.iter().enumerate() {
@@ -1510,6 +1667,19 @@ pub fn tree(desc: &MachineDescription) -> Node {
     // `memory-map` names the SEP firmware's range (card Z16): m1n1's
     // chainloader stops without it (`src/chainload.c`), and so does its
     // preparation of a Linux tree that names a SEP (`dt_set_sep`).
+    // The display memory of card Z24 (I10): m1n1 reads each carveout as
+    // two 64-bit words, its address and its size, from
+    // `/chosen/carveout-memory-map`, and the framebuffer from `/vram`.
+    let display = DisplayMemory::of(ram);
+    let carveouts = display.iter().flat_map(|memory| &memory.carveouts).fold(
+        Node::new("carveout-memory-map"),
+        |node, (id, address, size)| {
+            node.bytes(
+                &format!("region-id-{id}"),
+                &[address.to_le_bytes(), size.to_le_bytes()].concat(),
+            )
+        },
+    );
     let chosen = Node::new("chosen")
         .u32("board-id", BOARD_ID)
         .u32("chip-id", CHIP_ID)
@@ -1518,7 +1688,8 @@ pub fn tree(desc: &MachineDescription) -> Node {
         .string("system-firmware-version", FIRMWARE_VERSION)
         .u64("dram-base", map::RAM)
         .u64("dram-size", ram)
-        .with(Node::new("memory-map").cells("SEPFW", &sepfw));
+        .with(Node::new("memory-map").cells("SEPFW", &sepfw))
+        .with(carveouts);
     // The Broadcom function's address (card Z21), which m1n1 gives the
     // Linux tree's `ethernet0` as `local-mac-address` (`src/kboot.c`).
     let chosen = match ethernet_nic(desc).and_then(|nic| parse_mac(&nic.mac).ok()) {
@@ -1554,7 +1725,20 @@ pub fn tree(desc: &MachineDescription) -> Node {
         )
         .with(Node::new("wdt").cells("reg", &arm_io_reg(map::WDT, wdt::SIZE)))
         .with(i2c_node())
-        .with(apcie_node());
+        .with(apcie_node())
+        // The display's two DARTs (card Z24, I9): m1n1 locks `dart-disp0`
+        // by its compatible and its first `reg` (`dart_lock_adt`), and its
+        // display code names `dart-dcp` beside it.
+        .with(
+            Node::new("dart-dcp")
+                .string("compatible", "dart,t8020")
+                .cells("reg", &arm_io_reg(map::DCP_DART, dart::SIZE)),
+        )
+        .with(
+            Node::new("dart-disp0")
+                .string("compatible", "dart,t8020")
+                .cells("reg", &arm_io_reg(map::DISP0_DART, dart::SIZE)),
+        );
     let arm_io = (0..map::USB2PHY.len()).fold(arm_io, |arm_io, port| {
         arm_io
             .with(usb_node(
@@ -1623,7 +1807,7 @@ pub fn tree(desc: &MachineDescription) -> Node {
     } else {
         arm_io
     };
-    // The GPU of card GZ2, with its regions below the framebuffer.
+    // The GPU of card GZ2, with its regions below the display memory.
     let arm_io = match gpu_regions(ram).filter(|_| has_agx(desc)) {
         Some(regions) => arm_io.with(sgx_node(regions)),
         None => arm_io,
@@ -1649,7 +1833,24 @@ pub fn tree(desc: &MachineDescription) -> Node {
         .with(cpus)
         .with(arm_io)
         .with(chosen)
+        .with(vram_node(display.as_ref()))
         .with(Node::new("vmlab"))
+}
+
+/// `/vram`, the boot framebuffer for m1n1's display code (card Z24, I10):
+/// its `reg` in the cells of the root, which has no `ranges` above it.
+fn vram_node(display: Option<&DisplayMemory>) -> Node {
+    let node = Node::new("vram");
+    match display {
+        Some(memory) => {
+            let (base, size) = memory.vram;
+            let mut reg = Vec::new();
+            reg.extend(cells64(base));
+            reg.extend(cells64(size));
+            node.cells("reg", &reg)
+        }
+        None => node,
+    }
 }
 
 /// What the boot stage writes into RAM, and where the CPU starts: a value
@@ -1678,12 +1879,16 @@ pub fn boot_stage(
     let base = image.base();
     let span = image.end() - base;
     let framebuffer = framebuffer_base(ram).ok_or("RAM has no room for the framebuffer")?;
+    let display = DisplayMemory::of(ram).ok_or("RAM has no room for the display memory")?;
+    // What the boot stage keeps for the display (card Z24) is outside the
+    // memory it hands on, as iBoot keeps its carveouts, and so are the
+    // GPU's regions below it (card GZ2).
     let ram_end = if gpu {
         gpu_regions(ram)
             .ok_or("RAM has no room for the GPU's regions")?
             .handoff
     } else {
-        framebuffer
+        display.tables
     };
     let boot_args_at = (map::IMAGE + span).next_multiple_of(PAGE);
     let top = (boot_args_at + boot_args::SIZE as u64).next_multiple_of(PAGE);
@@ -1719,6 +1924,7 @@ pub fn boot_stage(
         mem_size_actual: ram,
     };
     let mut loads = vec![(map::ADT, adt), (boot_args_at, args.encode()?)];
+    loads.extend(display.loads());
     for segment in image.segments {
         if !segment.bytes.is_empty() {
             loads.push((segment.vmaddr - base + map::IMAGE, segment.bytes));
@@ -1878,6 +2084,77 @@ pub fn build(desc: &MachineDescription, paused: bool) -> Result<Vm, VmmError> {
         vm.start();
     }
     Ok(vm)
+}
+
+/// The display's two DARTs on their shared interrupt, each translating its
+/// streams of [`DISPLAY_STREAMS`] through the boot stage's tables from
+/// power-on, and the DCP behind its ASC mailbox, its DMA through stream 0
+/// of `dcp_dart` (card Z24, I4, I9).
+fn display_parts(
+    ram: &GuestRam,
+    aic: &Arc<Mutex<Aic>>,
+    ram_size: u64,
+    place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
+    files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
+) -> Result<(), VmmError> {
+    let memory = DisplayMemory::of(ram_size)
+        .ok_or_else(|| invalid("RAM has no room for the display memory"))?;
+    let shared = Arc::new(SharedLine {
+        line: Aic::irq_line(aic, map::DISP_DART_IRQ),
+        high: Mutex::new(0),
+    });
+    let mut darts = [map::DCP_DART, map::DISP0_DART]
+        .into_iter()
+        .enumerate()
+        .map(|(n, base)| {
+            let mut dart = Dart::new(format!("apple/dart@{base:x}"), ram.device_mem.clone(), true);
+            dart.set_irq(Arc::new(SharedInput {
+                shared: shared.clone(),
+                bit: 1 << n,
+            }));
+            let streams: Vec<(usize, u32)> = DISPLAY_STREAMS
+                .iter()
+                .enumerate()
+                .filter(|(_, (dart, _))| *dart == base)
+                .map(|(stream, (_, sid))| (*sid, dart::ttbr(memory.l1(stream))))
+                .collect();
+            dart.set_boot_streams(&streams);
+            dart
+        })
+        .collect::<Vec<_>>();
+    let window = darts[0]
+        .window(0)
+        .map_err(|e| VmmError::DeviceUnavailable {
+            device: "dart",
+            reason: format!("the DCP's DART: {e}"),
+        })?;
+    for (base, dart) in [map::DCP_DART, map::DISP0_DART]
+        .into_iter()
+        .zip(darts.drain(..))
+    {
+        let dart = Arc::new(Mutex::new(dart));
+        place(base, dart::SIZE, dart.clone())?;
+        files.push(dart);
+    }
+    let dma: vmlab_hv_devices::apple::rtkit::Dma = Arc::new(move |iova, bytes: &[u8]| {
+        use vm_memory::{Bytes, GuestAddress};
+        window.write_slice(bytes, GuestAddress(iova)).is_ok()
+    });
+    let mut dcp = Asc::dcp(format!("apple/dcp@{:x}", map::DCP), dma);
+    dcp.mailbox().set_irqs(std::array::from_fn(|n| {
+        Aic::irq_line(aic, map::DCP_IRQ + n)
+    }));
+    let dcp = Arc::new(Mutex::new(dcp));
+    place(map::DCP, asc::SIZE, dcp.clone())?;
+    files.push(dcp);
+    log::info!(
+        "apple: the DCP at {:#x}, its DARTs at {:#x} and {:#x}, the display memory from {:#x}",
+        map::DCP,
+        map::DCP_DART,
+        map::DISP0_DART,
+        memory.tables
+    );
+    Ok(())
 }
 
 /// The DWC3 host of a type C port (card Z14): the front end, its xHCI
@@ -2416,6 +2693,14 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let mut pcie_files = Vec::new();
     apcie_host(&ram, &aic, ethernet, &mut place, &mut pcie_files)?;
 
+    // The display's two DARTs and its coprocessor (card Z24, I9): the
+    // DARTs translate the streams of the boot stage's tables from power-on,
+    // and the DCP's DMA is stream 0 of `dcp_dart`. The DARTs come before
+    // the DCP among the files, so that a restore has the tables when the
+    // coprocessor writes again.
+    let mut display_files = Vec::new();
+    display_parts(&ram, &aic, ram_size, &mut place, &mut display_files)?;
+
     // The CPU implementation registers of each CPU (H8). The first CPU's
     // reset address is the page of the entry, locked (B5).
     let boot_rvbar = (images.entry & RVBAR_ADDRESS) | RVBAR_LOCK;
@@ -2742,6 +3027,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             .iter()
             .map(|file| DeviceNode::Resettable(file.clone())),
     );
+    // Snapshots from before card Z24 have no sections of the display's
+    // DARTs and coprocessor: those reset, to the boot stage's streams.
+    nodes.extend(display_files.iter().cloned().map(DeviceNode::NewResettable));
     // J274 snapshots predating the host have no PCIe sections. A machine
     // with the Broadcom function could only have been saved with PCIe.
     nodes.extend(pcie_files.iter().cloned().map(if ethernet.is_none() {
@@ -2785,6 +3073,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             cpu_impl: cpu_impls.clone(),
             files,
             pcie_files,
+            display_files,
             smc,
             xhci: usb.into_iter().map(|port| port.xhci).collect(),
             typec,

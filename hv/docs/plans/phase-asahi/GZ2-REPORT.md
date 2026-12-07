@@ -22,7 +22,7 @@ fork's driver and m1n1 were read for facts (D3), and nothing was copied.
   (pmgr device 12, `GFX`, added to the pmgr table only with the GPU), seven
   perf states of ours in one table, `perf-states-sram`, and the three
   regions (`gfx-handoff`, `gfx-shared-region`, `gpu-region`, one 16K page
-  each, just below the framebuffer). The boot arguments' `mem_size` ends
+  each, below the display memory of Z24, which is below the framebuffer). The boot arguments' `mem_size` ends
   below the regions. Without a GPU the ADT and the boot arguments are those
   of G1.
 - **The device.** `vmlab-hv-devices` `apple/agx.rs`: the `sgx` registers

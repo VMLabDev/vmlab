@@ -1009,6 +1009,16 @@ EL2 with the DCP's node disabled. U10: m1n1 v1.9.9 stops at the GPU's
 of absent devices, all disabled in the stage's tree (its F1, F2). U11:
 the Asahi installer gives an M1 the 13.5 OS firmware (F4).
 
+Z24 is built (card #1703): its proof is in `Z24-REPORT.md`. The boot
+stage keeps four display carveouts and the tables of `dcp_dart` and
+`disp0_dart` below the framebuffer, outside `mem_size`, and names them in
+`/chosen/carveout-memory-map`, `/vram`, `dart-dcp` and `dart-disp0`;
+m1n1 v1.9.9 locks `disp0_dart`, writes `/reserved-memory` and
+`apple,firmware-compat = 13.5.0`, and the fork's Linux finds `disp0_dart`
+locked, binds `apple-dcp` and boots its RTKit (the stage `z24`). The DCP
+answers nothing on `0x20`, `0x28` and `0x37` yet, so the driver waits 7 s
+for them (its F4).
+
 The GPU is designed in `GS1-GPU.md` (card #1683): the firmware interface of
 G13 at 13.5, the command stream, the shader translator and the frame path,
 as the cards GZ1 to GZ12. GZ2 waits for Z8 and Z23.
