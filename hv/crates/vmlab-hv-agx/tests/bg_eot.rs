@@ -159,7 +159,7 @@ fn texel(kind: Kind, x: u32, y: u32, s: u32) -> [u32; 4] {
         let c = c as u32;
         *v = match kind {
             Kind::Uint => 0x0001_2345 + c * 0x111 + s * 7 + x * 3 + y * 5,
-            Kind::Sint if c % 2 == 0 => (-(70_000 + c as i32 * 13 + s as i32)) as u32,
+            Kind::Sint if c.is_multiple_of(2) => (-(70_000 + c as i32 * 13 + s as i32)) as u32,
             Kind::Sint => 90_000 + c * 17 + s,
             Kind::Other => {
                 (0.125 + c as f32 * 0.25 + s as f32 * 0.03125 + x as f32 + y as f32 * 16.0)
