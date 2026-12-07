@@ -339,11 +339,17 @@ fdtput -d "$dir/t8103-j274.dtb" /aliases gpu
 # through the alias `gpu`. Without that alias m1n1 v1.9.9 finds them below
 # RAM and not page-aligned and stops preparing the tree ("Failed to
 # prepare FDT!", `dt_set_memory`; card Z23, its U10), so they are disabled
-# until the GPU's cards (GS1-GPU.md).
+# until the GPU's cards (GS1-GPU.md). The fork's tree enables three DARTs
+# that mainline's tree of stage z14 lacks, of devices that the machine
+# does not have: the SIO coprocessor's (`iommu@235004000`), the scaler's
+# (`iommu@263200000`) and the video decoder's (`iommu@269010000`). Their
+# registers read 0 and apple-dart's probe fails with -ENOMEM (card Z23,
+# its U10), so they are disabled with the DCP's.
 if [ "$stage" = z23 ]; then
 	dtb=$dir/t8103-j274.dtb
 	fdtput -d "$dtb" /aliases dcp
 	for node in /soc/dcp@231c00000 /soc/mbox@231c08000 /soc/iommu@23130c000 \
+		/soc/iommu@235004000 /soc/iommu@263200000 /soc/iommu@269010000 \
 		/reserved-memory/uat-handoff@10 /reserved-memory/uat-pagetables@20 /reserved-memory/uat-ttbs@30; do
 		fdtget "$dtb" "$node" reg >/dev/null || { echo "asahi-linux: the tree has no $node" >&2; exit 1; }
 		fdtput -t s "$dtb" "$node" status disabled
