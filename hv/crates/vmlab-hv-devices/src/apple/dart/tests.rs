@@ -577,3 +577,43 @@ fn a_virtio_block_device_behind_the_dart_does_dma_through_it() {
     // Every access was translated: no error.
     assert_eq!(rig.read(reg::ERROR), 0);
 }
+
+/// Card Z24 (I9): the streams that the boot stage leaves translating come
+/// up enabled, with translate and their TTBR 0, at every power-on, so that
+/// m1n1's `dart_init` with the tables kept and Linux's locked path read
+/// the tables that are there. The lock is the software's: m1n1 sets it,
+/// and a reset clears it with everything else but the boot streams.
+#[test]
+fn the_boot_streams_translate_at_every_power_on_and_the_lock_is_the_softwares() {
+    let mut rig = Rig::new(true);
+    rig.ram
+        .write_obj(0x600d_f00du32, GuestAddress(DATA))
+        .unwrap();
+    rig.map(IOVA, DATA, 0);
+    assert_eq!(rig.window_read(IOVA), 0, "no stream before the boot stage");
+    rig.dart.set_boot_streams(&[(0, ttbr(L1)), (4, ttbr(L1))]);
+    assert_eq!(rig.read(reg::STREAMS_ENABLE), 0b1_0001);
+    for sid in [0u64, 4] {
+        assert_eq!(rig.read(reg::TCR + 4 * sid), TCR_TRANSLATE);
+        assert_eq!(rig.read(reg::TTBR + 16 * sid), TTBR_VALID | (L1 >> 12) as u32);
+        assert_eq!(rig.read(reg::TTBR + 16 * sid + 4), 0);
+    }
+    assert_eq!(rig.read(reg::CONFIG) & CONFIG_LOCK, 0);
+    assert_eq!(rig.window_read(IOVA), 0x600d_f00d, "the window loads at once");
+    assert_eq!(rig.dart.translate(4, IOVA + 8, true), Ok(DATA + 8));
+    // m1n1 locks it (`dart_lock_adt`): Linux's writes of the TTBRs and
+    // the TCRs are lost, and the tables stay what the boot stage made.
+    rig.write(reg::CONFIG, CONFIG_LOCK);
+    rig.write(reg::TTBR, 0);
+    rig.write(reg::TCR, 0);
+    assert_eq!(rig.read(reg::TTBR), TTBR_VALID | (L1 >> 12) as u32);
+    assert_eq!(rig.read(reg::TCR), TCR_TRANSLATE);
+    // A reset unlocks it and gives the boot streams back.
+    rig.dart.reset().unwrap();
+    assert_eq!(rig.read(reg::CONFIG) & CONFIG_LOCK, 0);
+    assert_eq!(rig.read(reg::STREAMS_ENABLE), 0b1_0001);
+    assert_eq!(rig.read(reg::TTBR + 16 * 4), TTBR_VALID | (L1 >> 12) as u32);
+    // An entry of the helpers is the one the walk reads.
+    assert_eq!(pte(DATA) & PTE_VALID, PTE_VALID);
+    assert_eq!(indices(IOVA), (((IOVA >> 25) & 0x7ff) as usize, ((IOVA >> 14) & 0x7ff) as usize));
+}

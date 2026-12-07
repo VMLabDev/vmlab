@@ -49,6 +49,12 @@
 //! without the inputs of Z1: on `apple-m1` m1n1 sets up GXF at boot, and
 //! the P4 script makes guarded calls at GL2 and GL1 through the proxy.
 //!
+//! Card Z24 adds the proof of its row, skipped with a printed reason
+//! without its input (`just asahi-z24` builds it): with the fork's tree
+//! that keeps the DCP, m1n1 writes the display memory of the ADT into
+//! `/reserved-memory` with `apple,firmware-compat`, and Linux finds
+//! `disp0_dart` locked, binds `apple-dcp` and boots its RTKit.
+//!
 //! Card Z8 adds the proof of its row, skipped with a printed reason
 //! without its input (`just asahi-z8` builds it): Linux's RTKit library
 //! boots the test coprocessor that a test tree names, through the ASC
@@ -3549,6 +3555,106 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
     );
     drop(keys);
     let complaints = hv_complaints(&machine);
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The proof of row Z24 at the seam: the fork kernel of Z23 with the
+/// fork's J274 tree that keeps the alias `dcp`, the DCP's node, its
+/// mailbox and its DART (`just asahi-z24` builds it and sets
+/// `VMLAB_HV_TEST_APPLE_Z24_LINUX`), under `apple-m1` at 8 vCPUs. m1n1
+/// locks `dart-disp0`, finds the display memory of the ADT in both DARTs
+/// and writes it into `/reserved-memory` with `apple,firmware-compat =
+/// 13.5.0` on the DCP; Linux reports `disp0_dart` locked, binds
+/// `apple-dcp`, and boots its RTKit through the DCP's mailbox and DART,
+/// to the coprocessor's line in its system log. The DCP answers nothing on
+/// its application endpoints yet (Z25, Z28), so the driver's waits for
+/// them time out and the boot goes on to the shell.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and the fork kernel of Z24 built from their pinned sources (just asahi-z24)"
+)]
+fn the_dcp_binds_and_boots_its_rtkit_behind_the_display_darts_and_memory_of_the_boot_stage() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z24_LINUX") else {
+        eprintln!(
+            "skipping the DCP of apple Z24: set VMLAB_HV_TEST_APPLE_Z24_LINUX (just asahi-z24)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z24-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple Z24: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    // m1n1: both DARTs from the Linux tree with their tables kept, the
+    // display's locked.
+    for line in [
+        "OS FW version: 13.5 (iBoot-8422.141.2)",
+        "dart: dart iommu@23130c000 at 0x23130c000 is a t8020",
+        "dart: dart iommu@231304000 at 0x231304000 is a t8020 (locked)",
+        "RTKit: syslog message: vmlab-hv: the DCP is on (1)",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    assert!(!log.contains("no mapping found"), "{log}");
+    assert!(!log.contains("is not continuously mapped"), "{log}");
+    let locked = log
+        .lines()
+        .find(|line| line.contains("231304000.iommu") && line.contains("DART ["))
+        .unwrap_or_default();
+    assert!(locked.contains("locked: 1"), "disp0_dart: {locked:?}\n{log}");
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let tree = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "cd /sys/firmware/devicetree/base; ls reserved-memory; for node in dcp@231c00000 mbox@231c08000 iommu@23130c000 iommu@231304000; do echo \"$node $(cat soc/$node/status 2>/dev/null || echo okay)\"; done; echo compat $(od -An -tx1 soc/dcp@231c00000/apple,firmware-compat); cat reserved-memory/framebuffer@*/compatible; echo; cd /",
+    );
+    eprintln!("== the tree that Linux got ==\n{tree}");
+    for prefix in ["dcp_data@", "region57@", "region94@", "region95@", "framebuffer@"] {
+        assert!(
+            tree.lines().any(|got| got.starts_with(prefix)),
+            "{prefix}\n{tree}"
+        );
+    }
+    for line in [
+        "dcp@231c00000 okay",
+        "mbox@231c08000 okay",
+        "iommu@23130c000 okay",
+        "iommu@231304000 okay",
+        "compat 00 00 00 0d 00 00 00 05 00 00 00 00",
+    ] {
+        assert!(
+            tree.lines().any(|got| got.trim_end_matches('\0') == line),
+            "{line:?}\n{tree}"
+        );
+    }
+    assert!(tree.contains("framebuffer"), "{tree}");
+    let driver = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "ls /sys/bus/platform/drivers/apple-dcp; ls /sys/bus/platform/drivers/apple-dart",
+    );
+    eprintln!("== the drivers ==\n{driver}");
+    for device in ["231c00000.dcp", "231304000.iommu", "23130c000.iommu"] {
+        assert!(driver.lines().any(|got| got == device), "{device}\n{driver}");
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");
     machine.quit();
 }

@@ -406,6 +406,19 @@ asahi-z23 dir='target/asahi-z23':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" VMLAB_HV_TEST_APPLE_LINUX="$linux" VMLAB_HV_TEST_APPLE_LINUX16K="$linux16k" VMLAB_HV_TEST_APPLE_UBOOT="$uboot" VMLAB_HV_TEST_APPLE_Z23_LINUX="$fork" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1
 
+# Run the proof of asahi Z24: m1n1 v1.9.9 and the Asahi fork of Linux at asahi-7.3.4-2 with the fork's tree that keeps the DCP, built from their pinned sources in dir (P7); m1n1 writes the display memory of the ADT into /reserved-memory and apple,firmware-compat 13.5.0, Linux finds disp0_dart locked, binds apple-dcp and boots its RTKit
+[group('test')]
+asahi-z24 dir='target/asahi-z24':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	fork=$(scripts/asahi-linux.sh "{{dir}}/linux-z23" "$src/build/m1n1.macho" z24)
+	[ -n "$fork" ] && [ -s "$fork" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_Z24_LINUX="$fork" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 the_dcp_binds
+
 # Run the proof of asahi Z6: m1n1 v1.9.9, the 16K Linux with the Apple core PMU and a static perf in its initramfs, built from their pinned sources in dir (P7); on apple-m1 at EL2, perf stat counts instructions and cycles, and perf record takes the PMU's overflow FIQ on the CPUs it runs on
 [group('test')]
 asahi-z6 dir='target/asahi-z6':

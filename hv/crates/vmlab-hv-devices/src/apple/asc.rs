@@ -21,6 +21,16 @@
 //! (`Rtkit::park`); its buffers are in its own SRAM. Linux never touches
 //! its `CPU_CTRL`: the SMC's driver names no ASC registers.
 //!
+//! Card Z24 builds the third: the DCP, the display coprocessor (I4, I9),
+//! at `dcp@231c00000` of the fork's `t8103.dtsi` with its mailbox at
+//! +0x8000. Its RTKit announces the service endpoints and the application
+//! endpoints [`DCP_ENDPOINTS`], which Linux's `apple-dcp` starts: `0x20`
+//! (system), `0x28` (DP-AV service) and `0x37` (IOMFB). Its function
+//! answers nothing on them yet: the IOMFB transport and AFK are cards Z25
+//! and Z28. Its CPU is stopped until the driver sets `RUN`, as the test
+//! coprocessor's: no software before Linux speaks to it on the J274
+//! without `/arm-io/disp0` in the ADT (I12).
+//!
 //! The coprocessor reads A2I as soon as the AP writes it, and puts its
 //! answers into I2A as room allows: so a message of the AP is answered in
 //! the write that sends it. While its CPU is stopped A2I fills up.
@@ -49,6 +59,10 @@ pub const CPU_STATUS_MBOXES_TO_AP_EMPTY: u32 = 1 << 5;
 /// The application endpoint of the test coprocessor.
 pub const TEST_ENDPOINT: u8 = 0x20;
 
+/// The application endpoints of the DCP that Linux starts on the J274
+/// (card Z24, I4): the system endpoint, the DP-AV service and IOMFB.
+pub const DCP_ENDPOINTS: [u8; 3] = [0x20, 0x28, 0x37];
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct State {
     cpu_ctrl: u32,
@@ -65,6 +79,9 @@ enum Function {
     Test,
     /// The SMC.
     Smc(Smc),
+    /// A coprocessor that answers nothing on its application endpoints:
+    /// the DCP until its endpoints are built (card Z24).
+    Silent,
 }
 
 /// An ASC with its coprocessor.
@@ -115,11 +132,23 @@ impl Asc {
         asc
     }
 
+    /// The DCP (card Z24), writing guest memory through `dma` (its DART),
+    /// with the key `id` for its snapshot section. Its CPU is stopped, and
+    /// it answers nothing on [`DCP_ENDPOINTS`].
+    pub fn dcp(id: impl Into<String>, dma: Dma) -> Self {
+        let id = id.into();
+        let rtkit = Rtkit::new(id.clone(), &DCP_ENDPOINTS, dma).labelled("the DCP");
+        Self {
+            function: Function::Silent,
+            ..Self::new(id, rtkit)
+        }
+    }
+
     /// The SMC's function, on the SMC.
     pub fn smc_function(&mut self) -> Option<&mut Smc> {
         match &mut self.function {
             Function::Smc(smc) => Some(smc),
-            Function::Test => None,
+            Function::Test | Function::Silent => None,
         }
     }
 
@@ -150,6 +179,9 @@ impl Asc {
                         self.rtkit.send_app(ep, msg);
                     }
                     Function::Smc(smc) => smc.receive(&mut self.rtkit, msg),
+                    Function::Silent => {
+                        log::debug!("{}: endpoint {ep:#x}: {msg:#x}, no answer", self.id);
+                    }
                 }
             }
         }
@@ -232,13 +264,13 @@ impl BusDevice for Asc {
     }
 }
 
-/// The test coprocessor stops. The SMC starts again, parked, as at the
+/// The test coprocessor and the DCP stop. The SMC starts again, parked, as at the
 /// start of the machine.
 impl Resettable for Asc {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.mailbox.clear();
         match &mut self.function {
-            Function::Test => {
+            Function::Test | Function::Silent => {
                 self.cpu_ctrl = 0;
                 self.rtkit.stop();
             }
@@ -268,7 +300,7 @@ impl Snapshot for Asc {
                 rtkit: self.rtkit.save(),
                 smc: match &self.function {
                     Function::Smc(smc) => Some(smc.save()),
-                    Function::Test => None,
+                    Function::Test | Function::Silent => None,
                 },
             },
         )
@@ -281,7 +313,7 @@ impl Snapshot for Asc {
         self.rtkit.restore(state.rtkit);
         match (&mut self.function, state.smc) {
             (Function::Smc(smc), Some(state)) => smc.restore(state),
-            (Function::Test, None) => {}
+            (Function::Test | Function::Silent, None) => {}
             _ => {
                 return Err(DeviceError::State(format!(
                     "{}: the section is of another coprocessor",

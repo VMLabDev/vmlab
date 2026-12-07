@@ -235,7 +235,9 @@ fn the_boot_stage_puts_the_adt_below_the_image_and_the_boot_arguments_above_it()
     assert_eq!(args.video.base, map::RAM + ram - 0x30_0000);
     assert_eq!((args.video.width, args.video.height), (1024, 768));
     assert_eq!(args.video.stride, 4096);
-    assert_eq!(args.mem_size, ram - 0x30_0000);
+    // And below it the display memory of card Z24, outside it too: four
+    // carveouts of 16K and the tables of three streams.
+    assert_eq!(args.mem_size, ram - 0x30_0000 - 0x1_0000 - 0x1_8000);
     assert_eq!(args.mem_size_actual, ram);
     assert_eq!(args.top_of_kernel_data, stage.boot_args + 0x4000);
     // m1n1 finds the ADT at devtree - virt_base + phys_base, and the
@@ -613,14 +615,18 @@ fn the_machine_places_the_test_dart_and_its_device_outside_the_adt() {
     let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
     let arm_io = back.at("/arm-io").unwrap();
     // The only DARTs of the ADT are the `dart-usb` nodes of card Z13, which
-    // m1n1 powers the type C ports up by; none of them is the test DART.
+    // m1n1 powers the type C ports up by, and the display's two of card
+    // Z24; none of them is the test DART.
     for child in &arm_io.children {
         let name = child.name().unwrap_or_default();
         assert!(
-            !name.contains("dart") || name.starts_with("dart-usb"),
+            !name.contains("dart")
+                || name.starts_with("dart-usb")
+                || name == "dart-dcp"
+                || name == "dart-disp0",
             "{name}"
         );
-        if name.starts_with("dart-usb") {
+        if name.contains("dart") {
             assert_ne!(resolve(&back, &format!("/arm-io/{name}")).0, map::TEST_DART);
         }
     }
@@ -2630,4 +2636,209 @@ mod p2_z22 {
         );
         assert_eq!(state.x(5), 0x1234, "the state is kept");
     }
+}
+
+
+/// m1n1's `dart_search` (W2 `src/dart.c`) over the tables in `ram` of the
+/// first TTBR `ttbr`: the bus address of the first page entry that points
+/// at `address`. It reads neither table's last entry, as m1n1 does not.
+fn m1n1_search(ram: &GuestRam, ttbr: u32, address: u64) -> Option<u64> {
+    let read = |at: u64| -> u64 {
+        ram.mem
+            .read_obj::<u64>(vm_memory::GuestAddress(at))
+            .unwrap()
+    };
+    let l1 = u64::from(ttbr & 0x7fff_ffff) << 12;
+    for i in 0..0x7ffu64 {
+        let first = read(l1 + 8 * i);
+        if first & 1 == 0 {
+            continue;
+        }
+        let l2 = first & 0xff_ffff_c000;
+        for j in 0..0x7ffu64 {
+            let entry = read(l2 + 8 * j);
+            if entry & 1 != 0 && entry & 0xff_ffff_c000 == address {
+                return Some((i << 25) | (j << 14));
+            }
+        }
+    }
+    None
+}
+
+/// P3 of card Z24 for the boot stage's tables (I9, I10): the ADT names
+/// the four carveouts that m1n1 v1.9.9 reads for the T8103, `/vram` and
+/// both DARTs; the carveouts and the tables are below the framebuffer and
+/// outside `mem_size`; and in RAM after the boot stage each DART
+/// translates its streams of `DISPLAY_STREAMS` through tables in which
+/// m1n1's `dart_search` finds each region it maps for that stream at one
+/// bus address, mapped to its end, as `dart_get_mapping` checks, and in
+/// which a region of another stream is absent.
+#[test]
+fn the_boot_stage_maps_the_display_memory_in_both_darts_and_names_it_in_the_adt() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    let ram = desc.memory_mib << 20;
+    let memory = DisplayMemory::of(ram).unwrap();
+    let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
+    // The carveouts as m1n1 reads them: two 64-bit words each.
+    let map_node = back.at("/chosen/carveout-memory-map").unwrap();
+    let fb = framebuffer_base(ram).unwrap();
+    let mut end = memory.tables + 6 * 0x4000;
+    for (id, _) in CARVEOUTS {
+        let value = map_node.property(&format!("region-id-{id}")).unwrap();
+        assert_eq!(value.len(), 16);
+        let address = u64::from_le_bytes(value[..8].try_into().unwrap());
+        let size = u64::from_le_bytes(value[8..].try_into().unwrap());
+        assert_eq!((address, size), (end, 0x4000), "region {id}");
+        end += size;
+    }
+    assert_eq!(end, fb, "the carveouts end at the framebuffer");
+    // `/vram`, a child of the root in its cells, is the framebuffer.
+    let vram = back.at("/vram").unwrap().property("reg").unwrap();
+    let words: Vec<u64> = vram
+        .chunks(4)
+        .map(|c| u64::from(u32::from_le_bytes(c.try_into().unwrap())))
+        .collect();
+    assert_eq!(
+        (words[0] | words[1] << 32, words[2] | words[3] << 32),
+        (fb, 0x30_0000)
+    );
+    for (name, base) in [("dart-dcp", map::DCP_DART), ("dart-disp0", map::DISP0_DART)] {
+        let path = format!("/arm-io/{name}");
+        assert_eq!(resolve(&back, &path), (base, dart::SIZE));
+        assert_eq!(
+            back.at(&path).unwrap().property("compatible"),
+            Some(&b"dart,t8020\0"[..])
+        );
+    }
+    // The last node still ends the tree (card Z1).
+    assert_eq!(back.children.last().unwrap().name(), Some("vmlab"));
+    let file = macho(&[0x1f, 0x20, 0x03, 0xd5]);
+    let stage = boot_stage(&file, &tree(&desc), ram, "").unwrap();
+    assert_eq!(stage.args.mem_size, memory.tables - map::RAM);
+    assert!(stage.args.top_of_kernel_data < memory.tables);
+
+    // The machine after the boot stage, as m1n1 and Linux find it.
+    let assembled = assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let regions: Vec<(u64, u64)> = memory
+        .carveouts
+        .iter()
+        .map(|(_, address, size)| (*address, *size))
+        .chain([memory.vram])
+        .collect();
+    for (n, (base, sid)) in DISPLAY_STREAMS.into_iter().enumerate() {
+        let sid = sid as u64;
+        assert_ne!(read32(base + dart::reg::STREAMS_ENABLE) & (1 << sid), 0);
+        assert_eq!(read32(base + dart::reg::TCR + 4 * sid), dart::TCR_TRANSLATE);
+        let ttbr = read32(base + dart::reg::TTBR + 16 * sid);
+        assert_eq!(ttbr, dart::ttbr(memory.l1(n)), "stream {n}");
+        assert_eq!(read32(base + dart::reg::CONFIG) & dart::CONFIG_LOCK, 0);
+        let mapped = memory.regions(n);
+        for region in &regions {
+            let (address, size) = *region;
+            let found = m1n1_search(&assembled.ram, ttbr, address);
+            if !mapped.contains(region) {
+                assert_eq!(found, None, "stream {n} maps {address:#x}");
+                continue;
+            }
+            let iova = found.unwrap_or_else(|| panic!("stream {n} lacks {address:#x}"));
+            assert_eq!(iova, memory.iova(address));
+            assert!(iova + size <= 0xfc00_0000, "inside the window of `iommus`");
+            // The device model's walk agrees with m1n1's, to the end.
+            let mut probe = Dart::new("probe", assembled.ram.device_mem.clone(), true);
+            probe.set_boot_streams(&[(sid as usize, ttbr)]);
+            for offset in [0, size / 2, size - 8] {
+                assert_eq!(
+                    probe.translate(sid as usize, iova + offset, true),
+                    Ok(address + offset)
+                );
+            }
+        }
+    }
+    // Stream 0 of each DART maps the framebuffer at the same bus address,
+    // as m1n1 wants it (`src/display.c`).
+    assert_eq!(
+        m1n1_search(&assembled.ram, dart::ttbr(memory.l1(0)), fb),
+        m1n1_search(&assembled.ram, dart::ttbr(memory.l1(1)), fb)
+    );
+    // m1n1 locks `dart-disp0`; a reset of the machine unlocks it, and the
+    // boot stage's streams are back.
+    bus.write(map::DISP0_DART + dart::reg::CONFIG, &dart::CONFIG_LOCK.to_le_bytes());
+    bus.write(map::DISP0_DART + dart::reg::TTBR, &0u32.to_le_bytes());
+    assert_eq!(read32(map::DISP0_DART + dart::reg::TTBR), dart::ttbr(memory.l1(1)));
+    assembled.reset().unwrap();
+    assert_eq!(read32(map::DISP0_DART + dart::reg::CONFIG) & dart::CONFIG_LOCK, 0);
+    assert_eq!(
+        read32(map::DISP0_DART + dart::reg::TTBR + 16 * 4),
+        dart::ttbr(memory.l1(2))
+    );
+}
+
+/// Card Z24 (I4): the DCP's ASC is on the bus at `dcp@231c00000`, its
+/// CPU stopped until the driver sets `RUN`; then its HELLO is in the
+/// mailbox and recv-not-empty, the fourth of AIC IRQs 427 to 430, is high.
+/// Both DARTs drive AIC IRQ 445. A reset stops the CPU again, and a
+/// snapshot keeps the DCP and its DARTs.
+#[test]
+fn the_dcp_waits_for_run_on_its_mailbox_behind_aic_irqs_427_to_430() {
+    use vmlab_hv_devices::apple::rtkit::*;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    let levels = || (0..4).map(|n| hw(map::DCP_IRQ + n)).collect::<Vec<_>>();
+    assert_eq!(levels(), [1, 0, 1, 0]);
+    assert_ne!(read32(map::DCP + asc::CPU_STATUS) & asc::CPU_STATUS_STOPPED, 0);
+    let ctrl = read32(map::DCP + asc::CPU_CTRL);
+    bus.write(
+        map::DCP + asc::CPU_CTRL,
+        &(ctrl | asc::CPU_CTRL_START).to_le_bytes(),
+    );
+    assert_eq!(levels(), [1, 0, 0, 1], "recv-not-empty: the HELLO");
+    let mbox = map::DCP + asc::MAILBOX;
+    assert_eq!(
+        (
+            bus_read64(bus, mbox + mailbox::I2A_RECV0),
+            bus_read64(bus, mbox + mailbox::I2A_RECV1) as u8
+        ),
+        (with_kind(MGMT_HELLO, 11 | (12 << 16)), EP_MGMT)
+    );
+    // A fault in either DART raises the one line.
+    assert_eq!(hw(map::DISP_DART_IRQ), 0);
+    let registry = shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    for name in ["apple/dcp@231c00000", "apple/dart@23130c000", "apple/dart@231304000"] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    assembled.reset().unwrap();
+    assert_eq!(read32(map::DCP + asc::CPU_CTRL), 0);
+    assert_eq!(levels(), [1, 0, 1, 0]);
+    // A snapshot from before card Z24 lacks the sections: they reset.
+    let mut saved = crate::snapshot::SavedSections::default();
+    for (name, bytes) in sections {
+        if !name.starts_with("apple/dcp") && !name.starts_with("apple/dart@2313") {
+            saved.insert(name, bytes);
+        }
+    }
+    for node in &registry.nodes {
+        node.restore(&saved).unwrap();
+    }
+    assert_eq!(read32(map::DCP + asc::CPU_CTRL), 0);
 }

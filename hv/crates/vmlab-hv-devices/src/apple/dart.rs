@@ -55,6 +55,13 @@
 //! The DART of a real T8103 is at a fixed place in front of a fixed master.
 //! Card Z9 places one in front of a test device (`vmlab-hv-vmm`'s
 //! `apple.rs`); later cards place the real ones.
+//!
+//! Card Z24 (I9) gives a DART what iBoot leaves in it: the streams that
+//! the boot stage translates through tables of its own
+//! ([`Dart::set_boot_streams`]). A power-on, and so a reset of the
+//! machine, enables each such stream with translate and its TTBR 0, as the
+//! boot stage writes its tables into RAM again. The lock stays the
+//! software's to set: m1n1 locks `dart-disp0` itself.
 
 mod window;
 
@@ -206,6 +213,9 @@ pub struct Dart {
     streams: [Stream; STREAMS],
     errors: Arc<Mutex<Errors>>,
     windows: Vec<(usize, Window)>,
+    /// The streams that the boot stage left translating, with their TTBR
+    /// 0 (card Z24).
+    boot: Vec<(usize, u32)>,
 }
 
 /// The registers in a snapshot.
@@ -237,7 +247,19 @@ impl Dart {
                 irq: None,
             })),
             windows: Vec::new(),
+            boot: Vec::new(),
         }
+    }
+
+    /// The streams that the boot stage leaves translating (card Z24, I9):
+    /// each `(stream, ttbr)` is enabled with translate and `ttbr` in its
+    /// TTBR 0 at every power-on, from now on. `ttbr` is the register's
+    /// value: [`TTBR_VALID`] and the table's address in 4K units, which
+    /// [`ttbr`] makes.
+    pub fn set_boot_streams(&mut self, streams: &[(usize, u32)]) {
+        assert!(streams.iter().all(|(sid, _)| *sid < STREAMS));
+        self.boot = streams.to_vec();
+        self.power_on();
     }
 
     /// Wire the interrupt line.
@@ -465,6 +487,11 @@ impl Dart {
         self.enabled = 0;
         self.select = 0;
         self.streams = [Stream::default(); STREAMS];
+        for (sid, ttbr) in self.boot.clone() {
+            self.enabled |= 1 << sid;
+            self.streams[sid].tcr = TCR_TRANSLATE;
+            self.streams[sid].ttbr[0] = ttbr & (TTBR_VALID | TTBR_ADDRESS);
+        }
         {
             let mut errors = self.errors.lock();
             errors.error = 0;
@@ -473,6 +500,27 @@ impl Dart {
         }
         self.invalidate(u32::MAX);
     }
+}
+
+/// The TTBR value of a first-level table at `table`, a 16K-aligned
+/// address below the output addresses.
+pub fn ttbr(table: u64) -> u32 {
+    assert!(table % PAGE == 0 && table < 1 << OUTPUT_BITS);
+    TTBR_VALID | (table >> 12) as u32
+}
+
+/// A table entry that points at the second-level table or the page at
+/// `address`: valid, readable and writable.
+pub fn pte(address: u64) -> u64 {
+    (address & PTE_ADDRESS) | PTE_VALID
+}
+
+/// The index of `iova` in a first-level table and in a second-level one.
+pub fn indices(iova: u64) -> (usize, usize) {
+    (
+        ((iova >> (PAGE_SHIFT + INDEX_BITS)) & (ENTRIES - 1)) as usize,
+        ((iova >> PAGE_SHIFT) & (ENTRIES - 1)) as usize,
+    )
 }
 
 /// The page entry of `iova` in the tables of the TTBRs `ttbr` in `ram`, or
