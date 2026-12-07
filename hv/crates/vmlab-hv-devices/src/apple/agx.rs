@@ -37,7 +37,7 @@
 //! effect on the model is the cache flush it also is for the driver (its
 //! translations are dropped); `GrowTVBAck` and `RecoverChannel` are GZ4's.
 
-#[cfg(any(test, fuzzing))]
+#[cfg(test)]
 pub mod fuzzing;
 pub mod initdata;
 pub mod queue;

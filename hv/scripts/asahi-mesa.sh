@@ -111,7 +111,7 @@ import os, shutil, subprocess
 roots = ["/w/root/bin/gz3-gl"]
 for d, _, files in os.walk("/w/root/usr/lib"):
     roots += [os.path.join(d, f) for f in files if ".so" in f and not os.path.islink(os.path.join(d, f))]
-search = ["/w/root/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu"]
+search = ["/w/root/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/lib"]
 have = set(os.listdir("/w/root/usr/lib"))
 seen, todo = set(), list(roots)
 while todo:
