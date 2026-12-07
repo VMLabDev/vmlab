@@ -688,12 +688,24 @@ fn surfaces(memory: &Memory) -> DmaRead {
 /// `A407` and `A408` as `dcp_swap_started` makes them: the swap ID that
 /// `A407` answers goes into the request, which `A408` acks with 0.
 fn swap(ap: &mut Ap, mut swap: scanout::Swap) -> u32 {
-    let start = ap.call("A407", &[0; scanout::START_SIZE], scanout::START_SIZE as u32);
+    let start = ap.call(
+        "A407",
+        &[0; scanout::START_SIZE],
+        scanout::START_SIZE as u32,
+    );
     let id = u32::from_le_bytes(start[..4].try_into().unwrap());
-    assert_eq!(&start[scanout::START_RET..], &[0; 4], "swap_start returns 0");
+    assert_eq!(
+        &start[scanout::START_RET..],
+        &[0; 4],
+        "swap_start returns 0"
+    );
     swap.id = id;
     let out = ap.call("A408", &swap.encode(), 12);
-    assert_eq!(u32::from_le_bytes(out[5..9].try_into().unwrap()), 0, "the swap is taken");
+    assert_eq!(
+        u32::from_le_bytes(out[5..9].try_into().unwrap()),
+        0,
+        "the swap is taken"
+    );
     id
 }
 
@@ -706,8 +718,18 @@ fn layer(format: u32, width: u32, height: u32, x: u32, y: u32) -> scanout::Layer
         stride: width * 4,
         width,
         height,
-        src: scanout::Rect { x: 0, y: 0, w: width, h: height },
-        dst: scanout::Rect { x, y, w: width, h: height },
+        src: scanout::Rect {
+            x: 0,
+            y: 0,
+            w: width,
+            h: height,
+        },
+        dst: scanout::Rect {
+            x,
+            y,
+            w: width,
+            h: height,
+        },
         premultiplied: format == scanout::FORMAT_BGRA,
     }
 }
@@ -739,7 +761,10 @@ fn a_mode_set_and_two_swaps_change_the_frame_and_complete_at_the_blanks() {
     let mut ap = Ap::new();
     ap.set_shmem();
     let scanout = ap.asc.scanout().unwrap();
-    assert!(scanout.lock().is_none(), "the boot framebuffer until a swap");
+    assert!(
+        scanout.lock().is_none(),
+        "the boot framebuffer until a swap"
+    );
     assert_eq!(ap.asc.iomfb().unwrap().mode().horizontal.active, 1024);
 
     let mut mode = COLOR_MODE.to_le_bytes().to_vec();
@@ -858,7 +883,15 @@ fn a_mode_set_resizes_the_scene_and_clear_empties_it() {
             clear: true,
         },
     );
-    assert!(scanout.lock().as_ref().unwrap().layers.iter().all(Option::is_none));
+    assert!(
+        scanout
+            .lock()
+            .as_ref()
+            .unwrap()
+            .layers
+            .iter()
+            .all(Option::is_none)
+    );
 }
 
 /// The formats of I7 and the blend: `ABGR8888` with half alpha over the
@@ -878,7 +911,8 @@ fn the_formats_of_a_desktop_blend_scale_and_a_missing_surface_warns() {
     over.premultiplied = false;
     scene.layers[0] = Some(over);
     let pixels = scanout::compose(&scene, &read, &mut |w| panic!("{w}"));
-    let at = |pixels: &[u8], x: usize, y: usize| pixels[(y * 4 + x) * 4..(y * 4 + x) * 4 + 3].to_vec();
+    let at =
+        |pixels: &[u8], x: usize, y: usize| pixels[(y * 4 + x) * 4..(y * 4 + x) * 4 + 3].to_vec();
     assert_eq!(at(&pixels, 0, 0), [0xff, 0, 0], "the background is blue");
     // Blue 0x40 * 0x80/255 + 0xff * 0x7f/255, green 0, red 0xff * 0x80/255.
     assert_eq!(at(&pixels, 1, 1), [0x20 + 0x7f, 0, 0x80]);
@@ -895,7 +929,12 @@ fn the_formats_of_a_desktop_blend_scale_and_a_missing_surface_warns() {
     // 2 by 1 shown as 4 by 2.
     memory.lock().unwrap()[base..base + 8].copy_from_slice(&[1, 1, 1, 0xff, 2, 2, 2, 0xff]);
     let mut wide = layer(scanout::FORMAT_BGRA, 2, 1, 0, 0);
-    wide.dst = scanout::Rect { x: 0, y: 2, w: 4, h: 2 };
+    wide.dst = scanout::Rect {
+        x: 0,
+        y: 2,
+        w: 4,
+        h: 2,
+    };
     scene.layers[0] = Some(wide);
     let pixels = scanout::compose(&scene, &read, &mut |w| panic!("{w}"));
     assert_eq!(at(&pixels, 1, 3), [1, 1, 1]);

@@ -74,7 +74,9 @@ impl BootFramebuffer {
     }
 
     fn scene(&self) -> Option<Scene> {
-        self.dcp.as_ref().and_then(|(scanout, _)| scanout.lock().clone())
+        self.dcp
+            .as_ref()
+            .and_then(|(scanout, _)| scanout.lock().clone())
     }
 
     pub fn geometry(&self) -> Geometry {

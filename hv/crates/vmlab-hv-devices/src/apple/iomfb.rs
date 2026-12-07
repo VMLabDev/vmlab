@@ -712,7 +712,9 @@ impl Iomfb {
                 // The colour mode and the timing mode, and a return of 0;
                 // a mode that is not ours keeps the display as it is and
                 // returns 1 (mark D: the driver reads no return).
-                let timing = input.get(4..8).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+                let timing = input
+                    .get(4..8)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
                 let ret = match timing.and_then(mode) {
                     Some(mode) => {
                         self.state.mode = Some(mode.id);
@@ -898,10 +900,7 @@ impl Iomfb {
         packet.extend_from_slice(&callback.input);
         self.write_at(channel_offset(CONTEXT_ASYNC).unwrap(), &packet);
         log::debug!("{}: swap {id} completes", self.name);
-        rtkit.send_app(
-            ENDPOINT,
-            msg(CONTEXT_ASYNC, packet.len() as u32, 0, false),
-        );
+        rtkit.send_app(ENDPOINT, msg(CONTEXT_ASYNC, packet.len() as u32, 0, false));
         self.state.completing = Some(callback);
     }
 

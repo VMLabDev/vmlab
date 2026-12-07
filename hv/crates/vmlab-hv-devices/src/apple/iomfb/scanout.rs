@@ -194,7 +194,8 @@ impl Swap {
             put(&mut out, surface + SURF_STRIDE, layer.stride);
             put(&mut out, surface + SURF_WIDTH, layer.width);
             put(&mut out, surface + SURF_HEIGHT, layer.height);
-            out[SURF_IOVA + l * 8..SURF_IOVA + l * 8 + 8].copy_from_slice(&layer.iova.to_le_bytes());
+            out[SURF_IOVA + l * 8..SURF_IOVA + l * 8 + 8]
+                .copy_from_slice(&layer.iova.to_le_bytes());
             for (base, rect) in [(SRC_RECT, layer.src), (DST_RECT, layer.dst)] {
                 let at = base + l * 16;
                 for (n, value) in [rect.x, rect.y, rect.w, rect.h].into_iter().enumerate() {
@@ -311,8 +312,8 @@ pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> V
             }
             let out = &mut pixels[y * width * 4..(y + 1) * width * 4];
             for x in layer.dst.x as usize..x_end {
-                let sx = (x as u64 - u64::from(layer.dst.x)) * u64::from(src_w)
-                    / u64::from(layer.dst.w);
+                let sx =
+                    (x as u64 - u64::from(layer.dst.x)) * u64::from(src_w) / u64::from(layer.dst.w);
                 let i = sx as usize * 4;
                 let [r, g, b, a] =
                     rgba(layer.format, row[i..i + 4].try_into().unwrap()).unwrap_or_default();
