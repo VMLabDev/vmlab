@@ -125,7 +125,7 @@ class FileTest(unittest.TestCase):
             apple_assets.require('restore-image')
         self.assertIn('hv/apple-assets/macos/', str(caught.exception))
         manifest = self.dir / 'MANIFEST.toml'
-        manifest.write_text(apple_assets.MANIFEST.read_text().replace('version = ""',
+        manifest.write_text(apple_assets.MANIFEST.read_text().replace('version = "13.5"',
                                                                       'version = "99.0"'))
         with self.assertRaises(unittest.SkipTest) as caught:
             apple_assets.require('restore-image', manifest=manifest, root=self.dir)
@@ -147,7 +147,8 @@ class ManifestTest(unittest.TestCase):
         for bad in (good.replace('schema = 1', 'schema = 2'),
                     good.replace('stage = "template build"', 'stage = "ci"'),
                     good.replace('path = "macos/{version}/restore.ipsw"', 'path = "../x"'),
-                    good.replace('path = "macos/{version}/restore.ipsw"', 'path = "x.ipsw"'),
+                    good.replace('path = "macos/{version}/restore.ipsw"', 'path = "x.ipsw"')
+                        .replace('version = "13.5"', 'version = ""'),
                     good.replace('sha256 = ""', 'sha256 = "ABC"'),
                     good.replace('size = 0\n', '')):
             with tempfile.NamedTemporaryFile('w', suffix='.toml') as file:
