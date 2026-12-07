@@ -1,0 +1,189 @@
+//! The reader and the checker of an APFS container (phase macos-m1, card
+//! MC12a: AW7's reader, AW12, and the comparison of BD4;
+//! `hv/docs/plans/phase-macos-m1/DESIGN.md`, the addition of MC10).
+//!
+//! Source: T6 only, Apple's published "Apple File System Reference" of
+//! 2020-06-22 (SHA-256 `74c3db58...`, TD1). A statement below names the page
+//! of the reference it comes from. No other implementation of APFS was read
+//! (MQ13 is not answered), no Apple file was read, and every container the
+//! tests use is made up by the tests (C2).
+//!
+//! The parts:
+//!
+//! - [`object`]: the object header, its checksum, the object types.
+//! - [`btree`]: the B-tree node, the walk and the range search.
+//! - [`container`]: the container superblock, the newest valid checkpoint,
+//!   its ephemeral objects, the object maps.
+//! - [`volume`]: the volume superblock, the records of the file-system
+//!   tree, a path lookup and a file read, the integrity metadata of a
+//!   sealed volume.
+//! - [`check`]: the checker. Each invariant that the reference states is a
+//!   [`check::Rule`] with a name, and a container that breaks one is
+//!   refused by that name.
+//! - [`seal`]: the comparison of BD4, the root hash in the system volume
+//!   against the payload of the root hash file.
+//! - [`fuzzing`]: the body of the fuzz target `apple_apfs`.
+//! - [`testing`]: the made-up container of the tests and the fuzz target.
+//!
+//! Where the reference gives a layout and no rule, or contradicts itself,
+//! the reader takes no rule from it and the checker checks nothing there:
+//! each such place is a line of [`OPEN`] (MU20 of the design).
+
+pub mod btree;
+pub mod check;
+pub mod container;
+pub mod fuzzing;
+pub mod object;
+pub mod seal;
+pub mod volume;
+
+pub mod testing;
+#[cfg(test)]
+mod tests;
+
+/// The bytes of a container: a file, a disk image, or a buffer.
+pub trait Source {
+    /// The size of the source in bytes.
+    fn size(&self) -> u64;
+    /// Fill `buf` from `offset`, or fail when the source is shorter.
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), String>;
+}
+
+impl Source for [u8] {
+    fn size(&self) -> u64 {
+        self.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        let start = usize::try_from(offset).map_err(|_| "an offset past the end".to_string())?;
+        let end = start
+            .checked_add(buf.len())
+            .filter(|end| *end <= self.len())
+            .ok_or_else(|| {
+                format!(
+                    "the container ends at byte {} and a read asks for bytes {start} to {}",
+                    self.len(),
+                    start as u128 + buf.len() as u128
+                )
+            })?;
+        buf.copy_from_slice(&self[start..end]);
+        Ok(())
+    }
+}
+
+impl Source for &[u8] {
+    fn size(&self) -> u64 {
+        (**self).size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        (**self).read_at(offset, buf)
+    }
+}
+
+impl Source for Vec<u8> {
+    fn size(&self) -> u64 {
+        self.as_slice().size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        self.as_slice().read_at(offset, buf)
+    }
+}
+
+impl Source for std::fs::File {
+    fn size(&self) -> u64 {
+        self.metadata().map(|m| m.len()).unwrap_or(0)
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        use std::os::unix::fs::FileExt;
+        self.read_exact_at(buf, offset)
+            .map_err(|e| format!("reading {} bytes at {offset}: {e}", buf.len()))
+    }
+}
+
+/// A part of another source: a container inside a partition of a disk.
+pub struct Window<'a, S: Source + ?Sized> {
+    pub inner: &'a S,
+    pub offset: u64,
+    pub len: u64,
+}
+
+impl<S: Source + ?Sized> Source for Window<'_, S> {
+    fn size(&self) -> u64 {
+        self.len
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        let end = offset
+            .checked_add(buf.len() as u64)
+            .filter(|end| *end <= self.len)
+            .ok_or_else(|| format!("a read past the end of the window at {offset}"))?;
+        let _ = end;
+        self.inner.read_at(self.offset + offset, buf)
+    }
+}
+
+/// What the reference leaves open, and so what this reader takes no rule
+/// from and the checker does not check (MU20 of the design). Each line
+/// names the page of the reference.
+pub const OPEN: &[&str] = &[
+    "O1 the checksum: pages 10, 11 and 22 name \"Fletcher 64\" and give no form; the reader uses Fletcher's check value over 32-bit little-endian words, modulus 2^32-1, over the object after its checksum field ([`object::fletcher64`]), unconfirmed until a container that Apple's code made is read (BR2)",
+    "O2 the space manager: pages 159 to 163 give layouts with no description; the checker checks its header and the one field page 34 names (sfq_tree_node_limit), nothing of its bitmaps, chunks, internal pool or free queues",
+    "O3 the reaper: pages 164 to 168 give layouts with no description; the checker checks its header only",
+    "O4 the directory entry keys: page 78 gives j_drec_key_t and j_drec_hashed_key_t and does not say which a volume uses; the reader takes the form whose length field agrees with the key's length, and refuses a key that agrees with both or neither",
+    "O5 the order of hashed directory entry keys: page 71 compares j_drec_key_t.name and says nothing of name_len_and_hash; the checker checks the order of hashed keys by object identifier and type only",
+    "O6 the name hash on a case-insensitive volume, and for a name that NFD changes: page 79 names NFD and no case folding, and the checker has no Unicode tables; it checks the hash of a name on a case-sensitive volume whose characters are all below U+00C0, which NFD leaves as they are",
+    "O7 the extended fields' data: page 108 says the data is aligned to eight-byte boundaries and not from where; the reader aligns each field's data to eight bytes from the start of the data, after the array of x_field_t, and takes xf_used_data as that array plus the padded data",
+    "O8 the root hash and the root node: pages 127 and 150 say a parent holds the hash of each child and that the volume holds a root hash, and not that the root hash is the hash of the root node; the checker reports whether it is and refuses neither",
+    "O9 the file data hashes: pages 155 to 158 do not say which bytes a j_file_data_hash_val_t covers; the checker checks its type and its hash size, not the hash",
+    "O10 the storage of the file extent tree: page 59 calls apfs_fext_tree_oid a virtual identifier, page 60 gives the tree's type as typically physical; the reader takes the storage from apfs_fext_tree_type, as it does for each tree whose type the volume names",
+    "O11 the types of nx_fs_oid: page 32 says the objects are B-trees of file-system records, page 51 and the mount steps of page 27 that they are volume superblocks; the checker takes the second",
+    "O12 the masks that the reference gives twice: APFS_SUPPORTED_INCOMPAT_MASK (pages 69 and 70) and APFS_FS_FLAGS_VALID_MASK (pages 61 and 63); the checker uses the wider of each",
+    "O13 the key order of the file extent tree: page 123 names the order of object maps, free queues and file-system records only; the checker does not check it, and the reader scans that tree",
+    "O14 file extents of the same object: page 71 compares file-system records by identifier and type only, so the order of a file's extents is not stated; the reader sorts them by logical address",
+    "O15 the inode counts of a volume (apfs_num_files and the others, page 56): which inodes count, the root and the private directory among them, is not said; the checker does not check them",
+    "O16 the size limits JOBJ_MAX_KEY_SIZE and JOBJ_MAX_VALUE_SIZE (page 98) have no description; the checker does not check them",
+    "O17 XATTR_MAX_EMBEDDED_SIZE: page 95 says an embedded value is smaller than it, page 97 that it is the largest embedded size; the checker refuses a value larger than it",
+    "O18 which extents a sealed volume reads its file data from: the reference gives the file extent tree (page 154) and does not say when it replaces the j_file_extent records; the reader uses the records of the file-system tree and, for an object that has none, the file extent tree",
+    "O19 the transaction of a checkpoint-mapping block: page 26 says a checkpoint is a superblock and its mapping blocks, not that they share a transaction identifier; the checker does not compare them",
+    "O20 the payload of the root hash file (BD4): what the Image4 payload of that file holds is not in the reference; the comparison takes it as the bare root hash, unconfirmed until MC2 or BR2",
+];
+
+/// The payload of an Image4 container, as the root hash file of BD4 is
+/// (T1). An encrypted or compressed payload is refused: a root hash is
+/// neither (O20).
+pub(crate) fn im4p_payload(file: &[u8]) -> Result<Vec<u8>, String> {
+    let found = super::im4p::parse(file)?;
+    if found.encrypted || found.compression.is_some() {
+        return Err(format!(
+            "the {} payload of the root hash file is encrypted or compressed",
+            found.kind
+        ));
+    }
+    Ok(found.payload.to_vec())
+}
+
+/// A little-endian `u16` at `at`, or zero past the end. Every caller checks
+/// lengths first, so zero is never read as a value.
+pub(crate) fn u16_at(bytes: &[u8], at: usize) -> u16 {
+    bytes
+        .get(at..at + 2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .unwrap_or(0)
+}
+
+pub(crate) fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    bytes
+        .get(at..at + 4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .unwrap_or(0)
+}
+
+pub(crate) fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    bytes
+        .get(at..at + 8)
+        .map(|b| u64::from_le_bytes(b.try_into().unwrap_or([0; 8])))
+        .unwrap_or(0)
+}
