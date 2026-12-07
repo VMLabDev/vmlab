@@ -857,11 +857,7 @@ impl Iomfb {
                 // The swaps owed complete with no `D589` (mark D), and the
                 // answer is the client as it came and a return of 0.
                 if !self.state.owed.is_empty() {
-                    log::debug!(
-                        "{}: {} swaps aborted",
-                        self.name,
-                        self.state.owed.len()
-                    );
+                    log::debug!("{}: {} swaps aborted", self.name, self.state.owed.len());
                 }
                 self.state.owed.clear();
                 let client = input.len().min(out_len).min(ABORT_CLIENT);

@@ -1132,7 +1132,10 @@ fn dpms_off_blacks_the_display_and_on_brings_the_picture_back() {
 
     power_on(&mut ap);
     assert!(ap.asc.iomfb().unwrap().powered());
-    assert!(!shows_the_surface(&ap, &memory), "the clear swap emptied it");
+    assert!(
+        !shows_the_surface(&ap, &memory),
+        "the clear swap emptied it"
+    );
     let mut layers = [None; scanout::SURFACES];
     layers[0] = Some(layer(scanout::FORMAT_BGRA, 8, 2, 100, 50));
     let id = swap(
@@ -1208,14 +1211,21 @@ fn an_unbind_and_a_bind_restart_rtkit_and_keep_the_display() {
     assert!(!iomfb.powered(), "and its power");
     ap.asc.tick(20 * FRAME);
     assert_eq!(poll(&mut ap.asc), vec![]);
-    assert_eq!(ap.peek(0x40000, 0x100), old, "nothing written to old memory");
+    assert_eq!(
+        ap.peek(0x40000, 0x100),
+        old,
+        "nothing written to old memory"
+    );
 
     rtkit_after_hello(&mut ap.asc);
     ap.channels.clear();
     ap.set_shmem();
     assert_eq!(ap.asc.iomfb().unwrap().mode().id, 2);
     power_on(&mut ap);
-    assert!(shows_the_surface(&ap, &memory), "the scene the last swap left");
+    assert!(
+        shows_the_surface(&ap, &memory),
+        "the scene the last swap left"
+    );
     let id = swap(
         &mut ap,
         scanout::Swap {
