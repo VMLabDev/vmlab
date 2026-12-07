@@ -3656,7 +3656,7 @@ fn the_dcp_binds_and_boots_its_rtkit_behind_the_display_darts_and_memory_of_the_
         &mut machine,
         &mut serial,
         &mut n,
-        "ls /sys/bus/platform/drivers/apple-dcp; ls /sys/bus/platform/drivers/apple-dart",
+        "ls -1 /sys/bus/platform/drivers/apple-dcp /sys/bus/platform/drivers/apple-dart | cat",
     );
     eprintln!("== the drivers ==\n{driver}");
     for device in ["231c00000.dcp", "231304000.iommu", "23130c000.iommu"] {
