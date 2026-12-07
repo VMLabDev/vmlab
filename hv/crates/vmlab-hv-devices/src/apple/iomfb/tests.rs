@@ -587,6 +587,33 @@ fn an_unknown_call_gets_zeros_and_a_swap_is_declined() {
     assert_eq!(u32::from_le_bytes(out[5..9].try_into().unwrap()), 1);
 }
 
+/// A packet whose lengths, written by the guest, do not agree with the
+/// message or do not fit in the shared memory is refused: no answer, no
+/// frame, nothing allocated for it.
+#[test]
+fn a_packet_that_disagrees_with_its_message_or_overflows_is_refused() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let header = |tag: &str, in_len: u32, out_len: u32| {
+        let mut packet = wire_tag(tag).to_vec();
+        packet.extend_from_slice(&in_len.to_le_bytes());
+        packet.extend_from_slice(&out_len.to_le_bytes());
+        packet
+    };
+    // An output of almost 4 GiB, with the message's length its own.
+    ap.poke(0, &header("A999", 0, u32::MAX - 12));
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_CB, u32::MAX, 0, false));
+    // The same with a message's length that is not the packet's.
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_CMD, 12, 0, false));
+    // A packet that fits where it is written but not where its ack goes.
+    ap.poke(0xff00, &header("A999", 0, 0xa0000));
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_CB, 0xa000c, 0xff00, false));
+    assert_eq!(poll(&mut ap.asc), vec![]);
+    assert_eq!(ap.asc.iomfb().unwrap().depth(), 0);
+    // A call that fits is still answered.
+    assert_eq!(ap.call("A999", &[1, 2, 3, 4], 8), vec![0; 8]);
+}
+
 /// A snapshot in the middle of the boot, inside `D120`, restores into a
 /// fresh DCP that finishes it; a section from before card Z25 restores
 /// with no IOMFB; a reset forgets the shared memory.

@@ -554,12 +554,19 @@ impl Iomfb {
         let tag = [header[0], header[1], header[2], header[3]];
         let in_len = u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
         let out_len = u64::from(u32::from_le_bytes(header[8..12].try_into().unwrap()));
-        if HEADER + in_len + out_len != u64::from(length) {
+        // The guest writes both lengths: a packet that is not the message's
+        // length, or that does not fit in the shared memory where it is
+        // written and where its ack goes, is refused before anything is
+        // allocated for it.
+        let len = HEADER + in_len + out_len;
+        let ack_at = channel_offset(context).unwrap() + u64::from(offset);
+        if len != u64::from(length) || at + len > SHMEM_SIZE || ack_at + len > SHMEM_SIZE {
             log::warn!(
-                "{}: {}: the message's length {length:#x} is not the packet's",
+                "{}: {}: a packet of {len:#x} bytes at {at:#x} for a message of {length:#x} is refused",
                 self.name,
                 tag_of(tag)
             );
+            return;
         }
         let Some(input) = self.read_at(at + HEADER, in_len) else {
             return;
