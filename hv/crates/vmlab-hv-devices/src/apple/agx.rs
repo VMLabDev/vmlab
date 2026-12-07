@@ -41,7 +41,9 @@
 pub mod fuzzing;
 pub mod initdata;
 pub mod queue;
+pub mod target;
 pub mod uat;
+pub mod vulkan;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

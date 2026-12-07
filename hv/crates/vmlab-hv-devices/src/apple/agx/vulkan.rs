@@ -1,0 +1,1445 @@
+//! The host renderer of the M1's GPU (phase asahi GS1, card GZ5 of
+//! `hv/docs/plans/phase-asahi/GS1-GPU.md`): GD3, GD4, GD6, GD7 with GH1
+//! and GH2. A Vulkan 1.3 device with dynamic rendering on the render node
+//! the host pick gave (GF18), or on a software Vulkan for the tests; guest
+//! RAM imported as buffer memory, a udmabuf of its memfd where the device
+//! opens and the host pointer where it does not (`GZ1-REPORT.md`, GU1 and
+//! F3), else the fallback of GD4, a copy of the pages a job names; the
+//! address table that the model derives from the UAT of the job's context,
+//! a GPU page to a device address (GD4); the render pass of a fragment job
+//! with its stored attachments (GD3: one Vulkan render pass, no tiles);
+//! and the write-back of each attachment to guest RAM in its guest layout
+//! at the end of the job (GD6).
+//!
+//! Until the shader translator (GZ6) the render pass runs one of two fixed
+//! programs ([`Program`]): `Preserve`, the default, loads each attachment
+//! from guest RAM and stores it back, so the guest sees its pixels
+//! unchanged; `Test` draws the fixed test shader of the proof (P3) over
+//! the whole framebuffer: red is the pixel's column, green its row (both
+//! modulo 256), blue and alpha are bytes 2 and 3 of a word the shader reads
+//! from guest RAM by its GPU address through the address table.
+//!
+//! The Vulkan objects are caches (GD7): the device, the import and the
+//! pipelines live as long as the renderer, the images and the table of a
+//! job only for the job. Nothing of them is in a snapshot.
+//!
+//! Sources: the Vulkan 1.3 specification; `GZ1-REPORT.md` and its probe
+//! `measure/gz1/gz1probe.c` (ours) for the import; the Linux UAPI
+//! `linux/udmabuf.h` (`UDMABUF_CREATE`, `F_SEAL_SHRINK`).
+
+use std::collections::HashMap;
+use std::ffi::{CStr, c_void};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+use ash::vk;
+use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
+
+use super::queue::{Job, Renderer, pipe};
+use super::target::{self, Format, Target};
+use super::uat::{self, UserVm};
+use crate::GuestMemory;
+
+/// Which Vulkan device the renderer opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    /// The physical device of this render node (`VK_EXT_physical_device_drm`).
+    Render(PathBuf),
+    /// The first device of type CPU: the software Vulkan of the tests.
+    Software,
+}
+
+/// How guest RAM reaches the device. `Auto` is the order of GZ1; the
+/// others are for the tests, which prove each way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportMode {
+    /// A udmabuf of the memfd, else the host pointer, else copies.
+    Auto,
+    /// The host pointer, else copies.
+    HostPointer,
+    /// No import: the fallback of GD4.
+    Copy,
+}
+
+/// How one region of guest RAM reached the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Imported {
+    Udmabuf,
+    HostPointer,
+    /// Not imported: the pages a job names are copied.
+    Copy,
+}
+
+/// The fixed program of the render pass until GZ6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// Load each attachment, draw nothing, store it.
+    Preserve,
+    /// The test shader, with the GPU address of its word.
+    Test { word: u64 },
+}
+
+/// The largest table the model derives: the pages of a context it maps
+/// (GR8), 16 GiB of 16K pages.
+pub const MAX_TABLE_PAGES: usize = 1 << 20;
+/// The first level of the address table: one entry for each 32 MiB of the
+/// 39-bit VA, the span of one last-level table of the UAT.
+pub const TABLE_TOP: usize = 1 << (uat::VA_BITS - 25);
+/// Entries of a second level: the pages of 32 MiB.
+pub const TABLE_SECOND: usize = 2048;
+
+/// The address table of GD4 as words: [`TABLE_TOP`] entries, each 0 or
+/// the device address of a second level of [`TABLE_SECOND`] entries, each
+/// 0 or the device address of a page. `base` is where the table is: the
+/// second levels follow the first in the order of their chunks.
+pub fn address_table(
+    pages: &[(u64, u64)],
+    base: u64,
+    mut device: impl FnMut(u64, u64) -> Option<u64>,
+) -> Vec<u64> {
+    let mut table = vec![0u64; TABLE_TOP];
+    let mut chunks: HashMap<usize, usize> = HashMap::new();
+    for &(va, pa) in pages {
+        let Some(address) = device(va, pa) else {
+            continue;
+        };
+        let chunk = (va >> 25) as usize;
+        let at = *chunks.entry(chunk).or_insert_with(|| {
+            let at = table.len();
+            table.resize(at + TABLE_SECOND, 0);
+            table[chunk] = base + 8 * at as u64;
+            at
+        });
+        table[at + ((va >> 14) as usize & (TABLE_SECOND - 1))] = address;
+    }
+    table
+}
+
+/// What the address table gives for `va`, as the test shader looks it up:
+/// for the tests of the table without a device.
+pub fn look_up(table: &[u64], base: u64, va: u64) -> Option<u64> {
+    let second = table[(va >> 25) as usize];
+    if second == 0 {
+        return None;
+    }
+    let index = ((second - base) / 8) as usize + ((va >> 14) as usize & (TABLE_SECOND - 1));
+    let page = table[index];
+    (page != 0).then_some(page + (va & (uat::PAGE - 1)))
+}
+
+/// The render targets a fragment job stores: the PBE of each `Texture`
+/// word of its end-of-tile program's USC words (GD6).
+pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
+    let Some(fragment) = job.fragment else {
+        return Ok(Vec::new());
+    };
+    let slot = job.vm_slot;
+    let words_va = target::usc_words(fragment.usc_base, fragment.eot_usc);
+    // Read the words to the end of their page first: the next page need
+    // not be mapped.
+    let in_page = (uat::PAGE - (words_va & (uat::PAGE - 1))) as usize;
+    let mut words = vec![0u8; in_page.min(target::MAX_USC)];
+    users
+        .read(slot, words_va, &mut words)
+        .map_err(|f| format!("the end-of-tile program's USC words at {words_va:#x}: {f}"))?;
+    let list = match target::texture_words(&words) {
+        Err(_) if words.len() < target::MAX_USC => {
+            words = vec![0u8; target::MAX_USC];
+            users
+                .read(slot, words_va, &mut words)
+                .map_err(|f| format!("the end-of-tile program's USC words at {words_va:#x}: {f}"))?;
+            target::texture_words(&words)?
+        }
+        other => other?,
+    };
+    let mut out = Vec::new();
+    for word in list {
+        if word.start + word.count > target::MAX_TARGETS {
+            return Err(format!(
+                "a Texture word of render targets {} to {}",
+                word.start,
+                word.start + word.count
+            ));
+        }
+        for n in 0..word.count {
+            let at = word.buffer + u64::from(n) * target::PBE_SIZE;
+            let mut pbe = [0u8; target::PBE_SIZE as usize];
+            users
+                .read(slot, at, &mut pbe)
+                .map_err(|f| format!("the PBE at {at:#x}: {f}"))?;
+            out.push(target::decode_pbe(word.start + n, &pbe)?);
+        }
+    }
+    Ok(out)
+}
+
+/// The renderer of GZ5: the device opens at the first fragment job.
+pub struct VulkanRenderer {
+    memory: GuestMemory,
+    node: Node,
+    mode: ImportMode,
+    program: Program,
+    gpu: Option<Gpu>,
+    /// The device did not open: every job completes with nothing drawn.
+    failed: Option<String>,
+}
+
+impl VulkanRenderer {
+    pub fn new(memory: GuestMemory, node: Node) -> Self {
+        Self {
+            memory,
+            node,
+            mode: ImportMode::Auto,
+            program: Program::Preserve,
+            gpu: None,
+            failed: None,
+        }
+    }
+
+    /// Another way to import guest RAM, for a test.
+    pub fn with_import(mut self, mode: ImportMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Another fixed program, for a test.
+    pub fn with_program(mut self, program: Program) -> Self {
+        self.program = program;
+        self
+    }
+
+    /// Open the device now; the error says why it does not.
+    pub fn open(&mut self) -> Result<&Gpu, String> {
+        if let Some(why) = &self.failed {
+            return Err(why.clone());
+        }
+        if self.gpu.is_none() {
+            match Gpu::open(&self.node, &self.memory, self.mode) {
+                Ok(gpu) => {
+                    log::info!("apple/agx: the renderer is on {}", gpu.describe());
+                    self.gpu = Some(gpu);
+                }
+                Err(why) => {
+                    let why = format!("the Vulkan device does not open: {why}");
+                    self.failed = Some(why.clone());
+                    return Err(why);
+                }
+            }
+        }
+        Ok(self.gpu.as_ref().unwrap())
+    }
+}
+
+impl Renderer for VulkanRenderer {
+    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), String> {
+        // GD3: the vertex job only completes its stamp; the fragment job
+        // draws. Compute is GZ8's.
+        if job.pipe != pipe::FRAGMENT {
+            return Ok(());
+        }
+        let Some(fragment) = job.fragment else {
+            return Ok(());
+        };
+        if fragment.width == 0
+            || fragment.height == 0
+            || fragment.width > target::MAX_SIZE
+            || fragment.height > target::MAX_SIZE
+        {
+            return Err(format!(
+                "a framebuffer of {} by {}",
+                fragment.width, fragment.height
+            ));
+        }
+        let targets = targets(job, users)?;
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let program = self.program;
+        self.open()?;
+        let extent = targets.iter().fold(
+            (fragment.width, fragment.height),
+            |(w, h), target| (w.min(target.width), h.min(target.height)),
+        );
+        self.gpu
+            .as_mut()
+            .unwrap()
+            .render(users, job.vm_slot, &targets, extent, program)
+    }
+}
+
+/// One buffer over an imported region: at most `maxBufferSize`, so a
+/// region of more is several windows (GZ1, GD4).
+struct Window {
+    guest: u64,
+    size: u64,
+    buffer: vk::Buffer,
+    address: u64,
+}
+
+/// A buffer with its memory and, when host-visible, its mapping.
+struct Allocation {
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    map: *mut u8,
+    address: u64,
+}
+
+/// What [`Gpu::select`] found and made.
+struct Selected {
+    physical: vk::PhysicalDevice,
+    name: String,
+    family: u32,
+    device: ash::Device,
+    dmabuf: bool,
+    host_pointer: bool,
+    host_align: u64,
+    window: u64,
+}
+
+/// The Vulkan device of the renderer.
+pub struct Gpu {
+    _entry: ash::Entry,
+    instance: ash::Instance,
+    physical: vk::PhysicalDevice,
+    device: ash::Device,
+    queue: vk::Queue,
+    pool: vk::CommandPool,
+    fence: vk::Fence,
+    name: String,
+    imported: Vec<Imported>,
+    windows: Vec<Window>,
+    memories: Vec<vk::DeviceMemory>,
+    vert: vk::ShaderModule,
+    frag: vk::ShaderModule,
+    layout: vk::PipelineLayout,
+    pipelines: HashMap<Vec<vk::Format>, vk::Pipeline>,
+}
+
+// SAFETY: the handles are used from one thread at a time, under the
+// firmware's lock; the mappings are of memory the Gpu owns.
+unsafe impl Send for Gpu {}
+
+fn vk_format(format: Format) -> vk::Format {
+    match format {
+        Format::R8Unorm => vk::Format::R8_UNORM,
+        Format::R8G8Unorm => vk::Format::R8G8_UNORM,
+        Format::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+        Format::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
+        Format::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
+        Format::Bgra8Srgb => vk::Format::B8G8R8A8_SRGB,
+        Format::Rgb10A2Unorm => vk::Format::A2B10G10R10_UNORM_PACK32,
+        Format::R32Float => vk::Format::R32_SFLOAT,
+        Format::R32Uint => vk::Format::R32_UINT,
+        Format::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
+        Format::Rgba32Float => vk::Format::R32G32B32A32_SFLOAT,
+    }
+}
+
+/// The SPIR-V of the test shader (`shaders/test.vert`, `test.frag`).
+const TEST_VERT: &[u8] = include_bytes!("shaders/test.vert.spv");
+const TEST_FRAG: &[u8] = include_bytes!("shaders/test.frag.spv");
+
+/// `struct udmabuf_create` and its ioctl, `_IOW('u', 0x42, ...)`.
+#[repr(C)]
+struct UdmabufCreate {
+    memfd: u32,
+    flags: u32,
+    offset: u64,
+    size: u64,
+}
+const UDMABUF_CREATE: libc::c_ulong = 0x4018_7542;
+const UDMABUF_FLAGS_CLOEXEC: u32 = 1;
+
+/// A dma-buf of `size` bytes of the memfd `memfd` from `offset`. The
+/// memfd gains `F_SEAL_SHRINK`, which a udmabuf needs; guest RAM never
+/// shrinks.
+fn udmabuf(memfd: i32, offset: u64, size: u64) -> Result<OwnedFd, String> {
+    // SAFETY: plain syscalls on descriptors this function owns or borrows;
+    // the ioctl's argument is a live, correctly laid out struct.
+    unsafe {
+        let device = libc::open(c"/dev/udmabuf".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+        if device < 0 {
+            return Err(format!("/dev/udmabuf: {}", std::io::Error::last_os_error()));
+        }
+        let device = OwnedFd::from_raw_fd(device);
+        if libc::fcntl(memfd, libc::F_ADD_SEALS, libc::F_SEAL_SHRINK) != 0 {
+            return Err(format!(
+                "the memfd takes no F_SEAL_SHRINK: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let create = UdmabufCreate {
+            memfd: memfd as u32,
+            flags: UDMABUF_FLAGS_CLOEXEC,
+            offset,
+            size,
+        };
+        let fd = libc::ioctl(device.as_raw_fd(), UDMABUF_CREATE as _, &create);
+        if fd < 0 {
+            return Err(format!("UDMABUF_CREATE: {}", std::io::Error::last_os_error()));
+        }
+        Ok(OwnedFd::from_raw_fd(fd))
+    }
+}
+
+type VkResult<T> = Result<T, String>;
+
+fn vkerr(what: &'static str) -> impl Fn(vk::Result) -> String {
+    move |e| format!("{what}: {e}")
+}
+
+impl Gpu {
+    /// Open the device of `node`, check GH1 and GH2, and import guest RAM.
+    pub fn open(node: &Node, memory: &GuestMemory, mode: ImportMode) -> VkResult<Self> {
+        // SAFETY: the loader is called with structures ash builds and with
+        // handles of this instance; every object is destroyed on failure
+        // or by Drop.
+        unsafe {
+            let entry = ash::Entry::load().map_err(|e| format!("the Vulkan loader: {e}"))?;
+            let app = vk::ApplicationInfo::default()
+                .application_name(c"vmlab-hv apple/agx")
+                .api_version(vk::API_VERSION_1_3);
+            let instance = entry
+                .create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None)
+                .map_err(vkerr("vkCreateInstance"))?;
+            Self::device(entry, instance, node, memory, mode)
+        }
+    }
+
+    /// The device on `instance`, which this owns from here: on an error
+    /// it is destroyed.
+    unsafe fn device(
+        entry: ash::Entry,
+        instance: ash::Instance,
+        node: &Node,
+        memory: &GuestMemory,
+        mode: ImportMode,
+    ) -> VkResult<Self> {
+        unsafe {
+            let selected = match Self::select(&instance, node) {
+                Ok(selected) => selected,
+                Err(why) => {
+                    instance.destroy_instance(None);
+                    return Err(why);
+                }
+            };
+            let Selected {
+                physical,
+                name,
+                family,
+                device,
+                dmabuf,
+                host_pointer,
+                host_align,
+                window,
+            } = selected;
+            let mut gpu = Gpu {
+                _entry: entry,
+                instance,
+                physical,
+                queue: device.get_device_queue(family, 0),
+                pool: vk::CommandPool::null(),
+                fence: vk::Fence::null(),
+                device,
+                name,
+                imported: Vec::new(),
+                windows: Vec::new(),
+                memories: Vec::new(),
+                vert: vk::ShaderModule::null(),
+                frag: vk::ShaderModule::null(),
+                layout: vk::PipelineLayout::null(),
+                pipelines: HashMap::new(),
+            };
+            // From here Drop destroys what was made, the instance included.
+            let made = (|| -> VkResult<()> {
+                gpu.pool = gpu
+                    .device
+                    .create_command_pool(
+                        &vk::CommandPoolCreateInfo::default()
+                            .queue_family_index(family)
+                            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreateCommandPool"))?;
+                gpu.fence = gpu
+                    .device
+                    .create_fence(&vk::FenceCreateInfo::default(), None)
+                    .map_err(vkerr("vkCreateFence"))?;
+                gpu.shaders()?;
+                gpu.import(memory, mode, dmabuf, host_pointer, host_align, window);
+                Ok(())
+            })();
+            made.map(|()| gpu)
+        }
+    }
+
+    /// The physical device of `node`, checked for GH1 and GH2, and its
+    /// logical device with the extensions of the import.
+    unsafe fn select(instance: &ash::Instance, node: &Node) -> VkResult<Selected> {
+        unsafe {
+            let physicals = instance
+                .enumerate_physical_devices()
+                .map_err(vkerr("vkEnumeratePhysicalDevices"))?;
+            let physical = match node {
+                Node::Render(path) => {
+                    let dev = std::fs::metadata(path)
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                        .rdev();
+                    physicals
+                        .into_iter()
+                        .find(|physical| {
+                            let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+                            let mut props =
+                                vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+                            instance.get_physical_device_properties2(*physical, &mut props);
+                            drm.has_render != 0
+                                && drm.render_major == libc::major(dev) as i64
+                                && drm.render_minor == libc::minor(dev) as i64
+                        })
+                        .ok_or_else(|| {
+                            format!("no Vulkan device is the render node {}", path.display())
+                        })?
+                }
+                Node::Software => physicals
+                    .into_iter()
+                    .find(|physical| {
+                        instance.get_physical_device_properties(*physical).device_type
+                            == vk::PhysicalDeviceType::CPU
+                    })
+                    .ok_or("no software Vulkan device")?,
+            };
+            let mut v13 = vk::PhysicalDeviceVulkan13Properties::default();
+            let mut host = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
+            let mut props = vk::PhysicalDeviceProperties2::default()
+                .push_next(&mut v13)
+                .push_next(&mut host);
+            instance.get_physical_device_properties2(physical, &mut props);
+            let props = props.properties;
+            let name = CStr::from_ptr(props.device_name.as_ptr())
+                .to_string_lossy()
+                .into_owned();
+            if props.api_version < vk::API_VERSION_1_3 {
+                return Err(format!("{name} has Vulkan {:#x}, GH1 needs 1.3", props.api_version));
+            }
+            let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
+            let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
+            let mut features = vk::PhysicalDeviceFeatures2::default()
+                .push_next(&mut f12)
+                .push_next(&mut f13);
+            instance.get_physical_device_features2(physical, &mut features);
+            if f13.dynamic_rendering == 0
+                || f12.buffer_device_address == 0
+                || features.features.shader_int64 == 0
+            {
+                return Err(format!(
+                    "{name} lacks dynamicRendering (GH1), bufferDeviceAddress or shaderInt64 (GH2, GD4)"
+                ));
+            }
+            let family = instance
+                .get_physical_device_queue_family_properties(physical)
+                .iter()
+                .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+                .ok_or_else(|| format!("{name} has no graphics queue"))? as u32;
+            let available = instance
+                .enumerate_device_extension_properties(physical)
+                .map_err(vkerr("vkEnumerateDeviceExtensionProperties"))?;
+            let has = |want: &CStr| {
+                available
+                    .iter()
+                    .any(|p| CStr::from_ptr(p.extension_name.as_ptr()) == want)
+            };
+            let dmabuf =
+                has(ash::khr::external_memory_fd::NAME) && has(ash::ext::external_memory_dma_buf::NAME);
+            let host_pointer = has(ash::ext::external_memory_host::NAME);
+            let mut extensions = Vec::new();
+            if dmabuf {
+                extensions.push(ash::khr::external_memory_fd::NAME.as_ptr());
+                extensions.push(ash::ext::external_memory_dma_buf::NAME.as_ptr());
+            }
+            if host_pointer {
+                extensions.push(ash::ext::external_memory_host::NAME.as_ptr());
+            }
+            let mut e12 = vk::PhysicalDeviceVulkan12Features::default().buffer_device_address(true);
+            let mut e13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
+            let enabled = vk::PhysicalDeviceFeatures::default().shader_int64(true);
+            let priorities = [1.0];
+            let queues = [vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(family)
+                .queue_priorities(&priorities)];
+            let device = instance
+                .create_device(
+                    physical,
+                    &vk::DeviceCreateInfo::default()
+                        .queue_create_infos(&queues)
+                        .enabled_extension_names(&extensions)
+                        .enabled_features(&enabled)
+                        .push_next(&mut e12)
+                        .push_next(&mut e13),
+                    None,
+                )
+                .map_err(vkerr("vkCreateDevice"))?;
+            let window = (v13.max_buffer_size.min(1 << 32)) & !(uat::PAGE - 1);
+            Ok(Selected {
+                physical,
+                name,
+                family,
+                device,
+                dmabuf,
+                host_pointer,
+                host_align: host.min_imported_host_pointer_alignment,
+                window,
+            })
+        }
+    }
+
+    /// The device's name and how each region of RAM reached it.
+    pub fn describe(&self) -> String {
+        format!("{}, guest RAM {:?}", self.name, self.imported)
+    }
+
+    /// How each region of guest RAM reached the device.
+    pub fn imported(&self) -> &[Imported] {
+        &self.imported
+    }
+
+    unsafe fn shaders(&mut self) -> VkResult<()> {
+        unsafe {
+            let module = |bytes: &[u8]| -> VkResult<vk::ShaderModule> {
+                let words = ash::util::read_spv(&mut std::io::Cursor::new(bytes))
+                    .map_err(|e| format!("the test shader: {e}"))?;
+                self.device
+                    .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
+                    .map_err(vkerr("vkCreateShaderModule"))
+            };
+            self.vert = module(TEST_VERT)?;
+            self.frag = module(TEST_FRAG)?;
+            let ranges = [vk::PushConstantRange::default()
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+                .size(16)];
+            self.layout = self
+                .device
+                .create_pipeline_layout(
+                    &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&ranges),
+                    None,
+                )
+                .map_err(vkerr("vkCreatePipelineLayout"))?;
+            Ok(())
+        }
+    }
+
+    fn memory_type(&self, bits: u32, flags: vk::MemoryPropertyFlags) -> Option<u32> {
+        // SAFETY: the physical device belongs to the live instance.
+        let memory = unsafe {
+            self.instance
+                .get_physical_device_memory_properties(self.physical)
+        };
+        (0..memory.memory_type_count).find(|i| {
+            bits & (1 << i) != 0 && memory.memory_types[*i as usize].property_flags.contains(flags)
+        })
+    }
+
+    /// The buffer usage of every window and allocation.
+    const USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
+        vk::BufferUsageFlags::STORAGE_BUFFER.as_raw()
+            | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw()
+            | vk::BufferUsageFlags::TRANSFER_SRC.as_raw()
+            | vk::BufferUsageFlags::TRANSFER_DST.as_raw(),
+    );
+
+    unsafe fn buffer(
+        &self,
+        size: u64,
+        external: Option<vk::ExternalMemoryHandleTypeFlags>,
+    ) -> VkResult<vk::Buffer> {
+        unsafe {
+            let mut ext = vk::ExternalMemoryBufferCreateInfo::default()
+                .handle_types(external.unwrap_or_default());
+            let mut info = vk::BufferCreateInfo::default().size(size).usage(Self::USAGE);
+            if external.is_some() {
+                info = info.push_next(&mut ext);
+            }
+            self.device
+                .create_buffer(&info, None)
+                .map_err(vkerr("vkCreateBuffer"))
+        }
+    }
+
+    unsafe fn address(&self, buffer: vk::Buffer) -> u64 {
+        unsafe {
+            self.device
+                .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
+        }
+    }
+
+    /// Import each region of guest RAM in the order of `mode`; a region
+    /// that imports no way is [`Imported::Copy`].
+    unsafe fn import(
+        &mut self,
+        memory: &GuestMemory,
+        mode: ImportMode,
+        dmabuf: bool,
+        host_pointer: bool,
+        host_align: u64,
+        window: u64,
+    ) {
+        for region in memory.iter() {
+            let guest = region.start_addr().0;
+            let size = region.len();
+            let mut how = Imported::Copy;
+            if mode == ImportMode::Auto && dmabuf {
+                match self.import_udmabuf(region, window) {
+                    Ok(()) => how = Imported::Udmabuf,
+                    Err(why) => log::info!("apple/agx: RAM at {guest:#x} by udmabuf: {why}"),
+                }
+            }
+            if how == Imported::Copy && mode != ImportMode::Copy && host_pointer {
+                match self.import_host(region, host_align, window) {
+                    Ok(()) => how = Imported::HostPointer,
+                    Err(why) => log::info!("apple/agx: RAM at {guest:#x} by host pointer: {why}"),
+                }
+            }
+            log::debug!("apple/agx: RAM at {guest:#x}, {size:#x} bytes: {how:?}");
+            self.imported.push(how);
+        }
+    }
+
+    /// The memory type for an import whose handle allows `bits`.
+    unsafe fn import_type(
+        &self,
+        bits: u32,
+        kind: vk::ExternalMemoryHandleTypeFlags,
+        window: u64,
+    ) -> VkResult<u32> {
+        unsafe {
+            let probe = self.buffer(window.min(uat::PAGE), Some(kind))?;
+            let req = self.device.get_buffer_memory_requirements(probe);
+            self.device.destroy_buffer(probe, None);
+            self.memory_type(bits & req.memory_type_bits, vk::MemoryPropertyFlags::empty())
+                .ok_or_else(|| format!("no memory type in {bits:#x}"))
+        }
+    }
+
+    /// The windows over `memory`, an import of the region at `guest`.
+    unsafe fn windows(
+        &mut self,
+        memory: vk::DeviceMemory,
+        guest: u64,
+        size: u64,
+        kind: vk::ExternalMemoryHandleTypeFlags,
+        window: u64,
+    ) -> VkResult<()> {
+        unsafe {
+            self.memories.push(memory);
+            let mut at = 0;
+            while at < size {
+                let len = window.min(size - at);
+                let buffer = self.buffer(len, Some(kind))?;
+                let req = self.device.get_buffer_memory_requirements(buffer);
+                if !at.is_multiple_of(req.alignment) {
+                    self.device.destroy_buffer(buffer, None);
+                    return Err(format!("a window at {at:#x} is not aligned to {:#x}", req.alignment));
+                }
+                if let Err(e) = self.device.bind_buffer_memory(buffer, memory, at) {
+                    self.device.destroy_buffer(buffer, None);
+                    return Err(format!("vkBindBufferMemory: {e}"));
+                }
+                let address = self.address(buffer);
+                self.windows.push(Window {
+                    guest: guest + at,
+                    size: len,
+                    buffer,
+                    address,
+                });
+                at += len;
+            }
+            Ok(())
+        }
+    }
+
+    fn allocate_flags() -> vk::MemoryAllocateFlagsInfo<'static> {
+        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS)
+    }
+
+    unsafe fn import_udmabuf(&mut self, region: &crate::GuestRegion, window: u64) -> VkResult<()> {
+        unsafe {
+            let file = region.file_offset().ok_or("the region has no memfd")?;
+            let size = region.len();
+            let fd = udmabuf(file.file().as_raw_fd(), file.start(), size)?;
+            let kind = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
+            let api = ash::khr::external_memory_fd::Device::new(&self.instance, &self.device);
+            let mut props = vk::MemoryFdPropertiesKHR::default();
+            api.get_memory_fd_properties(kind, fd.as_raw_fd(), &mut props)
+                .map_err(vkerr("vkGetMemoryFdPropertiesKHR"))?;
+            let index = self.import_type(props.memory_type_bits, kind, window)?;
+            let mut import = vk::ImportMemoryFdInfoKHR::default()
+                .handle_type(kind)
+                .fd(fd.as_raw_fd());
+            let mut flags = Self::allocate_flags();
+            let memory = self
+                .device
+                .allocate_memory(
+                    &vk::MemoryAllocateInfo::default()
+                        .allocation_size(size)
+                        .memory_type_index(index)
+                        .push_next(&mut import)
+                        .push_next(&mut flags),
+                    None,
+                )
+                .map_err(vkerr("vkAllocateMemory of the dma-buf"))?;
+            // A successful import owns the descriptor.
+            let _ = fd.into_raw_fd();
+            self.windows(memory, region.start_addr().0, size, kind, window)
+        }
+    }
+
+    unsafe fn import_host(
+        &mut self,
+        region: &crate::GuestRegion,
+        align: u64,
+        window: u64,
+    ) -> VkResult<()> {
+        unsafe {
+            let size = region.len();
+            let pointer = region
+                .get_host_address(MemoryRegionAddress(0))
+                .map_err(|e| format!("the region's mapping: {e}"))?;
+            if align == 0 || !(pointer as u64).is_multiple_of(align) || !size.is_multiple_of(align) {
+                return Err(format!("the mapping is not aligned to {align:#x}"));
+            }
+            let kind = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+            let api = ash::ext::external_memory_host::Device::new(&self.instance, &self.device);
+            let mut props = vk::MemoryHostPointerPropertiesEXT::default();
+            api.get_memory_host_pointer_properties(kind, pointer as *const c_void, &mut props)
+                .map_err(vkerr("vkGetMemoryHostPointerPropertiesEXT"))?;
+            let index = self.import_type(props.memory_type_bits, kind, window)?;
+            let mut import = vk::ImportMemoryHostPointerInfoEXT::default()
+                .handle_type(kind)
+                .host_pointer(pointer as *mut c_void);
+            let mut flags = Self::allocate_flags();
+            let memory = self
+                .device
+                .allocate_memory(
+                    &vk::MemoryAllocateInfo::default()
+                        .allocation_size(size)
+                        .memory_type_index(index)
+                        .push_next(&mut import)
+                        .push_next(&mut flags),
+                    None,
+                )
+                .map_err(vkerr("vkAllocateMemory of the host pointer"))?;
+            self.windows(memory, region.start_addr().0, size, kind, window)
+        }
+    }
+
+    /// The device address of the guest physical address `pa`, when its
+    /// region is imported.
+    pub fn device_address(&self, pa: u64) -> Option<u64> {
+        self.windows
+            .iter()
+            .find(|w| pa >= w.guest && pa - w.guest < w.size)
+            .map(|w| w.address + (pa - w.guest))
+    }
+
+    /// A host-visible buffer of `size` bytes with a device address.
+    unsafe fn host_buffer(&self, size: u64) -> VkResult<Allocation> {
+        unsafe {
+            let buffer = self.buffer(size, None)?;
+            let req = self.device.get_buffer_memory_requirements(buffer);
+            let index = self
+                .memory_type(
+                    req.memory_type_bits,
+                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                )
+                .ok_or("no host-visible memory type")?;
+            let mut flags = Self::allocate_flags();
+            let memory = match self.device.allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(req.size)
+                    .memory_type_index(index)
+                    .push_next(&mut flags),
+                None,
+            ) {
+                Ok(memory) => memory,
+                Err(e) => {
+                    self.device.destroy_buffer(buffer, None);
+                    return Err(format!("vkAllocateMemory: {e}"));
+                }
+            };
+            let mut allocation = Allocation {
+                buffer,
+                memory,
+                map: std::ptr::null_mut(),
+                address: 0,
+            };
+            let made = (|| -> VkResult<()> {
+                self.device
+                    .bind_buffer_memory(buffer, memory, 0)
+                    .map_err(vkerr("vkBindBufferMemory"))?;
+                allocation.map = self
+                    .device
+                    .map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
+                    .map_err(vkerr("vkMapMemory"))? as *mut u8;
+                allocation.address = self.address(buffer);
+                Ok(())
+            })();
+            match made {
+                Ok(()) => Ok(allocation),
+                Err(why) => {
+                    self.free(&allocation);
+                    Err(why)
+                }
+            }
+        }
+    }
+
+    unsafe fn free(&self, allocation: &Allocation) {
+        unsafe {
+            self.device.destroy_buffer(allocation.buffer, None);
+            self.device.free_memory(allocation.memory, None);
+        }
+    }
+
+    /// The pipeline of the test shader for these attachment formats.
+    unsafe fn pipeline(&mut self, formats: &[vk::Format]) -> VkResult<vk::Pipeline> {
+        if let Some(pipeline) = self.pipelines.get(formats) {
+            return Ok(*pipeline);
+        }
+        unsafe {
+            let stages = [
+                vk::PipelineShaderStageCreateInfo::default()
+                    .stage(vk::ShaderStageFlags::VERTEX)
+                    .module(self.vert)
+                    .name(c"main"),
+                vk::PipelineShaderStageCreateInfo::default()
+                    .stage(vk::ShaderStageFlags::FRAGMENT)
+                    .module(self.frag)
+                    .name(c"main"),
+            ];
+            let vertex = vk::PipelineVertexInputStateCreateInfo::default();
+            let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+                .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+            let viewport = vk::PipelineViewportStateCreateInfo::default()
+                .viewport_count(1)
+                .scissor_count(1);
+            let raster = vk::PipelineRasterizationStateCreateInfo::default()
+                .polygon_mode(vk::PolygonMode::FILL)
+                .cull_mode(vk::CullModeFlags::NONE)
+                .line_width(1.0);
+            let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+                .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+            let blend: Vec<_> = formats
+                .iter()
+                .map(|_| {
+                    vk::PipelineColorBlendAttachmentState::default()
+                        .color_write_mask(vk::ColorComponentFlags::RGBA)
+                })
+                .collect();
+            let blending = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend);
+            let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+            let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
+            let mut rendering =
+                vk::PipelineRenderingCreateInfo::default().color_attachment_formats(formats);
+            let info = vk::GraphicsPipelineCreateInfo::default()
+                .stages(&stages)
+                .vertex_input_state(&vertex)
+                .input_assembly_state(&assembly)
+                .viewport_state(&viewport)
+                .rasterization_state(&raster)
+                .multisample_state(&multisample)
+                .color_blend_state(&blending)
+                .dynamic_state(&dynamic)
+                .layout(self.layout)
+                .push_next(&mut rendering);
+            let pipeline = self
+                .device
+                .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+                .map_err(|(_, e)| format!("vkCreateGraphicsPipelines: {e}"))?[0];
+            self.pipelines.insert(formats.to_vec(), pipeline);
+            Ok(pipeline)
+        }
+    }
+
+    /// The address table of the job's context, in a host-visible buffer:
+    /// a page's device address is its imported RAM's, or, for a page of
+    /// RAM that is not imported and that the job names, its copy's.
+    unsafe fn table(
+        &self,
+        users: &UserVm,
+        slot: u32,
+        named: &[u64],
+    ) -> VkResult<(Allocation, Option<Allocation>)> {
+        unsafe {
+            let (pages, complete) = users
+                .pages(slot, MAX_TABLE_PAGES)
+                .map_err(|f| format!("the context {slot}'s tables: {f}"))?;
+            if !complete {
+                return Err(format!(
+                    "the context {slot} maps more than {MAX_TABLE_PAGES} pages (GR8)"
+                ));
+            }
+            // The copies of GD4's fallback: each named page that maps and
+            // is not imported.
+            let copied: Vec<(u64, u64)> = pages
+                .iter()
+                .copied()
+                .filter(|(va, pa)| {
+                    named.contains(va) && self.device_address(*pa).is_none()
+                })
+                .collect();
+            let copies = if copied.is_empty() {
+                None
+            } else {
+                let copies = self.host_buffer(copied.len() as u64 * uat::PAGE)?;
+                for (n, (_, pa)) in copied.iter().enumerate() {
+                    let out = std::slice::from_raw_parts_mut(
+                        copies.map.add(n * uat::PAGE as usize),
+                        uat::PAGE as usize,
+                    );
+                    use vm_memory::Bytes;
+                    if users
+                        .memory()
+                        .read_slice(out, vm_memory::GuestAddress(*pa))
+                        .is_err()
+                    {
+                        self.free(&copies);
+                        return Err(format!("a named page at {pa:#x} is not RAM"));
+                    }
+                }
+                Some(copies)
+            };
+            // Count the second levels first: the table's size gives its
+            // address, which the first level holds.
+            let chunks: std::collections::BTreeSet<u64> =
+                pages.iter().map(|(va, _)| va >> 25).collect();
+            let words = TABLE_TOP + chunks.len() * TABLE_SECOND;
+            let table = match self.host_buffer(words as u64 * 8) {
+                Ok(table) => table,
+                Err(why) => {
+                    if let Some(copies) = &copies {
+                        self.free(copies);
+                    }
+                    return Err(why);
+                }
+            };
+            let words = address_table(&pages, table.address, |va, pa| {
+                self.device_address(pa).or_else(|| {
+                    let copies = copies.as_ref()?;
+                    let n = copied.iter().position(|(c, _)| *c == va)?;
+                    Some(copies.address + n as u64 * uat::PAGE)
+                })
+            });
+            std::ptr::copy_nonoverlapping(
+                words.as_ptr() as *const u8,
+                table.map,
+                words.len() * 8,
+            );
+            Ok((table, copies))
+        }
+    }
+
+    /// The render pass of one fragment job (GD3) with its stored
+    /// attachments, and their write-back to guest RAM (GD6).
+    pub fn render(
+        &mut self,
+        users: &mut UserVm,
+        slot: u32,
+        targets: &[Target],
+        extent: (u32, u32),
+        program: Program,
+    ) -> Result<(), String> {
+        // Each target as it is in guest RAM, for the load and the
+        // write-back of the padding.
+        let mut spans = Vec::with_capacity(targets.len());
+        for target in targets {
+            let mut span = vec![0u8; target.span()];
+            users.read(slot, target.address, &mut span).map_err(|f| {
+                format!("render target {} at {:#x}: {f}", target.index, target.address)
+            })?;
+            spans.push(span);
+        }
+        if let Program::Test { word } = program {
+            if !word.is_multiple_of(4) {
+                return Err(format!("the test shader's word at {word:#x} is not aligned"));
+            }
+            if targets
+                .iter()
+                .any(|t| matches!(t.format, Format::R32Uint))
+            {
+                return Err("the test shader writes no integer target".into());
+            }
+        }
+        let offsets: Vec<usize> = targets
+            .iter()
+            .scan(0usize, |at, t| {
+                let here = *at;
+                *at += t.packed_size().next_multiple_of(16);
+                Some(here)
+            })
+            .collect();
+        let staging_size = targets
+            .iter()
+            .map(|t| t.packed_size().next_multiple_of(16))
+            .sum::<usize>();
+        // SAFETY: every handle below is of this device; the command buffer
+        // is waited for before any of its objects is destroyed or its
+        // staging memory read.
+        unsafe {
+            let staging = self.host_buffer(staging_size as u64)?;
+            for ((target, span), at) in targets.iter().zip(&spans).zip(&offsets) {
+                let packed =
+                    std::slice::from_raw_parts_mut(staging.map.add(*at), target.packed_size());
+                target.load(span, packed);
+            }
+            let named = match program {
+                Program::Test { word } => vec![word & !(uat::PAGE - 1)],
+                Program::Preserve => Vec::new(),
+            };
+            let tables = match program {
+                Program::Test { .. } => match self.table(users, slot, &named) {
+                    Ok(tables) => Some(tables),
+                    Err(why) => {
+                        self.free(&staging);
+                        return Err(why);
+                    }
+                },
+                Program::Preserve => None,
+            };
+            let mut images = Vec::new();
+            let result = self.record_and_wait(
+                targets,
+                &offsets,
+                &staging,
+                extent,
+                program,
+                tables.as_ref().map(|(t, _)| t.address),
+                &mut images,
+            );
+            for (image, view, memory) in images {
+                self.device.destroy_image_view(view, None);
+                self.device.destroy_image(image, None);
+                self.device.free_memory(memory, None);
+            }
+            if let Some((table, copies)) = &tables {
+                self.free(table);
+                if let Some(copies) = copies {
+                    self.free(copies);
+                }
+            }
+            if let Err(why) = result {
+                self.free(&staging);
+                return Err(why);
+            }
+            // GD6: each attachment back in its guest layout.
+            let mut out = Ok(());
+            for ((target, span), at) in targets.iter().zip(spans.iter_mut()).zip(&offsets) {
+                let packed = std::slice::from_raw_parts(staging.map.add(*at), target.packed_size());
+                target.store(packed, span);
+                if let Err(f) = users.write(slot, target.address, span) {
+                    out = Err(format!(
+                        "the write-back of render target {} at {:#x}: {f}",
+                        target.index, target.address
+                    ));
+                    break;
+                }
+            }
+            self.free(&staging);
+            out
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn record_and_wait(
+        &mut self,
+        targets: &[Target],
+        offsets: &[usize],
+        staging: &Allocation,
+        extent: (u32, u32),
+        program: Program,
+        table: Option<u64>,
+        images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
+    ) -> VkResult<()> {
+        unsafe {
+            let formats: Vec<vk::Format> = targets.iter().map(|t| vk_format(t.format)).collect();
+            for (target, format) in targets.iter().zip(&formats) {
+                let image = self
+                    .device
+                    .create_image(
+                        &vk::ImageCreateInfo::default()
+                            .image_type(vk::ImageType::TYPE_2D)
+                            .format(*format)
+                            .extent(vk::Extent3D {
+                                width: target.width,
+                                height: target.height,
+                                depth: 1,
+                            })
+                            .mip_levels(1)
+                            .array_layers(1)
+                            .samples(vk::SampleCountFlags::TYPE_1)
+                            .tiling(vk::ImageTiling::OPTIMAL)
+                            .usage(
+                                vk::ImageUsageFlags::COLOR_ATTACHMENT
+                                    | vk::ImageUsageFlags::TRANSFER_SRC
+                                    | vk::ImageUsageFlags::TRANSFER_DST,
+                            ),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreateImage"))?;
+                let req = self.device.get_image_memory_requirements(image);
+                let Some(index) =
+                    self.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                else {
+                    self.device.destroy_image(image, None);
+                    return Err("no device-local memory type for an image".into());
+                };
+                let memory = match self.device.allocate_memory(
+                    &vk::MemoryAllocateInfo::default()
+                        .allocation_size(req.size)
+                        .memory_type_index(index),
+                    None,
+                ) {
+                    Ok(memory) => memory,
+                    Err(e) => {
+                        self.device.destroy_image(image, None);
+                        return Err(format!("vkAllocateMemory of an image: {e}"));
+                    }
+                };
+                if let Err(e) = self.device.bind_image_memory(image, memory, 0) {
+                    self.device.destroy_image(image, None);
+                    self.device.free_memory(memory, None);
+                    return Err(format!("vkBindImageMemory: {e}"));
+                }
+                let view = match self.device.create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(*format)
+                        .subresource_range(Self::RANGE),
+                    None,
+                ) {
+                    Ok(view) => view,
+                    Err(e) => {
+                        self.device.destroy_image(image, None);
+                        self.device.free_memory(memory, None);
+                        return Err(format!("vkCreateImageView: {e}"));
+                    }
+                };
+                images.push((image, view, memory));
+            }
+            let pipeline = match program {
+                Program::Test { .. } => Some(self.pipeline(&formats)?),
+                Program::Preserve => None,
+            };
+            let cb = self
+                .device
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(self.pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .map_err(vkerr("vkAllocateCommandBuffers"))?[0];
+            let result = (|| -> VkResult<()> {
+                let d = &self.device;
+                d.begin_command_buffer(
+                    cb,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )
+                .map_err(vkerr("vkBeginCommandBuffer"))?;
+                let copy = |target: &Target, at: usize| {
+                    vk::BufferImageCopy::default()
+                        .buffer_offset(at as u64)
+                        .image_subresource(vk::ImageSubresourceLayers {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            mip_level: 0,
+                            base_array_layer: 0,
+                            layer_count: 1,
+                        })
+                        .image_extent(vk::Extent3D {
+                            width: target.width,
+                            height: target.height,
+                            depth: 1,
+                        })
+                };
+                // The load: the attachment as guest RAM holds it.
+                self.barrier(cb, images, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::AccessFlags::empty(), vk::AccessFlags::TRANSFER_WRITE,
+                    vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER);
+                for ((target, at), (image, _, _)) in targets.iter().zip(offsets).zip(images.iter()) {
+                    d.cmd_copy_buffer_to_image(
+                        cb,
+                        staging.buffer,
+                        *image,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        &[copy(target, *at)],
+                    );
+                }
+                self.barrier(cb, images, vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                    vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT);
+                let attachments: Vec<_> = images
+                    .iter()
+                    .map(|(_, view, _)| {
+                        vk::RenderingAttachmentInfo::default()
+                            .image_view(*view)
+                            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                            .load_op(vk::AttachmentLoadOp::LOAD)
+                            .store_op(vk::AttachmentStoreOp::STORE)
+                    })
+                    .collect();
+                let area = vk::Rect2D {
+                    offset: vk::Offset2D { x: 0, y: 0 },
+                    extent: vk::Extent2D {
+                        width: extent.0,
+                        height: extent.1,
+                    },
+                };
+                d.cmd_begin_rendering(
+                    cb,
+                    &vk::RenderingInfo::default()
+                        .render_area(area)
+                        .layer_count(1)
+                        .color_attachments(&attachments),
+                );
+                if let (Some(pipeline), Program::Test { word }, Some(table)) = (pipeline, program, table) {
+                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                    d.cmd_set_viewport(
+                        cb,
+                        0,
+                        &[vk::Viewport {
+                            x: 0.0,
+                            y: 0.0,
+                            width: extent.0 as f32,
+                            height: extent.1 as f32,
+                            min_depth: 0.0,
+                            max_depth: 1.0,
+                        }],
+                    );
+                    d.cmd_set_scissor(cb, 0, &[area]);
+                    let mut push = [0u8; 16];
+                    push[..8].copy_from_slice(&table.to_le_bytes());
+                    push[8..].copy_from_slice(&word.to_le_bytes());
+                    d.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::FRAGMENT, 0, &push);
+                    d.cmd_draw(cb, 3, 1, 0, 0);
+                }
+                d.cmd_end_rendering(cb);
+                // The store, then the write-back's read.
+                self.barrier(cb, images, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE, vk::AccessFlags::TRANSFER_READ,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, vk::PipelineStageFlags::TRANSFER);
+                for ((target, at), (image, _, _)) in targets.iter().zip(offsets).zip(images.iter()) {
+                    d.cmd_copy_image_to_buffer(
+                        cb,
+                        *image,
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        staging.buffer,
+                        &[copy(target, *at)],
+                    );
+                }
+                d.cmd_pipeline_barrier(
+                    cb,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::HOST,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                        .dst_access_mask(vk::AccessFlags::HOST_READ)],
+                    &[],
+                    &[],
+                );
+                d.end_command_buffer(cb).map_err(vkerr("vkEndCommandBuffer"))?;
+                let buffers = [cb];
+                d.queue_submit(
+                    self.queue,
+                    &[vk::SubmitInfo::default().command_buffers(&buffers)],
+                    self.fence,
+                )
+                .map_err(vkerr("vkQueueSubmit"))?;
+                // A job is done when the call returns (queue.rs): wait for
+                // the device, with no limit of time.
+                let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
+                d.reset_fences(&[self.fence]).map_err(vkerr("vkResetFences"))?;
+                waited.map_err(vkerr("vkWaitForFences"))
+            })();
+            self.device.free_command_buffers(self.pool, &[cb]);
+            result
+        }
+    }
+
+    const RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
+        aspect_mask: vk::ImageAspectFlags::COLOR,
+        base_mip_level: 0,
+        level_count: 1,
+        base_array_layer: 0,
+        layer_count: 1,
+    };
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn barrier(
+        &self,
+        cb: vk::CommandBuffer,
+        images: &[(vk::Image, vk::ImageView, vk::DeviceMemory)],
+        old: vk::ImageLayout,
+        new: vk::ImageLayout,
+        src: vk::AccessFlags,
+        dst: vk::AccessFlags,
+        from: vk::PipelineStageFlags,
+        to: vk::PipelineStageFlags,
+    ) {
+        let barriers: Vec<_> = images
+            .iter()
+            .map(|(image, _, _)| {
+                vk::ImageMemoryBarrier::default()
+                    .old_layout(old)
+                    .new_layout(new)
+                    .src_access_mask(src)
+                    .dst_access_mask(dst)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(*image)
+                    .subresource_range(Self::RANGE)
+            })
+            .collect();
+        unsafe {
+            self.device.cmd_pipeline_barrier(
+                cb,
+                from,
+                to,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &barriers,
+            );
+        }
+    }
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        // SAFETY: no command is pending (each job waits for its fence), and
+        // every handle is of this device and instance.
+        unsafe {
+            let _ = self.device.device_wait_idle();
+            for pipeline in self.pipelines.values() {
+                self.device.destroy_pipeline(*pipeline, None);
+            }
+            for window in &self.windows {
+                self.device.destroy_buffer(window.buffer, None);
+            }
+            for memory in &self.memories {
+                self.device.free_memory(*memory, None);
+            }
+            self.device.destroy_pipeline_layout(self.layout, None);
+            self.device.destroy_shader_module(self.vert, None);
+            self.device.destroy_shader_module(self.frag, None);
+            self.device.destroy_fence(self.fence, None);
+            self.device.destroy_command_pool(self.pool, None);
+            self.device.destroy_device(None);
+            self.instance.destroy_instance(None);
+        }
+    }
+}

@@ -235,6 +235,11 @@ impl UserVm {
         Ok(ttb)
     }
 
+    /// Guest RAM, as the walker reads it.
+    pub fn memory(&self) -> &GuestMemory {
+        &self.memory
+    }
+
     /// The context the cache holds, with its table base.
     pub fn bound(&self) -> Option<(u32, u64)> {
         self.bound
@@ -284,6 +289,64 @@ impl UserVm {
             done += take;
         }
         Ok(())
+    }
+
+    /// Write `buf` at `va` of context `slot`, page by page: the GPU's
+    /// stores of a job (GD6's write-back).
+    pub fn write(&mut self, slot: u32, va: u64, buf: &[u8]) -> Result<(), Fault> {
+        let mut done = 0usize;
+        while done < buf.len() {
+            let at = va.checked_add(done as u64).ok_or(Fault::NotUser)?;
+            let room = (PAGE - (at & (PAGE - 1))) as usize;
+            let take = room.min(buf.len() - done);
+            let phys = self.translate(slot, at)?;
+            self.memory
+                .write_slice(&buf[done..done + take], GuestAddress(phys))
+                .map_err(|_| Fault::NotRam(phys))?;
+            done += take;
+        }
+        Ok(())
+    }
+
+    /// Every page of context `slot` that maps to RAM, as a VA and a
+    /// physical address, in the order of the VAs, read from the tables and
+    /// not from the cache: the walk behind GD4's address table. A table
+    /// outside RAM ends the walk below it. `limit` bounds the pages (GR8):
+    /// the flag is `false` when the context has more.
+    pub fn pages(&self, slot: u32, limit: usize) -> Result<(Vec<(u64, u64)>, bool), Fault> {
+        let ttb = self.ttb0(slot)? & TTB_ADDRESS;
+        let mut out = Vec::new();
+        let entries = |table: u64| -> Vec<(u64, u64)> {
+            let mut raw = vec![0u8; PAGE as usize];
+            if self.memory.read_slice(&mut raw, GuestAddress(table)).is_err() {
+                return Vec::new();
+            }
+            raw.chunks_exact(8)
+                .enumerate()
+                .filter_map(|(index, bytes)| {
+                    let entry = u64::from_le_bytes(bytes.try_into().unwrap());
+                    (entry & TYPE_MASK == TYPE_VALID).then_some((index as u64, entry & OUTPUT))
+                })
+                .collect()
+        };
+        // The top level translates bits 38:36 only.
+        for (i2, l1) in entries(ttb) {
+            if i2 >= 1 << (VA_BITS - PAGE_BITS - 2 * LEVEL_BITS) {
+                break;
+            }
+            for (i1, l0) in entries(l1) {
+                for (i0, page) in entries(l0) {
+                    if out.len() == limit {
+                        return Ok((out, false));
+                    }
+                    let va = (i2 << (PAGE_BITS + 2 * LEVEL_BITS))
+                        | (i1 << (PAGE_BITS + LEVEL_BITS))
+                        | (i0 << PAGE_BITS);
+                    out.push((va, page));
+                }
+            }
+        }
+        Ok((out, true))
     }
 
     /// How many translations the cache holds.
