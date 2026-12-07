@@ -403,6 +403,82 @@ run(const char *kind, const char *name, unsigned bits)
    free(text);
 }
 
+/* --- encodings: Mesa's disassembler over swept instruction words --- */
+
+/* Every value of the first 16 bits, each with a few pseudo-random tails:
+ * the words Mesa's disassembler decodes with no error, at most a few of each
+ * shape of line (its digits blurred) for each mnemonic. The table of the
+ * translator is checked against these lines for the instructions it holds
+ * that the programs above do not reach.
+ */
+static int
+encodings(void)
+{
+   uint64_t state = 0x9e3779b97f4a7c15ull;
+   struct {
+      char name[16];
+      unsigned count;
+   } seen[256];
+   unsigned nseen = 0;
+   char shapes[8192][64];
+   unsigned nshapes = 0;
+
+   for (unsigned first = 0; first < 65536; ++first) {
+      for (unsigned t = 0; t < 6; ++t) {
+         uint8_t word[32] = {0};
+         word[0] = first & 0xff;
+         word[1] = first >> 8;
+         for (unsigned i = 2; i < 16; ++i) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            word[i] = state >> 24;
+         }
+         char *text = NULL;
+         size_t size = 0;
+         FILE *fp = open_memstream(&text, &size);
+         signed n = agx2_disassemble_instr((BITSET_WORD *)word, fp, 0, true);
+         fclose(fp);
+         if (n <= 0 || size < 30) {
+            free(text);
+            continue;
+         }
+         /* The mnemonic and the shape of the line after the bytes. */
+         char *body = text + 28;
+         char name[16] = {0};
+         sscanf(body, "%15s", name);
+         char shape[64] = {0};
+         unsigned k = 0;
+         for (char *c = body; *c && *c != '\n' && k < 63; ++c)
+            shape[k++] = (*c >= '0' && *c <= '9') ? '#' : *c;
+         unsigned j;
+         for (j = 0; j < nseen && strcmp(seen[j].name, name); ++j)
+            ;
+         if (j == nseen && nseen < 256) {
+            strcpy(seen[nseen].name, name);
+            seen[nseen++].count = 0;
+         }
+         bool known = false;
+         for (unsigned i = 0; i < nshapes && !known; ++i)
+            known = !strcmp(shapes[i], shape);
+         if (j < nseen && !known && seen[j].count < 48 && nshapes < 8192) {
+            strcpy(shapes[nshapes++], shape);
+            seen[j].count++;
+            printf("{\"bytes\":\"");
+            for (signed i = 0; i < n; ++i)
+               printf("%02x", word[i]);
+            printf("\",\"line\":");
+            text[strcspn(text, "\n")] = 0;
+            json_string(stdout, text);
+            printf("}\n");
+         }
+         free(text);
+      }
+   }
+   fprintf(stderr, "encodings: %u shapes of %u mnemonics\n", nshapes, nseen);
+   return 0;
+}
+
 static const char *int_ops[] = {
    "iadd", "isub", "imul", "ineg", "iabs", "ishl", "ishr", "ushr", "iand",
    "ior", "ixor", "inot", "imin", "imax", "umin", "umax", "ieq", "ine", "ilt",
@@ -426,8 +502,11 @@ static const char *cf_programs[] = {
    "loop_continue", "loop_nested", "loop_in_if", "loop_break_nested", NULL};
 
 int
-main(void)
+main(int argc, char **argv)
 {
+   if (argc > 1 && !strcmp(argv[1], "--encodings"))
+      return encodings();
+
    int fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
    if (fd < 0) {
       perror("open (is the asahi drm-shim preloaded?)");

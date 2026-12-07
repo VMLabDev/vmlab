@@ -103,6 +103,7 @@ cc -o /w/alu /w/alu.o -Wl,--start-group $libs -Wl,--end-group \
 	$(pkg-config --libs libdrm) -lstdc++ -lm -lpthread -lexpat -lz -ldl
 LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
 	/w/alu >/w/alu.jsonl 2>/w/alu.log
+/w/alu --encodings >/w/encodings.jsonl 2>>/w/alu.log
 '
 cat "$work/corpus.log" "$work/alu.log"
 if [ -z "$out" ] || [ "$out" = "/" ]; then
@@ -115,3 +116,4 @@ echo "corpus: $out"
 alu_out=$(dirname "$out")/alu.jsonl
 cp "$work/alu.jsonl" "$alu_out"
 echo "corpus: $alu_out ($(wc -l <"$alu_out") programs)"
+cp "$work/encodings.jsonl" "$(dirname "$out")/encodings.jsonl"
