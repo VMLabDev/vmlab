@@ -83,7 +83,10 @@ fn the_gpu_tiled_layout_is_page_tiles_in_raster_order_with_morton_inside() {
     // The second tile of the first row, then the first of the second.
     assert_eq!(image.offset(64, 0), target::PAGE);
     assert_eq!(image.offset(0, 64), 2 * target::PAGE);
-    assert_eq!(image.offset(99, 69), 3 * target::PAGE + reference_offset(4, 100, 70, 35, 5));
+    assert_eq!(
+        image.offset(99, 69),
+        3 * target::PAGE + reference_offset(4, 100, 70, 35, 5)
+    );
     assert_eq!(image.span(), 4 * target::PAGE);
 
     // Two bytes: tiles of 128 by 64, x's seventh bit above y's sixth.
@@ -127,7 +130,9 @@ fn a_store_and_a_load_are_inverse_and_keep_the_padding() {
             height: 70,
             address: 0,
         };
-        let packed: Vec<u8> = (0..image.packed_size()).map(|n| (n * 7 + 3) as u8).collect();
+        let packed: Vec<u8> = (0..image.packed_size())
+            .map(|n| (n * 7 + 3) as u8)
+            .collect();
         let mut guest = vec![0xee; image.span()];
         image.store(&packed, &mut guest);
         let mut back = vec![0; image.packed_size()];
@@ -191,7 +196,10 @@ fn a_pbe_decodes_to_the_render_target_it_names() {
     assert_eq!((decoded.width, decoded.height), (16384, 1));
     assert_eq!(decoded.address, 0x7f_ffff_fff0);
     let pbe = target::encode_pbe(values::R32, values::FLOAT, RGBA, 8, 8, 0, Layout::GpuTiled);
-    assert_eq!(target::decode_pbe(0, &pbe).unwrap().format, Format::R32Float);
+    assert_eq!(
+        target::decode_pbe(0, &pbe).unwrap().format,
+        Format::R32Float
+    );
     let pbe = target::encode_pbe(values::R32, values::UINT, RGBA, 8, 8, 0, Layout::GpuTiled);
     assert_eq!(target::decode_pbe(0, &pbe).unwrap().format, Format::R32Uint);
 }
@@ -199,7 +207,15 @@ fn a_pbe_decodes_to_the_render_target_it_names() {
 /// What GZ5 does not write back is refused by name (GD8).
 #[test]
 fn a_pbe_that_gz5_does_not_render_is_refused_by_name() {
-    let good = target::encode_pbe(values::R8G8B8A8, values::UNORM, RGBA, 64, 64, 0, Layout::GpuTiled);
+    let good = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        RGBA,
+        64,
+        64,
+        0,
+        Layout::GpuTiled,
+    );
     let with = |start: u32, size: u32, value: u128| {
         let mut raw = u128::from_le_bytes(good[..16].try_into().unwrap());
         raw &= !(((1u128 << size) - 1) << start);
@@ -219,7 +235,15 @@ fn a_pbe_that_gz5_does_not_render_is_refused_by_name() {
         (with(6, 7, 0x0b), "channels 0xb"),
         (with(16, 2, 3), "swizzle"),
         (
-            target::encode_pbe(values::R8G8B8A8, values::UNORM, RGBA, 100, 2, 0, Layout::Linear { stride: 100 }),
+            target::encode_pbe(
+                values::R8G8B8A8,
+                values::UNORM,
+                RGBA,
+                100,
+                2,
+                0,
+                Layout::Linear { stride: 100 },
+            ),
             "a stride of 100 bytes",
         ),
     ] {
@@ -250,8 +274,16 @@ fn the_texture_words_of_an_end_of_tile_program_name_its_pbes() {
     assert_eq!(
         target::texture_words(&words),
         Ok(vec![
-            TextureWord { start: 0, count: 1, buffer: 0x1_0002_0100 },
-            TextureWord { start: 1, count: 1, buffer: 0x1_0002_0200 },
+            TextureWord {
+                start: 0,
+                count: 1,
+                buffer: 0x1_0002_0100
+            },
+            TextureWord {
+                start: 1,
+                count: 1,
+                buffer: 0x1_0002_0200
+            },
         ])
     );
     // A word Mesa does not emit, and a list with no end.
@@ -261,7 +293,10 @@ fn the_texture_words_of_an_end_of_tile_program_name_its_pbes() {
     let cut = &words[..words.len() - 2];
     assert!(target::texture_words(cut).unwrap_err().contains("no end"));
     // Mesa's flag bits are not part of the address.
-    assert_eq!(target::usc_words(0x1_0000_0000, 0x2_0040 | 4), 0x1_0002_0040);
+    assert_eq!(
+        target::usc_words(0x1_0000_0000, 0x2_0040 | 4),
+        0x1_0002_0040
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -292,8 +327,14 @@ fn the_address_table_maps_each_page_to_its_device_address() {
         vulkan::look_up(&table, base, 0x1_0000_7ffc),
         Some(0x40_0090_3ffc)
     );
-    assert_eq!(vulkan::look_up(&table, base, 0x1_0200_0010), Some(0x40_0041_0010));
-    assert_eq!(vulkan::look_up(&table, base, 0x7f_fffc_008), Some(0x40_0042_0008));
+    assert_eq!(
+        vulkan::look_up(&table, base, 0x1_0200_0010),
+        Some(0x40_0041_0010)
+    );
+    assert_eq!(
+        vulkan::look_up(&table, base, 0x7f_fffc_008),
+        Some(0x40_0042_0008)
+    );
     assert_eq!(vulkan::look_up(&table, base, 0x1_0000_8000), None);
     assert_eq!(vulkan::look_up(&table, base, 0x2_0000_0000), None);
     assert_eq!(vulkan::look_up(&table, base, 0x3_0000_0000), None);
@@ -308,7 +349,12 @@ fn the_walk_of_a_context_lists_its_pages() {
     let (pages, complete) = users.pages(fuzzing::VM_SLOT, 1000).unwrap();
     assert!(complete);
     let want: Vec<(u64, u64)> = (0..fuzzing::USER_PAGES)
-        .map(|n| (fuzzing::UVA + n * uat::PAGE, fuzzing::USER_BACKING + n * uat::PAGE))
+        .map(|n| {
+            (
+                fuzzing::UVA + n * uat::PAGE,
+                fuzzing::USER_BACKING + n * uat::PAGE,
+            )
+        })
         .collect();
     assert_eq!(pages, want);
     let (pages, complete) = users.pages(fuzzing::VM_SLOT, 3).unwrap();
@@ -331,7 +377,10 @@ fn the_fragment_parameters_of_g13_at_13_5_match_the_driver() {
     let mut op = [0u8; 8];
     scene
         .memory
-        .read_slice(&mut op, GuestAddress(fuzzing::phys(fuzzing::FRAG_MICROSEQ) + 4))
+        .read_slice(
+            &mut op,
+            GuestAddress(fuzzing::phys(fuzzing::FRAG_MICROSEQ) + 4),
+        )
         .unwrap();
     assert_eq!(
         u64::from_le_bytes(op),
@@ -374,7 +423,10 @@ fn memfd_memory() -> GuestMemory {
     // SAFETY: memfd_create with a NUL-terminated name; the fd is owned by
     // the File from here.
     let fd = unsafe {
-        libc::memfd_create(c"agx-gz5".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+        libc::memfd_create(
+            c"agx-gz5".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+        )
     };
     assert!(fd >= 0, "memfd_create: {}", std::io::Error::last_os_error());
     // SAFETY: fd is a fresh descriptor that nothing else owns.
@@ -405,7 +457,10 @@ fn render_scene(memory: GuestMemory) -> Scene {
             .unwrap();
     }
     let write = |va: u64, bytes: &[u8]| {
-        scene.memory.write_slice(bytes, GuestAddress(more_phys(va))).unwrap();
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
     };
     for n in 1..MORE {
         write(USC_PAGE + n * uat::PAGE, &[0xee; uat::PAGE as usize]);
@@ -431,7 +486,15 @@ fn render_scene(memory: GuestMemory) -> Scene {
     );
     write(
         PBE1,
-        &target::encode_pbe(values::R8G8B8A8, values::UNORM, BGRA, WIDTH, HEIGHT, TILED, Layout::GpuTiled),
+        &target::encode_pbe(
+            values::R8G8B8A8,
+            values::UNORM,
+            BGRA,
+            WIDTH,
+            HEIGHT,
+            TILED,
+            Layout::GpuTiled,
+        ),
     );
     write(WORD, &WORD_VALUE.to_le_bytes());
     scene
@@ -547,7 +610,11 @@ fn check_targets(scene: &Scene, pixel: impl Fn(u32, u32, bool) -> [u8; 4]) {
         }
         for (at, byte) in bytes.iter().enumerate() {
             if !pixels.contains(&at) {
-                assert_eq!(*byte, 0xee, "{:?}: padding at {at} was written", image.layout);
+                assert_eq!(
+                    *byte, 0xee,
+                    "{:?}: padding at {at} was written",
+                    image.layout
+                );
             }
         }
     }
@@ -655,6 +722,9 @@ fn a_twiddled_render_target_is_refused_and_nothing_is_written() {
         .with_program(Program::Test { word: WORD });
     let notes = run_job(&scene, &mut renderer);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("render target 1: the twiddled layout"), "{notes:?}");
+    assert!(
+        notes[0].contains("render target 1: the twiddled layout"),
+        "{notes:?}"
+    );
     check_targets(&scene, |_, _, _| [0xee; 4]);
 }

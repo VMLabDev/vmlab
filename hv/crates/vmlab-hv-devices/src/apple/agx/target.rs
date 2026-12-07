@@ -91,8 +91,9 @@ pub fn texture_words(bytes: &[u8]) -> Result<Vec<TextureWord>, String> {
                 bytes.len()
             ));
         };
-        let size = usc::size(tag)
-            .ok_or_else(|| format!("a USC word {tag:#04x} at +{at:#x}, which Mesa does not emit"))?;
+        let size = usc::size(tag).ok_or_else(|| {
+            format!("a USC word {tag:#04x} at +{at:#x}, which Mesa does not emit")
+        })?;
         let Some(word) = bytes.get(at..at + size) else {
             return Err(format!("the USC word at +{at:#x} runs past the list"));
         };
@@ -213,7 +214,9 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
     let level = bits(raw, 100, 4);
     let srgb = bits(raw, 125, 1) != 0;
     if dimension != pbe::DIM_2D && dimension != pbe::DIM_2D_ARRAY {
-        return Err(name(format!("dimension {dimension}, which GZ5 does not render")));
+        return Err(name(format!(
+            "dimension {dimension}, which GZ5 does not render"
+        )));
     }
     if samples != 0 {
         return Err(name("multisampled (GZ5 renders one sample)".into()));
@@ -244,7 +247,13 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         pbe::TWIDDLED => return Err(name("the twiddled layout (GZ10)".into())),
         other => return Err(name(format!("layout {other}"))),
     };
-    let identity = |n: usize| swizzle.iter().take(n).enumerate().all(|(i, s)| *s as usize == i);
+    let identity = |n: usize| {
+        swizzle
+            .iter()
+            .take(n)
+            .enumerate()
+            .all(|(i, s)| *s as usize == i)
+    };
     let format = match (channels, kind) {
         (pbe::R8, pbe::UNORM) if identity(1) => Format::R8Unorm,
         (pbe::R8G8, pbe::UNORM) if identity(2) => Format::R8G8Unorm,
@@ -367,7 +376,8 @@ impl Target {
     pub fn store(&self, packed: &[u8], guest: &mut [u8]) {
         let bytes = self.format.bytes();
         for y in 0..self.height {
-            let row = &packed[y as usize * self.width as usize * bytes..][..self.width as usize * bytes];
+            let row =
+                &packed[y as usize * self.width as usize * bytes..][..self.width as usize * bytes];
             match self.layout {
                 Layout::Linear { .. } => {
                     let at = self.offset(0, y);
@@ -388,7 +398,8 @@ impl Target {
     pub fn load(&self, guest: &[u8], packed: &mut [u8]) {
         let bytes = self.format.bytes();
         for y in 0..self.height {
-            let row = &mut packed[y as usize * self.width as usize * bytes..][..self.width as usize * bytes];
+            let row = &mut packed[y as usize * self.width as usize * bytes..]
+                [..self.width as usize * bytes];
             match self.layout {
                 Layout::Linear { .. } => {
                     let at = self.offset(0, y);

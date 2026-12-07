@@ -146,9 +146,9 @@ pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
     let list = match target::texture_words(&words) {
         Err(_) if words.len() < target::MAX_USC => {
             words = vec![0u8; target::MAX_USC];
-            users
-                .read(slot, words_va, &mut words)
-                .map_err(|f| format!("the end-of-tile program's USC words at {words_va:#x}: {f}"))?;
+            users.read(slot, words_va, &mut words).map_err(|f| {
+                format!("the end-of-tile program's USC words at {words_va:#x}: {f}")
+            })?;
             target::texture_words(&words)?
         }
         other => other?,
@@ -257,10 +257,11 @@ impl Renderer for VulkanRenderer {
         }
         let program = self.program;
         self.open()?;
-        let extent = targets.iter().fold(
-            (fragment.width, fragment.height),
-            |(w, h), target| (w.min(target.width), h.min(target.height)),
-        );
+        let extent = targets
+            .iter()
+            .fold((fragment.width, fragment.height), |(w, h), target| {
+                (w.min(target.width), h.min(target.height))
+            });
         self.gpu
             .as_mut()
             .unwrap()
@@ -377,7 +378,10 @@ fn udmabuf(memfd: i32, offset: u64, size: u64) -> Result<OwnedFd, String> {
         };
         let fd = libc::ioctl(device.as_raw_fd(), UDMABUF_CREATE as _, &create);
         if fd < 0 {
-            return Err(format!("UDMABUF_CREATE: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "UDMABUF_CREATE: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(OwnedFd::from_raw_fd(fd))
     }
@@ -401,7 +405,10 @@ impl Gpu {
                 .application_name(c"vmlab-hv apple/agx")
                 .api_version(vk::API_VERSION_1_3);
             let instance = entry
-                .create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None)
+                .create_instance(
+                    &vk::InstanceCreateInfo::default().application_info(&app),
+                    None,
+                )
                 .map_err(vkerr("vkCreateInstance"))?;
             Self::device(entry, instance, node, memory, mode)
         }
@@ -504,7 +511,9 @@ impl Gpu {
                 Node::Software => physicals
                     .into_iter()
                     .find(|physical| {
-                        instance.get_physical_device_properties(*physical).device_type
+                        instance
+                            .get_physical_device_properties(*physical)
+                            .device_type
                             == vk::PhysicalDeviceType::CPU
                     })
                     .ok_or("no software Vulkan device")?,
@@ -520,7 +529,10 @@ impl Gpu {
                 .to_string_lossy()
                 .into_owned();
             if props.api_version < vk::API_VERSION_1_3 {
-                return Err(format!("{name} has Vulkan {:#x}, GH1 needs 1.3", props.api_version));
+                return Err(format!(
+                    "{name} has Vulkan {:#x}, GH1 needs 1.3",
+                    props.api_version
+                ));
             }
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
@@ -540,7 +552,8 @@ impl Gpu {
                 .get_physical_device_queue_family_properties(physical)
                 .iter()
                 .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
-                .ok_or_else(|| format!("{name} has no graphics queue"))? as u32;
+                .ok_or_else(|| format!("{name} has no graphics queue"))?
+                as u32;
             let available = instance
                 .enumerate_device_extension_properties(physical)
                 .map_err(vkerr("vkEnumerateDeviceExtensionProperties"))?;
@@ -549,8 +562,8 @@ impl Gpu {
                     .iter()
                     .any(|p| CStr::from_ptr(p.extension_name.as_ptr()) == want)
             };
-            let dmabuf =
-                has(ash::khr::external_memory_fd::NAME) && has(ash::ext::external_memory_dma_buf::NAME);
+            let dmabuf = has(ash::khr::external_memory_fd::NAME)
+                && has(ash::ext::external_memory_dma_buf::NAME);
             let host_pointer = has(ash::ext::external_memory_host::NAME);
             let mut extensions = Vec::new();
             if dmabuf {
@@ -635,7 +648,10 @@ impl Gpu {
                 .get_physical_device_memory_properties(self.physical)
         };
         (0..memory.memory_type_count).find(|i| {
-            bits & (1 << i) != 0 && memory.memory_types[*i as usize].property_flags.contains(flags)
+            bits & (1 << i) != 0
+                && memory.memory_types[*i as usize]
+                    .property_flags
+                    .contains(flags)
         })
     }
 
@@ -655,7 +671,9 @@ impl Gpu {
         unsafe {
             let mut ext = vk::ExternalMemoryBufferCreateInfo::default()
                 .handle_types(external.unwrap_or_default());
-            let mut info = vk::BufferCreateInfo::default().size(size).usage(Self::USAGE);
+            let mut info = vk::BufferCreateInfo::default()
+                .size(size)
+                .usage(Self::USAGE);
             if external.is_some() {
                 info = info.push_next(&mut ext);
             }
@@ -715,8 +733,11 @@ impl Gpu {
             let probe = self.buffer(window.min(uat::PAGE), Some(kind))?;
             let req = self.device.get_buffer_memory_requirements(probe);
             self.device.destroy_buffer(probe, None);
-            self.memory_type(bits & req.memory_type_bits, vk::MemoryPropertyFlags::empty())
-                .ok_or_else(|| format!("no memory type in {bits:#x}"))
+            self.memory_type(
+                bits & req.memory_type_bits,
+                vk::MemoryPropertyFlags::empty(),
+            )
+            .ok_or_else(|| format!("no memory type in {bits:#x}"))
         }
     }
 
@@ -738,7 +759,10 @@ impl Gpu {
                 let req = self.device.get_buffer_memory_requirements(buffer);
                 if !at.is_multiple_of(req.alignment) {
                     self.device.destroy_buffer(buffer, None);
-                    return Err(format!("a window at {at:#x} is not aligned to {:#x}", req.alignment));
+                    return Err(format!(
+                        "a window at {at:#x} is not aligned to {:#x}",
+                        req.alignment
+                    ));
                 }
                 if let Err(e) = self.device.bind_buffer_memory(buffer, memory, at) {
                     self.device.destroy_buffer(buffer, None);
@@ -804,7 +828,8 @@ impl Gpu {
             let pointer = region
                 .get_host_address(MemoryRegionAddress(0))
                 .map_err(|e| format!("the region's mapping: {e}"))?;
-            if align == 0 || !(pointer as u64).is_multiple_of(align) || !size.is_multiple_of(align) {
+            if align == 0 || !(pointer as u64).is_multiple_of(align) || !size.is_multiple_of(align)
+            {
                 return Err(format!("the mapping is not aligned to {align:#x}"));
             }
             let kind = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
@@ -983,9 +1008,7 @@ impl Gpu {
             let copied: Vec<(u64, u64)> = pages
                 .iter()
                 .copied()
-                .filter(|(va, pa)| {
-                    named.contains(va) && self.device_address(*pa).is_none()
-                })
+                .filter(|(va, pa)| named.contains(va) && self.device_address(*pa).is_none())
                 .collect();
             let copies = if copied.is_empty() {
                 None
@@ -1029,11 +1052,7 @@ impl Gpu {
                     Some(copies.address + n as u64 * uat::PAGE)
                 })
             });
-            std::ptr::copy_nonoverlapping(
-                words.as_ptr() as *const u8,
-                table.map,
-                words.len() * 8,
-            );
+            std::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, table.map, words.len() * 8);
             Ok((table, copies))
         }
     }
@@ -1054,18 +1073,20 @@ impl Gpu {
         for target in targets {
             let mut span = vec![0u8; target.span()];
             users.read(slot, target.address, &mut span).map_err(|f| {
-                format!("render target {} at {:#x}: {f}", target.index, target.address)
+                format!(
+                    "render target {} at {:#x}: {f}",
+                    target.index, target.address
+                )
             })?;
             spans.push(span);
         }
         if let Program::Test { word } = program {
             if !word.is_multiple_of(4) {
-                return Err(format!("the test shader's word at {word:#x} is not aligned"));
+                return Err(format!(
+                    "the test shader's word at {word:#x} is not aligned"
+                ));
             }
-            if targets
-                .iter()
-                .any(|t| matches!(t.format, Format::R32Uint))
-            {
+            if targets.iter().any(|t| matches!(t.format, Format::R32Uint)) {
                 return Err("the test shader writes no integer target".into());
             }
         }
@@ -1263,10 +1284,18 @@ impl Gpu {
                         })
                 };
                 // The load: the attachment as guest RAM holds it.
-                self.barrier(cb, images, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    vk::AccessFlags::empty(), vk::AccessFlags::TRANSFER_WRITE,
-                    vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER);
-                for ((target, at), (image, _, _)) in targets.iter().zip(offsets).zip(images.iter()) {
+                self.barrier(
+                    cb,
+                    images,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::AccessFlags::empty(),
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::TRANSFER,
+                );
+                for ((target, at), (image, _, _)) in targets.iter().zip(offsets).zip(images.iter())
+                {
                     d.cmd_copy_buffer_to_image(
                         cb,
                         staging.buffer,
@@ -1275,11 +1304,17 @@ impl Gpu {
                         &[copy(target, *at)],
                     );
                 }
-                self.barrier(cb, images, vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                self.barrier(
+                    cb,
+                    images,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                     vk::AccessFlags::TRANSFER_WRITE,
-                    vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                    vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT);
+                    vk::AccessFlags::COLOR_ATTACHMENT_READ
+                        | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                );
                 let attachments: Vec<_> = images
                     .iter()
                     .map(|(_, view, _)| {
@@ -1304,7 +1339,9 @@ impl Gpu {
                         .layer_count(1)
                         .color_attachments(&attachments),
                 );
-                if let (Some(pipeline), Program::Test { word }, Some(table)) = (pipeline, program, table) {
+                if let (Some(pipeline), Program::Test { word }, Some(table)) =
+                    (pipeline, program, table)
+                {
                     d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
                     d.cmd_set_viewport(
                         cb,
@@ -1327,11 +1364,18 @@ impl Gpu {
                 }
                 d.cmd_end_rendering(cb);
                 // The store, then the write-back's read.
-                self.barrier(cb, images, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                self.barrier(
+                    cb,
+                    images,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE, vk::AccessFlags::TRANSFER_READ,
-                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, vk::PipelineStageFlags::TRANSFER);
-                for ((target, at), (image, _, _)) in targets.iter().zip(offsets).zip(images.iter()) {
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                    vk::AccessFlags::TRANSFER_READ,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::TRANSFER,
+                );
+                for ((target, at), (image, _, _)) in targets.iter().zip(offsets).zip(images.iter())
+                {
                     d.cmd_copy_image_to_buffer(
                         cb,
                         *image,
@@ -1351,7 +1395,8 @@ impl Gpu {
                     &[],
                     &[],
                 );
-                d.end_command_buffer(cb).map_err(vkerr("vkEndCommandBuffer"))?;
+                d.end_command_buffer(cb)
+                    .map_err(vkerr("vkEndCommandBuffer"))?;
                 let buffers = [cb];
                 d.queue_submit(
                     self.queue,
@@ -1362,7 +1407,8 @@ impl Gpu {
                 // A job is done when the call returns (queue.rs): wait for
                 // the device, with no limit of time.
                 let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
-                d.reset_fences(&[self.fence]).map_err(vkerr("vkResetFences"))?;
+                d.reset_fences(&[self.fence])
+                    .map_err(vkerr("vkResetFences"))?;
                 waited.map_err(vkerr("vkWaitForFences"))
             })();
             self.device.free_command_buffers(self.pool, &[cb]);

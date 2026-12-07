@@ -318,7 +318,11 @@ impl UserVm {
         let mut out = Vec::new();
         let entries = |table: u64| -> Vec<(u64, u64)> {
             let mut raw = vec![0u8; PAGE as usize];
-            if self.memory.read_slice(&mut raw, GuestAddress(table)).is_err() {
+            if self
+                .memory
+                .read_slice(&mut raw, GuestAddress(table))
+                .is_err()
+            {
                 return Vec::new();
             }
             raw.chunks_exact(8)
