@@ -1019,6 +1019,13 @@ locked, binds `apple-dcp` and boots its RTKit (the stage `z24`). The DCP
 answers nothing on `0x20`, `0x28` and `0x37` yet, so the driver waits 7 s
 for them (its F4).
 
+Z25 is built (card #1712): its proof is in `Z25-REPORT.md`. The DCP
+serves IOMFB on `0x37` (I5): the shared memory, the six contexts, nesting,
+the table of 13.5, the boot of I6 step 1, and the modes of a display of ours
+in the `0xd3` format (1024x768 preferred, 1280x720, 1920x1080). The fork's
+Linux prints "DCP booted" and `is_main_display: 0`, and `HDMI-A-1` is
+connected with the three modes. The DCP declines swaps until Z26.
+
 The GPU is designed in `GS1-GPU.md` (card #1683): the firmware interface of
 G13 at 13.5, the command stream, the shader translator and the frame path,
 as the cards GZ1 to GZ12. GZ2 waits for Z8 and Z23.
