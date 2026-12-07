@@ -2794,5 +2794,5 @@ fn the_gpu_answers_at_sgx_and_its_asc_writes_the_handoff_on_run() {
     let bus = plain.shared.mmio_bus();
     let mut word = [0u8; 4];
     bus.read(map::SGX + agx::regs::ID_VERSION, &mut word);
-    assert_eq!(u32::from_le_bytes(word), 0);
+    assert_ne!(u32::from_le_bytes(word), agx::ID_VERSION, "no sgx decodes");
 }

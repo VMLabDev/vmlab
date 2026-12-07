@@ -279,7 +279,7 @@ impl Running {
                 .env(
                     "VMLAB_HV_LOG",
                     std::env::var("VMLAB_HV_LOG").unwrap_or_else(|_| {
-                        "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info".into()
+                        "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,vmlab_hv_devices::apple::agx=info".into()
                     }),
                 )
                 .arg("--machine")
@@ -3647,6 +3647,112 @@ fn the_asahi_fork_kernel_reaches_the_shell_at_el2_with_the_dcp_disabled_under_th
     );
     let nproc = shell(&mut machine, &mut serial, &mut n, "nproc");
     assert_eq!(nproc.trim(), "8");
+    let failed: Vec<String> = machine
+        .serial()
+        .lines()
+        .filter(|line| line.contains("probe") && (line.contains("fail") || line.contains("error")))
+        .map(String::from)
+        .collect();
+    assert!(failed.is_empty(), "failed probes: {failed:?}");
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The proof of card GZ2 (GS1-GPU.md): m1n1 v1.9.9 and the fork of the
+/// stage gz2 (`VMLAB_HV_TEST_APPLE_GZ2_LINUX`, built by `just asahi-gz2`),
+/// the 16K kernel at EL2 with the Rust driver `DRM_ASAHI`, on `apple-m1`
+/// with `gpu = "agx"`. m1n1 reads `/arm-io/sgx` and writes the GPU node with
+/// `apple,firmware-compat = 13.5.0`; the driver starts the ASC, finds the
+/// firmware's magic number in the handoff, boots RTKit, hands the init data
+/// over, and registers `renderD128`.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and the fork kernel of GZ2 built from their pinned sources (just asahi-gz2)"
+)]
+fn the_asahi_gpu_driver_binds_to_the_agx_and_creates_render_d128() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ2_LINUX") else {
+        eprintln!(
+            "skipping the GPU of apple GZ2: set VMLAB_HV_TEST_APPLE_GZ2_LINUX (just asahi-gz2)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz2-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    // The render node is GZ5's: this card opens no host device.
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": "/dev/dri/renderD129",
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let started = Instant::now();
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple GZ2: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let gpu_lines: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("GPU") || line.contains("asahi"))
+        .collect();
+    eprintln!("== the GPU's lines ==\n{}", gpu_lines.join("\n"));
+    for line in [
+        "OS FW version: 13.5 (iBoot-8422.141.2)",
+        "FDT: GPU: Initializing GPU info",
+        "GPU Information:",
+        "Type: G13G",
+        "Clusters: 1",
+        "Cores: 8 (8)",
+        "Active cores: 8",
+        "MMU: initialized",
+        "Initialized asahi",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let tree = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "od -An -tx1 /sys/firmware/devicetree/base/soc/gpu@206400000/apple,firmware-compat; ls /sys/bus/platform/drivers/asahi; ls /dev/dri",
+    );
+    eprintln!("== the tree and the device ==\n{tree}");
+    // <13 5 0> as three big-endian cells.
+    assert!(
+        tree.contains("00 00 00 0d 00 00 00 05 00 00 00 00"),
+        "{tree}"
+    );
+    assert!(tree.contains("206400000.gpu"), "the driver is not bound\n{tree}");
+    assert!(tree.contains("renderD128"), "no render node\n{tree}");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    for line in [
+        "the firmware is in the handoff",
+        "the init data at",
+        "Initialize",
+    ] {
+        assert!(hv.contains(line), "vmlab-hv's log lacks {line:?}\n{hv}");
+    }
     let failed: Vec<String> = machine
         .serial()
         .lines()
