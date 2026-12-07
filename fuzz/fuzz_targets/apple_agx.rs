@@ -11,17 +11,18 @@
 pub type GuestMemory = vm_memory::GuestMemoryMmap<()>;
 
 #[allow(dead_code)]
-mod agx {
-    #[path = "../../../hv/crates/vmlab-hv-devices/src/apple/agx/fuzzing.rs"]
-    pub mod fuzzing;
-    #[path = "../../../hv/crates/vmlab-hv-devices/src/apple/agx/initdata.rs"]
-    pub mod initdata;
-    #[path = "../../../hv/crates/vmlab-hv-devices/src/apple/agx/queue.rs"]
-    pub mod queue;
-    #[path = "../../../hv/crates/vmlab-hv-devices/src/apple/agx/uat.rs"]
-    pub mod uat;
-}
+#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/fuzzing.rs"]
+mod fuzzing;
+#[allow(dead_code)]
+#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/initdata.rs"]
+mod initdata;
+#[allow(dead_code)]
+#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/queue.rs"]
+mod queue;
+#[allow(dead_code)]
+#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/uat.rs"]
+mod uat;
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| agx::fuzzing::one(data));
+fuzz_target!(|data: &[u8]| fuzzing::one(data));

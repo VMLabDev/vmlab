@@ -449,7 +449,7 @@ const PATCHED: [(u64, u64); 3] = [
 pub fn one(data: &[u8]) {
     let scene = Scene::new();
     let total: u64 = PATCHED.iter().map(|(_, len)| len).sum();
-    for patch in data.chunks_exact(8) {
+    for patch in data.as_chunks::<8>().0 {
         let mut offset = u64::from(u32::from_le_bytes(patch[..4].try_into().unwrap())) % total;
         let value = &patch[4..];
         for (base, len) in PATCHED {
@@ -496,7 +496,7 @@ impl Mutator {
         Self(seed | 1)
     }
 
-    pub fn next(&mut self) -> u64 {
+    pub fn step(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -515,21 +515,21 @@ impl Mutator {
             phys(ring_state(pipe_ring(pipe::FRAGMENT, PRIORITY))) - BACKING + 0x2_0000,
             phys(INIT) - BACKING + 0x2_0000,
         ];
-        let count = (self.next() as usize % patches) + 1;
+        let count = (self.step() as usize % patches) + 1;
         let mut out = Vec::with_capacity(count * 8);
         for _ in 0..count {
-            let pick = self.next();
-            let offset = if pick % 4 == 0 {
+            let pick = self.step();
+            let offset = if pick.is_multiple_of(4) {
                 pick >> 8
             } else {
                 hot[(pick >> 2) as usize % hot.len()] + ((pick >> 16) % 0x600)
             };
             out.extend_from_slice(&(offset as u32).to_le_bytes());
-            let value = match self.next() % 4 {
+            let value = match self.step() % 4 {
                 0 => 0,
                 1 => u32::MAX,
-                2 => self.next() as u32 % 0x200,
-                _ => self.next() as u32,
+                2 => self.step() as u32 % 0x200,
+                _ => self.step() as u32,
             };
             out.extend_from_slice(&value.to_le_bytes());
         }
