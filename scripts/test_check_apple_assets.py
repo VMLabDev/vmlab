@@ -5,6 +5,7 @@ Apple file (PRD §22.9, rule C2).
 """
 import io
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -150,7 +151,9 @@ class ManifestTest(unittest.TestCase):
                     good.replace('path = "macos/{version}/restore.ipsw"', 'path = "x.ipsw"')
                         .replace('version = "13.5"', 'version = ""'),
                     good.replace('sha256 = ""', 'sha256 = "ABC"'),
-                    good.replace('size = 0\n', '')):
+                    good.replace('sha256 = ""', 'sha256 = ""\nmirror = "x"'),
+                    good.replace('sha1 = "', 'sha1 = "0'),
+                    re.sub(r'size = \d+\n', '', good)):
             with tempfile.NamedTemporaryFile('w', suffix='.toml') as file:
                 file.write(bad)
                 file.flush()
@@ -237,6 +240,25 @@ class RepoTest(unittest.TestCase):
         result = self.check()
         self.assertEqual(result.returncode, 1)
         self.assertIn("path 'hv'", result.stderr)
+
+    def test_a_gate_recipe_calling_the_fetch_fails(self):
+        self.write('.just/ci/mod.just', b"check:\n\tjust apple-assets::fetch\n")
+        self.write('.just/apple-assets/mod.just', b"fetch:\n\tpython3 scripts/apple_assets_fetch.py fetch\n")
+        self.add('.just')
+        result = self.check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('.just/ci/mod.just: calls apple-assets::', result.stderr)
+        self.assertNotIn('.just/apple-assets/mod.just', result.stderr)
+
+    def test_a_fetch_script_without_the_ci_refusal_fails(self):
+        self.write(check_apple_assets.FETCH_SCRIPT, b'print("fetching")\n')
+        self.add(check_apple_assets.FETCH_SCRIPT)
+        result = self.check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('does not refuse to run when CI is set', result.stderr)
+        shutil.copyfile(ROOT / check_apple_assets.FETCH_SCRIPT,
+                        self.repo / check_apple_assets.FETCH_SCRIPT)
+        self.assertEqual(self.check().returncode, 0, self.check().stderr)
 
     def test_docs_that_do_not_name_the_manifest_fail(self):
         (self.repo / check_apple_assets.MANUAL).write_text('nothing here\n')
