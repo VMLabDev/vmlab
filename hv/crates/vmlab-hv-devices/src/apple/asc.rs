@@ -244,8 +244,11 @@ impl Asc {
         if !self.running() {
             return;
         }
-        if let Function::Agx(firmware) = &mut self.function {
-            firmware.poll();
+        if let Function::Agx(firmware) = &mut self.function
+            && firmware.poll()
+        {
+            self.rtkit
+                .send_app(agx::EP_FIRMWARE, agx::MSG_RX_DOORBELL << agx::MSG_SHIFT);
         }
         while let Some(message) = self.mailbox.iop_receive() {
             if let Some((ep, msg)) = self.rtkit.receive(message.msg1 as u8, message.msg0) {

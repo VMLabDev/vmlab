@@ -4065,3 +4065,107 @@ fn the_asahi_gpu_driver_binds_to_the_agx_and_creates_render_d128() {
     assert!(complaints.is_empty(), "{complaints:#?}");
     machine.quit();
 }
+
+/// The proof of card GZ3 (GS1-GPU.md): the kernel and tree of the stage
+/// gz2 with the userland of `asahi-mesa.sh` (`VMLAB_HV_TEST_APPLE_GZ3_LINUX`,
+/// built by `just asahi-gz3`): Mesa's `asahi` driver at the pin of GW2 and
+/// the GL program `gz3-gl`, on `apple-m1` with `gpu = "agx"`. The program
+/// clears an FBO and waits with `glFinish`: Mesa submits a render job, the
+/// driver kicks the fragment and the vertex queues, and the firmware model
+/// runs both jobs, writes their stamps and sends the `Flag`. `glFinish`
+/// returns, and the kernel log has no timeout of the GPU.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ2 and Mesa for aarch64 built from their pinned sources (just asahi-gz3)"
+)]
+fn a_gl_program_on_mesa_asahi_submits_a_frame_and_its_gl_finish_returns() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ3_LINUX") else {
+        eprintln!(
+            "skipping the GPU of apple GZ3: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz3)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz3-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    // The render node is GZ5's: this card opens no host device.
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": "/dev/dri/renderD129",
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp /bin/gz3-gl; echo gz3-gl exit $?",
+    );
+    eprintln!("== gz3-gl ==\n{run}");
+    for line in [
+        "gz3-gl: GL_RENDERER Apple M1",
+        "gz3-gl: the frame is submitted",
+        "gz3-gl: glFinish returned",
+        "gz3-gl: done",
+        "gz3-gl exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let kernel = shell(&mut machine, &mut serial, &mut n, "dmesg");
+    let timeouts: Vec<&str> = kernel
+        .lines()
+        .filter(|line| {
+            let line = line.to_ascii_lowercase();
+            line.contains("timeout") || line.contains("timed out")
+        })
+        .collect();
+    assert!(
+        timeouts.is_empty(),
+        "the kernel log has timeouts: {timeouts:#?}\n{kernel}"
+    );
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    eprintln!("== vmlab-hv's GPU lines ==");
+    for line in hv
+        .lines()
+        .filter(|line| line.contains("agx") || line.contains("job"))
+    {
+        eprintln!("{line}");
+    }
+    // The firmware model ran the frame's jobs: glFinish did not return on
+    // an error.
+    for line in [
+        "the first vertex job is done",
+        "the first fragment job is done",
+    ] {
+        assert!(hv.contains(line), "vmlab-hv's log lacks {line:?}\n{hv}");
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}

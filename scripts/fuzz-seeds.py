@@ -169,3 +169,11 @@ container = der(0x30, b"".join([
     der(0x30, der(0x02, b"\1") + size),
 ]))
 (boot_set / "container-run").write_bytes(b"\0" + container)
+
+# apple_agx: patches of eight bytes over the render job of
+# `agx/fuzzing.rs`; no patch is the job as the driver lays it out, and the
+# patch of a work queue's write pointer reaches the ring's bounds.
+agx = root / "apple_agx" / "corpus"
+agx.mkdir(parents=True, exist_ok=True)
+(agx / "scene").write_bytes(b"")
+(agx / "ring-bound").write_bytes((0x2_0000 + 0xd_0600 + 0x50).to_bytes(4, "little") + (0xffff).to_bytes(4, "little"))

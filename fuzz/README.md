@@ -49,6 +49,28 @@ Image4 header may not be in the checkout (C2 of phase macos-m1). The tests in
 `apple/fuzzing/tests.rs` run the body for a fixed number of iterations over a
 seeded mutator, in the merge bar.
 
+`apple_agx` is guest memory that the Asahi GPU driver writes for the M1's
+GPU firmware model (card GZ3 of phase asahi GS1): each eight bytes of an
+input are an offset and a value written over the render job that
+`hv/crates/vmlab-hv-devices/src/apple/agx/fuzzing.rs` lays out as the
+driver does, page tables included; then the model reads the init data and
+takes the job's doorbells, a flush request and the event channel. The
+target compiles `agx/uat.rs`, `initdata.rs`, `queue.rs` and `fuzzing.rs` by
+their paths, with guest memory of `vm-memory`. The tests of `fuzzing.rs`
+run the body for a fixed number of iterations over a seeded mutator, in the
+merge bar.
+
+`apple_apfs` is an APFS container (card #1714), which comes from the user's
+restore image and later from the disk the template build composes: the
+reader, the checker and the comparison of BD4 of
+`hv/crates/vmlab-hv-firmware/src/apple/apfs/`, compiled by their paths with
+`sha2`. The first byte of an input chooses a raw container or a list of
+patches to the made-up container of `apfs/testing.rs` (`apfs/fuzzing.rs`
+names the format), so the target needs no corpus: that container holds an
+Image4 file, and no seed with an Image4 header may be in the checkout (C2).
+The tests in `apfs/fuzzing/tests.rs` run the body for a fixed number of
+iterations over a seeded mutator and over random patches, in the merge bar.
+
 The `net_frame` and `oci_document` targets reach private modules of the main
 crate, so their bodies are in
 `src/fuzzing.rs`, compiled under `--cfg fuzzing` (cargo-fuzz sets it) and in
