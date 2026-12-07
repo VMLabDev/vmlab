@@ -103,7 +103,7 @@ pub const SUBTYPE_ANNOUNCE: u16 = 0x30;
 pub const SUBTYPE_TEARDOWN: u16 = 0x32;
 pub const SUBTYPE_STD_SERVICE: u16 = 0xc0;
 
-/// The size of a command's payload: return code, the two buffers and their
+/// The size of a command's payload, packed (its F1): return code, the two buffers and their
 /// lengths, two cookies.
 pub const COMMAND: usize = 30;
 /// The header of a service call and its magic.
