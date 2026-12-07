@@ -2527,6 +2527,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "vmlab-agent-proto",
@@ -2570,6 +2571,7 @@ version = "0.0.0"
 dependencies = [
  "flate2",
  "libfuzzer-sys",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "vmlab",
