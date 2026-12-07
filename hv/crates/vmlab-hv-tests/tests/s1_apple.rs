@@ -3729,7 +3729,7 @@ fn the_dcp_boots_iomfb_and_hdmi_a_1_is_connected_with_the_modes_of_ours() {
         "for c in /sys/class/drm/card*-HDMI-A-1; do echo detect > $c/status; echo \"${c##*/} $(cat $c/status)\"; cat $c/modes; done; dmesg | grep -i dcp | cat",
     );
     eprintln!("== DRM ==\n{drm}");
-    let mut lines = drm.lines();
+    let mut lines = drm.lines().map(str::trim).filter(|line| !line.is_empty());
     let connector = lines.next().unwrap_or_default();
     assert!(
         connector.ends_with("-HDMI-A-1 connected"),
