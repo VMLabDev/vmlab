@@ -10,6 +10,8 @@ cargo-fuzz = true
 [dependencies]
 flate2 = "1"
 libfuzzer-sys = "0.4"
+# The APFS reader (`apple_apfs`) hashes the nodes of a sealed volume.
+sha2 = "0.10"
 tempfile = "3"
 # The firmware stage of a Raspberry Pi (`raspi_stage`) is compiled by its path
 # from `vmlab-hv-firmware`, whose other modules pull in the device models; the
@@ -90,6 +92,13 @@ bench = false
 [[bin]]
 name = "apple_agx"
 path = "fuzz_targets/apple_agx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_apfs"
+path = "fuzz_targets/apple_apfs.rs"
 test = false
 doc = false
 bench = false

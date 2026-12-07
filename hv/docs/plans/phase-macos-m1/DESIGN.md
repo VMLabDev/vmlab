@@ -895,7 +895,15 @@ as one L, the sum to MS5 is about 66.
   lie (BD2). MC12c, and AW7 is planned so that the answer does not matter.
 - **MU20.** How strictly Apple's driver checks the space manager and the
   reaper of a container that another writer made (AW2, AW9). MC12c by a
-  boot.
+  boot. MC12a (card #1714) found more places where the reference gives a
+  layout and no rule, or contradicts itself: the form of the checksum,
+  which directory entry key a volume uses, what the root hash and the file
+  data hashes cover, the alignment of extended fields, among them. Each is
+  a line O1 to O20 of `OPEN` in
+  `hv/crates/vmlab-hv-firmware/src/apple/apfs/mod.rs`; the reader takes no
+  rule from them and the checker checks nothing there. The first container
+  that Apple's code made, read on helios (BR2), confirms or corrects O1,
+  O4, O7 and O8.
 - **MU21.** Whether the installer system of B6a attaches a shared library
   image of its own, which decides whether MS4 measures MU17 at all. MC11.
 - **MU22.** Whether a boot needs the volumes of the second container of a

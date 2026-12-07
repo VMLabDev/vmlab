@@ -18,8 +18,12 @@
 //! set of `macho`, and the readers of the boot set's files (`boot_set`),
 //! with the fuzz body (`fuzzing`) and made-up files for tests (`testing`).
 //! Its sources are in each module; no Apple file was read for them (C2).
+//!
+//! The reader and the checker of an APFS container (`apfs`, card MC12a)
+//! come from Apple's published "Apple File System Reference" alone.
 
 pub mod adt;
+pub mod apfs;
 pub mod boot_args;
 pub mod boot_set;
 pub mod fuzzing;
