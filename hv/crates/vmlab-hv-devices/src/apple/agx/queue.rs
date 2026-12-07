@@ -135,6 +135,16 @@ pub mod layout {
         pub const JOB_PARAMS1: u64 = 0x80;
         pub const META: u64 = 0x8d0;
         pub const SIZE: u64 = 0x96c;
+        /// Within `JobParameters1` (GZ5): `aux_fb_info`'s width and height,
+        /// which follow `isp_ctl` and `unk2` at 0x30, and
+        /// `usc_exec_base_isp`, the base of the USC addresses. With
+        /// `AuxFBInfo::unk3` (13.0B4 and later) the structure is 0x348.
+        pub const WIDTH: u64 = 0x38;
+        pub const HEIGHT: u64 = 0x3c;
+        pub const USC_EXEC_BASE: u64 = 0x140;
+        /// Within `JobParameters2`: `eot_usc`, the end-of-tile program's
+        /// USC words, relative to `usc_exec_base_isp`.
+        pub const EOT_USC: u64 = 0x04;
     }
     /// `RunCompute`.
     pub mod compute {
@@ -205,6 +215,7 @@ pub mod op {
         pub const ATTACHMENTS: u64 = 0x70;
     }
     pub mod start_fragment {
+        pub const JOB_PARAMS2: u64 = 0x04;
         pub const JOB_PARAMS1: u64 = 0x0c;
         pub const VM_SLOT: u64 = 0x4c;
         pub const ATTACHMENTS: u64 = 0x94;
@@ -399,6 +410,21 @@ pub struct Job {
     /// The attachments of the start operation: a VA of the context and a
     /// size each.
     pub attachments: Vec<(u64, u32)>,
+    /// What a fragment job's parameters say of its render pass (GZ5).
+    pub fragment: Option<Fragment>,
+}
+
+/// The fields of a fragment job's parameters that the renderer needs: the
+/// framebuffer's size, and where the end-of-tile program's USC words are,
+/// which name the stored render targets (GD6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fragment {
+    pub width: u32,
+    pub height: u32,
+    /// `usc_exec_base_isp`: a VA of the context.
+    pub usc_base: u64,
+    /// `eot_usc`, relative to `usc_base`, with Mesa's flag bits.
+    pub eot_usc: u32,
 }
 
 /// Why a renderer did not run a job.
@@ -1103,12 +1129,18 @@ impl Engine<'_> {
                 .map_err(refused)?,
             None => 0,
         };
+        let fragment = if code == op::START_FRAGMENT {
+            Some(self.fragment(at, params).map_err(refused)?)
+        } else {
+            None
+        };
         let job = Job {
             pipe: pipe_type,
             command,
             vm_slot,
             stream,
             attachments: list,
+            fragment,
         };
         if let Err(why) = self.users.bind(vm_slot) {
             return Err(refused(format!(
@@ -1143,6 +1175,25 @@ impl Engine<'_> {
             }
             Err(RenderError::Refused(why)) => Err(refused(format!("the renderer: {why}"))),
         }
+    }
+
+    /// The render pass of a fragment job, from its two parameter blocks,
+    /// which the start operation names.
+    fn fragment(&self, at: u64, params1: u64) -> Result<Fragment, String> {
+        use layout::fragment::*;
+        let params2 = self
+            .vm
+            .read_u64(at + op::start_fragment::JOB_PARAMS2)
+            .map_err(fault("a start operation", at))?;
+        let read = || -> Result<Fragment, Fault> {
+            Ok(Fragment {
+                width: self.vm.read_u32(params1 + WIDTH)?,
+                height: self.vm.read_u32(params1 + HEIGHT)?,
+                usc_base: self.vm.read_u64(params1 + USC_EXEC_BASE)?,
+                eot_usc: self.vm.read_u32(params2 + EOT_USC)?,
+            })
+        };
+        read().map_err(fault("the fragment job's parameters", params1))
     }
 
     /// A timestamp operation writes host time where the job's timestamp

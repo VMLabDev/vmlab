@@ -1,0 +1,49 @@
+
+running 34 tests
+test apple::agx::fuzzing::tests::the_job_path_takes_mutated_scenes_without_a_panic ... ok
+test apple::agx::fuzzing::tests::the_scene_untouched_runs_the_render_job ... ok
+test apple::agx::render_tests::a_pbe_decodes_to_the_render_target_it_names ... ok
+test apple::agx::render_tests::a_pbe_that_gz5_does_not_render_is_refused_by_name ... ok
+test apple::agx::render_tests::a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written ... ok
+test apple::agx::render_tests::a_store_and_a_load_are_inverse_and_keep_the_padding ... ok
+test apple::agx::render_tests::a_target_or_a_job_past_the_byte_limits_is_refused_by_name ... ok
+test apple::agx::render_tests::a_twiddled_render_target_is_refused_and_nothing_is_written ... ok
+test apple::agx::render_tests::each_layout_alone_arrives_in_guest_ram ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::p3_an_attachment_filled_by_the_test_shader_arrives_in_guest_ram_in_both_layouts ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+Auto: guest RAM [Udmabuf]
+agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [HostPointer]
+HostPointer: guest RAM [HostPointer]
+agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Copy]
+Copy: guest RAM [Copy]
+ok
+test apple::agx::render_tests::the_address_table_maps_each_page_to_its_device_address ... ok
+test apple::agx::render_tests::the_default_program_writes_every_attachment_back_unchanged ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::the_fragment_parameters_of_g13_at_13_5_match_the_driver ... ok
+test apple::agx::render_tests::the_gpu_tiled_layout_is_page_tiles_in_raster_order_with_morton_inside ... ok
+test apple::agx::render_tests::the_texture_words_of_an_end_of_tile_program_name_its_pbes ... ok
+test apple::agx::render_tests::the_walk_of_a_context_lists_its_pages ... ok
+test apple::agx::tests::a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps ... ok
+test apple::agx::tests::a_snapshot_keeps_a_queue_that_waits_at_its_barrier ... ok
+test apple::agx::tests::a_snapshot_keeps_the_init_data_and_a_reset_stops_the_firmware ... ok
+test apple::agx::tests::a_user_translation_changes_only_after_its_flush ... ok
+test apple::agx::tests::fired_slots_wait_for_room_in_the_event_channel ... ok
+test apple::agx::tests::flush_requests_drop_the_translations_of_their_range_and_are_answered ... ok
+test apple::agx::tests::init_data_of_another_version_is_refused_and_an_early_doorbell_does_nothing ... ok
+test apple::agx::tests::kernel_vas_of_44_bits_are_extended_into_the_upper_half ... ok
+test apple::agx::tests::refused_jobs_and_commands_are_taken_with_no_effect ... ok
+test apple::agx::tests::rtkit_shutdown_and_restart_and_a_stop_of_the_cpu_bring_the_firmware_back ... ok
+test apple::agx::tests::the_driver_probes_the_firmware_to_initialize_through_the_registers_alone ... ok
+test apple::agx::tests::the_firmware_takes_the_handoff_lock_only_when_the_ap_gives_it ... ok
+test apple::agx::tests::the_handoff_lock_excludes_the_ap_and_the_firmware_from_each_other ... ok
+test apple::agx::tests::the_job_layouts_of_g13_at_13_5_match_the_driver ... ok
+test apple::agx::tests::the_magic_number_waits_for_the_lock_the_ap_holds ... ok
+test apple::agx::tests::the_offsets_of_g13_at_13_5_match_the_sizes_the_driver_asserts ... ok
+test apple::agx::tests::the_sgx_registers_decode_as_a_g13g_b1_with_one_cluster_of_eight_cores ... ok
+test apple::agx::tests::the_uat_walk_finds_kernel_pages_and_says_why_others_are_not ... ok
+
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 1217 filtered out; finished in 0.79s
+
+exit 0
