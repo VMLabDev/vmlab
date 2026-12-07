@@ -1,0 +1,252 @@
+//! The boot stage for a macOS kernel collection (phase macos-m1, L2c to
+//! L2f, card MC3, `hv/docs/plans/phase-macos-m1/DESIGN.md`): what iBoot
+//! leaves in RAM and in the first CPU when it enters the kernel, made by
+//! vmlab-hv in its place (RA3), as a value (ADR-0003).
+//!
+//! **The layout (L2d)**, from `REGION`, each part 16K-aligned:
+//!
+//! | Part | Memory map name | Size in the map |
+//! |---|---|---|
+//! | The device tree | `DeviceTree` | its bytes, rounded to a page |
+//! | The static trust cache, right after the tree | `TrustCache` | its bytes |
+//! | The kernel collection, from its lowest segment to the end of its highest | `Kernel-mach_header` | 0 |
+//! | The SEP firmware | `SEPFW` | its bytes |
+//! | The boot arguments | `BootArgs` | one page |
+//!
+//! `top_of_kernel_data` is the end of the boot arguments' page. The order
+//! is that of the m1n1 hypervisor's loader (M8), which puts the SEP
+//! firmware before the boot arguments; the design's L2d lists the SEP
+//! region last, and either order puts every part below
+//! `top_of_kernel_data`. The trust cache starts where the tree's size in
+//! the boot arguments ends: the published kernel requires that of a trust
+//! cache below its image, on a chip that locks its read-only region (T3).
+//! Each entry of `/chosen/memory-map` is two 64-bit words, the physical
+//! address and the size, as the kernel reads the trust cache's (T3) and
+//! m1n1 writes every one (T2). `Kernel-mach_header` has the size 0, as
+//! m1n1 writes it.
+//!
+//! **The boot arguments (L2e)** are those of `asahi:V1`: revision 2 with a
+//! command line of 608 bytes, as the published kernel's structure has them
+//! (T3). `phys_base` is the base of RAM, and `mem_size` runs to the
+//! framebuffer at the top of RAM, as for m1n1. `virt_base` is
+//! [`KVA_BASE`] plus the slide plus the offset of `phys_base` in a 32 MiB
+//! block, so that a physical address and its virtual address agree in
+//! their low 25 bits, the block of a 16K granule's level 2 that the
+//! kernel's first page tables map (T3). The slide is a multiple of 32 MiB
+//! below [`SLIDES`] of them: random from the host at each boot
+//! ([`random_slide`]), fixed under test. The kernel finds its own slide
+//! from where it runs and from `virt_base` (M3).
+//!
+//! **The entry state (L2f).** The first CPU starts at the entry of the
+//! `LC_UNIXTHREAD` as a physical address, with the MMU off, the
+//! interrupts masked, at EL2 with E2H (`apple-m1`'s reset state, LE1,
+//! LE2), `x0` the physical address of the boot arguments, and SPRR and GXF
+//! on ([`entry_state`], LE3). Its reset address is the page of the entry,
+//! locked (LE4, as for m1n1). Every other register is at its reset value
+//! (LE5).
+//!
+//! Sources: T2, m1n1 v1.9.9 (MIT): `proxyclient/m1n1/hv/__init__.py`
+//! (`load_raw`, `load_macho`: the layout, the memory map names and their
+//! form, `virt_base`, SPRR and GXF set before the entry) and
+//! `proxyclient/m1n1/macho.py` (the entry and the segments of a file set
+//! from its outer header); T3, the XNU source of macOS 13.5
+//! (`xnu-8796.141.3`), read for facts only, which are in factory memory:
+//! the boot arguments' revision and command line, the trust cache's place
+//! and its memory map entry, the 32 MiB blocks of the first page tables.
+//! Nothing copied. No Apple file was read.
+
+use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
+use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
+use vmlab_hv_firmware::apple::macho;
+use vmlab_hv_tcg_aarch64::State;
+use vmlab_hv_tcg_aarch64::gxf;
+
+use super::{FB_DEPTH, FB_HEIGHT, FB_STRIDE, FB_WIDTH, PAGE, framebuffer_base, map};
+
+/// Where the layout starts: 16 MiB into RAM, as the m1n1 hypervisor starts
+/// its guest 16 MiB into its region (T2).
+pub const REGION: u64 = map::RAM + (16 << 20);
+/// The virtual base of RAM before the slide: the one the m1n1 hypervisor
+/// gives its guest (T2).
+pub const KVA_BASE: u64 = 0xffff_fe00_1000_0000;
+/// The block of the kernel's first page tables, and the step of the slide.
+pub const BLOCK: u64 = 32 << 20;
+/// The count of slides: the slide is below 1 GiB.
+pub const SLIDES: u64 = 32;
+
+/// The names of the memory map, in the order of the layout.
+pub const DEVICE_TREE: &str = "DeviceTree";
+pub const TRUST_CACHE: &str = "TrustCache";
+pub const KERNEL: &str = "Kernel-mach_header";
+pub const SEP_FIRMWARE: &str = "SEPFW";
+pub const BOOT_ARGS: &str = "BootArgs";
+
+/// What the boot stage writes into RAM, and where the CPU starts.
+#[derive(Debug)]
+pub struct Stage {
+    pub loads: Vec<(u64, Vec<u8>)>,
+    /// The physical address of the entry.
+    pub entry: u64,
+    /// The boot arguments, which `x0` points at.
+    pub boot_args: u64,
+    pub args: BootArgs,
+    /// `/chosen/memory-map`: each name with its address and size.
+    pub memory_map: Vec<(&'static str, u64, u64)>,
+}
+
+/// Set `/chosen/memory-map` of `root` to `entries`, in place of what it
+/// had; the node is made when `/chosen` lacks it.
+fn set_memory_map(root: &mut Node, entries: &[(&str, u64, u64)]) -> Result<(), String> {
+    let chosen = root
+        .children
+        .iter_mut()
+        .find(|node| node.name() == Some("chosen"))
+        .ok_or("the device tree has no /chosen")?;
+    let index = match chosen
+        .children
+        .iter()
+        .position(|node| node.name() == Some("memory-map"))
+    {
+        Some(index) => index,
+        None => {
+            chosen.children.push(Node::new("memory-map"));
+            chosen.children.len() - 1
+        }
+    };
+    let mut map = Node::new("memory-map");
+    for (name, address, size) in entries {
+        let mut cells = Vec::new();
+        cells.extend(cells64(*address));
+        cells.extend(cells64(*size));
+        map = map.cells(name, &cells);
+    }
+    chosen.children[index] = map;
+    Ok(())
+}
+
+/// Lay out a boot of the kernel collection `kc` with the trust cache
+/// `trust_cache`, the SEP firmware `sep_firmware` and the tree `tree`, in
+/// RAM of `ram` bytes, with the command line `cmdline` and the slide
+/// `slide`.
+#[allow(clippy::too_many_arguments)]
+pub fn stage(
+    kc: &macho::Image,
+    trust_cache: &[u8],
+    sep_firmware: &[u8],
+    tree: &Node,
+    ram: u64,
+    cmdline: &str,
+    slide: u64,
+) -> Result<Stage, String> {
+    if slide % BLOCK != 0 || slide >= SLIDES * BLOCK {
+        return Err(format!(
+            "the slide {slide:#x} is not a multiple of {BLOCK:#x} below {:#x}",
+            SLIDES * BLOCK
+        ));
+    }
+    let framebuffer = framebuffer_base(ram).ok_or("RAM has no room for the framebuffer")?;
+    // The tree's size does not depend on the values of its memory map: lay
+    // it out with zeros first, then with the addresses.
+    let names = [DEVICE_TREE, TRUST_CACHE, KERNEL, SEP_FIRMWARE, BOOT_ARGS];
+    let mut filled = tree.clone();
+    let zeros: Vec<(&str, u64, u64)> = names.iter().map(|name| (*name, 0, 0)).collect();
+    set_memory_map(&mut filled, &zeros)?;
+    let tree_room = (adt::encode(&filled)?.len() as u64).next_multiple_of(PAGE);
+
+    let base = kc.base();
+    let span = kc.end() - base;
+    let tree_at = REGION;
+    let trust_cache_at = tree_at + tree_room;
+    let image_at = (trust_cache_at + trust_cache.len() as u64).next_multiple_of(PAGE);
+    let sep_at = (image_at + span).next_multiple_of(PAGE);
+    let boot_args_at = (sep_at + sep_firmware.len() as u64).next_multiple_of(PAGE);
+    let top = boot_args_at + PAGE;
+    if top > framebuffer {
+        return Err(format!(
+            "the boot set needs RAM up to {top:#x}, past the framebuffer at {framebuffer:#x}"
+        ));
+    }
+    let memory_map = vec![
+        (DEVICE_TREE, tree_at, tree_room),
+        (TRUST_CACHE, trust_cache_at, trust_cache.len() as u64),
+        (KERNEL, image_at, 0),
+        (SEP_FIRMWARE, sep_at, sep_firmware.len() as u64),
+        (BOOT_ARGS, boot_args_at, PAGE),
+    ];
+    set_memory_map(&mut filled, &memory_map)?;
+    let mut tree_bytes = adt::encode(&filled)?;
+    if tree_bytes.len() as u64 > tree_room {
+        return Err("the device tree grew when its memory map was filled".into());
+    }
+    tree_bytes.resize(tree_room as usize, 0);
+    let tree_size = u32::try_from(tree_room)
+        .map_err(|_| format!("the device tree of {tree_room:#x} bytes is too large"))?;
+
+    let phys_base = map::RAM;
+    let virt_base = KVA_BASE + slide + (phys_base % BLOCK);
+    let args = BootArgs {
+        virt_base,
+        phys_base,
+        mem_size: framebuffer - phys_base,
+        top_of_kernel_data: top,
+        video: boot_args::Video {
+            base: framebuffer,
+            display: 0,
+            stride: FB_STRIDE,
+            width: FB_WIDTH,
+            height: FB_HEIGHT,
+            depth: FB_DEPTH,
+        },
+        machine_type: 0,
+        devtree: virt_base + (tree_at - phys_base),
+        devtree_size: tree_size,
+        cmdline: cmdline.to_string(),
+        boot_flags: 0,
+        mem_size_actual: ram,
+    };
+    let mut loads = vec![(tree_at, tree_bytes)];
+    if !trust_cache.is_empty() {
+        loads.push((trust_cache_at, trust_cache.to_vec()));
+    }
+    for segment in &kc.segments {
+        if !segment.bytes.is_empty() {
+            loads.push((image_at + (segment.vmaddr - base), segment.bytes.clone()));
+        }
+    }
+    if !sep_firmware.is_empty() {
+        loads.push((sep_at, sep_firmware.to_vec()));
+    }
+    loads.push((boot_args_at, args.encode()?));
+    Ok(Stage {
+        loads,
+        entry: image_at + (kc.entry - base),
+        boot_args: boot_args_at,
+        args,
+        memory_map,
+    })
+}
+
+/// A slide from the host's random source: a multiple of [`BLOCK`] below
+/// [`SLIDES`] of them. Without a random source the slide is 0, with a
+/// warning.
+pub fn random_slide() -> u64 {
+    let mut bytes = [0u8; 8];
+    // SAFETY: `bytes` is a writable buffer of its length.
+    let read = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+    if read != bytes.len() as isize {
+        log::warn!("apple: getrandom failed: the kernel collection boots with the slide 0");
+        return 0;
+    }
+    (u64::from_le_bytes(bytes) % SLIDES) * BLOCK
+}
+
+/// LE3: SPRR and GXF on in the first CPU at the entry, as the m1n1
+/// hypervisor sets them before it enters a kernel collection (T2), and as
+/// the design infers of iBoot (MU2).
+pub fn entry_state(state: &mut State) {
+    state.gxf.sprr_config = gxf::config::EN;
+    state.gxf.gxf_config = gxf::GXF_EN;
+}
+
+#[cfg(test)]
+mod tests;

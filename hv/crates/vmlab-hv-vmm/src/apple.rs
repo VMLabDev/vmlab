@@ -137,6 +137,7 @@
 //! Apple file and no Apple device tree (D1, V3).
 
 pub mod cpu;
+pub mod kernel_collection;
 pub mod pcie;
 pub mod pmu;
 mod rows;
@@ -173,6 +174,7 @@ use vmlab_hv_devices::virtio::net::{Net, NetConfig};
 use vmlab_hv_devices::virtio::worker::QueueWorker;
 use vmlab_hv_devices::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot, VirtioDevice};
 use vmlab_hv_firmware::apple::adt::{self, Node, cells64};
+use vmlab_hv_firmware::apple::boot_set;
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_proto::control::ErrorCode;
@@ -926,34 +928,62 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             ));
         }
     }
-    let Boot::Kernel {
-        kernel,
-        initrd,
-        cmdline,
-        dtb,
-    } = &desc.boot
-    else {
-        return Err(invalid(
-            "an apple machine boots an m1n1 Mach-O, as `kernel` of a kernel boot (B3)",
-        ));
+    let (files, cmdline) = match &desc.boot {
+        Boot::Kernel {
+            kernel,
+            initrd,
+            cmdline,
+            dtb,
+        } => {
+            if initrd.is_some() || dtb.is_some() {
+                return Err(invalid(
+                    "an apple machine takes no initrd and no dtb: the payloads are appended to \
+                     the m1n1 Mach-O, and the boot stage makes the ADT (B3, V4)",
+                ));
+            }
+            (vec![("kernel", kernel)], cmdline)
+        }
+        // The macOS boot set (phase macos-m1, L2): the machine of MD1 is
+        // the `apple-m1` CPU, which starts at EL2 with E2H (LE2) and has
+        // SPRR and GXF (LE3).
+        Boot::AppleKernelCollection {
+            kernelcache,
+            trust_cache,
+            sep_firmware,
+            cmdline,
+        } => {
+            if cpu::Model::named(desc.cpu_model.as_deref()) != Some(cpu::Model::AppleM1) {
+                return Err(invalid(
+                    "a kernel collection boots on cpu_model apple-m1: the kernel enters at EL2 \
+                     with SPRR and GXF on (macos-m1 LE2, LE3)",
+                ));
+            }
+            (
+                vec![
+                    ("kernelcache", kernelcache),
+                    ("trust_cache", trust_cache),
+                    ("sep_firmware", sep_firmware),
+                ],
+                cmdline,
+            )
+        }
+        _ => {
+            return Err(invalid(
+                "an apple machine boots an m1n1 Mach-O, as `kernel` of a kernel boot (B3), or \
+                 a macOS kernel collection (`apple_kernel_collection`)",
+            ));
+        }
     };
-    if initrd.is_some() || dtb.is_some() {
-        return Err(invalid(
-            "an apple machine takes no initrd and no dtb: the payloads are appended to the \
-             m1n1 Mach-O, and the boot stage makes the ADT (B3, V4)",
-        ));
-    }
     if cmdline.len() >= boot_args::CMDLINE_LEN {
         return Err(invalid(format!(
             "the command line of an apple machine is at most {} bytes",
             boot_args::CMDLINE_LEN - 1
         )));
     }
-    if !kernel.is_file() {
-        return Err(invalid(format!(
-            "kernel {} does not exist",
-            kernel.display()
-        )));
+    for (name, path) in files {
+        if !path.is_file() {
+            return Err(invalid(format!("{name} {} does not exist", path.display())));
+        }
     }
     Ok(())
 }
@@ -1585,38 +1615,120 @@ pub fn boot_stage(file: &[u8], adt: &Node, ram: u64, cmdline: &str) -> Result<Bo
     })
 }
 
-fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
-    let Boot::Kernel {
-        kernel, cmdline, ..
-    } = &desc.boot
-    else {
-        return Err(invalid("an apple machine boots an m1n1 Mach-O"));
-    };
-    let length = std::fs::metadata(kernel)
-        .map_err(|e| invalid(format!("kernel {}: {e}", kernel.display())))?
+/// Read a file of the boot of `desc`, at most `limit` bytes.
+fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<u8>, VmmError> {
+    let length = std::fs::metadata(path)
+        .map_err(|e| invalid(format!("{name} {}: {e}", path.display())))?
         .len();
-    if length > MAX_MACHO {
+    if length > limit {
         return Err(invalid(format!(
-            "kernel {} is larger than {MAX_MACHO} bytes",
-            kernel.display()
+            "{name} {} is larger than {limit} bytes",
+            path.display()
         )));
     }
-    let file =
-        std::fs::read(kernel).map_err(|e| invalid(format!("kernel {}: {e}", kernel.display())))?;
-    let stage = boot_stage(&file, &tree(desc), desc.memory_mib << 20, cmdline)
-        .map_err(|e| invalid(format!("kernel {}: {e}", kernel.display())))?;
+    std::fs::read(path).map_err(|e| invalid(format!("{name} {}: {e}", path.display())))
+}
+
+fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
+    match &desc.boot {
+        Boot::Kernel {
+            kernel, cmdline, ..
+        } => {
+            let file = read_boot_file("kernel", kernel, MAX_MACHO)?;
+            let stage = boot_stage(&file, &tree(desc), desc.memory_mib << 20, cmdline)
+                .map_err(|e| invalid(format!("kernel {}: {e}", kernel.display())))?;
+            log::info!(
+                "apple: the boot stage loads {} at {:#x}, the ADT at {:#x}, the boot arguments at {:#x}",
+                kernel.display(),
+                map::IMAGE,
+                map::ADT,
+                stage.boot_args
+            );
+            Ok(Images {
+                loads: stage.loads,
+                entry: stage.entry,
+                x0: stage.boot_args,
+                secondary: None,
+                entry_state: None,
+            })
+        }
+        Boot::AppleKernelCollection {
+            kernelcache,
+            trust_cache,
+            sep_firmware,
+            cmdline,
+        } => kernel_collection_images(
+            desc,
+            kernelcache,
+            trust_cache,
+            sep_firmware,
+            cmdline,
+            kernel_collection::random_slide(),
+        ),
+        _ => Err(invalid("an apple machine boots an m1n1 Mach-O or a kernel collection")),
+    }
+}
+
+/// The boot of a macOS kernel collection (phase macos-m1, L2): the files
+/// of the boot set read and unwrapped, laid out with the slide `slide`.
+fn kernel_collection_images(
+    desc: &MachineDescription,
+    kernelcache: &std::path::Path,
+    trust_cache: &std::path::Path,
+    sep_firmware: &std::path::Path,
+    cmdline: &str,
+    slide: u64,
+) -> Result<Images, VmmError> {
+    let read = |name: &str, path: &std::path::Path, limit: u64, parse: &dyn Fn(&[u8]) -> Result<Vec<u8>, String>| {
+        let file = read_boot_file(name, path, limit)?;
+        parse(&file).map_err(|e| invalid(format!("{name} {}: {e}", path.display())))
+    };
+    let file = read_boot_file("kernelcache", kernelcache, MAX_MACHO)?;
+    let kc = boot_set::kernel_collection(&file)
+        .map_err(|e| invalid(format!("kernelcache {}: {e}", kernelcache.display())))?;
+    let trust = read(
+        "trust_cache",
+        trust_cache,
+        boot_set::MAX_TRUST_CACHE as u64,
+        &boot_set::trust_cache,
+    )?;
+    let sep = read(
+        "sep_firmware",
+        sep_firmware,
+        boot_set::MAX_SEP_FIRMWARE as u64,
+        &boot_set::sep_firmware,
+    )?;
+    let stage = kernel_collection::stage(
+        &kc.image,
+        &trust,
+        &sep,
+        &tree(desc),
+        desc.memory_mib << 20,
+        cmdline,
+        slide,
+    )
+    .map_err(|e| invalid(format!("kernelcache {}: {e}", kernelcache.display())))?;
     log::info!(
-        "apple: the boot stage loads {} at {:#x}, the ADT at {:#x}, the boot arguments at {:#x}",
-        kernel.display(),
-        map::IMAGE,
-        map::ADT,
-        stage.boot_args
+        "apple: the boot stage enters the kernel collection {} ({}, {} files, {} bytes{}) at \
+         {:#x}, the boot arguments at {:#x}, virt_base {:#x}",
+        kernelcache.display(),
+        kc.kind.as_deref().unwrap_or("a plain Mach-O"),
+        kc.image.entries.len(),
+        kc.size,
+        if kc.unpacked { ", unpacked from LZFSE" } else { "" },
+        stage.entry,
+        stage.boot_args,
+        stage.args.virt_base
     );
+    for (name, address, size) in &stage.memory_map {
+        log::info!("apple: memory-map {name} at {address:#x}, {size:#x} bytes");
+    }
     Ok(Images {
         loads: stage.loads,
         entry: stage.entry,
         x0: stage.boot_args,
         secondary: None,
+        entry_state: Some(kernel_collection::entry_state),
     })
 }
 

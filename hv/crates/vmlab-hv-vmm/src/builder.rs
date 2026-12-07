@@ -45,6 +45,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "board_firmware is the boot of a raspi machine only".into(),
         ));
     }
+    if matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        return Err(VmmError::InvalidMachine(
+            "apple_kernel_collection is the boot of an apple machine only".into(),
+        ));
+    }
     // A device tree is a part of a Raspberry Pi's direct boot alone.
     if matches!(desc.boot, Boot::Kernel { dtb: Some(_), .. }) {
         return Err(VmmError::InvalidMachine(
