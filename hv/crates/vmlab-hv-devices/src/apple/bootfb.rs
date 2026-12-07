@@ -9,6 +9,12 @@
 //! guest RAM, which each frame reads, and only the tiles that changed since
 //! the frame before are damage.
 //!
+//! Card Z26 hands the display over to the DCP in place (I13): with the
+//! DCP's scene beside it ([`BootFramebuffer::with_dcp`]), the frame is the
+//! boot framebuffer until the first swap, and from it on the scene that
+//! the swaps left, composed from the surfaces read through `disp0_dart`
+//! (`iomfb/scanout.rs`), in the size of the DCP's mode.
+//!
 //! Sources: W2, m1n1 v1.9.9 (MIT), `src/kboot.c` (`dt_set_fb`, the formats
 //! of the depths) and `src/fb.c` (what it draws), read for facts; nothing
 //! copied.
@@ -16,6 +22,8 @@
 use vm_memory::{Bytes, GuestAddress};
 
 use crate::GuestMemory;
+use crate::apple::iomfb::scanout::{self, Scene};
+use crate::apple::iomfb::{DmaRead, Scanout};
 use crate::display::{Frame, Mode, PixelFormat};
 
 /// The damage tile of the scan-out.
@@ -39,6 +47,10 @@ pub struct BootFramebuffer {
     cached: Option<Frame>,
     /// A framebuffer outside RAM is logged once.
     warned: bool,
+    /// The DCP's scene and the reader of `disp0_dart` (card Z26).
+    dcp: Option<(Scanout, DmaRead)>,
+    /// What the composition last warned of, logged once.
+    composed_warning: Option<String>,
 }
 
 impl BootFramebuffer {
@@ -48,22 +60,44 @@ impl BootFramebuffer {
             geometry,
             cached: None,
             warned: false,
+            dcp: None,
+            composed_warning: None,
         }
+    }
+
+    /// The display of the DCP (card Z26): the boot framebuffer until the
+    /// first swap, then `scanout`'s scene with its surfaces read through
+    /// `read`.
+    pub fn with_dcp(mut self, scanout: Scanout, read: DmaRead) -> Self {
+        self.dcp = Some((scanout, read));
+        self
+    }
+
+    fn scene(&self) -> Option<Scene> {
+        self.dcp
+            .as_ref()
+            .and_then(|(scanout, _)| scanout.lock().clone())
     }
 
     pub fn geometry(&self) -> Geometry {
         self.geometry
     }
 
-    /// The surface never changes: its geometry is the boot stage's.
+    /// The surface: 0 for the boot framebuffer, whose geometry is the
+    /// boot stage's, and one for each size of the DCP's scene.
     pub fn generation(&self) -> u64 {
-        0
+        self.scene().map_or(0, |scene| {
+            (1 << 63) | (u64::from(scene.width) << 32) | u64::from(scene.height)
+        })
     }
 
     /// The visible part as XRGB8888, with the tiles that changed since the
     /// last frame as its damage. A framebuffer that RAM does not hold
     /// shows black.
     pub fn frame(&mut self) -> Frame {
+        if let Some(scene) = self.scene() {
+            return self.composed(&scene);
+        }
         let Geometry {
             base,
             width,
@@ -92,6 +126,28 @@ impl BootFramebuffer {
                 }
             }
         }
+        let frame = Frame::compare(mode, pixels, self.cached.as_ref(), TILE);
+        self.cached = Some(frame.clone());
+        frame
+    }
+
+    /// The DCP's scene as XRGB8888, with the tiles that changed as damage.
+    fn composed(&mut self, scene: &Scene) -> Frame {
+        let read = self.dcp.as_ref().unwrap().1.clone();
+        let mut warning = None;
+        let pixels = scanout::compose(scene, &read, &mut |w| {
+            warning.get_or_insert(w);
+        });
+        if warning.is_some() && warning != self.composed_warning {
+            log::warn!("apple DCP display: {}", warning.as_deref().unwrap());
+        }
+        self.composed_warning = warning;
+        let mode = Mode {
+            width: scene.width,
+            height: scene.height,
+            stride: scene.width * 4,
+            format: PixelFormat::Xrgb8888,
+        };
         let frame = Frame::compare(mode, pixels, self.cached.as_ref(), TILE);
         self.cached = Some(frame.clone());
         frame

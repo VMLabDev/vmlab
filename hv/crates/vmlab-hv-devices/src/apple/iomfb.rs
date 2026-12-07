@@ -45,17 +45,35 @@
 //! `A411`, and the model answers 0 to the last: an external display.
 //!
 //! The model answers every call of the table, with zeros where nothing
-//! else is said; a call outside the table too, with a warning. Until card
-//! Z26 builds the swaps it declines each `A408` (a status of 1), which
-//! the driver answers with a vblank of its own rather than a wait.
+//! else is said; a call outside the table too, with a warning.
+//!
+//! The mode set and the swaps of 13.5 (card Z26, I6 steps 4 and 5, I13).
+//! `A412` names a timing mode of ours (`MODES`): the display takes its
+//! size. `A407` answers a swap ID of the model's, and `A408` names up to
+//! four surfaces, their bus addresses in `disp0_dart`, and a background
+//! colour (`scanout.rs`). The model keeps the scene the swaps leave, which
+//! the machine's display composes from guest memory on each frame
+//! ([`Iomfb::scanout`]); until the first swap there is no scene, and the
+//! display shows the boot framebuffer that the boot stage put in the video
+//! record (I13). Each accepted swap is completed by `D589` on the
+//! asynchronous context, one at each vertical blank of the mode: the
+//! machine's clock drives [`Iomfb::tick`], and the blanks fall on the
+//! multiples of the mode's frame time. The scene, the mode, the swaps
+//! still owed a `D589` and the next blank are in the snapshot.
 
 pub mod dict;
+pub mod scanout;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::apple::rtkit::{Dma, Rtkit};
 use dict::Value;
+use scanout::{Scene, Swap};
+
+/// The scene on the display, shared with the machine's frame source:
+/// `None` until the first swap (I13).
+pub type Scanout = Arc<parking_lot::Mutex<Option<Scene>>>;
 
 /// The endpoint of IOMFB.
 pub const ENDPOINT: u8 = 0x37;
@@ -180,6 +198,7 @@ pub enum Callback {
     PropStart,
     PropChunk,
     PropEnd,
+    SwapComplete,
 }
 
 /// The tags of one version of the firmware interface (I3).
@@ -248,6 +267,7 @@ pub const V13_5: Table = Table {
         ("D126", Callback::PropStart),
         ("D127", Callback::PropChunk),
         ("D128", Callback::PropEnd),
+        ("D589", Callback::SwapComplete),
     ],
 };
 
@@ -315,6 +335,24 @@ pub const MODES: [Mode; 3] = [
         score: 100,
     },
 ];
+
+impl Mode {
+    /// The time of one frame, in nanoseconds.
+    pub fn frame_ns(&self) -> u64 {
+        1_000_000_000 / u64::from(self.refresh.max(1))
+    }
+}
+
+/// The mode of a timing mode ID.
+pub fn mode(id: u32) -> Option<&'static Mode> {
+    MODES.iter().find(|mode| mode.id == id)
+}
+
+/// The preferred mode, which the display is in until `A412`: the boot
+/// framebuffer's.
+pub fn preferred() -> &'static Mode {
+    MODES.iter().find(|mode| mode.preferred).unwrap()
+}
 
 /// The size of the display's image, in centimetres (mark D: 24 inches).
 pub const IMAGE_SIZE_CM: (i64, i64) = (53, 30);
@@ -429,6 +467,26 @@ pub struct IomfbState {
     shmem: Option<u64>,
     /// The calls of the AP in progress, the outermost first.
     frames: Vec<Frame>,
+    /// The timing mode of the last `A412` (card Z26); the preferred mode
+    /// before it.
+    #[serde(default)]
+    mode: Option<u32>,
+    /// The scene of the swaps so far, `None` before the first.
+    #[serde(default)]
+    scene: Option<Scene>,
+    /// The last swap ID that `A407` gave.
+    #[serde(default)]
+    swap_id: u32,
+    /// The swaps accepted and not yet completed, the oldest first.
+    #[serde(default)]
+    owed: VecDeque<u32>,
+    /// The `D589` sent and not yet acked.
+    #[serde(default)]
+    completing: Option<Outgoing>,
+    /// The time of the next vertical blank at which a swap completes, in
+    /// nanoseconds of the machine's clock.
+    #[serde(default)]
+    blank: Option<u64>,
 }
 
 /// The DCP's side of IOMFB.
@@ -437,6 +495,7 @@ pub struct Iomfb {
     read: DmaRead,
     write: Dma,
     name: String,
+    scanout: Scanout,
 }
 
 impl Iomfb {
@@ -448,7 +507,27 @@ impl Iomfb {
             read,
             write,
             name: name.into(),
+            scanout: Scanout::default(),
         }
+    }
+
+    /// The scene on the display, which the swaps change.
+    pub fn scanout(&self) -> Scanout {
+        self.scanout.clone()
+    }
+
+    /// The display's mode.
+    pub fn mode(&self) -> &'static Mode {
+        self.state.mode.and_then(mode).unwrap_or_else(preferred)
+    }
+
+    /// The swaps accepted and not yet completed.
+    pub fn owed(&self) -> usize {
+        self.state.owed.len() + usize::from(self.state.completing.is_some())
+    }
+
+    fn publish(&self) {
+        *self.scanout.lock() = self.state.scene.clone();
     }
 
     /// The bus address of the shared memory, once the AP gave it.
@@ -463,6 +542,7 @@ impl Iomfb {
 
     pub fn reset(&mut self) {
         self.state = IomfbState::default();
+        self.publish();
     }
 
     pub fn save(&self) -> IomfbState {
@@ -471,6 +551,7 @@ impl Iomfb {
 
     pub fn restore(&mut self, state: IomfbState) {
         self.state = state;
+        self.publish();
     }
 
     fn read_at(&self, offset: u64, len: u64) -> Option<Vec<u8>> {
@@ -512,9 +593,14 @@ impl Iomfb {
             TYPE_SET_SHMEM => {
                 let iova = message >> 16;
                 log::info!("{}: the shared memory at bus address {iova:#x}", self.name);
+                // A new conversation: the display keeps its mode and its
+                // scene, and nothing is owed on the old one.
                 self.state = IomfbState {
                     shmem: Some(iova),
-                    frames: Vec::new(),
+                    mode: self.state.mode,
+                    scene: self.state.scene.take(),
+                    swap_id: self.state.swap_id,
+                    ..IomfbState::default()
                 };
                 rtkit.send_app(ENDPOINT, TYPE_INITIALIZED);
             }
@@ -595,7 +681,7 @@ impl Iomfb {
 
     /// The model's answer to a call: its output, and the callbacks it makes
     /// before it acks.
-    fn answer(&self, tag: &str, input: &[u8], out_len: usize) -> (Vec<u8>, VecDeque<Outgoing>) {
+    fn answer(&mut self, tag: &str, input: &[u8], out_len: usize) -> (Vec<u8>, VecDeque<Outgoing>) {
         let mut output = vec![0; out_len];
         let mut pending = VecDeque::new();
         let Some(call) = V13_5.call(tag) else {
@@ -622,13 +708,78 @@ impl Iomfb {
                 let n = input.len().min(4).min(out_len);
                 output[..n].copy_from_slice(&input[..n]);
             }
-            Call::SwapSubmit => {
-                // The status after the two outputs of 13.5: declined until
-                // Z26 builds the swaps.
-                if let Some(ret) = output.get_mut(5) {
-                    *ret = 1;
+            Call::SetDigitalOutMode => {
+                // The colour mode and the timing mode, and a return of 0;
+                // a mode that is not ours keeps the display as it is and
+                // returns 1 (mark D: the driver reads no return).
+                let timing = input
+                    .get(4..8)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+                let ret = match timing.and_then(mode) {
+                    Some(mode) => {
+                        self.state.mode = Some(mode.id);
+                        if let Some(scene) = &mut self.state.scene {
+                            scene.width = mode.horizontal.active;
+                            scene.height = mode.vertical.active;
+                        }
+                        self.publish();
+                        log::info!(
+                            "{}: the mode is {}x{} at {} Hz",
+                            self.name,
+                            mode.horizontal.active,
+                            mode.vertical.active,
+                            mode.refresh
+                        );
+                        0u32
+                    }
+                    None => {
+                        log::warn!("{}: A412 names no mode of ours: {timing:?}", self.name);
+                        1
+                    }
+                };
+                let n = out_len.min(4);
+                output[..n].copy_from_slice(&ret.to_le_bytes()[..n]);
+            }
+            Call::SwapStart => {
+                // A swap ID of ours, the client as it came, and a return
+                // of 0.
+                self.state.swap_id = self.state.swap_id.wrapping_add(1).max(1);
+                let id = self.state.swap_id.to_le_bytes();
+                let n = out_len.min(4);
+                output[..n].copy_from_slice(&id[..n]);
+                let client = input.len().min(out_len).min(scanout::START_RET);
+                if client > 4 {
+                    output[4..client].copy_from_slice(&input[4..client]);
                 }
-                log::debug!("{}: a swap is declined", self.name);
+            }
+            Call::SwapSubmit => {
+                // The status follows the two outputs of 13.5: 0 for a swap
+                // the model shows, 1 for a request it cannot read.
+                let accepted = match Swap::parse(input) {
+                    Some(swap) => {
+                        let mode = self.mode();
+                        let scene = self.state.scene.get_or_insert_with(|| {
+                            Scene::new(mode.horizontal.active, mode.vertical.active)
+                        });
+                        scene.apply(&swap);
+                        log::debug!("{}: swap {} {:#x}", self.name, swap.id, swap.mask);
+                        self.state.owed.push_back(swap.id);
+                        self.publish();
+                        true
+                    }
+                    None => {
+                        log::warn!(
+                            "{}: a swap request of {} bytes is not one of {}",
+                            self.name,
+                            input.len(),
+                            V13_5.version
+                        );
+                        false
+                    }
+                };
+                if let Some(ret) = output.get_mut(5) {
+                    *ret = u8::from(!accepted);
+                }
             }
             // `A411` answers 0, an external display, and the rest zeros.
             _ => {}
@@ -722,7 +873,44 @@ impl Iomfb {
             .unwrap_or(0)
     }
 
+    /// The machine's clock at `now` nanoseconds: at each vertical blank of
+    /// the mode one swap that is owed completes with `D589` on the
+    /// asynchronous context, once the last `D589` is acked.
+    pub fn tick(&mut self, rtkit: &mut Rtkit, now: u64) {
+        if self.state.shmem.is_none() || self.state.owed.is_empty() {
+            self.state.blank = None;
+            return;
+        }
+        let frame = self.mode().frame_ns();
+        let blank = *self
+            .state
+            .blank
+            .get_or_insert_with(|| (now / frame + 1) * frame);
+        if now < blank || self.state.completing.is_some() {
+            return;
+        }
+        let id = self.state.owed.pop_front().unwrap();
+        self.state.blank = Some((now / frame + 1) * frame);
+        let mut input = vec![0; scanout::COMPLETE_SIZE];
+        input[..4].copy_from_slice(&id.to_le_bytes());
+        let callback = Outgoing::new(Callback::SwapComplete, input, 0);
+        let mut packet = wire_tag(&callback.tag).to_vec();
+        packet.extend_from_slice(&(callback.input.len() as u32).to_le_bytes());
+        packet.extend_from_slice(&callback.out_len.to_le_bytes());
+        packet.extend_from_slice(&callback.input);
+        self.write_at(channel_offset(CONTEXT_ASYNC).unwrap(), &packet);
+        log::debug!("{}: swap {id} completes", self.name);
+        rtkit.send_app(ENDPOINT, msg(CONTEXT_ASYNC, packet.len() as u32, 0, false));
+        self.state.completing = Some(callback);
+    }
+
     fn acked(&mut self, rtkit: &mut Rtkit, context: u8) {
+        if context == CONTEXT_ASYNC {
+            if self.state.completing.take().is_none() {
+                log::warn!("{}: an asynchronous ack with nothing sent", self.name);
+            }
+            return;
+        }
         if context != CONTEXT_CB {
             log::warn!("{}: an ack on context {context}", self.name);
             return;
