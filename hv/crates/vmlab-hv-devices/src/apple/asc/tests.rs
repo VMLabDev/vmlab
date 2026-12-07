@@ -247,7 +247,7 @@ fn the_dcp_announces_its_endpoints_boots_and_answers_nothing_on_them() {
             true
         })
     };
-    let mut asc = Asc::dcp("apple/dcp", dma);
+    let mut asc = Asc::dcp("apple/dcp", dma, Arc::new(|_, _: &mut [u8]| false));
     assert!(!asc.running(), "its CPU waits for the driver's RUN");
     asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
     assert_eq!(
@@ -319,6 +319,8 @@ fn the_dcp_announces_its_endpoints_boots_and_answers_nothing_on_them() {
             with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
         );
         assert!(asc.rtkit().is_started(ep));
+        // 0x37 is IOMFB (card Z25), which drops a message of no type it
+        // knows; the other two answer nothing yet.
         send(&mut asc, ep, 0x0123_4567_89ab_cdef);
         assert_eq!(poll(&mut asc), vec![], "endpoint {ep:#x} answers nothing");
     }
