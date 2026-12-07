@@ -15,6 +15,7 @@
  *
  *    s0 = u0 + x, s1 = u1 + y, s2 = u2 + x + y, s3 = u3
  *
+ * (a fourth source of an operation, as the width of bitfield_insert, is s3)
  * and writes one 32-bit result into component x of render target 0, an
  * r32g32b32a32_uint target (components y, z and w are 0). A 16-bit source
  * is the low half of its 32-bit one, and a 16-bit or boolean result is
@@ -40,6 +41,7 @@
 #include "compiler/glsl_types.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
+#include "compiler/nir/nir_control_flow.h"
 #include "util/format/u_format.h"
 
 static void
@@ -120,15 +122,15 @@ build_alu(struct ctx *c, const char *name, unsigned bits)
    }
    nir_op op = find_op(name);
    const nir_op_info *info = &nir_op_infos[op];
-   nir_def *s[3] = {NULL, NULL, NULL};
+   nir_def *s[4] = {NULL, NULL, NULL, NULL};
    for (unsigned i = 0; i < info->num_inputs; ++i) {
       unsigned size = nir_alu_type_get_type_size(info->input_types[i]);
       if (size == 1)
-         s[i] = nir_ult(b, c->s32[i], c->s32[(i + 1) % 3]);
+         s[i] = nir_ult(b, c->s32[i], c->s32[(i + 1) % 4]);
       else
          s[i] = src(c, i, size ? size : bits);
    }
-   return nir_build_alu(b, op, s[0], s[1], s[2], NULL);
+   return nir_build_alu(b, op, s[0], s[1], s[2], s[3]);
 }
 
 /* --- the control flow programs --- */
@@ -198,7 +200,11 @@ build_cf(struct ctx *c, const char *name)
       /* r = c; for (i = 0; i < (a & 15); i++) { if (i & 1) continue; r += i * b } */
       nir_store_var(b, r, cc, 1);
       nir_store_var(b, i, nir_imm_int(b, 0), 1);
-      nir_push_loop(b);
+      /* A continue needs a continue construct, which is lowered below, as
+       * the GL frontend's loops are.
+       */
+      nir_loop *loop = nir_push_loop(b);
+      nir_loop_add_continue_construct(loop);
       {
          nir_def *iv = nir_load_var(b, i);
          nir_break_if(b, nir_uge(b, iv, nir_iand_imm(b, a, 15)));
@@ -312,6 +318,7 @@ compile(FILE *out, const char *kind, const char *name, unsigned bits)
    };
 
    nir_shader *s = b.shader;
+   NIR_PASS(_, s, nir_lower_continue_constructs);
    agx_preprocess_nir(s);
    unsigned bindless_base = 0;
    NIR_PASS(_, s, agx_nir_lower_tilebuffer, &tib, NULL, &bindless_base, NULL,
@@ -405,11 +412,11 @@ static const char *int_ops[] = {
    "iadd_sat", "uadd_sat", "isub_sat", "usub_sat", "udiv", "idiv", "umod",
    "irem", "imod", "uhadd", "ihadd", "urhadd", "irhadd", "isign",
    "i2f32", "u2f32", "i2f16", "u2f16", "i2i16", "u2u16", "i2i32", "u2u32",
-   "b2i32", NULL};
+   NULL};
 
 static const char *float_ops[] = {
    "fadd", "fsub", "fmul", "ffma", "fneg", "fabs", "fsat", "fmin", "fmax",
-   "feq", "fneu", "flt", "fge", "floor", "ceil", "ftrunc", "fround_even",
+   "feq", "fneu", "flt", "fge", "ffloor", "fceil", "ftrunc", "fround_even",
    "ffract", "frcp", "frsq", "fsqrt", "fexp2", "flog2", "fsin", "fcos",
    "fpow", "fdiv", "fsign", "f2i32", "f2u32", "f2i16", "f2u16", "f2f16",
    "f2f16_rtz", "f2f16_rtne", "f2f32", "fisfinite", "fisnormal", NULL};
