@@ -573,6 +573,7 @@ pub fn encode_texture_word(start: u32, count: u32, buffer: u64) -> [u8; 8] {
 }
 
 /// The PBE values of the formats a test names.
+#[allow(unused_imports)]
 pub mod values {
     pub use super::pbe::{FLOAT, R8G8B8A8, R32, UINT, UNORM};
 }
