@@ -584,7 +584,12 @@ fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: bool) -> Vec<S
         assert_eq!(engine.jobs, [1, 1, 0], "both jobs ran: {:?}", engine.notes);
         assert!(state.queues.is_empty());
     } else {
-        assert_eq!(engine.jobs, [1, 0, 0], "the fragment job is refused: {:?}", engine.notes);
+        assert_eq!(
+            engine.jobs,
+            [1, 0, 0],
+            "the fragment job is refused: {:?}",
+            engine.notes
+        );
         assert_eq!(state.errored.len(), 1, "{:?}", engine.said);
     }
     engine.notes
