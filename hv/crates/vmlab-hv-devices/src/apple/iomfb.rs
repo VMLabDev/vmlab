@@ -60,6 +60,22 @@
 //! machine's clock drives [`Iomfb::tick`], and the blanks fall on the
 //! multiples of the mode's frame time. The scene, the mode, the swaps
 //! still owed a `D589` and the next blank are in the snapshot.
+//!
+//! Power and teardown (card Z27, I7). DPMS off is the driver's
+//! `iomfb_poweroff`: a swap that clears every surface, `A467`
+//! abort_swaps_dcp, `A457` last_client_close and `A472` set_power_state
+//! with 0. DPMS on is `iomfb_poweron`: `A410` set_display_device, `A441`
+//! set_parameter_dcp and `A472` with 1. An unbind of `apple-drm` powers
+//! off the same way, and `iomfb_shutdown` sends `A472` with 0 once more.
+//! The model keeps the power of the last `A472`: while it is off the
+//! display shows black at the mode's size (mark D: no signal), and the
+//! scene comes back as it was when it is on again. `A467` drops the swaps
+//! still owed a `D589` (mark D: the driver waits for none of them). The
+//! power, the mode and the scene are the display's and outlive the
+//! conversation: when RTKit loses its context, as at the `HELLO` that a
+//! driver bound again gets ([`Iomfb::forget_conversation`]), the calls in
+//! progress, the swaps owed and the shared memory go, and the next
+//! `SET_SHMEM` starts a new conversation on the same display.
 
 pub mod dict;
 pub mod scanout;
@@ -112,6 +128,8 @@ pub const HEADER: u64 = 12;
 pub const CHUNK: usize = 0x1000;
 /// The size of the key of `D128`.
 pub const KEY: usize = 0x40;
+/// The size of `io_user_client`, which `A467` names and answers.
+pub const ABORT_CLIENT: usize = 16;
 
 /// Where the AP writes a packet of `context`.
 pub fn tx_offset(context: u8) -> Option<u64> {
@@ -487,6 +505,10 @@ pub struct IomfbState {
     /// nanoseconds of the machine's clock.
     #[serde(default)]
     blank: Option<u64>,
+    /// The display is off: the last `A472` gave 0 (card Z27). A section
+    /// from before has it on.
+    #[serde(default)]
+    off: bool,
 }
 
 /// The DCP's side of IOMFB.
@@ -526,8 +548,41 @@ impl Iomfb {
         self.state.owed.len() + usize::from(self.state.completing.is_some())
     }
 
+    /// Whether the display is on: no `A472` yet, or the last gave 1.
+    pub fn powered(&self) -> bool {
+        !self.state.off
+    }
+
+    /// What the display shows: the scene, or black at the mode's size
+    /// while it is off.
     fn publish(&self) {
-        *self.scanout.lock() = self.state.scene.clone();
+        let shown = if self.state.off {
+            let mode = self.mode();
+            Some(Scene::new(mode.horizontal.active, mode.vertical.active))
+        } else {
+            self.state.scene.clone()
+        };
+        *self.scanout.lock() = shown;
+    }
+
+    /// RTKit lost its context (card Z27, R5): the conversation ends, and
+    /// the display keeps its power, its mode and its scene for the next.
+    pub fn forget_conversation(&mut self) {
+        if self.state.shmem.is_none() && self.state.frames.is_empty() {
+            return;
+        }
+        log::info!(
+            "{}: the conversation ends, the display keeps its mode",
+            self.name
+        );
+        self.state = IomfbState {
+            mode: self.state.mode,
+            scene: self.state.scene.take(),
+            swap_id: self.state.swap_id,
+            off: self.state.off,
+            ..IomfbState::default()
+        };
+        self.publish();
     }
 
     /// The bus address of the shared memory, once the AP gave it.
@@ -600,6 +655,7 @@ impl Iomfb {
                     mode: self.state.mode,
                     scene: self.state.scene.take(),
                     swap_id: self.state.swap_id,
+                    off: self.state.off,
                     ..IomfbState::default()
                 };
                 rtkit.send_app(ENDPOINT, TYPE_INITIALIZED);
@@ -781,7 +837,34 @@ impl Iomfb {
                     *ret = u8::from(!accepted);
                 }
             }
-            // `A411` answers 0, an external display, and the rest zeros.
+            Call::SetPowerState => {
+                // `dcp_set_power_state_req`: `unklong` 1 is on, 0 off. The
+                // answer is zeros: a return of 0.
+                let on = input
+                    .get(..8)
+                    .is_some_and(|b| u64::from_le_bytes(b.try_into().unwrap()) != 0);
+                if self.state.off == on {
+                    log::info!(
+                        "{}: the display is {}",
+                        self.name,
+                        if on { "on" } else { "off" }
+                    );
+                }
+                self.state.off = !on;
+                self.publish();
+            }
+            Call::AbortSwapsDcp => {
+                // The swaps owed complete with no `D589` (mark D), and the
+                // answer is the client as it came and a return of 0.
+                if !self.state.owed.is_empty() {
+                    log::debug!("{}: {} swaps aborted", self.name, self.state.owed.len());
+                }
+                self.state.owed.clear();
+                let client = input.len().min(out_len).min(ABORT_CLIENT);
+                output[..client].copy_from_slice(&input[..client]);
+            }
+            // `A411` answers 0, an external display, and the rest zeros:
+            // `A410`, `A441` and `A457` of DPMS among them (card Z27).
             _ => {}
         }
         (output, pending)
