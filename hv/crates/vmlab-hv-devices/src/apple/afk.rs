@@ -1,0 +1,631 @@
+//! AFK and EPIC, the transport of the DCP's endpoints `0x20` and `0x28`
+//! (phase asahi, card Z28, I4 and I7 of `DESIGN.md`): the ring buffers in
+//! a buffer of the AP's, the queue entries, the EPIC headers, and two
+//! services on them: the system service on `0x20`, and on `0x28` the DP-AV
+//! service, which hands the AP the EDID of the display of ours
+//! (`edid.rs`).
+//!
+//! Sources: W5 at `asahi-7.3.4-2`, `drivers/gpu/drm/apple/afk.c` and
+//! `afk.h` (the message types in bits 63 to 48, `GETBUF` and the fields of
+//! `INIT_TX` and `INIT_RX` in blocks of 64 bytes, the ring header with its
+//! size, read pointer and write pointer, the queue entry with its magic,
+//! the wrap of an entry that does not fit, the EPIC header and sub header,
+//! the types and categories, the announce of a service with its name and
+//! its properties, a command and its reply, the service call of
+//! `afk_service_call`), `systemep.c` (the services the system endpoint
+//! matches by name), `epic/dpavservep.c` (the service matched by its
+//! `EPICName` at unit 0, the call of group 1 and command 7 that copies the
+//! EDID, its request and its answer), `dcp.c` (`dcp_start`: the two
+//! endpoints and their waits of one second each) and `iomfb.c`
+//! (`dcp_get_modes`, which asks for the EDID). Read for facts under D3,
+//! nothing copied. Where the driver does not say what the firmware does,
+//! the choice below is ours (mark D).
+//!
+//! The conversation. The AP starts the endpoint and sends `INIT`. The DCP
+//! answers `INIT_ACK` and asks for a buffer with `GETBUF`; the AP answers
+//! `GETBUF_ACK` with its bus address. The DCP writes two ring headers into
+//! it, the AP's ring to the DCP first and its own ring to the AP after,
+//! and names them with `INIT_TX` and `INIT_RX`. The AP sends `START`, the
+//! DCP answers `START_ACK`, which ends the AP's wait, and announces its
+//! service on channel 0. From then on each side writes queue entries into
+//! the ring it sends on, moves the ring's write pointer and says so with
+//! `SEND` (the AP) or `RECV` (the DCP); the reader moves the read pointer.
+//! The AP's command names two buffers of its own, one the DCP reads and one
+//! it writes, and the DCP's reply carries the command back with its return
+//! code. `SHUTDOWN` is answered with `SHUTDOWN_ACK`, and the DCP forgets
+//! the buffer. The DCP reads and writes all of it through `dcp_dart`.
+
+pub mod edid;
+
+use crate::apple::iomfb::DmaRead;
+use crate::apple::iomfb::dict::{self, Value};
+use crate::apple::rtkit::{Dma, Rtkit};
+
+/// The system endpoint.
+pub const SYSTEM_ENDPOINT: u8 = 0x20;
+/// The DP-AV service's endpoint.
+pub const DPAV_ENDPOINT: u8 = 0x28;
+
+/// The message types, in bits 63 to 48.
+pub const INIT: u64 = 0x80;
+pub const INIT_ACK: u64 = 0xa0;
+pub const GETBUF: u64 = 0x89;
+pub const GETBUF_ACK: u64 = 0xa1;
+pub const INIT_TX: u64 = 0x8a;
+pub const INIT_RX: u64 = 0x8b;
+pub const START: u64 = 0xa3;
+pub const START_ACK: u64 = 0x86;
+pub const SEND: u64 = 0xa2;
+pub const RECV: u64 = 0x85;
+pub const SHUTDOWN: u64 = 0xc0;
+pub const SHUTDOWN_ACK: u64 = 0xc1;
+
+/// The size of a block, in which `GETBUF` and the rings are counted.
+pub const BLOCK: u64 = 64;
+/// The tag that `GETBUF` names and the rings repeat (mark D).
+pub const BUFFER_TAG: u64 = 1;
+/// The buffer the DCP asks for (mark D): the two rings.
+pub const BUFFER_SIZE: u64 = 0x8000;
+/// The size of each ring, its header included (mark D).
+pub const RING_SIZE: u64 = 0x4000;
+/// Where the AP's ring to the DCP is in the buffer.
+pub const TX_RING: u64 = 0;
+/// Where the DCP's ring to the AP is in the buffer.
+pub const RX_RING: u64 = RING_SIZE;
+/// The ring header: the size of the data at +0, the read pointer at
+/// +0x40, the write pointer at +0x80.
+pub const RING_HEADER: u64 = 0xc0;
+pub const RING_RPTR: u64 = 0x40;
+pub const RING_WPTR: u64 = 0x80;
+/// The size of a ring's data.
+pub const RING_DATA: u32 = (RING_SIZE - RING_HEADER) as u32;
+
+/// The queue entry: magic, size, channel, type.
+pub const QE_MAGIC: u32 = 0x2050_4f49;
+pub const QE_HEADER: u32 = 16;
+/// The EPIC header and its sub header.
+pub const EPIC_HEADER: usize = 16;
+pub const SUB_HEADER: usize = 24;
+const HEADERS: usize = EPIC_HEADER + SUB_HEADER;
+
+/// The EPIC types of a queue entry.
+pub const TYPE_NOTIFY: u32 = 0;
+pub const TYPE_COMMAND: u32 = 3;
+pub const TYPE_REPLY: u32 = 4;
+pub const TYPE_NOTIFY_ACK: u32 = 8;
+/// The categories of a sub header.
+pub const CAT_REPORT: u8 = 0x00;
+pub const CAT_NOTIFY: u8 = 0x10;
+pub const CAT_REPLY: u8 = 0x20;
+pub const CAT_COMMAND: u8 = 0x30;
+/// The sub types.
+pub const SUBTYPE_ANNOUNCE: u16 = 0x30;
+pub const SUBTYPE_TEARDOWN: u16 = 0x32;
+pub const SUBTYPE_STD_SERVICE: u16 = 0xc0;
+
+/// The size of a command's payload, packed (Z28's F1): return code, the two buffers and their
+/// lengths, two cookies.
+pub const COMMAND: usize = 30;
+/// The header of a service call and its magic.
+pub const SERVICE_CALL: usize = 64;
+pub const SERVICE_CALL_MAGIC: u32 = 0x6970_6378;
+/// The DP-AV service's call that copies the EDID.
+pub const COPY_EDID: (u16, u32) = (1, 7);
+/// Its request and the head of its answer: the buffer's size, then the
+/// size used at +32.
+pub const COPY_EDID_HEAD: usize = 48;
+/// The bytes before the EDID in the answer (mark D: zeros).
+pub const EDID_LEADING: usize = 8;
+/// The largest buffer of a command the DCP reads or writes (mark D).
+pub const MAX_TRANSFER: u32 = 0x1_0000;
+/// The return code of what the DCP does not serve (mark D).
+pub const UNSUPPORTED: u32 = 0xe000_02c7;
+
+/// The channel each service is announced on.
+pub const CHANNEL: u32 = 0;
+/// The name the system service is announced and matched by.
+pub const SYSTEM_NAME: &str = "system";
+/// The DP-AV service's `EPICName`, which the driver matches, and its
+/// provider class, which it logs (mark D).
+pub const DPAV_NAME: &str = "dcpav-service-epic";
+pub const DPAV_CLASS: &str = "vmlab-hv,dcpav";
+
+fn kind(msg: u64) -> u64 {
+    msg >> 48
+}
+
+fn message(kind: u64, rest: u64) -> u64 {
+    (kind << 48) | (rest & 0xffff_ffff_ffff)
+}
+
+/// `INIT_TX` or `INIT_RX` for a ring at `offset` of the buffer.
+pub fn init_ring(kind: u64, offset: u64) -> u64 {
+    message(
+        kind,
+        ((offset / BLOCK) << 32) | ((RING_SIZE / BLOCK) << 16) | BUFFER_TAG,
+    )
+}
+
+fn align(x: u32) -> u32 {
+    x.div_ceil(BLOCK as u32) * BLOCK as u32
+}
+
+fn u16_at(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes(b[at..at + 2].try_into().unwrap())
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+/// The service an endpoint carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    System,
+    DpAv,
+}
+
+impl Service {
+    pub fn endpoint(self) -> u8 {
+        match self {
+            Service::System => SYSTEM_ENDPOINT,
+            Service::DpAv => DPAV_ENDPOINT,
+        }
+    }
+
+    /// The payload of its announce: a name of 32 bytes, and for the DP-AV
+    /// service the properties the driver matches it by.
+    pub fn announce(self) -> Vec<u8> {
+        let name = match self {
+            Service::System => SYSTEM_NAME,
+            Service::DpAv => DPAV_NAME,
+        };
+        let mut payload = name.as_bytes().to_vec();
+        payload.resize(32, 0);
+        if self == Service::DpAv {
+            payload.extend(dict::serialize(&Value::dict([
+                ("EPICName", Value::String(DPAV_NAME.to_owned())),
+                ("EPICProviderClass", Value::String(DPAV_CLASS.to_owned())),
+                ("EPICUnit", Value::Int(0)),
+            ])));
+        }
+        payload
+    }
+}
+
+/// What a snapshot keeps of an AFK endpoint.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AfkState {
+    /// The bus address of the AP's buffer, once it gave it.
+    buffer: Option<u64>,
+    /// Whether the AP sent `START`.
+    started: bool,
+    /// The DCP's read pointer in the AP's ring.
+    rptr: u32,
+    /// The DCP's write pointer in its ring.
+    wptr: u32,
+    /// The sequence number of the DCP's next EPIC header.
+    seq: u16,
+}
+
+/// The DCP's side of one AFK endpoint.
+pub struct Afk {
+    service: Service,
+    state: AfkState,
+    read: DmaRead,
+    write: Dma,
+    name: String,
+}
+
+impl Afk {
+    /// The endpoint of `service`, reading and writing the AP's memory
+    /// through `read` and `write`, with `name` in its log.
+    pub fn new(service: Service, name: impl Into<String>, read: DmaRead, write: Dma) -> Self {
+        Self {
+            service,
+            state: AfkState::default(),
+            read,
+            write,
+            name: name.into(),
+        }
+    }
+
+    pub fn endpoint(&self) -> u8 {
+        self.service.endpoint()
+    }
+
+    pub fn service(&self) -> Service {
+        self.service
+    }
+
+    /// Whether the AP started the rings.
+    pub fn started(&self) -> bool {
+        self.state.started
+    }
+
+    pub fn reset(&mut self) {
+        self.state = AfkState::default();
+    }
+
+    pub fn save(&self) -> AfkState {
+        self.state.clone()
+    }
+
+    pub fn restore(&mut self, state: AfkState) {
+        self.state = state;
+    }
+
+    fn read_at(&self, offset: u64, len: usize) -> Option<Vec<u8>> {
+        let base = self.state.buffer?;
+        let mut bytes = vec![0; len];
+        if offset + len as u64 > BUFFER_SIZE || !(self.read)(base + offset, &mut bytes) {
+            log::warn!("{}: the buffer at {offset:#x} reads nothing", self.name);
+            return None;
+        }
+        Some(bytes)
+    }
+
+    fn write_at(&self, offset: u64, bytes: &[u8]) -> bool {
+        let Some(base) = self.state.buffer else {
+            return false;
+        };
+        let ok = offset + bytes.len() as u64 <= BUFFER_SIZE && (self.write)(base + offset, bytes);
+        if !ok {
+            log::warn!(
+                "{}: {:#x} bytes at {offset:#x} of the buffer are not written",
+                self.name,
+                bytes.len()
+            );
+        }
+        ok
+    }
+
+    fn pointer(&self, ring: u64, which: u64) -> Option<u32> {
+        self.read_at(ring + which, 4).map(|b| u32_at(&b, 0))
+    }
+
+    fn send(&self, rtkit: &mut Rtkit, kind: u64, rest: u64) {
+        rtkit.send_app(self.endpoint(), message(kind, rest));
+    }
+
+    /// A message of the AP on the endpoint.
+    pub fn receive(&mut self, rtkit: &mut Rtkit, msg: u64) {
+        match kind(msg) {
+            INIT => {
+                log::debug!("{}: INIT", self.name);
+                self.state = AfkState::default();
+                self.send(rtkit, INIT_ACK, 0);
+                self.send(rtkit, GETBUF, ((BUFFER_SIZE / BLOCK) << 16) | BUFFER_TAG);
+            }
+            GETBUF_ACK => self.buffer(rtkit, msg & 0xffff_ffff_ffff),
+            START if self.state.buffer.is_none() => {
+                log::warn!("{}: START before a buffer", self.name);
+            }
+            START => {
+                log::info!(
+                    "{}: started, {:?} on channel {CHANNEL}",
+                    self.name,
+                    self.service
+                );
+                self.state.started = true;
+                self.send(rtkit, START_ACK, 0);
+                self.post(
+                    rtkit,
+                    TYPE_NOTIFY,
+                    CAT_REPORT,
+                    SUBTYPE_ANNOUNCE,
+                    0,
+                    &self.service.announce(),
+                );
+            }
+            SEND if !self.state.started => {
+                log::warn!("{}: SEND before START", self.name);
+            }
+            SEND => self.drain(rtkit),
+            SHUTDOWN => {
+                log::info!("{}: shut down", self.name);
+                self.state = AfkState::default();
+                self.send(rtkit, SHUTDOWN_ACK, 0);
+            }
+            other => log::warn!("{}: an unknown message {other:#x}: {msg:#x}", self.name),
+        }
+    }
+
+    /// The AP's buffer at `iova`: the two ring headers, then `INIT_TX` and
+    /// `INIT_RX`.
+    fn buffer(&mut self, rtkit: &mut Rtkit, iova: u64) {
+        if self.state.buffer.is_some() {
+            log::warn!("{}: a second buffer at {iova:#x} is ignored", self.name);
+            return;
+        }
+        log::debug!("{}: the buffer at bus address {iova:#x}", self.name);
+        self.state.buffer = Some(iova);
+        let mut header = vec![0; RING_HEADER as usize];
+        header[..4].copy_from_slice(&RING_DATA.to_le_bytes());
+        if !(self.write_at(TX_RING, &header) && self.write_at(RX_RING, &header)) {
+            self.state.buffer = None;
+            return;
+        }
+        rtkit.send_app(self.endpoint(), init_ring(INIT_TX, TX_RING));
+        rtkit.send_app(self.endpoint(), init_ring(INIT_RX, RX_RING));
+    }
+
+    /// Every entry the AP wrote into its ring since the last `SEND`.
+    fn drain(&mut self, rtkit: &mut Rtkit) {
+        // An entry takes a block at least: the ring holds no more.
+        for _ in 0..RING_DATA / BLOCK as u32 {
+            let Some(wptr) = self.pointer(TX_RING, RING_WPTR) else {
+                return;
+            };
+            if self.state.rptr == wptr {
+                return;
+            }
+            let Some((channel, kind, data)) = self.next_entry() else {
+                // A ring the DCP cannot read: it skips to the AP's pointer.
+                self.state.rptr = if wptr < RING_DATA { wptr } else { 0 };
+                self.write_at(TX_RING + RING_RPTR, &self.state.rptr.to_le_bytes());
+                return;
+            };
+            self.write_at(TX_RING + RING_RPTR, &self.state.rptr.to_le_bytes());
+            self.entry(rtkit, channel, kind, &data);
+        }
+    }
+
+    /// The entry at the read pointer, which moves past it.
+    fn next_entry(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        let data = TX_RING + RING_HEADER;
+        let mut rptr = self.state.rptr;
+        if rptr > RING_DATA - QE_HEADER {
+            log::warn!("{}: a read pointer {rptr:#x} outside the ring", self.name);
+            return None;
+        }
+        let mut qe = self.read_at(data + u64::from(rptr), QE_HEADER as usize)?;
+        // An entry that does not fit before the end is at the start.
+        if u32_at(&qe, 0) == QE_MAGIC
+            && u64::from(rptr) + u64::from(QE_HEADER) + u64::from(u32_at(&qe, 4))
+                > u64::from(RING_DATA)
+        {
+            rptr = 0;
+            qe = self.read_at(data, QE_HEADER as usize)?;
+        }
+        let (magic, size) = (u32_at(&qe, 0), u32_at(&qe, 4));
+        if magic != QE_MAGIC
+            || u64::from(rptr) + u64::from(QE_HEADER) + u64::from(size) > u64::from(RING_DATA)
+        {
+            log::warn!(
+                "{}: an entry at {rptr:#x} of magic {magic:#x} and size {size:#x} is refused",
+                self.name
+            );
+            return None;
+        }
+        let bytes = self.read_at(data + u64::from(rptr + QE_HEADER), size as usize)?;
+        let mut next = align(rptr + QE_HEADER + size);
+        if next >= RING_DATA {
+            next = 0;
+        }
+        self.state.rptr = next;
+        Some((u32_at(&qe, 8), u32_at(&qe, 12), bytes))
+    }
+
+    /// One entry of the AP.
+    fn entry(&mut self, rtkit: &mut Rtkit, channel: u32, kind: u32, data: &[u8]) {
+        if data.len() < HEADERS {
+            log::warn!("{}: an entry of {} bytes is refused", self.name, data.len());
+            return;
+        }
+        let category = data[EPIC_HEADER + 5];
+        let subtype = u16_at(data, EPIC_HEADER + 6);
+        let tag = u16_at(data, EPIC_HEADER + 16);
+        let payload = &data[HEADERS..];
+        if channel != CHANNEL {
+            log::warn!(
+                "{}: an entry on channel {channel}, which has no service",
+                self.name
+            );
+            return;
+        }
+        match (kind, category) {
+            (TYPE_COMMAND, CAT_COMMAND) if payload.len() >= COMMAND => {
+                let mut reply = payload[..COMMAND].to_vec();
+                let retcode = self.command(
+                    subtype,
+                    u64_at(payload, 4),
+                    u32_at(payload, 20),
+                    u64_at(payload, 12),
+                    u32_at(payload, 24),
+                );
+                reply[..4].copy_from_slice(&retcode.to_le_bytes());
+                self.post(rtkit, TYPE_REPLY, CAT_REPLY, subtype, tag, &reply);
+            }
+            (TYPE_NOTIFY_ACK, _) => log::debug!("{}: a notify ack {tag:#x}", self.name),
+            _ => log::warn!(
+                "{}: an entry of type {kind:#x}, category {category:#x}, sub type {subtype:#x} has no answer",
+                self.name
+            ),
+        }
+    }
+
+    /// The AP's command: its return code. The DCP reads `txbuf` and writes
+    /// its answer into `rxbuf`, both buffers of the AP's.
+    fn command(&self, subtype: u16, rxbuf: u64, rxlen: u32, txbuf: u64, txlen: u32) -> u32 {
+        match self.service {
+            Service::System => {
+                // The system service takes every property it is given.
+                log::debug!("{}: command {subtype:#x}, taken", self.name);
+                0
+            }
+            Service::DpAv if subtype != SUBTYPE_STD_SERVICE => {
+                log::warn!("{}: command {subtype:#x} is not served", self.name);
+                UNSUPPORTED
+            }
+            Service::DpAv => {
+                if !(SERVICE_CALL as u32..=MAX_TRANSFER).contains(&txlen) || rxlen > MAX_TRANSFER {
+                    log::warn!(
+                        "{}: a service call of {txlen:#x} bytes into {rxlen:#x} is refused",
+                        self.name
+                    );
+                    return UNSUPPORTED;
+                }
+                let mut call = vec![0; txlen as usize];
+                if !(self.read)(txbuf, &mut call) {
+                    log::warn!("{}: the call at {txbuf:#x} reads nothing", self.name);
+                    return UNSUPPORTED;
+                }
+                match self.service_call(&call) {
+                    Some(answer) if answer.len() <= rxlen as usize => {
+                        if (self.write)(rxbuf, &answer) {
+                            0
+                        } else {
+                            log::warn!("{}: the answer at {rxbuf:#x} is not written", self.name);
+                            UNSUPPORTED
+                        }
+                    }
+                    Some(answer) => {
+                        log::warn!(
+                            "{}: an answer of {:#x} bytes does not fit {rxlen:#x}",
+                            self.name,
+                            answer.len()
+                        );
+                        UNSUPPORTED
+                    }
+                    None => UNSUPPORTED,
+                }
+            }
+        }
+    }
+
+    /// A service call of the DP-AV service: the header of the call with
+    /// the answer's length, and the answer.
+    fn service_call(&self, call: &[u8]) -> Option<Vec<u8>> {
+        let group = u16_at(call, 2);
+        let command = u32_at(call, 4);
+        let data_len = u32_at(call, 8) as usize;
+        if u32_at(call, 12) != SERVICE_CALL_MAGIC {
+            log::warn!("{}: a service call without its magic", self.name);
+            return None;
+        }
+        let data = &call[SERVICE_CALL..];
+        if (group, command) != COPY_EDID || data_len < COPY_EDID_HEAD || data.len() < COPY_EDID_HEAD
+        {
+            log::warn!(
+                "{}: the service call {group}/{command} is not served",
+                self.name
+            );
+            return None;
+        }
+        let max_size = u64_at(data, 0);
+        let edid = edid::edid();
+        let used = (EDID_LEADING + edid.len()) as u64;
+        if max_size < used {
+            log::warn!(
+                "{}: an EDID buffer of {max_size:#x} bytes is too small",
+                self.name
+            );
+            return None;
+        }
+        let body = COPY_EDID_HEAD + EDID_LEADING + edid.len();
+        let mut answer = call[..SERVICE_CALL].to_vec();
+        answer[8..12].copy_from_slice(&(body as u32).to_le_bytes());
+        let mut head = [0u8; COPY_EDID_HEAD];
+        head[..8].copy_from_slice(&max_size.to_le_bytes());
+        head[32..40].copy_from_slice(&used.to_le_bytes());
+        answer.extend_from_slice(&head);
+        answer.extend_from_slice(&[0; EDID_LEADING]);
+        answer.extend_from_slice(&edid);
+        log::info!("{}: the EDID of ours, {} bytes", self.name, edid.len());
+        Some(answer)
+    }
+
+    /// An entry of the DCP into its ring, and `RECV`. `false`: the ring
+    /// has no room, and nothing is sent.
+    fn post(
+        &mut self,
+        rtkit: &mut Rtkit,
+        kind: u32,
+        category: u8,
+        subtype: u16,
+        tag: u16,
+        payload: &[u8],
+    ) -> bool {
+        let Some(rptr) = self.pointer(RX_RING, RING_RPTR) else {
+            return false;
+        };
+        let epic = (HEADERS + payload.len()) as u32;
+        let total = QE_HEADER + epic;
+        let mut wptr = self.state.wptr;
+        // Where the entry goes: at the write pointer, or, when it does not
+        // fit before the end, a second queue entry at the start with the
+        // headers and the payload after it. The write pointer never comes
+        // to rest on the AP's read pointer, which would read as empty.
+        let fits = |end: u32| {
+            let end = align(end);
+            if end >= RING_DATA {
+                rptr != 0
+            } else {
+                end != rptr
+            }
+        };
+        let place = if wptr < rptr {
+            (wptr + total <= rptr && fits(wptr + total)).then_some((wptr, false))
+        } else if wptr + total <= RING_DATA && fits(wptr + total) {
+            Some((wptr, false))
+        } else if wptr + total > RING_DATA
+            && wptr + QE_HEADER <= RING_DATA
+            && total < rptr
+            && fits(total)
+        {
+            Some((wptr, true))
+        } else {
+            None
+        };
+        let Some((at, wrapped)) = place else {
+            log::warn!("{}: the ring to the AP is full", self.name);
+            return false;
+        };
+        let data = RX_RING + RING_HEADER;
+        let mut qe = Vec::with_capacity(QE_HEADER as usize);
+        for word in [QE_MAGIC, epic, CHANNEL, kind] {
+            qe.extend_from_slice(&word.to_le_bytes());
+        }
+        let mut entry = qe.clone();
+        let mut epic_header = [0u8; EPIC_HEADER];
+        epic_header[0] = 2;
+        epic_header[1..3].copy_from_slice(&self.state.seq.to_le_bytes());
+        self.state.seq = self.state.seq.wrapping_add(1);
+        entry.extend_from_slice(&epic_header);
+        let mut sub = [0u8; SUB_HEADER];
+        sub[..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        sub[4] = 4;
+        sub[5] = category;
+        sub[6..8].copy_from_slice(&subtype.to_le_bytes());
+        sub[16..18].copy_from_slice(&tag.to_le_bytes());
+        if category == CAT_REPLY {
+            sub[20..24].copy_from_slice(&(payload.len() as u32).saturating_sub(4).to_le_bytes());
+        }
+        entry.extend_from_slice(&sub);
+        entry.extend_from_slice(payload);
+        if wrapped {
+            self.write_at(data + u64::from(at), &qe);
+            self.write_at(data, &entry);
+            wptr = total;
+        } else {
+            self.write_at(data + u64::from(at), &entry);
+            wptr = at + total;
+        }
+        wptr = align(wptr);
+        if wptr >= RING_DATA {
+            wptr = 0;
+        }
+        self.state.wptr = wptr;
+        self.write_at(RX_RING + RING_WPTR, &wptr.to_le_bytes());
+        self.send(rtkit, RECV, u64::from(wptr));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -26,9 +26,10 @@
 //! +0x8000. Its RTKit announces the service endpoints and the application
 //! endpoints [`DCP_ENDPOINTS`], which Linux's `apple-dcp` starts: `0x20`
 //! (system), `0x28` (DP-AV service) and `0x37` (IOMFB). Card Z25 gives it
-//! IOMFB on `0x37` (`iomfb.rs`), and card Z26 its mode set, swaps and
-//! frame, the swaps completed at the vertical blanks of [`Asc::tick`]; it answers nothing on `0x20` and `0x28`
-//! yet, whose AFK is card Z28. Its CPU is stopped until the driver sets `RUN`, as the test
+//! IOMFB on `0x37` (`iomfb.rs`), card Z26 its mode set, swaps and frame,
+//! the swaps completed at the vertical blanks of [`Asc::tick`], and card Z28
+//! AFK on `0x20` and `0x28` (`afk.rs`): the system service and the DP-AV
+//! service with the EDID of the display of ours. Its CPU is stopped until the driver sets `RUN`, as the test
 //! coprocessor's: no software before Linux speaks to it on the J274
 //! without `/arm-io/disp0` in the ADT (I12).
 //!
@@ -36,6 +37,7 @@
 //! answers into I2A as room allows: so a message of the AP is answered in
 //! the write that sends it. While its CPU is stopped A2I fills up.
 
+use crate::apple::afk::{Afk, AfkState, Service};
 use crate::apple::agx::{self, Firmware, FirmwareState};
 use crate::apple::iomfb::{self, DmaRead, Iomfb, IomfbState};
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
@@ -80,6 +82,10 @@ struct State {
     /// IOMFB, on the DCP (card Z25). A section from before has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     iomfb: Option<IomfbState>,
+    /// AFK's endpoints, on the DCP (card Z28). A section from before has
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    afk: Vec<AfkState>,
 }
 
 /// What the coprocessor does on its application endpoints.
@@ -101,6 +107,8 @@ pub struct Asc {
     mailbox: Mailbox,
     rtkit: Rtkit,
     function: Function,
+    /// The AFK endpoints of the DCP (card Z28), empty on the others.
+    afk: Vec<Afk>,
     id: String,
 }
 
@@ -122,6 +130,7 @@ impl Asc {
             mailbox: Mailbox::new(),
             rtkit,
             function: Function::Test,
+            afk: Vec::new(),
             id: id.into(),
         }
     }
@@ -137,6 +146,7 @@ impl Asc {
             mailbox: Mailbox::new(),
             rtkit,
             function: Function::Smc(smc),
+            afk: Vec::new(),
             id,
         };
         asc.rtkit.park();
@@ -155,6 +165,7 @@ impl Asc {
             mailbox: Mailbox::new(),
             rtkit,
             function: Function::Agx(Box::new(firmware)),
+            afk: Vec::new(),
             id,
         }
     }
@@ -162,16 +173,33 @@ impl Asc {
     /// The DCP (card Z24), writing guest memory through `dma` (its DART),
     /// reading guest memory through `read`, with the key `id` for its
     /// snapshot section. Its CPU is stopped. It serves IOMFB on its
-    /// endpoint `0x37` (card Z25) and answers nothing on the other two of
-    /// [`DCP_ENDPOINTS`].
+    /// endpoint `0x37` (card Z25) and AFK on the other two of
+    /// [`DCP_ENDPOINTS`] (card Z28).
     pub fn dcp(id: impl Into<String>, dma: Dma, read: DmaRead) -> Self {
         let id = id.into();
-        let iomfb = Iomfb::new(format!("{id}: IOMFB"), read, dma.clone());
+        let iomfb = Iomfb::new(format!("{id}: IOMFB"), read.clone(), dma.clone());
+        let afk = [(Service::System, "system"), (Service::DpAv, "DP-AV")]
+            .into_iter()
+            .map(|(service, name)| {
+                Afk::new(
+                    service,
+                    format!("{id}: AFK {name}"),
+                    read.clone(),
+                    dma.clone(),
+                )
+            })
+            .collect();
         let rtkit = Rtkit::new(id.clone(), &DCP_ENDPOINTS, dma).labelled("the DCP");
         Self {
             function: Function::Dcp(Box::new(iomfb)),
+            afk,
             ..Self::new(id, rtkit)
         }
+    }
+
+    /// The AFK endpoint of `service`, on the DCP.
+    pub fn afk(&self, service: Service) -> Option<&Afk> {
+        self.afk.iter().find(|afk| afk.service() == service)
     }
 
     /// IOMFB, on the DCP.
@@ -277,6 +305,10 @@ impl Asc {
                 message.msg0
             );
             if let Some((ep, msg)) = self.rtkit.receive(message.msg1 as u8, message.msg0) {
+                if let Some(afk) = self.afk.iter_mut().find(|afk| afk.endpoint() == ep) {
+                    afk.receive(&mut self.rtkit, msg);
+                    continue;
+                }
                 match &mut self.function {
                     // The test endpoint has no function: it echoes.
                     Function::Test => {
@@ -379,11 +411,12 @@ impl BusDevice for Asc {
     }
 }
 
-/// The test coprocessor and the DCP stop, the DCP forgetting IOMFB. The SMC starts again, parked, as at the
+/// The test coprocessor and the DCP stop, the DCP forgetting IOMFB and AFK. The SMC starts again, parked, as at the
 /// start of the machine.
 impl Resettable for Asc {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.mailbox.clear();
+        self.afk.iter_mut().for_each(Afk::reset);
         match &mut self.function {
             Function::Test => {
                 self.cpu_ctrl = 0;
@@ -435,12 +468,23 @@ impl Snapshot for Asc {
                     Function::Dcp(iomfb) => Some(iomfb.save()),
                     _ => None,
                 },
+                afk: self.afk.iter().map(Afk::save).collect(),
             },
         )
     }
 
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
         let state: State = super::load_json(&self.id, state)?;
+        // A section of the DCP from before card Z28 has no AFK: its
+        // endpoints start again at the AP's next INIT.
+        if !state.afk.is_empty() && state.afk.len() != self.afk.len() {
+            return Err(DeviceError::State(format!(
+                "{}: the section has {} AFK endpoints, the coprocessor {}",
+                self.id,
+                state.afk.len(),
+                self.afk.len()
+            )));
+        }
         self.cpu_ctrl = state.cpu_ctrl;
         self.mailbox.restore(state.mailbox);
         self.rtkit.restore(state.rtkit);
@@ -459,6 +503,10 @@ impl Snapshot for Asc {
                     self.id
                 )));
             }
+        }
+        let mut saved = state.afk.into_iter();
+        for afk in &mut self.afk {
+            afk.restore(saved.next().unwrap_or_default());
         }
         Ok(())
     }
