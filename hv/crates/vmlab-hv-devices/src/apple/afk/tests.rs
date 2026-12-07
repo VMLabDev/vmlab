@@ -1,5 +1,8 @@
 //! P3 of card Z28: AFK and the two EPIC services as a script, through the
-//! DCP's registers. The AP's side below holds the conversation as Linux's
+//! DCP's registers. Card Z29 adds the third, m1n1's `disp0-service`, held
+//! as m1n1 v1.9.9 holds it (`src/afk.c`: `afk_epic_start_ep`,
+//! `afk_epic_start_interface`, `afk_epic_command`; `src/dcp_iboot.c`;
+//! `src/display.c`: `display_configure`). The AP's side below holds the conversation as Linux's
 //! `apple-dcp` of the fork at `asahi-7.3.4-2` does (`afk.c`: `afk_start`,
 //! `afk_getbuf`, `afk_init_rxtx`, `afk_recv`, `afk_recv_handle_init`,
 //! `afk_send_epic`, `afk_send_command`, `afk_service_call`;
@@ -23,7 +26,7 @@ use crate::{BusDevice, Resettable, Snapshot};
 type Memory = Arc<Mutex<Vec<u8>>>;
 
 /// Where the AP's AFK buffer of each endpoint is, and its command buffers.
-const BUFFERS: [u64; 2] = [0x10_0000, 0x11_0000];
+const BUFFERS: [u64; 3] = [0x10_0000, 0x11_0000, 0x12_0000];
 const TXBUF: u64 = 0x20_0000;
 const RXBUF: u64 = 0x28_0000;
 
@@ -189,7 +192,11 @@ impl Ap {
     fn endpoint(ep: u8) -> Endpoint {
         Endpoint {
             ep,
-            buffer: BUFFERS[usize::from(ep == DPAV_ENDPOINT)],
+            buffer: BUFFERS[match ep {
+                DPAV_ENDPOINT => 1,
+                disp0::ENDPOINT => 2,
+                _ => 0,
+            }],
             tx: Ring::default(),
             rx: Ring::default(),
             started: false,
@@ -391,6 +398,17 @@ impl Ap {
     /// `afk_send_command`: the command with its two buffers, and the reply
     /// it waits for: the return code.
     fn command(&mut self, e: &mut Endpoint, subtype: u16, tx: &[u8], rxlen: u32) -> u32 {
+        self.command_reply(e, subtype, tx, rxlen).0
+    }
+
+    /// `afk_send_command` and the reply's return code and `rxlen`.
+    fn command_reply(
+        &mut self,
+        e: &mut Endpoint,
+        subtype: u16,
+        tx: &[u8],
+        rxlen: u32,
+    ) -> (u32, u32) {
         wr(&self.memory, TXBUF, tx);
         wr(&self.memory, RXBUF, &vec![0; rxlen as usize]);
         // `struct epic_cmd`, packed: 30 bytes.
@@ -414,7 +432,27 @@ impl Ap {
         assert_eq!(reply.tag, tag, "the reply carries the command's tag");
         assert_eq!(reply.channel, channel);
         assert!(reply.payload.len() >= COMMAND);
-        u32_at(&reply.payload, 0)
+        (u32_at(&reply.payload, 0), u32_at(&reply.payload, 20))
+    }
+
+    /// `dcp_ib_cmd` of m1n1: the request with its header in the transmit
+    /// buffer, a receive buffer of `RXBUF_LEN`, and `afk_epic_command`,
+    /// which copies as much of the receive buffer as the reply says. The
+    /// return code, and the answer after its header.
+    fn iboot(&mut self, e: &mut Endpoint, op: u32, input: &[u8]) -> (u32, Vec<u8>) {
+        let mut tx = op.to_le_bytes().to_vec();
+        tx.extend_from_slice(&((16 + input.len()) as u32).to_le_bytes());
+        tx.extend_from_slice(&[0; 8]);
+        tx.extend_from_slice(input);
+        let (retcode, rxlen) = self.command_reply(e, SUBTYPE_STD_SERVICE, &tx, 0x4000);
+        if retcode != 0 {
+            return (retcode, Vec::new());
+        }
+        assert!(rxlen <= 0x4000, "m1n1 asserts the reply fits");
+        let rx = rd(&self.memory, RXBUF, rxlen as usize);
+        assert_eq!(u32_at(&rx, 0), op, "the answer names the operation");
+        assert_eq!(u32_at(&rx, 4), rxlen, "and its length");
+        (retcode, rx[8..].to_vec())
     }
 
     /// `dcpavserv_copy_edid` through `afk_service_call`: the EDID, or the
@@ -758,4 +796,208 @@ fn a_snapshot_keeps_the_rings_and_a_section_without_afk_restores() {
     // A reset forgets the rings.
     ap.asc.reset().unwrap();
     assert!(!ap.asc.afk(Service::DpAv).unwrap().started());
+}
+
+/// A `dcp_layer_t` of m1n1's `display_swap`: one plane at `iova`.
+fn iboot_layer(iova: u64, stride: u32, width: u32, height: u32, fmt: u32) -> Vec<u8> {
+    let mut layer = vec![0u8; disp0::LAYER_SIZE];
+    layer[4..12].copy_from_slice(&iova.to_le_bytes());
+    layer[16..20].copy_from_slice(&stride.to_le_bytes());
+    // `addr_format`: planar.
+    layer[36..40].copy_from_slice(&1u32.to_le_bytes());
+    for (at, value) in [(136, 1), (140, width), (144, height), (148, fmt), (152, 2), (156, 1)] {
+        layer[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    layer
+}
+
+/// m1n1's pixel of 30 bits (`fb.c`), from 8 bits of each colour.
+fn w30r(r: u8, g: u8, b: u8) -> [u8; 4] {
+    ((u32::from(b) << 2) | (u32::from(g) << 12) | (u32::from(r) << 22)).to_le_bytes()
+}
+
+fn composed(ap: &Ap) -> (u32, u32, Vec<u8>) {
+    let scene = ap.asc.scanout().unwrap().lock().clone().expect("a scene");
+    let memory = ap.memory.clone();
+    let read: crate::apple::iomfb::DmaRead = Arc::new(move |iova: u64, bytes: &mut [u8]| {
+        let memory = memory.lock().unwrap();
+        let Some(slot) = memory.get(iova as usize..iova as usize + bytes.len()) else {
+            return false;
+        };
+        bytes.copy_from_slice(slot);
+        true
+    });
+    let mut warnings = Vec::new();
+    let pixels = crate::apple::iomfb::scanout::compose(&scene, &read, &mut |w| warnings.push(w));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    (scene.width, scene.height, pixels)
+}
+
+/// Card Z29 (I12): `display_configure` of m1n1 v1.9.9 for an external
+/// display. It starts endpoint `0x23` and matches `disp0-service` by its
+/// name, finds the display connected with IOMFB's modes and one colour
+/// mode, picks a mode as m1n1 does for the boot stage's framebuffer of 3
+/// MiB, sets it, and puts its framebuffer on the display in the 30-bit
+/// format, which the composed frame shows. A swap of the interface sets a
+/// second layer with its rectangles, and the shutdown of the endpoint
+/// keeps the picture.
+#[test]
+fn m1n1_finds_the_display_sets_its_mode_and_puts_its_framebuffer_on_it() {
+    let mut ap = Ap::new();
+    let mut iboot = ap.start(disp0::ENDPOINT);
+    assert_eq!(
+        iboot.services,
+        vec![(CHANNEL, disp0::NAME.to_owned(), None, None)],
+        "m1n1 matches the service by its announced name"
+    );
+    assert!(ap.asc.scanout().unwrap().lock().is_none());
+
+    // Power on, and the display's status.
+    assert_eq!(ap.iboot(&mut iboot, disp0::SET_POWER, &[1]), (0, vec![]));
+    let (code, hpd) = ap.iboot(&mut iboot, disp0::GET_HPD, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(hpd[0], 1, "connected");
+    assert_eq!(u32_at(&hpd, 4) as usize, MODES.len(), "timing_cnt");
+    assert_eq!(u32_at(&hpd, 8), 1, "color_cnt");
+
+    // The timing modes: IOMFB's, valid, at 60 Hz in 16.16.
+    let (code, timings) = ap.iboot(&mut iboot, disp0::GET_TIMING_MODES, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(u32_at(&timings, 0) as usize, MODES.len());
+    let modes: Vec<[u32; 4]> = timings[4..]
+        .chunks(disp0::MODE_SIZE)
+        .map(|m| std::array::from_fn(|n| u32_at(m, n * 4)))
+        .collect();
+    assert_eq!(
+        modes,
+        MODES
+            .iter()
+            .map(|m| [1, m.horizontal.active, m.vertical.active, 60 << 16])
+            .collect::<Vec<_>>()
+    );
+    let (code, colors) = ap.iboot(&mut iboot, disp0::GET_COLOR_MODES, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(u32_at(&colors, 0), 1);
+    let color: [u32; 5] = std::array::from_fn(|n| u32_at(&colors, 4 + n * 4));
+    assert_eq!(color, disp0::COLOR_MODE);
+
+    // m1n1's choice without a wanted mode: the largest whose 4 bytes a
+    // pixel fit the framebuffer, which is the preferred 1024x768 for the
+    // boot stage's 3 MiB; its size with the colour mode's bytes a pixel
+    // and 24 pages fits too, so m1n1 swaps in place.
+    let fb_size = 1024 * 768 * 4;
+    let best = modes
+        .iter()
+        .filter(|m| m[1] * m[2] * 4 <= fb_size)
+        .max_by_key(|m| m[1])
+        .unwrap();
+    assert_eq!(best[1..3], [1024, 768]);
+    let size = (best[1] * best[2] * color[4].div_ceil(8) + 24 * 0x4000).div_ceil(0x4000) * 0x4000;
+    assert!(size <= fb_size, "{size:#x}");
+
+    // A mode that is not ours is refused and keeps the mode.
+    let mut unknown = vec![0u8; 2 * disp0::MODE_SIZE];
+    for (n, value) in [1u32, 800, 600, 60 << 16].into_iter().enumerate() {
+        unknown[n * 4..n * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    assert_eq!(
+        ap.iboot(&mut iboot, disp0::SET_MODE, &unknown).0,
+        disp0::UNSUPPORTED
+    );
+    assert_eq!(ap.asc.iomfb().unwrap().mode().horizontal.active, 1024);
+    // `dcp_ib_set_mode` with the timing mode and the colour mode as m1n1
+    // read them: 1280x720 first, then 1024x768.
+    for want in [&modes[1], best] {
+        let mut set = timings[4 + disp0::MODE_SIZE * modes.iter().position(|m| m == want).unwrap()..]
+            [..disp0::MODE_SIZE]
+            .to_vec();
+        set.extend_from_slice(&colors[4..4 + disp0::MODE_SIZE]);
+        assert_eq!(ap.iboot(&mut iboot, disp0::SET_MODE, &set), (0, vec![]));
+        let mode = ap.asc.iomfb().unwrap().mode();
+        assert_eq!(
+            [mode.horizontal.active, mode.vertical.active],
+            [want[1], want[2]]
+        );
+    }
+
+    // `display_swap`: the framebuffer in `w30r`. A surface of 16 by 8
+    // stands for it, red above green.
+    let fb = 0x2c_0000u64;
+    for y in 0..8u64 {
+        let pixel = if y < 4 { w30r(0xff, 0, 0) } else { w30r(0, 0xff, 0) };
+        wr(&ap.memory, fb + y * 64, &pixel.repeat(16));
+    }
+    let layer = iboot_layer(fb, 64, 16, 8, disp0::FMT_W30R);
+    assert_eq!(ap.iboot(&mut iboot, disp0::SET_SURFACE, &layer), (0, vec![]));
+    let (width, height, pixels) = composed(&ap);
+    assert_eq!((width, height), (1024, 768));
+    let at = |x: usize, y: usize| &pixels[(y * 1024 + x) * 4..(y * 1024 + x) * 4 + 3];
+    assert_eq!(at(0, 0), [0, 0, 0xff], "red, as XRGB8888 bytes");
+    assert_eq!(at(15, 7), [0, 0xff, 0], "green");
+    assert_eq!(at(16, 0), [0, 0, 0], "black around it");
+
+    // A swap of the interface: a second layer of `BGRA` with its
+    // rectangles, in the layout of 13.3 and later.
+    let (code, begun) = ap.iboot(&mut iboot, disp0::SWAP_BEGIN, &[]);
+    assert_eq!(code, 0);
+    let id = u32_at(&begun, 12);
+    assert!(id >= 1, "a swap ID");
+    let blue = 0x2d_0000u64;
+    wr(&ap.memory, blue, &[0xff, 0, 0, 0xff].repeat(8 * 4));
+    let mut cmd = vec![0u8; disp0::SET_LAYER_V13_3];
+    cmd[4..8].copy_from_slice(&1u32.to_le_bytes());
+    cmd[8..8 + disp0::LAYER_SIZE].copy_from_slice(&iboot_layer(blue, 32, 8, 4, disp0::FMT_BGRA));
+    let rects = 8 + disp0::LAYER_SIZE + 8;
+    for (n, value) in [8u32, 4, 0, 0, 8, 4, 100, 50].into_iter().enumerate() {
+        cmd[rects + n * 4..rects + n * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    assert_eq!(ap.iboot(&mut iboot, disp0::SWAP_SET_LAYER, &cmd).0, 0);
+    assert_eq!(composed(&ap).2, pixels, "nothing shows before SWAP_END");
+    assert_eq!(ap.iboot(&mut iboot, disp0::SWAP_END, &[0; 12]).0, 0);
+    let (_, _, swapped) = composed(&ap);
+    let at = |x: usize, y: usize| &swapped[(y * 1024 + x) * 4..(y * 1024 + x) * 4 + 3];
+    assert_eq!(at(100, 50), [0xff, 0, 0], "blue at its destination");
+    assert_eq!(at(107, 53), [0xff, 0, 0]);
+    assert_eq!(at(108, 53), [0, 0, 0]);
+    assert_eq!(at(0, 0), [0, 0, 0xff], "the framebuffer stays");
+    let (code, again) = ap.iboot(&mut iboot, disp0::SWAP_BEGIN, &[]);
+    assert_eq!((code, u32_at(&again, 12)), (0, id + 1));
+    assert_eq!(ap.iboot(&mut iboot, disp0::SWAP_END, &[0; 12]).0, 0);
+
+    // An operation the service does not serve.
+    assert_eq!(ap.iboot(&mut iboot, 7, &[]).0, disp0::UNSUPPORTED);
+
+    // `dcp_ib_shutdown`: the endpoint stops, and the picture stays until
+    // Linux's first swap (I13).
+    send(&mut ap.asc, disp0::ENDPOINT, SHUTDOWN << 48);
+    ap.work(&mut iboot);
+    assert!(!iboot.started);
+    assert!(!ap.asc.afk(Service::Disp0).unwrap().started());
+    assert_eq!(composed(&ap).2, swapped);
+}
+
+/// Card Z29: a section of the DCP from card Z28, with two AFK endpoints,
+/// restores with `disp0-service` at its reset state, and a section with
+/// m1n1's swap in progress keeps it.
+#[test]
+fn a_section_of_two_afk_endpoints_restores_and_a_swap_in_progress_is_kept() {
+    let mut ap = Ap::new();
+    let mut iboot = ap.start(disp0::ENDPOINT);
+    let mut dpav = ap.start(DPAV_ENDPOINT);
+    assert_eq!(ap.iboot(&mut iboot, disp0::SWAP_BEGIN, &[]).0, 0);
+    let section = ap.asc.save_state().unwrap();
+    let mut asc = dcp(&ap.memory);
+    asc.restore_state(&section).unwrap();
+    ap.asc = asc;
+    assert_eq!(ap.iboot(&mut iboot, disp0::SWAP_END, &[0; 12]).0, 0);
+    assert!(ap.asc.scanout().unwrap().lock().is_some());
+
+    let mut old: serde_json::Value = serde_json::from_slice(&section).unwrap();
+    old["afk"].as_array_mut().unwrap().truncate(2);
+    let mut asc = dcp(&ap.memory);
+    asc.restore_state(&serde_json::to_vec(&old).unwrap())
+        .unwrap();
+    assert!(!asc.afk(Service::Disp0).unwrap().started());
+    ap.asc = asc;
+    assert_eq!(ap.copy_edid(&mut dpav), Ok(edid::edid()));
 }

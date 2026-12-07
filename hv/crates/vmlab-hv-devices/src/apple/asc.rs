@@ -24,14 +24,17 @@
 //! Card Z24 builds the third: the DCP, the display coprocessor (I4, I9),
 //! at `dcp@231c00000` of the fork's `t8103.dtsi` with its mailbox at
 //! +0x8000. Its RTKit announces the service endpoints and the application
-//! endpoints [`DCP_ENDPOINTS`], which Linux's `apple-dcp` starts: `0x20`
-//! (system), `0x28` (DP-AV service) and `0x37` (IOMFB). Card Z25 gives it
-//! IOMFB on `0x37` (`iomfb.rs`), card Z26 its mode set, swaps and frame,
-//! the swaps completed at the vertical blanks of [`Asc::tick`], and card Z28
-//! AFK on `0x20` and `0x28` (`afk.rs`): the system service and the DP-AV
-//! service with the EDID of the display of ours. Its CPU is stopped until the driver sets `RUN`, as the test
-//! coprocessor's: no software before Linux speaks to it on the J274
-//! without `/arm-io/disp0` in the ADT (I12).
+//! endpoints [`DCP_ENDPOINTS`]: `0x20` (system), `0x28` (DP-AV service)
+//! and `0x37` (IOMFB), which Linux's `apple-dcp` starts, and `0x23`, which
+//! m1n1 starts. Card Z25 gives it IOMFB on `0x37` (`iomfb.rs`), card Z26
+//! its mode set, swaps and frame, the swaps completed at the vertical
+//! blanks of [`Asc::tick`], card Z28 AFK on `0x20` and `0x28` (`afk.rs`):
+//! the system service and the DP-AV service with the EDID of the display
+//! of ours, and card Z29 `disp0-service` on `0x23` (`afk/disp0.rs`, I12),
+//! with which m1n1 sets the mode and puts its framebuffer on the display
+//! before Linux. Its CPU is stopped until m1n1 or the driver sets `RUN`,
+//! as the test coprocessor's; m1n1 puts the DCP to sleep and stops it
+//! again before it starts Linux.
 //!
 //! The coprocessor reads A2I as soon as the AP writes it, and puts its
 //! answers into I2A as room allows: so a message of the AP is answered in
@@ -66,7 +69,7 @@ pub const TEST_ENDPOINT: u8 = 0x20;
 
 /// The application endpoints of the DCP that Linux starts on the J274
 /// (card Z24, I4): the system endpoint, the DP-AV service and IOMFB.
-pub const DCP_ENDPOINTS: [u8; 3] = [0x20, 0x28, 0x37];
+pub const DCP_ENDPOINTS: [u8; 4] = [0x20, 0x23, 0x28, 0x37];
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct State {
@@ -83,7 +86,7 @@ struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     iomfb: Option<IomfbState>,
     /// AFK's endpoints, on the DCP (card Z28). A section from before has
-    /// none.
+    /// none, and one from before card Z29 has two.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     afk: Vec<AfkState>,
 }
@@ -173,12 +176,17 @@ impl Asc {
     /// The DCP (card Z24), writing guest memory through `dma` (its DART),
     /// reading guest memory through `read`, with the key `id` for its
     /// snapshot section. Its CPU is stopped. It serves IOMFB on its
-    /// endpoint `0x37` (card Z25) and AFK on the other two of
-    /// [`DCP_ENDPOINTS`] (card Z28).
+    /// endpoint `0x37` (card Z25) and AFK on the other three of
+    /// [`DCP_ENDPOINTS`] (cards Z28 and Z29).
     pub fn dcp(id: impl Into<String>, dma: Dma, read: DmaRead) -> Self {
         let id = id.into();
         let iomfb = Iomfb::new(format!("{id}: IOMFB"), read.clone(), dma.clone());
-        let afk = [(Service::System, "system"), (Service::DpAv, "DP-AV")]
+        // Disp0 last: a section of two endpoints restores the first two.
+        let afk = [
+            (Service::System, "system"),
+            (Service::DpAv, "DP-AV"),
+            (Service::Disp0, "disp0"),
+        ]
             .into_iter()
             .map(|(service, name)| {
                 Afk::new(
@@ -306,7 +314,11 @@ impl Asc {
             );
             if let Some((ep, msg)) = self.rtkit.receive(message.msg1 as u8, message.msg0) {
                 if let Some(afk) = self.afk.iter_mut().find(|afk| afk.endpoint() == ep) {
-                    afk.receive(&mut self.rtkit, msg);
+                    let iomfb = match &mut self.function {
+                        Function::Dcp(iomfb) => Some(&mut **iomfb),
+                        _ => None,
+                    };
+                    afk.receive(&mut self.rtkit, msg, iomfb);
                     continue;
                 }
                 match &mut self.function {
@@ -477,7 +489,9 @@ impl Snapshot for Asc {
         let state: State = super::load_json(&self.id, state)?;
         // A section of the DCP from before card Z28 has no AFK: its
         // endpoints start again at the AP's next INIT.
-        if !state.afk.is_empty() && state.afk.len() != self.afk.len() {
+        // A section from before card Z29 has two endpoints: the third
+        // starts at its reset state.
+        if state.afk.len() > self.afk.len() {
             return Err(DeviceError::State(format!(
                 "{}: the section has {} AFK endpoints, the coprocessor {}",
                 self.id,

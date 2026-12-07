@@ -3,7 +3,10 @@
 //! a buffer of the AP's, the queue entries, the EPIC headers, and two
 //! services on them: the system service on `0x20`, and on `0x28` the DP-AV
 //! service, which hands the AP the EDID of the display of ours
-//! (`edid.rs`).
+//! (`edid.rs`). Card Z29 adds a third on `0x23`: `disp0-service`, the
+//! display interface that m1n1 speaks before Linux (`disp0.rs`, I12),
+//! held by m1n1's side of AFK (W2, `src/afk.c`), which is the driver's in
+//! every part the model reads.
 //!
 //! Sources: W5 at `asahi-7.3.4-2`, `drivers/gpu/drm/apple/afk.c` and
 //! `afk.h` (the message types in bits 63 to 48, `GETBUF` and the fields of
@@ -35,9 +38,10 @@
 //! code. `SHUTDOWN` is answered with `SHUTDOWN_ACK`, and the DCP forgets
 //! the buffer. The DCP reads and writes all of it through `dcp_dart`.
 
+pub mod disp0;
 pub mod edid;
 
-use crate::apple::iomfb::DmaRead;
+use crate::apple::iomfb::{DmaRead, Iomfb};
 use crate::apple::iomfb::dict::{self, Value};
 use crate::apple::rtkit::{Dma, Rtkit};
 
@@ -167,6 +171,8 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
 pub enum Service {
     System,
     DpAv,
+    /// m1n1's display interface on `0x23` (card Z29, `disp0.rs`).
+    Disp0,
 }
 
 impl Service {
@@ -174,15 +180,19 @@ impl Service {
         match self {
             Service::System => SYSTEM_ENDPOINT,
             Service::DpAv => DPAV_ENDPOINT,
+            Service::Disp0 => disp0::ENDPOINT,
         }
     }
 
     /// The payload of its announce: a name of 32 bytes, and for the DP-AV
-    /// service the properties the driver matches it by.
+    /// service the properties the driver matches it by. m1n1 matches
+    /// `disp0-service` by the name when no properties come (mark D: no
+    /// properties).
     pub fn announce(self) -> Vec<u8> {
         let name = match self {
             Service::System => SYSTEM_NAME,
             Service::DpAv => DPAV_NAME,
+            Service::Disp0 => disp0::NAME,
         };
         let mut payload = name.as_bytes().to_vec();
         payload.resize(32, 0);
@@ -292,8 +302,9 @@ impl Afk {
         rtkit.send_app(self.endpoint(), message(kind, rest));
     }
 
-    /// A message of the AP on the endpoint.
-    pub fn receive(&mut self, rtkit: &mut Rtkit, msg: u64) {
+    /// A message of the AP on the endpoint. `iomfb` is the display that
+    /// m1n1's interface sets (card Z29).
+    pub fn receive(&mut self, rtkit: &mut Rtkit, msg: u64, iomfb: Option<&mut Iomfb>) {
         match kind(msg) {
             INIT => {
                 log::debug!("{}: INIT", self.name);
@@ -325,7 +336,7 @@ impl Afk {
             SEND if !self.state.started => {
                 log::warn!("{}: SEND before START", self.name);
             }
-            SEND => self.drain(rtkit),
+            SEND => self.drain(rtkit, iomfb),
             SHUTDOWN => {
                 log::info!("{}: shut down", self.name);
                 self.state = AfkState::default();
@@ -355,7 +366,7 @@ impl Afk {
     }
 
     /// Every entry the AP wrote into its ring since the last `SEND`.
-    fn drain(&mut self, rtkit: &mut Rtkit) {
+    fn drain(&mut self, rtkit: &mut Rtkit, mut iomfb: Option<&mut Iomfb>) {
         // An entry takes a block at least: the ring holds no more.
         for _ in 0..RING_DATA / BLOCK as u32 {
             let Some(wptr) = self.pointer(TX_RING, RING_WPTR) else {
@@ -371,7 +382,7 @@ impl Afk {
                 return;
             };
             self.write_at(TX_RING + RING_RPTR, &self.state.rptr.to_le_bytes());
-            self.entry(rtkit, channel, kind, &data);
+            self.entry(rtkit, channel, kind, &data, iomfb.as_deref_mut());
         }
     }
 
@@ -412,7 +423,14 @@ impl Afk {
     }
 
     /// One entry of the AP.
-    fn entry(&mut self, rtkit: &mut Rtkit, channel: u32, kind: u32, data: &[u8]) {
+    fn entry(
+        &mut self,
+        rtkit: &mut Rtkit,
+        channel: u32,
+        kind: u32,
+        data: &[u8],
+        iomfb: Option<&mut Iomfb>,
+    ) {
         if data.len() < HEADERS {
             log::warn!("{}: an entry of {} bytes is refused", self.name, data.len());
             return;
@@ -431,13 +449,21 @@ impl Afk {
         match (kind, category) {
             (TYPE_COMMAND, CAT_COMMAND) if payload.len() >= COMMAND => {
                 let mut reply = payload[..COMMAND].to_vec();
-                let retcode = self.command(
-                    subtype,
-                    u64_at(payload, 4),
-                    u32_at(payload, 20),
-                    u64_at(payload, 12),
-                    u32_at(payload, 24),
-                );
+                let (rxbuf, rxlen) = (u64_at(payload, 4), u32_at(payload, 20));
+                let (txbuf, txlen) = (u64_at(payload, 12), u32_at(payload, 24));
+                let retcode = if self.service == Service::Disp0 {
+                    match self.disp0(subtype, rxbuf, rxlen, txbuf, txlen, iomfb) {
+                        Ok(used) => {
+                            // m1n1 copies as much of its receive buffer as
+                            // the reply says.
+                            reply[20..24].copy_from_slice(&used.to_le_bytes());
+                            0
+                        }
+                        Err(code) => code,
+                    }
+                } else {
+                    self.command(subtype, rxbuf, rxlen, txbuf, txlen)
+                };
                 reply[..4].copy_from_slice(&retcode.to_le_bytes());
                 self.post(rtkit, TYPE_REPLY, CAT_REPLY, subtype, tag, &reply);
             }
@@ -458,6 +484,7 @@ impl Afk {
                 log::debug!("{}: command {subtype:#x}, taken", self.name);
                 0
             }
+            Service::Disp0 => UNSUPPORTED,
             Service::DpAv if subtype != SUBTYPE_STD_SERVICE => {
                 log::warn!("{}: command {subtype:#x} is not served", self.name);
                 UNSUPPORTED
@@ -496,6 +523,49 @@ impl Afk {
                 }
             }
         }
+    }
+
+    /// A command of m1n1's display interface: the length of the answer
+    /// written into `rxbuf`, or the return code.
+    fn disp0(
+        &self,
+        subtype: u16,
+        rxbuf: u64,
+        rxlen: u32,
+        txbuf: u64,
+        txlen: u32,
+        iomfb: Option<&mut Iomfb>,
+    ) -> Result<u32, u32> {
+        let Some(iomfb) = iomfb else {
+            log::warn!("{}: no display", self.name);
+            return Err(UNSUPPORTED);
+        };
+        if subtype != SUBTYPE_STD_SERVICE || txlen > MAX_TRANSFER || rxlen > MAX_TRANSFER {
+            log::warn!(
+                "{}: command {subtype:#x} of {txlen:#x} bytes into {rxlen:#x} is refused",
+                self.name
+            );
+            return Err(UNSUPPORTED);
+        }
+        let mut request = vec![0; txlen as usize];
+        if !(self.read)(txbuf, &mut request) {
+            log::warn!("{}: the request at {txbuf:#x} reads nothing", self.name);
+            return Err(UNSUPPORTED);
+        }
+        let answer = disp0::serve(iomfb, &request, &self.name)?;
+        if answer.len() > rxlen as usize {
+            log::warn!(
+                "{}: an answer of {:#x} bytes does not fit {rxlen:#x}",
+                self.name,
+                answer.len()
+            );
+            return Err(UNSUPPORTED);
+        }
+        if !(self.write)(rxbuf, &answer) {
+            log::warn!("{}: the answer at {rxbuf:#x} is not written", self.name);
+            return Err(UNSUPPORTED);
+        }
+        Ok(answer.len() as u32)
     }
 
     /// A service call of the DP-AV service: the header of the call with

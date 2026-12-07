@@ -4063,6 +4063,137 @@ fn the_dcp_serves_afk_and_the_edid_of_ours_reads_back_from_sysfs() {
     machine.quit();
 }
 
+/// The proof of row Z29 (I12): m1n1 v1.9.9 finds `/arm-io/disp0` with
+/// `external` in the ADT, boots the DCP's RTKit, starts `disp0-service`
+/// on endpoint `0x23`, finds the display with IOMFB's modes, sets the mode
+/// it picks and puts its framebuffer on the display in the 30-bit format,
+/// all of which it logs, and puts the DCP to sleep. The fork's Linux of
+/// stage z24 then boots the DCP again ("DCP booted") with its modes, and
+/// the display shows m1n1's framebuffer through the DCP (`just
+/// asahi-z29`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and the fork kernel of Z24 built from their pinned sources (just asahi-z29)"
+)]
+fn m1n1_sets_the_mode_through_the_dcp_and_linux_boots_the_dcp_after_it() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z24_LINUX") else {
+        eprintln!(
+            "skipping m1n1's display interface of apple Z29: set VMLAB_HV_TEST_APPLE_Z24_LINUX (just asahi-z29)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z29-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0},
+                    "rom": null},
+    });
+    let started = Instant::now();
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple Z29: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let m1n1 = log.split("Booting Linux").next().unwrap_or_default();
+    let display: Vec<&str> = m1n1
+        .lines()
+        .filter(|l| l.contains("display:") || l.contains("dcp") || l.contains("fb init"))
+        .collect();
+    eprintln!("== m1n1 ==\n{}", display.join("\n"));
+    for line in [
+        "display: Display is external",
+        "display: External display found, reconfiguring",
+        "display: connected:1 timing_cnt:3 color_cnt:1",
+        "display: timing mode: valid=1 1024x768 60.00 Hz",
+        "display: color mode: valid=1 colorimetry=1 eotf=1 encoding=1 bpp=24",
+        "display: swapped! (swap_id=0)",
+        "display: Modeset took",
+        "display: Sleeping DCP (external)",
+        "fb init: 1024x768 (30)",
+    ] {
+        assert!(
+            m1n1.contains(line),
+            "m1n1's log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    for line in [
+        "display: failed",
+        "dcp: failed",
+        "dcp-iboot: failed",
+        "EPIC:",
+        "unable to match service",
+        "too small for new mode",
+    ] {
+        assert!(!m1n1.contains(line), "m1n1's log has {line:?}\n{m1n1}");
+    }
+    // Linux boots the DCP after m1n1 put it to sleep, with the modes of
+    // ours and the services of Z28.
+    for line in [
+        "AFK[ep:28]: new service vmlab-hv,dcpav on channel 0",
+        "DCP booted",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let drm = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for c in /sys/class/drm/card*-HDMI-A-1; do echo detect > $c/status; echo \"${c##*/} $(cat $c/status)\"; done",
+    );
+    assert!(
+        drm.lines()
+            .map(str::trim)
+            .any(|l| l.contains("-HDMI-A-1 ") && l.ends_with(" connected")),
+        "{drm}"
+    );
+    // The display shows m1n1's framebuffer, its logo and its console,
+    // through the DCP: the surface that m1n1 set, in the 30-bit format.
+    let (width, height, pixels, placeholder) = screenshot(&dir.path().join("display.sock"));
+    assert!(!placeholder);
+    assert_eq!((width, height), (1024, 768));
+    let lit = pixels
+        .chunks(4)
+        .filter(|p| p[..3].iter().any(|c| *c > 0x20))
+        .count();
+    assert!(lit > 1000, "the frame is dark: {lit} pixels lit");
+    let disp0: Vec<String> = std::fs::read_to_string(&machine.hv_log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| {
+            (line.contains("disp0") || line.contains("AFK") || line.contains("dcp"))
+                && (line.contains("WARN") || line.contains("ERROR"))
+        })
+        .map(String::from)
+        .collect();
+    assert!(disp0.is_empty(), "vmlab-hv complains of the DCP: {disp0:#?}");
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
 /// The proof of row Z23: the kernel of stage G3, the Asahi fork of Linux
 /// (W5 at `asahi-7.3.4-2`) with the driver of the display coprocessor,
 /// 16K pages and the fork's J274 tree with the DCP's node, its mailbox

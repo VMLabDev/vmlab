@@ -232,8 +232,8 @@ fn a_reset_stops_the_cpu_and_empties_the_mailbox_and_a_snapshot_restores_both() 
 }
 
 /// Card Z24 (I4): the DCP announces the service endpoints and 0x20, 0x28
-/// and 0x37 in the second group of its map, boots as Linux's RTKit drives
-/// it, writes "the DCP is on" into its system log through its DMA, and
+/// and 0x37 (and 0x23 since card Z29) in the second group of its map,
+/// boots as Linux's RTKit drives it, writes "the DCP is on" into its system log through its DMA, and
 /// answers nothing on its application endpoints once they are started. A
 /// reset stops its CPU.
 #[test]
@@ -265,7 +265,8 @@ fn the_dcp_announces_its_endpoints_boots_and_answers_nothing_on_them() {
         vec![(EP_MGMT, with_kind(MGMT_EPMAP, services))]
     );
     send(&mut asc, EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
-    let apps = (1 << (0x20 - 32)) | (1 << (0x28 - 32)) | (1 << (0x37 - 32));
+    let apps =
+        (1 << (0x20 - 32)) | (1 << (0x23 - 32)) | (1 << (0x28 - 32)) | (1 << (0x37 - 32));
     assert_eq!(
         poll(&mut asc),
         vec![(
@@ -320,7 +321,7 @@ fn the_dcp_announces_its_endpoints_boots_and_answers_nothing_on_them() {
         );
         assert!(asc.rtkit().is_started(ep));
         // 0x37 is IOMFB (card Z25), which drops a message of no type it
-        // knows; the other two answer nothing yet.
+        // knows; the AFK endpoints drop one too.
         send(&mut asc, ep, 0x0123_4567_89ab_cdef);
         assert_eq!(poll(&mut asc), vec![], "endpoint {ep:#x} answers nothing");
     }
