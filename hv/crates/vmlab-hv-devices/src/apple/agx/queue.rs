@@ -27,11 +27,42 @@
 //!
 //! Every address a guest gives goes through the UAT walkers with bounds,
 //! and every count has a limit (GR8). A command or an operation that the
-//! driver does not emit is refused by name (GD8): the job is taken with no
-//! effect and one line says why. The error conversation (`ChannelError`,
-//! `Fault`, `Timeout`) is GZ4's.
+//! driver does not emit is refused by name (GD8): one line says why, and
+//! a run command whose stamps the model can read ends in the error
+//! conversation of card GZ4 below; any other is taken with no effect.
+//!
+//! The error conversation (card GZ4, GP-a step 7). Sources, read for facts
+//! under D3: `fw/channels.rs` (`EventMsg`, `ChannelErrorType`,
+//! `DeviceControlMsg::RecoverChannel` and `DestroyContext`), `channel.rs`
+//! (how the driver dispatches the events), `gpu.rs` (`handle_fault`,
+//! `handle_timeout`, `handle_channel_error`, `mark_pending_events`,
+//! `recover`), `regs.rs` (`get_fault_info`), `workqueue.rs` (a failed
+//! command completes only when its stamp is reached) and
+//! `fw/initdata.rs` (`FwStatusFlags`, `PendingStamp`):
+//!
+//! - A job whose address does not map in its context **faults**: the
+//!   fault information register of `sgx` says where ([`fault_info`]), the
+//!   job's stamp goes into the globals' pending stamps, the firmware halts
+//!   (`halt_count` and `halted` of `FwStatus`) and sends `Fault`. A job
+//!   that runs past [`JOB_TIMEOUT_NS`] of host time halts the same way
+//!   with `Timeout` and no fault information. The driver marks the
+//!   pending stamps failed and asks the firmware to resume by `resume`,
+//!   with no doorbell, so the firmware looks at it each time it is polled
+//!   ([`Engine::resume`]). Then the faulted job retires: its stamps get
+//!   their values and its slot fires, which completes it with the error
+//!   the driver gave it. Its queue moves on, and so do the others.
+//! - A job that the model **refuses** gives `ChannelError` (`Aborted`)
+//!   with its slot and value. Its queue waits until the driver's
+//!   `RecoverChannel` names it ([`Engine::recover_channel`]): then the job
+//!   retires with the value the driver gives, and the queue moves on.
+//! - `DestroyContext` drops the translations, and the queues of the
+//!   context it names ([`Engine::destroy_context`]).
+//! - A job's stamps and timestamps are written when its whole
+//!   microsequence succeeded, and not before (reviewer note N3 of #1711).
 
-use super::initdata::Ring;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::initdata::{Ring, fw_status, globals};
 use super::uat::{Fault, Handoff, KernelVm, UserVm, handoff};
 
 /// The stamp slots of the event manager (`event.rs`).
@@ -68,6 +99,8 @@ pub mod queue_info {
     pub const CPU_WPTR: u64 = 0x40;
     pub const RB_SIZE: u64 = 0x50;
     pub const RING_STATE_SIZE: u64 = 0x70;
+    /// The queue's `GpuContextData`, which `DestroyContext` names.
+    pub const GPU_CONTEXT: u64 = 0xa4;
 }
 
 /// The command types (`CommandType`), the 32-bit tag at the start of each
@@ -217,9 +250,91 @@ pub mod fwctl {
 
 /// The event channel's messages: the tag, then the body.
 pub mod event_msg {
+    pub const FAULT: u32 = 0;
     pub const FLAG: u32 = 1;
+    pub const TIMEOUT: u32 = 4;
+    pub const CHANNEL_ERROR: u32 = 8;
+    /// `Flag`: four words of fired slots.
     pub const FIRING: u64 = 0x04;
+    /// `Timeout`: the count, a word the driver only prints, the slot.
+    pub const TIMEOUT_COUNTER: u64 = 0x04;
+    pub const TIMEOUT_SLOT: u64 = 0x0c;
+    /// `ChannelError`: the type, the pipe, the slot and the value.
+    pub const ERROR_TYPE: u64 = 0x04;
+    pub const ERROR_PIPE: u64 = 0x08;
+    pub const ERROR_SLOT: u64 = 0x0c;
+    pub const ERROR_VALUE: u64 = 0x10;
+    /// `ChannelErrorType::Aborted`: what a refused job gives.
+    pub const ABORTED: u32 = 2;
 }
+
+/// How long a job may run on the host before the firmware gives
+/// `Timeout`: ours (*est.*), longer than any job of GS1's proof.
+pub const JOB_TIMEOUT_NS: u64 = 2_000_000_000;
+
+/// The fault information register of `sgx` (`regs.rs`'s decoding): bit 0
+/// says a fault is held, the reason in bits 3:1 (0: not mapped), a read
+/// in bit 4, the level in bits 8:7, the unit in bits 16:9, the context in
+/// bits 22:17 and the address in units of 64 bytes from bit 30.
+pub fn fault_info(va: u64, write: bool, level: u8, unit: u8, vm_slot: u32) -> u64 {
+    1 | u64::from(!write) << 4
+        | u64::from(level & 3) << 7
+        | u64::from(unit) << 9
+        | u64::from(vm_slot & 0x3f) << 17
+        | (va >> 6) << 30
+}
+
+/// The unit a fault of each pipe names, values of ours inside the
+/// driver's table: the VDM's control stream reader, the ZLS, and the
+/// CDM's.
+pub const FAULT_UNITS: [u8; 3] = [0xa7, 0x0e, 0xa2];
+
+/// What a job owes the driver when it ends, read before it runs: its
+/// stamp, value and slot (`JobMeta`), and the firmware stamp of its
+/// finalize operation with its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Retire {
+    pub stamp: u64,
+    pub value: u32,
+    pub slot: u32,
+    #[serde(default)]
+    pub fw_stamp: Option<(u64, u32)>,
+}
+
+/// Why the firmware halted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum HaltCause {
+    Fault,
+    Timeout,
+}
+
+/// The firmware halted on a job, and waits for the driver's `resume`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Halt {
+    pub cause: HaltCause,
+    pub retire: Retire,
+    /// The entry of the globals' pending stamps the firmware filled.
+    pub pending: Option<u32>,
+}
+
+/// A queue whose job gave `ChannelError`: it waits for `RecoverChannel`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Errored {
+    pub queue: u64,
+    pub pipe: u32,
+    pub retire: Retire,
+}
+
+/// An event that waits for room in the event channel, after the `Flag`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Event {
+    Fault,
+    Timeout { counter: u32, slot: u32 },
+    ChannelError { pipe: u32, slot: u32, value: u32 },
+}
+
+/// The events that wait at most: one halt and one error for each queue.
+pub const MAX_EVENTS: usize = MAX_QUEUES + 1;
 
 /// A work queue the driver kicked: its `QueueInfo` and the stamp slot of
 /// its event.
@@ -244,6 +359,29 @@ pub struct QueueState {
     /// How many jobs of each pipe completed, for the log.
     #[serde(default)]
     pub jobs: [u64; 3],
+    /// The halt the firmware waits in (card GZ4).
+    #[serde(default)]
+    pub halt: Option<Halt>,
+    /// The queues that wait for `RecoverChannel`.
+    #[serde(default)]
+    pub errored: Vec<Errored>,
+    /// The events that wait for room in the event channel.
+    #[serde(default)]
+    pub events: Vec<Event>,
+    /// The `Timeout` events sent, which the next one counts.
+    #[serde(default)]
+    pub timeouts: u32,
+}
+
+impl QueueState {
+    /// Nothing waits: no queue, no slot, no halt, no event.
+    pub fn idle(&self) -> bool {
+        self.queues.is_empty()
+            && self.fired == [0; 4]
+            && self.halt.is_none()
+            && self.errored.is_empty()
+            && self.events.is_empty()
+    }
 }
 
 /// A job as the renderer sees it.
@@ -263,15 +401,38 @@ pub struct Job {
     pub attachments: Vec<(u64, u32)>,
 }
 
+/// Why a renderer did not run a job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenderError {
+    /// An address of the job does not map in its context: a GPU fault.
+    Fault { va: u64, write: bool, fault: Fault },
+    /// The renderer refuses the job (GD8), and says why.
+    Refused(String),
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RenderError::Fault { va, write, fault } => write!(
+                f,
+                "a {} of {va:#x}: {fault}",
+                if *write { "write" } else { "read" }
+            ),
+            RenderError::Refused(why) => f.write_str(why),
+        }
+    }
+}
+
 /// The renderer behind the start operations. A job is done when the call
 /// returns: the model runs one job at a time, in the order of the queues.
 pub trait Renderer: Send {
-    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), String>;
+    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError>;
 }
 
 /// The renderer of GZ3: it draws nothing. It checks that every address of
 /// the job maps in the job's context, as a renderer that reads them would
-/// need, and keeps the jobs it saw for a test.
+/// need, and keeps the jobs it saw for a test. An address that does not
+/// map is a fault (card GZ4).
 #[derive(Default)]
 pub struct NullRenderer {
     pub jobs: Vec<Job>,
@@ -281,25 +442,45 @@ pub struct NullRenderer {
 const KEPT_JOBS: usize = 64;
 
 impl Renderer for NullRenderer {
-    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), String> {
+    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
         let mut checked = Vec::with_capacity(job.attachments.len() + 1);
         if job.stream != 0 {
-            checked.push(("the control stream", job.stream));
+            checked.push(job.stream);
         }
         for (address, _) in &job.attachments {
-            checked.push(("an attachment", *address));
+            checked.push(*address);
         }
         if self.jobs.len() == KEPT_JOBS {
             self.jobs.remove(0);
         }
         self.jobs.push(job.clone());
-        for (what, va) in checked {
-            users.translate(job.vm_slot, va).map_err(|fault| {
-                format!("{what} at {va:#x} of context {}: {fault}", job.vm_slot)
-            })?;
+        for va in checked {
+            users
+                .translate(job.vm_slot, va)
+                .map_err(|fault| RenderError::Fault {
+                    va,
+                    write: false,
+                    fault,
+                })?;
         }
         Ok(())
     }
+}
+
+/// Why a run command failed, once its stamps are known.
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    /// An address did not map: the firmware halts with `Fault`.
+    Fault {
+        va: u64,
+        write: bool,
+        level: u8,
+        vm_slot: u32,
+    },
+    /// The job ran too long: the firmware halts with `Timeout`.
+    Timeout,
+    /// Refused by GD8: `ChannelError`.
+    Refused(String),
 }
 
 /// What a command came to.
@@ -309,8 +490,18 @@ enum Step {
     Done,
     /// It waits (a barrier, or the handoff lock): the queue stays.
     Blocked,
-    /// Refused by GD8: taken with no effect, and this says why.
+    /// Refused by GD8 with no stamp to fail: taken with no effect, and
+    /// this says why.
     Refused(String),
+    /// A run command failed: the error conversation (card GZ4).
+    Failed { retire: Retire, failure: Failure },
+}
+
+/// What a microsequence writes, kept until all of it succeeded.
+#[derive(Default)]
+struct Effects {
+    writes: Vec<(u64, Vec<u8>)>,
+    fire: Option<u32>,
 }
 
 /// The firmware's side of the job path, over the guest's memory.
@@ -326,6 +517,13 @@ pub struct Engine<'a> {
     pub notes: Vec<String>,
     /// The jobs of each pipe that completed through this engine.
     pub jobs: [u64; 3],
+    /// The kernel VAs of the globals and of `FwStatus` (card GZ4).
+    pub globals: u64,
+    pub fw_status: u64,
+    /// The fault information register of `sgx`.
+    pub fault_info: &'a AtomicU64,
+    /// Lines for the log at info level: the error conversation.
+    pub said: Vec<String>,
 }
 
 fn fault(what: &str, va: u64) -> impl Fn(Fault) -> String + '_ {
@@ -335,6 +533,50 @@ fn fault(what: &str, va: u64) -> impl Fn(Fault) -> String + '_ {
 /// `EventValue`'s order: `a` is at or past `b`.
 pub fn stamp_reached(a: u32, b: u32) -> bool {
     ((a.wrapping_sub(b) as i32) >> 8) >= 0
+}
+
+/// The fields of each pipe's run command: the context, the
+/// microsequence, its size and the `JobMeta`.
+fn command_fields(pipe_type: u32) -> (u64, u64, u64, u64) {
+    match pipe_type {
+        pipe::VERTEX => (
+            layout::vertex::VM_SLOT,
+            layout::vertex::MICROSEQUENCE,
+            layout::vertex::MICROSEQUENCE_SIZE,
+            layout::vertex::META,
+        ),
+        pipe::FRAGMENT => (
+            layout::fragment::VM_SLOT,
+            layout::fragment::MICROSEQUENCE,
+            layout::fragment::MICROSEQUENCE_SIZE,
+            layout::fragment::META,
+        ),
+        _ => (
+            layout::compute::VM_SLOT,
+            layout::compute::MICROSEQUENCE,
+            layout::compute::MICROSEQUENCE_SIZE,
+            layout::compute::META,
+        ),
+    }
+}
+
+/// The firmware stamp field and its value of each finalize operation.
+fn finalize_fields(code: u32) -> Option<(u64, u64)> {
+    match code {
+        op::FINALIZE_VERTEX => Some((
+            op::finalize_vertex::FW_STAMP,
+            op::finalize_vertex::STAMP_VALUE,
+        )),
+        op::FINALIZE_FRAGMENT => Some((
+            op::finalize_fragment::FW_STAMP,
+            op::finalize_fragment::STAMP_VALUE,
+        )),
+        op::FINALIZE_COMPUTE => Some((
+            op::finalize_compute::FW_STAMP,
+            op::finalize_compute::STAMP_VALUE,
+        )),
+        _ => None,
+    }
 }
 
 impl Engine<'_> {
@@ -438,13 +680,18 @@ impl Engine<'_> {
     }
 
     /// Run every queue with work until none moves: a barrier that waits
-    /// for another queue's stamp lets the others run first.
+    /// for another queue's stamp lets the others run first. Nothing runs
+    /// while the firmware is halted.
     pub fn run(&mut self, state: &mut QueueState) {
-        loop {
+        while state.halt.is_none() {
             let mut moved = false;
             let mut keep = Vec::with_capacity(state.queues.len());
             for queue in std::mem::take(&mut state.queues) {
-                match self.run_queue(&queue, &mut state.fired) {
+                if state.halt.is_some() || state.errored.iter().any(|e| e.queue == queue.info) {
+                    keep.push(queue);
+                    continue;
+                }
+                match self.run_queue(&queue, state) {
                     Ok((steps, empty)) => {
                         moved |= steps > 0;
                         if !empty {
@@ -454,6 +701,8 @@ impl Engine<'_> {
                     Err(why) => self.note(why),
                 }
             }
+            // A queue a doorbell added while these ran stays too.
+            keep.append(&mut state.queues);
             state.queues = keep;
             if !moved {
                 break;
@@ -461,11 +710,9 @@ impl Engine<'_> {
         }
     }
 
-    /// Run one queue's commands from the firmware's read pointer to the
-    /// driver's write pointer, or to the first that waits. How many it
-    /// took, and whether the queue is empty after.
-    fn run_queue(&mut self, queue: &Queue, fired: &mut [u32; 4]) -> Result<(u32, bool), String> {
-        let info = queue.info;
+    /// A work queue's ring: its state, its ring of commands, its size and
+    /// the firmware's read pointer and the driver's write pointer.
+    fn queue_ring(&self, info: u64) -> Result<(u64, u64, u32, u32, u32), String> {
         let ring_state = self
             .vm
             .read_u64(info + queue_info::STATE)
@@ -480,13 +727,32 @@ impl Engine<'_> {
                 .map_err(fault("a work queue's ring state", ring_state))
         };
         let size = read(queue_info::RB_SIZE)?;
-        let mut rptr = read(queue_info::GPU_RPTR)?;
+        let rptr = read(queue_info::GPU_RPTR)?;
         let wptr = read(queue_info::CPU_WPTR)?;
         if size == 0 || size > MAX_RING || rptr >= size || wptr >= size {
             return Err(format!(
                 "a work queue at {info:#x} with a ring of {size} and pointers {rptr} and {wptr}"
             ));
         }
+        Ok((ring_state, ring, size, rptr, wptr))
+    }
+
+    /// The driver frees a command's ring entry by the done pointer.
+    fn advance(&self, ring_state: u64, rptr: u32) -> Result<(), String> {
+        for offset in [queue_info::GPU_RPTR, queue_info::GPU_DONEPTR] {
+            self.vm
+                .write_u32(ring_state + offset, rptr)
+                .map_err(fault("a work queue's ring state", ring_state))?;
+        }
+        Ok(())
+    }
+
+    /// Run one queue's commands from the firmware's read pointer to the
+    /// driver's write pointer, or to the first that waits or fails. How
+    /// many it took, and whether the queue is empty after.
+    fn run_queue(&mut self, queue: &Queue, state: &mut QueueState) -> Result<(u32, bool), String> {
+        let info = queue.info;
+        let (ring_state, ring, size, mut rptr, wptr) = self.queue_ring(info)?;
         let mut steps = 0;
         while rptr != wptr {
             let slot = ring + u64::from(rptr) * 8;
@@ -494,19 +760,26 @@ impl Engine<'_> {
                 .vm
                 .read_u64(slot)
                 .map_err(fault("a work queue's ring", slot))?;
-            match self.command(queue, command, fired) {
+            match self.command(queue, command, &mut state.fired) {
                 Step::Blocked => break,
                 Step::Done => {}
                 Step::Refused(why) => self.note(why),
+                Step::Failed { retire, failure } => {
+                    if let Failure::Refused(why) = failure {
+                        // The queue waits on this command for
+                        // RecoverChannel.
+                        self.channel_error(state, queue, retire, why);
+                        return Ok((steps, false));
+                    }
+                    self.halt(state, queue, retire, failure);
+                    rptr = (rptr + 1) % size;
+                    self.advance(ring_state, rptr)?;
+                    return Ok((steps + 1, rptr == wptr));
+                }
             }
             rptr = (rptr + 1) % size;
             steps += 1;
-            // The driver frees a command's ring entry by the done pointer.
-            for offset in [queue_info::GPU_RPTR, queue_info::GPU_DONEPTR] {
-                self.vm
-                    .write_u32(ring_state + offset, rptr)
-                    .map_err(fault("a work queue's ring state", ring_state))?;
-            }
+            self.advance(ring_state, rptr)?;
         }
         Ok((steps, rptr == wptr))
     }
@@ -560,30 +833,75 @@ impl Engine<'_> {
         }
     }
 
+    /// What the job owes the driver: its `JobMeta`'s stamp, value and
+    /// slot.
+    fn meta(&self, meta: u64) -> Result<Retire, String> {
+        use layout::meta::*;
+        let read = || -> Result<(u64, u32, u32), Fault> {
+            Ok((
+                self.vm.read_u64(meta + STAMP)?,
+                self.vm.read_u32(meta + STAMP_VALUE)?,
+                self.vm.read_u32(meta + STAMP_SLOT)?,
+            ))
+        };
+        let (stamp, value, slot) = read().map_err(fault("a job's meta", meta))?;
+        if slot >= STAMP_SLOTS {
+            return Err(format!("a job's meta at {meta:#x} names stamp slot {slot}"));
+        }
+        Ok(Retire {
+            stamp,
+            value,
+            slot,
+            fw_stamp: None,
+        })
+    }
+
+    /// Every operation of the microsequence is one the driver emits, of
+    /// its size, inside it; and the finalize operation's firmware stamp.
+    fn check_microsequence(
+        &self,
+        micro: u64,
+        ops: &[u8],
+    ) -> Result<Option<(u64, u32)>, String> {
+        let mut pc = 0usize;
+        let mut fw_stamp = None;
+        while pc < ops.len() {
+            let Some(word) = ops.get(pc..pc + 4) else {
+                return Err(format!(
+                    "the microsequence at {micro:#x} ends inside an operation"
+                ));
+            };
+            let code = u32::from_le_bytes(word.try_into().unwrap()) & 0xff;
+            let at = micro + pc as u64;
+            let Some(size) = op::size(code) else {
+                return Err(format!(
+                    "operation {code:#x} at {at:#x}, which the driver does not emit"
+                ));
+            };
+            if pc + size as usize > ops.len() {
+                return Err(format!(
+                    "operation {code:#x} at {at:#x} runs past its microsequence"
+                ));
+            }
+            if let Some((stamp, value)) = finalize_fields(code) {
+                let field = |offset: u64, len: usize| {
+                    let start = pc + offset as usize;
+                    let mut bytes = [0u8; 8];
+                    bytes[..len].copy_from_slice(&ops[start..start + len]);
+                    u64::from_le_bytes(bytes)
+                };
+                fw_stamp = Some((field(stamp, 8), field(value, 4) as u32));
+            }
+            pc += size as usize;
+        }
+        Ok(fw_stamp)
+    }
+
     /// A run command: its microsequence, operation by operation, with the
     /// handoff lock held and its context bound for the whole job (GP-a
     /// step 5).
     fn job(&mut self, pipe_type: u32, command: u64, fired: &mut [u32; 4]) -> Step {
-        let (vm_slot, micro, micro_size, meta) = match pipe_type {
-            pipe::VERTEX => (
-                layout::vertex::VM_SLOT,
-                layout::vertex::MICROSEQUENCE,
-                layout::vertex::MICROSEQUENCE_SIZE,
-                layout::vertex::META,
-            ),
-            pipe::FRAGMENT => (
-                layout::fragment::VM_SLOT,
-                layout::fragment::MICROSEQUENCE,
-                layout::fragment::MICROSEQUENCE_SIZE,
-                layout::fragment::META,
-            ),
-            _ => (
-                layout::compute::VM_SLOT,
-                layout::compute::MICROSEQUENCE,
-                layout::compute::MICROSEQUENCE_SIZE,
-                layout::compute::META,
-            ),
-        };
+        let (vm_slot, micro, micro_size, meta) = command_fields(pipe_type);
         let header = || -> Result<(u32, u64, u32), Fault> {
             Ok((
                 self.vm.read_u32(command + vm_slot)?,
@@ -595,102 +913,125 @@ impl Engine<'_> {
             Ok(fields) => fields,
             Err(f) => return Step::Refused(format!("a job at {command:#x}: {f}")),
         };
+        let mut retire = match self.meta(command + meta) {
+            Ok(retire) => retire,
+            Err(why) => return Step::Refused(why),
+        };
+        let refused = |retire: Retire, why: String| Step::Failed {
+            retire,
+            failure: Failure::Refused(why),
+        };
         if size == 0 || size > MAX_MICROSEQ {
-            return Step::Refused(format!(
-                "a job at {command:#x} with a microsequence of {size} bytes"
-            ));
+            return refused(
+                retire,
+                format!("a job at {command:#x} with a microsequence of {size} bytes"),
+            );
         }
         let mut ops = vec![0u8; size as usize];
         if let Err(f) = self.vm.read(micro, &mut ops) {
-            return Step::Refused(format!("the microsequence at {micro:#x}: {f}"));
+            return refused(retire, format!("the microsequence at {micro:#x}: {f}"));
+        }
+        match self.check_microsequence(micro, &ops) {
+            Ok(fw_stamp) => retire.fw_stamp = fw_stamp,
+            Err(why) => return refused(retire, why),
         }
         let memory = self.vm.memory().clone();
         let handoff = Handoff::new(&memory, self.handoff);
         if !handoff.try_lock() {
             return Step::Blocked;
         }
-        let bound = match self.users.bind(vm_slot) {
+        let result = match self.users.bind(vm_slot) {
             Ok(()) => {
                 handoff.set_current_slot(vm_slot);
-                Ok(())
+                self.microsequence(pipe_type, command, retire, micro, &ops)
             }
-            Err(f) => Err(f),
-        };
-        let result = match bound {
-            Ok(()) => self.microsequence(pipe_type, command, meta, micro, &ops, fired),
-            Err(f) => Err(format!(
+            Err(f) => Err(Failure::Refused(format!(
                 "the context {vm_slot} of a job at {command:#x}: {f}"
-            )),
+            ))),
         };
         handoff.unlock();
+        let result = result.and_then(|effects| self.apply(effects, fired));
         match result {
             Ok(()) => Step::Done,
-            Err(why) => Step::Refused(why),
+            Err(failure) => Step::Failed { retire, failure },
         }
+    }
+
+    /// The microsequence's writes, when every one of them maps, and the
+    /// slot it fires.
+    fn apply(&mut self, effects: Effects, fired: &mut [u32; 4]) -> Result<(), Failure> {
+        for (va, bytes) in &effects.writes {
+            for at in [*va, va + bytes.len() as u64 - 1] {
+                self.vm.translate(at).map_err(|f| {
+                    Failure::Refused(format!("a stamp or timestamp at {va:#x}: {f}"))
+                })?;
+            }
+        }
+        for (va, bytes) in &effects.writes {
+            self.vm
+                .write(*va, bytes)
+                .map_err(|f| Failure::Refused(format!("a stamp or timestamp at {va:#x}: {f}")))?;
+        }
+        if let Some(slot) = effects.fire {
+            fired[slot as usize / 32] |= 1 << (slot % 32);
+        }
+        Ok(())
     }
 
     fn microsequence(
         &mut self,
         pipe_type: u32,
         command: u64,
-        meta: u64,
+        retire: Retire,
         micro: u64,
         ops: &[u8],
-        fired: &mut [u32; 4],
-    ) -> Result<(), String> {
+    ) -> Result<Effects, Failure> {
+        let refused = Failure::Refused;
+        let mut effects = Effects::default();
         let mut pc = 0usize;
+        // check_microsequence took every operation's code and size.
         while pc < ops.len() {
-            let Some(word) = ops.get(pc..pc + 4) else {
-                return Err(format!(
-                    "the microsequence at {micro:#x} ends inside an operation"
-                ));
-            };
-            let header = u32::from_le_bytes(word.try_into().unwrap());
+            let header = u32::from_le_bytes(ops[pc..pc + 4].try_into().unwrap());
             let code = header & 0xff;
-            let Some(size) = op::size(code) else {
-                return Err(format!(
-                    "operation {code:#x} at {:#x}, which the driver does not emit",
-                    micro + pc as u64
-                ));
-            };
+            let size = op::size(code).expect("checked") as usize;
             let at = micro + pc as u64;
-            if pc + size as usize > ops.len() {
-                return Err(format!(
-                    "operation {code:#x} at {at:#x} runs past its microsequence"
-                ));
-            }
             match code {
                 op::START_VERTEX | op::START_FRAGMENT | op::START_COMPUTE => {
                     self.start(pipe_type, command, code, at)?
                 }
-                op::FINALIZE_VERTEX => self.finalize(
-                    at,
-                    op::finalize_vertex::FW_STAMP,
-                    op::finalize_vertex::STAMP_VALUE,
-                )?,
-                op::FINALIZE_FRAGMENT => self.finalize(
-                    at,
-                    op::finalize_fragment::FW_STAMP,
-                    op::finalize_fragment::STAMP_VALUE,
-                )?,
-                op::FINALIZE_COMPUTE => self.finalize(
-                    at,
-                    op::finalize_compute::FW_STAMP,
-                    op::finalize_compute::STAMP_VALUE,
-                )?,
+                op::FINALIZE_VERTEX | op::FINALIZE_FRAGMENT | op::FINALIZE_COMPUTE => {
+                    let (stamp, value) = finalize_fields(code).expect("a finalize operation");
+                    let stamp = self
+                        .vm
+                        .read_u64(at + stamp)
+                        .map_err(fault("a finalize operation", at))
+                        .map_err(refused)?;
+                    let value = self
+                        .vm
+                        .read_u32(at + value)
+                        .map_err(fault("a finalize operation", at))
+                        .map_err(refused)?;
+                    effects.writes.push((stamp, value.to_le_bytes().to_vec()));
+                }
                 // The renderer finished the job in its start operation.
                 op::WAIT_FOR_IDLE | op::WAIT_FOR_IDLE2 => {}
-                op::TIMESTAMP => self.timestamp(header, at)?,
-                op::RETIRE_STAMP => self.retire(command + meta, fired)?,
+                op::TIMESTAMP => self.timestamp(header, at, &mut effects).map_err(refused)?,
+                op::RETIRE_STAMP => {
+                    effects
+                        .writes
+                        .push((retire.stamp, retire.value.to_le_bytes().to_vec()));
+                    effects.fire = Some(retire.slot);
+                }
                 _ => unreachable!("op::size knows only these"),
             }
-            pc += size as usize;
+            pc += size;
         }
-        Ok(())
+        Ok(effects)
     }
 
     /// A start operation hands the job to the renderer.
-    fn start(&mut self, pipe_type: u32, command: u64, code: u32, at: u64) -> Result<(), String> {
+    fn start(&mut self, pipe_type: u32, command: u64, code: u32, at: u64) -> Result<(), Failure> {
+        let refused = Failure::Refused;
         let (want, params, slot, attachments) = match code {
             op::START_VERTEX => (
                 pipe::VERTEX,
@@ -712,9 +1053,9 @@ impl Engine<'_> {
             ),
         };
         if want != pipe_type {
-            return Err(format!(
+            return Err(refused(format!(
                 "start operation {code:#x} at {at:#x} in a job of pipe {pipe_type}"
-            ));
+            )));
         }
         let read = || -> Result<(u32, u64, u32), Fault> {
             Ok((
@@ -723,39 +1064,44 @@ impl Engine<'_> {
                 self.vm.read_u32(at + attachments + op::ATTACHMENTS_COUNT)?,
             ))
         };
-        let (vm_slot, params, count) = read().map_err(fault("a start operation", at))?;
+        let (vm_slot, params, count) = read()
+            .map_err(fault("a start operation", at))
+            .map_err(refused)?;
         if count > op::MAX_ATTACHMENTS {
-            return Err(format!(
+            return Err(refused(format!(
                 "a start operation at {at:#x} with {count} attachments"
-            ));
+            )));
         }
         let mut list = Vec::with_capacity(count as usize);
         for n in 0..u64::from(count) {
             let entry = at + attachments + n * op::ATTACHMENT_SIZE;
-            let address = self
-                .vm
-                .read_u64(entry)
-                .map_err(fault("an attachment", entry))?;
-            let size = self
-                .vm
-                .read_u32(entry + 8)
-                .map_err(fault("an attachment", entry))?;
-            list.push((address, size));
+            let read = || -> Result<(u64, u32), Fault> {
+                Ok((self.vm.read_u64(entry)?, self.vm.read_u32(entry + 8)?))
+            };
+            list.push(
+                read()
+                    .map_err(fault("an attachment", entry))
+                    .map_err(refused)?,
+            );
         }
         let stream = match code {
-            op::START_VERTEX => {
-                let va = params + layout::vertex::VDM_CTRL_STREAM_BASE;
-                self.vm
-                    .read_u64(va)
-                    .map_err(fault("the vertex job's parameters", va))?
-            }
-            op::START_COMPUTE => {
-                let va = params + layout::compute::CDM_CTRL_STREAM_BASE;
-                self.vm
-                    .read_u64(va)
-                    .map_err(fault("the compute job's parameters", va))?
-            }
-            _ => 0,
+            op::START_VERTEX => Some((
+                params + layout::vertex::VDM_CTRL_STREAM_BASE,
+                "the vertex job's parameters",
+            )),
+            op::START_COMPUTE => Some((
+                params + layout::compute::CDM_CTRL_STREAM_BASE,
+                "the compute job's parameters",
+            )),
+            _ => None,
+        };
+        let stream = match stream {
+            Some((va, what)) => self
+                .vm
+                .read_u64(va)
+                .map_err(fault(what, va))
+                .map_err(refused)?,
+            None => 0,
         };
         let job = Job {
             pipe: pipe_type,
@@ -765,37 +1111,44 @@ impl Engine<'_> {
             attachments: list,
         };
         if let Err(why) = self.users.bind(vm_slot) {
-            return Err(format!(
+            return Err(refused(format!(
                 "the context {vm_slot} of a start operation at {at:#x}: {why}"
-            ));
+            )));
         }
-        // GZ4 turns a renderer's refusal into the fault conversation; here
-        // it is a line, and the job completes.
-        if let Err(why) = self.renderer.run(&job, self.users) {
-            self.note(format!("the renderer: {why}"));
+        let started = (self.clock)();
+        let result = self.renderer.run(&job, self.users);
+        let took = (self.clock)().saturating_sub(started);
+        match result {
+            Ok(()) if took > JOB_TIMEOUT_NS => {
+                self.note(format!(
+                    "a job of pipe {pipe_type} at {command:#x} took {took} ns on the host"
+                ));
+                Err(Failure::Timeout)
+            }
+            Ok(()) => Ok(()),
+            Err(RenderError::Fault { va, write, fault }) => {
+                self.said.push(format!(
+                    "a fault: a job of pipe {pipe_type} in context {vm_slot}: {}",
+                    RenderError::Fault { va, write, fault }
+                ));
+                Err(Failure::Fault {
+                    va,
+                    write,
+                    level: match fault {
+                        Fault::NotMapped(level) => level,
+                        _ => 0,
+                    },
+                    vm_slot,
+                })
+            }
+            Err(RenderError::Refused(why)) => Err(refused(format!("the renderer: {why}"))),
         }
-        Ok(())
-    }
-
-    /// A finalize operation writes the firmware stamp of the job.
-    fn finalize(&mut self, at: u64, stamp: u64, value: u64) -> Result<(), String> {
-        let stamp = self
-            .vm
-            .read_u64(at + stamp)
-            .map_err(fault("a finalize operation", at))?;
-        let value = self
-            .vm
-            .read_u32(at + value)
-            .map_err(fault("a finalize operation", at))?;
-        self.vm
-            .write_u32(stamp, value)
-            .map_err(fault("a firmware stamp", stamp))
     }
 
     /// A timestamp operation writes host time where the job's timestamp
     /// pointers say: the kernel's, through the field it names, and the
     /// user's of the start or the end.
-    fn timestamp(&mut self, header: u32, at: u64) -> Result<(), String> {
+    fn timestamp(&mut self, header: u32, at: u64, effects: &mut Effects) -> Result<(), String> {
         use op::timestamp::*;
         let now = (self.clock)();
         let start = header & START != 0;
@@ -815,80 +1168,303 @@ impl Engine<'_> {
             .vm
             .read_u64(user + if start { 0 } else { 8 })
             .map_err(fault("the user timestamp pointers", user))?;
+        let bytes = now.to_le_bytes().to_vec();
         if start {
-            self.vm
-                .write_u64(command_time, now)
-                .map_err(fault("the command time", command_time))?;
+            effects.writes.push((command_time, bytes.clone()));
         }
         for target in [kernel, user] {
             if target != 0 {
-                self.vm
-                    .write_u64(target, now)
-                    .map_err(fault("a timestamp", target))?;
+                effects.writes.push((target, bytes.clone()));
             }
         }
         Ok(())
     }
 
-    /// The last operation of a job: the driver's stamp of the job's slot
-    /// gets its value, and the slot fires.
-    fn retire(&mut self, meta: u64, fired: &mut [u32; 4]) -> Result<(), String> {
-        use layout::meta::*;
-        let read = || -> Result<(u64, u32, u32), Fault> {
-            Ok((
-                self.vm.read_u64(meta + STAMP)?,
-                self.vm.read_u32(meta + STAMP_VALUE)?,
-                self.vm.read_u32(meta + STAMP_SLOT)?,
-            ))
-        };
-        let (stamp, value, slot) = read().map_err(fault("a job's meta", meta))?;
-        if slot >= STAMP_SLOTS {
-            return Err(format!("a job's meta at {meta:#x} names stamp slot {slot}"));
+    fn push_event(&mut self, state: &mut QueueState, event: Event) {
+        if state.events.len() >= MAX_EVENTS {
+            self.note(format!(
+                "an event {event:?} past the {MAX_EVENTS} the model keeps"
+            ));
+        } else {
+            state.events.push(event);
         }
-        self.vm
-            .write_u32(stamp, value)
-            .map_err(fault("a stamp", stamp))?;
-        fired[slot as usize / 32] |= 1 << (slot % 32);
-        Ok(())
     }
 
-    /// The `Flag` event of the fired slots, when the event channel has
-    /// room: `true` when it was written, and the driver is to be told.
+    /// A job faulted or ran too long: the fault information, the job's
+    /// stamp among the pending stamps, the halt flags of `FwStatus`, and
+    /// the event.
+    fn halt(&mut self, state: &mut QueueState, queue: &Queue, retire: Retire, failure: Failure) {
+        let cause = match failure {
+            Failure::Fault {
+                va,
+                write,
+                level,
+                vm_slot,
+            } => {
+                let unit = FAULT_UNITS[queue.pipe as usize % 3];
+                self.fault_info.store(
+                    fault_info(va, write, level, unit, vm_slot),
+                    Ordering::SeqCst,
+                );
+                HaltCause::Fault
+            }
+            _ => HaltCause::Timeout,
+        };
+        let pending = self.pend(retire);
+        let status = self.fw_status;
+        let flags = || -> Result<(), Fault> {
+            let count = self.vm.read_u64(status + fw_status::HALT_COUNT)?;
+            self.vm
+                .write_u64(status + fw_status::HALT_COUNT, count.wrapping_add(1))?;
+            self.vm.write_u32(status + fw_status::HALTED, 1)
+        };
+        if let Err(f) = flags() {
+            self.note(format!("the firmware status does not map: {f}"));
+        }
+        let event = match cause {
+            HaltCause::Fault => Event::Fault,
+            HaltCause::Timeout => {
+                state.timeouts = state.timeouts.wrapping_add(1);
+                Event::Timeout {
+                    counter: state.timeouts,
+                    slot: retire.slot,
+                }
+            }
+        };
+        self.said.push(format!(
+            "the firmware halts on a job of pipe {} with {cause:?} (slot {}, value {:#x})",
+            queue.pipe, retire.slot, retire.value
+        ));
+        self.push_event(state, event);
+        state.halt = Some(Halt {
+            cause,
+            retire,
+            pending,
+        });
+    }
+
+    /// The job's stamp in the first free entry of the globals' pending
+    /// stamps, which the driver fails and clears.
+    fn pend(&mut self, retire: Retire) -> Option<u32> {
+        let info = globals::PENDING_VALID | retire.slot << globals::PENDING_SLOT_SHIFT;
+        for n in 0..globals::PENDING_STAMP_COUNT {
+            let at = self.globals + globals::PENDING_STAMPS + u64::from(n) * globals::PENDING_STAMP_SIZE;
+            match self.vm.read_u32(at) {
+                Ok(word) if word & globals::PENDING_VALID != 0 => continue,
+                Ok(_) => {
+                    let written = self
+                        .vm
+                        .write_u32(at + 4, retire.value)
+                        .and_then(|()| self.vm.write_u32(at, info));
+                    return match written {
+                        Ok(()) => Some(n),
+                        Err(f) => {
+                            self.note(format!("the pending stamps do not map: {f}"));
+                            None
+                        }
+                    };
+                }
+                Err(f) => {
+                    self.note(format!("the pending stamps do not map: {f}"));
+                    return None;
+                }
+            }
+        }
+        self.note("every pending stamp is taken".into());
+        None
+    }
+
+    /// The firmware is halted and the driver set `resume`: the fault
+    /// information goes, the halted job retires, and the queues run
+    /// again. `true` when it resumed.
+    pub fn resume(&mut self, state: &mut QueueState) -> bool {
+        let Some(halt) = state.halt else {
+            return false;
+        };
+        let status = self.fw_status;
+        match self.vm.read_u32(status + fw_status::RESUME) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(f) => {
+                self.note(format!("the firmware status does not map: {f}"));
+                return false;
+            }
+        }
+        let cleared = self
+            .vm
+            .write_u32(status + fw_status::RESUME, 0)
+            .and_then(|()| self.vm.write_u32(status + fw_status::HALTED, 0));
+        if let Err(f) = cleared {
+            self.note(format!("the firmware status does not map: {f}"));
+        }
+        self.fault_info.store(0, Ordering::SeqCst);
+        if let Some(n) = halt.pending {
+            // The driver clears what it read; an entry it did not read
+            // goes too.
+            let at = self.globals + globals::PENDING_STAMPS + u64::from(n) * globals::PENDING_STAMP_SIZE;
+            let _ = self.vm.write_u64(at, 0);
+        }
+        self.retire_now(halt.retire, halt.retire.value, &mut state.fired);
+        state.halt = None;
+        self.said.push(format!(
+            "the firmware resumes after {:?}: slot {} retires",
+            halt.cause, halt.retire.slot
+        ));
+        true
+    }
+
+    /// A failed job's stamps get their values, and its slot fires: the
+    /// driver completes it with the error it marked.
+    fn retire_now(&mut self, retire: Retire, value: u32, fired: &mut [u32; 4]) {
+        let mut writes = vec![(retire.stamp, value)];
+        if let Some((stamp, fw_value)) = retire.fw_stamp {
+            writes.push((stamp, fw_value));
+        }
+        for (stamp, value) in writes {
+            if let Err(f) = self.vm.write_u32(stamp, value) {
+                self.note(format!("a stamp at {stamp:#x}: {f}"));
+            }
+        }
+        fired[retire.slot as usize / 32] |= 1 << (retire.slot % 32);
+    }
+
+    /// A refused job: `ChannelError`, and its queue waits.
+    fn channel_error(&mut self, state: &mut QueueState, queue: &Queue, retire: Retire, why: String) {
+        self.note(why);
+        if state.errored.len() >= MAX_QUEUES {
+            return;
+        }
+        self.said.push(format!(
+            "a channel error on pipe {} (slot {}, value {:#x})",
+            queue.pipe, retire.slot, retire.value
+        ));
+        state.errored.push(Errored {
+            queue: queue.info,
+            pipe: queue.pipe,
+            retire,
+        });
+        self.push_event(
+            state,
+            Event::ChannelError {
+                pipe: queue.pipe,
+                slot: retire.slot,
+                value: retire.value,
+            },
+        );
+    }
+
+    /// `RecoverChannel`: the queue that gave `ChannelError` takes its
+    /// refused command with the value the driver gives, and runs again.
+    pub fn recover_channel(&mut self, state: &mut QueueState, pipe_type: u32, queue: u64, value: u32) {
+        let Some(at) = state
+            .errored
+            .iter()
+            .position(|e| e.queue == queue && e.pipe == pipe_type)
+        else {
+            self.note(format!(
+                "RecoverChannel of the queue at {queue:#x} of pipe {pipe_type}, which gave no error"
+            ));
+            return;
+        };
+        let errored = state.errored.remove(at);
+        self.retire_now(errored.retire, value, &mut state.fired);
+        let skipped = self
+            .queue_ring(queue)
+            .and_then(|(ring_state, _, size, rptr, _)| self.advance(ring_state, (rptr + 1) % size));
+        if let Err(why) = skipped {
+            self.note(why);
+        }
+        self.said.push(format!(
+            "RecoverChannel: the queue of pipe {pipe_type} at {queue:#x} moves on"
+        ));
+    }
+
+    /// `DestroyContext`: the translations go, and so do the queues of the
+    /// context it names (none for a cache flush).
+    pub fn destroy_context(&mut self, state: &mut QueueState, gpu_context: Option<u64>) {
+        self.users.clear();
+        let Some(context) = gpu_context else {
+            return;
+        };
+        let of_context = |vm: &KernelVm, info: u64| {
+            vm.read_u64(info + queue_info::GPU_CONTEXT) == Ok(context)
+        };
+        let before = state.queues.len() + state.errored.len();
+        state.queues.retain(|q| !of_context(self.vm, q.info));
+        state.errored.retain(|e| !of_context(self.vm, e.queue));
+        let dropped = before - state.queues.len() - state.errored.len();
+        if dropped > 0 {
+            self.said.push(format!(
+                "DestroyContext of {context:#x}: {dropped} of its queues go"
+            ));
+        }
+    }
+
+    /// The fired slots in one `Flag`, then the events that wait, as the
+    /// event channel has room: `true` when one was written, and the driver
+    /// is to be told.
     pub fn send_events(&mut self, ring: &Ring, state: &mut QueueState) -> bool {
-        if state.fired == [0; 4] {
+        if state.fired == [0; 4] && state.events.is_empty() {
             return false;
         }
         // The driver moves the read pointer, the firmware the write
         // pointer.
-        let Some((rptr, wptr)) = self.pointers("the event channel", ring, 0x20) else {
+        let Some((rptr, mut wptr)) = self.pointers("the event channel", ring, 0x20) else {
             return false;
         };
-        let next = (wptr + 1) % ring.count;
-        if next == rptr {
-            // Full: the bits wait for the driver to read.
-            return false;
-        }
-        let mut msg = [0u8; super::initdata::event::SIZE as usize];
-        msg[..4].copy_from_slice(&event_msg::FLAG.to_le_bytes());
-        for (n, word) in state.fired.iter().enumerate() {
-            let at = event_msg::FIRING as usize + 4 * n;
-            msg[at..at + 4].copy_from_slice(&word.to_le_bytes());
-        }
-        let at = ring.ring + u64::from(wptr) * super::initdata::event::SIZE;
-        let written = self
-            .vm
-            .write(at, &msg)
-            .and_then(|()| self.vm.write_u32(ring.state + 0x20, next));
-        match written {
-            Ok(()) => {
-                state.fired = [0; 4];
-                true
+        let mut sent = false;
+        loop {
+            let mut msg = [0u8; super::initdata::event::SIZE as usize];
+            let mut put = |offset: u64, value: u32| {
+                msg[offset as usize..offset as usize + 4].copy_from_slice(&value.to_le_bytes())
+            };
+            let flag = state.fired != [0; 4];
+            if flag {
+                put(0, event_msg::FLAG);
+                for (n, word) in state.fired.iter().enumerate() {
+                    put(event_msg::FIRING + 4 * n as u64, *word);
+                }
+            } else {
+                match state.events.first() {
+                    None => break,
+                    Some(Event::Fault) => put(0, event_msg::FAULT),
+                    Some(Event::Timeout { counter, slot }) => {
+                        put(0, event_msg::TIMEOUT);
+                        put(event_msg::TIMEOUT_COUNTER, *counter);
+                        put(event_msg::TIMEOUT_SLOT, *slot);
+                    }
+                    Some(Event::ChannelError { pipe, slot, value }) => {
+                        put(0, event_msg::CHANNEL_ERROR);
+                        put(event_msg::ERROR_TYPE, event_msg::ABORTED);
+                        put(event_msg::ERROR_PIPE, *pipe);
+                        put(event_msg::ERROR_SLOT, *slot);
+                        put(event_msg::ERROR_VALUE, *value);
+                    }
+                }
             }
-            Err(f) => {
+            let next = (wptr + 1) % ring.count;
+            if next == rptr {
+                // Full: the rest waits for the driver to read.
+                break;
+            }
+            let at = ring.ring + u64::from(wptr) * super::initdata::event::SIZE;
+            let written = self
+                .vm
+                .write(at, &msg)
+                .and_then(|()| self.vm.write_u32(ring.state + 0x20, next));
+            if let Err(f) = written {
                 self.note(format!("the event channel does not map: {f}"));
-                false
+                break;
+            }
+            wptr = next;
+            sent = true;
+            if flag {
+                state.fired = [0; 4];
+            } else {
+                state.events.remove(0);
             }
         }
+        sent
     }
 
     /// The firmware control channel: each message is a flush request of a

@@ -200,6 +200,38 @@ impl Asc {
         }
     }
 
+    /// The power domain of the coprocessor goes off or on (card GZ4: the
+    /// GPU's `ps_gfx`). Off, the GPU's ASC loses its CPU, its queues and
+    /// its firmware's state, so the driver that binds again starts it as
+    /// at the first probe. On changes nothing: the driver starts the CPU.
+    /// Only the GPU's ASC is wired to its domain.
+    pub fn power(&mut self, on: bool) {
+        let Function::Agx(firmware) = &mut self.function else {
+            return;
+        };
+        if on {
+            log::info!("{}: the power domain is on", self.id);
+            return;
+        }
+        log::info!(
+            "{}: the power domain is off: the GPU keeps nothing",
+            self.id
+        );
+        self.cpu_ctrl = 0;
+        firmware.power_off();
+        // The mailbox is the AP's as well, and keeps its state.
+        self.rtkit.stop();
+    }
+
+    /// The GPU's firmware looks at what waits for it: on the GPU, the
+    /// driver's `resume` after a halt, which comes with no message (card
+    /// GZ4).
+    pub fn poll_firmware(&mut self) {
+        if matches!(self.function, Function::Agx(_)) {
+            self.pump();
+        }
+    }
+
     /// The SMC's function, on the SMC.
     pub fn smc_function(&mut self) -> Option<&mut Smc> {
         match &mut self.function {
