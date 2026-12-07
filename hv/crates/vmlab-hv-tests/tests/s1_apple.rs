@@ -3624,7 +3624,7 @@ fn the_dcp_binds_and_boots_its_rtkit_behind_the_display_darts_and_memory_of_the_
         &mut machine,
         &mut serial,
         &mut n,
-        "cd /sys/firmware/devicetree/base; ls reserved-memory; for node in dcp@231c00000 mbox@231c08000 iommu@23130c000 iommu@231304000; do echo \"$node $(cat soc/$node/status 2>/dev/null || echo okay)\"; done; echo compat $(od -An -tx1 soc/dcp@231c00000/apple,firmware-compat); cat reserved-memory/framebuffer@*/compatible; echo; cd /",
+        "cd /sys/firmware/devicetree/base; ls -1 reserved-memory; for node in dcp@231c00000 mbox@231c08000 iommu@23130c000 iommu@231304000; do echo \"$node $(cat soc/$node/status 2>/dev/null || echo okay)\"; done; echo compat $(od -An -tx1 soc/dcp@231c00000/apple,firmware-compat); cat reserved-memory/framebuffer@*/compatible; echo; cd /",
     );
     eprintln!("== the tree that Linux got ==\n{tree}");
     for prefix in [
