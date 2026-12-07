@@ -4,7 +4,9 @@
 //! `dcpep_handle_cb`, `dcpep_handle_ack`, `dcp_ack`; `iomfb_template.c`:
 //! `boot_1` to `boot_done`, `dcp_started` to `res_is_main_display`, the
 //! chunked transfer), and its reading of the `0xd3` format follows
-//! `parser.c`. Written again from those facts, nothing copied.
+//! `parser.c`. Card Z26 adds the mode set, the swaps of `iomfb_flush` and
+//! `D589` on the asynchronous context. Written again from those facts,
+//! nothing copied.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -576,15 +578,16 @@ fn a_call_inside_a_callback_is_acked_into_the_callback_region() {
     assert_eq!(ap.callback(message).tag, "D126", "the model goes on");
 }
 
-/// A call outside the table is acked with zeros, and `A408` is declined
-/// with a status of 1 until card Z26.
+/// A call outside the table is acked with zeros, and an `A408` whose
+/// request is not the size of 13.5's is declined with a status of 1.
 #[test]
-fn an_unknown_call_gets_zeros_and_a_swap_is_declined() {
+fn an_unknown_call_gets_zeros_and_a_swap_it_cannot_read_is_declined() {
     let mut ap = Ap::new();
     ap.set_shmem();
     assert_eq!(ap.call("A999", &[1, 2, 3, 4], 8), vec![0; 8]);
     let out = ap.call("A408", &[0; 16], 12);
     assert_eq!(u32::from_le_bytes(out[5..9].try_into().unwrap()), 1);
+    assert!(ap.asc.scanout().unwrap().lock().is_none());
 }
 
 /// A packet whose lengths, written by the guest, do not agree with the
@@ -661,4 +664,313 @@ fn a_snapshot_inside_the_boot_finishes_it_after_a_restore() {
     crate::Resettable::reset(&mut ap.asc).unwrap();
     assert_eq!(ap.asc.iomfb().unwrap().shmem(), None);
     assert_eq!(ap.asc.iomfb().unwrap().depth(), 0);
+}
+
+/// The frame time of the modes of ours, all at 60 Hz.
+const FRAME: u64 = 1_000_000_000 / 60;
+
+/// Where the test puts a surface, a bus address of `disp0_dart`.
+const SURFACE: u64 = 0x4000;
+
+/// The memory that `disp0_dart` shows the display.
+fn surfaces(memory: &Memory) -> DmaRead {
+    let memory = memory.clone();
+    Arc::new(move |iova: u64, bytes: &mut [u8]| {
+        let memory = memory.lock().unwrap();
+        let Some(slot) = memory.get(iova as usize..iova as usize + bytes.len()) else {
+            return false;
+        };
+        bytes.copy_from_slice(slot);
+        true
+    })
+}
+
+/// `A407` and `A408` as `dcp_swap_started` makes them: the swap ID that
+/// `A407` answers goes into the request, which `A408` acks with 0.
+fn swap(ap: &mut Ap, mut swap: scanout::Swap) -> u32 {
+    let start = ap.call("A407", &[0; scanout::START_SIZE], scanout::START_SIZE as u32);
+    let id = u32::from_le_bytes(start[..4].try_into().unwrap());
+    assert_eq!(&start[scanout::START_RET..], &[0; 4], "swap_start returns 0");
+    swap.id = id;
+    let out = ap.call("A408", &swap.encode(), 12);
+    assert_eq!(u32::from_le_bytes(out[5..9].try_into().unwrap()), 0, "the swap is taken");
+    id
+}
+
+/// One surface of `width` by `height` at [`SURFACE`] in `format`, shown
+/// at (`x`, `y`) in its own size.
+fn layer(format: u32, width: u32, height: u32, x: u32, y: u32) -> scanout::Layer {
+    scanout::Layer {
+        iova: SURFACE,
+        format,
+        stride: width * 4,
+        width,
+        height,
+        src: scanout::Rect { x: 0, y: 0, w: width, h: height },
+        dst: scanout::Rect { x, y, w: width, h: height },
+        premultiplied: format == scanout::FORMAT_BGRA,
+    }
+}
+
+/// `dcpep_handle_cb` on the asynchronous context: the callback's tag and
+/// input, read where the DCP wrote them.
+fn async_callback(ap: &mut Ap, message: u64) -> (String, Vec<u8>) {
+    assert_eq!(message & 0xf, TYPE_MSG);
+    assert_eq!(message & MSG_ACK, 0);
+    assert_eq!((message >> 8) & 0xf, u64::from(CONTEXT_ASYNC));
+    let at = channel_offset(CONTEXT_ASYNC).unwrap() + ((message >> 16) & 0xffff);
+    let header = ap.peek(at, HEADER as usize);
+    let in_len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+    assert_eq!(message >> 32, HEADER + in_len as u64);
+    (
+        tag_of(header[..4].try_into().unwrap()),
+        ap.peek(at + HEADER, in_len),
+    )
+}
+
+/// I6 steps 4 and 5 (card Z26): `A412` sets 1280x720, the first swap
+/// clears the surfaces to black as `iomfb_flush` does and puts the scene
+/// on the display, a second one shows a surface of `XRGB8888` read
+/// through `disp0_dart` at its place, and each swap completes with
+/// `D589` on the asynchronous context at a vertical blank of the mode,
+/// one at a time: the second waits for the ack of the first.
+#[test]
+fn a_mode_set_and_two_swaps_change_the_frame_and_complete_at_the_blanks() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let scanout = ap.asc.scanout().unwrap();
+    assert!(scanout.lock().is_none(), "the boot framebuffer until a swap");
+    assert_eq!(ap.asc.iomfb().unwrap().mode().horizontal.active, 1024);
+
+    let mut mode = COLOR_MODE.to_le_bytes().to_vec();
+    mode.extend(2u32.to_le_bytes());
+    assert_eq!(ap.call("A412", &mode, 4), vec![0; 4]);
+    assert_eq!(ap.asc.iomfb().unwrap().mode().horizontal.active, 1280);
+    assert!(scanout.lock().is_none(), "a mode set alone swaps nothing");
+
+    // The first flush: every surface off, the background black.
+    let first = swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: scanout::SET_BACKGROUND | 0x7,
+            background: 0xff00_0000,
+            layers: [None; scanout::SURFACES],
+            clear: false,
+        },
+    );
+    let scene = scanout.lock().clone().unwrap();
+    assert_eq!((scene.width, scene.height), (1280, 720));
+    assert!(scene.layers.iter().all(Option::is_none));
+
+    // A surface of 8 by 2 at (100, 50): blue, green, red, X.
+    let memory: Memory = Arc::new(Mutex::new(vec![0; 0x8000]));
+    for (n, pixel) in memory.lock().unwrap()[SURFACE as usize..SURFACE as usize + 64]
+        .chunks_mut(4)
+        .enumerate()
+    {
+        pixel.copy_from_slice(&[n as u8, 0x20, 0x30, 0]);
+    }
+    let mut layers = [None; scanout::SURFACES];
+    layers[0] = Some(layer(scanout::FORMAT_BGRA, 8, 2, 100, 50));
+    let second = swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: 1,
+            background: 0,
+            layers,
+            clear: false,
+        },
+    );
+    assert_eq!(second, first + 1, "swap IDs count up");
+    let scene = scanout.lock().clone().unwrap();
+    let pixels = scanout::compose(&scene, &surfaces(&memory), &mut |w| panic!("{w}"));
+    assert_eq!(pixels.len(), 1280 * 720 * 4);
+    let at = |x: usize, y: usize| &pixels[(y * 1280 + x) * 4..(y * 1280 + x) * 4 + 3];
+    assert_eq!(at(100, 50), [0, 0x20, 0x30]);
+    assert_eq!(at(107, 51), [15, 0x20, 0x30]);
+    assert_eq!(at(108, 51), [0, 0, 0], "the background beside it");
+    assert_eq!(at(99, 50), [0, 0, 0]);
+
+    // The blanks fall on multiples of the frame time.
+    ap.asc.tick(FRAME / 2);
+    assert_eq!(poll(&mut ap.asc), vec![], "no D589 before the blank");
+    ap.asc.tick(FRAME);
+    let got = poll(&mut ap.asc);
+    assert_eq!(got.len(), 1);
+    let (tag, input) = async_callback(&mut ap, got[0].1);
+    assert_eq!(tag, "D589");
+    assert_eq!(input.len(), scanout::COMPLETE_SIZE);
+    assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), first);
+    ap.asc.tick(2 * FRAME + 1);
+    assert_eq!(poll(&mut ap.asc), vec![], "one D589 waits for its ack");
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
+    ap.asc.tick(2 * FRAME + 2);
+    let got = poll(&mut ap.asc);
+    let (tag, input) = async_callback(&mut ap, got[0].1);
+    assert_eq!(tag, "D589");
+    assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), second);
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
+    ap.asc.tick(10 * FRAME);
+    assert_eq!(poll(&mut ap.asc), vec![], "nothing owed, nothing sent");
+}
+
+/// A mode set after the first swap changes the size of the frame, and a
+/// swap of `clear` takes every surface off.
+#[test]
+fn a_mode_set_resizes_the_scene_and_clear_empties_it() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let mut layers = [None; scanout::SURFACES];
+    layers[1] = Some(layer(scanout::FORMAT_RGBA, 4, 4, 0, 0));
+    swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: 2,
+            background: 0,
+            layers,
+            clear: false,
+        },
+    );
+    let scanout = ap.asc.scanout().unwrap();
+    assert_eq!(scanout.lock().as_ref().unwrap().width, 1024);
+    let mut mode = COLOR_MODE.to_le_bytes().to_vec();
+    mode.extend(3u32.to_le_bytes());
+    ap.call("A412", &mode, 4);
+    let scene = scanout.lock().clone().unwrap();
+    assert_eq!((scene.width, scene.height), (1920, 1080));
+    assert!(scene.layers[1].is_some());
+    // A mode that is not ours keeps the display as it is.
+    let mut other = COLOR_MODE.to_le_bytes().to_vec();
+    other.extend(9u32.to_le_bytes());
+    assert_eq!(ap.call("A412", &other, 4), 1u32.to_le_bytes());
+    assert_eq!(ap.asc.iomfb().unwrap().mode().id, 3);
+    swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: scanout::SET_BACKGROUND,
+            background: 0xff00_0000,
+            layers: [None; scanout::SURFACES],
+            clear: true,
+        },
+    );
+    assert!(scanout.lock().as_ref().unwrap().layers.iter().all(Option::is_none));
+}
+
+/// The formats of I7 and the blend: `ABGR8888` with half alpha over the
+/// background, not premultiplied; `ARGB2101010` to 8 bits; a surface
+/// scaled to twice its size takes the nearest pixel; a surface outside
+/// what `disp0_dart` maps shows nothing and warns.
+#[test]
+fn the_formats_of_a_desktop_blend_scale_and_a_missing_surface_warns() {
+    let memory: Memory = Arc::new(Mutex::new(vec![0; 0x8000]));
+    let read = surfaces(&memory);
+    let base = SURFACE as usize;
+    // Red, green, blue, alpha 0x80.
+    memory.lock().unwrap()[base..base + 4].copy_from_slice(&[0xff, 0x00, 0x40, 0x80]);
+    let mut scene = scanout::Scene::new(4, 4);
+    scene.background = 0xff00_00ff;
+    let mut over = layer(scanout::FORMAT_RGBA, 1, 1, 1, 1);
+    over.premultiplied = false;
+    scene.layers[0] = Some(over);
+    let pixels = scanout::compose(&scene, &read, &mut |w| panic!("{w}"));
+    let at = |pixels: &[u8], x: usize, y: usize| pixels[(y * 4 + x) * 4..(y * 4 + x) * 4 + 3].to_vec();
+    assert_eq!(at(&pixels, 0, 0), [0xff, 0, 0], "the background is blue");
+    // Blue 0x40 * 0x80/255 + 0xff * 0x7f/255, green 0, red 0xff * 0x80/255.
+    assert_eq!(at(&pixels, 1, 1), [0x20 + 0x7f, 0, 0x80]);
+
+    // A 10-bit word: red 0x3ff, green 0x200, blue 0, alpha 3.
+    let word: u32 = (3 << 30) | (0x3ff << 20) | (0x200 << 10);
+    memory.lock().unwrap()[base..base + 4].copy_from_slice(&word.to_le_bytes());
+    let mut deep = layer(scanout::FORMAT_L10R, 1, 1, 0, 0);
+    deep.premultiplied = false;
+    scene.layers[0] = Some(deep);
+    let pixels = scanout::compose(&scene, &read, &mut |w| panic!("{w}"));
+    assert_eq!(at(&pixels, 0, 0), [0, 0x80, 0xff]);
+
+    // 2 by 1 shown as 4 by 2.
+    memory.lock().unwrap()[base..base + 8].copy_from_slice(&[1, 1, 1, 0xff, 2, 2, 2, 0xff]);
+    let mut wide = layer(scanout::FORMAT_BGRA, 2, 1, 0, 0);
+    wide.dst = scanout::Rect { x: 0, y: 2, w: 4, h: 2 };
+    scene.layers[0] = Some(wide);
+    let pixels = scanout::compose(&scene, &read, &mut |w| panic!("{w}"));
+    assert_eq!(at(&pixels, 1, 3), [1, 1, 1]);
+    assert_eq!(at(&pixels, 2, 2), [2, 2, 2]);
+
+    let mut gone = layer(scanout::FORMAT_BGRA, 2, 1, 0, 0);
+    gone.iova = 0x10_0000;
+    scene.layers[0] = Some(gone);
+    let mut warned = Vec::new();
+    let pixels = scanout::compose(&scene, &read, &mut |w| warned.push(w));
+    assert_eq!(at(&pixels, 0, 0), [0xff, 0, 0]);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    let mut odd = layer(fourcc_of(b"v024"), 2, 1, 0, 0);
+    odd.iova = SURFACE;
+    scene.layers[0] = Some(odd);
+    let mut warned = Vec::new();
+    scanout::compose(&scene, &read, &mut |w| warned.push(w));
+    assert_eq!(warned.len(), 1, "{warned:?}");
+}
+
+fn fourcc_of(code: &[u8; 4]) -> u32 {
+    scanout::fourcc(code)
+}
+
+/// The DCP's state in the snapshot (card Z26): a snapshot with a scene, a
+/// mode and a swap owed restores into a fresh DCP whose display shows the
+/// same scene and which completes the swap at the next blank; a section
+/// from before card Z26 restores with no scene; a reset forgets it.
+#[test]
+fn a_snapshot_keeps_the_scene_the_mode_and_the_swap_owed() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let mut mode = COLOR_MODE.to_le_bytes().to_vec();
+    mode.extend(2u32.to_le_bytes());
+    ap.call("A412", &mode, 4);
+    let mut layers = [None; scanout::SURFACES];
+    layers[0] = Some(layer(scanout::FORMAT_BGRA, 16, 16, 8, 8));
+    let id = swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: scanout::SET_BACKGROUND | 1,
+            background: 0xff10_2030,
+            layers,
+            clear: false,
+        },
+    );
+    ap.asc.tick(FRAME / 3);
+    let scene = ap.asc.scanout().unwrap().lock().clone();
+    let saved = ap.asc.save_state().unwrap();
+
+    let mut fresh = dcp(&ap.memory);
+    assert!(fresh.scanout().unwrap().lock().is_none());
+    fresh.restore_state(&saved).unwrap();
+    ap.asc = fresh;
+    assert_eq!(ap.asc.scanout().unwrap().lock().clone(), scene);
+    assert_eq!(ap.asc.iomfb().unwrap().mode().id, 2);
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 1);
+    ap.asc.tick(FRAME);
+    let got = poll(&mut ap.asc);
+    let (tag, input) = async_callback(&mut ap, got[0].1);
+    assert_eq!(tag, "D589");
+    assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), id);
+
+    let mut old: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    let iomfb = old["iomfb"].as_object_mut().unwrap();
+    for key in ["mode", "scene", "swap_id", "owed", "completing", "blank"] {
+        iomfb.remove(key);
+    }
+    ap.asc
+        .restore_state(&serde_json::to_vec(&old).unwrap())
+        .unwrap();
+    assert!(ap.asc.scanout().unwrap().lock().is_none());
+    assert_eq!(ap.asc.iomfb().unwrap().mode().id, 1);
+    ap.asc.restore_state(&saved).unwrap();
+    crate::Resettable::reset(&mut ap.asc).unwrap();
+    assert!(ap.asc.scanout().unwrap().lock().is_none());
 }

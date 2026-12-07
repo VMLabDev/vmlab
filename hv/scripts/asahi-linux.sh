@@ -134,7 +134,20 @@
 # `apple,firmware-compat`. Given the directory of z23 it reuses its kernel
 # build, and writes its Mach-O beside z23's as m1n1-linux-z24.macho.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20|z21|z23|z24|gz2] [perf|kvm-guest|agent]
+# The stage `z26` (card Z26, I6 steps 4 and 5 and I13 of the design) is the
+# fork of z23 with linux-z26.config over its configurations: DRM's fbdev
+# emulation with the text console on `appledrm`, and the USB host and HID
+# drivers of z17's keyboard and tablet. Its tree is z24's, with the first
+# type C port's DWC3 (`usb@382280000`) as the generic `snps,dwc3` in host
+# mode on its core registers alone, without the fork's glue, PHY and role
+# switch, which the stage does not build (as z17's tree). The command line
+# puts the text console on tty0 beside the serial console, and asks DRM for
+# the mode 1280x720 of the display of ours, which is not the boot
+# framebuffer's 1024x768: the frame changes with the mode set. The
+# initramfs is g1's with /tmp. It builds in a directory of its own, and
+# writes m1n1-linux-z26.macho.
+#
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20|z21|z23|z24|z26|gz2] [perf|kvm-guest|agent]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -162,7 +175,8 @@ z20) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z2
 z21) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z21.config") ;;
 z23 | z24) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config") ;;
 gz2) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config" "$tests/linux-gz2.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17, z20, z21, z23, z24 or gz2" >&2; exit 1 ;;
+z26) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config" "$tests/linux-z26.config") ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17, z20, z21, z23, z24, z26 or gz2" >&2; exit 1 ;;
 esac
 perf=${4:-}
 case "$stage" in
@@ -187,7 +201,7 @@ fi
 linux_url=https://cdn.kernel.org/pub/linux/kernel/$linux_series/linux-$linux.tar.xz
 linux_tar=linux-$linux.tar.xz
 # W5: the Asahi fork at its tag (commit 201be96d), as DESIGN.md read it.
-if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = gz2 ]; then
+if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = z26 ] || [ "$stage" = gz2 ]; then
 	linux=asahi-7.3.4-2
 	linux_sum=726c1ba2a9e0ba2481f2e73372d5d3849d41a3478f2580d92af66b3fe7722401
 	linux_url=https://github.com/AsahiLinux/linux/archive/refs/tags/$linux.tar.gz
@@ -200,6 +214,7 @@ busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
 g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z20 | z21 | z23 | z24 | gz2) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z17) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init" ;;
+z26) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init video=HDMI-A-1:1280x720@60" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
 z11) bootargs="earlycon console=ttySAC0,115200 root=/dev/nvme0n1p1 rootfstype=ext4 rw rootwait init=/init" ;;
 esac
@@ -295,7 +310,7 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24 | gz2)
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24 | z26 | gz2)
 	if [ "$stage" = z15 ]; then
 		install -m 0755 "$tests/init-z15" "$root/init"
 		mkdir -p "$root/usr/sbin" "$root/etc" "$root/root" "$root/tmp" "$root/run"
@@ -308,7 +323,7 @@ g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24 | g
 	if [ "$stage" = z6 ]; then
 		install -m 0755 "$perf" "$root/bin/perf"
 	fi
-	if [ "$stage" = z17 ]; then
+	if [ "$stage" = z17 ] || [ "$stage" = z26 ]; then
 		mkdir -p "$root/tmp"
 	fi
 	if [ "$stage" = z14 ] || [ "$stage" = z21 ]; then
@@ -386,8 +401,8 @@ fi
 # -ENOMEM, and the SEP's (`iommu@2412c0000`), which it takes for a DART of
 # page size 1 (card Z23, its U10). They are disabled with the DCP's.
 # The stage z24 (card Z24) keeps the DCP's alias and its three nodes: the
-# machine has the DCP, its mailbox and its two DARTs.
-if [ "$stage" = z23 ] || [ "$stage" = z24 ]; then
+# machine has the DCP, its mailbox and its two DARTs. So does z26.
+if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = z26 ]; then
 	dtb=$dir/t8103-j274.dtb
 	nodes=(/soc/iommu@235004000 /soc/iommu@263200000 /soc/iommu@269010000 /soc/iommu@2412c0000
 		/reserved-memory/uat-handoff@10 /reserved-memory/uat-pagetables@20 /reserved-memory/uat-ttbs@30)
@@ -412,6 +427,22 @@ if [ "$stage" = gz2 ]; then
 	done
 	for node in /soc/gpu@206400000 /soc/mbox@206408000 /reserved-memory/uat-handoff@10; do
 		fdtget "$dtb" "$node" reg >/dev/null || { echo "asahi-linux: the tree has no $node" >&2; exit 1; }
+	done
+fi
+
+# The stage z26 (card Z26): the first type C port's DWC3 of the fork's tree
+# as the generic DWC3 in host mode, on its core registers, as z17 has it.
+if [ "$stage" = z26 ]; then
+	dtb=$dir/t8103-j274.dtb
+	usb=/soc/usb@382280000
+	fdtget "$dtb" "$usb" reg >/dev/null || { echo "asahi-linux: the tree has no $usb" >&2; exit 1; }
+	fdtput -t s "$dtb" "$usb" compatible snps,dwc3
+	fdtput -t x "$dtb" "$usb" reg 3 82280000 0 cd00
+	fdtput -t s "$dtb" "$usb" dr_mode host
+	for prop in reg-names resets phys phy-names usb-role-switch role-switch-default-mode; do
+		if fdtget "$dtb" "$usb" "$prop" >/dev/null 2>&1; then
+			fdtput -d "$dtb" "$usb" "$prop"
+		fi
 	done
 fi
 
@@ -534,6 +565,9 @@ fi
 out=$dir/m1n1-linux.macho
 if [ "$stage" = z24 ]; then
 	out=$dir/m1n1-linux-z24.macho
+fi
+if [ "$stage" = z26 ]; then
+	out=$dir/m1n1-linux-z26.macho
 fi
 {
 	cat "$m1n1" "$dir/t8103-j274.dtb" "$build/arch/arm64/boot/Image.gz" "${payloads[@]}"

@@ -1,0 +1,327 @@
+//! The DCP's frame (phase asahi, card Z26, I6 step 5, I7 and I13 of
+//! `DESIGN.md`): the swap request of 13.5 as the model reads it, the
+//! scene it leaves on the display (a background colour and up to four
+//! surfaces), and the composition of that scene into one XRGB8888 frame,
+//! the surfaces read through `disp0_dart`.
+//!
+//! Sources: W5 at `asahi-7.3.4-2`, `drivers/gpu/drm/apple/iomfb_template.h`
+//! (the layouts of `dcp_swap`, `dcp_surface` with its padding of 13.2 and
+//! later, `dcp_swap_submit_req` with its second array of five surfaces,
+//! `dcp_swap_start_req` and `_resp`, `dc_swap_complete_resp`),
+//! `iomfb_plane.h` (`dcp_rect`, `dcp_surface`, `dcp_plane_info`,
+//! `dcp_compression_info`, the DCP fourccs), `iomfb.h`
+//! (`IOMFB_SET_BACKGROUND`), `iomfb_template.c` (`iomfb_flush`: which
+//! surfaces a swap names, the mask, the background and `clear`) and
+//! `plane.c` (`drm_format_to_dcp`, `drm_to_dcp_rect`, the premultiplied
+//! bottom plane of the formats without alpha). Read for facts under D3,
+//! nothing copied. The offsets below are computed from those layouts,
+//! which are packed.
+//!
+//! The model shows a surface as a display pipe would: the source
+//! rectangle of the surface scaled to the destination rectangle with the
+//! nearest pixel, over the background and the surfaces below it, with the
+//! surface's alpha, premultiplied or not as the request says. Formats
+//! other than the three of a desktop without a GPU (I7) show nothing, with
+//! one warning.
+
+use crate::apple::iomfb::DmaRead;
+
+/// The surfaces of one swap (`SWAP_SURFACES`).
+pub const SURFACES: usize = 4;
+
+/// The size of `dcp_swap_submit_req` of 13.5.
+pub const SUBMIT_SIZE: usize = 0x1884;
+/// The size of `dcp_swap_start_req` and of `dcp_swap_start_resp` of 13.5.
+pub const START_SIZE: usize = 24;
+/// Where `dcp_swap_start_resp` has its `ret`.
+pub const START_RET: usize = 20;
+/// The size of the input of `D589`, `dc_swap_complete_resp` of 13.5.
+pub const COMPLETE_SIZE: usize = 0x6d7;
+
+// `dcp_swap`, at the start of the request.
+const SWAP_ID: usize = 0x50;
+const SRC_RECT: usize = 0x64;
+const DST_RECT: usize = 0xc4;
+const SWAP_ENABLED: usize = 0x104;
+const BG_COLOR: usize = 0x10c;
+// The surfaces, each `dcp_surface` and 47 bytes of padding.
+const SURF: usize = 0x468;
+const SURF_SIZE: usize = 0x22c;
+const SURF_PREMULTIPLIED: usize = 2;
+const SURF_FORMAT: usize = 0xb;
+const SURF_STRIDE: usize = 0x15;
+const SURF_WIDTH: usize = 0x21;
+const SURF_HEIGHT: usize = 0x25;
+const SURF_IOVA: usize = 0xd18;
+const CLEAR: usize = 0x186e;
+const SURF_NULL: usize = 0x1877;
+
+/// The bit of the mask that sets the background colour.
+pub const SET_BACKGROUND: u32 = 1 << 31;
+
+/// A DCP fourcc: its four characters, the first in the low byte.
+pub const fn fourcc(code: &[u8; 4]) -> u32 {
+    u32::from_le_bytes(*code)
+}
+
+/// The DCP's formats of a desktop without a GPU (I7): `XRGB8888` and
+/// `ARGB8888` of DRM are bytes blue, green, red, alpha.
+pub const FORMAT_BGRA: u32 = fourcc(b"ARGB");
+/// `XBGR8888` and `ABGR8888`: red, green, blue, alpha.
+pub const FORMAT_RGBA: u32 = fourcc(b"ABGR");
+/// `XRGB2101010` and `ARGB2101010`: a 32-bit word of blue in bits 0 to
+/// 9, green, red, and alpha in bits 30 and 31.
+pub const FORMAT_L10R: u32 = fourcc(b"r01l");
+
+/// A rectangle: a corner and a size, as `dcp_rect`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// One surface on the display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Layer {
+    /// Its first pixel, a bus address of `disp0_dart`.
+    pub iova: u64,
+    pub format: u32,
+    pub stride: u32,
+    pub width: u32,
+    pub height: u32,
+    pub src: Rect,
+    pub dst: Rect,
+    pub premultiplied: bool,
+}
+
+/// What the display shows after the swaps so far.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Scene {
+    /// The active size of the mode.
+    pub width: u32,
+    pub height: u32,
+    /// `0xAARRGGBB`.
+    pub background: u32,
+    pub layers: [Option<Layer>; SURFACES],
+}
+
+/// A swap request as the model reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Swap {
+    pub id: u32,
+    /// Which surfaces the swap sets (bits 0 to 3) and whether it sets the
+    /// background ([`SET_BACKGROUND`]).
+    pub mask: u32,
+    pub background: u32,
+    /// Each surface that the swap names, `None` where its pointer is null.
+    pub layers: [Option<Layer>; SURFACES],
+    /// Every surface goes.
+    pub clear: bool,
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+fn rect_at(bytes: &[u8], at: usize) -> Rect {
+    Rect {
+        x: u32_at(bytes, at),
+        y: u32_at(bytes, at + 4),
+        w: u32_at(bytes, at + 8),
+        h: u32_at(bytes, at + 12),
+    }
+}
+
+impl Swap {
+    /// The swap of a `dcp_swap_submit_req` of 13.5, `None` when the input
+    /// is not that size.
+    pub fn parse(input: &[u8]) -> Option<Self> {
+        if input.len() != SUBMIT_SIZE {
+            return None;
+        }
+        let layers = std::array::from_fn(|l| {
+            if input[SURF_NULL + l] != 0 {
+                return None;
+            }
+            let surface = SURF + l * SURF_SIZE;
+            Some(Layer {
+                iova: u64_at(input, SURF_IOVA + l * 8),
+                format: u32_at(input, surface + SURF_FORMAT),
+                stride: u32_at(input, surface + SURF_STRIDE),
+                width: u32_at(input, surface + SURF_WIDTH),
+                height: u32_at(input, surface + SURF_HEIGHT),
+                src: rect_at(input, SRC_RECT + l * 16),
+                dst: rect_at(input, DST_RECT + l * 16),
+                premultiplied: input[surface + SURF_PREMULTIPLIED] != 0,
+            })
+        });
+        Some(Self {
+            id: u32_at(input, SWAP_ID),
+            mask: u32_at(input, SWAP_ENABLED),
+            background: u32_at(input, BG_COLOR),
+            layers,
+            clear: u32_at(input, CLEAR) != 0,
+        })
+    }
+
+    /// The request of this swap, as the driver writes it: for the tests
+    /// of the model, and of the driver's side.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = vec![0; SUBMIT_SIZE];
+        let put = |out: &mut [u8], at: usize, value: u32| {
+            out[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        put(&mut out, SWAP_ID, self.id);
+        put(&mut out, SWAP_ENABLED, self.mask);
+        // `swap_completed` is set with `swap_enabled`.
+        put(&mut out, SWAP_ENABLED + 4, self.mask);
+        put(&mut out, BG_COLOR, self.background);
+        put(&mut out, CLEAR, u32::from(self.clear));
+        for (l, layer) in self.layers.iter().enumerate() {
+            let Some(layer) = layer else {
+                out[SURF_NULL + l] = 1;
+                continue;
+            };
+            let surface = SURF + l * SURF_SIZE;
+            out[surface + SURF_PREMULTIPLIED] = u8::from(layer.premultiplied);
+            put(&mut out, surface + SURF_FORMAT, layer.format);
+            put(&mut out, surface + SURF_STRIDE, layer.stride);
+            put(&mut out, surface + SURF_WIDTH, layer.width);
+            put(&mut out, surface + SURF_HEIGHT, layer.height);
+            out[SURF_IOVA + l * 8..SURF_IOVA + l * 8 + 8].copy_from_slice(&layer.iova.to_le_bytes());
+            for (base, rect) in [(SRC_RECT, layer.src), (DST_RECT, layer.dst)] {
+                let at = base + l * 16;
+                for (n, value) in [rect.x, rect.y, rect.w, rect.h].into_iter().enumerate() {
+                    put(&mut out, at + n * 4, value);
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Scene {
+    /// The scene of a mode of `width` by `height` before any swap: black.
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            background: 0xff00_0000,
+            layers: [None; SURFACES],
+        }
+    }
+
+    /// The scene after `swap`: each surface of its mask set or taken off,
+    /// the background when its bit is set, every surface off with `clear`.
+    pub fn apply(&mut self, swap: &Swap) {
+        if swap.clear {
+            self.layers = [None; SURFACES];
+        }
+        for (l, layer) in swap.layers.iter().enumerate() {
+            if swap.mask & (1 << l) != 0 {
+                self.layers[l] = *layer;
+            }
+        }
+        if swap.mask & SET_BACKGROUND != 0 {
+            self.background = swap.background;
+        }
+    }
+}
+
+/// The bytes of one pixel of `format`, as red, green, blue and alpha of
+/// 8 bits; `None` for a format the model does not show.
+fn rgba(format: u32, pixel: [u8; 4]) -> Option<[u8; 4]> {
+    match format {
+        FORMAT_BGRA => Some([pixel[2], pixel[1], pixel[0], pixel[3]]),
+        FORMAT_RGBA => Some(pixel),
+        FORMAT_L10R => {
+            let word = u32::from_le_bytes(pixel);
+            let channel = |shift: u32| (((word >> shift) & 0x3ff) >> 2) as u8;
+            Some([
+                channel(20),
+                channel(10),
+                channel(0),
+                ((word >> 30) * 0x55) as u8,
+            ])
+        }
+        _ => None,
+    }
+}
+
+fn blend(dst: u8, src: u8, alpha: u8, premultiplied: bool) -> u8 {
+    let (dst, src, alpha) = (u32::from(dst), u32::from(src), u32::from(alpha));
+    let under = dst * (255 - alpha) / 255;
+    if premultiplied {
+        (src + under).min(255) as u8
+    } else {
+        ((src * alpha) / 255 + under).min(255) as u8
+    }
+}
+
+/// The scene as XRGB8888, `width * height * 4` bytes, the surfaces read
+/// through `read`. A surface that `read` cannot give shows nothing, and
+/// `warn` is called once for it with the reason.
+pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> Vec<u8> {
+    let (width, height) = (scene.width as usize, scene.height as usize);
+    let [b, g, r] = [
+        scene.background as u8,
+        (scene.background >> 8) as u8,
+        (scene.background >> 16) as u8,
+    ];
+    let mut pixels = [b, g, r, 0].repeat(width * height);
+    for (l, layer) in scene.layers.iter().enumerate() {
+        let Some(layer) = layer else {
+            continue;
+        };
+        if rgba(layer.format, [0; 4]).is_none() {
+            warn(format!(
+                "surface {l}: the format {:?} is not shown",
+                layer.format.to_le_bytes().map(char::from)
+            ));
+            continue;
+        }
+        // The source within the surface, the destination within the mode.
+        let src_w = layer.src.w.min(layer.width.saturating_sub(layer.src.x));
+        let src_h = layer.src.h.min(layer.height.saturating_sub(layer.src.y));
+        if src_w == 0 || src_h == 0 || layer.dst.w == 0 || layer.dst.h == 0 {
+            continue;
+        }
+        let x_end = (u64::from(layer.dst.x) + u64::from(layer.dst.w)).min(width as u64) as usize;
+        let y_end = (u64::from(layer.dst.y) + u64::from(layer.dst.h)).min(height as u64) as usize;
+        let mut row = vec![0u8; src_w as usize * 4];
+        let mut row_y = None;
+        for y in layer.dst.y as usize..y_end {
+            let sy = layer.src.y as u64
+                + (y as u64 - u64::from(layer.dst.y)) * u64::from(src_h) / u64::from(layer.dst.h);
+            if row_y != Some(sy) {
+                let at = layer.iova + sy * u64::from(layer.stride) + u64::from(layer.src.x) * 4;
+                if !read(at, &mut row) {
+                    warn(format!(
+                        "surface {l}: bus address {at:#x} of disp0_dart reads nothing"
+                    ));
+                    break;
+                }
+                row_y = Some(sy);
+            }
+            let out = &mut pixels[y * width * 4..(y + 1) * width * 4];
+            for x in layer.dst.x as usize..x_end {
+                let sx = (x as u64 - u64::from(layer.dst.x)) * u64::from(src_w)
+                    / u64::from(layer.dst.w);
+                let i = sx as usize * 4;
+                let [r, g, b, a] =
+                    rgba(layer.format, row[i..i + 4].try_into().unwrap()).unwrap_or_default();
+                let o = x * 4;
+                out[o] = blend(out[o], b, a, layer.premultiplied);
+                out[o + 1] = blend(out[o + 1], g, a, layer.premultiplied);
+                out[o + 2] = blend(out[o + 2], r, a, layer.premultiplied);
+            }
+        }
+    }
+    pixels
+}
