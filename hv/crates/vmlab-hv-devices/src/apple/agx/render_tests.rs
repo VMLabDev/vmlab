@@ -1,0 +1,864 @@
+//! The host renderer as a script (P3 of phase asahi, card GZ5): the render
+//! targets that a fragment job's end-of-tile program names, the two guest
+//! layouts, the address table from the UAT, and the render pass of the
+//! driver's render job of [`fuzzing::Scene`] through the job engine, on
+//! a Vulkan device, with its attachments written back to guest RAM.
+//!
+//! The tests of the layouts, the descriptors and the table need no
+//! device. The render tests run on the software Vulkan (a device of type
+//! CPU, lavapipe in CI), or on the render node in
+//! `VMLAB_HV_TEST_AGX_RENDER_NODE` (by hand, under C2). Where the host has
+//! neither they print `SKIP` and pass, unless
+//! `VMLAB_HV_TEST_REQUIRE_VULKAN` is set, which makes a missing device a
+//! failure.
+
+use std::fs::File;
+use std::os::fd::FromRawFd;
+
+use vm_memory::{Bytes, FileOffset, GuestAddress};
+
+use super::fuzzing::{self, Scene};
+use super::initdata;
+use super::queue::{Engine, QueueState, layout, pipe};
+use super::target::{self, Format, Layout, Target, TextureWord, values};
+use super::uat::{self, KernelVm, UserVm};
+use super::vulkan::{self, ImportMode, Imported, Node, Program, VulkanRenderer};
+use crate::GuestMemory;
+
+// ---------------------------------------------------------------------
+// The GPU-tiled layout.
+
+/// Pixel (`x`, `y`)'s offset in a GPU-tiled image, written as the layout
+/// is described (GF16): which tile in raster order, then the bits of `x`
+/// and `y` taken in turn, `x` first, from the lowest.
+fn reference_offset(bytes: usize, width: u32, height: u32, x: u32, y: u32) -> usize {
+    let (tw, th) = target::tile(bytes, width, height);
+    let tiles_across = width.div_ceil(tw);
+    let tile = (y / th) * tiles_across + x / tw;
+    let (mut ix, mut iy) = (x % tw, y % th);
+    let mut inside = 0usize;
+    let mut bit = 0;
+    while ix != 0 || iy != 0 {
+        inside |= ((ix & 1) as usize) << bit;
+        inside |= ((iy & 1) as usize) << (bit + 1);
+        ix >>= 1;
+        iy >>= 1;
+        bit += 2;
+    }
+    (tile as usize * (tw * th) as usize + inside) * bytes
+}
+
+fn tiled(format: Format, width: u32, height: u32) -> Target {
+    Target {
+        index: 0,
+        format,
+        layout: Layout::GpuTiled,
+        width,
+        height,
+        address: 0,
+    }
+}
+
+/// A tile is one page; in it the pixels go in Morton order, x in the even
+/// bits; the tiles go in raster order. Numbers of Mesa's `ail`.
+#[test]
+fn the_gpu_tiled_layout_is_page_tiles_in_raster_order_with_morton_inside() {
+    assert_eq!(target::tile(1, 300, 300), (128, 128));
+    assert_eq!(target::tile(2, 300, 300), (128, 64));
+    assert_eq!(target::tile(4, 300, 300), (64, 64));
+    assert_eq!(target::tile(8, 300, 300), (64, 32));
+    assert_eq!(target::tile(16, 300, 300), (32, 32));
+    // Smaller than a page tile: the square of its smaller side's power of
+    // two.
+    assert_eq!(target::tile(4, 20, 10), (16, 16));
+    assert_eq!(target::tile(4, 63, 1000), (64, 64));
+
+    let image = tiled(Format::Rgba8Unorm, 100, 70);
+    assert_eq!(image.offset(0, 0), 0);
+    assert_eq!(image.offset(1, 0), 4);
+    assert_eq!(image.offset(0, 1), 8);
+    assert_eq!(image.offset(1, 1), 12);
+    assert_eq!(image.offset(2, 0), 16);
+    assert_eq!(image.offset(63, 63), 4095 * 4);
+    // The second tile of the first row, then the first of the second.
+    assert_eq!(image.offset(64, 0), target::PAGE);
+    assert_eq!(image.offset(0, 64), 2 * target::PAGE);
+    assert_eq!(
+        image.offset(99, 69),
+        3 * target::PAGE + reference_offset(4, 100, 70, 35, 5)
+    );
+    assert_eq!(image.span(), 4 * target::PAGE);
+
+    // Two bytes: tiles of 128 by 64, x's seventh bit above y's sixth.
+    let wide = tiled(Format::R8G8Unorm, 300, 100);
+    assert_eq!(wide.offset(127, 0), 0x1555 * 2);
+    assert_eq!(wide.offset(0, 63), 0xaaa * 2);
+    assert_eq!(wide.offset(128, 0), target::PAGE);
+    assert_eq!(wide.offset(0, 64), 3 * target::PAGE);
+
+    for (format, w, h) in [
+        (Format::R8Unorm, 200, 150),
+        (Format::R8G8Unorm, 300, 100),
+        (Format::Rgba8Unorm, 100, 70),
+        (Format::Rgba16Float, 70, 40),
+        (Format::Rgba32Float, 33, 90),
+        (Format::Rgba8Unorm, 20, 10),
+    ] {
+        let image = tiled(format, w, h);
+        for y in 0..h {
+            for x in 0..w {
+                assert_eq!(
+                    image.offset(x, y),
+                    reference_offset(format.bytes(), w, h, x, y),
+                    "{format:?} {w}x{h} at ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+/// The store into a guest layout and the load out of it are inverse,
+/// and the store leaves the bytes that are no pixel as they were.
+#[test]
+fn a_store_and_a_load_are_inverse_and_keep_the_padding() {
+    for layout in [Layout::Linear { stride: 432 }, Layout::GpuTiled] {
+        let image = Target {
+            index: 0,
+            format: Format::Rgba8Unorm,
+            layout,
+            width: 100,
+            height: 70,
+            address: 0,
+        };
+        let packed: Vec<u8> = (0..image.packed_size())
+            .map(|n| (n * 7 + 3) as u8)
+            .collect();
+        let mut guest = vec![0xee; image.span()];
+        image.store(&packed, &mut guest);
+        let mut back = vec![0; image.packed_size()];
+        image.load(&guest, &mut back);
+        assert_eq!(back, packed, "{layout:?}");
+        let pixels: std::collections::BTreeSet<usize> = (0..70)
+            .flat_map(|y| (0..100).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                let at = image.offset(x, y);
+                at..at + 4
+            })
+            .collect();
+        for (at, byte) in guest.iter().enumerate() {
+            if !pixels.contains(&at) {
+                assert_eq!(*byte, 0xee, "{layout:?}: padding at {at}");
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// The descriptors.
+
+const BGRA: [u32; 4] = [2, 1, 0, 3];
+const RGBA: [u32; 4] = [0, 1, 2, 3];
+
+#[test]
+fn a_pbe_decodes_to_the_render_target_it_names() {
+    let pbe = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        RGBA,
+        100,
+        70,
+        0x1_2345_6780,
+        Layout::Linear { stride: 512 },
+    );
+    assert_eq!(
+        target::decode_pbe(3, &pbe),
+        Ok(Target {
+            index: 3,
+            format: Format::Rgba8Unorm,
+            layout: Layout::Linear { stride: 512 },
+            width: 100,
+            height: 70,
+            address: 0x1_2345_6780,
+        })
+    );
+    let pbe = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        BGRA,
+        16384,
+        1,
+        0x7f_ffff_fff0,
+        Layout::GpuTiled,
+    );
+    let decoded = target::decode_pbe(0, &pbe).unwrap();
+    assert_eq!(decoded.format, Format::Bgra8Unorm);
+    assert_eq!(decoded.layout, Layout::GpuTiled);
+    assert_eq!((decoded.width, decoded.height), (16384, 1));
+    assert_eq!(decoded.address, 0x7f_ffff_fff0);
+    let pbe = target::encode_pbe(values::R32, values::FLOAT, RGBA, 8, 8, 0, Layout::GpuTiled);
+    assert_eq!(
+        target::decode_pbe(0, &pbe).unwrap().format,
+        Format::R32Float
+    );
+    let pbe = target::encode_pbe(values::R32, values::UINT, RGBA, 8, 8, 0, Layout::GpuTiled);
+    assert_eq!(target::decode_pbe(0, &pbe).unwrap().format, Format::R32Uint);
+}
+
+/// What GZ5 does not write back is refused by name (GD8).
+#[test]
+fn a_pbe_that_gz5_does_not_render_is_refused_by_name() {
+    let good = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        RGBA,
+        64,
+        64,
+        0,
+        Layout::GpuTiled,
+    );
+    let with = |start: u32, size: u32, value: u128| {
+        let mut raw = u128::from_le_bytes(good[..16].try_into().unwrap());
+        raw &= !(((1u128 << size) - 1) << start);
+        raw |= value << start;
+        let mut out = good;
+        out[..16].copy_from_slice(&raw.to_le_bytes());
+        out
+    };
+    for (pbe, says) in [
+        (with(4, 2, 1), "twiddled"),
+        (with(59, 1, 1), "compressed"),
+        (with(60, 2, 3), "image mode 3"),
+        (with(0, 4, 5), "dimension 5"),
+        (with(56, 1, 1), "multisampled"),
+        (with(100, 4, 2), "level 2"),
+        (with(104, 4, 3), "4 levels"),
+        (with(6, 7, 0x0b), "channels 0xb"),
+        (with(16, 2, 3), "swizzle"),
+        (
+            target::encode_pbe(
+                values::R8G8B8A8,
+                values::UNORM,
+                RGBA,
+                100,
+                2,
+                0,
+                Layout::Linear { stride: 100 },
+            ),
+            "a stride of 100 bytes",
+        ),
+    ] {
+        let why = target::decode_pbe(1, &pbe).unwrap_err();
+        assert!(why.starts_with("render target 1: "), "{why}");
+        assert!(why.contains(says), "{why} does not say {says}");
+    }
+}
+
+/// Mesa's end-of-tile program's USC words for two stored render targets,
+/// in the order of `agx_build_bg_eot`.
+fn eot_words(pbes: &[u64]) -> Vec<u8> {
+    let mut words = Vec::new();
+    for (rt, pbe) in pbes.iter().enumerate() {
+        words.extend_from_slice(&target::encode_texture_word(rt as u32, 1, *pbe));
+    }
+    // Shared, Shader, Registers, No preshader.
+    words.extend_from_slice(&[target::usc::SHARED, 0x01, 0xbc, 0x10]);
+    words.extend_from_slice(&[target::usc::SHADER, 0, 0x40, 0x12, 0, 0]);
+    words.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+    words.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+    words
+}
+
+#[test]
+fn the_texture_words_of_an_end_of_tile_program_name_its_pbes() {
+    let words = eot_words(&[0x1_0002_0100, 0x1_0002_0200]);
+    assert_eq!(
+        target::texture_words(&words),
+        Ok(vec![
+            TextureWord {
+                start: 0,
+                count: 1,
+                buffer: 0x1_0002_0100
+            },
+            TextureWord {
+                start: 1,
+                count: 1,
+                buffer: 0x1_0002_0200
+            },
+        ])
+    );
+    // A word Mesa does not emit, and a list with no end.
+    let mut bad = words.clone();
+    bad[8] = 0x77;
+    assert!(target::texture_words(&bad).unwrap_err().contains("0x77"));
+    let cut = &words[..words.len() - 2];
+    assert!(target::texture_words(cut).unwrap_err().contains("no end"));
+    // Mesa's flag bits are not part of the address.
+    assert_eq!(
+        target::usc_words(0x1_0000_0000, 0x2_0040 | 4),
+        0x1_0002_0040
+    );
+}
+
+// ---------------------------------------------------------------------
+// The address table.
+
+/// GD4's table: the first level by 32 MiB, the second by page, and 0
+/// where nothing maps or the page has no device address.
+#[test]
+fn the_address_table_maps_each_page_to_its_device_address() {
+    let pages = [
+        (0x1_0000_0000, 0x8_0040_0000),
+        (0x1_0000_4000, 0x8_0090_0000),
+        (0x1_0200_0000, 0x8_0041_0000),
+        (0x7f_ffff_c000, 0x8_0042_0000),
+        (0x2_0000_0000, 0x9_0000_0000),
+    ];
+    let base = 0xdead_0000;
+    let table = vulkan::address_table(&pages, base, |_, pa| {
+        (pa < 0x9_0000_0000).then_some(pa - 0x8_0000_0000 + 0x40_0000_0000)
+    });
+    // Three chunks have a page with a device address.
+    assert_eq!(table.len(), vulkan::TABLE_TOP + 3 * vulkan::TABLE_SECOND);
+    assert_eq!(
+        vulkan::look_up(&table, base, 0x1_0000_0123),
+        Some(0x40_0040_0123)
+    );
+    assert_eq!(
+        vulkan::look_up(&table, base, 0x1_0000_7ffc),
+        Some(0x40_0090_3ffc)
+    );
+    assert_eq!(
+        vulkan::look_up(&table, base, 0x1_0200_0010),
+        Some(0x40_0041_0010)
+    );
+    assert_eq!(
+        vulkan::look_up(&table, base, 0x7f_ffff_c008),
+        Some(0x40_0042_0008)
+    );
+    assert_eq!(vulkan::look_up(&table, base, 0x1_0000_8000), None);
+    assert_eq!(vulkan::look_up(&table, base, 0x2_0000_0000), None);
+    assert_eq!(vulkan::look_up(&table, base, 0x3_0000_0000), None);
+}
+
+/// The walk behind the table reads every page of a context that maps,
+/// and stops at the limit (GR8).
+#[test]
+fn the_walk_of_a_context_lists_its_pages() {
+    let scene = Scene::new();
+    let users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let (pages, complete) = users.pages(fuzzing::VM_SLOT, 1000).unwrap();
+    assert!(complete);
+    let want: Vec<(u64, u64)> = (0..fuzzing::USER_PAGES)
+        .map(|n| {
+            (
+                fuzzing::UVA + n * uat::PAGE,
+                fuzzing::USER_BACKING + n * uat::PAGE,
+            )
+        })
+        .collect();
+    assert_eq!(pages, want);
+    let (pages, complete) = users.pages(fuzzing::VM_SLOT, 3).unwrap();
+    assert_eq!((pages.len(), complete), (3, false));
+    assert!(users.pages(2, 10).is_err(), "context 2 has no table");
+}
+
+/// The fields of a fragment job's parameters that GZ5 reads, counted from
+/// the driver's names: `usc_exec_base_isp` follows `unk_108`, an array of
+/// six, named by its offset before `AuxFBInfo::unk3` came in; the second
+/// parameter block follows the first, which is 0x348.
+#[test]
+fn the_fragment_parameters_of_g13_at_13_5_match_the_driver() {
+    use layout::fragment::*;
+    assert_eq!(USC_EXEC_BASE, 0x108 + 8 + 6 * 8);
+    assert_eq!(WIDTH, 0x30 + 8);
+    assert_eq!(HEIGHT, WIDTH + 4);
+    // The start operation of the scene points at the second block.
+    let scene = Scene::new();
+    let mut op = [0u8; 8];
+    scene
+        .memory
+        .read_slice(
+            &mut op,
+            GuestAddress(fuzzing::phys(fuzzing::FRAG_MICROSEQ) + 4),
+        )
+        .unwrap();
+    assert_eq!(
+        u64::from_le_bytes(op),
+        fuzzing::RUN_FRAGMENT + JOB_PARAMS1 + 0x348
+    );
+}
+
+// ---------------------------------------------------------------------
+// The render pass, on a device.
+
+/// The framebuffer of the script's job, and its two render targets: the
+/// first linear, the second GPU-tiled, both of 100 by 70 (partial tiles
+/// on the right and at the bottom).
+const WIDTH: u32 = 100;
+const HEIGHT: u32 = 70;
+const STRIDE: u32 = 512;
+/// The pages of the job past the scene's eight, mapped in reverse order
+/// onto RAM past the scene's, so that each write-back goes page by page.
+const FIRST: u64 = fuzzing::USER_PAGES;
+const MORE: u64 = 8;
+const MORE_BACKING: u64 = fuzzing::RAM + 0x80_0000;
+const USC_PAGE: u64 = fuzzing::UVA + FIRST * uat::PAGE;
+const EOT_USC: u32 = (FIRST * uat::PAGE) as u32 + 0x40;
+const PBE0: u64 = USC_PAGE + 0x100;
+const PBE1: u64 = USC_PAGE + 0x200;
+const WORD: u64 = USC_PAGE + 0x400;
+const LINEAR: u64 = USC_PAGE + uat::PAGE;
+const TILED: u64 = USC_PAGE + 4 * uat::PAGE;
+/// The test shader's word: bytes 2 and 3 are its blue and alpha.
+const WORD_VALUE: u32 = 0xc35a_2211;
+
+fn more_phys(va: u64) -> u64 {
+    let page = (va - fuzzing::UVA) / uat::PAGE - FIRST;
+    MORE_BACKING + (MORE - 1 - page) * uat::PAGE + (va & (uat::PAGE - 1))
+}
+
+/// Guest RAM of the script from a memfd that allows sealing, as the apple
+/// machine's (`GuestRam::shared_memfd`).
+fn memfd_memory() -> GuestMemory {
+    // SAFETY: memfd_create with a NUL-terminated name; the fd is owned by
+    // the File from here.
+    let fd = unsafe {
+        libc::memfd_create(
+            c"agx-gz5".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+        )
+    };
+    assert!(fd >= 0, "memfd_create: {}", std::io::Error::last_os_error());
+    // SAFETY: fd is a fresh descriptor that nothing else owns.
+    let file = unsafe { File::from_raw_fd(fd) };
+    file.set_len(fuzzing::RAM_BYTES as u64).unwrap();
+    GuestMemory::from_ranges_with_files([(
+        GuestAddress(fuzzing::RAM),
+        fuzzing::RAM_BYTES,
+        Some(FileOffset::new(file, 0)),
+    )])
+    .unwrap()
+}
+
+/// The driver's render job of the scene, with a framebuffer, the
+/// end-of-tile program's USC words, two PBEs, the word, and render targets
+/// whose every byte is 0xee.
+fn render_scene(memory: GuestMemory) -> Scene {
+    render_scene_of(memory, &[PBE0, PBE1])
+}
+
+/// The same with the end-of-tile program storing the render targets of
+/// `pbes` only.
+fn render_scene_of(memory: GuestMemory, pbes: &[u64]) -> Scene {
+    let scene = Scene::with_memory(memory);
+    let index = |va: u64| (va >> 14) & 0x7ff;
+    for n in 0..MORE {
+        let va = USC_PAGE + n * uat::PAGE;
+        scene
+            .memory
+            .write_obj(
+                (more_phys(va) & !(uat::PAGE - 1)) | 3 | (1 << 10),
+                GuestAddress(fuzzing::USER_L0 + index(va) * 8),
+            )
+            .unwrap();
+    }
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    for n in 1..MORE {
+        write(USC_PAGE + n * uat::PAGE, &[0xee; uat::PAGE as usize]);
+    }
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite32(params + layout::fragment::WIDTH, WIDTH);
+    scene.kwrite32(params + layout::fragment::HEIGHT, HEIGHT);
+    scene.kwrite64(params + layout::fragment::USC_EXEC_BASE, fuzzing::UVA);
+    // Mesa's `eot.usc = pipeline_store.usc | 4`.
+    scene.kwrite32(params + 0x348 + layout::fragment::EOT_USC, EOT_USC | 4);
+    write(USC_PAGE + 0x40, &eot_words(pbes));
+    write(
+        PBE0,
+        &target::encode_pbe(
+            values::R8G8B8A8,
+            values::UNORM,
+            RGBA,
+            WIDTH,
+            HEIGHT,
+            LINEAR,
+            Layout::Linear { stride: STRIDE },
+        ),
+    );
+    write(
+        PBE1,
+        &target::encode_pbe(
+            values::R8G8B8A8,
+            values::UNORM,
+            BGRA,
+            WIDTH,
+            HEIGHT,
+            TILED,
+            Layout::GpuTiled,
+        ),
+    );
+    write(WORD, &WORD_VALUE.to_le_bytes());
+    scene
+}
+
+fn read(scene: &Scene, va: u64, len: usize) -> Vec<u8> {
+    // Page by page, through the scene's own mapping.
+    let mut out = vec![0u8; len];
+    let mut done = 0;
+    while done < len {
+        let at = va + done as u64;
+        let take = ((uat::PAGE - (at & (uat::PAGE - 1))) as usize).min(len - done);
+        scene
+            .memory
+            .read_slice(&mut out[done..done + take], GuestAddress(more_phys(at)))
+            .unwrap();
+        done += take;
+    }
+    out
+}
+
+/// The device of the render tests, or `None` with a `SKIP` line.
+fn node() -> Node {
+    match std::env::var_os("VMLAB_HV_TEST_AGX_RENDER_NODE") {
+        Some(path) => Node::Render(path.into()),
+        None => Node::Software,
+    }
+}
+
+fn open(renderer: &mut VulkanRenderer) -> Option<Vec<Imported>> {
+    match renderer.open() {
+        Ok(gpu) => {
+            eprintln!("agx render test on {}", gpu.describe());
+            Some(gpu.imported().to_vec())
+        }
+        Err(why) if std::env::var_os("VMLAB_HV_TEST_REQUIRE_VULKAN").is_none() => {
+            eprintln!("SKIP agx render test: {why}");
+            None
+        }
+        Err(why) => panic!("VMLAB_HV_TEST_REQUIRE_VULKAN is set: {why}"),
+    }
+}
+
+/// Run the scene's render job through the job engine with `renderer`:
+/// the fragment queue's kick, then the vertex queue's, as the driver
+/// kicks them. The engine's notes, which hold every refusal.
+fn run_job(scene: &Scene, renderer: &mut VulkanRenderer) -> Vec<String> {
+    run_job_to(scene, renderer, true)
+}
+
+/// The same; `done` says whether the fragment job completes, or the
+/// renderer refuses it and its queue takes a channel error (GZ4) while the
+/// vertex job completes.
+fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: bool) -> Vec<String> {
+    let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let init = initdata::read(&vm, fuzzing::INIT).unwrap();
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let clock = || 7u64;
+    let fault_info = std::sync::atomic::AtomicU64::new(0);
+    let mut engine = Engine {
+        vm: &vm,
+        users: &mut users,
+        handoff: fuzzing::HANDOFF,
+        renderer,
+        clock: &clock,
+        notes: Vec::new(),
+        jobs: [0; 3],
+        globals: init.globals,
+        fw_status: init.fw_status,
+        fault_info: &fault_info,
+        said: Vec::new(),
+    };
+    let mut state = QueueState::default();
+    let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+    engine.pipe_doorbell(&init.pipes, &mut state, frag);
+    engine.run(&mut state);
+    let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    engine.pipe_doorbell(&init.pipes, &mut state, vtx);
+    engine.run(&mut state);
+    if done {
+        assert_eq!(engine.jobs, [1, 1, 0], "both jobs ran: {:?}", engine.notes);
+        assert!(state.queues.is_empty());
+    } else {
+        assert_eq!(
+            engine.jobs,
+            [1, 0, 0],
+            "the fragment job is refused: {:?}",
+            engine.notes
+        );
+        assert_eq!(state.errored.len(), 1, "{:?}", engine.said);
+    }
+    engine.notes
+}
+
+/// What the test shader writes at pixel (`x`, `y`), in memory order: RGBA
+/// for the linear target, BGRA for the tiled one.
+fn expected(x: u32, y: u32, bgra: bool) -> [u8; 4] {
+    let [_, _, b, a] = WORD_VALUE.to_le_bytes();
+    if bgra {
+        [b, y as u8, x as u8, a]
+    } else {
+        [x as u8, y as u8, b, a]
+    }
+}
+
+fn check_targets(scene: &Scene, pixel: impl Fn(u32, u32, bool) -> [u8; 4]) {
+    check_targets_of(scene, &[0, 1], pixel)
+}
+
+fn check_targets_of(scene: &Scene, which: &[usize], pixel: impl Fn(u32, u32, bool) -> [u8; 4]) {
+    let linear = Target {
+        index: 0,
+        format: Format::Rgba8Unorm,
+        layout: Layout::Linear { stride: STRIDE },
+        width: WIDTH,
+        height: HEIGHT,
+        address: LINEAR,
+    };
+    let tiled = Target {
+        index: 1,
+        format: Format::Bgra8Unorm,
+        layout: Layout::GpuTiled,
+        address: TILED,
+        ..linear
+    };
+    let all = [(linear, false), (tiled, true)];
+    for (image, bgra) in which.iter().map(|n| all[*n]) {
+        let bytes = read(scene, image.address, image.span());
+        let mut pixels = std::collections::BTreeSet::new();
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let at = image.offset(x, y);
+                assert_eq!(
+                    bytes[at..at + 4],
+                    pixel(x, y, bgra),
+                    "{:?} at ({x}, {y})",
+                    image.layout
+                );
+                pixels.extend(at..at + 4);
+            }
+        }
+        for (at, byte) in bytes.iter().enumerate() {
+            if !pixels.contains(&at) {
+                assert_eq!(
+                    *byte, 0xee,
+                    "{:?}: padding at {at} was written",
+                    image.layout
+                );
+            }
+        }
+    }
+}
+
+/// P3 of GZ5: the driver's render job, with an end-of-tile program that
+/// stores two render targets, runs on the software Vulkan with the fixed
+/// test shader, and both attachments arrive in guest RAM, the first in the
+/// linear layout and the second GPU-tiled, every pixel where its layout
+/// puts it, and no byte of padding written. The shader's word comes
+/// through the address table from guest RAM, imported each way of GZ1 or
+/// copied (GD4's fallback).
+#[test]
+fn p3_an_attachment_filled_by_the_test_shader_arrives_in_guest_ram_in_both_layouts() {
+    for mode in [ImportMode::Auto, ImportMode::HostPointer, ImportMode::Copy] {
+        let scene = render_scene(memfd_memory());
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node())
+            .with_import(mode)
+            .with_program(Program::Test { word: WORD });
+        let Some(imported) = open(&mut renderer) else {
+            return;
+        };
+        match mode {
+            ImportMode::Copy => assert_eq!(imported, [Imported::Copy]),
+            ImportMode::HostPointer => {
+                assert_ne!(imported, [Imported::Udmabuf]);
+            }
+            ImportMode::Auto => {}
+        }
+        eprintln!("{mode:?}: guest RAM {imported:?}");
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{mode:?}: {notes:?}");
+        check_targets(&scene, expected);
+        // The stamps of both jobs hold their values.
+        assert_eq!(
+            scene.kread32(fuzzing::FW_STAMPS + 4 * u64::from(fuzzing::FRAG_SLOT)),
+            fuzzing::FRAG_VALUE
+        );
+    }
+}
+
+/// With the default program the render pass loads each attachment and
+/// stores it again: guest RAM is as it was, padding and pixels.
+#[test]
+fn the_default_program_writes_every_attachment_back_unchanged() {
+    let scene = render_scene(memfd_memory());
+    let pattern = |x: u32, y: u32, bgra: bool| [x as u8 ^ 0x5a, y as u8, (x + y) as u8, bgra as u8];
+    // Fill the pixels with a pattern; the padding stays 0xee.
+    for (address, layout, bgra) in [
+        (LINEAR, Layout::Linear { stride: STRIDE }, false),
+        (TILED, Layout::GpuTiled, true),
+    ] {
+        let image = Target {
+            index: 0,
+            format: Format::Rgba8Unorm,
+            layout,
+            width: WIDTH,
+            height: HEIGHT,
+            address,
+        };
+        let mut bytes = read(&scene, address, image.span());
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let at = image.offset(x, y);
+                bytes[at..at + 4].copy_from_slice(&pattern(x, y, bgra));
+            }
+        }
+        let mut done = 0;
+        while done < bytes.len() {
+            let at = address + done as u64;
+            let take = ((uat::PAGE - (at & (uat::PAGE - 1))) as usize).min(bytes.len() - done);
+            scene
+                .memory
+                .write_slice(&bytes[done..done + take], GuestAddress(more_phys(at)))
+                .unwrap();
+            done += take;
+        }
+    }
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    check_targets(&scene, pattern);
+}
+
+/// A render target that GZ5 does not write back is refused by name (GD8):
+/// the fragment queue takes a channel error (GZ4), and guest RAM is
+/// untouched.
+#[test]
+fn a_twiddled_render_target_is_refused_and_nothing_is_written() {
+    let scene = render_scene(memfd_memory());
+    let mut pbe = [0u8; 24];
+    scene
+        .memory
+        .read_slice(&mut pbe, GuestAddress(more_phys(PBE1)))
+        .unwrap();
+    pbe[0] = (pbe[0] & !0x30) | 0x10;
+    scene
+        .memory
+        .write_slice(&pbe, GuestAddress(more_phys(PBE1)))
+        .unwrap();
+    // No device is opened for a refused job: this runs on every host.
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node())
+        .with_program(Program::Test { word: WORD });
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("the renderer: render target 1: the twiddled layout")),
+        "{notes:?}"
+    );
+    check_targets(&scene, |_, _, _| [0xee; 4]);
+}
+
+/// Each render target alone, with the test shader: the linear one as
+/// render target 0, and the tiled one as render target 0 too.
+#[test]
+fn each_layout_alone_arrives_in_guest_ram() {
+    for (pbes, which) in [(&[PBE0][..], 0usize), (&[PBE1][..], 1)] {
+        let scene = render_scene_of(memfd_memory(), pbes);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node())
+            .with_program(Program::Test { word: WORD });
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{notes:?}");
+        check_targets_of(&scene, &[which], expected);
+    }
+}
+
+/// GR8: a guest's PBE names a target's stride and size, so the bytes the
+/// model allocates for it have a limit. The largest stride of the field on
+/// the largest height (34 GB) and the largest tiled image of 16 bytes
+/// (4 GiB) are refused by name; so is a job whose targets together pass
+/// the job's limit.
+#[test]
+fn a_target_or_a_job_past_the_byte_limits_is_refused_by_name() {
+    let huge_stride = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        RGBA,
+        16384,
+        16384,
+        0,
+        Layout::Linear {
+            stride: (1 << 21) - 1 + 4,
+        },
+    );
+    let why = target::decode_pbe(2, &huge_stride).unwrap_err();
+    assert!(why.starts_with("render target 2: "), "{why}");
+    assert!(why.contains("past the 268435456 of one target"), "{why}");
+    let huge_tiled =
+        target::encode_pbe(0x38, values::FLOAT, RGBA, 16384, 16384, 0, Layout::GpuTiled);
+    let why = target::decode_pbe(0, &huge_tiled).unwrap_err();
+    assert!(why.contains("of one target (GR8)"), "{why}");
+    // At the limit of one target: 8192 by 8192 of 4 bytes, linear.
+    let at_limit = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        RGBA,
+        8192,
+        8192,
+        0,
+        Layout::Linear { stride: 8192 * 4 },
+    );
+    let one = target::decode_pbe(0, &at_limit).unwrap();
+    assert_eq!(one.span(), target::MAX_TARGET_BYTES);
+    // Two targets of 128 MiB each way fill a job; a third passes it.
+    let half = Target {
+        width: 8192,
+        height: 4096,
+        ..one
+    };
+    assert_eq!(target::job_bytes(&[half, half]), Ok(target::MAX_JOB_BYTES));
+    let why = target::job_bytes(&[half, half, half]).unwrap_err();
+    assert!(why.contains("past the 536870912 of a job"), "{why}");
+}
+
+/// The same through the job engine: a PBE with the largest stride is
+/// refused by name, the fragment queue takes a channel error (GZ4), and
+/// nothing is allocated or written.
+#[test]
+fn a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written() {
+    let scene = render_scene(memfd_memory());
+    let pbe = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        RGBA,
+        WIDTH,
+        16384,
+        LINEAR,
+        Layout::Linear {
+            stride: (1 << 21) - 1 + 4,
+        },
+    );
+    scene
+        .memory
+        .write_slice(&pbe, GuestAddress(more_phys(PBE0)))
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node())
+        .with_program(Program::Test { word: WORD });
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("the renderer: render target 0:") && n.contains("(GR8)")),
+        "{notes:?}"
+    );
+    check_targets(&scene, |_, _, _| [0xee; 4]);
+}

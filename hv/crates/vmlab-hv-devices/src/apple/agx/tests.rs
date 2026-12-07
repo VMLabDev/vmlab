@@ -767,7 +767,7 @@ fn the_offsets_of_g13_at_13_5_match_the_sizes_the_driver_asserts() {
 // Card GZ3: the job path, as a script in the order of the driver.
 
 use super::fuzzing::{self, Scene};
-use super::queue::{Job, RenderError, Renderer, pipe};
+use super::queue::{Fragment, Job, RenderError, Renderer, pipe};
 use crate::apple::agx::uat::UserVm;
 
 /// A renderer that draws nothing and keeps what it was given.
@@ -905,6 +905,7 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
                 vm_slot: fuzzing::VM_SLOT,
                 stream: fuzzing::VDM_STREAM,
                 attachments: vec![],
+                fragment: None,
             },
             Job {
                 pipe: pipe::FRAGMENT,
@@ -912,6 +913,7 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
                 vm_slot: fuzzing::VM_SLOT,
                 stream: 0,
                 attachments: vec![(fuzzing::ATTACHMENT, fuzzing::ATTACHMENT_SIZE)],
+                fragment: Some(Fragment::default()),
             },
         ]
     );
