@@ -4555,3 +4555,89 @@ fn a_gpu_fault_is_reported_the_next_context_completes_and_ps_gfx_goes_off_and_on
     assert!(complaints.is_empty(), "{complaints:#?}");
     machine.quit();
 }
+
+/// The seam of card GZ6 (GS1-GPU.md): the kernel and tree of the stage gz3
+/// (`VMLAB_HV_TEST_APPLE_GZ3_LINUX`, built by `just asahi-gz6`), whose tree
+/// has the clear program `gz6-clear` beside `gz3-gl`. For each layout of
+/// GZ5, linear and GPU-tiled, the program clears an RGBA8 buffer of 100 by
+/// 70 with `glClear` and reads it back with `glReadPixels`. The colour is
+/// there only if the renderer ran the job's background program through the
+/// shader translator: GZ5's fixed program left the pixels as they were. The
+/// render node is `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129`
+/// (C2: never `renderD128`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ2 and Mesa for aarch64 built from their pinned sources (just asahi-gz6)"
+)]
+fn a_gl_clear_on_mesa_asahi_reads_back_its_colour_in_both_layouts() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ3_LINUX") else {
+        eprintln!("skipping the clear of apple GZ6: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz6)");
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(node, "/dev/dri/renderD128", "C2: the tests never take renderD128");
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz6-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp /bin/gz6-clear; echo gz6-clear exit $?",
+    );
+    eprintln!("== gz6-clear ==\n{run}");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    eprintln!("== vmlab-hv's GPU lines ==");
+    for line in hv.lines().filter(|line| line.contains("agx")) {
+        eprintln!("{line}");
+    }
+    for line in [
+        "gz6-clear: GL_RENDERER Apple M1",
+        "gz6-clear: linear: modifier 0x0,",
+        "gz6-clear: linear: 0 of 7000 pixels are not 64 128 191 255",
+        "gz6-clear: linear: every pixel is the clear colour",
+        "gz6-clear: gpu-tiled: modifier 0xc00000000000001,",
+        "gz6-clear: gpu-tiled: 0 of 7000 pixels are not 255 0 128 64",
+        "gz6-clear: gpu-tiled: every pixel is the clear colour",
+        "gz6-clear: done",
+        "gz6-clear exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
