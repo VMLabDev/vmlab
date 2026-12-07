@@ -109,6 +109,11 @@ the driver does (`dcp_push`, `dcpep_handle_cb`, `dcpep_handle_ack`,
   `D126`, two `D127` (the second at offset 4096 with 904 bytes) and `D128`.
 - `a_call_inside_a_callback_is_acked_into_the_callback_region` (F2).
 - `an_unknown_call_gets_zeros_and_a_swap_is_declined`.
+- `a_packet_that_disagrees_with_its_message_or_overflows_is_refused`: the
+  lengths of a packet header are the guest's. A packet that does not equal
+  the message's length, or that does not fit in the shared memory where it
+  is written or where its ack goes, is refused before anything is
+  allocated for it (review of #1712).
 - `a_snapshot_inside_the_boot_finishes_it_after_a_restore`: a snapshot
   inside `D120` restores into a new DCP that finishes the boot. A section
   without IOMFB restores, and a reset forgets the shared memory.

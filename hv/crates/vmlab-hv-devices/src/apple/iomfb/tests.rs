@@ -607,7 +607,11 @@ fn a_packet_that_disagrees_with_its_message_or_overflows_is_refused() {
     send(&mut ap.asc, ENDPOINT, msg(CONTEXT_CMD, 12, 0, false));
     // A packet that fits where it is written but not where its ack goes.
     ap.poke(0xff00, &header("A999", 0, 0xa0000));
-    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_CB, 0xa000c, 0xff00, false));
+    send(
+        &mut ap.asc,
+        ENDPOINT,
+        msg(CONTEXT_CB, 0xa000c, 0xff00, false),
+    );
     assert_eq!(poll(&mut ap.asc), vec![]);
     assert_eq!(ap.asc.iomfb().unwrap().depth(), 0);
     // A call that fits is still answered.
