@@ -1,0 +1,262 @@
+//! The guest's programs of a fragment job through the shader translator
+//! (phase asahi GS1, card GZ6 of `hv/docs/plans/phase-asahi/GS1-GPU.md`):
+//! the background program, which the render pass runs over the whole
+//! framebuffer in place of GZ5's fixed program, and the end-of-tile
+//! program, which the model checks is the store GZ5's write-back performs.
+//!
+//! The background program is named by the job's `bg` USC words
+//! (`JobParameters1`, GZ6), the end-of-tile program by `eot_usc` (GZ5).
+//! Each list names the main program's code and the preamble's, relative to
+//! `usc_exec_base_isp`, and the uniform words: ranges of the uniform file
+//! read from guest memory. The translation (`vmlab-hv-agx`, GP-c slices 1
+//! and 2 for straight code) takes the code with the state it needs: which
+//! render target each tile offset names (Mesa's tilebuffer layout,
+//! [`target::tile_offsets`]) and the component type of each texture slot.
+//!
+//! Mesa's GL driver (`agx_build_bg_eot`, GW2) gives a background program
+//! that loads render target `rt` its texture at slot `2 * rt`, a descriptor
+//! of that render target's own memory, and an end-of-tile program the PBE
+//! of render target `rt` at slot `rt`. The renderer binds the load's
+//! texture to a copy of the render target as guest RAM holds it, the same
+//! bytes the descriptor names. Read for facts under D3, nothing copied.
+//!
+//! Every value here comes from guest bytes, with bounds (GR8), and a form
+//! the translation does not take is refused by name (GD8).
+
+use vmlab_hv_agx::program::{Program, decode_run};
+use vmlab_hv_agx::translate::{self, Bindings, Class, Stage, Translation};
+
+use super::queue::Fragment;
+use super::target::{self, Format, Target, UscList};
+use super::uat::{self, UserVm};
+
+/// The most bytes of one program's code the model reads: the longest
+/// background or end-of-tile program of Mesa's GL driver is about 0x200.
+pub const MAX_CODE: usize = 0x1000;
+
+/// The component type a render target's format holds in a shader.
+pub fn class(format: Format) -> Class {
+    match format {
+        Format::R32Uint => Class::Uint,
+        _ => Class::Float,
+    }
+}
+
+/// The background program of a job, translated, with what binds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Background {
+    pub spirv: Vec<u32>,
+    /// The uniform buffer (binding `translate::UNIFORM_BINDING`): the
+    /// uniform file's halves as the uniform words fill them, 16-byte
+    /// aligned.
+    pub uniforms: Vec<u8>,
+    /// The render targets the program writes: the output at location `rt`.
+    pub outputs: Vec<u32>,
+    /// Each texture the program samples: its binding and the render
+    /// target it is a copy of.
+    pub textures: Vec<(u32, u32)>,
+}
+
+/// Read a list or code from the job's context: to the end of its page
+/// first, as the next page need not be mapped, then `max` bytes when
+/// `parse` does not find its end there.
+fn read_parsed<T>(
+    users: &mut UserVm,
+    slot: u32,
+    va: u64,
+    max: usize,
+    what: &str,
+    parse: impl Fn(&[u8]) -> Result<T, String>,
+) -> Result<T, String> {
+    let in_page = (uat::PAGE - (va & (uat::PAGE - 1))) as usize;
+    let mut bytes = vec![0u8; in_page.min(max)];
+    users
+        .read(slot, va, &mut bytes)
+        .map_err(|f| format!("{what} at {va:#x}: {f}"))?;
+    match parse(&bytes) {
+        Err(_) if bytes.len() < max => {
+            bytes = vec![0u8; max];
+            users
+                .read(slot, va, &mut bytes)
+                .map_err(|f| format!("{what} at {va:#x}: {f}"))?;
+            parse(&bytes)
+        }
+        other => other,
+    }
+    .map_err(|why| format!("{what} at {va:#x}: {why}"))
+}
+
+/// The program that a USC word list names, decoded.
+fn program(
+    users: &mut UserVm,
+    slot: u32,
+    base: u64,
+    list: &UscList,
+    what: &str,
+) -> Result<Program, String> {
+    let shader = list
+        .shader
+        .ok_or_else(|| format!("{what}: the USC words name no Shader"))?;
+    let code = |users: &mut UserVm, at: u32, part: &'static str| {
+        read_parsed(
+            users,
+            slot,
+            base.wrapping_add(u64::from(at)),
+            MAX_CODE,
+            &format!("{what}: the {part}"),
+            |bytes| decode_run(bytes, part).map_err(|e| e.to_string()),
+        )
+    };
+    let main = code(users, shader, "main")?;
+    let preamble = match list.preshader {
+        Some(at) => Some(code(users, at, "preamble")?),
+        None => None,
+    };
+    Ok(Program { preamble, main })
+}
+
+fn usc(users: &mut UserVm, slot: u32, va: u64, what: &str) -> Result<UscList, String> {
+    read_parsed(
+        users,
+        slot,
+        va,
+        target::MAX_USC,
+        &format!("{what}'s USC words"),
+        target::usc_list,
+    )
+}
+
+/// The uniform buffer the uniform words of a list fill, for a translation
+/// that reads `halves` halves: each word's bytes from guest memory at its
+/// half, clipped to the buffer.
+pub fn uniforms(
+    users: &mut UserVm,
+    slot: u32,
+    list: &UscList,
+    halves: u32,
+) -> Result<Vec<u8>, String> {
+    let mut out = vec![0u8; (halves as usize * 2).next_multiple_of(16).max(16)];
+    for word in &list.uniforms {
+        let mut bytes = vec![0u8; word.size as usize * 2];
+        users.read(slot, word.buffer, &mut bytes).map_err(|f| {
+            format!(
+                "the uniform word of halves {} to {} at {:#x}: {f}",
+                word.start,
+                word.start + word.size - 1,
+                word.buffer
+            )
+        })?;
+        let at = word.start as usize * 2;
+        if at < out.len() {
+            let take = bytes.len().min(out.len() - at);
+            out[at..at + take].copy_from_slice(&bytes[..take]);
+        }
+    }
+    Ok(out)
+}
+
+/// The background program of a fragment job that stores `targets`,
+/// translated for the render pass.
+pub fn background(
+    users: &mut UserVm,
+    slot: u32,
+    fragment: &Fragment,
+    targets: &[Target],
+) -> Result<Background, String> {
+    let what = "the background program";
+    let list = usc(
+        users,
+        slot,
+        target::usc_words(fragment.usc_base, fragment.bg_usc),
+        what,
+    )?;
+    let program = program(users, slot, fragment.usc_base, &list, what)?;
+    let target_of = |rt: u32| targets.iter().find(|t| t.index == rt);
+    let mut textures = Vec::new();
+    for word in &list.textures {
+        for ts in word.start..word.start + word.count {
+            let rt = ts / 2;
+            match target_of(rt) {
+                Some(t) if ts % 2 == 0 => textures.push((ts, class(t.format))),
+                _ => {
+                    return Err(format!(
+                        "{what}: texture slot {ts} is not the load of a stored render target"
+                    ));
+                }
+            }
+        }
+    }
+    let bindings = Bindings {
+        textures,
+        tile: target::tile_offsets(targets)?,
+        samples: 1,
+    };
+    let t = translate::translate(&program, Stage::Fragment, &bindings)
+        .map_err(|e| format!("{what}: {e}"))?;
+    let outputs = t.interface.outputs.iter().map(|o| o.rt).collect();
+    for o in &t.interface.outputs {
+        let format = target_of(o.rt).map(|t| t.format);
+        if format.map(class) != Some(o.class) {
+            return Err(format!(
+                "{what}: it writes render target {} as {:?}, which is {format:?}",
+                o.rt, o.class
+            ));
+        }
+    }
+    if !t.interface.tiles.is_empty() || !t.interface.images.is_empty() {
+        return Err(format!("{what}: it reads the tile or writes an image"));
+    }
+    let uniforms = uniforms(users, slot, &list, t.interface.uniform_halves)?;
+    let textures = t
+        .interface
+        .textures
+        .iter()
+        .map(|i| (i.binding, i.slot / 2))
+        .collect();
+    Ok(Background {
+        spirv: t.spirv,
+        uniforms,
+        outputs,
+        textures,
+    })
+}
+
+/// The end-of-tile program of a fragment job, translated, and checked to be
+/// the store of GZ5's write-back: it writes the tile of each of `targets`
+/// into that target's own PBE, and nothing else. The write-back performs
+/// the store, and the harness of GD5 shows that the translation of each of
+/// Mesa's end-of-tile programs computes that store (E of `tests/bg_eot.rs`).
+pub fn end_of_tile(
+    users: &mut UserVm,
+    slot: u32,
+    fragment: &Fragment,
+    targets: &[Target],
+) -> Result<Translation, String> {
+    let what = "the end-of-tile program";
+    let list = usc(
+        users,
+        slot,
+        target::usc_words(fragment.usc_base, fragment.eot_usc),
+        what,
+    )?;
+    let program = program(users, slot, fragment.usc_base, &list, what)?;
+    let bindings = Bindings {
+        textures: Vec::new(),
+        tile: target::tile_offsets(targets)?,
+        samples: 1,
+    };
+    let t = translate::translate(&program, Stage::Compute, &bindings)
+        .map_err(|e| format!("{what}: {e}"))?;
+    let mut stored: Vec<u32> = targets.iter().map(|t| t.index).collect();
+    stored.sort_unstable();
+    let mut images: Vec<u32> = t.interface.images.iter().map(|i| i.slot).collect();
+    images.sort_unstable();
+    let mut tiles: Vec<u32> = t.interface.tiles.iter().map(|i| i.slot).collect();
+    tiles.sort_unstable();
+    if images != stored || tiles != stored {
+        return Err(format!(
+            "{what}: it stores the tiles of render targets {tiles:?} into images {images:?}, not render targets {stored:?} each into its own"
+        ));
+    }
+    Ok(t)
+}

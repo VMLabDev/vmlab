@@ -63,6 +63,10 @@
 //! its swaps, the text console on `appledrm` holds the text written to it
 //! in a screenshot, a snapshot restores the picture, and keys typed on the
 //! USB keyboard of Z17 arrive.
+//! Card Z27 adds the proof of its row on the input of Z26 (`just
+//! asahi-z27`): DPMS off makes the display black and DPMS on brings the
+//! console back, and an unbind and a bind of `apple-drm` restart the DCP's
+//! RTKit and IOMFB, after which the console is in the picture again.
 //!
 //! Card Z8 adds the proof of its row, skipped with a printed reason
 //! without its input (`just asahi-z8` builds it): Linux's RTKit library
@@ -3964,6 +3968,151 @@ fn the_dcp_sets_the_mode_shows_the_console_on_appledrm_and_a_snapshot_restores_t
     machine.quit();
 }
 
+/// A line written to the console after `apple-drm` is bound again.
+const Z27_TEXT: &str = "this line is written after the driver is bound again";
+
+/// The first screenshot of `display` that is black from edge to edge, at
+/// its size.
+fn screen_black(machine: &mut Running, display: &Path) -> (u32, u32) {
+    loop {
+        let (width, height, pixels, placeholder) = screenshot(display);
+        if !placeholder && pixels.chunks(4).all(|pixel| pixel[..3] == [0; 3]) {
+            eprintln!("the display is black, {width}x{height}");
+            return (width, height);
+        }
+        if machine.child.0.try_wait().unwrap().is_some() {
+            panic!("the machine ended\n{}", machine.diagnostics());
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// The proof of row Z27 at the seam (I7, R5), on the input of Z26 (`just
+/// asahi-z27`): the text console on `appledrm` at 1280x720 as Z26 shows
+/// it. DPMS off through fbdev's `blank` (the driver's `iomfb_poweroff`:
+/// the clear swap, `A467`, `A457`, `A472` with 0) makes the display black;
+/// DPMS on (`A410`, `A441`, `A472` with 1) brings the text back. Then
+/// `apple-drm` is unbound, which powers the DCP off and shuts IOMFB and
+/// AFK down, and bound again, which makes a new RTKit instance whose wake
+/// finds the DCP on: the DCP starts RTKit again with `HELLO`, the driver
+/// boots IOMFB again, finds the display in the mode it left, and the text
+/// written to the console after the bind is in the picture, at 1280x720.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of Z26 built from their pinned sources and tesseract (just asahi-z27)"
+)]
+fn dpms_and_an_unbind_and_bind_of_appledrm_each_return_the_picture() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z26_LINUX") else {
+        eprintln!(
+            "skipping the power of the DCP of apple Z27: set VMLAB_HV_TEST_APPLE_Z26_LINUX (just asahi-z27)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z27-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0},
+                    "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let display = dir.path().join("display.sock");
+    let log = machine.wait_for("asahi init: shell");
+    assert!(log.contains("DCP booted"), "{}", machine.diagnostics());
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let text = format!(
+        "printf '\\033[2J\\033[H{}\\n{}\\n' > /dev/tty1",
+        Z26_TEXT[0], Z26_TEXT[1]
+    );
+    shell(&mut machine, &mut serial, &mut n, &text);
+    let (width, height, _) = screen_with(&mut machine, &display, &Z26_TEXT);
+    assert_eq!((width, height), (1280, 720));
+
+    // DPMS off and on.
+    let offs = machine.serial().matches("dcp_poweroff() done").count();
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "echo 4 > /sys/class/graphics/fb0/blank",
+    );
+    machine.wait_for_count("dcp_poweroff() done", offs + 1);
+    assert_eq!(screen_black(&mut machine, &display), (1280, 720));
+    let ons = machine.serial().matches("dcp_poweron() starting").count();
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "echo 0 > /sys/class/graphics/fb0/blank",
+    );
+    machine.wait_for_count("dcp_poweron() starting", ons + 1);
+    let (width, height, _) = screen_with(&mut machine, &display, &Z26_TEXT);
+    assert_eq!((width, height), (1280, 720), "DPMS on returns the picture");
+
+    // The unbind and the bind of apple-drm.
+    let booted = machine.serial().matches("DCP booted").count();
+    let unbound = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "echo soc:display-subsystem > /sys/bus/platform/drivers/apple-drm/unbind; ls /sys/class/graphics",
+    );
+    assert!(!unbound.contains("fb0"), "fb0 is gone: {unbound}");
+    assert_eq!(screen_black(&mut machine, &display), (1280, 720));
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "echo soc:display-subsystem > /sys/bus/platform/drivers/apple-drm/bind",
+    );
+    machine.wait_for_count("DCP booted", booted + 1);
+    let fb = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "while [ ! -e /sys/class/graphics/fb0/virtual_size ]; do sleep 0.1; done; cat /sys/class/graphics/fb0/name /sys/class/graphics/fb0/virtual_size",
+    );
+    assert!(fb.contains("drmfb") && fb.contains("1280,720"), "{fb}");
+    let text = format!("printf '\\033[2J\\033[H{Z27_TEXT}\\n' > /dev/tty1");
+    shell(&mut machine, &mut serial, &mut n, &text);
+    let (width, height, _) = screen_with(&mut machine, &display, &[Z27_TEXT]);
+    assert_eq!((width, height), (1280, 720), "the bind returns the picture");
+
+    let log = machine.serial();
+    for line in [
+        "Failed to boot RTKit",
+        "already exists",
+        "copy_edid failed",
+        "Timed out shutting down AFK",
+        "wait for power timed out",
+        "setPowerState(0) timeout",
+        "swap failed",
+        "swap_clear failed",
+        "set_digital_out_mode timed out",
+        "received unknown callback",
+    ] {
+        assert!(!log.contains(line), "the log has {line:?}\n{log}");
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{log}");
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
 /// The proof of row Z28 at the seam, on the input of Z24: the DCP serves
 /// AFK on its endpoints `0x20` and `0x28`. Linux's `apple-dcp` starts both
 /// without a timeout, matches the system service and the DP-AV service,
@@ -4686,6 +4835,97 @@ fn a_gpu_fault_is_reported_the_next_context_completes_and_ps_gfx_goes_off_and_on
     // The firmware uses no context once a job is over, so the driver
     // drops a VM without finding its slot in use.
     assert!(!kernel.contains("currently in use by the ASC"), "{kernel}");
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The seam of card GZ6 (GS1-GPU.md): the kernel and tree of the stage gz3
+/// (`VMLAB_HV_TEST_APPLE_GZ3_LINUX`, built by `just asahi-gz6`), whose tree
+/// has the clear program `gz6-clear` beside `gz3-gl`. For each layout of
+/// GZ5, linear and GPU-tiled, the program clears an RGBA8 buffer of 100 by
+/// 70 with `glClear` and reads it back with `glReadPixels`. The colour is
+/// there only if the renderer ran the job's background program through the
+/// shader translator: GZ5's fixed program left the pixels as they were. The
+/// render node is `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129`
+/// (C2: never `renderD128`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ2 and Mesa for aarch64 built from their pinned sources (just asahi-gz6)"
+)]
+fn a_gl_clear_on_mesa_asahi_reads_back_its_colour_in_both_layouts() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ3_LINUX") else {
+        eprintln!(
+            "skipping the clear of apple GZ6: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz6)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz6-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp /bin/gz6-clear; echo gz6-clear exit $?",
+    );
+    eprintln!("== gz6-clear ==\n{run}");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    eprintln!("== vmlab-hv's GPU lines ==");
+    for line in hv.lines().filter(|line| line.contains("agx")) {
+        eprintln!("{line}");
+    }
+    for line in [
+        "gz6-clear: GL_RENDERER Apple M1",
+        "gz6-clear: linear: modifier 0x0,",
+        "gz6-clear: linear: 0 of 7000 pixels are not 64 128 191 255",
+        "gz6-clear: linear: every pixel is the clear colour",
+        "gz6-clear: gpu-tiled: modifier 0xc00000000000001,",
+        "gz6-clear: gpu-tiled: 0 of 7000 pixels are not 255 0 128 64",
+        "gz6-clear: gpu-tiled: every pixel is the clear colour",
+        "gz6-clear: done",
+        "gz6-clear exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");

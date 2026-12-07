@@ -93,6 +93,26 @@ pub fn decode_program(
     Ok(Program { preamble, main })
 }
 
+/// Decode one part of code in guest memory, where its end is not known:
+/// instructions up to and including `stop`. What follows the stop is not
+/// read (in a binary of Mesa's the preamble follows the main program), and
+/// code that ends with no stop in `code` is refused.
+pub fn decode_run(code: &[u8], part: &'static str) -> Result<Vec<Instr>, ProgramError> {
+    let mut out = Vec::new();
+    let mut offset = 0;
+    while offset < code.len() {
+        let ins =
+            decode_one(code, offset).map_err(|source| ProgramError::Decode { part, source })?;
+        offset += ins.len();
+        let stop = ins.op == Op::Stop;
+        out.push(ins);
+        if stop {
+            return Ok(out);
+        }
+    }
+    Err(ProgramError::NoStop { part })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +130,18 @@ mod tests {
         let part = decode_part(&code, "main").unwrap();
         let ops: Vec<Op> = part.iter().map(|i| i.op).collect();
         assert_eq!(ops, [Op::Mov, Op::StTile, Op::Stop]);
+    }
+
+    #[test]
+    fn a_run_ends_at_stop_and_reads_nothing_after_it() {
+        let code = hex("7e01840980000901000210fc000388007e0184098000");
+        let run = decode_run(&code, "main").unwrap();
+        let ops: Vec<Op> = run.iter().map(|i| i.op).collect();
+        assert_eq!(ops, [Op::Mov, Op::StTile, Op::Stop]);
+        assert_eq!(
+            decode_run(&code[..6], "main"),
+            Err(ProgramError::NoStop { part: "main" })
+        );
     }
 
     #[test]

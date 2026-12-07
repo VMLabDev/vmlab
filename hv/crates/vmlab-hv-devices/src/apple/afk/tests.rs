@@ -259,6 +259,14 @@ impl Ap {
                     while let Some(epic) = self.recv(e) {
                         assert_eq!(epic.kind, TYPE_NOTIFY, "{epic:?}");
                         assert_eq!(epic.category, CAT_REPORT);
+                        if epic.subtype == SUBTYPE_TEARDOWN {
+                            // `afk_recv_handle_teardown`: the service of
+                            // the channel goes (card Z27).
+                            let before = e.services.len();
+                            e.services.retain(|(channel, ..)| *channel != epic.channel);
+                            assert_eq!(e.services.len() + 1, before, "a teardown of a service");
+                            continue;
+                        }
                         assert_eq!(epic.subtype, SUBTYPE_ANNOUNCE);
                         self.init_service(e, epic.channel, &epic.payload);
                     }
@@ -762,6 +770,10 @@ fn a_shutdown_forgets_the_buffer_and_init_starts_again() {
     send(&mut ap.asc, DPAV_ENDPOINT, SHUTDOWN << 48);
     ap.work(&mut dpav);
     assert!(!dpav.started, "SHUTDOWN_ACK");
+    assert!(
+        dpav.services.is_empty(),
+        "the teardown report before SHUTDOWN_ACK (card Z27)"
+    );
     assert!(!ap.asc.afk(Service::DpAv).unwrap().started());
     // `afk_init` and `afk_start` of a bind again: a fresh endpoint.
     wr(&ap.memory, BUFFERS[1], &[0; BUFFER_SIZE as usize]);

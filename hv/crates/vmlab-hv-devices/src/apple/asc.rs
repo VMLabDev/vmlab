@@ -28,13 +28,17 @@
 //! and `0x37` (IOMFB), which Linux's `apple-dcp` starts, and `0x23`, which
 //! m1n1 starts. Card Z25 gives it IOMFB on `0x37` (`iomfb.rs`), card Z26
 //! its mode set, swaps and frame, the swaps completed at the vertical
-//! blanks of [`Asc::tick`], card Z28 AFK on `0x20` and `0x28` (`afk.rs`):
-//! the system service and the DP-AV service with the EDID of the display
-//! of ours, and card Z29 `disp0-service` on `0x23` (`afk/disp0.rs`, I12),
-//! with which m1n1 sets the mode and puts its framebuffer on the display
-//! before Linux. Its CPU is stopped until m1n1 or the driver sets `RUN`,
-//! as the test coprocessor's; m1n1 puts the DCP to sleep and stops it
-//! again before it starts Linux.
+//! blanks of [`Asc::tick`], and card Z28 AFK on `0x20` and `0x28`
+//! (`afk.rs`): the system service and the DP-AV service with the EDID of
+//! the display of ours. Card Z27 gives it power and teardown: when RTKit
+//! loses its context, as at the `HELLO` that a driver bound again gets,
+//! IOMFB's and AFK's conversations end, and the display keeps its power,
+//! its mode and its scene ([`Asc::follow_epoch`]). Card Z29 gives it
+//! `disp0-service` on `0x23` (`afk/disp0.rs`, I12), with which m1n1 sets
+//! the mode and puts its framebuffer on the display before Linux. Its CPU
+//! is stopped until m1n1 or the driver sets `RUN`, as the test
+//! coprocessor's; m1n1 puts the DCP to sleep and stops it again before it
+//! starts Linux.
 //!
 //! The coprocessor reads A2I as soon as the AP writes it, and puts its
 //! answers into I2A as room allows: so a message of the AP is answered in
@@ -112,6 +116,9 @@ pub struct Asc {
     function: Function,
     /// The AFK endpoints of the DCP (card Z28), empty on the others.
     afk: Vec<Afk>,
+    /// RTKit's epoch that the function's conversation belongs to (card
+    /// Z27).
+    epoch: u64,
     id: String,
 }
 
@@ -134,6 +141,7 @@ impl Asc {
             rtkit,
             function: Function::Test,
             afk: Vec::new(),
+            epoch: 0,
             id: id.into(),
         }
     }
@@ -150,9 +158,11 @@ impl Asc {
             rtkit,
             function: Function::Smc(smc),
             afk: Vec::new(),
+            epoch: 0,
             id,
         };
         asc.rtkit.park();
+        asc.epoch = asc.rtkit.epoch();
         asc
     }
 
@@ -169,6 +179,7 @@ impl Asc {
             rtkit,
             function: Function::Agx(Box::new(firmware)),
             afk: Vec::new(),
+            epoch: 0,
             id,
         }
     }
@@ -293,9 +304,25 @@ impl Asc {
         self.cpu_ctrl & CPU_CTRL_START != 0
     }
 
+    /// RTKit lost its context since the function last looked (card Z27,
+    /// R5): on the DCP, IOMFB's conversation ends with the display's state
+    /// kept, and AFK's endpoints forget theirs. The AP starts both again.
+    fn follow_epoch(&mut self) {
+        let epoch = self.rtkit.epoch();
+        if epoch == self.epoch {
+            return;
+        }
+        self.epoch = epoch;
+        if let Function::Dcp(iomfb) = &mut self.function {
+            iomfb.forget_conversation();
+            self.afk.iter_mut().for_each(Afk::reset);
+        }
+    }
+
     /// The coprocessor takes what A2I holds and answers into I2A as room
     /// allows.
     fn pump(&mut self) {
+        self.follow_epoch();
         if !self.running() {
             return;
         }
@@ -312,7 +339,9 @@ impl Asc {
                 message.msg1 as u8,
                 message.msg0
             );
-            if let Some((ep, msg)) = self.rtkit.receive(message.msg1 as u8, message.msg0) {
+            let delivered = self.rtkit.receive(message.msg1 as u8, message.msg0);
+            self.follow_epoch();
+            if let Some((ep, msg)) = delivered {
                 if let Some(afk) = self.afk.iter_mut().find(|afk| afk.endpoint() == ep) {
                     let iomfb = match &mut self.function {
                         Function::Dcp(iomfb) => Some(&mut **iomfb),
@@ -502,6 +531,7 @@ impl Snapshot for Asc {
         self.cpu_ctrl = state.cpu_ctrl;
         self.mailbox.restore(state.mailbox);
         self.rtkit.restore(state.rtkit);
+        self.epoch = self.rtkit.epoch();
         match (&mut self.function, state.smc, state.agx, state.iomfb) {
             (Function::Smc(smc), Some(state), None, None) => smc.restore(state),
             (Function::Agx(firmware), None, Some(state), None) => firmware.restore(state),

@@ -2589,6 +2589,7 @@ dependencies = [
  "vm-memory",
  "vmlab",
  "vmlab-disk",
+ "vmlab-hv-agx",
  "vmlab-hv-proto",
 ]
 
@@ -2598,6 +2599,13 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "log",
+]
+
+[[package]]
+name = "vmlab-hv-agx"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

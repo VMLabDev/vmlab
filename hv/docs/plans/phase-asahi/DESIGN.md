@@ -1044,6 +1044,15 @@ each of Z25's modes, the preferred first, and Z25's image size. Neither
 endpoint times out in the fork's Linux, and the connector's `edid` in sysfs
 is the model's.
 
+Z27 is built (card #1739): its proof is in `Z27-REPORT.md`. The DCP
+keeps the power of the last `A472` (I7): off, the display is black at the
+mode's size, and on, the scene comes back. `A467` drops the swaps owed.
+A wake that finds RTKit on, which a driver bound again sends, starts the
+conversation again with `HELLO` (R5), and IOMFB's conversation ends with
+it while the display keeps its power, mode and scene. AFK tears its
+service down before `SHUTDOWN_ACK`. DPMS off and on, and an unbind and a
+bind of `apple-drm`, each return the picture in the fork's Linux.
+
 Z29 is built (card #1740): its proof is in `Z29-REPORT.md`. The ADT
 names the DCP to m1n1 as a J274 does: `/arm-io/dcp` with its first child,
 the stream of `dart-dcp` in `mapper-dcp`, and `/arm-io/disp0` with
