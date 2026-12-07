@@ -12,6 +12,12 @@
 //! its exception level, the state of SPRR and GXF, and the memory map of
 //! the device tree, which the test checks against the layout of L2d.
 //!
+//! Card MC4 adds the user's tree: a made-up tree with the template flag
+//! (`vmlab_hv_vmm::apple::macos_tree::testing`), which the boot stage
+//! checks against the machine (V4) and fills (V3), and which the kernel
+//! prints the properties of; and the stop mode of P2 at an Apple register
+//! with no row.
+//!
 //! No test has a time limit of its own: each waits for its line, or for the
 //! machine to end.
 
@@ -20,11 +26,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use vmlab_hv_firmware::apple::testing;
+use vmlab_hv_firmware::apple::{adt, testing};
 use vmlab_hv_proto::client::Client;
 use vmlab_hv_proto::control::{Command as Ctrl, Outcome};
 use vmlab_hv_tests::hv_binary;
 use vmlab_hv_vmm::apple::kernel_collection::{BLOCK, KVA_BASE, REGION, SLIDES};
+use vmlab_hv_vmm::apple::macos_tree::testing as made_up;
 use vmlab_hv_vmm::apple::{framebuffer_base, map};
 
 #[path = "asahi/macos_test_kernel.rs"]
@@ -303,4 +310,217 @@ fn a_kernel_collection_is_refused_on_the_cpu_of_the_bring_up() {
     let text = String::from_utf8_lossy(&output.stderr).into_owned()
         + &String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("cpu_model apple-m1"), "{text}");
+}
+
+/// The user's tree in `dir`, an `IM4P` of the type `dtre` holding `tree`
+/// (card MC4).
+fn tree_file(dir: &Path, tree: &adt::Foreign) -> PathBuf {
+    let path = dir.join("device-tree");
+    let bytes = adt::encode_foreign(tree).unwrap();
+    std::fs::write(&path, testing::im4p("dtre", &bytes, None)).unwrap();
+    path
+}
+
+/// The boot of the boot set in `dir` with the user's tree `tree`.
+fn boot_with_tree(dir: &Path, tree: &adt::Foreign, stop: bool) -> serde_json::Value {
+    let (kernelcache, trust_cache, sep) = boot_set(dir);
+    serde_json::json!({
+        "kind": "apple_kernel_collection", "kernelcache": kernelcache,
+        "trust_cache": trust_cache, "sep_firmware": sep, "cmdline": CMDLINE,
+        "device_tree": tree_file(dir, tree), "stop_at_unknown": stop,
+    })
+}
+
+/// The properties the kernel prints of `node`: each name with its size and
+/// its first 8 bytes, the bytes past the size zero.
+fn printed(log: &str, node: &str) -> BTreeMap<String, (u64, u64)> {
+    let hex = |text: &str| u64::from_str_radix(text, 16).unwrap();
+    log.lines()
+        .filter_map(|line| match line.split(' ').collect::<Vec<_>>().as_slice() {
+            [label, name, size, value] if *label == node && size.len() == 16 => {
+                let size = hex(size);
+                let value = hex(value);
+                let kept = if size >= 8 { value } else { value & ((1 << (8 * size)) - 1) };
+                Some((name.to_string(), (size, kept)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Seam of card MC4 (F1): the test kernel of MC3 reads the user's tree as
+/// the boot stage filled it (V3), its memory map as the layout wrote it,
+/// and the access where the tree names a node and the machine has no
+/// device is named in the log by that node (HM2).
+#[test]
+fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-macos-")
+        .tempdir()
+        .unwrap();
+    let boot = boot_with_tree(dir.path(), &made_up::made_up_tree(), false);
+    let mut machine = Running::start(dir.path(), boot, "apple-m1");
+    let log = machine.wait_for_any(&[
+        "macos test kernel: end\n",
+        "macos test kernel: no /chosen/memory-map\n",
+    ]);
+    assert!(
+        log.contains("macos test kernel: end\n"),
+        "{}",
+        machine.diagnostics()
+    );
+    let placeholder = u64::from_le_bytes([made_up::PLACEHOLDER; 8]);
+    let chosen = printed(&log, "chosen");
+    let get = |node: &BTreeMap<String, (u64, u64)>, name: &str| {
+        *node
+            .get(name)
+            .unwrap_or_else(|| panic!("no {name}\n{}", machine.diagnostics()))
+    };
+    // V3b.
+    assert_eq!(get(&chosen, "dram-base"), (8, map::RAM));
+    assert_eq!(get(&chosen, "dram-size"), (8, MEMORY));
+    let (size, seed) = get(&chosen, "random-seed");
+    assert_eq!(size, 32);
+    assert_ne!(seed, placeholder);
+    // V3c: the first 8 bytes of the version string.
+    let (_, version) = get(&chosen, "firmware-version");
+    assert_eq!(&version.to_le_bytes(), b"iBoot-84");
+    // V3d: the tree's chip and board, the machine's unique number.
+    assert_eq!(get(&chosen, "chip-id"), (4, 0x8103));
+    assert_eq!(
+        get(&chosen, "board-id"),
+        (4, u64::from(made_up::BOARD_ID))
+    );
+    let (size, unique) = get(&chosen, "unique-chip-id");
+    assert_eq!(size, 8);
+    assert_ne!(unique, placeholder);
+    // V3e, and a pending V3f that stays as the file has it.
+    assert_eq!(get(&chosen, "effective-production-status-ap"), (4, 1));
+    assert_eq!(get(&chosen, "boot-manifest-hash"), (48, placeholder));
+    // V3j: a made-up MAC address, locally administered.
+    let (size, mac) = get(&chosen, "mac-address-wifi0");
+    assert_eq!((size, mac & 0xff), (6, 0x02));
+    // V3i and V3n.
+    assert_eq!(
+        get(&printed(&log, "cpu0"), "state"),
+        (8, u64::from_le_bytes(*b"running\0"))
+    );
+    assert_eq!(
+        get(&printed(&log, "cpu1"), "state"),
+        (8, u64::from_le_bytes(*b"waiting\0"))
+    );
+    assert_eq!(
+        get(&printed(&log, "defaults"), "serial-device"),
+        (4, u64::from(made_up::UART0_PHANDLE))
+    );
+    // V3a: the layout's entries, and the tree's other template as zeros.
+    let (values, memory_map, _) = fields(&log);
+    let tree_size = values["devtree_size"];
+    assert_eq!(memory_map["DeviceTree"], (REGION, tree_size));
+    assert_eq!(memory_map["preoslog"], (0, 0));
+    assert_eq!(memory_map.len(), 6, "{memory_map:?}");
+    // HM2.
+    let hv_log = std::fs::read_to_string(&machine.hv_log).unwrap();
+    assert!(
+        hv_log.contains("0x290000000 is in the tree's node /arm-io/made-up0 (HM2)"),
+        "{hv_log}"
+    );
+    assert!(hv_log.contains("written by V3"), "{hv_log}");
+    machine.quit();
+}
+
+/// Seam of card MC4 (V4): a user's tree that disagrees with the machine's
+/// map refuses the boot, and the refusal names the node.
+#[test]
+fn a_user_tree_that_disagrees_with_the_map_is_refused_by_name() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-macos-")
+        .tempdir()
+        .unwrap();
+    let mut tree = made_up::made_up_tree();
+    *tree.root.at_mut("/arm-io/uart0").unwrap() =
+        made_up::device("uart0", map::UART0 + 0x8000, &[map::UART0_IRQ as u32]);
+    let boot = boot_with_tree(dir.path(), &tree, false);
+    let desc = serde_json::json!({
+        "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
+        "cpu_model": "apple-m1", "vcpus": 1, "memory_mib": MEMORY >> 20,
+        "boot": boot,
+        "disks": [], "nics": [], "ports": [],
+        "serial_log": dir.path().join("serial.log"),
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let output = Command::new(hv_binary())
+        .arg("--machine")
+        .arg(&machine)
+        .arg("--control")
+        .arg(dir.path().join("control.sock"))
+        .output()
+        .expect("run vmlab-hv");
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stderr).into_owned()
+        + &String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("/arm-io/uart0 reg 0 is not at 0x235200000"),
+        "{text}"
+    );
+    assert!(text.contains("macos-m1 V4"), "{text}");
+}
+
+/// Seam of card MC4 (P2): in the stop mode the machine stops at the first
+/// access to an Apple register with no row, and its line names the
+/// encoding, the PC in the kernel's text, the level and the direction.
+#[test]
+fn the_stop_mode_ends_the_machine_at_an_apple_register_with_no_row() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-macos-")
+        .tempdir()
+        .unwrap();
+    let mut tree = made_up::made_up_tree();
+    tree.root
+        .at_mut("/chosen")
+        .unwrap()
+        .set("vmlab-p2-probe", vec![1, 0, 0, 0]);
+    let boot = boot_with_tree(dir.path(), &tree, true);
+    let mut machine = Running::start(dir.path(), boot, "apple-m1");
+    let status = loop {
+        if let Some(status) = machine.child.0.try_wait().unwrap() {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!status.success(), "{}", machine.diagnostics());
+    let log = machine.serial();
+    assert!(
+        log.contains("macos test kernel: p2 probe\n"),
+        "{}",
+        machine.diagnostics()
+    );
+    assert!(!log.contains("p2 went on"), "{}", machine.diagnostics());
+    let hv_log = std::fs::read_to_string(&machine.hv_log).unwrap();
+    let line = hv_log
+        .lines()
+        .find(|line| line.contains("P2 stop"))
+        .unwrap_or_else(|| panic!("no stop line\n{}", machine.diagnostics()));
+    for words in [
+        "core 0 reads S3_7_C15_C3_0 (S3_7_C15_C3_0)",
+        "EL2,",
+        "no value",
+        "a vendor encoding with no row",
+    ] {
+        assert!(line.contains(words), "{words} in {line}");
+    }
+    // The PC is in the text page of the collection.
+    let pc = line
+        .split("at pc 0x")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .map(|hex| u64::from_str_radix(hex, 16).unwrap())
+        .unwrap();
+    let (_, memory_map, _) = fields(&log);
+    let (image_at, _) = memory_map["Kernel-mach_header"];
+    assert!(
+        (image_at + PAGE..image_at + 2 * PAGE).contains(&pc),
+        "{pc:#x} {image_at:#x}"
+    );
 }
