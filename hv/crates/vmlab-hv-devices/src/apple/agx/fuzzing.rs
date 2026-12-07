@@ -493,10 +493,17 @@ pub fn one(data: &[u8]) {
     let _ = engine.send_events(&init.event, &mut state);
     // The error conversation (card GZ4): the driver's answers, whatever
     // the queues came to.
-    let _ = engine.vm.write_u32(init.fw_status + initdata::fw_status::RESUME, 1);
+    let _ = engine
+        .vm
+        .write_u32(init.fw_status + initdata::fw_status::RESUME, 1);
     engine.resume(&mut state);
     for errored in state.errored.clone() {
-        engine.recover_channel(&mut state, errored.pipe, errored.queue, errored.retire.value);
+        engine.recover_channel(
+            &mut state,
+            errored.pipe,
+            errored.queue,
+            errored.retire.value,
+        );
     }
     engine.destroy_context(&mut state, Some(0));
     engine.run(&mut state);

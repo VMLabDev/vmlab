@@ -1191,7 +1191,10 @@ fn a_job_that_runs_too_long_gives_timeout_and_retires_after_resume() {
     let at = fuzzing::ring_messages(fuzzing::EVENT);
     assert_eq!(scene.kread32(at), event_msg::TIMEOUT);
     assert_eq!(scene.kread32(at + event_msg::TIMEOUT_COUNTER), 1);
-    assert_eq!(scene.kread32(at + event_msg::TIMEOUT_SLOT), fuzzing::VTX_SLOT);
+    assert_eq!(
+        scene.kread32(at + event_msg::TIMEOUT_SLOT),
+        fuzzing::VTX_SLOT
+    );
     assert_eq!(fault_register(&mut asc), 0);
     assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED), 1);
     assert_eq!(
@@ -1246,10 +1249,19 @@ fn a_refused_job_gives_channel_error_and_its_queue_waits_for_recover_channel() {
     );
     let at = fuzzing::ring_messages(fuzzing::EVENT) + initdata::event::SIZE;
     assert_eq!(scene.kread32(at), event_msg::CHANNEL_ERROR);
-    assert_eq!(scene.kread32(at + event_msg::ERROR_TYPE), event_msg::ABORTED);
+    assert_eq!(
+        scene.kread32(at + event_msg::ERROR_TYPE),
+        event_msg::ABORTED
+    );
     assert_eq!(scene.kread32(at + event_msg::ERROR_PIPE), pipe::FRAGMENT);
-    assert_eq!(scene.kread32(at + event_msg::ERROR_SLOT), fuzzing::FRAG_SLOT);
-    assert_eq!(scene.kread32(at + event_msg::ERROR_VALUE), fuzzing::FRAG_VALUE);
+    assert_eq!(
+        scene.kread32(at + event_msg::ERROR_SLOT),
+        fuzzing::FRAG_SLOT
+    );
+    assert_eq!(
+        scene.kread32(at + event_msg::ERROR_VALUE),
+        fuzzing::FRAG_VALUE
+    );
     // N3: no timestamp of the failed job, and no stamp.
     assert_eq!(scene.kread64(fuzzing::TIMESTAMPS + 0x10), 0);
     assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS), 0);
@@ -1267,9 +1279,18 @@ fn a_refused_job_gives_channel_error_and_its_queue_waits_for_recover_channel() {
         &scene.memory,
         device_control::RECOVER_CHANNEL,
         &[
-            (device_control_fields::RECOVER_PIPE, &pipe::FRAGMENT.to_le_bytes()),
-            (device_control_fields::RECOVER_QUEUE, &fuzzing::VTX_INFO.to_le_bytes()),
-            (device_control_fields::RECOVER_VALUE, &fuzzing::FRAG_VALUE.to_le_bytes()),
+            (
+                device_control_fields::RECOVER_PIPE,
+                &pipe::FRAGMENT.to_le_bytes(),
+            ),
+            (
+                device_control_fields::RECOVER_QUEUE,
+                &fuzzing::VTX_INFO.to_le_bytes(),
+            ),
+            (
+                device_control_fields::RECOVER_VALUE,
+                &fuzzing::FRAG_VALUE.to_le_bytes(),
+            ),
         ],
     );
     doorbell(&mut asc, DOORBELL_DEVCTRL);
@@ -1278,9 +1299,18 @@ fn a_refused_job_gives_channel_error_and_its_queue_waits_for_recover_channel() {
         &scene.memory,
         device_control::RECOVER_CHANNEL,
         &[
-            (device_control_fields::RECOVER_PIPE, &pipe::FRAGMENT.to_le_bytes()),
-            (device_control_fields::RECOVER_QUEUE, &fuzzing::FRAG_INFO.to_le_bytes()),
-            (device_control_fields::RECOVER_VALUE, &fuzzing::FRAG_VALUE.to_le_bytes()),
+            (
+                device_control_fields::RECOVER_PIPE,
+                &pipe::FRAGMENT.to_le_bytes(),
+            ),
+            (
+                device_control_fields::RECOVER_QUEUE,
+                &fuzzing::FRAG_INFO.to_le_bytes(),
+            ),
+            (
+                device_control_fields::RECOVER_VALUE,
+                &fuzzing::FRAG_VALUE.to_le_bytes(),
+            ),
         ],
     );
     doorbell(&mut asc, DOORBELL_DEVCTRL);
@@ -1397,8 +1427,8 @@ fn timestamps_carry_on_after_a_restore_in_a_new_process() {
     let saved = asc.save_state().unwrap();
     assert!(asc.agx_function().unwrap().save().last_timestamp >= end);
     // The new process: a clock that reads 5.
-    let firmware = Firmware::new("apple/agx-test", scene.memory.clone(), REGIONS)
-        .with_clock(Arc::new(|| 5));
+    let firmware =
+        Firmware::new("apple/agx-test", scene.memory.clone(), REGIONS).with_clock(Arc::new(|| 5));
     let mut other = Asc::agx(
         "apple/asc-agx-test",
         firmware,

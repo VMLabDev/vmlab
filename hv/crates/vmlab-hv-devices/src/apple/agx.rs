@@ -523,7 +523,8 @@ impl Firmware {
                     // (GF7). Otherwise the queues of the context go too.
                     let read = || -> Result<(u8, u8, u64), uat::Fault> {
                         let mut ctx = [0u8; 2];
-                        self.vm.read(at + device_control_fields::DESTROY_CTX_0, &mut ctx)?;
+                        self.vm
+                            .read(at + device_control_fields::DESTROY_CTX_0, &mut ctx)?;
                         Ok((
                             ctx[0],
                             ctx[1],
@@ -548,8 +549,10 @@ impl Firmware {
                     let read = || -> Result<(u32, u64, u32), uat::Fault> {
                         Ok((
                             self.vm.read_u32(at + device_control_fields::RECOVER_PIPE)?,
-                            self.vm.read_u64(at + device_control_fields::RECOVER_QUEUE)?,
-                            self.vm.read_u32(at + device_control_fields::RECOVER_VALUE)?,
+                            self.vm
+                                .read_u64(at + device_control_fields::RECOVER_QUEUE)?,
+                            self.vm
+                                .read_u32(at + device_control_fields::RECOVER_VALUE)?,
                         ))
                     };
                     match read() {

@@ -858,11 +858,7 @@ impl Engine<'_> {
 
     /// Every operation of the microsequence is one the driver emits, of
     /// its size, inside it; and the finalize operation's firmware stamp.
-    fn check_microsequence(
-        &self,
-        micro: u64,
-        ops: &[u8],
-    ) -> Result<Option<(u64, u32)>, String> {
+    fn check_microsequence(&self, micro: u64, ops: &[u8]) -> Result<Option<(u64, u32)>, String> {
         let mut pc = 0usize;
         let mut fw_stamp = None;
         while pc < ops.len() {
@@ -1248,7 +1244,8 @@ impl Engine<'_> {
     fn pend(&mut self, retire: Retire) -> Option<u32> {
         let info = globals::PENDING_VALID | retire.slot << globals::PENDING_SLOT_SHIFT;
         for n in 0..globals::PENDING_STAMP_COUNT {
-            let at = self.globals + globals::PENDING_STAMPS + u64::from(n) * globals::PENDING_STAMP_SIZE;
+            let at =
+                self.globals + globals::PENDING_STAMPS + u64::from(n) * globals::PENDING_STAMP_SIZE;
             match self.vm.read_u32(at) {
                 Ok(word) if word & globals::PENDING_VALID != 0 => continue,
                 Ok(_) => {
@@ -1301,7 +1298,8 @@ impl Engine<'_> {
         if let Some(n) = halt.pending {
             // The driver clears what it read; an entry it did not read
             // goes too.
-            let at = self.globals + globals::PENDING_STAMPS + u64::from(n) * globals::PENDING_STAMP_SIZE;
+            let at =
+                self.globals + globals::PENDING_STAMPS + u64::from(n) * globals::PENDING_STAMP_SIZE;
             let _ = self.vm.write_u64(at, 0);
         }
         self.retire_now(halt.retire, halt.retire.value, &mut state.fired);
@@ -1329,7 +1327,13 @@ impl Engine<'_> {
     }
 
     /// A refused job: `ChannelError`, and its queue waits.
-    fn channel_error(&mut self, state: &mut QueueState, queue: &Queue, retire: Retire, why: String) {
+    fn channel_error(
+        &mut self,
+        state: &mut QueueState,
+        queue: &Queue,
+        retire: Retire,
+        why: String,
+    ) {
         self.note(why);
         if state.errored.len() >= MAX_QUEUES {
             return;
@@ -1355,7 +1359,13 @@ impl Engine<'_> {
 
     /// `RecoverChannel`: the queue that gave `ChannelError` takes its
     /// refused command with the value the driver gives, and runs again.
-    pub fn recover_channel(&mut self, state: &mut QueueState, pipe_type: u32, queue: u64, value: u32) {
+    pub fn recover_channel(
+        &mut self,
+        state: &mut QueueState,
+        pipe_type: u32,
+        queue: u64,
+        value: u32,
+    ) {
         let Some(at) = state
             .errored
             .iter()
@@ -1386,9 +1396,8 @@ impl Engine<'_> {
         let Some(context) = gpu_context else {
             return;
         };
-        let of_context = |vm: &KernelVm, info: u64| {
-            vm.read_u64(info + queue_info::GPU_CONTEXT) == Ok(context)
-        };
+        let of_context =
+            |vm: &KernelVm, info: u64| vm.read_u64(info + queue_info::GPU_CONTEXT) == Ok(context);
         let before = state.queues.len() + state.errored.len();
         state.queues.retain(|q| !of_context(self.vm, q.info));
         state.errored.retain(|e| !of_context(self.vm, e.queue));
