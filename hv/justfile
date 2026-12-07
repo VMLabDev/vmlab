@@ -387,6 +387,25 @@ asahi-z5 dir='target/asahi-z5':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_LINUX16K="$boot" VMLAB_HV_TEST_APPLE_UBOOT="$uboot" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 linux_with_16k_pages m1n1_starts_u_boot apple_m1_starts_at_el2
 
+# Run the proofs of asahi Z23: m1n1 v1.9.9, the 4K and the 16K Linux of G1, U-Boot 2025.10 and the Asahi fork of Linux at asahi-7.3.4-2 with the driver of the display coprocessor, built from their pinned sources in dir (P7); under the ADT's firmware version of macOS 13.5 (U5) the boots of G1 pass, and the fork kernel reaches the shell at EL2 on apple-m1 with the DCP's node disabled
+[group('test')]
+asahi-z23 dir='target/asahi-z23':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	linux=$(scripts/asahi-linux.sh "{{dir}}/linux" "$src/build/m1n1.macho" g1)
+	[ -n "$linux" ] && [ -s "$linux" ] || exit 1
+	linux16k=$(scripts/asahi-linux.sh "{{dir}}/linux16k" "$src/build/m1n1.macho" z5)
+	[ -n "$linux16k" ] && [ -s "$linux16k" ] || exit 1
+	uboot=$(scripts/asahi-uboot.sh "{{dir}}/u-boot" "$src/build/m1n1.macho" "$(dirname "$linux16k")/t8103-j274.dtb")
+	[ -n "$uboot" ] && [ -s "$uboot" ] || exit 1
+	fork=$(scripts/asahi-linux.sh "{{dir}}/linux-z23" "$src/build/m1n1.macho" z23)
+	[ -n "$fork" ] && [ -s "$fork" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_M1N1="$src/build/m1n1.macho" VMLAB_HV_TEST_APPLE_PROXYCLIENT="$src/proxyclient" VMLAB_HV_TEST_APPLE_P4="uv run --no-project --with pyserial==3.5 --with construct==2.10.70 python3 -I $PWD/scripts/asahi-proxy-p4.py" VMLAB_HV_TEST_APPLE_LINUX="$linux" VMLAB_HV_TEST_APPLE_LINUX16K="$linux16k" VMLAB_HV_TEST_APPLE_UBOOT="$uboot" VMLAB_HV_TEST_APPLE_Z23_LINUX="$fork" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1
+
 # Run the proof of asahi Z6: m1n1 v1.9.9, the 16K Linux with the Apple core PMU and a static perf in its initramfs, built from their pinned sources in dir (P7); on apple-m1 at EL2, perf stat counts instructions and cycles, and perf record takes the PMU's overflow FIQ on the CPUs it runs on
 [group('test')]
 asahi-z6 dir='target/asahi-z6':
