@@ -3418,10 +3418,12 @@ m1n1, U-Boot and Linux.
   this machine needs is named by `hv/apple-assets/MANIFEST.toml`: what it
   is, where the user gets it, the path under `hv/apple-assets/` where the
   user puts it, the stage that reads it, and its size and sha256 as facts
-  when known. Its one entry today is the restore image of the Macmini9,1,
-  which the user downloads from Apple, at
-  `hv/apple-assets/macos/{version}/restore.ipsw`; the version is a field to
-  fill once QM1 is answered. git ignores the directory except `README.md`,
+  when known. Its one entry today is the restore image of macOS 13.5 for
+  the Macmini9,1, which the user downloads from Apple, at
+  `hv/apple-assets/macos/13.5/restore.ipsw` (MD1; a later version is a new
+  entry). macOS 13.5 on this machine is a goal (phase macos-m1) and is not
+  built. A template made from a user's Apple file is local: it carries the
+  mark `apple-derived`, and `template push` refuses it. git ignores the directory except `README.md`,
   `MANIFEST.toml` and `.gitignore` (C3). vmlab reads such a file at
   template build or boot into the lab's `.vmlab` cache, never into the
   checkout, and the vmlab build needs none (RA3). `just ci::apple-assets`,

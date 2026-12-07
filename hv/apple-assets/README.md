@@ -28,11 +28,7 @@ Each `[[asset]]` of `MANIFEST.toml` gives the file's `name`, what it is
 relative to this directory), the `stage` that reads it, and its `size` and
 `sha256` as facts once they are known.
 
-The macOS version is open until the operator answers QM1. Until then each
-entry has `version = ""`, its `path` holds `{version}` in its place, and
-`size` and `sha256` are unknown (`0` and `""`). When QM1 is answered, fill
-`version`, then `size` and `sha256` from the file the user got, and add an
-entry for each further file the design names.
+The version is 13.5 (MD1). A later version is a new entry.
 
 ## The check
 
