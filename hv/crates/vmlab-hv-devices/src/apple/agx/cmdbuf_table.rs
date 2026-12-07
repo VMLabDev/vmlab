@@ -79,19 +79,11 @@ pub static STENCIL_OP: Enum = Enum {
 };
 pub static VISIBILITY_MODE: Enum = Enum {
     name: "Visibility Mode",
-    values: &[
-        ("None", 0x0),
-        ("Counting", 0x2),
-        ("Boolean", 0x3),
-    ],
+    values: &[("None", 0x0), ("Counting", 0x2), ("Boolean", 0x3)],
 };
 pub static POLYGON_MODE: Enum = Enum {
     name: "Polygon Mode",
-    values: &[
-        ("Fill", 0x0),
-        ("Line", 0x1),
-        ("Point", 0x2),
-    ],
+    values: &[("Fill", 0x0), ("Line", 0x1), ("Point", 0x2)],
 };
 pub static PRIMITIVE: Enum = Enum {
     name: "Primitive",
@@ -225,10 +217,7 @@ pub static TEXTURE_DIMENSION: Enum = Enum {
 };
 pub static SAMPLE_COUNT: Enum = Enum {
     name: "Sample Count",
-    values: &[
-        ("2", 0x0),
-        ("4", 0x1),
-    ],
+    values: &[("2", 0x0), ("4", 0x1)],
 };
 pub static IMAGE_MODE: Enum = Enum {
     name: "Image Mode",
@@ -252,11 +241,7 @@ pub static WRAP: Enum = Enum {
 };
 pub static MIP_FILTER: Enum = Enum {
     name: "Mip filter",
-    values: &[
-        ("None", 0x0),
-        ("Nearest", 0x1),
-        ("Linear", 0x2),
-    ],
+    values: &[("None", 0x0), ("Nearest", 0x1), ("Linear", 0x2)],
 };
 pub static BORDER_COLOUR: Enum = Enum {
     name: "Border colour",
@@ -269,11 +254,7 @@ pub static BORDER_COLOUR: Enum = Enum {
 };
 pub static FILTER: Enum = Enum {
     name: "Filter",
-    values: &[
-        ("Nearest", 0x0),
-        ("Linear", 0x1),
-        ("Bicubic", 0x2),
-    ],
+    values: &[("Nearest", 0x0), ("Linear", 0x1), ("Bicubic", 0x2)],
 };
 pub static SAMPLER_STATES: Enum = Enum {
     name: "Sampler states",
@@ -307,11 +288,7 @@ pub static PASS_TYPE: Enum = Enum {
 };
 pub static PPP_VERTEX: Enum = Enum {
     name: "PPP Vertex",
-    values: &[
-        ("0", 0x1),
-        ("1", 0x2),
-        ("2", 0x3),
-    ],
+    values: &[("0", 0x1), ("1", 0x2), ("2", 0x3)],
 };
 pub static USC_CONTROL: Enum = Enum {
     name: "USC Control",
@@ -351,19 +328,11 @@ pub static VDM_BLOCK_TYPE: Enum = Enum {
 };
 pub static INDEX_SIZE: Enum = Enum {
     name: "Index size",
-    values: &[
-        ("U8", 0x0),
-        ("U16", 0x1),
-        ("U32", 0x2),
-    ],
+    values: &[("U8", 0x0), ("U16", 0x1), ("U32", 0x2)],
 };
 pub static VDM_VERTEX: Enum = Enum {
     name: "VDM Vertex",
-    values: &[
-        ("0", 0x0),
-        ("1", 0x1),
-        ("2", 0x2),
-    ],
+    values: &[("0", 0x0), ("1", 0x1), ("2", 0x2)],
 };
 pub static PARTITION_MODE: Enum = Enum {
     name: "Partition mode",
@@ -385,17 +354,11 @@ pub static STEP_FUNCTION: Enum = Enum {
 };
 pub static PATCH_TYPE: Enum = Enum {
     name: "Patch type",
-    values: &[
-        ("Triangles", 0x0),
-        ("Quads", 0x1),
-    ],
+    values: &[("Triangles", 0x0), ("Quads", 0x1)],
 };
 pub static FACTOR_TYPE: Enum = Enum {
     name: "Factor type",
-    values: &[
-        ("FP16", 0x0),
-        ("FP32", 0x1),
-    ],
+    values: &[("FP16", 0x0), ("FP32", 0x1)],
 };
 pub static CDM_BLOCK_TYPE: Enum = Enum {
     name: "CDM Block Type",
@@ -417,17 +380,11 @@ pub static CDM_MODE: Enum = Enum {
 };
 pub static ZLS_FORMAT: Enum = Enum {
     name: "ZLS Format",
-    values: &[
-        ("32F", 0x0),
-        ("16", 0x2),
-    ],
+    values: &[("32F", 0x0), ("16", 0x2)],
 };
 pub static ZLS_TILING: Enum = Enum {
     name: "ZLS Tiling",
-    values: &[
-        ("GPU", 0x0),
-        ("Twiddled", 0x1),
-    ],
+    values: &[("GPU", 0x0), ("Twiddled", 0x1)],
 };
 
 /// The structures, in the order of the genxml.
