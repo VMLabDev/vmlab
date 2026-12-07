@@ -18,6 +18,7 @@
 //! and the plug and unplug of the type C port controller.
 //! Card GZ2 brings the GPU's `sgx` block and its firmware behind an ASC
 //! (GS1-GPU.md, GP-a steps 1 to 3).
+//! Card Z25 brings IOMFB, the DCP's framebuffer service, up to its modes.
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
@@ -33,6 +34,7 @@ pub mod bootfb;
 pub mod cd321x;
 pub mod dart;
 pub mod i2c;
+pub mod iomfb;
 pub mod mailbox;
 pub mod pinctrl;
 pub mod pmgr;

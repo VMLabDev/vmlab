@@ -360,6 +360,19 @@ pub enum Boot {
         trust_cache: PathBuf,
         /// The SEP firmware, loaded as the file holds it.
         sep_firmware: PathBuf,
+        /// The user's device tree file of the J274: an Image4 payload or
+        /// the tree itself (phase macos-m1, V1). The boot stage checks it
+        /// against the machine and refuses the boot where they differ
+        /// (V4), and fills in what iBoot fills (V3). Without it the kernel
+        /// gets the tree that the machine makes for m1n1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_tree: Option<PathBuf>,
+        /// The stop mode of the loud log (phase macos-m1, P2): the machine
+        /// stops at the first access to an Apple register with no row, and
+        /// at the first read of a row that nothing wrote whose reset value
+        /// is vmlab-hv's own, with a line that names the access.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stop_at_unknown: bool,
         /// The command line of the boot arguments.
         #[serde(default)]
         cmdline: String,

@@ -49,6 +49,17 @@ Image4 header may not be in the checkout (C2 of phase macos-m1). The tests in
 `apple/fuzzing/tests.rs` run the body for a fixed number of iterations over a
 seeded mutator, in the merge bar.
 
+`apple_agx` is guest memory that the Asahi GPU driver writes for the M1's
+GPU firmware model (card GZ3 of phase asahi GS1): each eight bytes of an
+input are an offset and a value written over the render job that
+`hv/crates/vmlab-hv-devices/src/apple/agx/fuzzing.rs` lays out as the
+driver does, page tables included; then the model reads the init data and
+takes the job's doorbells, a flush request and the event channel. The
+target compiles `agx/uat.rs`, `initdata.rs`, `queue.rs` and `fuzzing.rs` by
+their paths, with guest memory of `vm-memory`. The tests of `fuzzing.rs`
+run the body for a fixed number of iterations over a seeded mutator, in the
+merge bar.
+
 `apple_apfs` is an APFS container (card #1714), which comes from the user's
 restore image and later from the disk the template build composes: the
 reader, the checker and the comparison of BD4 of

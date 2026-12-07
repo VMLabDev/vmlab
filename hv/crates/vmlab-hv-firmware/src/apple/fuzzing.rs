@@ -9,9 +9,9 @@
 //!
 //! The first byte of an input chooses what the rest is ([`Mode`], modulo
 //! its count): an Image4 container, an LZFSE stream, a Mach-O, a kernel
-//! file, or a trust cache file.
+//! file, a trust cache file, or the user's tree file (card MC4).
 
-use super::{boot_set, im4p, lzfse, macho};
+use super::{adt, boot_set, im4p, lzfse, macho};
 
 /// The most bytes that an input may unpack to: small, so that each input
 /// runs in a short time.
@@ -25,15 +25,17 @@ pub enum Mode {
     MachO,
     Kernel,
     TrustCache,
+    DeviceTree,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 5] = [
+    pub const ALL: [Mode; 6] = [
         Mode::Container,
         Mode::Stream,
         Mode::MachO,
         Mode::Kernel,
         Mode::TrustCache,
+        Mode::DeviceTree,
     ];
 
     fn of(byte: u8) -> Mode {
@@ -104,6 +106,15 @@ pub fn one(data: &[u8]) {
                 assert!(bytes.len() <= boot_set::MAX_TRUST_CACHE);
             }
             let _ = boot_set::sep_firmware(body);
+        }
+        Mode::DeviceTree => {
+            if let Ok(tree) = boot_set::device_tree(body) {
+                // What the writer writes of a tree that was read, the
+                // reader reads again.
+                if let Ok(bytes) = adt::encode_foreign(&tree) {
+                    assert!(adt::decode_foreign(&bytes).is_ok());
+                }
+            }
         }
     }
 }

@@ -12,15 +12,23 @@
 //! trust cache's payload is loaded as the container holds it; the form
 //! that the kernel reads in the region is MC11's (B1, MN19).
 //!
+//! The device tree is the user's tree file of the J274 (phase macos-m1,
+//! V1, card MC4): an Image4 payload of the type `dtre` (*from memory*,
+//! MU4), or the tree itself, read by [`adt::decode_foreign`] with the
+//! template flag of each property kept apart.
+//!
 //! Each reader is a pure function of the bytes of its file (ADR-0003), and
 //! `fuzzing::one` runs each on hostile input.
 
-use super::{im4p, macho};
+use super::{adt, im4p, macho};
 
 /// The most bytes that a trust cache's payload may hold.
 pub const MAX_TRUST_CACHE: usize = 64 << 20;
 /// The most bytes that a SEP firmware file may hold.
 pub const MAX_SEP_FIRMWARE: usize = 64 << 20;
+/// The most bytes that the user's tree may hold, unwrapped: the room of the
+/// m1n1 path's tree.
+pub const MAX_DEVICE_TREE: usize = 4 << 20;
 
 /// A kernel collection, read from the kernel file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,4 +90,20 @@ pub fn sep_firmware(file: &[u8]) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(file.to_vec())
+}
+
+/// The user's tree, from its file: the payload of an `IM4P`, packed or not,
+/// or the tree itself when the file is no `IM4P`.
+pub fn device_tree(file: &[u8]) -> Result<adt::Foreign, String> {
+    let bytes = match im4p::parse(file) {
+        Ok(_) => im4p::unwrap(file, MAX_DEVICE_TREE)?.bytes,
+        Err(_) => file.to_vec(),
+    };
+    if bytes.len() > MAX_DEVICE_TREE {
+        return Err(format!(
+            "the device tree holds {:#x} bytes, more than {MAX_DEVICE_TREE:#x}",
+            bytes.len()
+        ));
+    }
+    adt::decode_foreign(&bytes).map_err(|e| format!("the device tree: {e}"))
 }

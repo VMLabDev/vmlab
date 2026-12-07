@@ -17,6 +17,11 @@ tempfile = "3"
 # from `vmlab-hv-firmware`, whose other modules pull in the device models; the
 # stage needs only these two and `vmlab-disk`.
 thiserror = "2"
+# The GPU firmware model of the Apple M1 (`apple_agx`) is compiled by its
+# paths from `vmlab-hv-devices`, whose other modules link virglrenderer; it
+# needs guest memory and serde's derives only.
+serde = { version = "1", features = ["derive"] }
+vm-memory = { version = "0.18", features = ["backend-mmap"] }
 vmlab-disk = { path = "../hv/crates/vmlab-disk" }
 vmlab-hv-proto = { path = "../hv/crates/vmlab-hv-proto" }
 # The parsers of guest frames and registry documents are private modules of
@@ -80,6 +85,13 @@ bench = false
 [[bin]]
 name = "apple_boot_set"
 path = "fuzz_targets/apple_boot_set.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_agx"
+path = "fuzz_targets/apple_agx.rs"
 test = false
 doc = false
 bench = false

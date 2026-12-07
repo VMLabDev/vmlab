@@ -25,9 +25,9 @@
 //! at `dcp@231c00000` of the fork's `t8103.dtsi` with its mailbox at
 //! +0x8000. Its RTKit announces the service endpoints and the application
 //! endpoints [`DCP_ENDPOINTS`], which Linux's `apple-dcp` starts: `0x20`
-//! (system), `0x28` (DP-AV service) and `0x37` (IOMFB). Its function
-//! answers nothing on them yet: the IOMFB transport and AFK are cards Z25
-//! and Z28. Its CPU is stopped until the driver sets `RUN`, as the test
+//! (system), `0x28` (DP-AV service) and `0x37` (IOMFB). Card Z25 gives it
+//! IOMFB on `0x37` (`iomfb.rs`); it answers nothing on `0x20` and `0x28`
+//! yet, whose AFK is card Z28. Its CPU is stopped until the driver sets `RUN`, as the test
 //! coprocessor's: no software before Linux speaks to it on the J274
 //! without `/arm-io/disp0` in the ADT (I12).
 //!
@@ -36,6 +36,7 @@
 //! the write that sends it. While its CPU is stopped A2I fills up.
 
 use crate::apple::agx::{self, Firmware, FirmwareState};
+use crate::apple::iomfb::{self, DmaRead, Iomfb, IomfbState};
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
 use crate::apple::rtkit::{Buffers, Dma, Rtkit, RtkitState};
 use crate::apple::smc::{self, Smc, SmcState};
@@ -75,6 +76,9 @@ struct State {
     /// The GPU's firmware, on the GPU (card GZ2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agx: Option<FirmwareState>,
+    /// IOMFB, on the DCP (card Z25). A section from before has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iomfb: Option<IomfbState>,
 }
 
 /// What the coprocessor does on its application endpoints.
@@ -85,9 +89,9 @@ enum Function {
     Smc(Smc),
     /// The GPU's firmware (card GZ2).
     Agx(Box<Firmware>),
-    /// A coprocessor that answers nothing on its application endpoints:
-    /// the DCP until its endpoints are built (card Z24).
-    Silent,
+    /// The DCP: IOMFB on its endpoint (card Z25), and nothing on the
+    /// others yet.
+    Dcp(Box<Iomfb>),
 }
 
 /// An ASC with its coprocessor.
@@ -155,14 +159,25 @@ impl Asc {
     }
 
     /// The DCP (card Z24), writing guest memory through `dma` (its DART),
-    /// with the key `id` for its snapshot section. Its CPU is stopped, and
-    /// it answers nothing on [`DCP_ENDPOINTS`].
-    pub fn dcp(id: impl Into<String>, dma: Dma) -> Self {
+    /// reading guest memory through `read`, with the key `id` for its
+    /// snapshot section. Its CPU is stopped. It serves IOMFB on its
+    /// endpoint `0x37` (card Z25) and answers nothing on the other two of
+    /// [`DCP_ENDPOINTS`].
+    pub fn dcp(id: impl Into<String>, dma: Dma, read: DmaRead) -> Self {
         let id = id.into();
+        let iomfb = Iomfb::new(format!("{id}: IOMFB"), read, dma.clone());
         let rtkit = Rtkit::new(id.clone(), &DCP_ENDPOINTS, dma).labelled("the DCP");
         Self {
-            function: Function::Silent,
+            function: Function::Dcp(Box::new(iomfb)),
             ..Self::new(id, rtkit)
+        }
+    }
+
+    /// IOMFB, on the DCP.
+    pub fn iomfb(&self) -> Option<&Iomfb> {
+        match &self.function {
+            Function::Dcp(iomfb) => Some(iomfb),
+            _ => None,
         }
     }
 
@@ -201,8 +216,11 @@ impl Asc {
         if !self.running() {
             return;
         }
-        if let Function::Agx(firmware) = &mut self.function {
-            firmware.poll();
+        if let Function::Agx(firmware) = &mut self.function
+            && firmware.poll()
+        {
+            self.rtkit
+                .send_app(agx::EP_FIRMWARE, agx::MSG_RX_DOORBELL << agx::MSG_SHIFT);
         }
         while let Some(message) = self.mailbox.iop_receive() {
             if let Some((ep, msg)) = self.rtkit.receive(message.msg1 as u8, message.msg0) {
@@ -213,7 +231,10 @@ impl Asc {
                     }
                     Function::Smc(smc) => smc.receive(&mut self.rtkit, msg),
                     Function::Agx(firmware) => firmware.receive(&mut self.rtkit, ep, msg),
-                    Function::Silent => {
+                    Function::Dcp(iomfb) if ep == iomfb::ENDPOINT => {
+                        iomfb.receive(&mut self.rtkit, msg);
+                    }
+                    Function::Dcp(_) => {
                         log::debug!("{}: endpoint {ep:#x}: {msg:#x}, no answer", self.id);
                     }
                 }
@@ -304,14 +325,19 @@ impl BusDevice for Asc {
     }
 }
 
-/// The test coprocessor and the DCP stop. The SMC starts again, parked, as at the
+/// The test coprocessor and the DCP stop, the DCP forgetting IOMFB. The SMC starts again, parked, as at the
 /// start of the machine.
 impl Resettable for Asc {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.mailbox.clear();
         match &mut self.function {
-            Function::Test | Function::Silent => {
+            Function::Test => {
                 self.cpu_ctrl = 0;
+                self.rtkit.stop();
+            }
+            Function::Dcp(iomfb) => {
+                self.cpu_ctrl = 0;
+                iomfb.reset();
                 self.rtkit.stop();
             }
             Function::Agx(firmware) => {
@@ -351,6 +377,10 @@ impl Snapshot for Asc {
                     Function::Agx(firmware) => Some(firmware.save()),
                     _ => None,
                 },
+                iomfb: match &self.function {
+                    Function::Dcp(iomfb) => Some(iomfb.save()),
+                    _ => None,
+                },
             },
         )
     }
@@ -360,10 +390,15 @@ impl Snapshot for Asc {
         self.cpu_ctrl = state.cpu_ctrl;
         self.mailbox.restore(state.mailbox);
         self.rtkit.restore(state.rtkit);
-        match (&mut self.function, state.smc, state.agx) {
-            (Function::Smc(smc), Some(state), None) => smc.restore(state),
-            (Function::Agx(firmware), None, Some(state)) => firmware.restore(state),
-            (Function::Test | Function::Silent, None, None) => {}
+        match (&mut self.function, state.smc, state.agx, state.iomfb) {
+            (Function::Smc(smc), Some(state), None, None) => smc.restore(state),
+            (Function::Agx(firmware), None, Some(state), None) => firmware.restore(state),
+            // A section of the DCP from before card Z25 has no IOMFB: it
+            // starts again at its shared memory.
+            (Function::Dcp(iomfb), None, None, state) => {
+                iomfb.restore(state.unwrap_or_default());
+            }
+            (Function::Test, None, None, None) => {}
             _ => {
                 return Err(DeviceError::State(format!(
                     "{}: the section is of another coprocessor",
