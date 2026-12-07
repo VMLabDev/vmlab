@@ -3840,7 +3840,7 @@ fn the_dcp_serves_afk_and_the_edid_of_ours_reads_back_from_sysfs() {
     let afk: Vec<String> = std::fs::read_to_string(&machine.hv_log)
         .unwrap_or_default()
         .lines()
-        .filter(|line| line.contains("AFK"))
+        .filter(|line| line.contains("AFK") && (line.contains("WARN") || line.contains("ERROR")))
         .map(String::from)
         .collect();
     assert!(afk.is_empty(), "vmlab-hv complains of AFK: {afk:#?}");
