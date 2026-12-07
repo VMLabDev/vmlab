@@ -105,7 +105,7 @@ pub const SUBTYPE_STD_SERVICE: u16 = 0xc0;
 
 /// The size of a command's payload: return code, the two buffers and their
 /// lengths, two cookies.
-pub const COMMAND: usize = 34;
+pub const COMMAND: usize = 30;
 /// The header of a service call and its magic.
 pub const SERVICE_CALL: usize = 64;
 pub const SERVICE_CALL_MAGIC: u32 = 0x6970_6378;

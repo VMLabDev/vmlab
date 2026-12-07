@@ -393,7 +393,8 @@ impl Ap {
     fn command(&mut self, e: &mut Endpoint, subtype: u16, tx: &[u8], rxlen: u32) -> u32 {
         wr(&self.memory, TXBUF, tx);
         wr(&self.memory, RXBUF, &vec![0; rxlen as usize]);
-        let mut cmd = vec![0u8; COMMAND];
+        // `struct epic_cmd`, packed: 30 bytes.
+        let mut cmd = vec![0u8; 30];
         cmd[4..12].copy_from_slice(&RXBUF.to_le_bytes());
         cmd[12..20].copy_from_slice(&TXBUF.to_le_bytes());
         cmd[20..24].copy_from_slice(&rxlen.to_le_bytes());
