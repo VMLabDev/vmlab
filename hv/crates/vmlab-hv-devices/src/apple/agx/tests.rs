@@ -781,7 +781,9 @@ impl Renderer for Seen {
             .filter(|va| *va != 0)
             .chain(job.attachments.iter().map(|(va, _)| *va))
         {
-            users.translate(job.vm_slot, va).map_err(|f| f.to_string())?;
+            users
+                .translate(job.vm_slot, va)
+                .map_err(|f| f.to_string())?;
         }
         Ok(())
     }
@@ -794,7 +796,12 @@ fn gpu_with_job() -> (Asc, Scene, Seen) {
     let scene = Scene::empty();
     // The scene's layout is the probe's.
     assert_eq!(
-        (fuzzing::KVA, fuzzing::BACKING, fuzzing::TTBS, fuzzing::HANDOFF),
+        (
+            fuzzing::KVA,
+            fuzzing::BACKING,
+            fuzzing::TTBS,
+            fuzzing::HANDOFF
+        ),
         (KVA, BACKING, REGIONS.ttbs, REGIONS.handoff)
     );
     assert_eq!(
@@ -916,7 +923,10 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
     assert_eq!(scene.kread32(event_state + 0x20), 1);
     assert_eq!(
         event(&scene, 0),
-        (1, [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0])
+        (
+            1,
+            [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0]
+        )
     );
     // The timestamps of the fragment job, host time: the kernel's start
     // and end, the user's, and the command time, in the order written.
@@ -952,7 +962,10 @@ fn flush_requests_drop_the_translations_of_their_range_and_are_answered() {
     assert_eq!(cached(&mut asc), 2);
     scene.request_flush(fuzzing::VM_SLOT, fuzzing::ATTACHMENT, 1);
     send(&mut asc, EP_DOORBELL, MSG_FWCTL << MSG_SHIFT);
-    assert_eq!(scene.flush_state(fuzzing::VM_SLOT), uat::handoff::FLUSH_DONE);
+    assert_eq!(
+        scene.flush_state(fuzzing::VM_SLOT),
+        uat::handoff::FLUSH_DONE
+    );
     assert_eq!(cached(&mut asc), 1);
     let fwctl = fuzzing::ring_state(fuzzing::FWCTL);
     assert_eq!(scene.kread32(fwctl), scene.kread32(fwctl + 0x10));
@@ -991,7 +1004,10 @@ fn a_user_translation_changes_only_after_its_flush() {
     users.flush(fuzzing::VM_SLOT, fuzzing::ATTACHMENT, uat::PAGE);
     assert_eq!(users.translate(fuzzing::VM_SLOT, va), Ok(RAM + 0x80_0010));
     // Bounds: the upper half, slot 0 and a slot with no table.
-    assert_eq!(users.translate(fuzzing::VM_SLOT, 1 << 39), Err(Fault::NotUser));
+    assert_eq!(
+        users.translate(fuzzing::VM_SLOT, 1 << 39),
+        Err(Fault::NotUser)
+    );
     assert_eq!(users.translate(0, va), Err(Fault::NotUser));
     assert_eq!(users.translate(2, va), Err(Fault::NoTable));
     assert_eq!(users.translate(64, va), Err(Fault::NotUser));
@@ -1076,7 +1092,10 @@ fn fired_slots_wait_for_room_in_the_event_channel() {
     assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
     assert_eq!(
         event(&scene, 9),
-        (1, [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0])
+        (
+            1,
+            [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0]
+        )
     );
     assert_eq!(scene.kread32(event_state + 0x20), 10);
 }

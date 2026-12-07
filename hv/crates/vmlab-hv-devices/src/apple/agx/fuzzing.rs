@@ -316,7 +316,10 @@ impl Scene {
             (VTX_INFO, VTX_RING_STATE, VTX_RING),
             (FRAG_INFO, FRAG_RING_STATE, FRAG_RING),
         ] {
-            self.kwrite(ring_state, &[0; queue::queue_info::RING_STATE_SIZE as usize]);
+            self.kwrite(
+                ring_state,
+                &[0; queue::queue_info::RING_STATE_SIZE as usize],
+            );
             self.kwrite32(ring_state + queue::queue_info::RB_SIZE, QUEUE_RING);
             self.kwrite64(info + queue::queue_info::STATE, ring_state);
             self.kwrite64(info + queue::queue_info::RING, ring);
@@ -369,8 +372,7 @@ impl Scene {
         ops.extend_from_slice(&(op::WAIT_FOR_IDLE | 1 << 8).to_le_bytes());
         let mut finalize = vec![0u8; 0x84];
         finalize[0..4].copy_from_slice(&op::FINALIZE_VERTEX.to_le_bytes());
-        finalize[0x3c..0x44]
-            .copy_from_slice(&(FW_STAMPS + 4 * u64::from(VTX_SLOT)).to_le_bytes());
+        finalize[0x3c..0x44].copy_from_slice(&(FW_STAMPS + 4 * u64::from(VTX_SLOT)).to_le_bytes());
         finalize[0x44..0x48].copy_from_slice(&VTX_VALUE.to_le_bytes());
         ops.extend_from_slice(&finalize);
         ops.extend_from_slice(&(op::RETIRE_STAMP | 0x4000_0000).to_le_bytes());
@@ -421,8 +423,7 @@ impl Scene {
         ops.extend_from_slice(&Self::timestamp_op(false));
         let mut finalize = vec![0u8; 0xb4];
         finalize[0..4].copy_from_slice(&op::FINALIZE_FRAGMENT.to_le_bytes());
-        finalize[0xc..0x14]
-            .copy_from_slice(&(FW_STAMPS + 4 * u64::from(FRAG_SLOT)).to_le_bytes());
+        finalize[0xc..0x14].copy_from_slice(&(FW_STAMPS + 4 * u64::from(FRAG_SLOT)).to_le_bytes());
         finalize[0x14..0x18].copy_from_slice(&FRAG_VALUE.to_le_bytes());
         ops.extend_from_slice(&finalize);
         ops.extend_from_slice(&(op::RETIRE_STAMP | 0x4000_0000).to_le_bytes());

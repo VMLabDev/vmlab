@@ -298,7 +298,8 @@ impl UserVm {
             return;
         }
         let end = start.saturating_add(size);
-        self.cache.retain(|page, _| *page + PAGE <= start || *page >= end);
+        self.cache
+            .retain(|page, _| *page + PAGE <= start || *page >= end);
     }
 
     /// Drop every translation.
@@ -441,7 +442,11 @@ impl<'a> Handoff<'a> {
     /// The state, the address and the size of flush slot `slot`.
     pub fn flush_request(&self, slot: u32) -> (u64, u64, u64) {
         let at = handoff::FLUSH + u64::from(slot) * handoff::FLUSH_SIZE;
-        (self.read_u64(at), self.read_u64(at + 8), self.read_u64(at + 16))
+        (
+            self.read_u64(at),
+            self.read_u64(at + 8),
+            self.read_u64(at + 16),
+        )
     }
 
     /// The firmware says it did flush slot `slot`'s range: state 2.

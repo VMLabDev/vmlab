@@ -291,9 +291,9 @@ impl Renderer for NullRenderer {
         }
         self.jobs.push(job.clone());
         for (what, va) in checked {
-            users
-                .translate(job.vm_slot, va)
-                .map_err(|fault| format!("{what} at {va:#x} of context {}: {fault}", job.vm_slot))?;
+            users.translate(job.vm_slot, va).map_err(|fault| {
+                format!("{what} at {va:#x} of context {}: {fault}", job.vm_slot)
+            })?;
         }
         Ok(())
     }
@@ -343,7 +343,9 @@ impl Engine<'_> {
     pub fn pipe_doorbell(&mut self, pipes: &[[Ring; 3]], state: &mut QueueState, which: u64) {
         let (kind, set) = ((which & 3) as usize, (which >> 2) as usize);
         let Some(ring) = pipes.get(set).and_then(|rings| rings.get(kind)).copied() else {
-            self.note(format!("a pipe doorbell {which:#x}, which names no pipe channel"));
+            self.note(format!(
+                "a pipe doorbell {which:#x}, which names no pipe channel"
+            ));
             return;
         };
         let Some((mut rptr, wptr)) = self.pointers("a pipe channel", &ring, 0x20) else {
@@ -367,7 +369,11 @@ impl Engine<'_> {
     }
 
     fn pipe_message(&self, at: u64) -> Result<Queue, String> {
-        let read = |offset| self.vm.read_u32(at + offset).map_err(fault("a pipe message", at));
+        let read = |offset| {
+            self.vm
+                .read_u32(at + offset)
+                .map_err(fault("a pipe message", at))
+        };
         let info = self
             .vm
             .read_u64(at + pipe::WORK_QUEUE)
@@ -381,7 +387,10 @@ impl Engine<'_> {
             return Err(format!("a pipe message of type {}", queue.pipe));
         }
         if queue.event_slot >= STAMP_SLOTS {
-            return Err(format!("a pipe message with event slot {}", queue.event_slot));
+            return Err(format!(
+                "a pipe message with event slot {}",
+                queue.event_slot
+            ));
         }
         Ok(queue)
     }
@@ -516,9 +525,9 @@ impl Engine<'_> {
             command::RUN_VERTEX | command::RUN_FRAGMENT | command::RUN_COMPUTE if fits => {
                 self.job(queue.pipe, command, fired)
             }
-            command::RUN_BLITTER => {
-                Step::Refused(format!("a RunBlitter at {command:#x}, which the driver never queues"))
-            }
+            command::RUN_BLITTER => Step::Refused(format!(
+                "a RunBlitter at {command:#x}, which the driver never queues"
+            )),
             _ => Step::Refused(format!(
                 "a command of type {tag} at {command:#x} on a work queue of pipe {}",
                 queue.pipe
@@ -600,7 +609,9 @@ impl Engine<'_> {
         };
         let result = match bound {
             Ok(()) => self.microsequence(pipe_type, command, meta, micro, &ops, fired),
-            Err(f) => Err(format!("the context {vm_slot} of a job at {command:#x}: {f}")),
+            Err(f) => Err(format!(
+                "the context {vm_slot} of a job at {command:#x}: {f}"
+            )),
         };
         handoff.unlock();
         match result {
@@ -621,7 +632,9 @@ impl Engine<'_> {
         let mut pc = 0usize;
         while pc < ops.len() {
             let Some(word) = ops.get(pc..pc + 4) else {
-                return Err(format!("the microsequence at {micro:#x} ends inside an operation"));
+                return Err(format!(
+                    "the microsequence at {micro:#x} ends inside an operation"
+                ));
             };
             let header = u32::from_le_bytes(word.try_into().unwrap());
             let code = header & 0xff;
@@ -633,15 +646,29 @@ impl Engine<'_> {
             };
             let at = micro + pc as u64;
             if pc + size as usize > ops.len() {
-                return Err(format!("operation {code:#x} at {at:#x} runs past its microsequence"));
+                return Err(format!(
+                    "operation {code:#x} at {at:#x} runs past its microsequence"
+                ));
             }
             match code {
                 op::START_VERTEX | op::START_FRAGMENT | op::START_COMPUTE => {
                     self.start(pipe_type, command, code, at)?
                 }
-                op::FINALIZE_VERTEX => self.finalize(at, op::finalize_vertex::FW_STAMP, op::finalize_vertex::STAMP_VALUE)?,
-                op::FINALIZE_FRAGMENT => self.finalize(at, op::finalize_fragment::FW_STAMP, op::finalize_fragment::STAMP_VALUE)?,
-                op::FINALIZE_COMPUTE => self.finalize(at, op::finalize_compute::FW_STAMP, op::finalize_compute::STAMP_VALUE)?,
+                op::FINALIZE_VERTEX => self.finalize(
+                    at,
+                    op::finalize_vertex::FW_STAMP,
+                    op::finalize_vertex::STAMP_VALUE,
+                )?,
+                op::FINALIZE_FRAGMENT => self.finalize(
+                    at,
+                    op::finalize_fragment::FW_STAMP,
+                    op::finalize_fragment::STAMP_VALUE,
+                )?,
+                op::FINALIZE_COMPUTE => self.finalize(
+                    at,
+                    op::finalize_compute::FW_STAMP,
+                    op::finalize_compute::STAMP_VALUE,
+                )?,
                 // The renderer finished the job in its start operation.
                 op::WAIT_FOR_IDLE | op::WAIT_FOR_IDLE2 => {}
                 op::TIMESTAMP => self.timestamp(header, at)?,
@@ -676,7 +703,9 @@ impl Engine<'_> {
             ),
         };
         if want != pipe_type {
-            return Err(format!("start operation {code:#x} at {at:#x} in a job of pipe {pipe_type}"));
+            return Err(format!(
+                "start operation {code:#x} at {at:#x} in a job of pipe {pipe_type}"
+            ));
         }
         let read = || -> Result<(u32, u64, u32), Fault> {
             Ok((
@@ -687,23 +716,35 @@ impl Engine<'_> {
         };
         let (vm_slot, params, count) = read().map_err(fault("a start operation", at))?;
         if count > op::MAX_ATTACHMENTS {
-            return Err(format!("a start operation at {at:#x} with {count} attachments"));
+            return Err(format!(
+                "a start operation at {at:#x} with {count} attachments"
+            ));
         }
         let mut list = Vec::with_capacity(count as usize);
         for n in 0..u64::from(count) {
             let entry = at + attachments + n * op::ATTACHMENT_SIZE;
-            let address = self.vm.read_u64(entry).map_err(fault("an attachment", entry))?;
-            let size = self.vm.read_u32(entry + 8).map_err(fault("an attachment", entry))?;
+            let address = self
+                .vm
+                .read_u64(entry)
+                .map_err(fault("an attachment", entry))?;
+            let size = self
+                .vm
+                .read_u32(entry + 8)
+                .map_err(fault("an attachment", entry))?;
             list.push((address, size));
         }
         let stream = match code {
             op::START_VERTEX => {
                 let va = params + layout::vertex::VDM_CTRL_STREAM_BASE;
-                self.vm.read_u64(va).map_err(fault("the vertex job's parameters", va))?
+                self.vm
+                    .read_u64(va)
+                    .map_err(fault("the vertex job's parameters", va))?
             }
             op::START_COMPUTE => {
                 let va = params + layout::compute::CDM_CTRL_STREAM_BASE;
-                self.vm.read_u64(va).map_err(fault("the compute job's parameters", va))?
+                self.vm
+                    .read_u64(va)
+                    .map_err(fault("the compute job's parameters", va))?
             }
             _ => 0,
         };
@@ -715,7 +756,9 @@ impl Engine<'_> {
             attachments: list,
         };
         if let Err(why) = self.users.bind(vm_slot) {
-            return Err(format!("the context {vm_slot} of a start operation at {at:#x}: {why}"));
+            return Err(format!(
+                "the context {vm_slot} of a start operation at {at:#x}: {why}"
+            ));
         }
         // GZ4 turns a renderer's refusal into the fault conversation; here
         // it is a line, and the job completes.
@@ -727,9 +770,17 @@ impl Engine<'_> {
 
     /// A finalize operation writes the firmware stamp of the job.
     fn finalize(&mut self, at: u64, stamp: u64, value: u64) -> Result<(), String> {
-        let stamp = self.vm.read_u64(at + stamp).map_err(fault("a finalize operation", at))?;
-        let value = self.vm.read_u32(at + value).map_err(fault("a finalize operation", at))?;
-        self.vm.write_u32(stamp, value).map_err(fault("a firmware stamp", stamp))
+        let stamp = self
+            .vm
+            .read_u64(at + stamp)
+            .map_err(fault("a finalize operation", at))?;
+        let value = self
+            .vm
+            .read_u32(at + value)
+            .map_err(fault("a finalize operation", at))?;
+        self.vm
+            .write_u32(stamp, value)
+            .map_err(fault("a firmware stamp", stamp))
     }
 
     /// A timestamp operation writes host time where the job's timestamp
@@ -739,11 +790,18 @@ impl Engine<'_> {
         use op::timestamp::*;
         let now = (self.clock)();
         let start = header & START != 0;
-        let read = |offset| self.vm.read_u64(at + offset).map_err(fault("a timestamp operation", at));
+        let read = |offset| {
+            self.vm
+                .read_u64(at + offset)
+                .map_err(fault("a timestamp operation", at))
+        };
         let update = read(UPDATE_TS)?;
         let user = read(USER_TS_POINTERS)?;
         let command_time = read(COMMAND_TIME)?;
-        let kernel = self.vm.read_u64(update).map_err(fault("the timestamp pointers", update))?;
+        let kernel = self
+            .vm
+            .read_u64(update)
+            .map_err(fault("the timestamp pointers", update))?;
         let user = self
             .vm
             .read_u64(user + if start { 0 } else { 8 })
@@ -755,7 +813,9 @@ impl Engine<'_> {
         }
         for target in [kernel, user] {
             if target != 0 {
-                self.vm.write_u64(target, now).map_err(fault("a timestamp", target))?;
+                self.vm
+                    .write_u64(target, now)
+                    .map_err(fault("a timestamp", target))?;
             }
         }
         Ok(())
@@ -776,7 +836,9 @@ impl Engine<'_> {
         if slot >= STAMP_SLOTS {
             return Err(format!("a job's meta at {meta:#x} names stamp slot {slot}"));
         }
-        self.vm.write_u32(stamp, value).map_err(fault("a stamp", stamp))?;
+        self.vm
+            .write_u32(stamp, value)
+            .map_err(fault("a stamp", stamp))?;
         fired[slot as usize / 32] |= 1 << (slot % 32);
         Ok(())
     }
@@ -838,7 +900,9 @@ impl Engine<'_> {
             rptr = (rptr + 1) % ring.count;
         }
         if let Err(f) = self.vm.write_u32(ring.state, rptr) {
-            self.note(format!("the firmware control channel's state does not map: {f}"));
+            self.note(format!(
+                "the firmware control channel's state does not map: {f}"
+            ));
         }
     }
 

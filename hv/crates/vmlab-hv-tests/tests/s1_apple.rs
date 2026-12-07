@@ -3930,7 +3930,11 @@ fn a_gl_program_on_mesa_asahi_submits_a_frame_and_its_gl_finish_returns() {
         &extra,
     );
     let log = machine.wait_for("asahi init: shell");
-    assert!(log.contains("Initialized asahi"), "{}", machine.diagnostics());
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
     let mut serial = console_client(&console);
     let mut n = 0;
     let run = shell(
