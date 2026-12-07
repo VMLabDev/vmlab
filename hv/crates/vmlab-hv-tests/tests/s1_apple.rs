@@ -3820,6 +3820,12 @@ fn the_dcp_sets_the_mode_shows_the_console_on_appledrm_and_a_snapshot_restores_t
         .unwrap();
     let console = dir.path().join("console.sock");
     let none = serde_json::json!([]);
+    // The disk that holds the snapshot's machine state, as row Z5's.
+    let disk = dir.path().join("state.qcow2");
+    vmlab_disk::ops::create_qcow2(&disk, 16 << 20, None, None).unwrap();
+    let disks = serde_json::json!([
+        {"id": "state", "path": disk, "format": "qcow2", "read_only": false, "vmstate": true}
+    ]);
     let extra = serde_json::json!({
         "display": {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0},
                     "rom": null},
@@ -3832,7 +3838,7 @@ fn the_dcp_sets_the_mode_shows_the_console_on_appledrm_and_a_snapshot_restores_t
         &boot,
         &console,
         8,
-        &none,
+        &disks,
         &none,
         Some("apple-m1"),
         &extra,

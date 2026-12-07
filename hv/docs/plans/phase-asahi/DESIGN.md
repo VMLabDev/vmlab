@@ -1026,6 +1026,15 @@ in the `0xd3` format (1024x768 preferred, 1280x720, 1920x1080). The fork's
 Linux prints "DCP booted" and `is_main_display: 0`, and `HDMI-A-1` is
 connected with the three modes. The DCP declines swaps until Z26.
 
+Z26 is built (card #1719): its proof is in `Z26-REPORT.md`. The DCP sets
+the mode of `A412`, answers swap IDs to `A407`, and keeps the scene of each
+`A408`: a background colour and up to four surfaces in the formats of I7,
+read through stream 0 of `disp0_dart`. The display shows the boot
+framebuffer until the first swap and the composed scene from then on, in
+the mode's size (I13). Each swap completes with `D589` on the asynchronous
+context at a vertical blank of the mode, which the machine's clock drives.
+The scene, the mode and the swaps owed are in the DCP's snapshot section.
+
 The GPU is designed in `GS1-GPU.md` (card #1683): the firmware interface of
 G13 at 13.5, the command stream, the shader translator and the frame path,
 as the cards GZ1 to GZ12. GZ2 waits for Z8 and Z23.
