@@ -97,7 +97,11 @@ fn boot_rtkit(asc: &mut Asc) {
         );
     }
     poll(asc);
-    send(asc, EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+    send(
+        asc,
+        EP_MGMT,
+        with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
+    );
     poll(asc);
     for ep in DCP_ENDPOINTS {
         send(
@@ -174,7 +178,11 @@ impl Ap {
     /// `dcp_push`: a call in the command context, or in the callback
     /// context while a command is open.
     fn push(&mut self, tag: &str, input: &[u8], out_len: u32) {
-        let context = if self.channels.get(&CONTEXT_CMD).is_some_and(|ch| ch.depth > 0) {
+        let context = if self
+            .channels
+            .get(&CONTEXT_CMD)
+            .is_some_and(|ch| ch.depth > 0)
+        {
             CONTEXT_CB
         } else {
             CONTEXT_CMD
@@ -296,8 +304,8 @@ fn properties(ap: &mut Ap, mut message: u64) -> (BTreeMap<String, Vec<u8>>, u64)
             match got.tag.as_str() {
                 "D127" => {
                     assert_eq!(got.input.len(), CHUNK + 8);
-                    let offset =
-                        u32::from_le_bytes(got.input[CHUNK..CHUNK + 4].try_into().unwrap()) as usize;
+                    let offset = u32::from_le_bytes(got.input[CHUNK..CHUNK + 4].try_into().unwrap())
+                        as usize;
                     let len =
                         u32::from_le_bytes(got.input[CHUNK + 4..].try_into().unwrap()) as usize;
                     assert!(offset + len <= length, "no overflowing chunk");
@@ -471,7 +479,11 @@ fn linux_boots_iomfb_and_reads_the_modes_of_our_display() {
             best = Some((score, h.int("Active")));
         }
     }
-    assert_eq!(best.unwrap().1, 1024, "the boot framebuffer's width is preferred");
+    assert_eq!(
+        best.unwrap().1,
+        1024,
+        "the boot framebuffer's width is preferred"
+    );
     let clocks: Vec<u64> = modes.iter().map(clock).collect();
     assert_eq!(clocks, [64_996, 74_250, 148_500]);
 }
@@ -495,7 +507,11 @@ fn the_0xd3_format_has_its_header_tags_and_alignment() {
     let bytes = dict::serialize(&value);
     let word = |n: usize| u32::from_le_bytes(bytes[n..n + 4].try_into().unwrap());
     assert_eq!(word(0), 0xd3);
-    assert_eq!(word(4), 3 | (1 << 24) | dict::LAST, "a dictionary of three pairs");
+    assert_eq!(
+        word(4),
+        3 | (1 << 24) | dict::LAST,
+        "a dictionary of three pairs"
+    );
     assert_eq!(word(8), 2 | (9 << 24), "the key ab");
     assert_eq!(&bytes[12..14], b"ab");
     assert_eq!(word(16), 8 | (4 << 24), "aligned to four");
@@ -539,8 +555,16 @@ fn a_call_inside_a_callback_is_acked_into_the_callback_region() {
     let offset = (message >> 16) & 0xffff;
     assert_eq!(offset, align(HEADER + 1), "after D120's packet");
     assert_eq!((message >> 8) & 0xf, u64::from(CONTEXT_CB));
-    assert_eq!(&ap.peek(offset, 4), &wire_tag("A000"), "written at the start");
-    assert_eq!(&ap.peek(0x60000 + offset, 4), &wire_tag("A000"), "acked into the region");
+    assert_eq!(
+        &ap.peek(offset, 4),
+        &wire_tag("A000"),
+        "written at the start"
+    );
+    assert_eq!(
+        &ap.peek(0x60000 + offset, 4),
+        &wire_tag("A000"),
+        "acked into the region"
+    );
     assert_eq!(ap.ack_of(message, "A000"), vec![0; 4]);
     assert_eq!(ap.asc.iomfb().unwrap().depth(), 1, "A401 stays open");
     // An ack with no callback waiting, and an unknown type, are dropped.

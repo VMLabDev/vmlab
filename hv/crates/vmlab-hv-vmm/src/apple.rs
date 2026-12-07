@@ -2142,11 +2142,10 @@ fn display_parts(
         window.write_slice(bytes, GuestAddress(iova)).is_ok()
     });
     // IOMFB reads its shared memory through the same stream (card Z25).
-    let read: vmlab_hv_devices::apple::iomfb::DmaRead =
-        Arc::new(move |iova, bytes: &mut [u8]| {
-            use vm_memory::{Bytes, GuestAddress};
-            reader.read_slice(bytes, GuestAddress(iova)).is_ok()
-        });
+    let read: vmlab_hv_devices::apple::iomfb::DmaRead = Arc::new(move |iova, bytes: &mut [u8]| {
+        use vm_memory::{Bytes, GuestAddress};
+        reader.read_slice(bytes, GuestAddress(iova)).is_ok()
+    });
     let mut dcp = Asc::dcp(format!("apple/dcp@{:x}", map::DCP), dma, read);
     dcp.mailbox().set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(aic, map::DCP_IRQ + n)

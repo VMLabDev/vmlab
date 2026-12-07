@@ -484,7 +484,10 @@ impl Iomfb {
         }
         let mut bytes = vec![0; len as usize];
         if !(self.read)(base + offset, &mut bytes) {
-            log::warn!("{}: the shared memory at {offset:#x} reads nothing", self.name);
+            log::warn!(
+                "{}: the shared memory at {offset:#x} reads nothing",
+                self.name
+            );
             return None;
         }
         Some(bytes)
@@ -516,7 +519,10 @@ impl Iomfb {
                 rtkit.send_app(ENDPOINT, TYPE_INITIALIZED);
             }
             TYPE_MSG if self.state.shmem.is_none() => {
-                log::warn!("{}: a message before the shared memory: {message:#x}", self.name);
+                log::warn!(
+                    "{}: a message before the shared memory: {message:#x}",
+                    self.name
+                );
             }
             TYPE_MSG => {
                 let context = ((message >> 8) & 0xf) as u8;
@@ -586,7 +592,11 @@ impl Iomfb {
         let mut output = vec![0; out_len];
         let mut pending = VecDeque::new();
         let Some(call) = V13_5.call(tag) else {
-            log::warn!("{}: {tag} is no call of {}: zeros", self.name, V13_5.version);
+            log::warn!(
+                "{}: {tag} is no call of {}: zeros",
+                self.name,
+                V13_5.version
+            );
             return (output, pending);
         };
         log::debug!("{}: {tag} {call:?}", self.name);
@@ -637,8 +647,18 @@ impl Iomfb {
                 packet.extend_from_slice(&callback.out_len.to_le_bytes());
                 packet.extend_from_slice(&callback.input);
                 packet.resize(callback.len() as usize, 0);
-                let message = msg(CONTEXT_CB, packet.len() as u32, callback.offset as u16, false);
-                log::debug!("{}: callback {} at {:#x}", self.name, callback.tag, callback.offset);
+                let message = msg(
+                    CONTEXT_CB,
+                    packet.len() as u32,
+                    callback.offset as u16,
+                    false,
+                );
+                log::debug!(
+                    "{}: callback {} at {:#x}",
+                    self.name,
+                    callback.tag,
+                    callback.offset
+                );
                 frame.waiting = Some(callback);
                 let base = channel_offset(CONTEXT_CB).unwrap();
                 self.write_at(base + callback_offset, &packet);

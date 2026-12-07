@@ -54,6 +54,10 @@
 //! that keeps the DCP, m1n1 writes the display memory of the ADT into
 //! `/reserved-memory` with `apple,firmware-compat`, and Linux finds
 //! `disp0_dart` locked, binds `apple-dcp` and boots its RTKit.
+//! Card Z25 adds the proof of its row on the same input (`just
+//! asahi-z25`): the DCP serves IOMFB, Linux prints "DCP booted" and
+//! `is_main_display: 0`, and `HDMI-A-1` is connected with the modes of
+//! ours.
 //!
 //! Card Z8 adds the proof of its row, skipped with a printed reason
 //! without its input (`just asahi-z8` builds it): Linux's RTKit library
@@ -3568,8 +3572,8 @@ fn the_text_console_shows_on_the_boot_framebuffer_and_keys_typed_on_the_usb_keyb
 /// 13.5.0` on the DCP; Linux reports `disp0_dart` locked, binds
 /// `apple-dcp`, and boots its RTKit through the DCP's mailbox and DART,
 /// to the coprocessor's line in its system log. The DCP answers nothing on
-/// its application endpoints yet (Z25, Z28), so the driver's waits for
-/// them time out and the boot goes on to the shell.
+/// its AFK endpoints yet (Z28), so the driver's wait for the DP-AV service
+/// times out and the boot goes on to the shell.
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
@@ -3665,6 +3669,75 @@ fn the_dcp_binds_and_boots_its_rtkit_behind_the_display_darts_and_memory_of_the_
             "{device}\n{driver}"
         );
     }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The proof of row Z25 at the seam, on the input of Z24: the DCP serves
+/// IOMFB on its endpoint `0x37`. Linux's `apple-dcp` gives it the shared
+/// memory, holds the boot of 13.5 with it, prints "DCP booted" and
+/// `is_main_display: 0`, and no longer waits for the DCP to be ready; DRM
+/// counts the connector `HDMI-A-1` connected, with the three modes of the
+/// display of ours (`iomfb::MODES`) and 1024x768 preferred.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1 and the fork kernel of Z24 built from their pinned sources (just asahi-z25)"
+)]
+fn the_dcp_boots_iomfb_and_hdmi_a_1_is_connected_with_the_modes_of_ours() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z24_LINUX") else {
+        eprintln!(
+            "skipping IOMFB of apple Z25: set VMLAB_HV_TEST_APPLE_Z24_LINUX (just asahi-z25)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z25-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let started = Instant::now();
+    let mut machine = Running::start_with_model(dir.path(), &boot, &console, 8, "apple-m1");
+    let log = machine.wait_for("asahi init: shell");
+    eprintln!(
+        "apple Z25: the shell after {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    for line in ["DCP booted", "DCP is_main_display: 0"] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    assert!(!log.contains("not ready"), "{log}");
+    assert!(!log.contains("received unknown callback"), "{log}");
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let drm = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "for c in /sys/class/drm/card*-HDMI-A-1; do echo \"${c##*/} $(cat $c/status)\"; cat $c/modes; done; dmesg | grep -i dcp | cat",
+    );
+    eprintln!("== DRM ==\n{drm}");
+    let mut lines = drm.lines();
+    let connector = lines.next().unwrap_or_default();
+    assert!(
+        connector.ends_with("-HDMI-A-1 connected"),
+        "{connector:?}\n{drm}"
+    );
+    let modes: Vec<&str> = lines.take(3).collect();
+    assert_eq!(
+        modes.first().copied(),
+        Some("1024x768"),
+        "the preferred mode first\n{drm}"
+    );
+    let mut sorted = modes.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, ["1024x768", "1280x720", "1920x1080"], "{drm}");
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");

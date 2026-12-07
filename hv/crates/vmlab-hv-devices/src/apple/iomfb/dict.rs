@@ -56,7 +56,7 @@ pub fn serialize(value: &Value) -> Vec<u8> {
 
 fn tag(out: &mut Vec<u8>, kind: u32, size: usize, last: bool) {
     assert!(size <= MAX_SIZE, "a size of {size} does not fit a tag");
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
     let word = size as u32 | (kind << 24) | if last { LAST } else { 0 };
