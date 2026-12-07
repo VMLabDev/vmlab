@@ -243,7 +243,7 @@ fn fragment_record(m: &mut Memory, pipeline: u64) -> (u64, u64) {
         pack("Output Select", &[("Varyings", 1)]),
         pack("Varying Counts", &[("Smooth", 4)]),
         pack("Varying Counts", &[]),
-        pack("Cull", &[("Front face CCW", 1), ("Depth clip", 1)]),
+        pack("Cull", &[("Front face CCW", 1), ("Depth clip", 1), ("Flat shading vertex", 3)]),
         pack("Cull 2", &[]),
         pack(
             "Fragment Shader Word 0",
@@ -497,7 +497,7 @@ fn a_ppp_record_must_be_exactly_its_parts() {
     // A header that marks the cull word, in a record one word too long.
     let rec = m.record(&[
         header(&[("Cull", 1), ("Viewport count", 1)]),
-        pack("Cull", &[]),
+        pack("Cull", &[("Flat shading vertex", 3)]),
         vec![0; 4],
     ]);
     let mut s = Stream::new();
@@ -509,7 +509,7 @@ fn a_ppp_record_must_be_exactly_its_parts() {
     let mut m = Memory::new();
     let rec = m.record(&[
         header(&[("Cull", 1), ("Cull 2", 1), ("Viewport count", 1)]),
-        pack("Cull", &[]),
+        pack("Cull", &[("Flat shading vertex", 3)]),
     ]);
     let mut s = Stream::new();
     s.ppp(rec).terminate();
