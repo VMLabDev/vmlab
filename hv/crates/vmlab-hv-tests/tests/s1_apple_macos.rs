@@ -485,26 +485,40 @@ fn the_stop_mode_ends_the_machine_at_an_apple_register_with_no_row() {
         .unwrap()
         .set("vmlab-p2-probe", vec![1, 0, 0, 0]);
     let boot = boot_with_tree(dir.path(), &tree, true);
-    let mut machine = Running::start(dir.path(), boot, "apple-m1");
-    let status = loop {
-        if let Some(status) = machine.child.0.try_wait().unwrap() {
-            break status;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert!(!status.success(), "{}", machine.diagnostics());
-    let log = machine.serial();
+    // The machine may end before it serves its control socket: run it to
+    // its end, and read its log and its serial output.
+    let serial_log = dir.path().join("serial.log");
+    let desc = serde_json::json!({
+        "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
+        "cpu_model": "apple-m1", "vcpus": 1, "memory_mib": MEMORY >> 20,
+        "boot": boot,
+        "disks": [], "nics": [], "ports": [],
+        "serial_log": serial_log,
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let output = Command::new(hv_binary())
+        .env("VMLAB_HV_LOG", "warn,vmlab_hv_vmm::apple=info")
+        .arg("--machine")
+        .arg(&machine)
+        .arg("--control")
+        .arg(dir.path().join("control.sock"))
+        .output()
+        .expect("run vmlab-hv");
+    let log = String::from_utf8_lossy(&std::fs::read(&serial_log).unwrap_or_default()).into_owned();
+    let hv_log = String::from_utf8_lossy(&output.stderr).into_owned()
+        + &String::from_utf8_lossy(&output.stdout);
+    let diagnostics = format!("== serial ==\n{log}\n== vmlab-hv ==\n{hv_log}");
+    assert!(!output.status.success(), "{diagnostics}");
     assert!(
         log.contains("macos test kernel: p2 probe\n"),
-        "{}",
-        machine.diagnostics()
+        "{diagnostics}"
     );
-    assert!(!log.contains("p2 went on"), "{}", machine.diagnostics());
-    let hv_log = std::fs::read_to_string(&machine.hv_log).unwrap();
+    assert!(!log.contains("p2 went on"), "{diagnostics}");
     let line = hv_log
         .lines()
         .find(|line| line.contains("P2 stop"))
-        .unwrap_or_else(|| panic!("no stop line\n{}", machine.diagnostics()));
+        .unwrap_or_else(|| panic!("no stop line\n{diagnostics}"));
     for words in [
         "core 0 reads S3_7_C15_C3_0 (S3_7_C15_C3_0)",
         "EL2,",
