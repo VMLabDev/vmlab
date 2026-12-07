@@ -344,13 +344,17 @@ SRC
     and x86. The Windows targets need `x86_64-w64-mingw32-gcc` and
     `i686-w64-mingw32-gcc` from mingw-w64 and are skipped with a warning
     when absent. The riscv64 target is best-effort and skipped the same way.
-    The macOS target, `macos-x86_64`, links through zig with `cargo zigbuild`,
-    so it needs no Apple SDK: it needs `zig` and `cargo-zigbuild` on `PATH`
-    and the `x86_64-apple-darwin` Rust target, and is skipped with a warning
-    when either tool is absent. The binary is then ad-hoc signed with
-    `rcodesign`; without it the binary is left unsigned, which an Intel Mac
-    runs anyway, and the strict build refuses. `scripts/guest-toolchains.sh
-    zig` installs the three pinned tools.
+    The macOS targets, `macos-x86_64` and `macos-aarch64`, link through zig
+    with `cargo zigbuild`, so they need no Apple SDK: they need `zig` (or the
+    `ziglang` Python package) and `cargo-zigbuild` on `PATH` and the
+    `x86_64-apple-darwin` and `aarch64-apple-darwin` Rust targets, and are
+    skipped with a warning when either tool is absent. Each binary is then
+    ad-hoc signed with `rcodesign` under the identifier `dev.vmlab.agent`.
+    Without `rcodesign` the Intel binary is left unsigned, which an Intel Mac
+    runs anyway, and the Apple-silicon binary keeps the ad-hoc signature zig's
+    linker gives it, whose identifier is the name cargo linked it under. The
+    strict build refuses both. `scripts/guest-toolchains.sh zig` installs the
+    three pinned tools.
     `guest/build-agent-legacy.sh` builds the legacy agents: the Windows NT
     build with mingw-w64, the Windows 9x and DOS builds with OpenWatcom v2
     (found through `$WATCOM`, else `~/.local/opt/open-watcom-v2`), and the

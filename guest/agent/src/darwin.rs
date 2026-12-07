@@ -35,11 +35,67 @@ pub fn parse_system_version(plist: &str) -> Option<SystemVersion> {
     })
 }
 
+/// The two kinds of Mac the agent is built for: `macos-x86_64` and
+/// `macos-aarch64` of `guest/build-agent.sh`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacArch {
+    Intel,
+    AppleSilicon,
+}
+
+impl MacArch {
+    /// The architecture this agent was compiled for.
+    pub const fn built() -> MacArch {
+        if cfg!(target_arch = "aarch64") {
+            MacArch::AppleSilicon
+        } else {
+            MacArch::Intel
+        }
+    }
+
+    /// Read `uname`'s machine field: `x86_64` on an Intel Mac, `arm64` on
+    /// Apple silicon. `arm64e` is the ABI of the system's own code; it is
+    /// read the same way should a guest report it.
+    pub fn from_machine(machine: &str) -> Option<MacArch> {
+        match machine {
+            "x86_64" => Some(MacArch::Intel),
+            "arm64" | "arm64e" | "aarch64" => Some(MacArch::AppleSilicon),
+            _ => None,
+        }
+    }
+
+    /// The architecture as vmlab names it: the name a VM declares and the
+    /// one the host's agent directories (`agent/macos-<arch>`) are keyed
+    /// on. Apple's `arm64` is vmlab's `aarch64`, as on a Linux guest.
+    pub fn vmlab_name(self) -> &'static str {
+        match self {
+            MacArch::Intel => "x86_64",
+            MacArch::AppleSilicon => "aarch64",
+        }
+    }
+
+    /// Whether the agent offers the console user's pasteboard. The
+    /// Apple-silicon guest is the `apple-m1` machine, which has no display
+    /// and so never a console user (DESIGN A4 and A6 of phase macos-m1):
+    /// the feature is not advertised there rather than failing every call.
+    pub fn serves_pasteboard(self) -> bool {
+        match self {
+            MacArch::Intel => true,
+            MacArch::AppleSilicon => false,
+        }
+    }
+}
+
 /// The handshake's [`OsInfo`] for a macOS guest: the product as Apple names
-/// it, and the Darwin kernel `uname` reports. A guest whose plist could not
-/// be read still answers, with the kernel's view.
+/// it, and the Darwin kernel `uname` reports, its architecture in vmlab's
+/// name. A guest whose plist could not be read still answers, with the
+/// kernel's view.
 pub fn os_info(version: Option<SystemVersion>, uname: (String, String, String)) -> OsInfo {
-    let (kernel, arch, hostname) = uname;
+    let (kernel, machine, hostname) = uname;
+    let arch = match MacArch::from_machine(&machine) {
+        Some(mac) => mac.vmlab_name().to_string(),
+        None => machine,
+    };
     let (name, version) = match version {
         Some(v) if v.build.is_empty() => (format!("{} {}", v.name, v.version), v.version),
         Some(v) => (format!("{} {} ({})", v.name, v.version, v.build), v.version),
@@ -181,6 +237,43 @@ mod tests {
         assert_eq!(info.id, "macos");
         assert_eq!(info.name, "macOS");
         assert_eq!(info.kernel, "25.7.0");
+    }
+
+    #[test]
+    fn apple_silicon_reports_vmlabs_name_for_its_architecture() {
+        let m1 = ("22.6.0".to_string(), "arm64".to_string(), "m1".to_string());
+        let info = os_info(parse_system_version(TAHOE), m1);
+        assert_eq!(info.arch, "aarch64");
+        assert_eq!(info.kernel, "22.6.0");
+        // An architecture the agent does not know is passed through as is.
+        let odd = ("22.6.0".to_string(), "ppc".to_string(), "g5".to_string());
+        assert_eq!(os_info(None, odd).arch, "ppc");
+    }
+
+    #[test]
+    fn uname_names_the_two_macs() {
+        assert_eq!(MacArch::from_machine("x86_64"), Some(MacArch::Intel));
+        assert_eq!(MacArch::from_machine("arm64"), Some(MacArch::AppleSilicon));
+        assert_eq!(MacArch::from_machine("arm64e"), Some(MacArch::AppleSilicon));
+        assert_eq!(MacArch::from_machine("i386"), None);
+        assert_eq!(MacArch::Intel.vmlab_name(), "x86_64");
+        assert_eq!(MacArch::AppleSilicon.vmlab_name(), "aarch64");
+    }
+
+    #[test]
+    fn the_build_is_the_mac_of_the_target_architecture() {
+        let want = if cfg!(target_arch = "aarch64") {
+            MacArch::AppleSilicon
+        } else {
+            MacArch::Intel
+        };
+        assert_eq!(MacArch::built(), want);
+    }
+
+    #[test]
+    fn only_the_intel_mac_offers_the_pasteboard() {
+        assert!(MacArch::Intel.serves_pasteboard());
+        assert!(!MacArch::AppleSilicon.serves_pasteboard());
     }
 
     #[test]

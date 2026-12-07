@@ -756,6 +756,7 @@ impl Stage {
             entry: prepared.entry,
             x0: prepared.dtb,
             secondary: spin.then(|| secondaries(self.vcpus)),
+            entry_state: None,
         };
         Ok((images, prepared))
     }
@@ -1184,7 +1185,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             cmdline,
             dtb,
         } => (kernel, initrd, cmdline, dtb),
-        Boot::Firmware { .. } => {
+        Boot::Firmware { .. } | Boot::AppleKernelCollection { .. } => {
             return Err(invalid(
                 "a raspi machine boots through its firmware stage (`board_firmware`) or a \
                  kernel with its device tree (RF8)",
@@ -1274,6 +1275,7 @@ fn images(desc: &MachineDescription, board: RaspiBoard) -> Result<Images, VmmErr
         entry: kernel_at,
         x0: map::DTB,
         secondary: spin.then(|| secondaries(desc.vcpus as u64)),
+        entry_state: None,
     })
 }
 
