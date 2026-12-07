@@ -32,9 +32,8 @@ fn positive_syncs(mode: &Mode) -> bool {
 /// The pixel clock of a mode in units of 10 kHz, as a detailed timing
 /// carries it.
 pub fn clock_10khz(mode: &Mode) -> u16 {
-    let hz = u64::from(mode.horizontal.total)
-        * u64::from(mode.vertical.total)
-        * u64::from(mode.refresh);
+    let hz =
+        u64::from(mode.horizontal.total) * u64::from(mode.vertical.total) * u64::from(mode.refresh);
     ((hz + 5_000) / 10_000) as u16
 }
 
@@ -115,10 +114,8 @@ pub fn edid() -> Vec<u8> {
     // mode, RGB 4:4:4 only, no continuous frequency.
     e[24] = 0x04 | 0x02;
     // The primaries and white point of sRGB.
-    let [rx, ry, gx, gy, bx, by, wx, wy] = [
-        0.640, 0.330, 0.300, 0.600, 0.150, 0.060, 0.3127, 0.3290,
-    ]
-    .map(coordinate);
+    let [rx, ry, gx, gy, bx, by, wx, wy] =
+        [0.640, 0.330, 0.300, 0.600, 0.150, 0.060, 0.3127, 0.3290].map(coordinate);
     let low = |x: u16, shift: u16| ((x & 3) << shift) as u8;
     e[25] = low(rx, 6) | low(ry, 4) | low(gx, 2) | low(gy, 0);
     e[26] = low(bx, 6) | low(by, 4) | low(wx, 2) | low(wy, 0);

@@ -306,7 +306,11 @@ impl Afk {
                 log::warn!("{}: START before a buffer", self.name);
             }
             START => {
-                log::info!("{}: started, {:?} on channel {CHANNEL}", self.name, self.service);
+                log::info!(
+                    "{}: started, {:?} on channel {CHANNEL}",
+                    self.name,
+                    self.service
+                );
                 self.state.started = true;
                 self.send(rtkit, START_ACK, 0);
                 self.post(
@@ -418,7 +422,10 @@ impl Afk {
         let tag = u16_at(data, EPIC_HEADER + 16);
         let payload = &data[HEADERS..];
         if channel != CHANNEL {
-            log::warn!("{}: an entry on channel {channel}, which has no service", self.name);
+            log::warn!(
+                "{}: an entry on channel {channel}, which has no service",
+                self.name
+            );
             return;
         }
         match (kind, category) {
@@ -502,7 +509,8 @@ impl Afk {
             return None;
         }
         let data = &call[SERVICE_CALL..];
-        if (group, command) != COPY_EDID || data_len < COPY_EDID_HEAD || data.len() < COPY_EDID_HEAD {
+        if (group, command) != COPY_EDID || data_len < COPY_EDID_HEAD || data.len() < COPY_EDID_HEAD
+        {
             log::warn!(
                 "{}: the service call {group}/{command} is not served",
                 self.name
@@ -513,7 +521,10 @@ impl Afk {
         let edid = edid::edid();
         let used = (EDID_LEADING + edid.len()) as u64;
         if max_size < used {
-            log::warn!("{}: an EDID buffer of {max_size:#x} bytes is too small", self.name);
+            log::warn!(
+                "{}: an EDID buffer of {max_size:#x} bytes is too small",
+                self.name
+            );
             return None;
         }
         let body = COPY_EDID_HEAD + EDID_LEADING + edid.len();
@@ -552,7 +563,11 @@ impl Afk {
         // to rest on the AP's read pointer, which would read as empty.
         let fits = |end: u32| {
             let end = align(end);
-            if end >= RING_DATA { rptr != 0 } else { end != rptr }
+            if end >= RING_DATA {
+                rptr != 0
+            } else {
+                end != rptr
+            }
         };
         let place = if wptr < rptr {
             (wptr + total <= rptr && fits(wptr + total)).then_some((wptr, false))

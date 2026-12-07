@@ -180,7 +180,12 @@ impl Asc {
         let afk = [(Service::System, "system"), (Service::DpAv, "DP-AV")]
             .into_iter()
             .map(|(service, name)| {
-                Afk::new(service, format!("{id}: AFK {name}"), read.clone(), dma.clone())
+                Afk::new(
+                    service,
+                    format!("{id}: AFK {name}"),
+                    read.clone(),
+                    dma.clone(),
+                )
             })
             .collect();
         let rtkit = Rtkit::new(id.clone(), &DCP_ENDPOINTS, dma).labelled("the DCP");

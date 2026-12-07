@@ -226,11 +226,7 @@ impl Ap {
                     let size = ((msg >> 16) & 0xffff) << 6;
                     assert_eq!(size, BUFFER_SIZE);
                     assert_eq!(msg & 0xffff, BUFFER_TAG);
-                    send(
-                        &mut self.asc,
-                        e.ep,
-                        (GETBUF_ACK << 48) | e.buffer,
-                    );
+                    send(&mut self.asc, e.ep, (GETBUF_ACK << 48) | e.buffer);
                 }
                 kind @ (INIT_TX | INIT_RX) => {
                     let base = ((msg >> 32) & 0xffff) << 6;
@@ -269,14 +265,26 @@ impl Ap {
     /// `afk_recv_handle_init` with `parse_epic_service_init`.
     fn init_service(&self, e: &mut Endpoint, channel: u32, payload: &[u8]) {
         assert!(payload.len() >= 32);
-        let name = String::from_utf8(payload[..32].iter().copied().take_while(|b| *b != 0).collect())
-            .unwrap();
+        let name = String::from_utf8(
+            payload[..32]
+                .iter()
+                .copied()
+                .take_while(|b| *b != 0)
+                .collect(),
+        )
+        .unwrap();
         let props = &payload[32..];
         let (mut epic_name, mut unit) = (None, None);
         if props.len() > 36 {
             let fields = parse_flat_dict(props);
-            epic_name = fields.iter().find(|(k, _)| k == "EPICName").map(|(_, v)| v.clone().unwrap_left());
-            unit = fields.iter().find(|(k, _)| k == "EPICUnit").map(|(_, v)| v.clone().unwrap_right());
+            epic_name = fields
+                .iter()
+                .find(|(k, _)| k == "EPICName")
+                .map(|(_, v)| v.clone().unwrap_left());
+            unit = fields
+                .iter()
+                .find(|(k, _)| k == "EPICUnit")
+                .map(|(_, v)| v.clone().unwrap_right());
             assert!(fields.iter().any(|(k, _)| k == "EPICProviderClass"));
         }
         e.services.push((channel, name, epic_name, unit));
@@ -299,14 +307,22 @@ impl Ap {
         }
         let size = u32_at(&qe, 4);
         assert!(rptr + 16 + size <= ring.bufsz);
-        let data = rd(&self.memory, ring.data() + u64::from(rptr) + 16, size as usize);
+        let data = rd(
+            &self.memory,
+            ring.data() + u64::from(rptr) + 16,
+            size as usize,
+        );
         let mut next = (rptr + 16 + size).div_ceil(64) * 64;
         if next == ring.bufsz {
             next = 0;
         }
         wr(&self.memory, ring.header + RING_RPTR, &next.to_le_bytes());
         assert_eq!(data[0], 2, "the EPIC header's version");
-        assert_eq!(u32_at(&data, 16) as usize, size as usize - 40, "the sub header's length");
+        assert_eq!(
+            u32_at(&data, 16) as usize,
+            size as usize - 40,
+            "the sub header's length"
+        );
         Some(Epic {
             channel: u32_at(&qe, 8),
             kind: u32_at(&qe, 12),
@@ -319,7 +335,16 @@ impl Ap {
 
     /// `afk_send_epic`: an entry into the AP's ring, then `SEND`.
     #[allow(clippy::too_many_arguments)]
-    fn send_epic(&mut self, e: &mut Endpoint, channel: u32, tag: u16, kind: u32, category: u8, subtype: u16, payload: &[u8]) {
+    fn send_epic(
+        &mut self,
+        e: &mut Endpoint,
+        channel: u32,
+        tag: u16,
+        kind: u32,
+        category: u8,
+        subtype: u16,
+        payload: &[u8],
+    ) {
         let ring = e.tx;
         let rptr = rd32(&self.memory, ring.header + RING_RPTR);
         let mut wptr = rd32(&self.memory, ring.header + RING_WPTR);
@@ -409,7 +434,10 @@ impl Ap {
             return Err("retcode");
         }
         let out = rd(&self.memory, RXBUF, bfr_len);
-        if u32_at(&out, 12) != SERVICE_CALL_MAGIC || u16_at(&out, 2) != COPY_EDID.0 || u32_at(&out, 4) != COPY_EDID.1 {
+        if u32_at(&out, 12) != SERVICE_CALL_MAGIC
+            || u16_at(&out, 2) != COPY_EDID.0
+            || u32_at(&out, 4) != COPY_EDID.1
+        {
             return Err("the call header");
         }
         let retlen = (u32_at(&out, 8) as usize).min(8 + EDID_BUF_SIZE as usize);
@@ -450,7 +478,9 @@ fn parse_flat_dict(bytes: &[u8]) -> Vec<(String, Either)> {
         at += len;
         let (kind, len) = tag(&mut at);
         let value = match kind {
-            dict::TYPE_STRING => Either::Left(String::from_utf8(bytes[at..at + len].to_vec()).unwrap()),
+            dict::TYPE_STRING => {
+                Either::Left(String::from_utf8(bytes[at..at + len].to_vec()).unwrap())
+            }
             dict::TYPE_INT64 => Either::Right(u64_at(bytes, at) as i64),
             other => panic!("type {other}"),
         };
@@ -487,7 +517,10 @@ fn linux_starts_both_endpoints_and_copies_the_edid_of_ours() {
     let mut ap = Ap::new();
     // `dcp_start`: the system endpoint, then the DP-AV service.
     let system = ap.start(SYSTEM_ENDPOINT);
-    assert_eq!(system.services, vec![(CHANNEL, SYSTEM_NAME.to_owned(), None, None)]);
+    assert_eq!(
+        system.services,
+        vec![(CHANNEL, SYSTEM_NAME.to_owned(), None, None)]
+    );
     let mut dpav = ap.start(DPAV_ENDPOINT);
     // `dcpavserv_init`: matched by its `EPICName` at unit 0.
     assert_eq!(dpav.services.len(), 1);
@@ -507,9 +540,16 @@ fn the_edid_agrees_with_the_mode_list() {
     let e = edid::edid();
     assert_eq!(e.len(), edid::BLOCK);
     assert_eq!(&e[..8], &[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
-    assert_eq!(e.iter().fold(0u8, |s, b| s.wrapping_add(*b)), 0, "the checksum");
+    assert_eq!(
+        e.iter().fold(0u8, |s, b| s.wrapping_add(*b)),
+        0,
+        "the checksum"
+    );
     assert_eq!((e[18], e[19]), (1, 4));
-    assert_eq!((i64::from(e[21]), i64::from(e[22])), crate::apple::iomfb::IMAGE_SIZE_CM);
+    assert_eq!(
+        (i64::from(e[21]), i64::from(e[22])),
+        crate::apple::iomfb::IMAGE_SIZE_CM
+    );
     assert_eq!(e[126], 0, "no extension");
     // The detailed timings, decoded as a reader of EDID does.
     let mut timings = Vec::new();
@@ -532,28 +572,62 @@ fn the_edid_agrees_with_the_mode_list() {
         let h_sync = u32::from(d[9]) | (u32::from((d[11] >> 4) & 3) << 8);
         let v_fp = u32::from(d[10] >> 4) | (u32::from((d[11] >> 2) & 3) << 4);
         let v_sync = u32::from(d[10] & 0xf) | (u32::from(d[11] & 3) << 4);
-        let size_mm = (u32::from(d[12]) | hi(d[14], 4), u32::from(d[13]) | hi(d[14], 0));
+        let size_mm = (
+            u32::from(d[12]) | hi(d[14], 4),
+            u32::from(d[13]) | hi(d[14], 0),
+        );
         assert_eq!(size_mm, (530, 300));
         assert_eq!(d[17] & 0x18, 0x18, "digital separate sync");
-        timings.push((clock, h_active, h_fp, h_sync, h_active + h_blank, v_active, v_fp, v_sync, v_active + v_blank));
+        timings.push((
+            clock,
+            h_active,
+            h_fp,
+            h_sync,
+            h_active + h_blank,
+            v_active,
+            v_fp,
+            v_sync,
+            v_active + v_blank,
+        ));
     }
     assert_eq!(name.as_deref(), Some(edid::MONITOR_NAME));
-    assert_eq!(timings.len(), MODES.len(), "one detailed timing for each mode");
+    assert_eq!(
+        timings.len(),
+        MODES.len(),
+        "one detailed timing for each mode"
+    );
     let preferred = MODES.iter().find(|m| m.preferred).unwrap();
-    assert_eq!(timings[0].1, preferred.horizontal.active, "the preferred mode first");
+    assert_eq!(
+        timings[0].1, preferred.horizontal.active,
+        "the preferred mode first"
+    );
     assert_eq!(timings[0].5, preferred.vertical.active);
     for mode in &MODES {
         let h = mode.horizontal;
         let v = mode.vertical;
-        let clock = ((u64::from(h.total) * u64::from(v.total) * u64::from(mode.refresh) + 5_000) / 10_000) as u16;
+        let clock = ((u64::from(h.total) * u64::from(v.total) * u64::from(mode.refresh) + 5_000)
+            / 10_000) as u16;
         assert!(
-            timings.contains(&(clock, h.active, h.front_porch, h.sync_width, h.total, v.active, v.front_porch, v.sync_width, v.total)),
+            timings.contains(&(
+                clock,
+                h.active,
+                h.front_porch,
+                h.sync_width,
+                h.total,
+                v.active,
+                v.front_porch,
+                v.sync_width,
+                v.total
+            )),
             "the mode {}x{} is in the EDID: {timings:?}",
             h.active,
             v.active
         );
     }
-    assert_eq!(timings.iter().map(|t| t.0).collect::<Vec<_>>(), [6500, 7425, 14850]);
+    assert_eq!(
+        timings.iter().map(|t| t.0).collect::<Vec<_>>(),
+        [6500, 7425, 14850]
+    );
     // Established 1024x768 at 60 Hz, and the standard 16:9 timings.
     assert_eq!(e[36] & 0x08, 0x08);
     assert_eq!(&e[38..42], &[0x81, 0xc0, 0xd1, 0xc0]);
@@ -569,7 +643,10 @@ fn both_rings_wrap_and_every_command_is_answered() {
     // the end.
     let property = [0u8; 40];
     for _ in 0..300 {
-        assert_eq!(ap.command(&mut system, 0x43, &property, property.len() as u32), 0);
+        assert_eq!(
+            ap.command(&mut system, 0x43, &property, property.len() as u32),
+            0
+        );
     }
     let mut dpav = ap.start(DPAV_ENDPOINT);
     for _ in 0..200 {
@@ -586,12 +663,18 @@ fn a_call_the_service_does_not_serve_is_refused_and_the_ring_goes_on() {
     call[2..4].copy_from_slice(&2u16.to_le_bytes());
     call[8..12].copy_from_slice(&48u32.to_le_bytes());
     call[12..16].copy_from_slice(&SERVICE_CALL_MAGIC.to_le_bytes());
-    assert_eq!(ap.command(&mut dpav, SUBTYPE_STD_SERVICE, &call, 112), UNSUPPORTED);
+    assert_eq!(
+        ap.command(&mut dpav, SUBTYPE_STD_SERVICE, &call, 112),
+        UNSUPPORTED
+    );
     // No magic.
     let mut call = vec![0u8; 64 + 48];
     call[2..4].copy_from_slice(&1u16.to_le_bytes());
     call[4..8].copy_from_slice(&7u32.to_le_bytes());
-    assert_eq!(ap.command(&mut dpav, SUBTYPE_STD_SERVICE, &call, 112), UNSUPPORTED);
+    assert_eq!(
+        ap.command(&mut dpav, SUBTYPE_STD_SERVICE, &call, 112),
+        UNSUPPORTED
+    );
     // An EDID that does not fit the AP's buffer.
     let mut call = vec![0u8; 64 + 48];
     call[2..4].copy_from_slice(&1u16.to_le_bytes());
@@ -599,10 +682,16 @@ fn a_call_the_service_does_not_serve_is_refused_and_the_ring_goes_on() {
     call[8..12].copy_from_slice(&48u32.to_le_bytes());
     call[12..16].copy_from_slice(&SERVICE_CALL_MAGIC.to_le_bytes());
     call[64..72].copy_from_slice(&EDID_BUF_SIZE.to_le_bytes());
-    assert_eq!(ap.command(&mut dpav, SUBTYPE_STD_SERVICE, &call, 112), UNSUPPORTED);
+    assert_eq!(
+        ap.command(&mut dpav, SUBTYPE_STD_SERVICE, &call, 112),
+        UNSUPPORTED
+    );
     // A buffer larger than the DCP reads.
     let huge = vec![0u8; MAX_TRANSFER as usize + 1];
-    assert_eq!(ap.command(&mut dpav, SUBTYPE_STD_SERVICE, &huge, 64), UNSUPPORTED);
+    assert_eq!(
+        ap.command(&mut dpav, SUBTYPE_STD_SERVICE, &huge, 64),
+        UNSUPPORTED
+    );
     // Another sub type.
     assert_eq!(ap.command(&mut dpav, 0x43, &[0; 64], 64), UNSUPPORTED);
     // The service still answers.
@@ -619,7 +708,11 @@ fn an_entry_without_its_magic_is_skipped() {
     wr(&ap.memory, ring.header + RING_WPTR, &64u32.to_le_bytes());
     send(&mut ap.asc, DPAV_ENDPOINT, (SEND << 48) | 64);
     assert_eq!(poll(&mut ap.asc), vec![]);
-    assert_eq!(rd32(&ap.memory, ring.header + RING_RPTR), 64, "the DCP skips to the write pointer");
+    assert_eq!(
+        rd32(&ap.memory, ring.header + RING_RPTR),
+        64,
+        "the DCP skips to the write pointer"
+    );
     assert_eq!(ap.copy_edid(&mut dpav), Ok(edid::edid()));
 }
 
@@ -658,7 +751,8 @@ fn a_snapshot_keeps_the_rings_and_a_section_without_afk_restores() {
     let mut old: serde_json::Value = serde_json::from_slice(&section).unwrap();
     old.as_object_mut().unwrap().remove("afk");
     let mut asc = dcp(&ap.memory);
-    asc.restore_state(&serde_json::to_vec(&old).unwrap()).unwrap();
+    asc.restore_state(&serde_json::to_vec(&old).unwrap())
+        .unwrap();
     assert!(!asc.afk(Service::DpAv).unwrap().started());
     // A reset forgets the rings.
     ap.asc.reset().unwrap();
