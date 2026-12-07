@@ -1068,8 +1068,11 @@ fn fired_slots_wait_for_room_in_the_event_channel() {
     );
     assert_eq!(poll(&mut asc), vec![]);
     assert_ne!(asc.agx_function().unwrap().state().queues.fired, [0; 4]);
-    // The driver reads one message.
+    // The driver reads one message. The firmware's next look (at any
+    // access of the mailbox) writes the Flag, whose doorbell the look after
+    // finds.
     scene.kwrite32(event_state, 11);
+    read32(&mut asc, M + mailbox::I2A_CONTROL);
     assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
     assert_eq!(
         event(&scene, 9),
