@@ -83,7 +83,9 @@ fn mutate(rng: &mut Rng, seed: &[u8]) -> Vec<u8> {
             4 => {
                 let count = 1 + rng.below(16);
                 let byte = rng.next() as u8;
-                out.splice(at..at, std::iter::repeat_n(byte, count));
+                for _ in 0..count {
+                    out.insert(at, byte);
+                }
             }
             _ => out.truncate(at),
         }

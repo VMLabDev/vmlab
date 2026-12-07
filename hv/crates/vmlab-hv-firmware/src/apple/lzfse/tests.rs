@@ -72,7 +72,7 @@ fn magics(stream: &[u8]) -> Vec<[u8; 4]> {
         let magic: [u8; 4] = stream[at..at + 4].try_into().unwrap();
         out.push(magic);
         let word = |offset: usize| u32::from_le_bytes(stream[at + offset..at + offset + 4].try_into().unwrap()) as usize;
-        at += match &magic {
+        let step = match &magic {
             b"bvx$" => return out,
             b"bvx-" => 8 + word(4),
             b"bvxn" => 12 + word(8),
@@ -82,6 +82,7 @@ fn magics(stream: &[u8]) -> Vec<[u8; 4]> {
             }
             other => panic!("no block magic: {other:?}"),
         };
+        at += step;
     }
 }
 
@@ -240,10 +241,10 @@ fn a_header_of_v2_is_checked_against_its_limits() {
         let error = lzfse_block(&bad, payload, &mut out).unwrap_err();
         assert!(error.contains(words), "{error} lacks {words:?}");
     };
-    refuse(&|h| h.matches = 10_001, "matches");
-    refuse(&|h| h.literals = 40_004, "literals");
-    refuse(&|h| h.literals = 6, "multiple of 4");
-    refuse(&|h| h.l_state = 64, "initial state");
-    refuse(&|h| h.freq[0] = 65, "past its 64 states");
-    refuse(&|h| h.raw_bytes -= 1, "its header says");
+    refuse(&|h: &mut BlockHeader| h.matches = 10_001, "matches");
+    refuse(&|h: &mut BlockHeader| h.literals = 40_004, "literals");
+    refuse(&|h: &mut BlockHeader| h.literals = 6, "multiple of 4");
+    refuse(&|h: &mut BlockHeader| h.l_state = 64, "initial state");
+    refuse(&|h: &mut BlockHeader| h.freq[0] = 65, "past its 64 states");
+    refuse(&|h: &mut BlockHeader| h.raw_bytes -= 1, "its header says");
 }

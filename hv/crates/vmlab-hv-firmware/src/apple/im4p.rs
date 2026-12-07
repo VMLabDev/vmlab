@@ -112,7 +112,7 @@ fn expect<'a>(bytes: &'a [u8], tag: u8, what: &str) -> Result<(&'a [u8], &'a [u8
     Ok((contents, after))
 }
 
-fn string(bytes: &[u8], what: &str) -> Result<(String, &'_ [u8]), String> {
+fn string<'a>(bytes: &'a [u8], what: &str) -> Result<(String, &'a [u8]), String> {
     let (contents, after) = expect(bytes, IA5_STRING, what)?;
     if !contents.is_ascii() {
         return Err(format!("{what} of the Image4 container is not ASCII"));
