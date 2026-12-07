@@ -358,6 +358,11 @@ impl SegmentServices {
         Ok((id, bound.port()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_forward(&self, id: u64) -> bool {
+        self.forwards.lock_recover().iter().any(|(fid, _)| *fid == id)
+    }
+
     /// Tear down a forward spawned by [`Self::add_forward`]. Declared
     /// segment forwards live for the lab's lifetime; container `port {}`
     /// forwards are removed and re-installed when a restart changes the
