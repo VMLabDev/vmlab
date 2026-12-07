@@ -4189,7 +4189,10 @@ fn m1n1_sets_the_mode_through_the_dcp_and_linux_boots_the_dcp_after_it() {
         })
         .map(String::from)
         .collect();
-    assert!(disp0.is_empty(), "vmlab-hv complains of the DCP: {disp0:#?}");
+    assert!(
+        disp0.is_empty(),
+        "vmlab-hv complains of the DCP: {disp0:#?}"
+    );
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");

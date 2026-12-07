@@ -41,8 +41,8 @@
 pub mod disp0;
 pub mod edid;
 
-use crate::apple::iomfb::{DmaRead, Iomfb};
 use crate::apple::iomfb::dict::{self, Value};
+use crate::apple::iomfb::{DmaRead, Iomfb};
 use crate::apple::rtkit::{Dma, Rtkit};
 
 /// The system endpoint.

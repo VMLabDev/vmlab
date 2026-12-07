@@ -26,9 +26,7 @@
 //! what m1n1 sets is on the display when Linux's driver comes, and its
 //! first swap replaces it (I13).
 
-use crate::apple::iomfb::scanout::{
-    FORMAT_BGRA, FORMAT_L10R, FORMAT_RGBA, Layer, Rect, SURFACES,
-};
+use crate::apple::iomfb::scanout::{FORMAT_BGRA, FORMAT_L10R, FORMAT_RGBA, Layer, Rect, SURFACES};
 use crate::apple::iomfb::{Iomfb, MODES, Mode};
 
 /// The endpoint of the interface.

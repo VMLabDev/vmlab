@@ -187,16 +187,16 @@ impl Asc {
             (Service::DpAv, "DP-AV"),
             (Service::Disp0, "disp0"),
         ]
-            .into_iter()
-            .map(|(service, name)| {
-                Afk::new(
-                    service,
-                    format!("{id}: AFK {name}"),
-                    read.clone(),
-                    dma.clone(),
-                )
-            })
-            .collect();
+        .into_iter()
+        .map(|(service, name)| {
+            Afk::new(
+                service,
+                format!("{id}: AFK {name}"),
+                read.clone(),
+                dma.clone(),
+            )
+        })
+        .collect();
         let rtkit = Rtkit::new(id.clone(), &DCP_ENDPOINTS, dma).labelled("the DCP");
         Self {
             function: Function::Dcp(Box::new(iomfb)),

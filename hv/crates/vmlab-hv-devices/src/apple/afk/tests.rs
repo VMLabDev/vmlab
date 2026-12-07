@@ -805,7 +805,14 @@ fn iboot_layer(iova: u64, stride: u32, width: u32, height: u32, fmt: u32) -> Vec
     layer[16..20].copy_from_slice(&stride.to_le_bytes());
     // `addr_format`: planar.
     layer[36..40].copy_from_slice(&1u32.to_le_bytes());
-    for (at, value) in [(136, 1), (140, width), (144, height), (148, fmt), (152, 2), (156, 1)] {
+    for (at, value) in [
+        (136, 1),
+        (140, width),
+        (144, height),
+        (148, fmt),
+        (152, 2),
+        (156, 1),
+    ] {
         layer[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
     layer
@@ -908,7 +915,8 @@ fn m1n1_finds_the_display_sets_its_mode_and_puts_its_framebuffer_on_it() {
     // `dcp_ib_set_mode` with the timing mode and the colour mode as m1n1
     // read them: 1280x720 first, then 1024x768.
     for want in [&modes[1], best] {
-        let mut set = timings[4 + disp0::MODE_SIZE * modes.iter().position(|m| m == want).unwrap()..]
+        let mut set = timings
+            [4 + disp0::MODE_SIZE * modes.iter().position(|m| m == want).unwrap()..]
             [..disp0::MODE_SIZE]
             .to_vec();
         set.extend_from_slice(&colors[4..4 + disp0::MODE_SIZE]);
@@ -924,11 +932,18 @@ fn m1n1_finds_the_display_sets_its_mode_and_puts_its_framebuffer_on_it() {
     // stands for it, red above green.
     let fb = 0x2c_0000u64;
     for y in 0..8u64 {
-        let pixel = if y < 4 { w30r(0xff, 0, 0) } else { w30r(0, 0xff, 0) };
+        let pixel = if y < 4 {
+            w30r(0xff, 0, 0)
+        } else {
+            w30r(0, 0xff, 0)
+        };
         wr(&ap.memory, fb + y * 64, &pixel.repeat(16));
     }
     let layer = iboot_layer(fb, 64, 16, 8, disp0::FMT_W30R);
-    assert_eq!(ap.iboot(&mut iboot, disp0::SET_SURFACE, &layer), (0, vec![]));
+    assert_eq!(
+        ap.iboot(&mut iboot, disp0::SET_SURFACE, &layer),
+        (0, vec![])
+    );
     let (width, height, pixels) = composed(&ap);
     assert_eq!((width, height), (1024, 768));
     let at = |x: usize, y: usize| &pixels[(y * 1024 + x) * 4..(y * 1024 + x) * 4 + 3];
