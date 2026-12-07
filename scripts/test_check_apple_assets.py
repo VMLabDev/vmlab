@@ -122,8 +122,10 @@ class FileTest(unittest.TestCase):
                                          'bundle.tar.gz:fw/x.zip'])
 
     def test_require_skips_naming_the_path(self):
+        # An empty root: a checkout where the user has linked the file (F5)
+        # must still pass this test.
         with self.assertRaises(unittest.SkipTest) as caught:
-            apple_assets.require('restore-image')
+            apple_assets.require('restore-image', root=self.dir)
         self.assertIn('hv/apple-assets/macos/', str(caught.exception))
         manifest = self.dir / 'MANIFEST.toml'
         manifest.write_text(apple_assets.MANIFEST.read_text().replace('version = "13.5"',
@@ -150,8 +152,8 @@ class ManifestTest(unittest.TestCase):
                     good.replace('path = "macos/{version}/restore.ipsw"', 'path = "../x"'),
                     good.replace('path = "macos/{version}/restore.ipsw"', 'path = "x.ipsw"')
                         .replace('version = "13.5"', 'version = ""'),
-                    good.replace('sha256 = ""', 'sha256 = "ABC"'),
-                    good.replace('sha256 = ""', 'sha256 = ""\nmirror = "x"'),
+                    re.sub(r'sha256 = "[0-9a-f]*"', 'sha256 = "ABC"', good),
+                    re.sub(r'(sha256 = "[0-9a-f]*")', r'\1\nmirror = "x"', good),
                     good.replace('sha1 = "', 'sha1 = "0'),
                     re.sub(r'size = \d+\n', '', good)):
             with tempfile.NamedTemporaryFile('w', suffix='.toml') as file:
