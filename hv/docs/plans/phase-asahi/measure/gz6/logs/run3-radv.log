@@ -1,0 +1,38 @@
+
+running 21 tests
+test apple::agx::render_tests::a_background_program_outside_the_translation_is_refused_and_nothing_is_written ... ok
+test apple::agx::render_tests::a_clear_of_mesas_background_program_arrives_in_guest_ram_in_both_layouts ... agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_load_of_mesas_background_program_keeps_every_pixel ... agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_pbe_decodes_to_the_render_target_it_names ... ok
+test apple::agx::render_tests::a_pbe_that_gz5_does_not_render_is_refused_by_name ... ok
+test apple::agx::render_tests::a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written ... ok
+test apple::agx::render_tests::a_store_and_a_load_are_inverse_and_keep_the_padding ... ok
+test apple::agx::render_tests::a_target_or_a_job_past_the_byte_limits_is_refused_by_name ... ok
+test apple::agx::render_tests::a_twiddled_render_target_is_refused_and_nothing_is_written ... ok
+test apple::agx::render_tests::an_end_of_tile_program_that_is_not_the_store_is_refused ... ok
+test apple::agx::render_tests::each_layout_alone_arrives_in_guest_ram ... agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::p3_an_attachment_filled_by_the_test_shader_arrives_in_guest_ram_in_both_layouts ... agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+Auto: guest RAM [Udmabuf]
+agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Copy]
+HostPointer: guest RAM [Copy]
+agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Copy]
+Copy: guest RAM [Copy]
+ok
+test apple::agx::render_tests::the_address_table_maps_each_page_to_its_device_address ... ok
+test apple::agx::render_tests::the_cache_of_translated_programs_has_a_limit ... agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::the_fragment_parameters_of_g13_at_13_5_match_the_driver ... ok
+test apple::agx::render_tests::the_gpu_tiled_layout_is_page_tiles_in_raster_order_with_morton_inside ... ok
+test apple::agx::render_tests::the_preserve_program_writes_every_attachment_back_unchanged ... agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::the_texture_words_of_an_end_of_tile_program_name_its_pbes ... ok
+test apple::agx::render_tests::the_tile_offsets_follow_mesas_tilebuffer_layout ... ok
+test apple::agx::render_tests::the_usc_words_of_a_background_program_name_its_code_and_uniforms ... ok
+test apple::agx::render_tests::the_walk_of_a_context_lists_its_pages ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 1254 filtered out; finished in 0.71s
