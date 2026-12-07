@@ -1,0 +1,98 @@
+//! The serializer of the DCP's dictionaries (card Z25, I6 step 2): the
+//! format whose first word is `0xd3`, in which the DCP hands the AP its
+//! `TimingElements` and `DisplayAttributes`.
+//!
+//! Sources: W5 at `asahi-7.3.4-2`, `drivers/gpu/drm/apple/parser.c` (the
+//! header word, the six types and their numbers, the tag of a 24-bit size,
+//! a 5-bit type, two bits that must be zero and a last bit, every tag
+//! aligned to four bytes, a dictionary's size counting its pairs and an
+//! array's its items, a 64-bit integer after its tag, a string and a blob
+//! of `size` bytes, a bool whose size is its value). Read for facts under
+//! D3, nothing copied. The parser reads neither the last bit nor the size
+//! of an integer's tag: we set the bit on the last item of a container and
+//! on the outermost value, and an integer's size to 8 (mark D).
+
+/// The first word of a serialized dictionary.
+pub const HEADER: u32 = 0xd3;
+
+/// The types of a tag.
+pub const TYPE_DICTIONARY: u32 = 1;
+pub const TYPE_ARRAY: u32 = 2;
+pub const TYPE_INT64: u32 = 4;
+pub const TYPE_STRING: u32 = 9;
+pub const TYPE_BLOB: u32 = 10;
+pub const TYPE_BOOL: u32 = 11;
+
+/// The bit of a tag that marks the last item.
+pub const LAST: u32 = 1 << 31;
+/// The largest size a tag holds.
+pub const MAX_SIZE: usize = (1 << 24) - 1;
+
+/// A value of the format.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// Pairs of a key and a value, in this order.
+    Dictionary(Vec<(String, Value)>),
+    Array(Vec<Value>),
+    Int(i64),
+    String(String),
+    Blob(Vec<u8>),
+    Bool(bool),
+}
+
+impl Value {
+    /// A dictionary from pairs.
+    pub fn dict<'a>(pairs: impl IntoIterator<Item = (&'a str, Value)>) -> Self {
+        Value::Dictionary(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    }
+}
+
+/// `value` serialized, behind the header word.
+pub fn serialize(value: &Value) -> Vec<u8> {
+    let mut out = HEADER.to_le_bytes().to_vec();
+    write(&mut out, value, true);
+    out
+}
+
+fn tag(out: &mut Vec<u8>, kind: u32, size: usize, last: bool) {
+    assert!(size <= MAX_SIZE, "a size of {size} does not fit a tag");
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    let word = size as u32 | (kind << 24) | if last { LAST } else { 0 };
+    out.extend_from_slice(&word.to_le_bytes());
+}
+
+fn string(out: &mut Vec<u8>, s: &str, last: bool) {
+    tag(out, TYPE_STRING, s.len(), last);
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn write(out: &mut Vec<u8>, value: &Value, last: bool) {
+    match value {
+        Value::Dictionary(pairs) => {
+            tag(out, TYPE_DICTIONARY, pairs.len(), last);
+            for (n, (key, value)) in pairs.iter().enumerate() {
+                let final_pair = n + 1 == pairs.len();
+                string(out, key, false);
+                write(out, value, final_pair);
+            }
+        }
+        Value::Array(items) => {
+            tag(out, TYPE_ARRAY, items.len(), last);
+            for (n, item) in items.iter().enumerate() {
+                write(out, item, n + 1 == items.len());
+            }
+        }
+        Value::Int(v) => {
+            tag(out, TYPE_INT64, 8, last);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        Value::String(s) => string(out, s, last),
+        Value::Blob(bytes) => {
+            tag(out, TYPE_BLOB, bytes.len(), last);
+            out.extend_from_slice(bytes);
+        }
+        Value::Bool(b) => tag(out, TYPE_BOOL, usize::from(*b), last),
+    }
+}
