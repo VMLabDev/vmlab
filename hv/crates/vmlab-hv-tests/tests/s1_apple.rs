@@ -4310,7 +4310,9 @@ fn a_gl_program_on_mesa_asahi_submits_a_frame_and_its_gl_finish_returns() {
 )]
 fn a_gpu_fault_is_reported_the_next_context_completes_and_ps_gfx_goes_off_and_on() {
     let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ3_LINUX") else {
-        eprintln!("skipping the GPU faults of apple GZ4: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz4)");
+        eprintln!(
+            "skipping the GPU faults of apple GZ4: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz4)"
+        );
         return;
     };
     let dir = tempfile::Builder::new()
@@ -4375,7 +4377,10 @@ fn a_gpu_fault_is_reported_the_next_context_completes_and_ps_gfx_goes_off_and_on
         "Halted: 1",
         "Attempting recovery",
     ] {
-        assert!(kernel.contains(line), "the kernel log lacks {line:?}\n{kernel}");
+        assert!(
+            kernel.contains(line),
+            "the kernel log lacks {line:?}\n{kernel}"
+        );
     }
     let frame = shell(&mut machine, &mut serial, &mut n, gl);
     eprintln!("== gz3-gl after the fault ==\n{frame}");
@@ -4444,10 +4449,7 @@ fn a_gpu_fault_is_reported_the_next_context_completes_and_ps_gfx_goes_off_and_on
     }
     // The firmware uses no context once a job is over, so the driver
     // drops a VM without finding its slot in use.
-    assert!(
-        !kernel.contains("currently in use by the ASC"),
-        "{kernel}"
-    );
+    assert!(!kernel.contains("currently in use by the ASC"), "{kernel}");
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");

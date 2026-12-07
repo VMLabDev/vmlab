@@ -951,7 +951,11 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
     let handoff = Handoff::new(&scene.memory, REGIONS.handoff);
     assert_eq!(handoff.current_slot(), 0);
     assert_eq!(
-        asc.agx_function().unwrap().users().bound().map(|(slot, _)| slot),
+        asc.agx_function()
+            .unwrap()
+            .users()
+            .bound()
+            .map(|(slot, _)| slot),
         Some(fuzzing::VM_SLOT)
     );
     assert!(asc.agx_function().unwrap().state().queues.queues.is_empty());
