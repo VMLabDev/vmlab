@@ -13,7 +13,10 @@ use super::*;
 use crate::apple::asc::{Asc, CPU_CTRL, CPU_CTRL_START, DCP_ENDPOINTS, MAILBOX};
 use crate::apple::iomfb::{MODES, dict};
 use crate::apple::mailbox;
-use crate::apple::rtkit::*;
+use crate::apple::rtkit::{
+    BUFFER_REQUEST, EP_MGMT, EPMAP_LAST, EPMAP_MORE, MGMT_EPMAP, MGMT_HELLO_REPLY,
+    MGMT_SET_AP_PWR_STATE, MGMT_STARTEP, PWR_ON, SERVICES, STARTEP_FLAG, with_kind,
+};
 use crate::{BusDevice, Resettable, Snapshot};
 
 /// The guest memory the DCP's DART shows it: bus addresses from 0.
