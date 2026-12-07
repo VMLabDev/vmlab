@@ -990,6 +990,15 @@ server and moves 100 MiB each way with the same SHA-256 on both ends. The
 function's message block keeps its mode over a core reset, which the
 driver relies on (its finding F1).
 
+Z23 is built (card #1691): its proof is in `Z23-REPORT.md`. The ADT's
+firmware version is `iBoot-8422.141.2`, which m1n1 reads as 13.5 (U5),
+and the boots of G1 pass with it. P7 builds the Asahi fork at
+`asahi-7.3.4-2` (I11, the stage `z23`), whose kernel reaches the shell at
+EL2 with the DCP's node disabled. U10: m1n1 v1.9.9 stops at the GPU's
+`uat-*` reserved memory of the fork's tree, and apple-dart at four DARTs
+of absent devices, all disabled in the stage's tree (its F1, F2). U11:
+the Asahi installer gives an M1 the 13.5 OS firmware (F4).
+
 The GPU is designed in `GS1-GPU.md` (card #1683): the firmware interface of
 G13 at 13.5, the command stream, the shader translator and the frame path,
 as the cards GZ1 to GZ12. GZ2 waits for Z8 and Z23.
