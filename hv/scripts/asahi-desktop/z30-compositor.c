@@ -17,7 +17,8 @@
  *
  * It waits for a client's first surface, flips <flips> times, prints
  * "z30 compositor: <n> page flips ..." and then holds the display without
- * committing until SIGTERM or SIGINT.
+ * committing, and without answering frame callbacks, until SIGTERM or
+ * SIGINT.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -426,17 +427,11 @@ static void surface_commit(struct wl_client *client, struct wl_resource *resourc
 	/* The frame callbacks are answered at the next flip. */
 	wl_list_insert_list(c.frames.prev, &s->frames);
 	wl_list_init(&s->frames);
+	/* Once the display is held nothing more is shown, and the callbacks
+	 * wait: a client draws no frame that is not shown. */
 	if (!c.started && s->pixels) {
 		c.started = 1;
 		flip();
-	} else if (c.reported) {
-		/* The display is held: nothing more is shown, and the callbacks
-		 * are answered so that a client does not wait on them. */
-		struct wl_resource *cb, *next;
-		wl_resource_for_each_safe(cb, next, &c.frames) {
-			wl_callback_send_done(cb, 0);
-			wl_resource_destroy(cb);
-		}
 	}
 }
 

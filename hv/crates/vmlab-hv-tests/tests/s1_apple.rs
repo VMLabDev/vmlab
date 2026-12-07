@@ -4155,8 +4155,9 @@ fn dcp_swaps(log: &str) -> (Vec<u32>, usize) {
         match words.next() {
             Some(word) if word.starts_with("completes") => completed += 1,
             Some(word) if word.starts_with("0x") => {
-                let hex = word[2..].trim_end_matches(|c: char| !c.is_ascii_hexdigit());
-                masks.push(u32::from_str_radix(hex, 16).unwrap());
+                let hex: String = word[2..].chars().take_while(char::is_ascii_hexdigit).collect();
+                let mask = u32::from_str_radix(&hex, 16);
+                masks.push(mask.unwrap_or_else(|_| panic!("a swap's mask in {line:?}")));
             }
             _ => {}
         }
