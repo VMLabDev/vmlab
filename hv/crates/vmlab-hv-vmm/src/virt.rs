@@ -419,6 +419,10 @@ pub(crate) struct Images {
     /// Where the other CPUs wait at power-on, when they do not start off:
     /// the spin table of a Raspberry Pi (phase raspi, RK6).
     pub(crate) secondary: Option<Secondary>,
+    /// What the boot stage leaves set in the first CPU beyond its reset
+    /// state, at each power-on: SPRR and GXF on for a macOS kernel
+    /// collection on the Apple M1 (phase macos-m1, LE3).
+    pub(crate) entry_state: Option<fn(&mut State)>,
 }
 
 /// The other CPUs of a machine whose firmware leaves them in a loop of its
@@ -728,6 +732,12 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                 "board_firmware is the boot of a raspi machine: virt boots a kernel or AAVMF",
             ));
         }
+        Boot::AppleKernelCollection { .. } => {
+            return Err(invalid(
+                "apple_kernel_collection is the boot of an apple machine: virt boots a kernel \
+                 or AAVMF",
+            ));
+        }
     };
     if !image.is_file() {
         return Err(invalid(format!(
@@ -830,6 +840,7 @@ fn images(desc: &MachineDescription, dtb: Option<Vec<u8>>) -> Result<Images, Vmm
             entry: map::FLASH_BASE,
             x0: 0,
             secondary: None,
+            entry_state: None,
         });
     };
     let kernel = unpack_zboot(read_image(kernel, "kernel", ram_size)?, ram_size)?;
@@ -858,6 +869,7 @@ fn images(desc: &MachineDescription, dtb: Option<Vec<u8>>) -> Result<Images, Vmm
         entry: kernel_at,
         x0: next,
         secondary: None,
+        entry_state: None,
     })
 }
 
@@ -898,7 +910,9 @@ pub fn assemble(
         performance_interrupt: options.performance_interrupt,
         bootorder: match &desc.boot {
             Boot::Firmware { bootorder, .. } => bootorder.clone(),
-            Boot::Kernel { .. } | Boot::BoardFirmware {} => Vec::new(),
+            Boot::Kernel { .. } | Boot::BoardFirmware {} | Boot::AppleKernelCollection { .. } => {
+                Vec::new()
+            }
         },
         gicv3: gicv3(desc),
         its: its(desc),
@@ -1556,7 +1570,13 @@ impl Virt {
         let mut powered = self.powered.lock();
         for (id, vcpu) in self.vcpus.iter().enumerate() {
             let state = match (id, &images.secondary) {
-                (0, _) => self.start_state(id, images.entry, images.x0),
+                (0, _) => {
+                    let mut state = self.start_state(id, images.entry, images.x0);
+                    if let Some(entry_state) = images.entry_state {
+                        entry_state(&mut state);
+                    }
+                    state
+                }
                 (_, Some(secondary)) => {
                     let mut state = self.start_state(id, secondary.entry, 0);
                     state.set_x(1, secondary.release.get(id).copied().unwrap_or(0));

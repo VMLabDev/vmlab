@@ -138,3 +138,34 @@ big_tcp6 = GATEWAY_MAC + CLIENT_MAC + b"\x86\xdd" + ipv6 + segment
 small = ethernet(GATEWAY_MAC, CLIENT_MAC, ipv4(CLIENT, GATEWAY, 17, datagram[:8] + b"abc"))
 (offload / "partial-checksum").write_bytes(vnet(1500, 1, 0, 0, 34, 6, small))
 (offload / "plain").write_bytes(vnet(1500, 0, 0, 0, 0, 0, small))
+
+# The readers of the macOS boot set (card #1699): the first byte is the mode of
+# `vmlab-hv-firmware/src/apple/fuzzing.rs` (0 container, 1 LZFSE stream). The
+# streams are the decoder's fixtures, made from made-up bytes; the container is
+# built here, in the build directory only: no file with an Image4 header is
+# in the checkout (C2).
+fixtures = Path(__file__).resolve().parent.parent / "hv/crates/vmlab-hv-firmware/src/apple/lzfse/fixtures"
+
+
+def der(tag, contents):
+    length = len(contents)
+    if length < 0x80:
+        head = bytes([length])
+    else:
+        digits = length.to_bytes((length.bit_length() + 7) // 8, "big")
+        head = bytes([0x80 | len(digits)]) + digits
+    return bytes([tag]) + head + contents
+
+
+boot_set = root / "apple_boot_set" / "corpus"
+boot_set.mkdir(parents=True, exist_ok=True)
+for name in ["lzvn", "fse", "raw", "run"]:
+    stream = (fixtures / f"{name}.lzfse").read_bytes()
+    (boot_set / f"stream-{name}").write_bytes(b"\1" + stream)
+run = (fixtures / "run.lzfse").read_bytes()
+size = der(0x02, (100000).to_bytes(3, "big"))
+container = der(0x30, b"".join([
+    der(0x16, b"IM4P"), der(0x16, b"krnl"), der(0x16, b"seed"), der(0x04, run),
+    der(0x30, der(0x02, b"\1") + size),
+]))
+(boot_set / "container-run").write_bytes(b"\0" + container)
