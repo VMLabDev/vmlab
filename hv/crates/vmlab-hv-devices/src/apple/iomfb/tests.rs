@@ -1,0 +1,664 @@
+//! P3 of card Z25: the boot of IOMFB as a script, through the DCP's
+//! registers. The AP's side below holds the conversation as Linux's
+//! `apple-dcp` of the fork at `asahi-7.3.4-2` does (`iomfb.c`: `dcp_push`,
+//! `dcpep_handle_cb`, `dcpep_handle_ack`, `dcp_ack`; `iomfb_template.c`:
+//! `boot_1` to `boot_done`, `dcp_started` to `res_is_main_display`, the
+//! chunked transfer), and its reading of the `0xd3` format follows
+//! `parser.c`. Written again from those facts, nothing copied.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use crate::apple::asc::{Asc, CPU_CTRL, CPU_CTRL_START, DCP_ENDPOINTS, MAILBOX};
+use crate::apple::mailbox;
+use crate::apple::rtkit::*;
+use crate::{BusDevice, Snapshot};
+
+/// The guest memory the DCP's DART shows it: bus addresses from 0.
+type Memory = Arc<Mutex<Vec<u8>>>;
+
+/// Where the AP's shared memory is, a bus address.
+const SHMEM: u64 = 0x10_0000;
+
+fn dcp(memory: &Memory) -> Asc {
+    let write = {
+        let memory = memory.clone();
+        Arc::new(move |iova: u64, bytes: &[u8]| {
+            let mut memory = memory.lock().unwrap();
+            let Some(slot) = memory.get_mut(iova as usize..iova as usize + bytes.len()) else {
+                return false;
+            };
+            slot.copy_from_slice(bytes);
+            true
+        })
+    };
+    let read = {
+        let memory = memory.clone();
+        Arc::new(move |iova: u64, bytes: &mut [u8]| {
+            let memory = memory.lock().unwrap();
+            let Some(slot) = memory.get(iova as usize..iova as usize + bytes.len()) else {
+                return false;
+            };
+            bytes.copy_from_slice(slot);
+            true
+        })
+    };
+    Asc::dcp("apple/dcp", write, read)
+}
+
+fn send(asc: &mut Asc, ep: u8, msg: u64) {
+    asc.write(MAILBOX + mailbox::A2I_SEND0, &msg.to_le_bytes());
+    asc.write(MAILBOX + mailbox::A2I_SEND1, &u64::from(ep).to_le_bytes());
+}
+
+fn read64(asc: &mut Asc, offset: u64) -> u64 {
+    let mut bytes = [0; 8];
+    asc.read(offset, &mut bytes);
+    u64::from_le_bytes(bytes)
+}
+
+fn poll(asc: &mut Asc) -> Vec<(u8, u64)> {
+    let mut got = Vec::new();
+    loop {
+        let mut control = [0; 4];
+        asc.read(MAILBOX + mailbox::I2A_CONTROL, &mut control);
+        if u32::from_le_bytes(control) & mailbox::CONTROL_EMPTY != 0 {
+            return got;
+        }
+        let msg0 = read64(asc, MAILBOX + mailbox::I2A_RECV0);
+        let msg1 = read64(asc, MAILBOX + mailbox::I2A_RECV1);
+        got.push((msg1 as u8, msg0));
+    }
+}
+
+/// RTKit's boot as Linux's `apple-dcp` runs it, up to the start of IOMFB.
+fn boot_rtkit(asc: &mut Asc) {
+    asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
+    poll(asc);
+    send(asc, EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+    poll(asc);
+    send(asc, EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
+    poll(asc);
+    send(asc, EP_MGMT, with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST));
+    for ep in SERVICES {
+        send(
+            asc,
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    poll(asc);
+    for (n, ep) in SERVICES.into_iter().enumerate() {
+        send(
+            asc,
+            ep,
+            with_kind(BUFFER_REQUEST, (1 << 44) | (0x4000 + n as u64 * 0x4000)),
+        );
+    }
+    poll(asc);
+    send(
+        asc,
+        EP_MGMT,
+        with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)),
+    );
+    poll(asc);
+    for ep in DCP_ENDPOINTS {
+        send(
+            asc,
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    assert_eq!(poll(asc), vec![]);
+}
+
+/// One of the AP's channels: its depth and where each open packet ends.
+#[derive(Clone, Copy, Default)]
+struct Channel {
+    depth: usize,
+    end: [u64; MAX_DEPTH],
+}
+
+/// A callback of the DCP as the AP got it.
+#[derive(Debug)]
+struct Got {
+    tag: String,
+    input: Vec<u8>,
+    /// Where its output is, from the start of the shared memory.
+    out: u64,
+}
+
+/// The AP's side of IOMFB, as the driver holds it.
+struct Ap {
+    asc: Asc,
+    memory: Memory,
+    channels: BTreeMap<u8, Channel>,
+    /// Every packet, call and callback, in the order of the wire.
+    script: Vec<String>,
+}
+
+impl Ap {
+    fn new() -> Self {
+        let memory: Memory = Arc::new(Mutex::new(vec![0; 0x20_0000]));
+        let mut asc = dcp(&memory);
+        boot_rtkit(&mut asc);
+        Self {
+            asc,
+            memory,
+            channels: BTreeMap::new(),
+            script: Vec::new(),
+        }
+    }
+
+    fn peek(&self, offset: u64, len: usize) -> Vec<u8> {
+        let at = (SHMEM + offset) as usize;
+        self.memory.lock().unwrap()[at..at + len].to_vec()
+    }
+
+    fn poke(&self, offset: u64, bytes: &[u8]) {
+        let at = (SHMEM + offset) as usize;
+        self.memory.lock().unwrap()[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// The one message the DCP answers with.
+    fn answer(&mut self) -> u64 {
+        let got = poll(&mut self.asc);
+        assert_eq!(got.len(), 1, "one message of the DCP: {got:x?}");
+        assert_eq!(got[0].0, ENDPOINT);
+        got[0].1
+    }
+
+    /// `iomfb_start_rtkit`: `SET_SHMEM`, answered `INITIALIZED`.
+    fn set_shmem(&mut self) {
+        send(&mut self.asc, ENDPOINT, set_shmem(SHMEM));
+        assert_eq!(self.answer(), TYPE_INITIALIZED);
+    }
+
+    /// `dcp_push`: a call in the command context, or in the callback
+    /// context while a command is open.
+    fn push(&mut self, tag: &str, input: &[u8], out_len: u32) {
+        let context = if self
+            .channels
+            .get(&CONTEXT_CMD)
+            .is_some_and(|ch| ch.depth > 0)
+        {
+            CONTEXT_CB
+        } else {
+            CONTEXT_CMD
+        };
+        let ch = self.channels.entry(context).or_default();
+        let depth = ch.depth;
+        ch.depth += 1;
+        let offset = if depth > 0 { ch.end[depth - 1] } else { 0 };
+        let len = HEADER + input.len() as u64 + u64::from(out_len);
+        ch.end[depth] = offset + align(len);
+        let mut packet = wire_tag(tag).to_vec();
+        packet.extend_from_slice(&(input.len() as u32).to_le_bytes());
+        packet.extend_from_slice(&out_len.to_le_bytes());
+        packet.extend_from_slice(input);
+        self.poke(tx_offset(context).unwrap() + offset, &packet);
+        self.script.push(tag.to_owned());
+        send(
+            &mut self.asc,
+            ENDPOINT,
+            msg(context, len as u32, offset as u16, false),
+        );
+    }
+
+    /// `dcpep_handle_ack`: the output of the call that the DCP acked, from
+    /// where the ack says, which has to be the call's tag.
+    fn ack_of(&mut self, message: u64, tag: &str) -> Vec<u8> {
+        assert_eq!(message & 0xf, TYPE_MSG);
+        assert!(message & MSG_ACK != 0, "an ack of {tag}: {message:#x}");
+        let context = ((message >> 8) & 0xf) as u8;
+        let offset = (message >> 16) & 0xffff;
+        let ch = self.channels.get_mut(&context).unwrap();
+        ch.depth -= 1;
+        let at = channel_offset(context).unwrap() + offset;
+        let header = self.peek(at, HEADER as usize);
+        assert_eq!(tag_of(header[..4].try_into().unwrap()), tag);
+        let in_len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as u64;
+        let out_len = u32::from_le_bytes(header[8..12].try_into().unwrap()) as usize;
+        self.peek(at + HEADER + in_len, out_len)
+    }
+
+    /// A call and its ack, with no callback between.
+    fn call(&mut self, tag: &str, input: &[u8], out_len: u32) -> Vec<u8> {
+        self.push(tag, input, out_len);
+        let message = self.answer();
+        self.ack_of(message, tag)
+    }
+
+    /// `dcpep_handle_cb`: a callback of the DCP.
+    fn callback(&mut self, message: u64) -> Got {
+        assert_eq!(message & 0xf, TYPE_MSG);
+        assert_eq!(message & MSG_ACK, 0, "a callback: {message:#x}");
+        let context = ((message >> 8) & 0xf) as u8;
+        assert_eq!(context, CONTEXT_CB);
+        let offset = (message >> 16) & 0xffff;
+        let length = message >> 32;
+        let at = channel_offset(context).unwrap() + offset;
+        let header = self.peek(at, HEADER as usize);
+        let tag = tag_of(header[..4].try_into().unwrap());
+        let in_len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as u64;
+        let out_len = u32::from_le_bytes(header[8..12].try_into().unwrap()) as u64;
+        assert_eq!(length, HEADER + in_len + out_len, "{tag}'s length");
+        let ch = self.channels.entry(context).or_default();
+        ch.end[ch.depth] = offset + align(length);
+        ch.depth += 1;
+        self.script.push(tag.clone());
+        Got {
+            input: self.peek(at + HEADER, in_len as usize),
+            out: at + HEADER + in_len,
+            tag,
+        }
+    }
+
+    /// `dcp_ack`: the AP's answer to a callback, its output written.
+    fn ack(&mut self, got: &Got, output: &[u8]) {
+        self.poke(got.out, output);
+        self.channels.get_mut(&CONTEXT_CB).unwrap().depth -= 1;
+        send(&mut self.asc, ENDPOINT, msg(CONTEXT_CB, 0, 0, true));
+    }
+
+    fn depth(&self, context: u8) -> usize {
+        self.channels.get(&context).map_or(0, |ch| ch.depth)
+    }
+}
+
+/// `boot_1` and its chain: the AP's six calls inside `D120`, then
+/// `boot_done`, which writes `true` and acks.
+fn boot_1(ap: &mut Ap, d120: &Got) {
+    assert_eq!(d120.tag, "D120");
+    let one = 1u32.to_le_bytes();
+    for (tag, input, out_len) in [
+        ("A373", &[][..], 0),
+        ("A445", &[][..], 4),
+        ("A029", &[][..], 0),
+        ("A466", &one[..], 0),
+        ("A000", &one[..], 4),
+        ("A463", &[][..], 4),
+    ] {
+        ap.call(tag, input, out_len);
+    }
+    ap.ack(d120, &[1]);
+}
+
+/// The dictionaries the DCP sent through `D126` to `D128`, by key, each
+/// checked as the driver's `dcpep_cb_prop_*` check it.
+fn properties(ap: &mut Ap, mut message: u64) -> (BTreeMap<String, Vec<u8>>, u64) {
+    let mut dicts = BTreeMap::new();
+    loop {
+        if message & MSG_ACK != 0 {
+            return (dicts, message);
+        }
+        let start = ap.callback(message);
+        assert_eq!(start.tag, "D126");
+        let length = u32::from_le_bytes(start.input[..4].try_into().unwrap()) as usize;
+        let mut data = vec![0; length];
+        ap.ack(&start, &[1]);
+        let key = loop {
+            let message = ap.answer();
+            let got = ap.callback(message);
+            match got.tag.as_str() {
+                "D127" => {
+                    assert_eq!(got.input.len(), CHUNK + 8);
+                    let offset = u32::from_le_bytes(got.input[CHUNK..CHUNK + 4].try_into().unwrap())
+                        as usize;
+                    let len =
+                        u32::from_le_bytes(got.input[CHUNK + 4..].try_into().unwrap()) as usize;
+                    assert!(offset + len <= length, "no overflowing chunk");
+                    data[offset..offset + len].copy_from_slice(&got.input[..len]);
+                    ap.ack(&got, &[1]);
+                }
+                "D128" => {
+                    assert_eq!(got.input.len(), KEY);
+                    let end = got.input.iter().position(|b| *b == 0).unwrap();
+                    let key = String::from_utf8(got.input[..end].to_vec()).unwrap();
+                    ap.ack(&got, &[1]);
+                    break key;
+                }
+                other => panic!("{other} inside a transfer"),
+            }
+        };
+        dicts.insert(key, data);
+        message = ap.answer();
+    }
+}
+
+/// A value read back as `parser.c` reads it.
+#[derive(Debug, PartialEq)]
+enum Parsed {
+    Dict(Vec<(String, Parsed)>),
+    Array(Vec<Parsed>),
+    Int(i64),
+    Str(String),
+    Blob(Vec<u8>),
+    Bool(bool),
+}
+
+impl Parsed {
+    fn get(&self, key: &str) -> &Parsed {
+        let Parsed::Dict(pairs) = self else {
+            panic!("{self:?} is no dictionary")
+        };
+        &pairs.iter().find(|(k, _)| k == key).unwrap().1
+    }
+
+    fn int(&self, key: &str) -> i64 {
+        match self.get(key) {
+            Parsed::Int(v) => *v,
+            other => panic!("{key}: {other:?}"),
+        }
+    }
+}
+
+fn parse(bytes: &[u8]) -> Parsed {
+    assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 0xd3);
+    let mut pos = 4;
+    let value = parse_value(bytes, &mut pos);
+    assert!(pos <= bytes.len());
+    value
+}
+
+fn parse_value(bytes: &[u8], pos: &mut usize) -> Parsed {
+    *pos = pos.div_ceil(4) * 4;
+    let word = u32::from_le_bytes(bytes[*pos..*pos + 4].try_into().unwrap());
+    *pos += 4;
+    let size = (word & 0xff_ffff) as usize;
+    assert_eq!((word >> 29) & 3, 0, "the padding bits are zero");
+    let take = |pos: &mut usize, n: usize| {
+        let out = bytes[*pos..*pos + n].to_vec();
+        *pos += n;
+        out
+    };
+    match (word >> 24) & 0x1f {
+        1 => Parsed::Dict(
+            (0..size)
+                .map(|_| {
+                    let Parsed::Str(key) = parse_value(bytes, pos) else {
+                        panic!("a key is a string")
+                    };
+                    (key, parse_value(bytes, pos))
+                })
+                .collect(),
+        ),
+        2 => Parsed::Array((0..size).map(|_| parse_value(bytes, pos)).collect()),
+        4 => Parsed::Int(i64::from_le_bytes(take(pos, 8).try_into().unwrap())),
+        9 => Parsed::Str(String::from_utf8(take(pos, size)).unwrap()),
+        10 => Parsed::Blob(take(pos, size)),
+        11 => Parsed::Bool(size != 0),
+        other => panic!("type {other}"),
+    }
+}
+
+/// `calculate_clock`: the pixel clock in kHz from the 16.16 refresh rate.
+fn clock(mode: &Parsed) -> u64 {
+    let h = mode.get("HorizontalAttributes");
+    let v = mode.get("VerticalAttributes");
+    let pixels = (h.int("Total") * v.int("Total")) as u64;
+    let clock = (pixels * v.int("PreciseSyncRate") as u64) >> 16;
+    (clock + 500) / 1000
+}
+
+/// The whole boot of I6 steps 1 to 3 in the driver's order, through the
+/// registers: `SET_SHMEM` and `INITIALIZED`, `A401` with `D120` and the
+/// six calls nested in it, the two dictionaries, the ack of `A401` (where
+/// Linux prints "DCP booted"), then `A426`, `A449`, `A456` and `A411`
+/// answered 0. The modes read back are the model's, and the driver's
+/// rules accept each: a colour mode that is not virtual, RGB SDR of 8
+/// bits, and the preferred mode the best score.
+#[test]
+fn linux_boots_iomfb_and_reads_the_modes_of_our_display() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    assert_eq!(ap.asc.iomfb().unwrap().shmem(), Some(SHMEM));
+
+    ap.push("A401", &[], 4);
+    let message = ap.answer();
+    let d120 = ap.callback(message);
+    assert_eq!(d120.out, 0x60000 + HEADER, "D120 opens the callback region");
+    assert_eq!(ap.depth(CONTEXT_CMD), 1);
+    boot_1(&mut ap, &d120);
+    let message = ap.answer();
+    let (dicts, message) = properties(&mut ap, message);
+    assert_eq!(ap.ack_of(message, "A401"), vec![0; 4]);
+    // "DCP booted": `dcp_started`.
+    assert_eq!(ap.depth(CONTEXT_CMD), 0);
+    assert_eq!(ap.depth(CONTEXT_CB), 0);
+    assert_eq!(ap.asc.iomfb().unwrap().depth(), 0);
+
+    let remap = ap.call("A426", &[6, 0, 0, 0, 0, 0, 0, 0], 8);
+    assert_eq!(remap, [6, 0, 0, 0, 0, 0, 0, 0]);
+    ap.call("A449", &0u32.to_le_bytes(), 4);
+    ap.call("A456", &[], 0);
+    let main = ap.call("A411", &[], 4);
+    assert_eq!(main, 0u32.to_le_bytes(), "is_main_display: 0");
+
+    let mut expected: Vec<&str> = vec!["A401", "D120"];
+    expected.extend(["A373", "A445", "A029", "A466", "A000", "A463"]);
+    for _ in 0..2 {
+        expected.extend(["D126", "D127", "D128"]);
+    }
+    expected.extend(["A426", "A449", "A456", "A411"]);
+    assert_eq!(ap.script, expected);
+
+    let attributes = parse(&dicts["DisplayAttributes"]);
+    assert_eq!(attributes.int("MaxHorizontalImageSize"), 53);
+    assert_eq!(attributes.int("MaxVerticalImageSize"), 30);
+    let Parsed::Array(modes) = parse(&dicts["TimingElements"]) else {
+        panic!("TimingElements is an array")
+    };
+    assert_eq!(modes.len(), MODES.len());
+    let mut best = None;
+    for (parsed, mode) in modes.iter().zip(MODES) {
+        assert_eq!(parsed.get("IsVirtual"), &Parsed::Bool(false));
+        assert_eq!(parsed.int("ID"), i64::from(mode.id));
+        let h = parsed.get("HorizontalAttributes");
+        let v = parsed.get("VerticalAttributes");
+        assert_eq!(h.int("Active"), i64::from(mode.horizontal.active));
+        assert_eq!(v.int("Active"), i64::from(mode.vertical.active));
+        assert_eq!(v.int("PreciseSyncRate") >> 16, 60);
+        let Parsed::Array(colors) = parsed.get("ColorModes") else {
+            panic!("ColorModes is an array")
+        };
+        let color = &colors[0];
+        assert_eq!(color.get("IsVirtual"), &Parsed::Bool(false));
+        assert_eq!(color.int("ID"), i64::from(COLOR_MODE));
+        assert_eq!((color.int("EOTF"), color.int("PixelEncoding")), (0, 0));
+        assert!((8..=10).contains(&color.int("Depth")));
+        assert!(color.int("Colorimetry") < 17 && color.int("DynamicRange") < 2);
+        let score = parsed.int("Score")
+            | if parsed.get("IsPreferred") == &Parsed::Bool(true) {
+                1 << 32
+            } else {
+                0
+            };
+        if best.is_none_or(|(s, _)| score > s) {
+            best = Some((score, h.int("Active")));
+        }
+    }
+    assert_eq!(
+        best.unwrap().1,
+        1024,
+        "the boot framebuffer's width is preferred"
+    );
+    let clocks: Vec<u64> = modes.iter().map(clock).collect();
+    assert_eq!(clocks, [64_996, 74_250, 148_500]);
+}
+
+/// The serializer's bytes: the header word, each tag aligned to four
+/// bytes with its size, type and last bit, an integer's eight bytes, a
+/// string without a terminator, a bool in its size; and it reads back.
+#[test]
+fn the_0xd3_format_has_its_header_tags_and_alignment() {
+    let value = dict::Value::dict([
+        ("ab", dict::Value::Int(-2)),
+        ("c", dict::Value::Bool(true)),
+        (
+            "d",
+            dict::Value::Array(vec![
+                dict::Value::Blob(vec![9, 8, 7]),
+                dict::Value::String("xyz".into()),
+            ]),
+        ),
+    ]);
+    let bytes = dict::serialize(&value);
+    let word = |n: usize| u32::from_le_bytes(bytes[n..n + 4].try_into().unwrap());
+    assert_eq!(word(0), 0xd3);
+    assert_eq!(
+        word(4),
+        3 | (1 << 24) | dict::LAST,
+        "a dictionary of three pairs"
+    );
+    assert_eq!(word(8), 2 | (9 << 24), "the key ab");
+    assert_eq!(&bytes[12..14], b"ab");
+    assert_eq!(word(16), 8 | (4 << 24), "aligned to four");
+    assert_eq!(i64::from_le_bytes(bytes[20..28].try_into().unwrap()), -2);
+    assert_eq!(word(28), 1 | (9 << 24), "the key c");
+    assert_eq!(word(36), 1 | (11 << 24), "true");
+    assert_eq!(
+        parse(&bytes),
+        Parsed::Dict(vec![
+            ("ab".into(), Parsed::Int(-2)),
+            ("c".into(), Parsed::Bool(true)),
+            (
+                "d".into(),
+                Parsed::Array(vec![Parsed::Blob(vec![9, 8, 7]), Parsed::Str("xyz".into())])
+            ),
+        ])
+    );
+    let modes = dict::serialize(&timing_elements(&MODES));
+    assert!(modes.len() <= CHUNK, "the modes of ours take one chunk");
+    let long = transfer("k", &[7; 5000]);
+    let tags: Vec<&str> = long.iter().map(|cb| cb.tag.as_str()).collect();
+    assert_eq!(tags, ["D126", "D127", "D127", "D128"]);
+    assert_eq!(long[0].input, 5000u32.to_le_bytes());
+    assert_eq!(long[2].input[CHUNK..], [0x00, 0x10, 0, 0, 0x88, 0x03, 0, 0]);
+}
+
+/// The ack of a call made inside a callback carries the packet from where
+/// the AP wrote it (`dcp_tx_offset`) to the callback region, where the AP
+/// reads it (`dcp_channel_offset`), at the same offset, after the open
+/// callback.
+#[test]
+fn a_call_inside_a_callback_is_acked_into_the_callback_region() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    ap.push("A401", &[], 4);
+    let message = ap.answer();
+    let d120 = ap.callback(message);
+    let one = 1u32.to_le_bytes();
+    ap.push("A000", &one, 4);
+    let message = ap.answer();
+    let offset = (message >> 16) & 0xffff;
+    assert_eq!(offset, align(HEADER + 1), "after D120's packet");
+    assert_eq!((message >> 8) & 0xf, u64::from(CONTEXT_CB));
+    assert_eq!(
+        &ap.peek(offset, 4),
+        &wire_tag("A000"),
+        "written at the start"
+    );
+    assert_eq!(
+        &ap.peek(0x60000 + offset, 4),
+        &wire_tag("A000"),
+        "acked into the region"
+    );
+    assert_eq!(ap.ack_of(message, "A000"), vec![0; 4]);
+    assert_eq!(ap.asc.iomfb().unwrap().depth(), 1, "A401 stays open");
+    // An ack with no callback waiting, and an unknown type, are dropped.
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_CMD, 0, 0, true));
+    send(&mut ap.asc, ENDPOINT, 0xf);
+    assert_eq!(poll(&mut ap.asc), vec![]);
+    ap.ack(&d120, &[1]);
+    let message = ap.answer();
+    assert_eq!(ap.callback(message).tag, "D126", "the model goes on");
+}
+
+/// A call outside the table is acked with zeros, and `A408` is declined
+/// with a status of 1 until card Z26.
+#[test]
+fn an_unknown_call_gets_zeros_and_a_swap_is_declined() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    assert_eq!(ap.call("A999", &[1, 2, 3, 4], 8), vec![0; 8]);
+    let out = ap.call("A408", &[0; 16], 12);
+    assert_eq!(u32::from_le_bytes(out[5..9].try_into().unwrap()), 1);
+}
+
+/// A packet whose lengths, written by the guest, do not agree with the
+/// message or do not fit in the shared memory is refused: no answer, no
+/// frame, nothing allocated for it.
+#[test]
+fn a_packet_that_disagrees_with_its_message_or_overflows_is_refused() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let header = |tag: &str, in_len: u32, out_len: u32| {
+        let mut packet = wire_tag(tag).to_vec();
+        packet.extend_from_slice(&in_len.to_le_bytes());
+        packet.extend_from_slice(&out_len.to_le_bytes());
+        packet
+    };
+    // An output of almost 4 GiB, with the message's length its own.
+    ap.poke(0, &header("A999", 0, u32::MAX - 12));
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_CB, u32::MAX, 0, false));
+    // The same with a message's length that is not the packet's.
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_CMD, 12, 0, false));
+    // A packet that fits where it is written but not where its ack goes.
+    ap.poke(0xff00, &header("A999", 0, 0xa0000));
+    send(
+        &mut ap.asc,
+        ENDPOINT,
+        msg(CONTEXT_CB, 0xa000c, 0xff00, false),
+    );
+    assert_eq!(poll(&mut ap.asc), vec![]);
+    assert_eq!(ap.asc.iomfb().unwrap().depth(), 0);
+    // A call that fits is still answered.
+    assert_eq!(ap.call("A999", &[1, 2, 3, 4], 8), vec![0; 8]);
+}
+
+/// A snapshot in the middle of the boot, inside `D120`, restores into a
+/// fresh DCP that finishes it; a section from before card Z25 restores
+/// with no IOMFB; a reset forgets the shared memory.
+#[test]
+fn a_snapshot_inside_the_boot_finishes_it_after_a_restore() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    ap.push("A401", &[], 4);
+    let message = ap.answer();
+    let d120 = ap.callback(message);
+    ap.call("A373", &[], 0);
+    let saved = ap.asc.save_state().unwrap();
+
+    let mut fresh = dcp(&ap.memory);
+    fresh.restore_state(&saved).unwrap();
+    ap.asc = fresh;
+    assert_eq!(ap.asc.iomfb().unwrap().depth(), 1);
+    let one = 1u32.to_le_bytes();
+    for (tag, input, out_len) in [
+        ("A445", &[][..], 4),
+        ("A029", &[][..], 0),
+        ("A466", &one[..], 0),
+        ("A000", &one[..], 4),
+        ("A463", &[][..], 4),
+    ] {
+        ap.call(tag, input, out_len);
+    }
+    ap.ack(&d120, &[1]);
+    let message = ap.answer();
+    let (dicts, message) = properties(&mut ap, message);
+    assert_eq!(dicts.len(), 2);
+    ap.ack_of(message, "A401");
+
+    let mut old: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    old.as_object_mut().unwrap().remove("iomfb");
+    ap.asc
+        .restore_state(&serde_json::to_vec(&old).unwrap())
+        .unwrap();
+    assert_eq!(ap.asc.iomfb().unwrap().shmem(), None);
+    ap.asc.restore_state(&saved).unwrap();
+    crate::Resettable::reset(&mut ap.asc).unwrap();
+    assert_eq!(ap.asc.iomfb().unwrap().shmem(), None);
+    assert_eq!(ap.asc.iomfb().unwrap().depth(), 0);
+}

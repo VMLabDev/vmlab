@@ -1,0 +1,777 @@
+//! IOMFB, the DCP's framebuffer service on RTKit endpoint `0x37` (phase
+//! asahi, card Z25, I5 and I6 steps 1 to 3 of `DESIGN.md`): the shared
+//! memory, the six contexts and the nesting of calls, the table of 13.5,
+//! the boot that Linux's `apple-dcp` holds with the firmware, and the
+//! modes of a display of ours, sent in the `0xd3` format (`dict.rs`).
+//!
+//! Sources: W5 at `asahi-7.3.4-2`, `drivers/gpu/drm/apple/iomfb.c` (the
+//! message fields, `SET_SHMEM`, `INITIALIZED`, the contexts and where each
+//! one's packets sit in the shared memory, the packet header with its
+//! reversed tag, the alignment of 64 bytes, the depth of 8),
+//! `iomfb_v13_3.c` (the tags of 13.5 and the callbacks the driver
+//! handles), `iomfb_template.c` and `iomfb_template.h` (the order of the
+//! boot, `boot_1` to `boot_done`, `dcp_started` to `res_is_main_display`,
+//! the chunked transfer of `D126` to `D128`, the layouts of the requests
+//! and answers), `iomfb.h` and `parser.c` (the keys of `TimingElements`,
+//! `ColorModes` and `DisplayAttributes`). Read for facts under D3, nothing
+//! copied. Where the driver does not say what the firmware answers, the
+//! answer below is ours (mark D).
+//!
+//! The transport. The AP gives the DCP 1 MiB of memory with `SET_SHMEM`
+//! and the DCP answers `INITIALIZED`. Every later message names a context,
+//! an offset and a length. The AP writes its calls at the start of the
+//! memory (contexts callback and command) or at +0x8000 (the out-of-band
+//! pair), and reads what the DCP writes at its channel's offset: the
+//! callbacks at +0x60000 (+0x68000 out of band), an asynchronous message
+//! at +0x40000 (+0x48000). A packet is a header (the tag with its bytes
+//! reversed, the input's length, the output's length), the input, then
+//! room for the output; the next packet of a channel starts at the end of
+//! the last one, aligned to 64 bytes. A call is answered by an ack on its
+//! context with the call's offset; the AP reads the output there. So the
+//! ack of a call that the AP made inside a callback, in the callback
+//! context, carries the packet into the callback region at the same offset
+//! (the AP's reader is `dcp_channel_offset`, its writer `dcp_tx_offset`).
+//! Calls nest: inside a call the DCP may call back, and inside a callback
+//! the AP may call, up to a depth of 8.
+//!
+//! The boot of 13.5 (I6). The AP calls `A401` start_signal. Inside it the
+//! model calls back `D120` boot_1, inside which the AP calls `A373`,
+//! `A445`, `A029`, `A466`, `A000` and `A463` before it acks `D120`. Then,
+//! still inside `A401`, the model sends `DisplayAttributes` and
+//! `TimingElements` through `D126`, `D127` and `D128`, and acks `A401`: the
+//! modes have to arrive before the AP asks `A411`, whose answer makes the
+//! driver count the connector connected when it has a mode. Linux prints
+//! "DCP booted" at the ack of `A401`, calls `A426`, `A449`, `A456` and
+//! `A411`, and the model answers 0 to the last: an external display.
+//!
+//! The model answers every call of the table, with zeros where nothing
+//! else is said; a call outside the table too, with a warning. Until card
+//! Z26 builds the swaps it declines each `A408` (a status of 1), which
+//! the driver answers with a vblank of its own rather than a wait.
+
+pub mod dict;
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use crate::apple::rtkit::{Dma, Rtkit};
+use dict::Value;
+
+/// The endpoint of IOMFB.
+pub const ENDPOINT: u8 = 0x37;
+
+/// The size of the shared memory.
+pub const SHMEM_SIZE: u64 = 0x10_0000;
+
+/// The coprocessor reads guest memory at a bus address: `false` when
+/// nothing is there.
+pub type DmaRead = Arc<dyn Fn(u64, &mut [u8]) -> bool + Send + Sync>;
+
+/// The type of an endpoint message, in bits 3 to 0.
+pub const TYPE_SET_SHMEM: u64 = 0;
+pub const TYPE_INITIALIZED: u64 = 1;
+pub const TYPE_MSG: u64 = 2;
+/// The flag of `SET_SHMEM` in bits 7 to 4.
+pub const SHMEM_FLAG: u64 = 4;
+/// The ack bit of a message.
+pub const MSG_ACK: u64 = 1 << 6;
+
+/// The contexts.
+pub const CONTEXT_CB: u8 = 0;
+pub const CONTEXT_CMD: u8 = 2;
+pub const CONTEXT_ASYNC: u8 = 3;
+pub const CONTEXT_OOBCB: u8 = 4;
+pub const CONTEXT_OOBCMD: u8 = 6;
+pub const CONTEXT_OOBASYNC: u8 = 7;
+
+/// The deepest nesting of calls and callbacks.
+pub const MAX_DEPTH: usize = 8;
+/// The alignment of a packet.
+pub const ALIGN: u64 = 0x40;
+/// The size of a packet header.
+pub const HEADER: u64 = 12;
+/// The size of a chunk of `D127`.
+pub const CHUNK: usize = 0x1000;
+/// The size of the key of `D128`.
+pub const KEY: usize = 0x40;
+
+/// Where the AP writes a packet of `context`.
+pub fn tx_offset(context: u8) -> Option<u64> {
+    match context {
+        CONTEXT_CB | CONTEXT_CMD => Some(0),
+        CONTEXT_OOBCB | CONTEXT_OOBCMD => Some(0x8000),
+        _ => None,
+    }
+}
+
+/// Where the AP reads a packet of `context`.
+pub fn channel_offset(context: u8) -> Option<u64> {
+    match context {
+        CONTEXT_ASYNC => Some(0x40000),
+        CONTEXT_OOBASYNC => Some(0x48000),
+        CONTEXT_CB => Some(0x60000),
+        CONTEXT_OOBCB => Some(0x68000),
+        _ => tx_offset(context),
+    }
+}
+
+/// A message of a call or an ack.
+pub fn msg(context: u8, length: u32, offset: u16, ack: bool) -> u64 {
+    TYPE_MSG
+        | (u64::from(context) << 8)
+        | (u64::from(offset) << 16)
+        | (u64::from(length) << 32)
+        | if ack { MSG_ACK } else { 0 }
+}
+
+/// `SET_SHMEM` with the bus address of the memory.
+pub fn set_shmem(iova: u64) -> u64 {
+    TYPE_SET_SHMEM | (SHMEM_FLAG << 4) | (iova << 16)
+}
+
+/// `x` rounded up to [`ALIGN`].
+pub fn align(x: u64) -> u64 {
+    x.div_ceil(ALIGN) * ALIGN
+}
+
+/// The tag of a packet header from the tag as written: its bytes reversed.
+pub fn wire_tag(tag: &str) -> [u8; 4] {
+    let b = tag.as_bytes();
+    [b[3], b[2], b[1], b[0]]
+}
+
+/// The tag as written from a packet header.
+pub fn tag_of(wire: [u8; 4]) -> String {
+    wire.iter().rev().map(|b| char::from(*b)).collect()
+}
+
+/// The calls of the AP that the model knows (the names are the driver's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Call {
+    LateInitSignal,
+    SetupVideoLimits,
+    PmuServiceMatched,
+    BacklightServiceMatched,
+    SetCreateDfb,
+    ViSetTemperatureHint,
+    StartSignal,
+    SwapStart,
+    SwapSubmit,
+    SetDisplayDevice,
+    IsMainDisplay,
+    SetDigitalOutMode,
+    SetMatrix,
+    GetColorRemapMode,
+    SetParameterDcp,
+    CreateDefaultFb,
+    EnableDisableVideoPowerSavings,
+    FirstClientOpen,
+    LastClientClose,
+    SetDisplayRefreshProperties,
+    FlushSupportsPower,
+    AbortSwapsDcp,
+    SetPowerState,
+}
+
+/// The callbacks the model makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Callback {
+    Boot1,
+    PropStart,
+    PropChunk,
+    PropEnd,
+}
+
+/// The tags of one version of the firmware interface (I3).
+pub struct Table {
+    pub version: &'static str,
+    pub calls: &'static [(&'static str, Call)],
+    pub callbacks: &'static [(&'static str, Callback)],
+}
+
+impl Table {
+    /// The call of a tag.
+    pub fn call(&self, tag: &str) -> Option<Call> {
+        self.calls.iter().find(|(t, _)| *t == tag).map(|(_, c)| *c)
+    }
+
+    /// The tag of a call.
+    pub fn call_tag(&self, call: Call) -> &'static str {
+        self.calls
+            .iter()
+            .find(|(_, c)| *c == call)
+            .map(|(t, _)| *t)
+            .expect("every call has a tag")
+    }
+
+    /// The tag of a callback.
+    pub fn callback_tag(&self, callback: Callback) -> &'static str {
+        self.callbacks
+            .iter()
+            .find(|(_, c)| *c == callback)
+            .map(|(t, _)| *t)
+            .expect("every callback has a tag")
+    }
+}
+
+/// The table of 13.5 (U5): the driver's `iomfb_v13_3.c`, which it uses for
+/// `apple,firmware-compat = 13.5.0`.
+pub const V13_5: Table = Table {
+    version: "13.5",
+    calls: &[
+        ("A000", Call::LateInitSignal),
+        ("A029", Call::SetupVideoLimits),
+        ("A131", Call::PmuServiceMatched),
+        ("A132", Call::BacklightServiceMatched),
+        ("A373", Call::SetCreateDfb),
+        ("A374", Call::ViSetTemperatureHint),
+        ("A401", Call::StartSignal),
+        ("A407", Call::SwapStart),
+        ("A408", Call::SwapSubmit),
+        ("A410", Call::SetDisplayDevice),
+        ("A411", Call::IsMainDisplay),
+        ("A412", Call::SetDigitalOutMode),
+        ("A422", Call::SetMatrix),
+        ("A426", Call::GetColorRemapMode),
+        ("A441", Call::SetParameterDcp),
+        ("A445", Call::CreateDefaultFb),
+        ("A449", Call::EnableDisableVideoPowerSavings),
+        ("A456", Call::FirstClientOpen),
+        ("A457", Call::LastClientClose),
+        ("A463", Call::SetDisplayRefreshProperties),
+        ("A466", Call::FlushSupportsPower),
+        ("A467", Call::AbortSwapsDcp),
+        ("A472", Call::SetPowerState),
+    ],
+    callbacks: &[
+        ("D120", Callback::Boot1),
+        ("D126", Callback::PropStart),
+        ("D127", Callback::PropChunk),
+        ("D128", Callback::PropEnd),
+    ],
+};
+
+/// One axis of a mode's timing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Axis {
+    pub active: u32,
+    pub front_porch: u32,
+    pub sync_width: u32,
+    pub total: u32,
+}
+
+/// A mode of the display of ours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    /// The timing mode ID that `A412` names.
+    pub id: u32,
+    pub horizontal: Axis,
+    pub vertical: Axis,
+    /// The refresh rate in Hz.
+    pub refresh: u32,
+    pub preferred: bool,
+    pub score: i64,
+}
+
+/// The ID of the one colour mode of each mode: RGB of 8 bits, SDR, full
+/// range.
+pub const COLOR_MODE: u32 = 1;
+
+const fn axis(active: u32, front_porch: u32, sync_width: u32, total: u32) -> Axis {
+    Axis {
+        active,
+        front_porch,
+        sync_width,
+        total,
+    }
+}
+
+/// The modes of the display of ours (mark D): the boot framebuffer's
+/// 1024x768, preferred, and two more, each at 60 Hz with the timings of
+/// VESA DMT (1024x768) and CEA-861 (1280x720, 1920x1080).
+pub const MODES: [Mode; 3] = [
+    Mode {
+        id: 1,
+        horizontal: axis(1024, 24, 136, 1344),
+        vertical: axis(768, 3, 6, 806),
+        refresh: 60,
+        preferred: true,
+        score: 300,
+    },
+    Mode {
+        id: 2,
+        horizontal: axis(1280, 110, 40, 1650),
+        vertical: axis(720, 5, 5, 750),
+        refresh: 60,
+        preferred: false,
+        score: 200,
+    },
+    Mode {
+        id: 3,
+        horizontal: axis(1920, 88, 44, 2200),
+        vertical: axis(1080, 4, 5, 1125),
+        refresh: 60,
+        preferred: false,
+        score: 100,
+    },
+];
+
+/// The size of the display's image, in centimetres (mark D: 24 inches).
+pub const IMAGE_SIZE_CM: (i64, i64) = (53, 30);
+
+fn axis_value(axis: &Axis, refresh: u32) -> Value {
+    Value::dict([
+        ("Active", Value::Int(axis.active.into())),
+        ("FrontPorch", Value::Int(axis.front_porch.into())),
+        ("SyncWidth", Value::Int(axis.sync_width.into())),
+        ("Total", Value::Int(axis.total.into())),
+        ("PreciseSyncRate", Value::Int(i64::from(refresh) << 16)),
+    ])
+}
+
+/// `TimingElements`: an array of the modes, each with its colour modes.
+pub fn timing_elements(modes: &[Mode]) -> Value {
+    Value::Array(
+        modes
+            .iter()
+            .map(|mode| {
+                Value::dict([
+                    ("ID", Value::Int(mode.id.into())),
+                    ("IsVirtual", Value::Bool(false)),
+                    ("IsPreferred", Value::Bool(mode.preferred)),
+                    ("Score", Value::Int(mode.score)),
+                    (
+                        "HorizontalAttributes",
+                        axis_value(&mode.horizontal, mode.refresh),
+                    ),
+                    (
+                        "VerticalAttributes",
+                        axis_value(&mode.vertical, mode.refresh),
+                    ),
+                    (
+                        "ColorModes",
+                        Value::Array(vec![Value::dict([
+                            ("ID", Value::Int(COLOR_MODE.into())),
+                            ("IsVirtual", Value::Bool(false)),
+                            ("Score", Value::Int(100)),
+                            ("Depth", Value::Int(8)),
+                            // RGB, SDR gamma, "Default RGB", full range.
+                            ("PixelEncoding", Value::Int(0)),
+                            ("EOTF", Value::Int(0)),
+                            ("Colorimetry", Value::Int(16)),
+                            ("DynamicRange", Value::Int(0)),
+                        ])]),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// `DisplayAttributes`: the size of the image.
+pub fn display_attributes() -> Value {
+    Value::dict([
+        ("MaxHorizontalImageSize", Value::Int(IMAGE_SIZE_CM.0)),
+        ("MaxVerticalImageSize", Value::Int(IMAGE_SIZE_CM.1)),
+    ])
+}
+
+/// A callback the model makes or has to make.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Outgoing {
+    pub tag: String,
+    pub input: Vec<u8>,
+    pub out_len: u32,
+    /// Where its packet is, from the callback region, once it is sent.
+    #[serde(default)]
+    pub offset: u32,
+}
+
+impl Outgoing {
+    fn new(callback: Callback, input: Vec<u8>, out_len: u32) -> Self {
+        Self {
+            tag: V13_5.callback_tag(callback).to_owned(),
+            input,
+            out_len,
+            offset: 0,
+        }
+    }
+
+    fn len(&self) -> u64 {
+        HEADER + self.input.len() as u64 + u64::from(self.out_len)
+    }
+}
+
+/// A call of the AP that the model has not acked yet.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Frame {
+    context: u8,
+    offset: u32,
+    tag: [u8; 4],
+    input: Vec<u8>,
+    output: Vec<u8>,
+    /// The callbacks to make before the ack.
+    pending: VecDeque<Outgoing>,
+    /// The callback sent and not yet acked.
+    waiting: Option<Outgoing>,
+}
+
+impl Frame {
+    fn len(&self) -> u64 {
+        HEADER + self.input.len() as u64 + self.output.len() as u64
+    }
+}
+
+/// What a snapshot keeps of IOMFB.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct IomfbState {
+    /// The bus address of the shared memory.
+    shmem: Option<u64>,
+    /// The calls of the AP in progress, the outermost first.
+    frames: Vec<Frame>,
+}
+
+/// The DCP's side of IOMFB.
+pub struct Iomfb {
+    state: IomfbState,
+    read: DmaRead,
+    write: Dma,
+    name: String,
+}
+
+impl Iomfb {
+    /// IOMFB reading and writing the shared memory through `read` and
+    /// `write`, with `name` in its log.
+    pub fn new(name: impl Into<String>, read: DmaRead, write: Dma) -> Self {
+        Self {
+            state: IomfbState::default(),
+            read,
+            write,
+            name: name.into(),
+        }
+    }
+
+    /// The bus address of the shared memory, once the AP gave it.
+    pub fn shmem(&self) -> Option<u64> {
+        self.state.shmem
+    }
+
+    /// How deep the calls of the AP nest now.
+    pub fn depth(&self) -> usize {
+        self.state.frames.len()
+    }
+
+    pub fn reset(&mut self) {
+        self.state = IomfbState::default();
+    }
+
+    pub fn save(&self) -> IomfbState {
+        self.state.clone()
+    }
+
+    pub fn restore(&mut self, state: IomfbState) {
+        self.state = state;
+    }
+
+    fn read_at(&self, offset: u64, len: u64) -> Option<Vec<u8>> {
+        let base = self.state.shmem?;
+        if offset + len > SHMEM_SIZE {
+            log::warn!(
+                "{}: {len:#x} bytes at {offset:#x} lie outside the shared memory",
+                self.name
+            );
+            return None;
+        }
+        let mut bytes = vec![0; len as usize];
+        if !(self.read)(base + offset, &mut bytes) {
+            log::warn!(
+                "{}: the shared memory at {offset:#x} reads nothing",
+                self.name
+            );
+            return None;
+        }
+        Some(bytes)
+    }
+
+    fn write_at(&self, offset: u64, bytes: &[u8]) {
+        let Some(base) = self.state.shmem else {
+            return;
+        };
+        if offset + bytes.len() as u64 > SHMEM_SIZE || !(self.write)(base + offset, bytes) {
+            log::warn!(
+                "{}: {:#x} bytes at {offset:#x} of the shared memory are not written",
+                self.name,
+                bytes.len()
+            );
+        }
+    }
+
+    /// A message of the AP on [`ENDPOINT`].
+    pub fn receive(&mut self, rtkit: &mut Rtkit, message: u64) {
+        match message & 0xf {
+            TYPE_SET_SHMEM => {
+                let iova = message >> 16;
+                log::info!("{}: the shared memory at bus address {iova:#x}", self.name);
+                self.state = IomfbState {
+                    shmem: Some(iova),
+                    frames: Vec::new(),
+                };
+                rtkit.send_app(ENDPOINT, TYPE_INITIALIZED);
+            }
+            TYPE_MSG if self.state.shmem.is_none() => {
+                log::warn!(
+                    "{}: a message before the shared memory: {message:#x}",
+                    self.name
+                );
+            }
+            TYPE_MSG => {
+                let context = ((message >> 8) & 0xf) as u8;
+                let offset = ((message >> 16) & 0xffff) as u32;
+                let length = (message >> 32) as u32;
+                if message & MSG_ACK != 0 {
+                    self.acked(rtkit, context);
+                } else {
+                    self.call(rtkit, context, offset, length);
+                }
+            }
+            _ => log::warn!("{}: an unknown message {message:#x}", self.name),
+        }
+    }
+
+    fn call(&mut self, rtkit: &mut Rtkit, context: u8, offset: u32, length: u32) {
+        let Some(tx) = tx_offset(context) else {
+            log::warn!("{}: a call on context {context}", self.name);
+            return;
+        };
+        if self.state.frames.len() + self.waiting() >= MAX_DEPTH {
+            log::warn!("{}: a call deeper than {MAX_DEPTH}", self.name);
+            return;
+        }
+        let at = tx + u64::from(offset);
+        let Some(header) = self.read_at(at, HEADER) else {
+            return;
+        };
+        let tag = [header[0], header[1], header[2], header[3]];
+        let in_len = u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
+        let out_len = u64::from(u32::from_le_bytes(header[8..12].try_into().unwrap()));
+        // The guest writes both lengths: a packet that is not the message's
+        // length, or that does not fit in the shared memory where it is
+        // written and where its ack goes, is refused before anything is
+        // allocated for it.
+        let len = HEADER + in_len + out_len;
+        let ack_at = channel_offset(context).unwrap() + u64::from(offset);
+        if len != u64::from(length) || at + len > SHMEM_SIZE || ack_at + len > SHMEM_SIZE {
+            log::warn!(
+                "{}: {}: a packet of {len:#x} bytes at {at:#x} for a message of {length:#x} is refused",
+                self.name,
+                tag_of(tag)
+            );
+            return;
+        }
+        let Some(input) = self.read_at(at + HEADER, in_len) else {
+            return;
+        };
+        let (output, pending) = self.answer(&tag_of(tag), &input, out_len as usize);
+        self.state.frames.push(Frame {
+            context,
+            offset,
+            tag,
+            input,
+            output,
+            pending,
+            waiting: None,
+        });
+        self.advance(rtkit);
+    }
+
+    /// How many callbacks are outstanding: each adds to the depth.
+    fn waiting(&self) -> usize {
+        self.state
+            .frames
+            .iter()
+            .filter(|frame| frame.waiting.is_some())
+            .count()
+    }
+
+    /// The model's answer to a call: its output, and the callbacks it makes
+    /// before it acks.
+    fn answer(&self, tag: &str, input: &[u8], out_len: usize) -> (Vec<u8>, VecDeque<Outgoing>) {
+        let mut output = vec![0; out_len];
+        let mut pending = VecDeque::new();
+        let Some(call) = V13_5.call(tag) else {
+            log::warn!(
+                "{}: {tag} is no call of {}: zeros",
+                self.name,
+                V13_5.version
+            );
+            return (output, pending);
+        };
+        log::debug!("{}: {tag} {call:?}", self.name);
+        match call {
+            Call::StartSignal => {
+                pending.push_back(Outgoing::new(Callback::Boot1, Vec::new(), 1));
+                for (key, value) in [
+                    ("DisplayAttributes", display_attributes()),
+                    ("TimingElements", timing_elements(&MODES)),
+                ] {
+                    pending.extend(transfer(key, &dict::serialize(&value)));
+                }
+            }
+            Call::GetColorRemapMode => {
+                // The mode asked for, and a return of success.
+                let n = input.len().min(4).min(out_len);
+                output[..n].copy_from_slice(&input[..n]);
+            }
+            Call::SwapSubmit => {
+                // The status after the two outputs of 13.5: declined until
+                // Z26 builds the swaps.
+                if let Some(ret) = output.get_mut(5) {
+                    *ret = 1;
+                }
+                log::debug!("{}: a swap is declined", self.name);
+            }
+            // `A411` answers 0, an external display, and the rest zeros.
+            _ => {}
+        }
+        (output, pending)
+    }
+
+    /// The model goes on with the innermost call: its next callback, or its
+    /// ack.
+    fn advance(&mut self, rtkit: &mut Rtkit) {
+        loop {
+            let callback_offset = self.callback_end();
+            let Some(frame) = self.state.frames.last_mut() else {
+                return;
+            };
+            if frame.waiting.is_some() {
+                return;
+            }
+            if let Some(mut callback) = frame.pending.pop_front() {
+                callback.offset = callback_offset as u32;
+                let mut packet = wire_tag(&callback.tag).to_vec();
+                packet.extend_from_slice(&(callback.input.len() as u32).to_le_bytes());
+                packet.extend_from_slice(&callback.out_len.to_le_bytes());
+                packet.extend_from_slice(&callback.input);
+                packet.resize(callback.len() as usize, 0);
+                let message = msg(
+                    CONTEXT_CB,
+                    packet.len() as u32,
+                    callback.offset as u16,
+                    false,
+                );
+                log::debug!(
+                    "{}: callback {} at {:#x}",
+                    self.name,
+                    callback.tag,
+                    callback.offset
+                );
+                frame.waiting = Some(callback);
+                let base = channel_offset(CONTEXT_CB).unwrap();
+                self.write_at(base + callback_offset, &packet);
+                rtkit.send_app(ENDPOINT, message);
+                continue;
+            }
+            let frame = self.state.frames.pop().unwrap();
+            let read = channel_offset(frame.context).unwrap();
+            let written = tx_offset(frame.context).unwrap();
+            let at = read + u64::from(frame.offset);
+            if read == written {
+                self.write_at(at + HEADER + frame.input.len() as u64, &frame.output);
+            } else {
+                let mut packet = frame.tag.to_vec();
+                packet.extend_from_slice(&(frame.input.len() as u32).to_le_bytes());
+                packet.extend_from_slice(&(frame.output.len() as u32).to_le_bytes());
+                packet.extend_from_slice(&frame.input);
+                packet.extend_from_slice(&frame.output);
+                self.write_at(at, &packet);
+            }
+            let tag = tag_of(frame.tag);
+            log::debug!("{}: ack {tag}", self.name);
+            if tag == V13_5.call_tag(Call::StartSignal) {
+                log::info!(
+                    "{}: booted, {} modes of a display of ours",
+                    self.name,
+                    MODES.len()
+                );
+            }
+            rtkit.send_app(
+                ENDPOINT,
+                msg(frame.context, frame.len() as u32, frame.offset as u16, true),
+            );
+        }
+    }
+
+    /// Where the next packet of the callback region starts: after every
+    /// packet that is open in it, the callbacks waiting for their ack and
+    /// the AP's calls made in the callback context, whose acks go there.
+    fn callback_end(&self) -> u64 {
+        self.state
+            .frames
+            .iter()
+            .flat_map(|frame| {
+                let call = (frame.context == CONTEXT_CB)
+                    .then(|| u64::from(frame.offset) + align(frame.len()));
+                let callback = frame
+                    .waiting
+                    .as_ref()
+                    .map(|cb| u64::from(cb.offset) + align(cb.len()));
+                call.into_iter().chain(callback)
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn acked(&mut self, rtkit: &mut Rtkit, context: u8) {
+        if context != CONTEXT_CB {
+            log::warn!("{}: an ack on context {context}", self.name);
+            return;
+        }
+        let Some(callback) = self
+            .state
+            .frames
+            .last_mut()
+            .and_then(|frame| frame.waiting.take())
+        else {
+            log::warn!("{}: an ack with no callback waiting", self.name);
+            return;
+        };
+        let at = channel_offset(CONTEXT_CB).unwrap()
+            + u64::from(callback.offset)
+            + HEADER
+            + callback.input.len() as u64;
+        if callback.out_len > 0
+            && let Some(out) = self.read_at(at, u64::from(callback.out_len))
+            && out[0] == 0
+        {
+            log::warn!("{}: the AP answers {} with false", self.name, callback.tag);
+        }
+        log::debug!("{}: {} acked", self.name, callback.tag);
+        self.advance(rtkit);
+    }
+}
+
+/// The chunked transfer of one dictionary (I6 step 2): `D126` with its
+/// length, a `D127` for every 4 KiB with its offset and length, and `D128`
+/// with the key.
+pub fn transfer(key: &str, bytes: &[u8]) -> Vec<Outgoing> {
+    let mut out = vec![Outgoing::new(
+        Callback::PropStart,
+        (bytes.len() as u32).to_le_bytes().to_vec(),
+        1,
+    )];
+    for (n, chunk) in bytes.chunks(CHUNK).enumerate() {
+        let mut input = chunk.to_vec();
+        input.resize(CHUNK, 0);
+        input.extend_from_slice(&((n * CHUNK) as u32).to_le_bytes());
+        input.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        out.push(Outgoing::new(Callback::PropChunk, input, 1));
+    }
+    let mut name = key.as_bytes().to_vec();
+    name.resize(KEY, 0);
+    out.push(Outgoing::new(Callback::PropEnd, name, 1));
+    out
+}
+
+#[cfg(test)]
+mod tests;
