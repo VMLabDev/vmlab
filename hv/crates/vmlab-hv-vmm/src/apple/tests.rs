@@ -2638,7 +2638,6 @@ mod p2_z22 {
     }
 }
 
-
 /// m1n1's `dart_search` (W2 `src/dart.c`) over the tables in `ram` of the
 /// first TTBR `ttbr`: the bus address of the first page entry that points
 /// at `address`. It reads neither table's last entry, as m1n1 does not.
@@ -2769,11 +2768,20 @@ fn the_boot_stage_maps_the_display_memory_in_both_darts_and_names_it_in_the_adt(
     );
     // m1n1 locks `dart-disp0`; a reset of the machine unlocks it, and the
     // boot stage's streams are back.
-    bus.write(map::DISP0_DART + dart::reg::CONFIG, &dart::CONFIG_LOCK.to_le_bytes());
+    bus.write(
+        map::DISP0_DART + dart::reg::CONFIG,
+        &dart::CONFIG_LOCK.to_le_bytes(),
+    );
     bus.write(map::DISP0_DART + dart::reg::TTBR, &0u32.to_le_bytes());
-    assert_eq!(read32(map::DISP0_DART + dart::reg::TTBR), dart::ttbr(memory.l1(1)));
+    assert_eq!(
+        read32(map::DISP0_DART + dart::reg::TTBR),
+        dart::ttbr(memory.l1(1))
+    );
     assembled.reset().unwrap();
-    assert_eq!(read32(map::DISP0_DART + dart::reg::CONFIG) & dart::CONFIG_LOCK, 0);
+    assert_eq!(
+        read32(map::DISP0_DART + dart::reg::CONFIG) & dart::CONFIG_LOCK,
+        0
+    );
     assert_eq!(
         read32(map::DISP0_DART + dart::reg::TTBR + 16 * 4),
         dart::ttbr(memory.l1(2))
@@ -2801,7 +2809,10 @@ fn the_dcp_waits_for_run_on_its_mailbox_behind_aic_irqs_427_to_430() {
         |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
     let levels = || (0..4).map(|n| hw(map::DCP_IRQ + n)).collect::<Vec<_>>();
     assert_eq!(levels(), [1, 0, 1, 0]);
-    assert_ne!(read32(map::DCP + asc::CPU_STATUS) & asc::CPU_STATUS_STOPPED, 0);
+    assert_ne!(
+        read32(map::DCP + asc::CPU_STATUS) & asc::CPU_STATUS_STOPPED,
+        0
+    );
     let ctrl = read32(map::DCP + asc::CPU_CTRL);
     bus.write(
         map::DCP + asc::CPU_CTRL,
@@ -2824,7 +2835,11 @@ fn the_dcp_waits_for_run_on_its_mailbox_behind_aic_irqs_427_to_430() {
         sections.extend(node.save().unwrap());
     }
     let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
-    for name in ["apple/dcp@231c00000", "apple/dart@23130c000", "apple/dart@231304000"] {
+    for name in [
+        "apple/dcp@231c00000",
+        "apple/dart@23130c000",
+        "apple/dart@231304000",
+    ] {
         assert!(names.contains(&name), "{name} in {names:?}");
     }
     assembled.reset().unwrap();

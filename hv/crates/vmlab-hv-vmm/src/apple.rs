@@ -613,8 +613,11 @@ pub const CARVEOUT_SIZE: u64 = PAGE;
 /// The streams that the boot stage leaves translating (I9): the DART and
 /// the stream that the Linux tree's `iommus` names for the DCP, the
 /// display subsystem and its PIO DMA.
-pub const DISPLAY_STREAMS: [(u64, usize); 3] =
-    [(map::DCP_DART, 0), (map::DISP0_DART, 0), (map::DISP0_DART, 4)];
+pub const DISPLAY_STREAMS: [(u64, usize); 3] = [
+    (map::DCP_DART, 0),
+    (map::DISP0_DART, 0),
+    (map::DISP0_DART, 4),
+];
 /// The streams that map the boot framebuffer, `/vram`: m1n1's
 /// `disp_reserved_regions_vram` maps it in the DCP's and the display's.
 const VRAM_STREAMS: [bool; 3] = [true, true, false];
@@ -906,7 +909,12 @@ impl Peripherals {
         }
         self.wdt.lock().reset().map_err(device)?;
         self.pmgr.lock().reset().map_err(device)?;
-        for file in self.files.iter().chain(&self.pcie_files).chain(&self.display_files) {
+        for file in self
+            .files
+            .iter()
+            .chain(&self.pcie_files)
+            .chain(&self.display_files)
+        {
             file.lock().reset().map_err(device)?;
         }
         for (id, block) in self.cpu_impl.iter().enumerate() {
@@ -1869,7 +1877,10 @@ fn display_parts(
             device: "dart",
             reason: format!("the DCP's DART: {e}"),
         })?;
-    for (base, dart) in [map::DCP_DART, map::DISP0_DART].into_iter().zip(darts.drain(..)) {
+    for (base, dart) in [map::DCP_DART, map::DISP0_DART]
+        .into_iter()
+        .zip(darts.drain(..))
+    {
         let dart = Arc::new(Mutex::new(dart));
         place(base, dart::SIZE, dart.clone())?;
         files.push(dart);
@@ -1879,8 +1890,9 @@ fn display_parts(
         window.write_slice(bytes, GuestAddress(iova)).is_ok()
     });
     let mut dcp = Asc::dcp(format!("apple/dcp@{:x}", map::DCP), dma);
-    dcp.mailbox()
-        .set_irqs(std::array::from_fn(|n| Aic::irq_line(aic, map::DCP_IRQ + n)));
+    dcp.mailbox().set_irqs(std::array::from_fn(|n| {
+        Aic::irq_line(aic, map::DCP_IRQ + n)
+    }));
     let dcp = Arc::new(Mutex::new(dcp));
     place(map::DCP, asc::SIZE, dcp.clone())?;
     files.push(dcp);

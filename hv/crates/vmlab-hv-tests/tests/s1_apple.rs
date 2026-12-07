@@ -3614,7 +3614,10 @@ fn the_dcp_binds_and_boots_its_rtkit_behind_the_display_darts_and_memory_of_the_
         .lines()
         .find(|line| line.contains("231304000.iommu") && line.contains("DART ["))
         .unwrap_or_default();
-    assert!(locked.contains("locked: 1"), "disp0_dart: {locked:?}\n{log}");
+    assert!(
+        locked.contains("locked: 1"),
+        "disp0_dart: {locked:?}\n{log}"
+    );
     let mut serial = console_client(&console);
     let mut n = 0;
     let tree = shell(
@@ -3624,7 +3627,13 @@ fn the_dcp_binds_and_boots_its_rtkit_behind_the_display_darts_and_memory_of_the_
         "cd /sys/firmware/devicetree/base; ls reserved-memory; for node in dcp@231c00000 mbox@231c08000 iommu@23130c000 iommu@231304000; do echo \"$node $(cat soc/$node/status 2>/dev/null || echo okay)\"; done; echo compat $(od -An -tx1 soc/dcp@231c00000/apple,firmware-compat); cat reserved-memory/framebuffer@*/compatible; echo; cd /",
     );
     eprintln!("== the tree that Linux got ==\n{tree}");
-    for prefix in ["dcp_data@", "region57@", "region94@", "region95@", "framebuffer@"] {
+    for prefix in [
+        "dcp_data@",
+        "region57@",
+        "region94@",
+        "region95@",
+        "framebuffer@",
+    ] {
         assert!(
             tree.lines().any(|got| got.starts_with(prefix)),
             "{prefix}\n{tree}"
@@ -3651,7 +3660,10 @@ fn the_dcp_binds_and_boots_its_rtkit_behind_the_display_darts_and_memory_of_the_
     );
     eprintln!("== the drivers ==\n{driver}");
     for device in ["231c00000.dcp", "231304000.iommu", "23130c000.iommu"] {
-        assert!(driver.lines().any(|got| got == device), "{device}\n{driver}");
+        assert!(
+            driver.lines().any(|got| got == device),
+            "{device}\n{driver}"
+        );
     }
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
