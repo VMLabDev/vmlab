@@ -5,8 +5,11 @@
 //! `boot_1` to `boot_done`, `dcp_started` to `res_is_main_display`, the
 //! chunked transfer), and its reading of the `0xd3` format follows
 //! `parser.c`. Card Z26 adds the mode set, the swaps of `iomfb_flush` and
-//! `D589` on the asynchronous context. Written again from those facts,
-//! nothing copied.
+//! `D589` on the asynchronous context. Card Z27 adds DPMS off and on as
+//! `iomfb_poweroff` and `iomfb_poweron` hold them, and the unbind and bind
+//! of `apple-drm`: `iomfb_shutdown`, then a new RTKit instance whose wake
+//! finds the coprocessor on. Written again from those facts, nothing
+//! copied.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -77,7 +80,16 @@ fn poll(asc: &mut Asc) -> Vec<(u8, u64)> {
 /// RTKit's boot as Linux's `apple-dcp` runs it, up to the start of IOMFB.
 fn boot_rtkit(asc: &mut Asc) {
     asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
-    poll(asc);
+    assert_eq!(
+        poll(asc),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
+    rtkit_after_hello(asc);
+}
+
+/// RTKit's boot from the AP's answer to `HELLO` on, up to the start of
+/// IOMFB.
+fn rtkit_after_hello(asc: &mut Asc) {
     send(asc, EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
     poll(asc);
     send(asc, EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
@@ -1012,4 +1024,247 @@ fn a_snapshot_keeps_the_scene_the_mode_and_the_swap_owed() {
     ap.asc.restore_state(&saved).unwrap();
     crate::Resettable::reset(&mut ap.asc).unwrap();
     assert!(ap.asc.scanout().unwrap().lock().is_none());
+}
+
+/// `dcp_set_power_state_req` with `unklong`.
+fn set_power_state(ap: &mut Ap, on: bool) {
+    let mut req = u64::from(on).to_le_bytes().to_vec();
+    req.extend([0; 4]);
+    assert_eq!(ap.call("A472", &req, 8), vec![0; 8], "a return of 0");
+}
+
+/// `iomfb_poweroff` (card Z27): the swap that clears every surface to a
+/// black background, `A467` with the client's `flag2`, `A457` and `A472`
+/// with 0.
+fn power_off(ap: &mut Ap) {
+    swap(
+        ap,
+        scanout::Swap {
+            id: 0,
+            mask: scanout::SET_BACKGROUND | 0xf,
+            background: 0xff00_0000,
+            layers: [None; scanout::SURFACES],
+            clear: false,
+        },
+    );
+    let mut client = [0u8; 20];
+    client[13] = 1;
+    let out = ap.call("A467", &client, 20);
+    assert_eq!(out[..16], client[..16], "the client as it came");
+    assert_eq!(out[16..], [0; 4], "a return of 0");
+    ap.call("A457", &[0; 4], 4);
+    set_power_state(ap, false);
+}
+
+/// `iomfb_poweron` of an external display: `A410` with the handle 2,
+/// `A441` of adaptive sync with three values, `A472` with 1.
+fn power_on(ap: &mut Ap) {
+    ap.call("A410", &2u32.to_le_bytes(), 4);
+    let mut param = vec![0u8; 40];
+    param[36..].copy_from_slice(&3u32.to_le_bytes());
+    ap.call("A441", &param, 4);
+    set_power_state(ap, true);
+}
+
+/// The mode 1280x720, the first flush, and a surface of 8 by 2 at (100,
+/// 50) with a swap of it still owed a `D589`: the picture of the tests of
+/// card Z27, with the memory of `disp0_dart` that holds the surface.
+fn picture(ap: &mut Ap) -> Memory {
+    ap.set_shmem();
+    let mut mode = COLOR_MODE.to_le_bytes().to_vec();
+    mode.extend(2u32.to_le_bytes());
+    ap.call("A412", &mode, 4);
+    let memory: Memory = Arc::new(Mutex::new(vec![0; 0x8000]));
+    memory.lock().unwrap()[SURFACE as usize..SURFACE as usize + 64].fill(0x80);
+    let mut layers = [None; scanout::SURFACES];
+    layers[0] = Some(layer(scanout::FORMAT_BGRA, 8, 2, 100, 50));
+    swap(
+        ap,
+        scanout::Swap {
+            id: 0,
+            mask: scanout::SET_BACKGROUND | 0x7,
+            background: 0xff00_0000,
+            layers,
+            clear: false,
+        },
+    );
+    memory
+}
+
+/// Whether the display shows the surface of [`picture`].
+fn shows_the_surface(ap: &Ap, memory: &Memory) -> bool {
+    let scene = ap.asc.scanout().unwrap().lock().clone().unwrap();
+    assert_eq!((scene.width, scene.height), (1280, 720));
+    let pixels = scanout::compose(&scene, &surfaces(memory), &mut |w| panic!("{w}"));
+    let at = (50 * 1280 + 100) * 4;
+    pixels[at..at + 3] == [0x80; 3]
+}
+
+/// DPMS off and on (card Z27, I7). `A472` with 0 makes the display black
+/// at the mode's size and keeps the scene, which `A472` with 1 shows
+/// again. Then the driver's `iomfb_poweroff`: its clear swap, `A467`,
+/// which answers the client and drops the swaps owed so that no `D589`
+/// follows, `A457` and `A472`; and its `iomfb_poweron`, after which the
+/// next flush brings the surface back.
+#[test]
+fn dpms_off_blacks_the_display_and_on_brings_the_picture_back() {
+    let mut ap = Ap::new();
+    let memory = picture(&mut ap);
+    assert!(ap.asc.iomfb().unwrap().powered(), "on before any A472");
+    assert!(shows_the_surface(&ap, &memory));
+
+    set_power_state(&mut ap, false);
+    assert!(!ap.asc.iomfb().unwrap().powered());
+    assert!(!shows_the_surface(&ap, &memory), "black while off");
+    let black = ap.asc.scanout().unwrap().lock().clone().unwrap();
+    assert!(black.layers.iter().all(Option::is_none));
+    set_power_state(&mut ap, true);
+    assert!(shows_the_surface(&ap, &memory), "the scene as it was");
+
+    // The driver's power off, with the first swap still owed.
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 1);
+    power_off(&mut ap);
+    assert!(!ap.asc.iomfb().unwrap().powered());
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 0, "A467 drops the swaps");
+    ap.asc.tick(10 * FRAME);
+    assert_eq!(poll(&mut ap.asc), vec![], "no D589 after the abort");
+    assert!(!shows_the_surface(&ap, &memory));
+
+    power_on(&mut ap);
+    assert!(ap.asc.iomfb().unwrap().powered());
+    assert!(
+        !shows_the_surface(&ap, &memory),
+        "the clear swap emptied it"
+    );
+    let mut layers = [None; scanout::SURFACES];
+    layers[0] = Some(layer(scanout::FORMAT_BGRA, 8, 2, 100, 50));
+    let id = swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: 1,
+            background: 0,
+            layers,
+            clear: false,
+        },
+    );
+    assert!(shows_the_surface(&ap, &memory), "the flush after DPMS on");
+    ap.asc.tick(11 * FRAME);
+    assert_eq!(poll(&mut ap.asc), vec![], "the blank after it");
+    ap.asc.tick(12 * FRAME);
+    let got = poll(&mut ap.asc);
+    let (tag, input) = async_callback(&mut ap, got[0].1);
+    assert_eq!(tag, "D589");
+    assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), id);
+}
+
+/// The unbind and bind of `apple-drm` (card Z27, R5). The unbind powers
+/// off as DPMS does and `iomfb_shutdown` sends `A472` with 0 again; it
+/// shuts nothing of RTKit down. The bind makes a new RTKit instance whose
+/// wake finds the coprocessor on: the DCP answers with `HELLO`, its IOMFB
+/// conversation ends with the display's power, mode and scene kept, and
+/// the shared memory, the calls and the swaps owed of the old one gone,
+/// so that nothing is written into memory the AP freed. The new
+/// conversation starts at `SET_SHMEM`, and the power on and a flush bring
+/// the picture back in the same mode.
+#[test]
+fn an_unbind_and_a_bind_restart_rtkit_and_keep_the_display() {
+    let mut ap = Ap::new();
+    let memory = picture(&mut ap);
+    power_off(&mut ap);
+    set_power_state(&mut ap, false);
+    let epoch = ap.asc.rtkit().epoch();
+
+    // A swap owed of the old conversation, as if the clear swap had one.
+    let mut layers = [None; scanout::SURFACES];
+    layers[0] = Some(layer(scanout::FORMAT_BGRA, 8, 2, 100, 50));
+    swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: 1,
+            background: 0,
+            layers,
+            clear: false,
+        },
+    );
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 1);
+    let old = ap.peek(0x40000, 0x100);
+
+    // dcp_comp_bind: RUN is set already, and apple_rtkit_wake sends INIT.
+    ap.asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
+    send(
+        &mut ap.asc,
+        EP_MGMT,
+        with_kind(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_INIT)),
+    );
+    assert_eq!(
+        poll(&mut ap.asc),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))],
+        "a new AP gets HELLO"
+    );
+    assert_eq!(ap.asc.rtkit().epoch(), epoch + 1);
+    let iomfb = ap.asc.iomfb().unwrap();
+    assert_eq!(iomfb.shmem(), None, "the conversation is over");
+    assert_eq!((iomfb.depth(), iomfb.owed()), (0, 0));
+    assert_eq!(iomfb.mode().id, 2, "the display keeps its mode");
+    assert!(!iomfb.powered(), "and its power");
+    ap.asc.tick(20 * FRAME);
+    assert_eq!(poll(&mut ap.asc), vec![]);
+    assert_eq!(
+        ap.peek(0x40000, 0x100),
+        old,
+        "nothing written to old memory"
+    );
+
+    rtkit_after_hello(&mut ap.asc);
+    ap.channels.clear();
+    ap.set_shmem();
+    assert_eq!(ap.asc.iomfb().unwrap().mode().id, 2);
+    power_on(&mut ap);
+    assert!(
+        shows_the_surface(&ap, &memory),
+        "the scene the last swap left"
+    );
+    let id = swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: scanout::SET_BACKGROUND | 0x7,
+            background: 0xff00_0000,
+            layers,
+            clear: false,
+        },
+    );
+    assert!(shows_the_surface(&ap, &memory));
+    ap.asc.tick(21 * FRAME);
+    assert_eq!(poll(&mut ap.asc), vec![], "the blank after it");
+    ap.asc.tick(22 * FRAME);
+    let got = poll(&mut ap.asc);
+    let (tag, input) = async_callback(&mut ap, got[0].1);
+    assert_eq!(tag, "D589");
+    assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), id);
+}
+
+/// The power is in the snapshot (card Z27): a DCP saved while off
+/// restores off and black, and a section from before restores on.
+#[test]
+fn a_snapshot_keeps_the_power() {
+    let mut ap = Ap::new();
+    let memory = picture(&mut ap);
+    set_power_state(&mut ap, false);
+    let saved = ap.asc.save_state().unwrap();
+    let mut fresh = dcp(&ap.memory);
+    fresh.restore_state(&saved).unwrap();
+    ap.asc = fresh;
+    assert!(!ap.asc.iomfb().unwrap().powered());
+    assert!(!shows_the_surface(&ap, &memory));
+
+    let mut old: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    old["iomfb"].as_object_mut().unwrap().remove("off");
+    ap.asc
+        .restore_state(&serde_json::to_vec(&old).unwrap())
+        .unwrap();
+    assert!(ap.asc.iomfb().unwrap().powered());
+    assert!(shows_the_surface(&ap, &memory));
 }
