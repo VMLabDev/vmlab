@@ -1,0 +1,560 @@
+//! The driver's side of a render job, as a script over guest memory, and
+//! the body of the fuzz target `apple_agx` (phase asahi GS1, card GZ3,
+//! GR8). [`Scene`] lays out what the Asahi driver hands the firmware for one
+//! render job, in the order and with the values of `queue/render.rs`,
+//! `workqueue.rs` and `queue/mod.rs`: the kernel's half of the UAT, the
+//! init data and its rings, the event manager's stamps, a vertex and a
+//! fragment work queue, `InitBuffer` and `RunVertex` on the first, a
+//! `Barrier` on the vertex stamp and `RunFragment` on the second, each run
+//! command with its microsequence, and one user context with the job's
+//! control stream and attachment. The tests of `agx` drive it through the
+//! ASC, and [`one`] drives the readers of the init data and of the job path
+//! with an input's bytes written over it.
+//!
+//! `fuzz/fuzz_targets/apple_agx.rs` compiles this module with `uat.rs`,
+//! `initdata.rs` and `queue.rs` by their paths and calls [`one`]; the tests
+//! run it for a fixed number of iterations over a seeded mutator, so the
+//! merge bar fuzzes the readers too, with no wall-clock limit.
+
+use vm_memory::{Bytes, GuestAddress};
+
+use super::initdata::{self, device_control, runtime};
+use super::queue::{self, Engine, NullRenderer, QueueState, layout, op, pipe};
+use super::uat::{self, KernelVm, UserVm};
+use crate::GuestMemory;
+
+pub const RAM: u64 = 0x8_0000_0000;
+pub const RAM_BYTES: usize = 64 << 20;
+/// `gfx-handoff`, `gfx-shared-region` and `gpu-region`.
+pub const HANDOFF: u64 = RAM + 0x10_0000;
+pub const PAGETABLES: u64 = RAM + 0x10_4000;
+pub const TTBS: u64 = RAM + 0x10_8000;
+/// The kernel's tables below the top one.
+pub const L1: u64 = RAM + 0x11_0000;
+pub const L0: u64 = RAM + 0x11_4000;
+/// The user context's three tables.
+pub const USER_L2: u64 = RAM + 0x11_8000;
+pub const USER_L1: u64 = RAM + 0x11_c000;
+pub const USER_L0: u64 = RAM + 0x12_0000;
+/// The kernel VAs, mapped page by page onto `BACKING`.
+pub const KVA: u64 = 0xffff_ffa0_0000_0000;
+pub const BACKING: u64 = RAM + 0x20_0000;
+pub const PAGES: u64 = 64;
+/// The user context of the job, and its pages.
+pub const VM_SLOT: u32 = 1;
+pub const UVA: u64 = 0x1_0000_0000;
+pub const USER_BACKING: u64 = RAM + 0x40_0000;
+pub const USER_PAGES: u64 = 8;
+
+// The init data and its rings, as the tests of GZ2 place them.
+pub const INIT: u64 = KVA;
+pub const RUNTIME: u64 = KVA + 0x4000;
+pub const GLOBALS: u64 = KVA + 0x8000;
+pub const FW_STATUS: u64 = KVA + 0xc000;
+pub const STATES: u64 = KVA + 0x1_0000;
+pub const RINGS: u64 = KVA + 0x2_0000;
+/// The rings in the order of the init data: the twelve pipes, device
+/// control, events, the firmware log, the trace, the statistics, and
+/// the firmware control channel of the firmware status.
+pub const RING_FIELDS: usize = runtime::PIPE_SETS * runtime::PIPES_PER_SET + 6;
+pub const DEVICE_CONTROL: usize = runtime::PIPE_SETS * runtime::PIPES_PER_SET;
+pub const EVENT: usize = DEVICE_CONTROL + 1;
+pub const FWCTL: usize = DEVICE_CONTROL + 5;
+
+// The render job, past the RTKit buffers of the tests at 0xc_0000.
+pub const STAMPS: u64 = KVA + 0xd_0000;
+pub const FW_STAMPS: u64 = KVA + 0xd_0200;
+pub const VTX_INFO: u64 = KVA + 0xd_0400;
+pub const FRAG_INFO: u64 = KVA + 0xd_0500;
+pub const VTX_RING_STATE: u64 = KVA + 0xd_0600;
+pub const FRAG_RING_STATE: u64 = KVA + 0xd_0680;
+pub const VTX_RING: u64 = KVA + 0xd_0800;
+pub const FRAG_RING: u64 = KVA + 0xd_0a00;
+/// The kernel's `RenderTimestamps` and the user's timestamp buffer, as
+/// the driver maps it into the kernel's half.
+pub const TIMESTAMPS: u64 = KVA + 0xd_0c00;
+pub const USER_TIMESTAMPS: u64 = KVA + 0xd_0c40;
+pub const INIT_BUFFER: u64 = KVA + 0xd_1000;
+pub const BARRIER: u64 = KVA + 0xd_1100;
+pub const VTX_MICROSEQ: u64 = KVA + 0xd_1200;
+pub const FRAG_MICROSEQ: u64 = KVA + 0xd_1600;
+pub const RUN_VERTEX: u64 = KVA + 0xd_2000;
+pub const RUN_FRAGMENT: u64 = KVA + 0xd_3000;
+/// The ring of each work queue.
+pub const QUEUE_RING: u32 = 64;
+/// The event slots of the two queues, and the driver's values of their
+/// stamps after this job: `slot << 24` at the start (`EventManager::new`),
+/// one step of 0x100 for the job.
+pub const VTX_SLOT: u32 = 3;
+pub const FRAG_SLOT: u32 = 4;
+pub const VTX_VALUE: u32 = (VTX_SLOT << 24) + 0x100;
+pub const FRAG_VALUE: u32 = (FRAG_SLOT << 24) + 0x100;
+/// The job's control stream and its one attachment, in the user context.
+pub const VDM_STREAM: u64 = UVA;
+pub const ATTACHMENT: u64 = UVA + 0x4000;
+pub const ATTACHMENT_SIZE: u32 = 0x4000;
+/// The priority whose pipes the job is kicked on: `run_job` rings
+/// `pipe_type | priority << 2`.
+pub const PRIORITY: u64 = 2;
+
+/// The state of the `n`th ring, and its messages.
+pub fn ring_state(n: usize) -> u64 {
+    STATES + n as u64 * 0x40
+}
+
+pub fn ring_messages(n: usize) -> u64 {
+    RINGS + n as u64 * 0x8000
+}
+
+/// The index among the rings of the pipe channel `pipe_type` of
+/// priority `set`.
+pub fn pipe_ring(pipe_type: u32, set: u64) -> usize {
+    set as usize * runtime::PIPES_PER_SET + pipe_type as usize
+}
+
+/// The doorbell of the pipe channel `pipe_type` of [`PRIORITY`].
+pub fn pipe_doorbell(pipe_type: u32) -> u64 {
+    u64::from(pipe_type) | PRIORITY << 2
+}
+
+pub fn phys(kva: u64) -> u64 {
+    BACKING + (kva - KVA)
+}
+
+pub fn user_phys(va: u64) -> u64 {
+    USER_BACKING + (va - UVA)
+}
+
+/// A render job's memory, as the driver leaves it.
+pub struct Scene {
+    pub memory: GuestMemory,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Scene {
+    /// RAM with nothing in it.
+    pub fn empty() -> Self {
+        Self {
+            memory: GuestMemory::from_ranges(&[(GuestAddress(RAM), RAM_BYTES)]).unwrap(),
+        }
+    }
+
+    /// RAM with the kernel's half, the init data, the user context and the
+    /// render job, none of it kicked yet.
+    pub fn new() -> Self {
+        let scene = Self::empty();
+        scene.map_kernel();
+        scene.write_init_data(initdata::VER_INFO);
+        scene.map_user();
+        scene.write_render_job();
+        scene
+    }
+
+    fn entry(&self, at: u64, value: u64) {
+        self.memory.write_obj(value, GuestAddress(at)).unwrap();
+    }
+
+    pub fn kwrite(&self, kva: u64, bytes: &[u8]) {
+        self.memory
+            .write_slice(bytes, GuestAddress(phys(kva)))
+            .unwrap();
+    }
+
+    pub fn kwrite32(&self, kva: u64, value: u32) {
+        self.kwrite(kva, &value.to_le_bytes());
+    }
+
+    pub fn kwrite64(&self, kva: u64, value: u64) {
+        self.kwrite(kva, &value.to_le_bytes());
+    }
+
+    pub fn kread32(&self, kva: u64) -> u32 {
+        self.memory.read_obj(GuestAddress(phys(kva))).unwrap()
+    }
+
+    pub fn kread64(&self, kva: u64) -> u64 {
+        self.memory.read_obj(GuestAddress(phys(kva))).unwrap()
+    }
+
+    /// The driver's `Uat::new`: context 0 with the upper half at
+    /// `uat-pagetables`, and the kernel's pages below it.
+    pub fn map_kernel(&self) {
+        self.entry(TTBS + 8, PAGETABLES | 1);
+        self.entry(PAGETABLES + 2 * 8, L1 | 3);
+        self.entry(L1, L0 | 3);
+        for page in 0..PAGES {
+            self.entry(L0 + page * 8, (BACKING + page * uat::PAGE) | 3 | (1 << 10));
+        }
+    }
+
+    /// A user context in slot [`VM_SLOT`], its first table base with its
+    /// ASID as `VmInner::ttb` and `bind` write it, and its pages.
+    pub fn map_user(&self) {
+        self.entry(
+            TTBS + u64::from(VM_SLOT) * 16,
+            USER_L2 | 1 | (u64::from(VM_SLOT) << 48),
+        );
+        let index = |va: u64, level: u32| (va >> (14 + 11 * level)) & 0x7ff;
+        self.entry(USER_L2 + index(UVA, 2) * 8, USER_L1 | 3);
+        self.entry(USER_L1 + index(UVA, 1) * 8, USER_L0 | 3);
+        for page in 0..USER_PAGES {
+            self.entry(
+                USER_L0 + (index(UVA, 0) + page) * 8,
+                (USER_BACKING + page * uat::PAGE) | 3 | (1 << 10),
+            );
+        }
+    }
+
+    /// The driver's `make_initdata` and the channels of `GpuManager::new`.
+    pub fn write_init_data(&self, ver: [u16; 4]) {
+        let mut init = vec![0u8; 0xc0];
+        for (n, word) in ver.iter().enumerate() {
+            init[2 * n..2 * n + 2].copy_from_slice(&word.to_le_bytes());
+        }
+        init[0x18..0x20].copy_from_slice(&RUNTIME.to_le_bytes());
+        init[0x20..0x28].copy_from_slice(&GLOBALS.to_le_bytes());
+        init[0x28..0x30].copy_from_slice(&FW_STATUS.to_le_bytes());
+        init[0x30..0x32].copy_from_slice(&0x4000u16.to_le_bytes());
+        init[0x32] = 14;
+        init[0x33] = 3;
+        self.kwrite(INIT, &init);
+        let ring = |n: usize| {
+            let mut bytes = ring_state(n).to_le_bytes().to_vec();
+            bytes.extend_from_slice(&ring_messages(n).to_le_bytes());
+            bytes
+        };
+        let mut rp = vec![0u8; 0x300];
+        for n in 0..RING_FIELDS - 1 {
+            let at = n * initdata::RING as usize;
+            rp[at..at + 16].copy_from_slice(&ring(n));
+        }
+        let gpu_addr = runtime::BUFFER_MGR_CTL_GPU_ADDR as usize;
+        rp[gpu_addr..gpu_addr + 8].copy_from_slice(&0x1234_0000u64.to_le_bytes());
+        rp[gpu_addr + 8..gpu_addr + 16].copy_from_slice(&(KVA + 0xd_0000).to_le_bytes());
+        self.kwrite(RUNTIME, &rp);
+        self.kwrite(FW_STATUS, &ring(RING_FIELDS - 1));
+    }
+
+    /// The init data as the firmware reads it.
+    pub fn init_data(&self) -> Result<initdata::InitData, initdata::Refusal> {
+        initdata::read(&KernelVm::new(self.memory.clone(), TTBS), INIT)
+    }
+
+    /// `TxChannel::put` of the driver on the device control channel.
+    pub fn put_device_control(&self, kind: u32) -> u32 {
+        let mut msg = vec![0u8; device_control::SIZE as usize];
+        msg[..4].copy_from_slice(&kind.to_le_bytes());
+        self.put(DEVICE_CONTROL, &msg, device_control::COUNT, 0x20)
+    }
+
+    /// `TxChannel::put` on ring `n`, whose state has its write pointer at
+    /// `wptr_at`: the message, then the write pointer moves on.
+    pub fn put(&self, n: usize, msg: &[u8], count: u32, wptr_at: u64) -> u32 {
+        let st = ring_state(n);
+        let wptr = self.kread32(st + wptr_at);
+        self.kwrite(ring_messages(n) + u64::from(wptr) * msg.len() as u64, msg);
+        let next = (wptr + 1) % count;
+        self.kwrite32(st + wptr_at, next);
+        next
+    }
+
+    /// `JobSubmission::run`: the pipe message that names the queue at
+    /// `info`, on the channel of its type at [`PRIORITY`]. The doorbell.
+    pub fn kick(&self, pipe_type: u32, info: u64, wptr: u32, event_slot: u32) -> u64 {
+        let mut msg = [0u8; queue::pipe::SIZE as usize];
+        msg[0..4].copy_from_slice(&pipe_type.to_le_bytes());
+        msg[4..12].copy_from_slice(&info.to_le_bytes());
+        msg[12..16].copy_from_slice(&wptr.to_le_bytes());
+        msg[16..20].copy_from_slice(&event_slot.to_le_bytes());
+        msg[20] = 1;
+        self.put(
+            pipe_ring(pipe_type, PRIORITY),
+            &msg,
+            initdata::PIPE_COUNT,
+            0x20,
+        );
+        pipe_doorbell(pipe_type)
+    }
+
+    /// The driver's `FwCtlMsg` of a flush of `pages` at `va` in handoff
+    /// slot `slot`, after `begin_flush`: state 1 with the range.
+    pub fn request_flush(&self, slot: u32, va: u64, pages: u16) {
+        let at = HANDOFF + uat::handoff::FLUSH + u64::from(slot) * uat::handoff::FLUSH_SIZE;
+        self.entry(at, uat::handoff::FLUSH_REQUESTED);
+        self.entry(at + 8, va);
+        self.entry(at + 16, u64::from(pages) * uat::PAGE);
+        let mut msg = [0u8; queue::fwctl::SIZE as usize];
+        msg[0..8].copy_from_slice(&va.to_le_bytes());
+        msg[12..16].copy_from_slice(&slot.to_le_bytes());
+        msg[16..18].copy_from_slice(&pages.to_le_bytes());
+        msg[18..20].copy_from_slice(&2u16.to_le_bytes());
+        self.put(FWCTL, &msg, initdata::FWCTL_COUNT, 0x10);
+    }
+
+    /// The flush slot's state.
+    pub fn flush_state(&self, slot: u32) -> u64 {
+        let at = HANDOFF + uat::handoff::FLUSH + u64::from(slot) * uat::handoff::FLUSH_SIZE;
+        self.memory.read_obj(GuestAddress(at)).unwrap()
+    }
+
+    /// The render job of `submit_render`, queued and not kicked: the event
+    /// manager's stamps, the two work queues, and the four commands with
+    /// their microsequences.
+    pub fn write_render_job(&self) {
+        // EventManager::new: each stamp starts at its slot in bits 31:24.
+        for slot in 0..queue::STAMP_SLOTS {
+            self.kwrite32(STAMPS + 4 * u64::from(slot), slot << 24);
+            self.kwrite32(FW_STAMPS + 4 * u64::from(slot), 0);
+        }
+        // WorkQueue::new.
+        for (info, ring_state, ring) in [
+            (VTX_INFO, VTX_RING_STATE, VTX_RING),
+            (FRAG_INFO, FRAG_RING_STATE, FRAG_RING),
+        ] {
+            self.kwrite(
+                ring_state,
+                &[0; queue::queue_info::RING_STATE_SIZE as usize],
+            );
+            self.kwrite32(ring_state + queue::queue_info::RB_SIZE, QUEUE_RING);
+            self.kwrite64(info + queue::queue_info::STATE, ring_state);
+            self.kwrite64(info + queue::queue_info::RING, ring);
+        }
+        // The vertex job: InitBuffer, then RunVertex.
+        self.kwrite(INIT_BUFFER, &[0; layout::init_buffer::SIZE as usize]);
+        self.kwrite32(INIT_BUFFER, queue::command::INIT_BUFFER);
+        self.kwrite32(INIT_BUFFER + 0x1c, VTX_VALUE);
+        self.write_run_vertex();
+        // The fragment job: the Barrier on the vertex job's firmware stamp,
+        // then RunFragment.
+        let mut barrier = [0u8; layout::barrier::SIZE as usize];
+        barrier[0..4].copy_from_slice(&queue::command::BARRIER.to_le_bytes());
+        barrier[4..12].copy_from_slice(&(FW_STAMPS + 4 * u64::from(VTX_SLOT)).to_le_bytes());
+        barrier[12..16].copy_from_slice(&VTX_VALUE.to_le_bytes());
+        barrier[16..20].copy_from_slice(&VTX_SLOT.to_le_bytes());
+        barrier[20..24].copy_from_slice(&FRAG_VALUE.to_le_bytes());
+        self.kwrite(BARRIER, &barrier);
+        self.write_run_fragment();
+        // Job::submit: the command pointers in the rings, the write
+        // pointers.
+        self.kwrite64(VTX_RING, INIT_BUFFER);
+        self.kwrite64(VTX_RING + 8, RUN_VERTEX);
+        self.kwrite64(FRAG_RING, BARRIER);
+        self.kwrite64(FRAG_RING + 8, RUN_FRAGMENT);
+        self.kwrite32(VTX_RING_STATE + queue::queue_info::CPU_WPTR, 2);
+        self.kwrite32(FRAG_RING_STATE + queue::queue_info::CPU_WPTR, 2);
+    }
+
+    fn meta(&self, at: u64, slot: u32, value: u32) {
+        use layout::meta::*;
+        self.kwrite64(at + STAMP, STAMPS + 4 * u64::from(slot));
+        self.kwrite64(at + FW_STAMP, FW_STAMPS + 4 * u64::from(slot));
+        self.kwrite32(at + STAMP_VALUE, value);
+        self.kwrite32(at + STAMP_SLOT, slot);
+    }
+
+    fn write_run_vertex(&self) {
+        use layout::vertex::*;
+        self.kwrite(RUN_VERTEX, &vec![0u8; SIZE as usize]);
+        self.kwrite32(RUN_VERTEX, queue::command::RUN_VERTEX);
+        self.kwrite32(RUN_VERTEX + VM_SLOT, self::VM_SLOT);
+        self.kwrite64(RUN_VERTEX + JOB_PARAMS1 + VDM_CTRL_STREAM_BASE, VDM_STREAM);
+        self.meta(RUN_VERTEX + META, VTX_SLOT, VTX_VALUE);
+        // StartVertex, WaitForIdle(vertex), FinalizeVertex, RetireStamp.
+        let mut ops = vec![0u8; 0x18c];
+        ops[0..4].copy_from_slice(&op::START_VERTEX.to_le_bytes());
+        ops[0xc..0x14].copy_from_slice(&(RUN_VERTEX + JOB_PARAMS1).to_le_bytes());
+        ops[0x34..0x38].copy_from_slice(&self::VM_SLOT.to_le_bytes());
+        ops.extend_from_slice(&(op::WAIT_FOR_IDLE | 1 << 8).to_le_bytes());
+        let mut finalize = vec![0u8; 0x84];
+        finalize[0..4].copy_from_slice(&op::FINALIZE_VERTEX.to_le_bytes());
+        finalize[0x3c..0x44].copy_from_slice(&(FW_STAMPS + 4 * u64::from(VTX_SLOT)).to_le_bytes());
+        finalize[0x44..0x48].copy_from_slice(&VTX_VALUE.to_le_bytes());
+        ops.extend_from_slice(&finalize);
+        ops.extend_from_slice(&(op::RETIRE_STAMP | 0x4000_0000).to_le_bytes());
+        self.kwrite(VTX_MICROSEQ, &ops);
+        self.kwrite64(RUN_VERTEX + MICROSEQUENCE, VTX_MICROSEQ);
+        self.kwrite32(RUN_VERTEX + MICROSEQUENCE_SIZE, ops.len() as u32);
+    }
+
+    fn timestamp_op(start: bool) -> Vec<u8> {
+        let mut ts = vec![0u8; 0x3c];
+        let header = op::TIMESTAMP | if start { op::timestamp::START } else { 0 };
+        ts[0..4].copy_from_slice(&header.to_le_bytes());
+        ts[4..12].copy_from_slice(&(RUN_FRAGMENT + 0x918).to_le_bytes());
+        ts[0xc..0x14].copy_from_slice(&(RUN_FRAGMENT + 0x920).to_le_bytes());
+        let update = RUN_FRAGMENT + if start { 0x920 } else { 0x928 };
+        ts[0x14..0x1c].copy_from_slice(&update.to_le_bytes());
+        ts[0x1c..0x24].copy_from_slice(&FRAG_INFO.to_le_bytes());
+        ts[0x24..0x2c].copy_from_slice(&(RUN_FRAGMENT + 0x930).to_le_bytes());
+        ts
+    }
+
+    fn write_run_fragment(&self) {
+        use layout::fragment::*;
+        self.kwrite(RUN_FRAGMENT, &vec![0u8; SIZE as usize]);
+        self.kwrite32(RUN_FRAGMENT, queue::command::RUN_FRAGMENT);
+        self.kwrite32(RUN_FRAGMENT + VM_SLOT, self::VM_SLOT);
+        self.meta(RUN_FRAGMENT + META, FRAG_SLOT, FRAG_VALUE);
+        // The timestamp pointers: the kernel's fragment start and end of
+        // `RenderTimestamps`, and the user's buffer.
+        self.kwrite64(RUN_FRAGMENT + 0x920, TIMESTAMPS + 0x10);
+        self.kwrite64(RUN_FRAGMENT + 0x928, TIMESTAMPS + 0x18);
+        self.kwrite64(RUN_FRAGMENT + 0x930, USER_TIMESTAMPS);
+        self.kwrite64(RUN_FRAGMENT + 0x938, USER_TIMESTAMPS + 8);
+        // StartFragment, Timestamp(start), WaitForIdle(fragment),
+        // Timestamp(end), FinalizeFragment, RetireStamp.
+        let mut ops = vec![0u8; 0x1ac];
+        ops[0..4].copy_from_slice(&op::START_FRAGMENT.to_le_bytes());
+        ops[4..12].copy_from_slice(&(RUN_FRAGMENT + 0x3c8).to_le_bytes());
+        ops[0xc..0x14].copy_from_slice(&(RUN_FRAGMENT + JOB_PARAMS1).to_le_bytes());
+        ops[0x4c..0x50].copy_from_slice(&self::VM_SLOT.to_le_bytes());
+        let list = op::start_fragment::ATTACHMENTS as usize;
+        ops[list..list + 8].copy_from_slice(&ATTACHMENT.to_le_bytes());
+        ops[list + 8..list + 12].copy_from_slice(&ATTACHMENT_SIZE.to_le_bytes());
+        let count = list + op::ATTACHMENTS_COUNT as usize;
+        ops[count..count + 4].copy_from_slice(&1u32.to_le_bytes());
+        ops.extend_from_slice(&Self::timestamp_op(true));
+        ops.extend_from_slice(&(op::WAIT_FOR_IDLE | 1 << 16).to_le_bytes());
+        ops.extend_from_slice(&Self::timestamp_op(false));
+        let mut finalize = vec![0u8; 0xb4];
+        finalize[0..4].copy_from_slice(&op::FINALIZE_FRAGMENT.to_le_bytes());
+        finalize[0xc..0x14].copy_from_slice(&(FW_STAMPS + 4 * u64::from(FRAG_SLOT)).to_le_bytes());
+        finalize[0x14..0x18].copy_from_slice(&FRAG_VALUE.to_le_bytes());
+        ops.extend_from_slice(&finalize);
+        ops.extend_from_slice(&(op::RETIRE_STAMP | 0x4000_0000).to_le_bytes());
+        self.kwrite(FRAG_MICROSEQ, &ops);
+        self.kwrite64(RUN_FRAGMENT + MICROSEQUENCE, FRAG_MICROSEQ);
+        self.kwrite32(RUN_FRAGMENT + MICROSEQUENCE_SIZE, ops.len() as u32);
+    }
+}
+
+/// What may be overwritten by an input: everything the firmware reads,
+/// the tables included.
+const PATCHED: [(u64, u64); 3] = [
+    (TTBS, 0x2_0000),
+    (BACKING, PAGES * uat::PAGE),
+    (USER_BACKING, USER_PAGES * uat::PAGE),
+];
+
+/// Run one input: a list of patches of eight bytes each, a 32-bit offset
+/// into the bytes the firmware reads ([`PATCHED`], modulo its length) and
+/// a 32-bit value, written over a [`Scene`]; then the firmware reads the
+/// init data and takes the job's doorbells, the kick, a flush request and
+/// the event channel as the ASC would. It must neither panic nor hang.
+pub fn one(data: &[u8]) {
+    let scene = Scene::new();
+    let total: u64 = PATCHED.iter().map(|(_, len)| len).sum();
+    for patch in data.as_chunks::<8>().0 {
+        let mut offset = u64::from(u32::from_le_bytes(patch[..4].try_into().unwrap())) % total;
+        let value = &patch[4..];
+        for (base, len) in PATCHED {
+            if offset < len {
+                let at = base + offset.min(len - value.len() as u64);
+                scene.memory.write_slice(value, GuestAddress(at)).unwrap();
+                break;
+            }
+            offset -= len;
+        }
+    }
+    let vm = KernelVm::new(scene.memory.clone(), TTBS);
+    let Ok(init) = initdata::read(&vm, INIT) else {
+        return;
+    };
+    let mut users = UserVm::new(scene.memory.clone(), TTBS);
+    let mut renderer = NullRenderer::default();
+    let clock = || 7u64;
+    let mut engine = Engine {
+        vm: &vm,
+        users: &mut users,
+        handoff: HANDOFF,
+        renderer: &mut renderer,
+        clock: &clock,
+        notes: Vec::new(),
+        jobs: [0; 3],
+    };
+    let mut state = QueueState::default();
+    for which in 0..0x10 {
+        engine.pipe_doorbell(&init.pipes, &mut state, which);
+        engine.run(&mut state);
+        assert!(state.queues.len() <= queue::MAX_QUEUES);
+    }
+    engine.fwctl(&init.fwctl);
+    engine.run(&mut state);
+    let _ = engine.send_events(&init.event, &mut state);
+    assert!(engine.users.cached() <= uat::CACHED_PAGES);
+}
+
+/// A mutator with a seed, for the tests: xorshift.
+pub struct Mutator(u64);
+
+impl Mutator {
+    pub fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
+    pub fn step(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// An input of up to `patches` patches, aimed at the structures the
+    /// job path reads more often than at random bytes.
+    pub fn input(&mut self, patches: usize) -> Vec<u8> {
+        let hot = [
+            phys(VTX_RING_STATE) - BACKING + 0x2_0000,
+            phys(RUN_VERTEX) - BACKING + 0x2_0000,
+            phys(RUN_FRAGMENT) - BACKING + 0x2_0000,
+            phys(VTX_MICROSEQ) - BACKING + 0x2_0000,
+            phys(FRAG_MICROSEQ) - BACKING + 0x2_0000,
+            phys(ring_state(pipe_ring(pipe::FRAGMENT, PRIORITY))) - BACKING + 0x2_0000,
+            phys(INIT) - BACKING + 0x2_0000,
+        ];
+        let count = (self.step() as usize % patches) + 1;
+        let mut out = Vec::with_capacity(count * 8);
+        for _ in 0..count {
+            let pick = self.step();
+            let offset = if pick.is_multiple_of(4) {
+                pick >> 8
+            } else {
+                hot[(pick >> 2) as usize % hot.len()] + ((pick >> 16) % 0x600)
+            };
+            out.extend_from_slice(&(offset as u32).to_le_bytes());
+            let value = match self.step() % 4 {
+                0 => 0,
+                1 => u32::MAX,
+                2 => self.step() as u32 % 0x200,
+                _ => self.step() as u32,
+            };
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The scene untouched runs the whole job: both stamps, the `Flag`.
+    #[test]
+    fn the_scene_untouched_runs_the_render_job() {
+        one(&[]);
+    }
+
+    /// The merge bar's fuzzing: a fixed count of mutated inputs, with no
+    /// wall-clock limit.
+    #[test]
+    fn the_job_path_takes_mutated_scenes_without_a_panic() {
+        let mut mutator = Mutator::new(0x1711);
+        for _ in 0..300 {
+            one(&mutator.input(6));
+        }
+    }
+}
