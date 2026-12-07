@@ -250,7 +250,7 @@ sign_apple() {
   if ! command -v rcodesign >/dev/null 2>&1; then
     [[ "$STRICT" == "1" ]] && die "$key: rcodesign not found — VMLAB_REQUIRE_ALL_TARGETS=1 ships no macOS agent without the stable identifier (scripts/guest-toolchains.sh zig)"
     case "$key" in
-      macos-aarch64) log "$key: rcodesign not found — keeping the linker's ad-hoc signature, whose identifier is the file name" ;;
+      macos-aarch64) log "$key: rcodesign not found — keeping the linker's ad-hoc signature, whose identifier is the name cargo linked it under" ;;
       *) log "$key: rcodesign not found — leaving the binary unsigned (Intel macOS runs it)" ;;
     esac
     return 0

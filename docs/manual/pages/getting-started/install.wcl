@@ -352,7 +352,7 @@ SRC
     ad-hoc signed with `rcodesign` under the identifier `dev.vmlab.agent`.
     Without `rcodesign` the Intel binary is left unsigned, which an Intel Mac
     runs anyway, and the Apple-silicon binary keeps the ad-hoc signature zig's
-    linker gives it, whose identifier is the file name. The strict build
+    linker gives it, whose identifier is the name cargo linked it under. The strict build
     refuses both. `scripts/guest-toolchains.sh
     zig` installs the three pinned tools.
     `guest/build-agent-legacy.sh` builds the legacy agents: the Windows NT
