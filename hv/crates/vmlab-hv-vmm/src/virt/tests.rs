@@ -536,6 +536,13 @@ fn a_description_that_is_not_a_virt_machine_is_refused_by_name() {
         ..gpu.clone()
     };
     refused(&|d| d.display = Some(rom.clone()), "no ROM");
+    // `agx` is the GPU of the apple machine (card GZ2 of phase asahi).
+    let agx = vmlab_hv_proto::machine::Display {
+        gpu: Some(vmlab_hv_proto::machine::GpuMode::Agx),
+        render_node: Some("/dev/dri/renderD129".into()),
+        ..gpu.clone()
+    };
+    refused(&|d| d.display = Some(agx.clone()), "no GPU acceleration");
     refused(&|d| d.usb_keyboard = true, "usb_keyboard");
     // USB passthrough rides the one xHCI of the tablet, or has it alone,
     // and the sound card is virtio-snd (#1226).

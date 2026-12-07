@@ -806,6 +806,11 @@ impl SerialTransport {
 pub enum GpuMode {
     Virgl,
     Venus,
+    /// The GPU of the Apple M1 (AGX, phase asahi GS1, card GZ2): the `sgx`
+    /// block, its ASC with the firmware's conversation and the UAT regions,
+    /// beside the boot framebuffer `apple-boot-fb`. Only the apple machine
+    /// takes it, and every other machine refuses it.
+    Agx,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

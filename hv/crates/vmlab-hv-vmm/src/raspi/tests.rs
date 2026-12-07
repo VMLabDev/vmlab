@@ -329,6 +329,13 @@ fn what_a_pi_4b_does_not_have_is_refused() {
         display.pci.device = 2;
     }
     assert!(refused(&desc).contains("`bcm2835-fb` at pci 00:00.0"));
+    // `agx` is the GPU of the apple machine (card GZ2 of phase asahi).
+    if let Some(display) = &mut desc.display {
+        display.pci.device = 0;
+        display.gpu = Some(vmlab_hv_proto::machine::GpuMode::Agx);
+        display.render_node = Some("/dev/dri/renderD129".into());
+    }
+    assert!(refused(&desc).contains("no GPU acceleration"));
     // A 32-bit kernel.
     let mut desc = description(dir.path(), 1, 1024, &words);
     std::fs::write(dir.path().join("kernel8.img"), [0u8; 256]).unwrap();

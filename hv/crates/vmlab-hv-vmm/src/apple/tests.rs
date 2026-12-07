@@ -225,7 +225,7 @@ fn the_boot_stage_puts_the_adt_below_the_image_and_the_boot_arguments_above_it()
     let file = macho(&[0x1f, 0x20, 0x03, 0xd5]);
     let tree = tree(&desc);
     let ram = 8u64 << 30;
-    let stage = boot_stage(&file, &tree, ram, "debug").unwrap();
+    let stage = boot_stage(&file, &tree, ram, "debug", false).unwrap();
     // The image spans 0x10000 from its header page.
     assert_eq!(stage.entry, map::IMAGE + 0x4000);
     assert_eq!(stage.boot_args, map::IMAGE + 0x10000);
@@ -264,7 +264,7 @@ fn the_boot_stage_puts_the_adt_below_the_image_and_the_boot_arguments_above_it()
     assert!(data[..0x10].iter().all(|b| *b == 0xab));
     assert!(data[0x10..].iter().all(|b| *b == 0));
     // An image that leaves no room for the boot arguments is refused.
-    assert!(boot_stage(&file, &tree, 0x80_0000, "").is_err());
+    assert!(boot_stage(&file, &tree, 0x80_0000, "", false).is_err());
 }
 
 #[test]
@@ -2100,7 +2100,7 @@ fn the_scan_out_reads_the_video_record_and_the_input_is_in_type_c_port_0() {
     // The framebuffer is where the video record of the boot arguments says.
     let ram = desc.memory_mib << 20;
     let file = macho(&[0x1f, 0x20, 0x03, 0xd5]);
-    let stage = boot_stage(&file, &tree(&desc), ram, "").unwrap();
+    let stage = boot_stage(&file, &tree(&desc), ram, "", false).unwrap();
     let base = framebuffer_base(ram).unwrap();
     assert_eq!(stage.args.video.base, base);
     assert_eq!(base + FB_SIZE, map::RAM + ram);
@@ -2630,4 +2630,169 @@ mod p2_z22 {
         );
         assert_eq!(state.x(5), 0x1234, "the state is kept");
     }
+}
+
+/// Card GZ2: a description with the M1's GPU, `gpu = "agx"` on the boot
+/// framebuffer with a render node (opened by no card before GZ5).
+fn with_agx(dir: &Path) -> MachineDescription {
+    let mut desc = description(dir);
+    desc.display = Some(
+        serde_json::from_value(serde_json::json!({
+            "device": "apple-boot-fb", "gpu": "agx", "render_node": "/dev/dri/renderD129",
+            "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
+        }))
+        .unwrap(),
+    );
+    desc
+}
+
+/// Card GZ2: the apple machine takes `agx` with a render node and nothing
+/// else of GPU acceleration.
+#[test]
+fn the_apple_machine_takes_the_agx_gpu_with_a_render_node_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = with_agx(dir.path());
+    validate(&good).unwrap();
+    crate::builder::validate(&good).unwrap();
+    let refused = |change: &dyn Fn(&mut MachineDescription), words: &str| {
+        let mut desc = good.clone();
+        change(&mut desc);
+        let error = validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    };
+    refused(
+        &|d| d.display.as_mut().unwrap().render_node = None,
+        "with a render_node, the two together",
+    );
+    refused(
+        &|d| d.display.as_mut().unwrap().gpu = None,
+        "with a render_node, the two together",
+    );
+    refused(
+        &|d| d.display.as_mut().unwrap().gpu = Some(GpuMode::Venus),
+        "virgl and venus are virtio-gpu's",
+    );
+    refused(
+        &|d| d.display.as_mut().unwrap().vram_bytes = 8 << 30,
+        "no vram_bytes",
+    );
+}
+
+/// Card GZ2 (GS1-GPU.md, GF2): with the GPU the ADT has `/arm-io/sgx` as
+/// m1n1 reads it, the power state `GFX` in the power manager's table, and
+/// the three regions below the framebuffer and outside `mem_size`. Without
+/// it the ADT and the boot arguments are as before.
+#[test]
+fn the_adt_of_card_gz2_names_the_sgx_with_its_perf_states_and_regions() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = with_agx(dir.path());
+    let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
+    let sgx = back.at("/arm-io/sgx").unwrap();
+    let word = |name: &str| u32::from_le_bytes(sgx.property(name).unwrap()[..4].try_into().unwrap());
+    let quad = |name: &str| u64::from_le_bytes(sgx.property(name).unwrap()[..8].try_into().unwrap());
+    assert_eq!(resolve(&back, "/arm-io/sgx"), (map::SGX, agx::SGX_SIZE));
+    assert_eq!(word("clock-gates"), PMGR_GFX);
+    // m1n1's calc_power_t8103: seven states in one table.
+    assert_eq!(word("perf-state-count"), 7);
+    assert_eq!(word("perf-state-table-count"), 1);
+    let states = sgx.property("perf-states").unwrap();
+    assert_eq!(states.len(), 7 * 8);
+    assert_eq!(sgx.property("perf-states-sram").unwrap(), states);
+    let ram = desc.memory_mib << 20;
+    let regions = gpu_regions(ram).unwrap();
+    let fb = framebuffer_base(ram).unwrap();
+    assert_eq!(quad("gfx-handoff-base"), regions.handoff);
+    assert_eq!(quad("gfx-shared-region-base"), regions.pagetables);
+    assert_eq!(quad("gpu-region-base"), regions.ttbs);
+    for name in ["gfx-handoff-size", "gfx-shared-region-size", "gpu-region-size"] {
+        assert_eq!(quad(name), PAGE);
+    }
+    assert_eq!(regions.ttbs + PAGE, fb);
+    // Each page-aligned and big enough for what the driver puts there.
+    assert_eq!(regions.handoff % PAGE, 0);
+    assert!(agx::uat::handoff::SIZE <= PAGE);
+    // The power manager's table names GFX at 0x3f8 with number 12.
+    let devices = back.at("/arm-io/pmgr").unwrap().property("devices").unwrap();
+    let gfx = &devices[devices.len() - 48..];
+    assert_eq!(&gfx[32..35], b"GFX");
+    assert_eq!(u16::from_le_bytes([gfx[26], gfx[27]]), 12);
+    assert_eq!(u32::from(gfx[10]) << 3, 0x3f8);
+    // The boot arguments leave the regions out of m1n1's memory.
+    let file = macho(&[0x1f, 0x20, 0x03, 0xd5]);
+    let stage = boot_stage(&file, &tree(&desc), ram, "", true).unwrap();
+    assert_eq!(stage.args.mem_size, regions.handoff - map::RAM);
+    assert_eq!(stage.args.video.base, fb);
+    // Without the GPU: no sgx, no GFX, and mem_size up to the framebuffer.
+    let plain = description(dir.path());
+    let back = adt::decode(&adt::encode(&tree(&plain)).unwrap()).unwrap();
+    assert!(back.at("/arm-io/sgx").is_none());
+    let devices = back.at("/arm-io/pmgr").unwrap().property("devices").unwrap();
+    assert_eq!(devices.len(), PMGR_DEVICES.len() * 48);
+    let stage = boot_stage(&file, &tree(&plain), ram, "", false).unwrap();
+    assert_eq!(stage.args.mem_size, fb - map::RAM);
+}
+
+/// Card GZ2: on the assembled machine the `sgx` answers the driver's ID
+/// registers, and the GPU's ASC starts on `RUN` with its magic number in
+/// the handoff and its `HELLO` on the mailbox's AIC lines 575 to 578.
+/// Without the GPU neither address decodes.
+#[test]
+fn the_gpu_answers_at_sgx_and_its_asc_writes_the_handoff_on_run() {
+    use vmlab_hv_devices::apple::rtkit::*;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = with_agx(dir.path());
+    let assembled = assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    assert_eq!(read32(map::SGX + agx::regs::ID_VERSION), agx::ID_VERSION);
+    assert_eq!(read32(map::SGX + agx::regs::CORE_MASK_0), 0xff);
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    let levels = || {
+        (0..4)
+            .map(|n| hw(map::GPU_MBOX_IRQ + n))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(levels(), [1, 0, 1, 0]);
+    let regions = gpu_regions(desc.memory_mib << 20).unwrap();
+    let magic = || {
+        let mut bytes = [0u8; 8];
+        assembled
+            .ram
+            .mem
+            .read_slice(&mut bytes, vm_memory::GuestAddress(regions.handoff + 8))
+            .unwrap();
+        u64::from_le_bytes(bytes)
+    };
+    assert_eq!(magic(), 0);
+    bus.write(
+        map::GPU_ASC + asc::CPU_CTRL,
+        &asc::CPU_CTRL_START.to_le_bytes(),
+    );
+    assert_eq!(magic(), agx::uat::MAGIC);
+    assert_eq!(levels(), [1, 0, 0, 1], "recv-not-empty: the HELLO");
+    let mbox = map::GPU_ASC + asc::MAILBOX;
+    assert_eq!(
+        (
+            bus_read64(bus, mbox + mailbox::I2A_RECV0),
+            bus_read64(bus, mbox + mailbox::I2A_RECV1) as u8
+        ),
+        (with_kind(MGMT_HELLO, 11 | (12 << 16)), EP_MGMT)
+    );
+    // A reset stops the ASC's CPU again.
+    assembled.reset().unwrap();
+    assert_eq!(
+        read32(map::GPU_ASC + asc::CPU_STATUS) & asc::CPU_STATUS_STOPPED,
+        asc::CPU_STATUS_STOPPED
+    );
+    // Without the GPU nothing is there.
+    let plain = assemble(&description(dir.path())).unwrap();
+    let bus = plain.shared.mmio_bus();
+    let mut word = [0u8; 4];
+    bus.read(map::SGX + agx::regs::ID_VERSION, &mut word);
+    assert_eq!(u32::from_le_bytes(word), 0);
 }
