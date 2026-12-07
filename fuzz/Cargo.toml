@@ -21,6 +21,9 @@ thiserror = "2"
 # paths from `vmlab-hv-devices`, whose other modules link virglrenderer; it
 # needs guest memory and serde's derives only.
 serde = { version = "1", features = ["derive"] }
+# Its shader readers (`apple_agx_shaders`, and `apple_agx`, which compiles the
+# same `fuzzing.rs`) translate through the translator crate.
+vmlab-hv-agx = { path = "../hv/crates/vmlab-hv-agx" }
 vm-memory = { version = "0.18", features = ["backend-mmap"] }
 vmlab-disk = { path = "../hv/crates/vmlab-disk" }
 vmlab-hv-proto = { path = "../hv/crates/vmlab-hv-proto" }
@@ -92,6 +95,13 @@ bench = false
 [[bin]]
 name = "apple_agx"
 path = "fuzz_targets/apple_agx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_agx_shaders"
+path = "fuzz_targets/apple_agx_shaders.rs"
 test = false
 doc = false
 bench = false

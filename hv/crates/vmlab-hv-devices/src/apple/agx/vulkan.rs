@@ -88,6 +88,10 @@ pub enum Program {
     Test { word: u64 },
 }
 
+/// The most translated programs whose pipelines the renderer keeps (GR8,
+/// GD7): past it the cache is dropped and starts again.
+pub const MAX_GUEST_PIPELINES: usize = 64;
+
 /// The largest table the model derives: the pages of a context it maps
 /// (GR8), 16 GiB of 16K pages.
 pub const MAX_TABLE_PAGES: usize = 1 << 20;
@@ -216,6 +220,12 @@ impl VulkanRenderer {
     pub fn with_program(mut self, program: Program) -> Self {
         self.program = program;
         self
+    }
+
+    /// How many translated programs have their pipelines cached, once the
+    /// device is open.
+    pub fn cached_programs(&self) -> Option<usize> {
+        self.gpu.as_ref().map(|gpu| gpu.guest.len())
     }
 
     /// Open the device now; the error says why it does not.
@@ -1744,6 +1754,16 @@ impl Gpu {
         };
         match made {
             Ok(()) => {
+                // GR8: a guest can make every job's program differ, so the
+                // cache has a limit. At it the cache is dropped (GD7): no
+                // command is pending, as each job waits for its fence.
+                if self.guest.len() >= MAX_GUEST_PIPELINES {
+                    for old in std::mem::take(&mut self.guest).into_values() {
+                        // SAFETY: handles of this device that no pending
+                        // command uses.
+                        unsafe { self.destroy_guest(&old) };
+                    }
+                }
                 self.guest.insert(key, guest);
                 Ok(guest)
             }

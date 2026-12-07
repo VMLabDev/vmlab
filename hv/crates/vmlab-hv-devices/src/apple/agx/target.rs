@@ -171,9 +171,13 @@ pub const MAX_TILE_BYTES: u32 = 64;
 
 /// Where each render target is in a sample of the tilebuffer, in bytes:
 /// the tile offset that `st_tile` and `imgwblk` name, and the render
-/// target's index. Mesa's GL driver (`agx_build_tilebuffer_layout`) puts
-/// the targets in descending order of their pixel size, a stable order,
-/// each at the end of the ones before it, so none needs padding. A layout
+/// target's index. Mesa's GL driver (`agx_build_tilebuffer_layout` in
+/// `lib/agx_tilebuffer.c` at `mesa-26.3.1`, read for this card) sorts the
+/// targets by descending alignment, the block size of the renderable
+/// format, with an insertion sort, so the order is stable, and places each
+/// at the end of the ones before it, so none needs padding. For the formats
+/// of GZ5 the alignment is the pixel size. Only layouts of one target at
+/// offset 0 are checked against Mesa's compiler (the corpus of GD5). A layout
 /// past [`MAX_TILE_BYTES`] would spill a target to memory, which GZ6 does
 /// not model: it is refused by name (GD8).
 pub fn tile_offsets(targets: &[Target]) -> Result<Vec<(u32, u32)>, String> {

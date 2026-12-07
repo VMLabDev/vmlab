@@ -58,7 +58,20 @@ takes the job's doorbells, a flush request and the event channel. The
 target compiles `agx/uat.rs`, `initdata.rs`, `queue.rs` and `fuzzing.rs` by
 their paths, with guest memory of `vm-memory`. The tests of `fuzzing.rs`
 run the body for a fixed number of iterations over a seeded mutator, in the
-merge bar.
+merge bar. It also compiles `background.rs` and `target.rs`, which the body
+of `apple_agx_shaders` in the same `fuzzing.rs` needs.
+
+`apple_agx_shaders` is the guest's shader programs of a fragment job for the
+same model (card GZ6): the first byte of an input picks the render targets,
+and each further six bytes are an offset and a value written over a page
+that holds the USC word lists, the code and the uniforms of a background
+program that clears and an end-of-tile program that stores (Mesa's own);
+then the model reads both programs and translates them with `vmlab-hv-agx`,
+as the renderer does before it opens a device. The whole input is also
+given to the USC list reader, the decoder of straight code and the
+translation as it is. It needs no corpus. The tests of `fuzzing.rs` run the
+body for a fixed number of iterations over a seeded mutator, in the merge
+bar.
 
 `apple_apfs` is an APFS container (card #1714), which comes from the user's
 restore image and later from the disk the template build composes: the

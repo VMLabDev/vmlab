@@ -20,7 +20,7 @@ use vm_memory::{Bytes, FileOffset, GuestAddress};
 use super::background;
 use super::fuzzing::{self, Scene};
 use super::initdata;
-use super::queue::{Engine, QueueState, layout, pipe};
+use super::queue::{Engine, Job, QueueState, Renderer, layout, pipe};
 use super::target::{self, Format, Layout, Target, TextureWord, values};
 use super::uat::{self, KernelVm, UserVm};
 use super::vulkan::{self, ImportMode, Imported, Node, Program, VulkanRenderer};
@@ -1232,4 +1232,52 @@ fn check_targets_near(scene: &Scene, which: usize, pixel: impl Fn(bool) -> [u8; 
             );
         }
     }
+}
+
+/// GR8: a guest can make each job's background program differ, so the
+/// cache of translated pipelines has a limit. Jobs whose clears load a
+/// different immediate (`ldimm r0, n` in place of `mov r0, u2`) each add a
+/// program; past [`vulkan::MAX_GUEST_PIPELINES`] the cache is dropped and
+/// starts again, and every job still clears.
+#[test]
+fn the_cache_of_translated_programs_has_a_limit() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let job = Job {
+        pipe: pipe::FRAGMENT,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream: 0,
+        attachments: Vec::new(),
+        fragment: Some(super::queue::Fragment {
+            width: WIDTH,
+            height: HEIGHT,
+            usc_base: fuzzing::UVA,
+            eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
+            bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
+        }),
+    };
+    let mut most = 0;
+    for n in 0..vulkan::MAX_GUEST_PIPELINES as u32 + 6 {
+        let mut ldimm = vec![0x62, 0x01];
+        ldimm.extend_from_slice(&(0x3f80_0000u32 ^ n).to_le_bytes());
+        scene
+            .memory
+            .write_slice(&ldimm, GuestAddress(more_phys(BG_CODE)))
+            .unwrap();
+        renderer
+            .run(&job, &mut users)
+            .unwrap_or_else(|e| panic!("job {n}: {e}"));
+        let cached = renderer.cached_programs().unwrap();
+        assert!(cached <= vulkan::MAX_GUEST_PIPELINES, "job {n}: {cached}");
+        most = most.max(cached);
+    }
+    assert_eq!(most, vulkan::MAX_GUEST_PIPELINES);
+    // The last job's red channel is the float of its immediate, near 1.0.
+    let pixel = read(&scene, LINEAR, 4);
+    assert!(pixel[0] >= 0xfe, "{pixel:?}");
 }
