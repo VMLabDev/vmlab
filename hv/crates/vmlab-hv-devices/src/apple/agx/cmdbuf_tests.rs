@@ -410,7 +410,9 @@ fn a_viewport_reads_back() {
 #[test]
 fn a_half_reads_back() {
     let bytes = word(0x3c00);
-    let s = by_name("VDM State Tessellation Scale").unpack(&bytes).unwrap();
+    let s = by_name("VDM State Tessellation Scale")
+        .unpack(&bytes)
+        .unwrap();
     assert_eq!(s.float("Scale"), 1.0);
     assert_eq!(cmdbuf::half(0xc000), -2.0);
     assert_eq!(cmdbuf::half(0x0001), 2f32.powi(-24));
