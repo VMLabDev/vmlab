@@ -601,6 +601,7 @@ fn check_targets_of(scene: &Scene, which: &[usize], pixel: impl Fn(u32, u32, boo
         index: 1,
         format: Format::Bgra8Unorm,
         layout: Layout::GpuTiled,
+        address: TILED,
         ..linear
     };
     let all = [(linear, false), (tiled, true)];
