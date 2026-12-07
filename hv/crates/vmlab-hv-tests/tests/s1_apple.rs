@@ -4383,8 +4383,9 @@ fn a_gpu_fault_is_reported_the_next_context_completes_and_ps_gfx_goes_off_and_on
         assert!(frame.contains(line), "the frame lacks {line:?}\n{frame}");
     }
     // Unbind, and bind again: ps_gfx goes off under the driver and on.
+    let hv_log = machine.hv_log.clone();
     let count = |what: &str| {
-        std::fs::read_to_string(&machine.hv_log)
+        std::fs::read_to_string(&hv_log)
             .unwrap_or_default()
             .matches(what)
             .count()
