@@ -262,7 +262,7 @@ fn the_first_cpu_starts_at_the_entry_with_the_entry_state() {
     assert_eq!(state.pc() % PAGE, 0);
 }
 
-/// The user's tree (card MC4): checked against the machine, filled, and
+/// The user's tree (card MC4): filled, checked against the machine, and
 /// laid out with the layout's memory map, its node names kept for HM2.
 #[test]
 fn a_user_tree_is_checked_filled_and_laid_out() {
@@ -324,6 +324,41 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
         error.contains("/arm-io/wdt interrupt 0 is not 338"),
         "{error}"
     );
+
+    // A chip of zeros, as a restore image's file has it (MC2, D1): the
+    // fills write the machine's chip, and the filled tree boots.
+    let mut blank = tree::made_up_tree();
+    blank
+        .root
+        .at_mut("/chosen")
+        .unwrap()
+        .set("chip-id", vec![0; 4]);
+    write(&blank);
+    let (images, _) =
+        super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
+    let (_, bytes) = images
+        .loads
+        .iter()
+        .find(|(at, _)| *at == REGION)
+        .expect("the tree at the start of the layout");
+    let out = adt::decode_foreign(bytes).unwrap().root;
+    assert_eq!(
+        out.at("/chosen").unwrap().property("chip-id"),
+        Some(&super::super::CHIP_ID.to_le_bytes()[..])
+    );
+    // Another chip is kept and refused after the fills.
+    let mut other = tree::made_up_tree();
+    other
+        .root
+        .at_mut("/chosen")
+        .unwrap()
+        .set("chip-id", 0x8112u32.to_le_bytes().to_vec());
+    write(&other);
+    let error = super::super::kernel_collection_images(&desc, set, "-v", 0, zeros)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("/chosen chip-id is not 0x8103"), "{error}");
 
     // A file that is no tree is refused as the device tree.
     std::fs::write(&path, b"not a tree").unwrap();

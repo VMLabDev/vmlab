@@ -324,7 +324,7 @@ DP1 may start it for its breakpoints (MQ11).
   | V3a | `/chosen/memory-map`: the regions of the kernel image, the tree, the boot arguments, the trust cache, the SEP firmware | M6, M7, M8 | The layout of L2d. |
   | V3b | `/chosen`: the base and size of RAM, the random seed | M6 | The machine, and the host's random source. |
   | V3c | `/chosen`: the two firmware version strings | M6, `asahi:I1` | `iBoot-8422.141.2`, the string of `asahi:U5`. It names 13.5, the version of MD1. |
-  | V3d | `/chosen`: the chip, the board and the unique chip number | `asahi:V4`, T1 | The chip and the board from the tree. The unique number from the machine's identity in the lab (`asahi:V5`). |
+  | V3d | `/chosen`: the chip, the board and the unique chip number | `asahi:V4`, T1 | The chip and the board from the tree. A chip of zeros is unfilled (the file of a restore image holds zeros there, MC2 D1), and the model's chip is written there. The unique number from the machine's identity in the lab (`asahi:V5`). |
   | V3e | `/chosen`: the security state of the machine | M6, T1 | The values of a production machine at full security (*from memory*, MU5). A value is never chosen to turn a check of the guest off (ST5, MQ5). |
   | V3f | `/chosen`: the boot volume, the boot manifest hash, the boot nonce | T1 (*from memory*) | The volume from the disk that the template built (B6). The hash and the nonce are B3 and ST3. |
   | V3g | `/chosen`: the content of the NVRAM | T1 "NVRAM" (*from memory*) | A variable store of the machine, empty at first, kept with the machine's state. |
@@ -340,7 +340,11 @@ DP1 may start it for its breakpoints (MQ11).
   `reg` and the interrupts of every node whose device the model has with the
   model's map, which comes from `asahi:W4`. A difference refuses the boot
   and names the node. The model's addresses never come from the user's
-  file.
+  file. The check runs on the tree after the fills of V3, so a property
+  that iBoot fills is checked as filled (MC2 D1). The map checks only the
+  `reg` entries that the real tree's node has: the SMC's SRAM window is a
+  region of the model's map and not a `reg` entry of the real `smc` node,
+  so V4 checks the SMC's first entry only (MC2 D2).
 - **V5. Nodes of devices the model lacks.** A real tree names a few hundred
   nodes, and the model has the devices of M11. For each other node there are
   three ways: a register file (tier `asahi:T2`), no device (`asahi:T3`: reads 0 and
