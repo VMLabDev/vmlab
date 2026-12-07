@@ -2688,8 +2688,10 @@ fn the_adt_of_card_gz2_names_the_sgx_with_its_perf_states_and_regions() {
     let desc = with_agx(dir.path());
     let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
     let sgx = back.at("/arm-io/sgx").unwrap();
-    let word = |name: &str| u32::from_le_bytes(sgx.property(name).unwrap()[..4].try_into().unwrap());
-    let quad = |name: &str| u64::from_le_bytes(sgx.property(name).unwrap()[..8].try_into().unwrap());
+    let word =
+        |name: &str| u32::from_le_bytes(sgx.property(name).unwrap()[..4].try_into().unwrap());
+    let quad =
+        |name: &str| u64::from_le_bytes(sgx.property(name).unwrap()[..8].try_into().unwrap());
     assert_eq!(resolve(&back, "/arm-io/sgx"), (map::SGX, agx::SGX_SIZE));
     assert_eq!(word("clock-gates"), PMGR_GFX);
     // m1n1's calc_power_t8103: seven states in one table.
@@ -2704,15 +2706,23 @@ fn the_adt_of_card_gz2_names_the_sgx_with_its_perf_states_and_regions() {
     assert_eq!(quad("gfx-handoff-base"), regions.handoff);
     assert_eq!(quad("gfx-shared-region-base"), regions.pagetables);
     assert_eq!(quad("gpu-region-base"), regions.ttbs);
-    for name in ["gfx-handoff-size", "gfx-shared-region-size", "gpu-region-size"] {
+    for name in [
+        "gfx-handoff-size",
+        "gfx-shared-region-size",
+        "gpu-region-size",
+    ] {
         assert_eq!(quad(name), PAGE);
     }
     assert_eq!(regions.ttbs + PAGE, fb);
     // Each page-aligned and big enough for what the driver puts there.
     assert_eq!(regions.handoff % PAGE, 0);
-    assert!(agx::uat::handoff::SIZE <= PAGE);
+    const { assert!(agx::uat::handoff::SIZE <= PAGE) };
     // The power manager's table names GFX at 0x3f8 with number 12.
-    let devices = back.at("/arm-io/pmgr").unwrap().property("devices").unwrap();
+    let devices = back
+        .at("/arm-io/pmgr")
+        .unwrap()
+        .property("devices")
+        .unwrap();
     let gfx = &devices[devices.len() - 48..];
     assert_eq!(&gfx[32..35], b"GFX");
     assert_eq!(u16::from_le_bytes([gfx[26], gfx[27]]), 12);
@@ -2726,7 +2736,11 @@ fn the_adt_of_card_gz2_names_the_sgx_with_its_perf_states_and_regions() {
     let plain = description(dir.path());
     let back = adt::decode(&adt::encode(&tree(&plain)).unwrap()).unwrap();
     assert!(back.at("/arm-io/sgx").is_none());
-    let devices = back.at("/arm-io/pmgr").unwrap().property("devices").unwrap();
+    let devices = back
+        .at("/arm-io/pmgr")
+        .unwrap()
+        .property("devices")
+        .unwrap();
     assert_eq!(devices.len(), PMGR_DEVICES.len() * 48);
     let stage = boot_stage(&file, &tree(&plain), ram, "", false).unwrap();
     assert_eq!(stage.args.mem_size, fb - map::RAM);

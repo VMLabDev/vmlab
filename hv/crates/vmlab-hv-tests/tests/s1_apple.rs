@@ -3743,7 +3743,10 @@ fn the_asahi_gpu_driver_binds_to_the_agx_and_creates_render_d128() {
         tree.contains("00 00 00 0d 00 00 00 05 00 00 00 00"),
         "{tree}"
     );
-    assert!(tree.contains("206400000.gpu"), "the driver is not bound\n{tree}");
+    assert!(
+        tree.contains("206400000.gpu"),
+        "the driver is not bound\n{tree}"
+    );
     assert!(tree.contains("renderD128"), "no render node\n{tree}");
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
     for line in [

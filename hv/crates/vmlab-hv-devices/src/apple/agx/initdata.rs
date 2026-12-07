@@ -168,7 +168,8 @@ fn ring(vm: &KernelVm, what: &'static str, at: u64, count: u32) -> Result<Ring, 
     // message are enough to know the driver put them there.
     vm.translate(state)
         .map_err(|f| Refusal::Fault(what, state, f))?;
-    vm.translate(ring).map_err(|f| Refusal::Fault(what, ring, f))?;
+    vm.translate(ring)
+        .map_err(|f| Refusal::Fault(what, ring, f))?;
     Ok(Ring { state, ring, count })
 }
 
@@ -195,7 +196,10 @@ pub fn read(vm: &KernelVm, address: u64) -> Result<InitData, Refusal> {
     if (page_size, bits) != (super::uat::PAGE as u16, [14, 3]) {
         return Err(Refusal::Value(
             "the UAT of the init data",
-            format!("pages of {page_size:#x} with {} bits in {} levels", bits[0], bits[1]),
+            format!(
+                "pages of {page_size:#x} with {} bits in {} levels",
+                bits[0], bits[1]
+            ),
         ));
     }
     let pointer = |what: &'static str, at: u64| -> Result<u64, Refusal> {
@@ -231,7 +235,12 @@ pub fn read(vm: &KernelVm, address: u64) -> Result<InitData, Refusal> {
         event: ring(vm, "the event channel", rp + runtime::EVENT, event::COUNT)?,
         fw_log: ring(vm, "the firmware log", rp + runtime::FW_LOG, FW_LOG_COUNT)?,
         ktrace: ring(vm, "the trace channel", rp + runtime::KTRACE, KTRACE_COUNT)?,
-        stats: ring(vm, "the statistics channel", rp + runtime::STATS, STATS_COUNT)?,
+        stats: ring(
+            vm,
+            "the statistics channel",
+            rp + runtime::STATS,
+            STATS_COUNT,
+        )?,
         fwctl: ring(
             vm,
             "the firmware control channel",

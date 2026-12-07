@@ -307,7 +307,9 @@ impl Firmware {
             DOORBELL_DEVCTRL => self.device_control(),
             DOORBELL_KICKFW => {}
             0..=0xb => self.once("the pipe channels are not modelled yet (GZ3)".into()),
-            _ => self.once(format!("a doorbell {which:#x}, which the driver does not ring")),
+            _ => self.once(format!(
+                "a doorbell {which:#x}, which the driver does not ring"
+            )),
         }
     }
 
@@ -346,12 +348,10 @@ impl Firmware {
                 Ok(kind @ device_control::DESTROY_CONTEXT) => self.once(format!(
                     "device control {kind:#x} (DestroyContext) is taken with no effect yet (GZ3)"
                 )),
-                Ok(
-                    kind @ (device_control::GROW_TVB_ACK
-                    | device_control::RECOVER_CHANNEL),
-                ) => self.once(format!(
-                    "device control {kind:#x} is taken with no effect yet (GZ4)"
-                )),
+                Ok(kind @ (device_control::GROW_TVB_ACK | device_control::RECOVER_CHANNEL)) => self
+                    .once(format!(
+                        "device control {kind:#x} is taken with no effect yet (GZ4)"
+                    )),
                 Ok(kind) => self.once(format!(
                     "device control {kind:#x}, which the driver does not send"
                 )),

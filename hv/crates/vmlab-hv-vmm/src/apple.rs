@@ -1720,8 +1720,14 @@ fn images(desc: &MachineDescription) -> Result<Images, VmmError> {
     }
     let file =
         std::fs::read(kernel).map_err(|e| invalid(format!("kernel {}: {e}", kernel.display())))?;
-    let stage = boot_stage(&file, &tree(desc), desc.memory_mib << 20, cmdline, has_agx(desc))
-        .map_err(|e| invalid(format!("kernel {}: {e}", kernel.display())))?;
+    let stage = boot_stage(
+        &file,
+        &tree(desc),
+        desc.memory_mib << 20,
+        cmdline,
+        has_agx(desc),
+    )
+    .map_err(|e| invalid(format!("kernel {}: {e}", kernel.display())))?;
     log::info!(
         "apple: the boot stage loads {} at {:#x}, the ADT at {:#x}, the boot arguments at {:#x}",
         kernel.display(),
@@ -2368,16 +2374,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // ASC with the firmware behind it, which reads the driver's structures
     // through the UAT in its regions below the framebuffer.
     if has_agx(desc) {
-        let regions =
-            gpu_regions(ram_size).ok_or_else(|| invalid("RAM has no room for the GPU's regions"))?;
+        let regions = gpu_regions(ram_size)
+            .ok_or_else(|| invalid("RAM has no room for the GPU's regions"))?;
         place(map::SGX, agx::SGX_SIZE, Arc::new(Mutex::new(Sgx::new())))?;
         let id = format!("apple/agx@{:x}", map::GPU_ASC);
         let firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions);
-        let mut gpu = Asc::agx(
-            id,
-            firmware,
-            Firmware::dma(ram.device_mem.clone(), regions),
-        );
+        let mut gpu = Asc::agx(id, firmware, Firmware::dma(ram.device_mem.clone(), regions));
         gpu.mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::GPU_MBOX_IRQ + n)
         }));

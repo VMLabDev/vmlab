@@ -219,7 +219,11 @@ fn boot_rtkit(asc: &mut Asc) -> (Vec<u8>, u64) {
                         }
                     }
                     if msg & EPMAP_LAST != 0 {
-                        send(asc, EP_MGMT, with_kind(MGMT_EPMAP, (group << 32) | EPMAP_LAST));
+                        send(
+                            asc,
+                            EP_MGMT,
+                            with_kind(MGMT_EPMAP, (group << 32) | EPMAP_LAST),
+                        );
                         // apple_rtkit_management_rx_epmap: the system
                         // endpoints.
                         for ep in [EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT] {
@@ -230,7 +234,11 @@ fn boot_rtkit(asc: &mut Asc) -> (Vec<u8>, u64) {
                             );
                         }
                     } else {
-                        send(asc, EP_MGMT, with_kind(MGMT_EPMAP, (group << 32) | EPMAP_MORE));
+                        send(
+                            asc,
+                            EP_MGMT,
+                            with_kind(MGMT_EPMAP, (group << 32) | EPMAP_MORE),
+                        );
                     }
                 }
                 (EP_CRASHLOG, CRASHLOG_CRASH) => send(
@@ -292,7 +300,13 @@ fn probe(asc: &mut Asc, memory: &GuestMemory) -> u64 {
     let (endpoints, syslog) = boot_rtkit(asc);
     assert_eq!(
         endpoints,
-        vec![EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT, EP_FIRMWARE, EP_DOORBELL]
+        vec![
+            EP_CRASHLOG,
+            EP_SYSLOG,
+            EP_IOREPORT,
+            EP_FIRMWARE,
+            EP_DOORBELL
+        ]
     );
     for ep in [EP_FIRMWARE, EP_DOORBELL] {
         send(
@@ -374,9 +388,15 @@ fn the_uat_walk_finds_kernel_pages_and_says_why_others_are_not() {
     assert_eq!(vm.translate(KVA), Err(Fault::NoTable));
     map_kernel(&memory);
     assert_eq!(vm.translate(KVA + 0x4123), Ok(BACKING + 0x4123));
-    assert_eq!(vm.translate(KVA + PAGES * uat::PAGE), Err(Fault::NotMapped(0)));
+    assert_eq!(
+        vm.translate(KVA + PAGES * uat::PAGE),
+        Err(Fault::NotMapped(0))
+    );
     assert_eq!(vm.translate(KVA + (1 << 25)), Err(Fault::NotMapped(1)));
-    assert_eq!(vm.translate(0xffff_ff80_0000_0000), Err(Fault::NotMapped(2)));
+    assert_eq!(
+        vm.translate(0xffff_ff80_0000_0000),
+        Err(Fault::NotMapped(2))
+    );
     assert_eq!(vm.translate(0x10_0000), Err(Fault::NotKernel));
     // An entry that names a page outside RAM is a fault when it is read,
     // never a host access.
@@ -439,7 +459,8 @@ fn the_handoff_lock_excludes_the_ap_and_the_firmware_from_each_other() {
             let at = |offset| GuestAddress(REGIONS.handoff + offset);
             let load8 = |offset| memory.load::<u8>(at(offset), Ordering::SeqCst).unwrap();
             let load32 = |offset| memory.load::<u32>(at(offset), Ordering::SeqCst).unwrap();
-            let store8 = |offset, value: u8| memory.store(value, at(offset), Ordering::SeqCst).unwrap();
+            let store8 =
+                |offset, value: u8| memory.store(value, at(offset), Ordering::SeqCst).unwrap();
             for _ in 0..ROUNDS {
                 // Handoff::lock.
                 store8(handoff::LOCK_AP, 1);
@@ -553,7 +574,10 @@ fn rtkit_shutdown_and_restart_and_a_stop_of_the_cpu_bring_the_firmware_back() {
     );
     assert_eq!(
         poll(&mut asc),
-        vec![(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_QUIESCED)))]
+        vec![(
+            EP_MGMT,
+            with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_QUIESCED))
+        )]
     );
     send(
         &mut asc,
@@ -562,7 +586,10 @@ fn rtkit_shutdown_and_restart_and_a_stop_of_the_cpu_bring_the_firmware_back() {
     );
     assert_eq!(
         poll(&mut asc),
-        vec![(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_SLEEP)))]
+        vec![(
+            EP_MGMT,
+            with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_SLEEP))
+        )]
     );
     // apple_rtkit_wake: the coprocessor starts again with HELLO.
     send(
@@ -599,7 +626,10 @@ fn rtkit_shutdown_and_restart_and_a_stop_of_the_cpu_bring_the_firmware_back() {
     // A stop of the CPU: the firmware forgets, and its next RUN says it is
     // there again.
     asc.write(asc::CPU_CTRL, &0u32.to_le_bytes());
-    assert_eq!(asc.agx_function().unwrap().state(), &FirmwareState::default());
+    assert_eq!(
+        asc.agx_function().unwrap().state(),
+        &FirmwareState::default()
+    );
     memory
         .write_obj(0u64, GuestAddress(REGIONS.handoff + handoff::MAGIC_FW))
         .unwrap();
@@ -705,7 +735,10 @@ fn a_snapshot_keeps_the_init_data_and_a_reset_stops_the_firmware() {
     assert!(test.restore_state(&state).is_err());
     asc.reset().unwrap();
     assert!(!asc.running());
-    assert_eq!(asc.agx_function().unwrap().state(), &FirmwareState::default());
+    assert_eq!(
+        asc.agx_function().unwrap().state(),
+        &FirmwareState::default()
+    );
 }
 
 /// The table of offsets against the sizes the driver asserts and the
@@ -724,6 +757,9 @@ fn the_offsets_of_g13_at_13_5_match_the_sizes_the_driver_asserts() {
     assert_eq!(initdata::init::HOST_MAPPED_FW_ALLOCATIONS, 0xa8);
     assert_eq!(initdata::fw_status::HALTED, 0x20);
     assert_eq!(state::SIZE, 0x30);
-    assert_eq!(handoff::FLUSH + handoff::FLUSH_SLOTS * handoff::FLUSH_SIZE, 0x638);
+    assert_eq!(
+        handoff::FLUSH + handoff::FLUSH_SLOTS * handoff::FLUSH_SIZE,
+        0x638
+    );
     assert_eq!(handoff::SIZE, 0x648);
 }
