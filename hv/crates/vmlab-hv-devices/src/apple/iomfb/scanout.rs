@@ -168,7 +168,7 @@ pub fn apply_matrix(matrix: &Matrix, pixels: &mut [u8]) {
         return;
     }
     let m = matrix.map(coefficient);
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         let input = [
             i64::from(pixel[2]),
             i64::from(pixel[1]),
