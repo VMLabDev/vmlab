@@ -111,14 +111,21 @@ pub mod num {
 pub enum Type {
     Void,
     Bool,
-    Int { width: u32, signed: bool },
+    Int {
+        width: u32,
+        signed: bool,
+    },
     Float,
     Vector(Box<Type>, u32),
     Array(Box<Type>, u32),
     /// A struct with one member of the given type at offset 0, decorated as
     /// a uniform block.
     Block(Box<Type>),
-    Image { sampled_type: Box<Type>, ms: bool, storage: bool },
+    Image {
+        sampled_type: Box<Type>,
+        ms: bool,
+        storage: bool,
+    },
     Pointer(u32, Box<Type>),
     Function(Box<Type>),
 }
@@ -147,7 +154,7 @@ fn inst(out: &mut Vec<u32>, opcode: u16, operands: &[u32]) {
 fn string_words(s: &str) -> Vec<u32> {
     let mut bytes = s.as_bytes().to_vec();
     bytes.push(0);
-    while bytes.len() % 4 != 0 {
+    while !bytes.len().is_multiple_of(4) {
         bytes.push(0);
     }
     bytes

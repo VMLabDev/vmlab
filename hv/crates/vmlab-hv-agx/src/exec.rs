@@ -17,10 +17,16 @@ use crate::spirv::{num, op};
 pub enum Val {
     Undef,
     Bool(bool),
-    Int { bits: u64, width: u32 },
+    Int {
+        bits: u64,
+        width: u32,
+    },
     Float(f32),
     Composite(Vec<Val>),
-    Ptr { var: u32, path: Vec<usize> },
+    Ptr {
+        var: u32,
+        path: Vec<usize>,
+    },
     /// An image, by its binding.
     Image(u32),
 }
@@ -330,7 +336,12 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
         values
             .get(&id)
             .cloned()
-            .or_else(|| vars.contains_key(&id).then(|| Val::Ptr { var: id, path: vec![] }))
+            .or_else(|| {
+                vars.contains_key(&id).then(|| Val::Ptr {
+                    var: id,
+                    path: vec![],
+                })
+            })
             .ok_or_else(|| ExecError(format!("id {id} has no value")))
     };
     let result_width = |t: u32| -> u32 {
@@ -438,10 +449,7 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                 },
                 v => return Err(ExecError(format!("convert of {v:?}"))),
             },
-            op::SHIFT_LEFT_LOGICAL
-            | op::SHIFT_RIGHT_LOGICAL
-            | op::BITWISE_OR
-            | op::BITWISE_AND => {
+            op::SHIFT_LEFT_LOGICAL | op::SHIFT_RIGHT_LOGICAL | op::BITWISE_OR | op::BITWISE_AND => {
                 let (a, width) = get(&values, w[2])?.int()?;
                 let (b, _) = get(&values, w[3])?.int()?;
                 let r = match ins.opcode {
@@ -607,7 +615,15 @@ mod tests {
 
     #[test]
     fn halves_convert_both_ways() {
-        for f in [0.0f32, 1.0, -2.5, 0.333_251_95, 65504.0, 6.1035156e-5, 5.96e-8] {
+        for f in [
+            0.0f32,
+            1.0,
+            -2.5,
+            0.333_251_95,
+            65504.0,
+            6.1035156e-5,
+            5.96e-8,
+        ] {
             let h = f32_to_f16(f);
             assert_eq!(f32_to_f16(f16_to_f32(h)), h, "{f}");
         }

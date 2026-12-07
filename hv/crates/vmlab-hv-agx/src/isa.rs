@@ -346,8 +346,11 @@ impl Enc {
                 }
             }
             Enc::Coord => {
-                let mut op = Operand::new(Kind::Reg, bits(v, 0, 7))
-                    .size(if bit(v, 9) == 0 { 32 } else { 16 });
+                let mut op = Operand::new(Kind::Reg, bits(v, 0, 7)).size(if bit(v, 9) == 0 {
+                    32
+                } else {
+                    16
+                });
                 op.lu = bit(v, 8) != 0;
                 op
             }
@@ -722,7 +725,8 @@ impl Spec {
 
     fn enumerated(mut self, name: &'static str, table: EnumTable, spec: &str) -> Spec {
         let field = self.field(spec);
-        self.parts.push(Part::Mod(name, ModKind::Enum(table), field));
+        self.parts
+            .push(Part::Mod(name, ModKind::Enum(table), field));
         self
     }
 
@@ -984,7 +988,10 @@ impl Instr {
 }
 
 fn spec(op: Op) -> &'static Spec {
-    TABLE.iter().find(|s| s.op == op).expect("every op has a row")
+    TABLE
+        .iter()
+        .find(|s| s.op == op)
+        .expect("every op has a row")
 }
 
 /// Decode the instruction at `offset` of `code`.
@@ -1108,10 +1115,7 @@ mod tests {
         );
         assert_eq!(line("c500c03d00801000"), " mov      u6l, r0l");
         assert_eq!(line("c520c03d0080f000"), " mov      du6, dr4");
-        assert_eq!(
-            line("0901000210fc0003"),
-            " st_tile  r0, 0, 255, 0, i32, x"
-        );
+        assert_eq!(line("0901000210fc0003"), " st_tile  r0, 0, 255, 0, i32, x");
         assert_eq!(
             line("7101400000e20100"),
             " smpi     r0, ts0, ss0, ^r0l, 0, 2d, x, auto_lod, a"

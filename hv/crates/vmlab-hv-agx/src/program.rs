@@ -29,7 +29,9 @@ pub enum ProgramError {
     NoStop { part: &'static str },
     #[error("{part}: offset {offset:#x} after the stop is not trap padding")]
     Padding { part: &'static str, offset: usize },
-    #[error("the preamble at {preamble:#x} and the main program at {main:#x} overlap or leave the binary")]
+    #[error(
+        "the preamble at {preamble:#x} and the main program at {main:#x} overlap or leave the binary"
+    )]
     Layout { preamble: usize, main: usize },
 }
 
@@ -47,7 +49,8 @@ pub fn decode_part(code: &[u8], part: &'static str) -> Result<Vec<Instr>, Progra
     let mut out = Vec::new();
     let mut offset = 0;
     while offset < code.len() {
-        let ins = decode_one(code, offset).map_err(|source| ProgramError::Decode { part, source })?;
+        let ins =
+            decode_one(code, offset).map_err(|source| ProgramError::Decode { part, source })?;
         offset += ins.len();
         let stop = ins.op == Op::Stop;
         out.push(ins);

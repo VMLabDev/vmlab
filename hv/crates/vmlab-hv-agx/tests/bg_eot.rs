@@ -161,8 +161,10 @@ fn texel(kind: Kind, x: u32, y: u32, s: u32) -> [u32; 4] {
             Kind::Uint => 0x0001_2345 + c * 0x111 + s * 7 + x * 3 + y * 5,
             Kind::Sint if c % 2 == 0 => (-(70_000 + c as i32 * 13 + s as i32)) as u32,
             Kind::Sint => 90_000 + c * 17 + s,
-            Kind::Other => (0.125 + c as f32 * 0.25 + s as f32 * 0.03125 + x as f32 + y as f32 * 16.0)
-                .to_bits(),
+            Kind::Other => {
+                (0.125 + c as f32 * 0.25 + s as f32 * 0.03125 + x as f32 + y as f32 * 16.0)
+                    .to_bits()
+            }
         };
     }
     t
@@ -170,7 +172,12 @@ fn texel(kind: Kind, x: u32, y: u32, s: u32) -> [u32; 4] {
 
 /// The tile a store reads at (x, y) for sample `s`.
 fn tile(x: u32, y: u32, s: u32) -> [u32; 4] {
-    [0xa000_0000 | x << 8 | y, 0x0b00 + s, 0xc0de_0000 + s, 0x0d0d_0d0d ^ x]
+    [
+        0xa000_0000 | x << 8 | y,
+        0x0b00 + s,
+        0xc0de_0000 + s,
+        0x0d0d_0d0d ^ x,
+    ]
 }
 
 fn spirv_val(words: &[u32], dir: &Path, n: usize) -> Result<(), String> {
@@ -303,8 +310,8 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
         );
 
         // S and D.
-        let program: Program = decode_program(&code, preamble, main)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let program: Program =
+            decode_program(&code, preamble, main).unwrap_or_else(|e| panic!("{name}: {e}"));
         if let Some(pre) = &program.preamble {
             check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), &name);
         }
@@ -388,9 +395,11 @@ fn the_result_check_catches_a_program_of_another_format() {
         corpus
             .iter()
             .find(|p| {
-                p["keys"].as_array().unwrap().iter().any(|k| {
-                    k["format"] == format && k["op"] == "clear" && k["samples"] == 1
-                })
+                p["keys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|k| k["format"] == format && k["op"] == "clear" && k["samples"] == 1)
             })
             .unwrap_or_else(|| panic!("{format}"))
     };

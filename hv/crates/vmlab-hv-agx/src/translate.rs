@@ -257,13 +257,14 @@ impl<'a> Tx<'a> {
         for w in 0..uniform_halves / 2 {
             let element = t.m.constant_u32(w / 4);
             let component = t.m.constant_u32(w % 4);
-            let ptr = t
-                .m
-                .emit(op::ACCESS_CHAIN, &word_ptr, &[ubo, zero, element, component]);
+            let ptr = t.m.emit(
+                op::ACCESS_CHAIN,
+                &word_ptr,
+                &[ubo, zero, element, component],
+            );
             let word = t.m.emit(op::LOAD, &u32_type(), &[ptr]);
-            let high = t
-                .m
-                .emit(op::SHIFT_RIGHT_LOGICAL, &u32_type(), &[word, sixteen]);
+            let high =
+                t.m.emit(op::SHIFT_RIGHT_LOGICAL, &u32_type(), &[word, sixteen]);
             let lo = t.m.emit(op::U_CONVERT, &u16_type(), &[word]);
             let hi = t.m.emit(op::U_CONVERT, &u16_type(), &[high]);
             t.store_half(false, (w * 2) as u16, lo);
@@ -383,7 +384,9 @@ impl<'a> Tx<'a> {
                     }
                 };
                 let coord = self.m.emit(op::LOAD, &v4, &[var]);
-                let f = self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[coord, c]);
+                let f = self
+                    .m
+                    .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[coord, c]);
                 self.m.emit(op::CONVERT_F_TO_U, &u32_type(), &[f])
             }
             Stage::Compute => {
@@ -420,8 +423,7 @@ impl<'a> Tx<'a> {
         let id = self.m.emit(op::LOAD, &int, &[var]);
         let id = self.m.emit(op::BITCAST, &u32_type(), &[id]);
         let one = self.m.constant_u32(1);
-        self.m
-            .emit(op::SHIFT_LEFT_LOGICAL, &u32_type(), &[one, id])
+        self.m.emit(op::SHIFT_LEFT_LOGICAL, &u32_type(), &[one, id])
     }
 
     fn image(&mut self, which: u8, slot: u32, class: Class, ms: bool) -> Id {
@@ -435,8 +437,10 @@ impl<'a> Tx<'a> {
         }
         let storage = which != 0;
         if storage {
-            self.m.capability(num::CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT);
-            self.m.capability(num::CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT);
+            self.m
+                .capability(num::CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT);
+            self.m
+                .capability(num::CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT);
             if ms {
                 self.m.capability(num::CAP_STORAGE_IMAGE_MULTISAMPLE);
             }
@@ -627,18 +631,14 @@ impl<'a> Tx<'a> {
                 Class::Float if value.size == 16 => {
                     let glsl = self.m.glsl();
                     let v2 = Type::Vector(Box::new(Type::Float), 2);
-                    let pair = self.m.emit(
-                        op::EXT_INST,
-                        &v2,
-                        &[glsl, num::GLSL_UNPACK_HALF_2X16, bits],
-                    );
+                    let pair =
+                        self.m
+                            .emit(op::EXT_INST, &v2, &[glsl, num::GLSL_UNPACK_HALF_2X16, bits]);
                     self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, 0])
                 }
                 Class::Float => self.m.emit(op::BITCAST, &Type::Float, &[bits]),
             };
-            new = self
-                .m
-                .emit(op::COMPOSITE_INSERT, &out_ty, &[comp, new, ch]);
+            new = self.m.emit(op::COMPOSITE_INSERT, &out_ty, &[comp, new, ch]);
         }
         let all = (samples.value as u32 & 0xff) == 0xff;
         if !all {
@@ -659,8 +659,13 @@ impl<'a> Tx<'a> {
 
     fn smpi(&mut self, ins: &Instr) -> Result<(), String> {
         let dest = ins.dests[0];
-        let (heap, texture, coord, lod, zs) =
-            (ins.srcs[0], ins.srcs[1], ins.srcs[3], ins.srcs[4], ins.srcs[5]);
+        let (heap, texture, coord, lod, zs) = (
+            ins.srcs[0],
+            ins.srcs[1],
+            ins.srcs[3],
+            ins.srcs[4],
+            ins.srcs[5],
+        );
         if heap.kind != Kind::None || zs.kind != Kind::None {
             return Err("a heap or a compare/offset operand".into());
         }
@@ -810,10 +815,7 @@ impl<'a> Tx<'a> {
 
     fn finish(self) -> Translation {
         let (model, modes) = match self.stage {
-            Stage::Fragment => (
-                num::MODEL_FRAGMENT,
-                vec![vec![num::MODE_ORIGIN_UPPER_LEFT]],
-            ),
+            Stage::Fragment => (num::MODEL_FRAGMENT, vec![vec![num::MODE_ORIGIN_UPPER_LEFT]]),
             Stage::Compute => (
                 num::MODEL_GL_COMPUTE,
                 vec![vec![num::MODE_LOCAL_SIZE, 1, 1, 1]],
