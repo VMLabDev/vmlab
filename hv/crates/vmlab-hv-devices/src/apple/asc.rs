@@ -109,6 +109,9 @@ pub struct Asc {
     function: Function,
     /// The AFK endpoints of the DCP (card Z28), empty on the others.
     afk: Vec<Afk>,
+    /// RTKit's epoch that the function's conversation belongs to (card
+    /// Z27).
+    epoch: u64,
     id: String,
 }
 
@@ -131,6 +134,7 @@ impl Asc {
             rtkit,
             function: Function::Test,
             afk: Vec::new(),
+            epoch: 0,
             id: id.into(),
         }
     }
@@ -147,9 +151,11 @@ impl Asc {
             rtkit,
             function: Function::Smc(smc),
             afk: Vec::new(),
+            epoch: 0,
             id,
         };
         asc.rtkit.park();
+        asc.epoch = asc.rtkit.epoch();
         asc
     }
 
@@ -166,6 +172,7 @@ impl Asc {
             rtkit,
             function: Function::Agx(Box::new(firmware)),
             afk: Vec::new(),
+            epoch: 0,
             id,
         }
     }
@@ -285,9 +292,25 @@ impl Asc {
         self.cpu_ctrl & CPU_CTRL_START != 0
     }
 
+    /// RTKit lost its context since the function last looked (card Z27,
+    /// R5): on the DCP, IOMFB's conversation ends with the display's state
+    /// kept, and AFK's endpoints forget theirs. The AP starts both again.
+    fn follow_epoch(&mut self) {
+        let epoch = self.rtkit.epoch();
+        if epoch == self.epoch {
+            return;
+        }
+        self.epoch = epoch;
+        if let Function::Dcp(iomfb) = &mut self.function {
+            iomfb.forget_conversation();
+            self.afk.iter_mut().for_each(Afk::reset);
+        }
+    }
+
     /// The coprocessor takes what A2I holds and answers into I2A as room
     /// allows.
     fn pump(&mut self) {
+        self.follow_epoch();
         if !self.running() {
             return;
         }
@@ -304,7 +327,9 @@ impl Asc {
                 message.msg1 as u8,
                 message.msg0
             );
-            if let Some((ep, msg)) = self.rtkit.receive(message.msg1 as u8, message.msg0) {
+            let delivered = self.rtkit.receive(message.msg1 as u8, message.msg0);
+            self.follow_epoch();
+            if let Some((ep, msg)) = delivered {
                 if let Some(afk) = self.afk.iter_mut().find(|afk| afk.endpoint() == ep) {
                     afk.receive(&mut self.rtkit, msg);
                     continue;
@@ -488,6 +513,7 @@ impl Snapshot for Asc {
         self.cpu_ctrl = state.cpu_ctrl;
         self.mailbox.restore(state.mailbox);
         self.rtkit.restore(state.rtkit);
+        self.epoch = self.rtkit.epoch();
         match (&mut self.function, state.smc, state.agx, state.iomfb) {
             (Function::Smc(smc), Some(state), None, None) => smc.restore(state),
             (Function::Agx(firmware), None, Some(state), None) => firmware.restore(state),

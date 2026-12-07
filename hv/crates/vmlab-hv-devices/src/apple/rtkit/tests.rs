@@ -239,6 +239,45 @@ fn idle_keeps_the_context_and_a_wake_from_idle_is_only_acknowledged() {
     assert_eq!(rtkit.receive(EP_APP, 9), Some((EP_APP, 9)), "still started");
 }
 
+/// Card Z27 (R5): a wake that finds the IOP on comes from a new instance
+/// of the AP's side, a driver bound again, which waits for the endpoint
+/// map. The coprocessor starts the conversation again with `HELLO`, the
+/// endpoints forgotten until the AP starts them again, and the epoch
+/// counts the loss of the context.
+#[test]
+fn a_wake_while_on_starts_the_conversation_again() {
+    let (mut rtkit, memory) = coprocessor();
+    assert_eq!(rtkit.epoch(), 0);
+    rtkit.start();
+    let mut script = vec![hello()];
+    script.extend(boot_after_hello(0));
+    run(&mut rtkit, &script);
+    started_and_echoes(&mut rtkit);
+    let epoch = rtkit.epoch();
+    run(&mut rtkit, &[wake(), hello()]);
+    assert_eq!(rtkit.epoch(), epoch + 1, "the context is lost");
+    assert_eq!(rtkit.phase(), Phase::Hello);
+    assert_eq!(rtkit.buffer(EP_SYSLOG), None);
+    assert_eq!(rtkit.receive(EP_APP, 1), None, "the endpoint is forgotten");
+    run(&mut rtkit, &boot_after_hello(1));
+    assert_eq!(syslog_entry(&memory, 1).1, "the test coprocessor is on (2)");
+    started_and_echoes(&mut rtkit);
+    assert_eq!(rtkit.epoch(), epoch + 1, "a boot loses nothing more");
+    // Idle keeps the context, and so the epoch; sleep loses both.
+    run(
+        &mut rtkit,
+        &[
+            mgmt(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_IDLE)),
+            mgmt_out(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_IDLE)),
+        ],
+    );
+    assert_eq!(rtkit.epoch(), epoch + 1);
+    run(&mut rtkit, &shutdown());
+    assert_eq!(rtkit.epoch(), epoch + 2);
+    rtkit.stop();
+    assert_eq!(rtkit.epoch(), epoch + 3, "a stop of the CPU loses it");
+}
+
 #[test]
 fn quiesce_and_wake_start_the_conversation_again() {
     let (mut rtkit, _) = coprocessor();
