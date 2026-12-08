@@ -1004,7 +1004,7 @@ fn a_kernel_whose_only_write_is_an_atomic_is_checked_as_one_that_stores() {
 /// The code of the kernel `name` of the image atomic corpus (GZ16b,
 /// `vmlab-hv-agx/tests/corpus/imga.jsonl`): the binary, its main offset and
 /// its preamble's offset.
-fn imga_program(name: &str) -> (Vec<u8>, u64, u64) {
+pub(super) fn imga_program(name: &str) -> (Vec<u8>, u64, u64) {
     let path = format!(
         "{}/../vmlab-hv-agx/tests/corpus/imga.jsonl",
         env!("CARGO_MANIFEST_DIR")

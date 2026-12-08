@@ -2441,6 +2441,165 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
     }
 }
 
+/// GR11 and GD14 on a device (GZ16b): a compute job of two launches over
+/// one GPU-tiled 16 by 16 image of r32ui in guest RAM, Mesa's
+/// `store_2d_r32ui` through the image's PBE slot (a host copy, written
+/// back) and then Mesa's `atomic_add_2d_r32ui`, which reaches the image by
+/// address through the texture table in its uniforms. Each texel of the 16
+/// by 8 the two launches cover comes back as the store's `x` plus the
+/// atomic's `3x + y + 1`, read through GZ10's conversion of the layout, and
+/// the rest of the page keeps its bytes: a stale copy in either direction
+/// would lose the store or the atomic. Run with guest RAM imported and
+/// through the copies of GD4's fallback, which the atomic's launch takes
+/// again after the write-back.
+#[test]
+fn a_kernel_changes_an_image_by_an_image_atomic_after_a_store() {
+    use super::cdm_tests::{Stream, imga_program, img_program};
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Miptree, Shape, Tiling};
+    use super::texture::{Dimension, Texture, encode_texture};
+    for mode in [ImportMode::Auto, ImportMode::Copy] {
+        let (scene, _) = compute_scene(memfd_memory(), &[]);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let shape = Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(4),
+            width: 16,
+            height: 16,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+        };
+        let tree = Miptree::new(shape).unwrap();
+        let read_page = |scene: &Scene| {
+            let mut page = vec![0u8; uat::PAGE as usize];
+            scene
+                .memory
+                .read_slice(&mut page, GuestAddress(out_phys(OUT_VA)))
+                .unwrap();
+            page
+        };
+        let before = read_page(&scene);
+        // The texture table in OUT's second page: image 0's pair, null
+        // descriptors after it, and the table's address for the uniform
+        // word of the atomic's kernel.
+        let heap = OUT_VA + uat::PAGE;
+        let tex = encode_texture(&Texture {
+            dimension: Dimension::D2,
+            channels: 0x21,
+            kind: 2,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            first_level: 0,
+            last_level: 0,
+            address: OUT_VA,
+            acceleration: None,
+            shape,
+        });
+        let pbe = encode_pbe(&WrittenImage {
+            dimension: Dimension::D2,
+            channels: 0x21,
+            kind: 2,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            level: 0,
+            address: OUT_VA,
+            shape,
+        });
+        let mut table = [tex, pbe].concat();
+        table.resize(8 * 24, 0);
+        let uniforms = heap + 0x100;
+        scene
+            .memory
+            .write_slice(&table, GuestAddress(out_phys(heap)))
+            .unwrap();
+        scene
+            .memory
+            .write_slice(&heap.to_le_bytes(), GuestAddress(out_phys(uniforms)))
+            .unwrap();
+
+        let (store, main) = img_program("store_2d_r32ui");
+        let store_code = CS_USC + 0x40;
+        let mut list = vec![target::usc::SHADER, 0];
+        list.extend_from_slice(&((store_code + main - fuzzing::UVA) as u32).to_le_bytes());
+        list.extend_from_slice(&target::encode_texture_word(0, 2, heap));
+        list.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+        list.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+        let (atomic, main, preamble) = imga_program("atomic_add_2d_r32ui");
+        let atomic_list = CS_USC + CS_KERNEL;
+        let atomic_code = atomic_list + 0x40;
+        assert!(atomic.len() as u64 <= CS_KERNEL - 0x40);
+        let mut list2 = vec![target::usc::SHADER, 0];
+        list2.extend_from_slice(&((atomic_code + main - fuzzing::UVA) as u32).to_le_bytes());
+        list2.extend_from_slice(&target::encode_uniform_word(0, 4, uniforms));
+        list2.extend_from_slice(&target::encode_texture_word(0, 2, heap));
+        list2.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+        list2.extend_from_slice(&[target::usc::PRESHADER, 0, 0, 0]);
+        list2.extend_from_slice(&((atomic_code + preamble - fuzzing::UVA) as u32).to_le_bytes());
+        for (va, bytes) in [
+            (CS_USC, &list),
+            (store_code, &store),
+            (atomic_list, &list2),
+            (atomic_code, &atomic),
+        ] {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+                .unwrap();
+        }
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([16, 8, 1], [8, 8, 1]).barrier();
+        let b = s.words.len();
+        s.direct([16, 8, 1], [8, 8, 1]).barrier().terminate();
+        put_stream(
+            &scene,
+            s.words.clone(),
+            &[
+                (a, CS_USC - fuzzing::UVA),
+                (b, atomic_list - fuzzing::UVA),
+            ],
+        );
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        renderer
+            .run(&compute_job(), &mut users)
+            .unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+
+        let after = read_page(&scene);
+        let old = tree.to_host(&before[..tree.size as usize]);
+        let got = tree.to_host(&after[..tree.size as usize]);
+        let word = |v: &[u8], x: u32, y: u32| {
+            let at = ((y * 16 + x) * 4) as usize;
+            u32::from_le_bytes(v[at..at + 4].try_into().unwrap())
+        };
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let want = if y < 8 {
+                    x + 3 * x + y + 1
+                } else {
+                    word(&old, x, y)
+                };
+                assert_eq!(word(&got, x, y), want, "{mode:?}: texel ({x}, {y})");
+            }
+        }
+        assert_eq!(
+            &after[tree.size as usize..],
+            &before[tree.size as usize..],
+            "{mode:?}: the page past the image"
+        );
+        eprintln!("{mode:?}: the store and the image atomic are both in guest RAM");
+    }
+}
+
 /// The metadata of the compressed depth buffer of the GZ9c tests: 512
 /// bytes for 100 by 70, 8 by 8 tiles of 16 by 16 after the padding to
 /// powers of two, of which 7 by 5 cover the buffer.
