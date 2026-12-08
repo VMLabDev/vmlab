@@ -659,7 +659,8 @@ fn pick_border(i: u32) -> [f32; 4] {
 }
 
 fn pick_bytes(set: Set, values: &[u32; 64]) -> Vec<u8> {
-    let mut b = vec![0u8; PICK_BUFFER + 256];
+    // A word past the buffer: a load reads the word after its own.
+    let mut b = vec![0u8; PICK_BUFFER + 256 + 4];
     let mut fields = |at: usize, handle: u16, bc: [f32; 4]| {
         b[at + 32..at + 34].copy_from_slice(&handle.to_le_bytes());
         b[at + 34..at + 36].copy_from_slice(&set.clamp.to_le_bytes());
