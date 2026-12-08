@@ -2,10 +2,13 @@
 //! MC12a: AW7's reader, AW12, and the comparison of BD4;
 //! `hv/docs/plans/phase-macos-m1/DESIGN.md`, the addition of MC10).
 //!
-//! Source: T6 only, Apple's published "Apple File System Reference" of
+//! Source: T6, Apple's published "Apple File System Reference" of
 //! 2020-06-22 (SHA-256 `74c3db58...`, TD1). A statement below names the page
-//! of the reference it comes from. No other implementation of APFS was read
-//! (MQ13 is not answered), no Apple file was read, and every container the
+//! of the reference it comes from. Where the four containers of the restore
+//! image broke a rule (card #1755, read on helios and never copied), the
+//! open implementations linux-apfs-rw and apfsprogs were read for facts by
+//! MD8 (MQ13 yes), and nothing of them was copied; each such place is a line
+//! of [`OPEN`] that names what Apple's containers hold. Every container the
 //! tests use is made up by the tests (C2).
 //!
 //! The parts:
@@ -129,14 +132,14 @@ impl<S: Source + ?Sized> Source for Window<'_, S> {
 /// from and the checker does not check (MU20 of the design). Each line
 /// names the page of the reference.
 pub const OPEN: &[&str] = &[
-    "O1 the checksum: pages 10, 11 and 22 name \"Fletcher 64\" and give no form; the reader uses Fletcher's check value over 32-bit little-endian words, modulus 2^32-1, over the object after its checksum field ([`object::fletcher64`]), unconfirmed until a container that Apple's code made is read (BR2)",
+    "O1 the checksum: pages 10, 11 and 22 name \"Fletcher 64\" and give no form; the reader uses Fletcher's check value over 32-bit little-endian words, modulus 2^32-1, over the object after its checksum field ([`object::fletcher64`]); confirmed by the four containers of the restore image (card #1755), every object of which carries it",
     "O2 the space manager: pages 159 to 163 give layouts with no description; the checker checks its header and the one field page 34 names (sfq_tree_node_limit), nothing of its bitmaps, chunks, internal pool or free queues",
     "O3 the reaper: pages 164 to 168 give layouts with no description; the checker checks its header only",
-    "O4 the directory entry keys: page 78 gives j_drec_key_t and j_drec_hashed_key_t and does not say which a volume uses; the reader takes the form whose length field agrees with the key's length, and refuses a key that agrees with both or neither",
+    "O4 the directory entry keys: page 78 gives j_drec_key_t and j_drec_hashed_key_t and does not say which a volume uses; the reader takes the form whose length field agrees with the key's length, and refuses a key that agrees with both or neither; on the four containers of the restore image (card #1755), all case-insensitive, every key reads in exactly one form, the hashed one. A case-sensitive volume of Apple's was not read",
     "O5 the order of hashed directory entry keys: page 71 compares j_drec_key_t.name and says nothing of name_len_and_hash; the checker checks the order of hashed keys by object identifier and type only",
     "O6 the name hash on a case-insensitive volume, and for a name that NFD changes: page 79 names NFD and no case folding, and the checker has no Unicode tables; it checks the hash of a name on a case-sensitive volume whose characters are all below U+00C0, which NFD leaves as they are",
-    "O7 the extended fields' data: page 108 says the data is aligned to eight-byte boundaries and not from where; the reader aligns each field's data to eight bytes from the start of the data, after the array of x_field_t, and takes xf_used_data as that array plus the padded data",
-    "O8 the root hash and the root node: pages 127 and 150 say a parent holds the hash of each child and that the volume holds a root hash, and not that the root hash is the hash of the root node; the checker reports whether it is and refuses neither",
+    "O7 the extended fields' data: page 108 says the data is aligned to eight-byte boundaries and not from where, and that xf_used_data counts the array of x_field_t with the data; Apple's containers (card #1755) count the padded data alone, so the reader aligns each field's data to eight bytes from the start of the data, after the array of x_field_t, and takes xf_used_data as the padded data without that array",
+    "O8 the root hash and the root node: pages 127 and 150 say a parent holds the hash of each child and that the volume holds a root hash, and not that the root hash is the hash of the root node; the checker reports whether it is and refuses neither; on the three sealed volumes of the restore image (card #1755) it is, and every hashed parent holds the hash of the whole child node",
     "O9 the file data hashes: pages 155 to 158 do not say which bytes a j_file_data_hash_val_t covers; the checker checks its type and its hash size, not the hash",
     "O10 the storage of the file extent tree: page 59 calls apfs_fext_tree_oid a virtual identifier, page 60 gives the tree's type as typically physical; the reader takes the storage from apfs_fext_tree_type, as it does for each tree whose type the volume names",
     "O11 the types of nx_fs_oid: page 32 says the objects are B-trees of file-system records, page 51 and the mount steps of page 27 that they are volume superblocks; the checker takes the second",
@@ -149,6 +152,10 @@ pub const OPEN: &[&str] = &[
     "O18 which extents a sealed volume reads its file data from: the reference gives the file extent tree (page 154) and does not say when it replaces the j_file_extent records; the reader uses the records of the file-system tree and, for an object that has none, the file extent tree",
     "O19 the transaction of a checkpoint-mapping block: page 26 says a checkpoint is a superblock and its mapping blocks, not that they share a transaction identifier; the checker does not compare them",
     "O20 the payload of the root hash file (BD4): what the Image4 payload of that file holds is not in the reference; the comparison takes it as the bare root hash, unconfirmed until MC2 or BR2",
+    "O21 the child identifier of a sealed volume's file-system tree: page 127 says binv_child_oid is the object identifier of the child node; every hashed parent of Apple's sealed volumes (card #1755) holds the child's identifier less the identifier of the root node, apfs_root_tree_oid, and the reader adds it back ([`volume::Volume::fs_loader`])",
+    "O22 the reserved inode numbers of a volume group's system volume: page 96 adds UNIFIED_ID_SPACE_MARK to them, and says ROOT_DIR_PARENT is the root's parent with no inode; Apple's system volumes with APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE (card #1755) keep the root and the private directory at 2 and 3, give both the parent ROOT_DIR_PARENT, and name both by directory entries in ROOT_DIR_PARENT; the reader and the checker take the plain numbers or the marked ones, and directory entries in ROOT_DIR_PARENT that name those two",
+    "O23 the volume group flag: page 59 says APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE is set exactly when apfs_volume_group_id is nonzero; Apple's system volumes of the restore image (card #1755) set the flag with a zero group; the checker refuses only a group without the flag",
+    "O24 the role of a sealed volume: page 150 says it is APFS_VOL_ROLE_SYSTEM; Apple's cryptex volumes (card #1755) are sealed with no role; the checker takes the system role or none",
 ];
 
 /// The payload of an Image4 container, as the root hash file of BD4 is

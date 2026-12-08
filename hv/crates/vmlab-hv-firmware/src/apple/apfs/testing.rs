@@ -294,10 +294,10 @@ pub fn inode(
     put16(&mut v, 80, mode);
     if let Some((size, alloced)) = dstream {
         // One extended field, INO_EXT_TYPE_DSTREAM (O7: the data after
-        // the array of x_field_t, its end what xf_used_data counts).
+        // the array of x_field_t, and xf_used_data counts the data alone).
         let mut blob = vec![0u8; 4 + 4 + 40];
         put16(&mut blob, 0, 1);
-        put16(&mut blob, 2, 44);
+        put16(&mut blob, 2, 40);
         blob[4] = volume::INO_EXT_TYPE_DSTREAM;
         blob[5] = 0x20;
         put16(&mut blob, 6, 40);
@@ -424,18 +424,18 @@ fn volume_sb(
     b
 }
 
-/// The hash a hashed parent holds for a child: the digest, then zeros to
-/// 64 bytes (page 127).
+/// The value a hashed parent holds for a child: the child's identifier
+/// less the root's (O21), then the digest and zeros to 64 bytes (page 127).
 fn index_value(oid: u64, child: &[u8]) -> Vec<u8> {
-    let mut v = oid.to_le_bytes().to_vec();
+    let mut v = (oid - SYS_ROOT_OID).to_le_bytes().to_vec();
     let mut hash = HashType::Sha256.digest(child);
     hash.resize(64, 0);
     v.extend(hash);
     v
 }
 
-/// The root hash of the made-up system volume: the hash of its root node
-/// (O8 leaves open whether Apple's is).
+/// The root hash of the made-up system volume: the hash of its root node,
+/// as Apple's sealed volumes hold (O8).
 pub fn root_hash(image: &Sparse) -> Vec<u8> {
     HashType::Sha256.digest(image.block(SYS_ROOT))
 }

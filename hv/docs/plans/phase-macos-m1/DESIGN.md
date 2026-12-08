@@ -908,9 +908,19 @@ as one L, the sum to MS5 is about 66.
   data hashes cover, the alignment of extended fields, among them. Each is
   a line O1 to O20 of `OPEN` in
   `hv/crates/vmlab-hv-firmware/src/apple/apfs/mod.rs`; the reader takes no
-  rule from them and the checker checks nothing there. The first container
-  that Apple's code made, read on helios (BR2), confirms or corrects O1,
-  O4, O7 and O8.
+  rule from them and the checker checks nothing there. The four containers
+  of the restore image, read on helios by card #1755 (MC2-REPORT.md,
+  addendum), settle them: O1 and O8 are confirmed, O7 is corrected
+  (`xf_used_data` counts the padded data without the `x_field_t` array),
+  and O4 is confirmed for case-insensitive volumes, which use the hashed
+  key only (no case-sensitive volume of Apple's was read). The same
+  containers broke four statements of the reference, now O21 to O24: a
+  sealed parent names its child as an offset from the root's identifier,
+  a group's system volume keeps the reserved inode numbers 2 and 3 with
+  entries in `ROOT_DIR_PARENT`, the group flag stands without a group, and
+  a cryptex volume is sealed with no role. The checker accepts all four.
+  MU20 itself, what Apple's driver refuses of a container that another
+  writer made, stays for MC12c.
 - **MU21.** Whether the installer system of B6a attaches a shared library
   image of its own, which decides whether MS4 measures MU17 at all. MC11.
 - **MU22.** Whether a boot needs the volumes of the second container of a

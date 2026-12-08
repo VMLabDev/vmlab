@@ -1,0 +1,286 @@
+//! Slice 2 of GP-c: control flow, structured.
+//!
+//! The semantics are those of the execution mask stack of the applegpu
+//! documentation (Dougall Johnson, `docs.html`, read for facts under D3),
+//! and the forms are those Mesa's compiler writes (`agx_compile.c`,
+//! `agx_lower_pseudo.c` at the pin of GW2): `r0l` counts, for each thread,
+//! the pops that would make it active again, 0 for an active thread, and the
+//! execution flag is "`r0l` is 0", computed only by the control flow
+//! instructions:
+//!
+//! - `if` with nest n: an inactive thread adds n; an active one whose
+//!   condition fails becomes 1.
+//! - `else`: an active thread becomes n; a thread at 1 is made active when
+//!   the condition holds.
+//! - `while`: a thread below n becomes 0 when the condition holds, else n.
+//! - `pop_exec n`: subtract n, not below 0. `update_exec` (the all-zero
+//!   form of `if` that Mesa calls `push_exec 0`) only recomputes the flag,
+//!   after a `csel` or `mov` into `r0l` has written a break.
+//!
+//! Every other instruction runs only while the flag is set, so a run of
+//! them between two control flow instructions becomes one selection on the
+//! flag. A backward `jmp_any` (Mesa's `jmp_exec_any`) closes a loop whose
+//! body starts at its target: SPIR-V runs one thread, so the loop repeats
+//! while that thread is active. This is exact for Mesa's loops, where a
+//! thread that is inactive at the jump stays inactive until the loop's
+//! closing `pop_exec`: the instructions of the body change its counter by
+//! as much as they give back. A forward `jmp_none` (`jmp_exec_none`) skips
+//! code in which no thread is active, which changes no thread, so it is
+//! translated as nothing. Any other jump, a call and a return are refused
+//! (GX6).
+
+use super::*;
+
+/// A part as the tree the translation emits.
+pub(super) enum Node<'p> {
+    /// Instructions that run while the execution flag is set.
+    Run(Vec<&'p Instr>),
+    /// A control flow instruction, which runs for every thread.
+    Flow(&'p Instr),
+    /// A loop: its body, repeated while the thread is active at its end.
+    Loop(Vec<Node<'p>>),
+}
+
+/// Whether an instruction changes the flow of control or the counter.
+pub(super) fn is_flow(op: Op) -> bool {
+    matches!(
+        op,
+        Op::PopExec
+            | Op::IfIcmp
+            | Op::ElseIcmp
+            | Op::WhileIcmp
+            | Op::UpdateExec
+            | Op::IfFcmp
+            | Op::ElseFcmp
+            | Op::WhileFcmp
+            | Op::JmpAny
+            | Op::JmpNone
+    )
+}
+
+/// Whether a program has control flow: then every part is structured.
+pub(super) fn has_control_flow(program: &Program) -> bool {
+    program
+        .preamble
+        .iter()
+        .flatten()
+        .chain(&program.main)
+        .any(|i| is_flow(i.op))
+}
+
+fn jump_target(ins: &Instr) -> i64 {
+    ins.offset as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32)
+}
+
+/// The tree of a part: its loops from the backward jumps, checked to nest.
+pub(super) fn structure<'p>(
+    code: &'p [Instr],
+    part: &'static str,
+) -> Result<Vec<Node<'p>>, TranslateError> {
+    let end = code.last().map(|i| i.offset + i.len()).unwrap_or(0);
+    let index: HashMap<usize, usize> = code
+        .iter()
+        .enumerate()
+        .map(|(n, i)| (i.offset, n))
+        .collect();
+    let mut loops = Vec::new();
+    for (j, ins) in code.iter().enumerate() {
+        let target = jump_target(ins);
+        match ins.op {
+            Op::JmpAny => {
+                if target >= ins.offset as i64 {
+                    return Err(outside(ins, part, "a forward jmp_any (GX6)"));
+                }
+                let t = usize::try_from(target)
+                    .ok()
+                    .and_then(|t| index.get(&t))
+                    .ok_or_else(|| outside(ins, part, "a jump between instructions"))?;
+                loops.push((*t, j));
+            }
+            Op::JmpNone => {
+                let lands = usize::try_from(target)
+                    .ok()
+                    .is_some_and(|t| t == end || index.contains_key(&t));
+                if target <= ins.offset as i64 || !lands {
+                    return Err(outside(ins, part, "a jmp_none that is not forward (GX6)"));
+                }
+            }
+            _ => {}
+        }
+    }
+    for &(t, j) in &loops {
+        for &(t2, j2) in &loops {
+            if t < t2 && t2 <= j && j2 > j {
+                return Err(outside(&code[j], part, "loops that cross (GX6)"));
+            }
+        }
+    }
+    Ok(build(code, 0, code.len(), &loops))
+}
+
+fn build<'p>(
+    code: &'p [Instr],
+    start: usize,
+    end: usize,
+    loops: &[(usize, usize)],
+) -> Vec<Node<'p>> {
+    let mut out = Vec::new();
+    let mut run = Vec::new();
+    let mut i = start;
+    while i < end {
+        // The outermost loop that starts here and ends inside this range.
+        let outer = loops
+            .iter()
+            .filter(|(t, j)| *t == i && *j < end)
+            .max_by_key(|(_, j)| *j);
+        if let Some(&(_, j)) = outer {
+            if !run.is_empty() {
+                out.push(Node::Run(std::mem::take(&mut run)));
+            }
+            out.push(Node::Loop(build(code, i, j, loops)));
+            i = j + 1;
+            continue;
+        }
+        let ins = &code[i];
+        if ins.op == Op::JmpNone {
+            // Skips only code where no thread is active: nothing.
+        } else if is_flow(ins.op) {
+            if !run.is_empty() {
+                out.push(Node::Run(std::mem::take(&mut run)));
+            }
+            out.push(Node::Flow(ins));
+        } else {
+            run.push(ins);
+        }
+        i += 1;
+    }
+    if !run.is_empty() {
+        out.push(Node::Run(run));
+    }
+    out
+}
+
+impl Tx<'_> {
+    /// A part with control flow: the flag starts set, then the tree.
+    pub(super) fn structured(
+        &mut self,
+        code: &[Instr],
+        part: &'static str,
+    ) -> Result<(), TranslateError> {
+        let exec = self.exec.expect("a structured part has the flag");
+        let set = self.m.constant_bool(true);
+        self.m.emit_void(op::STORE, &[exec, set]);
+        let nodes = structure(code, part)?;
+        self.known.clear();
+        self.nodes(&nodes, part)
+    }
+
+    fn nodes(&mut self, nodes: &[Node], part: &'static str) -> Result<(), TranslateError> {
+        let exec = self.exec.expect("a structured part has the flag");
+        for node in nodes {
+            match node {
+                Node::Run(run) => {
+                    let active = self.m.emit(op::LOAD, &Type::Bool, &[exec]);
+                    let then = self.m.id();
+                    let merge = self.m.id();
+                    self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+                    self.m
+                        .emit_void(op::BRANCH_CONDITIONAL, &[active, then, merge]);
+                    self.m.label(then);
+                    for ins in run {
+                        self.instr(ins, part)?;
+                    }
+                    self.m.emit_void(op::BRANCH, &[merge]);
+                    self.m.label(merge);
+                    // A value written under the flag is not known after it.
+                    self.known.clear();
+                }
+                Node::Flow(ins) => self.flow(ins).map_err(|w| outside(ins, part, w))?,
+                Node::Loop(body) => {
+                    let header = self.m.id();
+                    let start = self.m.id();
+                    let latch = self.m.id();
+                    let merge = self.m.id();
+                    self.m.emit_void(op::BRANCH, &[header]);
+                    self.m.label(header);
+                    self.m.emit_void(op::LOOP_MERGE, &[merge, latch, 0]);
+                    self.m.emit_void(op::BRANCH, &[start]);
+                    self.m.label(start);
+                    self.nodes(body, part)?;
+                    self.m.emit_void(op::BRANCH, &[latch]);
+                    self.m.label(latch);
+                    let active = self.m.emit(op::LOAD, &Type::Bool, &[exec]);
+                    self.m
+                        .emit_void(op::BRANCH_CONDITIONAL, &[active, header, merge]);
+                    self.m.label(merge);
+                    self.known.clear();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The condition of an `if`, `else` or `while`.
+    fn condition(&mut self, ins: &Instr) -> Result<Id, String> {
+        let cond = ins.modifier("cond").unwrap_or(0);
+        match ins.op {
+            Op::IfIcmp | Op::ElseIcmp | Op::WhileIcmp => {
+                self.icmp(cond, &ins.srcs[0], &ins.srcs[1])
+            }
+            _ => {
+                let a = self.read_float(&ins.srcs[0]).ok_or("first source")?;
+                let b = self.read_float(&ins.srcs[1]).ok_or("second source")?;
+                self.fcmp(cond, a, b)
+            }
+        }
+    }
+
+    /// One control flow instruction: the new `r0l` and the flag.
+    fn flow(&mut self, ins: &Instr) -> Result<(), String> {
+        let exec = self.exec.expect("a structured part has the flag");
+        let u = u32_type();
+        let half = self.load_half(true, 0);
+        let v = self.m.emit(op::U_CONVERT, &u, &[half]);
+        let n = self
+            .m
+            .constant_u32(ins.immediate("nest").unwrap_or(0) as u32);
+        let zero = self.m.constant_u32(0);
+        let one = self.m.constant_u32(1);
+        let new = match ins.op {
+            Op::PopExec => {
+                let ge = self.m.emit(op::U_GREATER_THAN_EQUAL, &Type::Bool, &[v, n]);
+                let sub = self.m.emit(op::I_SUB, &u, &[v, n]);
+                self.m.emit(op::SELECT, &u, &[ge, sub, zero])
+            }
+            Op::IfIcmp | Op::IfFcmp => {
+                let c = self.condition(ins)?;
+                let inactive = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[v, zero]);
+                let add = self.m.emit(op::I_ADD, &u, &[v, n]);
+                let active = self.m.emit(op::SELECT, &u, &[c, v, one]);
+                self.m.emit(op::SELECT, &u, &[inactive, add, active])
+            }
+            Op::ElseIcmp | Op::ElseFcmp => {
+                let c = self.condition(ins)?;
+                let active = self.m.emit(op::I_EQUAL, &Type::Bool, &[v, zero]);
+                let at_one = self.m.emit(op::I_EQUAL, &Type::Bool, &[v, one]);
+                let wake = self.m.emit(op::SELECT, &u, &[c, zero, one]);
+                let rest = self.m.emit(op::SELECT, &u, &[at_one, wake, v]);
+                self.m.emit(op::SELECT, &u, &[active, n, rest])
+            }
+            Op::WhileIcmp | Op::WhileFcmp => {
+                let c = self.condition(ins)?;
+                let below = self.m.emit(op::U_LESS_THAN, &Type::Bool, &[v, n]);
+                let set = self.m.emit(op::SELECT, &u, &[c, zero, n]);
+                self.m.emit(op::SELECT, &u, &[below, set, v])
+            }
+            Op::UpdateExec => v,
+            _ => return Err("not a control flow instruction of slice 2".into()),
+        };
+        let h = self.m.emit(op::U_CONVERT, &u16_type(), &[new]);
+        self.store_half(true, 0, h);
+        let h32 = self.m.emit(op::U_CONVERT, &u, &[h]);
+        let active = self.m.emit(op::I_EQUAL, &Type::Bool, &[h32, zero]);
+        self.m.emit_void(op::STORE, &[exec, active]);
+        Ok(())
+    }
+}
