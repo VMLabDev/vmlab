@@ -56,6 +56,7 @@ mod alu;
 mod bindless;
 mod flow;
 mod frag;
+mod image;
 mod kernel;
 mod memory;
 mod sample;
@@ -156,6 +157,15 @@ pub struct Bindings {
     /// the array a sampler in a register indexes; 0 when the job names no
     /// heap.
     pub heap_samplers: u32,
+    /// The component type of each image a kernel writes with `imgw`, by
+    /// the texture state slot of its PBE descriptor (GZ16): the type of
+    /// the descriptor's format.
+    pub images: Vec<(u32, Class)>,
+    /// The texture state slots whose `smpi` loads read a written image:
+    /// the texture slot and the PBE slot of that image (GD14). A load of
+    /// such a slot reads the image's storage binding, so it sees what the
+    /// kernel wrote.
+    pub image_loads: Vec<(u32, u32)>,
     /// The bytes of local memory of a kernel's thread group, from its
     /// `USC Shared` word (GF22, GZ15).
     pub local_bytes: u32,
@@ -351,6 +361,9 @@ struct Tx<'a> {
     found: bindless::Found,
     tiles: HashMap<u32, (Id, Class, bool)>,
     images: HashMap<u32, (Id, Class, bool)>,
+    /// The storage image of each PBE slot a kernel writes or loads, and
+    /// its type (GZ16).
+    storage: HashMap<u32, (Id, Type)>,
     /// Register halves whose value the translation knows.
     known: HashMap<u16, u16>,
     /// The execution flag of a program with control flow.
@@ -467,6 +480,7 @@ impl<'a> Tx<'a> {
             found: bindless::Found::default(),
             tiles: HashMap::new(),
             images: HashMap::new(),
+            storage: HashMap::new(),
             known: HashMap::new(),
             exec: None,
             hoisted: None,
@@ -883,13 +897,9 @@ impl<'a> Tx<'a> {
             Op::Lstore => self.lstore(ins).map_err(|w| bad(&w))?,
             Op::Barrier => self.barrier().map_err(|w| bad(&w))?,
             // GX13: the memory barriers order caches the host does not
-            // have; `flush_memory_to_texture` is GD14's mark (GZ16).
+            // have. `flush_memory_to_texture` is GD14's mark (GZ16), refused
+            // below.
             Op::MemoryBarrier
-            | Op::ImageBarrier1
-            | Op::ImageBarrier2
-            | Op::ImageBarrier3
-            | Op::ImageBarrier4
-            | Op::FlushMemoryToTexture
             | Op::MemoryBarrier2
             | Op::MemoryBarrier3
             | Op::UnknownBarrier1
@@ -923,6 +933,19 @@ impl<'a> Tx<'a> {
             Op::StTile => self.st_tile(ins).map_err(|w| bad(&w))?,
             Op::Smpi | Op::Smpf => self.sample(ins).map_err(|w| bad(&w))?,
             Op::Imgwblk => self.imgwblk(ins).map_err(|w| bad(&w))?,
+            Op::Imgw => self.imgw(ins).map_err(|w| bad(&w))?,
+            // GX13: a dispatch ends before the next begins, and a kernel
+            // loads an image it writes through the binding it writes.
+            Op::ImageBarrier1 | Op::ImageBarrier2 | Op::ImageBarrier3 | Op::ImageBarrier4 => {
+                if self.stage != Stage::Kernel {
+                    return Err(bad("a memory barrier outside a kernel"));
+                }
+            }
+            Op::FlushMemoryToTexture => {
+                return Err(bad(
+                    "the mark of an image atomic, whose kernel GD14 runs by address, which is not built",
+                ));
+            }
             Op::NotA | Op::MovA => {
                 return Err(bad("an undefined truth table"));
             }

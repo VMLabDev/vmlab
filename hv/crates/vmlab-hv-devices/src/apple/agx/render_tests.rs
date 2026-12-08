@@ -2291,6 +2291,153 @@ fn the_cache_of_kernel_pipelines_has_a_limit() {
     assert_eq!(most, vulkan::MAX_KERNEL_PIPELINES);
 }
 
+/// GZ16 and GD14 on a device: Mesa's `read_write` kernel (`imgw` and an
+/// `rw` load of one rgba32f image, `vmlab-hv-agx/tests/corpus/img.jsonl`)
+/// over a 16 by 8 image in guest memory, GPU-tiled and imported, then
+/// linear and through the copies of GD4's fallback. The kernel loads each
+/// texel through the storage image it writes, so every texel comes back as
+/// twice what the guest put there plus (x, y, 0.5, 1), read through GZ10's
+/// conversion of the image's layout, and no byte of the page past the
+/// image changes.
+#[test]
+fn a_kernel_writes_an_image_back_in_its_layout() {
+    use super::cdm_tests::{Stream, img_program};
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Miptree, Shape, Tiling};
+    use super::texture::{Dimension, Texture, encode_texture};
+    for (tiling, mode) in [
+        (Tiling::Gpu, ImportMode::Auto),
+        (Tiling::Linear, ImportMode::Copy),
+    ] {
+        let (scene, _) = compute_scene(memfd_memory(), &[]);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let shape = Shape {
+            tiling,
+            element: Element::pixel(16),
+            width: 16,
+            height: 8,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            linear_stride: if tiling == Tiling::Linear {
+                16 * 16 + 64
+            } else {
+                0
+            },
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+        };
+        let tree = Miptree::new(shape).unwrap();
+        assert!(tree.size <= uat::PAGE, "{tiling:?}");
+        let texel = |x: u32, y: u32| [x as f32 + 0.25, y as f32, 1.0, 2.0];
+        let mut host = vec![0u8; tree.host_size() as usize];
+        for y in 0..8 {
+            for x in 0..16 {
+                let at = ((y * 16 + x) * 16) as usize;
+                for (c, v) in texel(x, y).iter().enumerate() {
+                    host[at + 4 * c..at + 4 * c + 4].copy_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+        let read_page = |scene: &Scene| {
+            let mut page = vec![0u8; uat::PAGE as usize];
+            scene
+                .memory
+                .read_slice(&mut page, GuestAddress(out_phys(OUT_VA)))
+                .unwrap();
+            page
+        };
+        let mut page = read_page(&scene);
+        tree.to_guest(&host, &mut page[..tree.size as usize]);
+        scene
+            .memory
+            .write_slice(&page, GuestAddress(out_phys(OUT_VA)))
+            .unwrap();
+        let before = page.clone();
+        // Image 0 of the GL driver: its texture descriptor at slot 0 and
+        // its PBE descriptor at slot 1, in OUT's second page.
+        let heap = OUT_VA + uat::PAGE;
+        let tex = encode_texture(&Texture {
+            dimension: Dimension::D2,
+            channels: 0x38,
+            kind: 4,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            first_level: 0,
+            last_level: 0,
+            address: OUT_VA,
+            acceleration: None,
+            shape,
+        });
+        let pbe = encode_pbe(&WrittenImage {
+            dimension: Dimension::D2,
+            channels: 0x38,
+            kind: 4,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            level: 0,
+            address: OUT_VA,
+            shape,
+        });
+        scene
+            .memory
+            .write_slice(&[tex, pbe].concat(), GuestAddress(out_phys(heap)))
+            .unwrap();
+        let (code, main) = img_program("read_write");
+        let code_va = CS_USC + 0x40;
+        let mut list = vec![target::usc::SHADER, 0];
+        list.extend_from_slice(&((code_va + main - fuzzing::UVA) as u32).to_le_bytes());
+        list.extend_from_slice(&target::encode_texture_word(0, 2, heap));
+        list.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+        list.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+        for (va, bytes) in [(CS_USC, &list), (code_va, &code)] {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+                .unwrap();
+        }
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([16, 8, 1], [8, 8, 1]).barrier().terminate();
+        put_stream(&scene, s.words.clone(), &[(a, CS_USC - fuzzing::UVA)]);
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        renderer
+            .run(&compute_job(), &mut users)
+            .unwrap_or_else(|e| panic!("{tiling:?}: {e}"));
+
+        let after = read_page(&scene);
+        let got = tree.to_host(&after[..tree.size as usize]);
+        for y in 0..8u32 {
+            for x in 0..16u32 {
+                let at = ((y * 16 + x) * 16) as usize;
+                let add = [x as f32, y as f32, 0.5, 1.0];
+                for c in 0..4 {
+                    let want = texel(x, y)[c] * 2.0 + add[c];
+                    let v = f32::from_le_bytes(got[at + 4 * c..at + 4 * c + 4].try_into().unwrap());
+                    assert_eq!(v, want, "{tiling:?}: texel ({x}, {y}) component {c}");
+                }
+            }
+        }
+        let changed = after.iter().zip(&before).filter(|(a, b)| a != b).count();
+        assert!(
+            changed > 0 && changed <= 16 * 8 * 16,
+            "{tiling:?}: {changed} bytes"
+        );
+        assert_eq!(
+            &after[tree.size as usize..],
+            &before[tree.size as usize..],
+            "{tiling:?}: the page past the image"
+        );
+        eprintln!("{tiling:?} in {mode:?}: {changed} bytes written back");
+    }
+}
+
 /// The metadata of the compressed depth buffer of the GZ9c tests: 512
 /// bytes for 100 by 70, 8 by 8 tiles of 16 by 16 after the padding to
 /// powers of two, of which 7 by 5 cover the buffer.

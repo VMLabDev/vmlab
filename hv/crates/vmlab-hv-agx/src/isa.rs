@@ -246,6 +246,7 @@ enum Enc {
     Lod,
     Zs,
     Exreg16,
+    Pbesource,
     Uvs,
     Dalu64,
     Dhalf,
@@ -327,6 +328,7 @@ impl Enc {
             Enc::Lod => "lod",
             Enc::Zs => "zs",
             Enc::Exreg16 => "exreg16",
+            Enc::Pbesource => "pbesource",
             Enc::Uvs => "uvs",
             Enc::Dalu64 => "dalu64",
             Enc::Dhalf => "dhalf",
@@ -481,6 +483,9 @@ impl Enc {
                 }
             }
             Enc::Exreg16 => Operand::new(Kind::Reg, bits(v, 0, 7)),
+            Enc::Pbesource => Operand::new(Kind::Reg, bits(v, 0, 7))
+                .size(size32(bit(v, 8)))
+                .count(4),
             Enc::Uvs => {
                 if bit(v, 8) == 0 {
                     Operand::new(Kind::Reg, bits(v, 0, 7))
@@ -1062,6 +1067,7 @@ pub enum Op {
     Smpf,
     Smpi,
     Imgwblk,
+    Imgw,
     PixWait,
     PixRel,
     NoVar,
@@ -1212,6 +1218,7 @@ impl Op {
             Op::Smpf => "smpf",
             Op::Smpi => "smpi",
             Op::Imgwblk => "imgwblk",
+            Op::Imgw => "imgw",
             Op::PixWait => "pixwait",
             Op::PixRel => "pixrel",
             Op::NoVar => "no_var",
@@ -1801,6 +1808,23 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .enumerated("dim", DIM, "40:42 55")
             .enumerated("format", FORMAT, "8 64:66")
             .flag("rtz", "53")
+            .done(),
+    );
+    // GZ16: the image write of a kernel, whose format is the PBE
+    // descriptor's. The barriers Mesa writes around images are in
+    // `MEMORY_BARRIERS`.
+    t.push(
+        Spec::new(Op::Imgw, "imgw", (6, 8))
+            .exact("0:7", "11110001")
+            .src(Pbesource, "9:14 56:57 8")
+            .src(Heap, "48:52 39")
+            .src(Texture, "32:37 62:63 38:39")
+            .src(Coord, "16:21 58:59 22 47")
+            .src(Uvs, "24:29 60:61 31")
+            .exact("23 43 46", "111")
+            .enumerated("dim", DIM, "40:42 55")
+            .flag("rtz", "53")
+            .enumerated("coherency", COHERENCY, "44:45")
             .done(),
     );
     // Slice 4 less sampling (GZ9): the pixel's wait and release, varyings

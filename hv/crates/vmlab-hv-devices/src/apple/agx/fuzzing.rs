@@ -591,6 +591,8 @@ pub fn shaders(data: &[u8]) -> bool {
                 uvs_varyings: false,
                 local_size: [8, 4, 1],
                 heap_samplers: 0,
+                images: Vec::new(),
+                image_loads: Vec::new(),
                 local_bytes: 256,
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
