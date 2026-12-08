@@ -66,8 +66,10 @@ pub mod cmdbuf_table;
 #[cfg(test)]
 pub mod fuzzing;
 pub mod initdata;
+pub mod miptree;
 pub mod queue;
 pub mod target;
+pub mod texture;
 pub mod uat;
 pub mod vdm;
 #[cfg(test)]
@@ -645,5 +647,7 @@ mod cmdbuf_tests;
 mod render_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod texture_tests;
 #[cfg(test)]
 mod vdm_tests;

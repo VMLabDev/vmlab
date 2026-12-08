@@ -1,0 +1,615 @@
+//! The layouts of an image in guest memory and their conversion to and from
+//! the host's packed form (phase asahi GS1, card GZ10 of
+//! `hv/docs/plans/phase-asahi/GS1-GPU.md`, GF16 and GD4).
+//!
+//! GF16: an image is strided linear, GPU-tiled (tiles of one page in raster
+//! order, Morton order inside, a power-of-two tail of the miptree in square
+//! tiles) or twiddled (every level padded to powers of two, square tiles of
+//! its smaller side), each with mipmaps, layers, cubes and 3D. Lossless
+//! compression of a non-linear image adds a metadata buffer of 8 bytes for
+//! each 16 by 16 tile of each level that is large enough.
+//!
+//! The host form is the one a Vulkan buffer-to-image copy reads: for each
+//! level from 0 on, for each layer (each face of each cube, each slice of
+//! the level of a 3D image), the rows of the level's elements packed tight.
+//! An element is a pixel, or a block of a block-compressed format.
+//!
+//! Sources: GW2, Mesa at `mesa-26.3.1`: `layout/layout.c`
+//! (`ail_initialize_linear`, `ail_get_max_tile_size`,
+//! `ail_initialize_gpu_tiled`, `ail_initialize_twiddled`,
+//! `ail_initialize_compression`, `ail_make_miptree`: every level of a
+//! mipmapped image is allocated), `layout/layout.h` (the level and layer
+//! offsets, the compressed levels, the modes of an uncompressed tile),
+//! `layout/tiling.cc` (the one address function of the two non-linear
+//! layouts) and `libagx/compression.cl` (`index_metadata`, and that a tile
+//! marked uncompressed holds its texels in the image's non-linear layout).
+//! Read for facts under D3, nothing copied.
+//!
+//! Everything here is a value computed from a descriptor's numbers, with
+//! bounds (GR8): an image past [`MAX_IMAGE_BYTES`] in guest RAM or on the
+//! host is refused by name, before anything is allocated.
+
+/// The GPU's page.
+pub const PAGE: u64 = 0x4000;
+/// The alignment of a level and of a linear layer (`AIL_CACHELINE`).
+pub const CACHELINE: u64 = 0x80;
+/// The largest side of an image (`queue/render.rs`, the 14 bits of the
+/// descriptor's width and height).
+pub const MAX_SIDE: u32 = 16384;
+/// The most layers of one image: the descriptor's 14 bits of depth, times
+/// the six faces of a cube.
+pub const MAX_LAYERS: u32 = 16384 * 6;
+/// The most bytes one image spans in guest RAM, and the most its host form
+/// takes (GR8).
+pub const MAX_IMAGE_BYTES: u64 = 256 << 20;
+
+/// The layout of an image (the `Layout` enumeration of the genxml, less
+/// `Interchange`, which Mesa's GL driver does not emit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tiling {
+    Linear,
+    Twiddled,
+    Gpu,
+}
+
+/// The element of a format: a pixel, or a block of a block-compressed
+/// format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Element {
+    /// Bytes of one element.
+    pub bytes: u32,
+    /// The pixels of a block, across and down: 1 by 1 for a pixel format.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Element {
+    pub const fn pixel(bytes: u32) -> Self {
+        Element {
+            bytes,
+            width: 1,
+            height: 1,
+        }
+    }
+
+    pub const fn block(bytes: u32, width: u32, height: u32) -> Self {
+        Element {
+            bytes,
+            width,
+            height,
+        }
+    }
+
+    /// A block-compressed format (`util_format_is_compressed`).
+    pub fn is_block(&self) -> bool {
+        self.width > 1 || self.height > 1
+    }
+}
+
+/// What an image's layout is made from: the numbers of a texture descriptor
+/// (`texture.rs`) or of a test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Shape {
+    pub tiling: Tiling,
+    pub element: Element,
+    /// Level 0 in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Layers: the slices of a 3D image, the faces of its cubes (six to a
+    /// cube), else the layers of an array; 1 for one image.
+    pub layers: u32,
+    /// A mipmapped image: every level down to 1 by 1 is allocated
+    /// (`ail_make_miptree`), whichever levels a view names.
+    pub mipmapped: bool,
+    /// A 3D image: its depth minifies with the levels and counts toward
+    /// their number.
+    pub mipmapped_z: bool,
+    /// A linear image's row stride in bytes.
+    pub linear_stride: u32,
+    /// A linear array's layer stride in bytes; 0 for the default, the rows
+    /// rounded up to a cache line.
+    pub linear_layer_stride: u64,
+    /// Layers at page boundaries (the descriptor's `Page-aligned layers`).
+    pub page_aligned_layers: bool,
+    /// Lossless compression (the descriptor's `Compressed`).
+    pub compressed: bool,
+}
+
+/// One level of a miptree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Level {
+    /// From the start of a layer.
+    pub offset: u64,
+    /// The level in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// The level in elements.
+    pub width_el: u32,
+    pub height_el: u32,
+    /// The layers of the level: a 3D image's slices minify.
+    pub layers: u32,
+    /// The tile of a non-linear level, in elements.
+    pub tile: (u32, u32),
+    /// The row of tiles of a non-linear level is this many elements wide.
+    pub stride_el: u32,
+}
+
+/// The metadata of a compressed image (`ail_initialize_compression`), from
+/// the descriptor's acceleration buffer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Metadata {
+    /// Each level that has metadata, in order from level 0: its offset in
+    /// the buffer, and its width and height in 16 by 16 tiles.
+    pub levels: Vec<(u64, u32, u32)>,
+    pub layer_stride: u64,
+    /// The bytes of the buffer, all layers.
+    pub size: u64,
+}
+
+/// The layout of an image in guest memory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Miptree {
+    pub shape: Shape,
+    pub levels: Vec<Level>,
+    pub layer_stride: u64,
+    /// The bytes of the image in guest RAM from its address.
+    pub size: u64,
+    pub metadata: Option<Metadata>,
+}
+
+/// `u_minify`.
+fn minify(x: u32, level: u32) -> u32 {
+    (x >> level).max(1)
+}
+
+fn align(x: u64, to: u64) -> u64 {
+    x.div_ceil(to) * to
+}
+
+/// The tile of one page for an element of `bytes` (`ail_get_max_tile_size`).
+pub fn page_tile(bytes: u32) -> Option<(u32, u32)> {
+    Some(match bytes {
+        1 => (128, 128),
+        2 => (128, 64),
+        4 => (64, 64),
+        8 => (64, 32),
+        16 => (32, 32),
+        32 => (32, 16),
+        64 => (16, 16),
+        _ => return None,
+    })
+}
+
+/// The bits of `v` spread to the even bit positions.
+fn spread(v: u32) -> u64 {
+    let mut out = 0u64;
+    for bit in 0..16 {
+        out |= u64::from((v >> bit) & 1) << (2 * bit);
+    }
+    out
+}
+
+/// The modes of an uncompressed 8 by 4 subtile, by the bytes of a pixel,
+/// replicated to the 8 bytes of a 16 by 16 tile (`ail_tile_mode_uncompressed`).
+pub fn uncompressed_tile_word(bytes: u32) -> Option<u64> {
+    let mode: u64 = match bytes {
+        1 => 0x1f,
+        2 => 0x3f,
+        4 => 0x7f,
+        8 | 16 => 0xff,
+        _ => return None,
+    };
+    Some(mode * 0x0101_0101_0101_0101)
+}
+
+impl Miptree {
+    /// The layout of `shape`, or the reason it is refused.
+    pub fn new(shape: Shape) -> Result<Miptree, String> {
+        let e = shape.element;
+        if shape.width == 0 || shape.height == 0 || shape.layers == 0 {
+            return Err(format!(
+                "an image of {} by {} with {} layers",
+                shape.width, shape.height, shape.layers
+            ));
+        }
+        if shape.width > MAX_SIDE || shape.height > MAX_SIDE || shape.layers > MAX_LAYERS {
+            return Err(format!(
+                "an image of {} by {} with {} layers, past {MAX_SIDE} a side or {MAX_LAYERS} layers",
+                shape.width, shape.height, shape.layers
+            ));
+        }
+        let count = if shape.mipmapped {
+            let mut major = shape.width.max(shape.height);
+            if shape.mipmapped_z {
+                major = major.max(shape.layers);
+            }
+            major.ilog2() + 1
+        } else {
+            1
+        };
+        let mut tree = match shape.tiling {
+            Tiling::Linear => Self::linear(shape, count)?,
+            Tiling::Gpu => Self::nonlinear(shape, Self::gpu_levels(shape, count)?),
+            Tiling::Twiddled => Self::nonlinear(shape, Self::twiddled_levels(shape, count)?),
+        };
+        if shape.compressed {
+            if shape.tiling == Tiling::Linear || e.is_block() {
+                return Err("a compressed image that is linear or of a block format".into());
+            }
+            if uncompressed_tile_word(e.bytes).is_none() {
+                return Err(format!("a compressed image of {}-byte pixels", e.bytes));
+            }
+            if shape.width < 16 || shape.height < 16 {
+                return Err(format!(
+                    "a compressed image of {} by {}: small images are never compressed",
+                    shape.width, shape.height
+                ));
+            }
+            tree.metadata = Some(Self::metadata(shape, count));
+        }
+        let host = tree.host_size();
+        let meta = tree.metadata.as_ref().map_or(0, |m| m.size);
+        if tree.size > MAX_IMAGE_BYTES || host > MAX_IMAGE_BYTES || meta > MAX_IMAGE_BYTES {
+            return Err(format!(
+                "an image of {} bytes in guest RAM and {host} on the host, past the {MAX_IMAGE_BYTES} of one image (GR8)",
+                tree.size
+            ));
+        }
+        Ok(tree)
+    }
+
+    fn level_dims(shape: Shape, l: u32) -> (u32, u32, u32, u32, u32) {
+        let e = shape.element;
+        let w = minify(shape.width, l);
+        let h = minify(shape.height, l);
+        let layers = if shape.mipmapped_z {
+            minify(shape.layers, l)
+        } else {
+            shape.layers
+        };
+        (w, h, w.div_ceil(e.width), h.div_ceil(e.height), layers)
+    }
+
+    fn linear(shape: Shape, count: u32) -> Result<Miptree, String> {
+        let e = shape.element;
+        if count != 1 || e.is_block() {
+            return Err("a linear image with mipmaps or of a block format".into());
+        }
+        if shape.mipmapped_z && shape.layers > 1 {
+            return Err("a linear 3D image".into());
+        }
+        let row = u64::from(shape.width) * u64::from(e.bytes);
+        let stride = u64::from(shape.linear_stride);
+        if stride < row || !stride.is_multiple_of(16) {
+            return Err(format!(
+                "a linear stride of {stride} bytes for rows of {row}"
+            ));
+        }
+        let min_layer = align(stride * u64::from(shape.height), CACHELINE);
+        let layer_stride = match shape.linear_layer_stride {
+            0 => min_layer,
+            s if s >= stride * u64::from(shape.height) && s.is_multiple_of(CACHELINE) => s,
+            s => {
+                return Err(format!(
+                    "a linear layer stride of {s} bytes for {} rows of {stride}",
+                    shape.height
+                ));
+            }
+        };
+        let (w, h, w_el, h_el, layers) = Self::level_dims(shape, 0);
+        Ok(Miptree {
+            shape,
+            levels: vec![Level {
+                offset: 0,
+                width: w,
+                height: h,
+                width_el: w_el,
+                height_el: h_el,
+                layers,
+                tile: (1, 1),
+                stride_el: w_el,
+            }],
+            layer_stride,
+            // The last layer needs only its rows, not its padding.
+            size: layer_stride * u64::from(shape.layers - 1)
+                + stride * u64::from(shape.height - 1)
+                + row,
+            metadata: None,
+        })
+    }
+
+    /// The levels of a GPU-tiled image (`ail_initialize_gpu_tiled`):
+    /// offsets, tiles and strides, and the end of the last level.
+    fn gpu_levels(shape: Shape, count: u32) -> Result<(Vec<Level>, u64), String> {
+        let e = shape.element;
+        let tile = page_tile(e.bytes)
+            .ok_or_else(|| format!("a GPU-tiled image of {}-byte elements", e.bytes))?;
+        let block = e.is_block();
+        let (_, _, w_el, h_el, _) = Self::level_dims(shape, 0);
+        let stx = w_el.div_ceil(tile.0);
+        let sty = h_el.div_ceil(tile.1);
+        let sarea = u64::from(stx) * u64::from(sty);
+        // The first level of the power-of-two tail: the first whose side,
+        // in elements, is less than a page's tile.
+        let mut pot_level = 0;
+        let (mut pw, mut ph) = (e.width * w_el, e.height * h_el);
+        while pw.div_ceil(e.width) >= tile.0 && ph.div_ceil(e.height) >= tile.1 {
+            pw = minify(pw, 1);
+            ph = minify(ph, 1);
+            pot_level += 1;
+        }
+        let mut levels = Vec::with_capacity(count as usize);
+        let mut offset = 0u64;
+        for l in 0..pot_level.min(count) {
+            let mut tiles = sarea >> (2 * l);
+            let low = (1u32 << l) - 1;
+            let pad_left = stx & low != 0;
+            let pad_bottom = sty & low != 0;
+            if pad_left {
+                tiles += u64::from(sty >> l);
+            }
+            if pad_bottom {
+                tiles += u64::from(stx >> l);
+            }
+            if pad_left && pad_bottom {
+                tiles += 1;
+            }
+            let (w, h, lw, lh, layers) = Self::level_dims(shape, l);
+            let mut stride_el = lw;
+            if block && pad_left {
+                stride_el += 1;
+            }
+            levels.push(Level {
+                offset,
+                width: w,
+                height: h,
+                width_el: lw,
+                height_el: lh,
+                layers,
+                tile,
+                stride_el,
+            });
+            let bytes = tiles * u64::from(tile.0 * tile.1) * u64::from(e.bytes);
+            offset = align(offset + bytes, CACHELINE);
+        }
+        let (mut potw, mut poth) = if block {
+            (
+                minify(w_el.next_power_of_two(), pot_level),
+                minify(h_el.next_power_of_two(), pot_level),
+            )
+        } else {
+            (
+                minify(w_el, pot_level).next_power_of_two(),
+                minify(h_el, pot_level).next_power_of_two(),
+            )
+        };
+        for l in pot_level..count {
+            let size_el = u64::from(potw) * u64::from(poth);
+            let (w, h, lw, lh, layers) = Self::level_dims(shape, l);
+            let side = if block {
+                potw.min(poth).next_power_of_two()
+            } else {
+                minify(w_el.min(h_el), l).next_power_of_two()
+            };
+            levels.push(Level {
+                offset,
+                width: w,
+                height: h,
+                width_el: lw,
+                height_el: lh,
+                layers,
+                tile: (side, side),
+                stride_el: lw,
+            });
+            offset = align(offset + size_el * u64::from(e.bytes), CACHELINE);
+            potw = minify(potw, 1);
+            poth = minify(poth, 1);
+        }
+        Ok((levels, offset))
+    }
+
+    /// The levels of a twiddled image (`ail_initialize_twiddled`).
+    fn twiddled_levels(shape: Shape, count: u32) -> Result<(Vec<Level>, u64), String> {
+        let e = shape.element;
+        if !e.bytes.is_power_of_two() || e.bytes > 16 {
+            return Err(format!("a twiddled image of {}-byte elements", e.bytes));
+        }
+        let (_, _, w_el, h_el, _) = Self::level_dims(shape, 0);
+        let mut levels = Vec::with_capacity(count as usize);
+        let mut offset = 0u64;
+        for l in 0..count {
+            let alloc_w = minify(w_el.next_power_of_two(), l);
+            let alloc_h = minify(h_el.next_power_of_two(), l);
+            let (logical_w, logical_h) = if e.is_block() {
+                (alloc_w, alloc_h)
+            } else {
+                (
+                    minify(w_el, l).next_power_of_two(),
+                    minify(h_el, l).next_power_of_two(),
+                )
+            };
+            let (w, h, lw, lh, layers) = Self::level_dims(shape, l);
+            let side = logical_w.min(logical_h);
+            levels.push(Level {
+                offset,
+                width: w,
+                height: h,
+                width_el: lw,
+                height_el: lh,
+                layers,
+                tile: (side, side),
+                stride_el: logical_w,
+            });
+            let bytes = u64::from(alloc_w) * u64::from(alloc_h) * u64::from(e.bytes);
+            offset = align(offset + bytes, CACHELINE);
+        }
+        Ok((levels, offset))
+    }
+
+    fn nonlinear(shape: Shape, (levels, end): (Vec<Level>, u64)) -> Miptree {
+        let page_aligned = match shape.tiling {
+            // `ail_initialize_twiddled` aligns every layer.
+            Tiling::Twiddled => true,
+            _ => shape.page_aligned_layers,
+        };
+        let layer_stride = if page_aligned { align(end, PAGE) } else { end };
+        Miptree {
+            shape,
+            levels,
+            layer_stride,
+            size: layer_stride * u64::from(shape.layers),
+            metadata: None,
+        }
+    }
+
+    /// The metadata buffer of a compressed image.
+    fn metadata(shape: Shape, count: u32) -> Metadata {
+        let mut w = u64::from(shape.width.next_multiple_of(16));
+        let mut h = u64::from(shape.height.next_multiple_of(16));
+        let major = w.max(h);
+        let mut levels = Vec::new();
+        let mut at = 0u64;
+        for l in 0..count {
+            // `ail_is_level_allocated_compressed`.
+            if (major >> l).max(1) < 16 {
+                break;
+            }
+            let wt = w.next_power_of_two().div_ceil(16);
+            let ht = h.next_power_of_two().div_ceil(16);
+            let tw = u64::from(minify(shape.width, l)).div_ceil(16) as u32;
+            let th = u64::from(minify(shape.height, l)).div_ceil(16) as u32;
+            levels.push((at, tw, th));
+            at += align(wt * ht * 8, CACHELINE);
+            w = w.div_ceil(2);
+            h = h.div_ceil(2);
+        }
+        Metadata {
+            levels,
+            layer_stride: at,
+            size: at * u64::from(shape.layers),
+        }
+    }
+
+    /// The offset in guest memory of element (`x`, `y`) of layer `layer` of
+    /// level `level`, from the image's address. The caller keeps the
+    /// coordinates inside the level.
+    pub fn offset(&self, level: u32, layer: u32, x: u32, y: u32) -> u64 {
+        let lv = &self.levels[level as usize];
+        let bytes = u64::from(self.shape.element.bytes);
+        let base = u64::from(layer) * self.layer_stride + lv.offset;
+        match self.shape.tiling {
+            Tiling::Linear => {
+                base + u64::from(y) * u64::from(self.shape.linear_stride) + u64::from(x) * bytes
+            }
+            Tiling::Gpu | Tiling::Twiddled => {
+                let (tw, th) = lv.tile;
+                let across = u64::from(lv.stride_el.div_ceil(tw));
+                let index = u64::from(y / th) * across + u64::from(x / tw);
+                let inside = spread(x % tw) | spread(y % th) << 1;
+                base + (index * u64::from(tw * th) + inside) * bytes
+            }
+        }
+    }
+
+    /// The offset of level `level`'s first layer in the host form.
+    pub fn host_offset(&self, level: u32) -> u64 {
+        self.levels[..level as usize]
+            .iter()
+            .map(|l| self.host_level_size(l))
+            .sum()
+    }
+
+    fn host_level_size(&self, l: &Level) -> u64 {
+        u64::from(l.width_el)
+            * u64::from(l.height_el)
+            * u64::from(l.layers)
+            * u64::from(self.shape.element.bytes)
+    }
+
+    /// The bytes of the host form, every level and layer.
+    pub fn host_size(&self) -> u64 {
+        self.levels.iter().map(|l| self.host_level_size(l)).sum()
+    }
+
+    /// Walk every element: its offset in the host form and in guest memory.
+    fn each(&self, mut f: impl FnMut(usize, usize)) {
+        let bytes = self.shape.element.bytes as usize;
+        let mut host = 0usize;
+        for (l, lv) in self.levels.iter().enumerate() {
+            for z in 0..lv.layers {
+                for y in 0..lv.height_el {
+                    if self.shape.tiling == Tiling::Linear {
+                        f(host, self.offset(l as u32, z, 0, y) as usize);
+                        host += lv.width_el as usize * bytes;
+                        continue;
+                    }
+                    for x in 0..lv.width_el {
+                        f(host, self.offset(l as u32, z, x, y) as usize);
+                        host += bytes;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The host form of the image in `guest`, the bytes of its span from its
+    /// address ([`Miptree::size`] of them).
+    pub fn to_host(&self, guest: &[u8]) -> Vec<u8> {
+        let mut out = vec![0u8; self.host_size() as usize];
+        let n = self.run();
+        self.each(|h, g| out[h..h + n].copy_from_slice(&guest[g..g + n]));
+        out
+    }
+
+    /// Put the host form `host` into `guest`, the image's span: the bytes
+    /// of each element move, the padding stays as it was. The inverse of
+    /// [`Miptree::to_host`].
+    pub fn to_guest(&self, host: &[u8], guest: &mut [u8]) {
+        let n = self.run();
+        self.each(|h, g| guest[g..g + n].copy_from_slice(&host[h..h + n]));
+    }
+
+    /// The bytes [`Miptree::each`] moves at once: a row of a linear image,
+    /// else an element.
+    fn run(&self) -> usize {
+        let bytes = self.shape.element.bytes as usize;
+        match self.shape.tiling {
+            Tiling::Linear => self.levels[0].width_el as usize * bytes,
+            _ => bytes,
+        }
+    }
+
+    /// The offset in the metadata buffer of the 16 by 16 tile (`x`, `y`) of
+    /// layer `layer` of the `n`th level with metadata (`index_metadata`):
+    /// the coordinates interleaved as far as the smaller side goes, the
+    /// rest of the larger one above, layers linear.
+    pub fn metadata_offset(&self, n: usize, layer: u32, x: u32, y: u32) -> Option<u64> {
+        let m = self.metadata.as_ref()?;
+        let &(at, w, h) = m.levels.get(n)?;
+        let major = if w > h { x } else { y };
+        let bits = w.min(h).next_power_of_two().trailing_zeros();
+        let mask = (1u32 << bits) - 1;
+        let index = (spread(x & mask) | spread(y & mask) << 1) + (u64::from(major & !mask) << bits);
+        Some(u64::from(layer) * m.layer_stride + at + index * 8)
+    }
+
+    /// Mark every tile of the metadata buffer `meta` uncompressed: the form
+    /// the model writes a compressed image in (GD6), its texels in the
+    /// image's non-linear layout as a tile marked so holds them.
+    pub fn mark_uncompressed(&self, meta: &mut [u8]) {
+        let Some(m) = &self.metadata else { return };
+        let word = uncompressed_tile_word(self.shape.element.bytes)
+            .expect("checked by Miptree::new")
+            .to_le_bytes();
+        for (n, &(_, w, h)) in m.levels.iter().enumerate() {
+            for z in 0..self.shape.layers {
+                for y in 0..h {
+                    for x in 0..w {
+                        let at = self.metadata_offset(n, z, x, y).unwrap() as usize;
+                        meta[at..at + 8].copy_from_slice(&word);
+                    }
+                }
+            }
+        }
+    }
+}
