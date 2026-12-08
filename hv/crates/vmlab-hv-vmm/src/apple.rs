@@ -1755,14 +1755,16 @@ pub fn tree(desc: &MachineDescription) -> Node {
         // in Apple's tree: m1n1 finds it by its path and takes the first
         // `reg` as a second console (`src/dockchannel_uart.c`); the second
         // is the interrupt block, as the published kernel code reads it.
-        .with(Node::new("dockchannel-uart").cells(
-            "reg",
-            &[
-                arm_io_reg(map::DOCKCHANNEL, dockchannel::FIFO_SIZE),
-                arm_io_reg(map::DOCKCHANNEL_IRQ, dockchannel::IRQ_SIZE),
-            ]
-            .concat(),
-        ))
+        .with(
+            Node::new("dockchannel-uart").cells(
+                "reg",
+                &[
+                    arm_io_reg(map::DOCKCHANNEL, dockchannel::FIFO_SIZE),
+                    arm_io_reg(map::DOCKCHANNEL_IRQ, dockchannel::IRQ_SIZE),
+                ]
+                .concat(),
+            ),
+        )
         // m1n1 picks the version of the AIC by the compatible
         // (`src/aic.c`), and takes the first `reg` of the power manager
         // and of the watchdog (`src/smp.c`, `src/wdt.c`).
@@ -2880,14 +2882,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // it as its console, and m1n1 writes its console there too. Its bytes
     // go to a log of their own, not to com1, where m1n1 runs its proxy.
     let dockchannel_path = dockchannel_log(&desc.serial_log);
-    let dockchannel_out = crate::serial_log::CappedLog::open(
-        &dockchannel_path,
-        crate::serial_log::SERIAL_LOG_CAP,
-    )
-    .map_err(|e| VmmError::DeviceUnavailable {
-        device: "dockchannel-uart",
-        reason: format!("cannot open its log {}: {e}", dockchannel_path.display()),
-    })?;
+    let dockchannel_out =
+        crate::serial_log::CappedLog::open(&dockchannel_path, crate::serial_log::SERIAL_LOG_CAP)
+            .map_err(|e| VmmError::DeviceUnavailable {
+                device: "dockchannel-uart",
+                reason: format!("cannot open its log {}: {e}", dockchannel_path.display()),
+            })?;
     let dockchannel = Arc::new(Mutex::new(DockChannelUart::new(SerialOut::new(Box::new(
         dockchannel_out,
     )))));

@@ -63,7 +63,11 @@ fn dk1_m1n1_polls_the_free_space_and_each_byte_leaves_at_once() {
         b"made-up console bytes\r\n",
         "only the low byte is sent"
     );
-    assert_eq!(read(&mut *uart, DATA_TX_FREE), TX_FREE, "the FIFO stays empty");
+    assert_eq!(
+        read(&mut *uart, DATA_TX_FREE),
+        TX_FREE,
+        "the FIFO stays empty"
+    );
 }
 
 #[test]
@@ -88,7 +92,11 @@ fn dk1_a_byte_write_of_the_send_register_sends_the_byte() {
     let (uart, _, sink) = port();
     uart.lock().write(DATA_TX8, b"x");
     uart.lock().write(DATA_TX8 + 1, b"y");
-    assert_eq!(&*sink.0.lock(), b"xy", "any byte of a register is the register");
+    assert_eq!(
+        &*sink.0.lock(),
+        b"xy",
+        "any byte of a register is the register"
+    );
 }
 
 #[test]
@@ -105,7 +113,10 @@ fn dk1_the_thresholds_and_the_drain_period_are_stored() {
     assert_eq!(read(&mut *uart, TX_THRESHOLD), 0x11);
     assert_eq!(read(&mut *uart, RX_THRESHOLD), 0x22);
     assert_eq!(read(&mut *uart, DRAIN_PERIOD), 0x3456);
-    assert!(sink.0.lock().is_empty(), "a configuration write sends nothing");
+    assert!(
+        sink.0.lock().is_empty(),
+        "a configuration write sends nothing"
+    );
 }
 
 #[test]
@@ -115,12 +126,22 @@ fn dk1_the_far_end_and_the_receive_side_read_zero() {
     // The kernel's start reads the far end's receive register once.
     assert_eq!(read(&mut *uart, 0xc01c), 0);
     write(&mut *uart, 0xc004, u32::from(b'z'));
-    for offset in [RX_STATUS, DATA_RX8, 0x4020, 0x4024, DATA_RX32, DATA_RX_COUNT] {
+    for offset in [
+        RX_STATUS,
+        DATA_RX8,
+        0x4020,
+        0x4024,
+        DATA_RX32,
+        DATA_RX_COUNT,
+    ] {
         assert_eq!(read(&mut *uart, offset), 0, "{offset:#x}: no byte waits");
     }
     assert_eq!(read(&mut *uart, 0x8000), 0);
     assert_eq!(read(&mut *uart, 0xfffc), 0);
-    assert!(sink.0.lock().is_empty(), "the far end sends nothing to the host");
+    assert!(
+        sink.0.lock().is_empty(),
+        "the far end sends nothing to the host"
+    );
 }
 
 #[test]
@@ -211,7 +232,10 @@ fn dk3_a_snapshot_restores_every_stored_register() {
 fn dk3_a_section_that_is_no_state_of_the_port_is_refused() {
     let (uart, _, _) = port();
     let error = uart.lock().restore_state(b"{\"bogus\": 1}").unwrap_err();
-    assert!(error.to_string().contains("apple/dockchannel-uart"), "{error}");
+    assert!(
+        error.to_string().contains("apple/dockchannel-uart"),
+        "{error}"
+    );
 }
 
 #[test]
