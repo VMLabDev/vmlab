@@ -164,6 +164,13 @@ pub mod layout {
         pub const S_STORE: u64 = 0x78;
         pub const Z_LOAD_STRIDE: u64 = 0x80;
         pub const S_LOAD_STRIDE: u64 = 0x90;
+        /// The metadata of a compressed depth or stencil buffer (GZ9c):
+        /// `z_load_comp`, `z_store_comp`, `s_load_comp` and `s_store_comp`,
+        /// each followed by its stride, after the four strides at 0x80.
+        pub const Z_LOAD_COMP: u64 = 0xa0;
+        pub const Z_STORE_COMP: u64 = 0xb0;
+        pub const S_LOAD_COMP: u64 = 0xc0;
+        pub const S_STORE_COMP: u64 = 0xd0;
         /// Within `JobParameters2`: the background object's depth and its
         /// values (`isp_bgobjdepth`, `isp_bgobjvals`): the clear depth and,
         /// in the low byte, the clear stencil.
@@ -480,6 +487,11 @@ pub struct ZsWords {
     pub s_store: u64,
     pub z_stride: u64,
     pub s_stride: u64,
+    /// The metadata of a compressed buffer's load and store (GZ9c).
+    pub z_load_comp: u64,
+    pub z_store_comp: u64,
+    pub s_load_comp: u64,
+    pub s_store_comp: u64,
     pub bg_depth: u32,
     pub bg_vals: u32,
 }
@@ -1272,6 +1284,10 @@ impl Engine<'_> {
                     s_store: self.vm.read_u64(params1 + S_STORE)?,
                     z_stride: self.vm.read_u64(params1 + Z_LOAD_STRIDE)?,
                     s_stride: self.vm.read_u64(params1 + S_LOAD_STRIDE)?,
+                    z_load_comp: self.vm.read_u64(params1 + Z_LOAD_COMP)?,
+                    z_store_comp: self.vm.read_u64(params1 + Z_STORE_COMP)?,
+                    s_load_comp: self.vm.read_u64(params1 + S_LOAD_COMP)?,
+                    s_store_comp: self.vm.read_u64(params1 + S_STORE_COMP)?,
                     bg_depth: self.vm.read_u32(params2 + BG_DEPTH)?,
                     bg_vals: self.vm.read_u32(params2 + BG_VALS)?,
                 },
