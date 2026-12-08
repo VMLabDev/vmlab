@@ -104,6 +104,9 @@ struct Decl {
     class: Class,
     loads: bool,
     stores: bool,
+    /// A 1D array, whose layer is the GLSL's second coordinate and the
+    /// third of the 2D array Mesa writes it as.
+    array_1d: bool,
 }
 
 /// The images of the GLSL: `layout(<format>, binding = <n>) [readonly |
@@ -131,6 +134,7 @@ fn decls(glsl: &str) -> Vec<Decl> {
                 binding,
                 format,
                 class,
+                array_1d: ty.ends_with("image1DArray"),
                 loads: !l.contains("writeonly"),
                 stores: !l.contains("readonly"),
             }
@@ -365,7 +369,16 @@ fn image_kernels_write_what_their_glsl_writes() {
         )
         .unwrap_or_else(|e| panic!("{name}: the translation: {e}"));
 
-        let theirs = theirs.written.into_inner();
+        let theirs: BTreeMap<(u32, [u32; 3]), [u32; 4]> = theirs
+            .written
+            .into_inner()
+            .into_iter()
+            .map(|((image, at), texel)| {
+                let d = decls.iter().find(|d| d.binding == image).unwrap();
+                let at = if d.array_1d { [at[0], 0, at[1]] } else { at };
+                ((image, at), texel)
+            })
+            .collect();
         let ours = ours.written.into_inner();
         assert_eq!(
             theirs.len() as u64,
