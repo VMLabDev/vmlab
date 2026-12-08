@@ -1587,7 +1587,7 @@ fn ref_unroll_restart(p: &Value) -> usize {
     let first = 6u32;
     let mut cases = vec![(
         (packed % 3) as u32,
-        packed % 2 == 0,
+        packed.is_multiple_of(2),
         100u32,
         first + 96,
         vec![40u32, 41],
@@ -1814,6 +1814,9 @@ fn compressed_texel(c: [u32; 3]) -> [u32; 4] {
     [0, 1, 2, 3].map(|k| input(4 * n + k))
 }
 
+/// The tiles to decompress, the memory before and after, and the run.
+type DecompressRun = (Vec<[u32; 3]>, Gpu, Gpu, Paged);
+
 /// `libagx_decompress` on a launch of 3 by 2 tiles and two layers, each
 /// third tile uncompressed already: one group of 32 threads a 16 by 16
 /// tile, each thread reading half a row of samples through the texture
@@ -1822,7 +1825,7 @@ fn compressed_texel(c: [u32; 3]) -> [u32; 4] {
 /// come from the device's image, the compression of the body being the
 /// host's (GD6). Gives the tiles to decompress, the memory before and
 /// after with every tile marked, and what the run left.
-fn decompress_run(p: &Value) -> (Vec<[u32; 3]>, Gpu, Gpu, Paged) {
+fn decompress_run(p: &Value) -> DecompressRun {
     let name = label(p);
     let (w, h, layers, stride) = (3u32, 2u32, 2u32, 8u32);
     let uncompressed = 0x0123_4567_89ab_cdefu64;
