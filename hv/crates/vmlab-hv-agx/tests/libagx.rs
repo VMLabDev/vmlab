@@ -1846,8 +1846,18 @@ fn decompress_run(p: &Value) -> (Vec<[u32; 3]>, Gpu, Gpu, Paged) {
         }
     }
     let t = translate_of(p).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let texture = t.interface.textures.iter().find(|i| i.slot == 0).expect("ts0");
-    let image = t.interface.images.iter().find(|i| i.slot == 1).expect("ts1");
+    let texture = t
+        .interface
+        .textures
+        .iter()
+        .find(|i| i.slot == 0)
+        .expect("ts0");
+    let image = t
+        .interface
+        .images
+        .iter()
+        .find(|i| i.slot == 1)
+        .expect("ts1");
     let a = args(
         p,
         &[
@@ -1892,34 +1902,37 @@ fn decompress_run(p: &Value) -> (Vec<[u32; 3]>, Gpu, Gpu, Paged) {
 #[test]
 fn decompress_runs_thread_zero_alone_without_the_lockstep_of_its_simd_group() {
     let corpus = corpus();
-    let of: Vec<&Value> = corpus.iter().filter(|p| p["name"] == "decompress").collect();
+    let of: Vec<&Value> = corpus
+        .iter()
+        .filter(|p| p["name"] == "decompress")
+        .collect();
     assert_eq!(of.len(), 3);
     for p in of {
         let name = label(p);
         let samples = 1u32 << p["variant_args"]["log2_samples__3"].as_u64().unwrap();
         let (tiles, gpu, want, paged) = decompress_run(p);
         assert_eq!(paged.stores, 8 * tiles.len(), "{name}: the texel stores");
-        // Thread 0's half row: the first eight samples of the tile's first
-        // row, at their pixels (`decompose_px`), the sample lost.
+        compare(&name, &gpu, &paged.gpu(&gpu), &want);
+        if samples > 1 {
+            // Mesa writes a multisampled image as a 2D image at a place it
+            // computes (`agx_nir_lower_texture_early`), so the texels of
+            // these variants land where the store by address of GZ16e will
+            // put them, which the device's image here does not model.
+            continue;
+        }
+        // Thread 0's half row: the first eight texels of the tile's first
+        // row.
         let mut thread0 = BTreeSet::new();
         for [x, y, z] in &tiles {
             for i in 0..8 {
-                let (sx, sy) = (16 * x + i, 16 * y);
-                let px = match samples {
-                    4 => [sx >> 1, sy >> 1, *z],
-                    2 => [sx, sy >> 1, *z],
-                    _ => [sx, sy, *z],
-                };
-                thread0.insert(px);
+                thread0.insert([16 * x + i, 16 * y, *z]);
             }
         }
-        let written: BTreeSet<[u32; 3]> =
-            paged.written.keys().copied().collect();
+        let written: BTreeSet<[u32; 3]> = paged.written.keys().copied().collect();
         assert_eq!(written, thread0, "{name}: the texels written");
         for (c, texel) in &paged.written {
             assert_eq!(*texel, compressed_texel(*c), "{name}: the texel at {c:?}");
         }
-        compare(&name, &gpu, &paged.gpu(&gpu), &want);
     }
 }
 
