@@ -4,8 +4,8 @@
 # of GW2, built for the host beside Mesa's asahi drm-shim, makes a compute
 # pipeline for each sampling kernel of agx-oracle/vkc/ and records the
 # copies of vkCmdCopyImageToBuffer, which it runs as its own read-back
-# kernel (agx-oracle/vk_kernel.c). With AGX_MESA_DEBUG=shaders its compiler
-# prints each program, which agx-oracle/vk_split.py cuts into the corpus
+# kernel (agx-oracle/vk_kernel.c). With AGX_MESA_DEBUG=shaders,internal its
+# compiler prints each program, the driver's internal ones too, which agx-oracle/vk_split.py cuts into the corpus
 # that the translator's harness reads
 # (hv/crates/vmlab-hv-agx/tests/vk_kernel.rs).
 #
@@ -86,7 +86,7 @@ done
 cc -O1 -o /w/vk_kernel /w/vk_kernel.c -lvulkan
 icd=$(ls /w/inst/share/vulkan/icd.d/asahi_icd.*.json)
 LD_PRELOAD=/w/inst/lib/libasahi_noop_drm_shim.so VK_DRIVER_FILES="$icd" \
-	AGX_MESA_DEBUG=shaders MESA_SHADER_CACHE_DISABLE=true \
+	AGX_MESA_DEBUG=shaders,internal MESA_SHADER_CACHE_DISABLE=true \
 	/w/vk_kernel "$@" copy >/w/vk_kernel.out 2>&1
 python3 /w/vk_split.py /w/vk_kernel.out /w/vkc /w/vk_kernel.jsonl compute
 '
