@@ -35,12 +35,21 @@ use vmlab_hv_agx::exec::{self, Env, Sample, SampleKind};
 use vmlab_hv_agx::program::{Program, from_parts};
 use vmlab_hv_agx::spirv::num;
 use vmlab_hv_agx::translate::{
-    Bindings, Class, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, SAMPLER_BINDING, Stage,
-    TABLE_SECOND, TABLE_TOP, TEXTURE_BINDING, descriptors, translate,
+    Bindings, Class, Computed, DescriptorKind, EMPTY_KEY, HEAP_BINDING, HEAP_FIRST_HANDLE,
+    PROBE_BYTES, PROBE_LOST, PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, SAMPLER_BINDING, Stage,
+    TABLE_BINDING, TABLE_SECOND, TABLE_TOP, TEXTURE_BINDING, computed_samples, descriptors,
+    table_entries, translate,
 };
 
-/// The programs of the corpus at mesa-26.3.1 (fec8830e).
+/// The programs of the corpus at mesa-26.3.1 (fec8830e): the nine of
+/// GZ23 and the two of GZ24 whose names start with `pick`.
 const PROGRAMS: usize = 9;
+const PICK_PROGRAMS: usize = 2;
+
+/// A program of GZ24: a texture at an offset the thread computes.
+fn is_pick(p: &Value) -> bool {
+    p["name"].as_str().unwrap().starts_with("pick")
+}
 
 fn corpus() -> Vec<Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/vk_sample.jsonl");
@@ -129,7 +138,11 @@ fn spirv_val(words: &[u32], name: &str) -> Result<(), String> {
 #[test]
 fn the_vulkan_drivers_sampling_programs_bind_by_descriptor_and_translate() {
     let corpus = corpus();
-    assert_eq!(corpus.len(), PROGRAMS, "the corpus has changed");
+    assert_eq!(
+        corpus.len(),
+        PROGRAMS + PICK_PROGRAMS,
+        "the corpus has changed"
+    );
     let val = Command::new("spirv-val").arg("--version").output().is_ok();
     let mut heaps = 0;
     for p in &corpus {
@@ -144,6 +157,10 @@ fn the_vulkan_drivers_sampling_programs_bind_by_descriptor_and_translate() {
             p["main"].as_str().unwrap(),
             name,
         );
+        // The programs of GZ24 are the third test's.
+        if is_pick(p) {
+            continue;
+        }
         // R.
         let found = descriptors(&prog).unwrap_or_else(|e| panic!("{name}: {e}"));
         let tex: Vec<_> = found
@@ -512,7 +529,7 @@ fn the_vulkan_drivers_sampling_programs_ask_for_what_their_glsl_means() {
     let corpus = corpus();
     let (mut points, mut heaped) = (0, 0);
     let mut failures = Vec::new();
-    for p in &corpus {
+    for p in corpus.iter().filter(|p| !is_pick(p)) {
         let name = p["name"].as_str().unwrap();
         let prog = program_with_epilog(p);
         let found = descriptors(&prog).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -597,8 +614,7 @@ fn the_vulkan_drivers_sampling_programs_ask_for_what_their_glsl_means() {
         }
     }
     println!(
-        "GZ23 E: {} programs, {points} points checked, {heaped} of them through the sampler heap",
-        corpus.len()
+        "GZ23 E: {PROGRAMS} programs, {points} points checked, {heaped} of them through the sampler heap"
     );
     let shown: Vec<&String> = failures.iter().take(12).collect();
     assert!(
@@ -608,4 +624,371 @@ fn the_vulkan_drivers_sampling_programs_ask_for_what_their_glsl_means() {
     );
     assert_eq!(points, PROGRAMS * SETS.len() * PIXELS.len());
     assert!(heaped > 0, "no point reached the sampler heap");
+}
+
+// GZ24: the two programs that pick one of 64 textures by a value from a
+// storage buffer (`pick.frag`, an array of combined image samplers, and
+// `pick_separate.frag`, an array of sampled images with one sampler).
+// Their set, as the driver lays it out and its word list names it (read
+// from the programs' own loads): binding 3, the sampler, at 192; binding
+// 4, 64 elements of 64 bytes, at 256; binding 5, the storage buffer's
+// address and size, at 4352; binding 6, 64 sampled images, at 4416.
+
+/// Where the bindings of the pick set start.
+const PICK_SAMPLER: usize = 192;
+const PICK_COMBINED: usize = 256;
+const PICK_SSBO: usize = 4352;
+const PICK_IMAGES: usize = 4416;
+/// The storage buffer's 64 words, in the set's page.
+const PICK_BUFFER: usize = 0x3000;
+/// The heap handle of every element's sampler: entry 3.
+const PICK_HANDLE: u16 = 31;
+/// The host buffers of the push words of a computed texture.
+const LOOKUP: u64 = 0x7000_0000;
+const PROBE: u64 = 0x8000_0000;
+
+/// The value of the storage buffer for block `b`: 48 distinct elements,
+/// with high bits the program's `& 63` drops.
+fn pick_value(b: u32) -> u32 {
+    (b * 37 + 5) % 48 + 64 * (b % 3)
+}
+
+/// The border colour of element `i` of binding 4, exact in a float.
+fn pick_border(i: u32) -> [f32; 4] {
+    [i as f32 / 64.0, 0.5, 0.25, 1.0]
+}
+
+fn pick_bytes(set: Set, values: &[u32; 64]) -> Vec<u8> {
+    let mut b = vec![0u8; PICK_BUFFER + 256];
+    let mut fields = |at: usize, handle: u16, bc: [f32; 4]| {
+        b[at + 32..at + 34].copy_from_slice(&handle.to_le_bytes());
+        b[at + 34..at + 36].copy_from_slice(&set.clamp.to_le_bytes());
+        // A LOD bias of 1.
+        b[at + 36..at + 38].copy_from_slice(&0x3c00u16.to_le_bytes());
+        for (i, c) in bc.iter().enumerate() {
+            b[at + 44 + 4 * i..at + 48 + 4 * i].copy_from_slice(&c.to_bits().to_le_bytes());
+        }
+    };
+    fields(PICK_SAMPLER, 7, border(3));
+    for i in 0..64u32 {
+        fields(PICK_COMBINED + 64 * i as usize, PICK_HANDLE, pick_border(i));
+    }
+    let ssbo = SET + PICK_BUFFER as u64;
+    b[PICK_SSBO..PICK_SSBO + 8].copy_from_slice(&ssbo.to_le_bytes());
+    b[PICK_SSBO + 8..PICK_SSBO + 12].copy_from_slice(&256u32.to_le_bytes());
+    for (k, v) in values.iter().enumerate() {
+        let at = PICK_BUFFER + 4 * k;
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    b
+}
+
+/// The word list of a pick program: the set in `du8`, and the constants
+/// the driver put there (the offsets of the binding of the array and of
+/// its sampler index, and the mask of `b.y * 8`).
+fn pick_uniforms(name: &str) -> Vec<u32> {
+    let mut u = vec![0u32; 24];
+    u[8] = SET as u32;
+    u[9] = (SET >> 32) as u32;
+    if name == "pick" {
+        u[12] = PICK_COMBINED as u32 + 32;
+        u[13] = PICK_COMBINED as u32;
+        u[14] = !7;
+    } else {
+        u[18] = PICK_IMAGES as u32;
+        u[19] = !7;
+    }
+    u
+}
+
+/// The key of element `i` of a pick program's array: its descriptor's
+/// address.
+fn pick_key(name: &str, i: u32) -> u64 {
+    let at = if name == "pick" {
+        PICK_COMBINED
+    } else {
+        PICK_IMAGES
+    };
+    SET + at as u64 + 64 * u64::from(i)
+}
+
+/// One pixel of each 8 by 8 block, and its block.
+fn pick_pixels() -> Vec<(u32, u32, u32)> {
+    (0..64)
+        .map(|b| (8 * (b % 8) + 3, 8 * (b / 8) + 5, b))
+        .collect()
+}
+
+/// What a pick program at (x, y) must ask for with the table `keys`, and
+/// the colour it must give: the sample of element `i` through its heap
+/// sampler (or the one sampler of binding 3), at the gradients of the
+/// coordinate a bias of 1 doubles, and the twin of an emulated border.
+fn pick_reference(name: &str, x: u32, y: u32, i: u32, keys: &[u64], set: Set) -> Want {
+    let (u, v) = ((x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0);
+    let index = keys
+        .iter()
+        .position(|k| *k == pick_key(name, i))
+        .expect("the key is in the table") as u32;
+    let mut a = Sample::new(
+        SampleKind::Explicit,
+        TABLE_BINDING + index,
+        num::DIM_2D,
+        false,
+    );
+    a.coord = vec![u, v];
+    let d = 2.0 / 64.0;
+    a.grad = Some((vec![d, 0.0], vec![0.0, d]));
+    let (bc, sampler) = if name == "pick" {
+        (
+            pick_border(i),
+            HEAP_BINDING + u32::from(PICK_HANDLE) - HEAP_FIRST_HANDLE,
+        )
+    } else {
+        (border(3), SAMPLER_BINDING + 1)
+    };
+    a.sampler = Some(sampler);
+    let f = |q: &Sample| answer(q).map(f32::from_bits);
+    let ra = f(&a);
+    let (samples, colour) = if set.clamp >= 0 {
+        let entry = (set.clamp as u32).wrapping_sub(HEAP_FIRST_HANDLE);
+        let mut b = a.clone();
+        b.sampler = Some(HEAP_BINDING + entry.min(HEAP - 1));
+        let rb = f(&b);
+        let c = [0, 1, 2, 3].map(|k| bc[k] * (ra[k] - rb[k]) + rb[k]);
+        (vec![a, b], c)
+    } else {
+        (vec![a], ra)
+    };
+    Want {
+        samples,
+        colour: colour.map(f32::to_bits),
+    }
+}
+
+/// The host buffers of a run: the sorted keys and the probe's buffer.
+struct Host {
+    words: RefCell<std::collections::HashMap<u64, u32>>,
+}
+
+impl Host {
+    fn new(keys: &[u64]) -> Host {
+        let mut w = std::collections::HashMap::new();
+        for k in 0..PROBE_BYTES / 4 {
+            w.insert(PROBE + 4 * k, 0);
+        }
+        for (i, k) in keys.iter().enumerate() {
+            w.insert(LOOKUP + 8 * i as u64, *k as u32);
+            w.insert(LOOKUP + 8 * i as u64 + 4, (*k >> 32) as u32);
+        }
+        Host {
+            words: RefCell::new(w),
+        }
+    }
+
+    fn word(&self, a: u64) -> u32 {
+        self.words.borrow()[&a]
+    }
+
+    /// The keys in the probe's set.
+    fn probed(&self) -> Vec<u64> {
+        let mut keys: Vec<u64> = (0..PROBE_SLOTS)
+            .map(|i| PROBE + PROBE_SLOTS_AT + 8 * i)
+            .map(|a| u64::from(self.word(a)) | u64::from(self.word(a + 4)) << 32)
+            .filter(|k| *k != 0)
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+}
+
+/// Run a pick module at (x, y), and give the samples it asked for and
+/// the colour of render target 0.
+fn pick_run(
+    spirv: &[u32],
+    name: &str,
+    bytes: &[u8],
+    host: &Host,
+    x: u32,
+    y: u32,
+) -> Result<(Vec<Sample>, [u32; 4]), String> {
+    let words = pick_uniforms(name);
+    let memory = |a: u64| {
+        host.words
+            .borrow()
+            .get(&a)
+            .copied()
+            .or_else(|| device_word(bytes, a))
+    };
+    let store = |a: u64, v: u32| match host.words.borrow_mut().get_mut(&a) {
+        Some(w) => {
+            *w = v;
+            true
+        }
+        None => false,
+    };
+    let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+    let sample = |q: &Sample| {
+        if !q.neighbour {
+            asked.borrow_mut().push(q.clone());
+        }
+        answer(q)
+    };
+    let none = |_, _, _, _| [0u32; 4];
+    let push = [
+        TABLE as u32,
+        0,
+        ZERO as u32,
+        0,
+        LOOKUP as u32,
+        (LOOKUP >> 32) as u32,
+        PROBE as u32,
+        (PROBE >> 32) as u32,
+    ];
+    let env = Env {
+        frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+        sample_id: 0,
+        invocation: [x, y, 0],
+        uniforms: &words,
+        fetch: &none,
+        read: &none,
+        inputs: &exec::no_inputs,
+        sample: &sample,
+        vertex: [0; 2],
+        push: &push,
+        memory: &memory,
+    };
+    let e = exec::run_device(spirv, &env, &store).map_err(|e| e.to_string())?;
+    let out = e.outputs.get(&0).copied().unwrap_or([0; 4]);
+    Ok((asked.into_inner(), out))
+}
+
+#[test]
+fn a_pick_of_64_textures_takes_the_probe_then_the_table() {
+    let corpus = corpus();
+    let picks: Vec<&Value> = corpus.iter().filter(|p| is_pick(p)).collect();
+    assert_eq!(picks.len(), PICK_PROGRAMS);
+    let val = Command::new("spirv-val").arg("--version").output().is_ok();
+    let mut values = [0u32; 64];
+    for (b, v) in values.iter_mut().enumerate() {
+        *v = pick_value(b as u32);
+    }
+    let (mut points, mut misses) = (0, 0);
+    let mut failures = Vec::new();
+    for p in picks {
+        let name = p["name"].as_str().unwrap();
+        let prog = program_with_epilog(p);
+        // R: no texture of rung 1, two samples at a computed offset (the
+        // sample and its border's twin), and in `pick_separate` the one
+        // sampler as a state store.
+        let found = descriptors(&prog).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            found.iter().all(|d| d.kind == DescriptorKind::Sampler),
+            "{name}: {found:?}"
+        );
+        assert_eq!(computed_samples(&prog).unwrap(), 2, "{name}");
+        let base = Bindings {
+            textures: Vec::new(),
+            tile: vec![(0, 0)],
+            samples: 1,
+            heap_samplers: HEAP,
+            ..Bindings::default()
+        };
+        // Without a probe the program is refused by name.
+        let e = translate(&prog, Stage::Fragment, &base).unwrap_err();
+        assert!(e.why.contains("ran no probe"), "{name}: {e}");
+        let probe = Bindings {
+            computed: Computed::Probe,
+            ..base.clone()
+        };
+        let tp = translate(&prog, Stage::Fragment, &probe).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(tp.interface.computed, "{name}");
+        if val {
+            spirv_val(&tp.spirv, &format!("{name}-probe")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        for set in SETS {
+            let bytes = pick_bytes(set, &values);
+            // The probe: every block's key, each once, and no sample.
+            let host = Host::new(&[]);
+            for (x, y, _) in pick_pixels() {
+                match pick_run(&tp.spirv, name, &bytes, &host, x, y) {
+                    Ok((asked, _)) if asked.is_empty() => {}
+                    Ok((asked, _)) => failures.push(format!("{name} probe: sampled {asked:?}")),
+                    Err(e) => failures.push(format!("{name} probe at ({x}, {y}): {e}")),
+                }
+            }
+            let mut want: Vec<u64> = values.iter().map(|v| pick_key(name, v & 63)).collect();
+            want.sort_unstable();
+            want.dedup();
+            assert_eq!(want.len(), 48);
+            let probed = host.probed();
+            if probed != want {
+                failures.push(format!("{name} {set:?}: probed {probed:x?}, want {want:x?}"));
+                continue;
+            }
+            assert_eq!(host.word(PROBE + PROBE_LOST), 0, "{name}");
+            // The real draw with the table the renderer makes of the set.
+            let images = probed.len() as u32;
+            let real = Bindings {
+                computed: Computed::Table {
+                    images,
+                    class: Class::Float,
+                },
+                ..base.clone()
+            };
+            let t = translate(&prog, Stage::Fragment, &real).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(t.interface.table_images, images);
+            if val && set.clamp < 0 {
+                spirv_val(&t.spirv, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            }
+            let mut keys = probed.clone();
+            keys.resize(table_entries(images) as usize, EMPTY_KEY);
+            let host = Host::new(&keys);
+            for (x, y, b) in pick_pixels() {
+                let want = pick_reference(name, x, y, values[b as usize] & 63, &probed, set);
+                match pick_run(&t.spirv, name, &bytes, &host, x, y) {
+                    Ok((asked, _)) if asked != want.samples => failures.push(format!(
+                        "{name} at ({x}, {y}) {set:?}: asked\n{asked:?}\nwant\n{:?}",
+                        want.samples
+                    )),
+                    Ok((_, out)) if out != want.colour => failures.push(format!(
+                        "{name} at ({x}, {y}) {set:?}: colour {out:08x?}, want {:08x?}",
+                        want.colour
+                    )),
+                    Ok(_) => points += 1,
+                    Err(e) => failures.push(format!("{name} at ({x}, {y}) {set:?}: {e}")),
+                }
+            }
+            assert_eq!(host.word(PROBE + PROBE_MISSES), 0, "{name}: a miss");
+            // Rung 3 (GX16): block 0 now picks element 50, which the probe
+            // never saw: it samples zero and counts each of its samples.
+            let mut changed = values;
+            changed[0] = 50;
+            let bytes = pick_bytes(set, &changed);
+            let (x, y, _) = pick_pixels()[0];
+            match pick_run(&t.spirv, name, &bytes, &host, x, y) {
+                Ok((_, out)) if out == [0; 4] => {
+                    let n = host.word(PROBE + PROBE_MISSES);
+                    let want = if set.clamp >= 0 { 2 } else { 1 };
+                    if n == want {
+                        misses += 1;
+                    } else {
+                        failures.push(format!("{name} {set:?}: {n} misses, want {want}"));
+                    }
+                }
+                Ok((_, out)) => failures.push(format!("{name} {set:?}: a miss gave {out:08x?}")),
+                Err(e) => failures.push(format!("{name} {set:?}: miss: {e}")),
+            }
+        }
+    }
+    println!(
+        "GZ24 E: {PICK_PROGRAMS} programs, {points} points checked through the table, {misses} misses counted"
+    );
+    let shown: Vec<&String> = failures.iter().take(12).collect();
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{shown:#?}",
+        failures.len()
+    );
+    assert_eq!(points, PICK_PROGRAMS * SETS.len() * 64);
+    assert_eq!(misses, PICK_PROGRAMS * SETS.len());
 }
