@@ -3172,6 +3172,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // poll lets the firmware see the driver's `resume`, and `ps_gfx` going
     // off takes the GPU's state.
     let mut gpu_asc = None;
+    let mut gpu_watch = None;
     if has_agx(desc) {
         let regions = gpu_regions(ram_size)
             .ok_or_else(|| invalid("RAM has no room for the GPU's regions"))?;
@@ -3184,6 +3185,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             .and_then(|display| display.render_node.clone())
             .ok_or_else(|| invalid("the agx GPU has no render_node"))?;
         let renderer = VulkanRenderer::new(ram.device_mem.clone(), RenderNode::Render(node));
+        // GZ10d: the texture cache arms its pages through the bus's watch,
+        // which exists once the bus does.
+        gpu_watch = Some(renderer.watch_slot());
         let firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions)
             .with_renderer(Box::new(renderer));
         place(
@@ -3342,6 +3346,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
 
     let host: Arc<dyn VcpuHost> = shared.clone();
     let bus = GuestBus::with_roms(ram.mem.clone(), host, cpus, &[]).map_err(VmmError::Other)?;
+    if let Some(slot) = gpu_watch {
+        let _ = slot.set(bus.page_watch());
+    }
     let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(cpus));
     let mut vcpus = Vec::with_capacity(cpus);
     let mut fiqs = Vec::with_capacity(cpus);

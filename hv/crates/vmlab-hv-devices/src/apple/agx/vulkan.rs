@@ -51,17 +51,21 @@ use std::ffi::{CStr, c_void};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 
 use super::background::{self, Background};
-use super::draw::{self, Plan, Topology, ZsPlan};
+use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::queue::{Job, RenderError, Renderer, pipe};
+use super::sampling::{self, HostBorder, HostImage};
 use super::target::{self, Format, Target};
+use super::texcache::{self, TextureCache};
+use super::texture::TEXTURE_SIZE;
 use super::uat::{self, UserVm};
 use super::zs::{Compare, DepthFormat, StencilFace, StencilOp};
-use crate::GuestMemory;
+use crate::{GuestMemory, PageWatch};
 
 /// Which Vulkan device the renderer opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,6 +226,41 @@ pub struct VulkanRenderer {
     streams: HashMap<u32, VecDeque<u64>>,
     /// The time of the last fragment job by part (GU3).
     timing: Option<Timing>,
+    /// The host forms of the textures the draws sample (GZ10b, GZ10d, GD7):
+    /// kept while the guest leaves their pages alone.
+    cache: TextureCache,
+    /// The page watch of the machine's guest RAM, set once the bus exists;
+    /// with none, every texture is converted at each job.
+    watch: Arc<OnceLock<Arc<dyn PageWatch>>>,
+}
+
+/// A watch that arms nothing: the cache keeps no image.
+struct NoWatch;
+
+impl PageWatch for NoWatch {
+    fn arm(&self, _: u64, _: u64) -> bool {
+        false
+    }
+
+    fn take(&self) -> Vec<u64> {
+        Vec::new()
+    }
+}
+
+/// A texture of a job, ready to upload: the bytes the cache keeps, its host
+/// image and the copies of its levels (GZ10d).
+pub struct Upload {
+    pub host: Arc<[u8]>,
+    pub image: HostImage,
+    pub copies: Vec<sampling::Copy>,
+}
+
+/// The textures of a job's draws: each distinct one once, and for each
+/// shader of the plan the upload of each texture it samples.
+#[derive(Default)]
+pub struct Textures {
+    pub uploads: Vec<Upload>,
+    pub of_shader: Vec<Vec<usize>>,
 }
 
 /// The time of one fragment job by part (GU3), in nanoseconds: the walk of
@@ -245,7 +284,20 @@ impl VulkanRenderer {
             failed: None,
             streams: HashMap::new(),
             timing: None,
+            cache: TextureCache::default(),
+            watch: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// The slot the machine puts its page watch in once its bus exists
+    /// (GZ10d): the texture cache keeps images from then on.
+    pub fn watch_slot(&self) -> Arc<OnceLock<Arc<dyn PageWatch>>> {
+        self.watch.clone()
+    }
+
+    /// What the texture cache did, for the tests and the log.
+    pub fn texture_counts(&self) -> texcache::Counts {
+        self.cache.counts()
     }
 
     /// The time of the last fragment job by part (GU3).
@@ -319,6 +371,12 @@ impl Renderer for VulkanRenderer {
         }
         // What the renderer does not take is refused by name (GD8).
         self.draw(job, users).map_err(RenderError::Refused)
+    }
+
+    fn reset(&mut self) {
+        // GD7: the GPU keeps nothing across a reset.
+        self.cache.clear();
+        self.streams.clear();
     }
 }
 
@@ -405,6 +463,12 @@ impl VulkanRenderer {
             )?),
             _ => None,
         };
+        // GZ10d: the host form of each texture the draws sample, from the
+        // cache or converted from guest RAM.
+        let textures = match &plan {
+            Some(plan) => self.textures(users, job.vm_slot, plan)?,
+            None => Textures::default(),
+        };
         let translated = started.elapsed();
         if self.open().is_err() {
             // The device did not open: the job completes with nothing
@@ -419,6 +483,7 @@ impl VulkanRenderer {
             program,
             bg.as_ref(),
             plan.as_ref(),
+            &textures,
         );
         self.timing = Some(Timing {
             draws: plan.as_ref().map_or(0, |p| p.draws.len()),
@@ -427,6 +492,111 @@ impl VulkanRenderer {
         });
         result
     }
+}
+
+impl VulkanRenderer {
+    /// The textures of `plan`'s shaders: each distinct descriptor once, its
+    /// host form from the cache, which arms its pages before it reads them
+    /// (GZ10b), keyed by the context's table base (GD7).
+    fn textures(&mut self, users: &mut UserVm, slot: u32, plan: &Plan) -> Result<Textures, String> {
+        let mut out = Textures::default();
+        let mut known: HashMap<([u8; TEXTURE_SIZE], vk::ImageViewType), usize> = HashMap::new();
+        let context = users
+            .ttb0(slot)
+            .map_err(|f| format!("the table base of context {slot}: {f}"))?;
+        let none: Arc<dyn PageWatch> = Arc::new(NoWatch);
+        let watch = self.watch.get().cloned().unwrap_or(none);
+        let mut bytes = 0u64;
+        let before = self.cache.counts();
+        for shader in &plan.shaders {
+            let mut uses = Vec::with_capacity(shader.textures.len());
+            for t in &shader.textures {
+                let key = (t.descriptor, t.image.view_type);
+                if let Some(at) = known.get(&key) {
+                    uses.push(*at);
+                    continue;
+                }
+                let what = |e: String| format!("the texture at {:#x}: {e}", t.texture.address);
+                let tree = t.texture.miptree().map_err(what)?;
+                let ranges = ranges(users, slot, t.texture.address, tree.size).map_err(what)?;
+                let host = self
+                    .cache
+                    .get_or_convert(
+                        watch.as_ref(),
+                        texcache::Key {
+                            context,
+                            descriptor: t.descriptor,
+                        },
+                        &ranges,
+                        || {
+                            let mut guest = vec![0u8; tree.size as usize];
+                            users
+                                .read(slot, t.texture.address, &mut guest)
+                                .map_err(|f| f.to_string())?;
+                            let host = tree.to_host(&guest);
+                            Ok(match t.image.format.etc {
+                                Some(etc) => super::etc::decode_host(&tree, etc, &host),
+                                None => host,
+                            })
+                        },
+                    )
+                    .map_err(what)?;
+                bytes += host.len() as u64;
+                if bytes > sampling::MAX_JOB_TEXTURE_BYTES {
+                    return Err(format!(
+                        "textures of more than {} bytes in one job",
+                        sampling::MAX_JOB_TEXTURE_BYTES
+                    ));
+                }
+                out.uploads.push(Upload {
+                    copies: sampling::copies(&tree, &t.image),
+                    image: t.image,
+                    host,
+                });
+                known.insert(key, out.uploads.len() - 1);
+                uses.push(out.uploads.len() - 1);
+            }
+            out.of_shader.push(uses);
+        }
+        let after = self.cache.counts();
+        if after.written > before.written {
+            log::info!(
+                "apple/agx: the guest wrote the pages of {} cached texture(s): converted again ({} kept, {} conversions, {} hits so far)",
+                after.written - before.written,
+                self.cache.len(),
+                after.conversions,
+                after.hits
+            );
+        }
+        Ok(out)
+    }
+}
+
+/// The guest physical ranges of the `size` bytes at `va` of context `slot`,
+/// page by page through the UAT, adjacent pages merged.
+pub fn ranges(
+    users: &mut UserVm,
+    slot: u32,
+    va: u64,
+    size: u64,
+) -> Result<Vec<(u64, u64)>, String> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    let end = va
+        .checked_add(size)
+        .ok_or("a texture past the end of the VA")?;
+    let mut at = va;
+    while at < end {
+        let take = (uat::PAGE - (at & (uat::PAGE - 1))).min(end - at);
+        let pa = users
+            .translate(slot, at)
+            .map_err(|f| format!("at {at:#x}: {f}"))?;
+        match out.last_mut() {
+            Some((start, len)) if *start + *len == pa => *len += take,
+            _ => out.push((pa, take)),
+        }
+        at += take;
+    }
+    Ok(out)
 }
 
 /// One buffer over an imported region: at most `maxBufferSize`, so a
@@ -612,6 +782,39 @@ struct DrawBuffers {
     index_offsets: Vec<u64>,
     /// The device addresses of the address table and of eight zero bytes.
     push: [u8; 16],
+    /// GZ10d: the buffer the textures are uploaded from, each texture's
+    /// image, and for each shader of the plan the view of each texture it
+    /// samples and each of its samplers, in the order of its bindings.
+    texture_staging: vk::Buffer,
+    textures: Vec<SampledImage>,
+    shader_views: Vec<Vec<vk::ImageView>>,
+    shader_samplers: Vec<Vec<vk::Sampler>>,
+}
+
+/// The host image of a texture of a job, and the copies that fill it from
+/// the job's texture buffer.
+struct SampledImage {
+    image: vk::Image,
+    levels: u32,
+    layers: u32,
+    copies: Vec<vk::BufferImageCopy>,
+}
+
+/// Images with their views and memory, which a job makes and destroys.
+type Made = Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>;
+
+/// The optional features of sampling the device has, enabled where it has
+/// them (GZ10d).
+#[derive(Clone, Copy, Debug, Default)]
+struct Features {
+    /// `samplerAnisotropy`, with `maxSamplerAnisotropy`.
+    anisotropy: Option<f32>,
+    /// `samplerMirrorClampToEdge`.
+    mirror_clamp: bool,
+    /// `imageCubeArray`.
+    cube_array: bool,
+    /// `VK_EXT_custom_border_color` with `customBorderColorWithoutFormat`.
+    custom_border: bool,
 }
 
 /// What [`Gpu::select`] found and made.
@@ -625,6 +828,7 @@ struct Selected {
     host_align: u64,
     window: u64,
     local_read: bool,
+    features: Features,
 }
 
 /// The Vulkan device of the renderer.
@@ -652,6 +856,7 @@ pub struct Gpu {
     /// `dynamicRenderingLocalRead` is on: a fragment shader may read the
     /// tile (GZ9b).
     local_read: bool,
+    features: Features,
     /// The RAM the import maps: kept until the device is gone.
     _memory: GuestMemory,
 }
@@ -918,6 +1123,7 @@ impl Gpu {
                 host_align,
                 window,
                 local_read,
+                features,
             } = selected;
             let mut gpu = Gpu {
                 _entry: entry,
@@ -938,6 +1144,7 @@ impl Gpu {
                 guest: HashMap::new(),
                 draws: HashMap::new(),
                 local_read,
+                features,
                 _memory: memory.clone(),
             };
             // From here Drop destroys what was made, the instance included.
@@ -1020,12 +1227,14 @@ impl Gpu {
             }
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
-            let int64 = {
+            let mut fborder = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default();
+            let (int64, base) = {
                 let mut features = vk::PhysicalDeviceFeatures2::default()
                     .push_next(&mut f12)
-                    .push_next(&mut f13);
+                    .push_next(&mut f13)
+                    .push_next(&mut fborder);
                 instance.get_physical_device_features2(physical, &mut features);
-                features.features.shader_int64
+                (features.features.shader_int64, features.features)
             };
             if f13.dynamic_rendering == 0 || f12.buffer_device_address == 0 || int64 == 0 {
                 return Err(format!(
@@ -1057,9 +1266,21 @@ impl Gpu {
                 instance.get_physical_device_features2(physical, &mut features);
                 lr.dynamic_rendering_local_read != 0
             };
+            let features = Features {
+                anisotropy: (base.sampler_anisotropy != 0)
+                    .then_some(props.limits.max_sampler_anisotropy),
+                mirror_clamp: f12.sampler_mirror_clamp_to_edge != 0,
+                cube_array: base.image_cube_array != 0,
+                custom_border: has(ash::ext::custom_border_color::NAME)
+                    && fborder.custom_border_colors != 0
+                    && fborder.custom_border_color_without_format != 0,
+            };
             let mut extensions = Vec::new();
             if local_read {
                 extensions.push(ash::khr::dynamic_rendering_local_read::NAME.as_ptr());
+            }
+            if features.custom_border {
+                extensions.push(ash::ext::custom_border_color::NAME.as_ptr());
             }
             if dmabuf {
                 extensions.push(ash::khr::external_memory_fd::NAME.as_ptr());
@@ -1068,9 +1289,17 @@ impl Gpu {
             if host_pointer {
                 extensions.push(ash::ext::external_memory_host::NAME.as_ptr());
             }
-            let mut e12 = vk::PhysicalDeviceVulkan12Features::default().buffer_device_address(true);
+            let mut e12 = vk::PhysicalDeviceVulkan12Features::default()
+                .buffer_device_address(true)
+                .sampler_mirror_clamp_to_edge(features.mirror_clamp);
             let mut e13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
-            let enabled = vk::PhysicalDeviceFeatures::default().shader_int64(true);
+            let mut eborder = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default()
+                .custom_border_colors(true)
+                .custom_border_color_without_format(true);
+            let enabled = vk::PhysicalDeviceFeatures::default()
+                .shader_int64(true)
+                .sampler_anisotropy(features.anisotropy.is_some())
+                .image_cube_array(features.cube_array);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
                 .dynamic_rendering_local_read(true);
             let priorities = [1.0];
@@ -1086,6 +1315,9 @@ impl Gpu {
             if local_read {
                 info = info.push_next(&mut elr);
             }
+            if features.custom_border {
+                info = info.push_next(&mut eborder);
+            }
             let device = instance
                 .create_device(physical, &info, None)
                 .map_err(vkerr("vkCreateDevice"))?;
@@ -1100,6 +1332,7 @@ impl Gpu {
                 host_align: host.min_imported_host_pointer_alignment,
                 window,
                 local_read,
+                features,
             })
         }
     }
@@ -1694,6 +1927,7 @@ impl Gpu {
         program: Program,
         bg: Option<&Background>,
         plan: Option<&Plan>,
+        textures: &Textures,
     ) -> Result<(), String> {
         // Each target as it is in guest RAM, for the load and the
         // write-back of the padding.
@@ -1780,6 +2014,8 @@ impl Gpu {
             let mut images = Vec::new();
             let mut pool = vk::DescriptorPool::null();
             let mut extra = Vec::new();
+            let mut sampled: Made = Vec::new();
+            let mut samplers = Vec::new();
             let plan = plan.filter(|p| !p.draws.is_empty());
             // GZ9b: the depth and stencil attachment, its values from guest
             // memory where the job loads them.
@@ -1793,7 +2029,15 @@ impl Gpu {
                         self.name
                     ))
                 }
-                Some(plan) => self.draw_buffers(users, slot, plan, &mut extra),
+                Some(plan) => self.draw_buffers(
+                    users,
+                    slot,
+                    plan,
+                    textures,
+                    &mut extra,
+                    &mut sampled,
+                    &mut samplers,
+                ),
                 None => Ok(DrawBuffers::default()),
             }
             .and_then(|buffers| {
@@ -1833,6 +2077,14 @@ impl Gpu {
             }
             for allocation in &extra {
                 self.free(allocation);
+            }
+            for sampler in samplers {
+                self.device.destroy_sampler(sampler, None);
+            }
+            for (image, view, memory) in sampled {
+                self.device.destroy_image_view(view, None);
+                self.device.destroy_image(image, None);
+                self.device.free_memory(memory, None);
             }
             if let Some(uniforms) = &uniforms {
                 self.free(uniforms);
@@ -1961,11 +2213,28 @@ impl Gpu {
                         .ty(vk::DescriptorType::UNIFORM_BUFFER)
                         .descriptor_count(1 + 2 * draw_count),
                 ];
-                if !textures.is_empty() {
+                // GZ10d: the textures and samplers of each draw's two sets.
+                let (mut images_n, mut samplers_n) = (textures.len() as u32, 0u32);
+                if let Some((plan, _)) = draws {
+                    for d in &plan.draws {
+                        for sh in [d.vs, d.fs] {
+                            images_n += plan.shaders[sh].textures.len() as u32;
+                            samplers_n += plan.shaders[sh].samplers.len() as u32;
+                        }
+                    }
+                }
+                if images_n != 0 {
                     sizes.push(
                         vk::DescriptorPoolSize::default()
                             .ty(vk::DescriptorType::SAMPLED_IMAGE)
-                            .descriptor_count(textures.len() as u32),
+                            .descriptor_count(images_n),
+                    );
+                }
+                if samplers_n != 0 {
+                    sizes.push(
+                        vk::DescriptorPoolSize::default()
+                            .ty(vk::DescriptorType::SAMPLER)
+                            .descriptor_count(samplers_n),
                     );
                 }
                 if reads_tile {
@@ -2056,6 +2325,34 @@ impl Gpu {
                                 .image_info(info),
                         );
                     }
+                    // GZ10d: each shader's textures and samplers in its set.
+                    let mut image_infos: Vec<[vk::DescriptorImageInfo; 1]> = Vec::new();
+                    let mut targets_of: Vec<(vk::DescriptorSet, u32, vk::DescriptorType)> =
+                        Vec::new();
+                    for (set, sh) in sets.iter().zip([d.fs, d.vs]) {
+                        let shader = &plan.shaders[sh];
+                        for (t, view) in shader.textures.iter().zip(&buffers.shader_views[sh]) {
+                            image_infos.push([vk::DescriptorImageInfo::default()
+                                .image_view(*view)
+                                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]);
+                            targets_of.push((*set, t.binding, vk::DescriptorType::SAMPLED_IMAGE));
+                        }
+                        for (u, sampler) in shader.samplers.iter().zip(&buffers.shader_samplers[sh])
+                        {
+                            image_infos
+                                .push([vk::DescriptorImageInfo::default().sampler(*sampler)]);
+                            targets_of.push((*set, u.binding, vk::DescriptorType::SAMPLER));
+                        }
+                    }
+                    for ((set, binding, ty), info) in targets_of.iter().zip(&image_infos) {
+                        writes.push(
+                            vk::WriteDescriptorSet::default()
+                                .dst_set(*set)
+                                .dst_binding(*binding)
+                                .descriptor_type(*ty)
+                                .image_info(info),
+                        );
+                    }
                     self.device.update_descriptor_sets(&writes, &[]);
                     recorded.push((*p, sets));
                 }
@@ -2092,6 +2389,76 @@ impl Gpu {
                             depth: 1,
                         })
                 };
+                // GZ10d: each texture of the draws, every level and layer,
+                // from the job's texture buffer.
+                if let Some((_, buffers)) = draws
+                    && !buffers.textures.is_empty()
+                {
+                    let range = |t: &SampledImage| vk::ImageSubresourceRange {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        base_mip_level: 0,
+                        level_count: t.levels,
+                        base_array_layer: 0,
+                        layer_count: t.layers,
+                    };
+                    let to_dst: Vec<_> = buffers
+                        .textures
+                        .iter()
+                        .map(|t| {
+                            vk::ImageMemoryBarrier::default()
+                                .image(t.image)
+                                .subresource_range(range(t))
+                                .old_layout(vk::ImageLayout::UNDEFINED)
+                                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        })
+                        .collect();
+                    d.cmd_pipeline_barrier(
+                        cb,
+                        vk::PipelineStageFlags::TOP_OF_PIPE,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &to_dst,
+                    );
+                    for t in &buffers.textures {
+                        d.cmd_copy_buffer_to_image(
+                            cb,
+                            buffers.texture_staging,
+                            t.image,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            &t.copies,
+                        );
+                    }
+                    let to_read: Vec<_> = buffers
+                        .textures
+                        .iter()
+                        .map(|t| {
+                            vk::ImageMemoryBarrier::default()
+                                .image(t.image)
+                                .subresource_range(range(t))
+                                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                                .dst_access_mask(vk::AccessFlags::SHADER_READ)
+                                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        })
+                        .collect();
+                    d.cmd_pipeline_barrier(
+                        cb,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::VERTEX_SHADER
+                            | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &to_read,
+                    );
+                }
                 // The load: the attachment as guest RAM holds it.
                 self.barrier(
                     cb,
@@ -2521,6 +2888,151 @@ impl Gpu {
         }
     }
 
+    /// The host image of a texture with its memory and view (GZ10d): every
+    /// level and layer, the view the descriptor's levels and swizzle.
+    unsafe fn sampled_image(
+        &self,
+        h: &HostImage,
+    ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
+        let format = h.format.format;
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
+            let props = self
+                .instance
+                .get_physical_device_format_properties(self.physical, format);
+            let need = vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::TRANSFER_DST;
+            if !props.optimal_tiling_features.contains(need) {
+                return Err(format!("{} samples no image of {format:?}", self.name));
+            }
+            if h.view_type == vk::ImageViewType::CUBE_ARRAY && !self.features.cube_array {
+                return Err(format!("{} has no cube arrays (imageCubeArray)", self.name));
+            }
+            let image = self
+                .device
+                .create_image(
+                    &vk::ImageCreateInfo::default()
+                        .flags(h.flags)
+                        .image_type(h.image_type)
+                        .format(format)
+                        .extent(vk::Extent3D {
+                            width: h.extent.0,
+                            height: h.extent.1,
+                            depth: h.extent.2,
+                        })
+                        .mip_levels(h.levels)
+                        .array_layers(h.layers)
+                        .samples(vk::SampleCountFlags::TYPE_1)
+                        .tiling(vk::ImageTiling::OPTIMAL)
+                        .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST),
+                    None,
+                )
+                .map_err(vkerr("vkCreateImage of a texture"))?;
+            let req = self.device.get_image_memory_requirements(image);
+            let Some(index) =
+                self.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+            else {
+                self.device.destroy_image(image, None);
+                return Err("no device-local memory type for a texture".into());
+            };
+            let memory = match self.device.allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(req.size)
+                    .memory_type_index(index),
+                None,
+            ) {
+                Ok(memory) => memory,
+                Err(e) => {
+                    self.device.destroy_image(image, None);
+                    return Err(format!("vkAllocateMemory of a texture: {e}"));
+                }
+            };
+            if let Err(e) = self.device.bind_image_memory(image, memory, 0) {
+                self.device.destroy_image(image, None);
+                self.device.free_memory(memory, None);
+                return Err(format!("vkBindImageMemory of a texture: {e}"));
+            }
+            let [r, g, b, a] = h.components;
+            match self.device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(h.view_type)
+                    .format(format)
+                    .components(vk::ComponentMapping { r, g, b, a })
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        base_mip_level: h.first_level,
+                        level_count: h.view_levels,
+                        base_array_layer: 0,
+                        layer_count: h.layers,
+                    }),
+                None,
+            ) {
+                Ok(view) => Ok((image, view, memory)),
+                Err(e) => {
+                    self.device.destroy_image(image, None);
+                    self.device.free_memory(memory, None);
+                    Err(format!("vkCreateImageView of a texture: {e}"))
+                }
+            }
+        }
+    }
+
+    /// The host sampler of a decoded one (GZ10d).
+    unsafe fn sampler(&self, h: &sampling::HostSampler) -> VkResult<vk::Sampler> {
+        if h.mirror_clamp && !self.features.mirror_clamp {
+            return Err(format!(
+                "{} has no mirrored clamp to edge (samplerMirrorClampToEdge)",
+                self.name
+            ));
+        }
+        let mut info = vk::SamplerCreateInfo::default()
+            .mag_filter(h.mag)
+            .min_filter(h.min)
+            .mipmap_mode(h.mipmap)
+            .address_mode_u(h.address[0])
+            .address_mode_v(h.address[1])
+            .address_mode_w(h.address[2])
+            .min_lod(h.min_lod)
+            .max_lod(h.max_lod);
+        if let (Some(want), Some(max)) = (h.anisotropy, self.features.anisotropy) {
+            info = info.anisotropy_enable(true).max_anisotropy(want.min(max));
+        }
+        let mut custom = vk::SamplerCustomBorderColorCreateInfoEXT::default();
+        match h.border {
+            HostBorder::Fixed(colour) => info = info.border_color(colour),
+            HostBorder::Float(_) | HostBorder::Int(_) => {
+                if !self.features.custom_border {
+                    return Err(format!(
+                        "{} has no custom border colours (VK_EXT_custom_border_color)",
+                        self.name
+                    ));
+                }
+                let (colour, value) = match h.border {
+                    HostBorder::Float(f) => (
+                        vk::BorderColor::FLOAT_CUSTOM_EXT,
+                        vk::ClearColorValue { float32: f },
+                    ),
+                    HostBorder::Int(i) => (
+                        vk::BorderColor::INT_CUSTOM_EXT,
+                        vk::ClearColorValue { int32: i },
+                    ),
+                    HostBorder::Fixed(_) => unreachable!(),
+                };
+                custom = custom
+                    .custom_border_color(value)
+                    .format(vk::Format::UNDEFINED);
+                info = info.border_color(colour).push_next(&mut custom);
+            }
+        }
+        // SAFETY: a structure that ash builds, for this live device.
+        unsafe {
+            self.device
+                .create_sampler(&info, None)
+                .map_err(vkerr("vkCreateSampler"))
+        }
+    }
+
     /// The pipeline of a translated background program for these
     /// attachment formats (by render target), with its layout: the uniform
     /// buffer and each texture the program samples.
@@ -2665,12 +3177,16 @@ impl Gpu {
 
     /// The buffers of `plan`'s draws, each allocation added to `extra`, which
     /// the caller frees after the job.
+    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_buffers(
         &self,
         users: &UserVm,
         slot: u32,
         plan: &Plan,
+        textures: &Textures,
         extra: &mut Vec<Allocation>,
+        sampled: &mut Made,
+        samplers: &mut Vec<vk::Sampler>,
     ) -> VkResult<DrawBuffers> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds; every write stays inside its mapping.
@@ -2721,6 +3237,67 @@ impl Gpu {
                 std::ptr::write_bytes(zero.map, 0, 16);
                 out.push[8..].copy_from_slice(&zero.address.to_le_bytes());
                 extra.push(zero);
+            }
+            // GZ10d: each texture's bytes in one buffer, its image, and the
+            // samplers of each shader.
+            let mut offsets = Vec::with_capacity(textures.uploads.len());
+            let mut size = 0u64;
+            for u in &textures.uploads {
+                offsets.push(size);
+                size += (u.host.len() as u64).next_multiple_of(16);
+            }
+            if size != 0 {
+                let staging = self.host_buffer(size)?;
+                for (u, at) in textures.uploads.iter().zip(&offsets) {
+                    std::ptr::copy_nonoverlapping(
+                        u.host.as_ptr(),
+                        staging.map.add(*at as usize),
+                        u.host.len(),
+                    );
+                }
+                out.texture_staging = staging.buffer;
+                extra.push(staging);
+            }
+            let mut views = Vec::with_capacity(textures.uploads.len());
+            for (u, at) in textures.uploads.iter().zip(&offsets) {
+                let made = self.sampled_image(&u.image)?;
+                sampled.push(made);
+                views.push(made.1);
+                out.textures.push(SampledImage {
+                    image: made.0,
+                    levels: u.image.levels,
+                    layers: u.image.layers,
+                    copies: u
+                        .copies
+                        .iter()
+                        .map(|c| {
+                            vk::BufferImageCopy::default()
+                                .buffer_offset(at + c.offset)
+                                .image_subresource(vk::ImageSubresourceLayers {
+                                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                                    mip_level: c.level,
+                                    base_array_layer: 0,
+                                    layer_count: c.layers,
+                                })
+                                .image_extent(vk::Extent3D {
+                                    width: c.extent.0,
+                                    height: c.extent.1,
+                                    depth: c.extent.2,
+                                })
+                        })
+                        .collect(),
+                });
+            }
+            for (shader, uses) in plan.shaders.iter().zip(&textures.of_shader) {
+                out.shader_views
+                    .push(uses.iter().map(|u| views[*u]).collect());
+                let mut mine = Vec::with_capacity(shader.samplers.len());
+                for s in &shader.samplers {
+                    let made = self.sampler(&s.sampler)?;
+                    samplers.push(made);
+                    mine.push(made);
+                }
+                out.shader_samplers.push(mine);
             }
             Ok(out)
         }
@@ -2774,9 +3351,8 @@ impl Gpu {
             // SAFETY: the function's contract.
             let p = unsafe {
                 self.draw_pipeline(
-                    &k.0,
-                    &k.1,
-                    &plan.shaders[d.fs].attachments,
+                    &plan.shaders[d.vs],
+                    &plan.shaders[d.fs],
                     formats,
                     zs,
                     d.topology,
@@ -2790,15 +3366,15 @@ impl Gpu {
         Ok(out)
     }
 
-    /// A draw pipeline of the vertex module `vs` and the fragment module
-    /// `fs`, which reads the render targets `attachments` as input
-    /// attachments.
+    /// A draw pipeline of the vertex shader `vs` and the fragment shader
+    /// `fs`: each set its shader's uniform buffer, sampled images and
+    /// samplers, and the fragment shader's input attachments, the render
+    /// targets it reads (GZ9b).
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_pipeline(
         &self,
-        vs: &[u32],
-        fs: &[u32],
-        attachments: &[u32],
+        vs: &Shader,
+        fs: &Shader,
         formats: &[vk::Format],
         zs: (vk::Format, vk::Format),
         topology: Topology,
@@ -2824,30 +3400,44 @@ impl Gpu {
                         )
                         .map_err(vkerr("vkCreateShaderModule of a translated shader"))
                 };
-                p.vs = module(vs)?;
-                p.fs = module(fs)?;
-                for (set, stage) in p
+                p.vs = module(&vs.spirv)?;
+                p.fs = module(&fs.spirv)?;
+                for ((set, stage), shader) in p
                     .sets
                     .iter_mut()
                     .zip([vk::ShaderStageFlags::FRAGMENT, vk::ShaderStageFlags::VERTEX])
+                    .zip([fs, vs])
                 {
-                    let mut bindings = vec![
+                    let binding = |n: u32, ty: vk::DescriptorType| {
                         vk::DescriptorSetLayoutBinding::default()
-                            .binding(vmlab_hv_agx::translate::UNIFORM_BINDING)
-                            .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                            .binding(n)
+                            .descriptor_type(ty)
                             .descriptor_count(1)
-                            .stage_flags(stage),
-                    ];
+                            .stage_flags(stage)
+                    };
+                    let mut bindings = vec![binding(
+                        vmlab_hv_agx::translate::UNIFORM_BINDING,
+                        vk::DescriptorType::UNIFORM_BUFFER,
+                    )];
+                    bindings.extend(
+                        shader
+                            .textures
+                            .iter()
+                            .map(|t| binding(t.binding, vk::DescriptorType::SAMPLED_IMAGE)),
+                    );
+                    bindings.extend(
+                        shader
+                            .samplers
+                            .iter()
+                            .map(|t| binding(t.binding, vk::DescriptorType::SAMPLER)),
+                    );
                     if stage == vk::ShaderStageFlags::FRAGMENT {
-                        for rt in attachments {
-                            bindings.push(
-                                vk::DescriptorSetLayoutBinding::default()
-                                    .binding(vmlab_hv_agx::translate::INPUT_ATTACHMENT_BINDING + rt)
-                                    .descriptor_type(vk::DescriptorType::INPUT_ATTACHMENT)
-                                    .descriptor_count(1)
-                                    .stage_flags(stage),
-                            );
-                        }
+                        bindings.extend(shader.attachments.iter().map(|rt| {
+                            binding(
+                                vmlab_hv_agx::translate::INPUT_ATTACHMENT_BINDING + rt,
+                                vk::DescriptorType::INPUT_ATTACHMENT,
+                            )
+                        }));
                     }
                     *set = self
                         .device
