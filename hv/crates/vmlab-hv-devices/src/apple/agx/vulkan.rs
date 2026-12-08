@@ -2190,16 +2190,7 @@ impl Gpu {
                 continue;
             }
             // SAFETY: the function's contract.
-            let p = unsafe {
-                self.draw_pipeline(
-                    &k.0,
-                    &k.1,
-                    formats,
-                    d.topology,
-                    k.4,
-                    k.5,
-                )?
-            };
+            let p = unsafe { self.draw_pipeline(&k.0, &k.1, formats, d.topology, k.4, k.5)? };
             self.draws.insert(k, p);
             out.push(p);
         }
