@@ -5555,12 +5555,10 @@ fn a_vulkan_triangle_on_mesa_honeykrisp_is_drawn_and_deqp_vk_creates_a_shader() 
         &mut machine,
         &mut serial,
         &mut n,
-        &format!(
-            "mkdir -p /mnt && mount -t ext4 -o ro,noload /dev/nvme0n1 /mnt && cd /mnt/deqp-vk && \
-             LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
-             ./deqp-vk --deqp-case=dEQP-VK.api.smoke.create_shader --deqp-log-filename=/tmp/gz22.qpa \
-             --deqp-log-images=disable --deqp-log-shader-sources=disable; echo deqp-vk exit $?; cd /"
-        ),
+        "mkdir -p /mnt && mount -t ext4 -o ro,noload /dev/nvme0n1 /mnt && cd /mnt/deqp-vk && \
+         LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
+         ./deqp-vk --deqp-case=dEQP-VK.api.smoke.create_shader --deqp-log-filename=/tmp/gz22.qpa \
+         --deqp-log-images=disable --deqp-log-shader-sources=disable; echo deqp-vk exit $?; cd /",
     );
     eprintln!("== deqp-vk ==\n{deqp}");
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
