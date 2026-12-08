@@ -15,6 +15,10 @@
 # (hv/crates/vmlab-hv-agx/tests/tri.rs).
 # GZ10c adds the programs of every sampling mode (agx-oracle/sample.c),
 # written as sample.jsonl (hv/crates/vmlab-hv-agx/tests/sample.rs).
+# GZ14b adds the compute kernels of agx-oracle/cs/: GLSL compiled to
+# SPIR-V by glslang (inlined by spirv-opt), and that SPIR-V compiled by
+# Mesa's compiler through spirv_to_nir (agx-oracle/cs.c), written as
+# cs.jsonl (hv/crates/vmlab-hv-agx/tests/cs.rs).
 #
 #   hv/scripts/agx-oracle.sh <work-dir> [<corpus-out>]
 #
@@ -48,6 +52,9 @@ cp "$here/agx-oracle/alu.c" "$work/alu.c"
 cp "$here/agx-oracle/vary.c" "$work/vary.c"
 cp "$here/agx-oracle/sample.c" "$work/sample.c"
 cp "$here/agx-oracle/tri.c" "$work/tri.c"
+cp "$here/agx-oracle/cs.c" "$work/cs.c"
+rm -rf "$work/cs"
+cp -r "$here/agx-oracle/cs" "$work/cs"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -134,9 +141,25 @@ cc -o /w/tri /w/tri.o -Wl,--start-group $libs -Wl,--end-group \
 	$(pkg-config --libs libdrm) -lstdc++ -lm -lpthread -lexpat -lz -ldl
 LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
 	/w/tri >/w/tri.jsonl 2>/w/tri.log
+# The compute kernels of GZ14b: GLSL, its SPIR-V, and the AGX code of it.
+eval "cc $flags -I../mesa/src/asahi/libagx -c -o /w/cs.o /w/cs.c"
+cc -o /w/cs-oracle /w/cs.o -Wl,--start-group $libs -Wl,--end-group \
+	$(pkg-config --libs libdrm) -lSPIRV-Tools -lstdc++ -lm -lpthread -lexpat -lz -ldl
+rm -rf /w/csout
+mkdir -p /w/csout
+set --
+for f in /w/cs/*.comp; do
+	n=$(basename "$f" .comp)
+	glslangValidator -V --target-env vulkan1.2 -o "/w/csout/$n.raw.spv" "$f" >/w/csout/$n.log
+	spirv-opt --inline-entry-points-exhaustive --eliminate-dead-functions \
+		-o "/w/csout/$n.spv" "/w/csout/$n.raw.spv"
+	set -- "$@" "$n" "$f" "/w/csout/$n.spv"
+done
+LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
+	/w/cs-oracle "$@" >/w/cs.jsonl 2>/w/cs.log
 '
 cat "$work/corpus.log" "$work/alu.log" "$work/vary.log" "$work/sample.log" \
-	"$work/tri.log"
+	"$work/tri.log" "$work/cs.log"
 if [ -z "$out" ] || [ "$out" = "/" ]; then
 	echo "refusing an empty corpus path" >&2
 	exit 2
@@ -155,3 +178,5 @@ cp "$work/sample.jsonl" "$corpus_dir/sample.jsonl"
 echo "corpus: $corpus_dir/sample.jsonl ($(wc -l <"$corpus_dir/sample.jsonl") programs)"
 cp "$work/tri.jsonl" "$corpus_dir/tri.jsonl"
 echo "corpus: $corpus_dir/tri.jsonl ($(wc -l <"$corpus_dir/tri.jsonl") programs)"
+cp "$work/cs.jsonl" "$corpus_dir/cs.jsonl"
+echo "corpus: $corpus_dir/cs.jsonl ($(wc -l <"$corpus_dir/cs.jsonl") kernels)"
