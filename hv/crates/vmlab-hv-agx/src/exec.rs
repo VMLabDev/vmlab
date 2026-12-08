@@ -959,7 +959,7 @@ fn run_parsed(
                         _ => {}
                     }
                 }
-                let mut v = zero(&types, pointee);
+                let mut v = zero(types, pointee);
                 fill(&mut v, &mut env.uniforms.iter().copied());
                 v
             }
@@ -979,7 +979,7 @@ fn run_parsed(
                         _ => {}
                     }
                 }
-                let mut v = zero(&types, pointee);
+                let mut v = zero(types, pointee);
                 fill(&mut v, &mut env.push.iter().copied());
                 v
             }
@@ -1009,7 +1009,7 @@ fn run_parsed(
                     }
                     None => outputs.push((id, decoration(id, num::DEC_LOCATION).unwrap_or(0))),
                 }
-                zero(&types, pointee)
+                zero(types, pointee)
             }
             // GZ15: work group memory is the group's, kept by the dispatch;
             // it starts zero.
@@ -1023,7 +1023,7 @@ fn run_parsed(
                     .or_insert_with(|| zero(types, pointee));
                 continue;
             }
-            _ => zero(&types, pointee),
+            _ => zero(types, pointee),
         };
         memory.insert(id, v);
     }
@@ -1748,7 +1748,7 @@ fn run_parsed(
                 }
                 image_operands(&mut q, &w[rest..], &|id| get(&values, id))?;
                 let texel = (env.sample)(&q);
-                texel_value(&types, w[0], texel)
+                texel_value(types, w[0], texel)
             }
             op::IMAGE_FETCH | op::IMAGE_READ => {
                 let Val::Image(binding) = get(&values, w[2])? else {
@@ -1781,7 +1781,7 @@ fn run_parsed(
                         (env.read)(binding, x, y, extra)
                     }
                 };
-                texel_value(&types, w[0], texel)
+                texel_value(types, w[0], texel)
             }
             op::IMAGE_WRITE => {
                 let Val::Image(binding) = get(&values, w[0])? else {
