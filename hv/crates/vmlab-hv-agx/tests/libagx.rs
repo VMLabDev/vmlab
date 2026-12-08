@@ -40,15 +40,11 @@ const REFUSED: &[(&str, &str)] = &[
     // The compressed image is read with `smpi` through a texture
     // descriptor of the launch, which a kernel of the harness has none of.
     ("decompress", "smpi: no binding for ts0"),
-    // An 8-bit store: a byte of a word another thread may write.
-    ("copy_uchar", "store: the format i8"),
-    ("draw_robust_index", "store: the format i8"),
-    ("unroll_restart", "store: the format i8"),
     // The helper of GX6: its doorbells and stack maps are not decoded.
     ("helper", "no instruction of the table matches"),
 ];
 /// The variants that translate.
-const TRANSLATED: usize = 43;
+const TRANSLATED: usize = 58;
 /// A word nothing wrote.
 const UNWRITTEN: u32 = 0xdead_beef;
 /// Where the translation's memory keeps the address table, the zero bytes

@@ -228,19 +228,75 @@ fn the_registers_of_the_subgroup_count_the_threads_of_the_grid() {
     assert!(e.why.contains("core_index"), "{e}");
 }
 
-#[test]
-fn a_store_of_eight_or_sixteen_bits_is_refused_by_name() {
-    // The format field "7:9 48": i32 is 2 (bit 8), i8 is 0 and i16 is 1.
-    let mut i8_store = STORE;
-    i8_store[1] &= !1;
-    let mut i16_store = i8_store;
-    i16_store[0] |= 0x80;
-    for (store, name) in [(i8_store, "i8"), (i16_store, "i16")] {
-        let program = from_parts(&kernel(80, store, BASE_LO), None).unwrap();
-        let e = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap_err();
-        assert_eq!(e.op, "store");
-        assert!(e.why.contains(name), "{e}");
+/// The store with its format field "7:9 48" set: i8 is 0, i16 is 1 and
+/// i32 is 2 (bit 8).
+fn store_of(size: u64) -> [u8; 8] {
+    let mut store = STORE;
+    store[1] &= !1;
+    if size == 2 {
+        store[0] |= 0x80;
     }
+    store
+}
+
+#[test]
+fn a_store_of_eight_or_sixteen_bits_writes_its_bytes_and_keeps_the_rest() {
+    // Thread x writes x at OUT + size * x, its neighbours in the same word
+    // at the same time, over a page whose bytes are all set.
+    for size in [1u64, 2] {
+        let mut m = Memory::new(true);
+        for w in m.page.values_mut() {
+            *w = 0xffff_ffff;
+        }
+        run(
+            &kernel(80, store_of(size), BASE_LO),
+            [8, 1, 1],
+            [2, 1, 1],
+            [13, 1, 1],
+            &mut m,
+        );
+        let mut bytes = vec![0xffu8; 64];
+        for x in 0..13u64 {
+            for b in 0..size {
+                bytes[(size * x + b) as usize] = (x >> (8 * b)) as u8;
+            }
+        }
+        for (k, c) in bytes.chunks(4).enumerate() {
+            let want = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            assert_eq!(
+                m.page[&(DEVICE_PAGE + 4 * k as u64)],
+                want,
+                "size {size}, word {k}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_store_of_sixteen_bits_at_an_odd_address_writes_nothing() {
+    // ldimm r2, 1: the base is OUT + 1.
+    let mut lo = BASE_LO;
+    lo[2] = 1;
+    let mut m = Memory::new(true);
+    run(
+        &kernel(80, store_of(2), lo),
+        [4, 1, 1],
+        [1, 1, 1],
+        [4, 1, 1],
+        &mut m,
+    );
+    assert_eq!(m.writes, 0);
+}
+
+#[test]
+fn a_converting_store_is_refused_by_name() {
+    // The format field 3 is f16.
+    let mut store = STORE;
+    store[0] |= 0x80;
+    let program = from_parts(&kernel(80, store, BASE_LO), None).unwrap();
+    let e = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap_err();
+    assert_eq!(e.op, "store");
+    assert!(e.why.contains("converts"), "{e}");
 }
 
 #[test]
