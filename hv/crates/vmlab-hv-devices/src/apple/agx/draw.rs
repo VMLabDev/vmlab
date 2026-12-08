@@ -38,9 +38,17 @@
 //!   the host as 16- or 32-bit indices, a primitive restart only for a strip
 //!   or a fan, with the all-ones index.
 //!
+//! The textures of a draw (GZ10d): each texture state slot a shader
+//! samples is read from the shader's `Texture` words and decoded
+//! ([`texture::decode_texture`]), and each sampler state slot from its
+//! `Sampler` words, 8 bytes apart, or 24 with the border behind each when
+//! the shader word's `Sampler states` is extended; [`sampling`] makes them
+//! host values. The renderer binds them beside the shader's uniforms.
+//!
 //! What GZ7c does not draw is refused by name (GD8): a depth or stencil
-//! test (GZ9), a fragment shader that reads varyings, the tile or textures
-//! (GZ9b, GZ10), a vertex shader that samples, more than one viewport.
+//! test (GZ9), a fragment shader that reads varyings or the tile (GZ9b),
+//! what [`sampling`] refuses of a texture or a sampler, more than one
+//! viewport.
 //! Every count has a limit and every guest read goes through the job's
 //! context (GR8).
 //!
@@ -55,7 +63,9 @@ use vmlab_hv_agx::translate::{self, Bindings, Stage};
 
 use super::background;
 use super::queue::Fragment;
-use super::target::{self, Target};
+use super::sampling::{self, HostImage, HostSampler};
+use super::target::{self, Target, TextureWord};
+use super::texture::{self, BORDER_SIZE, SAMPLER_SIZE, TEXTURE_SIZE, Texture};
 use super::uat::UserVm;
 use super::vdm::{self, Part};
 use super::zs::{self, Compare};
@@ -66,11 +76,35 @@ pub const UVS_POINT_SIZE: u32 = 4;
 /// The most index bytes one job may copy (GR8).
 pub const MAX_INDEX_BYTES: u64 = 64 << 20;
 
+/// The most texture and sampler slots one shader binds (GR8): the 7 bits
+/// of a `Texture` or `Sampler` word's count, twice over.
+pub const MAX_SLOTS: u32 = 256;
+
+/// A texture a shader samples (GZ10d).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureUse {
+    /// The binding of its sampled image in the shader's set.
+    pub binding: u32,
+    pub descriptor: [u8; TEXTURE_SIZE],
+    pub texture: Texture,
+    pub image: HostImage,
+}
+
+/// A sampler a shader samples with (GZ10d).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SamplerUse {
+    pub binding: u32,
+    pub sampler: HostSampler,
+}
+
 /// A translated program of a job and the uniform buffer its USC words fill.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Shader {
     pub spirv: Vec<u32>,
     pub uniforms: Vec<u8>,
+    /// The textures and samplers the program samples, by binding.
+    pub textures: Vec<TextureUse>,
+    pub samplers: Vec<SamplerUse>,
     /// A shader that reads guest memory: it takes the address table in its
     /// push constants. Mesa's vertex shaders read their attributes so, and
     /// its fragment shaders' preambles their uniforms.
@@ -316,6 +350,7 @@ fn one(
         .vertex
         .pipeline
         .ok_or("no vertex shader in the VDM state")?;
+    let vs_extended = d.vertex.counts.is_some_and(|c| extended(c.samplers));
     let fs = d
         .ppp
         .fragment_shader
@@ -328,6 +363,7 @@ fn one(
         tile,
         Stage::Vertex,
         vs_list,
+        vs_extended,
         shaders,
         known,
     )?;
@@ -339,6 +375,7 @@ fn one(
         tile,
         Stage::Fragment,
         fs.pipeline,
+        extended(fs.counts.samplers),
         shaders,
         known,
     )?;
@@ -415,8 +452,24 @@ fn one(
     }))
 }
 
+/// Whether a `Sampler states` value is extended: each sampler is followed by
+/// its border, 24 bytes a sampler (`agx_translate_sampler_state_count`).
+fn extended(states: u32) -> bool {
+    matches!(states, 6 | 7)
+}
+
+/// The descriptor of state slot `n` in `words`, each `stride` bytes apart:
+/// the VA, or `None` when no word names the slot.
+fn slot_va(words: &[TextureWord], n: u32, stride: u64) -> Option<u64> {
+    words
+        .iter()
+        .find(|w| n >= w.start && n < w.start + w.count)
+        .map(|w| w.buffer.wrapping_add(u64::from(n - w.start) * stride))
+}
+
 /// The program of the USC word list at `list` (relative to the heap) for
-/// `stage`, translated, with its uniforms: an index into `shaders`.
+/// `stage`, translated, with its uniforms, textures and samplers: an index
+/// into `shaders`. `extended`: the shader word's samplers carry borders.
 #[allow(clippy::too_many_arguments)]
 fn shader(
     users: &mut UserVm,
@@ -426,6 +479,7 @@ fn shader(
     tile: &[(u32, u32)],
     stage: Stage,
     list: u64,
+    extended: bool,
     shaders: &mut Vec<Shader>,
     known: &mut HashMap<(bool, u64), usize>,
 ) -> Result<usize, String> {
@@ -439,19 +493,36 @@ fn shader(
     let va = fragment.usc_base.wrapping_add(list);
     let words = background::usc(users, slot, va, what)?;
     let program = background::program(users, slot, fragment.usc_base, &words, what)?;
-    if !words.textures.is_empty() {
-        return Err(format!(
-            "{what} at {va:#x} names textures, which GZ10 samples"
-        ));
+    // Each texture slot the words name, with the class its `Type` gives the
+    // program; decoded in full only where the program samples it.
+    let mut descriptors = HashMap::new();
+    let mut classes = Vec::new();
+    for word in &words.textures {
+        for ts in word.start..word.start + word.count {
+            if ts >= MAX_SLOTS || descriptors.contains_key(&ts) {
+                continue;
+            }
+            let at = word
+                .buffer
+                .wrapping_add(u64::from(ts - word.start) * TEXTURE_SIZE as u64);
+            let mut bytes = [0u8; TEXTURE_SIZE];
+            users
+                .read(slot, at, &mut bytes)
+                .map_err(|f| format!("{what}: texture {ts} at {at:#x}: {f}"))?;
+            classes.push((ts, sampling::class(super::cmdbuf::bits(&bytes, 13, 3))));
+            descriptors.insert(ts, bytes);
+        }
     }
     let bindings = match stage {
         Stage::Vertex => Bindings {
             uvs_point_size: Some(UVS_POINT_SIZE),
+            textures: classes,
             ..Bindings::default()
         },
         _ => Bindings {
             tile: tile.to_vec(),
             samples: 1,
+            textures: classes,
             ..Bindings::default()
         },
     };
@@ -475,9 +546,6 @@ fn shader(
                     "{what} at {va:#x} reads the tile or writes an image, which GZ9 draws"
                 ));
             }
-            if !i.textures.is_empty() {
-                return Err(format!("{what} at {va:#x} samples, which GZ10 draws"));
-            }
             if i.writes_depth || i.writes_stencil {
                 return Err(format!(
                     "{what} at {va:#x} writes depth or stencil, which GZ9 draws"
@@ -494,11 +562,89 @@ fn shader(
             }
         }
     }
+    let mut textures = Vec::with_capacity(i.textures.len());
+    for image in &i.textures {
+        let ts = image.slot;
+        let descriptor = *descriptors.get(&ts).ok_or_else(|| {
+            format!("{what} at {va:#x} samples texture {ts}, which no word names")
+        })?;
+        let one = || -> Result<TextureUse, String> {
+            let texture = texture::decode_texture(&descriptor)?;
+            let tree = texture.miptree()?;
+            let host = sampling::host_image(&texture, &tree, image)?;
+            Ok(TextureUse {
+                binding: image.binding,
+                descriptor,
+                texture,
+                image: host,
+            })
+        };
+        textures.push(one().map_err(|e| format!("{what} at {va:#x}, texture {ts}: {e}"))?);
+    }
+    let mut samplers = Vec::with_capacity(i.samplers.len());
+    let stride = if extended {
+        (SAMPLER_SIZE + BORDER_SIZE) as u64
+    } else {
+        SAMPLER_SIZE as u64
+    };
+    // The texture a custom border is packed for, and the class of the
+    // fixed borders: known when the shader samples one texture, or textures
+    // of one class.
+    let pair = match textures.as_slice() {
+        [one] => Some(&one.image),
+        _ => None,
+    };
+    let class = match textures.first() {
+        Some(first)
+            if textures
+                .iter()
+                .all(|t| t.image.format.class() == first.image.format.class()) =>
+        {
+            Some(first.image.format.class())
+        }
+        Some(_) => None,
+        None => Some(vmlab_hv_agx::translate::Class::Float),
+    };
+    for s in &i.samplers {
+        let ss = s.slot;
+        let at = slot_va(&words.samplers, ss, stride).ok_or_else(|| {
+            format!("{what} at {va:#x} samples with sampler {ss}, which no word names")
+        })?;
+        let one = |users: &mut UserVm| -> Result<SamplerUse, String> {
+            let mut bytes = vec![0u8; stride as usize];
+            users
+                .read(slot, at, &mut bytes)
+                .map_err(|f| format!("at {at:#x}: {f}"))?;
+            let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
+            let border = if extended {
+                Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
+            } else {
+                None
+            };
+            let uses_border = sampler.wrap.contains(&texture::Wrap::ClampToBorder);
+            let class = match class {
+                Some(c) => c,
+                None if !uses_border => vmlab_hv_agx::translate::Class::Float,
+                None => {
+                    return Err(
+                        "a border in a shader that samples textures of more than one class".into(),
+                    );
+                }
+            };
+            Ok(SamplerUse {
+                binding: s.binding,
+                sampler: sampling::host_sampler(&sampler, border, class, pair)?,
+            })
+        };
+        samplers.push(one(users).map_err(|e| format!("{what} at {va:#x}, sampler {ss}: {e}"))?);
+    }
     let uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
     shaders.push(Shader {
         push: i.push_bytes != 0,
         spirv: t.spirv,
         uniforms,
+        textures,
+        samplers,
     });
     known.insert((stage == Stage::Vertex, list), shaders.len() - 1);
     Ok(shaders.len() - 1)

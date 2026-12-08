@@ -1,0 +1,668 @@
+//! The textures and samplers of a draw as host values (phase asahi GS1,
+//! card GZ10d, S4 of `hv/docs/plans/phase-asahi/GZ10-REPORT.md`): the host
+//! format, image and view of each decoded `Texture`, the copies that put its
+//! host form ([`super::miptree::Miptree::to_host`], or what GH6 decodes of
+//! it) into the image, and the host sampler of each decoded `Sampler` with
+//! its border. Pure over the descriptors, so the refusals (GD8) happen
+//! before the device opens, and the renderer only makes the objects.
+//!
+//! The format. `Channels` and `Type` name the host format whose components
+//! are the channels in their order, `sRGB` its sRGB variant; the swizzle of
+//! the descriptor is the view's. The packed 32-bit channels are the host's
+//! `A2B10G10R10`, `B10G11R11` and `E5B9G9R9`, channel 0 in the low bits.
+//! Mesa gives `R5G6B5` and `B5G6R5` (and so for `R4G4B4A4`) the same
+//! channels and tells them apart by the swizzle (`layout/formats.c`), so
+//! the channels are in the order of the low bits up, the host's `B5G6R5` and
+//! `A4B4G4R4`. ETC2 and EAC are decoded on the host's CPU by GH6 to RGBA8
+//! and to 16-bit channels; BC and ASTC are the host's block formats where
+//! the device samples them, else refused by name.
+//!
+//! The sampler. Filters, the mip filter, wraps and the level-of-detail range
+//! as the host's; `Mip filter` none is the host's base level only (a
+//! maximum level of 0.25, which keeps the minification filter). The border:
+//! the three fixed colours, float or integer by the class of the texture,
+//! and a custom border, whose four words Mesa packs in the format's channels
+//! (`agx_pack_border`: unorm and snorm of the channel's bits, 12 bits for
+//! an sRGB colour channel, half floats below 32 bits), unpacked here to the
+//! host's custom border colour. A sampler is in the job's sampler array at
+//! a stride of 8 bytes, or 24 with its border behind it when the shader
+//! word's `Sampler states` is extended (`agx_upload_samplers`,
+//! `agx_translate_sampler_state_count`).
+//!
+//! What the renderer does not sample is refused by name (GD8): a depth
+//! comparison and the depth images it reads (no depth texture is drawn
+//! before GZ9b), unnormalised coordinates, the `XR` type, the 16-bit packed
+//! channels with one-bit alpha, the emulated R32G32B32, a custom border on
+//! a shader that samples more than one texture (which texture a sampler
+//! pairs with is not in the interface) or under a swizzle, and a texture
+//! whose dimension is not the one the program declares.
+//!
+//! Sources: GW2, Mesa at `mesa-26.3.1`: `gallium/drivers/asahi/agx_state.c`
+//! (`agx_create_sampler_state`, `agx_upload_samplers`),
+//! `asahi/lib/agx_border.c`, `asahi/lib/agx_helpers.h`,
+//! `asahi/layout/formats.c`; the Vulkan 1.3 specification. Read for facts
+//! under D3, nothing copied.
+
+use ash::vk;
+use vmlab_hv_agx::translate::{Class, Image};
+
+use super::etc::Etc;
+use super::miptree::Miptree;
+use super::texture::{Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap};
+
+/// The SPIR-V `Dim` values of a sampled image.
+const DIM_2D: u32 = 1;
+const DIM_3D: u32 = 2;
+const DIM_CUBE: u32 = 3;
+
+/// The most bytes of host images one job uploads (GR8).
+pub const MAX_JOB_TEXTURE_BYTES: u64 = 1 << 30;
+
+/// The class of the values a texture of `Type` `kind` gives a shader.
+pub fn class(kind: u64) -> Class {
+    match kind {
+        2 => Class::Uint,
+        3 => Class::Sint,
+        _ => Class::Float,
+    }
+}
+
+/// One channel as Mesa packs a custom border in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chan {
+    None,
+    Unorm(u8),
+    Snorm(u8),
+    Uint(u8),
+    Sint(u8),
+    Float(u8),
+}
+
+/// The host format of a texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostFormat {
+    pub format: vk::Format,
+    /// An ETC2 or EAC texture, decoded by GH6 before the upload.
+    pub etc: Option<Etc>,
+    /// The channels of a custom border.
+    pub chans: [Chan; 4],
+}
+
+impl HostFormat {
+    /// The class of the values the format gives a shader.
+    pub fn class(&self) -> Class {
+        match self.chans[0] {
+            Chan::Uint(_) => Class::Uint,
+            Chan::Sint(_) => Class::Sint,
+            _ => Class::Float,
+        }
+    }
+}
+
+/// The host format of `t`.
+pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
+    use Chan::*;
+    use vk::Format as F;
+    let srgb = t.srgb;
+    let k = t.kind;
+    if k == 5 {
+        return Err("a texture of type XR".into());
+    }
+    let c8 = |n: usize| -> [Chan; 4] {
+        let mut out = [None; 4];
+        for (i, o) in out.iter_mut().enumerate().take(n) {
+            *o = match k {
+                1 => Snorm(8),
+                2 => Uint(8),
+                3 => Sint(8),
+                _ if srgb && i < 3 => Unorm(12),
+                _ => Unorm(8),
+            };
+        }
+        out
+    };
+    let cn = |n: usize, bits: u8| -> [Chan; 4] {
+        let mut out = [None; 4];
+        for o in out.iter_mut().take(n) {
+            *o = match k {
+                0 => Unorm(bits),
+                1 => Snorm(bits),
+                2 => Uint(bits),
+                3 => Sint(bits),
+                _ => Float(bits),
+            };
+        }
+        out
+    };
+    let pick = |formats: [F; 5]| -> Option<F> {
+        let f = formats[k as usize];
+        (f != F::UNDEFINED).then_some(f)
+    };
+    let plain = |format: Option<F>, chans: [Chan; 4]| {
+        format.map(|format| HostFormat {
+            format,
+            etc: Option::None,
+            chans,
+        })
+    };
+    let u = F::UNDEFINED;
+    let found = match t.channels {
+        0x00 if srgb && k == 0 => plain(Some(F::R8_SRGB), c8(1)),
+        0x00 => plain(
+            pick([F::R8_UNORM, F::R8_SNORM, F::R8_UINT, F::R8_SINT, u]),
+            c8(1),
+        ),
+        0x0a if srgb && k == 0 => plain(Some(F::R8G8_SRGB), c8(2)),
+        0x0a => plain(
+            pick([F::R8G8_UNORM, F::R8G8_SNORM, F::R8G8_UINT, F::R8G8_SINT, u]),
+            c8(2),
+        ),
+        0x28 if srgb && k == 0 => plain(Some(F::R8G8B8A8_SRGB), c8(4)),
+        0x28 => plain(
+            pick([
+                F::R8G8B8A8_UNORM,
+                F::R8G8B8A8_SNORM,
+                F::R8G8B8A8_UINT,
+                F::R8G8B8A8_SINT,
+                u,
+            ]),
+            c8(4),
+        ),
+        0x09 => plain(
+            pick([
+                F::R16_UNORM,
+                F::R16_SNORM,
+                F::R16_UINT,
+                F::R16_SINT,
+                F::R16_SFLOAT,
+            ]),
+            cn(1, 16),
+        ),
+        0x23 => plain(
+            pick([
+                F::R16G16_UNORM,
+                F::R16G16_SNORM,
+                F::R16G16_UINT,
+                F::R16G16_SINT,
+                F::R16G16_SFLOAT,
+            ]),
+            cn(2, 16),
+        ),
+        0x32 => plain(
+            pick([
+                F::R16G16B16A16_UNORM,
+                F::R16G16B16A16_SNORM,
+                F::R16G16B16A16_UINT,
+                F::R16G16B16A16_SINT,
+                F::R16G16B16A16_SFLOAT,
+            ]),
+            cn(4, 16),
+        ),
+        0x21 => plain(
+            pick([u, u, F::R32_UINT, F::R32_SINT, F::R32_SFLOAT]),
+            cn(1, 32),
+        ),
+        0x31 => plain(
+            pick([u, u, F::R32G32_UINT, F::R32G32_SINT, F::R32G32_SFLOAT]),
+            cn(2, 32),
+        ),
+        0x38 => plain(
+            pick([
+                u,
+                u,
+                F::R32G32B32A32_UINT,
+                F::R32G32B32A32_SINT,
+                F::R32G32B32A32_SFLOAT,
+            ]),
+            cn(4, 32),
+        ),
+        0x26 => plain(
+            pick([
+                F::A2B10G10R10_UNORM_PACK32,
+                u,
+                F::A2B10G10R10_UINT_PACK32,
+                F::A2B10G10R10_SINT_PACK32,
+                u,
+            ]),
+            match k {
+                0 => [Unorm(10), Unorm(10), Unorm(10), Unorm(2)],
+                2 => [Uint(10), Uint(10), Uint(10), Uint(2)],
+                _ => [Sint(10), Sint(10), Sint(10), Sint(2)],
+            },
+        ),
+        0x25 if k == 4 => plain(Some(F::B10G11R11_UFLOAT_PACK32), [None; 4]),
+        0x27 if k == 4 => plain(Some(F::E5B9G9R9_UFLOAT_PACK32), [None; 4]),
+        0x0b if k == 0 => plain(
+            Some(F::B5G6R5_UNORM_PACK16),
+            [Unorm(5), Unorm(6), Unorm(5), None],
+        ),
+        0x0c if k == 0 => plain(Some(F::A4B4G4R4_UNORM_PACK16), [Unorm(4); 4]),
+        0x0d | 0x0e => {
+            return Err(format!(
+                "a texture of channels {:#x}, the 16-bit packed channels with a one-bit alpha, whose bit order no source gives",
+                t.channels
+            ));
+        }
+        0x36 => return Err("a texture of the emulated R32G32B32".into()),
+        0x58..=0x5c => {
+            let etc = Etc::of(t.channels, k).ok_or("an ETC texture")?;
+            let (format, chans) = match etc {
+                Etc::Rgb8 | Etc::Rgb8A1 | Etc::Rgba8 if srgb => (
+                    F::R8G8B8A8_SRGB,
+                    [Unorm(12), Unorm(12), Unorm(12), Unorm(8)],
+                ),
+                Etc::Rgb8 | Etc::Rgb8A1 | Etc::Rgba8 => (F::R8G8B8A8_UNORM, [Unorm(8); 4]),
+                Etc::R11 { signed: false } => (F::R16_UNORM, [Unorm(11), None, None, None]),
+                Etc::R11 { signed: true } => (F::R16_SNORM, [Snorm(11), None, None, None]),
+                Etc::Rg11 { signed: false } => {
+                    (F::R16G16_UNORM, [Unorm(11), Unorm(11), None, None])
+                }
+                Etc::Rg11 { signed: true } => (F::R16G16_SNORM, [Snorm(11), Snorm(11), None, None]),
+            };
+            Some(HostFormat {
+                format,
+                etc: Some(etc),
+                chans,
+            })
+        }
+        0x60..=0x6d => {
+            const ASTC: [[F; 2]; 14] = [
+                [F::ASTC_4X4_UNORM_BLOCK, F::ASTC_4X4_SRGB_BLOCK],
+                [F::ASTC_5X4_UNORM_BLOCK, F::ASTC_5X4_SRGB_BLOCK],
+                [F::ASTC_5X5_UNORM_BLOCK, F::ASTC_5X5_SRGB_BLOCK],
+                [F::ASTC_6X5_UNORM_BLOCK, F::ASTC_6X5_SRGB_BLOCK],
+                [F::ASTC_6X6_UNORM_BLOCK, F::ASTC_6X6_SRGB_BLOCK],
+                [F::ASTC_8X5_UNORM_BLOCK, F::ASTC_8X5_SRGB_BLOCK],
+                [F::ASTC_8X6_UNORM_BLOCK, F::ASTC_8X6_SRGB_BLOCK],
+                [F::ASTC_8X8_UNORM_BLOCK, F::ASTC_8X8_SRGB_BLOCK],
+                [F::ASTC_10X5_UNORM_BLOCK, F::ASTC_10X5_SRGB_BLOCK],
+                [F::ASTC_10X6_UNORM_BLOCK, F::ASTC_10X6_SRGB_BLOCK],
+                [F::ASTC_10X8_UNORM_BLOCK, F::ASTC_10X8_SRGB_BLOCK],
+                [F::ASTC_10X10_UNORM_BLOCK, F::ASTC_10X10_SRGB_BLOCK],
+                [F::ASTC_12X10_UNORM_BLOCK, F::ASTC_12X10_SRGB_BLOCK],
+                [F::ASTC_12X12_UNORM_BLOCK, F::ASTC_12X12_SRGB_BLOCK],
+            ];
+            let c = if srgb { Unorm(12) } else { Unorm(8) };
+            Some(HostFormat {
+                format: ASTC[(t.channels - 0x60) as usize][usize::from(srgb)],
+                etc: Option::None,
+                chans: [c, c, c, Unorm(8)],
+            })
+        }
+        0x74..=0x7b => {
+            let s = usize::from(srgb);
+            let (format, chans) = match (t.channels, k) {
+                (0x74, _) => ([F::BC1_RGBA_UNORM_BLOCK, F::BC1_RGBA_SRGB_BLOCK][s], c8(4)),
+                (0x75, _) => ([F::BC2_UNORM_BLOCK, F::BC2_SRGB_BLOCK][s], c8(4)),
+                (0x76, _) => ([F::BC3_UNORM_BLOCK, F::BC3_SRGB_BLOCK][s], c8(4)),
+                (0x77, 1) => (F::BC4_SNORM_BLOCK, [Snorm(14), None, None, None]),
+                (0x77, _) => (F::BC4_UNORM_BLOCK, [Unorm(14), None, None, None]),
+                (0x78, 1) => (F::BC5_SNORM_BLOCK, [Snorm(14), Snorm(14), None, None]),
+                (0x78, _) => (F::BC5_UNORM_BLOCK, [Unorm(14), Unorm(14), None, None]),
+                (0x79, _) => (
+                    F::BC6H_SFLOAT_BLOCK,
+                    [Float(16), Float(16), Float(16), None],
+                ),
+                (0x7a, _) => (
+                    F::BC6H_UFLOAT_BLOCK,
+                    [Float(16), Float(16), Float(16), None],
+                ),
+                _ => ([F::BC7_UNORM_BLOCK, F::BC7_SRGB_BLOCK][s], c8(4)),
+            };
+            Some(HostFormat {
+                format,
+                etc: Option::None,
+                chans,
+            })
+        }
+        _ => Option::None,
+    };
+    found.ok_or_else(|| {
+        format!(
+            "a texture of channels {:#x}, type {k}{}, which has no host format",
+            t.channels,
+            if srgb { ", sRGB" } else { "" }
+        )
+    })
+}
+
+/// The host component of a descriptor's `Channel`.
+fn component(c: u8) -> Result<vk::ComponentSwizzle, String> {
+    Ok(match c {
+        0 => vk::ComponentSwizzle::R,
+        1 => vk::ComponentSwizzle::G,
+        2 => vk::ComponentSwizzle::B,
+        3 => vk::ComponentSwizzle::A,
+        4 => vk::ComponentSwizzle::ONE,
+        5 => vk::ComponentSwizzle::ZERO,
+        _ => return Err(format!("a swizzle channel {c}")),
+    })
+}
+
+/// The host image and view of a texture that a program samples as `image`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostImage {
+    pub format: HostFormat,
+    pub image_type: vk::ImageType,
+    pub view_type: vk::ImageViewType,
+    pub flags: vk::ImageCreateFlags,
+    /// Level 0's width, height and depth.
+    pub extent: (u32, u32, u32),
+    pub levels: u32,
+    pub layers: u32,
+    /// The view's levels.
+    pub first_level: u32,
+    pub view_levels: u32,
+    pub components: [vk::ComponentSwizzle; 4],
+}
+
+impl HostImage {
+    /// Whether the view swizzles nothing.
+    pub fn identity(&self) -> bool {
+        self.components
+            == [
+                vk::ComponentSwizzle::R,
+                vk::ComponentSwizzle::G,
+                vk::ComponentSwizzle::B,
+                vk::ComponentSwizzle::A,
+            ]
+    }
+}
+
+/// The host image of `t`, whose miptree is `tree`, for a program that
+/// samples it as `image`.
+pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImage, String> {
+    if image.depth {
+        return Err("a depth comparison, which samples a depth texture (GZ9b)".into());
+    }
+    if image.ms {
+        return Err("a multisampled texture".into());
+    }
+    let format = host_format(t)?;
+    if class(t.kind) != image.class {
+        return Err(format!(
+            "a texture of type {} sampled as {:?}",
+            t.kind, image.class
+        ));
+    }
+    let sh = &t.shape;
+    let declared = (image.dim, image.arrayed);
+    let (image_type, view_type, flags, extent, layers) = match (t.dimension, declared) {
+        // Mesa lowers 1D to 2D (GZ10c), so a 1D descriptor is a 2D image of
+        // one row.
+        (Dimension::D1 | Dimension::D2, (DIM_2D, false)) => (
+            vk::ImageType::TYPE_2D,
+            vk::ImageViewType::TYPE_2D,
+            vk::ImageCreateFlags::empty(),
+            (sh.width, sh.height, 1),
+            1,
+        ),
+        (Dimension::D1Array | Dimension::D2Array, (DIM_2D, true)) => (
+            vk::ImageType::TYPE_2D,
+            vk::ImageViewType::TYPE_2D_ARRAY,
+            vk::ImageCreateFlags::empty(),
+            (sh.width, sh.height, 1),
+            sh.layers,
+        ),
+        (Dimension::D3, (DIM_3D, false)) => (
+            vk::ImageType::TYPE_3D,
+            vk::ImageViewType::TYPE_3D,
+            vk::ImageCreateFlags::empty(),
+            (sh.width, sh.height, sh.layers),
+            1,
+        ),
+        (Dimension::Cube, (DIM_CUBE, false)) => (
+            vk::ImageType::TYPE_2D,
+            vk::ImageViewType::CUBE,
+            vk::ImageCreateFlags::CUBE_COMPATIBLE,
+            (sh.width, sh.height, 1),
+            sh.layers,
+        ),
+        (Dimension::CubeArray, (DIM_CUBE, true)) => (
+            vk::ImageType::TYPE_2D,
+            vk::ImageViewType::CUBE_ARRAY,
+            vk::ImageCreateFlags::CUBE_COMPATIBLE,
+            (sh.width, sh.height, 1),
+            sh.layers,
+        ),
+        (d, (dim, arrayed)) => {
+            return Err(format!(
+                "a texture of dimension {d:?} sampled as SPIR-V Dim {dim}{}",
+                if arrayed { " arrayed" } else { "" }
+            ));
+        }
+    };
+    if layers == 0 || extent.0 == 0 || extent.1 == 0 || extent.2 == 0 {
+        return Err(format!(
+            "a texture of {} by {} by {}, {layers} layers",
+            extent.0, extent.1, extent.2
+        ));
+    }
+    let mut components = [vk::ComponentSwizzle::IDENTITY; 4];
+    for (out, c) in components.iter_mut().zip(t.swizzle) {
+        *out = component(c)?;
+    }
+    Ok(HostImage {
+        format,
+        image_type,
+        view_type,
+        flags,
+        extent,
+        levels: tree.levels.len() as u32,
+        layers,
+        first_level: t.first_level,
+        view_levels: t.last_level - t.first_level + 1,
+        components,
+    })
+}
+
+/// One copy of a level into the image: where it is in the uploaded bytes,
+/// the level, its extent and its layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Copy {
+    pub offset: u64,
+    pub level: u32,
+    pub extent: (u32, u32, u32),
+    pub layers: u32,
+}
+
+/// The copies of each level of `tree` from the bytes the cache keeps: the
+/// host form, or the pixels GH6 decodes of it, level by level and layer by
+/// layer.
+pub fn copies(tree: &Miptree, image: &HostImage) -> Vec<Copy> {
+    let three = image.image_type == vk::ImageType::TYPE_3D;
+    let mut out = Vec::with_capacity(tree.levels.len());
+    let mut at = 0u64;
+    for (n, lv) in tree.levels.iter().enumerate() {
+        let (depth, layers) = if three {
+            (lv.layers, 1)
+        } else {
+            (1, lv.layers)
+        };
+        out.push(Copy {
+            offset: match image.format.etc {
+                Some(_) => at,
+                None => tree.host_offset(n as u32),
+            },
+            level: n as u32,
+            extent: (lv.width, lv.height, depth),
+            layers,
+        });
+        if let Some(etc) = image.format.etc {
+            at += u64::from(lv.width)
+                * u64::from(lv.height)
+                * u64::from(lv.layers)
+                * etc.pixel_bytes() as u64;
+        }
+    }
+    out
+}
+
+/// The border of a host sampler.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HostBorder {
+    Fixed(vk::BorderColor),
+    Float([f32; 4]),
+    Int([i32; 4]),
+}
+
+/// A host sampler, as values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostSampler {
+    pub mag: vk::Filter,
+    pub min: vk::Filter,
+    pub mipmap: vk::SamplerMipmapMode,
+    pub address: [vk::SamplerAddressMode; 3],
+    pub min_lod: f32,
+    pub max_lod: f32,
+    /// The anisotropy to ask for, when more than 1.
+    pub anisotropy: Option<f32>,
+    pub border: HostBorder,
+    /// A wrap of `MirroredClampToEdge`, which needs the device's feature.
+    pub mirror_clamp: bool,
+}
+
+fn sign_extend(v: u32, bits: u8) -> i32 {
+    let shift = 32 - u32::from(bits);
+    ((v << shift) as i32) >> shift
+}
+
+fn half(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = i32::from((h >> 10) & 0x1f);
+    let frac = f32::from(h & 0x3ff);
+    sign * match exp {
+        0 => frac * 2f32.powi(-24),
+        31 if frac == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
+        e => (1.0 + frac / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+/// The colour of a custom border's four words in channels `chans`, as the
+/// host's custom border colour.
+pub fn custom_border(
+    words: [u32; 4],
+    chans: [Chan; 4],
+    class: Class,
+) -> Result<HostBorder, String> {
+    if class == Class::Float {
+        let mut out = [0f32; 4];
+        for ((o, w), c) in out.iter_mut().zip(words).zip(chans) {
+            *o = match c {
+                Chan::None => 0.0,
+                Chan::Unorm(b) => (w & ((1u64 << b) - 1) as u32) as f32 / ((1u64 << b) - 1) as f32,
+                Chan::Snorm(b) => {
+                    (sign_extend(w, b) as f32 / ((1u32 << (b - 1)) - 1) as f32).max(-1.0)
+                }
+                Chan::Float(32) => f32::from_bits(w),
+                Chan::Float(_) => half(w as u16),
+                Chan::Uint(_) | Chan::Sint(_) => {
+                    return Err("a float border in integer channels".into());
+                }
+            };
+        }
+        if chans == [Chan::None; 4] {
+            return Err("a custom border on a format whose channels Mesa does not pack".into());
+        }
+        return Ok(HostBorder::Float(out));
+    }
+    let mut out = [0i32; 4];
+    for ((o, w), c) in out.iter_mut().zip(words).zip(chans) {
+        *o = match c {
+            Chan::None => 0,
+            Chan::Uint(32) | Chan::Sint(32) => w as i32,
+            Chan::Uint(b) => (w & ((1u32 << b) - 1)) as i32,
+            Chan::Sint(b) => sign_extend(w, b),
+            _ => return Err("an integer border in normalised channels".into()),
+        };
+    }
+    Ok(HostBorder::Int(out))
+}
+
+fn filter(f: Filter, class: Class) -> vk::Filter {
+    // The host filters no integer texture linearly; GL leaves one that asks
+    // for it incomplete, so nothing is lost.
+    match (f, class) {
+        (Filter::Linear, Class::Float) => vk::Filter::LINEAR,
+        _ => vk::Filter::NEAREST,
+    }
+}
+
+fn address(w: Wrap) -> Result<vk::SamplerAddressMode, String> {
+    Ok(match w {
+        Wrap::ClampToEdge => vk::SamplerAddressMode::CLAMP_TO_EDGE,
+        Wrap::Repeat => vk::SamplerAddressMode::REPEAT,
+        Wrap::MirroredRepeat => vk::SamplerAddressMode::MIRRORED_REPEAT,
+        Wrap::ClampToBorder => vk::SamplerAddressMode::CLAMP_TO_BORDER,
+        Wrap::MirroredClampToEdge => vk::SamplerAddressMode::MIRROR_CLAMP_TO_EDGE,
+        Wrap::ClampGl => return Err("a wrap of GL's clamp".into()),
+    })
+}
+
+/// The host sampler of `s`, whose custom border words are `border`, for
+/// textures of `class`; `pair` is the one texture the shader samples, which a
+/// custom border is packed for.
+pub fn host_sampler(
+    s: &Sampler,
+    border: Option<[u32; 4]>,
+    class: Class,
+    pair: Option<&HostImage>,
+) -> Result<HostSampler, String> {
+    if s.compare.is_some() {
+        return Err(
+            "a sampler with a depth comparison, which samples a depth texture (GZ9b)".into(),
+        );
+    }
+    if s.pixel_coordinates {
+        return Err("a sampler of unnormalised coordinates".into());
+    }
+    let address = [
+        address(s.wrap[0])?,
+        address(s.wrap[1])?,
+        address(s.wrap[2])?,
+    ];
+    let int = class != Class::Float;
+    let border = match s.border {
+        Border::TransparentBlack if int => {
+            HostBorder::Fixed(vk::BorderColor::INT_TRANSPARENT_BLACK)
+        }
+        Border::TransparentBlack => HostBorder::Fixed(vk::BorderColor::FLOAT_TRANSPARENT_BLACK),
+        Border::OpaqueBlack if int => HostBorder::Fixed(vk::BorderColor::INT_OPAQUE_BLACK),
+        Border::OpaqueBlack => HostBorder::Fixed(vk::BorderColor::FLOAT_OPAQUE_BLACK),
+        Border::OpaqueWhite if int => HostBorder::Fixed(vk::BorderColor::INT_OPAQUE_WHITE),
+        Border::OpaqueWhite => HostBorder::Fixed(vk::BorderColor::FLOAT_OPAQUE_WHITE),
+        Border::Custom => {
+            let words = border
+                .ok_or("a custom border in a compact sampler array, which has no room for it")?;
+            let image = pair.ok_or(
+                "a custom border in a shader that samples more than one texture, which the border is packed for one of",
+            )?;
+            if !image.identity() {
+                return Err("a custom border under a swizzle".into());
+            }
+            custom_border(words, image.format.chans, class)?
+        }
+    };
+    let (mipmap, min_lod, max_lod) = match s.mip {
+        MipFilter::None => (vk::SamplerMipmapMode::NEAREST, 0.0, 0.25),
+        MipFilter::Nearest => (vk::SamplerMipmapMode::NEAREST, s.min_lod, s.max_lod),
+        MipFilter::Linear => (vk::SamplerMipmapMode::LINEAR, s.min_lod, s.max_lod),
+    };
+    let mipmap = if int {
+        vk::SamplerMipmapMode::NEAREST
+    } else {
+        mipmap
+    };
+    Ok(HostSampler {
+        mag: filter(s.magnify, class),
+        min: filter(s.minify, class),
+        mipmap,
+        address,
+        min_lod,
+        max_lod: max_lod.max(min_lod),
+        anisotropy: (s.max_anisotropy > 1 && !int).then_some(s.max_anisotropy as f32),
+        border,
+        mirror_clamp: s.wrap.contains(&Wrap::MirroredClampToEdge),
+    })
+}
