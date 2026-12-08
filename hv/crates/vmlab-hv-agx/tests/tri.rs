@@ -262,7 +262,12 @@ fn none(_: u32, _: u32, _: u32, _: u32) -> [u32; 4] {
     [0; 4]
 }
 
-fn run_vertex(t: &Translation, uniforms: &[u32], memory: &Memory, vertex: u32) -> Result<Effects, String> {
+fn run_vertex(
+    t: &Translation,
+    uniforms: &[u32],
+    memory: &Memory,
+    vertex: u32,
+) -> Result<Effects, String> {
     let push = memory.push();
     let read = |a: u64| memory.word(a);
     let env = Env {
@@ -380,7 +385,10 @@ fn check_fragment(p: &Value, t: &Translation) -> Vec<String> {
                 f.push(format!("{name}: colour {:?}", fx.outputs.get(&0)));
             }
             if fx.sample_mask.is_some_and(|m| m & 1 == 0) {
-                f.push(format!("{name}: the sample is killed ({:?})", fx.sample_mask));
+                f.push(format!(
+                    "{name}: the sample is killed ({:?})",
+                    fx.sample_mask
+                ));
             }
             f
         }
@@ -424,7 +432,10 @@ fn the_shaders_of_a_one_colour_triangle_translate_and_compute_their_meaning() {
             }
         };
         if vertex {
-            assert!(t.interface.writes_position && t.interface.writes_point_size, "{what}");
+            assert!(
+                t.interface.writes_position && t.interface.writes_point_size,
+                "{what}"
+            );
             assert_eq!(t.interface.push_bytes, PUSH_BYTES, "{what}");
         }
         // V
@@ -451,7 +462,11 @@ fn the_shaders_of_a_one_colour_triangle_translate_and_compute_their_meaning() {
         "GZ7b corpus: {} programs, {validated} validated by spirv-val, instructions reached: {reached:?}",
         corpus.len()
     );
-    assert!(failures.is_empty(), "{} failures:\n{failures:#?}", failures.len());
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{failures:#?}",
+        failures.len()
+    );
     for op in [Op::Load, Op::StVar, Op::UniformStore, Op::StTile] {
         assert!(
             reached.get(op.name()).copied().unwrap_or(0) > 0,

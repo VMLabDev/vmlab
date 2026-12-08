@@ -52,7 +52,11 @@ impl Memory {
     fn word(&self, a: u64) -> Option<u32> {
         if (TABLE..TABLE + 8 * self.table.len() as u64).contains(&a) {
             let e = self.table[((a - TABLE) / 8) as usize];
-            return Some(if a % 8 == 0 { e as u32 } else { (e >> 32) as u32 });
+            return Some(if a % 8 == 0 {
+                e as u32
+            } else {
+                (e >> 32) as u32
+            });
         }
         if (ZERO..ZERO + 8).contains(&a) {
             return Some(0);
@@ -143,7 +147,10 @@ fn a_sign_extended_register_index_reads_below_the_base() {
     set_bit(&mut bytes, 25, false);
     let ins = decode_one(&bytes, 0).unwrap();
     assert!(ins.srcs[1].sx);
-    assert!(ins.disasm(0).ends_with("load     r8_r9_r10_r11, du0, r0.sx, lsl 2, i32, xyzw, a"));
+    assert!(
+        ins.disasm(0)
+            .ends_with("load     r8_r9_r10_r11, du0, r0.sx, lsl 2, i32, xyzw, a")
+    );
     // Vertex 0xffff_ffff, past no clamp: the index -1 is the element 16
     // bytes below the base, which is 64 bytes into the page.
     let memory = Memory::new(VA, |i| 0x4000 + i as u32);
@@ -213,7 +220,10 @@ fn a_load_across_a_page_boundary_reads_both_pages() {
     let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
     let last = (PAGE / 4) as u32;
     let fx = run(&t.spirv, &uniforms(VA + PAGE - 8), &memory, 0).unwrap();
-    assert_eq!(fx.position, Some([0x2000 + last - 2, 0x2000 + last - 1, 0, 0]));
+    assert_eq!(
+        fx.position,
+        Some([0x2000 + last - 2, 0x2000 + last - 1, 0, 0])
+    );
 }
 
 #[test]
@@ -239,7 +249,10 @@ fn a_load_with_an_immediate_index_reads_that_element() {
     set_bit(&mut bytes, 24, true);
     let ins = decode_one(&bytes, 0).unwrap();
     assert_eq!((ins.srcs[1].kind, ins.srcs[1].value), (Kind::Imm, 3));
-    assert!(ins.disasm(0).ends_with("load     r8_r9_r10_r11, du0, 3, lsl 2, i32, xyzw, a"));
+    assert!(
+        ins.disasm(0)
+            .ends_with("load     r8_r9_r10_r11, du0, 3, lsl 2, i32, xyzw, a")
+    );
     let memory = Memory::new(VA, |i| 0x3000 + i as u32);
     let program = from_parts(&fetch_program(&bytes), None).unwrap();
     let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
@@ -274,7 +287,10 @@ fn st_var_writes_the_position_and_the_point_size() {
     );
     let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
     assert!(t.interface.writes_position && t.interface.writes_point_size);
-    assert_eq!(t.interface.push_bytes, 0, "no memory read, no push constants");
+    assert_eq!(
+        t.interface.push_bytes, 0,
+        "no memory read, no push constants"
+    );
     let memory = Memory::new(VA, |_| 0);
     let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
     let one = 1.0f32.to_bits();

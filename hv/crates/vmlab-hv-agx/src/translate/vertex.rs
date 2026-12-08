@@ -23,8 +23,10 @@
 //!   with no branch, so the lookup stays straight code. A component at an
 //!   address that is not a multiple of four is put together from the two
 //!   words around it. The formats that convert (`u8norm`, `f16` and the
-//!   others) are refused by name: the VS prolog loads every attribute of the
-//!   GL driver's formats as raw integers and converts in the shader.
+//!   others) are refused by name. Mesa's VS prolog loads float and 32-bit
+//!   attributes as `i32`, which a triangle's position is, but an 8-bit or
+//!   16-bit normalized attribute with the converting format
+//!   (`agx_nir_lower_vbo`), which is later work.
 //! - **`st_var`** (GF15): the outputs of a vertex shader are numbered in
 //!   the UVS. Mesa's `agx_nir_lower_uvs` puts the position first, at 0 to
 //!   3, and the point size after it when the shader writes one, which the
@@ -195,7 +197,7 @@ impl Tx<'_> {
             Some("i32") => 4,
             other => {
                 return Err(format!(
-                    "the format {} converts, and the GL driver's vertex fetch loads raw integers",
+                    "the format {} converts, which only i8, i16 and i32 do not",
                     other.unwrap_or("?")
                 ));
             }

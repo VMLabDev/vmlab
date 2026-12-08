@@ -681,7 +681,9 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                 let width = result_width(w[0]);
                 let word = |a: u64| -> Result<u64, ExecError> {
                     (env.memory)(a).map(u64::from).ok_or_else(|| {
-                        ExecError(format!("a read of device address {a:#x}, where there is no memory"))
+                        ExecError(format!(
+                            "a read of device address {a:#x}, where there is no memory"
+                        ))
                     })
                 };
                 if address % u64::from(width / 8) != 0 {
@@ -1036,7 +1038,8 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
             num::BUILTIN_FRAG_STENCIL_REF => effects.stencil = Some(v.bits32()),
             BUILTIN_POSITION => {
                 let p = v.parts()?;
-                effects.position = Some([p[0].bits32(), p[1].bits32(), p[2].bits32(), p[3].bits32()]);
+                effects.position =
+                    Some([p[0].bits32(), p[1].bits32(), p[2].bits32(), p[3].bits32()]);
             }
             BUILTIN_POINT_SIZE => effects.point_size = Some(v.bits32()),
             b => return Err(ExecError(format!("output built-in {b}"))),
