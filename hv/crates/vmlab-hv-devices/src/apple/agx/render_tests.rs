@@ -1128,7 +1128,8 @@ fn a_load_of_mesas_background_program_keeps_every_pixel() {
 #[test]
 fn a_background_program_outside_the_translation_is_refused_and_nothing_is_written() {
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
-    // jmp_any, then stop: control flow is outside straight code (GX6).
+    // jmp_any 634 bytes back, out of the part, then stop: a jump that is
+    // neither a loop nor a skip is outside the translation (GX6).
     scene
         .memory
         .write_slice(
@@ -1141,7 +1142,8 @@ fn a_background_program_outside_the_translation_is_refused_and_nothing_is_writte
     assert!(
         notes
             .iter()
-            .any(|n| n.contains("the renderer: the background program: the main at")),
+            .any(|n| n.starts_with("the renderer: the background program: ")
+                && n.contains("jmp_any")),
         "{notes:?}"
     );
     check_targets_of(&scene, &[0], |_, _, _| [0xee; 4]);
