@@ -59,6 +59,13 @@
 //! the walk of a vertex job's VDM stream to its draws, each with the vertex
 //! and PPP state current at it (`agx/vdm.rs`). The renderer does not draw
 //! them yet.
+//!
+//! Card GZ10 adds the textures of GP-b step 5 as values: the texture,
+//! sampler and border descriptors (`agx/texture.rs`), the three layouts of
+//! GF16 with mipmaps, layers, cubes, 3D and the metadata of a compressed
+//! image, converted to the host form and back (`agx/miptree.rs`), and the
+//! ETC2 and EAC formats the host lacks decoded on its CPU (`agx/etc.rs`,
+//! GH6). No draw samples them yet.
 
 pub mod background;
 pub mod cmdbuf;
