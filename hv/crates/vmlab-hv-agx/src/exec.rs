@@ -887,7 +887,7 @@ fn run_parsed(
             .get(&id)
             .is_some_and(|v| v.iter().any(|(k, _)| *k == d))
     };
-    for (&id, &(sc, pointee)) in &vars {
+    for (&id, &(sc, pointee)) in vars {
         let v = match sc {
             num::SC_INPUT => match decoration(id, num::DEC_BUILTIN) {
                 Some(num::BUILTIN_FRAG_COORD) => {
