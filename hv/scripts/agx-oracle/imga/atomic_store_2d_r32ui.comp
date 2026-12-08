@@ -1,0 +1,13 @@
+#version 450
+// GZ16b: an image atomic on one image and a store into another in the
+// same kernel.
+// global: 16 8 1
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(r32ui, binding = 0) uniform uimage2D img;
+layout(rgba8, binding = 1) writeonly uniform image2D dst;
+void main() {
+    uvec3 g = gl_GlobalInvocationID;
+    ivec2 p = ivec2(int(g.x), int(g.y));
+    uint old = imageAtomicAdd(img, p, 1u);
+    imageStore(dst, p, vec4(float(old & 255u) / 255.0, float(g.x) / 15.0, float(g.y) / 7.0, 1.0));
+}

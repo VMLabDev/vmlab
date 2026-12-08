@@ -537,6 +537,41 @@ impl Tx<'_> {
         self.write(&d, 0, r).ok_or_else(|| "dest".into())
     }
 
+    /// `intl`: the low 16 bits of the first source at the even bits of the
+    /// result and those of the second at the odd bits, a Morton code
+    /// (GZ16b: the offset inside a tile in `libagx_image_texel_address`).
+    /// Its meaning is NIR's `interleave` (`nir_opcodes.py`), which Mesa's
+    /// compiler writes as `intl` (`agx_compile.c`), read for facts under D3.
+    pub(super) fn interleave(&mut self, ins: &Instr) -> Result<(), String> {
+        let d = ins.dests[0];
+        let u = u32_type();
+        let spread = |t: &mut Self, v: Id| {
+            let mask = t.m.constant_u32(0xffff);
+            let mut v = t.m.emit(op::BITWISE_AND, &u, &[v, mask]);
+            for (shift, mask) in [
+                (8, 0x00ff_00ff),
+                (4, 0x0f0f_0f0f),
+                (2, 0x3333_3333),
+                (1, 0x5555_5555),
+            ] {
+                let s = t.m.constant_u32(shift);
+                let m = t.m.constant_u32(mask);
+                let up = t.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[v, s]);
+                let or = t.m.emit(op::BITWISE_OR, &u, &[v, up]);
+                v = t.m.emit(op::BITWISE_AND, &u, &[or, m]);
+            }
+            v
+        };
+        let a = self.read(&ins.srcs[0], 0, false).ok_or("first source")?;
+        let b = self.read(&ins.srcs[1], 0, false).ok_or("second source")?;
+        let even = spread(self, a);
+        let odd = spread(self, b);
+        let one = self.m.constant_u32(1);
+        let odd = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[odd, one]);
+        let r = self.m.emit(op::BITWISE_OR, &u, &[even, odd]);
+        self.write(&d, 0, r).ok_or_else(|| "dest".into())
+    }
+
     /// `bitrev`, `popcnt` and `ffs` of a zero-extended source.
     pub(super) fn unary(&mut self, ins: &Instr) -> Result<(), String> {
         let d = ins.dests[0];

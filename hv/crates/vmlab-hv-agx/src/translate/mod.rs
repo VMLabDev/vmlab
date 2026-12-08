@@ -87,6 +87,10 @@ use crate::spirv::{Id, Module, Type, num, op, u16_type, u32_type};
 const REG_HALVES: u32 = 256;
 /// The binding of the uniform buffer.
 pub const UNIFORM_BINDING: u32 = 0;
+/// The `r0l` of a thread that a `stop` under control flow ended (GZ16b):
+/// past the pops of any part Mesa writes, so the thread is never active
+/// again.
+const STOPPED: u16 = 0x8000;
 /// The descriptor set of a vertex module's bindings (GZ7c): a draw binds a
 /// vertex and a fragment module in one pipeline, each with its own uniform
 /// buffer, so the vertex module's are in set 1 and every other stage's in
@@ -296,6 +300,12 @@ pub fn translate(
     t.iface.descriptors = found.descriptors.clone();
     t.memory = found.memory.clone();
     t.found = found;
+    t.by_address = program
+        .preamble
+        .iter()
+        .flatten()
+        .chain(&program.main)
+        .any(|ins| ins.op == Op::FlushMemoryToTexture);
     if flow::has_control_flow(program) {
         // The flag of the thread's execution, which the control flow
         // instructions compute from `r0l`.
@@ -370,6 +380,13 @@ struct Tx<'a> {
     /// The storage image of each PBE slot a kernel writes or loads, and
     /// its type (GZ16).
     storage: HashMap<u32, (Id, Type)>,
+    /// The kernel holds `flush_memory_to_texture`, the mark of an image
+    /// atomic (GF25): its images are bytes of guest memory, which the
+    /// atomics reach by address (GD14, GZ16b).
+    by_address: bool,
+    /// The offset of the last instruction of the structured part being
+    /// translated: its `stop` ends the part, not a thread.
+    part_end: Option<usize>,
     /// Register halves whose value the translation knows.
     known: HashMap<u16, u16>,
     /// The execution flag of a program with control flow.
@@ -487,6 +504,8 @@ impl<'a> Tx<'a> {
             tiles: HashMap::new(),
             images: HashMap::new(),
             storage: HashMap::new(),
+            by_address: false,
+            part_end: None,
             known: HashMap::new(),
             exec: None,
             hoisted: None,
@@ -768,6 +787,17 @@ impl<'a> Tx<'a> {
         self.in_preamble = part == "preamble";
         self.current = ins.offset;
         match ins.op {
+            // GZ16b: a `stop` under the execution flag ends the thread: its
+            // counter is set past any pop the part gives back, so it runs
+            // nothing more, and it stays for the exchanges and barriers of
+            // its group (GR10). The last `stop` of a part is its end.
+            Op::Stop if self.exec.is_some() && Some(ins.offset) != self.part_end => {
+                let gone = self.m.constant_u16(STOPPED);
+                self.store_half(true, 0, gone);
+                let exec = self.exec.expect("checked");
+                let f = self.m.constant_bool(false);
+                self.m.emit_void(op::STORE, &[exec, f]);
+            }
             Op::Stop | Op::Trap | Op::Wait => {}
             // The renderer fills the slot from the descriptor that
             // `bindless::find` names (GZ23); the module has nothing to do.
@@ -896,7 +926,7 @@ impl<'a> Tx<'a> {
             | Op::Nand
             | Op::One => self.bitop(ins).map_err(|w| bad(&w))?,
             Op::Bitrev | Op::Popcnt | Op::Ffs => self.unary(ins).map_err(|w| bad(&w))?,
-            Op::Intl => return Err(bad("the bit interleave has no source of its meaning")),
+            Op::Intl => self.interleave(ins).map_err(|w| bad(&w))?,
             Op::Dfdx | Op::Dfdy => self.dfdx(ins).map_err(|w| bad(&w))?,
             Op::PixWait | Op::PixRel => {}
             Op::StVar => self.st_var(ins).map_err(|w| bad(&w))?,
@@ -909,7 +939,7 @@ impl<'a> Tx<'a> {
             Op::Lstore => self.lstore(ins).map_err(|w| bad(&w))?,
             Op::Barrier => self.barrier().map_err(|w| bad(&w))?,
             // GX13: the memory barriers order caches the host does not
-            // have. `flush_memory_to_texture` is GD14's mark (GZ16), refused
+            // have. `flush_memory_to_texture` is GD14's mark (GZ16b),
             // below.
             Op::MemoryBarrier
             | Op::MemoryBarrier2
@@ -953,10 +983,13 @@ impl<'a> Tx<'a> {
                     return Err(bad("a memory barrier outside a kernel"));
                 }
             }
+            // GX13, GD14: the mark of an image atomic, which wrote guest
+            // memory by address; a later image access of the same kernel
+            // reads guest memory too (`image.rs`), so nothing is flushed.
             Op::FlushMemoryToTexture => {
-                return Err(bad(
-                    "the mark of an image atomic, whose kernel GD14 runs by address, which is not built",
-                ));
+                if self.stage != Stage::Kernel {
+                    return Err(bad("a memory barrier outside a kernel"));
+                }
             }
             Op::NotA | Op::MovA => {
                 return Err(bad("an undefined truth table"));

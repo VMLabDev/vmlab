@@ -32,6 +32,15 @@
 //! no format in the shader (GH10). Refused (GD8): a descriptor from the
 //! heap or a register, `rtz`, a level other than 0, and a load whose
 //! dimension differs from the store's.
+//!
+//! GZ16b: an image atomic is no image instruction. Mesa writes it as a load
+//! of the PBE descriptor from the texture table, the address arithmetic of
+//! `libagx_image_texel_address` and a global `atomic`, then
+//! `flush_memory_to_texture` (GF25), all of which translate as memory and
+//! arithmetic do. In such a kernel a store or a load through a state slot
+//! is refused by name: its storage image would be a host copy, which the
+//! atomics in guest memory do not see (GD14). Loading and storing those
+//! texels by address is GZ16c.
 
 use super::sample::{Shape, shape};
 use super::{Class, Image, TEXTURE_BINDING, Tx, class_type, descriptor_set, vec4};
@@ -119,11 +128,25 @@ impl Tx<'_> {
         Ok(self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &parts))
     }
 
+    /// The refusal of a storage image in a kernel whose images are guest
+    /// memory (GD14): a host copy would not see the kernel's atomics, and
+    /// the atomics would not see the copy.
+    fn copy_in_by_address(&self) -> Result<(), String> {
+        if self.by_address {
+            return Err(
+                "an image load or store in a kernel with an image atomic, which GD14 runs by address (GZ16c)"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     /// `imgw`: the store of a texel into the image of a PBE slot.
     pub(super) fn imgw(&mut self, ins: &Instr) -> Result<(), String> {
         if self.stage != super::Stage::Kernel {
             return Err("imgw outside a kernel".into());
         }
+        self.copy_in_by_address()?;
         let (value, heap, texture, coord, lod) = (
             ins.srcs[0],
             ins.srcs[1],
@@ -177,6 +200,7 @@ impl Tx<'_> {
     /// The `smpi` load (`rw`) of a texture slot that reads the written
     /// image of PBE slot `image` (GD14).
     pub(super) fn image_read(&mut self, ins: &Instr, image: u32) -> Result<(), String> {
+        self.copy_in_by_address()?;
         let (coord, lod, zs) = (ins.srcs[3], ins.srcs[4], ins.srcs[5]);
         if zs.kind != Kind::None {
             return Err("a load of a written image with an offset".into());

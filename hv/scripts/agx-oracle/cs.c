@@ -110,17 +110,34 @@ zero_bases(nir_builder *b, nir_intrinsic_instr *intr, void *data)
  * at state slot 2 * binding for loads and the PBE descriptor after it for
  * stores. The image's deref becomes that slot as an immediate, as the
  * driver writes it when the index is constant.
+ *
+ * GZ16b: an image atomic always crawls its descriptor
+ * (agx_nir_needs_texture_crawl), so the driver makes it bindless: its
+ * handle is the byte offset of its PBE descriptor in the stage's texture
+ * table, 24 bytes a slot, from the table's 64-bit address in a uniform
+ * (agx_nir_lower_sysvals, load_texture_handle). Here that uniform is u0
+ * to u3, reserved ahead of the compiler's own (HEAP_UNIFORM).
  */
+#define HEAP_UNIFORM 0
+#define HEAP_HALVES  4
+#define DESC_STRIDE  24
+
 static bool
 bind_images(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
-   bool store;
+   bool *heap = data;
+   bool store, crawl = false;
    switch (intr->intrinsic) {
    case nir_intrinsic_image_deref_load:
       store = false;
       break;
    case nir_intrinsic_image_deref_store:
       store = true;
+      break;
+   case nir_intrinsic_image_deref_atomic:
+   case nir_intrinsic_image_deref_atomic_swap:
+      store = true;
+      crawl = true;
       break;
    default:
       return false;
@@ -129,7 +146,15 @@ bind_images(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    nir_variable *var = nir_deref_instr_get_variable(deref);
    unsigned slot = var->data.binding * 2 + (store ? 1 : 0);
    b->cursor = nir_before_instr(&intr->instr);
-   nir_rewrite_image_intrinsic(intr, nir_imm_intN_t(b, slot, 16), false);
+   if (crawl) {
+      nir_def *handle = nir_bindless_image_agx(
+         b, nir_imm_int(b, slot * DESC_STRIDE), .desc_set = HEAP_UNIFORM);
+      nir_rewrite_image_intrinsic(intr, handle,
+                                  nir_image_intrinsic_type_bindless);
+      *heap = true;
+   } else {
+      nir_rewrite_image_intrinsic(intr, nir_imm_intN_t(b, slot, 16), false);
+   }
    return true;
 }
 
@@ -174,8 +199,9 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
       NIR_PASS(progress, s, nir_opt_dce);
       NIR_PASS(progress, s, nir_opt_constant_folding);
    } while (progress);
+   bool heap = false;
    NIR_PASS(_, s, nir_shader_intrinsics_pass, bind_images,
-            nir_metadata_control_flow, NULL);
+            nir_metadata_control_flow, &heap);
    NIR_PASS(_, s, nir_opt_dce);
    NIR_PASS(_, s, nir_lower_system_values);
    NIR_PASS(_, s, nir_lower_compute_system_values, NULL);
@@ -200,6 +226,11 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
     * coherency bit (agx_pack.c).
     */
    struct agx_shader_key key = {.dev.needs_g13x_coherency = U_TRISTATE_NO};
+   /* GZ16b: the texture table's address, which a kernel without a bindless
+    * image does not reserve, so the kernels of GZ14b to GZ17 are unchanged.
+    */
+   if (heap)
+      key.reserved_preamble = HEAP_HALVES;
    struct agx_shader_part bin;
    agx_compile_shader_nir(s, &key, &bin);
    const uint8_t *code = bin.binary;
@@ -222,6 +253,9 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
            bin.info.has_preamble ? "true" : "false", bin.info.preamble_offset,
            bin.info.main_offset, size, bin.info.rodata.size_16,
            bin.info.local_size);
+   /* GZ16b: only a kernel with a bindless image names its heap uniform. */
+   if (heap)
+      fprintf(out, "\"heap_uniform\":%u,", HEAP_UNIFORM);
    fprintf(out, "\"code\":\"");
    for (unsigned i = 0; i < size; ++i)
       fprintf(out, "%02x", code[i]);
