@@ -389,7 +389,12 @@ fn reference(name: &str, x: u32, y: u32, set: Set) -> Want {
     // sample at them, a bias b scaling both by 2^b (GR3, GZ9d). The
     // coordinate moves by 1/64 a pixel.
     let implicit = |ts: u32, coord: Vec<f32>, bias: f32, swap: bool| {
-        let mut q = Sample::new(SampleKind::Explicit, TEXTURE_BINDING + ts, num::DIM_2D, false);
+        let mut q = Sample::new(
+            SampleKind::Explicit,
+            TEXTURE_BINDING + ts,
+            num::DIM_2D,
+            false,
+        );
         q.coord = coord;
         let d = (1.0f32 / 64.0) * bias.exp2();
         let (dx, dy) = (vec![d, 0.0], vec![0.0, d]);
@@ -397,9 +402,24 @@ fn reference(name: &str, x: u32, y: u32, set: Set) -> Want {
         q
     };
     let (samples, colour): (Vec<Sample>, [f32; 4]) = match name {
-        "tex2d" => sample(implicit(0, vec![u, v], sampler_bias(0).0, false), 0, 1, false),
-        "bias" => sample(implicit(0, vec![u, v], 0.75 + sampler_bias(0).0, false), 0, 1, false),
-        "separate" => sample(implicit(0, vec![u, v], sampler_bias(3).0, false), 3, 1, false),
+        "tex2d" => sample(
+            implicit(0, vec![u, v], sampler_bias(0).0, false),
+            0,
+            1,
+            false,
+        ),
+        "bias" => sample(
+            implicit(0, vec![u, v], 0.75 + sampler_bias(0).0, false),
+            0,
+            1,
+            false,
+        ),
+        "separate" => sample(
+            implicit(0, vec![u, v], sampler_bias(3).0, false),
+            3,
+            1,
+            false,
+        ),
         "offset" => {
             let mut q = implicit(0, vec![u, v], sampler_bias(0).0, false);
             q.offset = Some(vec![1, -2]);
@@ -426,8 +446,18 @@ fn reference(name: &str, x: u32, y: u32, set: Set) -> Want {
             sample(q, 1, 1, true)
         }
         "two" => {
-            let (s0, c0) = sample(implicit(0, vec![u, v], sampler_bias(0).0, false), 0, 1, false);
-            let (s1, c1) = sample(implicit(1, vec![v, u], sampler_bias(1).0, true), 1, 2, false);
+            let (s0, c0) = sample(
+                implicit(0, vec![u, v], sampler_bias(0).0, false),
+                0,
+                1,
+                false,
+            );
+            let (s1, c1) = sample(
+                implicit(1, vec![v, u], sampler_bias(1).0, true),
+                1,
+                2,
+                false,
+            );
             let c = [0, 1, 2, 3].map(|i| 0.5 * (c0[i] + c1[i]));
             (s0.into_iter().chain(s1).collect(), c)
         }
