@@ -143,12 +143,15 @@ fn an_offset_the_program_computes_is_refused_by_name() {
     let p = program(&[], &[SMPF_MEMORY, STOP]);
     let e = descriptors(&p).unwrap_err();
     assert!(e.why.contains("later rungs of GD18"), "{e}");
-    // Written twice: not one value.
+    // u10 from r0, which the preamble never set.
+    let p = program(&[MOV_U10, STOP], &[MOV_R4, SMPF_MEMORY, STOP]);
+    assert!(descriptors(&p).is_err());
+    // The last write before the read is what counts.
     let p = program(
-        &[LDIMM_R0, MOV_U10, MOV_U10, STOP],
+        &[MOV_U10, LDIMM_R0, MOV_U10, STOP],
         &[MOV_R4, SMPF_MEMORY, STOP],
     );
-    assert!(descriptors(&p).is_err());
+    assert_eq!(descriptors(&p).unwrap()[0].offset, 112);
     // u10 is the word list's, and the ldimm after the sample is late.
     let p = program(&[STOP], &[MOV_R4, SMPF_MEMORY, LDIMM_R0, STOP]);
     assert!(descriptors(&p).is_err());

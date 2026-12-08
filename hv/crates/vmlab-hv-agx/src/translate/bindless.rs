@@ -170,27 +170,46 @@ fn writes(ins: &Instr, preamble: bool) -> Vec<Half> {
     w
 }
 
-/// The constants of straight code (see the module's documentation): each
-/// known half, its value, and the position of its one write.
+/// The constants of straight code (see the module's documentation).
+///
+/// A half is known where an instruction reads it when its last write
+/// before that instruction, in the order of the code, is a constant write
+/// ahead of the first control flow instruction of its part. Ahead of any
+/// control flow every thread runs every instruction, and with no loop the
+/// order of the code is the order of every run, so no other write can come
+/// between. In a part with a loop a write later in the code can reach an
+/// earlier read, so there a half is known only when it is written once.
 struct Trace {
-    known: HashMap<Half, (u16, usize)>,
-    written: HashMap<Half, usize>,
+    /// The value of each constant write: the half and the position.
+    constant: HashMap<(Half, usize), u16>,
+    /// The positions of the writes of each half, in order.
+    writes: HashMap<Half, Vec<usize>>,
+    /// The parts (whether the preamble) that hold a loop.
+    loops: Vec<bool>,
 }
 
 impl Trace {
     fn new(parts: &[(bool, &[Instr])]) -> Trace {
-        let mut written: HashMap<Half, usize> = HashMap::new();
+        let mut t = Trace {
+            constant: HashMap::new(),
+            writes: HashMap::new(),
+            loops: Vec::new(),
+        };
+        let mut pos = 0;
         for (pre, part) in parts {
+            if part
+                .iter()
+                .any(|i| matches!(i.op, Op::JmpAny | Op::WhileIcmp | Op::WhileFcmp))
+            {
+                t.loops.push(*pre);
+            }
             for ins in *part {
                 for h in writes(ins, *pre) {
-                    *written.entry(h).or_default() += 1;
+                    t.writes.entry(h).or_default().push(pos);
                 }
+                pos += 1;
             }
         }
-        let mut t = Trace {
-            known: HashMap::new(),
-            written,
-        };
         let mut pos = 0;
         for (pre, part) in parts {
             let mut straight = true;
@@ -207,6 +226,19 @@ impl Trace {
         t
     }
 
+    /// The value of one half where position `pos` reads it.
+    fn half(&self, h: Half, pos: usize) -> Option<u16> {
+        let writes = self.writes.get(&h)?;
+        let last = *writes.iter().rev().find(|w| **w < pos)?;
+        if let Half::Reg { preamble, .. } = h
+            && self.loops.contains(&preamble)
+            && writes.len() != 1
+        {
+            return None;
+        }
+        self.constant.get(&(h, last)).copied()
+    }
+
     /// The value of the halves of `o` as one number, at position `pos`.
     fn value(&self, o: &Operand, preamble: bool, pos: usize) -> Option<u64> {
         if o.kind == Kind::Imm {
@@ -221,11 +253,7 @@ impl Trace {
         }
         let mut v = 0u64;
         for (i, h) in hs.iter().enumerate() {
-            let (x, at) = self.known.get(h)?;
-            if *at >= pos {
-                return None;
-            }
-            v |= u64::from(*x) << (16 * i);
+            v |= u64::from(self.half(*h, pos)?) << (16 * i);
         }
         Some(v)
     }
@@ -245,9 +273,7 @@ impl Trace {
         };
         let Some(value) = value else { return };
         for (i, h) in halves_of(&ins.dests[0], preamble).into_iter().enumerate() {
-            if self.written.get(&h) == Some(&1) {
-                self.known.insert(h, ((value >> (16 * i)) as u16, pos));
-            }
+            self.constant.insert((h, pos), (value >> (16 * i)) as u16);
         }
     }
 
@@ -255,7 +281,7 @@ impl Trace {
     fn writes_uniform(&self, base: &Operand) -> bool {
         halves_of(base, false)
             .iter()
-            .any(|h| self.written.contains_key(h))
+            .any(|h| self.writes.contains_key(h))
     }
 }
 
