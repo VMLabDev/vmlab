@@ -8,9 +8,18 @@
 # header of Mesa's tree. Card GZ6 adds its clear program
 # (asahi-mesa/gz6-clear.c, ours), linked against Mesa's EGL, GLES 2 and GBM,
 # and card GZ7c its triangle program (asahi-mesa/gz7-tri.c, ours), the same,
-# card GZ10d its texture program (asahi-mesa/gz10-tex.c, ours), and card
-# GZ9c its blending and depth program (asahi-mesa/gz9-blend.c, ours), linked
-# against libm too.
+# and card GZ10d its texture program (asahi-mesa/gz10-tex.c, ours). Card
+# GZ9c adds its blending and depth program (asahi-mesa/gz9-blend.c, ours),
+# linked against libm too.
+# Card GZ14c adds its GLES 3.1 compute program (asahi-mesa/gz14-cs.c, ours),
+# linked against Mesa's EGL and GLES. Card
+# GZ22 (GP-i of GS3) adds Mesa's Vulkan driver for the AGX (`hk`,
+# `-Dvulkan-drivers=asahi`) and zink (`-Dgallium-drivers=asahi,zink`), the
+# Vulkan loader of the distribution (libvulkan.so.1 of Debian's libvulkan1
+# for arm64), the driver's ICD file under the fixed name
+# /usr/share/vulkan/icd.d/asahi_icd.json, and its Vulkan program
+# (asahi-mesa/gs3-vk.c, ours), built against the Vulkan headers of Mesa's
+# tree with its two shaders compiled to SPIR-V by glslang.
 #
 #   hv/scripts/asahi-mesa.sh <work-dir>
 #
@@ -43,6 +52,10 @@ cp "$here/asahi-mesa/gz6-clear.c" "$work/gz6-clear.c"
 cp "$here/asahi-mesa/gz7-tri.c" "$work/gz7-tri.c"
 cp "$here/asahi-mesa/gz10-tex.c" "$work/gz10-tex.c"
 cp "$here/asahi-mesa/gz9-blend.c" "$work/gz9-blend.c"
+cp "$here/asahi-mesa/gz14-cs.c" "$work/gz14-cs.c"
+cp "$here/asahi-mesa/gs3-vk.c" "$work/gs3-vk.c"
+cp "$here/asahi-mesa/gs3-vk.vert" "$work/gs3-vk.vert"
+cp "$here/asahi-mesa/gs3-vk.frag" "$work/gs3-vk.frag"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -59,7 +72,8 @@ apt-get install -y -q --no-install-recommends \
 	llvm-19-dev clang-19 libclang-19-dev libclang-cpp19-dev libclc-19-dev \
 	libllvmspirvlib-19-dev libpolly-19-dev \
 	libdrm-dev zlib1g-dev libexpat1-dev libzstd-dev \
-	libdrm-dev:arm64 zlib1g-dev:arm64 libexpat1-dev:arm64 >>/w/apt.log 2>&1
+	libdrm-dev:arm64 zlib1g-dev:arm64 libexpat1-dev:arm64 \
+	libvulkan1:arm64 >>/w/apt.log 2>&1
 if [ ! -d /w/mesa ]; then
 	git clone -q --depth 1 --branch "$MESA_TAG" \
 		https://gitlab.freedesktop.org/mesa/mesa.git /w/mesa
@@ -98,14 +112,18 @@ cpu_family = '"'"'aarch64'"'"'
 cpu = '"'"'cortex-a72'"'"'
 endian = '"'"'little'"'"'
 CROSS
-if [ ! -f /w/build/build.ninja ]; then
+# The cross build: the options of the build are kept beside it, and a build
+# directory set up with others is set up again (GZ22 added the Vulkan
+# driver and zink).
+cross="$common -Dplatforms= -Degl=enabled -Dgbm=enabled -Dopengl=true \
+	-Dgles2=enabled -Dllvm=disabled -Dmesa-clc=system -Dprecomp-compiler=system"
+cross="$cross -Dgallium-drivers=asahi,zink -Dvulkan-drivers=asahi"
+if [ ! -f /w/build/build.ninja ] || [ "$cross" != "$(cat /w/build/.options 2>/dev/null)" ]; then
 	rm -rf /w/build
 	meson setup /w/build /w/mesa --cross-file /w/aarch64.cross \
 		--buildtype=release --prefix=/usr --libdir=lib \
-		$common -Dplatforms= -Degl=enabled -Dgbm=enabled -Dopengl=true \
-		-Dgles2=enabled -Dgallium-drivers=asahi -Dllvm=disabled \
-		-Dmesa-clc=system -Dprecomp-compiler=system \
-		>/w/meson.log 2>&1
+		$cross >/w/meson.log 2>&1
+	printf "%s" "$cross" >/w/build/.options
 fi
 ninja -C /w/build >/w/ninja.log 2>&1
 rm -rf /w/root /w/install
@@ -113,6 +131,14 @@ DESTDIR=/w/install ninja -C /w/build install >>/w/ninja.log 2>&1
 mkdir -p /w/root/bin /w/root/lib /w/root/usr
 cp -a /w/install/usr/lib /w/root/usr/lib
 rm -rf /w/root/usr/lib/pkgconfig
+# The ICD file of the Vulkan driver, named after the cpu of the cross file
+# by Mesa, under one fixed name where the loader looks by default.
+icd=$(ls /w/install/usr/share/vulkan/icd.d/asahi_icd.*.json)
+[ "$(echo "$icd" | wc -l)" = 1 ] || { echo "not one ICD file: $icd" >&2; exit 1; }
+[ -n "$icd" ] && [ -f "$icd" ] || exit 1
+grep -q "\"/usr/lib/libvulkan_asahi.so\"" "$icd" || { echo "the ICD file names another library" >&2; exit 1; }
+mkdir -p /w/root/usr/share/vulkan/icd.d
+cp "$icd" /w/root/usr/share/vulkan/icd.d/asahi_icd.json
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz3-gl /w/gz3-gl.c \
 	-I/w/install/usr/include -L/w/install/usr/lib -lEGL -lGLESv2 \
 	-Wl,-rpath-link,/w/install/usr/lib
@@ -130,11 +156,20 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz10-tex /w/gz10-tex.c \
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz9-blend /w/gz9-blend.c \
 	-I/w/install/usr/include -I/w/mesa/include -L/w/install/usr/lib -lEGL -lGLESv2 -lgbm -lm \
 	-Wl,-rpath-link,/w/install/usr/lib
+aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz14-cs /w/gz14-cs.c \
+	-I/w/install/usr/include -L/w/install/usr/lib -lEGL -lGLESv2 \
+	-Wl,-rpath-link,/w/install/usr/lib
+# The Vulkan program: its shaders as SPIR-V words in C arrays, the headers
+# of the tree of Mesa, and the loader of the distribution.
+glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_vert -o /w/gs3-vk.vert.h /w/gs3-vk.vert >/dev/null
+glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_frag -o /w/gs3-vk.frag.h /w/gs3-vk.frag >/dev/null
+aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gs3-vk /w/gs3-vk.c \
+	-I/w -I/w/mesa/include /usr/lib/aarch64-linux-gnu/libvulkan.so.1
 # glibc and every library that the program and Mesa need, by their
 # DT_NEEDED entries, from the arm64 libraries of the distribution.
 python3 - <<"PY"
 import os, shutil, subprocess
-roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz9-blend"]
+roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz9-blend", "/w/root/bin/gz14-cs", "/w/root/bin/gs3-vk"]
 for d, _, files in os.walk("/w/root/usr/lib"):
     roots += [os.path.join(d, f) for f in files if ".so" in f and not os.path.islink(os.path.join(d, f))]
 search = ["/w/root/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/lib"]
