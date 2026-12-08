@@ -108,7 +108,11 @@ Host parts from the log of vmlab-hv, guest times from the program:
 
 ## What is left
 
-- **L1. `ci::hv-gate` on the software Vulkan.** Not done. The gate builds no
+- **L1. `ci::hv-gate` on the software Vulkan.** Done by card GZ11b: the
+  stage `ci::hv-gate-gz11` runs the seam on lavapipe in a container, with
+  `render_device = "software"` in the description
+  (`docs/agents/hv-gate.md`, `measure/gz11b/logs/seam.log`). What follows
+  is the state at GZ11. Not done. The gate builds no
   Mesa userland (`asahi-g1.sh` has no gz3 or gz11 stage), helios has no
   software Vulkan, and the machine description takes only a render node
   (`RenderNode::Render`), so a run on lavapipe needs a description value

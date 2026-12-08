@@ -239,7 +239,24 @@ hv-gate: require-cargo hv-virgl-build hv-ipxe-build
 	VMLAB_HV_TEST_APPLE_LINUX="$asahi/linux.macho" VMLAB_HV_TEST_APPLE_LINUX16K="$asahi/linux16k.macho" VMLAB_HV_TEST_APPLE_Z6_LINUX="$asahi/linux-z6.macho" VMLAB_HV_TEST_APPLE_Z13_LINUX="$asahi/linux-z13.macho" VMLAB_HV_TEST_APPLE_Z12_LINUX="$asahi/linux-z12.macho" VMLAB_HV_TEST_APPLE_Z14_LINUX="$asahi/linux-z14.macho" VMLAB_HV_TEST_APPLE_Z17_LINUX="$asahi/linux-z17.macho" VMLAB_HV_TEST_APPLE_UBOOT="$asahi/uboot.macho" VMLAB_HV_TEST_APPLE_Z8_LINUX="$asahi/linuxz8.macho" VMLAB_HV_TEST_APPLE_Z20_LINUX="$asahi/linux-z20.macho" VMLAB_HV_TEST_APPLE_Z21_LINUX="$asahi/linux-z21.macho" VMLAB_HV_TEST_APPLE_Z23_LINUX="$asahi/linux-z23.macho" VMLAB_HV_TEST_APPLE_Z24_LINUX="$asahi/linux-z24.macho" VMLAB_HV_TEST_APPLE_Z26_LINUX="$asahi/linux-z26.macho" VMLAB_HV_TEST_APPLE_GZ2_LINUX="$asahi/linux-gz2.macho" \
 	VMLAB_HV_TEST_APPLE_Z11_LINUX="$asahi/linux-z11.macho" VMLAB_HV_TEST_APPLE_Z11_ROOT="$asahi/root-z11.img" VMLAB_HV_TEST_APPLE_FEDORA="$asahi/fedora" \
 	VMLAB_HV_TEST_ROOTFS="$rootfs" VMLAB_REQUIRE_GUEST_ASSETS=1 VMLAB_REQUIRE_KVM=1 \
-	PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" LD_LIBRARY_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib" RENDER_SERVER_EXEC_PATH="{{ci_cache}}/{{hv_virgl_key}}/libexec/virgl_render_server" RUST_TEST_THREADS="{{hv_gate_test_threads}}" python3 scripts/ci_test.py hv-gate --workspace --exclude vmlab -- --show-output
+	PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" LD_LIBRARY_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib" RENDER_SERVER_EXEC_PATH="{{ci_cache}}/{{hv_virgl_key}}/libexec/virgl_render_server" RUST_TEST_THREADS="{{hv_gate_test_threads}}" python3 scripts/ci_test.py hv-gate --workspace --exclude vmlab -- --show-output && \
+	just ci::hv-gate-gz11 "$asahi"
+
+# Run the seam of asahi GZ11 on lavapipe in a container (card GZ11b, MD15): the known picture of Mesa's asahi on the agx GPU's software render_device matches the reference; inputs is the directory of hv/scripts/asahi-g1.sh, else its --gz11 inputs are built into the gate's cache; the log goes to test-results/gz11/seam.log
+[group('ci')]
+hv-gate-gz11 inputs='': require-cargo hv-virgl-build
+	#!/usr/bin/env bash
+	set -euo pipefail
+	inputs={{quote(inputs)}}
+	if [ -z "$inputs" ]; then
+		inputs=$(bash hv/scripts/asahi-g1.sh --gz11 {{quote(ci_cache / 'asahi-g1')}})
+	fi
+	[ -n "$inputs" ] && [ -d "$inputs" ] || exit 1
+	export PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" VMLAB_REQUIRE_KVM=1
+	{{hv_gate_target_env}}cargo build --release -p vmlab-hv
+	tests=$({{hv_gate_target_env}}cargo test -p vmlab-hv-tests --test s1_apple --no-run --message-format=json | python3 -c 'import json, sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"] == "s1_apple"][-1])')
+	[ -n "$tests" ] && [ -x "$tests" ] || exit 1
+	bash hv/scripts/asahi-gz11-lavapipe.sh "$inputs" {{quote(hv_gate_target / 'release' / 'vmlab-hv')}} "$tests" "{{ci_cache}}/{{hv_virgl_key}}/lib" {{quote(test_result_root / 'test-results' / 'gz11')}}
 
 # Check guest pins, documentation, Python packaging and shell scripts without building drivers
 [group('ci')]

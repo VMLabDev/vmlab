@@ -301,7 +301,7 @@ impl Tx<'_> {
 
     /// `size` bytes of guest memory at the GPU address `va`, zero-extended
     /// to 32 bits.
-    fn read_bytes(&mut self, va: Id, size: u64) -> Id {
+    pub(super) fn read_bytes(&mut self, va: Id, size: u64) -> Id {
         let w = u64_type();
         let u = u32_type();
         let not3 = self.m.constant_u64(!3);
@@ -391,7 +391,7 @@ impl Tx<'_> {
 
     /// The 32-bit word at the 4-aligned GPU address `va`, through the
     /// address table; 0 where nothing maps.
-    fn device_word(&mut self, va: Id) -> Id {
+    pub(super) fn device_word(&mut self, va: Id) -> Id {
         let (at, _) = self.device_address(va);
         if self.stage == Stage::Kernel {
             let t = u32_type();

@@ -90,6 +90,8 @@ pub mod etc;
 pub mod fuzzing;
 pub mod image;
 #[cfg(test)]
+mod image_address_tests;
+#[cfg(test)]
 mod image_atomic_tests;
 #[cfg(test)]
 mod image_tests;
@@ -97,6 +99,9 @@ pub mod initdata;
 pub mod miptree;
 pub mod queue;
 pub mod sampling;
+pub mod sparse;
+#[cfg(test)]
+mod sparse_tests;
 pub mod target;
 pub mod texcache;
 pub mod texture;
@@ -685,6 +690,8 @@ mod etc_tests;
 mod render_tests;
 #[cfg(test)]
 mod sampling_tests;
+#[cfg(test)]
+mod target_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

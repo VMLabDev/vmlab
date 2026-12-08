@@ -246,7 +246,7 @@ impl Tx<'_> {
     /// through the address table, when it maps and is a multiple of
     /// `size`: a 32-bit store, or for one or two bytes an atomic AND and OR
     /// on the word that holds them.
-    fn device_store(&mut self, va: Id, value: Id, size: u64) {
+    pub(super) fn device_store(&mut self, va: Id, value: Id, size: u64) {
         let w = u64_type();
         let u = u32_type();
         let b = Type::Bool;

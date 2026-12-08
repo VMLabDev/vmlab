@@ -390,6 +390,12 @@ impl Tx<'_> {
         if ins.modifier("coherent") == Some(1) && !image_load {
             return Err("coherent".into());
         }
+        if image_load && self.address_image(slot).is_some() {
+            return self.image_read_address(ins, slot);
+        }
+        if image_load {
+            self.copy_in_by_address()?;
+        }
         if image_load
             && computed.is_none()
             && let Some(&(_, image)) = self.bindings.image_loads.iter().find(|(ts, _)| *ts == slot)

@@ -36,8 +36,9 @@ pub const MAX_CODE: usize = 0x1000;
 
 /// The component type a render target's format holds in a shader.
 pub fn class(format: Format) -> Class {
-    match format {
-        Format::R32Uint => Class::Uint,
+    match format.kind {
+        2 => Class::Uint,
+        3 => Class::Sint,
         _ => Class::Float,
     }
 }
@@ -199,6 +200,7 @@ pub fn background(
         images: Vec::new(),
         image_loads: Vec::new(),
         local_bytes: 0,
+        address_images: Vec::new(),
         computed: Default::default(),
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings)
@@ -265,6 +267,7 @@ pub fn end_of_tile(
         images: Vec::new(),
         image_loads: Vec::new(),
         local_bytes: 0,
+        address_images: Vec::new(),
         computed: Default::default(),
     };
     let t = translate::translate(&program, Stage::Compute, &bindings)
