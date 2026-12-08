@@ -1,0 +1,575 @@
+//! The attachments of the Vulkan driver's render pass in guest memory
+//! (phase asahi GS3, card GZ26 of `hv/docs/plans/phase-asahi/GS1-GPU.md`,
+//! GP-l, GR22): every renderable format stored and loaded back exactly, in
+//! every form the driver's end-of-tile descriptor names (a level of a
+//! mipmapped image, layers, two and four samples, compression), the
+//! metadata of a compressed target, and the tilebuffer layout of eight
+//! attachments. None of them needs a device.
+
+use super::miptree;
+use super::target::{self, Format, Layout, Target, View, values};
+use super::vulkan;
+
+/// A pseudo-random byte for `n` and `seed`.
+fn byte(n: usize, seed: u64) -> u8 {
+    let mut x = (n as u64)
+        .wrapping_add(seed)
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x ^= x >> 29;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (x >> 32) as u8
+}
+
+fn gpu(format: Format, width: u32, height: u32, view: View) -> Target {
+    Target {
+        index: 0,
+        format,
+        layout: Layout::GpuTiled,
+        width,
+        height,
+        address: 0x1_0000_0000,
+        view,
+    }
+}
+
+/// The forms of an attachment of the Vulkan driver, named, for `format`.
+fn forms(format: Format) -> Vec<(&'static str, Target)> {
+    let bytes = format.bytes() as u32;
+    let linear = Target::plain(
+        0,
+        format,
+        Layout::Linear {
+            stride: (37 * bytes).next_multiple_of(16) + 16,
+        },
+        37,
+        21,
+        0x1_0000_0000,
+    );
+    let level = View {
+        level: 2,
+        levels: 7,
+        layers: 1,
+        base: Some((100, 70)),
+        ..View::PLAIN
+    };
+    let layered = View {
+        layers: 3,
+        page_aligned_layers: true,
+        ..View::PLAIN
+    };
+    let meta = Some(0x2_0000_0000);
+    vec![
+        ("linear", linear),
+        ("GPU-tiled", gpu(format, 100, 70, View::PLAIN)),
+        ("level 2 of 7", gpu(format, 25, 17, level)),
+        ("3 layers", gpu(format, 40, 24, layered)),
+        (
+            "2 samples",
+            gpu(
+                format,
+                33,
+                20,
+                View {
+                    samples: 2,
+                    ..View::PLAIN
+                },
+            ),
+        ),
+        (
+            "4 samples, 2 layers",
+            gpu(
+                format,
+                33,
+                20,
+                View {
+                    samples: 4,
+                    layers: 2,
+                    ..View::PLAIN
+                },
+            ),
+        ),
+        (
+            "compressed",
+            gpu(
+                format,
+                48,
+                40,
+                View {
+                    meta,
+                    ..View::PLAIN
+                },
+            ),
+        ),
+        (
+            "compressed, level 1 of 6, 2 layers",
+            gpu(
+                format,
+                24,
+                20,
+                View {
+                    level: 1,
+                    levels: 6,
+                    layers: 2,
+                    base: Some((48, 40)),
+                    meta,
+                    ..View::PLAIN
+                },
+            ),
+        ),
+        (
+            "compressed, 4 samples",
+            gpu(
+                format,
+                20,
+                16,
+                View {
+                    samples: 4,
+                    meta,
+                    ..View::PLAIN
+                },
+            ),
+        ),
+    ]
+}
+
+/// The proof of GZ26: for every renderable format and every form, the
+/// end-of-tile descriptor that Mesa's Vulkan driver writes decodes to the
+/// target, and what the store of one job writes the load of the next job
+/// gives back exactly, every byte of every sample of every layer, while
+/// every byte of guest memory that the store does not own keeps its value
+/// (GR22: the model reads its own write-back).
+#[test]
+fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
+    let formats = Format::all();
+    assert_eq!(
+        formats.len(),
+        56,
+        "the renderable formats of ail_pixel_format"
+    );
+    let mut checked = 0;
+    for (n, format) in formats.iter().enumerate() {
+        for (what, t) in forms(*format) {
+            let pbe = target::encode_target_pbe(&t);
+            let decoded = target::decode_pbe(0, &pbe)
+                .unwrap_or_else(|why| panic!("{format:?} {what}: {why}"));
+            assert_eq!(decoded, t, "{format:?} {what}: the descriptor");
+            let span = t.span();
+            assert!(span > 0, "{format:?} {what}");
+            let before: Vec<u8> = (0..span).map(|i| byte(i, 7 + n as u64)).collect();
+            let packed: Vec<u8> = (0..t.packed_size())
+                .map(|i| byte(i, 1000 + n as u64))
+                .collect();
+            let mut guest = before.clone();
+            t.store(&packed, &mut guest);
+            let mut back = vec![0u8; t.packed_size()];
+            t.load(&guest, &mut back);
+            assert!(
+                back == packed,
+                "{format:?} {what}: the load differs from the store"
+            );
+            // A compressed target: the store marks its tiles uncompressed,
+            // and the next job's load takes them as they are.
+            let mut meta = vec![0x5au8; t.meta_bytes()];
+            t.mark_meta(&mut meta);
+            assert_eq!(
+                t.load_meta(&guest, &meta, &mut back),
+                Ok(0),
+                "{format:?} {what}"
+            );
+            assert!(
+                back == packed,
+                "{format:?} {what}: the metadata changed the load"
+            );
+            // The bytes the store owns: storing the old contents back
+            // restores guest memory exactly, so no byte outside them moved.
+            let mut old = vec![0u8; t.packed_size()];
+            t.load(&before, &mut old);
+            let mut restored = guest.clone();
+            t.store(&old, &mut restored);
+            assert!(
+                restored == before,
+                "{format:?} {what}: the store wrote outside its texels"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 56 * 9);
+}
+
+/// A sample of a multisampled pixel is beside the pixel's others, and the
+/// tile is the page tile of the whole pixel (`ail_get_block_size_B`,
+/// `libagx_image_texel_address`).
+#[test]
+fn the_samples_of_a_pixel_are_side_by_side_in_a_tile_of_the_whole_pixel() {
+    let t = gpu(
+        Format::Rgba8Unorm,
+        70,
+        40,
+        View {
+            samples: 4,
+            ..View::PLAIN
+        },
+    );
+    let tree = t.tree().unwrap();
+    assert_eq!(tree.levels[0].tile, (32, 32), "16-byte pixels");
+    assert_eq!(t.offset(1, 0), 16);
+    assert_eq!(t.offset(0, 1), 32);
+    assert_eq!(t.offset(32, 0), 32 * 32 * 16);
+    let mut packed = vec![0u8; t.packed_size()];
+    // Sample 3 of pixel (5, 2).
+    let at = (2 * 70 + 5) * 16 + 3 * 4;
+    packed[at..at + 4].copy_from_slice(&[1, 2, 3, 4]);
+    let mut guest = vec![0u8; t.span()];
+    t.store(&packed, &mut guest);
+    let o = t.offset(5, 2) + 12;
+    assert_eq!(&guest[o..o + 4], &[1, 2, 3, 4]);
+    let two = gpu(
+        Format::Rgba16Float,
+        70,
+        40,
+        View {
+            samples: 2,
+            ..View::PLAIN
+        },
+    );
+    assert_eq!(
+        two.tree().unwrap().levels[0].tile,
+        (32, 32),
+        "16-byte pixels"
+    );
+}
+
+/// A layer of a view is a layer stride after the one before it, and a
+/// level of a mipmapped image is stored without touching the others.
+#[test]
+fn a_layer_is_a_layer_stride_on_and_a_level_leaves_the_others_alone() {
+    let t = gpu(
+        Format::Rgba8Unorm,
+        64,
+        64,
+        View {
+            layers: 4,
+            levels: 7,
+            ..View::PLAIN
+        },
+    );
+    let tree = t.tree().unwrap();
+    assert_eq!(tree.levels.len(), 7);
+    let mut guest = vec![0u8; t.span()];
+    let packed = vec![0xffu8; t.packed_size()];
+    t.store(&packed, &mut guest);
+    for z in 0..4u64 {
+        let layer = &guest[(z * tree.layer_stride) as usize..][..64 * 64 * 4];
+        assert!(layer.iter().all(|b| *b == 0xff), "layer {z}, level 0");
+        let rest = &guest[(z * tree.layer_stride) as usize + 64 * 64 * 4..][..128];
+        assert!(rest.iter().all(|b| *b == 0), "layer {z}, level 1");
+    }
+    let one = Target {
+        width: 32,
+        height: 32,
+        view: View {
+            level: 1,
+            base: Some((64, 64)),
+            ..t.view
+        },
+        ..t
+    };
+    let mut guest = vec![0u8; one.span()];
+    one.store(&vec![0x11u8; one.packed_size()], &mut guest);
+    assert!(guest[..64 * 64 * 4].iter().all(|b| *b == 0), "level 0 kept");
+    let l1 = tree.levels[1].offset as usize;
+    assert!(guest[l1..l1 + 32 * 32 * 4].iter().all(|b| *b == 0x11));
+}
+
+/// The metadata of a compressed target: the model marks the rendered
+/// level's tiles uncompressed and leaves the other levels' tiles alone,
+/// loads a tile marked uncompressed or zero as it is, fills a solid tile
+/// with its colour, and refuses any other mode by name.
+#[test]
+fn a_compressed_target_is_marked_uncompressed_and_a_solid_tile_is_filled() {
+    let meta_at = Some(0x2_0000_0000);
+    let base = gpu(
+        Format::Rgba8Unorm,
+        48,
+        40,
+        View {
+            levels: 6,
+            layers: 2,
+            meta: meta_at,
+            ..View::PLAIN
+        },
+    );
+    let mtree = base.meta_tree().unwrap().unwrap();
+    let m = mtree.metadata.as_ref().unwrap();
+    assert_eq!(base.meta_bytes() as u64, m.size);
+    let plain = miptree::uncompressed_tile_word(4).unwrap();
+    let solid = target::solid_tile_word(4).unwrap();
+    assert_eq!(plain, 0x7f7f_7f7f_7f7f_7f7f);
+    assert_eq!(solid, 0x0303_0303_0303_0303);
+    // Level 1 is rendered: its tiles are marked, level 0's are not.
+    let one = Target {
+        width: 24,
+        height: 20,
+        view: View {
+            level: 1,
+            base: Some((48, 40)),
+            ..base.view
+        },
+        ..base
+    };
+    let mut meta = vec![0u8; one.meta_bytes()];
+    one.mark_meta(&mut meta);
+    let word = |meta: &[u8], n: usize, z: u32, x: u32, y: u32| {
+        let at = mtree.metadata_offset(n, z, x, y).unwrap() as usize;
+        u64::from_le_bytes(meta[at..at + 8].try_into().unwrap())
+    };
+    for z in 0..2 {
+        for y in 0..2 {
+            for x in 0..2 {
+                assert_eq!(
+                    word(&meta, 1, z, x, y),
+                    plain,
+                    "level 1 ({x}, {y}) of layer {z}"
+                );
+            }
+        }
+        assert_eq!(word(&meta, 0, z, 0, 0), 0, "level 0 of layer {z}");
+    }
+    // Level 0: a solid tile, written as libagx_fast_clear writes it.
+    let mut guest = vec![0u8; base.span()];
+    let tree = base.tree().unwrap();
+    let colour = [9u8, 8, 7, 6];
+    let from = tree.offset(0, 1, 16, 16) as usize;
+    for c in guest[from..from + 32].as_chunks_mut::<4>().0 {
+        c.copy_from_slice(&colour);
+    }
+    let mut meta = vec![0u8; base.meta_bytes()];
+    base.mark_meta(&mut meta);
+    let at = mtree.metadata_offset(0, 1, 1, 1).unwrap() as usize;
+    meta[at..at + 8].copy_from_slice(&solid.to_le_bytes());
+    let mut packed = vec![0u8; base.packed_size()];
+    base.load(&guest, &mut packed);
+    assert_eq!(base.load_meta(&guest, &meta, &mut packed), Ok(1));
+    let px = |x: usize, y: usize| {
+        let at = ((48 * 40) + y * 48 + x) * 4;
+        [packed[at], packed[at + 1], packed[at + 2], packed[at + 3]]
+    };
+    for (x, y) in [(16, 16), (31, 31), (20, 25)] {
+        assert_eq!(
+            px(x, y),
+            colour,
+            "({x}, {y}) of layer 1 is the tile's colour"
+        );
+    }
+    assert_eq!(px(15, 16), [0; 4], "outside the tile");
+    assert_eq!(px(32, 16), [0; 4], "outside the tile");
+    // Copies that differ, and a mode the model does not decode.
+    let mut bad = guest.clone();
+    bad[from + 4] ^= 1;
+    let why = base.load_meta(&bad, &meta, &mut packed).unwrap_err();
+    assert!(why.contains("copies that differ"), "{why}");
+    meta[at..at + 8].copy_from_slice(&0x1234u64.to_le_bytes());
+    let why = base.load_meta(&guest, &meta, &mut packed).unwrap_err();
+    assert!(
+        why.starts_with("render target 0: the compressed tile (1, 1) of layer 1 is in mode"),
+        "{why}"
+    );
+}
+
+/// A solid tile of a multisampled target gives every sample of each of its
+/// pixels the colour: a tile is 16 by 16 samples, 8 by 8 pixels at four.
+#[test]
+fn a_solid_tile_of_four_samples_covers_eight_by_eight_pixels() {
+    let t = gpu(
+        Format::R32Float,
+        20,
+        16,
+        View {
+            samples: 4,
+            meta: Some(0x2_0000_0000),
+            ..View::PLAIN
+        },
+    );
+    let mtree = t.meta_tree().unwrap().unwrap();
+    assert_eq!(
+        mtree.metadata.as_ref().unwrap().levels[0].1,
+        3,
+        "40 samples across"
+    );
+    let mut guest = vec![0u8; t.span()];
+    let from = t.offset(8, 0);
+    for c in guest[from..from + 8 * 16].as_chunks_mut::<4>().0 {
+        c.copy_from_slice(&1.5f32.to_le_bytes());
+    }
+    let mut meta = vec![0u8; t.meta_bytes()];
+    let at = mtree.metadata_offset(0, 0, 1, 0).unwrap() as usize;
+    meta[at..at + 8].copy_from_slice(&target::solid_tile_word(4).unwrap().to_le_bytes());
+    let mut packed = vec![0u8; t.packed_size()];
+    t.load(&guest, &mut packed);
+    assert_eq!(t.load_meta(&guest, &meta, &mut packed), Ok(1));
+    let sample = |x: usize, y: usize, s: usize| {
+        let at = ((y * 20 + x) * 4 + s) * 4;
+        f32::from_le_bytes(packed[at..at + 4].try_into().unwrap())
+    };
+    for (x, y) in [(8, 0), (15, 7), (12, 3)] {
+        for s in 0..4 {
+            assert_eq!(sample(x, y, s), 1.5, "sample {s} of ({x}, {y})");
+        }
+    }
+    assert_eq!(sample(16, 0, 0), 0.0);
+    assert_eq!(sample(8, 8, 0), 0.0);
+}
+
+/// The tilebuffer layout of Mesa's `agx_build_tilebuffer_layout`: the
+/// alignment is the renderable format's block size, so an RGBA8 target
+/// (one byte, four components) goes after an R32 one; sRGB and RGB10A2
+/// pack their components; eight attachments fit where their bytes do, and
+/// past 64 bytes a sample, or a tile past 32 KiB at four samples, a target
+/// is spilled and the next ones still placed (GF40).
+#[test]
+fn the_tilebuffer_layout_of_eight_attachments_is_mesas() {
+    let at = |index, format| Target::plain(index, format, Layout::GpuTiled, 8, 8, 0);
+    let f = |channels, kind| Format::of(channels, kind, false, false);
+    assert_eq!(Format::Rgba8Unorm.tile_align(), 1);
+    assert_eq!(Format::Rgba8Srgb.tile_align(), 4);
+    assert_eq!(
+        Format::of(values::R8, values::UNORM, true, false).tile_bytes(),
+        4
+    );
+    assert_eq!(f(values::R10G10B10A2, values::UINT).tile_bytes(), 8);
+    assert_eq!(f(values::R5G6B5, values::UNORM).tile_bytes(), 6);
+    assert_eq!(f(values::R11G11B10, values::FLOAT).tile_bytes(), 4);
+    assert_eq!(
+        target::tile_offsets(&[at(0, Format::Rgba8Unorm), at(1, Format::R32Float)]),
+        Ok(vec![(4, 0), (0, 1)])
+    );
+    assert_eq!(
+        target::tile_offsets(&[at(0, Format::Rgba8Unorm), at(1, Format::Rgba8Srgb)]),
+        Ok(vec![(4, 0), (0, 1)])
+    );
+    let eight: Vec<Target> = (0..8).map(|i| at(i, Format::Rgba16Float)).collect();
+    let layout = target::tile_layout(&eight, 1);
+    assert_eq!(
+        layout.offsets,
+        (0..8).map(|i| (8 * i, i)).collect::<Vec<_>>()
+    );
+    assert!(layout.spilled.is_empty());
+    assert_eq!(layout.sample_bytes, 64);
+    let four = target::tile_layout(&eight, 4);
+    assert_eq!(four.offsets.len(), 3, "24 bytes a sample at four samples");
+    assert_eq!(four.spilled, vec![3, 4, 5, 6, 7]);
+    let mixed = [
+        at(0, Format::Rgba32Float),
+        at(1, Format::Rgba32Float),
+        at(2, Format::Rgba32Float),
+        at(3, Format::Rgba32Float),
+        at(4, f(values::R32G32B32A32, values::UINT)),
+        at(5, Format::R8Unorm),
+    ];
+    let layout = target::tile_layout(&mixed, 1);
+    assert_eq!(layout.spilled, vec![4, 5]);
+    let why = target::tile_offsets(&mixed).unwrap_err();
+    assert!(why.starts_with("render target 4 does not fit"), "{why}");
+}
+
+/// What the renderer cannot draw yet is refused by name: a layered or a
+/// multisampled attachment needs host images of its layers or samples
+/// (GZ26b), and a format with no host colour attachment is named.
+#[test]
+fn a_layered_or_multisampled_attachment_and_a_format_without_a_host_one_are_refused() {
+    let layered = gpu(
+        Format::Rgba8Unorm,
+        16,
+        16,
+        View {
+            layers: 2,
+            ..View::PLAIN
+        },
+    );
+    let why = layered.drawable().unwrap_err();
+    assert!(
+        why.contains("2 layers, a layered render pass") && why.contains("GZ26b"),
+        "{why}"
+    );
+    let msaa = gpu(
+        Format::Rgba8Unorm,
+        16,
+        16,
+        View {
+            samples: 4,
+            ..View::PLAIN
+        },
+    );
+    let why = msaa.drawable().unwrap_err();
+    assert!(
+        why.contains("4 samples, a multisampled render pass"),
+        "{why}"
+    );
+    let compressed = gpu(
+        Format::Rgba8Unorm,
+        16,
+        16,
+        View {
+            meta: Some(0x1000),
+            level: 0,
+            ..View::PLAIN
+        },
+    );
+    assert_eq!(compressed.drawable(), Ok(()));
+    let without: Vec<Format> = Format::all()
+        .into_iter()
+        .filter(|f| vulkan::host_format(*f).is_none())
+        .collect();
+    let expect = [
+        Format::of(values::R4G4B4A4, values::UNORM, false, false),
+        Format::of(values::R4G4B4A4, values::UNORM, false, true),
+        Format::of(values::R5G5B5A1, values::UNORM, false, false),
+        Format::of(values::R5G5B5A1, values::UNORM, false, true),
+        Format::of(values::R9G9B9E5, values::FLOAT, false, false),
+    ];
+    assert_eq!(without.len(), expect.len(), "{without:?}");
+    for f in expect {
+        assert!(without.contains(&f), "{f:?}");
+    }
+}
+
+/// The descriptor's own refusals of what the driver's attachments add: a
+/// compressed target without its acceleration buffer, levels that the
+/// mipmapped flag does not match, layers on a dimension of one layer, and
+/// a sparse one (GZ27).
+#[test]
+fn a_descriptor_the_renderer_does_not_take_is_refused_by_name() {
+    let t = gpu(
+        Format::Rgba8Unorm,
+        32,
+        32,
+        View {
+            levels: 6,
+            layers: 2,
+            meta: Some(0x2_0000_0000),
+            ..View::PLAIN
+        },
+    );
+    let good = target::encode_target_pbe(&t);
+    assert_eq!(target::decode_pbe(5, &good).map(|d| d.view), Ok(t.view));
+    let with = |start: u32, size: u32, value: u128| {
+        let mut raw = u128::from_le_bytes(good[..16].try_into().unwrap());
+        raw &= !(((1u128 << size) - 1) << start);
+        raw |= value << start;
+        let mut out = good;
+        out[..16].copy_from_slice(&raw.to_le_bytes());
+        out
+    };
+    for (pbe, says) in [
+        (with(127, 1, 0), "no acceleration buffer"),
+        (with(58, 1, 0), "6 levels and the mipmapped flag false"),
+        (with(0, 4, 2), "2 layers on dimension 2"),
+        (with(60, 2, 2), "a sparse attachment"),
+        (with(100, 4, 6), "level 6 of an image of 6 levels"),
+        (with(0, 4, 4), "2 layers on dimension 4"),
+    ] {
+        let why = target::decode_pbe(5, &pbe).unwrap_err();
+        assert!(why.starts_with("render target 5: "), "{why}");
+        assert!(why.contains(says), "{why} does not say {says}");
+    }
+}

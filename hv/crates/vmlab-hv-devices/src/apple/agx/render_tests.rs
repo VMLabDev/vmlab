@@ -57,6 +57,7 @@ fn tiled(format: Format, width: u32, height: u32) -> Target {
         width,
         height,
         address: 0,
+        view: target::View::PLAIN,
     }
 }
 
@@ -130,6 +131,7 @@ fn a_store_and_a_load_are_inverse_and_keep_the_padding() {
             width: 100,
             height: 70,
             address: 0,
+            view: target::View::PLAIN,
         };
         let packed: Vec<u8> = (0..image.packed_size())
             .map(|n| (n * 7 + 3) as u8)
@@ -180,6 +182,7 @@ fn a_pbe_decodes_to_the_render_target_it_names() {
             width: 100,
             height: 70,
             address: 0x1_2345_6780,
+            view: target::View::PLAIN,
         })
     );
     let pbe = target::encode_pbe(
@@ -251,7 +254,7 @@ fn an_xrgb_pbe_is_a_bgra_target() {
     assert!(
         target::decode_pbe(0, &other)
             .unwrap_err()
-            .contains("not a format of GZ5")
+            .contains("a swizzle the renderer does not store")
     );
 }
 
@@ -283,7 +286,7 @@ fn a_pbe_that_gz5_does_not_render_is_refused_by_name() {
         (with(56, 1, 1), "multisampled"),
         (with(100, 4, 2), "level 2"),
         (with(104, 4, 3), "4 levels"),
-        (with(6, 7, 0x0b), "channels 0xb"),
+        (with(6, 7, 0x40), "channels 0x40"),
         (with(16, 2, 3), "swizzle"),
         (
             target::encode_pbe(
@@ -669,6 +672,7 @@ fn check_targets_of(scene: &Scene, which: &[usize], pixel: impl Fn(u32, u32, boo
         width: WIDTH,
         height: HEIGHT,
         address: LINEAR,
+        view: target::View::PLAIN,
     };
     let tiled = Target {
         index: 1,
@@ -759,6 +763,7 @@ fn the_preserve_program_writes_every_attachment_back_unchanged() {
             width: WIDTH,
             height: HEIGHT,
             address,
+            view: target::View::PLAIN,
         };
         let mut bytes = read(&scene, address, image.span());
         for y in 0..HEIGHT {
@@ -969,6 +974,7 @@ fn the_tile_offsets_follow_mesas_tilebuffer_layout() {
         width: 8,
         height: 8,
         address: 0,
+        view: target::View::PLAIN,
     };
     let targets = [
         at(0, Format::Rgba8Unorm),
@@ -979,7 +985,7 @@ fn the_tile_offsets_follow_mesas_tilebuffer_layout() {
     ];
     assert_eq!(
         target::tile_offsets(&targets),
-        Ok(vec![(24, 0), (0, 1), (32, 2), (28, 3), (16, 5)])
+        Ok(vec![(28, 0), (0, 1), (32, 2), (16, 3), (20, 5)])
     );
     let spilled = [
         at(0, Format::Rgba32Float),
@@ -1143,6 +1149,7 @@ fn a_load_of_mesas_background_program_keeps_every_pixel() {
         width: WIDTH,
         height: HEIGHT,
         address: LINEAR,
+        view: target::View::PLAIN,
     };
     let pattern = |x: u32, y: u32| [x as u8, y as u8 ^ 0x33, (x * y) as u8, 0x81];
     let mut bytes = read(&scene, LINEAR, image.span());
@@ -1222,6 +1229,7 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         width: WIDTH,
         height: HEIGHT,
         address: LINEAR,
+        view: target::View::PLAIN,
     };
     let slot = fuzzing::VM_SLOT;
     background::end_of_tile(&mut users, slot, &fragment, &[linear]).unwrap();
@@ -1249,6 +1257,7 @@ fn check_targets_near(scene: &Scene, which: usize, pixel: impl Fn(bool) -> [u8; 
             width: WIDTH,
             height: HEIGHT,
             address: LINEAR,
+            view: target::View::PLAIN,
         }
     } else {
         Target {
@@ -1258,6 +1267,7 @@ fn check_targets_near(scene: &Scene, which: usize, pixel: impl Fn(bool) -> [u8; 
             width: WIDTH,
             height: HEIGHT,
             address: TILED,
+            view: target::View::PLAIN,
         }
     };
     let bgra = which == 1;
@@ -2004,6 +2014,7 @@ fn check_blend(scene: &Scene, depth: f32) -> usize {
         width: WIDTH,
         height: HEIGHT,
         address: DEPTH,
+        view: target::View::PLAIN,
     };
     let zs = read(scene, DEPTH, image.span());
     let mut checked = 0;
@@ -2704,6 +2715,7 @@ fn stored_depths(scene: &Scene) -> Vec<f32> {
         width: WIDTH,
         height: HEIGHT,
         address: DEPTH,
+        view: target::View::PLAIN,
     };
     let zs = read(scene, DEPTH, image.span());
     let mut out = Vec::new();

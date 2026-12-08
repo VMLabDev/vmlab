@@ -2985,11 +2985,31 @@ fn the_apple_machine_takes_the_agx_gpu_with_a_render_node_and_no_other() {
     };
     refused(
         &|d| d.display.as_mut().unwrap().render_node = None,
-        "with a render_node, the two together",
+        "the GPU and one of the two together",
     );
     refused(
         &|d| d.display.as_mut().unwrap().gpu = None,
-        "with a render_node, the two together",
+        "the GPU and one of the two together",
+    );
+    // Card GZ11b: the software Vulkan in place of the render node, never
+    // beside it, and never without the GPU.
+    let mut software = good.clone();
+    let display = software.display.as_mut().unwrap();
+    display.render_node = None;
+    display.render_device = Some(RenderDevice::Software);
+    validate(&software).unwrap();
+    crate::builder::validate(&software).unwrap();
+    refused(
+        &|d| d.display.as_mut().unwrap().render_device = Some(RenderDevice::Software),
+        "the GPU and one of the two together",
+    );
+    refused(
+        &|d| {
+            let display = d.display.as_mut().unwrap();
+            (display.gpu, display.render_node) = (None, None);
+            display.render_device = Some(RenderDevice::Software);
+        },
+        "the GPU and one of the two together",
     );
     refused(
         &|d| d.display.as_mut().unwrap().gpu = Some(GpuMode::Venus),

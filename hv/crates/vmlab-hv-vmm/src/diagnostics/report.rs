@@ -441,6 +441,7 @@ fn safe_fields(path: &str) -> &'static [&'static str] {
             "device",
             "gpu",
             "render_node",
+            "render_device",
             "pci",
             "rom",
             "socket",
