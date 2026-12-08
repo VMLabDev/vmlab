@@ -213,7 +213,7 @@ pub fn plan(
         vdm::walk(&mut read, stream).map_err(|e| format!("the VDM stream at {stream:#x}: {e}"))?
     };
     let mut plan = Plan::default();
-    let mut known: HashMap<(Stage, u64), usize> = HashMap::new();
+    let mut known: HashMap<(bool, u64), usize> = HashMap::new();
     let tile = target::tile_offsets(targets)?;
     let mut index_bytes = 0u64;
     for (n, d) in walked.iter().enumerate() {
@@ -248,7 +248,7 @@ fn one(
     tile: &[(u32, u32)],
     d: &vdm::Draw,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<(Stage, u64), usize>,
+    known: &mut HashMap<(bool, u64), usize>,
     index_bytes: &mut u64,
 ) -> Result<Option<Draw>, String> {
     let topology = Topology::of(d.primitive)?;
@@ -386,9 +386,9 @@ fn shader(
     stage: Stage,
     list: u64,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<(Stage, u64), usize>,
+    known: &mut HashMap<(bool, u64), usize>,
 ) -> Result<usize, String> {
-    if let Some(at) = known.get(&(stage, list)) {
+    if let Some(at) = known.get(&(stage == Stage::Vertex, list)) {
         return Ok(*at);
     }
     let what = match stage {
@@ -456,6 +456,6 @@ fn shader(
         spirv: t.spirv,
         uniforms,
     });
-    known.insert((stage, list), shaders.len() - 1);
+    known.insert((stage == Stage::Vertex, list), shaders.len() - 1);
     Ok(shaders.len() - 1)
 }
