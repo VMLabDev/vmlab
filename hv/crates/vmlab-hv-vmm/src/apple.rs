@@ -351,7 +351,8 @@ pub mod map {
     pub const SPMI: u64 = 0x2_3d0d_9300;
     /// The SMC (card Z12, N15): its ASC, `smc@23e400000`, with its
     /// mailbox at +0x8000 (`mbox@23e408000`) on AIC IRQs 400 to 403, and
-    /// its SRAM, the second `reg` of the SMC's node.
+    /// its SRAM, the second `reg` of the SMC's node in our own tree (a
+    /// region of the map only, not of the real tree's node: MC2, D2).
     pub const SMC: u64 = 0x2_3e40_0000;
     pub const SMC_IRQ: usize = 400;
     pub const SMC_SRAM: u64 = 0x2_3fe0_0000;
@@ -2109,6 +2110,8 @@ fn random_bytes(bytes: &mut [u8]) {
 ///   AXI and fuse blocks, whose addresses only m1n1 gives, and its port
 ///   entries, whose stride m1n1 computes from the length of the tree's
 ///   `reg` and `#ports`;
+/// - the SMC's SRAM, the second `reg` of our own tree's `smc`: the real
+///   tree's node has three entries and none is the SRAM (MC2, D2);
 /// - the interrupts of the USB, PCIe and DART nodes: their order in the ADT
 ///   is in no open text, and the Linux tree gives each controller one;
 /// - the SPMI controller and the clock and pin blocks: m1n1 reads no node of
@@ -2148,13 +2151,11 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
             &[],
         ),
     ];
-    // The SMC's ASC, its SRAM at the second `reg`, and its mailbox's four
-    // interrupts.
-    let mut smc = node(
-        "/arm-io/smc".into(),
-        &[(0, map::SMC), (1, map::SMC_SRAM)],
-        &[],
-    );
+    // The SMC's ASC at the first `reg`, and its mailbox's four interrupts.
+    // The SRAM window is a region of our map and not checked: the real
+    // tree's `smc` has three `reg` entries, none of them the SRAM (MC2, D2),
+    // where our own tree gives m1n1 the SRAM at the second.
+    let mut smc = node("/arm-io/smc".into(), &[(0, map::SMC)], &[]);
     smc.among.extend(among(map::SMC_IRQ, 4));
     expects.push(smc);
     expects.extend((0..map::I2C_COUNT).map(|index| {
@@ -2296,8 +2297,9 @@ fn kernel_collection_images(
     ))
 }
 
-/// The user's tree at `path`, read (V1), checked against the machine (V4)
-/// and filled (V3). What the fills did is logged by names and counts: no
+/// The user's tree at `path`, read (V1), filled (V3) and then checked
+/// against the machine (V4): the check sees what the fills wrote, as a
+/// `chip-id` of zeros that iBoot fills (MC2, D1). What the fills did is logged by names and counts: no
 /// value of the user's tree is in a line (V6).
 fn user_tree(
     desc: &MachineDescription,
@@ -2307,26 +2309,27 @@ fn user_tree(
     let failed = |e: String| invalid(format!("device_tree {}: {e}", path.display()));
     let file = read_boot_file("device_tree", path, boot_set::MAX_DEVICE_TREE as u64)?;
     let foreign = boot_set::device_tree(&file).map_err(failed)?;
-    let machine = macos_tree::Identity {
-        target_type: TARGET_TYPE,
-        chip_id: CHIP_ID,
-    };
-    let missing = macos_tree::check(&foreign.root, &model_map(desc), &machine).map_err(failed)?;
-    for node in missing {
-        log::info!("apple: the device tree has no {node}, a device of this machine (V4)");
-    }
     let ram = desc.memory_mib << 20;
     let framebuffer = framebuffer_base(ram)
         .ok_or_else(|| failed("RAM has no room for the framebuffer".into()))?;
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
         ram_size: ram,
+        chip_id: CHIP_ID,
         unique_chip_id: identity(desc),
         ethernet0: ethernet_nic(desc).and_then(|nic| parse_mac(&nic.mac).ok()),
         framebuffer: (framebuffer, FB_SIZE),
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;
+    let machine = macos_tree::Identity {
+        target_type: TARGET_TYPE,
+        chip_id: CHIP_ID,
+    };
+    let missing = macos_tree::check(&filled.tree, &model_map(desc), &machine).map_err(failed)?;
+    for node in missing {
+        log::info!("apple: the device tree has no {node}, a device of this machine (V4)");
+    }
     log::info!(
         "apple: the device tree {}: {} template properties, {} written by V3, {} pending, {} \
          zeroed",

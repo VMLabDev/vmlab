@@ -314,10 +314,34 @@ not the value that turns a check off.
 
 ## What is open
 
-- D1 and D2 stop a boot of the user's tree in the boot stage as built.
+- D1 and D2 stop a boot of the user's tree in the boot stage as built
+  (fixed by card 1747, see the addendum).
   Both belong to the code of MC4 (`macos_tree::check`, `apple::model_map`)
   and need a card of their own. This card adds no feature code.
 - The checker of MC12a refuses Apple's own containers (MU20).
 - The `IfPresent` rows whose names the tree lacks (above) wait for the
   card that owns each class.
 - The restore RAM disk's `rdsk` payload was not read.
+
+## Addendum (card 1747): D1 and D2 fixed, the real tree accepted
+
+Measured on helios on 2026-12-07, as the account vmlab, by the checklist
+F5, at the commit `5ea3324e0` of the branch `card-1747`. The tree file
+`Firmware/all_flash/DeviceTree.j274ap.im4p` was taken from the linked
+restore image into the work folder `b1747`, and a program there that
+links `vmlab-hv-firmware` and `vmlab-hv-vmm` of that commit ran
+`boot_set::device_tree`, `macos_tree::fill` and `macos_tree::check`
+against `apple::model_map` (with the ANS2). `git status --porcelain` was
+empty and `just ci::apple-assets` passed before and after.
+
+- **D1.** The fills run first and V4 checks the filled tree. The row
+  `V3d chip-id` writes the machine's chip where the tree's value is all
+  zeros, and keeps any other value for V4 to check. The unfilled tree is
+  still refused on `/chosen chip-id`, and only on it.
+- **D2.** The map checks the SMC by its first `reg` only. The SRAM window
+  is a region of the model's map, not a `reg` entry of the real `smc`
+  node (3 entries).
+- **The filled tree.** 47 template properties, 26 written by V3 (one more
+  than above: `chip-id`), 3 pending, 42 zeroed. V4 accepts it. Of the 21
+  nodes of the map, 1 is absent from the tree (`/arm-io/i2c4`), which is
+  logged and not a difference.
