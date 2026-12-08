@@ -20,6 +20,14 @@
 //! writes and each image an `rw` fetch loads is a storage image of the
 //! host, read from guest memory at its first use in the job and written
 //! back in its layout at each wait ([`ImageUse`], `image.rs`).
+//!
+//! GZ16b adds a kernel with an image atomic, which Mesa writes as a crawl of
+//! the PBE descriptor from the texture table and a global `atomic` at the
+//! texel's address (GF25): its images are bytes of guest memory. Such a
+//! launch runs alone between two waits ([`Dispatch::by_address`]): the
+//! images the launches before it wrote are written back first, and every
+//! host copy of the job, GD4's copies of guest memory among them, is made
+//! again before it and after it, from guest memory.
 
 use vmlab_hv_agx::isa::{Kind, Op, Operand};
 use vmlab_hv_agx::program::Program;
@@ -66,8 +74,16 @@ pub struct Dispatch {
     /// The kernel holds a `store` or an `atomic`: it may change the bytes
     /// of a texture that the host keeps a copy of (GD14).
     pub stores: bool,
+    /// The kernel holds `flush_memory_to_texture`, the mark of an image
+    /// atomic (GF25): it reads and writes the bytes of images in guest
+    /// memory by address, so no host copy of an image may stand between
+    /// it and the launches around it (GD14, GZ16b).
+    pub by_address: bool,
     /// The bytes of local memory of a thread group (GZ15).
     pub local_bytes: u32,
+    /// The bytes of the hidden array of the subgroup exchanges beside it
+    /// (GD13, GZ17).
+    pub exchange_bytes: u32,
 }
 
 impl Dispatch {
@@ -92,6 +108,10 @@ pub trait Dispatcher {
     /// Run what is recorded and wait for it: guest memory then holds every
     /// store of the dispatches so far.
     fn wait(&mut self, users: &mut UserVm) -> Result<(), String>;
+    /// Drop every host copy of an image and of guest memory the job holds,
+    /// so that the next dispatch reads them from guest memory again (GD14,
+    /// GZ16b). Called after a wait, with nothing recorded.
+    fn forget_images(&mut self) {}
 }
 
 /// The launches of a compute job's stream, walked through its context.
@@ -259,13 +279,16 @@ pub fn translate(job: &Job, users: &mut UserVm, kernel: &Kernel) -> Result<Dispa
         ));
     }
     let uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
-    let stores = kernel
-        .program
-        .preamble
-        .iter()
-        .flatten()
-        .chain(&kernel.program.main)
-        .any(|ins| matches!(ins.op, Op::Store | Op::Atomic));
+    let all = || {
+        kernel
+            .program
+            .preamble
+            .iter()
+            .flatten()
+            .chain(&kernel.program.main)
+    };
+    let stores = all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic));
+    let by_address = all().any(|ins| ins.op == Op::FlushMemoryToTexture);
     Ok(Dispatch {
         at: kernel.launch.at,
         spirv: t.spirv,
@@ -273,7 +296,9 @@ pub fn translate(job: &Job, users: &mut UserVm, kernel: &Kernel) -> Result<Dispa
         grid: kernel.grid,
         images,
         stores,
+        by_address,
         local_bytes,
+        exchange_bytes: i.exchange_bytes,
     })
 }
 
@@ -314,8 +339,25 @@ pub fn run(job: &Job, users: &mut UserVm, device: &mut dyn Dispatcher) -> Result
         }
         let kernel = kernel(job, users, &launch, grid)?;
         let dispatch = translate(job, users, &kernel)?;
+        // GD14: a launch that reaches images by address sees the images
+        // the launches before it wrote, in guest memory, and the launches
+        // after it see its atomics there.
+        let by_address = dispatch.by_address;
+        if by_address {
+            // The images written back, and GD4's copies taken again from
+            // the guest memory that holds them.
+            if pending {
+                device.wait(users)?;
+            }
+            device.forget_images();
+        }
         device.dispatch(users, dispatch)?;
         pending = true;
+        if by_address {
+            device.wait(users)?;
+            device.forget_images();
+            pending = false;
+        }
     }
     if pending {
         device.wait(users)?;

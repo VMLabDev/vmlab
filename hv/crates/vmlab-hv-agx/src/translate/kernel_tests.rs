@@ -190,12 +190,37 @@ fn a_store_to_an_address_that_is_not_a_multiple_of_four_writes_nothing() {
 }
 
 #[test]
-fn the_registers_of_the_subgroup_are_refused_by_name() {
+fn the_registers_of_the_subgroup_count_the_threads_of_the_grid() {
+    // GZ17 (GD13): groups of 64, two of them, a global size of 100, so the
+    // last subgroup has four threads inside the global size.
     for sr in [52, 53, 56, 57, 58, 59] {
-        let program = from_parts(&kernel(sr, STORE, BASE_LO), None).unwrap();
-        let e = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap_err();
-        assert_eq!(e.op, "mfsr");
-        assert!(e.why.contains("GZ17"), "{sr}: {e}");
+        let mut m = Memory::new(true);
+        run(
+            &kernel(sr, STORE, BASE_LO),
+            [64, 1, 1],
+            [2, 1, 1],
+            [100, 1, 1],
+            &mut m,
+        );
+        assert_eq!(m.writes, 100, "sr {sr}");
+        for g in 0..128u32 {
+            let x = g % 64;
+            let active_in_subgroup = (100u32.saturating_sub(g & !31)).min(32);
+            let want = match sr {
+                52 => x % 32,
+                53 => x / 32,
+                56 => x % 4,
+                57 => 4,
+                58 => x % 32,
+                _ => active_in_subgroup,
+            };
+            let want = if g < 100 { want } else { 0 };
+            assert_eq!(
+                m.page[&(DEVICE_PAGE + 4 * u64::from(g))],
+                want,
+                "sr {sr}, thread {g}"
+            );
+        }
     }
     // core_index has no meaning on the host.
     let program = from_parts(&kernel(20, STORE, BASE_LO), None).unwrap();

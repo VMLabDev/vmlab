@@ -9,7 +9,7 @@ card: 1782
 
 The verification report of row GZ15 of `GS1-GPU.md`. The codes are those
 of `GS1-GPU.md`. Codes `F1` to `F6` and `S1` to `S2` are new and belong to
-this report. Mesa at `mesa-26.3.1` (commit `fec8830e`) was read for facts
+this report, and `F7` to `F10` to its GZ15b section. Mesa at `mesa-26.3.1` (commit `fec8830e`) was read for facts
 (D3) and run as a program under its asahi drm-shim, and VK-GL-CTS at
 `opengl-es-cts-3.2.14.1` (commit `067e8832`) was run against it. Nothing
 of either was copied. No Apple file is in the repo or in CI (C1, C2).
@@ -17,8 +17,9 @@ of either was copied. No Apple file is in the repo or in CI (C1, C2).
 ## The split
 
 This card did GP-f steps 2 and 4 and the harness half of the proof. The
-seam half, the pass rate of the dEQP compute groups in the guest, is not
-done. It needs `deqp-gles31` built for the guest's Mesa and run in the
+seam half, the pass rate of the dEQP compute groups in the guest, was not
+done here. Card #1811 did it (section "GZ15b: the baseline in the
+guest"). It needs `deqp-gles31` built for the guest's Mesa and run in the
 emulated M1, which is a piece of work of its own. Proposed:
 
 - **S1, this card: the translator, the executor, the renderer and the
@@ -198,10 +199,197 @@ the executor.
 ## What this card did not show
 
 - The seam: no kernel with a barrier, local memory or an atomic ran on a
-  Vulkan driver, and no dEQP case ran in the guest (S2). The render tests
+  Vulkan driver, and no dEQP case ran in the guest (S2, done by GZ15b
+  below). The render tests
   of `apple::agx` did not gain a kernel with a barrier.
 - An invocation past the global size of a kernel with a barrier still runs
   the program with its writes skipped. A loop whose end depends on what it
   reads could run longer there than in the GPU's threads (GR12). No GL
   dispatch is ragged (GZ14b's F5).
 - 64-bit atomics: Mesa's packer refuses them ("no 64-bit atomics yet").
+
+## GZ15b: the baseline in the guest
+
+S2, card #1811. Measured on helios on 2026-12-08 in the work folder
+`/home/vmlab/src/stc/b1811`, on RADV `renderD129` (C2,
+`flock win3d-gpu-AMD1.lock`, `timeout 1800`, RADV's ICD alone) with guest
+RAM imported as a udmabuf. The raw results are in `measure/gz15b/logs/`.
+
+### What it built
+
+- **`deqp-gles31` and its image** (`hv/scripts/asahi-deqp-gles31.sh`). The
+  script cross-builds `deqp-gles31` of VK-GL-CTS at the pin of this
+  report's corpus (`opengl-es-cts-3.2.14.1`, `067e8832`) for aarch64 with
+  the target `surfaceless`, linked against the GL stubs of Debian for arm64,
+  whose sonames Mesa's `libEGL.so.1` and `libGLESv2.so.2` in the guest
+  satisfy. It packs the program, its data, `libstdc++` and `libgcc_s`, the
+  whole must-pass list `gles31-main` (`/caselists/gles31-main.txt`, 37,796
+  cases, with the count of each group in `groups.txt`) and the runner into an
+  ext4 image of 43 MiB (44,724,224 bytes; the files take 22.5 MB) that the guest mounts from the ANS2. The Mesa of the
+  guest is the one of `asahi-mesa.sh` (`mesa-26.3.1`), the tree of the
+  stage gz22 that holds `gz14-cs`. The card named "the Mesa of the pinned
+  Fedora image", but that image has no driver that this tree lacks, and the
+  seams of GS2 and GS3 run on this tree, so the assumption is this tree.
+- **The runner** (`hv/scripts/asahi-deqp-gles31/run-gles31.sh`, ours).
+  It takes case names, or prefixes that end in `.`, runs `deqp-gles31` on a
+  pbuffer of 64 by 64, and prints `@R <status> <case> <message>` for each
+  case that did not pass and `@C` counts. A case that ends the program is
+  `Crash` and the program starts again after it.
+- **The seam test** `the_deqp_gles31_cases_run_on_mesa_asahi_in_the_guest`
+  (`s1_apple.rs`) and the recipe `just asahi-gz15b`. The test boots the
+  stage gz22 with the image, lists the cases named by
+  `VMLAB_HV_TEST_APPLE_GZ15B_CASES` (default
+  `dEQP-GLES31.functional.compute.`), and runs them one start of the
+  program each, so that each line of vmlab-hv about the GPU is kept beside
+  the case that made it (`@H`). It asserts that every case got a result, not
+  the pass rate: the results are the baseline.
+- **The measure scripts** (`measure/gz15b/run.sh`, `table.py`). `run.sh`
+  builds the assets and runs the test under the lock. With `GZ15B_EACH=1`
+  it runs each argument in a machine of its own, all in one hold of the
+  lock (F9). `table.py` makes the tables below from the results.
+
+GZ16 (#1783) and GZ17 (#1802) rerun their groups from the same image, for
+example `measure/gz15b/run.sh dEQP-GLES31.functional.image_load_store.`.
+
+### The baseline
+
+Run at `a6f6b195e` in one machine, 676 s including the asset check, of
+which the test took 115 s. Every case got a result, none crashed.
+
+| Group | Cases | Pass | Fail |
+|---|---|---|---|
+| basic | 41 | 29 | 12 |
+| shared_var | 136 | 100 | 36 |
+| indirect_dispatch | 18 | 10 | 8 |
+| **all** | 195 | 139 | 56 |
+
+The pass rate is **139 of 195 (71.3%)**. Of `shared_var`, the 100 cases
+that are not an atomic of `add`, `min`, `max`, `and`, `or` or `xor` pass:
+the plain shared variables of every type and the `exchange` and `compswap`
+atomics at every precision. Of `basic`, every case without an image, an
+atomic counter or a shared atomic of a whole group passes.
+
+Each case that failed, with the first warning vmlab-hv logged while it
+ran. For 40 of the 56 the first run had no new warning (F9). Those 40 were
+run again at `9de2f14b4`, one machine each (`logs/each.txt`), with the same
+result for each, and each then logged its refusal.
+
+| Case (under `dEQP-GLES31.functional.compute.`) | dEQP | Refusal of the renderer | Card |
+|---|---|---|---|
+| `basic.shared_atomic_op_single_group` | Fail: Comparison failed for Output.values[0] | an instruction the decoder does not have | GZ17 |
+| `basic.shared_atomic_op_multiple_groups` | Fail: Comparison failed for Output.values[0] | an instruction the decoder does not have | GZ17 |
+| `basic.copy_image_to_ssbo_small` | Fail: Comparison failed for Output.values[0] | a kernel samples a texture | GZ16 |
+| `basic.copy_image_to_ssbo_large` | Fail: Comparison failed for Output.values[0] | a kernel samples a texture | GZ16 |
+| `basic.copy_ssbo_to_image_small` | Fail: Comparison failed for pixel 0 | a kernel samples a texture | GZ16 |
+| `basic.copy_ssbo_to_image_large` | Fail: Comparison failed for pixel 0 | a kernel samples a texture | GZ16 |
+| `basic.image_atomic_op_local_size_1` | Fail: Comparison failed for pixel 0 | the bit interleave of an image address (`intl`) | GZ16 |
+| `basic.image_atomic_op_local_size_8` | Fail: Comparison failed for pixel 0 | an instruction the decoder does not have | GZ17 |
+| `basic.image_barrier_single` | Fail: Comparison failed | an image load (`smpi`) | GZ16 |
+| `basic.image_barrier_multiple` | Fail: Comparison failed | an image load (`smpi`) | GZ16 |
+| `basic.atomic_counter_single_group` | Fail: Invalid atomic counter value | an instruction the decoder does not have | GZ17 |
+| `basic.atomic_counter_multiple_groups` | Fail: Invalid atomic counter value | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.add.lowp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.add.lowp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.add.mediump_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.add.mediump_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.add.highp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.add.highp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.min.lowp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.min.lowp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.min.mediump_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.min.mediump_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.min.highp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.min.highp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.max.lowp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.max.lowp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.max.mediump_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.max.mediump_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.max.highp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.max.highp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.and.lowp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.and.lowp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.and.mediump_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.and.mediump_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.and.highp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.and.highp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.or.lowp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.or.lowp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.or.mediump_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.or.mediump_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.or.highp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.or.highp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.xor.lowp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.xor.lowp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.xor.mediump_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.xor.mediump_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.xor.highp_uint` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `shared_var.atomic.xor.highp_int` | Fail: Comparison failed | an instruction the decoder does not have | GZ17 |
+| `indirect_dispatch.upload_buffer.multiple_groups_multiple_invocations` | Fail: Invalid values in result buffer | a register of the subgroup | GZ17 |
+| `indirect_dispatch.upload_buffer.large_offset_multiple_invocations` | Fail: Invalid values in result buffer | a register of the subgroup | GZ17 |
+| `indirect_dispatch.upload_buffer.multi_dispatch` | Fail: Invalid values in result buffer | a register of the subgroup | GZ17 |
+| `indirect_dispatch.upload_buffer.multi_dispatch_reuse_command` | Fail: Invalid values in result buffer | a register of the subgroup | GZ17 |
+| `indirect_dispatch.gen_in_compute.multiple_groups_multiple_invocations` | Fail: Invalid values in result buffer | a register of the subgroup | GZ17 |
+| `indirect_dispatch.gen_in_compute.large_offset_multiple_invocations` | Fail: Invalid values in result buffer | a register of the subgroup | GZ17 |
+| `indirect_dispatch.gen_in_compute.multi_dispatch` | Fail: Invalid values in result buffer | a register of the subgroup | GZ17 |
+| `indirect_dispatch.gen_in_compute.multi_dispatch_reuse_command` | Fail: Invalid values in result buffer | a register of the subgroup | GZ17 |
+
+The refusals:
+
+| Refusal (the first warning of vmlab-hv in the case) | Card | Cases |
+|---|---|---|
+| the kernel of the launch at ... samples the texture of state slot 0, which a kernel does not yet | GZ16 | 4 |
+| the kernel of the launch at ...: main offset 0x8: smpi: a load of a written image at a level not known to be 0 | GZ16 | 2 |
+| the kernel of the launch at ...: main offset 0x7c: intl: the bit interleave has no source of its meaning | GZ16 | 1 |
+| the kernel of the launch at ...: the main at ...: main: offset 0x56: no instruction of the table matches ef95 | GZ17 | 36 |
+| the kernel of the launch at ...: main offset 0x2c: mfsr: total_active_threads_in_simdgroup is a register of the subgroup, which is emulated in GZ17 (GD13) | GZ17 | 8 |
+| the kernel of the launch at ...: the main at ...: main: offset 0x62: no instruction of the table matches 320d | GZ17 | 2 |
+| the kernel of the launch at ...: the main at ...: main: offset 0x98: no instruction of the table matches 6f85 | GZ17 | 1 |
+| the kernel of the launch at ...: the main at ...: main: offset 0x6e: no instruction of the table matches 3211 | GZ17 | 1 |
+| the kernel of the launch at ...: the main at ...: main: offset 0x70: no instruction of the table matches b215 | GZ17 | 1 |
+
+The bytes the decoder does not know are, in the corpus of
+`deqp31cs.jsonl.gz` at the same offsets, Mesa's `ballot` (`320d`, `3211`,
+`b215`) and `simd ..., prefix, iadd` (`ef95`). `6f85` in
+`image_atomic_op_local_size_8` is at an offset the corpus does not have
+for that case. The corpus has `ballot`, `shuffle` and `imgw` in that kernel,
+so it needs GZ16 and GZ17.
+
+Failures by card: GZ16 7, GZ17 49. No case failed without a refusal of a
+later card.
+
+### Findings of GZ15b
+
+- **F7. F2 and F3 hold: every failure is a refusal by name of GZ16 or
+  GZ17.** No case failed on a kernel that the translator took. The
+  barriers, the local memory and the atomics of GZ15 pass wherever the
+  kernel reaches the device.
+- **F8. Subgroup atomics are at every precision, not only `lowp` and
+  `mediump`.** F2 counted the `shared_var.atomic` cases of `lowp` and
+  `mediump`. In the guest all 36 cases of `add`, `min`, `max`, `and`, `or`
+  and `xor` fail on `simd ..., prefix, iadd`, `highp` included. The 12 cases
+  of `exchange` and `compswap` pass. The eight `indirect_dispatch` cases of
+  more than one invocation or more than one dispatch read
+  `total_active_threads_in_simdgroup` (GZ17, GD13).
+- **F9. vmlab-hv logs each refusal once per process.** The renderer's
+  notes go through `Firmware::once`, by their text, and the text names the
+  kernel's address, which Mesa reuses from one start of the program to the
+  next. So in one machine only the first case of a kernel shows its
+  refusal. `run.sh` with `GZ15B_EACH=1` gives each case a machine of its own
+  (about 18 s each).
+- **F10. A failed job is a channel error the guest recovers from.** Each
+  refused job logs `a channel error on pipe 2` and `RecoverChannel`, the
+  context goes on, and `deqp-gles31` reports `Fail`, not a crash or a hang.
+
+### Recipe
+
+On helios as vmlab, in a checkout of the branch:
+
+```sh
+hv/docs/plans/phase-asahi/measure/gz15b/run.sh            # the compute group, one machine
+GZ15B_EACH=1 GZ15B_OUT=$PWD/each.txt \
+  hv/docs/plans/phase-asahi/measure/gz15b/run.sh <case>...  # a machine per case
+python3 hv/docs/plans/phase-asahi/measure/gz15b/table.py <gz15b.txt> [each.txt]
+```
+
+or `just asahi-gz15b dir=<dir> cases=<prefix> out=<absolute path>` from
+`hv/`.

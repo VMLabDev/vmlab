@@ -339,7 +339,7 @@ impl<'a> Dispatches<'a> {
                 | vk::FormatFeatureFlags::TRANSFER_DST;
             if !props.optimal_tiling_features.contains(need) {
                 return Err(what(format!(
-                    "{} binds no storage image of {format:?} (GH10); GD14's access by address is not built",
+                    "{} binds no storage image of {format:?} (GH10); its store by address is GZ16c",
                     self.gpu.name
                 )));
             }
@@ -604,10 +604,13 @@ impl<'a> Dispatches<'a> {
         // GD11, O2 of GZ13: a kernel whose local memory the device does not
         // have is refused by name; GU8 found none in the corpus
         // (`GZ15-REPORT.md`).
-        if dispatch.local_bytes.next_multiple_of(4) > limits.shared {
+        // GD13: the hidden array of a kernel's subgroup exchanges is work
+        // group memory beside its own.
+        let shared = dispatch.local_bytes.next_multiple_of(4) + dispatch.exchange_bytes;
+        if shared > limits.shared {
             return Err(format!(
-                "the launch at {:#x}: {} bytes of local memory, past the device's {} (GD11)",
-                dispatch.at, dispatch.local_bytes, limits.shared
+                "the launch at {:#x}: {} bytes of local memory and {} of the subgroup exchanges, past the device's {} (GD11, GD13)",
+                dispatch.at, dispatch.local_bytes, dispatch.exchange_bytes, limits.shared
             ));
         }
         // SAFETY: the function's contract: handles of this live device; the
@@ -787,6 +790,29 @@ impl compute::Dispatcher for Dispatches<'_> {
             self.write_back(users)?;
         }
         self.write_back_images(users)
+    }
+
+    fn forget_images(&mut self) {
+        // SAFETY: called after a wait, so no pending command uses these
+        // handles (`compute::run`); a recorded command buffer is freed
+        // first all the same.
+        unsafe {
+            self.drop_recorded();
+            // GD4's copies were taken from guest memory before the images
+            // were written back into it: the next dispatch takes them
+            // again.
+            if let Some(table) = self.table.take() {
+                self.gpu.free_table(&table);
+            }
+            self.before.clear();
+            for (_, h) in self.images.drain() {
+                self.gpu.device.destroy_image_view(h.view, None);
+                self.gpu.device.destroy_image(h.image, None);
+                self.gpu.device.free_memory(h.memory, None);
+                self.gpu.free(&h.staging);
+            }
+        }
+        self.image_bytes = 0;
     }
 }
 

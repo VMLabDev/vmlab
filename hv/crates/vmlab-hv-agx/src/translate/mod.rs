@@ -60,6 +60,7 @@ mod image;
 mod kernel;
 mod memory;
 mod sample;
+mod subgroup;
 mod vertex;
 
 pub use bindless::{
@@ -70,6 +71,7 @@ pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{KERNEL_PUSH_BYTES, PUSH_GLOBAL};
 pub use memory::DEVICE_SEQUENCE;
 pub use sample::{SAMPLER_BINDING, Sampler};
+pub use subgroup::exchange_bytes;
 pub use vertex::{
     INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP, UVS_LIMIT,
     VERTEX_ID_HALF, uvs_place,
@@ -85,6 +87,10 @@ use crate::spirv::{Id, Module, Type, num, op, u16_type, u32_type};
 const REG_HALVES: u32 = 256;
 /// The binding of the uniform buffer.
 pub const UNIFORM_BINDING: u32 = 0;
+/// The `r0l` of a thread that a `stop` under control flow ended (GZ16b):
+/// past the pops of any part Mesa writes, so the thread is never active
+/// again.
+const STOPPED: u16 = 0x8000;
 /// The descriptor set of a vertex module's bindings (GZ7c): a draw binds a
 /// vertex and a fragment module in one pipeline, each with its own uniform
 /// buffer, so the vertex module's are in set 1 and every other stage's in
@@ -232,6 +238,10 @@ pub struct Interface {
     /// always takes [`KERNEL_PUSH_BYTES`]: the two and its global size
     /// ([`PUSH_GLOBAL`]).
     pub push_bytes: u32,
+    /// The bytes of work group memory of the hidden array of GD13, beside
+    /// the kernel's own local memory: 0 for a kernel without a subgroup
+    /// instruction (GZ17).
+    pub exchange_bytes: u32,
 }
 
 /// A translated program.
@@ -290,6 +300,12 @@ pub fn translate(
     t.iface.descriptors = found.descriptors.clone();
     t.memory = found.memory.clone();
     t.found = found;
+    t.by_address = program
+        .preamble
+        .iter()
+        .flatten()
+        .chain(&program.main)
+        .any(|ins| ins.op == Op::FlushMemoryToTexture);
     if flow::has_control_flow(program) {
         // The flag of the thread's execution, which the control flow
         // instructions compute from `r0l`.
@@ -323,8 +339,8 @@ pub fn translate(
             }
         }
         // The guard of the global size, ahead of everything: a flag where
-        // the kernel has a barrier (GZ15).
-        t.kernel_guard(memory::has_barrier(program));
+        // the kernel has a barrier (GZ15) or an exchange (GZ17, GD13).
+        t.kernel_guard(memory::has_barrier(program) || subgroup::has_exchange(program));
     }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
@@ -364,6 +380,13 @@ struct Tx<'a> {
     /// The storage image of each PBE slot a kernel writes or loads, and
     /// its type (GZ16).
     storage: HashMap<u32, (Id, Type)>,
+    /// The kernel holds `flush_memory_to_texture`, the mark of an image
+    /// atomic (GF25): its images are bytes of guest memory, which the
+    /// atomics reach by address (GD14, GZ16b).
+    by_address: bool,
+    /// The offset of the last instruction of the structured part being
+    /// translated: its `stop` ends the part, not a thread.
+    part_end: Option<usize>,
     /// Register halves whose value the translation knows.
     known: HashMap<u16, u16>,
     /// The execution flag of a program with control flow.
@@ -481,6 +504,8 @@ impl<'a> Tx<'a> {
             tiles: HashMap::new(),
             images: HashMap::new(),
             storage: HashMap::new(),
+            by_address: false,
+            part_end: None,
             known: HashMap::new(),
             exec: None,
             hoisted: None,
@@ -762,6 +787,17 @@ impl<'a> Tx<'a> {
         self.in_preamble = part == "preamble";
         self.current = ins.offset;
         match ins.op {
+            // GZ16b: a `stop` under the execution flag ends the thread: its
+            // counter is set past any pop the part gives back, so it runs
+            // nothing more, and it stays for the exchanges and barriers of
+            // its group (GR10). The last `stop` of a part is its end.
+            Op::Stop if self.exec.is_some() && Some(ins.offset) != self.part_end => {
+                let gone = self.m.constant_u16(STOPPED);
+                self.store_half(true, 0, gone);
+                let exec = self.exec.expect("checked");
+                let f = self.m.constant_bool(false);
+                self.m.emit_void(op::STORE, &[exec, f]);
+            }
             Op::Stop | Op::Trap | Op::Wait => {}
             // The renderer fills the slot from the descriptor that
             // `bindless::find` names (GZ23); the module has nothing to do.
@@ -781,18 +817,24 @@ impl<'a> Tx<'a> {
                 if self.stage == Stage::Vertex {
                     return Err(bad("a special register in a vertex program"));
                 }
+                if self.stage == Stage::Kernel && subgroup::is_exchange(ins) {
+                    return self.subgroup(ins).map_err(|w| bad(&w));
+                }
                 let d = ins.dests[0];
-                let v = if self.stage == Stage::Kernel {
-                    self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
-                        .map_err(|w| bad(&w))?
-                } else {
-                    let c = match ins.modifier("sr") {
-                        Some(80) => 0,
-                        Some(81) => 1,
-                        _ => return Err(bad("only thread_in_grid_x and _y")),
+                let v =
+                    if self.stage == Stage::Kernel && matches!(ins.modifier("sr"), Some(52 | 53)) {
+                        self.subgroup_position(ins.modifier("sr").unwrap_or(52))
+                    } else if self.stage == Stage::Kernel {
+                        self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
+                            .map_err(|w| bad(&w))?
+                    } else {
+                        let c = match ins.modifier("sr") {
+                            Some(80) => 0,
+                            Some(81) => 1,
+                            _ => return Err(bad("only thread_in_grid_x and _y")),
+                        };
+                        self.pixel(c)
                     };
-                    self.pixel(c)
-                };
                 self.write(&d, 0, v).ok_or_else(|| bad("dest"))?;
             }
             Op::Mov | Op::Not => {
@@ -884,7 +926,7 @@ impl<'a> Tx<'a> {
             | Op::Nand
             | Op::One => self.bitop(ins).map_err(|w| bad(&w))?,
             Op::Bitrev | Op::Popcnt | Op::Ffs => self.unary(ins).map_err(|w| bad(&w))?,
-            Op::Intl => return Err(bad("the bit interleave has no source of its meaning")),
+            Op::Intl => self.interleave(ins).map_err(|w| bad(&w))?,
             Op::Dfdx | Op::Dfdy => self.dfdx(ins).map_err(|w| bad(&w))?,
             Op::PixWait | Op::PixRel => {}
             Op::StVar => self.st_var(ins).map_err(|w| bad(&w))?,
@@ -897,7 +939,7 @@ impl<'a> Tx<'a> {
             Op::Lstore => self.lstore(ins).map_err(|w| bad(&w))?,
             Op::Barrier => self.barrier().map_err(|w| bad(&w))?,
             // GX13: the memory barriers order caches the host does not
-            // have. `flush_memory_to_texture` is GD14's mark (GZ16), refused
+            // have. `flush_memory_to_texture` is GD14's mark (GZ16b),
             // below.
             Op::MemoryBarrier
             | Op::MemoryBarrier2
@@ -941,13 +983,19 @@ impl<'a> Tx<'a> {
                     return Err(bad("a memory barrier outside a kernel"));
                 }
             }
+            // GX13, GD14: the mark of an image atomic, which wrote guest
+            // memory by address; a later image access of the same kernel
+            // reads guest memory too (`image.rs`), so nothing is flushed.
             Op::FlushMemoryToTexture => {
-                return Err(bad(
-                    "the mark of an image atomic, whose kernel GD14 runs by address, which is not built",
-                ));
+                if self.stage != Stage::Kernel {
+                    return Err(bad("a memory barrier outside a kernel"));
+                }
             }
             Op::NotA | Op::MovA => {
                 return Err(bad("an undefined truth table"));
+            }
+            Op::Ballot | Op::IcmpBallot | Op::FcmpBallot | Op::Shuffle | Op::Quad | Op::Simd => {
+                self.subgroup(ins).map_err(|w| bad(&w))?
             }
         }
         Ok(())

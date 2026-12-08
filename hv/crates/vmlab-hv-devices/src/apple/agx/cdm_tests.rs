@@ -581,6 +581,10 @@ impl super::compute::Dispatcher for Recorder {
         }
         Ok(())
     }
+
+    fn forget_images(&mut self) {
+        self.events.push("forget".into());
+    }
 }
 
 /// A compute job at the renderer (GF31, GD8, GD9, GD10): the stream walked
@@ -995,4 +999,182 @@ fn a_kernel_whose_only_write_is_an_atomic_is_checked_as_one_that_stores() {
     compute::run(&job, &mut users, &mut r).unwrap();
     assert_eq!(r.dispatches.len(), 1);
     assert!(r.dispatches[0].stores);
+}
+
+/// The code of the kernel `name` of the image atomic corpus (GZ16b,
+/// `vmlab-hv-agx/tests/corpus/imga.jsonl`): the binary, its main offset and
+/// its preamble's offset.
+pub(super) fn imga_program(name: &str) -> (Vec<u8>, u64, u64) {
+    let path = format!(
+        "{}/../vmlab-hv-agx/tests/corpus/imga.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    for line in std::fs::read_to_string(path).unwrap().lines() {
+        let p: serde_json::Value = serde_json::from_str(line).unwrap();
+        if p["name"] == name {
+            assert_eq!(p["has_preamble"], true, "{name}");
+            let code = p["code"].as_str().unwrap();
+            let code = (0..code.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
+                .collect();
+            return (
+                code,
+                p["main_offset"].as_u64().unwrap(),
+                p["preamble_offset"].as_u64().unwrap(),
+            );
+        }
+    }
+    panic!("no {name} in the corpus imga.jsonl");
+}
+
+/// GD14 at the device (GZ16b): Mesa's `atomic_add_2d_r32ui` reaches its
+/// image through the texture table's address in its uniforms and writes it
+/// by address, so its launch runs alone between two waits. Between a store
+/// of the image through its PBE slot (Mesa's `store_2d_r32ui`) and the
+/// atomic, the job waits, which writes the stored image back to guest
+/// memory, and forgets every host copy, so that the atomic reads guest
+/// memory with the store in it (through GD4's copies too); after the
+/// atomic the job waits and forgets again, so the next store's copy is read
+/// from guest memory with the atomic in it. The atomic's dispatch binds no
+/// storage image, holds an `atomic` (GD14's check follows it) and has the
+/// table's address in its uniforms.
+#[test]
+fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_it() {
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Shape, Tiling};
+    use super::queue::{Job, pipe};
+    use super::target::{encode_texture_word, encode_uniform_word, usc};
+    use super::texture::{Dimension, Texture, encode_texture};
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let heap = fuzzing::UVA + 4 * PAGE;
+    let image_va = fuzzing::UVA + 5 * PAGE;
+    let shape = Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(4),
+        width: 16,
+        height: 16,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+    };
+    let tex = encode_texture(&Texture {
+        dimension: Dimension::D2,
+        channels: 0x21,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: image_va,
+        acceleration: None,
+        shape,
+    });
+    let pbe = encode_pbe(&WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x21,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: image_va,
+        shape,
+    });
+    // Image 0's pair, then null descriptors, as the driver uploads them;
+    // the uniform word's 64-bit table address after them.
+    let mut table = [tex, pbe].concat();
+    table.resize(8 * 24, 0);
+    write(heap, &table);
+    let uniforms = heap + 0x100;
+    write(uniforms, &heap.to_le_bytes());
+
+    // The store's word list at `words`, the atomic's at `words + 0x100`.
+    let (store, main) = img_program("store_2d_r32ui");
+    let store_code = words + 0x400;
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((store_code + main - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&encode_texture_word(0, 2, heap));
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(words, &list);
+    write(store_code, &store);
+    let (atomic, main, preamble) = imga_program("atomic_add_2d_r32ui");
+    let atomic_code = words + 0x1000;
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((atomic_code + main - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&encode_uniform_word(0, 4, uniforms));
+    list.extend_from_slice(&encode_texture_word(0, 2, heap));
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0]);
+    list.extend_from_slice(&[usc::PRESHADER, 0, 0, 0]);
+    list.extend_from_slice(&((atomic_code + preamble - fuzzing::UVA) as u32).to_le_bytes());
+    write(words + 0x100, &list);
+    write(atomic_code, &atomic);
+
+    let mut s = Stream::new();
+    s.first_barrier();
+    let mut launches = Vec::new();
+    for list in [words, words + 0x100, words] {
+        launches.push((s.words.len(), list));
+        s.direct([16, 8, 1], [8, 8, 1]).barrier();
+    }
+    s.terminate();
+    for (at, list) in launches {
+        s.words[at + 4..at + 8].copy_from_slice(&pack(
+            "CDM Launch Word 1",
+            &[("Pipeline", list - fuzzing::UVA)],
+        ));
+    }
+    write(stream, &s.words);
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r).unwrap();
+    let kinds: Vec<&str> = r
+        .events
+        .iter()
+        .map(|e| e.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "dispatch", "wait", "forget", "dispatch", "wait", "forget", "dispatch", "wait"
+        ],
+        "{:?}",
+        r.events
+    );
+    let [first, atomic, last] = &r.dispatches[..] else {
+        panic!("{:?}", r.events)
+    };
+    assert!(!first.by_address && !last.by_address);
+    assert_eq!(first.images.len(), 1);
+    assert!(atomic.by_address && atomic.stores);
+    assert!(atomic.images.is_empty(), "{:?}", atomic.images);
+    assert_eq!(atomic.uniforms[..8], heap.to_le_bytes());
 }
