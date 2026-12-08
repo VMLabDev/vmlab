@@ -390,7 +390,9 @@ impl Renderer for VulkanRenderer {
         // device is dropped, and the next job opens a new one (B4).
         self.draw(job, users).map_err(|why| {
             if device_lost(&why) {
-                log::warn!("apple/agx: the host lost the Vulkan device: {why}; the next job opens it again");
+                log::warn!(
+                    "apple/agx: the host lost the Vulkan device: {why}; the next job opens it again"
+                );
                 self.gpu = None;
                 RenderError::Lost(why)
             } else {

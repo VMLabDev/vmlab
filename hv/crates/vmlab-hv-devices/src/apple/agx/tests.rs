@@ -1292,17 +1292,28 @@ fn a_job_whose_host_device_is_lost_gives_timeout_and_retires_after_resume() {
 fn a_vulkan_call_that_returns_device_lost_is_told_from_a_refusal() {
     use super::vulkan::{device_lost, vkerr_text};
     use ash::vk::Result as R;
-    assert!(device_lost(&vkerr_text("vkQueueSubmit", R::ERROR_DEVICE_LOST)));
-    assert!(device_lost(&vkerr_text("vkWaitForFences", R::ERROR_DEVICE_LOST)));
+    assert!(device_lost(&vkerr_text(
+        "vkQueueSubmit",
+        R::ERROR_DEVICE_LOST
+    )));
+    assert!(device_lost(&vkerr_text(
+        "vkWaitForFences",
+        R::ERROR_DEVICE_LOST
+    )));
     for other in [
         R::ERROR_OUT_OF_DEVICE_MEMORY,
         R::ERROR_OUT_OF_HOST_MEMORY,
         R::ERROR_INITIALIZATION_FAILED,
         R::TIMEOUT,
     ] {
-        assert!(!device_lost(&vkerr_text("vkQueueSubmit", other)), "{other:?}");
+        assert!(
+            !device_lost(&vkerr_text("vkQueueSubmit", other)),
+            "{other:?}"
+        );
     }
-    assert!(!device_lost("draw 0: smpf: an implicit level outside a fragment program"));
+    assert!(!device_lost(
+        "draw 0: smpf: an implicit level outside a fragment program"
+    ));
 }
 
 /// GD8 and reviewer note N3 of #1711: the fragment job's finalize names a
