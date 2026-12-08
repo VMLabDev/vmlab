@@ -581,10 +581,21 @@ static int window(int seconds, const char *path)
 		EGL_DEPTH_SIZE, 16,
 		EGL_NONE,
 	};
-	EGLConfig config;
+	/* The deepest colour sorts first (a 10-bit XRGB2101010 one): take the
+	 * first of 8 bits exactly. */
+	EGLConfig found[64], config = 0;
 	EGLint configs = 0;
-	if (!eglChooseConfig(display, config_attributes, &config, 1, &configs) || configs < 1)
+	if (!eglChooseConfig(display, config_attributes, found, 64, &configs))
 		return fail("eglChooseConfig");
+	for (EGLint i = 0; i < configs && !config; i++) {
+		EGLint red = 0, alpha = 0;
+		eglGetConfigAttrib(display, found[i], EGL_RED_SIZE, &red);
+		eglGetConfigAttrib(display, found[i], EGL_ALPHA_SIZE, &alpha);
+		if (red == 8 && alpha == 0)
+			config = found[i];
+	}
+	if (!config)
+		return fail("an XRGB8888 config");
 	const EGLint context_attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
 	EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attributes);
 	if (context == EGL_NO_CONTEXT)
