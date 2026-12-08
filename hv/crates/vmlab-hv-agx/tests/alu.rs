@@ -572,6 +572,9 @@ fn check_result(t: &Translation, p: &Value, what: &str) -> (usize, usize) {
     let kind = p["kind"].as_str().unwrap();
     let name = p["name"].as_str().unwrap();
     let n = num(p, "bits") as u32;
+    // What the program computes: NIR's meaning, except where Mesa's compiler
+    // writes the 32-bit program for the 16-bit operation.
+    let n_meant = if WRITTEN_AS_32.contains(&name) { 32 } else { n };
     let (mut checked, mut skipped) = (0, 0);
     for u in uniform_sets(kind, name, n) {
         for (x, y) in PIXELS {
@@ -584,7 +587,7 @@ fn check_result(t: &Translation, p: &Value, what: &str) -> (usize, usize) {
             let want = if kind == "cf" {
                 reference_cf(name, s)
             } else {
-                reference(name, n, s)
+                reference(name, n_meant, s)
             };
             if matches!(want, Want::Undefined) {
                 skipped += 1;
@@ -602,6 +605,14 @@ fn check_result(t: &Translation, p: &Value, what: &str) -> (usize, usize) {
     }
     (checked, skipped)
 }
+
+/// The 16-bit operations for which Mesa's compiler at the pin writes, byte
+/// for byte, its 32-bit program: `ifind_msb` of `u2u16(x)` comes out as
+/// `ifind_msb(x)`, so a negative 16-bit source whose 32-bit value is positive
+/// gives the 32-bit answer (0xfff0 gives 15, where NIR's meaning is 3). The
+/// translator is checked against what the code means; the harness asserts
+/// that the two programs are the same bytes.
+const WRITTEN_AS_32: &[&str] = &["ifind_msb"];
 
 fn bindings() -> Bindings {
     Bindings {
@@ -622,6 +633,16 @@ fn every_generated_program_translates_and_computes_its_meaning() {
     let mut failures = Vec::new();
     let mut flow = 0;
 
+    for name in WRITTEN_AS_32 {
+        let code = |bits: u64| {
+            corpus
+                .iter()
+                .find(|p| p["kind"] == "alu" && p["name"] == *name && p["bits"] == bits)
+                .map(|p| p["code"].clone())
+                .unwrap_or_else(|| panic!("{name} {bits}"))
+        };
+        assert_eq!(code(16), code(32), "{name}: the 16-bit program is not the 32-bit one");
+    }
     for p in &corpus {
         let what = format!(
             "{} {} {}",
