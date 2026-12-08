@@ -30,21 +30,20 @@ const TRANSLATED: usize = 64;
 
 /// Mesa's mnemonics of the instructions of later cards that the run
 /// reaches: the subgroup instructions of GZ17 (GD13), which Mesa writes for
-/// an atomic whose result every thread uses (`nir_opt_uniform_atomics`),
-/// and the image write of GZ16.
-const LATER: &[(&str, &str)] = &[
-    ("ballot", "GZ17"),
-    ("shuffle", "GZ17"),
-    ("simd", "GZ17"),
-    ("imgw", "GZ16"),
-];
+/// an atomic whose result every thread uses (`nir_opt_uniform_atomics`).
+const LATER: &[(&str, &str)] = &[("ballot", "GZ17"), ("shuffle", "GZ17"), ("simd", "GZ17")];
 
-/// The translation's refusals of a later card: a sample in a kernel
-/// (GZ16), and a register of the subgroup (GZ17), by the refused
-/// instruction and a word of the reason.
+/// The translation's refusals of a later card, by the refused instruction
+/// and a word of the reason: a sample in a kernel (GZ16); an image write,
+/// which this test binds no image for (GZ16, whose bindings the device
+/// makes from the descriptors); the loop of an image atomic, a backward
+/// `jmp_none` (GZ16's access by address); and a register of the subgroup
+/// (GZ17).
 const LATER_WHY: &[(&str, &str, &str)] = &[
     ("smpi", "", "GZ16"),
     ("smpf", "", "GZ16"),
+    ("imgw", "no image binding", "GZ16"),
+    ("jmp_none", "not forward", "GZ16"),
     ("mfsr", "GZ17", "GZ17"),
 ];
 

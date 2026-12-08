@@ -53,6 +53,13 @@ pub struct Counts {
     pub moved: u64,
     /// Images dropped for room.
     pub evicted: u64,
+    /// Images dropped because a kernel's image write-back covered their
+    /// pages (GZ16).
+    pub overwritten: u64,
+    /// Images checked by their hash after a kernel's stores (GD14), and
+    /// those of them dropped because the hash differed or was not known.
+    pub checked: u64,
+    pub changed: u64,
     /// Conversions not kept: a range could not be armed, or the image is
     /// larger than the cache.
     pub unkept: u64,
@@ -63,6 +70,12 @@ struct Image {
     ranges: Vec<(u64, u64)>,
     /// The lookup that used it last, for eviction.
     used: u64,
+    /// The hash of the guest bytes it was converted from (GD14), when the
+    /// converter gave one.
+    hash: Option<u64>,
+    /// A kernel may have stored into its pages by address since: its hash
+    /// is checked at the next [`TextureCache::check`].
+    suspect: bool,
 }
 
 /// The host images of the textures of one GPU.
@@ -100,6 +113,18 @@ impl TextureCache {
         ranges: &[(u64, u64)],
         convert: impl FnOnce() -> Result<Vec<u8>, String>,
     ) -> Result<Arc<[u8]>, String> {
+        self.get_or_convert_hashed(watch, key, ranges, || Ok((convert()?, None)))
+    }
+
+    /// [`TextureCache::get_or_convert`] whose `convert` also gives the hash
+    /// of the guest bytes it read ([`hash`]), which GD14's check compares.
+    pub fn get_or_convert_hashed(
+        &mut self,
+        watch: &dyn PageWatch,
+        key: Key,
+        ranges: &[(u64, u64)],
+        convert: impl FnOnce() -> Result<(Vec<u8>, Option<u64>), String>,
+    ) -> Result<Arc<[u8]>, String> {
         self.sync(watch);
         self.clock += 1;
         if let Some(image) = self.images.get_mut(&key) {
@@ -113,7 +138,8 @@ impl TextureCache {
         }
         // Every range armed before a byte of it is read.
         let armed = ranges.iter().all(|&(at, len)| watch.arm(at, len));
-        let host: Arc<[u8]> = convert()?.into();
+        let (host, hash) = convert()?;
+        let host: Arc<[u8]> = host.into();
         self.counts.conversions += 1;
         let size = host.len() as u64;
         if !armed || size > self.limit {
@@ -142,6 +168,8 @@ impl TextureCache {
                 host: host.clone(),
                 ranges: ranges.to_vec(),
                 used: self.clock,
+                hash,
+                suspect: false,
             },
         );
         Ok(host)
@@ -162,6 +190,67 @@ impl TextureCache {
             }
         }
         self.counts.written += dropped as u64;
+        dropped
+    }
+
+    /// Drop every image that holds a byte of the guest physical `ranges`:
+    /// the model wrote them back from a kernel's storage image (GZ16), and
+    /// the watch need not see a write of the model's. The count dropped.
+    pub fn invalidate(&mut self, ranges: &[(u64, u64)]) -> usize {
+        let mut dropped = 0;
+        for page in pages_of(ranges) {
+            for key in self.pages.get(&page).cloned().unwrap_or_default() {
+                if self.remove(&key) {
+                    dropped += 1;
+                }
+            }
+        }
+        self.counts.overwritten += dropped as u64;
+        dropped
+    }
+
+    /// GD14: a kernel of the address space `context` held a `store`, which
+    /// the watch does not see when the host GPU writes guest RAM. Every
+    /// image of the context is checked by its hash at the next
+    /// [`TextureCache::check`] of the context.
+    pub fn suspect(&mut self, context: u64) -> usize {
+        let mut n = 0;
+        for (key, image) in self.images.iter_mut() {
+            if key.context == context {
+                image.suspect = true;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// The images of `context` that a kernel may have changed: each is
+    /// hashed again with `hash` over its ranges, and dropped when the hash
+    /// differs from the one of its conversion or none is known. The count
+    /// dropped.
+    pub fn check(
+        &mut self,
+        context: u64,
+        mut hash: impl FnMut(&[(u64, u64)]) -> Option<u64>,
+    ) -> usize {
+        let suspects: Vec<Key> = self
+            .images
+            .iter()
+            .filter(|(key, image)| key.context == context && image.suspect)
+            .map(|(key, _)| *key)
+            .collect();
+        let mut dropped = 0;
+        for key in suspects {
+            let image = self.images.get_mut(&key).unwrap();
+            image.suspect = false;
+            self.counts.checked += 1;
+            let now = image.hash.and_then(|_| hash(&image.ranges));
+            if now.is_none() || now != image.hash {
+                self.remove(&key);
+                self.counts.changed += 1;
+                dropped += 1;
+            }
+        }
         dropped
     }
 
@@ -229,4 +318,21 @@ fn pages_of(ranges: &[(u64, u64)]) -> Vec<u64> {
     pages.sort_unstable();
     pages.dedup();
     pages
+}
+
+/// The hash of GD14's check: 64-bit words folded by multiplication, fast
+/// enough to read a texture's pages at the speed of memory (GU11). Not a
+/// hash against an adversary: a guest that makes two pages of a texture
+/// collide only gets its own old texture.
+pub fn hash(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ bytes.len() as u64;
+    let (words, rest) = bytes.as_chunks::<8>();
+    for w in words {
+        let v = u64::from_le_bytes(*w);
+        h = (h ^ v).wrapping_mul(0x0100_0000_01b3).rotate_left(29);
+    }
+    for b in rest {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }

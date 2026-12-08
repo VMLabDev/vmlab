@@ -42,10 +42,19 @@
 //!   on gathers only, so any other computed offset is refused.
 //! - `smpi`: `OpImageFetch` with its level (or sample) and offset.
 //!
-//! Refused (GD8): a texture from the heap or a register, a sampler from a
-//! register, `query_lod` (a level query), sparse residency, `kill`, `rw`
-//! and `coherent`, an offset on a cube, and every operand form Mesa does
-//! not write.
+//! `rw` (with or without `coherent`) is the load of an image in a kernel
+//! (GZ16): a fetch, of the storage image of a written image when the slot
+//! is one of `Bindings::image_loads` (`image.rs`).
+//!
+//! GZ23 adds the textures and samplers of Mesa's Vulkan driver
+//! ([`super::bindless`]): a texture in the memory form (a uniform base and
+//! an offset register that the trace knows) samples the slot of its
+//! descriptor, and a sampler in a register is an element of the job's
+//! sampler heap.
+//!
+//! Refused (GD8): a texture in a register, `query_lod` (a level query),
+//! sparse residency, `kill`, `rw` and `coherent` outside a kernel's fetch,
+//! an offset on a cube, and every operand form Mesa does not write.
 
 use super::{Class, Hoisted, Image, Stage, Tx, class_type, vec4};
 use crate::isa::{DIM, Instr, Kind, Op, Operand, enum_name};
@@ -63,15 +72,15 @@ pub struct Sampler {
 
 /// The image a `dim` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Shape {
-    dim: u32,
-    arrayed: bool,
-    ms: bool,
+pub(super) struct Shape {
+    pub(super) dim: u32,
+    pub(super) arrayed: bool,
+    pub(super) ms: bool,
     /// The components of the coordinate before the layer or sample.
-    comps: u16,
+    pub(super) comps: u16,
 }
 
-fn shape(dim: u32) -> Result<Shape, String> {
+pub(super) fn shape(dim: u32) -> Result<Shape, String> {
     let s = |dim, arrayed, ms, comps| Shape {
         dim,
         arrayed,
@@ -183,7 +192,11 @@ impl Tx<'_> {
             self.m.capability(num::CAP_SAMPLED_CUBE_ARRAY);
         }
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &t);
-        let binding = super::TEXTURE_BINDING + slot;
+        let binding = if slot >= super::MEMORY_SLOT {
+            slot
+        } else {
+            super::TEXTURE_BINDING + slot
+        };
         self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
         self.m.decorate(var, num::DEC_BINDING, &[binding]);
         let depth = matches!(t, Type::Image { depth: true, .. });
@@ -213,14 +226,59 @@ impl Tx<'_> {
         var
     }
 
+    /// The sampler of the job's sampler heap whose index the 16-bit
+    /// register `index` holds (GD19, GZ23): an element of the heap's array,
+    /// declared at its first use, the index clamped to the array.
+    fn heap_sampler(&mut self, index: &Operand) -> Result<Id, String> {
+        let n = super::bindless::heap_size(self.bindings)?;
+        if index.kind != Kind::Reg || index.size != 16 {
+            return Err("a heap index not in a 16-bit register".into());
+        }
+        let array_t = Type::Array(Box::new(Type::Sampler), n);
+        let var = match self.heap {
+            Some(v) => v,
+            None => {
+                let v = self.m.variable(num::SC_UNIFORM_CONSTANT, &array_t);
+                self.m.decorate(v, num::DEC_DESCRIPTOR_SET, &[0]);
+                self.m.decorate(v, num::DEC_BINDING, &[super::HEAP_BINDING]);
+                self.heap = Some(v);
+                self.iface.heap_samplers = n;
+                v
+            }
+        };
+        let i = self.read(index, 0, false).ok_or("heap index")?;
+        let last = self.m.constant_u32(n - 1);
+        let past = self.m.emit(op::U_GREATER_THAN, &Type::Bool, &[i, last]);
+        let i = self.m.emit(op::SELECT, &u32_type(), &[past, last, i]);
+        let ptr_t = Type::Pointer(num::SC_UNIFORM_CONSTANT, Box::new(Type::Sampler));
+        let ptr = self.m.emit(op::ACCESS_CHAIN, &ptr_t, &[var, i]);
+        Ok(self.m.emit(op::LOAD, &Type::Sampler, &[ptr]))
+    }
+
     /// The texel offset of `n` components from the 16-bit value at half
     /// `k` of `o`: a constant composite when the translation knows the
     /// value, else computed (`None` as the constant).
     fn offset(&mut self, o: &Operand, k: u16, n: u16) -> Result<(Option<Id>, Id), String> {
         let half = o.value as u16 + k;
         let field = |v: u32, c: u16| ((((v >> (4 * c)) & 0xf) as i32) << 28) >> 28;
+        // What the translation knows, or else what the trace of straight
+        // code knows (GZ23: Mesa's Vulkan programs sample again under the
+        // border's selection with the offset loaded before it).
+        let one = Operand {
+            value: i64::from(half),
+            size: 16,
+            count: 1,
+            ..*o
+        };
+        let known = match self.known.get(&half) {
+            Some(&v) => Some(v),
+            None => self
+                .found
+                .constant(&one, self.in_preamble, self.current)
+                .map(|v| v as u16),
+        };
         if o.kind == Kind::Reg
-            && let Some(&v) = self.known.get(&half)
+            && let Some(v) = known
         {
             let parts: Vec<Id> = (0..n)
                 .map(|c| self.m.constant_i32(field(u32::from(v), c)))
@@ -288,16 +346,36 @@ impl Tx<'_> {
             ins.srcs[4],
             ins.srcs[5],
         );
-        if heap.kind != Kind::None {
-            return Err("a texture from the heap".into());
+        // The texture: a state slot, or the memory form, whose descriptor
+        // `bindless::find` traced to a slot of its own (GZ23).
+        let slot = match (heap.kind, texture.kind) {
+            (Kind::None, Kind::Ts) => texture.value as u32,
+            (Kind::Uniform, Kind::Reg) => *self
+                .memory
+                .get(&(self.in_preamble, ins.offset))
+                .ok_or("a texture in memory with no traced descriptor")?,
+            (Kind::None, _) => return Err("a texture in a register".into()),
+            _ => return Err("a texture from the heap at an offset not in a register".into()),
+        };
+        if !fetch && !matches!(sampler.kind, Kind::Ss | Kind::Reg) {
+            return Err("a sampler that is not a state slot or a register".into());
         }
-        if texture.kind != Kind::Ts {
-            return Err("only a texture state slot".into());
+        // `rw` and `coherent` mark the load of an image (GZ16): a fetch in
+        // a kernel. One of an image the kernel writes reads its storage
+        // binding (GD14).
+        let image_load = ins.modifier("rw") == Some(1);
+        if image_load && !(fetch && self.stage == Stage::Kernel) {
+            return Err("rw outside a fetch of a kernel".into());
         }
-        if !fetch && sampler.kind != Kind::Ss {
-            return Err("only a sampler state slot".into());
+        if ins.modifier("coherent") == Some(1) && !image_load {
+            return Err("coherent".into());
         }
-        for flag in ["query_lod", "sparse", "kill", "rw", "coherent"] {
+        if image_load
+            && let Some(&(_, image)) = self.bindings.image_loads.iter().find(|(ts, _)| *ts == slot)
+        {
+            return self.image_read(ins, image);
+        }
+        for flag in ["query_lod", "sparse", "kill"] {
             if ins.modifier(flag) != Some(0) {
                 return Err(flag.to_string());
             }
@@ -331,7 +409,6 @@ impl Tx<'_> {
             None => None,
         };
         let implicit = auto && grads.is_none();
-        let slot = texture.value as u32;
         let class = self
             .bindings
             .textures
@@ -436,8 +513,12 @@ impl Tx<'_> {
             words.extend(ops.words());
             self.m.emit(op::IMAGE_FETCH, &vec4(class), &words)
         } else {
-            let sampler_var = self.sampler(sampler.value as u32);
-            let smp = self.m.emit(op::LOAD, &Type::Sampler, &[sampler_var]);
+            let smp = if sampler.kind == Kind::Reg {
+                self.heap_sampler(&sampler)?
+            } else {
+                let sampler_var = self.sampler(sampler.value as u32);
+                self.m.emit(op::LOAD, &Type::Sampler, &[sampler_var])
+            };
             let si_t = Type::SampledImage(Box::new(image_t));
             let si = self.m.emit(op::SAMPLED_IMAGE, &si_t, &[image, smp]);
             // Float coordinates, then the layer as a float.
@@ -573,6 +654,18 @@ impl Tx<'_> {
         if shadow && gather == 0 && mask != 1 {
             return Err("a comparison that writes more than one component".into());
         }
+        self.put_texel(&dest, mask, class, texel)
+    }
+
+    /// The components of `mask` of a texel of `class` into `dest`, in
+    /// order, at the width of `dest`.
+    pub(super) fn put_texel(
+        &mut self,
+        dest: &Operand,
+        mask: u32,
+        class: Class,
+        texel: Id,
+    ) -> Result<(), String> {
         if dest.kind != Kind::Reg {
             return Err("a destination not in registers".into());
         }
@@ -599,7 +692,7 @@ impl Tx<'_> {
                 (Class::Uint, _) => comp,
                 _ => self.m.emit(op::BITCAST, &u32_type(), &[comp]),
             };
-            self.write(&dest, element, bits).ok_or("dest")?;
+            self.write(dest, element, bits).ok_or("dest")?;
             element += 1;
         }
         Ok(())

@@ -254,3 +254,109 @@ fn the_cache_keeps_its_bytes_and_only_what_it_could_arm() {
     assert!(cache.is_empty());
     assert_eq!(cache.bytes(), 0);
 }
+
+/// GD14 (GZ16): after a kernel's `store`, which the watch does not see,
+/// every image of the kernel's address space is checked by the hash of its
+/// pages at the next check: one whose bytes changed goes, one whose bytes
+/// did not stays, one converted without a hash goes, and an image of
+/// another address space is not checked at all. A check with no suspect
+/// reads nothing.
+#[test]
+fn a_kernel_store_drops_the_images_whose_hash_changed_at_the_next_check() {
+    use super::texcache::hash;
+    let watch = FakeWatch::default();
+    let mut cache = TextureCache::new(1 << 20);
+    let mut guest = std::collections::HashMap::new();
+    for (n, at) in [(1u8, 0x10_0000u64), (2, 0x20_0000), (3, 0x30_0000)] {
+        guest.insert(at, vec![n; 64]);
+    }
+    let hash_of = |guest: &std::collections::HashMap<u64, Vec<u8>>, ranges: &[(u64, u64)]| {
+        Some(hash(&guest[&ranges[0].0]))
+    };
+    for (n, at) in [(1u8, 0x10_0000u64), (2, 0x20_0000)] {
+        let h = hash_of(&guest, &[(at, 64)]);
+        cache
+            .get_or_convert_hashed(&watch, key(n), &[(at, 64)], || Ok((vec![n; 16], h)))
+            .unwrap();
+    }
+    // Converted without a hash.
+    cache
+        .get_or_convert(&watch, key(3), &[(0x30_0000, 64)], || Ok(vec![3; 16]))
+        .unwrap();
+    // Another address space.
+    let other = Key {
+        context: 8,
+        descriptor: [9; 24],
+    };
+    cache
+        .get_or_convert(&watch, other, &[(0x40_0000, 64)], || Ok(vec![9; 16]))
+        .unwrap();
+    let mut reads = 0;
+    assert_eq!(
+        cache.check(7, |_| {
+            reads += 1;
+            None
+        }),
+        0
+    );
+    assert_eq!(reads, 0, "nothing suspect, nothing read");
+
+    // The kernel changes the first texture's bytes behind the watch.
+    guest.get_mut(&0x10_0000).unwrap()[5] ^= 0xff;
+    assert_eq!(cache.suspect(7), 3);
+    let dropped = cache.check(7, |ranges| {
+        reads += 1;
+        hash_of(&guest, ranges)
+    });
+    assert_eq!(dropped, 2, "the changed one and the one without a hash");
+    assert_eq!(reads, 2, "the image without a hash is not read");
+    assert_eq!(cache.len(), 2, "the unchanged one and the other space's");
+    assert_eq!((cache.counts().checked, cache.counts().changed), (3, 2));
+    // The check is spent: a second one reads nothing.
+    assert_eq!(cache.check(7, |_| panic!("read again")), 0);
+    // The unchanged image is still a hit.
+    let mut runs = 0;
+    cache
+        .get_or_convert(
+            &watch,
+            key(2),
+            &[(0x20_0000, 64)],
+            converted(&mut runs, 0, 16),
+        )
+        .unwrap();
+    assert_eq!(cache.counts().hits, 1);
+}
+
+/// GZ16: the model's write-back of a kernel's storage image drops every
+/// image on the pages it wrote, and only those.
+#[test]
+fn an_image_write_back_drops_the_images_on_its_pages() {
+    let watch = FakeWatch::default();
+    let mut cache = TextureCache::new(1 << 20);
+    for (n, at) in [(1u8, 0x10_0000u64), (2, 0x10_0800), (3, 0x30_0000)] {
+        cache
+            .get_or_convert(&watch, key(n), &[(at, 0x100)], || Ok(vec![n; 16]))
+            .unwrap();
+    }
+    assert_eq!(cache.invalidate(&[(0x10_0400, 0x10)]), 2);
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.counts().overwritten, 2);
+}
+
+/// GU11: what GD14's hash costs, printed for the report (no limit of time
+/// is asserted): 64 MiB, the most a texture's pages take.
+#[test]
+fn the_cost_of_the_hash_of_gd14() {
+    let bytes: Vec<u8> = (0..64u32 << 20)
+        .map(|i| i.wrapping_mul(2_654_435_761) as u8)
+        .collect();
+    let started = std::time::Instant::now();
+    let h = super::texcache::hash(&bytes);
+    let took = started.elapsed();
+    println!(
+        "GU11: the hash of 64 MiB took {:.1} ms ({:.2} GB/s) = {h:#x}",
+        took.as_secs_f64() * 1e3,
+        bytes.len() as f64 / took.as_secs_f64() / 1e9
+    );
+    assert_ne!(super::texcache::hash(&bytes[1..]), h);
+}

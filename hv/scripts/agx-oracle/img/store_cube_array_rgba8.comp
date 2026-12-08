@@ -1,0 +1,9 @@
+#version 450
+// A store of a cube array image of rgba8.
+// global: 4 4 12
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 2) in;
+layout(rgba8, binding = 0) writeonly uniform imageCubeArray img;
+void main() {
+    uvec3 g = gl_GlobalInvocationID;
+    imageStore(img, ivec3(int(g.x), int(g.y), int(g.z)), vec4(float(g.x) / 16.0, float(g.y) / 8.0, float(g.z) / 4.0, 1.0));
+}

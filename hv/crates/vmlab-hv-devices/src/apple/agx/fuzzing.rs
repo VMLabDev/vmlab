@@ -590,6 +590,9 @@ pub fn shaders(data: &[u8]) -> bool {
                 uvs_point_size: Some(4),
                 uvs_varyings: false,
                 local_size: [8, 4, 1],
+                heap_samplers: 0,
+                images: Vec::new(),
+                image_loads: Vec::new(),
                 local_bytes: 256,
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
@@ -645,6 +648,8 @@ pub fn shaders(data: &[u8]) -> bool {
         eot_usc: (SHADER_PAGE - UVA + EOT_WORDS) as u32 | 4,
         bg_usc: (SHADER_PAGE - UVA + BG_WORDS) as u32 | 4,
         zs: Default::default(),
+        sampler_heap: 0,
+        sampler_count: 0,
     };
     let mut users = UserVm::new(scene.memory.clone(), TTBS);
     let eot = background::end_of_tile(&mut users, VM_SLOT, &fragment, &targets).is_ok();
