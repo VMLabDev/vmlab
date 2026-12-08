@@ -1758,7 +1758,13 @@ fn blend_scene(load: bool) -> Scene {
     // The depth buffer: 0.5 everywhere when loaded, else a pattern the
     // store must replace.
     let fill = if load { 0.5f32.to_bits() } else { 0xeeee_eeee };
-    write(DEPTH, &fill.to_le_bytes().repeat(4 * uat::PAGE as usize / 4));
+    // Page by page: the job's pages are in reverse order in RAM.
+    for page in 0..4 {
+        write(
+            DEPTH + page * uat::PAGE,
+            &fill.to_le_bytes().repeat(uat::PAGE as usize / 4),
+        );
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     let zls = pack(
         "ZLS Control",
