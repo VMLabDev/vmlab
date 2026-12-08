@@ -25,8 +25,9 @@
 //! the PBE descriptor from the texture table and a global `atomic` at the
 //! texel's address (GF25): its images are bytes of guest memory. Such a
 //! launch runs alone between two waits ([`Dispatch::by_address`]): the
-//! images the launches before it wrote are written back first, and the
-//! host copies of the job are made again after it, from guest memory.
+//! images the launches before it wrote are written back first, and every
+//! host copy of the job, GD4's copies of guest memory among them, is made
+//! again before it and after it, from guest memory.
 
 use vmlab_hv_agx::isa::{Kind, Op, Operand};
 use vmlab_hv_agx::program::Program;
@@ -342,8 +343,13 @@ pub fn run(job: &Job, users: &mut UserVm, device: &mut dyn Dispatcher) -> Result
         // the launches before it wrote, in guest memory, and the launches
         // after it see its atomics there.
         let by_address = dispatch.by_address;
-        if pending && by_address {
-            device.wait(users)?;
+        if by_address {
+            // The images written back, and GD4's copies taken again from
+            // the guest memory that holds them.
+            if pending {
+                device.wait(users)?;
+            }
+            device.forget_images();
         }
         device.dispatch(users, dispatch)?;
         pending = true;

@@ -1033,9 +1033,10 @@ pub(super) fn imga_program(name: &str) -> (Vec<u8>, u64, u64) {
 /// by address, so its launch runs alone between two waits. Between a store
 /// of the image through its PBE slot (Mesa's `store_2d_r32ui`) and the
 /// atomic, the job waits, which writes the stored image back to guest
-/// memory before the atomic reads it; after the atomic the job waits again
-/// and forgets every host copy, so the next store's copy is read from
-/// guest memory with the atomic in it. The atomic's dispatch binds no
+/// memory, and forgets every host copy, so that the atomic reads guest
+/// memory with the store in it (through GD4's copies too); after the
+/// atomic the job waits and forgets again, so the next store's copy is read
+/// from guest memory with the atomic in it. The atomic's dispatch binds no
 /// storage image, holds an `atomic` (GD14's check follows it) and has the
 /// table's address in its uniforms.
 #[test]
@@ -1163,7 +1164,7 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
     assert_eq!(
         kinds,
         [
-            "dispatch", "wait", "dispatch", "wait", "forget", "dispatch", "wait"
+            "dispatch", "wait", "forget", "dispatch", "wait", "forget", "dispatch", "wait"
         ],
         "{:?}",
         r.events
