@@ -410,7 +410,7 @@ fn zs_plan(fragment: &Fragment, plan: &Plan) -> Result<Option<ZsPlan>, String> {
 
 /// The bindings by UVS index of the coefficient binding table at `va`, of
 /// `count` entries after its header (GZ9b).
-fn cf_bindings(
+fn read_cf_bindings(
     users: &mut UserVm,
     slot: u32,
     va: u64,
@@ -727,7 +727,7 @@ fn shader(
             varyings: if count == 0 {
                 Vec::new()
             } else {
-                cf_bindings(users, slot, fragment.usc_base.wrapping_add(cf_bindings), count)?
+                read_cf_bindings(users, slot, fragment.usc_base.wrapping_add(cf_bindings), count)?
             },
             uvs_varyings: true,
             ..Bindings::default()
