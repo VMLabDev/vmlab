@@ -201,7 +201,7 @@ fn launch(read: &mut Read, at: u64) -> Result<(Launch, u64), String> {
     let w1 = word(read, at + 4, "CDM Launch Word 1")?;
     let pipeline = by_name("CDM Launch Word 1").unpack(&w1)?.get("Pipeline");
     let mut next = at + 8;
-    let mut local = |read: &mut Read, next: &mut u64| -> Result<[u32; 3], String> {
+    let local = |read: &mut Read, next: &mut u64| -> Result<[u32; 3], String> {
         let w = word(read, *next, "CDM Local size")?;
         *next += 12;
         Ok(xyz(&by_name("CDM Local size").unpack(&w)?))
@@ -287,7 +287,9 @@ fn check(global: [u32; 3], local: [u32; 3]) -> Result<Grid, String> {
     if local.contains(&0) {
         return Err(format!("a local size of {local:?}"));
     }
-    let threads = local.iter().map(|&l| u64::from(l)).product::<u64>();
+    let threads = local
+        .iter()
+        .fold(1u64, |n, &l| n.saturating_mul(u64::from(l)));
     if threads > u64::from(MAX_LOCAL) {
         return Err(format!(
             "a thread group of {threads} threads, more than {MAX_LOCAL}"

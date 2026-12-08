@@ -33,7 +33,8 @@ pub fn launches(job: &Job, users: &mut UserVm) -> Result<Vec<Launch>, String> {
     let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
         users.read(slot, va, buf).map_err(|f| f.to_string())
     };
-    cdm::walk(&mut read, job.stream).map_err(|e| format!("the CDM stream at {:#x}: {e}", job.stream))
+    cdm::walk(&mut read, job.stream)
+        .map_err(|e| format!("the CDM stream at {:#x}: {e}", job.stream))
 }
 
 /// The grid of `launch`, an indirect launch's words read now: the caller
@@ -48,7 +49,12 @@ pub fn grid(job: &Job, users: &mut UserVm, launch: &Launch) -> Result<Grid, Stri
 
 /// The kernel of `launch`: its USC word list at the job's USC base, and
 /// the code that list names.
-pub fn kernel(job: &Job, users: &mut UserVm, launch: &Launch, grid: Grid) -> Result<Kernel, String> {
+pub fn kernel(
+    job: &Job,
+    users: &mut UserVm,
+    launch: &Launch,
+    grid: Grid,
+) -> Result<Kernel, String> {
     let what = format!("the kernel of the launch at {:#x}", launch.at);
     let va = target::usc_words(job.usc_base, launch.pipeline as u32);
     let list = background::usc(users, job.vm_slot, va, &what)?;

@@ -442,6 +442,12 @@ fn the_grid_limits_are_held() {
     refused([1, 1, 1], [0, 1, 1], "a local size of [0, 1, 1]");
     refused([1, 1, 1], [32, 32, 2], "2048 threads, more than 1024");
     refused([65536, 1, 1], [1, 1, 1], "65536 thread groups on axis 0");
+    // Three axes whose product passes 64 bits (found by the fuzz body).
+    refused(
+        [1, 1, 1],
+        [u32::MAX, u32::MAX, u32::MAX],
+        "more than 1024",
+    );
     // At the limits it is taken: 1024 threads, 65535 groups.
     let mut m = Memory::new();
     let mut s = Stream::new();
