@@ -28,6 +28,11 @@
 # bindless through the texture table's uniform as the GL driver lowers
 # them, written as imga.jsonl
 # (hv/crates/vmlab-hv-devices/src/apple/agx/image_atomic_tests.rs).
+# GZ17b adds Mesa's own kernels (GF26): every variant of libagx_g13g[]
+# that the build precompiles for the M1, printed by agx-oracle/libagx.c and
+# joined to the argument structures of libagx_shaders.h by
+# agx-oracle/libagx.py, written as libagx.jsonl.gz
+# (hv/crates/vmlab-hv-agx/tests/libagx.rs).
 #
 #   hv/scripts/agx-oracle.sh <work-dir> [<corpus-out>]
 #
@@ -62,6 +67,8 @@ cp "$here/agx-oracle/vary.c" "$work/vary.c"
 cp "$here/agx-oracle/sample.c" "$work/sample.c"
 cp "$here/agx-oracle/tri.c" "$work/tri.c"
 cp "$here/agx-oracle/cs.c" "$work/cs.c"
+cp "$here/agx-oracle/libagx.c" "$work/libagx.c"
+cp "$here/agx-oracle/libagx.py" "$work/libagx.py"
 rm -rf "$work/cs" "$work/img" "$work/sg" "$work/imga"
 cp -r "$here/agx-oracle/cs" "$work/cs"
 cp -r "$here/agx-oracle/img" "$work/img"
@@ -202,9 +209,18 @@ for f in /w/imga/*.comp; do
 done
 LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
 	/w/cs-oracle "$@" >/w/imga.jsonl 2>/w/imga.log
+# The kernels of Mesa of GZ17b: the table libagx_g13g[] of the build.
+eval "cc $flags -I../mesa/src/asahi/libagx -c -o /w/libagx.o /w/libagx.c"
+cc -o /w/libagx /w/libagx.o -Wl,--start-group $libs -Wl,--end-group \
+	$(pkg-config --libs libdrm) -lstdc++ -lm -lpthread -lexpat -lz -ldl
+LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
+	/w/libagx >/w/libagx-raw.jsonl 2>/w/libagx.log
+python3 /w/libagx.py /w/build/src/asahi/lib/libagx_shaders.h \
+	/w/libagx-raw.jsonl /w/libagx.jsonl 2>>/w/libagx.log
 '
 cat "$work/corpus.log" "$work/alu.log" "$work/vary.log" "$work/sample.log" \
-	"$work/tri.log" "$work/cs.log" "$work/img.log" "$work/sg.log" "$work/imga.log"
+	"$work/tri.log" "$work/cs.log" "$work/img.log" "$work/sg.log" "$work/imga.log" \
+	"$work/libagx.log"
 if [ -z "$out" ] || [ "$out" = "/" ]; then
 	echo "refusing an empty corpus path" >&2
 	exit 2
@@ -231,3 +247,5 @@ cp "$work/sg.jsonl" "$corpus_dir/sg.jsonl"
 echo "corpus: $corpus_dir/sg.jsonl ($(wc -l <"$corpus_dir/sg.jsonl") kernels)"
 cp "$work/imga.jsonl" "$corpus_dir/imga.jsonl"
 echo "corpus: $corpus_dir/imga.jsonl ($(wc -l <"$corpus_dir/imga.jsonl") kernels)"
+gzip -9nc "$work/libagx.jsonl" >"$corpus_dir/libagx.jsonl.gz"
+echo "corpus: $corpus_dir/libagx.jsonl.gz ($(wc -l <"$work/libagx.jsonl") variants)"
