@@ -276,10 +276,12 @@ pub fn translate(
             WrittenImage::from_texture(&t).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         found.push((ts, image, false, t.swizzle));
     }
-    let unbound = found.iter().any(|(_, image, _, _)| match image.storage_format() {
-        Ok(f) => !binds(f),
-        Err(_) => true,
-    });
+    let unbound = found
+        .iter()
+        .any(|(_, image, _, _)| match image.storage_format() {
+            Ok(f) => !binds(f),
+            Err(_) => true,
+        });
     let by_address = flush || unbound;
     let mut images = Vec::new();
     let mut writes_by_address = false;

@@ -951,7 +951,10 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
     assert!(d.images.is_empty(), "{:?}", d.images);
     assert!(d.by_address && d.stores);
     assert_eq!(r.events.len(), 4, "{:?}", r.events);
-    assert_eq!((&r.events[0][..], &r.events[2..]), ("forget", &["wait".to_string(), "forget".to_string()][..]));
+    assert_eq!(
+        (&r.events[0][..], &r.events[2..]),
+        ("forget", &["wait".to_string(), "forget".to_string()][..])
+    );
 
     // So is an image of a format the device binds no storage image of.
     kernel(
@@ -972,7 +975,10 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         &[tex(0x0d, 0, 2, image_va), pbe(0x0d, 0, 2, image_va, false)],
     );
     let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
-    assert!(err.contains("one-bit alpha") && err.contains("slot 1"), "{err}");
+    assert!(
+        err.contains("one-bit alpha") && err.contains("slot 1"),
+        "{err}"
+    );
 }
 
 /// GD14's check follows a kernel that writes device memory by a global

@@ -168,8 +168,8 @@ fn run(name: &str, f: &Format, table: &mut Vec<String>) -> usize {
             bindings.address_images.push(a);
         }
         let format = format.expect("a format");
-        let t = translate(&program, Stage::Kernel, &bindings)
-            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let t =
+            translate(&program, Stage::Kernel, &bindings).unwrap_or_else(|e| panic!("{what}: {e}"));
         assert!(t.interface.images.is_empty(), "{what}: no storage image");
 
         let span = tree.size.div_ceil(4) as usize + 1;

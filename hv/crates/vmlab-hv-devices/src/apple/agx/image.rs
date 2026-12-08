@@ -267,10 +267,7 @@ impl WrittenImage {
     /// The host format of the storage image, or why there is none (GH10).
     pub fn storage_format(&self) -> Result<vk::Format, String> {
         if self.srgb {
-            return Err(
-                "an sRGB image, which no host storage image holds (GH10)"
-                    .into(),
-            );
+            return Err("an sRGB image, which no host storage image holds (GH10)".into());
         }
         let t = Texture {
             dimension: self.dimension,

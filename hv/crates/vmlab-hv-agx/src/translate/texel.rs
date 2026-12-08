@@ -447,7 +447,9 @@ impl TexelFormat {
                         ChannelKind::Uint => raw,
                         ChannelKind::Float if c.bits == 32 => raw,
                         ChannelKind::Float => f16_to_f32(raw as u16).to_bits(),
-                        ChannelKind::Sint => (((raw << (32 - c.bits)) as i32) >> (32 - c.bits)) as u32,
+                        ChannelKind::Sint => {
+                            (((raw << (32 - c.bits)) as i32) >> (32 - c.bits)) as u32
+                        }
                         ChannelKind::Snorm => {
                             let s = ((raw << (32 - c.bits)) as i32) >> (32 - c.bits);
                             let x = s as f32 / snorm_max(c.bits);
@@ -455,7 +457,11 @@ impl TexelFormat {
                         }
                         ChannelKind::Unorm => {
                             let x = raw as f32 / unorm_max(c.bits);
-                            let x = if self.srgb && m < 3 { model::linear(x) } else { x };
+                            let x = if self.srgb && m < 3 {
+                                model::linear(x)
+                            } else {
+                                x
+                            };
                             x.to_bits()
                         }
                     });
@@ -579,7 +585,9 @@ impl Tx<'_> {
         let b = self.f(0.055);
         let hi = self.fop(op::F_SUB, p, b);
         let top = self.f(SRGB_LINEAR_TOP);
-        let low = self.m.emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[c, top]);
+        let low = self
+            .m
+            .emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[c, top]);
         self.sel(&Type::Float, low, lo, hi)
     }
 
@@ -595,7 +603,9 @@ impl Tx<'_> {
         let l = self.fop(op::F_MUL, l, g);
         let hi = self.glsl1(num::GLSL_EXP2, l);
         let top = self.f(SRGB_ENCODED_TOP);
-        let low = self.m.emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[c, top]);
+        let low = self
+            .m
+            .emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[c, top]);
         self.sel(&Type::Float, low, lo, hi)
     }
 
@@ -605,8 +615,11 @@ impl Tx<'_> {
         let v2 = Type::Vector(Box::new(Type::Float), 2);
         let pair = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[f, zero]);
         let glsl = self.m.glsl();
-        self.m
-            .emit(op::EXT_INST, &u32_type(), &[glsl, num::GLSL_PACK_HALF_2X16, pair])
+        self.m.emit(
+            op::EXT_INST,
+            &u32_type(),
+            &[glsl, num::GLSL_PACK_HALF_2X16, pair],
+        )
     }
 
     /// The float of the half float in the low 16 bits of `h`.
@@ -784,7 +797,11 @@ impl Tx<'_> {
                         }
                         ChannelKind::Unorm => {
                             let f = fl(self, m);
-                            let f = if format.srgb && m < 3 { self.srgb(f) } else { f };
+                            let f = if format.srgb && m < 3 {
+                                self.srgb(f)
+                            } else {
+                                f
+                            };
                             self.unorm(f, c.bits)
                         }
                     };
@@ -869,7 +886,11 @@ impl Tx<'_> {
                             let x = self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[raw]);
                             let max = self.f(unorm_max(c.bits));
                             let x = self.fop(op::F_DIV, x, max);
-                            let x = if format.srgb && m < 3 { self.linear(x) } else { x };
+                            let x = if format.srgb && m < 3 {
+                                self.linear(x)
+                            } else {
+                                x
+                            };
                             bits_of(self, x)
                         }
                     });

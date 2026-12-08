@@ -42,8 +42,8 @@ use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
 use vmlab_hv_agx::isa::{Instr, Kind, Op};
 use vmlab_hv_agx::program::{Program, decode_program};
 use vmlab_hv_agx::translate::{
-    Bindings, Class, TexelFormat, KERNEL_PUSH_BYTES, PAGE, SWIZZLE_ONE, SWIZZLE_ZERO, Stage, TABLE_SECOND,
-    TABLE_TOP, translate,
+    Bindings, Class, KERNEL_PUSH_BYTES, PAGE, SWIZZLE_ONE, SWIZZLE_ZERO, Stage, TABLE_SECOND,
+    TABLE_TOP, TexelFormat, translate,
 };
 
 use super::image::{WrittenImage, encode_pbe};
@@ -455,7 +455,12 @@ pub(super) fn push(global: [u32; 3]) -> Vec<u32> {
 /// its texel is packed.
 fn dst_image(glsl: &str) -> Option<(u32, Pack)> {
     let line = glsl.lines().find(|l| l.contains(" dst;"))?;
-    let binding = line.split("binding = ").nth(1)?.chars().next()?.to_digit(10)?;
+    let binding = line
+        .split("binding = ")
+        .nth(1)?
+        .chars()
+        .next()?
+        .to_digit(10)?;
     let pack = if line.contains("rgba8,") {
         Pack::Rgba8
     } else {
@@ -530,8 +535,9 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
             let e = translate(&program, Stage::Kernel, &plain)
                 .expect_err("a state slot with no image by address");
             assert!(
-                e.to_string()
-                    .contains("in a kernel with an image atomic, of a slot with no image by address"),
+                e.to_string().contains(
+                    "in a kernel with an image atomic, of a slot with no image by address"
+                ),
                 "{name}: {e}"
             );
             by_slot.push(name.to_string());
