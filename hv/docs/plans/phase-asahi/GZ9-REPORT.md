@@ -229,11 +229,11 @@ in CI (C2).
   takes the last vertex, the host the first; the shade models `Flat vertex
   1` and `Flat vertex 2` need `VK_EXT_provoking_vertex`, which this card
   does not use.
-- **F5. Mesa's depth buffers are compressed by default.** The ZLS words
-  carry `Compress` from the resource's layout (`agx_pack_zls_control`), and
-  the GL driver compresses where the modifier allows it. The renderer
-  refuses a compressed buffer, so a guest program that keeps its depth
-  buffer needs the compressed form before the guest seam can pass.
+- **F5. A depth buffer can be compressed.** The ZLS words carry
+  `Compress` from the resource's layout (`agx_pack_zls_control`). Whether
+  the GL driver's depth buffers are compressed was not checked; the
+  renderer refuses a compressed buffer by name, so the guest seam shows
+  it.
 - **F6. A depth bias is still refused.** `zs::read_depth_bias` reads the
   array entry, but the units of its constant against the host's
   `depthBiasConstantFactor` were not settled.
@@ -247,7 +247,7 @@ guest seam needs, and proposes the rest as two cards:
   blended, depth-tested triangles of smooth colours with Mesa's GL driver,
   read back against a reference within GX5, as `gz7-tri` does for GZ7c,
   with the Mesa forms the host tests do not show: the compressed depth
-  buffer (F5), the flat provoking vertex (F4), the depth bias (F6), and a
+  buffer if Mesa makes one (F5), the flat provoking vertex (F4), the depth bias (F6), and a
   depth buffer that is stored by a job with no draws (the renderer takes
   the depth and stencil attachment only for a job that draws).
 - **GZ9d: derivatives and per-sample shading.** `dfdx` and `dfdy` of the
