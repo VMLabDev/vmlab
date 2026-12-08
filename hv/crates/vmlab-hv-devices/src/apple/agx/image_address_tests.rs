@@ -217,7 +217,13 @@ fn run(name: &str, f: &Format, table: &mut Vec<String>) -> usize {
         )
         .unwrap_or_else(|e| panic!("{what}: the translation: {e}"));
 
-        let written: BTreeSet<u64> = theirs.texels.borrow().iter().map(|a| a & !3).collect();
+        // The words of each texel the GLSL wrote.
+        let written: BTreeSet<u64> = theirs
+            .texels
+            .borrow()
+            .iter()
+            .flat_map(|a| (0..u64::from(f.bytes.div_ceil(4))).map(move |i| (a & !3) + 4 * i))
+            .collect();
         assert_eq!(
             theirs.texels.borrow().len() as u32,
             global[0] * global[1],

@@ -950,7 +950,8 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
     let d = &r.dispatches[0];
     assert!(d.images.is_empty(), "{:?}", d.images);
     assert!(d.by_address && d.stores);
-    assert_eq!(r.events[1..], ["wait", "forget"]);
+    assert_eq!(r.events.len(), 4, "{:?}", r.events);
+    assert_eq!((&r.events[0][..], &r.events[2..]), ("forget", &["wait".to_string(), "forget".to_string()][..]));
 
     // So is an image of a format the device binds no storage image of.
     kernel(
