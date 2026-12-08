@@ -72,6 +72,7 @@
 pub mod background;
 pub mod cmdbuf;
 pub mod cmdbuf_table;
+pub mod draw;
 pub mod etc;
 #[cfg(test)]
 pub mod fuzzing;
