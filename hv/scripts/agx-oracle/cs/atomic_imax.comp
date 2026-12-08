@@ -26,5 +26,5 @@ void main() {
     Ints o = Ints(OUT);
     atomicMax(o.w[i & 7u], int(get(i)) >> 4);
     int old = atomicMax(o.w[8u + i], int(get(i)) >> 4);
-    put(512u + i, uint(old));
+    put(512u + i, uint(old) ^ 1u);
 }
