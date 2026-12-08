@@ -628,10 +628,7 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();
-    let pipeline = pack(
-        "CDM Launch Word 1",
-        &[("Pipeline", words - fuzzing::UVA)],
-    );
+    let pipeline = pack("CDM Launch Word 1", &[("Pipeline", words - fuzzing::UVA)]);
 
     // Nothing but the batch's barrier: nothing to run.
     let mut s = Stream::new();

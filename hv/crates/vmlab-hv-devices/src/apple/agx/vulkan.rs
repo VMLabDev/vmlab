@@ -1521,18 +1521,15 @@ impl Gpu {
                 target.load(span, packed);
             }
             let tables = match program {
-                Program::Test { word } => match self.table(
-                    users,
-                    slot,
-                    |va| va == word & !(uat::PAGE - 1),
-                    1,
-                ) {
-                    Ok(tables) => Some(tables),
-                    Err(why) => {
-                        self.free(&staging);
-                        return Err(why);
+                Program::Test { word } => {
+                    match self.table(users, slot, |va| va == word & !(uat::PAGE - 1), 1) {
+                        Ok(tables) => Some(tables),
+                        Err(why) => {
+                            self.free(&staging);
+                            return Err(why);
+                        }
                     }
-                },
+                }
                 Program::Preserve | Program::Guest => None,
             };
             let uniforms = match bg {

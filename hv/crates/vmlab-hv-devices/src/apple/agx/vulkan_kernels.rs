@@ -127,9 +127,7 @@ impl<'a> Dispatches<'a> {
         // SAFETY: the function's contract: handles of this live device.
         unsafe {
             if self.table.is_none() {
-                let table = self
-                    .gpu
-                    .table(users, self.slot, |_| true, MAX_COPY_PAGES)?;
+                let table = self.gpu.table(users, self.slot, |_| true, MAX_COPY_PAGES)?;
                 if let Some(copies) = &table.copies {
                     let len = table.copied.len() * uat::PAGE as usize;
                     self.before = std::slice::from_raw_parts(copies.map, len).to_vec();
