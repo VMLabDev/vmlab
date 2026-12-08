@@ -145,6 +145,7 @@ fn bindings(p: &Value) -> Bindings {
         local_size: [0; 3],
         images: Vec::new(),
         image_loads: Vec::new(),
+        local_bytes: 0,
     }
 }
 

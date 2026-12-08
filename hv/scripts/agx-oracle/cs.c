@@ -133,6 +133,18 @@ bind_images(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+/* The size and alignment of a variable of local memory, as Mesa's Vulkan
+ * driver lays it out (hk_shader.c): a boolean takes 4 bytes.
+ */
+static void
+shared_var_info(const struct glsl_type *type, unsigned *size, unsigned *align)
+{
+   unsigned comp_size =
+      glsl_type_is_boolean(type) ? 4 : glsl_get_bit_size(type) / 8;
+   *size = comp_size * glsl_get_vector_elements(type);
+   *align = comp_size;
+}
+
 /* The kernel through Mesa's passes in the order of its Vulkan driver's
  * (hk_shader.c), for what a kernel without descriptors needs: buffers by
  * address (buffer_reference), the system values of a compute shader, then
@@ -172,6 +184,11 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
    NIR_PASS(_, s, nir_lower_explicit_io, nir_var_mem_global,
             nir_address_format_64bit_global);
+   /* GZ15: local memory as byte offsets from 0, as hk_shader.c lowers it. */
+   NIR_PASS(_, s, nir_lower_vars_to_explicit_types, nir_var_mem_shared,
+            shared_var_info);
+   NIR_PASS(_, s, nir_lower_explicit_io, nir_var_mem_shared,
+            nir_address_format_32bit_offset);
    /* The texture and image lowering the GL driver runs ahead of Mesa's
     * preprocessing (agx_state.c, agx_shader_initialize); a kernel without
     * images is unchanged by it.
@@ -179,7 +196,10 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
    NIR_PASS(_, s, agx_nir_lower_texture);
    agx_preprocess_nir(s);
 
-   struct agx_shader_key key = {0};
+   /* GZ15: an atomic is packed for one GPU: the M1's G13G needs no cluster
+    * coherency bit (agx_pack.c).
+    */
+   struct agx_shader_key key = {.dev.needs_g13x_coherency = U_TRISTATE_NO};
    struct agx_shader_part bin;
    agx_compile_shader_nir(s, &key, &bin);
    const uint8_t *code = bin.binary;
@@ -197,10 +217,11 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
    fprintf(out,
            "\"push_count\":%u,\"nr_gprs\":%u,\"has_preamble\":%s,"
            "\"preamble_offset\":%u,\"main_offset\":%u,\"binary_size\":%u,"
-           "\"rodata_size\":%u,",
+           "\"rodata_size\":%u,\"local_bytes\":%u,",
            bin.info.push_count, bin.info.nr_gprs,
            bin.info.has_preamble ? "true" : "false", bin.info.preamble_offset,
-           bin.info.main_offset, size, bin.info.rodata.size_16);
+           bin.info.main_offset, size, bin.info.rodata.size_16,
+           bin.info.local_size);
    fprintf(out, "\"code\":\"");
    for (unsigned i = 0; i < size; ++i)
       fprintf(out, "%02x", code[i]);
