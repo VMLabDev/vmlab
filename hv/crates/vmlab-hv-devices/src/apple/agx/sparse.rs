@@ -73,7 +73,7 @@ impl Table {
         // pages.
         let span = if layers == 1 {
             tree.size
-        } else if tree.layer_stride % PAGE != 0 {
+        } else if !tree.layer_stride.is_multiple_of(PAGE) {
             return Err(format!(
                 "a sparse texture of {layers} layers {:#x} bytes apart, not whole pages",
                 tree.layer_stride
