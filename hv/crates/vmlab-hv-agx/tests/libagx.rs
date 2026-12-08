@@ -747,7 +747,7 @@ fn ref_prefix_sum_tess(p: &Value) -> usize {
 }
 
 const QUERY_RESULT_64_BIT: u64 = 0x1;
-const QUERY_RESULT_WITH_AVAILABILITY_BIT: u64 = 0x2;
+const QUERY_RESULT_WITH_AVAILABILITY_BIT: u64 = 0x4;
 const QUERY_RESULT_PARTIAL_BIT: u64 = 0x8;
 /// `LIBAGX_QUERY_UNAVAILABLE`.
 const UNAVAILABLE: u64 = u64::MAX;
