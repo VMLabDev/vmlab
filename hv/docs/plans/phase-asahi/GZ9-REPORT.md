@@ -3,7 +3,7 @@ slug: phase-asahi-gz9-fragment
 kind: verification
 created: 2026-12-08
 card: 1753
-updated: 2026-12-08 (card 1800, GZ9d: derivatives and per-sample shading)
+updated: 2026-12-08 (card 1799, GZ9c: the guest seam of blending and depth, after card 1800, GZ9d)
 ---
 
 # GZ9 of GS1: varyings, depth, stencil, blending and multisampling
@@ -254,6 +254,128 @@ guest seam needs, and proposes the rest as two cards:
   program, including the 9 instructions of the dEQP corpus in control flow
   (GR3), and the per-sample loops of the epilog, with their tests on the
   executor.
+
+## GZ9c: the guest seam of blending and depth (card 1799)
+
+Measured on helios on 2026-12-08 at the commits of the branch `card-1799`.
+The raw output is in `measure/gz9c/logs/`. Codes `F7` to `F10` are new and
+belong to this section; `F4` to `F6` are those of GZ9b. Mesa at
+`mesa-26.3.1` (commit `fec8830e`) and the Asahi fork at `asahi-7.3.4-2`
+were read for facts (D3), and nothing was copied. No Apple file is in the
+repo or in CI (C2).
+
+### What the card built
+
+- **The guest program** `hv/scripts/asahi-mesa/gz9-blend.c` (ours), built
+  by `asahi-mesa.sh`. An OpenGL ES 3.0 context, a linear RGBA8 buffer of
+  128 by 64 and a `GL_DEPTH_COMPONENT32F` renderbuffer, compression left
+  on. Five frames, each read back with `glReadPixels`:
+  1. the colour and the depth (0.5) cleared, nothing drawn, `glFinish`: a
+     render job with no draws that stores the depth buffer;
+  2. only the colour cleared, so frame 1's depth is loaded: a quad at 0.75
+     fails `Less`, one at 0.25 passes;
+  3. one draw of two overlapping triangles of smooth colours at 0.25, the
+     second blended over the first (`SRC_ALPHA`, `ONE_MINUS_SRC_ALPHA`),
+     and a second draw of a third triangle at 0.75 over and beside them,
+     under `LessOrEqual` with writes; every pixel whose centre is at least
+     a pixel from each edge (GX5) is checked against a reference computed
+     in the program (the barycentric colour at the centre, each blend
+     rounded to 8 bits, the depth test), within two steps;
+  4. two triangles of three vertex colours through a `flat` varying: each
+     is its last vertex's colour;
+  5. a quad at 0.5, then three quads at 0.5 + 64 r (r = 2^-24) under
+     `Less`, with `glPolygonOffset(0, u)` for u = -48, -16 and -96.
+- **The renderer** (`draw.rs`, `zs.rs`, `vulkan.rs`, `queue.rs`):
+  - F4: a CF binding of `Flat vertex 2` is a flat input of the host's last
+    vertex: the draw pipeline takes
+    `VkPipelineRasterizationProvokingVertexStateCreateInfoEXT` with
+    `LAST_VERTEX` (`VK_EXT_provoking_vertex`, enabled where the device has
+    `provokingVertexLast`, else such a draw is refused by name). `Flat
+    vertex 1`, and flat bindings of both the first and the last vertex in
+    one fragment shader, are refused by name.
+  - F6: a draw with `Depth bias enable` reads the entry of the job's depth
+    bias array that `Depth bias/Scissor` names and sets it as dynamic
+    state (`DEPTH_BIAS_ENABLE`, `DEPTH_BIAS`): the constant, slope and
+    clamp unchanged (F8). A 16-bit depth buffer's bias is refused by name
+    (F9); a clamp on a device without `depthBiasClamp` too.
+  - F5: a compressed depth or stencil buffer is loaded and stored. The
+    fragment job's parameters give the metadata addresses (`z_load_comp`,
+    `z_store_comp`, `s_load_comp`, `s_store_comp` at 0xa0 to 0xd8 of
+    `JobParameters1`, F7). The values are in the buffer's GPU tiling, as
+    GD6's form holds them (`GZ10-REPORT.md` F3); a load accepts a tile
+    whose metadata is the uncompressed mode or zero and refuses any other
+    mode by name (`zs::check_plain`); a store marks every tile of the
+    buffer uncompressed (`Miptree::mark_uncompressed`).
+  - A job with no draws stores the depth and stencil buffers it names:
+    what it loaded, else the background's clear values, moved on the CPU
+    without the device (`zs_without_draws`), with a log line the seam
+    asserts.
+- **Tests that need no device**, in the merge bar (`render_tests.rs`,
+  `zs.rs`): a draw-less job stores its cleared and its loaded depth; a
+  compressed depth buffer is stored with its 7 by 5 tiles marked and the
+  padding tiles kept, loads from fresh metadata, and refuses a tile in a
+  compressed mode; a compressed buffer with no metadata address and a bias
+  on a 16-bit depth buffer are refused by name; the metadata layout and
+  `check_plain` by hand.
+- **The seam test**
+  `blended_depth_tested_triangles_on_mesa_asahi_match_with_a_stored_depth_flat_varyings_and_a_bias`
+  (`vmlab-hv-tests` `s1_apple.rs`), the recipe `just asahi-gz9c`, and
+  `measure/gz9c/seam.sh`.
+
+### Proofs
+
+- **Seam.** On RADV `renderD129` under C2 (`flock win3d-gpu-AMD1.lock`,
+  `timeout 1800`, RADV's ICD alone), guest RAM imported as a udmabuf, the
+  assets built from their pins in `/home/vmlab/src/stc/b1799/assets`, at
+  `23ed8b61e`: `loaded depth: 0 of 800 points are wrong`, `blend: 0 of
+  6596`, `flat: 0 of 7328`, `depth bias: 0 of 1736`, `gz9-blend exit 0`, the
+  test passed (1 passed, 0 failed). vmlab-hv logged `a job with no draws
+  stores its depth buffer of 128 by 64` and `a compressed depth buffer of
+  128 by 64 is stored with its tiles marked uncompressed (GD6)`.
+- **Seam after the merges of GZ14c and GZ9d.** The same run at
+  `b1d24a0d6`, the merge of next that brought GZ14c's compute dispatch and
+  GZ9d: the same four counts of 0 wrong points, `gz9-blend exit 0`, the
+  test passed (1 passed, 0 failed), and the same two vmlab-hv lines
+  (`measure/gz9c/logs/gz9c-seam-merge.log`).
+- The seams of GZ6, GZ7c and GZ10d pass at `23ed8b61e` on the same
+  device (`measure/gz9c/logs/regress.log`, `gz10-seam.log`).
+- `cargo test -p vmlab-hv-devices --lib apple::agx::` on helios: 227
+  passed, 0 failed.
+
+### Findings
+
+- **F7. Mesa's GL driver compresses the depth renderbuffer.** A 128 by 64
+  `GL_DEPTH_COMPONENT32F` renderbuffer is compressed (`Z Load Compress`
+  and `Z Store Compress`, `agx_compression_allowed`), so F5 is the common
+  case, not an edge. Its metadata is at its own addresses in the job,
+  after the four strides.
+- **F8. The hardware's bias is the host's for a float depth buffer, and
+  GL's units are doubled.** Mesa's GL driver writes `offset_units * 2`
+  (`agx_upload_depth_bias`), and Mesa's Vulkan driver writes the Vulkan
+  constant factor unchanged for a float depth format
+  (`hk_depth_bias_factor` is 1.0), so the entry is the host's constant
+  factor. The seam pins both: u = -48 brings the quad 96 r forward and
+  passes, u = -16 brings it 32 r and fails; a host that halved or doubled
+  the entry would fail one of the two.
+- **F9. A 16-bit depth buffer's bias is an integer.** Mesa sets
+  `DRM_ASAHI_RENDER_DBIAS_IS_INT` for a Z16 buffer, and its Vulkan driver
+  divides the constant by 2^15 or 2^16 for D16. The host's unit for D16 is
+  the driver's, so the renderer refuses the case by name rather than
+  guess; `VK_EXT_depth_bias_control` could make it exact.
+- **F10. A clear alone is a render job with no draws.** `glClear` and
+  `glFinish` submit a fragment job that stores the depth buffer and draws
+  nothing; GZ9b's renderer took the depth attachment only for a job that
+  draws, which would have left the buffer as it was.
+
+### What this card did not show
+
+- A slope-scaled bias, a clamped one and a stencil buffer from the guest
+  are built but drawn by no guest program (the bias seam's quads have no
+  slope).
+- A tile the GPU compressed is refused, not decoded: only the model writes
+  these buffers (GF16), and it writes them uncompressed.
+- GZ9d (derivatives and per-sample shading) is its own card, the next
+  section.
 
 ## GZ9d: derivatives and per-sample shading (card 1800)
 
