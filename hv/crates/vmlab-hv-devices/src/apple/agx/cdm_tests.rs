@@ -820,6 +820,8 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         usc_base: fuzzing::UVA,
         attachments: Vec::new(),
         fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();
@@ -975,6 +977,8 @@ fn a_kernel_whose_only_write_is_an_atomic_is_checked_as_one_that_stores() {
         usc_base: fuzzing::UVA,
         attachments: Vec::new(),
         fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();
