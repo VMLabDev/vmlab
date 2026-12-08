@@ -176,6 +176,9 @@ pub struct Sample {
     pub sample: Option<u32>,
     /// The component a gather takes.
     pub component: Option<u32>,
+    /// The request is made by the run of a neighbouring pixel up to a
+    /// derivative (GZ9d): one the program itself does not make there.
+    pub neighbour: bool,
 }
 
 impl Sample {
@@ -199,6 +202,7 @@ impl Sample {
             offset: None,
             sample: None,
             component: None,
+            neighbour: false,
         }
     }
 }
@@ -1471,6 +1475,7 @@ fn run_inner(
                     _ => SampleKind::Explicit,
                 };
                 let mut q = Sample::new(kind, image, dim, arrayed);
+                q.neighbour = probe.is_some();
                 q.sampler = Some(sampler);
                 q.coord = floats(&get(&values, w[3])?)?;
                 let mut rest = 4;
@@ -1498,6 +1503,7 @@ fn run_inner(
                 let coord = get(&values, w[3])?;
                 let c = coord.parts()?;
                 let mut q = Sample::new(SampleKind::Fetch, binding, 0, false);
+                q.neighbour = probe.is_some();
                 if let Some((dim, arrayed)) = image_kinds.get(&binding) {
                     (q.dim, q.arrayed) = (*dim, *arrayed);
                 }

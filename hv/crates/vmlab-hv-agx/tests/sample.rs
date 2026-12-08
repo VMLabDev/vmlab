@@ -563,8 +563,12 @@ fn the_sampling_programs_decode_translate_and_ask_for_what_they_mean() {
             let words = u.words();
             for &(x, y) in &PIXELS {
                 let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+                // What the neighbour's run up to a derivative asks is not
+                // the program's request at this pixel.
                 let sample = |q: &Sample| {
-                    asked.borrow_mut().push(q.clone());
+                    if !q.neighbour {
+                        asked.borrow_mut().push(q.clone());
+                    }
                     answer(q)
                 };
                 // The plain 2D fetch the executor hands to `fetch`.
