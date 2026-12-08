@@ -25,6 +25,8 @@ use vmlab_hv_agx::translate::{Bindings, Stage, translate};
 /// The distinct parts of the run at the pins of `agx-deqp.sh`: Mesa
 /// mesa-26.3.1 and VK-GL-CTS opengl-es-cts-3.2.14.1.
 const PARTS: usize = 107;
+/// The main parts of them that translate as kernels today.
+const TRANSLATED: usize = 64;
 
 /// Mesa's mnemonics of the instructions of later cards that the run
 /// reaches: the subgroup instructions of GZ17 (GD13), which Mesa writes for
@@ -37,9 +39,14 @@ const LATER: &[(&str, &str)] = &[
     ("imgw", "GZ16"),
 ];
 
-/// The words of a translation's refusal that name a later card: an image
-/// or a texture in a kernel (GZ16).
-const LATER_WHY: &[(&str, &str)] = &[("smpi", "GZ16"), ("smpf", "GZ16")];
+/// The translation's refusals of a later card: a sample in a kernel
+/// (GZ16), and a register of the subgroup (GZ17), by the refused
+/// instruction and a word of the reason.
+const LATER_WHY: &[(&str, &str, &str)] = &[
+    ("smpi", "", "GZ16"),
+    ("smpf", "", "GZ16"),
+    ("mfsr", "GZ17", "GZ17"),
+];
 
 /// The mnemonics of a call or the stack (GU10).
 const CALLS: &[&str] = &[
@@ -138,8 +145,11 @@ fn the_conformance_kernels_decode_as_mesa_prints_them_and_translate_up_to_later_
         };
         match translate(&program, Stage::Kernel, &bindings) {
             Ok(_) => translated += 1,
-            Err(e) => match LATER_WHY.iter().find(|(w, _)| e.op == *w) {
-                Some((_, card)) => {
+            Err(e) => match LATER_WHY
+                .iter()
+                .find(|(op, why, _)| e.op == *op && e.why.contains(why))
+            {
+                Some((_, _, card)) => {
                     later.entry(card).or_default().insert(case.to_string());
                 }
                 None => failures.push(format!("{case}: translation: {e}")),
@@ -167,4 +177,5 @@ fn the_conformance_kernels_decode_as_mesa_prints_them_and_translate_up_to_later_
     );
     assert_eq!(calls, 0, "GU10: a call or the stack in a kernel");
     assert_eq!(corpus.len(), PARTS);
+    assert_eq!(translated, TRANSLATED);
 }
