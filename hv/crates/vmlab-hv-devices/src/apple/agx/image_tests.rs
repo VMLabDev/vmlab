@@ -77,6 +77,7 @@ fn pair(
         last_level: level,
         address: ADDRESS,
         acceleration: None,
+        sparse: false,
         shape,
     };
     (encode_pbe(&image), encode_texture(&texture))
