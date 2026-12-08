@@ -5611,7 +5611,7 @@ fn a_vulkan_triangle_on_mesa_honeykrisp_is_drawn_and_deqp_vk_creates_a_shader() 
 /// the image and its runner runs `deqp-gles2` on the case files named by
 /// `VMLAB_HV_TEST_APPLE_GZ8B_FILES` (numbers separated by spaces, else
 /// every file): the cases of `dEQP-GLES2.functional.shaders` of the
-/// must-pass list, with `AGX_MESA_DEBUG` set to
+/// must-pass list, with `ASAHI_MESA_DEBUG` set to
 /// `VMLAB_HV_TEST_APPLE_GZ8B_MESA_DEBUG` (`nocompress` keeps Mesa from
 /// compressing the render targets). Every case of each file gets a
 /// result, a crash of `deqp-gles2` included. The results are the
@@ -5705,7 +5705,7 @@ fn the_deqp_gles2_shader_cases_run_on_mesa_asahi_in_the_guest() {
         &mut machine,
         &mut serial,
         &mut n,
-        &format!("AGX_MESA_DEBUG={debug} sh /mnt/run-gles2.sh {files}"),
+        &format!("ASAHI_MESA_DEBUG={debug} sh /mnt/run-gles2.sh {files}"),
     );
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
     let results: Vec<&str> = run

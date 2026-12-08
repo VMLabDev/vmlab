@@ -536,7 +536,7 @@ asahi-gz22 dir='target/asahi-gz22' cache='../.ci-cache/asahi-gs3':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" VMLAB_HV_TEST_APPLE_GZ22_DEQP="$gs3/deqp/deqp-vk.img" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 a_vulkan_triangle_on_mesa_honeykrisp
 
-# Run the dEQP GLES 2 baseline of asahi GZ8b: Mesa for aarch64 with its asahi driver (scripts/asahi-mesa.sh), deqp-gles2's image with the shader cases of the must-pass list (scripts/asahi-deqp-gles2.sh) and the fork kernel of the stage gz22, built in dir; the guest runs the case files numbered in files (all when empty) on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129) and appends each case that did not pass and the counts of each file to out (an absolute path), with the guest's AGX_MESA_DEBUG set to debug (nocompress keeps Mesa from compressing the render targets)
+# Run the dEQP GLES 2 baseline of asahi GZ8b: Mesa for aarch64 with its asahi driver (scripts/asahi-mesa.sh), deqp-gles2's image with the shader cases of the must-pass list (scripts/asahi-deqp-gles2.sh) and the fork kernel of the stage gz22, built in dir; the guest runs the case files numbered in files (all when empty) on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129) and appends each case that did not pass and the counts of each file to out (an absolute path), with the guest's ASAHI_MESA_DEBUG set to debug (nocompress keeps Mesa from compressing the render targets)
 [group('test')]
 asahi-gz8b dir='target/asahi-gz8b' files='' out='' debug='':
 	#!/usr/bin/env bash

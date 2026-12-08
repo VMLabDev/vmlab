@@ -6,7 +6,7 @@
 # <first> to <last>, <per> files a run. Run as vmlab from the checkout of
 # the branch. The results are appended to b1761/results/gz8b.txt (and
 # gz8b.txt.hv.log), the output of each run to b1761/results/run-<n>.log.
-# GZ8B_MESA_DEBUG is the guest's AGX_MESA_DEBUG (nocompress) and GZ8B_OUT
+# GZ8B_MESA_DEBUG is the guest's ASAHI_MESA_DEBUG (nocompress) and GZ8B_OUT
 # another directory of results.
 # check-shell-paths: no-errexit a run that fails is counted and the next run goes on
 set -u
