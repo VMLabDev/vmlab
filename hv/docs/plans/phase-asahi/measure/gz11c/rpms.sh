@@ -40,7 +40,7 @@ dnf -q -y --installroot=/r --forcearch=aarch64 --releasever=44 \
 	download --resolve --destdir=/out '"$pkgs"'
 ls /out > /out/list
 '
-if grep -q '^mesa-' "$b/rpms/list"; then
+if grep -E -q '^mesa-(dri-drivers|filesystem|libEGL|libGL|libgbm|vulkan-drivers)-' "$b/rpms/list"; then
 	echo "rpms: the list replaces the image's Mesa" >&2
 	exit 1
 fi
