@@ -12,6 +12,7 @@
 # status, and deqp-gles2 is started again on the cases after it. When a
 # start reaches no case, the cases left are `NotRun` and the file ends.
 # BusyBox sh and awk: the initramfs of the stage gz22 has nothing else.
+# check-shell-paths: no-errexit deqp-gles2 fails by design: its status is a result
 img=${GZ8B_IMAGE:-/mnt}
 # The kernel's messages stay off the console: the GPU driver prints a dozen
 # lines for each channel error, and the serial port carries the results.

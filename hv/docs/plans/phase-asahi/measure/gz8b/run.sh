@@ -8,6 +8,7 @@
 # gz8b.txt.hv.log), the output of each run to b1761/results/run-<n>.log.
 # GZ8B_MESA_DEBUG is the guest's AGX_MESA_DEBUG (nocompress) and GZ8B_OUT
 # another directory of results.
+# check-shell-paths: no-errexit a run that fails is counted and the next run goes on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
 b=/home/vmlab/src/stc/b1761
