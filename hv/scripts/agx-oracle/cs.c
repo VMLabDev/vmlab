@@ -103,6 +103,36 @@ zero_bases(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+/* GZ16: the images of a kernel bound as the GL driver binds them
+ * (gallium/drivers/asahi, agx_nir_lower_bindings and agx_upload_textures,
+ * read for facts): image `binding` is a pair of descriptors after the
+ * kernel's textures, of which there are none here, the texture descriptor
+ * at state slot 2 * binding for loads and the PBE descriptor after it for
+ * stores. The image's deref becomes that slot as an immediate, as the
+ * driver writes it when the index is constant.
+ */
+static bool
+bind_images(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   bool store;
+   switch (intr->intrinsic) {
+   case nir_intrinsic_image_deref_load:
+      store = false;
+      break;
+   case nir_intrinsic_image_deref_store:
+      store = true;
+      break;
+   default:
+      return false;
+   }
+   nir_deref_instr *deref = nir_src_as_deref(intr->src[0]);
+   nir_variable *var = nir_deref_instr_get_variable(deref);
+   unsigned slot = var->data.binding * 2 + (store ? 1 : 0);
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_rewrite_image_intrinsic(intr, nir_imm_intN_t(b, slot, 16), false);
+   return true;
+}
+
 /* The kernel through Mesa's passes in the order of its Vulkan driver's
  * (hk_shader.c), for what a kernel without descriptors needs: buffers by
  * address (buffer_reference), the system values of a compute shader, then
@@ -132,6 +162,9 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
       NIR_PASS(progress, s, nir_opt_dce);
       NIR_PASS(progress, s, nir_opt_constant_folding);
    } while (progress);
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, bind_images,
+            nir_metadata_control_flow, NULL);
+   NIR_PASS(_, s, nir_opt_dce);
    NIR_PASS(_, s, nir_lower_system_values);
    NIR_PASS(_, s, nir_lower_compute_system_values, NULL);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, zero_bases,
