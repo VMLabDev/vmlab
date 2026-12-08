@@ -1692,7 +1692,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         (Op::ImageBarrier2, "image_barrier_2", "10101110"),
         (Op::ImageBarrier3, "image_barrier_3", "10101001"),
         (Op::ImageBarrier4, "image_barrier_4", "10101101"),
-        (Op::FlushMemoryToTexture, "flush_memory_to_texture", "01000000"),
+        (
+            Op::FlushMemoryToTexture,
+            "flush_memory_to_texture",
+            "01000000",
+        ),
     ] {
         t.push(
             Spec::new(op, name, (2, 2))

@@ -547,7 +547,8 @@ impl VulkanRenderer {
             let mut h = Vec::new();
             for &(at, len) in ranges {
                 let mut page = vec![0u8; len as usize];
-                vm_memory::Bytes::read_slice(&memory, &mut page, vm_memory::GuestAddress(at)).ok()?;
+                vm_memory::Bytes::read_slice(&memory, &mut page, vm_memory::GuestAddress(at))
+                    .ok()?;
                 h.extend_from_slice(&texcache::hash(&page).to_le_bytes());
             }
             Some(texcache::hash(&h))

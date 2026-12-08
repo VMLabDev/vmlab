@@ -2314,7 +2314,11 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
             layers: 1,
             mipmapped: false,
             mipmapped_z: false,
-            linear_stride: if tiling == Tiling::Linear { 16 * 16 + 64 } else { 0 },
+            linear_stride: if tiling == Tiling::Linear {
+                16 * 16 + 64
+            } else {
+                0
+            },
             linear_layer_stride: 0,
             page_aligned_layers: false,
             compressed: false,
@@ -2413,7 +2417,10 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
             }
         }
         let changed = after.iter().zip(&before).filter(|(a, b)| a != b).count();
-        assert!(changed > 0 && changed <= 16 * 8 * 16, "{tiling:?}: {changed} bytes");
+        assert!(
+            changed > 0 && changed <= 16 * 8 * 16,
+            "{tiling:?}: {changed} bytes"
+        );
         assert_eq!(
             &after[tree.size as usize..],
             &before[tree.size as usize..],

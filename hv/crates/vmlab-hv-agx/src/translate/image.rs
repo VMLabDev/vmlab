@@ -124,8 +124,13 @@ impl Tx<'_> {
         if self.stage != super::Stage::Kernel {
             return Err("imgw outside a kernel".into());
         }
-        let (value, heap, texture, coord, lod) =
-            (ins.srcs[0], ins.srcs[1], ins.srcs[2], ins.srcs[3], ins.srcs[4]);
+        let (value, heap, texture, coord, lod) = (
+            ins.srcs[0],
+            ins.srcs[1],
+            ins.srcs[2],
+            ins.srcs[3],
+            ins.srcs[4],
+        );
         if heap.kind != Kind::None {
             return Err("a PBE descriptor from the heap".into());
         }
@@ -148,9 +153,7 @@ impl Tx<'_> {
         let xy = self.image_coord(&coord, s)?;
         let mut comps = Vec::new();
         for i in 0..4 {
-            let bits = self
-                .read(&value, i, class == Class::Sint)
-                .ok_or("value")?;
+            let bits = self.read(&value, i, class == Class::Sint).ok_or("value")?;
             comps.push(match class {
                 Class::Uint => bits,
                 Class::Sint => self.m.emit(op::BITCAST, &class_type(class), &[bits]),
@@ -185,10 +188,8 @@ impl Tx<'_> {
         }
         // The level: 0, as an immediate or a register the translation
         // knows, which is how Mesa writes an image load's.
-        let lod_type = crate::isa::enum_name(
-            crate::isa::LOD_TYPE,
-            ins.modifier("lod_type").unwrap_or(0),
-        );
+        let lod_type =
+            crate::isa::enum_name(crate::isa::LOD_TYPE, ins.modifier("lod_type").unwrap_or(0));
         let zero = match (lod_type, lod.kind) {
             (Some("auto_lod"), Kind::Imm) => lod.value == 0,
             (Some("lod_min"), Kind::Reg) if lod.count == 1 => {

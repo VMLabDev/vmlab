@@ -292,7 +292,13 @@ fn a_kernel_store_drops_the_images_whose_hash_changed_at_the_next_check() {
         .get_or_convert(&watch, other, &[(0x40_0000, 64)], || Ok(vec![9; 16]))
         .unwrap();
     let mut reads = 0;
-    assert_eq!(cache.check(7, |_| { reads += 1; None }), 0);
+    assert_eq!(
+        cache.check(7, |_| {
+            reads += 1;
+            None
+        }),
+        0
+    );
     assert_eq!(reads, 0, "nothing suspect, nothing read");
 
     // The kernel changes the first texture's bytes behind the watch.
@@ -311,7 +317,12 @@ fn a_kernel_store_drops_the_images_whose_hash_changed_at_the_next_check() {
     // The unchanged image is still a hit.
     let mut runs = 0;
     cache
-        .get_or_convert(&watch, key(2), &[(0x20_0000, 64)], converted(&mut runs, 0, 16))
+        .get_or_convert(
+            &watch,
+            key(2),
+            &[(0x20_0000, 64)],
+            converted(&mut runs, 0, 16),
+        )
         .unwrap();
     assert_eq!(cache.counts().hits, 1);
 }
@@ -336,7 +347,9 @@ fn an_image_write_back_drops_the_images_on_its_pages() {
 /// is asserted): 64 MiB, the most a texture's pages take.
 #[test]
 fn the_cost_of_the_hash_of_gd14() {
-    let bytes: Vec<u8> = (0..64u32 << 20).map(|i| i.wrapping_mul(2_654_435_761) as u8).collect();
+    let bytes: Vec<u8> = (0..64u32 << 20)
+        .map(|i| i.wrapping_mul(2_654_435_761) as u8)
+        .collect();
     let started = std::time::Instant::now();
     let h = super::texcache::hash(&bytes);
     let took = started.elapsed();

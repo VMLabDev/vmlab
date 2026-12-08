@@ -711,7 +711,11 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
     write(words, &textured);
     let mut r = Recorder::default();
     compute::run(&job, &mut users, &mut r).unwrap();
-    assert!(r.dispatches.iter().all(|d| d.images.is_empty() && !d.stores));
+    assert!(
+        r.dispatches
+            .iter()
+            .all(|d| d.images.is_empty() && !d.stores)
+    );
     write(words, &list);
 
     // A stream the walk refuses names the stream.
@@ -726,7 +730,10 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
 /// The code of the kernel `name` of the image corpus (GZ16,
 /// `vmlab-hv-agx/tests/corpus/img.jsonl`): its bytes and its main offset.
 pub(super) fn img_program(name: &str) -> (Vec<u8>, u64) {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../vmlab-hv-agx/tests/corpus/img.jsonl");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/img.jsonl"
+    );
     for line in std::fs::read_to_string(path).unwrap().lines() {
         let p: serde_json::Value = serde_json::from_str(line).unwrap();
         if p["name"] == name {
@@ -852,7 +859,10 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
     // read_write: rgba32f image 0, both descriptors at one address.
     kernel(
         "read_write",
-        &[tex(0x38, 4, 16, image_va), pbe(0x38, 4, 16, image_va, false)],
+        &[
+            tex(0x38, 4, 16, image_va),
+            pbe(0x38, 4, 16, image_va, false),
+        ],
     );
     let mut r = Recorder::default();
     compute::run(&job, &mut users, &mut r).unwrap();

@@ -288,7 +288,12 @@ impl WrittenImage {
             .take_while(|c| **c != sampling::Chan::None)
             .count()
             .max(1);
-        let identity = self.swizzle.iter().take(n).enumerate().all(|(i, s)| *s as usize == i);
+        let identity = self
+            .swizzle
+            .iter()
+            .take(n)
+            .enumerate()
+            .all(|(i, s)| *s as usize == i);
         if identity {
             return Ok(host.format);
         }

@@ -26,11 +26,11 @@ use vmlab_hv_agx::program::Program;
 use vmlab_hv_agx::translate::{self, Bindings, Stage};
 
 use super::background;
-use super::image::{self, WrittenImage};
-use super::texture::{self, TEXTURE_SIZE};
 use super::cdm::{self, Grid, Launch, Size};
+use super::image::{self, WrittenImage};
 use super::queue::Job;
 use super::target::{self, UscList};
+use super::texture::{self, TEXTURE_SIZE};
 use super::uat::UserVm;
 
 /// One launch, ready to run: its grid and its kernel.
@@ -250,7 +250,9 @@ pub fn translate(job: &Job, users: &mut UserVm, kernel: &Kernel) -> Result<Dispa
         .map_err(|e| format!("{what}: {e}"))?;
     let i = &t.interface;
     if !i.textures.is_empty() {
-        return Err(format!("{what} samples a texture, which a kernel does not yet"));
+        return Err(format!(
+            "{what} samples a texture, which a kernel does not yet"
+        ));
     }
     let uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
     let stores = kernel

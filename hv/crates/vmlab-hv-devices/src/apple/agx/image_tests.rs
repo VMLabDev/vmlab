@@ -50,7 +50,13 @@ fn noise(n: usize, seed: u64) -> Vec<u8> {
 
 /// The image as Mesa's two descriptors name it: the PBE of `level` and the
 /// texture descriptor of the same view.
-fn pair(shape: Shape, dimension: Dimension, channels: u64, kind: u64, level: u32) -> (Vec<u8>, Vec<u8>) {
+fn pair(
+    shape: Shape,
+    dimension: Dimension,
+    channels: u64,
+    kind: u64,
+    level: u32,
+) -> (Vec<u8>, Vec<u8>) {
     let image = WrittenImage {
         dimension,
         channels,
@@ -77,11 +83,20 @@ fn pair(shape: Shape, dimension: Dimension, channels: u64, kind: u64, level: u32
 }
 
 /// The proof of one layout.
-fn write_back_against_gz10(what: &str, shape: Shape, dimension: Dimension, channels: u64, level: u32) {
+fn write_back_against_gz10(
+    what: &str,
+    shape: Shape,
+    dimension: Dimension,
+    channels: u64,
+    level: u32,
+) {
     let (pbe, tex) = pair(shape, dimension, channels, 0, level);
     let image = decode_pbe(&pbe).unwrap_or_else(|e| panic!("{what}: {e}"));
     let texture = decode_texture(&tex).unwrap_or_else(|e| panic!("{what}: {e}"));
-    assert_eq!(image.shape, texture.shape, "{what}: the two descriptors' layouts");
+    assert_eq!(
+        image.shape, texture.shape,
+        "{what}: the two descriptors' layouts"
+    );
     assert_eq!(image.level, texture.first_level, "{what}");
     assert_eq!(image.address, texture.address, "{what}");
     let tree = image.miptree().unwrap();
@@ -93,16 +108,32 @@ fn write_back_against_gz10(what: &str, shape: Shape, dimension: Dimension, chann
     let host_before = reference.to_host(&before);
     let (at, len) = image.view_range(&tree);
     assert!(len > 0, "{what}");
-    assert_eq!(image.view_from(&tree, &before), host_before[at..at + len], "{what}: the upload");
+    assert_eq!(
+        image.view_from(&tree, &before),
+        host_before[at..at + len],
+        "{what}: the upload"
+    );
 
     // A view whose every element differs from what was there.
     let view: Vec<u8> = host_before[at..at + len].iter().map(|b| !b).collect();
     let mut guest = before.clone();
     image.write_back(&tree, &mut guest, &view);
     let host_after = reference.to_host(&guest);
-    assert_eq!(&host_after[at..at + len], &view[..], "{what}: the view's level");
-    assert_eq!(&host_after[..at], &host_before[..at], "{what}: the levels before it");
-    assert_eq!(&host_after[at + len..], &host_before[at + len..], "{what}: the levels after it");
+    assert_eq!(
+        &host_after[at..at + len],
+        &view[..],
+        "{what}: the view's level"
+    );
+    assert_eq!(
+        &host_after[..at],
+        &host_before[..at],
+        "{what}: the levels before it"
+    );
+    assert_eq!(
+        &host_after[at + len..],
+        &host_before[at + len..],
+        "{what}: the levels after it"
+    );
 
     // Only the bytes of the view's elements changed: the write-back moved
     // nothing else of the span.
@@ -130,7 +161,13 @@ fn a_gpu_tiled_image_is_written_back_at_each_level() {
     let mut s = shape(Tiling::Gpu, 4, 300, 129, 1);
     s.mipmapped = true;
     for level in [0, 1, 4, 8] {
-        write_back_against_gz10(&format!("GPU-tiled 2D level {level}"), s, Dimension::D2, 0x28, level);
+        write_back_against_gz10(
+            &format!("GPU-tiled 2D level {level}"),
+            s,
+            Dimension::D2,
+            0x28,
+            level,
+        );
     }
 }
 
@@ -139,7 +176,13 @@ fn a_gpu_tiled_array_and_cube_are_written_back_with_every_layer() {
     let mut s = shape(Tiling::Gpu, 16, 64, 64, 6);
     s.mipmapped = true;
     s.page_aligned_layers = true;
-    write_back_against_gz10("GPU-tiled cube as a 2D array, level 2", s, Dimension::D2Array, 0x38, 2);
+    write_back_against_gz10(
+        "GPU-tiled cube as a 2D array, level 2",
+        s,
+        Dimension::D2Array,
+        0x38,
+        2,
+    );
     let s = shape(Tiling::Gpu, 1, 130, 70, 4);
     write_back_against_gz10("GPU-tiled 2D array of R8", s, Dimension::D2Array, 0x00, 0);
 }
@@ -156,7 +199,13 @@ fn a_twiddled_image_is_written_back_at_each_level() {
     let mut s = shape(Tiling::Twiddled, 4, 96, 40, 1);
     s.mipmapped = true;
     for level in [0, 2, 5] {
-        write_back_against_gz10(&format!("twiddled 2D level {level}"), s, Dimension::D2, 0x28, level);
+        write_back_against_gz10(
+            &format!("twiddled 2D level {level}"),
+            s,
+            Dimension::D2,
+            0x28,
+            level,
+        );
     }
     let s = shape(Tiling::Twiddled, 8, 33, 17, 2);
     write_back_against_gz10("twiddled 2D array", s, Dimension::D2Array, 0x31, 0);
@@ -206,12 +255,18 @@ fn the_extent_of_a_view_is_its_level() {
     s.mipmapped = true;
     let w = decode_pbe(&pair(s, Dimension::D2Array, 0x28, 0, 2).0).unwrap();
     let (extent, layers) = w.extent(&w.miptree().unwrap());
-    assert_eq!((extent.width, extent.height, extent.depth, layers), (75, 32, 1, 3));
+    assert_eq!(
+        (extent.width, extent.height, extent.depth, layers),
+        (75, 32, 1, 3)
+    );
     let mut s = shape(Tiling::Gpu, 4, 40, 24, 5);
     s.mipmapped_z = true;
     let w = decode_pbe(&pair(s, Dimension::D3, 0x28, 0, 0).0).unwrap();
     let (extent, layers) = w.extent(&w.miptree().unwrap());
-    assert_eq!((extent.width, extent.height, extent.depth, layers), (40, 24, 5, 1));
+    assert_eq!(
+        (extent.width, extent.height, extent.depth, layers),
+        (40, 24, 5, 1)
+    );
 }
 
 #[test]

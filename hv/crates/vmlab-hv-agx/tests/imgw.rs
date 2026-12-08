@@ -172,7 +172,9 @@ fn through(format: &str, class: Class, bits: u32) -> u32 {
         (Class::Float, 16) if format.ends_with('f') => f16_round(f),
         (Class::Float, w) if format.ends_with("snorm") => {
             let max = ((1u32 << (w - 1)) - 1) as f32;
-            ((f.clamp(-1.0, 1.0) * max).round() / max).max(-1.0).to_bits()
+            ((f.clamp(-1.0, 1.0) * max).round() / max)
+                .max(-1.0)
+                .to_bits()
         }
         (Class::Float, w) => {
             let max = ((1u32 << w) - 1) as f32;

@@ -228,7 +228,11 @@ impl TextureCache {
     /// hashed again with `hash` over its ranges, and dropped when the hash
     /// differs from the one of its conversion or none is known. The count
     /// dropped.
-    pub fn check(&mut self, context: u64, mut hash: impl FnMut(&[(u64, u64)]) -> Option<u64>) -> usize {
+    pub fn check(
+        &mut self,
+        context: u64,
+        mut hash: impl FnMut(&[(u64, u64)]) -> Option<u64>,
+    ) -> usize {
         let suspects: Vec<Key> = self
             .images
             .iter()

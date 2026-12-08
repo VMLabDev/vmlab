@@ -300,7 +300,8 @@ impl<'a> Dispatches<'a> {
     /// guest memory and its upload recorded into the command buffer.
     unsafe fn host_image(&mut self, users: &mut UserVm, u: &ImageUse) -> VkResult<vk::ImageView> {
         let key = (u.image.address, u.image.level);
-        let what = |e: String| format!("the image at {:#x} (slot {}): {e}", u.image.address, u.slot);
+        let what =
+            |e: String| format!("the image at {:#x} (slot {}): {e}", u.image.address, u.slot);
         if let Some(h) = self.images.get_mut(&key) {
             if h.info.shape != u.image.shape || h.info.channels != u.image.channels {
                 return Err(what(
@@ -639,9 +640,11 @@ impl<'a> Dispatches<'a> {
             let buffer = uniforms.buffer;
             self.held.push(uniforms);
             let d = &self.gpu.device;
-            let mut sizes = vec![vk::DescriptorPoolSize::default()
-                .ty(vk::DescriptorType::UNIFORM_BUFFER)
-                .descriptor_count(1)];
+            let mut sizes = vec![
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::UNIFORM_BUFFER)
+                    .descriptor_count(1),
+            ];
             if !views.is_empty() {
                 sizes.push(
                     vk::DescriptorPoolSize::default()
@@ -678,11 +681,13 @@ impl<'a> Dispatches<'a> {
                         .image_layout(vk::ImageLayout::GENERAL)]
                 })
                 .collect();
-            let mut writes = vec![vk::WriteDescriptorSet::default()
-                .dst_set(set)
-                .dst_binding(UNIFORM_BINDING)
-                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-                .buffer_info(&info)];
+            let mut writes = vec![
+                vk::WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(UNIFORM_BINDING)
+                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                    .buffer_info(&info),
+            ];
             for ((binding, _), image_info) in views.iter().zip(&image_infos) {
                 writes.push(
                     vk::WriteDescriptorSet::default()
@@ -798,11 +803,13 @@ impl Gpu {
                     .device
                     .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(spirv), None)
                     .map_err(vkerr("vkCreateShaderModule of a translated kernel"))?;
-                let mut bindings = vec![vk::DescriptorSetLayoutBinding::default()
-                    .binding(UNIFORM_BINDING)
-                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-                    .descriptor_count(1)
-                    .stage_flags(vk::ShaderStageFlags::COMPUTE)];
+                let mut bindings = vec![
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(UNIFORM_BINDING)
+                        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                        .descriptor_count(1)
+                        .stage_flags(vk::ShaderStageFlags::COMPUTE),
+                ];
                 // GZ16: the storage image of each image the kernel names.
                 for b in images {
                     bindings.push(
