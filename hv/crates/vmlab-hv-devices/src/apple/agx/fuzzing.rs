@@ -594,6 +594,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 images: Vec::new(),
                 image_loads: Vec::new(),
                 local_bytes: 256,
+                address_images: Vec::new(),
                 computed: Default::default(),
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
@@ -640,6 +641,7 @@ pub fn shaders(data: &[u8]) -> bool {
             width: 8,
             height: 8,
             address: SHADER_PAGE,
+            view: target::View::PLAIN,
         })
         .collect();
     let fragment = queue::Fragment {
