@@ -28,7 +28,7 @@ use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
 use vmlab_hv_agx::isa::Instr;
 use vmlab_hv_agx::program::{Program, decode_program};
 use vmlab_hv_agx::translate::{
-    Bindings, KERNEL_PUSH_BYTES, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate,
+    Bindings, Class, KERNEL_PUSH_BYTES, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate,
 };
 
 /// The variants and kernels of mesa-26.3.1 (fec8830e) for the G13G.
@@ -37,14 +37,11 @@ const KERNELS: usize = 29;
 /// The kernels whose variants the translation or the decoder refuses, and
 /// the words of the refusal. None is refused by GR10.
 const REFUSED: &[(&str, &str)] = &[
-    // The compressed image is read with `smpi` through a texture
-    // descriptor of the launch, which a kernel of the harness has none of.
-    ("decompress", "smpi: no binding for ts0"),
     // The helper of GX6: its doorbells and stack maps are not decoded.
     ("helper", "no instruction of the table matches"),
 ];
 /// The variants that translate.
-const TRANSLATED: usize = 58;
+const TRANSLATED: usize = 61;
 /// A word nothing wrote.
 const UNWRITTEN: u32 = 0xdead_beef;
 /// Where the translation's memory keeps the address table, the zero bytes
@@ -119,14 +116,25 @@ fn local_of(p: &Value) -> [u32; 3] {
     [l[0], l[1], l[2]]
 }
 
-fn translate_of(p: &Value) -> Result<vmlab_hv_agx::translate::Translation, String> {
-    let program = program_of(p);
-    let bindings = Bindings {
+/// The bindings of a variant's launch: its local size and memory, and for
+/// `decompress` the compressed image's texture descriptor in state slot 0
+/// and the uncompressed image's PBE descriptor in slot 1, which its
+/// preamble loads from the launch's `images` (GZ17c).
+fn bindings_of(p: &Value) -> Bindings {
+    let mut bindings = Bindings {
         local_size: local_of(p),
         local_bytes: num(p, "local_bytes") as u32,
         ..Bindings::default()
     };
-    translate(&program, Stage::Kernel, &bindings).map_err(|e| e.to_string())
+    if p["name"] == "decompress" {
+        bindings.textures = vec![(0, Class::Uint)];
+        bindings.images = vec![(1, Class::Uint)];
+    }
+    bindings
+}
+
+fn translate_of(p: &Value) -> Result<vmlab_hv_agx::translate::Translation, String> {
+    translate(&program_of(p), Stage::Kernel, &bindings_of(p)).map_err(|e| e.to_string())
 }
 
 /// Guest memory by GPU address, a word for each four bytes of a mapped page.
@@ -184,6 +192,12 @@ struct Paged {
     table: Vec<u64>,
     pages: HashMap<u64, u64>,
     words: HashMap<u64, u32>,
+    /// The texture a kernel reads, by its binding: a texel for each
+    /// coordinate, generated (GZ17c).
+    texture: Option<(u32, fn([u32; 3]) -> [u32; 4])>,
+    /// The image a kernel writes, by its binding, and the texels written.
+    image: Option<u32>,
+    written: BTreeMap<[u32; 3], [u32; 4]>,
 }
 
 impl Paged {
@@ -221,6 +235,9 @@ impl Paged {
             table,
             pages,
             words,
+            texture: None,
+            image: None,
+            written: BTreeMap::new(),
         }
     }
 
@@ -262,6 +279,17 @@ impl DeviceMemory for Paged {
             }
             None => false,
         }
+    }
+    fn texel(&self, binding: u32, coord: [u32; 3]) -> Option<[u32; 4]> {
+        let (b, texel) = self.texture?;
+        (b == binding).then(|| texel(coord))
+    }
+    fn write_texel(&mut self, binding: u32, coord: [u32; 3], texel: [u32; 4]) -> bool {
+        if self.image != Some(binding) {
+            return false;
+        }
+        self.written.insert(coord, texel);
+        true
     }
 }
 
@@ -1776,6 +1804,91 @@ fn ref_fast_clear(p: &Value) -> usize {
     changed
 }
 
+/// The texel of the compressed image of `ref_decompress` at a coordinate.
+fn compressed_texel(c: [u32; 3]) -> [u32; 4] {
+    let n = u64::from(c[0] | c[1] << 10 | c[2] << 20);
+    [0, 1, 2, 3].map(|k| input(4 * n + k))
+}
+
+/// `libagx_decompress`: one group of 32 threads a 16 by 16 tile of a
+/// compressed image. A tile whose metadata is not already the word of an
+/// uncompressed tile is read whole through the texture descriptor of the
+/// launch's first state slot, written whole through the PBE descriptor of
+/// its second, and then marked uncompressed. The texels come from the
+/// device's image: the compression of the body is the host's (GD6), so the
+/// reference checks which tiles move, every texel of them at its place, and
+/// the metadata.
+fn ref_decompress(p: &Value) -> usize {
+    let name = label(p);
+    let (w, h, layers, stride) = (3u32, 2u32, 2u32, 8u32);
+    let uncompressed = 0x0123_4567_89ab_cdefu64;
+    let mut gpu = Gpu::default();
+    put_filled(&mut gpu, buf(0), 48, 900);
+    gpu.map(buf(1), 8 * u64::from(stride * layers));
+    let mut want = gpu.clone();
+    let mut texels = BTreeMap::new();
+    for z in 0..layers {
+        for y in 0..h {
+            for x in 0..w {
+                let at = buf(1) + 8 * u64::from(metadata_index(x, y, z, w, h, stride));
+                // Every third tile is uncompressed already.
+                if (x + y + z).is_multiple_of(3) {
+                    gpu.w64(at, uncompressed);
+                    want.w64(at, uncompressed);
+                    continue;
+                }
+                gpu.w64(at, 0x0c0c_0c0c_0c0c_0c0c);
+                want.w64(at, uncompressed);
+                for j in 0..16 {
+                    for i in 0..16 {
+                        let c = [16 * x + i, 16 * y + j, z];
+                        texels.insert(c, compressed_texel(c));
+                    }
+                }
+            }
+        }
+    }
+    let t = translate_of(p).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let texture = t.interface.textures.iter().find(|i| i.slot == 0).expect("ts0");
+    let image = t.interface.images.iter().find(|i| i.slot == 1).expect("ts1");
+    let a = args(
+        p,
+        &[
+            ("images", buf(0)),
+            ("metadata", buf(1)),
+            ("tile_uncompressed", uncompressed),
+            ("metadata_layer_stride_tl", u64::from(stride)),
+            ("metadata_width_tl", u64::from(w)),
+            ("metadata_height_tl", u64::from(h)),
+        ],
+    );
+    let mut paged = Paged::new(&gpu);
+    paged.texture = Some((texture.binding, compressed_texel));
+    paged.image = Some(image.binding);
+    let global = [32 * w, h, layers];
+    exec::dispatch(
+        &t.spirv,
+        &Grid {
+            groups: [w, h, layers],
+            local: local_of(p),
+            limit: None,
+        },
+        &uniforms(p, &a),
+        &push(global),
+        &mut paged,
+    )
+    .unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(
+        paged.written.len(),
+        texels.len(),
+        "{name}: the texels written"
+    );
+    for (c, texel) in &texels {
+        assert_eq!(paged.written.get(c), Some(texel), "{name}: the texel at {c:?}");
+    }
+    compare(&name, &gpu, &paged.gpu(&gpu), &want) + texels.len()
+}
+
 type Reference = fn(&Value) -> usize;
 
 /// The kernels of GF26 with a reference of ours; each runs every variant.
@@ -1804,6 +1917,7 @@ const REFERENCES: &[(&str, Reference)] = &[
     ("draw_robust_index", ref_draw_robust_index),
     ("unroll_restart", ref_unroll_restart),
     ("fast_clear", ref_fast_clear),
+    ("decompress", ref_decompress),
 ];
 
 /// GZ17b's proof: E for every variant of each kernel of [`REFERENCES`].
