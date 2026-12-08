@@ -17,7 +17,13 @@
 //! translated program is drawn over the whole framebuffer with its uniform
 //! words and the textures of the targets it loads, and the end-of-tile
 //! program, translated and checked to be the store, is the write-back.
-//! The two fixed programs of GZ5 stay for the tests: `Preserve` loads each
+//! Between the background program and the store the render pass records
+//! the draws of the vertex job that preceded the fragment job (GZ7c, GD3,
+//! [`super::draw`]): a pipeline per pair of translated shaders and fixed
+//! state, cached, with the viewport, the scissor, the cull mode and the
+//! front face as dynamic state, each shader's uniforms in a buffer of the
+//! job, and the address table in the push constants of shaders that read
+//! guest memory. The two fixed programs of GZ5 stay for the tests: `Preserve` loads each
 //! attachment and stores it back unchanged; `Test` draws the fixed test
 //! shader of the proof (P3) over the whole framebuffer: red is the pixel's
 //! column, green its row (both modulo 256), blue and alpha are bytes 2 and
@@ -32,7 +38,7 @@
 //! `measure/gz1/gz1probe.c` (ours) for the import; the Linux UAPI
 //! `linux/udmabuf.h` (`UDMABUF_CREATE`, `F_SEAL_SHRINK`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, c_void};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
@@ -42,6 +48,7 @@ use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 
 use super::background::{self, Background};
+use super::draw::{self, Plan, Topology};
 use super::queue::{Job, RenderError, Renderer, pipe};
 use super::target::{self, Format, Target};
 use super::uat::{self, UserVm};
@@ -91,6 +98,11 @@ pub enum Program {
 /// The most translated programs whose pipelines the renderer keeps (GR8,
 /// GD7): past it the cache is dropped and starts again.
 pub const MAX_GUEST_PIPELINES: usize = 64;
+
+/// The most vertex streams of a context that wait for their fragment job
+/// (GR8): past it the oldest is dropped, and its fragment job draws only
+/// its background program.
+pub const MAX_PENDING_STREAMS: usize = 16;
 
 /// The largest table the model derives: the pages of a context it maps
 /// (GR8), 16 GiB of 16K pages.
@@ -196,6 +208,21 @@ pub struct VulkanRenderer {
     gpu: Option<Gpu>,
     /// The device did not open: every job completes with nothing drawn.
     failed: Option<String>,
+    /// The VDM streams of the vertex jobs whose fragment jobs have not run,
+    /// by context, oldest first (GD3).
+    streams: HashMap<u32, VecDeque<u64>>,
+    /// The time of the last fragment job by part (GU3).
+    timing: Option<Timing>,
+}
+
+/// The time of one fragment job by part (GU3), in nanoseconds: the walk of
+/// the VDM stream and the translation of its programs, then the render pass
+/// with its write-back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timing {
+    pub draws: usize,
+    pub translate_ns: u64,
+    pub render_ns: u64,
 }
 
 impl VulkanRenderer {
@@ -207,7 +234,14 @@ impl VulkanRenderer {
             program: Program::Guest,
             gpu: None,
             failed: None,
+            streams: HashMap::new(),
+            timing: None,
         }
+    }
+
+    /// The time of the last fragment job by part (GU3).
+    pub fn timing(&self) -> Option<Timing> {
+        self.timing
     }
 
     /// Another way to import guest RAM, for a test.
@@ -226,6 +260,11 @@ impl VulkanRenderer {
     /// device is open.
     pub fn cached_programs(&self) -> Option<usize> {
         self.gpu.as_ref().map(|gpu| gpu.guest.len())
+    }
+
+    /// How many draw pipelines are cached, once the device is open.
+    pub fn cached_draws(&self) -> Option<usize> {
+        self.gpu.as_ref().map(|gpu| gpu.draws.len())
     }
 
     /// Open the device now; the error says why it does not.
@@ -280,14 +319,36 @@ impl VulkanRenderer {
         if job.pipe == pipe::COMPUTE {
             return super::compute::run(job, users);
         }
-        // GD3: the vertex job only completes its stamp; the fragment job
+        // GD3: the vertex job only completes its stamp and leaves its
+        // stream for the fragment job that follows it, which walks it and
         // draws.
+        if job.pipe == pipe::VERTEX {
+            if job.stream != 0 {
+                let pending = self.streams.entry(job.vm_slot).or_default();
+                if pending.len() == MAX_PENDING_STREAMS {
+                    pending.pop_front();
+                    log::warn!(
+                        "apple/agx: context {} has more than {MAX_PENDING_STREAMS} vertex jobs with no fragment job; the oldest is dropped",
+                        job.vm_slot
+                    );
+                }
+                pending.push_back(job.stream);
+            }
+            return Ok(());
+        }
         if job.pipe != pipe::FRAGMENT {
             return Ok(());
         }
         let Some(fragment) = job.fragment else {
             return Ok(());
         };
+        // The kernel queues a render's vertex job before its fragment job,
+        // and the fragment job waits for it (a barrier), so the oldest
+        // stream of the context is this job's.
+        let stream = self
+            .streams
+            .get_mut(&job.vm_slot)
+            .and_then(|pending| pending.pop_front());
         if fragment.width == 0
             || fragment.height == 0
             || fragment.width > target::MAX_SIZE
@@ -303,6 +364,12 @@ impl VulkanRenderer {
             return Ok(());
         }
         let program = self.program;
+        let extent = targets
+            .iter()
+            .fold((fragment.width, fragment.height), |(w, h), target| {
+                (w.min(target.width), h.min(target.height))
+            });
+        let started = std::time::Instant::now();
         // GZ6: the guest's programs, translated, before the device opens:
         // a program the translation refuses fails the job by name (GD8).
         let bg = match program {
@@ -317,24 +384,39 @@ impl VulkanRenderer {
             }
             _ => None,
         };
+        // GZ7c: the draws of the vertex job's stream, as values (GD3).
+        let plan = match (program, stream) {
+            (Program::Guest, Some(stream)) => Some(draw::plan(
+                users,
+                job.vm_slot,
+                &fragment,
+                &targets,
+                extent,
+                stream,
+            )?),
+            _ => None,
+        };
+        let translated = started.elapsed();
         if self.open().is_err() {
             // The device did not open: the job completes with nothing
             // drawn; `open` said why once.
             return Ok(());
         }
-        let extent = targets
-            .iter()
-            .fold((fragment.width, fragment.height), |(w, h), target| {
-                (w.min(target.width), h.min(target.height))
-            });
-        self.gpu.as_mut().unwrap().render(
+        let result = self.gpu.as_mut().unwrap().render(
             users,
             job.vm_slot,
             &targets,
             extent,
             program,
             bg.as_ref(),
-        )
+            plan.as_ref(),
+        );
+        self.timing = Some(Timing {
+            draws: plan.as_ref().map_or(0, |p| p.draws.len()),
+            translate_ns: translated.as_nanos() as u64,
+            render_ns: (started.elapsed() - translated).as_nanos() as u64,
+        });
+        result
     }
 }
 
@@ -362,6 +444,52 @@ struct GuestPipeline {
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
+}
+
+/// The Vulkan objects of a draw's pair of translated shaders and fixed
+/// state (GP-b step 4, GD7: cached): set 0 is the fragment shader's uniform
+/// buffer, set 1 the vertex shader's, and the push constants the address
+/// table of shaders that read guest memory, for both stages.
+#[derive(Clone, Copy)]
+struct DrawPipeline {
+    vs: vk::ShaderModule,
+    fs: vk::ShaderModule,
+    sets: [vk::DescriptorSetLayout; 2],
+    layout: vk::PipelineLayout,
+    pipeline: vk::Pipeline,
+}
+
+/// What a draw pipeline is cached by: the two modules, the attachment
+/// formats, the topology, the primitive restart and the push constants.
+type DrawKey = (Vec<u32>, Vec<u32>, Vec<vk::Format>, Topology, bool, bool);
+
+/// The stages of a draw pipeline's push constants, the address table: both
+/// shaders read the same 16 bytes.
+const PUSH_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
+    vk::ShaderStageFlags::VERTEX.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw(),
+);
+
+/// The alignment of each uniform block in a job's buffer of them: at least
+/// `minUniformBufferOffsetAlignment`, which Vulkan caps at 256.
+const UNIFORM_ALIGN: usize = 256;
+
+/// The most draw pipelines the renderer keeps (GR8, GD7): a job that would
+/// pass it drops the cache first, and a job of more distinct pipelines than
+/// this is refused by name.
+pub const MAX_DRAW_PIPELINES: usize = 256;
+
+/// The buffers of a job's draws: every shader's uniforms in one buffer, every
+/// draw's indices in another, and the push constants of the address table.
+#[derive(Default)]
+struct DrawBuffers {
+    uniforms: vk::Buffer,
+    /// Where each shader's uniforms are, by its index in the plan.
+    uniform_offsets: Vec<usize>,
+    indices: vk::Buffer,
+    /// Where each indexed draw's indices are, by draw.
+    index_offsets: Vec<u64>,
+    /// The device addresses of the address table and of eight zero bytes.
+    push: [u8; 16],
 }
 
 /// What [`Gpu::select`] found and made.
@@ -396,6 +524,8 @@ pub struct Gpu {
     /// The pipelines of translated background programs, by their SPIR-V
     /// and attachment formats (GD7: a cache).
     guest: HashMap<(Vec<u32>, Vec<vk::Format>), GuestPipeline>,
+    /// The pipelines of draws (GZ7c, GD7: a cache).
+    draws: HashMap<DrawKey, DrawPipeline>,
     /// The RAM the import maps: kept until the device is gone.
     _memory: GuestMemory,
 }
@@ -543,6 +673,7 @@ impl Gpu {
                 layout: vk::PipelineLayout::null(),
                 pipelines: HashMap::new(),
                 guest: HashMap::new(),
+                draws: HashMap::new(),
                 _memory: memory.clone(),
             };
             // From here Drop destroys what was made, the instance included.
@@ -751,6 +882,7 @@ impl Gpu {
         vk::BufferUsageFlags::STORAGE_BUFFER.as_raw()
             | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw()
             | vk::BufferUsageFlags::UNIFORM_BUFFER.as_raw()
+            | vk::BufferUsageFlags::INDEX_BUFFER.as_raw()
             | vk::BufferUsageFlags::TRANSFER_SRC.as_raw()
             | vk::BufferUsageFlags::TRANSFER_DST.as_raw(),
     );
@@ -1088,13 +1220,42 @@ impl Gpu {
         layout: vk::PipelineLayout,
         formats: &[vk::Format],
     ) -> VkResult<vk::Pipeline> {
+        // SAFETY: the function's contract.
+        unsafe {
+            self.pipeline_of(
+                self.vert,
+                frag,
+                layout,
+                formats,
+                vk::PrimitiveTopology::TRIANGLE_LIST,
+                false,
+                false,
+            )
+        }
+    }
+
+    /// A pipeline of the vertex shader `vert` and the fragment shader
+    /// `frag` for attachments of `formats`, with the viewport and the
+    /// scissor as dynamic state, and the cull mode and the front face too
+    /// when `cull` is set.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn pipeline_of(
+        &self,
+        vert: vk::ShaderModule,
+        frag: vk::ShaderModule,
+        layout: vk::PipelineLayout,
+        formats: &[vk::Format],
+        topology: vk::PrimitiveTopology,
+        restart: bool,
+        cull: bool,
+    ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
             let stages = [
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::VERTEX)
-                    .module(self.vert)
+                    .module(vert)
                     .name(c"main"),
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::FRAGMENT)
@@ -1103,7 +1264,8 @@ impl Gpu {
             ];
             let vertex = vk::PipelineVertexInputStateCreateInfo::default();
             let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-                .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+                .topology(topology)
+                .primitive_restart_enable(restart);
             let viewport = vk::PipelineViewportStateCreateInfo::default()
                 .viewport_count(1)
                 .scissor_count(1);
@@ -1121,8 +1283,14 @@ impl Gpu {
                 })
                 .collect();
             let blending = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend);
-            let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-            let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
+            let dynamic = [
+                vk::DynamicState::VIEWPORT,
+                vk::DynamicState::SCISSOR,
+                vk::DynamicState::CULL_MODE,
+                vk::DynamicState::FRONT_FACE,
+            ];
+            let dynamic = vk::PipelineDynamicStateCreateInfo::default()
+                .dynamic_states(&dynamic[..if cull { 4 } else { 2 }]);
             let mut rendering =
                 vk::PipelineRenderingCreateInfo::default().color_attachment_formats(formats);
             let info = vk::GraphicsPipelineCreateInfo::default()
@@ -1219,6 +1387,7 @@ impl Gpu {
 
     /// The render pass of one fragment job (GD3) with its stored
     /// attachments, and their write-back to guest RAM (GD6).
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         users: &mut UserVm,
@@ -1227,6 +1396,7 @@ impl Gpu {
         extent: (u32, u32),
         program: Program,
         bg: Option<&Background>,
+        plan: Option<&Plan>,
     ) -> Result<(), String> {
         // Each target as it is in guest RAM, for the load and the
         // write-back of the padding.
@@ -1312,19 +1482,31 @@ impl Gpu {
             };
             let mut images = Vec::new();
             let mut pool = vk::DescriptorPool::null();
-            let result = self.record_and_wait(
-                targets,
-                &offsets,
-                &staging,
-                extent,
-                program,
-                tables.as_ref().map(|(t, _)| t.address),
-                bg.zip(uniforms.as_ref()),
-                &mut images,
-                &mut pool,
-            );
+            let mut extra = Vec::new();
+            let plan = plan.filter(|p| !p.draws.is_empty());
+            let result = match plan {
+                Some(plan) => self.draw_buffers(users, slot, plan, &mut extra),
+                None => Ok(DrawBuffers::default()),
+            }
+            .and_then(|buffers| {
+                self.record_and_wait(
+                    targets,
+                    &offsets,
+                    &staging,
+                    extent,
+                    program,
+                    tables.as_ref().map(|(t, _)| t.address),
+                    bg.zip(uniforms.as_ref()),
+                    plan.map(|p| (p, &buffers)),
+                    &mut images,
+                    &mut pool,
+                )
+            });
             if pool != vk::DescriptorPool::null() {
                 self.device.destroy_descriptor_pool(pool, None);
+            }
+            for allocation in &extra {
+                self.free(allocation);
             }
             if let Some(uniforms) = &uniforms {
                 self.free(uniforms);
@@ -1372,6 +1554,7 @@ impl Gpu {
         program: Program,
         table: Option<u64>,
         bg: Option<(&Background, &Allocation)>,
+        draws: Option<(&Plan, &DrawBuffers)>,
         images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
         pool: &mut vk::DescriptorPool,
     ) -> VkResult<()> {
@@ -1415,16 +1598,79 @@ impl Gpu {
                 formats[target.index as usize] = vk_format(target.format);
                 views[target.index as usize] = *view;
             }
+            // One pool for the job's sets: the background program's, and two
+            // for each draw.
+            let draw_count = draws.map_or(0, |(plan, _)| plan.draws.len()) as u32;
+            if bg.is_some() || draw_count != 0 {
+                let mut sizes = vec![
+                    vk::DescriptorPoolSize::default()
+                        .ty(vk::DescriptorType::UNIFORM_BUFFER)
+                        .descriptor_count(1 + 2 * draw_count),
+                ];
+                if !textures.is_empty() {
+                    sizes.push(
+                        vk::DescriptorPoolSize::default()
+                            .ty(vk::DescriptorType::SAMPLED_IMAGE)
+                            .descriptor_count(textures.len() as u32),
+                    );
+                }
+                *pool = self
+                    .device
+                    .create_descriptor_pool(
+                        &vk::DescriptorPoolCreateInfo::default()
+                            .max_sets(1 + 2 * draw_count)
+                            .pool_sizes(&sizes),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreateDescriptorPool"))?;
+            }
             let mut set = vk::DescriptorSet::null();
             let pipeline = match (program, bg) {
                 (Program::Test { .. }, _) => Some((self.pipeline(&formats)?, self.layout)),
                 (Program::Guest, Some((bg, uniforms))) => {
                     let guest = self.guest_pipeline(bg, &formats)?;
-                    set = self.descriptors(&guest, uniforms, &textures, images, pool)?;
+                    set = self.descriptors(&guest, uniforms, &textures, images, *pool)?;
                     Some((guest.pipeline, guest.layout))
                 }
                 _ => None,
             };
+            // GZ7c: each draw's pipeline and its two sets.
+            let mut recorded = Vec::new();
+            if let Some((plan, buffers)) = draws {
+                let pipelines = self.draw_pipelines(plan, &formats)?;
+                for (d, p) in plan.draws.iter().zip(&pipelines) {
+                    let sets = self
+                        .device
+                        .allocate_descriptor_sets(
+                            &vk::DescriptorSetAllocateInfo::default()
+                                .descriptor_pool(*pool)
+                                .set_layouts(&p.sets),
+                        )
+                        .map_err(vkerr("vkAllocateDescriptorSets"))?;
+                    let infos: Vec<[vk::DescriptorBufferInfo; 1]> = [d.fs, d.vs]
+                        .iter()
+                        .map(|shader| {
+                            [vk::DescriptorBufferInfo::default()
+                                .buffer(buffers.uniforms)
+                                .offset(buffers.uniform_offsets[*shader] as u64)
+                                .range(plan.shaders[*shader].uniforms.len() as u64)]
+                        })
+                        .collect();
+                    let writes: Vec<_> = sets
+                        .iter()
+                        .zip(&infos)
+                        .map(|(set, info)| {
+                            vk::WriteDescriptorSet::default()
+                                .dst_set(*set)
+                                .dst_binding(vmlab_hv_agx::translate::UNIFORM_BINDING)
+                                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                                .buffer_info(info)
+                        })
+                        .collect();
+                    self.device.update_descriptor_sets(&writes, &[]);
+                    recorded.push((*p, sets));
+                }
+            }
             let cb = self
                 .device
                 .allocate_command_buffers(
@@ -1566,6 +1812,14 @@ impl Gpu {
                         );
                     }
                     d.cmd_draw(cb, 3, 1, 0, 0);
+                }
+                // GD3: the draws, in the order of the stream, between the
+                // background program and the store.
+                if let Some((plan, buffers)) = draws {
+                    for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
+                        let push = plan.pushes(draw);
+                        self.record_draw(cb, draw, p, sets, buffers, n, push);
+                    }
                 }
                 d.cmd_end_rendering(cb);
                 // The store, then the write-back's read.
@@ -1779,46 +2033,25 @@ impl Gpu {
         }
     }
 
-    /// The descriptor set of a job's background program, from a pool of
-    /// its own that the caller destroys after the job.
+    /// The descriptor set of a job's background program, from the job's
+    /// pool, which the caller destroys after the job.
     unsafe fn descriptors(
         &self,
         guest: &GuestPipeline,
         uniforms: &Allocation,
         textures: &[(u32, usize, usize)],
         images: &[(vk::Image, vk::ImageView, vk::DeviceMemory)],
-        pool: &mut vk::DescriptorPool,
+        pool: vk::DescriptorPool,
     ) -> VkResult<vk::DescriptorSet> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
-            let mut sizes = vec![
-                vk::DescriptorPoolSize::default()
-                    .ty(vk::DescriptorType::UNIFORM_BUFFER)
-                    .descriptor_count(1),
-            ];
-            if !textures.is_empty() {
-                sizes.push(
-                    vk::DescriptorPoolSize::default()
-                        .ty(vk::DescriptorType::SAMPLED_IMAGE)
-                        .descriptor_count(textures.len() as u32),
-                );
-            }
-            *pool = self
-                .device
-                .create_descriptor_pool(
-                    &vk::DescriptorPoolCreateInfo::default()
-                        .max_sets(1)
-                        .pool_sizes(&sizes),
-                    None,
-                )
-                .map_err(vkerr("vkCreateDescriptorPool"))?;
             let layouts = [guest.set_layout];
             let set = self
                 .device
                 .allocate_descriptor_sets(
                     &vk::DescriptorSetAllocateInfo::default()
-                        .descriptor_pool(*pool)
+                        .descriptor_pool(pool)
                         .set_layouts(&layouts),
                 )
                 .map_err(vkerr("vkAllocateDescriptorSets"))?[0];
@@ -1852,6 +2085,306 @@ impl Gpu {
             }
             self.device.update_descriptor_sets(&writes, &[]);
             Ok(set)
+        }
+    }
+
+    /// The buffers of `plan`'s draws, each allocation added to `extra`, which
+    /// the caller frees after the job.
+    unsafe fn draw_buffers(
+        &self,
+        users: &UserVm,
+        slot: u32,
+        plan: &Plan,
+        extra: &mut Vec<Allocation>,
+    ) -> VkResult<DrawBuffers> {
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds; every write stays inside its mapping.
+        unsafe {
+            let mut out = DrawBuffers::default();
+            let mut size = 0usize;
+            for shader in &plan.shaders {
+                out.uniform_offsets.push(size);
+                size += shader.uniforms.len().next_multiple_of(UNIFORM_ALIGN);
+            }
+            let uniforms = self.host_buffer(size.max(16) as u64)?;
+            for (shader, at) in plan.shaders.iter().zip(&out.uniform_offsets) {
+                std::ptr::copy_nonoverlapping(
+                    shader.uniforms.as_ptr(),
+                    uniforms.map.add(*at),
+                    shader.uniforms.len(),
+                );
+            }
+            out.uniforms = uniforms.buffer;
+            extra.push(uniforms);
+            let mut size = 0u64;
+            for d in &plan.draws {
+                out.index_offsets.push(size);
+                if let Some(i) = &d.indices {
+                    size += (i.bytes.len() as u64).next_multiple_of(4);
+                }
+            }
+            if size != 0 {
+                let indices = self.host_buffer(size)?;
+                for (d, at) in plan.draws.iter().zip(&out.index_offsets) {
+                    if let Some(i) = &d.indices {
+                        std::ptr::copy_nonoverlapping(
+                            i.bytes.as_ptr(),
+                            indices.map.add(*at as usize),
+                            i.bytes.len(),
+                        );
+                    }
+                }
+                out.indices = indices.buffer;
+                extra.push(indices);
+            }
+            if plan.needs_table() {
+                let (table, copies) = self.table(users, slot, &[])?;
+                out.push[..8].copy_from_slice(&table.address.to_le_bytes());
+                extra.push(table);
+                extra.extend(copies);
+                let zero = self.host_buffer(16)?;
+                std::ptr::write_bytes(zero.map, 0, 16);
+                out.push[8..].copy_from_slice(&zero.address.to_le_bytes());
+                extra.push(zero);
+            }
+            Ok(out)
+        }
+    }
+
+    /// The pipeline of each of `plan`'s draws, for attachments of
+    /// `formats`, from the cache or made (GP-b step 4).
+    unsafe fn draw_pipelines(
+        &mut self,
+        plan: &Plan,
+        formats: &[vk::Format],
+    ) -> VkResult<Vec<DrawPipeline>> {
+        let key = |d: &draw::Draw| -> DrawKey {
+            (
+                plan.shaders[d.vs].spirv.clone(),
+                plan.shaders[d.fs].spirv.clone(),
+                formats.to_vec(),
+                d.topology,
+                d.indices.as_ref().is_some_and(|i| i.restart),
+                plan.pushes(d),
+            )
+        };
+        let keys: Vec<DrawKey> = plan.draws.iter().map(key).collect();
+        let fresh: std::collections::HashSet<&DrawKey> = keys
+            .iter()
+            .filter(|k| !self.draws.contains_key(*k))
+            .collect();
+        if fresh.len() > MAX_DRAW_PIPELINES {
+            return Err(format!(
+                "a job of {} distinct draw pipelines, past the {MAX_DRAW_PIPELINES} the renderer keeps",
+                fresh.len()
+            ));
+        }
+        if self.draws.len() + fresh.len() > MAX_DRAW_PIPELINES {
+            // GR8: drop the cache (GD7); no command is pending, as each job
+            // waits for its fence.
+            for old in std::mem::take(&mut self.draws).into_values() {
+                // SAFETY: handles of this device that no pending command
+                // uses.
+                unsafe { self.destroy_draw(&old) };
+            }
+        }
+        let mut out = Vec::with_capacity(keys.len());
+        for (k, d) in keys.into_iter().zip(&plan.draws) {
+            if let Some(p) = self.draws.get(&k) {
+                out.push(*p);
+                continue;
+            }
+            // SAFETY: the function's contract.
+            let p = unsafe { self.draw_pipeline(&k.0, &k.1, formats, d.topology, k.4, k.5)? };
+            self.draws.insert(k, p);
+            out.push(p);
+        }
+        Ok(out)
+    }
+
+    /// A draw pipeline of the vertex module `vs` and the fragment module
+    /// `fs`.
+    unsafe fn draw_pipeline(
+        &self,
+        vs: &[u32],
+        fs: &[u32],
+        formats: &[vk::Format],
+        topology: Topology,
+        restart: bool,
+        push: bool,
+    ) -> VkResult<DrawPipeline> {
+        let mut p = DrawPipeline {
+            vs: vk::ShaderModule::null(),
+            fs: vk::ShaderModule::null(),
+            sets: [vk::DescriptorSetLayout::null(); 2],
+            layout: vk::PipelineLayout::null(),
+            pipeline: vk::Pipeline::null(),
+        };
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        let made = unsafe {
+            (|| -> VkResult<()> {
+                let module = |code: &[u32]| {
+                    self.device
+                        .create_shader_module(
+                            &vk::ShaderModuleCreateInfo::default().code(code),
+                            None,
+                        )
+                        .map_err(vkerr("vkCreateShaderModule of a translated shader"))
+                };
+                p.vs = module(vs)?;
+                p.fs = module(fs)?;
+                for (set, stage) in p
+                    .sets
+                    .iter_mut()
+                    .zip([vk::ShaderStageFlags::FRAGMENT, vk::ShaderStageFlags::VERTEX])
+                {
+                    let bindings = [vk::DescriptorSetLayoutBinding::default()
+                        .binding(vmlab_hv_agx::translate::UNIFORM_BINDING)
+                        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                        .descriptor_count(1)
+                        .stage_flags(stage)];
+                    *set = self
+                        .device
+                        .create_descriptor_set_layout(
+                            &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                            None,
+                        )
+                        .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
+                }
+                let ranges = [vk::PushConstantRange::default()
+                    .stage_flags(PUSH_STAGES)
+                    .size(vmlab_hv_agx::translate::PUSH_BYTES)];
+                let mut info = vk::PipelineLayoutCreateInfo::default().set_layouts(&p.sets);
+                if push {
+                    info = info.push_constant_ranges(&ranges);
+                }
+                p.layout = self
+                    .device
+                    .create_pipeline_layout(&info, None)
+                    .map_err(vkerr("vkCreatePipelineLayout"))?;
+                let topology = match topology {
+                    Topology::Points => vk::PrimitiveTopology::POINT_LIST,
+                    Topology::Lines => vk::PrimitiveTopology::LINE_LIST,
+                    Topology::LineStrip => vk::PrimitiveTopology::LINE_STRIP,
+                    Topology::Triangles => vk::PrimitiveTopology::TRIANGLE_LIST,
+                    Topology::TriangleStrip => vk::PrimitiveTopology::TRIANGLE_STRIP,
+                    Topology::TriangleFan => vk::PrimitiveTopology::TRIANGLE_FAN,
+                };
+                p.pipeline =
+                    self.pipeline_of(p.vs, p.fs, p.layout, formats, topology, restart, true)?;
+                Ok(())
+            })()
+        };
+        match made {
+            Ok(()) => Ok(p),
+            Err(why) => {
+                // SAFETY: the handles are this device's, or null.
+                unsafe { self.destroy_draw(&p) };
+                Err(why)
+            }
+        }
+    }
+
+    /// Record draw `n` of a job into `cb`, inside the render pass; `push`
+    /// when its shaders take the address table.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn record_draw(
+        &self,
+        cb: vk::CommandBuffer,
+        draw: &draw::Draw,
+        p: &DrawPipeline,
+        sets: &[vk::DescriptorSet],
+        buffers: &DrawBuffers,
+        n: usize,
+        push: bool,
+    ) {
+        let d = &self.device;
+        let v = draw.viewport;
+        let (x, y, w, h) = draw.scissor;
+        // SAFETY: the function's contract: a command buffer of this device
+        // that is recording inside a render pass, and handles of it.
+        unsafe {
+            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, p.pipeline);
+            d.cmd_set_viewport(
+                cb,
+                0,
+                &[vk::Viewport {
+                    x: v.x,
+                    y: v.y,
+                    width: v.width,
+                    height: v.height,
+                    min_depth: v.min_depth,
+                    max_depth: v.max_depth,
+                }],
+            );
+            d.cmd_set_scissor(
+                cb,
+                0,
+                &[vk::Rect2D {
+                    offset: vk::Offset2D {
+                        x: x as i32,
+                        y: y as i32,
+                    },
+                    extent: vk::Extent2D {
+                        width: w,
+                        height: h,
+                    },
+                }],
+            );
+            let mut cull = vk::CullModeFlags::NONE;
+            if draw.cull.front {
+                cull |= vk::CullModeFlags::FRONT;
+            }
+            if draw.cull.back {
+                cull |= vk::CullModeFlags::BACK;
+            }
+            d.cmd_set_cull_mode(cb, cull);
+            // `Front face CCW` is gallium's counter-clockwise, rows counted
+            // down as the host counts them, under a viewport that gives the
+            // host the guest's framebuffer coordinates (`draw.rs`).
+            d.cmd_set_front_face(
+                cb,
+                if draw.cull.front_ccw {
+                    vk::FrontFace::COUNTER_CLOCKWISE
+                } else {
+                    vk::FrontFace::CLOCKWISE
+                },
+            );
+            d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, p.layout, 0, sets, &[]);
+            if push {
+                d.cmd_push_constants(cb, p.layout, PUSH_STAGES, 0, &buffers.push);
+            }
+            match &draw.indices {
+                Some(i) => {
+                    d.cmd_bind_index_buffer(
+                        cb,
+                        buffers.indices,
+                        buffers.index_offsets[n],
+                        if i.wide {
+                            vk::IndexType::UINT32
+                        } else {
+                            vk::IndexType::UINT16
+                        },
+                    );
+                    d.cmd_draw_indexed(cb, draw.count, draw.instances, 0, draw.start as i32, 0);
+                }
+                None => d.cmd_draw(cb, draw.count, draw.instances, draw.start, 0),
+            }
+        }
+    }
+
+    unsafe fn destroy_draw(&self, p: &DrawPipeline) {
+        // SAFETY: the function's contract: handles of this device, or null,
+        // that no pending command uses.
+        unsafe {
+            self.device.destroy_pipeline(p.pipeline, None);
+            self.device.destroy_pipeline_layout(p.layout, None);
+            for set in p.sets {
+                self.device.destroy_descriptor_set_layout(set, None);
+            }
+            self.device.destroy_shader_module(p.vs, None);
+            self.device.destroy_shader_module(p.fs, None);
         }
     }
 
@@ -1928,6 +2461,9 @@ impl Drop for Gpu {
             }
             for guest in self.guest.values() {
                 self.destroy_guest(guest);
+            }
+            for p in self.draws.values() {
+                self.destroy_draw(p);
             }
             for window in &self.windows {
                 self.device.destroy_buffer(window.buffer, None);

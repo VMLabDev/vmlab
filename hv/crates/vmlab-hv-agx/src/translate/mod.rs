@@ -68,6 +68,19 @@ use crate::spirv::{Id, Module, Type, num, op, u16_type, u32_type};
 const REG_HALVES: u32 = 256;
 /// The binding of the uniform buffer.
 pub const UNIFORM_BINDING: u32 = 0;
+/// The descriptor set of a vertex module's bindings (GZ7c): a draw binds a
+/// vertex and a fragment module in one pipeline, each with its own uniform
+/// buffer, so the vertex module's are in set 1 and every other stage's in
+/// set 0.
+pub const VERTEX_SET: u32 = 1;
+
+/// The descriptor set of the bindings of a module of `stage`.
+pub fn descriptor_set(stage: Stage) -> u32 {
+    match stage {
+        Stage::Vertex => VERTEX_SET,
+        Stage::Fragment | Stage::Compute => 0,
+    }
+}
 /// The binding of texture state slot `ts`: `TEXTURE_BINDING + ts`.
 pub const TEXTURE_BINDING: u32 = 1;
 /// The binding of the tile of render target `rt`: `TILE_BINDING + rt`.
@@ -303,7 +316,7 @@ impl<'a> Tx<'a> {
             uniform_halves.div_ceil(8),
         )));
         let ubo = m.variable(num::SC_UNIFORM, &words);
-        m.decorate(ubo, num::DEC_DESCRIPTOR_SET, &[0]);
+        m.decorate(ubo, num::DEC_DESCRIPTOR_SET, &[descriptor_set(stage)]);
         m.decorate(ubo, num::DEC_BINDING, &[UNIFORM_BINDING]);
         let mut t = Tx {
             m,
@@ -539,7 +552,8 @@ impl<'a> Tx<'a> {
         } else {
             TEXTURE_BINDING + slot
         };
-        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+        self.m
+            .decorate(var, num::DEC_DESCRIPTOR_SET, &[descriptor_set(self.stage)]);
         self.m.decorate(var, num::DEC_BINDING, &[binding]);
         let image = Image {
             slot,
