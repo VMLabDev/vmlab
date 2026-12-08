@@ -920,6 +920,11 @@ pub mod testing {
                     .u32("AAPL,phandle", UART0_PHANDLE),
             )
             .with(device("aic", map::AIC, &[]))
+            .with(device_regs(
+                "dockchannel-uart",
+                &[map::DOCKCHANNEL, map::DOCKCHANNEL_IRQ],
+                &[],
+            ))
             .with(device("pmgr", map::PMGR, &[]))
             .with(device("wdt", map::WDT, &[map::WDT_IRQ as u32]))
             .with(device("dart-dcp", map::DCP_DART, &[]))
