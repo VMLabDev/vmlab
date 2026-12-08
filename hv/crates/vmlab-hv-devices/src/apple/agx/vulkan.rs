@@ -2344,9 +2344,9 @@ impl Gpu {
                 cull |= vk::CullModeFlags::BACK;
             }
             d.cmd_set_cull_mode(cb, cull);
-            // `Front face CCW` is the host's counter-clockwise: the viewport
-            // gives the host the guest's framebuffer coordinates, and the
-            // guest's Mesa culls by it so (`draw.rs`, the seam of GZ7c).
+            // `Front face CCW` is gallium's counter-clockwise, rows counted
+            // down as the host counts them, under a viewport that gives the
+            // host the guest's framebuffer coordinates (`draw.rs`).
             d.cmd_set_front_face(
                 cb,
                 if draw.cull.front_ccw {

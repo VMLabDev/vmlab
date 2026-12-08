@@ -26,10 +26,12 @@
 //! - the scissor: the entry of the job's scissor array that `Depth
 //!   bias/Scissor` names when `Scissor enable` is set, its maximum one past
 //!   the last pixel ([`zs::read_scissor`]), else the framebuffer;
-//! - culling (`Cull`): `Front face CCW` is GL's `front_ccw` as Mesa's GL
-//!   driver writes it (`agx_state.c`), and it is the host's
+//! - culling (`Cull`): `Front face CCW` is gallium's `front_ccw` as Mesa's
+//!   GL driver writes it (`agx_state.c`). Gallium counts rows down, as the
+//!   host does, and Mesa's state tracker flips GL's winding for an FBO,
+//!   whose rows run up (`st_atom_rasterizer.c`), so the bit is the host's
 //!   `COUNTER_CLOCKWISE` under the viewport above, which gives the host the
-//!   guest's framebuffer coordinates: the seam of GZ7c culls a clockwise
+//!   guest's framebuffer coordinates; the seam of GZ7c culls a clockwise
 //!   triangle of GL's and draws a counter-clockwise one so;
 //!   `Rasterizer discard` draws nothing;
 //! - the index buffer of an indexed draw, read from guest memory and given to
@@ -114,7 +116,7 @@ impl Topology {
 pub struct Cull {
     pub front: bool,
     pub back: bool,
-    /// GL's `front_ccw`.
+    /// Gallium's `front_ccw`, the host's counter-clockwise.
     pub front_ccw: bool,
 }
 

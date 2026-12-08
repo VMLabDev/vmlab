@@ -1330,7 +1330,8 @@ fn tri_program(name: &str) -> (Vec<u8>, serde_json::Value) {
 /// draws `vertices` (clip-space x and y, two floats each) as triangles, in
 /// draws of three from vertex 0, with Mesa's shaders of the corpus (the
 /// position of two floats, the uniform colour), back faces culled when
-/// `cull_back`, GL's counter-clockwise the front, and the scissor `scissor`
+/// `cull_back`, GL's counter-clockwise the front as Mesa writes it for an
+/// FBO, and the scissor `scissor`
 /// (min x, min y, max x, max y).
 fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
@@ -1451,7 +1452,10 @@ fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> 
         pack(
             "Cull",
             &[
-                ("Front face CCW", 1),
+                // Mesa's state tracker flips GL's counter-clockwise for an
+                // FBO (`st_atom_rasterizer.c`): the front face is clockwise
+                // in gallium's terms.
+                ("Front face CCW", 0),
                 ("Cull back", u64::from(cull_back)),
                 ("Flat shading vertex", 3),
             ],
