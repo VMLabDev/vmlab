@@ -204,10 +204,12 @@ fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>) {
                 }
             }
             Op::Smpi | Op::Smpf => match slot(&ins.srcs[1]) {
-                Some(ts) if ins.op == Op::Smpi && ins.modifier("rw") == Some(1) => {
-                    if !loaded.contains(&ts) {
-                        loaded.push(ts);
-                    }
+                Some(ts)
+                    if ins.op == Op::Smpi
+                        && ins.modifier("rw") == Some(1)
+                        && !loaded.contains(&ts) =>
+                {
+                    loaded.push(ts);
                 }
                 _ => {}
             },
