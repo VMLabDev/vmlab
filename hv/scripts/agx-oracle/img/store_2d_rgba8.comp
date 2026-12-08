@@ -5,5 +5,5 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(rgba8, binding = 0) writeonly uniform image2D img;
 void main() {
     uvec3 g = gl_GlobalInvocationID;
-    imageStore(img, ivec2(g.xy), vec4(float(g.x) / 16.0, float(g.y) / 8.0, float(g.z) / 4.0, 1.0));
+    imageStore(img, ivec2(int(g.x), int(g.y)), vec4(float(g.x) / 16.0, float(g.y) / 8.0, float(g.z) / 4.0, 1.0));
 }
