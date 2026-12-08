@@ -10,7 +10,8 @@
 //!   instance of 0 and gives the base instance in the uniforms, where the
 //!   VS prolog of Mesa reads it.
 //! - **`load`** (slice 5, GF14, GD4): the address is the 64-bit base plus
-//!   the index, shifted left by the instruction's shift, in elements of the
+//!   the index (a register zero- or sign-extended, `.sx`, or an
+//!   immediate), shifted left by the instruction's shift, in elements of the
 //!   format (1, 2 or 4 bytes for `i8`, `i16`, `i32`). Each component of the
 //!   mask is the next element. A 32-bit word of guest memory is reached by
 //!   its GPU address through the address table of GD4, by device address
@@ -211,7 +212,12 @@ impl Tx<'_> {
             Kind::Imm => self.m.constant_u64(index.value as u64),
             Kind::Reg => {
                 let v = self.read(&index, 0, false).ok_or("index")?;
-                self.m.emit(op::U_CONVERT, &w, &[v])
+                let extend = if index.sx {
+                    op::S_CONVERT
+                } else {
+                    op::U_CONVERT
+                };
+                self.m.emit(extend, &w, &[v])
             }
             _ => return Err("index".into()),
         };

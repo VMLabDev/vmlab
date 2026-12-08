@@ -138,9 +138,33 @@ fn mesas_load_decodes_to_its_fields_and_its_line() {
 }
 
 #[test]
-fn a_load_with_a_sign_extended_register_index_is_refused() {
+fn a_sign_extended_register_index_reads_below_the_base() {
     let mut bytes = LOAD4;
     set_bit(&mut bytes, 25, false);
+    let ins = decode_one(&bytes, 0).unwrap();
+    assert!(ins.srcs[1].sx);
+    assert!(ins.disasm(0).ends_with("load     r8_r9_r10_r11, du0, r0.sx, lsl 2, i32, xyzw, a"));
+    // Vertex 0xffff_ffff, past no clamp: the index -1 is the element 16
+    // bytes below the base, which is 64 bytes into the page.
+    let memory = Memory::new(VA, |i| 0x4000 + i as u32);
+    let program = from_parts(&fetch_program(&bytes), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let base = VA + 64;
+    let words = [base as u32, (base >> 32) as u32, u32::MAX, 0];
+    let fx = run(&t.spirv, &words, &memory, u32::MAX).unwrap();
+    assert_eq!(fx.position, Some([0x400c, 0x400d, 0x400e, 0x400f]));
+    // The same index zero-extended is 64 GiB past the base: nothing maps.
+    let program = from_parts(&fetch_program(&LOAD4), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let fx = run(&t.spirv, &words, &memory, u32::MAX).unwrap();
+    assert_eq!(fx.position, Some([0; 4]));
+}
+
+#[test]
+fn a_memory_index_with_bits_the_encoding_does_not_take_is_refused() {
+    // Bit 20, the low bit of a register index, which names halves.
+    let mut bytes = LOAD4;
+    set_bit(&mut bytes, 20, true);
     assert!(matches!(
         decode_one(&bytes, 0),
         Err(DecodeError::InvalidOperand {

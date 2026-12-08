@@ -604,17 +604,16 @@ impl Enc {
                 Operand::new(kind, bits(v, 1, 7) << 1).size(64)
             }
             // The index of a memory access: a 32-bit register, zero-extended
-            // (bit 17), or a 16-bit immediate, sign-extended (bit 17 clear)
-            // or zero-extended. A register index that is sign-extended is
-            // refused: Mesa's lowering of an address writes `zx` for every
-            // register index the GL driver's programs reach, and how its
-            // disassembler prints the other form is not known here.
+            // (bit 17) or sign-extended (`.sx`), or a 16-bit immediate,
+            // sign-extended (bit 17 clear) or zero-extended.
             Enc::Memindex => {
                 if bit(v, 16) == 0 {
-                    if bit(v, 0) != 0 || bits(v, 8, 15) != 0 || bit(v, 17) == 0 {
+                    if bit(v, 0) != 0 || bits(v, 8, 15) != 0 {
                         return None;
                     }
-                    Operand::new(Kind::Reg, bits(v, 1, 7) << 1).size(32)
+                    let mut op = Operand::new(Kind::Reg, bits(v, 1, 7) << 1).size(32);
+                    op.sx = bit(v, 17) == 0;
+                    op
                 } else if bit(v, 17) == 0 {
                     Operand::new(Kind::Imm, bits(v, 0, 15) as u16 as i16 as i64 as u64)
                 } else {

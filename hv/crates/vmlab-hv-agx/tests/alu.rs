@@ -825,8 +825,9 @@ fn every_swept_encoding_the_table_decodes_prints_as_mesa_prints_it() {
 
 /// Mnemonics of the table whose rows are narrower than AGX2 on purpose:
 /// `imgwblk` takes only the form Mesa's end-of-tile programs write (GZ6),
-/// and `mov` and `csel` share their display with instructions outside it.
-const NARROWER: &[&str] = &["imgwblk", "mov", "csel"];
+/// and `mov`, `csel` and `load` share their display with instructions
+/// outside it (`load` of a texture or sampler state slot, GZ10).
+const NARROWER: &[&str] = &["imgwblk", "mov", "csel", "load"];
 
 fn display(op: Op) -> &'static str {
     match op {
