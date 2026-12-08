@@ -238,7 +238,8 @@ impl Tx<'_> {
         // program's dispatch has none, so a `load` there is refused, never
         // translated into a read of push constants its layout does not
         // declare (GD8, GR8); the renderer refuses a background program
-        // that reads memory the same way.
+        // that reads memory the same way. A kernel's dispatch has the table
+        // (GZ14b).
         if self.stage == Stage::Compute {
             return Err("load in a compute program: its dispatch has no address table".into());
         }
@@ -342,14 +343,26 @@ impl Tx<'_> {
         self.m.capability(CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES);
         self.m.extension("SPV_KHR_physical_storage_buffer");
         self.m.physical_storage_buffer();
-        let t = Type::Block(Box::new(Type::Vector(Box::new(u64_type()), 2)));
+        // A kernel's push constants add its global size (GZ14b).
+        let (t, bytes) = if self.stage == Stage::Kernel {
+            let words = super::KERNEL_PUSH_BYTES / 8;
+            (
+                Type::Block(Box::new(Type::Array(Box::new(u64_type()), words))),
+                super::KERNEL_PUSH_BYTES,
+            )
+        } else {
+            (
+                Type::Block(Box::new(Type::Vector(Box::new(u64_type()), 2))),
+                PUSH_BYTES,
+            )
+        };
         let p = self.m.variable(SC_PUSH_CONSTANT, &t);
-        self.iface.push_bytes = PUSH_BYTES;
+        self.iface.push_bytes = bytes;
         self.vs.push = Some(p);
         p
     }
 
-    fn push_word(&mut self, offset: u32) -> Id {
+    pub(super) fn push_word(&mut self, offset: u32) -> Id {
         let p = self.push();
         let w = u64_type();
         let zero = self.m.constant_u32(0);
@@ -373,6 +386,14 @@ impl Tx<'_> {
     /// The 32-bit word at the 4-aligned GPU address `va`, through the
     /// address table; 0 where nothing maps.
     fn device_word(&mut self, va: Id) -> Id {
+        let (at, _) = self.device_address(va);
+        self.device_load(at, &u32_type(), 4)
+    }
+
+    /// The device address of the GPU address `va` through the address
+    /// table, and whether it maps; the address of the zero bytes where it
+    /// does not.
+    pub(super) fn device_address(&mut self, va: Id) -> (Id, Id) {
         let w = u64_type();
         let b = Type::Bool;
         let table = self.push_word(PUSH_TABLE);
@@ -406,7 +427,7 @@ impl Tx<'_> {
         let off = self.m.emit(op::BITWISE_AND, &w, &[va, in_page]);
         let at = self.m.emit(op::I_ADD, &w, &[page, off]);
         let at = self.m.emit(op::SELECT, &w, &[present, at, zero_page]);
-        self.device_load(at, &u32_type(), 4)
+        (at, present)
     }
 }
 

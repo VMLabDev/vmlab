@@ -580,6 +580,7 @@ pub fn shaders(data: &[u8]) -> bool {
             vmlab_hv_agx::translate::Stage::Fragment,
             vmlab_hv_agx::translate::Stage::Compute,
             vmlab_hv_agx::translate::Stage::Vertex,
+            vmlab_hv_agx::translate::Stage::Kernel,
         ] {
             let bindings = vmlab_hv_agx::translate::Bindings {
                 textures: vec![(0, vmlab_hv_agx::translate::Class::Float)],
@@ -588,6 +589,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 varyings: Vec::new(),
                 uvs_point_size: Some(4),
                 uvs_varyings: false,
+                local_size: [8, 4, 1],
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
         }

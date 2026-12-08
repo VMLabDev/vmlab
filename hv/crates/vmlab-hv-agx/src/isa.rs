@@ -628,7 +628,8 @@ impl Enc {
 /// name, and `Some("")` a default that prints nothing.
 type EnumTable = &'static [(u32, &'static str)];
 
-const SR: EnumTable = &[
+/// The special registers of `mov` from one (GF23).
+pub const SR: EnumTable = &[
     (0, "threadgroup_in_grid_x"),
     (1, "threadgroup_in_grid_y"),
     (2, "threadgroup_in_grid_z"),
@@ -976,6 +977,7 @@ pub enum Op {
     Iterproj,
     Ldcf,
     Load,
+    Store,
 }
 
 impl Op {
@@ -1083,6 +1085,7 @@ impl Op {
             Op::Iterproj => "iterproj",
             Op::Ldcf => "ldcf",
             Op::Load => "load",
+            Op::Store => "store",
         }
     }
 
@@ -1732,6 +1735,22 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .exact("0:6", "0000101")
             .exact("26 46", "11")
             .dest(Memory, "10:15 40:41 49 52:55")
+            .src(Membase, "16:19 36:39 27")
+            .src(Memindex, "20:23 32:35 56:63 24 25")
+            .length(47)
+            .enumerated("shift", SHIFT, "42:43")
+            .enumerated("format", FORMAT, "7:9 48")
+            .enumerated("mask", MASK, "52:55")
+            .enumerated("coherency", COHERENCY, "44:45")
+            .enumerated("group", GROUP, "30")
+            .done(),
+        // GZ14b, slice 5: a store to a 64-bit address, as Mesa's compiler
+        // writes a kernel's store to a buffer (GF14). The layout of `load`,
+        // with the registers a source.
+        Spec::new(Op::Store, "store", (6, 8))
+            .exact("0:6", "1000101")
+            .exact("26 46", "11")
+            .src(Memory, "10:15 40:41 49 52:55")
             .src(Membase, "16:19 36:39 27")
             .src(Memindex, "20:23 32:35 56:63 24 25")
             .length(47)
