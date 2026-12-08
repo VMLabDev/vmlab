@@ -195,9 +195,7 @@ impl Tx<'_> {
         // has none, so a `load` there is refused, never translated into a
         // read of push constants its layout does not declare (GD8, GR8).
         if self.stage != Stage::Vertex {
-            return Err(
-                "load outside a vertex program: its pipeline has no address table".into(),
-            );
+            return Err("load outside a vertex program: its pipeline has no address table".into());
         }
         let (dest, base, index) = (ins.dests[0], ins.srcs[0], ins.srcs[1]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
