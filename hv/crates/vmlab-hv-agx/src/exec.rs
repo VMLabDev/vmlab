@@ -3,7 +3,9 @@
 //! program computes on hosts with no Vulkan driver (the CI of helios has
 //! none that a test may take, GQ2). It reads the module's words, not the
 //! translator's structures: it takes the instructions of
-//! [`crate::spirv::op`] in a function with one block, and refuses others.
+//! [`crate::spirv::op`] in one function, follows its branches, and refuses
+//! others. A run that takes more than [`MAX_STEPS`] instructions is an
+//! error, so a loop that never ends fails the check instead of hanging it.
 //!
 //! The comparison on a real Vulkan is the seam of GZ6 and needs GZ5's
 //! renderer.
@@ -62,6 +64,9 @@ impl Val {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("spirv execution: {0}")]
 pub struct ExecError(pub String);
+
+/// The most instructions one run executes.
+pub const MAX_STEPS: u64 = 1 << 22;
 
 /// What an invocation sees.
 pub struct Env<'a> {
@@ -229,7 +234,8 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
             op::CONSTANT => {
                 let v = match types.get(&w[0]) {
                     Some(Ty::Int(width)) => Val::Int {
-                        bits: u64::from(w[2]) & mask(*width),
+                        bits: (u64::from(w[2]) | u64::from(w.get(3).copied().unwrap_or(0)) << 32)
+                            & mask(*width),
                         width: *width,
                     },
                     Some(Ty::Float) => Val::Float(f32::from_bits(w[2])),
@@ -258,7 +264,6 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
             }
             op::FUNCTION => in_function = true,
             op::FUNCTION_END => in_function = false,
-            op::LABEL => {}
             _ if in_function => body.push(ins),
             _ => {}
         }
@@ -351,10 +356,147 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
         }
     };
 
-    for ins in body {
+    let labels: HashMap<u32, usize> = body
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.opcode == op::LABEL)
+        .map(|(n, i)| (i.w[0], n))
+        .collect();
+    let target = |id: u32| -> Result<usize, ExecError> {
+        labels
+            .get(&id)
+            .copied()
+            .ok_or_else(|| ExecError(format!("no label {id}")))
+    };
+    let float = |v: &Val| -> Result<f32, ExecError> {
+        match v {
+            Val::Float(f) => Ok(*f),
+            Val::Undef => Ok(0.0),
+            v => Err(ExecError(format!("{v:?} is not a float"))),
+        }
+    };
+    let boolean = |v: &Val| -> Result<bool, ExecError> {
+        match v {
+            Val::Bool(b) => Ok(*b),
+            v => Err(ExecError(format!("{v:?} is not a bool"))),
+        }
+    };
+
+    let mut pc = 0;
+    let mut steps = 0u64;
+    while pc < body.len() {
+        steps += 1;
+        if steps > MAX_STEPS {
+            return Err(ExecError(format!("more than {MAX_STEPS} steps")));
+        }
+        let ins = body[pc];
+        pc += 1;
         let w = ins.w;
         let v = match ins.opcode {
             op::RETURN => break,
+            op::LABEL | op::SELECTION_MERGE | op::LOOP_MERGE => continue,
+            op::BRANCH => {
+                pc = target(w[0])?;
+                continue;
+            }
+            op::BRANCH_CONDITIONAL => {
+                let c = boolean(&get(&values, w[0])?)?;
+                pc = target(if c { w[1] } else { w[2] })?;
+                continue;
+            }
+            op::I_ADD | op::I_SUB | op::I_MUL | op::BITWISE_XOR | op::SHIFT_RIGHT_ARITHMETIC => {
+                let (a, width) = get(&values, w[2])?.int()?;
+                let (b, _) = get(&values, w[3])?.int()?;
+                let r = match ins.opcode {
+                    op::I_ADD => a.wrapping_add(b),
+                    op::I_SUB => a.wrapping_sub(b),
+                    op::I_MUL => a.wrapping_mul(b),
+                    op::BITWISE_XOR => a ^ b,
+                    _ => {
+                        let sh = (b.min(u64::from(width - 1))) as u32;
+                        (sext(a, width) >> sh) as u64
+                    }
+                };
+                Val::Int {
+                    bits: r & mask(width),
+                    width,
+                }
+            }
+            op::S_NEGATE => {
+                let (a, width) = get(&values, w[2])?.int()?;
+                Val::Int {
+                    bits: a.wrapping_neg() & mask(width),
+                    width,
+                }
+            }
+            op::BIT_REVERSE => {
+                let (a, width) = get(&values, w[2])?.int()?;
+                Val::Int {
+                    bits: a.reverse_bits() >> (64 - width),
+                    width,
+                }
+            }
+            op::BIT_COUNT => {
+                let (a, _) = get(&values, w[2])?.int()?;
+                Val::Int {
+                    bits: u64::from(a.count_ones()),
+                    width: result_width(w[0]),
+                }
+            }
+            op::LOGICAL_OR | op::LOGICAL_AND => {
+                let a = boolean(&get(&values, w[2])?)?;
+                let b = boolean(&get(&values, w[3])?)?;
+                Val::Bool(if ins.opcode == op::LOGICAL_OR {
+                    a || b
+                } else {
+                    a && b
+                })
+            }
+            op::LOGICAL_NOT => Val::Bool(!boolean(&get(&values, w[2])?)?),
+            op::IS_NAN => Val::Bool(float(&get(&values, w[2])?)?.is_nan()),
+            op::IS_INF => Val::Bool(float(&get(&values, w[2])?)?.is_infinite()),
+            op::F_NEGATE => Val::Float(-float(&get(&values, w[2])?)?),
+            op::F_ADD | op::F_SUB | op::F_MUL | op::F_DIV => {
+                let a = float(&get(&values, w[2])?)?;
+                let b = float(&get(&values, w[3])?)?;
+                Val::Float(match ins.opcode {
+                    op::F_ADD => a + b,
+                    op::F_SUB => a - b,
+                    op::F_MUL => a * b,
+                    _ => a / b,
+                })
+            }
+            op::F_ORD_EQUAL
+            | op::F_ORD_LESS_THAN
+            | op::F_ORD_GREATER_THAN
+            | op::F_ORD_LESS_THAN_EQUAL
+            | op::F_ORD_GREATER_THAN_EQUAL => {
+                let a = float(&get(&values, w[2])?)?;
+                let b = float(&get(&values, w[3])?)?;
+                Val::Bool(match ins.opcode {
+                    op::F_ORD_EQUAL => a == b,
+                    op::F_ORD_LESS_THAN => a < b,
+                    op::F_ORD_GREATER_THAN => a > b,
+                    op::F_ORD_LESS_THAN_EQUAL => a <= b,
+                    _ => a >= b,
+                })
+            }
+            op::CONVERT_U_TO_F => {
+                let (a, _) = get(&values, w[2])?.int()?;
+                Val::Float(a as f32)
+            }
+            op::CONVERT_S_TO_F => {
+                let (a, width) = get(&values, w[2])?.int()?;
+                Val::Float(sext(a, width) as f32)
+            }
+            op::CONVERT_F_TO_S => {
+                let f = float(&get(&values, w[2])?)?;
+                let width = result_width(w[0]);
+                Val::Int {
+                    bits: (f as i64) as u64 & mask(width),
+                    width,
+                }
+            }
             op::LOAD => {
                 let Val::Ptr { var, path } = get(&values, w[2])? else {
                     return Err(ExecError("load of a non-pointer".into()));
@@ -443,12 +585,25 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                 }
             }
             op::CONVERT_F_TO_U => match get(&values, w[2])? {
-                Val::Float(f) => Val::Int {
-                    bits: u64::from(f as u32),
-                    width: 32,
-                },
+                Val::Float(f) => {
+                    let width = result_width(w[0]);
+                    Val::Int {
+                        bits: (f as u64) & mask(width),
+                        width,
+                    }
+                }
                 v => return Err(ExecError(format!("convert of {v:?}"))),
             },
+            op::SHIFT_LEFT_LOGICAL | op::SHIFT_RIGHT_LOGICAL
+                if get(&values, w[3])?.int()?.0 >= u64::from(result_width(w[0])) =>
+            {
+                // SPIR-V leaves the result undefined; the translation never
+                // uses it, so any value will do.
+                Val::Int {
+                    bits: 0,
+                    width: result_width(w[0]),
+                }
+            }
             op::SHIFT_LEFT_LOGICAL | op::SHIFT_RIGHT_LOGICAL | op::BITWISE_OR | op::BITWISE_AND => {
                 let (a, width) = get(&values, w[2])?.int()?;
                 let (b, _) = get(&values, w[3])?.int()?;
@@ -536,6 +691,46 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                         bits: u64::from(lo) | u64::from(hi) << 16,
                         width: 32,
                     }
+                }
+                num::GLSL_FIND_U_MSB => {
+                    let (a, width) = get(&values, w[4])?.int()?;
+                    let r = if a == 0 {
+                        u64::MAX
+                    } else {
+                        u64::from(63 - a.leading_zeros())
+                    };
+                    Val::Int {
+                        bits: r & mask(width),
+                        width,
+                    }
+                }
+                num::GLSL_FMA => {
+                    let a = float(&get(&values, w[4])?)?;
+                    let b = float(&get(&values, w[5])?)?;
+                    let c = float(&get(&values, w[6])?)?;
+                    Val::Float(a.mul_add(b, c))
+                }
+                n @ (num::GLSL_ROUND_EVEN
+                | num::GLSL_TRUNC
+                | num::GLSL_FABS
+                | num::GLSL_FLOOR
+                | num::GLSL_CEIL
+                | num::GLSL_SIN
+                | num::GLSL_EXP2
+                | num::GLSL_LOG2
+                | num::GLSL_INVERSE_SQRT) => {
+                    let a = float(&get(&values, w[4])?)?;
+                    Val::Float(match n {
+                        num::GLSL_ROUND_EVEN => a.round_ties_even(),
+                        num::GLSL_TRUNC => a.trunc(),
+                        num::GLSL_FABS => a.abs(),
+                        num::GLSL_FLOOR => a.floor(),
+                        num::GLSL_CEIL => a.ceil(),
+                        num::GLSL_SIN => a.sin(),
+                        num::GLSL_EXP2 => a.exp2(),
+                        num::GLSL_LOG2 => a.log2(),
+                        _ => 1.0 / a.sqrt(),
+                    })
                 }
                 n => return Err(ExecError(format!("GLSL.std.450 instruction {n}"))),
             },

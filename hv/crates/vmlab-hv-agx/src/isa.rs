@@ -4,9 +4,10 @@
 //! description (`src/asahi/isa/AGX2.xml` at the pin of GW2, MIT) under D3:
 //! for each instruction, its lengths, the bits that identify it, and where
 //! each operand, immediate and modifier sits. It holds the instructions that
-//! the background and end-of-tile programs of Mesa's GL driver use (GZ6) and
-//! nothing else, so any other instruction is a decode error (GD8), never a
-//! guess.
+//! the background and end-of-tile programs of Mesa's GL driver use (GZ6),
+//! and every instruction of slices 2 and 3, the control flow and the
+//! arithmetic (GZ8), and nothing else, so any other instruction is a decode
+//! error (GD8), never a guess.
 //!
 //! A field is a list of bit ranges of the instruction, gathered low first. A
 //! negative bound counts back from the end of the long form of the
@@ -62,6 +63,8 @@ pub enum Kind {
     Ss,
     /// An integer immediate.
     Imm,
+    /// A float immediate: an 8-bit minifloat, `value` holds its bits.
+    Fimm,
 }
 
 /// The register hint of an ALU source: whether the value stays in the
@@ -88,6 +91,13 @@ pub struct Operand {
     pub cache: bool,
     /// The last-use bit of a coordinate source.
     pub lu: bool,
+    /// The absolute value of a float source, or the zero extension of an
+    /// integer source (Mesa's `abs` on an integer).
+    pub abs: bool,
+    /// The negation of a float source.
+    pub neg: bool,
+    /// The sign extension of an integer source of `iadd` and `imadd`.
+    pub sx: bool,
 }
 
 impl Operand {
@@ -99,6 +109,9 @@ impl Operand {
         hint: Hint::None,
         cache: false,
         lu: false,
+        abs: false,
+        neg: false,
+        sx: false,
     };
 
     fn new(kind: Kind, value: u64) -> Operand {
@@ -144,6 +157,14 @@ impl Operand {
             Kind::Imm => {
                 let _ = write!(out, "{}", self.value as i32);
             }
+            Kind::Fimm => {
+                let f = minifloat(self.value as u8);
+                if f == f.trunc() {
+                    let _ = write!(out, "{f}.0");
+                } else {
+                    let _ = write!(out, "{f}");
+                }
+            }
             Kind::Ts => {
                 let _ = write!(out, "ts{}", self.value);
             }
@@ -172,6 +193,28 @@ impl Operand {
             }
             Kind::None => {}
         }
+        if self.abs {
+            out.push_str(".abs");
+        }
+        if self.neg {
+            out.push_str(".neg");
+        }
+        if self.sx {
+            out.push_str(".sx");
+        }
+    }
+}
+
+/// The value of an 8-bit float immediate: a sign, three bits of exponent
+/// and four of mantissa, with an exponent of 0 the denormal range.
+pub fn minifloat(imm: u8) -> f32 {
+    let sign = if imm & 0x80 != 0 { -1.0 } else { 1.0 };
+    let exp = i32::from((imm >> 4) & 7);
+    let man = f32::from(imm & 0xf);
+    if exp == 0 {
+        sign * man * 2f32.powi(-6)
+    } else {
+        sign * (man + 16.0) * 2f32.powi(exp - 7)
     }
 }
 
@@ -199,6 +242,13 @@ enum Enc {
     Zs,
     Exreg16,
     Uvs,
+    Dalu64,
+    Dhalf,
+    Add,
+    Mul,
+    Float,
+    Half,
+    Exreg32,
 }
 
 fn bit(v: u64, n: u32) -> u64 {
@@ -256,6 +306,13 @@ impl Enc {
             Enc::Zs => "zs",
             Enc::Exreg16 => "exreg16",
             Enc::Uvs => "uvs",
+            Enc::Dalu64 => "dalu64",
+            Enc::Dhalf => "dhalf",
+            Enc::Add => "add",
+            Enc::Mul => "mul",
+            Enc::Float => "float",
+            Enc::Half => "half",
+            Enc::Exreg32 => "exreg32",
         }
     }
 
@@ -392,6 +449,88 @@ impl Enc {
                     Operand::new(Kind::Imm, bits(v, 0, 7))
                 }
             }
+            Enc::Dalu64 => {
+                let mut op = if bits(v, 1, 2) == 0b11 {
+                    Operand::new(Kind::Reg, bits(v, 3, 9) << 1).size(64)
+                } else if bits(v, 1, 2) == 0b01 {
+                    Operand::new(Kind::Reg, bits(v, 3, 9) << 1).size(32)
+                } else if bit(v, 1) == 0 {
+                    Operand::new(Kind::Reg, bits(v, 2, 9))
+                } else {
+                    return None;
+                };
+                op.cache = bit(v, 0) != 0;
+                op
+            }
+            Enc::Dhalf => {
+                if bit(v, 1) != 0 {
+                    return None;
+                }
+                let mut op = Operand::new(Kind::Reg, bits(v, 2, 9));
+                op.cache = bit(v, 0) != 0;
+                op
+            }
+            Enc::Add | Enc::Mul => {
+                let low = bits(v, 0, 5) | bits(v, 11, 12) << 6;
+                let mut op = if bits(v, 6, 9) == 0 {
+                    Operand::new(Kind::Imm, low)
+                } else if bits(v, 8, 9) == 0b01 {
+                    Operand::new(Kind::Uniform, low | bit(v, 6) << 8).size(size32(bit(v, 7)))
+                } else if self == Enc::Add {
+                    let size = if bit(v, 8) != 0 {
+                        64
+                    } else {
+                        size32(bit(v, 9))
+                    };
+                    let mut op = Operand::new(Kind::Reg, low).size(size);
+                    op.hint = hint(bits(v, 6, 7))?;
+                    op
+                } else if bit(v, 8) == 0 {
+                    let mut op = Operand::new(Kind::Reg, low).size(size32(bit(v, 9)));
+                    op.hint = hint(bits(v, 6, 7))?;
+                    op
+                } else {
+                    return None;
+                };
+                op.sx = bit(v, 10) != 0;
+                op
+            }
+            Enc::Float => {
+                let low = bits(v, 0, 5) | bits(v, 12, 13) << 6;
+                let mut op = if bits(v, 6, 9) == 0 {
+                    Operand::new(Kind::Fimm, low)
+                } else if bits(v, 8, 9) == 0b01 {
+                    Operand::new(Kind::Uniform, low | bit(v, 6) << 8).size(size32(bit(v, 7)))
+                } else if bit(v, 8) == 0 {
+                    let mut op = Operand::new(Kind::Reg, low).size(size32(bit(v, 9)));
+                    op.hint = hint(bits(v, 6, 7))?;
+                    op
+                } else {
+                    return None;
+                };
+                op.abs = bit(v, 10) != 0;
+                op.neg = bit(v, 11) != 0;
+                op
+            }
+            Enc::Half => {
+                let low = bits(v, 0, 5) | bits(v, 11, 12) << 6;
+                let mut op = if bits(v, 6, 10) == 0 {
+                    Operand::new(Kind::Fimm, low)
+                } else if bit(v, 8) == 1 {
+                    if bit(v, 7) != 0 {
+                        return None;
+                    }
+                    Operand::new(Kind::Uniform, low | bit(v, 6) << 8)
+                } else {
+                    let mut op = Operand::new(Kind::Reg, low);
+                    op.hint = hint(bits(v, 6, 7))?;
+                    op
+                };
+                op.abs = bit(v, 9) != 0;
+                op.neg = bit(v, 10) != 0;
+                op
+            }
+            Enc::Exreg32 => Operand::new(Kind::Reg, bits(v, 0, 7) << 1).size(32),
         })
     }
 }
@@ -452,6 +591,38 @@ pub const ICOND: EnumTable = &[
     (13, "sgte"),
     (14, "slte"),
 ];
+
+/// The float conditions of `csel` and of the control flow instructions.
+/// The `n` forms are the negations; `fltn` and `fgtn` are the conditions of
+/// a minimum and a maximum, true where the second source is a NaN.
+pub const FCOND: EnumTable = &[
+    (0, "feq"),
+    (1, "flt"),
+    (2, "fgt"),
+    (3, "fltn"),
+    (5, "fgte"),
+    (6, "flte"),
+    (7, "fgtn"),
+    (8, "fneq"),
+    (9, "fnlt"),
+    (10, "fngt"),
+    (11, "fnltn"),
+    (13, "fngte"),
+    (14, "fnlte"),
+    (15, "fngtn"),
+];
+
+/// The left shift of the added source of `iadd` and `imadd`.
+const SHIFT: EnumTable = &[
+    (0, ""),
+    (1, "lsl 1"),
+    (2, "lsl 2"),
+    (3, "lsl 3"),
+    (4, "lsl 4"),
+];
+
+/// The rounding of a conversion.
+pub const ROUND: EnumTable = &[(0, "rtz"), (1, "rte")];
 
 const GROUP: EnumTable = &[(0, "a"), (1, "b")];
 
@@ -599,23 +770,99 @@ enum ModKind {
 enum Part {
     Dest(Enc, Field),
     Src(Enc, Field),
-    Imm(&'static str, Field),
+    /// An immediate, printed signed when the flag is set.
+    Imm(&'static str, Field, bool),
     Mod(&'static str, ModKind, Field),
 }
 
-/// The instructions of the table.
+/// The instructions of the table, in the order of AGX2, which is the order
+/// in which an encoding is matched (an alias before the general form).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
     Ldimm16,
     Ldimm32,
     Mfsr,
+    Iadd,
+    Isub,
+    Imul,
+    Imadd,
+    Imsub,
+    U8ToF,
+    S8ToF,
+    FToU16,
+    FToS16,
+    U16ToF,
+    S16ToF,
+    FToU32,
+    FToS32,
+    U32ToF,
+    S32ToF,
+    Shl,
+    Shr,
+    Bfi,
+    Bfeil,
+    Extr,
+    Shlhi,
+    Shrhi,
+    Asr,
+    Asrh,
+    Ffma,
+    Hfma,
+    Fadd,
+    Fmul,
+    Hadd,
+    Hmul,
     NotA,
     Mov,
     Not,
     MovA,
+    Zero,
+    And,
+    Andn1,
+    Andn2,
+    Xor,
+    Or,
+    Nor,
+    Xnor,
+    Orn1,
+    Orn2,
+    Nand,
+    One,
+    Bitrev,
+    Popcnt,
+    Ffs,
+    Intl,
+    Floor,
+    Rsqrts,
+    Rcp,
+    Rsqrt,
+    Sinr,
+    Dfdx,
+    Dfdy,
+    Sinc,
+    Log2,
+    Exp2,
+    Ceil,
+    Trunc,
+    Rint,
     Stop,
     Trap,
+    JmpIncomplete,
+    Ret,
+    CallReg,
+    JmpAny,
+    Call,
+    JmpNone,
+    PopExec,
+    IfIcmp,
+    ElseIcmp,
+    WhileIcmp,
+    UpdateExec,
+    IfFcmp,
+    ElseFcmp,
+    WhileFcmp,
     Icsel,
+    Fcsel,
     Wait,
     UniformStore,
     StTile,
@@ -631,13 +878,87 @@ impl Op {
             Op::Ldimm16 => "ldimm16",
             Op::Ldimm32 => "ldimm32",
             Op::Mfsr => "mfsr",
+            Op::Iadd => "iadd",
+            Op::Isub => "isub",
+            Op::Imul => "imul",
+            Op::Imadd => "imadd",
+            Op::Imsub => "imsub",
+            Op::U8ToF => "u8_to_f",
+            Op::S8ToF => "s8_to_f",
+            Op::FToU16 => "f_to_u16",
+            Op::FToS16 => "f_to_s16",
+            Op::U16ToF => "u16_to_f",
+            Op::S16ToF => "s16_to_f",
+            Op::FToU32 => "f_to_u32",
+            Op::FToS32 => "f_to_s32",
+            Op::U32ToF => "u32_to_f",
+            Op::S32ToF => "s32_to_f",
+            Op::Shl => "shl",
+            Op::Shr => "shr",
+            Op::Bfi => "bfi",
+            Op::Bfeil => "bfeil",
+            Op::Extr => "extr",
+            Op::Shlhi => "shlhi",
+            Op::Shrhi => "shrhi",
+            Op::Asr => "asr",
+            Op::Asrh => "asrh",
+            Op::Ffma => "ffma",
+            Op::Hfma => "hfma",
+            Op::Fadd => "fadd",
+            Op::Fmul => "fmul",
+            Op::Hadd => "hadd",
+            Op::Hmul => "hmul",
             Op::NotA => "not_a",
             Op::Mov => "mov",
             Op::Not => "not",
             Op::MovA => "mov_a",
+            Op::Zero => "zero",
+            Op::And => "and",
+            Op::Andn1 => "andn1",
+            Op::Andn2 => "andn2",
+            Op::Xor => "xor",
+            Op::Or => "or",
+            Op::Nor => "nor",
+            Op::Xnor => "xnor",
+            Op::Orn1 => "orn1",
+            Op::Orn2 => "orn2",
+            Op::Nand => "nand",
+            Op::One => "one",
+            Op::Bitrev => "bitrev",
+            Op::Popcnt => "popcnt",
+            Op::Ffs => "ffs",
+            Op::Intl => "intl",
+            Op::Floor => "floor",
+            Op::Rsqrts => "rsqrts",
+            Op::Rcp => "rcp",
+            Op::Rsqrt => "rsqrt",
+            Op::Sinr => "sinr",
+            Op::Dfdx => "dfdx",
+            Op::Dfdy => "dfdy",
+            Op::Sinc => "sinc",
+            Op::Log2 => "log2",
+            Op::Exp2 => "exp2",
+            Op::Ceil => "ceil",
+            Op::Trunc => "trunc",
+            Op::Rint => "rint",
             Op::Stop => "stop",
             Op::Trap => "trap",
+            Op::JmpIncomplete => "jmp_incomplete",
+            Op::Ret => "ret",
+            Op::CallReg => "call_reg",
+            Op::JmpAny => "jmp_any",
+            Op::Call => "call",
+            Op::JmpNone => "jmp_none",
+            Op::PopExec => "pop_exec",
+            Op::IfIcmp => "if_icmp",
+            Op::ElseIcmp => "else_icmp",
+            Op::WhileIcmp => "while_icmp",
+            Op::UpdateExec => "update_exec",
+            Op::IfFcmp => "if_fcmp",
+            Op::ElseFcmp => "else_fcmp",
+            Op::WhileFcmp => "while_fcmp",
             Op::Icsel => "icsel",
+            Op::Fcsel => "fcsel",
             Op::Wait => "wait",
             Op::UniformStore => "uniform_store",
             Op::StTile => "st_tile",
@@ -713,7 +1034,13 @@ impl Spec {
 
     fn imm(mut self, name: &'static str, spec: &str) -> Spec {
         let field = self.field(spec);
-        self.parts.push(Part::Imm(name, field));
+        self.parts.push(Part::Imm(name, field, false));
+        self
+    }
+
+    fn signed_imm(mut self, name: &'static str, spec: &str) -> Spec {
+        let field = self.field(spec);
+        self.parts.push(Part::Imm(name, field, true));
         self
     }
 
@@ -750,7 +1077,7 @@ impl Spec {
     fn known(&self) -> u128 {
         self.parts.iter().fold(self.exact_mask, |m, p| {
             m | match p {
-                Part::Dest(_, f) | Part::Src(_, f) | Part::Imm(_, f) | Part::Mod(_, _, f) => {
+                Part::Dest(_, f) | Part::Src(_, f) | Part::Imm(_, f, _) | Part::Mod(_, _, f) => {
                     f.mask()
                 }
             }
@@ -767,6 +1094,15 @@ const DEST1: &str = "7:14 -4:-3";
 /// The first ALU source (`src1` of AGX2).
 const SRC1: &str = "16:25 -6:-5";
 const SRC2: &str = "28:37 -8:-7";
+const SRC3: &str = "40:49 -10:-9";
+/// The float sources (`fsrc1` to `fsrc3` of AGX2).
+const FSRC1: &str = "16:27 -6:-5";
+const FSRC2: &str = "28:39 -8:-7";
+const FSRC3: &str = "40:51 -10:-9";
+/// The half sources (`hsrc1` to `hsrc3` of AGX2).
+const HSRC1: &str = "16:26 -6:-5";
+const HSRC2: &str = "28:38 -8:-7";
+const HSRC3: &str = "40:50 -10:-9";
 
 static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     use Enc::*;
@@ -787,6 +1123,140 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .enumerated("sr", SR, "16:21 26:27")
             .done(),
     ];
+    // Slice 3: the integer, bit, conversion and float operations.
+    for (op, name, negate) in [(Op::Iadd, "iadd", "0"), (Op::Isub, "isub", "1")] {
+        t.push(
+            Spec::new(op, name, (8, 8))
+                .exact("0:5 15", "0001110")
+                .exact("27", negate)
+                .dest(Dalu64, "7:14 44:45")
+                .src(Add, "16:26 42:43")
+                .src(Add, "28:38 40:41")
+                .enumerated("shift", SHIFT, "39 52:53")
+                .flag("sat", "6")
+                .done(),
+        );
+    }
+    t.push(
+        Spec::new(Op::Imul, "imul", (8, 8))
+            .exact("0:5 15", "0011110")
+            .zero("27 40:50 54:55 39 52:53")
+            .dest(Dalu64, "7:14 60:61")
+            .src(Mul, "16:26 58:59")
+            .src(Mul, "28:38 56:57")
+            .flag("sat", "6")
+            .done(),
+    );
+    for (op, name, negate) in [(Op::Imadd, "imadd", "0"), (Op::Imsub, "imsub", "1")] {
+        t.push(
+            Spec::new(op, name, (8, 8))
+                .exact("0:5 15", "0011110")
+                .exact("27", negate)
+                .dest(Dalu64, "7:14 60:61")
+                .src(Mul, "16:26 58:59")
+                .src(Mul, "28:38 56:57")
+                .src(Add, "40:50 54:55")
+                .enumerated("shift", SHIFT, "39 52:53")
+                .flag("sat", "6")
+                .done(),
+        );
+    }
+    for (op, name, mode) in [
+        (Op::U8ToF, "u8_to_f", "000000"),
+        (Op::S8ToF, "s8_to_f", "000001"),
+        (Op::FToU16, "f_to_u16", "000100"),
+        (Op::FToS16, "f_to_s16", "000101"),
+        (Op::U16ToF, "u16_to_f", "000110"),
+        (Op::S16ToF, "s16_to_f", "000111"),
+        (Op::FToU32, "f_to_u32", "001000"),
+        (Op::FToS32, "f_to_s32", "001001"),
+        (Op::U32ToF, "u32_to_f", "001010"),
+        (Op::S32ToF, "s32_to_f", "001011"),
+    ] {
+        t.push(
+            Spec::new(op, name, (6, 6))
+                .exact("0:6 15", "10111110")
+                .exact("16:21", mode)
+                .zero("22:25 38:39 42:43")
+                .dest(Dalu, DEST1)
+                .src(Alu, "28:37 40:41")
+                .enumerated("round", ROUND, "26:27")
+                .done(),
+        );
+    }
+    for (op, name, opcode) in [(Op::Shl, "shl", "000"), (Op::Shr, "shr", "001")] {
+        t.push(
+            Spec::new(op, name, (8, 8))
+                .exact("0:6", "0101110")
+                .exact("15 26:27", opcode)
+                .zero("16:25 58:59 38:39 50:51 63")
+                .dest(Dalu, DEST1)
+                .src(Alu, SRC2)
+                .src(Alu, SRC3)
+                .done(),
+        );
+    }
+    for (op, name, opcode) in [
+        (Op::Bfi, "bfi", "000"),
+        (Op::Bfeil, "bfeil", "001"),
+        (Op::Extr, "extr", "010"),
+        (Op::Shlhi, "shlhi", "100"),
+        (Op::Shrhi, "shrhi", "101"),
+        (Op::Asr, "asr", "011"),
+        (Op::Asrh, "asrh", "111"),
+    ] {
+        t.push(
+            Spec::new(op, name, (8, 8))
+                .exact("0:6", "0101110")
+                .exact("15 26:27", opcode)
+                .dest(Dalu, DEST1)
+                .src(Alu, SRC1)
+                .src(Alu, SRC2)
+                .src(Alu, SRC3)
+                .imm("bitmask", "38:39 50:51 63")
+                .done(),
+        );
+    }
+    t.extend([
+        Spec::new(Op::Ffma, "ffma", (6, 8))
+            .exact("0:5", "111010")
+            .dest(Dalu, DEST1)
+            .src(Float, FSRC1)
+            .src(Float, FSRC2)
+            .src(Float, FSRC3)
+            .flag("sat", "6")
+            .done(),
+        Spec::new(Op::Hfma, "hfma", (6, 8))
+            .exact("0:5", "110110")
+            .dest(Dhalf, DEST1)
+            .src(Half, HSRC1)
+            .src(Half, HSRC2)
+            .src(Half, HSRC3)
+            .flag("sat", "6")
+            .done(),
+    ]);
+    for (op, name, opcode) in [(Op::Fadd, "fadd", "101010"), (Op::Fmul, "fmul", "011010")] {
+        t.push(
+            Spec::new(op, name, (4, 6))
+                .exact("0:5", opcode)
+                .dest(Dalu, DEST1)
+                .src(Float, FSRC1)
+                .src(Float, FSRC2)
+                .flag("sat", "6")
+                .done(),
+        );
+    }
+    for (op, name, opcode) in [(Op::Hadd, "hadd", "100110"), (Op::Hmul, "hmul", "010110")] {
+        t.push(
+            Spec::new(op, name, (4, 6))
+                .exact("0:5", opcode)
+                .dest(Dhalf, DEST1)
+                .src(Half, HSRC1)
+                .src(Half, HSRC2)
+                .flag("sat", "6")
+                .done(),
+        );
+    }
     for (op, name, opcode) in [
         (Op::NotA, "not_a", "1100"),
         (Op::Mov, "mov", "1010"),
@@ -804,6 +1274,85 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
                 .done(),
         );
     }
+    for (op, name, opcode) in [
+        (Op::Zero, "zero", "0000"),
+        (Op::And, "and", "1000"),
+        (Op::Andn1, "andn1", "0100"),
+        (Op::Andn2, "andn2", "0010"),
+        (Op::Xor, "xor", "0110"),
+        (Op::Or, "or", "1110"),
+        (Op::Nor, "nor", "0001"),
+        (Op::Xnor, "xnor", "1001"),
+        (Op::Orn1, "orn1", "1101"),
+        (Op::Orn2, "orn2", "1011"),
+        (Op::Nand, "nand", "0111"),
+        (Op::One, "one", "1111"),
+    ] {
+        t.push(
+            Spec::new(op, name, (6, 6))
+                .exact("0:6", "1111110")
+                .zero("15")
+                .exact("26:27 38:39", opcode)
+                .dest(Dalu, DEST1)
+                .src(Alu, SRC1)
+                .src(Alu, SRC2)
+                .done(),
+        );
+    }
+    for (op, name, opcode) in [
+        (Op::Bitrev, "bitrev", "01"),
+        (Op::Popcnt, "popcnt", "10"),
+        (Op::Ffs, "ffs", "11"),
+    ] {
+        t.push(
+            Spec::new(op, name, (6, 6))
+                .exact("0:6", "0111110")
+                .zero("15")
+                .exact("26:27", opcode)
+                .zero("28:39")
+                .dest(Dalu, DEST1)
+                .src(Alu, "16:25 42:43")
+                .done(),
+        );
+    }
+    t.push(
+        Spec::new(Op::Intl, "intl", (6, 6))
+            .exact("0:6", "0111110")
+            .zero("15")
+            .zero("26:27")
+            .zero("38:39")
+            .dest(Dalu, DEST1)
+            .src(Alu, "16:25 42:43")
+            .src(Alu, "28:37 40:41")
+            .done(),
+    );
+    for (op, name, opcode) in [
+        (Op::Floor, "floor", "000000"),
+        (Op::Rsqrts, "rsqrts", "000001"),
+        (Op::Rcp, "rcp", "001000"),
+        (Op::Rsqrt, "rsqrt", "001001"),
+        (Op::Sinr, "sinr", "001010"),
+        (Op::Dfdx, "dfdx", "000100"),
+        (Op::Dfdy, "dfdy", "000110"),
+        (Op::Sinc, "sinc", "001110"),
+        (Op::Log2, "log2", "001100"),
+        (Op::Exp2, "exp2", "001101"),
+        (Op::Ceil, "ceil", "010000"),
+        (Op::Trunc, "trunc", "100000"),
+        (Op::Rint, "rint", "110000"),
+    ] {
+        t.push(
+            Spec::new(op, name, (4, 6))
+                .exact("0:5", "001010")
+                .exact("28:33", opcode)
+                .zero("34:41")
+                .dest(Dalu, DEST1)
+                .src(Float, FSRC1)
+                .flag("sat", "6")
+                .done(),
+        );
+    }
+    // Slice 2: control flow.
     t.extend([
         Spec::new(Op::Stop, "stop", (2, 2))
             .exact("0:15", "0000000010001000")
@@ -811,6 +1360,88 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         Spec::new(Op::Trap, "trap", (2, 2))
             .exact("0:15", "0000000000001000")
             .done(),
+        Spec::new(Op::JmpIncomplete, "jmp_incomplete", (4, 4))
+            .zero("0:15 24:31")
+            .imm("offset", "16:23")
+            .done(),
+    ]);
+    for (op, name, display, opcode) in [
+        (Op::Ret, "ret", "ret", "0010100"),
+        (Op::CallReg, "call_reg", "call", "0000100"),
+    ] {
+        let _ = name;
+        t.push(
+            Spec::new(op, display, (2, 2))
+                .exact("0:6", opcode)
+                .src(Exreg32, "9:15")
+                .done(),
+        );
+    }
+    for (op, name, opcode) in [
+        (Op::JmpAny, "jmp_any", "1100000000000000"),
+        (Op::Call, "call", "1100000000010000"),
+        (Op::JmpNone, "jmp_none", "1100000000100000"),
+    ] {
+        t.push(
+            Spec::new(op, name, (6, 6))
+                .exact("0:15", opcode)
+                .signed_imm("offset", "16:47")
+                .done(),
+        );
+    }
+    t.push(
+        Spec::new(Op::PopExec, "pop_exec", (6, 6))
+            .exact("0:6", "1010010")
+            .exact("9:10", "11")
+            .zero("13:47")
+            .imm("nest", "11:12")
+            .flag("cache", "7")
+            .done(),
+    );
+    for (op, display, opcode) in [
+        (Op::IfIcmp, "if", "00"),
+        (Op::ElseIcmp, "else", "01"),
+        (Op::WhileIcmp, "while", "10"),
+    ] {
+        t.push(
+            Spec::new(op, display, (6, 6))
+                .exact("0:6", "1010010")
+                .exact("9:10", opcode)
+                .zero("26:27 38:39 44:45")
+                .imm("nest", "11:12")
+                .flag("cache", "7")
+                .enumerated("cond", ICOND, "13:15 8")
+                .src(Alu, SRC1)
+                .src(Alu, SRC2)
+                .done(),
+        );
+    }
+    t.push(
+        Spec::new(Op::UpdateExec, "update_exec", (6, 6))
+            .exact("0:6", "1000010")
+            .zero("8:45")
+            .flag("cache", "7")
+            .done(),
+    );
+    for (op, display, opcode) in [
+        (Op::IfFcmp, "if", "00"),
+        (Op::ElseFcmp, "else", "01"),
+        (Op::WhileFcmp, "while", "10"),
+    ] {
+        t.push(
+            Spec::new(op, display, (6, 6))
+                .exact("0:6", "1000010")
+                .exact("9:10", opcode)
+                .zero("44:45")
+                .src(Float, FSRC1)
+                .src(Float, FSRC2)
+                .imm("nest", "11:12")
+                .flag("cache", "7")
+                .enumerated("cond", FCOND, "13:15 8")
+                .done(),
+        );
+    }
+    t.extend([
         Spec::new(Op::Icsel, "csel", (8, 10))
             .exact("0:6", "0010010")
             .dest(Dalu, DEST1)
@@ -819,6 +1450,15 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .src(Cmpsel, "40:48 -10:-9 8")
             .src(Cmpsel, "52:60 -12:-11 8")
             .enumerated("condition", ICOND, "61:63")
+            .done(),
+        Spec::new(Op::Fcsel, "csel", (8, 10))
+            .exact("0:6", "0000010")
+            .dest(Dalu, DEST1)
+            .src(Float, FSRC1)
+            .src(Float, FSRC2)
+            .src(Cmpsel, "40:48 -10:-9 8")
+            .src(Cmpsel, "52:60 -12:-11 8")
+            .enumerated("condition", FCOND, "61:63")
             .done(),
         Spec::new(Op::Wait, "wait", (2, 2))
             .exact("0:7", "00111000")
@@ -953,9 +1593,17 @@ impl Instr {
         for s in &self.srcs {
             s.print(&mut out, true, &mut any);
         }
-        for (_, v) in &self.imms {
+        let signed = spec.parts.iter().filter_map(|p| match p {
+            Part::Imm(_, _, signed) => Some(*signed),
+            _ => None,
+        });
+        for ((_, v), signed) in self.imms.iter().zip(signed) {
             introduce(&mut out, &mut any);
-            let _ = write!(out, "{}", *v as u32);
+            if signed {
+                let _ = write!(out, "{}", *v as u32 as i32);
+            } else {
+                let _ = write!(out, "{}", *v as u32);
+            }
         }
         for part in &spec.parts {
             let Part::Mod(name, kind, _) = part else {
@@ -1050,7 +1698,7 @@ pub fn decode_one(code: &[u8], offset: usize) -> Result<Instr, DecodeError> {
                         ins.srcs.push(op);
                     }
                 }
-                Part::Imm(name, f) => ins.imms.push((name, f.extract(masked))),
+                Part::Imm(name, f, _) => ins.imms.push((name, f.extract(masked))),
                 Part::Mod(name, kind, f) => {
                     let value = f.extract(masked) as u32;
                     if let ModKind::Enum(table) = kind
@@ -1128,8 +1776,8 @@ mod tests {
 
     #[test]
     fn an_instruction_outside_the_table_is_an_error() {
-        // jmp_any, a control flow instruction of AGX2 that is not in GZ6.
-        let e = decode_one(&hex("00c086fdffff"), 0).unwrap_err();
+        // shuffle, a SIMD-group instruction of AGX2 that is not in GZ8.
+        let e = decode_one(&hex("6f0000000000"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
     }
 

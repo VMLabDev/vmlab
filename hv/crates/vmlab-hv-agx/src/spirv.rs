@@ -45,9 +45,26 @@ pub mod op {
     pub const IMAGE_READ: u16 = 98;
     pub const IMAGE_WRITE: u16 = 99;
     pub const CONVERT_F_TO_U: u16 = 109;
+    pub const CONVERT_F_TO_S: u16 = 110;
+    pub const CONVERT_S_TO_F: u16 = 111;
+    pub const CONVERT_U_TO_F: u16 = 112;
     pub const U_CONVERT: u16 = 113;
     pub const S_CONVERT: u16 = 114;
     pub const BITCAST: u16 = 124;
+    pub const S_NEGATE: u16 = 126;
+    pub const F_NEGATE: u16 = 127;
+    pub const I_ADD: u16 = 128;
+    pub const F_ADD: u16 = 129;
+    pub const I_SUB: u16 = 130;
+    pub const F_SUB: u16 = 131;
+    pub const I_MUL: u16 = 132;
+    pub const F_MUL: u16 = 133;
+    pub const F_DIV: u16 = 136;
+    pub const IS_NAN: u16 = 156;
+    pub const IS_INF: u16 = 157;
+    pub const LOGICAL_OR: u16 = 166;
+    pub const LOGICAL_AND: u16 = 167;
+    pub const LOGICAL_NOT: u16 = 168;
     pub const SELECT: u16 = 169;
     pub const I_EQUAL: u16 = 170;
     pub const I_NOT_EQUAL: u16 = 171;
@@ -59,12 +76,25 @@ pub mod op {
     pub const S_LESS_THAN: u16 = 177;
     pub const U_LESS_THAN_EQUAL: u16 = 178;
     pub const S_LESS_THAN_EQUAL: u16 = 179;
+    pub const F_ORD_EQUAL: u16 = 180;
+    pub const F_ORD_LESS_THAN: u16 = 184;
+    pub const F_ORD_GREATER_THAN: u16 = 186;
+    pub const F_ORD_LESS_THAN_EQUAL: u16 = 188;
+    pub const F_ORD_GREATER_THAN_EQUAL: u16 = 190;
     pub const SHIFT_RIGHT_LOGICAL: u16 = 194;
+    pub const SHIFT_RIGHT_ARITHMETIC: u16 = 195;
     pub const SHIFT_LEFT_LOGICAL: u16 = 196;
     pub const BITWISE_OR: u16 = 197;
+    pub const BITWISE_XOR: u16 = 198;
     pub const BITWISE_AND: u16 = 199;
     pub const NOT: u16 = 200;
+    pub const BIT_REVERSE: u16 = 204;
+    pub const BIT_COUNT: u16 = 205;
+    pub const LOOP_MERGE: u16 = 246;
+    pub const SELECTION_MERGE: u16 = 247;
     pub const LABEL: u16 = 248;
+    pub const BRANCH: u16 = 249;
+    pub const BRANCH_CONDITIONAL: u16 = 250;
     pub const RETURN: u16 = 253;
 }
 
@@ -72,6 +102,7 @@ pub mod op {
 #[allow(missing_docs)]
 pub mod num {
     pub const CAP_SHADER: u32 = 1;
+    pub const CAP_INT64: u32 = 11;
     pub const CAP_INT16: u32 = 22;
     pub const CAP_STORAGE_IMAGE_MULTISAMPLE: u32 = 27;
     pub const CAP_SAMPLE_RATE_SHADING: u32 = 35;
@@ -100,6 +131,18 @@ pub mod num {
     pub const DIM_2D: u32 = 1;
     pub const IMAGE_OPERANDS_LOD: u32 = 0x2;
     pub const IMAGE_OPERANDS_SAMPLE: u32 = 0x40;
+    /// GLSL.std.450 instructions of slice 3.
+    pub const GLSL_ROUND_EVEN: u32 = 2;
+    pub const GLSL_TRUNC: u32 = 3;
+    pub const GLSL_FABS: u32 = 4;
+    pub const GLSL_FLOOR: u32 = 8;
+    pub const GLSL_CEIL: u32 = 9;
+    pub const GLSL_SIN: u32 = 13;
+    pub const GLSL_EXP2: u32 = 29;
+    pub const GLSL_LOG2: u32 = 30;
+    pub const GLSL_INVERSE_SQRT: u32 = 32;
+    pub const GLSL_FMA: u32 = 50;
+    pub const GLSL_FIND_U_MSB: u32 = 75;
     /// GLSL.std.450 `UnpackHalf2x16`.
     pub const GLSL_UNPACK_HALF_2X16: u32 = 62;
     /// GLSL.std.450 `PackHalf2x16`.
@@ -177,6 +220,8 @@ pub struct Module {
     body: Vec<u32>,
     types: HashMap<Type, Id>,
     constants: HashMap<(Id, u32), Id>,
+    constants64: HashMap<(Id, u64), Id>,
+    bools: [Option<Id>; 2],
     glsl: Option<Id>,
 }
 
@@ -317,6 +362,40 @@ impl Module {
         )
     }
 
+    pub fn constant_u64(&mut self, v: u64) -> Id {
+        let ty = self.ty(&Type::Int {
+            width: 64,
+            signed: false,
+        });
+        if let Some(id) = self.constants64.get(&(ty, v)) {
+            return *id;
+        }
+        let id = self.id();
+        inst(
+            &mut self.globals,
+            op::CONSTANT,
+            &[ty, id, v as u32, (v >> 32) as u32],
+        );
+        self.constants64.insert((ty, v), id);
+        id
+    }
+
+    pub fn constant_bool(&mut self, v: bool) -> Id {
+        if let Some(id) = self.bools[usize::from(v)] {
+            return id;
+        }
+        let ty = self.ty(&Type::Bool);
+        let id = self.id();
+        let opcode = if v {
+            op::CONSTANT_TRUE
+        } else {
+            op::CONSTANT_FALSE
+        };
+        inst(&mut self.globals, opcode, &[ty, id]);
+        self.bools[usize::from(v)] = Some(id);
+        id
+    }
+
     pub fn constant_f32(&mut self, v: f32) -> Id {
         self.constant_bits(&Type::Float, v.to_bits())
     }
@@ -343,6 +422,11 @@ impl Module {
         words.extend_from_slice(operands);
         inst(&mut self.body, opcode, &words);
         id
+    }
+
+    /// A label: the start of a block of the function body.
+    pub fn label(&mut self, id: Id) {
+        inst(&mut self.body, op::LABEL, &[id]);
     }
 
     /// An instruction of the function body with no result.

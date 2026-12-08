@@ -1,0 +1,890 @@
+//! The harness of GD5 for GZ8 (`hv/docs/plans/phase-asahi/GS1-GPU.md`):
+//! GP-c slices 2 and 3, the control flow and the arithmetic, against Mesa's
+//! compiler at the pin of GW2 as a running program.
+//!
+//! Two corpora, both made by `hv/scripts/agx-oracle.sh`:
+//!
+//! - `tests/corpus/alu.jsonl`: generated fragment programs
+//!   (`agx-oracle/alu.c`), each one NIR operation of 32 or 16 bits, or one
+//!   control flow program, on sources formed from four uniforms and the
+//!   pixel, its 32-bit result in component x of render target 0;
+//! - `tests/corpus/encodings.jsonl`: instruction words swept through Mesa's
+//!   disassembler, with its line for each.
+//!
+//! For each program: D, every instruction's line in Mesa's syntax equals
+//! Mesa's disassembler's line, address and bytes included; S, each part
+//! decodes and ends at its `stop`; T, it translates; V, `spirv-val` accepts
+//! the module for Vulkan 1.0 where the tool is installed; E, the module,
+//! run by the executor at four pixels for each of four sets of uniforms,
+//! computes what the operation means, by a reference written here from the
+//! meaning of the NIR operation (exact, or within a stated tolerance for the
+//! functions whose rounding no source gives, GR2), with every point where
+//! the operation is undefined in NIR skipped and counted.
+//!
+//! For the encodings: every word the table decodes prints as Mesa prints it.
+//! Words it refuses are counted by Mesa's mnemonic; the test fails on a
+//! refusal of an instruction of the table other than a register source with
+//! no hint, which Mesa's compiler never writes.
+//!
+//! GU6: the instructions of AGX2 that the programs of both corpora reach
+//! (`bg_eot.jsonl` and `alu.jsonl`), printed with their counts.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+use vmlab_hv_agx::exec::{self, Env};
+use vmlab_hv_agx::isa::{Op, decode_one};
+use vmlab_hv_agx::program::{Program, decode_program};
+use vmlab_hv_agx::translate::{Bindings, Class, Stage, Translation, translate};
+
+/// The counts of the corpus of mesa-26.3.1 (fec8830e).
+const PROGRAMS: usize = 192;
+/// The instructions of AGX2 (GF12).
+const AGX2_INSTRUCTIONS: usize = 136;
+
+fn lines(name: &str) -> Vec<Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus")
+        .join(name);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a JSON line"))
+        .collect()
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn num(v: &Value, k: &str) -> u64 {
+    v[k].as_u64().unwrap_or_else(|| panic!("{k}"))
+}
+
+fn program_of(p: &Value) -> Result<Program, String> {
+    let code = hex(p["code"].as_str().unwrap());
+    let preamble = p["has_preamble"]
+        .as_bool()
+        .unwrap()
+        .then(|| num(p, "preamble_offset") as usize);
+    decode_program(&code, preamble, num(p, "main_offset") as usize).map_err(|e| e.to_string())
+}
+
+fn check_disasm(program: &[vmlab_hv_agx::isa::Instr], mesa: &str, what: &str) {
+    let ours: Vec<String> = program.iter().map(|i| i.disasm(i.offset)).collect();
+    let theirs: Vec<&str> = mesa.lines().collect();
+    assert_eq!(
+        ours.len(),
+        theirs.len(),
+        "{what}: ours\n{}\nMesa's\n{mesa}",
+        ours.join("\n")
+    );
+    for (o, t) in ours.iter().zip(&theirs) {
+        assert_eq!(o.trim_end(), t.trim_end(), "{what}");
+    }
+}
+
+fn spirv_val(words: &[u32], dir: &Path, n: usize) -> Result<(), String> {
+    let path = dir.join(format!("m{n}.spv"));
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let out = Command::new("spirv-val")
+        .args(["--target-env", "vulkan1.0"])
+        .arg(&path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    }
+}
+
+fn spirv_val_present() -> bool {
+    Command::new("spirv-val").arg("--version").output().is_ok()
+}
+
+// --- the references -------------------------------------------------------
+
+/// What a point must give.
+#[derive(Clone, Copy, Debug)]
+enum Want {
+    /// These 32 bits.
+    Bits(u32),
+    /// A float within a relative and an absolute tolerance, in a 32-bit
+    /// float or in the low half as a half float; a NaN wants a NaN.
+    Float {
+        v: f64,
+        half: bool,
+        rel: f64,
+        abs: f64,
+    },
+    /// The operation is undefined here in NIR.
+    Undefined,
+}
+
+fn f16_bits(v: f32) -> u16 {
+    // Round to nearest even, as the half of a result is.
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32;
+    let man = b & 0x7f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if man != 0 { 0x200 } else { 0 };
+    }
+    let e = exp - 127 + 15;
+    if e >= 31 {
+        return sign | 0x7c00;
+    }
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        let m = man | 0x80_0000;
+        let shift = (14 - e) as u32;
+        let h = m >> shift;
+        let rest = m & ((1 << shift) - 1);
+        let mid = 1 << (shift - 1);
+        let up = rest > mid || (rest == mid && h & 1 == 1);
+        return sign | (h + u32::from(up)) as u16;
+    }
+    let h = ((e as u32) << 10) | (man >> 13);
+    let rest = man & 0x1fff;
+    let up = rest > 0x1000 || (rest == 0x1000 && h & 1 == 1);
+    sign | (h + u32::from(up)) as u16
+}
+
+fn f16_value(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0f32 } else { 1.0 };
+    let exp = i32::from((h >> 10) & 0x1f);
+    let man = f32::from(h & 0x3ff);
+    match exp {
+        0 => sign * man * 2f32.powi(-24),
+        31 if man == 0.0 => sign * f32::INFINITY,
+        31 => f32::NAN,
+        e => sign * (1.0 + man / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+/// The value of an n-bit float source.
+fn fval(bits: u32, n: u32) -> f32 {
+    if n == 16 {
+        f16_value(bits as u16)
+    } else {
+        f32::from_bits(bits)
+    }
+}
+
+fn sx(v: u32, n: u32) -> i64 {
+    if n == 16 {
+        i64::from(v as u16 as i16)
+    } else {
+        i64::from(v as i32)
+    }
+}
+
+fn mask(n: u32) -> u32 {
+    if n == 32 { u32::MAX } else { (1 << n) - 1 }
+}
+
+/// An exact float result of an n-bit operation.
+fn exact(v: f32, n: u32) -> Want {
+    if n == 16 {
+        Want::Bits(u32::from(f16_bits(v)))
+    } else {
+        Want::Bits(v.to_bits())
+    }
+}
+
+/// A float result of a function whose rounding no source gives.
+fn approx(v: f64, n: u32, rel: f64, abs: f64) -> Want {
+    // Past the largest finite value of the width the result is infinite.
+    let largest = if n == 16 {
+        65504.0
+    } else {
+        f64::from(f32::MAX)
+    };
+    let v = if v.abs() > largest {
+        v.signum() * f64::INFINITY
+    } else {
+        v
+    };
+    let (rel, abs) = if n == 16 {
+        (rel.max(2e-3), abs.max(2e-3))
+    } else {
+        (rel, abs)
+    };
+    Want::Float {
+        v,
+        half: n == 16,
+        rel,
+        abs,
+    }
+}
+
+/// The absolute tolerance of a sine or a cosine of an n-bit argument.
+fn trig_abs(x: f32, n: u32) -> f64 {
+    if n == 16 {
+        2e-3 + f64::from(x.abs()) * 2f64.powi(-10)
+    } else {
+        2e-4
+    }
+}
+
+/// The meaning of NIR operation `name` of `n` bits on sources `s`.
+fn reference(name: &str, n: u32, s: [u32; 4]) -> Want {
+    let m = mask(n);
+    let [a, b, c] = [s[0] & m, s[1] & m, s[2] & m];
+    let (sa, sb) = (sx(a, n), sx(b, n));
+    let bits = |v: i64| Want::Bits(v as u32 & m);
+    let boolean = |v: bool| Want::Bits(u32::from(v));
+    let (fa, fb, fc) = (fval(a, n), fval(b, n), fval(c, n));
+    let shift = s[1] & (n - 1);
+    let msb = |v: u32| -> u32 {
+        if v == 0 {
+            u32::MAX
+        } else {
+            31 - v.leading_zeros()
+        }
+    };
+    let smin = -(1i64 << (n - 1));
+    let smax = (1i64 << (n - 1)) - 1;
+    match name {
+        "iadd" => bits(sa + sb),
+        "isub" => bits(sa - sb),
+        "imul" => bits(sa.wrapping_mul(sb)),
+        "ineg" => bits(-sa),
+        "iabs" => bits(sa.abs()),
+        "ishl" => bits(i64::from(a) << shift),
+        "ishr" => bits(sa >> shift),
+        "ushr" => bits(i64::from(a >> shift)),
+        "iand" => bits(i64::from(a & b)),
+        "ior" => bits(i64::from(a | b)),
+        "ixor" => bits(i64::from(a ^ b)),
+        "inot" => bits(i64::from(!a)),
+        "imin" => bits(sa.min(sb)),
+        "imax" => bits(sa.max(sb)),
+        "umin" => bits(i64::from(a.min(b))),
+        "umax" => bits(i64::from(a.max(b))),
+        "ieq" => boolean(a == b),
+        "ine" => boolean(a != b),
+        "ilt" => boolean(sa < sb),
+        "ige" => boolean(sa >= sb),
+        "ult" => boolean(a < b),
+        "uge" => boolean(a >= b),
+        "bcsel" => {
+            if s[0] < s[1] {
+                Want::Bits(b)
+            } else {
+                Want::Bits(c)
+            }
+        }
+        "bit_count" => Want::Bits(a.count_ones()),
+        "bitfield_reverse" => Want::Bits(a.reverse_bits() >> (32 - n)),
+        "ufind_msb" => Want::Bits(msb(a)),
+        "ifind_msb" => {
+            let v = if sa < 0 { !a & m } else { a };
+            Want::Bits(msb(v))
+        }
+        "find_lsb" => Want::Bits(if a == 0 { u32::MAX } else { a.trailing_zeros() }),
+        "ubitfield_extract" | "ibitfield_extract" => {
+            let (off, count) = (s[1] as i32, s[2] as i32);
+            if count == 0 {
+                return Want::Bits(0);
+            }
+            if off < 0 || count < 0 || off + count > n as i32 {
+                return Want::Undefined;
+            }
+            let field = (u64::from(a) >> off) & ((1u64 << count) - 1);
+            if name == "ibitfield_extract" {
+                let shifted = (field << (64 - count)) as i64 >> (64 - count);
+                bits(shifted)
+            } else {
+                bits(field as i64)
+            }
+        }
+        "bitfield_insert" => {
+            let (off, count) = (s[2] as i32, s[3] as i32);
+            if count == 0 {
+                return Want::Bits(a);
+            }
+            if off < 0 || count < 0 || off + count > n as i32 {
+                return Want::Undefined;
+            }
+            let fm = (((1u64 << count) - 1) << off) as u32;
+            Want::Bits(((a & !fm) | ((b << off) & fm)) & m)
+        }
+        "imul_high" => bits((sa * sb) >> n),
+        "umul_high" => bits(((u64::from(a) * u64::from(b)) >> n) as i64),
+        "iadd_sat" => bits((sa + sb).clamp(smin, smax)),
+        "isub_sat" => bits((sa - sb).clamp(smin, smax)),
+        "uadd_sat" => bits((i64::from(a) + i64::from(b)).min(i64::from(m))),
+        "usub_sat" => bits((i64::from(a) - i64::from(b)).max(0)),
+        "udiv" | "umod" if b == 0 => Want::Undefined,
+        "udiv" => bits(i64::from(a / b)),
+        "umod" => bits(i64::from(a % b)),
+        "idiv" | "irem" | "imod" if sb == 0 || (sa == smin && sb == -1) => Want::Undefined,
+        "idiv" => bits(sa / sb),
+        "irem" => bits(sa % sb),
+        "imod" => bits(
+            sa.rem_euclid(sb)
+                + if sb < 0 && sa.rem_euclid(sb) != 0 {
+                    sb
+                } else {
+                    0
+                },
+        ),
+        "uhadd" => bits((i64::from(a) + i64::from(b)) >> 1),
+        "ihadd" => bits((sa + sb) >> 1),
+        "urhadd" => bits((i64::from(a) + i64::from(b) + 1) >> 1),
+        "irhadd" => bits((sa + sb + 1) >> 1),
+        "isign" => bits(sa.signum()),
+        "i2f32" => Want::Bits((sa as f32).to_bits()),
+        "u2f32" => Want::Bits((a as f32).to_bits()),
+        "i2f16" => Want::Bits(u32::from(f16_bits(sa as f32))),
+        "u2f16" => Want::Bits(u32::from(f16_bits(a as f32))),
+        "i2i16" | "u2u16" => Want::Bits(a & 0xffff),
+        "i2i32" => Want::Bits(sa as u32),
+        "u2u32" => Want::Bits(a),
+        "fadd" => exact(fa + fb, n),
+        "fsub" => exact(fa - fb, n),
+        "fmul" => exact(fa * fb, n),
+        "ffma" if n == 32 => exact(fa.mul_add(fb, fc), n),
+        "ffma" => approx(f64::from(fa) * f64::from(fb) + f64::from(fc), n, 1e-3, 1e-3),
+        "fneg" => exact(-fa, n),
+        "fabs" => exact(fa.abs(), n),
+        "fsat" => exact(if fa > 0.0 { fa.min(1.0) } else { 0.0 }, n),
+        "fmin" => exact(fa.min(fb), n),
+        "fmax" => exact(fa.max(fb), n),
+        "feq" => boolean(fa == fb),
+        "fneu" => boolean(fa != fb),
+        "flt" => boolean(fa < fb),
+        "fge" => boolean(fa >= fb),
+        "ffloor" => exact(fa.floor(), n),
+        "fceil" => exact(fa.ceil(), n),
+        "ftrunc" => exact(fa.trunc(), n),
+        "fround_even" => exact(fa.round_ties_even(), n),
+        "ffract" => exact(fa - fa.floor(), n),
+        "fsign" => exact(
+            if fa > 0.0 {
+                1.0
+            } else if fa < 0.0 {
+                -1.0
+            } else {
+                0.0
+            },
+            n,
+        ),
+        "frcp" => approx(1.0 / f64::from(fa), n, 4e-6, 0.0),
+        "frsq" => approx(1.0 / f64::from(fa).sqrt(), n, 4e-6, 0.0),
+        "fsqrt" => approx(f64::from(fa).sqrt(), n, 4e-6, 0.0),
+        "fexp2" => approx(f64::from(fa).exp2(), n, 4e-6, 0.0),
+        "flog2" => approx(f64::from(fa).log2(), n, 4e-6, 1e-6),
+        // In 16 bits the phase x / 2pi has 11 significant bits, so the
+        // error grows with the argument: about |x| * 2^-10 radians.
+        "fsin" => approx(f64::from(fa).sin(), n, 0.0, trig_abs(fa, n)),
+        "fcos" => approx(f64::from(fa).cos(), n, 0.0, trig_abs(fa, n)),
+        // GLSL leaves pow undefined for x < 0, and for x = 0 with y <= 0.
+        "fpow" if fa < 0.0 || (fa == 0.0 && fb <= 0.0) => Want::Undefined,
+        "fpow" => approx(f64::from(fa).powf(f64::from(fb)), n, 1e-4, 1e-6),
+        "fdiv" => approx(f64::from(fa) / f64::from(fb), n, 4e-6, 0.0),
+        "f2i32" | "f2u32" | "f2i16" | "f2u16" => {
+            let t = f64::from(fa).trunc();
+            let (lo, hi) = match name {
+                "f2i32" => (-2147483648.0, 2147483647.0),
+                "f2u32" => (0.0, 4294967295.0),
+                "f2i16" => (-32768.0, 32767.0),
+                _ => (0.0, 65535.0),
+            };
+            if fa.is_nan() || t < lo || t > hi {
+                Want::Undefined
+            } else {
+                let width = if name.ends_with("16") { 16 } else { 32 };
+                Want::Bits(t as i64 as u32 & mask(width))
+            }
+        }
+        "f2f16" | "f2f16_rtne" => Want::Bits(u32::from(f16_bits(fa))),
+        "f2f16_rtz" => {
+            let h = f16_bits(fa);
+            // Toward zero: one step back where nearest rounded away.
+            let h = if f16_value(h).abs() > fa.abs() {
+                h - 1
+            } else {
+                h
+            };
+            Want::Bits(u32::from(h))
+        }
+        "f2f32" => Want::Bits(fa.to_bits()),
+        "fisfinite" => boolean(fa.is_finite()),
+        "fisnormal" => {
+            let normal = if n == 16 {
+                let e = (a >> 10) & 0x1f;
+                e != 0 && e != 31
+            } else {
+                fa.is_normal()
+            };
+            boolean(normal)
+        }
+        _ => panic!("no reference for {name} {n}"),
+    }
+}
+
+/// The meaning of a control flow program on its sources.
+fn reference_cf(name: &str, s: [u32; 4]) -> Want {
+    let [a, b, c, _] = s;
+    let r = match name {
+        "if_else" => {
+            if a < b {
+                a.wrapping_add(1)
+            } else {
+                b.wrapping_mul(3)
+            }
+        }
+        "if_only" => {
+            if a & 1 != 0 {
+                a ^ b
+            } else {
+                a
+            }
+        }
+        "if_nested" => {
+            if a & 1 != 0 {
+                if b & 2 != 0 {
+                    a.wrapping_add(b)
+                } else {
+                    a.wrapping_sub(b)
+                }
+            } else {
+                c
+            }
+        }
+        "if_float" => {
+            if ((a & 0xffff) as f32) < ((b & 0xffff) as f32) * 0.5 {
+                a
+            } else {
+                b ^ c
+            }
+        }
+        "loop_count" => (0..a & 7).fold(0u32, |r, i| r.wrapping_add(b ^ i)),
+        "loop_continue" => (0..a & 15)
+            .filter(|i| i & 1 == 0)
+            .fold(c, |r, i| r.wrapping_add(i.wrapping_mul(b))),
+        "loop_nested" => {
+            let mut r = 0u32;
+            for i in 0..a & 3 {
+                for j in 0..b & 3 {
+                    r = r.wrapping_mul(3).wrapping_add(i + 2 * j).wrapping_add(c);
+                }
+            }
+            r
+        }
+        "loop_in_if" => {
+            let mut r = a & 0xffff;
+            if b & 1 != 0 {
+                while r > 100 {
+                    r = (r >> 1) ^ (c & 0xf);
+                }
+            }
+            r
+        }
+        "loop_break_nested" => {
+            let mut r = 0u32;
+            for i in 0..16 {
+                if i >= a & 15 {
+                    if b & 1 != 0 {
+                        break;
+                    }
+                    r += 100;
+                }
+                r += i;
+            }
+            r
+        }
+        _ => panic!("no reference for {name}"),
+    };
+    Want::Bits(r)
+}
+
+/// The uniforms of the points of a program: four sets, chosen for its kind.
+fn uniform_sets(kind: &str, name: &str, n: u32) -> Vec<[u32; 4]> {
+    let float_op = name.starts_with('f') && name != "find_lsb";
+    if kind == "cf" {
+        return vec![
+            [5, 3, 7, 4],
+            [12, 6, 0x1234, 0],
+            [0xfff3, 0x8000_0001, 99, 1],
+            [0x00ff_00ff, 2, 0xffff, 7],
+        ];
+    }
+    let f = |v: f32| -> u32 {
+        if n == 16 {
+            u32::from(f16_bits(v))
+        } else {
+            v.to_bits()
+        }
+    };
+    if float_op {
+        // Float sources as bits: the pixel adds a few units in the last
+        // place, so every point is a different value.
+        return vec![
+            [f(1.5), f(-2.25), f(0.75), 0],
+            [f(100.0), f(0.0625), f(-3.0), 0],
+            [f(-0.5), f(7.0), f(2.5), 0],
+            [f(3.0), f(3.0), f(-1.0), 0],
+        ];
+    }
+    match name {
+        "ubitfield_extract" | "ibitfield_extract" => {
+            vec![
+                [0xdead_beef, 3, 5, 0],
+                [0x8765_4321, 1, 9, 0],
+                [0xffff_0f0f, 0, 0, 0],
+                [0x1234_5678, 8, 4, 0],
+            ]
+        }
+        "bitfield_insert" => {
+            vec![
+                [0xdead_beef, 0x5, 3, 4],
+                [0, 0xffff, 1, 6],
+                [0xffff_ffff, 0, 0, 0],
+                [0x1234_5678, 0x3c, 8, 2],
+            ]
+        }
+        _ if n == 16 => vec![
+            [5, 3, 7, 4],
+            [0xfff0, 0x8000, 0x7ff0, 9],
+            [100, 0x5678, 2, 12],
+            [0xbeef, 1, 9, 3],
+        ],
+        _ => vec![
+            [5, 3, 7, 4],
+            [0xffff_fff0, 0x8000_0000, 0x7fff_fff0, 9],
+            [100, 0x1234_5678, 2, 31],
+            [0xdead_beef, 1, 17, 3],
+        ],
+    }
+}
+
+const PIXELS: [(u32, u32); 4] = [(0, 0), (1, 0), (3, 5), (7, 2)];
+
+/// The 32 bits of component x and whether y, z and w are 0.
+fn run(t: &Translation, u: [u32; 4], x: u32, y: u32) -> Result<[u32; 4], String> {
+    let mut uniforms = vec![0u32; t.interface.uniform_halves.div_ceil(2).max(6) as usize];
+    uniforms[2..6].copy_from_slice(&u);
+    let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("no image access") };
+    let env = Env {
+        frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &uniforms,
+        fetch: &none,
+        read: &none,
+    };
+    let fx = exec::run(&t.spirv, &env).map_err(|e| e.to_string())?;
+    fx.outputs
+        .get(&0)
+        .copied()
+        .ok_or_else(|| "no output for rt 0".into())
+}
+
+fn matches(want: Want, got: u32) -> bool {
+    match want {
+        Want::Bits(b) => b == got,
+        Want::Undefined => true,
+        Want::Float { v, half, rel, abs } => {
+            if half && got >> 16 != 0 {
+                return false;
+            }
+            let g = f64::from(if half {
+                f16_value(got as u16)
+            } else {
+                f32::from_bits(got)
+            });
+            if v.is_nan() {
+                return g.is_nan();
+            }
+            if v.is_infinite() || g.is_infinite() {
+                return v == g;
+            }
+            (g - v).abs() <= abs + rel * v.abs()
+        }
+    }
+}
+
+/// Check E for one program: the checked and the skipped points.
+fn check_result(t: &Translation, p: &Value, what: &str) -> (usize, usize) {
+    let kind = p["kind"].as_str().unwrap();
+    let name = p["name"].as_str().unwrap();
+    let n = num(p, "bits") as u32;
+    // What the program computes: NIR's meaning, except where Mesa's compiler
+    // writes the 32-bit program for the 16-bit operation.
+    let n_meant = if WRITTEN_AS_32.contains(&name) { 32 } else { n };
+    let (mut checked, mut skipped) = (0, 0);
+    for u in uniform_sets(kind, name, n) {
+        for (x, y) in PIXELS {
+            let s = [
+                u[0].wrapping_add(x),
+                u[1].wrapping_add(y),
+                u[2].wrapping_add(x).wrapping_add(y),
+                u[3],
+            ];
+            let want = if kind == "cf" {
+                reference_cf(name, s)
+            } else {
+                reference(name, n_meant, s)
+            };
+            if matches!(want, Want::Undefined) {
+                skipped += 1;
+                continue;
+            }
+            let out = run(t, u, x, y).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(
+                matches(want, out[0]),
+                "{what} at ({x}, {y}) with {u:#x?}: sources {s:#x?}, got {:#x}, want {want:?}",
+                out[0]
+            );
+            assert_eq!(&out[1..], &[0, 0, 0], "{what}: components y, z, w");
+            checked += 1;
+        }
+    }
+    (checked, skipped)
+}
+
+/// The 16-bit operations for which Mesa's compiler at the pin writes, byte
+/// for byte, its 32-bit program: `ifind_msb` of `u2u16(x)` comes out as
+/// `ifind_msb(x)`, so a negative 16-bit source whose 32-bit value is positive
+/// gives the 32-bit answer (0xfff0 gives 15, where NIR's meaning is 3). The
+/// translator is checked against what the code means; the harness asserts
+/// that the two programs are the same bytes.
+const WRITTEN_AS_32: &[&str] = &["ifind_msb"];
+
+fn bindings() -> Bindings {
+    Bindings {
+        textures: vec![],
+        tile: vec![(0, 0)],
+        samples: 1,
+    }
+}
+
+#[test]
+fn every_generated_program_translates_and_computes_its_meaning() {
+    let corpus = lines("alu.jsonl");
+    let validator = spirv_val_present();
+    let dir = std::env::temp_dir().join(format!("vmlab-hv-agx-alu-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut instructions, mut checked, mut skipped) = (0, 0, 0);
+    let mut validated = 0;
+    let mut failures = Vec::new();
+    let mut flow = 0;
+
+    for name in WRITTEN_AS_32 {
+        let code = |bits: u64| {
+            corpus
+                .iter()
+                .find(|p| p["kind"] == "alu" && p["name"] == *name && p["bits"] == bits)
+                .map(|p| p["code"].clone())
+                .unwrap_or_else(|| panic!("{name} {bits}"))
+        };
+        assert_eq!(
+            code(16),
+            code(32),
+            "{name}: the 16-bit program is not the 32-bit one"
+        );
+    }
+    for p in &corpus {
+        let what = format!(
+            "{} {} {}",
+            p["kind"].as_str().unwrap(),
+            p["name"].as_str().unwrap(),
+            num(p, "bits")
+        );
+        // S and D.
+        let program = program_of(p).unwrap_or_else(|e| panic!("{what}: {e}"));
+        if let Some(pre) = &program.preamble {
+            check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), &what);
+        }
+        check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), &what);
+        let all: Vec<_> = program
+            .preamble
+            .iter()
+            .flatten()
+            .chain(&program.main)
+            .collect();
+        instructions += all.len();
+        if all.iter().any(|i| {
+            matches!(
+                i.op,
+                Op::PopExec
+                    | Op::IfIcmp
+                    | Op::IfFcmp
+                    | Op::ElseIcmp
+                    | Op::ElseFcmp
+                    | Op::WhileIcmp
+                    | Op::WhileFcmp
+                    | Op::UpdateExec
+                    | Op::JmpAny
+                    | Op::JmpNone
+            )
+        }) {
+            flow += 1;
+        }
+        // T.
+        let t = match translate(&program, Stage::Fragment, &bindings()) {
+            Ok(t) => t,
+            Err(e) => {
+                failures.push(format!("{what}: {e}"));
+                continue;
+            }
+        };
+        assert_eq!(t.interface.outputs.len(), 1, "{what}");
+        assert_eq!(t.interface.outputs[0].class, Class::Uint, "{what}");
+        // V.
+        if validator {
+            validated += 1;
+            if let Err(e) = spirv_val(&t.spirv, &dir, validated) {
+                failures.push(format!("{what}: spirv-val: {e}"));
+                continue;
+            }
+        }
+        // E.
+        let (c, s) = check_result(&t, p, &what);
+        assert!(c > 0, "{what}: no point checked");
+        checked += c;
+        skipped += s;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    println!(
+        "GZ8 harness: {} programs ({flow} with loops or branches), {instructions} instructions decoded and matched to Mesa's disassembly",
+        corpus.len()
+    );
+    println!(
+        "E: {checked} points checked, {skipped} skipped where NIR leaves the result undefined"
+    );
+    if validator {
+        println!("spirv-val: {validated} modules accepted for Vulkan 1.0");
+    } else {
+        println!("spirv-val: skipped, the tool is not installed on this host");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(corpus.len(), PROGRAMS);
+}
+
+#[test]
+fn every_swept_encoding_the_table_decodes_prints_as_mesa_prints_it() {
+    let table: BTreeSet<&str> = Op::all().map(display).collect();
+    let (mut matched, mut hints) = (0, 0);
+    let mut outside: BTreeMap<String, usize> = BTreeMap::new();
+    let mut failures = Vec::new();
+    for p in lines("encodings.jsonl") {
+        let code = hex(p["bytes"].as_str().unwrap());
+        let line = p["line"].as_str().unwrap();
+        let mnemonic = line[28..]
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        match decode_one(&code, 0) {
+            Ok(i) => {
+                let ours = i.disasm(0);
+                if ours.trim_end() != line.trim_end() || i.len() != code.len() {
+                    failures.push(format!("ours  {ours}\nMesa's {line}"));
+                } else {
+                    matched += 1;
+                }
+            }
+            Err(_) if line.contains("# missing hint") => hints += 1,
+            Err(e) => {
+                if table.contains(mnemonic.as_str()) && !NARROWER.contains(&mnemonic.as_str()) {
+                    failures.push(format!("refused {line}: {e}"));
+                }
+                *outside.entry(mnemonic).or_default() += 1;
+            }
+        }
+    }
+    println!(
+        "encodings: {matched} matched Mesa's line, {hints} refused for a source with no hint, outside the table: {outside:?}"
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(matched > 1500, "{matched}");
+}
+
+/// Mnemonics of the table whose rows are narrower than AGX2 on purpose:
+/// `imgwblk` takes only the form Mesa's end-of-tile programs write (GZ6),
+/// and `mov` and `csel` share their display with instructions outside it.
+const NARROWER: &[&str] = &["imgwblk", "mov", "csel"];
+
+fn display(op: Op) -> &'static str {
+    match op {
+        Op::Ldimm16 | Op::Ldimm32 => "ldimm",
+        Op::Mfsr | Op::UniformStore => "mov",
+        Op::IfIcmp | Op::IfFcmp => "if",
+        Op::ElseIcmp | Op::ElseFcmp => "else",
+        Op::WhileIcmp | Op::WhileFcmp => "while",
+        Op::Icsel | Op::Fcsel => "csel",
+        Op::CallReg => "call",
+        o => o.name(),
+    }
+}
+
+#[test]
+fn the_instructions_the_corpora_reach() {
+    let mut reached: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (file, kind) in [("bg_eot.jsonl", "bg_eot"), ("alu.jsonl", "alu")] {
+        for p in lines(file) {
+            let program = program_of(&p).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            for i in program.preamble.iter().flatten().chain(&program.main) {
+                *reached.entry(i.op.name()).or_default() += 1;
+            }
+        }
+    }
+    let table: Vec<&str> = Op::all().map(Op::name).collect();
+    let unreached: Vec<&str> = table
+        .iter()
+        .copied()
+        .filter(|n| !reached.contains_key(n))
+        .collect();
+    println!(
+        "GU6: {} of the {AGX2_INSTRUCTIONS} instructions of AGX2 are reached by the programs of Mesa's GL driver in the corpora: {reached:?}",
+        reached.len()
+    );
+    println!(
+        "GU6: {} instructions of the table are decoded but reached by no program (D): {unreached:?}",
+        unreached.len()
+    );
+    assert!(reached.len() >= 45, "{}", reached.len());
+}
+
+/// E fails for a program that computes something else: the `iadd` program
+/// checked as `isub`, and a loop checked as another loop.
+#[test]
+fn the_result_check_catches_a_program_of_another_operation() {
+    let corpus = lines("alu.jsonl");
+    let find = |kind: &str, name: &str| {
+        corpus
+            .iter()
+            .find(|p| p["kind"] == kind && p["name"] == name && p["bits"] == 32)
+            .unwrap_or_else(|| panic!("{name}"))
+            .clone()
+    };
+    for (kind, real, other) in [
+        ("alu", "iadd", "isub"),
+        ("cf", "loop_count", "loop_continue"),
+    ] {
+        let p = find(kind, real);
+        let program = program_of(&p).unwrap();
+        let t = translate(&program, Stage::Fragment, &bindings()).unwrap();
+        let mut mutant = p.clone();
+        mutant["name"] = Value::from(other);
+        let caught = std::panic::catch_unwind(|| check_result(&t, &mutant, "mutant"));
+        assert!(caught.is_err(), "{real} passed as {other}");
+    }
+}
