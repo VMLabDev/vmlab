@@ -72,7 +72,11 @@ work folder `/home/vmlab/src/stc/b1795`. The raw output is in
   and `gs3-vk exit 0`. The guest then mounted the image read-only from the
   ANS2, and `deqp-vk` printed
   `Test case 'dEQP-VK.api.smoke.create_shader'.. Pass (Creating shader module succeeded)`,
-  `Passed: 1/1 (100.0%)` and `deqp-vk exit 0`.
+  `Passed: 1/1 (100.0%)` and `deqp-vk exit 0`. The run was at `62f051de` (`logs/seam.log`),
+  and again at `4788b568` through `measure/gz22/seam.sh`, with the same
+  lines. That run built the userland and the image into an empty cache in
+  12 min 35 s with the kernel of gz22. A second `asahi-gs3.sh` on the
+  complete key built nothing and took 0.004 s.
 - **GS1 still passes on the new userland** (GD17). The stage gz3 was built
   again with the userland of this card, which now has the Vulkan driver and
   zink. The GL seams `a_gl_clear_on_mesa_asahi` (GZ6),
