@@ -655,20 +655,21 @@ pub fn dispatch(
                             shared: &shared,
                             threads,
                         };
-                        slots[k] = match run_parsed(&parsed, words, &env, None, Some(&c), resume)
-                            .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?
-                        {
-                            Outcome::Barrier(state) => Slot::Barrier(state),
-                            Outcome::Group(state, r) => Slot::Group(state, r),
-                            Outcome::Done(_) => {
-                                ran += 1;
-                                ended_since += 1;
-                                Slot::Ended
-                            }
-                            Outcome::Probe(_) => {
-                                return Err(ExecError("a probe in a dispatch".into()));
-                            }
-                        };
+                        slots[k] =
+                            match run_parsed(&parsed, words, &env, None, Some(&c), resume, None)
+                                .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?
+                            {
+                                Outcome::Barrier(state) => Slot::Barrier(state),
+                                Outcome::Group(state, r) => Slot::Group(state, r),
+                                Outcome::Done(_) => {
+                                    ran += 1;
+                                    ended_since += 1;
+                                    Slot::Ended
+                                }
+                                Outcome::Probe(_) => {
+                                    return Err(ExecError("a probe in a dispatch".into()));
+                                }
+                            };
                     }
                     // GZ17: the group instructions, for each subgroup and
                     // instruction, over the invocations stopped at it.
@@ -756,7 +757,28 @@ fn resolve_groups(
 
 /// Run the entry point of `words` once in `env`.
 pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
-    match run_inner(words, env, None, None)? {
+    run_writing(words, env, None)
+}
+
+/// [`run`], with `store` writing a 32-bit word of device memory for the
+/// stores and atomics of a draw's invocation (the probe and the misses of
+/// GZ24); `false` where the device has no memory. The run of a
+/// neighbouring pixel that a derivative takes writes nothing.
+pub fn run_device(
+    words: &[u32],
+    env: &Env,
+    store: &dyn Fn(u64, u32) -> bool,
+) -> Result<Effects, ExecError> {
+    run_writing(words, env, Some(store))
+}
+
+fn run_writing(
+    words: &[u32],
+    env: &Env,
+    store: Option<&dyn Fn(u64, u32) -> bool>,
+) -> Result<Effects, ExecError> {
+    let parsed = parse(words)?;
+    match run_parsed(&parsed, words, env, None, None, None, store)? {
         Outcome::Done(e) => Ok(e),
         Outcome::Probe(_) => Err(ExecError("a probe with no target".into())),
         Outcome::Barrier(_) | Outcome::Group(..) => {
@@ -830,7 +852,7 @@ fn run_inner(
     compute: Option<&Compute>,
 ) -> Result<Outcome, ExecError> {
     let parsed = parse(words)?;
-    run_parsed(&parsed, words, env, probe, compute, None)
+    run_parsed(&parsed, words, env, probe, compute, None, None)
 }
 
 fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
@@ -978,7 +1000,14 @@ fn run_parsed(
     probe: Option<(usize, u32, u32)>,
     compute: Option<&Compute>,
     resume: Option<Box<State>>,
+    device_store: Option<&dyn Fn(u64, u32) -> bool>,
 ) -> Result<Outcome, ExecError> {
+    // Who writes device memory: a dispatch, or a draw's invocation run by
+    // `run_device`. A neighbour's run for a derivative writes nothing.
+    let store: Option<&dyn Fn(u64, u32) -> bool> = match compute {
+        Some(c) => Some(c.store),
+        None => device_store,
+    };
     let types = &parsed.types;
     let vars = &parsed.vars;
     let decorations = &parsed.decorations;
@@ -1148,6 +1177,16 @@ fn run_parsed(
                     // element `i` is reported as binding `binding + i`.
                     Some(Ty::Array(e, len)) if matches!(types.get(e), Some(Ty::Sampler)) => {
                         Val::Composite((0..*len).map(|i| Val::Sampler(binding + i)).collect())
+                    }
+                    // An array of images (the table of GZ24): element `i`
+                    // is binding `binding + i`.
+                    Some(Ty::Array(e, len)) if matches!(types.get(e), Some(Ty::Image(..))) => {
+                        if let Some(Ty::Image(dim, arrayed)) = types.get(e) {
+                            for i in 0..*len {
+                                image_kinds.insert(binding + i, (*dim, *arrayed));
+                            }
+                        }
+                        Val::Composite((0..*len).map(|i| Val::Image(binding + i)).collect())
                     }
                     Some(Ty::Image(dim, arrayed)) => {
                         image_kinds.insert(binding, (*dim, *arrayed));
@@ -1525,7 +1564,7 @@ fn run_parsed(
                 let Val::Device(address) = get(&values, w[0])? else {
                     unreachable!()
                 };
-                let c = compute.ok_or_else(|| {
+                let store = store.ok_or_else(|| {
                     ExecError("a store to device memory outside a dispatch".into())
                 })?;
                 let (bits, width) = get(&values, w[1])?.int()?;
@@ -1540,7 +1579,7 @@ fn run_parsed(
                     _ => return Err(ExecError(format!("a {width}-bit device write"))),
                 };
                 for &(a, v) in words {
-                    if !(c.store)(a, v) {
+                    if !store(a, v) {
                         return Err(ExecError(format!(
                             "a write of device address {a:#x}, where there is no memory"
                         )));
@@ -1626,7 +1665,6 @@ fn run_parsed(
             | OP_ATOMIC_AND
             | OP_ATOMIC_OR
             | OP_ATOMIC_XOR => {
-                let c = compute.ok_or_else(|| ExecError("an atomic outside a dispatch".into()))?;
                 let width = result_width(w[0]);
                 let (value, comparator) = if ins.opcode == OP_ATOMIC_COMPARE_EXCHANGE {
                     (get(&values, w[6])?.int()?.0, get(&values, w[7])?.int()?.0)
@@ -1660,24 +1698,41 @@ fn run_parsed(
                 };
                 let old = match get(&values, w[2])? {
                     Val::Device(address) => {
-                        if width != 32 || !address.is_multiple_of(4) {
+                        // 32 bits, and 64 for the probe's set (GZ24).
+                        let bytes = u64::from(width / 8);
+                        if !matches!(width, 32 | 64) || !address.is_multiple_of(bytes) {
                             return Err(ExecError(format!(
                                 "a {width}-bit atomic at device address {address:#x}"
                             )));
                         }
-                        let old = (env.memory)(address).ok_or_else(|| {
+                        let none = || {
                             ExecError(format!(
                                 "an atomic at device address {address:#x}, where there is no memory"
                             ))
-                        })?;
-                        if !(c.store)(address, apply(u64::from(old)) as u32) {
-                            return Err(ExecError(format!(
-                                "an atomic at device address {address:#x}, where there is no memory"
-                            )));
+                        };
+                        let mut old = u64::from((env.memory)(address).ok_or_else(none)?);
+                        if width == 64 {
+                            old |= u64::from((env.memory)(address + 4).ok_or_else(none)?) << 32;
                         }
-                        u64::from(old)
+                        match store {
+                            Some(store) => {
+                                let new = apply(old);
+                                if !store(address, new as u32)
+                                    || (width == 64 && !store(address + 4, (new >> 32) as u32))
+                                {
+                                    return Err(none());
+                                }
+                            }
+                            None if probe.is_some() => {}
+                            None => {
+                                return Err(ExecError("an atomic outside a dispatch".into()));
+                            }
+                        }
+                        old
                     }
                     Val::Ptr { var, path } => {
+                        let c = compute
+                            .ok_or_else(|| ExecError("an atomic outside a dispatch".into()))?;
                         let mut map = c.shared.borrow_mut();
                         let root = if shared(var) {
                             map.get_mut(&var)
@@ -1694,6 +1749,8 @@ fn run_parsed(
                         old
                     }
                     Val::Texel(binding, at) => {
+                        let c = compute
+                            .ok_or_else(|| ExecError("an atomic outside a dispatch".into()))?;
                         if width != 32 {
                             return Err(ExecError(format!("a {width}-bit image atomic")));
                         }

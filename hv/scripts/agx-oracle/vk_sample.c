@@ -15,7 +15,10 @@
  * so the compiler's output that follows on the same stream belongs to it.
  *
  * The one set layout: binding 0 and 1 a combined image sampler each,
- * binding 2 a sampled image, binding 3 a sampler.
+ * binding 2 a sampled image, binding 3 a sampler; for GZ24, binding 4 an
+ * array of 64 combined image samplers, binding 5 a storage buffer and
+ * binding 6 an array of 64 sampled images, with the non-uniform indexing
+ * of sampled images on (VK_EXT_descriptor_indexing, core in 1.2).
  */
 
 #include <stdio.h>
@@ -113,9 +116,15 @@ main(int argc, char **argv)
       .customBorderColors = VK_TRUE,
       .customBorderColorWithoutFormat = VK_TRUE,
    };
+   VkPhysicalDeviceVulkan12Features f12 = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+      .pNext = &border,
+      .descriptorIndexing = VK_TRUE,
+      .shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
+   };
    VkPhysicalDeviceVulkan13Features f13 = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-      .pNext = &border,
+      .pNext = &f12,
       .dynamicRendering = VK_TRUE,
    };
    const char *extensions[] = {VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME};
@@ -130,7 +139,7 @@ main(int argc, char **argv)
    VkDevice dev;
    CHECK(vkCreateDevice(phys, &dci, NULL, &dev));
 
-   VkDescriptorSetLayoutBinding b[4] = {
+   VkDescriptorSetLayoutBinding b[7] = {
       {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
        VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
       {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
@@ -138,10 +147,16 @@ main(int argc, char **argv)
       {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
        NULL},
       {3, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+      {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64,
+       VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+      {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
+       NULL},
+      {6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 64, VK_SHADER_STAGE_FRAGMENT_BIT,
+       NULL},
    };
    VkDescriptorSetLayoutCreateInfo sli = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-      .bindingCount = 4,
+      .bindingCount = 7,
       .pBindings = b,
    };
    VkDescriptorSetLayout set;

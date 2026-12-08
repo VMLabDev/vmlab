@@ -686,6 +686,7 @@ fn bindings() -> Bindings {
         image_loads: Vec::new(),
         local_bytes: 0,
         address_images: Vec::new(),
+        computed: Default::default(),
     }
 }
 

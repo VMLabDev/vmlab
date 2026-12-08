@@ -256,7 +256,14 @@ impl Tx<'_> {
         let i = self.m.emit(op::SELECT, &u32_type(), &[past, last, i]);
         let ptr_t = Type::Pointer(num::SC_UNIFORM_CONSTANT, Box::new(Type::Sampler));
         let ptr = self.m.emit(op::ACCESS_CHAIN, &ptr_t, &[var, i]);
-        Ok(self.m.emit(op::LOAD, &Type::Sampler, &[ptr]))
+        let smp = self.m.emit(op::LOAD, &Type::Sampler, &[ptr]);
+        // In a program with a computed texture the handle is the thread's
+        // too (GZ24).
+        if !self.found.computed.is_empty() {
+            self.non_uniform(ptr);
+            self.non_uniform(smp);
+        }
+        Ok(smp)
     }
 
     /// The texel offset of `n` components from the 16-bit value at half
@@ -352,7 +359,16 @@ impl Tx<'_> {
         );
         // The texture: a state slot, or the memory form, whose descriptor
         // `bindless::find` traced to a slot of its own (GZ23).
+        // GZ24: a texture at an offset the thread computes is found by
+        // its key (`computed.rs`); it has no slot.
+        let computed = match (heap.kind, texture.kind) {
+            (Kind::Uniform, Kind::Reg) if !self.in_preamble => {
+                self.found.computed.get(&ins.offset).copied()
+            }
+            _ => None,
+        };
         let slot = match (heap.kind, texture.kind) {
+            _ if computed.is_some() => u32::MAX,
             (Kind::None, Kind::Ts) => texture.value as u32,
             (Kind::Uniform, Kind::Reg) => *self
                 .memory
@@ -381,6 +397,7 @@ impl Tx<'_> {
             self.copy_in_by_address()?;
         }
         if image_load
+            && computed.is_none()
             && let Some(&(_, image)) = self.bindings.image_loads.iter().find(|(ts, _)| *ts == slot)
         {
             return self.image_read(ins, image);
@@ -419,13 +436,18 @@ impl Tx<'_> {
             None => None,
         };
         let implicit = auto && grads.is_none();
-        let class = self
-            .bindings
-            .textures
-            .iter()
-            .find(|(ts, _)| *ts == slot)
-            .map(|(_, c)| *c)
-            .ok_or_else(|| format!("no binding for ts{slot}"))?;
+        let class = match (computed, self.bindings.computed) {
+            (None, _) => self
+                .bindings
+                .textures
+                .iter()
+                .find(|(ts, _)| *ts == slot)
+                .map(|(_, c)| *c)
+                .ok_or_else(|| format!("no binding for ts{slot}"))?,
+            (Some(_), super::Computed::Table { class, .. }) => class,
+            // The probe samples nothing: its texel is zero of any class.
+            (Some(_), _) => Class::Float,
+        };
         if shadow && class != Class::Float {
             return Err("a comparison on an integer texture".into());
         }
@@ -469,8 +491,32 @@ impl Tx<'_> {
             ms: s.ms,
             storage: false,
         };
-        let var = self.texture(slot, image_t.clone(), class, s)?;
-        let image = self.m.emit(op::LOAD, &image_t, &[var]);
+        // GZ24: the probe puts the key into its set and gives zero; the
+        // real draw samples the element of the table that holds the key,
+        // and zero where none does (GX16).
+        let mut hit = None;
+        let image = match (computed, self.bindings.computed) {
+            (None, _) => {
+                let var = self.texture(slot, image_t.clone(), class, s)?;
+                self.m.emit(op::LOAD, &image_t, &[var])
+            }
+            (Some(base), super::Computed::Probe) => {
+                let key = self.computed_key(base, &texture)?;
+                self.probe_key(key);
+                let zero = self.zero_texel(class);
+                return self.put_texel(&dest, ins.modifier("mask").unwrap_or(0), class, zero);
+            }
+            (Some(base), super::Computed::Table { images, .. }) => {
+                let key = self.computed_key(base, &texture)?;
+                let (index, h) = self.table_lookup(key, images);
+                self.count_miss(h);
+                hit = Some(h);
+                self.table_image(&image_t, images, index)?
+            }
+            (Some(_), super::Computed::Refused) => {
+                return Err("a texture at a computed offset, and no probe".into());
+            }
+        };
 
         let texel = if fetch {
             // Integer coordinates, then the layer or the sample.
@@ -531,6 +577,9 @@ impl Tx<'_> {
             };
             let si_t = Type::SampledImage(Box::new(image_t));
             let si = self.m.emit(op::SAMPLED_IMAGE, &si_t, &[image, smp]);
+            if computed.is_some() {
+                self.non_uniform(si);
+            }
             // Float coordinates, then the layer as a float.
             if coord.size != 32 {
                 return Err("16-bit coordinates of a sample".into());
@@ -660,11 +709,30 @@ impl Tx<'_> {
             }
         };
 
+        let texel = match hit {
+            Some(h) => {
+                let zero = self.zero_texel(class);
+                let b4 = Type::Vector(Box::new(Type::Bool), 4);
+                let h4 = self.m.emit(op::COMPOSITE_CONSTRUCT, &b4, &[h, h, h, h]);
+                self.m.emit(op::SELECT, &vec4(class), &[h4, texel, zero])
+            }
+            None => texel,
+        };
         let mask = ins.modifier("mask").unwrap_or(0);
         if shadow && gather == 0 && mask != 1 {
             return Err("a comparison that writes more than one component".into());
         }
         self.put_texel(&dest, mask, class, texel)
+    }
+
+    /// A texel of `class` whose components are all zero.
+    fn zero_texel(&mut self, class: Class) -> Id {
+        let c = match class {
+            Class::Float => self.m.constant_f32(0.0),
+            Class::Uint => self.m.constant_u32(0),
+            Class::Sint => self.m.constant_i32(0),
+        };
+        self.m.constant_composite(&vec4(class), &[c, c, c, c])
     }
 
     /// The components of `mask` of a texel of `class` into `dest`, in

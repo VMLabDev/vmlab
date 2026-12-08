@@ -1,0 +1,15 @@
+
+running 1 test
+test the_deqp_gles2_shader_cases_run_on_mesa_asahi_in_the_guest ... 
+thread 'the_deqp_gles2_shader_cases_run_on_mesa_asahi_in_the_guest' (1662204) panicked at hv/crates/vmlab-hv-tests/tests/s1_apple.rs:455:17:
+the machine ended before ["@@E2@@"]
+== serial ==
+Initialized dockchannel UART at 0x23d128000
+--
+{"level":"WARN","message":"apple/agx@206400000: the renderer: draw 0: the fragment shader at 0x11fff0c080: main offset 0x0: mfsr: only thread_in_grid_x and _y","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796757769213430869,"vcpu":4}
+{"level":"WARN","message":"apple/agx@206400000: the renderer: draw 1: the vertex shader at 0x11ffe88100: main offset 0x14: smpf: an implicit level outside a fragment program","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796757769286558102,"vcpu":4}
+{"level":"WARN","message":"apple/agx@206400000: the renderer: draw 1: the vertex shader at 0x11ffe88100: main offset 0x24: smpf: an implicit level outside a fragment program","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796757772705792769,"vcpu":4}
+{"level":"ERROR","message":"crash report: /tmp/hv-s1-apple-gz8b-mWhvk3/crash-1796757296809.json"}
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED

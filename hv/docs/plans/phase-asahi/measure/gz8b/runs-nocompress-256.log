@@ -1,0 +1,24 @@
+3f0d600a8 fix(hv): GZ8b runs the cases on a pbuffer of 256 by 256 in rgba8888d24s8ms0, as Mesa's runs of the suite do
+files 0 1 2 3 4: exit 0 in 50 s
+files 5 6 7 8 9: exit 0 in 56 s
+files 10 11 12 13 14: exit 0 in 681 s
+files 15 16 17 18 19: exit 0 in 1692 s
+files 20 21 22 23 24: ended (the loop was restarted)
+files 20 21 22 23 24: ended (the loop was restarted)
+3f0d600a8 fix(hv): GZ8b runs the cases on a pbuffer of 256 by 256 in rgba8888d24s8ms0, as Mesa's runs of the suite do
+3f0d600a8 fix(hv): GZ8b runs the cases on a pbuffer of 256 by 256 in rgba8888d24s8ms0, as Mesa's runs of the suite do
+3f0d600a8 fix(hv): GZ8b runs the cases on a pbuffer of 256 by 256 in rgba8888d24s8ms0, as Mesa's runs of the suite do
+files 25 26 27: exit 0 in 1955 s
+files 28 29 30: exit 0 in 1072 s
+files 31 32 33: exit 0 in 1074 s
+files 34 35 36: exit 0 in 1195 s
+files 37 38 39: exit 101 in 492 s
+files 40 41 42: exit 0 in 357 s
+files 43 44 45: exit 0 in 967 s
+files 46 47 48: exit 0 in 337 s
+files 49 50: exit 0 in 179 s
+3f0d600a8 fix(hv): GZ8b runs the cases on a pbuffer of 256 by 256 in rgba8888d24s8ms0, as Mesa's runs of the suite do
+files 38: exit 0 in 188 s
+3f0d600a8 fix(hv): GZ8b runs the cases on a pbuffer of 256 by 256 in rgba8888d24s8ms0, as Mesa's runs of the suite do
+files 39: exit 0 in 27 s
+rerun-done
