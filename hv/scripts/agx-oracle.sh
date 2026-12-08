@@ -9,7 +9,10 @@
 # (agx-oracle/alu.c), written beside it as alu.jsonl
 # (hv/crates/vmlab-hv-agx/tests/alu.rs). GZ9 adds the programs of
 # varyings, blending, discard, depth and stencil (agx-oracle/vary.c),
-# written as vary.jsonl (hv/crates/vmlab-hv-agx/tests/vary.rs).
+# written as vary.jsonl (hv/crates/vmlab-hv-agx/tests/vary.rs). GZ7b adds
+# the vertex and fragment shaders of a one-colour triangle as the GL driver
+# links them (agx-oracle/tri.c), written as tri.jsonl
+# (hv/crates/vmlab-hv-agx/tests/tri.rs).
 #
 #   hv/scripts/agx-oracle.sh <work-dir> [<corpus-out>]
 #
@@ -41,6 +44,7 @@ work=$(cd "$work" && pwd)
 cp "$here/agx-oracle/corpus.c" "$work/corpus.c"
 cp "$here/agx-oracle/alu.c" "$work/alu.c"
 cp "$here/agx-oracle/vary.c" "$work/vary.c"
+cp "$here/agx-oracle/tri.c" "$work/tri.c"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -114,8 +118,15 @@ cc -o /w/vary /w/vary.o -Wl,--start-group $libs -Wl,--end-group \
 	$(pkg-config --libs libdrm) -lstdc++ -lm -lpthread -lexpat -lz -ldl
 LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
 	/w/vary >/w/vary.jsonl 2>/w/vary.log
+# The shaders of a one-colour triangle of GZ7b: VS prolog and main part,
+# FS prolog, main part and epilog, fast-linked as the GL driver links them.
+eval "cc $flags -I../mesa/src/asahi/libagx -c -o /w/tri.o /w/tri.c"
+cc -o /w/tri /w/tri.o -Wl,--start-group $libs -Wl,--end-group \
+	$(pkg-config --libs libdrm) -lstdc++ -lm -lpthread -lexpat -lz -ldl
+LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
+	/w/tri >/w/tri.jsonl 2>/w/tri.log
 '
-cat "$work/corpus.log" "$work/alu.log" "$work/vary.log"
+cat "$work/corpus.log" "$work/alu.log" "$work/vary.log" "$work/tri.log"
 if [ -z "$out" ] || [ "$out" = "/" ]; then
 	echo "refusing an empty corpus path" >&2
 	exit 2
@@ -130,3 +141,5 @@ echo "corpus: $corpus_dir/alu.jsonl ($(wc -l <"$corpus_dir/alu.jsonl") programs)
 cp "$work/encodings.jsonl" "$corpus_dir/encodings.jsonl"
 cp "$work/vary.jsonl" "$corpus_dir/vary.jsonl"
 echo "corpus: $corpus_dir/vary.jsonl ($(wc -l <"$corpus_dir/vary.jsonl") programs)"
+cp "$work/tri.jsonl" "$corpus_dir/tri.jsonl"
+echo "corpus: $corpus_dir/tri.jsonl ($(wc -l <"$corpus_dir/tri.jsonl") programs)"

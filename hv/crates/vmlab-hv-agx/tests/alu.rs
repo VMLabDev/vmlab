@@ -589,6 +589,9 @@ fn run(t: &Translation, u: [u32; 4], x: u32, y: u32) -> Result<[u32; 4], String>
         fetch: &none,
         read: &none,
         inputs: &exec::no_inputs,
+        vertex: [0; 2],
+        push: &[],
+        memory: &exec::no_memory,
     };
     let fx = exec::run(&t.spirv, &env).map_err(|e| e.to_string())?;
     fx.outputs
@@ -674,6 +677,7 @@ fn bindings() -> Bindings {
         tile: vec![(0, 0)],
         samples: 1,
         varyings: Vec::new(),
+        uvs_point_size: None,
     }
 }
 

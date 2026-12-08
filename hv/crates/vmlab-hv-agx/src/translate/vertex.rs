@@ -1,0 +1,354 @@
+//! The vertex half of GP-c (GZ7b, `GZ7-REPORT.md` S2): what a vertex
+//! shader of Mesa's GL driver needs beyond the arithmetic of slice 3.
+//!
+//! - **The vertex and instance numbers.** The chip starts a vertex shader
+//!   with the vertex number in `r5` and the instance number in `r6` (GF13,
+//!   `agx_abi.h`). The module stores `VertexIndex` and `InstanceIndex` there
+//!   before the preamble runs. Vulkan's `VertexIndex` counts from the draw's
+//!   first vertex, as the vertex number of a GL draw does. `InstanceIndex`
+//!   counts from the first instance, so the renderer draws with a first
+//!   instance of 0 and gives the base instance in the uniforms, where the
+//!   VS prolog of Mesa reads it.
+//! - **`load`** (slice 5, GF14, GD4): the address is the 64-bit base plus
+//!   the index, shifted left by the instruction's shift, in elements of the
+//!   format (1, 2 or 4 bytes for `i8`, `i16`, `i32`). Each component of the
+//!   mask is the next element. A 32-bit word of guest memory is reached by
+//!   its GPU address through the address table of GD4, by device address
+//!   (`PhysicalStorageBuffer64`): the push constants hold the table's
+//!   address and the address of eight zero bytes. The table's first level
+//!   has an entry for each 32 MiB of the 39-bit VA, the device address of a
+//!   second level of 2048 entries, each the device address of a 16 KiB page
+//!   or 0. A GPU address that maps nothing reads 0, through the zero bytes,
+//!   with no branch, so the lookup stays straight code. A component at an
+//!   address that is not a multiple of four is put together from the two
+//!   words around it. The formats that convert (`u8norm`, `f16` and the
+//!   others) are refused by name: the VS prolog loads every attribute of the
+//!   GL driver's formats as raw integers and converts in the shader.
+//! - **`st_var`** (GF15): the outputs of a vertex shader are numbered in
+//!   the UVS. Mesa's `agx_nir_lower_uvs` puts the position first, at 0 to
+//!   3, and the point size after it when the shader writes one, which the
+//!   GL driver's always does. Those are `Position` and `PointSize`. A user
+//!   varying is refused by name: it needs the link of the vertex outputs to
+//!   the fragment shader's coefficient bindings, which is GZ7c's and GZ9's.
+//! - **The pre-shader** is the preamble of the main part, which the USC
+//!   words name apart from the code (`PRESHADER`). It runs once for a draw
+//!   and writes uniform registers (`uniform_store`). It is straight code that
+//!   reads only uniforms, so every invocation computes the same values: it
+//!   is translated in front of the main program, as for the background
+//!   programs of GZ6. [`crate::program::from_parts`] puts a program together
+//!   from the two pieces of guest memory.
+
+use super::{Stage, Tx, alu::u64_type};
+use crate::isa::{Hint, Instr, Kind, Op, Operand, enum_name};
+use crate::spirv::{Id, Type, num, op, u32_type};
+
+/// The register half of the vertex number, `r5` (`AGX_ABI_VIN_VERTEX_ID`).
+pub const VERTEX_ID_HALF: u16 = 10;
+/// The register half of the instance number, `r6`.
+pub const INSTANCE_ID_HALF: u16 = 12;
+
+/// The push constants of a module that reads memory: the device address of
+/// the address table, then the device address of eight zero bytes, two
+/// 64-bit words.
+pub const PUSH_TABLE: u32 = 0;
+pub const PUSH_ZERO: u32 = 8;
+pub const PUSH_BYTES: u32 = 16;
+
+/// The first level of the address table: an entry for each 32 MiB of the
+/// 39-bit VA. The same layout as the renderer's (`vmlab-hv-devices`,
+/// `apple/agx/vulkan.rs`, `address_table`).
+pub const TABLE_TOP: u64 = 1 << (39 - 25);
+/// Entries of a second level: the 16 KiB pages of 32 MiB.
+pub const TABLE_SECOND: u64 = 2048;
+/// The page of the table.
+pub const PAGE: u64 = 1 << 14;
+
+/// `Position` and `PointSize` of SPIR-V.
+const BUILTIN_POSITION: u32 = 0;
+const BUILTIN_POINT_SIZE: u32 = 1;
+const BUILTIN_VERTEX_INDEX: u32 = 42;
+const BUILTIN_INSTANCE_INDEX: u32 = 43;
+const SC_PUSH_CONSTANT: u32 = 9;
+const SC_PHYSICAL_STORAGE_BUFFER: u32 = 5349;
+const CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES: u32 = 5347;
+const MEMORY_ACCESS_ALIGNED: u32 = 2;
+const OP_CONVERT_U_TO_PTR: u16 = 120;
+
+/// The state of the vertex half in one translation.
+#[derive(Default)]
+pub(super) struct VertexState {
+    position: Option<Id>,
+    point_size: Option<Id>,
+    push: Option<Id>,
+}
+
+impl Tx<'_> {
+    /// The vertex and instance numbers into `r5` and `r6`, at the start of a
+    /// vertex module.
+    pub(super) fn vertex_prologue(&mut self) {
+        for (builtin, half) in [
+            (BUILTIN_VERTEX_INDEX, VERTEX_ID_HALF),
+            (BUILTIN_INSTANCE_INDEX, INSTANCE_ID_HALF),
+        ] {
+            let int = Type::Int {
+                width: 32,
+                signed: true,
+            };
+            let var = self.input(&int, builtin);
+            let v = self.m.emit(op::LOAD, &int, &[var]);
+            let v = self.m.emit(op::BITCAST, &u32_type(), &[v]);
+            let d = Operand {
+                kind: Kind::Reg,
+                value: i64::from(half),
+                size: 32,
+                count: 1,
+                hint: Hint::None,
+                cache: false,
+                lu: false,
+                abs: false,
+                neg: false,
+                sx: false,
+            };
+            self.write(&d, 0, v).expect("a register");
+        }
+    }
+
+    /// The outputs the `st_var` of `code` write, with their starting
+    /// values, at the start of the module ahead of any control flow: a
+    /// position component the program never writes is 0, and the point size
+    /// 1.
+    pub(super) fn vertex_output_prologue(&mut self, code: &[Instr]) {
+        let mut position = false;
+        let mut point_size = false;
+        for ins in code.iter().filter(|i| i.op == Op::StVar) {
+            let index = ins.srcs[1];
+            if index.kind != Kind::Imm {
+                continue;
+            }
+            position |= index.value < 4;
+            point_size |= Some(index.value as u32) == self.bindings.uvs_point_size;
+        }
+        if position {
+            let v4 = Type::Vector(Box::new(Type::Float), 4);
+            let v = self.builtin_output(&v4, BUILTIN_POSITION);
+            let zero = self.m.constant_f32(0.0);
+            let z4 = self.m.constant_composite(&v4, &[zero; 4]);
+            self.m.emit_void(op::STORE, &[v, z4]);
+            self.vs.position = Some(v);
+            self.iface.writes_position = true;
+        }
+        if point_size {
+            let v = self.builtin_output(&Type::Float, BUILTIN_POINT_SIZE);
+            let one = self.m.constant_f32(1.0);
+            self.m.emit_void(op::STORE, &[v, one]);
+            self.vs.point_size = Some(v);
+            self.iface.writes_point_size = true;
+        }
+    }
+
+    pub(super) fn st_var(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage != Stage::Vertex {
+            return Err("st_var outside a vertex program".into());
+        }
+        let (value, index) = (ins.srcs[0], ins.srcs[1]);
+        if index.kind != Kind::Imm {
+            return Err("an index of the UVS in a register".into());
+        }
+        let index = index.value as u32;
+        if value.size != 32 {
+            return Err("a 16-bit value".into());
+        }
+        let bits = self.read(&value, 0, false).ok_or("value")?;
+        let f = self.m.emit(op::BITCAST, &Type::Float, &[bits]);
+        if index < 4 {
+            let v4 = Type::Vector(Box::new(Type::Float), 4);
+            let var = self.vs.position.ok_or("no position output")?;
+            let old = self.m.emit(op::LOAD, &v4, &[var]);
+            let new = self.m.emit(op::COMPOSITE_INSERT, &v4, &[f, old, index]);
+            self.m.emit_void(op::STORE, &[var, new]);
+            return Ok(());
+        }
+        if Some(index) == self.bindings.uvs_point_size {
+            let var = self.vs.point_size.ok_or("no point size output")?;
+            self.m.emit_void(op::STORE, &[var, f]);
+            return Ok(());
+        }
+        Err(format!(
+            "UVS index {index} is a user varying, which needs the link to the fragment shader (GZ7c, GZ9)"
+        ))
+    }
+
+    fn builtin_output(&mut self, t: &Type, builtin: u32) -> Id {
+        let v = self.m.variable(num::SC_OUTPUT, t);
+        self.m.decorate(v, num::DEC_BUILTIN, &[builtin]);
+        self.interface.push(v);
+        v
+    }
+
+    pub(super) fn load(&mut self, ins: &Instr) -> Result<(), String> {
+        let (dest, base, index) = (ins.dests[0], ins.srcs[0], ins.srcs[1]);
+        let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
+        let size: u64 = match format {
+            Some("i8") => 1,
+            Some("i16") => 2,
+            Some("i32") => 4,
+            other => {
+                return Err(format!(
+                    "the format {} converts, and the GL driver's vertex fetch loads raw integers",
+                    other.unwrap_or("?")
+                ));
+            }
+        };
+        if dest.kind != Kind::Reg || (dest.size == 16 && size == 4) {
+            return Err("a 32-bit element into 16-bit registers".into());
+        }
+        if !matches!(base.kind, Kind::Reg | Kind::Uniform) || base.size != 64 {
+            return Err("the base is not a 64-bit register or uniform pair".into());
+        }
+        let w = u64_type();
+        let base = self.read_wide(&base).ok_or("base")?;
+        let index = match index.kind {
+            Kind::Imm => self.m.constant_u64(index.value as u64),
+            Kind::Reg => {
+                let v = self.read(&index, 0, false).ok_or("index")?;
+                self.m.emit(op::U_CONVERT, &w, &[v])
+            }
+            _ => return Err("index".into()),
+        };
+        let shift = u64::from(ins.modifier("shift").unwrap_or(0));
+        let scale = self.m.constant_u64(size << shift);
+        let offset = self.m.emit(op::I_MUL, &w, &[index, scale]);
+        let element = self.m.emit(op::I_ADD, &w, &[base, offset]);
+        let mask = ins.modifier("mask").unwrap_or(0);
+        let mut n: u16 = 0;
+        for c in 0..4u64 {
+            if mask & (1 << c) == 0 {
+                continue;
+            }
+            let k = self.m.constant_u64(c * size);
+            let at = self.m.emit(op::I_ADD, &w, &[element, k]);
+            let v = self.read_bytes(at, size);
+            self.write(&dest, n, v).ok_or("dest")?;
+            n += 1;
+        }
+        if n != u16::from(dest.count) {
+            return Err("the mask and the registers differ".into());
+        }
+        Ok(())
+    }
+
+    /// `size` bytes of guest memory at the GPU address `va`, zero-extended
+    /// to 32 bits.
+    fn read_bytes(&mut self, va: Id, size: u64) -> Id {
+        let w = u64_type();
+        let u = u32_type();
+        let not3 = self.m.constant_u64(!3);
+        let four = self.m.constant_u64(4);
+        let aligned = self.m.emit(op::BITWISE_AND, &w, &[va, not3]);
+        let next = self.m.emit(op::I_ADD, &w, &[aligned, four]);
+        let w0 = self.device_word(aligned);
+        let w1 = self.device_word(next);
+        let three = self.m.constant_u64(3);
+        let low = self.m.emit(op::BITWISE_AND, &w, &[va, three]);
+        let low = self.m.emit(op::U_CONVERT, &u, &[low]);
+        let eight = self.m.constant_u32(8);
+        let sh = self.m.emit(op::I_MUL, &u, &[low, eight]);
+        let thirty_two = self.m.constant_u32(32);
+        let back = self.m.emit(op::I_SUB, &u, &[thirty_two, sh]);
+        // A shift by 32 is undefined in SPIR-V: at an aligned address the
+        // value is the first word alone.
+        let zero = self.m.constant_u32(0);
+        let is_aligned = self.m.emit(op::I_EQUAL, &Type::Bool, &[sh, zero]);
+        let back = self.m.emit(op::SELECT, &u, &[is_aligned, zero, back]);
+        let a = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[w0, sh]);
+        let b = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[w1, back]);
+        let b = self.m.emit(op::SELECT, &u, &[is_aligned, zero, b]);
+        let v = self.m.emit(op::BITWISE_OR, &u, &[a, b]);
+        if size == 4 {
+            v
+        } else {
+            let m = self.m.constant_u32(((1u64 << (8 * size)) - 1) as u32);
+            self.m.emit(op::BITWISE_AND, &u, &[v, m])
+        }
+    }
+
+    /// The push constants of the address table.
+    fn push(&mut self) -> Id {
+        if let Some(p) = self.vs.push {
+            return p;
+        }
+        self.m.capability(num::CAP_INT64);
+        self.m.capability(CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES);
+        self.m.extension("SPV_KHR_physical_storage_buffer");
+        self.m.physical_storage_buffer();
+        let t = Type::Block(Box::new(Type::Vector(Box::new(u64_type()), 2)));
+        let p = self.m.variable(SC_PUSH_CONSTANT, &t);
+        self.iface.push_bytes = PUSH_BYTES;
+        self.vs.push = Some(p);
+        p
+    }
+
+    fn push_word(&mut self, offset: u32) -> Id {
+        let p = self.push();
+        let w = u64_type();
+        let zero = self.m.constant_u32(0);
+        let which = self.m.constant_u32(offset / 8);
+        let ptr = self.m.emit(
+            op::ACCESS_CHAIN,
+            &Type::Pointer(SC_PUSH_CONSTANT, Box::new(w.clone())),
+            &[p, zero, which],
+        );
+        self.m.emit(op::LOAD, &w, &[ptr])
+    }
+
+    /// A load of `t` at the device address `address`.
+    fn device_load(&mut self, address: Id, t: &Type, align: u32) -> Id {
+        let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(t.clone()));
+        let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[address]);
+        self.m
+            .emit(op::LOAD, t, &[ptr, MEMORY_ACCESS_ALIGNED, align])
+    }
+
+    /// The 32-bit word at the 4-aligned GPU address `va`, through the
+    /// address table; 0 where nothing maps.
+    fn device_word(&mut self, va: Id) -> Id {
+        let w = u64_type();
+        let b = Type::Bool;
+        let table = self.push_word(PUSH_TABLE);
+        let zero_page = self.push_word(PUSH_ZERO);
+        let c0 = self.m.constant_u64(0);
+        let c8 = self.m.constant_u64(8);
+        // A VA past 39 bits maps nothing.
+        let k39 = self.m.constant_u64(39);
+        let past = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k39]);
+        let inside = self.m.emit(op::I_EQUAL, &b, &[past, c0]);
+        let k25 = self.m.constant_u64(25);
+        let top_mask = self.m.constant_u64(TABLE_TOP - 1);
+        let top = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k25]);
+        let top = self.m.emit(op::BITWISE_AND, &w, &[top, top_mask]);
+        let top = self.m.emit(op::I_MUL, &w, &[top, c8]);
+        let first = self.m.emit(op::I_ADD, &w, &[table, top]);
+        let second = self.device_load(first, &w, 8);
+        let mapped = self.m.emit(op::I_NOT_EQUAL, &b, &[second, c0]);
+        let mapped = self.m.emit(op::LOGICAL_AND, &b, &[mapped, inside]);
+        let k14 = self.m.constant_u64(14);
+        let second_mask = self.m.constant_u64(TABLE_SECOND - 1);
+        let entry = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k14]);
+        let entry = self.m.emit(op::BITWISE_AND, &w, &[entry, second_mask]);
+        let entry = self.m.emit(op::I_MUL, &w, &[entry, c8]);
+        let entry = self.m.emit(op::I_ADD, &w, &[second, entry]);
+        let entry = self.m.emit(op::SELECT, &w, &[mapped, entry, zero_page]);
+        let page = self.device_load(entry, &w, 8);
+        let present = self.m.emit(op::I_NOT_EQUAL, &b, &[page, c0]);
+        let present = self.m.emit(op::LOGICAL_AND, &b, &[present, mapped]);
+        let in_page = self.m.constant_u64(PAGE - 1);
+        let off = self.m.emit(op::BITWISE_AND, &w, &[va, in_page]);
+        let at = self.m.emit(op::I_ADD, &w, &[page, off]);
+        let at = self.m.emit(op::SELECT, &w, &[present, at, zero_page]);
+        self.device_load(at, &u32_type(), 4)
+    }
+}
+
+#[cfg(test)]
+#[path = "vertex_tests.rs"]
+mod tests;

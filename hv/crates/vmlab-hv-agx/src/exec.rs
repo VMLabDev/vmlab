@@ -31,6 +31,8 @@ pub enum Val {
     },
     /// An image, by its binding.
     Image(u32),
+    /// A pointer made from a device address (`OpConvertUToPtr`).
+    Device(u64),
 }
 
 impl Val {
@@ -64,6 +66,15 @@ impl Val {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("spirv execution: {0}")]
 pub struct ExecError(pub String);
+
+/// `Position`, `PointSize`, `VertexIndex` and `InstanceIndex` of SPIR-V.
+const BUILTIN_POSITION: u32 = 0;
+const BUILTIN_POINT_SIZE: u32 = 1;
+const BUILTIN_VERTEX_INDEX: u32 = 42;
+const BUILTIN_INSTANCE_INDEX: u32 = 43;
+/// The push constant storage class and `OpConvertUToPtr`.
+const SC_PUSH_CONSTANT: u32 = 9;
+const OP_CONVERT_U_TO_PTR: u16 = 120;
 
 /// The most instructions one run executes.
 pub const MAX_STEPS: u64 = 1 << 22;
@@ -111,6 +122,18 @@ pub struct Env<'a> {
     /// the difference of the value the module computes at the pixel to the
     /// right or below, so the inputs are a function of `frag_coord`.
     pub inputs: &'a dyn Fn(&InputAt) -> f32,
+    /// The `VertexIndex` and `InstanceIndex` of a vertex invocation.
+    pub vertex: [u32; 2],
+    /// The words of the push constants.
+    pub push: &'a [u32],
+    /// The 32-bit word at a 4-aligned device address, `None` where the
+    /// device has no memory: a read there is an error of the run.
+    pub memory: &'a dyn Fn(u64) -> Option<u32>,
+}
+
+/// The memory of a run that reads none.
+pub fn no_memory(_: u64) -> Option<u32> {
+    None
 }
 
 /// What an invocation did.
@@ -126,6 +149,10 @@ pub struct Effects {
     pub depth: Option<u32>,
     /// The `FragStencilRefEXT` the invocation wrote.
     pub stencil: Option<u32>,
+    /// The `Position` a vertex invocation wrote, as bits.
+    pub position: Option<[u32; 4]>,
+    /// The `PointSize` a vertex invocation wrote, as bits.
+    pub point_size: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -380,6 +407,14 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                     bits: env.sample_id as u32 as u64,
                     width: 32,
                 },
+                Some(BUILTIN_VERTEX_INDEX) => Val::Int {
+                    bits: u64::from(env.vertex[0]),
+                    width: 32,
+                },
+                Some(BUILTIN_INSTANCE_INDEX) => Val::Int {
+                    bits: u64::from(env.vertex[1]),
+                    width: 32,
+                },
                 Some(num::BUILTIN_GLOBAL_INVOCATION_ID) => Val::Composite(
                     env.invocation
                         .iter()
@@ -416,6 +451,26 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                 }
                 let mut v = zero(&types, pointee);
                 fill(&mut v, &mut env.uniforms.iter().copied());
+                v
+            }
+            SC_PUSH_CONSTANT => {
+                // The words fill the integers in order, two to a 64-bit one.
+                fn fill(v: &mut Val, words: &mut impl Iterator<Item = u32>) {
+                    match v {
+                        Val::Composite(parts) => parts.iter_mut().for_each(|p| fill(p, words)),
+                        Val::Int { bits, width } => {
+                            let lo = u64::from(words.next().unwrap_or(0));
+                            *bits = if *width == 64 {
+                                lo | u64::from(words.next().unwrap_or(0)) << 32
+                            } else {
+                                lo
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+                let mut v = zero(&types, pointee);
+                fill(&mut v, &mut env.push.iter().copied());
                 v
             }
             num::SC_UNIFORM_CONSTANT => {
@@ -617,6 +672,29 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                     bits: (f as i64) as u64 & mask(width),
                     width,
                 }
+            }
+            OP_CONVERT_U_TO_PTR => Val::Device(get(&values, w[2])?.int()?.0),
+            op::LOAD if matches!(get(&values, w[2])?, Val::Device(_)) => {
+                let Val::Device(address) = get(&values, w[2])? else {
+                    unreachable!()
+                };
+                let width = result_width(w[0]);
+                let word = |a: u64| -> Result<u64, ExecError> {
+                    (env.memory)(a).map(u64::from).ok_or_else(|| {
+                        ExecError(format!("a read of device address {a:#x}, where there is no memory"))
+                    })
+                };
+                if address % u64::from(width / 8) != 0 {
+                    return Err(ExecError(format!(
+                        "a {width}-bit read of device address {address:#x}, which is not aligned"
+                    )));
+                }
+                let bits = match width {
+                    32 => word(address)?,
+                    64 => word(address)? | word(address + 4)? << 32,
+                    _ => return Err(ExecError(format!("a {width}-bit device read"))),
+                };
+                Val::Int { bits, width }
             }
             op::LOAD => {
                 let Val::Ptr { var, path } = get(&values, w[2])? else {
@@ -956,6 +1034,11 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
             }
             num::BUILTIN_FRAG_DEPTH => effects.depth = Some(v.bits32()),
             num::BUILTIN_FRAG_STENCIL_REF => effects.stencil = Some(v.bits32()),
+            BUILTIN_POSITION => {
+                let p = v.parts()?;
+                effects.position = Some([p[0].bits32(), p[1].bits32(), p[2].bits32(), p[3].bits32()]);
+            }
+            BUILTIN_POINT_SIZE => effects.point_size = Some(v.bits32()),
             b => return Err(ExecError(format!("output built-in {b}"))),
         }
     }

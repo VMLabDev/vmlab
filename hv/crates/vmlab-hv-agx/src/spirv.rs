@@ -115,6 +115,7 @@ pub mod num {
     pub const CAP_STENCIL_EXPORT: u32 = 5013;
     pub const CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT: u32 = 55;
     pub const CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT: u32 = 56;
+    pub const MODEL_VERTEX: u32 = 0;
     pub const MODEL_FRAGMENT: u32 = 4;
     pub const MODEL_GL_COMPUTE: u32 = 5;
     pub const MODE_ORIGIN_UPPER_LEFT: u32 = 7;
@@ -247,6 +248,8 @@ pub struct Module {
     constants64: HashMap<(Id, u64), Id>,
     bools: [Option<Id>; 2],
     glsl: Option<Id>,
+    /// The addressing model: 0 (logical), or 5348 (`PhysicalStorageBuffer64`).
+    addressing: u32,
 }
 
 impl Module {
@@ -271,7 +274,23 @@ impl Module {
     }
 
     pub fn extension(&mut self, name: &str) {
-        inst(&mut self.extensions, op::EXTENSION, &string_words(name));
+        let words = string_words(name);
+        let mut probe = Vec::new();
+        inst(&mut probe, op::EXTENSION, &words);
+        if !self
+            .extensions
+            .windows(probe.len())
+            .any(|w| w == probe.as_slice())
+        {
+            self.extensions.extend(probe);
+        }
+    }
+
+    /// Take the `PhysicalStorageBuffer64` addressing model, so that a
+    /// pointer can be made from a device address
+    /// (`SPV_KHR_physical_storage_buffer`).
+    pub fn physical_storage_buffer(&mut self) {
+        self.addressing = 5348;
     }
 
     /// The id of the GLSL.std.450 instruction set.
@@ -506,7 +525,7 @@ impl Module {
         }
         words.extend(self.extensions);
         words.extend(self.imports);
-        inst(&mut words, op::MEMORY_MODEL, &[0, 1]);
+        inst(&mut words, op::MEMORY_MODEL, &[self.addressing, 1]);
         words.extend(self.entry);
         words.extend(self.modes);
         words.extend(self.annotations);
