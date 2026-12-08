@@ -5794,10 +5794,10 @@ fn gz15b_counts(results: &[&str]) -> std::collections::BTreeMap<String, u64> {
             *sum.entry("cases".to_string()).or_default() += total;
         }
         for word in words {
-            if let Some((kind, count)) = word.split_once('=') {
-                if let Ok(count) = count.parse::<u64>() {
-                    *sum.entry(kind.to_string()).or_default() += count;
-                }
+            if let Some((kind, count)) = word.split_once('=')
+                && let Ok(count) = count.parse::<u64>()
+            {
+                *sum.entry(kind.to_string()).or_default() += count;
             }
         }
     }
