@@ -365,7 +365,18 @@ fn every_variant_decodes_as_mesa_prints_it() {
                 }
             }
         }
-        let program = program_of(p);
+        let code = hex(p["code"].as_str().unwrap());
+        let preamble = p["has_preamble"]
+            .as_bool()
+            .unwrap()
+            .then(|| num(p, "preamble_offset") as usize);
+        let program = match decode_program(&code, preamble, num(p, "main_offset") as usize) {
+            Ok(program) => program,
+            Err(e) => {
+                table.push(format!("{name}: does not decode: {e}"));
+                continue;
+            }
+        };
         if let Some(pre) = &program.preamble {
             check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), &name);
         }
