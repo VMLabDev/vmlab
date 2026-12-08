@@ -331,7 +331,7 @@ file is in the repo or in CI (C2).
 
 - **Seam.** On RADV `renderD129` under C2 (`flock win3d-gpu-AMD1.lock`,
   `timeout 1800`, RADV's ICD alone), guest RAM imported as a udmabuf, at
-  `b8199d821`: `linear: 0 of 11 points are wrong, 1120 pixels are the
+  `b8199d821` and again at `84ac49f74`: `linear: 0 of 11 points are wrong, 1120 pixels are the
   triangle's colour`, the same for `gpu-tiled` (modifier
   `0xc00000000000001`), `gz7-tri exit 0`; the test passed (1 passed, 0
   failed). Inside the counter-clockwise triangle the pixels are its colour
