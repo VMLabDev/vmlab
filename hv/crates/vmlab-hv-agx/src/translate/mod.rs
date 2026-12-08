@@ -920,7 +920,7 @@ impl<'a> Tx<'a> {
             Op::Lstore => self.lstore(ins).map_err(|w| bad(&w))?,
             Op::Barrier => self.barrier().map_err(|w| bad(&w))?,
             // GX13: the memory barriers order caches the host does not
-            // have. `flush_memory_to_texture` is GD14's mark (GZ16), refused
+            // have. `flush_memory_to_texture` is GD14's mark (GZ16b),
             // below.
             Op::MemoryBarrier
             | Op::MemoryBarrier2

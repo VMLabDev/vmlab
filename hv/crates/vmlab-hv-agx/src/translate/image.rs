@@ -32,6 +32,15 @@
 //! no format in the shader (GH10). Refused (GD8): a descriptor from the
 //! heap or a register, `rtz`, a level other than 0, and a load whose
 //! dimension differs from the store's.
+//!
+//! GZ16b: an image atomic is no image instruction. Mesa writes it as a load
+//! of the PBE descriptor from the texture table, the address arithmetic of
+//! `libagx_image_texel_address` and a global `atomic`, then
+//! `flush_memory_to_texture` (GF25), all of which translate as memory and
+//! arithmetic do. In such a kernel a store or a load through a state slot
+//! is refused by name: its storage image would be a host copy, which the
+//! atomics in guest memory do not see (GD14). Loading and storing those
+//! texels by address is GZ16c.
 
 use super::sample::{Shape, shape};
 use super::{Class, Image, TEXTURE_BINDING, Tx, class_type, descriptor_set, vec4};

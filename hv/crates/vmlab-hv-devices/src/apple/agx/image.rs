@@ -30,8 +30,10 @@
 //! compressed image, a 3D image at a level other than 0 of a mipmapped
 //! image (the descriptor names the level's depth, not the image's), and a
 //! format that no host storage image holds (GH10: sRGB, the block formats,
-//! a swizzle other than the identity and BGRA). GD14's access by address,
-//! which such a format and an image atomic need, is not built.
+//! a swizzle other than the identity and BGRA). An image atomic needs no
+//! storage image: Mesa's code computes the texel's address from the PBE
+//! descriptor's sideband ([`encode_pbe`]) and writes guest memory (GZ16b).
+//! The store of such a format by address is GZ16c.
 
 use ash::vk;
 use vmlab_hv_agx::translate::Class;
@@ -262,7 +264,7 @@ impl WrittenImage {
     pub fn storage_format(&self) -> Result<vk::Format, String> {
         if self.srgb {
             return Err(
-                "an sRGB image, which no host storage image holds (GH10); GD14's access by address is not built"
+                "an sRGB image, which no host storage image holds (GH10); its store by address is GZ16c"
                     .into(),
             );
         }

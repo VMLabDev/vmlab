@@ -339,7 +339,7 @@ impl<'a> Dispatches<'a> {
                 | vk::FormatFeatureFlags::TRANSFER_DST;
             if !props.optimal_tiling_features.contains(need) {
                 return Err(what(format!(
-                    "{} binds no storage image of {format:?} (GH10); GD14's access by address is not built",
+                    "{} binds no storage image of {format:?} (GH10); its store by address is GZ16c",
                     self.gpu.name
                 )));
             }
