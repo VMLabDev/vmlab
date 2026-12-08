@@ -826,6 +826,7 @@ pub(crate) fn vm(
                     gpu.vram_bytes()
                 }),
             render_node,
+            render_device: None,
             pci: display_pci,
             rom,
             socket: Some(paths.display_sock.clone()),
@@ -1024,6 +1025,7 @@ fn virt(
         gpu: None,
         vram_bytes: vmlab_hv_proto::machine::default_gpu_vram_bytes(),
         render_node: None,
+        render_device: None,
         pci: slots.next(),
         rom: None,
         socket: Some(paths.display_sock.clone()),
@@ -1267,6 +1269,7 @@ fn riscv_virt(
         gpu: None,
         vram_bytes: vmlab_hv_proto::machine::default_gpu_vram_bytes(),
         render_node: None,
+        render_device: None,
         pci: slots.next(),
         rom: None,
         socket: Some(paths.display_sock.clone()),
@@ -1490,6 +1493,7 @@ fn board_machine(
             gpu: None,
             vram_bytes: vmlab_hv_proto::machine::default_gpu_vram_bytes(),
             render_node: None,
+            render_device: None,
             pci: PciAddress {
                 bus: 0,
                 device: 0,

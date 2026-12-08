@@ -436,6 +436,7 @@ fn display_socket_paths_are_optional_and_pinned() {
             gpu: None,
             vram_bytes: 4 << 30,
             render_node: None,
+            render_device: None,
             pci: PciAddress {
                 bus: 0,
                 device: 4,
@@ -492,6 +493,20 @@ fn the_agx_gpu_mode_is_agx_on_the_wire() {
     let json = r#"{"device":"apple-boot-fb","gpu":"agx","render_node":"/dev/dri/renderD129","pci":{"bus":0,"device":0,"function":0},"rom":null}"#;
     let display: Display = serde_json::from_str(json).unwrap();
     assert_eq!(display.gpu, Some(GpuMode::Agx));
+    wire(&display, json);
+}
+
+/// Card GZ11b of phase asahi: the software Vulkan of an `agx` GPU in place
+/// of its render node is `"render_device": "software"`.
+#[test]
+fn the_software_render_device_is_software_on_the_wire() {
+    use vmlab_hv_proto::machine::{Display, RenderDevice};
+    let json = r#"{"device":"apple-boot-fb","gpu":"agx","render_device":"software","pci":{"bus":0,"device":0,"function":0},"rom":null}"#;
+    let display: Display = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        (display.render_node.as_ref(), display.render_device),
+        (None, Some(RenderDevice::Software))
+    );
     wire(&display, json);
 }
 
@@ -573,6 +588,7 @@ fn q35_devices_and_policy_wire_contract() {
             gpu: None,
             vram_bytes: 4 << 30,
             render_node: None,
+            render_device: None,
             pci: PciAddress {
                 bus: 0,
                 device: 4,
