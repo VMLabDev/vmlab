@@ -455,7 +455,7 @@ DP1 may start it for its breakpoints (MQ11).
 
 | Code | Part | State (M11) | What macOS adds | Size |
 |---|---|---|---|---|
-| H1 | The serial console | Built | The kernel's console is `uart0` or the DockChannel port (M8). Which one the tree of the J274 selects, and what the command line must say, is MU6. The open texts for the DockChannel port and the parts of a model are in `DQ3-DOCKCHANNEL.md` (card #1762). | S |
+| H1 | The serial console | Built | The kernel's console is `uart0` or the DockChannel port (M8). Which one the tree of the J274 selects, and what the command line must say, is MU6. The open texts for the DockChannel port and the parts of a model are in `DQ3-DOCKCHANNEL.md` (card #1762). The output side of the DockChannel port, DK1 to DK4 of DQ3 by DO1, is built (card #1774): output by polling, the interrupt block as stored registers with no line, snapshot and reset, the two ranges in the map and in our own tree, its bytes in a log of their own beside the serial log. Input and the interrupt line (DK5, DK6) wait by `asahi:D7`. | S, and 1 unit (S) for DK1 to DK4 |
 | H2 | The AIC and the FIQ sources | Built | Apple's driver in place of Linux's, on the same registers. | S |
 | H3 | The power manager | A register file with the CPU start block | Apple's driver works from the tables of the tree: every device, clock and performance state. The register file takes its shape from those tables at boot, under V4. | M |
 | H4 | CPU start and idle | The reset address (`asahi:H8`) | The register blocks per CPU that the tree names (M6), the cluster blocks, the frequency states (`asahi:H9`). | M |
@@ -781,7 +781,7 @@ stage decides.
 | MN6 | Pointer authentication under Apple's control registers (P5) | MS2 | M | TR | MN5 |
 | MN7 | SPRR and GXF under the kernel: guarded exceptions, locks, the EL0 register, the TLB (P4) | MS2 | L | E, TR | MN5 |
 | MN8 | The read-only region, the translation lock, the counters (P3) | MS2 | M | TR | MN5 |
-| MN9 | The console and the AIC under Apple's drivers (H1, H2) | MS2 | S | E | |
+| MN9 | The console and the AIC under Apple's drivers (H1, H2). The DockChannel's output (DK1 to DK4) is out of it, built by card #1774 (DO1); its input and interrupt line (DK5, DK6) stay in it. | MS2 | S | E | |
 | MN10 | The power manager from the tree's tables (H3) | MS2 | M | E, TR | MN3 |
 | MN11 | CPU start and idle with the five blocks (H4) | MS2 | M | E, TR | MN10 |
 | MN12 | Watchdog, pins, clocks, SPMI, the clock chip (H5, H6) | MS2 | S | E | |

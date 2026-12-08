@@ -111,6 +111,13 @@
 //! the SMC's RTC, a clock it sets survives a reboot in the PMIC, `reboot`
 //! resets the machine through the SMC and `poweroff` ends it.
 //!
+//! Card #1774 (phase macos-m1, DQ3, DK1 to DK4) adds two. One needs no
+//! inputs and runs in `just ci::check`: a program of ours writes the
+//! DockChannel UART, polling its free space, and the bytes reach the
+//! DockChannel's log and not the serial log. The other is in the proof of
+//! Z1 above: m1n1's banner reaches the DockChannel's log, since our tree
+//! names `/arm-io/dockchannel-uart`.
+//!
 //! No test has a time limit of its own: each waits for its line, or for the
 //! machine to end.
 
@@ -423,6 +430,13 @@ impl Running {
         String::from_utf8_lossy(&std::fs::read(&self.serial_log).unwrap_or_default()).into_owned()
     }
 
+    /// What the DockChannel UART sent (card #1774): its log beside the
+    /// serial log.
+    fn dockchannel(&self) -> String {
+        let path = vmlab_hv_vmm::apple::dockchannel_log(&self.serial_log);
+        String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned()
+    }
+
     /// The serial log once it holds one of `lines`.
     fn wait_for_any(&mut self, lines: &[&str]) -> String {
         loop {
@@ -487,6 +501,63 @@ fn the_boot_stage_hands_a_mach_o_its_boot_arguments_and_adt_and_the_serial_port_
         echoed.push(byte[0]);
     }
     assert_eq!(echoed, b"echo through the Samsung UART\n");
+    machine.quit();
+}
+
+/// Card #1774 (DQ3, DK1 and DK4): a program of ours sends a word through
+/// the four-byte send register of the DockChannel UART, then a string byte
+/// by byte, each after it polls the free space, as m1n1 does; then the
+/// same on the Samsung port, which the test waits for.
+const DOCKCHANNEL_PROGRAM: [u32; 20] = [
+    0xd2a7_a241, // mov x1, #0x3d120000          the DockChannel's first range
+    0xf290_0001, // movk x1, #0x8000
+    0xf2c0_0041, // movk x1, #0x2, lsl #32
+    0x9140_1025, // add x5, x1, #4, lsl #12      its data page
+    0x1800_0203, // ldr w3, word
+    0xb900_10a3, // str w3, [x5, #0x10]          send four bytes
+    0x1000_01e2, // adr x2, msg
+    0x3840_1443, // send: ldrb w3, [x2], #1
+    0x3400_00a3, // cbz w3, done
+    0xb940_14a4, // wait: ldr w4, [x5, #0x14]    the free space
+    0x34ff_ffe4, // cbz w4, wait
+    0xb900_04a3, // str w3, [x5, #4]             send one byte
+    0x17ff_fffb, // b send
+    0xd2a6_a401, // done: mov x1, #0x35200000    the Samsung port
+    0xf2c0_0041, // movk x1, #0x2, lsl #32
+    0x5280_0d43, // mov w3, #'j'
+    0xb900_2023, // str w3, [x1, #0x20]          UTXH
+    0x5280_0143, // mov w3, #10
+    0xb900_2023, // str w3, [x1, #0x20]
+    0x1400_0000, // b .
+];
+
+#[test]
+fn a_program_writes_the_dockchannel_uart_and_its_bytes_reach_the_dockchannel_log() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-dockchannel-")
+        .tempdir()
+        .unwrap();
+    let mut code: Vec<u8> = DOCKCHANNEL_PROGRAM
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    code.extend(b"dock");
+    code.extend(b"channel: made-up bytes\n\0");
+    let kernel = dir.path().join("stage.macho");
+    std::fs::write(&kernel, macho_of(&code)).unwrap();
+    let console = dir.path().join("console.sock");
+    let mut machine = Running::start(dir.path(), &kernel, &console);
+    machine.wait_for("j\n");
+    assert_eq!(
+        machine.dockchannel(),
+        "dockchannel: made-up bytes\n",
+        "{}",
+        machine.diagnostics()
+    );
+    assert!(
+        !machine.serial().contains("dock"),
+        "the serial log does not get the DockChannel's bytes"
+    );
     machine.quit();
 }
 
@@ -899,6 +970,16 @@ fn m1n1_prints_its_banner_and_runs_its_proxy_which_reads_and_writes_memory() {
         );
     }
     eprintln!("== m1n1 ==\n{log}");
+    // Card #1774 (DQ3, DK4): our tree names `/arm-io/dockchannel-uart`,
+    // and m1n1 writes its console there too: its banner reaches the
+    // DockChannel's log.
+    let dockchannel = machine.dockchannel();
+    eprintln!("== DockChannel ==\n{dockchannel}");
+    assert!(
+        dockchannel.contains("m1n1 v1.9.9"),
+        "the DockChannel lacks m1n1's banner\n{}",
+        machine.diagnostics()
+    );
     // The accesses that no device of the machine decoded, and each system
     // register that the CPU lacks (R1): the log of vmlab-hv at warn, and
     // the machine's own lines.
