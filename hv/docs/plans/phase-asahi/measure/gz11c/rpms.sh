@@ -5,14 +5,21 @@
 # the hv-gate's Fedora disk (read-only, guestfish), and lets dnf of a
 # fedora:44 container resolve the packages against that database, so it
 # downloads only what the image does not have and keeps the image's Mesa.
-# Writes b1822/rpms/*.rpm and b1822/rpms/list. Nothing of it enters the repo.
+# The default list adds what builds the GZ11 scene in the guest against
+# Fedora's libraries (L7, scene.sh): gcc, pkg-config, libglvnd's headers and
+# Wayland's. It leaves out Mesa's development packages, which would pull a
+# newer Mesa than the image's. The scene's source is copied beside the
+# packages. Writes $GZ11C_WORK/rpms/*.rpm, its list and gz11-scene.c
+# (default b1834). Nothing of it enters the repo.
 #
-#   rpms.sh [package...]   (default: weston mesa-demos glmark2)
+#   rpms.sh [package...]
 set -eu
-b=/home/vmlab/src/stc/b1822
+b=${GZ11C_WORK:-/home/vmlab/src/stc/b1834}
 fedora=${FEDORA_DIR:-/var/build/cache/vmlab/stc/.ci-cache/asahi-g1/fedora}
 [ -n "$b" ] && [ "$b" != "/" ] || exit 1
-pkgs=${*:-weston mesa-demos glmark2}
+pkgs=${*:-weston mesa-demos glmark2 gcc pkgconf-pkg-config libglvnd-devel wayland-devel wayland-protocols-devel}
+scene=$(cd "$(dirname "$0")" && pwd)/../../../../../scripts/asahi-mesa/gz11-scene.c
+[ -f "$scene" ] || scene=${GZ11_SCENE:?give GZ11_SCENE, the path of gz11-scene.c}
 r=$b/installroot
 [ -d "$r" ] && chmod -R u+w "$r"
 rm -rf "$r" "$b/rpms"
@@ -33,5 +40,10 @@ dnf -q -y --installroot=/r --forcearch=aarch64 --releasever=44 \
 	download --resolve --destdir=/out '"$pkgs"'
 ls /out > /out/list
 '
+if grep -q '^mesa-' "$b/rpms/list"; then
+	echo "rpms: the list replaces the image's Mesa" >&2
+	exit 1
+fi
+cp -- "$scene" "$b/rpms/gz11-scene.c"
 echo "rpms: $(grep -c rpm "$b/rpms/list") in $b/rpms"
 cat "$b/rpms/list"
