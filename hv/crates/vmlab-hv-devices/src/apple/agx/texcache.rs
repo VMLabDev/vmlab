@@ -326,12 +326,12 @@ fn pages_of(ranges: &[(u64, u64)]) -> Vec<u64> {
 /// collide only gets its own old texture.
 pub fn hash(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ bytes.len() as u64;
-    let mut words = bytes.chunks_exact(8);
-    for w in &mut words {
-        let v = u64::from_le_bytes(w.try_into().unwrap());
+    let (words, rest) = bytes.as_chunks::<8>();
+    for w in words {
+        let v = u64::from_le_bytes(*w);
         h = (h ^ v).wrapping_mul(0x0100_0000_01b3).rotate_left(29);
     }
-    for b in words.remainder() {
+    for b in rest {
         h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
     }
     h

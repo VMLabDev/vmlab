@@ -258,12 +258,12 @@ impl<'a> Dispatches<'a> {
                 unsafe { self.gpu.destroy_kernel(&old) };
             }
         }
-        // SAFETY: the function's contract.
         let images: Vec<u32> = dispatch
             .images
             .iter()
             .map(|u| TEXTURE_BINDING + u.slot)
             .collect();
+        // SAFETY: the function's contract.
         let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &images)? };
         self.gpu.kernels.insert(dispatch.spirv.clone(), k);
         Ok(k)
