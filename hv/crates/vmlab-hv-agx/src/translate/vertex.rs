@@ -9,7 +9,8 @@
 //!   counts from the first instance, so the renderer draws with a first
 //!   instance of 0 and gives the base instance in the uniforms, where the
 //!   VS prolog of Mesa reads it.
-//! - **`load`** (slice 5, GF14, GD4), in a vertex program only: the address
+//! - **`load`** (slice 5, GF14, GD4), in a vertex or fragment program (a
+//!   fragment shader's preamble loads its uniforms, GZ7c): the address
 //!   is the 64-bit base plus
 //!   the index (a register zero- or sign-extended, `.sx`, or an
 //!   immediate), shifted left by the instruction's shift, in elements of the
@@ -190,15 +191,16 @@ impl Tx<'_> {
     }
 
     pub(super) fn load(&mut self, ins: &Instr) -> Result<(), String> {
-        // Only a vertex program is drawn with the address table in its push
-        // constants (GZ7c). A background or end-of-tile program's pipeline
-        // has none, so a `load` there is refused, never translated into a
-        // read of push constants its layout does not declare (GD8, GR8).
-        if !matches!(self.stage, Stage::Vertex | Stage::Kernel) {
-            return Err(
-                "load outside a vertex program or a kernel: its pipeline has no address table"
-                    .into(),
-            );
+        // A draw's pipeline carries the address table in its push constants
+        // for both its shaders (GZ7c): the fragment shader's preamble of
+        // Mesa's GL driver loads its uniforms from memory. An end-of-tile
+        // program's dispatch has none, so a `load` there is refused, never
+        // translated into a read of push constants its layout does not
+        // declare (GD8, GR8); the renderer refuses a background program
+        // that reads memory the same way. A kernel's dispatch has the table
+        // (GZ14b).
+        if self.stage == Stage::Compute {
+            return Err("load in a compute program: its dispatch has no address table".into());
         }
         let (dest, base, index) = (ins.dests[0], ins.srcs[0], ins.srcs[1]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));

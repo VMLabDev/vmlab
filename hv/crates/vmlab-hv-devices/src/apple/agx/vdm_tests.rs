@@ -52,26 +52,26 @@ impl Memory {
     }
 }
 
-fn pack(name: &str, values: &[(&str, u64)]) -> Vec<u8> {
+pub(super) fn pack(name: &str, values: &[(&str, u64)]) -> Vec<u8> {
     by_name(name).pack(values)
 }
 
 /// A stream being written: blocks one after the other.
-struct Stream {
-    words: Vec<u8>,
+pub(super) struct Stream {
+    pub(super) words: Vec<u8>,
 }
 
 impl Stream {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self { words: Vec::new() }
     }
 
-    fn push(&mut self, bytes: &[u8]) -> &mut Self {
+    pub(super) fn push(&mut self, bytes: &[u8]) -> &mut Self {
         self.words.extend_from_slice(bytes);
         self
     }
 
-    fn ppp(&mut self, (va, words): (u64, u64)) -> &mut Self {
+    pub(super) fn ppp(&mut self, (va, words): (u64, u64)) -> &mut Self {
         let b = pack(
             "PPP State",
             &[
@@ -83,7 +83,7 @@ impl Stream {
         self.push(&b)
     }
 
-    fn barrier(&mut self, returns: bool) -> &mut Self {
+    pub(super) fn barrier(&mut self, returns: bool) -> &mut Self {
         let b = pack(
             "VDM Barrier",
             &[("USC cache inval", 1), ("Returns", u64::from(returns))],
@@ -92,7 +92,7 @@ impl Stream {
     }
 
     /// The vertex shader's state as `agx_encode_state` writes it, padded.
-    fn vertex_shader(&mut self, pipeline: u64, outputs: u64) -> &mut Self {
+    pub(super) fn vertex_shader(&mut self, pipeline: u64, outputs: u64) -> &mut Self {
         let parts = [
             pack(
                 "VDM State",
@@ -122,7 +122,7 @@ impl Stream {
         self.push(&parts.concat())
     }
 
-    fn draw(&mut self, primitive: u64, count: u64, start: u64) -> &mut Self {
+    pub(super) fn draw(&mut self, primitive: u64, count: u64, start: u64) -> &mut Self {
         let parts = [
             pack(
                 "Index List",
@@ -140,7 +140,7 @@ impl Stream {
         self.push(&parts.concat())
     }
 
-    fn link(&mut self, target: u64, with_return: bool) -> &mut Self {
+    pub(super) fn link(&mut self, target: u64, with_return: bool) -> &mut Self {
         let b = pack(
             "VDM Stream Link",
             &[
@@ -152,14 +152,14 @@ impl Stream {
         self.push(&b)
     }
 
-    fn terminate(&mut self) -> &mut Self {
+    pub(super) fn terminate(&mut self) -> &mut Self {
         let mut b = vec![0u8; 32];
         b[3] = (block::STREAM_TERMINATE as u8) << 5;
         self.push(&b)
     }
 }
 
-fn header(values: &[(&str, u64)]) -> Vec<u8> {
+pub(super) fn header(values: &[(&str, u64)]) -> Vec<u8> {
     pack("PPP Header", values)
 }
 

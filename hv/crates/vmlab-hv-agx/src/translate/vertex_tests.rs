@@ -262,18 +262,20 @@ fn a_load_with_an_immediate_index_reads_that_element() {
 }
 
 #[test]
-fn a_load_outside_a_vertex_program_is_refused() {
-    // A background (fragment) or end-of-tile (compute) program has no
-    // address table in its pipeline: Mesa's load there is refused by name.
+fn a_load_in_a_compute_program_is_refused() {
+    // An end-of-tile (compute) program has no address table in its
+    // dispatch: Mesa's load there is refused by name. A draw gives both its
+    // shaders the table (GZ7c).
     let mut code = LOAD4.to_vec();
     code.extend(STOP);
     let program = from_parts(&code, None).unwrap();
-    for stage in [Stage::Fragment, Stage::Compute] {
-        let e = translate(&program, stage, &bindings()).unwrap_err();
-        assert_eq!(e.op, "load", "{stage:?}");
-        assert!(e.why.contains("outside a vertex program"), "{stage:?}: {e}");
+    let e = translate(&program, Stage::Compute, &bindings()).unwrap_err();
+    assert_eq!(e.op, "load");
+    assert!(e.why.contains("in a compute program"), "{e}");
+    for stage in [Stage::Vertex, Stage::Fragment] {
+        let t = translate(&program, stage, &bindings()).unwrap();
+        assert_eq!(t.interface.push_bytes, PUSH_BYTES, "{stage:?}");
     }
-    assert!(translate(&program, Stage::Vertex, &bindings()).is_ok());
 }
 
 #[test]

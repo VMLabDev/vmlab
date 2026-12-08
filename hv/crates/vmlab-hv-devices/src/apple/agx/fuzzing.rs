@@ -332,6 +332,13 @@ impl Scene {
             self.kwrite64(info + queue::queue_info::STATE, ring_state);
             self.kwrite64(info + queue::queue_info::RING, ring);
         }
+        // The vertex job's VDM stream: the terminate alone, a render with no
+        // draw, as for a clear (GZ7c walks it at the fragment job).
+        let mut terminate = [0u8; 32];
+        terminate[3] = 0xc0;
+        self.memory
+            .write_slice(&terminate, GuestAddress(user_phys(VDM_STREAM)))
+            .unwrap();
         // The vertex job: InitBuffer, then RunVertex.
         self.kwrite(INIT_BUFFER, &[0; layout::init_buffer::SIZE as usize]);
         self.kwrite32(INIT_BUFFER, queue::command::INIT_BUFFER);
