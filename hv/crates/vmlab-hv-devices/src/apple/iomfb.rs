@@ -76,6 +76,12 @@
 //! driver bound again gets ([`Iomfb::forget_conversation`]), the calls in
 //! progress, the swaps owed and the shared memory go, and the next
 //! `SET_SHMEM` starts a new conversation on the same display.
+//!
+//! The colour matrix (card Z30, I7). `A422` set_matrix carries the CTM of
+//! a DRM commit that changes it, or the identity, before that commit's
+//! swap. The display applies the last one to the blended frame
+//! (`scanout::apply_matrix`), and keeps it, as it keeps its mode, over a
+//! new conversation and in the snapshot.
 
 pub mod dict;
 pub mod scanout;
@@ -513,6 +519,10 @@ pub struct IomfbState {
     /// layer number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     staged: Option<Vec<(usize, scanout::Layer)>>,
+    /// The colour matrix of the last `A422` (card Z30), `None` before the
+    /// first and after the identity or one with `matrix_null`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    matrix: Option<scanout::Matrix>,
 }
 
 /// The DCP's side of IOMFB.
@@ -564,7 +574,10 @@ impl Iomfb {
             let mode = self.mode();
             Some(Scene::new(mode.horizontal.active, mode.vertical.active))
         } else {
-            self.state.scene.clone()
+            self.state.scene.clone().map(|mut scene| {
+                scene.matrix = self.state.matrix;
+                scene
+            })
         };
         *self.scanout.lock() = shown;
     }
@@ -584,6 +597,7 @@ impl Iomfb {
             scene: self.state.scene.take(),
             swap_id: self.state.swap_id,
             off: self.state.off,
+            matrix: self.state.matrix,
             ..IomfbState::default()
         };
         self.publish();
@@ -632,6 +646,11 @@ impl Iomfb {
     /// `SWAP_END` shows (card Z29); `None` outside a swap.
     pub fn staged(&mut self) -> &mut Option<Vec<(usize, scanout::Layer)>> {
         &mut self.state.staged
+    }
+
+    /// The colour matrix of the last `A422` (card Z30).
+    pub fn matrix(&self) -> Option<&scanout::Matrix> {
+        self.state.matrix.as_ref()
     }
 
     /// The bus address of the shared memory, once the AP gave it.
@@ -705,6 +724,7 @@ impl Iomfb {
                     scene: self.state.scene.take(),
                     swap_id: self.state.swap_id,
                     off: self.state.off,
+                    matrix: self.state.matrix,
                     ..IomfbState::default()
                 };
                 rtkit.send_app(ENDPOINT, TYPE_INITIALIZED);
@@ -872,6 +892,44 @@ impl Iomfb {
                 if let Some(ret) = output.get_mut(5) {
                     *ret = u8::from(!accepted);
                 }
+            }
+            Call::SetMatrix => {
+                // `iomfb_set_matrix_req` (card Z30, I7): the driver's CTM,
+                // or the identity, at location 9 before the swap of a
+                // commit that changes it. The model applies it to the
+                // blended frame at every location (mark D: the driver
+                // names no other), and answers a return of 0, or 1 for a
+                // request it cannot read.
+                let ret = match scanout::parse_matrix(input) {
+                    Some((location, matrix)) => {
+                        let matrix = matrix.filter(|m| *m != scanout::IDENTITY);
+                        if matrix != self.state.matrix {
+                            log::info!(
+                                "{}: the colour matrix at location {location} is {}",
+                                self.name,
+                                if matrix.is_some() {
+                                    "set"
+                                } else {
+                                    "the identity"
+                                }
+                            );
+                        }
+                        self.state.matrix = matrix;
+                        self.publish();
+                        0u32
+                    }
+                    None => {
+                        log::warn!(
+                            "{}: a matrix request of {} bytes is not one of {}",
+                            self.name,
+                            input.len(),
+                            V13_5.version
+                        );
+                        1
+                    }
+                };
+                let n = out_len.min(4);
+                output[..n].copy_from_slice(&ret.to_le_bytes()[..n]);
             }
             Call::SetPowerState => {
                 // `dcp_set_power_state_req`: `unklong` 1 is on, 0 off. The
