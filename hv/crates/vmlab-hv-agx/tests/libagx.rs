@@ -20,7 +20,7 @@
 //! address table of GD4, and every word of every page the launch maps
 //! equals what the reference leaves in a copy of the same memory.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 
 use serde_json::Value;
@@ -1808,21 +1808,21 @@ fn ref_fast_clear(p: &Value) -> usize {
     changed
 }
 
-/// The texel of the compressed image of `ref_decompress` at a coordinate.
+/// The texel of the compressed image of `decompress_run` at a coordinate.
 fn compressed_texel(c: [u32; 3]) -> [u32; 4] {
     let n = u64::from(c[0] | c[1] << 10 | c[2] << 20);
     [0, 1, 2, 3].map(|k| input(4 * n + k))
 }
 
-/// `libagx_decompress`: one group of 32 threads a 16 by 16 tile of a
-/// compressed image. A tile whose metadata is not already the word of an
-/// uncompressed tile is read whole through the texture descriptor of the
-/// launch's first state slot, written whole through the PBE descriptor of
-/// its second, and then marked uncompressed. The texels come from the
-/// device's image: the compression of the body is the host's (GD6), so the
-/// reference checks which tiles move, every texel of them at its place, and
-/// the metadata.
-fn ref_decompress(p: &Value) -> usize {
+/// `libagx_decompress` on a launch of 3 by 2 tiles and two layers, each
+/// third tile uncompressed already: one group of 32 threads a 16 by 16
+/// tile, each thread reading half a row of samples through the texture
+/// descriptor of state slot 0 and writing them through the PBE descriptor
+/// of slot 1, and thread 0 then marking the tile uncompressed. The texels
+/// come from the device's image, the compression of the body being the
+/// host's (GD6). Gives the tiles to decompress, the memory before and
+/// after with every tile marked, and what the run left.
+fn decompress_run(p: &Value) -> (Vec<[u32; 3]>, Gpu, Gpu, Paged) {
     let name = label(p);
     let (w, h, layers, stride) = (3u32, 2u32, 2u32, 8u32);
     let uncompressed = 0x0123_4567_89ab_cdefu64;
@@ -1830,25 +1830,18 @@ fn ref_decompress(p: &Value) -> usize {
     put_filled(&mut gpu, buf(0), 48, 900);
     gpu.map(buf(1), 8 * u64::from(stride * layers));
     let mut want = gpu.clone();
-    let mut texels = BTreeMap::new();
+    let mut tiles = Vec::new();
     for z in 0..layers {
         for y in 0..h {
             for x in 0..w {
                 let at = buf(1) + 8 * u64::from(metadata_index(x, y, z, w, h, stride));
-                // Every third tile is uncompressed already.
                 if (x + y + z).is_multiple_of(3) {
                     gpu.w64(at, uncompressed);
-                    want.w64(at, uncompressed);
-                    continue;
+                } else {
+                    gpu.w64(at, 0x0c0c_0c0c_0c0c_0c0c);
+                    tiles.push([x, y, z]);
                 }
-                gpu.w64(at, 0x0c0c_0c0c_0c0c_0c0c);
                 want.w64(at, uncompressed);
-                for j in 0..16 {
-                    for i in 0..16 {
-                        let c = [16 * x + i, 16 * y + j, z];
-                        texels.insert(c, compressed_texel(c));
-                    }
-                }
             }
         }
     }
@@ -1869,7 +1862,6 @@ fn ref_decompress(p: &Value) -> usize {
     let mut paged = Paged::new(&gpu);
     paged.texture = Some((texture.binding, compressed_texel));
     paged.image = Some(image.binding);
-    let global = [32 * w, h, layers];
     exec::dispatch(
         &t.spirv,
         &Grid {
@@ -1878,21 +1870,57 @@ fn ref_decompress(p: &Value) -> usize {
             limit: None,
         },
         &uniforms(p, &a),
-        &push(global),
+        &push([32 * w, h, layers]),
         &mut paged,
     )
     .unwrap_or_else(|e| panic!("{name}: {e}"));
-    assert_eq!(
-        paged.written.len(),
-        texels.len(),
-        "{name}: the texels written ({} stores), the first {:?}",
-        paged.stores,
-        paged.written.iter().take(12).collect::<Vec<_>>()
-    );
-    for (c, texel) in &texels {
-        assert_eq!(paged.written.get(c), Some(texel), "{name}: the texel at {c:?}");
+    (tiles, gpu, want, paged)
+}
+
+/// F8 of GZ17c: `decompress` translates with its two state slots bound,
+/// and its result needs the lockstep of its one SIMD group, which neither
+/// the executor nor a host's work group gives. Every thread of a group
+/// loads the tile's metadata and returns when it is already the word of an
+/// uncompressed tile; thread 0 writes that word at the end, with no barrier
+/// between (Mesa's group is the SIMD group, whose 32 threads load before
+/// any stores). The executor runs a group's threads one after another to
+/// its next barrier, so thread 0 marks the tile and the other 31 return:
+/// each tile gets the half row of thread 0 alone. This test holds that
+/// behaviour, texel for texel, and fails when the translation orders the
+/// group's loads before its stores, which is when `decompress` joins
+/// [`REFERENCES`] with the whole tile as its reference.
+#[test]
+fn decompress_runs_thread_zero_alone_without_the_lockstep_of_its_simd_group() {
+    let corpus = corpus();
+    let of: Vec<&Value> = corpus.iter().filter(|p| p["name"] == "decompress").collect();
+    assert_eq!(of.len(), 3);
+    for p in of {
+        let name = label(p);
+        let samples = 1u32 << p["variant_args"]["log2_samples__3"].as_u64().unwrap();
+        let (tiles, gpu, want, paged) = decompress_run(p);
+        assert_eq!(paged.stores, 8 * tiles.len(), "{name}: the texel stores");
+        // Thread 0's half row: the first eight samples of the tile's first
+        // row, at their pixels (`decompose_px`), the sample lost.
+        let mut thread0 = BTreeSet::new();
+        for [x, y, z] in &tiles {
+            for i in 0..8 {
+                let (sx, sy) = (16 * x + i, 16 * y);
+                let px = match samples {
+                    4 => [sx >> 1, sy >> 1, *z],
+                    2 => [sx, sy >> 1, *z],
+                    _ => [sx, sy, *z],
+                };
+                thread0.insert(px);
+            }
+        }
+        let written: BTreeSet<[u32; 3]> =
+            paged.written.keys().copied().collect();
+        assert_eq!(written, thread0, "{name}: the texels written");
+        for (c, texel) in &paged.written {
+            assert_eq!(*texel, compressed_texel(*c), "{name}: the texel at {c:?}");
+        }
+        compare(&name, &gpu, &paged.gpu(&gpu), &want);
     }
-    compare(&name, &gpu, &paged.gpu(&gpu), &want) + texels.len()
 }
 
 type Reference = fn(&Value) -> usize;
@@ -1923,7 +1951,6 @@ const REFERENCES: &[(&str, Reference)] = &[
     ("draw_robust_index", ref_draw_robust_index),
     ("unroll_restart", ref_unroll_restart),
     ("fast_clear", ref_fast_clear),
-    ("decompress", ref_decompress),
 ];
 
 /// GZ17b's proof: E for every variant of each kernel of [`REFERENCES`].
