@@ -56,7 +56,7 @@ trap "chown -R \"\$HOST_UID:\$HOST_GID\" /out" EXIT
 # Lavapipe and the loader, and the libraries that vmlab-hv links.
 pacman -Sy --noconfirm --needed vulkan-swrast vulkan-icd-loader libepoxy libdrm mesa \
 	libpulse libpipewire libx11 libva >/out/pacman.log 2>&1
-if ldd /in/vmlab-hv | grep "not found"; then
+if LD_LIBRARY_PATH=/virgl ldd /in/vmlab-hv | grep "not found"; then
 	echo "vmlab-hv lacks a library in the container" >&2
 	exit 1
 fi
