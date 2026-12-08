@@ -11,7 +11,10 @@
 # A case that ends deqp-gles2 (a crash, an abort) is `Crash` with the exit
 # status, and deqp-gles2 is started again on the cases after it. When a
 # start reaches no case, the cases left are `NotRun` and the file ends.
-# BusyBox sh and awk: the initramfs of the stage gz22 has nothing else.
+# The surface is the one of Mesa's own runs of the suite: a pbuffer of 256
+# by 256 in the configuration rgba8888d24s8ms0 (EGL's first configuration
+# is RGB565, and the invariance group needs 256 by 256). BusyBox sh and
+# awk: the initramfs of the stage gz22 has nothing else.
 # check-shell-paths: no-errexit deqp-gles2 fails by design: its status is a result
 img=${GZ8B_IMAGE:-/mnt}
 # The kernel's messages stay off the console: the GPU driver prints a dozen
@@ -30,8 +33,9 @@ for n in "$@"; do
 	: >/tmp/gz8b-results.txt
 	while [ -s /tmp/gz8b-left.txt ]; do
 		./deqp-gles2 --deqp-caselist-file=/tmp/gz8b-left.txt \
-			--deqp-surface-type=pbuffer --deqp-surface-width=64 \
-			--deqp-surface-height=64 --deqp-log-filename=/tmp/gz8b.qpa \
+			--deqp-gl-config-name=rgba8888d24s8ms0 \
+			--deqp-surface-type=pbuffer --deqp-surface-width=256 \
+			--deqp-surface-height=256 --deqp-log-filename=/tmp/gz8b.qpa \
 			--deqp-log-images=disable --deqp-log-shader-sources=disable \
 			--deqp-watchdog=disable >/tmp/gz8b.out 2>&1
 		status=$?
