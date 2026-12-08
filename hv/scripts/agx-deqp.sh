@@ -19,6 +19,11 @@
 # GL driver a signalled sync file for each fence. Nothing of Mesa or of the CTS enters
 # the repo but the corpus, the output of Mesa's compiler as a running
 # program.
+#
+# AGX_DEQP_SUITE=gles31-compute (GZ15, GU8 and GU10) builds deqp-gles31 in
+# the same tree and runs dEQP-GLES31.functional.compute.* instead, written
+# by default to tests/corpus/deqp31cs.jsonl.gz. Its pass rate means
+# nothing either: the drm-shim runs no dispatch.
 set -eu
 
 MESA_TAG=mesa-26.3.1
@@ -26,11 +31,21 @@ MESA_COMMIT=fec8830e
 CTS_TAG=opengl-es-cts-3.2.14.1
 CTS_COMMIT=067e8832
 IMAGE=${AGX_ORACLE_IMAGE:-archlinux:latest}
+SUITE=${AGX_DEQP_SUITE:-gles2}
+case "$SUITE" in
+gles2)
+	MODULE=gles2 CASES='dEQP-GLES2.functional.shaders.*' NAME=deqp ;;
+gles31-compute)
+	MODULE=gles31 CASES='dEQP-GLES31.functional.compute.*' NAME=deqp31cs ;;
+*)
+	echo "AGX_DEQP_SUITE is gles2 or gles31-compute, not $SUITE" >&2
+	exit 2 ;;
+esac
 
 work=${1:-}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-out=${2:-$repo/hv/crates/vmlab-hv-agx/tests/corpus/deqp.jsonl.gz}
+out=${2:-$repo/hv/crates/vmlab-hv-agx/tests/corpus/$NAME.jsonl.gz}
 
 if [ -z "$work" ] || [ "$work" = "/" ]; then
 	echo "usage: $0 <work-dir> [<corpus-out>]" >&2
@@ -45,6 +60,7 @@ cp "$here/agx-oracle/fence-shim.c" "$work/fence-shim.c"
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
 	-e CTS_TAG="$CTS_TAG" -e CTS_COMMIT="$CTS_COMMIT" \
+	-e MODULE="$MODULE" -e CASES="$CASES" -e NAME="$NAME" \
 	-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
 	-v "$work:/w" "$IMAGE" bash -euc '
 trap "chown -R \"\$HOST_UID:\$HOST_GID\" /w" EXIT
@@ -80,31 +96,31 @@ case "$(git -c safe.directory=/w/cts -C /w/cts rev-parse HEAD)" in
 "$CTS_COMMIT"*) ;;
 *) echo "VK-GL-CTS is not at $CTS_COMMIT" >&2; exit 1 ;;
 esac
-if [ ! -x /w/cts-build/modules/gles2/deqp-gles2 ]; then
+if [ ! -x "/w/cts-build/modules/$MODULE/deqp-$MODULE" ]; then
 	(cd /w/cts && git config --global --add safe.directory "*" &&
 		python3 external/fetch_sources.py >/w/cts-fetch.log 2>&1)
 	cmake -S /w/cts -B /w/cts-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 		-DDEQP_TARGET=surfaceless -DCMAKE_PREFIX_PATH=/w/inst \
 		-DCMAKE_C_FLAGS=-I/w/inst/include -DCMAKE_CXX_FLAGS=-I/w/inst/include \
-		-DCMAKE_EXE_LINKER_FLAGS=-L/w/inst/lib \
+		"-DCMAKE_EXE_LINKER_FLAGS=-L/w/inst/lib -Wl,-rpath-link,/w/inst/lib" \
 		>/w/cts-cmake.log 2>&1
-	ninja -C /w/cts-build deqp-gles2 >/w/cts-ninja.log 2>&1
+	ninja -C /w/cts-build "deqp-$MODULE" >/w/cts-ninja.log 2>&1
 fi
 cc -shared -fPIC -O2 -o /w/fence-shim.so /w/fence-shim.c
-cd /w/cts-build/modules/gles2
+cd "/w/cts-build/modules/$MODULE"
 env EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=/w/inst/lib \
 	LD_PRELOAD="/w/fence-shim.so /w/build-gl/src/asahi/drm-shim/libasahi_noop_drm_shim.so" \
 	MESA_LOADER_DRIVER_OVERRIDE=asahi AGX_MESA_DEBUG=shaders \
-	./deqp-gles2 "--deqp-case=dEQP-GLES2.functional.shaders.*" \
+	"./deqp-$MODULE" "--deqp-case=$CASES" \
 	--deqp-surface-type=pbuffer --deqp-surface-width=64 \
-	--deqp-surface-height=64 --deqp-log-filename=/w/deqp.qpa \
-	--deqp-watchdog=disable >/w/deqp.out 2>/w/deqp.err || true
+	--deqp-surface-height=64 --deqp-log-filename="/w/$NAME.qpa" \
+	--deqp-watchdog=disable >"/w/$NAME.out" 2>"/w/$NAME.err" || true
 '
 if [ -z "$out" ] || [ "$out" = "/" ]; then
 	echo "refusing an empty corpus path" >&2
 	exit 2
 fi
 mkdir -p "$(dirname "$out")"
-python3 "$here/agx-oracle/deqp.py" "$work/deqp.out" "$work/deqp.jsonl"
-gzip -n -9 -c "$work/deqp.jsonl" >"$out"
+python3 "$here/agx-oracle/deqp.py" "$work/$NAME.out" "$work/$NAME.jsonl"
+gzip -n -9 -c "$work/$NAME.jsonl" >"$out"
 echo "corpus: $out"

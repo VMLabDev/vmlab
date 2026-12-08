@@ -1,0 +1,40 @@
+#version 450
+// atomic umin on local memory: the threads of a group on four words, and on a word of their own whose old value they keep.
+// global: 256 1 1
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+const uint64_t OUT = 0x1000000000ul;
+const uint64_t IN = 0x2000000000ul;
+const uvec3 GLOBAL = uvec3(256u, 1u, 1u);
+void put(uint i, uint v) {
+    Words o = Words(OUT);
+    o.w[i] = v;
+}
+uint get(uint i) {
+    Words o = Words(IN);
+    return o.w[i];
+}
+uint place() {
+    uvec3 g = gl_GlobalInvocationID;
+    return (g.z * GLOBAL.y + g.y) * GLOBAL.x + g.x;
+}
+shared uint cell[4];
+shared uint own[64];
+void main() {
+    uint i = place();
+    uint lid = gl_LocalInvocationIndex;
+    own[lid] = uint(get(i + 1u));
+    if (lid < 4u) {
+        cell[lid] = uint(0xffffffffu);
+    }
+    barrier();
+    atomicMin(cell[lid & 3u], uint(get(i)));
+    uint old = atomicMin(own[lid], uint(get(i)));
+    barrier();
+    put(256u + i, uint(old) ^ uint(own[lid]));
+    if (lid < 4u) {
+        put(gl_WorkGroupID.x * 4u + lid, uint(cell[lid]));
+    }
+}

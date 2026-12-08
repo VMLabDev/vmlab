@@ -46,15 +46,21 @@ const BUILTIN_WORKGROUP_ID: u32 = 26;
 const BUILTIN_LOCAL_INVOCATION_ID: u32 = 27;
 const BUILTIN_LOCAL_INVOCATION_INDEX: u32 = 29;
 const SC_PHYSICAL_STORAGE_BUFFER: u32 = 5349;
-const MEMORY_ACCESS_ALIGNED: u32 = 2;
+/// GZ13's F1: a word reached by address in a kernel is `Volatile`, so that
+/// another thread's store is seen after a barrier.
+pub(super) const MEMORY_ACCESS_VOLATILE_ALIGNED: u32 = 1 | 2;
 const OP_CONVERT_U_TO_PTR: u16 = 120;
 
 /// The input variables of a kernel, made when first read.
 #[derive(Default)]
 pub(super) struct KernelState {
     workgroup: Option<Id>,
-    local: Option<Id>,
+    local_id: Option<Id>,
     index: Option<Id>,
+    /// The flag of the guard in a kernel with a barrier (GZ15).
+    pub(super) active: Option<Id>,
+    /// The work group array of local memory (GZ15).
+    pub(super) local: Option<Id>,
 }
 
 /// What a special register of GF23 is in a kernel.
@@ -93,7 +99,7 @@ impl Tx<'_> {
     fn uvec3_input(&mut self, which: u8, builtin: u32) -> Id {
         let slot = match which {
             0 => &mut self.ks.workgroup,
-            _ => &mut self.ks.local,
+            _ => &mut self.ks.local_id,
         };
         if let Some(v) = *slot {
             return v;
@@ -102,7 +108,7 @@ impl Tx<'_> {
         let v = self.input(&v3, builtin);
         match which {
             0 => self.ks.workgroup = Some(v),
-            _ => self.ks.local = Some(v),
+            _ => self.ks.local_id = Some(v),
         }
         v
     }
@@ -141,8 +147,9 @@ impl Tx<'_> {
     }
 
     /// The guard of the global size, at the start of a kernel: an
-    /// invocation past the global size on any axis returns.
-    pub(super) fn kernel_guard(&mut self) {
+    /// invocation past the global size on any axis returns, or, in a kernel
+    /// with a barrier, has its flag cleared (GZ15).
+    pub(super) fn kernel_guard(&mut self, barrier: bool) {
         let w = u64_type();
         let b = Type::Bool;
         let mut inside = None;
@@ -157,6 +164,12 @@ impl Tx<'_> {
             });
         }
         let inside = inside.expect("three axes");
+        if barrier {
+            let var = self.m.variable(crate::spirv::num::SC_PRIVATE, &b);
+            self.m.emit_void(op::STORE, &[var, inside]);
+            self.ks.active = Some(var);
+            return;
+        }
         let out = self.m.id();
         let merge = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
@@ -233,6 +246,13 @@ impl Tx<'_> {
         let low = self.m.emit(op::BITWISE_AND, &w, &[va, three]);
         let aligned = self.m.emit(op::I_EQUAL, &b, &[low, c0]);
         let write = self.m.emit(op::LOGICAL_AND, &b, &[present, aligned]);
+        let write = match self.ks.active {
+            Some(var) => {
+                let a = self.m.emit(op::LOAD, &b, &[var]);
+                self.m.emit(op::LOGICAL_AND, &b, &[write, a])
+            }
+            None => write,
+        };
         let then = self.m.id();
         let merge = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
@@ -242,7 +262,7 @@ impl Tx<'_> {
         let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u32_type()));
         let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[at]);
         self.m
-            .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_ALIGNED, 4]);
+            .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
     }

@@ -1,13 +1,13 @@
 #version 450
-// The index of the thread in its group.
-// global: 30 7 1
+// atomic umax on global memory: every thread on one of eight words, and on a word of its own whose old value it keeps.
+// global: 256 1 1
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
-layout(local_size_x = 7, local_size_y = 3, local_size_z = 1) in;
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
 const uint64_t OUT = 0x1000000000ul;
 const uint64_t IN = 0x2000000000ul;
-const uvec3 GLOBAL = uvec3(30u, 7u, 1u);
+const uvec3 GLOBAL = uvec3(256u, 1u, 1u);
 void put(uint i, uint v) {
     Words o = Words(OUT);
     o.w[i] = v;
@@ -21,5 +21,9 @@ uint place() {
     return (g.z * GLOBAL.y + g.y) * GLOBAL.x + g.x;
 }
 void main() {
-    put(place(), gl_LocalInvocationIndex * 1000u + gl_WorkGroupID.x * 10u + gl_WorkGroupID.y);
+    uint i = place();
+    Words o = Words(OUT);
+    atomicMax(o.w[i & 7u], get(i));
+    uint old = atomicMax(o.w[8u + i], get(i));
+    put(512u + i, old);
 }
