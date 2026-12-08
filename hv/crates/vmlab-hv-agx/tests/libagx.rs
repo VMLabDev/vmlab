@@ -595,7 +595,7 @@ fn ref_increment_ia_restart(p: &Value) -> usize {
         let range = start + count + 5;
         let indices: Vec<u32> = (0..range)
             .map(|i| {
-                if input(u64::from(i)) % 13 == 0 {
+                if input(u64::from(i)).is_multiple_of(13) {
                     restart
                 } else {
                     input(u64::from(i) + 1000) & 0x7fff
@@ -776,13 +776,13 @@ fn ref_copy_query(p: &Value) -> usize {
     ] {
         let queries = first + n + 8;
         let mut gpu = Gpu::default();
-        let avail = |q: u64| u32::from(input(q + 50) % 3 != 0);
+        let avail = |q: u64| u32::from(!input(q + 50).is_multiple_of(3));
         if with_avail {
             gpu.put(buf(0), &(0..queries).map(avail).collect::<Vec<_>>());
         }
         let results: Vec<u64> = (0..queries * reports)
             .map(|i| {
-                if input(i + 7) % 4 == 0 {
+                if input(i + 7).is_multiple_of(4) {
                     UNAVAILABLE
                 } else {
                     u64::from(input(i)) << 8 | u64::from(input(i + 1) & 0xff)
