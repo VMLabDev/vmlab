@@ -332,7 +332,12 @@ repo or in CI (C2).
   test passed (1 passed, 0 failed). vmlab-hv logged `a job with no draws
   stores its depth buffer of 128 by 64` and `a compressed depth buffer of
   128 by 64 is stored with its tiles marked uncompressed (GD6)`.
-- The seams of GZ6, GZ7c and GZ10d pass at the same commit on the same
+- **Seam after the merges of GZ14c and GZ9d.** The same run at
+  `b1d24a0d6`, the merge of next that brought GZ14c's compute dispatch and
+  GZ9d: the same four counts of 0 wrong points, `gz9-blend exit 0`, the
+  test passed (1 passed, 0 failed), and the same two vmlab-hv lines
+  (`measure/gz9c/logs/gz9c-seam-merge.log`).
+- The seams of GZ6, GZ7c and GZ10d pass at `23ed8b61e` on the same
   device (`measure/gz9c/logs/regress.log`, `gz10-seam.log`).
 - `cargo test -p vmlab-hv-devices --lib apple::agx::` on helios: 227
   passed, 0 failed.
