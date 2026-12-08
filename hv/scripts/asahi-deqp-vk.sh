@@ -3,8 +3,9 @@
 # hv/docs/plans/phase-asahi/GS1-GPU.md, card GZ22): `deqp-vk` of VK-GL-CTS
 # at the pin of GW8 (the tag opengl-es-cts-3.2.14.1, commit 067e8832, the
 # pin of hv/scripts/agx-deqp.sh) cross-built for aarch64 for Linux without
-# a window system (the target `default` with no X11, XCB or Wayland, which
-# gives the Vulkan platform of `lnx` that loads libvulkan.so.1), with its
+# a window system (the target `vulkan_headless`: the platform of `lnx` with
+# the headless WSI only, which loads libvulkan.so.1; the target `default`
+# without X11 or Wayland has no Vulkan platform), with its
 # data and the case lists of GZ28, as an ext4 image that the guest mounts
 # from the NVMe namespace of the machine (`/dev/nvme0n1`, no partition).
 #
@@ -58,7 +59,7 @@ if [ ! -f /w/cts-fetched ]; then
 	(cd /w/cts && python3 external/fetch_sources.py >/w/cts-fetch.log 2>&1)
 	touch /w/cts-fetched
 fi
-if [ ! -f /w/cts-build/build.ninja ]; then
+if [ ! -f /w/cts-build/build.ninja ] || ! grep -q "^DEQP_TARGET:.*=vulkan_headless$" /w/cts-build/CMakeCache.txt; then
 	rm -rf /w/cts-build
 	cmake -S /w/cts -B /w/cts-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 		-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
@@ -69,11 +70,10 @@ if [ ! -f /w/cts-build/build.ninja ]; then
 		-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
 		-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
 		-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
-		-DDEQP_TARGET=default -DDEQP_SUPPORT_X11=OFF -DDEQP_SUPPORT_XCB=OFF \
-		-DDEQP_SUPPORT_WAYLAND=OFF -DDEQP_SUPPORT_HEADLESS=ON \
+		-DDEQP_TARGET=vulkan_headless \
 		>/w/cts-cmake.log 2>&1
 fi
-ninja -C /w/cts-build deqp-vk >/w/cts-ninja.log 2>&1
+ninja -C /w/cts-build -j 8 deqp-vk >/w/cts-ninja.log 2>&1
 out=/w/cts-build/external/vulkancts/modules/vulkan
 rm -rf /w/root
 mkdir -p /w/root/deqp-vk/lib /w/root/caselists
