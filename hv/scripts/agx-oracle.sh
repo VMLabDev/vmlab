@@ -113,7 +113,8 @@ fi
 mkdir -p "$(dirname "$out")"
 python3 "$here/agx-oracle/group.py" "$work/bg_eot.jsonl" "$out"
 echo "corpus: $out"
-alu_out=$(dirname "$out")/alu.jsonl
-cp "$work/alu.jsonl" "$alu_out"
-echo "corpus: $alu_out ($(wc -l <"$alu_out") programs)"
-cp "$work/encodings.jsonl" "$(dirname "$out")/encodings.jsonl"
+corpus_dir=$(dirname "$out")
+[ -n "$corpus_dir" ] && [ -d "$corpus_dir" ] || exit 1
+cp "$work/alu.jsonl" "$corpus_dir/alu.jsonl"
+echo "corpus: $corpus_dir/alu.jsonl ($(wc -l <"$corpus_dir/alu.jsonl") programs)"
+cp "$work/encodings.jsonl" "$corpus_dir/encodings.jsonl"
