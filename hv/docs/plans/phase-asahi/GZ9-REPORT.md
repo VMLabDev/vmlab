@@ -3,6 +3,7 @@ slug: phase-asahi-gz9-fragment
 kind: verification
 created: 2026-12-08
 card: 1753
+updated: 2026-12-08 (card 1769, GZ9b: the renderer's varyings, depth, stencil and tile reads)
 ---
 
 # GZ9 of GS1: varyings, depth, stencil, blending and multisampling
@@ -131,3 +132,125 @@ GZ10.
   and `dfdy` (with the 9 that sit in control flow).
 - The renderer use of `zs::State`, `Buffers` and the arrays as Vulkan
   depth/stencil state, which is the renderer of GZ7.
+
+## GZ9b: the draws' varyings, depth, stencil and blending (card 1769)
+
+Measured on helios on 2026-12-08 at the commits of the branch `card-1769`.
+The raw output is in `measure/gz9b/radv.log`. Codes `F1` to `F6` are new
+and belong to this section. Mesa at `mesa-26.3.1` (commit `fec8830e`) was
+read for facts (D3), and nothing was copied. No Apple file is in the repo or
+in CI (C2).
+
+### What the card built
+
+- **User varyings** (`translate/vertex.rs`): `st_var` of an index other
+  than the position and the point size is a scalar output at location
+  `index / 4`, component `index % 4` (`uvs_place`), starting at 0 ahead
+  of the control flow. With `Bindings::uvs_varyings` a fragment program's
+  coefficient bindings name UVS indices, and each component is the input
+  at the same place, so the two modules of a draw meet with no table
+  between them. An index past 128 is refused by name. The executor reports
+  scalar outputs as `Effects::varyings`.
+- **The corpus** (`agx-oracle/tri.c`): `pos2_colour`, a vertex shader of a
+  position and a colour from two vertex buffers that writes the colour to
+  `VARYING_SLOT_VAR0`, and `smooth_blend`, a fragment shader whose colour
+  is that varying, smoothly interpolated, through an epilog that blends it
+  over the tile with `SRC_ALPHA`, `ONE_MINUS_SRC_ALPHA` (`iterproj`,
+  `ld_tile`, the arithmetic, `st_tile`). The oracle rerun in
+  `b1769/work` wrote the other seven programs of `tri.jsonl` and every
+  other corpus byte for byte as the repo holds them. The `tri` harness
+  checks E for both: the colour at its UVS place at five vertices, and the
+  blend.
+- **The renderer** (`draw.rs`, `vulkan.rs`):
+  - the coefficient binding table of `Fragment Shader Word 2`, converted
+    to UVS indices (F2); a flat binding of another vertex than the first,
+    a point coordinate, a primitive ID and barycentrics are refused by name,
+    and so is a fragment input the vertex shader does not write;
+  - the point size at the last index of the UVS (F3), from the VDM state's
+    output count; an `Output Select` of clip distances, a viewport or a
+    render target is refused by name;
+  - each draw's `zs::State` as dynamic state (depth test, write and
+    compare, the stencil test, ops, masks and reference of both faces), with
+    a write under `Always` a test that always passes, because the host
+    writes depth only under a test;
+  - the job's `zs::Buffers` as a depth and stencil attachment (`D32_SFLOAT`,
+    `D16_UNORM`, `S8_UINT`, or `D32_SFLOAT_S8_UINT` for both, a 16-bit
+    depth converted), cleared to the background's values, or loaded from
+    guest memory in the GPU tiling, and stored back with the padding kept;
+    a compressed or twiddled buffer is refused by name;
+  - a fragment shader that reads the tile reads the colour attachment as an
+    input attachment through `VK_KHR_dynamic_rendering_local_read`, in
+    `RENDERING_LOCAL_READ_KHR`. The draws run in a second rendering after
+    the background program's, with the depth and stencil attachment, which
+    the background program's pipeline does not name. The host leaves the
+    fragments of one draw that read and write a pixel unordered, so such a
+    draw of a list is issued one primitive at a time with a barrier by
+    region between them, at most 65,536 primitives a job (GR8); a strip or
+    a fan is refused by name. A device without local read refuses the job
+    by name.
+
+### Proofs
+
+- **On the host, through the job engine** (`render_tests.rs`), on RADV
+  `renderD129` under C2 (`flock win3d-gpu-AMD1.lock`, `timeout 1500`,
+  RADV's ICD alone, `measure/gz9b/run.sh`), at `f732680ca`:
+  `blended_depth_tested_triangles_of_smooth_colours_match_the_reference`.
+  Mesa's `pos2_colour` and `smooth_blend` draw two overlapping triangles of
+  smooth colours at depth 0.25 in one draw and a third at 0.75 in a second
+  draw over the top of both and the clear colour beside them, under
+  `LessOrEqual` with writes. A reference written in the test (barycentric
+  interpolation at the pixel centre, the blend, the 8-bit rounding after
+  each blend, the depth test) gives 4,786 pixels away from every edge
+  (GX5); every one is within two steps of each channel, and the stored
+  depth buffer, cleared to 1.0, holds 0.25, 0.75 or 1.0 exactly. A second
+  test loads a depth buffer of 0.5: the far draw fails everywhere, and the
+  stored buffer keeps 0.5 where the near one did not draw. A compressed
+  depth buffer is refused by name with nothing written. All 27 render
+  tests passed, those of GZ5 to GZ7c included (27 passed, 0 failed).
+- In `ci::check` the render tests print `SKIP`, as helios has no software
+  Vulkan (`GZ5-REPORT.md`); the refusal needs no device and runs.
+
+### Findings
+
+- **F1. The card's starting point was wrong.** It says `st_var` and
+  `no_var` are translated by GZ7b. GZ7b translated the position and the
+  point size and refused every user varying; this card translates them.
+- **F2. A CF binding's slot is not a UVS index.** Mesa's
+  `agx_link_varyings_vs_fs` writes `Base slot` as `user_base + (UVS index
+  - 4) + offset`, with slot 0 for W, slot 1 for `Fragcoord Z` when the
+  shader reads it, and `user_base` 1 or 2 after them. The renderer undoes
+  that to the UVS index.
+- **F3. The point size follows the user varyings.** Mesa's `enum
+  uvs_group` orders the UVS position, varyings, point size, layer and
+  viewport, clip distances. `pos2_colour` writes the colour at 4 to 7 and
+  the point size at 8; the renderer of GZ7c put the point size at 4, which
+  holds only for a shader with no varyings.
+- **F4. Flat varyings of GL's default provoking vertex are refused.** GL
+  takes the last vertex, the host the first; the shade models `Flat vertex
+  1` and `Flat vertex 2` need `VK_EXT_provoking_vertex`, which this card
+  does not use.
+- **F5. A depth buffer can be compressed.** The ZLS words carry
+  `Compress` from the resource's layout (`agx_pack_zls_control`). Whether
+  the GL driver's depth buffers are compressed was not checked; the
+  renderer refuses a compressed buffer by name, so the guest seam shows
+  it.
+- **F6. A depth bias is still refused.** `zs::read_depth_bias` reads the
+  array entry, but the units of its constant against the host's
+  `depthBiasConstantFactor` were not settled.
+
+### What this card did not show, and the split it proposes
+
+The card is larger than one run. It shipped the renderer half, which the
+guest seam needs, and proposes the rest as two cards:
+
+- **GZ9c: the guest seam.** A guest program of ours that draws overlapping
+  blended, depth-tested triangles of smooth colours with Mesa's GL driver,
+  read back against a reference within GX5, as `gz7-tri` does for GZ7c,
+  with the Mesa forms the host tests do not show: the compressed depth
+  buffer if Mesa makes one (F5), the flat provoking vertex (F4), the depth bias (F6), and a
+  depth buffer that is stored by a job with no draws (the renderer takes
+  the depth and stencil attachment only for a job that draws).
+- **GZ9d: derivatives and per-sample shading.** `dfdx` and `dfdy` of the
+  program, including the 9 instructions of the dEQP corpus in control flow
+  (GR3), and the per-sample loops of the epilog, with their tests on the
+  executor.

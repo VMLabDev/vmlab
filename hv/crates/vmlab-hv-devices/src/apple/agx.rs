@@ -91,6 +91,7 @@ pub mod fuzzing;
 pub mod initdata;
 pub mod miptree;
 pub mod queue;
+pub mod sampling;
 pub mod target;
 pub mod texcache;
 pub mod texture;
@@ -398,6 +399,7 @@ impl Firmware {
             self.id
         );
         self.cpu_stopped();
+        self.renderer.reset();
     }
 
     /// The power domain `ps_gfx` is on again: the firmware waits for the
@@ -676,6 +678,8 @@ mod cmdbuf_tests;
 mod etc_tests;
 #[cfg(test)]
 mod render_tests;
+#[cfg(test)]
+mod sampling_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

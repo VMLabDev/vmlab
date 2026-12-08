@@ -38,9 +38,48 @@
 //!   the host as 16- or 32-bit indices, a primitive restart only for a strip
 //!   or a fan, with the all-ones index.
 //!
-//! What GZ7c does not draw is refused by name (GD8): a depth or stencil
-//! test (GZ9), a fragment shader that reads varyings, the tile or textures
-//! (GZ9b, GZ10), a vertex shader that samples, more than one viewport.
+//! The textures of a draw (GZ10d): each texture state slot a shader
+//! samples is read from the shader's `Texture` words and decoded
+//! ([`texture::decode_texture`]), and each sampler state slot from its
+//! `Sampler` words, 8 bytes apart, or 24 with the border behind each when
+//! the shader word's `Sampler states` is extended; [`sampling`] makes them
+//! host values. The renderer binds them beside the shader's uniforms.
+//!
+//! GZ9b adds:
+//!
+//! - the varyings: the fragment shader's coefficient register bindings are
+//!   the table that `Fragment Shader Word 2` names (`CF bindings`, a header
+//!   and `CF binding count` entries). Mesa's GL driver writes it from the
+//!   vertex shader's UVS (`agx_link_varyings_vs_fs` of Mesa, read for facts):
+//!   slot 0 is W, slot 1 the Z of `Fragcoord Z` when the shader reads it,
+//!   and slot `user_base + k` is UVS index `4 + k`, with `user_base` one
+//!   more when Z is read. Each binding is given to the translation by UVS
+//!   index ([`Bindings::uvs_varyings`]), so that the fragment module's
+//!   inputs sit where the vertex module writes its user varyings
+//!   ([`translate::uvs_place`]). A flat binding of another vertex than the
+//!   first, a point coordinate, a primitive ID or a barycentric source is
+//!   refused by name, and so is an input the vertex shader does not write;
+//! - the point size is the last index of the UVS, after the user varyings
+//!   (`enum uvs_group` of Mesa: position, varyings, point size), so the
+//!   VDM state's output count names it; an `Output Select` of clip
+//!   distances, a viewport or a render target is refused by name;
+//! - the depth and stencil state of each draw ([`zs::state`]) as host
+//!   dynamic state, and the depth and stencil buffers of the job
+//!   ([`zs::Buffers`]): a draw that tests or writes either gives the render
+//!   pass the attachment, cleared to the background's value or loaded from
+//!   guest memory in the GPU tiling; a twiddled or compressed buffer is
+//!   refused by name;
+//! - a fragment shader that reads the tile (`ld_tile`, the blending of
+//!   Mesa's epilog) reads the render target's input attachment
+//!   (`VK_KHR_dynamic_rendering_local_read`); the host gives no order to the
+//!   fragments of one draw that read and write the same pixel, so such a
+//!   draw of a list is issued one primitive at a time, with a barrier by
+//!   region between them ([`MAX_SPLIT_PRIMITIVES`] at most a job), and a
+//!   strip or a fan is refused by name.
+//!
+//! What GZ9b does not draw is refused by name (GD8): a depth bias, a
+//! fragment shader that writes the stencil reference, what [`sampling`]
+//! refuses of a texture or a sampler, more than one viewport.
 //! Every count has a limit and every guest read goes through the job's
 //! context (GR8).
 //!
@@ -54,27 +93,63 @@ use std::collections::HashMap;
 use vmlab_hv_agx::translate::{self, Bindings, Stage};
 
 use super::background;
+use super::cmdbuf;
 use super::queue::Fragment;
-use super::target::{self, Target};
+use super::sampling::{self, HostImage, HostSampler};
+use super::target::{self, Target, TextureWord};
+use super::texture::{self, BORDER_SIZE, SAMPLER_SIZE, TEXTURE_SIZE, Texture};
 use super::uat::UserVm;
 use super::vdm::{self, Part};
 use super::zs::{self, Compare};
 
-/// The UVS index of the point size in Mesa's layout, after the position
-/// (`agx_nir_lower_uvs`, GZ7b F9).
-pub const UVS_POINT_SIZE: u32 = 4;
 /// The most index bytes one job may copy (GR8).
 pub const MAX_INDEX_BYTES: u64 = 64 << 20;
+/// The most primitives one job may issue one at a time, for the draws whose
+/// fragment shader reads the tile (GR8).
+pub const MAX_SPLIT_PRIMITIVES: u64 = 1 << 16;
+/// The most coefficient register bindings a fragment shader declares: the
+/// width of `CF binding count`.
+pub const MAX_CF_BINDINGS: u32 = 127;
+
+/// The most texture and sampler slots one shader binds (GR8): the 7 bits
+/// of a `Texture` or `Sampler` word's count, twice over.
+pub const MAX_SLOTS: u32 = 256;
+
+/// A texture a shader samples (GZ10d).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureUse {
+    /// The binding of its sampled image in the shader's set.
+    pub binding: u32,
+    pub descriptor: [u8; TEXTURE_SIZE],
+    pub texture: Texture,
+    pub image: HostImage,
+}
+
+/// A sampler a shader samples with (GZ10d).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SamplerUse {
+    pub binding: u32,
+    pub sampler: HostSampler,
+}
 
 /// A translated program of a job and the uniform buffer its USC words fill.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Shader {
     pub spirv: Vec<u32>,
     pub uniforms: Vec<u8>,
+    /// The textures and samplers the program samples, by binding.
+    pub textures: Vec<TextureUse>,
+    pub samplers: Vec<SamplerUse>,
     /// A shader that reads guest memory: it takes the address table in its
     /// push constants. Mesa's vertex shaders read their attributes so, and
     /// its fragment shaders' preambles their uniforms.
     pub push: bool,
+    /// The render targets a fragment shader reads as input attachments
+    /// (GZ9b).
+    pub attachments: Vec<u32>,
+    /// The places (location, component) of a vertex shader's user varyings,
+    /// or of a fragment shader's inputs.
+    pub varyings: Vec<(u32, u32)>,
 }
 
 /// The host topology of a draw.
@@ -159,6 +234,48 @@ pub struct Draw {
     pub indices: Option<IndexData>,
     pub viewport: Viewport,
     pub scissor: Rect,
+    /// The depth and stencil state (GZ9b).
+    pub zs: zs::State,
+}
+
+impl Draw {
+    /// Whether the draw tests or writes depth.
+    pub fn uses_depth(&self) -> bool {
+        self.zs.depth_compare != Compare::Always || self.zs.depth_write
+    }
+}
+
+/// The depth and stencil attachment of a job (GZ9b): which aspects the
+/// render pass has, and the buffers in guest memory behind them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZsPlan {
+    pub depth: bool,
+    pub stencil: bool,
+    pub buffers: zs::Buffers,
+    /// The framebuffer, the size of the buffers.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ZsPlan {
+    /// The buffer in guest memory of the depth (`stencil` false) or the
+    /// stencil, as an image of the GPU tiling: a target of the bytes of a
+    /// value, for [`Target::load`] and [`Target::store`].
+    pub fn image(&self, stencil: bool, address: u64) -> Target {
+        let format = match (stencil, self.buffers.depth_format) {
+            (true, _) => target::Format::R8Unorm,
+            (false, zs::DepthFormat::Float32) => target::Format::R32Float,
+            (false, zs::DepthFormat::Unorm16) => target::Format::R8G8Unorm,
+        };
+        Target {
+            index: 0,
+            format,
+            layout: target::Layout::GpuTiled,
+            width: self.width,
+            height: self.height,
+            address,
+        }
+    }
 }
 
 /// The draws of a fragment job.
@@ -166,6 +283,9 @@ pub struct Draw {
 pub struct Plan {
     pub shaders: Vec<Shader>,
     pub draws: Vec<Draw>,
+    /// The depth and stencil attachment, when a draw uses one or the job
+    /// loads or stores a buffer.
+    pub zs: Option<ZsPlan>,
 }
 
 impl Plan {
@@ -179,6 +299,31 @@ impl Plan {
     /// table.
     pub fn needs_table(&self) -> bool {
         self.draws.iter().any(|d| self.pushes(d))
+    }
+
+    /// Whether a draw's fragment shader reads the tile: it is issued one
+    /// primitive at a time.
+    pub fn reads_tile(&self, d: &Draw) -> bool {
+        !self.shaders[d.fs].attachments.is_empty()
+    }
+
+    /// The input attachments of the job's draws.
+    pub fn attachment_count(&self) -> usize {
+        self.draws
+            .iter()
+            .map(|d| self.shaders[d.fs].attachments.len())
+            .sum()
+    }
+}
+
+/// The vertices of one primitive of `topology`, for a list; `None` for a
+/// strip or a fan, whose primitives share vertices.
+pub fn primitive_vertices(topology: Topology) -> Option<u32> {
+    match topology {
+        Topology::Points => Some(1),
+        Topology::Lines => Some(2),
+        Topology::Triangles => Some(3),
+        Topology::LineStrip | Topology::TriangleStrip | Topology::TriangleFan => None,
     }
 }
 
@@ -223,7 +368,7 @@ pub fn plan(
         vdm::walk(&mut read, stream).map_err(|e| format!("the VDM stream at {stream:#x}: {e}"))?
     };
     let mut plan = Plan::default();
-    let mut known: HashMap<(bool, u64), usize> = HashMap::new();
+    let mut known: HashMap<(bool, u64, u64), usize> = HashMap::new();
     let tile = target::tile_offsets(targets)?;
     let mut index_bytes = 0u64;
     for (n, d) in walked.iter().enumerate() {
@@ -245,7 +390,123 @@ pub fn plan(
             plan.draws.push(draw);
         }
     }
+    plan.zs = zs_plan(fragment, &plan)?;
+    let mut split = 0u64;
+    for (n, d) in plan.draws.iter().enumerate() {
+        if !plan.reads_tile(d) {
+            continue;
+        }
+        let Some(each) = primitive_vertices(d.topology) else {
+            return Err(format!(
+                "draw {n}: a {:?} whose fragment shader reads the tile, which the host orders only one primitive at a time, in a list",
+                d.topology
+            ));
+        };
+        split += u64::from(d.count / each) * u64::from(d.instances);
+        if split > MAX_SPLIT_PRIMITIVES {
+            return Err(format!(
+                "more than {MAX_SPLIT_PRIMITIVES} primitives in one job whose fragment shader reads the tile"
+            ));
+        }
+    }
     Ok(plan)
+}
+
+/// The depth and stencil attachment of the job: the buffers its words name,
+/// and an aspect for each a draw uses.
+fn zs_plan(fragment: &Fragment, plan: &Plan) -> Result<Option<ZsPlan>, String> {
+    let buffers = zs::Buffers::of(&fragment.zs)?;
+    let depth = buffers.depth.is_some() || plan.draws.iter().any(Draw::uses_depth);
+    let stencil = buffers.stencil.is_some() || plan.draws.iter().any(|d| d.zs.stencil.is_some());
+    if !depth && !stencil {
+        return Ok(None);
+    }
+    for (what, b) in [("depth", buffers.depth), ("stencil", buffers.stencil)] {
+        let Some(b) = b else { continue };
+        if b.compressed {
+            return Err(format!(
+                "a compressed {what} buffer, which GZ9b does not load or store"
+            ));
+        }
+        if (b.load.is_some() && b.load_tiling != zs::Tiling::Gpu)
+            || (b.store.is_some() && b.store_tiling != zs::Tiling::Gpu)
+        {
+            return Err(format!(
+                "a twiddled {what} buffer, which GZ9b does not load or store"
+            ));
+        }
+    }
+    Ok(Some(ZsPlan {
+        depth,
+        stencil,
+        buffers,
+        width: fragment.width,
+        height: fragment.height,
+    }))
+}
+
+/// The bindings by UVS index of the coefficient binding table at `va`, of
+/// `count` entries after its header (GZ9b).
+fn read_cf_bindings(
+    users: &mut UserVm,
+    slot: u32,
+    va: u64,
+    count: u32,
+) -> Result<Vec<translate::CfBinding>, String> {
+    if count > MAX_CF_BINDINGS {
+        return Err(format!("{count} coefficient bindings"));
+    }
+    let mut raw = vec![0u8; 4 * (1 + count as usize)];
+    users
+        .read(slot, va, &mut raw)
+        .map_err(|f| format!("the coefficient bindings at {va:#x}: {f}"))?;
+    let mut entries = Vec::with_capacity(count as usize);
+    for at in 1..=count as usize {
+        let e = cmdbuf::by_name("CF binding").unpack(&raw[4 * at..4 * at + 4])?;
+        entries.push((
+            e.get("Components") as u32,
+            e.get("Shade model"),
+            e.get("Source"),
+            e.get("Base slot") as u32,
+            e.get("Base coefficient register") as u32,
+        ));
+    }
+    // Slot 1 is Z when the shader reads it, and the user varyings follow.
+    let reads_z = entries.iter().any(|e| e.2 == 1);
+    let user_base = 1 + u32::from(reads_z);
+    let mut out = Vec::with_capacity(entries.len());
+    for (components, shade, source, base, cf_base) in entries {
+        let (smooth, perspective) = match shade {
+            0x7 => (true, true),
+            0x3 => (true, false),
+            0x0 => (false, false),
+            other => {
+                return Err(format!(
+                    "a flat varying of the provoking vertex of shade model {other:#x}, which the host's first vertex is not"
+                ));
+            }
+        };
+        let (slot, offset) = match source {
+            0 if base == 0 => (translate::SLOT_POS, 3),
+            0 if base >= user_base => (base - user_base + 4, 0),
+            0 => return Err(format!("a varying of slot {base}, under the user varyings")),
+            1 => (translate::SLOT_POS, 2),
+            other => {
+                return Err(format!(
+                    "a coefficient source {other} (a point coordinate, a primitive ID or barycentrics), which GZ9b does not bind"
+                ));
+            }
+        };
+        out.push(translate::CfBinding {
+            cf_base,
+            slot,
+            offset,
+            count: components,
+            smooth,
+            perspective,
+        });
+    }
+    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -258,7 +519,7 @@ fn one(
     tile: &[(u32, u32)],
     d: &vdm::Draw,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<(bool, u64), usize>,
+    known: &mut HashMap<(bool, u64, u64), usize>,
     index_bytes: &mut u64,
 ) -> Result<Option<Draw>, String> {
     let topology = Topology::of(d.primitive)?;
@@ -275,15 +536,17 @@ fn one(
         front_ccw: cull.flag("Front face CCW"),
     };
     let state = zs::state(&d.ppp)?;
-    if state.depth_compare != Compare::Always || state.stencil.is_some() {
-        return Err(format!(
-            "a depth test ({:?}) or a stencil test ({}), which GZ9 draws",
-            state.depth_compare,
-            if state.stencil.is_some() { "on" } else { "off" }
-        ));
-    }
     if state.depth_bias {
-        return Err("a depth bias, which GZ9 draws".into());
+        return Err("a depth bias, which GZ9b does not draw".into());
+    }
+    if let Some(o) = d.ppp.part(Part::OutputSelect) {
+        let clip = (0..16).any(|n| o.flag(&format!("Clip distance plane {n}")));
+        if clip || o.flag("Viewport target") || o.flag("Render target") {
+            return Err(
+                "an Output Select of clip distances, a viewport or a render target, which GZ9b does not draw"
+                    .into(),
+            );
+        }
     }
     let viewport = match d.ppp.viewports.as_slice() {
         [v] => viewport(v)?,
@@ -316,10 +579,22 @@ fn one(
         .vertex
         .pipeline
         .ok_or("no vertex shader in the VDM state")?;
+    let vs_extended = d.vertex.counts.is_some_and(|c| extended(c.samplers));
     let fs = d
         .ppp
         .fragment_shader
         .ok_or("no fragment shader in the PPP state")?;
+    // The point size is the last index of the UVS, after the user
+    // varyings, when the shader writes one, as Mesa's GL driver always does.
+    let outputs = d
+        .vertex
+        .outputs
+        .map(|(n, _)| n)
+        .ok_or("no vertex outputs in the VDM state")?;
+    let point_size = match d.ppp.part(Part::OutputSelect) {
+        Some(o) if !o.flag("Point size") => None,
+        _ => Some(outputs.checked_sub(1).ok_or("a UVS of no outputs")?),
+    };
     let vs = shader(
         users,
         slot,
@@ -328,6 +603,8 @@ fn one(
         tile,
         Stage::Vertex,
         vs_list,
+        Link::Vertex { point_size },
+        vs_extended,
         shaders,
         known,
     )?;
@@ -339,9 +616,25 @@ fn one(
         tile,
         Stage::Fragment,
         fs.pipeline,
+        Link::Fragment {
+            cf_bindings: fs.cf_bindings,
+            count: fs.cf_binding_count,
+        },
+        extended(fs.counts.samplers),
         shaders,
         known,
     )?;
+    let written = &shaders[vs].varyings;
+    if let Some(missing) = shaders[fs]
+        .varyings
+        .iter()
+        .find(|place| !written.contains(place))
+    {
+        return Err(format!(
+            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write",
+            missing.0, missing.1
+        ));
+    }
     let indices = match d.indices {
         None => None,
         Some(i) => {
@@ -412,11 +705,37 @@ fn one(
         indices,
         viewport,
         scissor,
+        zs: state,
     }))
 }
 
+/// What a shader of a draw is linked by (GZ9b): a vertex shader by the UVS
+/// index of its point size, a fragment shader by its coefficient binding
+/// table.
+#[derive(Clone, Copy, Debug)]
+enum Link {
+    Vertex { point_size: Option<u32> },
+    Fragment { cf_bindings: u64, count: u32 },
+}
+
+/// Whether a `Sampler states` value is extended: each sampler is followed by
+/// its border, 24 bytes a sampler (`agx_translate_sampler_state_count`).
+fn extended(states: u32) -> bool {
+    matches!(states, 6 | 7)
+}
+
+/// The descriptor of state slot `n` in `words`, each `stride` bytes apart:
+/// the VA, or `None` when no word names the slot.
+fn slot_va(words: &[TextureWord], n: u32, stride: u64) -> Option<u64> {
+    words
+        .iter()
+        .find(|w| n >= w.start && n < w.start + w.count)
+        .map(|w| w.buffer.wrapping_add(u64::from(n - w.start) * stride))
+}
+
 /// The program of the USC word list at `list` (relative to the heap) for
-/// `stage`, translated, with its uniforms: an index into `shaders`.
+/// `stage`, translated, with its uniforms, textures and samplers: an index
+/// into `shaders`. `extended`: the shader word's samplers carry borders.
 #[allow(clippy::too_many_arguments)]
 fn shader(
     users: &mut UserVm,
@@ -426,10 +745,20 @@ fn shader(
     tile: &[(u32, u32)],
     stage: Stage,
     list: u64,
+    link: Link,
+    extended: bool,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<(bool, u64), usize>,
+    known: &mut HashMap<(bool, u64, u64), usize>,
 ) -> Result<usize, String> {
-    if let Some(at) = known.get(&(stage == Stage::Vertex, list)) {
+    let key = (
+        stage == Stage::Vertex,
+        list,
+        match link {
+            Link::Vertex { point_size } => point_size.map_or(u64::MAX, u64::from),
+            Link::Fragment { cf_bindings, count } => cf_bindings << 8 | u64::from(count),
+        },
+    );
+    if let Some(at) = known.get(&key) {
         return Ok(*at);
     }
     let what = match stage {
@@ -439,19 +768,47 @@ fn shader(
     let va = fragment.usc_base.wrapping_add(list);
     let words = background::usc(users, slot, va, what)?;
     let program = background::program(users, slot, fragment.usc_base, &words, what)?;
-    if !words.textures.is_empty() {
-        return Err(format!(
-            "{what} at {va:#x} names textures, which GZ10 samples"
-        ));
+    // Each texture slot the words name, with the class its `Type` gives the
+    // program; decoded in full only where the program samples it.
+    let mut descriptors = HashMap::new();
+    let mut classes = Vec::new();
+    for word in &words.textures {
+        for ts in word.start..word.start + word.count {
+            if ts >= MAX_SLOTS || descriptors.contains_key(&ts) {
+                continue;
+            }
+            let at = word
+                .buffer
+                .wrapping_add(u64::from(ts - word.start) * TEXTURE_SIZE as u64);
+            let mut bytes = [0u8; TEXTURE_SIZE];
+            users
+                .read(slot, at, &mut bytes)
+                .map_err(|f| format!("{what}: texture {ts} at {at:#x}: {f}"))?;
+            classes.push((ts, sampling::class(super::cmdbuf::bits(&bytes, 13, 3))));
+            descriptors.insert(ts, bytes);
+        }
     }
-    let bindings = match stage {
-        Stage::Vertex => Bindings {
-            uvs_point_size: Some(UVS_POINT_SIZE),
+    let bindings = match link {
+        Link::Vertex { point_size } => Bindings {
+            uvs_point_size: point_size,
+            textures: classes,
             ..Bindings::default()
         },
-        _ => Bindings {
+        Link::Fragment { cf_bindings, count } => Bindings {
             tile: tile.to_vec(),
             samples: 1,
+            varyings: if count == 0 {
+                Vec::new()
+            } else {
+                read_cf_bindings(
+                    users,
+                    slot,
+                    fragment.usc_base.wrapping_add(cf_bindings),
+                    count,
+                )?
+            },
+            uvs_varyings: true,
+            textures: classes,
             ..Bindings::default()
         },
     };
@@ -465,23 +822,23 @@ fn shader(
             }
         }
         _ => {
-            if !i.inputs.is_empty() {
+            if !i.tiles.is_empty() || !i.images.is_empty() {
                 return Err(format!(
-                    "{what} at {va:#x} reads varyings, which GZ9b links"
+                    "{what} at {va:#x} writes an image, which a draw does not"
                 ));
             }
-            if !i.attachments.is_empty() || !i.tiles.is_empty() || !i.images.is_empty() {
+            if i.writes_stencil {
                 return Err(format!(
-                    "{what} at {va:#x} reads the tile or writes an image, which GZ9 draws"
+                    "{what} at {va:#x} writes the stencil reference, which GZ9b does not draw"
                 ));
             }
-            if !i.textures.is_empty() {
-                return Err(format!("{what} at {va:#x} samples, which GZ10 draws"));
-            }
-            if i.writes_depth || i.writes_stencil {
-                return Err(format!(
-                    "{what} at {va:#x} writes depth or stencil, which GZ9 draws"
-                ));
+            for a in &i.attachments {
+                if !targets.iter().any(|t| t.index == a.slot) {
+                    return Err(format!(
+                        "{what} at {va:#x} reads render target {}, which the job does not store",
+                        a.slot
+                    ));
+                }
             }
             for o in &i.outputs {
                 let format = targets.iter().find(|t| t.index == o.rt).map(|t| t.format);
@@ -494,12 +851,100 @@ fn shader(
             }
         }
     }
+    let mut textures = Vec::with_capacity(i.textures.len());
+    for image in &i.textures {
+        let ts = image.slot;
+        let descriptor = *descriptors.get(&ts).ok_or_else(|| {
+            format!("{what} at {va:#x} samples texture {ts}, which no word names")
+        })?;
+        let one = || -> Result<TextureUse, String> {
+            let texture = texture::decode_texture(&descriptor)?;
+            let tree = texture.miptree()?;
+            let host = sampling::host_image(&texture, &tree, image)?;
+            Ok(TextureUse {
+                binding: image.binding,
+                descriptor,
+                texture,
+                image: host,
+            })
+        };
+        textures.push(one().map_err(|e| format!("{what} at {va:#x}, texture {ts}: {e}"))?);
+    }
+    let mut samplers = Vec::with_capacity(i.samplers.len());
+    let stride = if extended {
+        (SAMPLER_SIZE + BORDER_SIZE) as u64
+    } else {
+        SAMPLER_SIZE as u64
+    };
+    // The texture a custom border is packed for, and the class of the
+    // fixed borders: known when the shader samples one texture, or textures
+    // of one class.
+    let pair = match textures.as_slice() {
+        [one] => Some(&one.image),
+        _ => None,
+    };
+    let class = match textures.first() {
+        Some(first)
+            if textures
+                .iter()
+                .all(|t| t.image.format.class() == first.image.format.class()) =>
+        {
+            Some(first.image.format.class())
+        }
+        Some(_) => None,
+        None => Some(vmlab_hv_agx::translate::Class::Float),
+    };
+    for s in &i.samplers {
+        let ss = s.slot;
+        let at = slot_va(&words.samplers, ss, stride).ok_or_else(|| {
+            format!("{what} at {va:#x} samples with sampler {ss}, which no word names")
+        })?;
+        let one = |users: &mut UserVm| -> Result<SamplerUse, String> {
+            let mut bytes = vec![0u8; stride as usize];
+            users
+                .read(slot, at, &mut bytes)
+                .map_err(|f| format!("at {at:#x}: {f}"))?;
+            let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
+            let border = if extended {
+                Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
+            } else {
+                None
+            };
+            let uses_border = sampler.wrap.contains(&texture::Wrap::ClampToBorder);
+            let class = match class {
+                Some(c) => c,
+                None if !uses_border => vmlab_hv_agx::translate::Class::Float,
+                None => {
+                    return Err(
+                        "a border in a shader that samples textures of more than one class".into(),
+                    );
+                }
+            };
+            Ok(SamplerUse {
+                binding: s.binding,
+                sampler: sampling::host_sampler(&sampler, border, class, pair)?,
+            })
+        };
+        samplers.push(one(users).map_err(|e| format!("{what} at {va:#x}, sampler {ss}: {e}"))?);
+    }
     let uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
+    let varyings = match stage {
+        Stage::Vertex => i
+            .varyings
+            .iter()
+            .map(|u| translate::uvs_place(*u))
+            .collect(),
+        _ => i.inputs.iter().map(|x| (x.location, x.component)).collect(),
+    };
     shaders.push(Shader {
         push: i.push_bytes != 0,
+        attachments: i.attachments.iter().map(|a| a.slot).collect(),
+        varyings,
         spirv: t.spirv,
         uniforms,
+        textures,
+        samplers,
     });
-    known.insert((stage == Stage::Vertex, list), shaders.len() - 1);
+    known.insert(key, shaders.len() - 1);
     Ok(shaders.len() - 1)
 }

@@ -13,6 +13,11 @@
 //! pre-shader. The fragment shaders write a constant colour (Mesa's
 //! promoted constants) or a uniform one into RGBA8 or BGRA8.
 //!
+//! GZ9b adds a vertex shader that also writes a colour attribute to its one
+//! user varying, and a fragment shader that blends that varying, smoothly
+//! interpolated, over the tile with GL's `SRC_ALPHA`, `ONE_MINUS_SRC_ALPHA`;
+//! E checks the colour at its UVS place and the blend.
+//!
 //! For each program: D, every instruction's line of the linked code and of
 //! the pre-shader equals Mesa's; S, both decode, each ending at its `stop`;
 //! T, it translates; V, `spirv-val` accepts the module (Vulkan 1.2 for one
@@ -39,13 +44,12 @@ use vmlab_hv_agx::exec::{self, Effects, Env};
 use vmlab_hv_agx::isa::{Instr, Op};
 use vmlab_hv_agx::program::{Program, from_parts};
 use vmlab_hv_agx::translate::{
-    Bindings, PAGE, PUSH_BYTES, Stage, TABLE_SECOND, TABLE_TOP, Translation, translate,
+    Bindings, CfBinding, PAGE, PUSH_BYTES, Stage, TABLE_SECOND, TABLE_TOP, Translation, translate,
+    uvs_place,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
-const PROGRAMS: usize = 7;
-/// The UVS index of the point size in Mesa's layout, after the position.
-const UVS_POINT_SIZE: u32 = 4;
+const PROGRAMS: usize = 9;
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -230,7 +234,18 @@ fn vertex_uniforms(p: &Value, clip_z: f32, point_size: f32, s: f32, t: f32) -> V
     let base = num(p, "vbo_base");
     put32(base, VB as u32);
     put32(base + 2, (VB >> 32) as u32);
-    put32(base + 4, CLAMP);
+    if p.get("nr_vbos").is_some() {
+        // GZ9b: the colour is a second vertex buffer, the same bytes from
+        // the colour's offset, with a clamp of its own.
+        let colour = num(p, "colour_vbo_base");
+        put32(colour, (VB + COLOUR_OFFSET) as u32);
+        put32(colour + 2, ((VB + COLOUR_OFFSET) >> 32) as u32);
+        for c in p["clamp"].as_array().unwrap() {
+            put32(c.as_u64().unwrap(), CLAMP);
+        }
+    } else {
+        put32(base + 4, CLAMP);
+    }
     put32(num(p, "clip_z"), clip_z.to_bits());
     put32(num(p, "point_size"), point_size.to_bits());
     put32(num(p, "user"), s.to_bits());
@@ -303,26 +318,50 @@ fn expected_position(name: &str, comps: u32, v: u32, clip_z: f32, s: f32, t: f32
     p
 }
 
-fn vertex_bindings() -> Bindings {
+/// The bindings of a vertex shader: the point size is the last index of its
+/// UVS, after the user varyings (`agx_nir_lower_uvs`, GZ9b).
+fn vertex_bindings(p: &Value) -> Bindings {
     Bindings {
-        uvs_point_size: Some(UVS_POINT_SIZE),
+        uvs_point_size: Some(num(p, "uvs_size") as u32 - 1),
         ..Bindings::default()
     }
 }
 
 fn fragment_bindings(p: &Value) -> Bindings {
+    let varyings = p["cf"]
+        .as_array()
+        .map(|cf| {
+            cf.iter()
+                .map(|c| CfBinding {
+                    cf_base: num(c, "cf_base") as u32,
+                    slot: num(c, "slot") as u32,
+                    offset: num(c, "offset") as u32,
+                    count: num(c, "count") as u32,
+                    smooth: c["smooth"].as_bool().unwrap(),
+                    perspective: c["perspective"].as_bool().unwrap(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Bindings {
         tile: vec![(num(p, "tib_offset") as u32, 0)],
         samples: 1,
+        varyings,
         ..Bindings::default()
     }
 }
+
+/// The bytes from a vertex's position to its colour in the buffer of the
+/// colour program, and the floats of a vertex there (GZ9b).
+const COLOUR_OFFSET: u64 = 8;
+const COLOUR_FLOATS: u32 = 6;
 
 /// E of a vertex shader; the failures it finds.
 fn check_vertex(p: &Value, t: &Translation) -> Vec<String> {
     let name = p["name"].as_str().unwrap();
     let comps = num(p, "comps") as u32;
-    let memory = vertex_memory(num(p, "stride"), comps);
+    let colour = p.get("nr_vbos").is_some();
+    let memory = vertex_memory(num(p, "stride"), if colour { COLOUR_FLOATS } else { comps });
     let mut failures = Vec::new();
     for (clip_z, point_size, s, t_) in [(0.0, 1.0, 1.0, 1.0), (0.5, 3.5, 2.0, 0.75)] {
         let uniforms = vertex_uniforms(p, clip_z, point_size, s, t_);
@@ -342,6 +381,25 @@ fn check_vertex(p: &Value, t: &Translation) -> Vec<String> {
                     if fx.point_size != Some(point_size.to_bits()) {
                         failures.push(format!("{what}: point size {:?}", fx.point_size));
                     }
+                    if colour {
+                        // The colour, the attribute's floats after the
+                        // position, at the UVS place of VAR0's components.
+                        let first = num(p, "uvs_varyings") as u32;
+                        let read = if v > CLAMP { 0 } else { v };
+                        for k in 0..4 {
+                            let place = uvs_place(first + k);
+                            let want = attribute(read, 2 + k).to_bits();
+                            if fx.varyings.get(&place) != Some(&want) {
+                                failures.push(format!(
+                                    "{what}: colour {k} at {place:?} is {:?}, not {want:#x}",
+                                    fx.varyings.get(&place)
+                                ));
+                            }
+                        }
+                        if fx.varyings.len() != 4 {
+                            failures.push(format!("{what}: varyings {:?}", fx.varyings));
+                        }
+                    }
                 }
             }
         }
@@ -349,9 +407,68 @@ fn check_vertex(p: &Value, t: &Translation) -> Vec<String> {
     failures
 }
 
+/// The varying of the blended program at the pixel, and the tile under it.
+const SMOOTH: [f32; 4] = [0.25, 0.5, 0.875, 0.75];
+const UNDER: [f32; 4] = [1.0, 0.125, 0.5, 0.5];
+
+/// E of the blended program of smooth colours (GZ9b): the varying, read
+/// through its input, over the tile with GL's `SRC_ALPHA`,
+/// `ONE_MINUS_SRC_ALPHA`, for colour and alpha alike.
+fn check_blend(p: &Value, t: &Translation) -> Vec<String> {
+    let name = p["name"].as_str().unwrap();
+    let i = &t.interface;
+    if i.inputs.len() != 4 || i.inputs.iter().any(|x| x.flat || x.noperspective) {
+        return vec![format!("{name}: inputs {:?}", i.inputs)];
+    }
+    if i.attachments.len() != 1 {
+        return vec![format!("{name}: input attachments {:?}", i.attachments)];
+    }
+    let inputs = |at: &exec::InputAt| SMOOTH[at.component as usize];
+    let read = |_: u32, _: u32, _: u32, _: u32| UNDER.map(f32::to_bits);
+    let uniforms = vec![0u32; num(p, "uniforms") as usize];
+    let push = [];
+    let env = Env {
+        frag_coord: [3.5, 7.5, 0.25, 1.0],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &uniforms,
+        fetch: &none,
+        read: &read,
+        inputs: &inputs,
+        vertex: [0; 2],
+        push: &push,
+        memory: &exec::no_memory,
+        sample: &exec::no_samples,
+    };
+    let a = SMOOTH[3];
+    let want: Vec<f32> = (0..4)
+        .map(|c| SMOOTH[c] * a + UNDER[c] * (1.0 - a))
+        .collect();
+    match exec::run(&t.spirv, &env) {
+        Err(e) => vec![format!("{name}: {e}")],
+        Ok(fx) => match fx.outputs.get(&0) {
+            Some(got)
+                if got
+                    .iter()
+                    .zip(&want)
+                    .all(|(g, w)| (f32::from_bits(*g) - w).abs() < 1e-6) =>
+            {
+                Vec::new()
+            }
+            got => vec![format!(
+                "{name}: colour {:?}, not {want:?}",
+                got.map(|g| g.map(f32::from_bits))
+            )],
+        },
+    }
+}
+
 /// E of a fragment shader.
 fn check_fragment(p: &Value, t: &Translation) -> Vec<String> {
     let name = p["name"].as_str().unwrap();
+    if name == "smooth_blend" {
+        return check_blend(p, t);
+    }
     let colour = if name == "constant" {
         [0.25f32, 0.5, 0.75, 1.0]
     } else {
@@ -422,7 +539,7 @@ fn the_shaders_of_a_one_colour_triangle_translate_and_compute_their_meaning() {
         }
         // T
         let (stage, bindings) = if vertex {
-            (Stage::Vertex, vertex_bindings())
+            (Stage::Vertex, vertex_bindings(p))
         } else {
             (Stage::Fragment, fragment_bindings(p))
         };
@@ -469,7 +586,14 @@ fn the_shaders_of_a_one_colour_triangle_translate_and_compute_their_meaning() {
         "{} failures:\n{failures:#?}",
         failures.len()
     );
-    for op in [Op::Load, Op::StVar, Op::UniformStore, Op::StTile] {
+    for op in [
+        Op::Load,
+        Op::StVar,
+        Op::UniformStore,
+        Op::StTile,
+        Op::Iterproj,
+        Op::LdTile,
+    ] {
         assert!(
             reached.get(op.name()).copied().unwrap_or(0) > 0,
             "the corpus reaches no {}",
@@ -486,7 +610,7 @@ fn a_wrong_vertex_buffer_stride_is_caught() {
     let corpus = corpus();
     let p = corpus.iter().find(|p| p["name"] == "pos4").unwrap();
     let program = program_of(p).unwrap();
-    let t = translate(&program, Stage::Vertex, &vertex_bindings()).unwrap();
+    let t = translate(&program, Stage::Vertex, &vertex_bindings(p)).unwrap();
     let memory = vertex_memory(20, 4);
     let uniforms = vertex_uniforms(p, 0.0, 1.0, 1.0, 1.0);
     let fx = run_vertex(&t, &uniforms, &memory, 1).unwrap();

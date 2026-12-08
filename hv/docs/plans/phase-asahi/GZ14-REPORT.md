@@ -138,3 +138,5 @@ code and counts of the last `just ci::check`.
   are written here in the form of Mesa's from its sources (S3's seam is the
   first).
 - GR14 is not decided: it needs the size of the executor, which is S2's.
+
+S2 and S3 are reported in `GZ14b-REPORT.md` and `GZ14c-REPORT.md`.
