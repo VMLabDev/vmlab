@@ -15,6 +15,7 @@ use crate::apple::{CHIP_ID, FIRMWARE_VERSION, TARGET_TYPE, map};
 const RAM: u64 = 8 << 30;
 const ID: u64 = 0x1122_3344_5566_7788;
 const FRAMEBUFFER: (u64, u64) = (0x9_ff40_0000, 0x30_0000);
+const PANIC_REGION: (u64, u64) = (0x9_ff3f_0000, 0x1_0000);
 
 fn seed(bytes: &mut [u8]) {
     for (at, byte) in bytes.iter_mut().enumerate() {
@@ -30,6 +31,7 @@ fn inputs() -> Inputs {
         unique_chip_id: ID,
         ethernet0: None,
         framebuffer: FRAMEBUFFER,
+        panic_region: PANIC_REGION,
         seed,
     }
 }
@@ -213,11 +215,82 @@ fn the_network_function_gives_ethernet0_and_a_tree_without_chosen_is_refused() {
 }
 
 #[test]
+fn the_panic_region_is_filled_where_the_tree_lacks_its_size() {
+    // A restore image's tree: `/pram` with a `reg` of zeros, and `/chosen`
+    // without `embedded-panic-log-size` (MS1).
+    let mut tree = made_up_tree();
+    tree.root = tree.root.with(Node::new("pram").bytes("reg", &[0; 16]));
+    assert!(
+        tree.root
+            .at("/chosen")
+            .unwrap()
+            .property("embedded-panic-log-size")
+            .is_none()
+    );
+    let filled = fill(&tree, &inputs()).unwrap();
+    let out = &filled.tree;
+
+    // The size: a 32-bit integer, the region's size in bytes, as the
+    // published kernel reads it (T3). Not zero: a panic has room.
+    let size = property(out, "/chosen", "embedded-panic-log-size");
+    assert_eq!(size, (PANIC_REGION.1 as u32).to_le_bytes());
+    assert_ne!(PANIC_REGION.1, 0);
+    // The region: its base and size in the two cells each of the root.
+    let mut region = PANIC_REGION.0.to_le_bytes().to_vec();
+    region.extend(PANIC_REGION.1.to_le_bytes());
+    assert_eq!(property(out, "/pram", "reg"), region.as_slice());
+    for name in ["reg", "embedded-panic-log-size"] {
+        assert!(
+            filled
+                .written
+                .iter()
+                .any(|(_, written, code)| written == name && *code == "V3o"),
+            "{name}"
+        );
+    }
+    // A size that the tree has is replaced in the same form.
+    let mut with_size = tree.clone();
+    with_size
+        .root
+        .at_mut("/chosen")
+        .unwrap()
+        .set("embedded-panic-log-size", vec![PLACEHOLDER; 4]);
+    let refilled = fill(&with_size, &inputs()).unwrap();
+    assert_eq!(
+        property(&refilled.tree, "/chosen", "embedded-panic-log-size"),
+        size
+    );
+    // The filled tree is written and read back by the boot stage's form.
+    let bytes = adt::encode(out).unwrap();
+    assert_eq!(&adt::decode(&bytes).unwrap(), out);
+
+    // A tree without `/pram` gets the size and no `/pram`: the fills make
+    // no node.
+    let bare = fill(&made_up_tree(), &inputs()).unwrap();
+    assert!(bare.tree.at("/pram").is_none());
+    assert_eq!(
+        property(&bare.tree, "/chosen", "embedded-panic-log-size"),
+        size
+    );
+}
+
+#[test]
+fn the_panic_region_of_a_boot_is_below_the_framebuffer_and_outside_the_kernel() {
+    use crate::apple::{PANIC_SIZE, framebuffer_base, panic_base};
+    let base = panic_base(RAM).unwrap();
+    assert_eq!(base + PANIC_SIZE, framebuffer_base(RAM).unwrap());
+    assert_eq!(base % 0x4000, 0);
+    assert!(PANIC_SIZE <= u64::from(u32::MAX));
+    // RAM with no room under the framebuffer has no panic region.
+    assert!(panic_base(0).is_none());
+}
+
+#[test]
 fn every_row_of_the_table_is_a_class_of_v3() {
     let classes: BTreeSet<&str> = FILLS.iter().map(|fill| fill.code).collect();
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
-        "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n",
+        "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o",
     ]
     .into_iter()
     .collect();

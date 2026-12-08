@@ -589,6 +589,9 @@ fn run(t: &Translation, u: [u32; 4], x: u32, y: u32) -> Result<[u32; 4], String>
         fetch: &none,
         read: &none,
         inputs: &exec::no_inputs,
+        vertex: [0; 2],
+        push: &[],
+        memory: &exec::no_memory,
     };
     let fx = exec::run(&t.spirv, &env).map_err(|e| e.to_string())?;
     fx.outputs
@@ -674,6 +677,7 @@ fn bindings() -> Bindings {
         tile: vec![(0, 0)],
         samples: 1,
         varyings: Vec::new(),
+        uvs_point_size: None,
     }
 }
 
@@ -821,8 +825,9 @@ fn every_swept_encoding_the_table_decodes_prints_as_mesa_prints_it() {
 
 /// Mnemonics of the table whose rows are narrower than AGX2 on purpose:
 /// `imgwblk` takes only the form Mesa's end-of-tile programs write (GZ6),
-/// and `mov` and `csel` share their display with instructions outside it.
-const NARROWER: &[&str] = &["imgwblk", "mov", "csel"];
+/// and `mov`, `csel` and `load` share their display with instructions
+/// outside it (`load` of a texture or sampler state slot, GZ10).
+const NARROWER: &[&str] = &["imgwblk", "mov", "csel", "load"];
 
 fn display(op: Op) -> &'static str {
     match op {

@@ -73,6 +73,18 @@ pub fn decode_part(code: &[u8], part: &'static str) -> Result<Vec<Instr>, Progra
     Err(ProgramError::NoStop { part })
 }
 
+/// A program from its two pieces of guest memory (GZ7b): the code that the
+/// USC words' `SHADER` word names, the main part (for a linked shader of the
+/// GL driver: prolog, main part and epilog in one run), and the code that
+/// their `PRESHADER` word names, the preamble of the main part. Each piece
+/// is one part, up to its `stop` and the padding after it.
+pub fn from_parts(main: &[u8], preamble: Option<&[u8]>) -> Result<Program, ProgramError> {
+    Ok(Program {
+        preamble: preamble.map(|p| decode_part(p, "preamble")).transpose()?,
+        main: decode_part(main, "main")?,
+    })
+}
+
 /// Decode a binary whose main program starts at `main` and whose preamble,
 /// when it has one, starts at `preamble`.
 pub fn decode_program(

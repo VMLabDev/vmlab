@@ -156,6 +156,11 @@
 //! `spmi@23d0d9300`, `smc@23e400000` and `mbox@23e408000` of
 //! `t8103.dtsi`. Read for facts, nothing copied. No
 //! Apple file and no Apple device tree (D1, V3).
+//!
+//! Card #1774 (phase macos-m1, DQ3, DK4) places the output side of the
+//! DockChannel UART at the two ranges of `/arm-io/dockchannel-uart`, names
+//! the node in our own tree, and sends its bytes to a log of their own
+//! beside the serial log ([`dockchannel_log`]).
 
 pub mod cpu;
 pub mod kernel_collection;
@@ -178,6 +183,7 @@ use vmlab_hv_devices::apple::atcphy::{self, AtcCore, Pipehandler};
 use vmlab_hv_devices::apple::bootfb::{self, BootFramebuffer};
 use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
+use vmlab_hv_devices::apple::dockchannel::{self, DockChannelUart};
 use vmlab_hv_devices::apple::i2c::{self, I2cController};
 use vmlab_hv_devices::apple::pinctrl::{self, Pinctrl};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
@@ -240,6 +246,10 @@ pub mod map {
     pub const UART2: u64 = 0x2_3520_8000;
     /// The AIC, `interrupt-controller@23b100000`.
     pub const AIC: u64 = 0x2_3b10_0000;
+    /// The two ranges of `/arm-io/dockchannel-uart` on the M1 (card
+    /// #1774, DQ3: DS6): the FIFO of channel 0 and the interrupt block.
+    pub const DOCKCHANNEL: u64 = 0x2_3d12_8000;
+    pub const DOCKCHANNEL_IRQ: u64 = 0x2_3d10_c000;
     /// The two power manager blocks, `power-management@23b700000` (with
     /// the CPU start block at +0x54000) and `power-management@23d280000`.
     pub const PMGR: u64 = 0x2_3b70_0000;
@@ -622,6 +632,24 @@ pub fn framebuffer_base(ram: u64) -> Option<u64> {
     (map::RAM + ram).checked_sub(FB_SIZE)
 }
 
+/// The size of the panic region of a macOS boot (V3o, card DQ2), which
+/// `/pram` `reg` names and `/chosen` `embedded-panic-log-size` gives the
+/// kernel as the most it writes there. vmlab-hv's own value: four of the
+/// kernel's 16 KiB pages, room for the header, the panic string, the
+/// backtraces of eight CPUs and the list of loaded kernel extensions that
+/// a macOS panic log appends, taken from the top of RAM so that it costs
+/// the kernel 64 KiB of its memory.
+pub const PANIC_SIZE: u64 = 4 * PAGE;
+
+/// Where the panic region is in RAM of `ram` bytes: the [`PANIC_SIZE`]
+/// bytes right below the framebuffer, outside `mem_size`, as iBoot keeps
+/// its panic region out of the memory it hands on.
+pub fn panic_base(ram: u64) -> Option<u64> {
+    framebuffer_base(ram)?
+        .checked_sub(PANIC_SIZE)
+        .filter(|base| *base >= map::RAM)
+}
+
 /// Whether the machine has the GPU of card GZ2: a display with `gpu =
 /// "agx"`.
 pub fn has_agx(desc: &MachineDescription) -> bool {
@@ -878,6 +906,8 @@ pub struct Peripherals {
     console: Option<HostSocket>,
     /// The second serial port and its host end, the agent's (card Z15).
     agent: Option<(Arc<Mutex<S5lUart>>, HostSocket)>,
+    /// The DockChannel UART (card #1774).
+    dockchannel: Arc<Mutex<DockChannelUart>>,
     /// The 16K pages outside RAM and the devices that were accessed: each
     /// is logged once.
     absent: Mutex<BTreeSet<u64>>,
@@ -1016,6 +1046,7 @@ impl Peripherals {
         if let Some((uart, _)) = &self.agent {
             uart.lock().reset().map_err(device)?;
         }
+        self.dockchannel.lock().reset().map_err(device)?;
         self.wdt.lock().reset().map_err(device)?;
         self.pmgr.lock().reset().map_err(device)?;
         for file in self
@@ -1738,6 +1769,20 @@ pub fn tree(desc: &MachineDescription) -> Node {
                 .string("device_type", "uart")
                 .cells("reg", &arm_io_reg(map::UART0, uart::SIZE)),
         )
+        // The DockChannel UART (card #1774, DK4), with no `compatible` as
+        // in Apple's tree: m1n1 finds it by its path and takes the first
+        // `reg` as a second console (`src/dockchannel_uart.c`); the second
+        // is the interrupt block, as the published kernel code reads it.
+        .with(
+            Node::new("dockchannel-uart").cells(
+                "reg",
+                &[
+                    arm_io_reg(map::DOCKCHANNEL, dockchannel::FIFO_SIZE),
+                    arm_io_reg(map::DOCKCHANNEL_IRQ, dockchannel::IRQ_SIZE),
+                ]
+                .concat(),
+            ),
+        )
         // m1n1 picks the version of the AIC by the compatible
         // (`src/aic.c`), and takes the first `reg` of the power manager
         // and of the watchdog (`src/smp.c`, `src/wdt.c`).
@@ -2095,6 +2140,16 @@ fn random_bytes(bytes: &mut [u8]) {
     }
 }
 
+/// Where the bytes of the DockChannel UART go (card #1774): a log beside
+/// the serial log, `serial.log` giving `serial.dockchannel.log`.
+pub fn dockchannel_log(serial_log: &std::path::Path) -> std::path::PathBuf {
+    let stem = serial_log
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "serial".into());
+    serial_log.with_file_name(format!("{stem}.dockchannel.log"))
+}
+
 /// The machine's map that V4 checks the user's tree against (phase
 /// macos-m1, card MC4): every node of a device at a fixed address that this
 /// machine models, by the name m1n1 reads, with the addresses and
@@ -2140,6 +2195,13 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
             &[(0, map::UART0_IRQ)],
         ),
         node("/arm-io/aic".into(), &[(0, map::AIC)], &[]),
+        // The FIFO and the interrupt block, in the order of the published
+        // kernel code (DQ3, card #1774).
+        node(
+            "/arm-io/dockchannel-uart".into(),
+            &[(0, map::DOCKCHANNEL), (1, map::DOCKCHANNEL_IRQ)],
+            &[],
+        ),
         node("/arm-io/pmgr".into(), &[(0, map::PMGR)], &[]),
         node("/arm-io/wdt".into(), &[(0, map::WDT)], &[(0, map::WDT_IRQ)]),
         node("/arm-io/dart-dcp".into(), &[(0, map::DCP_DART)], &[]),
@@ -2313,6 +2375,8 @@ fn user_tree(
     let ram = desc.memory_mib << 20;
     let framebuffer = framebuffer_base(ram)
         .ok_or_else(|| failed("RAM has no room for the framebuffer".into()))?;
+    let panic =
+        panic_base(ram).ok_or_else(|| failed("RAM has no room for the panic region".into()))?;
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
         ram_size: ram,
@@ -2320,6 +2384,7 @@ fn user_tree(
         unique_chip_id: identity(desc),
         ethernet0: ethernet_nic(desc).and_then(|nic| parse_mac(&nic.mac).ok()),
         framebuffer: (framebuffer, FB_SIZE),
+        panic_region: (panic, PANIC_SIZE),
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;
@@ -2833,6 +2898,30 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         }
         None => None,
     };
+
+    // The DockChannel UART (card #1774, DK4): the kernel of macOS takes
+    // it as its console, and m1n1 writes its console there too. Its bytes
+    // go to a log of their own, not to com1, where m1n1 runs its proxy.
+    let dockchannel_path = dockchannel_log(&desc.serial_log);
+    let dockchannel_out =
+        crate::serial_log::CappedLog::open(&dockchannel_path, crate::serial_log::SERIAL_LOG_CAP)
+            .map_err(|e| VmmError::DeviceUnavailable {
+                device: "dockchannel-uart",
+                reason: format!("cannot open its log {}: {e}", dockchannel_path.display()),
+            })?;
+    let dockchannel = Arc::new(Mutex::new(DockChannelUart::new(SerialOut::new(Box::new(
+        dockchannel_out,
+    )))));
+    place(
+        map::DOCKCHANNEL,
+        dockchannel::FIFO_SIZE,
+        dockchannel.clone(),
+    )?;
+    place(
+        map::DOCKCHANNEL_IRQ,
+        dockchannel::IRQ_SIZE,
+        Arc::new(Mutex::new(dockchannel::Interrupts(dockchannel.clone()))),
+    )?;
 
     // The power manager with the CPU start block (H6), and its second block.
     let pmgr = Arc::new(Mutex::new(PowerManager::pmgr()));
@@ -3367,6 +3456,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             .iter()
             .map(|file| DeviceNode::Resettable(file.clone())),
     );
+    // Snapshots from before card #1774 have no section of the DockChannel
+    // UART: it resets.
+    nodes.push(DeviceNode::NewResettable(dockchannel.clone()));
     // Snapshots from before card Z24 have no sections of the display's
     // DARTs and coprocessor: those reset, to the boot stage's streams.
     nodes.extend(display_files.iter().cloned().map(DeviceNode::NewResettable));
@@ -3407,6 +3499,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             uart,
             console,
             agent,
+            dockchannel,
             absent: Mutex::new(BTreeSet::new()),
             aic,
             wdt,

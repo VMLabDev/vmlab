@@ -130,7 +130,11 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
         assert_eq!(args.devtree, args.virt_base + (REGION - map::RAM));
         assert_eq!(u64::from(args.devtree_size), tree_size);
         assert_eq!(args.top_of_kernel_data, args_at + PAGE);
-        assert_eq!(args.mem_size, framebuffer_base(RAM).unwrap() - map::RAM);
+        assert_eq!(args.mem_size, panic_base(RAM).unwrap() - map::RAM);
+        assert_eq!(
+            panic_base(RAM).unwrap() + crate::apple::PANIC_SIZE,
+            framebuffer_base(RAM).unwrap()
+        );
         assert_eq!(args.mem_size_actual, RAM);
         assert_eq!(load(&stage, args_at), args.encode().unwrap().as_slice());
 
@@ -169,7 +173,7 @@ fn a_slide_off_its_steps_and_a_set_past_ram_are_refused() {
     }
     let huge = vec![0; 64 << 20];
     let error = stage(&kc.image, &huge, &[], &tree, 64 << 20, "", 0).unwrap_err();
-    assert!(error.contains("past the framebuffer"), "{error}");
+    assert!(error.contains("past the panic region"), "{error}");
     let long = "x".repeat(boot_args::CMDLINE_LEN);
     assert!(stage(&kc.image, &[], &[], &tree, RAM, &long, 0).is_err());
 }

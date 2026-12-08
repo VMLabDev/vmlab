@@ -419,6 +419,71 @@ fn the_watchdog_runs_at_power_on_and_the_uart_reaches_the_aic() {
     assert_eq!(u32::from_le_bytes(word), aic::EVENT_IRQ | 605);
 }
 
+/// Card #1774 (DK4): our tree names `/arm-io/dockchannel-uart` with its
+/// two ranges, V4's map holds both, and a byte that the guest writes to the
+/// send register at the first range reaches the DockChannel log, not the
+/// serial log, while the interrupt block at the second keeps its mask.
+#[test]
+fn the_dockchannel_uart_is_in_the_tree_and_the_map_and_its_bytes_reach_its_log() {
+    use vmlab_hv_devices::apple::dockchannel;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    let tree = tree(&desc);
+    let path = "/arm-io/dockchannel-uart";
+    assert_eq!(
+        resolve(&tree, path),
+        (map::DOCKCHANNEL, dockchannel::FIFO_SIZE),
+        "m1n1 takes the first reg"
+    );
+    assert_eq!(
+        macos_tree::reg(&tree, path).unwrap(),
+        [
+            (map::DOCKCHANNEL, dockchannel::FIFO_SIZE),
+            (map::DOCKCHANNEL_IRQ, dockchannel::IRQ_SIZE)
+        ]
+    );
+    assert!(tree.at(path).unwrap().property("compatible").is_none());
+    let expect = model_map(&desc)
+        .into_iter()
+        .find(|expect| expect.path == path)
+        .expect("V4 checks the node");
+    assert_eq!(
+        expect.regs,
+        [(0, map::DOCKCHANNEL), (1, map::DOCKCHANNEL_IRQ)]
+    );
+
+    let assembled = assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let mut word = [0u8; 4];
+    bus.read(map::DOCKCHANNEL + dockchannel::DATA_TX_FREE, &mut word);
+    assert_eq!(u32::from_le_bytes(word), dockchannel::TX_FREE);
+    for byte in b"made-up\n" {
+        bus.write(
+            map::DOCKCHANNEL + dockchannel::DATA_TX8,
+            &u32::from(*byte).to_le_bytes(),
+        );
+    }
+    bus.write(
+        map::DOCKCHANNEL_IRQ + dockchannel::IRQ_MASK,
+        &1u32.to_le_bytes(),
+    );
+    bus.read(map::DOCKCHANNEL_IRQ + dockchannel::IRQ_MASK, &mut word);
+    assert_eq!(u32::from_le_bytes(word), 1);
+    let log = dockchannel_log(&desc.serial_log);
+    assert_eq!(log, dir.path().join("serial.dockchannel.log"));
+    assert_eq!(std::fs::read(&log).unwrap(), b"made-up\n");
+    assert!(
+        !String::from_utf8_lossy(&std::fs::read(&desc.serial_log).unwrap_or_default())
+            .contains("made-up"),
+        "the serial log does not get the DockChannel's bytes"
+    );
+    // A reset of the machine clears the interrupt block.
+    let virt = assembled.shared.virt.get().unwrap();
+    virt.apple.as_ref().unwrap().reset().unwrap();
+    bus.read(map::DOCKCHANNEL_IRQ + dockchannel::IRQ_MASK, &mut word);
+    assert_eq!(u32::from_le_bytes(word), 0);
+}
+
 /// Card #1519, F10 of Z16-REPORT.md: while a snapshot operation has the
 /// machine its peripherals are not polled. A load puts the clock back
 /// before the watchdog's state, and the watchdog bit at each poll in

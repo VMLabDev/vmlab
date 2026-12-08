@@ -33,7 +33,7 @@
 //! **The boot arguments (L2e)** are those of `asahi:V1`: revision 2 with a
 //! command line of 608 bytes, as the published kernel's structure has them
 //! (T3). `phys_base` is the base of RAM, and `mem_size` runs to the
-//! framebuffer at the top of RAM, as for m1n1. `virt_base` is
+//! panic region right below the framebuffer at the top of RAM (V3o). `virt_base` is
 //! [`KVA_BASE`] plus the slide plus the offset of `phys_base` in a 32 MiB
 //! block, so that a physical address and its virtual address agree in
 //! their low 25 bits, the block of a 16K granule's level 2 that the
@@ -66,7 +66,7 @@ use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::gxf;
 
-use super::{FB_DEPTH, FB_HEIGHT, FB_STRIDE, FB_WIDTH, PAGE, framebuffer_base, map};
+use super::{FB_DEPTH, FB_HEIGHT, FB_STRIDE, FB_WIDTH, PAGE, framebuffer_base, map, panic_base};
 
 /// Where the layout starts: 16 MiB into RAM, as the m1n1 hypervisor starts
 /// its guest 16 MiB into its region (T2).
@@ -140,6 +140,7 @@ pub fn stage(
         ));
     }
     let framebuffer = framebuffer_base(ram).ok_or("RAM has no room for the framebuffer")?;
+    let panic = panic_base(ram).ok_or("RAM has no room for the panic region")?;
     // The tree's size does not depend on the values of its memory map: lay
     // it out with zeros first, then with the addresses.
     let names = [DEVICE_TREE, TRUST_CACHE, KERNEL, SEP_FIRMWARE, BOOT_ARGS];
@@ -156,9 +157,9 @@ pub fn stage(
     let sep_at = (image_at + span).next_multiple_of(PAGE);
     let boot_args_at = (sep_at + sep_firmware.len() as u64).next_multiple_of(PAGE);
     let top = boot_args_at + PAGE;
-    if top > framebuffer {
+    if top > panic {
         return Err(format!(
-            "the boot set needs RAM up to {top:#x}, past the framebuffer at {framebuffer:#x}"
+            "the boot set needs RAM up to {top:#x}, past the panic region at {panic:#x}"
         ));
     }
     let memory_map = vec![
@@ -182,7 +183,7 @@ pub fn stage(
     let args = BootArgs {
         virt_base,
         phys_base,
-        mem_size: framebuffer - phys_base,
+        mem_size: panic - phys_base,
         top_of_kernel_data: top,
         video: boot_args::Video {
             base: framebuffer,

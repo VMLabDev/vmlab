@@ -32,7 +32,7 @@ use vmlab_hv_proto::control::{Command as Ctrl, Outcome};
 use vmlab_hv_tests::hv_binary;
 use vmlab_hv_vmm::apple::kernel_collection::{BLOCK, KVA_BASE, REGION, SLIDES};
 use vmlab_hv_vmm::apple::macos_tree::testing as made_up;
-use vmlab_hv_vmm::apple::{framebuffer_base, map};
+use vmlab_hv_vmm::apple::{PANIC_SIZE, framebuffer_base, map, panic_base};
 
 #[path = "asahi/macos_test_kernel.rs"]
 mod test_kernel;
@@ -237,8 +237,11 @@ fn the_test_kernel_finds_the_boot_arguments_the_level_and_the_memory_map_of_l2()
     assert_eq!(value("revision"), 2);
     assert_eq!(value("version"), 2);
     assert_eq!(value("phys_base"), map::RAM);
-    let framebuffer = framebuffer_base(MEMORY).unwrap();
-    assert_eq!(value("mem_size"), framebuffer - map::RAM);
+    // `mem_size` ends at the panic region, right below the framebuffer
+    // (V3o).
+    let panic = panic_base(MEMORY).unwrap();
+    assert_eq!(panic + PANIC_SIZE, framebuffer_base(MEMORY).unwrap());
+    assert_eq!(value("mem_size"), panic - map::RAM);
     assert_eq!(value("mem_size_actual"), MEMORY);
     let virt_base = value("virt_base");
     let slide = virt_base - KVA_BASE;
