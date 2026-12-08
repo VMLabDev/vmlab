@@ -2412,8 +2412,11 @@ fn a_store_into_a_watched_page_tells_the_thunk_after_its_write() {
     let mut ram = vec![0u8; PAGES * 4096];
     let host = ram.as_ptr() as usize;
     let offset = WATCHED_PAGE * 4096;
-    for odd in [false, true] {
-        let watch = AtomicU32::new(2 + u32::from(odd));
+    // A word with neither bit of `WATCH_BITS` (the count above them moved),
+    // the code bit, the GPU bit (phase asahi GZ10b), and both.
+    for word in [4u32, 5, 6, 7] {
+        let watched = word & u32::from(crate::WATCH_BITS) != 0;
+        let watch = AtomicU32::new(word);
         let mut tlb = FastTlb::new();
         tlb.fill(1, false, RAM, host, 0, 0, 12, false);
         let watch_at = &watch as *const AtomicU32 as usize;
@@ -2430,9 +2433,9 @@ fn a_store_into_a_watched_page_tells_the_thunk_after_its_write() {
         let (reads, writes) = (tlb.table(1, false), tlb.table(1, true));
         ram[offset + 4..offset + 8].fill(0);
         let ran = run_on_tables(&mut jit, &block, &ops, &mut ram, reads, writes);
-        // The store hit and wrote, and an odd word asked the thunk once.
-        let calls = u64::from(odd);
-        assert_eq!(ran, (DONE, calls, 0, calls), "odd: {odd}");
+        // The store hit and wrote, and a watched word asked the thunk once.
+        let calls = u64::from(watched);
+        assert_eq!(ran, (DONE, calls, 0, calls), "word: {word}");
         assert_eq!(&ram[offset + 4..offset + 8], &0xeeff_1122u32.to_le_bytes());
     }
 }
