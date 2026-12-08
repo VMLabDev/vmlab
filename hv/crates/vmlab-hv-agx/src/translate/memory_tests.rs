@@ -80,7 +80,11 @@ fn an_unknown_barrier_outside_mesas_sequence_is_refused_by_name() {
         assert!(e.contains("unknown barrier"), "{e}");
     }
     // The sequence cut short is refused too.
-    let parts: Vec<&[u8]> = SEQUENCE[..5].iter().map(|b| &b[..]).chain([&STOP[..]]).collect();
+    let parts: Vec<&[u8]> = SEQUENCE[..5]
+        .iter()
+        .map(|b| &b[..])
+        .chain([&STOP[..]])
+        .collect();
     let e = translate_code(&code(&parts), Stage::Kernel).unwrap_err();
     assert!(e.contains("unknown barrier"), "{e}");
 }

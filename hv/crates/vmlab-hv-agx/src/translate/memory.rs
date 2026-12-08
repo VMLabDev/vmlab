@@ -151,7 +151,9 @@ impl Tx<'_> {
     /// The byte address of a local memory access.
     fn local_address(&mut self, base: &Operand, index: &Operand) -> Result<Id, String> {
         if index.kind != Kind::Imm || index.value != 0 {
-            return Err("an index of local memory other than 0, which Mesa's compiler never writes".into());
+            return Err(
+                "an index of local memory other than 0, which Mesa's compiler never writes".into(),
+            );
         }
         Ok(match base.kind {
             Kind::None => self.m.constant_u32(0),
@@ -286,10 +288,8 @@ impl Tx<'_> {
                 let keep = self.m.emit(op::NOT, &u, &[hole]);
                 let scope = self.m.constant_u32(SCOPE_WORKGROUP);
                 let relaxed = self.m.constant_u32(0);
-                self.m
-                    .emit(OP_ATOMIC_AND, &u, &[ptr, scope, relaxed, keep]);
-                self.m
-                    .emit(OP_ATOMIC_OR, &u, &[ptr, scope, relaxed, bits]);
+                self.m.emit(OP_ATOMIC_AND, &u, &[ptr, scope, relaxed, keep]);
+                self.m.emit(OP_ATOMIC_OR, &u, &[ptr, scope, relaxed, bits]);
             }
             self.m.emit_void(op::BRANCH, &[merge]);
             self.m.label(merge);
@@ -304,7 +304,11 @@ impl Tx<'_> {
         if src.kind != Kind::Reg || src.size != 32 {
             return Err("the operand is not a 32-bit register".into());
         }
-        let want = if opcode == OP_ATOMIC_COMPARE_EXCHANGE { 2 } else { 1 };
+        let want = if opcode == OP_ATOMIC_COMPARE_EXCHANGE {
+            2
+        } else {
+            1
+        };
         if src.count != want {
             return Err("the operand registers do not fit the operation".into());
         }
@@ -400,7 +404,9 @@ impl Tx<'_> {
         let c0 = self.m.constant_u64(0);
         let low = self.m.emit(op::BITWISE_AND, &w, &[va, three]);
         let aligned = self.m.emit(op::I_EQUAL, &Type::Bool, &[low, c0]);
-        let cond = self.m.emit(op::LOGICAL_AND, &Type::Bool, &[present, aligned]);
+        let cond = self
+            .m
+            .emit(op::LOGICAL_AND, &Type::Bool, &[present, aligned]);
         let cond = self.and_active(cond);
         let ptr = move |t: &mut Self| {
             let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u32_type()));

@@ -298,7 +298,10 @@ fn kernels_compute_what_their_glsl_computes() {
             let code = hex(p["code"].as_str().unwrap());
             let decoded = decode_program(&code, None, num(p, "main_offset") as usize);
             assert!(decoded.is_err(), "{name}: decodes, but needs {why}");
-            table.push(format!("{name}: refused, it needs {why}: {}", decoded.unwrap_err()));
+            table.push(format!(
+                "{name}: refused, it needs {why}: {}",
+                decoded.unwrap_err()
+            ));
             continue;
         }
         let program = program_of(p);

@@ -79,7 +79,10 @@ fn parse(line: &str) -> (usize, Vec<u8>, String) {
 }
 
 fn corpus() -> Vec<Value> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/deqp31cs.jsonl.gz");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/corpus/deqp31cs.jsonl.gz"
+    );
     let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut text = String::new();
     flate2::read::GzDecoder::new(file)
@@ -162,7 +165,10 @@ fn the_conformance_kernels_decode_as_mesa_prints_them_and_translate_up_to_later_
     );
     println!("parts wholly in the table: {whole}, main parts translated as kernels: {translated}");
     for (card, cases) in &later {
-        println!("parts of a later card, {card}: {} cases: {cases:?}", cases.len());
+        println!(
+            "parts of a later card, {card}: {} cases: {cases:?}",
+            cases.len()
+        );
     }
     println!(
         "GU8: {} distinct instructions (by Mesa's mnemonic) reached: {reached:?}",

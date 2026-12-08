@@ -654,9 +654,7 @@ impl Enc {
             // compare and exchange (bits 8 to 11 are the operation).
             Enc::AtomicSource => {
                 let count = if bits(v, 8, 11) == 0b0011 { 2 } else { 1 };
-                Operand::new(Kind::Reg, bits(v, 0, 7))
-                    .size(32)
-                    .count(count)
+                Operand::new(Kind::Reg, bits(v, 0, 7)).size(32).count(count)
             }
             // The byte address of a local memory access: a 16-bit
             // register, zero, or a 16-bit uniform.
@@ -1077,7 +1075,13 @@ const MEMORY_BARRIERS: [(Op, &str, &str, &str, &str); 12] = [
     (Op::ImageBarrier2, "image_barrier_2", "11", "10", "1010"),
     (Op::ImageBarrier3, "image_barrier_3", "10", "01", "1010"),
     (Op::ImageBarrier4, "image_barrier_4", "11", "01", "1010"),
-    (Op::FlushMemoryToTexture, "flush_memory_to_texture", "00", "00", "0100"),
+    (
+        Op::FlushMemoryToTexture,
+        "flush_memory_to_texture",
+        "00",
+        "00",
+        "0100",
+    ),
     (Op::MemoryBarrier2, "memory_barrier_2", "10", "10", "1001"),
     (Op::MemoryBarrier3, "memory_barrier_3", "10", "01", "1001"),
     (Op::UnknownBarrier1, "unknown_barrier_1", "00", "11", "0011"),

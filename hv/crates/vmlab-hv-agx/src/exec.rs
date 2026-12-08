@@ -1406,8 +1406,7 @@ fn run_parsed(
             | OP_ATOMIC_AND
             | OP_ATOMIC_OR
             | OP_ATOMIC_XOR => {
-                let c = compute
-                    .ok_or_else(|| ExecError("an atomic outside a dispatch".into()))?;
+                let c = compute.ok_or_else(|| ExecError("an atomic outside a dispatch".into()))?;
                 let width = result_width(w[0]);
                 let (value, comparator) = if ins.opcode == OP_ATOMIC_COMPARE_EXCHANGE {
                     (get(&values, w[6])?.int()?.0, get(&values, w[7])?.int()?.0)

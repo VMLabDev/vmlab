@@ -272,7 +272,10 @@ pub fn translate(
     }
     if stage == Stage::Kernel {
         // GX13: the two barriers Mesa names unknown only in its sequence.
-        for (code, part) in [(program.preamble.as_deref(), "preamble"), (Some(&program.main[..]), "main")] {
+        for (code, part) in [
+            (program.preamble.as_deref(), "preamble"),
+            (Some(&program.main[..]), "main"),
+        ] {
             if let Some(i) = code.and_then(memory::stray_unknown_barrier) {
                 return Err(outside(
                     i,
