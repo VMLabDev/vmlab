@@ -456,6 +456,96 @@ pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImag
     })
 }
 
+/// The bytes of one texel of a [`blank_image`].
+pub const BLANK_TEXEL: u64 = 4;
+
+/// A host image of one zero texel a layer for a program that samples it as
+/// `image` (GZ24): the element of a table of computed textures whose probe
+/// found no key, which no sample reaches.
+pub fn blank_image(image: &Image) -> Result<HostImage, String> {
+    if image.depth {
+        return Err("a depth comparison, which samples a depth texture (GZ9b)".into());
+    }
+    if image.ms {
+        return Err("a multisampled texture".into());
+    }
+    let (format, chan) = match image.class {
+        Class::Float => (vk::Format::R8G8B8A8_UNORM, Chan::Unorm(8)),
+        Class::Uint => (vk::Format::R8G8B8A8_UINT, Chan::Uint(8)),
+        Class::Sint => (vk::Format::R8G8B8A8_SINT, Chan::Sint(8)),
+    };
+    let (image_type, view_type, flags, extent, layers) = match (image.dim, image.arrayed) {
+        (DIM_2D, false) => (
+            vk::ImageType::TYPE_2D,
+            vk::ImageViewType::TYPE_2D,
+            vk::ImageCreateFlags::empty(),
+            (1, 1, 1),
+            1,
+        ),
+        (DIM_2D, true) => (
+            vk::ImageType::TYPE_2D,
+            vk::ImageViewType::TYPE_2D_ARRAY,
+            vk::ImageCreateFlags::empty(),
+            (1, 1, 1),
+            1,
+        ),
+        (DIM_3D, false) => (
+            vk::ImageType::TYPE_3D,
+            vk::ImageViewType::TYPE_3D,
+            vk::ImageCreateFlags::empty(),
+            (1, 1, 1),
+            1,
+        ),
+        (DIM_CUBE, arrayed) => (
+            vk::ImageType::TYPE_2D,
+            if arrayed {
+                vk::ImageViewType::CUBE_ARRAY
+            } else {
+                vk::ImageViewType::CUBE
+            },
+            vk::ImageCreateFlags::CUBE_COMPATIBLE,
+            (1, 1, 1),
+            6,
+        ),
+        (dim, arrayed) => {
+            return Err(format!(
+                "a blank image of SPIR-V Dim {dim}{}",
+                if arrayed { " arrayed" } else { "" }
+            ));
+        }
+    };
+    Ok(HostImage {
+        format: HostFormat {
+            format,
+            etc: None,
+            chans: [chan; 4],
+        },
+        image_type,
+        view_type,
+        flags,
+        extent,
+        levels: 1,
+        layers,
+        first_level: 0,
+        view_levels: 1,
+        components: [vk::ComponentSwizzle::IDENTITY; 4],
+    })
+}
+
+/// The bytes and the one copy of a [`blank_image`]: zero.
+pub fn blank_upload(image: &HostImage) -> (Vec<u8>, Vec<Copy>) {
+    let bytes = BLANK_TEXEL * u64::from(image.layers);
+    (
+        vec![0u8; bytes as usize],
+        vec![Copy {
+            offset: 0,
+            level: 0,
+            extent: image.extent,
+            layers: image.layers,
+        }],
+    )
+}
+
 /// One copy of a level into the image: where it is in the uploaded bytes,
 /// the level, its extent and its layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

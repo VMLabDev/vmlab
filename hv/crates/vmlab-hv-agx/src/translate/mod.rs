@@ -248,6 +248,9 @@ pub struct Interface {
     /// The size of the array of the table of computed textures at
     /// [`TABLE_BINDING`] (GZ24); 0 when the module declares none.
     pub table_images: u32,
+    /// The image type of every element of that table, its binding
+    /// [`TABLE_BINDING`] (GZ24); `None` when the module declares none.
+    pub table_image: Option<Image>,
     /// The module has samples at a computed offset: its push constants
     /// are [`COMPUTED_PUSH_BYTES`], with the table's keys and the probe's
     /// buffer, and a draw of it runs the probe first (GZ24).
