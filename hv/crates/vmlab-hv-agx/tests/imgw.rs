@@ -199,12 +199,15 @@ fn pattern(image: u32, at: [u32; 3], class: Class) -> [u32; 4] {
     }
 }
 
+/// Texels by image and coordinate.
+type Texels = BTreeMap<(u32, [u32; 3]), [u32; 4]>;
+
 /// The images of a run: each image's written texels by coordinate, and
 /// the bindings that name each image.
 struct Images {
     names: HashMap<u32, u32>,
     classes: HashMap<u32, Class>,
-    written: RefCell<BTreeMap<(u32, [u32; 3]), [u32; 4]>>,
+    written: RefCell<Texels>,
 }
 
 impl DeviceMemory for Images {
@@ -371,7 +374,7 @@ fn image_kernels_write_what_their_glsl_writes() {
         )
         .unwrap_or_else(|e| panic!("{name}: the translation: {e}"));
 
-        let theirs: BTreeMap<(u32, [u32; 3]), [u32; 4]> = theirs
+        let theirs: Texels = theirs
             .written
             .into_inner()
             .into_iter()
