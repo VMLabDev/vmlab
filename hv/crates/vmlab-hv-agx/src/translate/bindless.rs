@@ -33,10 +33,11 @@
 //! there as it binds a `USC Texture` word's.
 //!
 //! A sampler in a register (the custom border emulation of the Vulkan
-//! driver, F2 of GZ21) is an index into the job's **sampler heap** (GF36,
+//! driver, F2 of GZ21) is a handle into the job's **sampler heap** (GF36,
 //! GD19): the module declares an array of [`Bindings::heap_samplers`] host
-//! samplers at [`HEAP_BINDING`] and indexes it with the register, clamped
-//! to the array (GR8). In rung 1 the descriptor, and so the index loaded
+//! samplers at [`HEAP_BINDING`] and indexes it with the register less
+//! [`HEAP_FIRST_HANDLE`], clamped to the array (GR8): a handle below the
+//! first takes the last entry. In rung 1 the descriptor, and so the index loaded
 //! from it, is one for the whole draw, so the index is dynamically uniform.
 //!
 //! Sources: GW2, Mesa at `mesa-26.3.1`: `isa/AGX2.xml` and
@@ -60,6 +61,13 @@ pub const MAX_MEMORY_TEXTURES: u32 = 64;
 /// The binding of the array of the job's sampler heap. The executor
 /// reports element `i` as binding `HEAP_BINDING + i`.
 pub const HEAP_BINDING: u32 = 4096;
+/// The sampler handle of the heap's first entry: the chip numbers the
+/// samplers of the heap from 28, so a handle in a register is 28 plus the
+/// entry (Mesa adds it on both drivers: `hk_descriptor_set.c` for
+/// `sampler_index` and `clamp_0_sampler_index_or_negative`, and the GL
+/// driver's `agx_uniforms.c`). Measured in GZ23's seam: an entry read at
+/// the handle itself was an unfilled one.
+pub const HEAP_FIRST_HANDLE: u32 = 28;
 /// The most samplers of a heap the model binds: GR8's limit, over the
 /// 4,000 that the Vulkan driver states.
 pub const MAX_HEAP_SAMPLERS: u32 = 4096;

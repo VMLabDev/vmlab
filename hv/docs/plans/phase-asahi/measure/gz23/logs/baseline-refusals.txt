@@ -1,0 +1,15 @@
+16 WARN apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffeb4000 samples the texture of state slot 0, which a kernel does not yet
+
+14 WARN apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff54004's USC words at 0x11fff544c0: a USC word 0x00 at +0x0, which Mesa does not emit
+
+9 WARN apple/agx@206400000: the renderer: the CDM stream at 0x2ffff20c00: the launch at 0x2ffff20c00: a local size of [0, 0, 0]
+
+3 WARN apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff20000: main offset 0x20: intl: the bit interleave has no source of its meaning
+
+2 WARN apple/agx@206400000: the renderer: the CDM stream at 0x2ffff20c00: a CDM block of type 7 at 0x2ffff20c00
+
+1 WARN apple/agx@206400000: the renderer: render target 0: compressed true, image mode 0: not written back (GD6)
+
+1 WARN apple/agx@206400000: the renderer: render target 0: dimension 0, which GZ5 does not render
+
+1 WARN apple/agx@206400000: the renderer: a USC word 0x00 at +0x0, which Mesa does not emit
