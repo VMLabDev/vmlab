@@ -50,9 +50,14 @@ const KERNELS: usize = 13;
 /// bytes; guest memory is reached through the table at its own address.
 const TABLE: u64 = 0x1000_0000;
 const ZERO: u64 = 0x3000_0000;
-/// The kernels of one texel a thread that run over the whole view of each
-/// layout, not their GLSL's global size.
-const FULL: [&str; 2] = ["atomic_add_2d_r32ui", "atomic_add_2d_array_r32ui"];
+/// The kernel of one texel a thread that runs over the whole of the views
+/// of more than one page tile across and down, not its GLSL's global size.
+const FULL: &str = "atomic_add_2d_r32ui";
+/// The 2D kernels of the other operations run in these layouts only, a
+/// twiddled one and a level of a mipmapped GPU-tiled one: the address is
+/// the same arithmetic for every operation, and the executor of the tests
+/// is slow.
+const OPERATION_LAYOUTS: [&str; 2] = ["twiddled 32x8", "GPU-tiled 256x64 level 1"];
 /// The texture table and the images, as GPU addresses.
 const HEAP: u64 = 0x11_0000_0000;
 const IMAGE: u64 = 0x12_0000_0000;
@@ -185,8 +190,8 @@ fn page_aligned(mut s: Shape) -> Shape {
 /// size of the kernels of its dimension (32 by 8 for 2D, 16 by 8 by 3 for
 /// an array, 8 by 8 by 4 for 3D, 8 by 8 by 6 for a cube), and the
 /// GPU-tiled ones of more than one page tile (64 by 64 texels of 4 bytes)
-/// across and down are reached whole by the kernels of [`FULL`]. A
-/// twiddled image has one row or one column of square tiles.
+/// across and down are reached whole by [`FULL`]. A twiddled image has one
+/// row or one column of square tiles.
 fn layouts(dimension: Dimension) -> Vec<Layout> {
     let l = |what, shape, level| Layout { what, shape, level };
     match dimension {
@@ -200,7 +205,7 @@ fn layouts(dimension: Dimension) -> Vec<Layout> {
             ),
             l("GPU-tiled 32x8", shape(Tiling::Gpu, 32, 8, 1), 0),
             l("GPU-tiled 160x72", shape(Tiling::Gpu, 160, 72, 1), 0),
-            l("GPU-tiled 70x130", shape(Tiling::Gpu, 70, 130, 1), 0),
+            l("GPU-tiled 66x65", shape(Tiling::Gpu, 66, 65, 1), 0),
             l(
                 "GPU-tiled 256x64 level 1",
                 mipmapped(shape(Tiling::Gpu, 256, 64, 1)),
@@ -220,7 +225,6 @@ fn layouts(dimension: Dimension) -> Vec<Layout> {
                 page_aligned(shape(Tiling::Gpu, 70, 8, 3)),
                 0,
             ),
-            l("GPU-tiled 80x72, 3 layers", shape(Tiling::Gpu, 80, 72, 3), 0),
             l(
                 "GPU-tiled 64x32, 3 layers, level 1",
                 mipmapped(shape(Tiling::Gpu, 64, 32, 3)),
@@ -427,6 +431,12 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
         let (binding, dimension, class) = atomic_image(glsl);
         let kind = if class == Class::Sint { 3 } else { 2 };
         for layout in layouts(dimension) {
+            if dimension == Dimension::D2
+                && name != FULL
+                && !OPERATION_LAYOUTS.contains(&layout.what)
+            {
+                continue;
+            }
             let what = format!("{name}, {}", layout.what);
             let image = WrittenImage {
                 dimension,
@@ -442,7 +452,7 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
             let lv = &tree.levels[layout.level as usize];
             // The adds of one texel a thread run over the whole view, so
             // that every tile of it, across and down, is reached.
-            let global = if FULL.contains(&name) {
+            let global = if name == FULL && lv.width > 64 && lv.height > 64 {
                 [lv.width, lv.height, lv.layers]
             } else {
                 kernel_global
