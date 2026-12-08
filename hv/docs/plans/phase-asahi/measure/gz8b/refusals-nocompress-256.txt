@@ -1,0 +1,11 @@
+     38 the renderer: the kernel of the launch at 0x_ names textures, which GZ16 binds
+     15 the renderer: draw N: the vertex shader at 0x_: main offset 0x_: smpf: an implicit level outside a fragment program
+      4 the renderer: draw N: the vertex shader at 0x_: preamble offset 0x_: smpf: an implicit level outside a fragment program
+      1 the renderer: vkQueueSubmit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+      1 the renderer: draw N: the vertex shader: the main at 0x_: main: offset 0x_: no instruction of the table matches b500
+      1 the renderer: draw N: the fragment shader: the main at 0x_: main: offset 0x_: no instruction of the table matches b500
+      1 the renderer: draw N: the fragment shader at 0x_: main offset 0x_: mfsr: only thread_in_grid_x and _y
+      1 the renderer: draw N: the fragment shader at 0x_: main offset 0x_: iterproj: a coefficient register named by a register
+      1 the renderer: draw N: a coefficient source 2 (a point coordinate, a primitive ID or barycentrics), which GZ9b does not bind
+      1 a job of pipe 1 at 0x_ took 2080614546 ns on the host
+9174 channel errors
