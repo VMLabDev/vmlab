@@ -622,6 +622,24 @@ pub fn framebuffer_base(ram: u64) -> Option<u64> {
     (map::RAM + ram).checked_sub(FB_SIZE)
 }
 
+/// The size of the panic region of a macOS boot (V3o, card DQ2), which
+/// `/pram` `reg` names and `/chosen` `embedded-panic-log-size` gives the
+/// kernel as the most it writes there. vmlab-hv's own value: four of the
+/// kernel's 16 KiB pages, room for the header, the panic string, the
+/// backtraces of eight CPUs and the list of loaded kernel extensions that
+/// a macOS panic log appends, taken from the top of RAM so that it costs
+/// the kernel 64 KiB of its memory.
+pub const PANIC_SIZE: u64 = 4 * PAGE;
+
+/// Where the panic region is in RAM of `ram` bytes: the [`PANIC_SIZE`]
+/// bytes right below the framebuffer, outside `mem_size`, as iBoot keeps
+/// its panic region out of the memory it hands on.
+pub fn panic_base(ram: u64) -> Option<u64> {
+    framebuffer_base(ram)?
+        .checked_sub(PANIC_SIZE)
+        .filter(|base| *base >= map::RAM)
+}
+
 /// Whether the machine has the GPU of card GZ2: a display with `gpu =
 /// "agx"`.
 pub fn has_agx(desc: &MachineDescription) -> bool {
@@ -2313,6 +2331,8 @@ fn user_tree(
     let ram = desc.memory_mib << 20;
     let framebuffer = framebuffer_base(ram)
         .ok_or_else(|| failed("RAM has no room for the framebuffer".into()))?;
+    let panic =
+        panic_base(ram).ok_or_else(|| failed("RAM has no room for the panic region".into()))?;
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
         ram_size: ram,
@@ -2320,6 +2340,7 @@ fn user_tree(
         unique_chip_id: identity(desc),
         ethernet0: ethernet_nic(desc).and_then(|nic| parse_mac(&nic.mac).ok()),
         framebuffer: (framebuffer, FB_SIZE),
+        panic_region: (panic, PANIC_SIZE),
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;
