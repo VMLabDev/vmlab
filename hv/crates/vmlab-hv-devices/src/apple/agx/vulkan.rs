@@ -68,6 +68,7 @@ use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::queue::{Job, RenderError, Renderer, pipe};
 use super::sampling::{self, HostBorder, HostImage};
+use super::sparse;
 use super::target::{self, Format, Target};
 use super::texcache::{self, TextureCache};
 use super::texture::TEXTURE_SIZE;
@@ -599,6 +600,25 @@ impl VulkanRenderer {
                 }
                 let what = |e: String| format!("the texture at {:#x}: {e}", t.texture.address);
                 let tree = t.texture.miptree().map_err(what)?;
+                if t.texture.sparse {
+                    let host = self.sparse_texture(users, slot, context, watch.as_ref(), t, &tree);
+                    let host = host.map_err(what)?;
+                    bytes += host.len() as u64;
+                    if bytes > sampling::MAX_JOB_TEXTURE_BYTES {
+                        return Err(format!(
+                            "textures of more than {} bytes in one job",
+                            sampling::MAX_JOB_TEXTURE_BYTES
+                        ));
+                    }
+                    out.uploads.push(Upload {
+                        copies: sampling::copies(&tree, &t.image),
+                        image: t.image,
+                        host,
+                    });
+                    known.insert(key, out.uploads.len() - 1);
+                    uses.push(out.uploads.len() - 1);
+                    continue;
+                }
                 let ranges = ranges(users, slot, t.texture.address, tree.size).map_err(what)?;
                 let host = self
                     .cache
@@ -662,6 +682,56 @@ impl VulkanRenderer {
             );
         }
         Ok(out)
+    }
+}
+
+impl VulkanRenderer {
+    /// The host form of a texture in sparse mode (GZ27, GD20): its sparse
+    /// page table read at the descriptor's address, then each enabled page
+    /// by its own address, a page that is not enabled zero. The guest
+    /// ranges of the image are the table's and the enabled pages', so a
+    /// bind, which writes the table, converts it again; a table that
+    /// changes between this read and the arm gives other ranges at the
+    /// next lookup, which converts again too. The conversion reads the
+    /// table a second time, after the arm, and assembles from that one. No
+    /// hash is kept: GD14's check drops the image after a kernel's store.
+    fn sparse_texture(
+        &mut self,
+        users: &mut UserVm,
+        slot: u32,
+        context: u64,
+        watch: &dyn PageWatch,
+        t: &draw::TextureUse,
+        tree: &super::miptree::Miptree,
+    ) -> Result<Arc<[u8]>, String> {
+        let table = sparse::Table::new(tree)?;
+        let read_pages = |users: &mut UserVm| -> Result<sparse::Pages, String> {
+            let mut bytes = vec![0u8; table.bytes() as usize];
+            users
+                .read(slot, t.texture.address, &mut bytes)
+                .map_err(|f| format!("the sparse page table: {f}"))?;
+            sparse::Pages::read(table, &bytes)
+        };
+        let pages = read_pages(users)?;
+        let mut all = ranges(users, slot, t.texture.address, table.bytes())?;
+        for (_, va, len) in pages.spans(tree) {
+            all.extend(ranges(users, slot, va, len)?);
+        }
+        let key = texcache::Key {
+            context,
+            descriptor: t.descriptor,
+        };
+        self.cache.get_or_convert(watch, key, &all, || {
+            let pages = read_pages(users)?;
+            let guest = pages.assemble(tree, |va, into| {
+                users.read(slot, va, into).map_err(|f| f.to_string())
+            })?;
+            let host = tree.to_host(&guest);
+            Ok(match t.image.format.etc {
+                Some(etc) => super::etc::decode_host(tree, etc, &host),
+                None => host,
+            })
+        })
     }
 }
 
