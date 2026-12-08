@@ -41,7 +41,12 @@ pub fn one(data: &[u8]) -> Option<texture::Texture> {
     };
     assert!(tree.size <= super::miptree::MAX_IMAGE_BYTES);
     if tree.size <= MAX_CONVERT && tree.host_size() <= MAX_CONVERT {
-        let mut guest: Vec<u8> = data.iter().cycle().take(tree.size as usize).copied().collect();
+        let mut guest: Vec<u8> = data
+            .iter()
+            .cycle()
+            .take(tree.size as usize)
+            .copied()
+            .collect();
         let host = tree.to_host(&guest);
         tree.to_guest(&host, &mut guest);
         assert_eq!(tree.to_host(&guest), host);
