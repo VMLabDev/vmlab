@@ -188,7 +188,7 @@ impl Tx<'_> {
         let w = u64_type();
         let base = self.read_wide(&base).ok_or("base")?;
         let index = match index.kind {
-            Kind::Imm => self.m.constant_u64(index.value),
+            Kind::Imm => self.m.constant_u64(index.value as u64),
             Kind::Reg => {
                 let v = self.read(&index, 0, false).ok_or("index")?;
                 let extend = if index.sx {
