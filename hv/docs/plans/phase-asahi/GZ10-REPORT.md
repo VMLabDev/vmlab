@@ -293,8 +293,9 @@ and nothing was copied. No Apple file is in the repo or in CI (C2).
   context writes `Seamful cube maps`. The host samples every cube
   seamless; the two differ only where a linear filter crosses a face edge.
 - **F10. `gl_FragCoord` needs no varying.** The x and y of the position are
-  read from the thread's position (GZ8), so the seam's coordinates do not
-  need GZ9b's link of varyings, which the renderer still refuses.
+  the translation's `FragCoord`, read from no coefficient register, so the
+  seam's coordinates do not need GZ9b's link of varyings, which the
+  renderer still refuses.
 
 ### What this card did not show
 
