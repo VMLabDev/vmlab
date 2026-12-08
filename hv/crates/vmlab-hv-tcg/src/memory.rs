@@ -16,16 +16,28 @@ pub fn next_identity() -> u64 {
     id
 }
 
+/// The bit of a watch word that is set while the page holds code that a CPU
+/// translated (card S3): the word is odd.
+pub const WATCH_CODE: u32 = 1;
+/// The bit of a watch word that is set while the GPU model keeps a host
+/// image of the page (phase asahi GZ10b, GU2): the first write into the
+/// page is logged for it.
+pub const WATCH_GPU: u32 = 2;
+/// The bits that a CPU tests after a store: a page with either is watched.
+/// The rest of the word counts the writes that ended a watch.
+pub const WATCHED: u32 = WATCH_CODE | WATCH_GPU;
+
 /// A page of RAM that a CPU reads and writes through the host, without a
 /// call of the memory (DESIGN.md of phase 3d, R12; card S3).
 ///
-/// A CPU writes such a page straight only while its watch word is even.
-/// The word is odd while the page holds code that a CPU translated, and
-/// every write that a CPU or a device makes into a watched page goes
-/// through the memory, which moves the code stamps of the page, makes the
-/// word even again and then moves the stamps. A CPU that wrote straight
-/// reads the word again after its write, and when it is odd then, it tells
-/// the memory with `Memory::wrote_straight`.
+/// A CPU writes such a page straight only while its watch word has none of
+/// the bits of `WATCHED`. `WATCH_CODE` is set while the page holds code
+/// that a CPU translated, `WATCH_GPU` while the GPU model keeps an image of
+/// it, and every write that a CPU or a device makes into a watched page
+/// goes through the memory, which moves the code stamps of the page,
+/// clears both bits and then moves the stamps. A CPU that wrote straight
+/// reads the word again after its write, and when it is watched then, it
+/// tells the memory with `Memory::wrote_straight`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostPage {
     /// The host address of the first byte of the page. The mapping lives
@@ -235,9 +247,9 @@ pub trait Memory {
     fn watch_code(&mut self, _address: u64) -> Option<u32> {
         None
     }
-    /// Whether the watch word of the page is still `word`: no write made it
-    /// even since `watch_code`. `false` means a write raced the
-    /// translation, and the block takes no stamp.
+    /// Whether the code watch of the page is still `word`: no write ended it
+    /// since `watch_code`. `WATCH_GPU` is not compared. `false` means a
+    /// write raced the translation, and the block takes no stamp.
     fn watch_holds(&self, _address: u64, _word: u32) -> bool {
         true
     }
@@ -349,15 +361,18 @@ impl FlatMemory {
         }
     }
 
-    /// Make the watch words of the pages `first..=last` even: a write into
-    /// a page ends what a CPU translated there.
+    /// Clear the watch bits of the pages `first..=last`: a write into a
+    /// page ends what a CPU translated there.
     fn unwatch(&mut self, first: usize, last: usize) {
         let mut ended = false;
         for word in &self.watch[first..=last] {
             let now = word.load(std::sync::atomic::Ordering::SeqCst);
-            if now & 1 != 0 {
-                word.store(now.wrapping_add(1), std::sync::atomic::Ordering::SeqCst);
-                ended = true;
+            if now & WATCHED != 0 {
+                word.store(
+                    (now | WATCHED).wrapping_add(1),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+                ended |= now & WATCH_CODE != 0;
             }
         }
         self.ended += u64::from(ended);
@@ -426,15 +441,17 @@ impl Memory for FlatMemory {
         let offset = self.range(address, 1).ok()?.start;
         let word = &self.watch[offset / PAGE_SIZE];
         let now = word.load(std::sync::atomic::Ordering::SeqCst);
-        if now & 1 != 0 {
+        if now & WATCH_CODE != 0 {
             return Some(now);
         }
-        word.store(now.wrapping_add(1), std::sync::atomic::Ordering::SeqCst);
-        Some(now.wrapping_add(1))
+        word.store(now | WATCH_CODE, std::sync::atomic::Ordering::SeqCst);
+        Some(now | WATCH_CODE)
     }
     fn watch_holds(&self, address: u64, word: u32) -> bool {
         self.range(address, 1).is_ok_and(|range| {
-            self.watch[range.start / PAGE_SIZE].load(std::sync::atomic::Ordering::SeqCst) == word
+            self.watch[range.start / PAGE_SIZE].load(std::sync::atomic::Ordering::SeqCst)
+                & !WATCH_GPU
+                == word & !WATCH_GPU
         })
     }
     fn wrote_straight(&mut self, address: u64, len: usize) {

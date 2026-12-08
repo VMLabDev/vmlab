@@ -115,9 +115,14 @@ pub struct Words {
 /// which fills the TLB where H7a lets it.
 pub const MISS: u64 = 1 << 32;
 /// An inlined store wrote its bytes and found the watch word of its page
-/// odd (card S3): the owner tells its memory. The address is in the frame.
-/// Nothing else happens, and the block goes on.
+/// watched (card S3, `WATCH_BITS`): the owner tells its memory. The address
+/// is in the frame. Nothing else happens, and the block goes on.
 pub const WATCHED: u64 = 2 << 32;
+/// The bits of a watch word that an inlined store tests after its write:
+/// `vmlab_hv_tcg::WATCHED`, the code watch (card S3) and the GPU model's
+/// (phase asahi GZ10b). One `test byte` takes them both, as it took the
+/// code bit alone.
+pub const WATCH_BITS: u8 = 3;
 /// An inlined load or store hit, in a block compiled for a CPU that keeps
 /// its accesses (`Memory::Logged`): the address, and the value of a store,
 /// are in the frame, and the value of a load is in its result word. The

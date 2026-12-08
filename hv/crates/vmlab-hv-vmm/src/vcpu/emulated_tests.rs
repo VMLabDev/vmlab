@@ -487,6 +487,202 @@ fn a_store_moves_the_stamps_only_where_a_cpu_holds_code() {
     assert_eq!(bus.code_ends(), Some(3));
 }
 
+/// Phase asahi GZ10b (GU2): an armed page logs the first write into it, of
+/// a CPU straight or stamped, of a device, or of an atomic, and only the
+/// first until it is armed again. The GPU bit ends no code and leaves the
+/// translator's word as it holds, and a write into a page with both bits
+/// does both.
+#[test]
+fn a_gpu_watch_logs_the_first_write_into_each_armed_page() {
+    for cpus in [1, 2] {
+        let memory = ram();
+        let mut bus = GuestBus::new(memory.clone(), host_with_latch(), cpus).unwrap();
+        let watch = bus.page_watch();
+        let sorted = || {
+            let mut pages = watch.take();
+            pages.sort_unstable();
+            pages
+        };
+        // Outside RAM, or over its end: refused. Nothing armed: no log.
+        assert!(!watch.arm(0x1000, 4));
+        assert!(!watch.arm(RAM + RAM_SIZE as u64 - 8, 16));
+        assert!(watch.arm(RAM, 0));
+        bus.write(RAM + 0x3000, &[1; 8]).unwrap();
+        assert_eq!(sorted(), Vec::<u64>::new());
+
+        // Three pages: a range that starts inside the first and ends inside
+        // the third.
+        assert!(watch.arm(RAM + 0x3800, 0x1900));
+        let generation = bus.generation();
+        // A CPU store into the second page: logged once, the bytes there.
+        bus.write(RAM + 0x4010, &[2; 8]).unwrap();
+        bus.write(RAM + 0x4020, &[3; 8]).unwrap();
+        assert_eq!(sorted(), vec![RAM + 0x4000]);
+        let mut bytes = [0; 8];
+        bus.read(RAM + 0x4010, &mut bytes).unwrap();
+        assert_eq!(bytes, [2; 8]);
+        // A store over the end of the first page into the second logs the
+        // first only: the second is disarmed.
+        bus.write(RAM + 0x3ffc, &[4; 8]).unwrap();
+        assert_eq!(sorted(), vec![RAM + 0x3000]);
+        // A device writes the third page through vm-memory.
+        memory
+            .write_slice(&[5; 4], GuestAddress(RAM + 0x5000))
+            .unwrap();
+        assert_eq!(sorted(), vec![RAM + 0x5000]);
+        // A page outside the range was never armed.
+        bus.write(RAM + 0x6000, &[6; 8]).unwrap();
+        assert_eq!(sorted(), Vec::<u64>::new());
+        // No write ended code.
+        assert_eq!(bus.ended_code(), 0);
+        assert_eq!(bus.code_ends().unwrap_or(0), 0);
+        assert!(bus.generation() > generation);
+
+        // An atomic and a compare and store are writes too; a compare that
+        // fails writes nothing.
+        assert!(watch.arm(RAM + 0x7000, 8));
+        assert!(
+            !bus.compare_and_store(RAM + 0x7000, &[9; 8], &[1; 8])
+                .unwrap()
+        );
+        assert_eq!(sorted(), Vec::<u64>::new());
+        bus.atomic(RAM + 0x7000, 8, vmlab_hv_tcg::Rmw::Add, 1)
+            .unwrap();
+        assert_eq!(sorted(), vec![RAM + 0x7000]);
+
+        // The GPU bit beside a code watch: arming it keeps the
+        // translator's word as it holds, and a write ends both.
+        let Some(word) = bus.watch_code(RAM + 0x8000) else {
+            continue;
+        };
+        assert!(watch.arm(RAM + 0x8000, 4));
+        assert!(bus.watch_holds(RAM + 0x8000, word));
+        assert_eq!(bus.watch_code(RAM + 0x8000), Some(word | 2));
+        bus.write(RAM + 0x8004, &[7]).unwrap();
+        assert!(!bus.watch_holds(RAM + 0x8000, word));
+        assert_eq!(sorted(), vec![RAM + 0x8000]);
+        assert_eq!(bus.code_ends(), Some(1));
+        // A translator that arms the page again gets a new word, and the
+        // GPU arm after it changes nothing that it holds.
+        let again = bus.watch_code(RAM + 0x8000).unwrap();
+        assert_ne!(again, word);
+        assert!(watch.arm(RAM + 0x8000, 4));
+        assert!(bus.watch_holds(RAM + 0x8000, again));
+        // A CPU that wrote straight and found a bit set after its write.
+        bus.wrote_straight(RAM + 0x8008, 8);
+        assert_eq!(sorted(), vec![RAM + 0x8000]);
+        assert_eq!(bus.code_ends(), Some(2));
+    }
+}
+
+/// Phase asahi GZ10b (GU2): compiled code stores into a page that the GPU
+/// model armed after the store's fast TLB entry was filled. The inlined
+/// store tests the GPU bit as it tests the code bit, so the page is logged
+/// at the first store, and the store's bytes are in RAM.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn a_compiled_store_into_an_armed_page_is_logged() {
+    const MAIN: u64 = RAM + 0x10_0000;
+    const DATA: u64 = RAM + 0x12_0000;
+    let memory = ram();
+    let bus = GuestBus::new(memory.clone(), host_with_latch(), 1).unwrap();
+    if !bus.writes_straight() {
+        return;
+    }
+    let watch = bus.page_watch();
+    let main = [
+        0xf900_0041,    // 0 str x1, [x2]
+        sub64(3, 3, 1), // 1
+        cbnz32(3, -2),  // 2
+        asm::hvc(0),    // 3
+    ];
+    memory
+        .write_slice(&asm::bytes(&main), GuestAddress(MAIN))
+        .unwrap();
+    let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus, State::reset(MAIN));
+    cpu.set_jit(true).unwrap();
+    let call = |cpu: &mut vmlab_hv_tcg_aarch64::Cpu<GuestBus>, value: u64| {
+        cpu.state.set_pc(MAIN);
+        cpu.state.set_x(1, value);
+        cpu.state.set_x(2, DATA + 8);
+        cpu.state.set_x(3, 1000);
+        match cpu.run(1 << 20) {
+            vmlab_hv_tcg_aarch64::Stop::Hypercall { immediate: 0, .. } => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    // Compiled, and the store's entry in the fast TLB filled, unarmed.
+    call(&mut cpu, 1);
+    call(&mut cpu, 2);
+    assert!(watch.take().is_empty());
+    let before = cpu.jit_counts();
+    assert!(watch.arm(DATA, 16));
+    call(&mut cpu, 3);
+    let after = cpu.jit_counts();
+    assert!(after.compiled_runs > before.compiled_runs, "{after:?}");
+    assert_eq!(watch.take(), vec![DATA]);
+    let mut bytes = [0; 8];
+    memory
+        .read_slice(&mut bytes, GuestAddress(DATA + 8))
+        .unwrap();
+    assert_eq!(u64::from_le_bytes(bytes), 3);
+    // Disarmed by that store: the next run logs nothing.
+    call(&mut cpu, 4);
+    assert!(watch.take().is_empty());
+    assert_eq!(cpu.memory.code_ends(), Some(0));
+}
+
+/// Phase asahi GZ10b, the proof of S2: the GPU model's texture cache on the
+/// watch of an emulated CPU's memory. A CPU store into a page of a cached
+/// texture drops its image, and the next lookup converts the new bytes; a
+/// store elsewhere keeps it.
+#[test]
+fn a_cpu_store_into_a_texture_drops_its_cached_image() {
+    use vmlab_hv_devices::apple::agx::texcache::{Key, TextureCache};
+    const TEXTURE: u64 = RAM + 0x2_0000;
+    const LEN: usize = 0x3000;
+    let memory = ram();
+    let mut bus = GuestBus::new(memory.clone(), host_with_latch(), 1).unwrap();
+    let watch = bus.page_watch();
+    let mut cache = TextureCache::new(1 << 20);
+    let key = Key {
+        context: 1,
+        descriptor: [3; 24],
+    };
+    let ranges = [(TEXTURE, LEN as u64)];
+    memory
+        .write_slice(&[1; LEN], GuestAddress(TEXTURE))
+        .unwrap();
+    let read = |memory: &GuestMemory| {
+        let mut bytes = vec![0; LEN];
+        memory
+            .read_slice(&mut bytes, GuestAddress(TEXTURE))
+            .unwrap();
+        Ok(bytes)
+    };
+    let image = cache
+        .get_or_convert(&*watch, key, &ranges, || read(&memory))
+        .unwrap();
+    assert!(image.iter().all(|&b| b == 1));
+    // A store next to the texture, and a lookup: kept.
+    bus.write(TEXTURE + LEN as u64, &[9; 8]).unwrap();
+    cache
+        .get_or_convert(&*watch, key, &ranges, || panic!("converted again"))
+        .unwrap();
+    // A CPU store into its middle page: dropped, converted again.
+    bus.write(TEXTURE + 0x1800, &[2; 8]).unwrap();
+    let image = cache
+        .get_or_convert(&*watch, key, &ranges, || read(&memory))
+        .unwrap();
+    assert_eq!(image[0x1800..0x1808], [2; 8]);
+    assert_eq!(cache.counts().written, 1);
+    assert_eq!(cache.counts().conversions, 2);
+    // Armed again by that conversion: a store into the first page drops it.
+    bus.write(TEXTURE, &[4]).unwrap();
+    assert_eq!(cache.sync(&*watch), 1);
+    assert!(cache.is_empty());
+}
+
 /// Card #1284: a write that ends no translated code, of a device into a
 /// page without code or of another CPU to a device, leaves the links of
 /// compiled code as they are. Before, it moved the generation of the

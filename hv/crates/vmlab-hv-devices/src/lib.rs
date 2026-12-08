@@ -174,6 +174,30 @@ impl vm_memory::bitmap::Bitmap for WriteDiscard {
     }
 }
 
+/// The size of the pages that a [`PageWatch`] arms and logs.
+pub const WATCH_PAGE: u64 = 4096;
+
+/// The changed-page tracking of guest RAM that a device keeps a copy of
+/// (phase asahi GZ10b, GU2 of `GS1-GPU.md`): the GPU model keeps host images
+/// of textures and must learn when the guest wrote one of their pages.
+///
+/// An armed page is watched by the emulated CPUs through the watch word they
+/// read after every store, as a page of translated code is. The first write
+/// into it, of a CPU or of a device, logs the page and disarms it; later
+/// writes cost nothing new. A machine whose CPUs are emulated gives one
+/// (`GuestBus::page_watch` of `vmlab-hv-vmm`).
+pub trait PageWatch: Send + Sync {
+    /// Arm the [`WATCH_PAGE`] pages that hold the `len` bytes of guest RAM
+    /// at `address`. A write that this call does not see has landed before
+    /// it returns, so a read of the bytes after the call sees it. `false`:
+    /// a byte is not in RAM, or the host cannot order the arm against the
+    /// CPUs; the pages may be partly armed, and nothing is promised.
+    fn arm(&self, address: u64, len: u64) -> bool;
+    /// Take the log: the guest physical address of each page whose first
+    /// write since its arm came, in no order. Empty when there is none.
+    fn take(&self) -> Vec<u64>;
+}
+
 impl vm_memory::bitmap::NewBitmap for WriteDiscard {
     fn with_len(_: usize) -> Self {
         Self::default()
