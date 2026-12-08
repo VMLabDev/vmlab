@@ -1,4 +1,4 @@
-b8199d821 fix(hv): Front face CCW is the host's counter-clockwise under the guest's viewport (GZ7c seam)
+84ac49f74 style(hv): clippy on the GZ7c render path
 test a_gl_triangle_on_mesa_asahi_is_drawn_and_its_back_face_culled_in_both_layouts ... == gz7-tri ==
 gz7-tri: GL_RENDERER Apple M1 (G13G B1)
 gz7-tri: linear: modifier 0x0, stride 512
@@ -9,14 +9,14 @@ gz7-tri: gpu-tiled: 0 of 11 points are wrong, 1120 pixels are the triangle's col
 gz7-tri: gpu-tiled: the triangle is drawn and the back face culled
 gz7-tri: done
 gz7-tri exit 0
-{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796713805788044595,"vcpu":0}
-{"level":"INFO","message":"apple/agx@206400000: the power domain is on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796713807797181538,"vcpu":5}
-{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796713807798418816,"vcpu":5}
-{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796713807865804336,"vcpu":5}
-{"level":"INFO","message":"apple/agx@206400000: Initialize","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796713807865828752,"vcpu":5}
-{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796713810647596512,"vcpu":0}
-{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796713810762473095,"vcpu":0}
-{"level":"INFO","message":"apple/agx@206400000: the first fragment job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796713810762488484,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796714665385011711,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796714667435191539,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796714667436613003,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796714667506638666,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: Initialize","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796714667506666999,"vcpu":6}
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796714670426924177,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796714670572733244,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the first fragment job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796714670572749956,"vcpu":0}
 gz7-tri: GL_RENDERER Apple M1 (G13G B1)
 gz7-tri: linear: modifier 0x0, stride 512
 gz7-tri: linear: 0 of 11 points are wrong, 1120 pixels are the triangle's colour
@@ -26,4 +26,4 @@ gz7-tri: gpu-tiled: 0 of 11 points are wrong, 1120 pixels are the triangle's col
 gz7-tri: gpu-tiled: the triangle is drawn and the back face culled
 gz7-tri: done
 gz7-tri exit 0
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 38 filtered out; finished in 7.06s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 38 filtered out; finished in 7.38s
