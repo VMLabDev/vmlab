@@ -419,7 +419,7 @@ pub struct RenderPlan {
     /// The other functions of that card vmlab-hv hands over with it, in
     /// function order ([`passthrough_functions`]). QEMU is handed none.
     pub passthrough_functions: Vec<String>,
-    /// The GPU a `virgl`/`vulkan` guest renders on.
+    /// The GPU a `virgl`/`vulkan`/`agx` guest renders on.
     pub gpu: Option<RenderGpu>,
     /// The host GPU's `qemu_binary`, checked: run in place of
     /// `qemu-system-<arch>` on PATH. `None` runs the stock emulator.
@@ -558,7 +558,7 @@ fn passthrough_functions(decl: &HostGpu, sysfs: &Sysfs) -> Result<Vec<String>> {
 
 /// Decide a VM's [`RenderPlan`] before the emulator spawns (ADR-0003): pick
 /// the host GPU, then ask sysfs about its address — a PCI device for
-/// `passthrough`, a render node for `virgl`/`vulkan` — and name the GPU in
+/// `passthrough`, a render node for `virgl`/`vulkan`/`agx` — and name the GPU in
 /// any refusal. Its `vulkan_icd` must exist; its `qemu_binary`, in every
 /// mode, must run and suit `arch` (the VM's arch, when known); its
 /// `qemu_env` goes on last. A `vulkan` GPU's PCI-filter layer is planned
@@ -638,7 +638,11 @@ pub fn render_plan(
             ));
             plan.gpu = Some(first);
         }
-        let vulkan = gpu.mode == GpuMode::Vulkan;
+        // `agx` renders the M1's jobs through the host GPU's Vulkan too
+        // (GS1-GPU.md GF18), but shows the guest no host device, so the
+        // PCI-filter layer of Venus has nothing to filter.
+        let venus = gpu.mode == GpuMode::Vulkan;
+        let vulkan = venus || gpu.mode == GpuMode::Agx;
         let icd = decl
             .and_then(|g| g.vulkan_icd.as_deref())
             .filter(|_| vulkan);
@@ -647,7 +651,7 @@ pub fn render_plan(
         {
             bail!("{}: vulkan_icd {} does not exist", context(), icd.display());
         }
-        if vulkan && plan.gpu.is_some() {
+        if venus && plan.gpu.is_some() {
             plan.vk_layer = Some(vk_layer::dir(data));
         }
         if let (Some(d), Some(g)) = (decl, &plan.gpu) {
@@ -1177,6 +1181,30 @@ mod tests {
         assert_eq!(set(&plan.env)[0], ("VK_LOADER_DRIVERS_SELECT", "*radeon*"));
         assert_eq!(owned(&plan.env)[1..], layer_env("0000:72:00.0"));
         assert!(plan.warnings.is_empty());
+    }
+
+    /// Card GZ12 (GS1-GPU.md GF18): an `agx` GPU, the Apple M1's on
+    /// vmlab-hv, takes the same pick and renders on the picked GPU's node
+    /// with its Vulkan driver, but gets no PCI-filter layer, since the guest
+    /// sees no host device.
+    #[test]
+    fn an_agx_gpu_renders_on_the_picked_node_without_the_filter_layer() {
+        let sys = fake_host();
+        let sysfs = Sysfs::new(sys.path());
+        let plan = super::render_plan(
+            Some(&gpu(GpuMode::Agx, Some("amd1"))),
+            Some("aarch64"),
+            &host(),
+            &sysfs,
+            Path::new(DATA),
+            HypervisorKind::Vmlab,
+        )
+        .unwrap();
+        assert_eq!(plan.name.as_deref(), Some("AMD1"));
+        assert_eq!(plan.gpu.unwrap().address, "0000:72:00.0");
+        assert_eq!(set(&plan.env), [("VK_LOADER_DRIVERS_SELECT", "*radeon*")]);
+        assert_eq!((plan.vk_layer, plan.uncached_memory_policy), (None, None));
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
     }
 
     /// No `host_gpu` takes the default: the marked one, else a lone one.

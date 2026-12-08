@@ -208,9 +208,11 @@ profile "ubuntu-raspi" {
 // loads the VM's m1n1 Mach-O, so the profile sets only the agent's channel,
 // the second serial port that the guest's tree names in
 // `/chosen/vmlab,agent-uart` (m1n1's variable `chosen.vmlab,agent-uart`),
-// and the Mac mini's smaller RAM size.
+// and the Mac mini's smaller RAM size. A profile declares no `gpu {}`: the
+// M1's own GPU is the VM's `gpu { mode = "agx" }` (GS1-GPU.md, card GZ12),
+// for a guest with Asahi's GPU driver and Mesa's `asahi`.
 profile "asahi" {
-  description = "Linux booted by m1n1 on the Apple M1 machine (board j274): the agent on the second serial port"
+  description = "Linux booted by m1n1 on the Apple M1 machine (board j274): the agent on the second serial port; a gpu block of mode agx on the VM adds the M1's GPU"
   agent_transport = "board-uart"
   cpus   = 4
   memory = 8GiB

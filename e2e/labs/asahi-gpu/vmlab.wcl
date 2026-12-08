@@ -1,0 +1,21 @@
+import <vmlab.wcl>
+
+// The Apple M1 machine with its GPU (GS1-GPU.md, card GZ12). The scenario
+// copies the m1n1 Mach-O of `hv/scripts/asahi-linux.sh <dir> <m1n1> gz12
+// <mesa tree> <agent>` here as m1n1.macho: the Asahi fork of Linux with its
+// GPU driver, Mesa's `asahi` and the GLES 2 program gz11-scene in the
+// initramfs, and vmlab's agent on the second serial port. The host GPU is
+// the one the scenario declares in the host config from
+// VMLAB_E2E_RENDER_NODE.
+lab "e2e-asahi-gpu" {
+  vm "mac" {
+    template = "scratch"
+    arch = "aarch64"
+    profile = "asahi"
+    disk = 1GiB
+    board = "j274"
+    m1n1 = "m1n1.macho"
+    agent_update = false
+    gpu { mode = "agx" }
+  }
+}
