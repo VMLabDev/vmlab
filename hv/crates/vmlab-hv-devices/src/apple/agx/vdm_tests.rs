@@ -1,0 +1,615 @@
+//! The walk of the VDM stream (card GZ7, GP-b step 3): streams written
+//! here in the form of Mesa's GL driver (`agx_batch_init_state`,
+//! `agx_encode_state`, `agx_upload_viewport_scissor`, `agx_vdm_draw`, read
+//! for facts under D3), walked to their draws, and the refusals of GD8.
+
+use super::cmdbuf::by_name;
+use super::vdm::{self, Part, block};
+
+/// The context's memory of a test: bytes from `BASE` on.
+const BASE: u64 = 0x1_0000_0000;
+/// Where the PPP records are, after the stream.
+const RECORDS: u64 = BASE + 0x1000;
+
+struct Memory {
+    bytes: Vec<u8>,
+    /// The next free byte of the records.
+    records: u64,
+}
+
+impl Memory {
+    fn new() -> Self {
+        Self {
+            bytes: vec![0; 0x4000],
+            records: RECORDS,
+        }
+    }
+
+    fn at(&mut self, va: u64, bytes: &[u8]) {
+        let at = (va - BASE) as usize;
+        self.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// A PPP record of `parts`, 4-aligned; its address and size in words.
+    fn record(&mut self, parts: &[Vec<u8>]) -> (u64, u64) {
+        let bytes = parts.concat();
+        let va = self.records;
+        self.at(va, &bytes);
+        self.records += (bytes.len() as u64).next_multiple_of(16);
+        (va, bytes.len() as u64 / 4)
+    }
+
+    fn walk(&self, va: u64) -> Result<Vec<vdm::Draw>, String> {
+        let mut read = |at: u64, buf: &mut [u8]| -> Result<(), String> {
+            let from = at
+                .checked_sub(BASE)
+                .filter(|o| (*o as usize) + buf.len() <= self.bytes.len())
+                .ok_or_else(|| "not mapped".to_string())? as usize;
+            buf.copy_from_slice(&self.bytes[from..from + buf.len()]);
+            Ok(())
+        };
+        vdm::walk(&mut read, va)
+    }
+}
+
+fn pack(name: &str, values: &[(&str, u64)]) -> Vec<u8> {
+    by_name(name).pack(values)
+}
+
+/// A stream being written: blocks one after the other.
+struct Stream {
+    words: Vec<u8>,
+}
+
+impl Stream {
+    fn new() -> Self {
+        Self { words: Vec::new() }
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> &mut Self {
+        self.words.extend_from_slice(bytes);
+        self
+    }
+
+    fn ppp(&mut self, (va, words): (u64, u64)) -> &mut Self {
+        let b = pack(
+            "PPP State",
+            &[
+                ("Pointer (hi)", va >> 32),
+                ("Pointer (lo)", va & 0xffff_ffff),
+                ("Size (words)", words),
+            ],
+        );
+        self.push(&b)
+    }
+
+    fn barrier(&mut self, returns: bool) -> &mut Self {
+        let b = pack(
+            "VDM Barrier",
+            &[("USC cache inval", 1), ("Returns", u64::from(returns))],
+        );
+        self.push(&b)
+    }
+
+    /// The vertex shader's state as `agx_encode_state` writes it, padded.
+    fn vertex_shader(&mut self, pipeline: u64, outputs: u64) -> &mut Self {
+        let parts = [
+            pack(
+                "VDM State",
+                &[
+                    ("Vertex shader word 0 present", 1),
+                    ("Vertex shader word 1 present", 1),
+                    ("Vertex outputs present", 1),
+                    ("Vertex unknown present", 1),
+                ],
+            ),
+            pack(
+                "VDM State Vertex Shader Word 0",
+                &[
+                    ("Uniform register count", 64),
+                    ("Texture state register count", 8),
+                    ("Preshader register count", 16),
+                ],
+            ),
+            pack("VDM State Vertex Shader Word 1", &[("Pipeline", pipeline)]),
+            pack(
+                "VDM State Vertex Outputs",
+                &[("Output count 1", outputs), ("Output count 2", outputs)],
+            ),
+            pack("VDM State Vertex Unknown", &[("Flat shading control", 2)]),
+            vec![0; 4],
+        ];
+        self.push(&parts.concat())
+    }
+
+    fn draw(&mut self, primitive: u64, count: u64, start: u64) -> &mut Self {
+        let parts = [
+            pack(
+                "Index List",
+                &[
+                    ("Primitive", primitive),
+                    ("Index count present", 1),
+                    ("Instance count present", 1),
+                    ("Start present", 1),
+                ],
+            ),
+            pack("Index List: Count", &[("Count", count)]),
+            pack("Index List: Instances", &[("Count", 1)]),
+            pack("Index List: Start", &[("Start", start)]),
+        ];
+        self.push(&parts.concat())
+    }
+
+    fn link(&mut self, target: u64, with_return: bool) -> &mut Self {
+        let b = pack(
+            "VDM Stream Link",
+            &[
+                ("Target hi", target >> 32),
+                ("Target lo", target & 0xffff_ffff),
+                ("With return", u64::from(with_return)),
+            ],
+        );
+        self.push(&b)
+    }
+
+    fn terminate(&mut self) -> &mut Self {
+        let mut b = vec![0u8; 32];
+        b[3] = (block::STREAM_TERMINATE as u8) << 5;
+        self.push(&b)
+    }
+}
+
+fn header(values: &[(&str, u64)]) -> Vec<u8> {
+    pack("PPP Header", values)
+}
+
+/// The record of state Mesa never changes (`agx_batch_init_state`).
+fn init_record(m: &mut Memory) -> (u64, u64) {
+    m.record(&[
+        header(&[
+            ("W clamp", 1),
+            ("Occlusion query 2", 1),
+            ("Output unknown", 1),
+            ("Varying word 2", 1),
+            ("Viewport count", 1),
+        ]),
+        1e-10f32.to_le_bytes().to_vec(),
+        pack("Fragment occlusion query 2", &[]),
+        pack("Output Unknown", &[]),
+        pack("Varying 2", &[]),
+    ])
+}
+
+/// The record of `agx_upload_viewport_scissor` for a framebuffer of
+/// `width` by `height`, scissor `index`.
+fn viewport_record(m: &mut Memory, width: f32, height: f32, index: u64) -> (u64, u64) {
+    let mut viewport = Vec::new();
+    for v in [
+        width / 2.0,
+        width / 2.0,
+        height / 2.0,
+        height / 2.0,
+        0.5,
+        0.5,
+    ] {
+        viewport.extend_from_slice(&v.to_le_bytes());
+    }
+    m.record(&[
+        header(&[
+            ("Depth bias/scissor", 1),
+            ("Region clip", 1),
+            ("Viewport", 1),
+            ("Viewport count", 1),
+        ]),
+        pack("Depth bias/Scissor", &[("Scissor", index)]),
+        pack(
+            "Region clip",
+            &[
+                ("Enable", 1),
+                ("Max X", (width as u64).div_ceil(32)),
+                ("Max Y", (height as u64).div_ceil(32)),
+            ],
+        ),
+        pack("Viewport control", &[]),
+        viewport,
+    ])
+}
+
+/// The record of the fragment shader and the rasteriser state.
+fn fragment_record(m: &mut Memory, pipeline: u64) -> (u64, u64) {
+    m.record(&[
+        header(&[
+            ("Fragment control", 1),
+            ("Fragment front face", 1),
+            ("Fragment back face", 1),
+            ("Output select", 1),
+            ("Varying counts 32", 1),
+            ("Varying counts 16", 1),
+            ("Cull", 1),
+            ("Cull 2", 1),
+            ("Fragment shader", 1),
+            ("Output size", 1),
+            ("Viewport count", 1),
+        ]),
+        pack("Fragment control", &[("Unk 1", 1), ("Scissor enable", 1)]),
+        pack(
+            "Fragment face",
+            &[("Depth function", 7), ("Disable depth write", 1)],
+        ),
+        pack(
+            "Fragment face",
+            &[("Depth function", 7), ("Disable depth write", 1)],
+        ),
+        pack("Output Select", &[("Varyings", 1)]),
+        pack("Varying Counts", &[("Smooth", 4)]),
+        pack("Varying Counts", &[]),
+        pack(
+            "Cull",
+            &[
+                ("Front face CCW", 1),
+                ("Depth clip", 1),
+                ("Flat shading vertex", 3),
+            ],
+        ),
+        pack("Cull 2", &[]),
+        pack(
+            "Fragment Shader Word 0",
+            &[("Uniform register count", 64), ("CF binding count", 1)],
+        ),
+        pack("Fragment Shader Word 1", &[("Pipeline", pipeline)]),
+        pack("Fragment Shader Word 2", &[("CF bindings", 0x80)]),
+        pack("Fragment Shader Word 3", &[]),
+        pack("Output Size", &[("Count", 8)]),
+    ])
+}
+
+/// One triangle as Mesa's GL driver emits it: the batch's barrier and
+/// fixed state, the vertex shader, the viewport and scissor, the fragment
+/// shader, one direct draw of three vertices, the terminate.
+fn triangle(m: &mut Memory) -> Stream {
+    let init = init_record(m);
+    let viewport = viewport_record(m, 100.0, 70.0, 0);
+    let fragment = fragment_record(m, 0x2_0040);
+    let mut s = Stream::new();
+    s.barrier(false)
+        .ppp(init)
+        .vertex_shader(0x1_0000, 8)
+        .ppp(viewport)
+        .ppp(fragment)
+        .draw(6, 3, 0)
+        .terminate();
+    s
+}
+
+#[test]
+fn a_triangle_as_mesa_emits_it_is_one_draw_with_its_state() {
+    let mut m = Memory::new();
+    let s = triangle(&mut m);
+    m.at(BASE, &s.words);
+    let draws = m.walk(BASE).unwrap();
+    assert_eq!(draws.len(), 1);
+    let d = &draws[0];
+    assert_eq!((d.primitive, d.count, d.instances, d.start), (6, 3, 1, 0));
+    assert_eq!(d.indices, None);
+    assert_eq!(d.vertex.pipeline, Some(0x1_0000));
+    assert_eq!(d.vertex.outputs, Some((8, 8)));
+    assert_eq!(d.vertex.flat_vertex, Some(2));
+    let counts = d.vertex.counts.unwrap();
+    assert_eq!(
+        (counts.uniforms, counts.textures, counts.preshader),
+        (64, 8, 16)
+    );
+    assert_eq!(d.ppp.viewports.len(), 1);
+    assert_eq!(d.ppp.viewports[0].translate, [50.0, 35.0, 0.5]);
+    assert_eq!(d.ppp.viewports[0].scale, [50.0, 35.0, 0.5]);
+    assert_eq!(d.ppp.region_clips[0].max_x, 4);
+    assert_eq!(d.ppp.region_clips[0].max_y, 3);
+    assert_eq!(d.ppp.scissor(), Some(0));
+    assert_eq!(d.ppp.depth_bias(), Some(0));
+    let fs = d.ppp.fragment_shader.unwrap();
+    assert_eq!(fs.pipeline, 0x2_0040);
+    assert_eq!(fs.cf_bindings, 0x80);
+    assert_eq!(fs.cf_binding_count, 1);
+    assert_eq!(fs.counts.uniforms, 64);
+    let cull = d.ppp.part(Part::Cull).unwrap();
+    assert!(cull.flag("Front face CCW"));
+    assert!(!cull.flag("Cull back"));
+    assert!(
+        d.ppp
+            .part(Part::FragmentControl)
+            .unwrap()
+            .flag("Scissor enable")
+    );
+    assert_eq!(d.ppp.part(Part::WClamp).unwrap().float("W Clamp"), 1e-10);
+    assert_eq!(d.ppp.part(Part::VaryingCounts32).unwrap().get("Smooth"), 4);
+    assert!(d.ppp.part(Part::BackStencil).is_none());
+}
+
+/// A second draw keeps the state the first had and sees what changed
+/// between them: a PPP update replaces only the parts it carries.
+#[test]
+fn state_carries_from_draw_to_draw() {
+    let mut m = Memory::new();
+    let mut s = triangle(&mut m);
+    s.words.truncate(s.words.len() - 32);
+    let small = viewport_record(&mut m, 32.0, 32.0, 1);
+    s.ppp(small).draw(9, 4, 3).terminate();
+    m.at(BASE, &s.words);
+    let draws = m.walk(BASE).unwrap();
+    assert_eq!(draws.len(), 2);
+    assert_eq!(draws[0].ppp.viewports[0].translate[0], 50.0);
+    assert_eq!(draws[1].ppp.viewports[0].translate[0], 16.0);
+    assert_eq!(draws[1].ppp.scissor(), Some(1));
+    assert_eq!(draws[1].ppp.fragment_shader, draws[0].ppp.fragment_shader);
+    assert_eq!(draws[1].vertex, draws[0].vertex);
+    assert_eq!(
+        (draws[1].primitive, draws[1].count, draws[1].start),
+        (9, 4, 3)
+    );
+}
+
+/// An indexed draw with primitive restart (`agx_draw_vbo`, `agx_vdm_draw`):
+/// the restart index in a VDM state update, the index buffer's address in
+/// two parts, its size in bytes.
+#[test]
+fn an_indexed_draw_reads_its_index_buffer() {
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.push(
+        &[
+            pack("VDM State", &[("Restart index present", 1)]),
+            pack("VDM State Restart Index", &[("Value", 0xffff)]),
+        ]
+        .concat(),
+    );
+    s.push(
+        &[
+            pack(
+                "Index List",
+                &[
+                    ("Index buffer hi", 0x12),
+                    ("Primitive", 9),
+                    ("Restart enable", 1),
+                    ("Index size", 1),
+                    ("Index buffer size present", 1),
+                    ("Index buffer present", 1),
+                    ("Index count present", 1),
+                    ("Instance count present", 1),
+                    ("Start present", 1),
+                ],
+            ),
+            pack("Index List: Buffer lo", &[("Buffer lo", 0x3456_0000)]),
+            pack("Index List: Count", &[("Count", 5)]),
+            pack("Index List: Instances", &[("Count", 2)]),
+            pack("Index List: Start", &[("Start", 7)]),
+            pack("Index List: Buffer size", &[("Size", 12)]),
+        ]
+        .concat(),
+    );
+    s.terminate();
+    m.at(BASE, &s.words);
+    let draws = m.walk(BASE).unwrap();
+    let d = &draws[0];
+    assert_eq!(d.vertex.restart_index, Some(0xffff));
+    let i = d.indices.unwrap();
+    assert_eq!(
+        (i.va, i.bytes, i.size, i.restart),
+        (0x12_3456_0000, 12, 2, true)
+    );
+    assert_eq!((d.count, d.instances, d.start), (5, 2, 7));
+}
+
+/// A link jumps, a link with a return calls, and a returning barrier comes
+/// back after the link.
+#[test]
+fn links_jump_and_call() {
+    let mut m = Memory::new();
+    let far = BASE + 0x800;
+    let sub = BASE + 0xc00;
+    let mut s = Stream::new();
+    s.draw(6, 3, 0).link(far, false);
+    m.at(BASE, &s.words);
+    let mut s = Stream::new();
+    s.link(sub, true).draw(6, 6, 3).terminate();
+    m.at(far, &s.words);
+    let mut s = Stream::new();
+    s.draw(6, 9, 9).barrier(true);
+    m.at(sub, &s.words);
+    let draws = m.walk(BASE).unwrap();
+    let starts: Vec<u32> = draws.iter().map(|d| d.start).collect();
+    assert_eq!(starts, [0, 9, 3]);
+}
+
+fn refused(words: &[u8], what: &str) {
+    let mut m = Memory::new();
+    m.at(BASE, words);
+    let e = m.walk(BASE).expect_err(what);
+    assert!(e.contains(what), "{e}");
+}
+
+#[test]
+fn what_gs1_does_not_model_is_refused_by_name() {
+    // A tessellation block.
+    refused(
+        &[pack("VDM Tessellate", &[]), vec![0; 4]].concat(),
+        "tessellation block",
+    );
+    // A VDM state update with tessellation words.
+    refused(
+        &pack("VDM State", &[("Tessellation present", 1)]),
+        "with tessellation",
+    );
+    // An indirect draw.
+    refused(
+        &pack(
+            "Index List",
+            &[("Primitive", 6), ("Indirect buffer present", 1)],
+        ),
+        "indirect buffer",
+    );
+    refused(
+        &pack(
+            "Index List",
+            &[
+                ("Primitive", 6),
+                ("Index count present", 1),
+                ("Instance count present", 1),
+                ("Start present", 1),
+                ("Unk 1 present", 1),
+            ],
+        ),
+        "unknown word 1",
+    );
+    // A draw without its count.
+    refused(
+        &pack(
+            "Index List",
+            &[
+                ("Primitive", 6),
+                ("Instance count present", 1),
+                ("Start present", 1),
+            ],
+        ),
+        "without its Index count present",
+    );
+    // A block type the stream has no name for.
+    refused(&[0, 0, 0, 0xe0], "block of type 7");
+    // A terminate with a stray bit.
+    refused(&[1, 0, 0, 0xc0], "with other bits set");
+    // A bit that no field covers: bit 9 of a barrier.
+    refused(&[0, 2, 0, 0x20], "byte 1 set");
+    // Zero instances.
+    let mut s = Stream::new();
+    s.push(
+        &[
+            pack(
+                "Index List",
+                &[
+                    ("Primitive", 6),
+                    ("Index count present", 1),
+                    ("Instance count present", 1),
+                    ("Start present", 1),
+                ],
+            ),
+            vec![3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ]
+        .concat(),
+    );
+    refused(&s.words, "no instances");
+}
+
+#[test]
+fn a_ppp_record_must_be_exactly_its_parts() {
+    let mut m = Memory::new();
+    // A header that marks the cull word, in a record one word too long.
+    let rec = m.record(&[
+        header(&[("Cull", 1), ("Viewport count", 1)]),
+        pack("Cull", &[("Flat shading vertex", 3)]),
+        vec![0; 4],
+    ]);
+    let mut s = Stream::new();
+    s.ppp(rec).terminate();
+    m.at(BASE, &s.words);
+    let e = m.walk(BASE).unwrap_err();
+    assert!(e.contains("whose parts take 8"), "{e}");
+    // One word too short.
+    let mut m = Memory::new();
+    let rec = m.record(&[
+        header(&[("Cull", 1), ("Cull 2", 1), ("Viewport count", 1)]),
+        pack("Cull", &[("Flat shading vertex", 3)]),
+    ]);
+    let mut s = Stream::new();
+    s.ppp(rec).terminate();
+    m.at(BASE, &s.words);
+    let e = m.walk(BASE).unwrap_err();
+    assert!(e.contains("ends inside its Cull 2"), "{e}");
+}
+
+#[test]
+fn the_walk_has_limits() {
+    // A link to itself never ends: the block limit stops it.
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.link(BASE, false);
+    m.at(BASE, &s.words);
+    assert!(m.walk(BASE).unwrap_err().contains("more than 65536 blocks"));
+    // A call to itself: the depth limit.
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.link(BASE, true);
+    m.at(BASE, &s.words);
+    assert!(m.walk(BASE).unwrap_err().contains("nested deeper than 8"));
+    // A return with no call.
+    refused(&pack("VDM Barrier", &[("Returns", 1)]), "returning barrier");
+    // A stream that runs into memory the context does not map.
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.link(BASE + 0x10_0000, false);
+    m.at(BASE, &s.words);
+    assert!(m.walk(BASE).unwrap_err().contains("not mapped"));
+    // Draws past the limit: a call to a block of draws, many times.
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    for _ in 0..vdm::MAX_DRAWS / 64 + 1 {
+        s.link(BASE + 0x2000, true);
+    }
+    s.terminate();
+    m.at(BASE, &s.words);
+    let mut sub = Stream::new();
+    for _ in 0..64 {
+        sub.draw(6, 3, 0);
+    }
+    sub.barrier(true);
+    m.at(BASE + 0x2000, &sub.words);
+    assert!(m.walk(BASE).unwrap_err().contains("more than 16384 draws"));
+}
+
+/// The fuzz body takes the triangle's image whole, and the merge bar's
+/// fuzzing: a fixed count of mutated images, with no wall-clock limit.
+/// Each mutation writes a word over the stream or the records more often
+/// than elsewhere.
+#[test]
+fn the_vdm_readers_take_mutated_streams_without_a_panic() {
+    use super::vdm_fuzzing;
+    let mut m = Memory::new();
+    let s = triangle(&mut m);
+    m.at(BASE, &s.words);
+    let image = m.bytes[..0x1200].to_vec();
+    assert_eq!(vdm_fuzzing::BASE, BASE);
+    assert_eq!(vdm_fuzzing::one(&image).map(|d| d.len()), Some(1));
+    let stream = s.words.len() as u64;
+    let mut state = 0x1742u64;
+    let mut step = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut accepted = 0;
+    for _ in 0..3000 {
+        let mut input = image.clone();
+        for _ in 0..(step() % 4) + 1 {
+            let pick = step();
+            let at = match pick % 4 {
+                0 | 1 => (pick >> 8) % stream,
+                2 => 0x1000 + (pick >> 8) % 0x200,
+                _ => (pick >> 8) % input.len() as u64,
+            } as usize
+                & !3;
+            let value = match step() % 4 {
+                0 => 0,
+                1 => u32::MAX,
+                2 => 1 << (step() % 32),
+                _ => step() as u32,
+            };
+            let at = at.min(input.len() - 4);
+            input[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        if vdm_fuzzing::one(&input).is_some() {
+            accepted += 1;
+        }
+        vdm_fuzzing::one(&input[..(step() as usize) % input.len()]);
+    }
+    // Some mutations hit bytes the walk does not read.
+    assert!(accepted > 0);
+}
