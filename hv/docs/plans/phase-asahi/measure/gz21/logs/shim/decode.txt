@@ -1,0 +1,77 @@
+/home/vmlab/src/stc/b1794/w/shim/compute.jsonl: 76 distinct parts, 49 wholly in the table, 2612 instructions
+  matched to Mesa's line: 2479 in 36 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 133 {"atomic": 5, "ballot": 6, "barrier": 17, "device_barrier_1": 8, "device_barrier_2": 8, "image_barrier_1": 4, "image_barrier_2": 4, "image_barrier_3": 4, "image_barrier_4": 4, "imgw": 5, "latomic": 6, "lload": 4, "load": 8, "lstore": 7, "memory_barrier": 8, "memory_barrier_2": 8, "memory_barrier_3": 8, "shuffle": 3, "unknown_barrier_1": 8, "unknown_barrier_2": 8}
+  first atomic:    6: 1500088d00500000       atomic   _, r0, du4, 0, add, coherent1, a: offset 0x6: no instruction of the table matches 1500
+  first ballot:  18c: 3209440000000100       ballot   r2, r2l, 0, ieq: offset 0x18c: no instruction of the table matches 3209
+  first barrier:   2a: 6800                   barrier: offset 0x2a: no instruction of the table matches 6800
+  first device_barrier_1:   76: f59d                   device_barrier_1: offset 0x76: no instruction of the table matches f59d
+  first device_barrier_2:   70: f59e                   device_barrier_2: offset 0x70: no instruction of the table matches f59e
+  first image_barrier_1:   5c: f5aa                   image_barrier_1: offset 0x5c: no instruction of the table matches f5aa
+  first image_barrier_2:   5e: f5ae                   image_barrier_2: offset 0x5e: no instruction of the table matches f5ae
+  first image_barrier_3:   60: f5a9                   image_barrier_3: offset 0x60: no instruction of the table matches f5a9
+  first image_barrier_4:   62: f5ad                   image_barrier_4: offset 0x62: no instruction of the table matches f5ad
+  first imgw:   2a: f111c480004a           imgw     r4_r5_r6_r7, ts0, ^r2, 0, 2d: offset 0x2a: no instruction of the table matches f111
+  first latomic:   1a: 19808002148000000600   latomic  _, r3, 0, xchg: offset 0x1a: no instruction of the table matches 1980
+  first lload:   88: 6985020214000000       lload    r1, r1l, 0, i32, x: offset 0x88: no instruction of the table matches 6985
+  first load:   3a: ed0010400000000c       load     ts0, du2, 16, a: offset 0x3a: no instruction of the table matches ed00
+  first lstore:   6e: 2985060214000000       lstore   r1, r3l, 0, i32, x: offset 0x6e: no instruction of the table matches 2985
+  first memory_barrier:   6a: f596                   memory_barrier: offset 0x6a: no instruction of the table matches f596
+  first memory_barrier_2:   6e: f59a                   memory_barrier_2: offset 0x6e: no instruction of the table matches f59a
+  first memory_barrier_3:   74: f599                   memory_barrier_3: offset 0x74: no instruction of the table matches f599
+  first shuffle:  1a0: ef0542160400           shuffle  $r1, r1, r0h: offset 0x1a0: no instruction of the table matches ef05
+  first unknown_barrier_1:   6c: f533                   unknown_barrier_1: offset 0x6c: no instruction of the table matches f533
+  first unknown_barrier_2:   72: f503                   unknown_barrier_2: offset 0x72: no instruction of the table matches f503
+/home/vmlab/src/stc/b1794/w/shim/draw.jsonl: 15 distinct parts, 14 wholly in the table, 386 instructions
+  matched to Mesa's line: 385 in 25 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 1 {"atomic": 1}
+  first atomic:   1c: 1500048d10500200       atomic   _, r1, du10, 0, add, coherent1, a: offset 0x1c: no instruction of the table matches 1500
+/home/vmlab/src/stc/b1794/w/shim/geometry.jsonl: 176 distinct parts, 149 wholly in the table, 8041 instructions
+  matched to Mesa's line: 7986 in 40 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 55 {"atomic": 16, "image_barrier_1": 3, "image_barrier_2": 3, "image_barrier_3": 3, "image_barrier_4": 3, "imgw": 3, "load": 16, "simd": 8}
+  first atomic:   56: 1500048d00500200       atomic   _, r1, du2, 0, add, coherent1, a: offset 0x56: no instruction of the table matches 1500
+  first image_barrier_1:   a2: f5aa                   image_barrier_1: offset 0xa2: no instruction of the table matches f5aa
+  first image_barrier_2:   a4: f5ae                   image_barrier_2: offset 0xa4: no instruction of the table matches f5ae
+  first image_barrier_3:   a6: f5a9                   image_barrier_3: offset 0xa6: no instruction of the table matches f5a9
+  first image_barrier_4:   a8: f5ad                   image_barrier_4: offset 0xa8: no instruction of the table matches f5ad
+  first imgw:   8e: f121d880014b           imgw     r8_r9_r10_r11, ts1, ^r12, 0, 2d_array: offset 0x8e: no instruction of the table matches f121
+  first load:   1a: ed0010000000000c       load     ts0, du2, 0, a: offset 0x1a: no instruction of the table matches ed00
+  first simd:   4e: 6f8542220080           simd     r1, r1, iadd: offset 0x4e: no instruction of the table matches 6f85
+/home/vmlab/src/stc/b1794/w/shim/glsl.jsonl: 7165 distinct parts, 6836 wholly in the table, 251507 instructions
+  matched to Mesa's line: 245832 in 64 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 5675 {"atomic": 132, "ballot": 140, "barrier": 20, "imgw": 10, "latomic": 30, "lload": 1461, "load": 858, "lstore": 1460, "shuffle": 132, "stack_adjust": 22, "stack_load": 520, "stack_store": 890}
+  first atomic:   30: 1510088d19d00400       atomic   r2, r2, du12, 144, add, coherent1, a: offset 0x30: no instruction of the table matches 1510
+  first ballot:   50: 320d460000000100       ballot   r3, r3l, 0, ieq: offset 0x50: no instruction of the table matches 320d
+  first barrier:  79c: 6800                   barrier: offset 0x79c: no instruction of the table matches 6800
+  first imgw:   e2: f1218c80004a           imgw     r8_r9_r10_r11, ts0, r6, 0, 2d: offset 0xe2: no instruction of the table matches f121
+  first latomic:  7b0: 19950d00548000000a00   latomic  r5, r5, r6h, 0, add: offset 0x7b0: no instruction of the table matches 1995
+  first lload:  8b0: 69ad0e0214000000       lload    r11, r7l, 0, i32, x: offset 0x8b0: no instruction of the table matches 69ad
+  first load:   12: ed0010a000000024       load     ts0, du8, 40, a: offset 0x12: no instruction of the table matches ed00
+  first lstore:  216: 2991800214000000       lstore   r4, 0, i32, x: offset 0x216: no instruction of the table matches 2991
+  first shuffle:   64: ef0944160400           shuffle  $r2, r2, r0h: offset 0x64: no instruction of the table matches ef09
+  first stack_adjust:    4: b500410522800000       stack_adjust 36: offset 0x4: no instruction of the table matches b500
+  first stack_load:  5b8: 3522004500c01200       stack_load r4, 0, i32, x, b: offset 0x5b8: no instruction of the table matches 3522
+  first stack_store:  120: b5c2000500c31200       stack_store r120, 0, i32, x, a: offset 0x120: no instruction of the table matches b5c2
+/home/vmlab/src/stc/b1794/w/shim/query_pool.jsonl: 130 distinct parts, 129 wholly in the table, 3526 instructions
+  matched to Mesa's line: 3525 in 34 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 1 {"atomic": 1}
+  first atomic:   1c: 1500048d10500200       atomic   _, r1, du10, 0, add, coherent1, a: offset 0x1c: no instruction of the table matches 1500
+/home/vmlab/src/stc/b1794/w/shim/smoke.jsonl: 3 distinct parts, 3 wholly in the table, 19 instructions
+  matched to Mesa's line: 19 in 6 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 0 {}
+/home/vmlab/src/stc/b1794/w/shim/tessellation.jsonl: 475 distinct parts, 471 wholly in the table, 230284 instructions
+  matched to Mesa's line: 230280 in 45 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 4 {"atomic": 4}
+  first atomic:   1a: 1500048d00500200       atomic   _, r1, du2, 0, add, coherent1, a: offset 0x1a: no instruction of the table matches 1500
+/home/vmlab/src/stc/b1794/w/shim/texture.jsonl: 80 distinct parts, 58 wholly in the table, 1904 instructions
+  matched to Mesa's line: 1863 in 40 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 41 {"imgw": 1, "load": 40}
+  first imgw:   3a: f111c480004a           imgw     r4_r5_r6_r7, ts0, ^r2, 0, 2d: offset 0x3a: no instruction of the table matches f111
+  first load:   1a: ed0010000000002c       load     ts0, du10, 0, a: offset 0x1a: no instruction of the table matches ed00

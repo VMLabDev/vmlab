@@ -1723,6 +1723,21 @@ subgroup instructions (GD13).
   through Vulkan) makes the driver write anything that GZ7 and GZ9 refuse.
   GZ22 finds it by running, and names each refusal.
 
+GZ21 measured GU14, GU15 for the Vulkan tests, and GU16
+(`GZ21-REPORT.md`). GU14: the driver starts on the test device and prints
+its programs and streams, so GD22 is confirmed. The decoder of the streams
+stops at a draw that a kernel writes (GF33). GU15: of 18,220 shaders with a
+texture in the eight groups of GZ28, 46 compute the descriptor's offset for
+each thread. In the others the preamble copies the descriptor into a
+texture state register, or the offset is a uniform register that the
+preamble wrote. So GD18 is changed there: rung 1 is the state store of the
+preamble, a rung for what the preamble computes is new, and the probe is
+left for the 46. The groups reach nothing that has no card. GU16: GH12 to
+GH14 hold on RADV and on lavapipe, no host has ASTC (GH15), and GH16 holds
+on RADV and on the gate's lavapipe. The first Vulkan program reads back
+through a kernel whose preamble has such a state store, which GZ22 meets
+before GZ23 (F3 of the report).
+
 ### The effect on the compute stage
 
 Which cards of GS2 the Vulkan driver needs:
