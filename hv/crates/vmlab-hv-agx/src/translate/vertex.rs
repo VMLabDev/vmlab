@@ -9,7 +9,8 @@
 //!   counts from the first instance, so the renderer draws with a first
 //!   instance of 0 and gives the base instance in the uniforms, where the
 //!   VS prolog of Mesa reads it.
-//! - **`load`** (slice 5, GF14, GD4): the address is the 64-bit base plus
+//! - **`load`** (slice 5, GF14, GD4), in a vertex program only: the address
+//!   is the 64-bit base plus
 //!   the index (a register zero- or sign-extended, `.sx`, or an
 //!   immediate), shifted left by the instruction's shift, in elements of the
 //!   format (1, 2 or 4 bytes for `i8`, `i16`, `i32`). Each component of the
@@ -189,6 +190,15 @@ impl Tx<'_> {
     }
 
     pub(super) fn load(&mut self, ins: &Instr) -> Result<(), String> {
+        // Only a vertex program is drawn with the address table in its push
+        // constants (GZ7c). A background or end-of-tile program's pipeline
+        // has none, so a `load` there is refused, never translated into a
+        // read of push constants its layout does not declare (GD8, GR8).
+        if self.stage != Stage::Vertex {
+            return Err(
+                "load outside a vertex program: its pipeline has no address table".into(),
+            );
+        }
         let (dest, base, index) = (ins.dests[0], ins.srcs[0], ins.srcs[1]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
         let size: u64 = match format {

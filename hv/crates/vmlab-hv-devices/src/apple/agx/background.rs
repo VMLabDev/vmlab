@@ -208,6 +208,9 @@ pub fn background(
     if !t.interface.tiles.is_empty() || !t.interface.images.is_empty() {
         return Err(format!("{what}: it reads the tile or writes an image"));
     }
+    if t.interface.push_bytes != 0 {
+        return Err(format!("{what}: it reads guest memory by address"));
+    }
     let uniforms = uniforms(users, slot, &list, t.interface.uniform_halves)?;
     let textures = t
         .interface
@@ -251,6 +254,9 @@ pub fn end_of_tile(
     };
     let t = translate::translate(&program, Stage::Compute, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;
+    if t.interface.push_bytes != 0 {
+        return Err(format!("{what}: it reads guest memory by address"));
+    }
     let mut stored: Vec<u32> = targets.iter().map(|t| t.index).collect();
     stored.sort_unstable();
     let mut images: Vec<u32> = t.interface.images.iter().map(|i| i.slot).collect();

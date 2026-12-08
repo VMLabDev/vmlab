@@ -261,6 +261,21 @@ fn a_load_with_an_immediate_index_reads_that_element() {
 }
 
 #[test]
+fn a_load_outside_a_vertex_program_is_refused() {
+    // A background (fragment) or end-of-tile (compute) program has no
+    // address table in its pipeline: Mesa's load there is refused by name.
+    let mut code = LOAD4.to_vec();
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    for stage in [Stage::Fragment, Stage::Compute] {
+        let e = translate(&program, stage, &bindings()).unwrap_err();
+        assert_eq!(e.op, "load", "{stage:?}");
+        assert!(e.why.contains("outside a vertex program"), "{stage:?}: {e}");
+    }
+    assert!(translate(&program, Stage::Vertex, &bindings()).is_ok());
+}
+
+#[test]
 fn a_load_of_a_format_that_converts_is_refused_by_name() {
     // Format 4, u8norm: bit 9 of the format field "7:9 48".
     let mut bytes = LOAD4;

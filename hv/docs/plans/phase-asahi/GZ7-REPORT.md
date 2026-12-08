@@ -176,7 +176,10 @@ copied. No Apple file is in the repo or in CI (C2).
   address that maps nothing reads 0 through the zero bytes, with no branch;
   a component that is not word-aligned is put together from two words. Of
   the formats, `i8`, `i16` and `i32` are taken and the converting ones are
-  refused by name (F8). `st_var` of UVS indices 0 to 3 is `Position` and of
+  refused by name (F8). `load` is refused outside a vertex program,
+  because only a vertex program's pipeline carries the address table, and
+  the renderer also refuses a background or end-of-tile translation that
+  declares push constants (review of card 1767). `st_var` of UVS indices 0 to 3 is `Position` and of
   the point size's index (`Bindings::uvs_point_size`, 4 in Mesa's layout)
   `PointSize`; a user varying is refused by name. The pre-shader is
   translated in front of the main program, as GZ6 does for the background
