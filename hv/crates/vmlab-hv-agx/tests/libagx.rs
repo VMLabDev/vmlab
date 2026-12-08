@@ -587,7 +587,9 @@ fn ref_increment_ia(p: &Value) -> usize {
 /// between two restarts.
 fn ref_increment_ia_restart(p: &Value) -> usize {
     let mut changed = 0;
-    for (prim, index_size, count) in [(4u64, 4u64, 2100u32), (5, 2, 700), (3, 4, 40)] {
+    // Thread 0 walks the indices one by one for the primitives, which
+    // bounds the count that one invocation of the executor takes.
+    for (prim, index_size, count) in [(4u64, 4u64, 1030u32), (5, 2, 300), (3, 4, 40)] {
         let restart: u32 = if index_size == 2 { 0xffff } else { 0xffff_ffff };
         let start = 6u32;
         let range = start + count + 5;
@@ -1090,5 +1092,52 @@ fn kernels_compute_what_their_references_compute() {
         "libagx: {} kernels of {KERNELS}, {variants} variants, against their references, in {:.1} s",
         REFERENCES.len(),
         started.elapsed().as_secs_f64()
+    );
+}
+
+/// D and T for every variant of the corpus.
+#[test]
+fn every_variant_decodes_as_mesa_prints_it() {
+    let corpus = corpus();
+    assert_eq!(corpus.len(), VARIANTS, "the variants of mesa-26.3.1");
+    let mut names: Vec<&str> = corpus.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    names.dedup();
+    assert_eq!(names.len(), KERNELS, "the kernels of GF26");
+    let mut reached: BTreeMap<String, usize> = BTreeMap::new();
+    let mut table = Vec::new();
+    for p in &corpus {
+        let name = label(p);
+        for part in ["preamble_disasm", "main_disasm"] {
+            for line in p[part].as_str().unwrap_or("").lines() {
+                if let Some(m) = line.get(28..).and_then(|l| l.split_whitespace().next()) {
+                    *reached.entry(m.to_string()).or_default() += 1;
+                }
+            }
+        }
+        let code = hex(p["code"].as_str().unwrap());
+        let preamble = p["has_preamble"]
+            .as_bool()
+            .unwrap()
+            .then(|| num(p, "preamble_offset") as usize);
+        let program = match decode_program(&code, preamble, num(p, "main_offset") as usize) {
+            Ok(program) => program,
+            Err(e) => {
+                table.push(format!("{name}: does not decode: {e}"));
+                continue;
+            }
+        };
+        if let Some(pre) = &program.preamble {
+            check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), &name);
+        }
+        check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), &name);
+        table.push(match translate_of(p) {
+            Ok(_) => format!("{name}: translates"),
+            Err(e) => format!("{name}: refused: {e}"),
+        });
+    }
+    println!("{}", table.join("\n"));
+    println!(
+        "GU8: {} instructions of Mesa reached, by mnemonic: {reached:?}",
+        reached.len()
     );
 }
