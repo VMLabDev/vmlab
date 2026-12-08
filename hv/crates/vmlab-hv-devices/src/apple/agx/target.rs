@@ -392,7 +392,10 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
                 Format::Rgba8Unorm
             }
         }
-        (pbe::R8G8B8A8, pbe::UNORM) if swizzle == [2, 1, 0, 3] => {
+        // `[2, 1, 0, x]` with `x` not 3 is an XRGB target, weston's default
+        // `xrgb8888` (GZ11c F8): its fourth byte has no channel, so what
+        // the host writes into it as alpha is never read as one.
+        (pbe::R8G8B8A8, pbe::UNORM) if swizzle[..3] == [2, 1, 0] => {
             if srgb {
                 Format::Bgra8Srgb
             } else {

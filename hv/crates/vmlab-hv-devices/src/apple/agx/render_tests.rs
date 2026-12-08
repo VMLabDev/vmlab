@@ -205,6 +205,56 @@ fn a_pbe_decodes_to_the_render_target_it_names() {
     assert_eq!(target::decode_pbe(0, &pbe).unwrap().format, Format::R32Uint);
 }
 
+/// weston's default `xrgb8888` is R8G8B8A8 with the swizzle `[2, 1, 0, x]`:
+/// a BGRA target whose fourth byte has no channel (GZ11c F8, L4).
+#[test]
+fn an_xrgb_pbe_is_a_bgra_target() {
+    for x in 0..3 {
+        let pbe = target::encode_pbe(
+            values::R8G8B8A8,
+            values::UNORM,
+            [2, 1, 0, x],
+            1024,
+            768,
+            0x1_0000,
+            Layout::GpuTiled,
+        );
+        assert_eq!(
+            target::decode_pbe(0, &pbe).unwrap().format,
+            Format::Bgra8Unorm,
+            "the swizzle [2, 1, 0, {x}]"
+        );
+    }
+    let mut pbe = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        [2, 1, 0, 0],
+        64,
+        64,
+        0,
+        Layout::GpuTiled,
+    );
+    pbe[15] |= 1 << 5;
+    assert_eq!(
+        target::decode_pbe(0, &pbe).unwrap().format,
+        Format::Bgra8Srgb
+    );
+    let other = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        [2, 0, 1, 3],
+        64,
+        64,
+        0,
+        Layout::GpuTiled,
+    );
+    assert!(
+        target::decode_pbe(0, &other)
+            .unwrap_err()
+            .contains("not a format of GZ5")
+    );
+}
+
 /// What GZ5 does not write back is refused by name (GD8).
 #[test]
 fn a_pbe_that_gz5_does_not_render_is_refused_by_name() {
