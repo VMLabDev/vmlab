@@ -485,7 +485,7 @@ mod tests {
 
     const BASE: u64 = 0x2_0000;
 
-    fn memory(entries: &[Vec<u8>]) -> impl FnMut(u64, &mut [u8]) -> Result<(), String> {
+    fn memory(entries: &[Vec<u8>]) -> impl FnMut(u64, &mut [u8]) -> Result<(), String> + use<> {
         let bytes: Vec<u8> = entries.concat();
         move |va: u64, buf: &mut [u8]| {
             let at = va.checked_sub(BASE).ok_or("below the array")? as usize;
