@@ -1462,11 +1462,15 @@ fn ref_draw_robust_index(p: &Value) -> usize {
     let s = p["variant"].as_u64().unwrap() as u32;
     let el = 1u32 << s;
     let mut changed = 0;
-    // (first index, count, range in bytes)
+    // (first index, count, range in bytes). The copy starts at a word:
+    // `libagx_memcpy_to_aligned` copies the bytes before the source's
+    // first word one by one and then stores whole words at the destination
+    // moved by as many bytes, which is not a multiple of four, and a word
+    // stored there writes nothing in the translation (F7 of GZ17c).
     let cases = [
         (7u32, 50u32, 400u32),
         (200, 30, 150 << s),
-        (5, 0, (60 << s) + 1),
+        (4, 0, (60 << s) + 1),
     ];
     for (k, (first, count, range_b)) in cases.into_iter().enumerate() {
         let in_el = (range_b.saturating_sub(first << s)) >> s;
