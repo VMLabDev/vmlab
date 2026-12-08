@@ -628,10 +628,12 @@ fn every_rule_has_a_page_and_text() {
 fn xf_used_data_counts_the_data_alone() {
     // O7: one field of 40 bytes counted with its x_field_t, as page 108
     // says, runs past the value.
-    let img = testing::container_with(|r| put16(&mut find(r, 17, 3).1, volume::INODE_VAL_LEN + 2, 44));
+    let img =
+        testing::container_with(|r| put16(&mut find(r, 17, 3).1, volume::INODE_VAL_LEN + 2, 44));
     refused_among(&img, &rules::XFIELDS);
     // Fewer bytes than the padded data.
-    let img = testing::container_with(|r| put16(&mut find(r, 17, 3).1, volume::INODE_VAL_LEN + 2, 32));
+    let img =
+        testing::container_with(|r| put16(&mut find(r, 17, 3).1, volume::INODE_VAL_LEN + 2, 32));
     refused_among(&img, &rules::XFIELDS);
     // Two fields: 5 bytes padded to 8, then 40, counted as 48.
     let img = testing::container_with(|r| {
@@ -651,7 +653,14 @@ fn xf_used_data_counts_the_data_alone() {
     });
     let r = report(&img);
     assert!(r.accepted(), "{r}");
-    let x = volume::xfields(&[2, 0, 48, 0, 4, 0, 5, 0, 8, 0, 40, 0].iter().copied().chain([0u8; 48]).collect::<Vec<_>>()).unwrap();
+    let x = volume::xfields(
+        &[2, 0, 48, 0, 4, 0, 5, 0, 8, 0, 40, 0]
+            .iter()
+            .copied()
+            .chain([0u8; 48])
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
     assert_eq!((x.used, x.end, x.fields[1].2.len()), (48, 48, 40));
 }
 
@@ -667,7 +676,9 @@ fn rename_children(img: &mut Sparse, id: impl Fn(u64) -> u64) {
         }
     });
     let hash = testing::root_hash(img);
-    img.edit(testing::SYS_INTEGRITY, |b| b[128..160].copy_from_slice(&hash));
+    img.edit(testing::SYS_INTEGRITY, |b| {
+        b[128..160].copy_from_slice(&hash)
+    });
 }
 
 #[test]
@@ -676,7 +687,10 @@ fn a_sealed_parent_names_its_child_from_the_root() {
     let img = testing::container();
     let root = btree::Node::parse(img.block(testing::SYS_ROOT).to_vec()).unwrap();
     let entries = root.entries(&root.info.unwrap()).unwrap();
-    let ids: Vec<u64> = entries.iter().map(|e| u64_le(e.value.as_ref().unwrap())).collect();
+    let ids: Vec<u64> = entries
+        .iter()
+        .map(|e| u64_le(e.value.as_ref().unwrap()))
+        .collect();
     assert_eq!(
         ids,
         vec![
@@ -705,7 +719,9 @@ fn u64_le(b: &[u8]) -> u64 {
 fn the_group_flag_may_stand_without_a_group() {
     // O23: Apple's system volumes set the flag with a zero group.
     let mut img = testing::container();
-    img.edit(testing::PRE_SB, |b| put64(b, 40, volume::APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE));
+    img.edit(testing::PRE_SB, |b| {
+        put64(b, 40, volume::APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE)
+    });
     let r = report(&img);
     assert!(r.accepted(), "{r}");
     // A group without the flag is still refused.
@@ -719,7 +735,9 @@ fn a_system_volume_of_a_group_keeps_the_plain_root_number() {
     // O22: with the flag on the system volume, the root and the private
     // directory are inodes 2 and 3, as on Apple's.
     let mut img = testing::container();
-    img.edit(testing::SYS_SB, |b| put64(b, 40, volume::APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE));
+    img.edit(testing::SYS_SB, |b| {
+        put64(b, 40, volume::APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE)
+    });
     let r = report(&img);
     assert!(r.accepted(), "{r}");
     let c = Container::open(&img).unwrap();
