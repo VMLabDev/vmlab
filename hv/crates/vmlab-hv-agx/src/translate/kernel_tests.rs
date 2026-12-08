@@ -255,7 +255,7 @@ fn a_store_of_eight_or_sixteen_bits_writes_its_bytes_and_keeps_the_rest() {
             [13, 1, 1],
             &mut m,
         );
-        let mut bytes = vec![0xffu8; 64];
+        let mut bytes = [0xffu8; 64];
         for x in 0..13u64 {
             for b in 0..size {
                 bytes[(size * x + b) as usize] = (x >> (8 * b)) as u8;

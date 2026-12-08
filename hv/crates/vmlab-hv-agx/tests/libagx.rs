@@ -185,6 +185,9 @@ impl Gpu {
     }
 }
 
+/// The texel of a generated image at a coordinate.
+type Texels = fn([u32; 3]) -> [u32; 4];
+
 /// The memory of the translation: the address table of GD4 at `TABLE`, the
 /// zero bytes at `ZERO`, and the pages of [`Gpu`] in the reverse of their
 /// order from `PAGES`.
@@ -194,7 +197,7 @@ struct Paged {
     words: HashMap<u64, u32>,
     /// The texture a kernel reads, by its binding: a texel for each
     /// coordinate, generated (GZ17c).
-    texture: Option<(u32, fn([u32; 3]) -> [u32; 4])>,
+    texture: Option<(u32, Texels)>,
     /// The image a kernel writes, by its binding, and the texels written.
     image: Option<u32>,
     written: BTreeMap<[u32; 3], [u32; 4]>,
