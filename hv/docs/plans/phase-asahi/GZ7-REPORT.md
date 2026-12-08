@@ -104,8 +104,10 @@ The renderer does not draw yet: the walk is not called by a job (S3).
   return; each refusal by name; a PPP record one word too long or too
   short; and each limit.
 
-The check: see the card's result for the command, commit, exit code and
-counts of `just ci::check` on helios.
+On helios, `cargo test -p vmlab-hv-devices --lib apple::agx::` passed 154
+tests and failed none, and `cargo check` of `fuzz/` with `--cfg fuzzing`
+compiled T13 with T10 and T12. The card's result gives the command, commit,
+exit code and counts of the last `just ci::check`.
 
 ## Findings
 
