@@ -103,6 +103,10 @@ pub struct DockChannelUart {
     /// The offsets with no register that were accessed, by range: each is
     /// logged once.
     unknown: BTreeSet<(u8, u64)>,
+    /// The registers that were read or written, by range and offset: the
+    /// first access of each kind is logged at debug, a trace of what the
+    /// guest's driver does.
+    seen: BTreeSet<(u8, u64, bool)>,
 }
 
 impl DockChannelUart {
@@ -111,6 +115,7 @@ impl DockChannelUart {
             state: State::default(),
             out,
             unknown: BTreeSet::new(),
+            seen: BTreeSet::new(),
         }
     }
 
@@ -121,6 +126,17 @@ impl DockChannelUart {
             log::info!(
                 "apple: the guest {} the DockChannel UART at range {range} offset {offset:#x}, \
                  which is none of DR1 to DR14 (DQ3, DU3)",
+                if write { "writes" } else { "reads" }
+            );
+        }
+    }
+
+    /// The first read or write of a register.
+    fn trace(&mut self, range: u8, offset: u64, write: bool) {
+        if self.seen.insert((range, offset, write)) {
+            log::debug!(
+                "apple: the guest {} the DockChannel UART at range {range} offset {offset:#x} \
+                 first",
                 if write { "writes" } else { "reads" }
             );
         }
@@ -209,11 +225,13 @@ fn fill(data: &mut [u8], value: u32) {
 
 impl BusDevice for DockChannelUart {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
+        self.trace(0, offset & !3, false);
         let value = self.read_fifo(offset & !3);
         fill(data, value);
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
+        self.trace(0, offset & !3, true);
         self.write_fifo(offset & !3, value_of(data));
     }
 }
@@ -223,12 +241,16 @@ pub struct Interrupts(pub Arc<Mutex<DockChannelUart>>);
 
 impl BusDevice for Interrupts {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
-        let value = self.0.lock().read_irq(offset & !3);
+        let mut uart = self.0.lock();
+        uart.trace(1, offset & !3, false);
+        let value = uart.read_irq(offset & !3);
         fill(data, value);
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
-        self.0.lock().write_irq(offset & !3, value_of(data));
+        let mut uart = self.0.lock();
+        uart.trace(1, offset & !3, true);
+        uart.write_irq(offset & !3, value_of(data));
     }
 }
 
