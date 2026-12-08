@@ -42,8 +42,13 @@
 //!   on gathers only, so any other computed offset is refused.
 //! - `smpi`: `OpImageFetch` with its level (or sample) and offset.
 //!
-//! Refused (GD8): a texture from the heap or a register, a sampler from a
-//! register, `query_lod` (a level query), sparse residency, `kill`, `rw`
+//! GZ23 adds the textures and samplers of Mesa's Vulkan driver
+//! ([`super::bindless`]): a texture in the memory form (a uniform base and
+//! an offset register that the trace knows) samples the slot of its
+//! descriptor, and a sampler in a register is an element of the job's
+//! sampler heap.
+//!
+//! Refused (GD8): a texture in a register, `query_lod` (a level query), sparse residency, `kill`, `rw`
 //! and `coherent`, an offset on a cube, and every operand form Mesa does
 //! not write.
 
@@ -183,7 +188,11 @@ impl Tx<'_> {
             self.m.capability(num::CAP_SAMPLED_CUBE_ARRAY);
         }
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &t);
-        let binding = super::TEXTURE_BINDING + slot;
+        let binding = if slot >= super::MEMORY_SLOT {
+            slot
+        } else {
+            super::TEXTURE_BINDING + slot
+        };
         self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
         self.m.decorate(var, num::DEC_BINDING, &[binding]);
         let depth = matches!(t, Type::Image { depth: true, .. });
@@ -211,6 +220,35 @@ impl Tx<'_> {
         self.samplers.insert(slot, var);
         self.iface.samplers.push(Sampler { slot, binding });
         var
+    }
+
+    /// The sampler of the job's sampler heap whose index the 16-bit
+    /// register `index` holds (GD19, GZ23): an element of the heap's array,
+    /// declared at its first use, the index clamped to the array.
+    fn heap_sampler(&mut self, index: &Operand) -> Result<Id, String> {
+        let n = super::bindless::heap_size(self.bindings)?;
+        if index.kind != Kind::Reg || index.size != 16 {
+            return Err("a heap index not in a 16-bit register".into());
+        }
+        let array_t = Type::Array(Box::new(Type::Sampler), n);
+        let var = match self.heap {
+            Some(v) => v,
+            None => {
+                let v = self.m.variable(num::SC_UNIFORM_CONSTANT, &array_t);
+                self.m.decorate(v, num::DEC_DESCRIPTOR_SET, &[0]);
+                self.m.decorate(v, num::DEC_BINDING, &[super::HEAP_BINDING]);
+                self.heap = Some(v);
+                self.iface.heap_samplers = n;
+                v
+            }
+        };
+        let i = self.read(index, 0, false).ok_or("heap index")?;
+        let last = self.m.constant_u32(n - 1);
+        let past = self.m.emit(op::U_GREATER_THAN, &Type::Bool, &[i, last]);
+        let i = self.m.emit(op::SELECT, &u32_type(), &[past, last, i]);
+        let ptr_t = Type::Pointer(num::SC_UNIFORM_CONSTANT, Box::new(Type::Sampler));
+        let ptr = self.m.emit(op::ACCESS_CHAIN, &ptr_t, &[var, i]);
+        Ok(self.m.emit(op::LOAD, &Type::Sampler, &[ptr]))
     }
 
     /// The texel offset of `n` components from the 16-bit value at half
@@ -288,14 +326,19 @@ impl Tx<'_> {
             ins.srcs[4],
             ins.srcs[5],
         );
-        if heap.kind != Kind::None {
-            return Err("a texture from the heap".into());
-        }
-        if texture.kind != Kind::Ts {
-            return Err("only a texture state slot".into());
-        }
-        if !fetch && sampler.kind != Kind::Ss {
-            return Err("only a sampler state slot".into());
+        // The texture: a state slot, or the memory form, whose descriptor
+        // `bindless::find` traced to a slot of its own (GZ23).
+        let slot = match (heap.kind, texture.kind) {
+            (Kind::None, Kind::Ts) => texture.value as u32,
+            (Kind::Uniform, Kind::Reg) => *self
+                .memory
+                .get(&(self.in_preamble, ins.offset))
+                .ok_or("a texture in memory with no traced descriptor")?,
+            (Kind::None, _) => return Err("a texture in a register".into()),
+            _ => return Err("a texture from the heap at an offset not in a register".into()),
+        };
+        if !fetch && !matches!(sampler.kind, Kind::Ss | Kind::Reg) {
+            return Err("a sampler that is not a state slot or a register".into());
         }
         for flag in ["query_lod", "sparse", "kill", "rw", "coherent"] {
             if ins.modifier(flag) != Some(0) {
@@ -331,7 +374,6 @@ impl Tx<'_> {
             None => None,
         };
         let implicit = auto && grads.is_none();
-        let slot = texture.value as u32;
         let class = self
             .bindings
             .textures
@@ -436,8 +478,12 @@ impl Tx<'_> {
             words.extend(ops.words());
             self.m.emit(op::IMAGE_FETCH, &vec4(class), &words)
         } else {
-            let sampler_var = self.sampler(sampler.value as u32);
-            let smp = self.m.emit(op::LOAD, &Type::Sampler, &[sampler_var]);
+            let smp = if sampler.kind == Kind::Reg {
+                self.heap_sampler(&sampler)?
+            } else {
+                let sampler_var = self.sampler(sampler.value as u32);
+                self.m.emit(op::LOAD, &Type::Sampler, &[sampler_var])
+            };
             let si_t = Type::SampledImage(Box::new(image_t));
             let si = self.m.emit(op::SAMPLED_IMAGE, &si_t, &[image, smp]);
             // Float coordinates, then the layer as a float.

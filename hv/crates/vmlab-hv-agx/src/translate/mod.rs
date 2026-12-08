@@ -53,12 +53,17 @@
 //! (GD8).
 
 mod alu;
+mod bindless;
 mod flow;
 mod frag;
 mod kernel;
 mod sample;
 mod vertex;
 
+pub use bindless::{
+    Descriptor, DescriptorKind, HEAP_BINDING, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT,
+    descriptors,
+};
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{KERNEL_PUSH_BYTES, PUSH_GLOBAL};
 pub use sample::{SAMPLER_BINDING, Sampler};
@@ -145,6 +150,10 @@ pub struct Bindings {
     pub uvs_point_size: Option<u32>,
     /// The local size of a kernel, from its CDM launch (GF21).
     pub local_size: [u32; 3],
+    /// The samplers of the job's sampler heap (GD19, GZ23): the size of
+    /// the array a sampler in a register indexes; 0 when the job names no
+    /// heap.
+    pub heap_samplers: u32,
 }
 
 /// A colour output of a fragment program.
@@ -185,6 +194,14 @@ pub struct Interface {
     pub inputs: Vec<Input>,
     /// The input attachments `ld_tile` reads, by render target.
     pub attachments: Vec<Image>,
+    /// The descriptors the program takes from memory (GZ23): each fills a
+    /// texture or sampler slot of [`Interface::textures`] and
+    /// [`Interface::samplers`], or the slot of a texture in the memory
+    /// form ([`MEMORY_SLOT`]).
+    pub descriptors: Vec<Descriptor>,
+    /// The size of the array of the sampler heap at [`HEAP_BINDING`] the
+    /// module declares; 0 when it declares none.
+    pub heap_samplers: u32,
     pub writes_sample_mask: bool,
     pub writes_depth: bool,
     pub writes_stencil: bool,
@@ -253,7 +270,10 @@ pub fn translate(
             ),
         });
     }
+    let found = bindless::find(program)?;
     let mut t = Tx::new(stage, bindings, uniform_halves);
+    t.iface.descriptors = found.descriptors;
+    t.memory = found.memory;
     if flow::has_control_flow(program) {
         // The flag of the thread's execution, which the control flow
         // instructions compute from `r0l`.
@@ -297,6 +317,13 @@ struct Tx<'a> {
     /// The variable and image type of each texture slot (GZ10c).
     textures: HashMap<u32, (Id, Type)>,
     samplers: HashMap<u32, Id>,
+    /// The array of the sampler heap, when a sample takes one (GZ23).
+    heap: Option<Id>,
+    /// The slot of each sample in the memory form, by its part (whether
+    /// the preamble) and offset (GZ23).
+    memory: HashMap<(bool, usize), u32>,
+    /// The part being translated is the preamble.
+    in_preamble: bool,
     tiles: HashMap<u32, (Id, Class, bool)>,
     images: HashMap<u32, (Id, Class, bool)>,
     /// Register halves whose value the translation knows.
@@ -408,6 +435,9 @@ impl<'a> Tx<'a> {
             outputs: HashMap::new(),
             textures: HashMap::new(),
             samplers: HashMap::new(),
+            heap: None,
+            memory: HashMap::new(),
+            in_preamble: false,
             tiles: HashMap::new(),
             images: HashMap::new(),
             known: HashMap::new(),
@@ -688,8 +718,16 @@ impl<'a> Tx<'a> {
 
     fn instr(&mut self, ins: &Instr, part: &'static str) -> Result<(), TranslateError> {
         let bad = |why: &str| outside(ins, part, why);
+        self.in_preamble = part == "preamble";
         match ins.op {
             Op::Stop | Op::Trap | Op::Wait => {}
+            // The renderer fills the slot from the descriptor that
+            // `bindless::find` names (GZ23); the module has nothing to do.
+            Op::TexStateStore | Op::SamplerStateStore => {
+                if part != "preamble" {
+                    return Err(bad("a state store outside the preamble"));
+                }
+            }
             Op::Ldimm16 | Op::Ldimm32 => {
                 let d = ins.dests[0];
                 let value = ins.immediate("imm").unwrap_or(0);
