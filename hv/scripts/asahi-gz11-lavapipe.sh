@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# The seam of asahi GZ11 on the software Vulkan (card GZ11b, L1 of
+# hv/docs/plans/phase-asahi/GZ11-REPORT.md): the test
+# the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference
+# of vmlab-hv-tests' s1_apple, with the agx GPU of the description on
+# `render_device = "software"`, run in a throwaway archlinux:latest
+# container with Arch's lavapipe (vulkan-swrast) as the only Vulkan driver.
+# By MD15 no software Vulkan is installed on the host: the container is the
+# only place it runs, as in measure/gz6/run.sh. The container gets
+# /dev/udmabuf when the host has it (the import of guest RAM, GZ1), and no
+# other device. It runs as root, so the test's VM permit counts in the
+# container's /tmp only; `ci::hv-gate` runs it after its other tests.
+#
+#   hv/scripts/asahi-gz11-lavapipe.sh <inputs> <vmlab-hv> <s1_apple test binary> <virgl lib> <out>
+#
+# <inputs> is the directory that scripts/asahi-g1.sh prints, with
+# linux-gz11.macho and gz11-reference.ppm. <virgl lib> is the lib directory
+# of the virglrenderer cache of `ci::hv-virgl-build`, which vmlab-hv links.
+# Writes <out>/seam.log (also to stdout), <out>/versions.txt with the
+# packages of the container and <out>/screenshot.ppm, and exits with the
+# test's status.
+set -euo pipefail
+
+inputs=${1:?give the inputs of asahi-g1.sh}
+hv=${2:?give vmlab-hv}
+tests=${3:?give the s1_apple test binary}
+virgl=${4:?give the virgl lib directory}
+out=${5:?give an output directory}
+[ -n "$out" ] && [ "$out" != / ] || exit 1
+mkdir -p "$out"
+out=$(realpath "$out")
+[ -d "$out" ] && [ "$out" != / ] || exit 1
+linux=$(realpath "$inputs/linux-gz11.macho")
+reference=$(realpath "$inputs/gz11-reference.ppm")
+hv=$(realpath "$hv")
+tests=$(realpath "$tests")
+virgl=$(realpath "$virgl")
+for file in "$linux" "$reference" "$hv" "$tests"; do
+	[ -s "$file" ] || { echo "asahi-gz11-lavapipe: no $file" >&2; exit 1; }
+done
+[ -d "$virgl" ] || { echo "asahi-gz11-lavapipe: no $virgl" >&2; exit 1; }
+rm -f -- "$out/seam.log" "$out/versions.txt" "$out/screenshot.ppm"
+devices=()
+if [ -e /dev/udmabuf ]; then
+	devices=(--device /dev/udmabuf)
+fi
+
+status=0
+docker run --rm "${devices[@]}" \
+	-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+	-v "$out:/out" -v "$virgl:/virgl:ro" \
+	-v "$linux:/in/linux-gz11.macho:ro" -v "$reference:/in/gz11-reference.ppm:ro" \
+	-v "$hv:/in/vmlab-hv:ro" -v "$tests:/in/s1_apple:ro" \
+	archlinux:latest bash -euc '
+trap "chown -R \"\$HOST_UID:\$HOST_GID\" /out" EXIT
+# Lavapipe and the loader, and the libraries that vmlab-hv links.
+pacman -Sy --noconfirm --needed vulkan-swrast vulkan-icd-loader libepoxy libdrm mesa \
+	libpulse libpipewire libx11 libva >/out/pacman.log 2>&1
+if LD_LIBRARY_PATH=/virgl ldd /in/vmlab-hv | grep "not found"; then
+	echo "vmlab-hv lacks a library in the container" >&2
+	exit 1
+fi
+pacman -Q vulkan-swrast vulkan-icd-loader mesa >/out/versions.txt
+icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+[ -n "$icd" ] && [ -f "$icd" ] || { echo "no lavapipe ICD" >&2; exit 1; }
+cd /tmp
+LD_LIBRARY_PATH=/virgl VK_DRIVER_FILES="$icd" \
+	VMLAB_HV_BIN=/in/vmlab-hv \
+	VMLAB_HV_TEST_APPLE_GZ11_LINUX=/in/linux-gz11.macho \
+	VMLAB_HV_TEST_APPLE_GZ11_REFERENCE=/in/gz11-reference.ppm \
+	VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE=software \
+	VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT=/out/screenshot.ppm \
+	/in/s1_apple --exact the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference \
+	--nocapture --test-threads 1
+' 2>&1 | tee "$out/seam.log" || status=$?
+echo "asahi-gz11-lavapipe: exit $status" | tee -a "$out/seam.log"
+exit "$status"

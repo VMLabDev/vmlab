@@ -211,7 +211,7 @@ use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_proto::control::ErrorCode;
 use vmlab_hv_proto::machine::{
     Accel, AppleBoard, Arch, Boot, ComPort, DiskBus, DisplayDevice, GpuMode, Machine,
-    MachineDescription, Nic, NicAttachment, NicModel, PciAddress,
+    MachineDescription, Nic, NicAttachment, NicModel, PciAddress, RenderDevice,
 };
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::timer::Clock;
@@ -1312,14 +1312,17 @@ fn validate_display(desc: &MachineDescription) -> Result<(), VmmError> {
     }
     // The GPU of the machine is the M1's own (card GZ2): `gpu = "agx"` with
     // the render node of the host GPU it will render on (GS1-GPU.md, GF18).
-    // Card GZ2 opens no host device: the render node is GZ5's.
+    // Card GZ2 opens no host device: the render node is GZ5's. Card GZ11b:
+    // `render_device = "software"` in place of the render node is the
+    // software Vulkan of the gate's container.
     if let Some(display) = &desc.display {
-        match (display.gpu, &display.render_node) {
-            (None, None) | (Some(GpuMode::Agx), Some(_)) => {}
-            (Some(GpuMode::Agx), None) | (None, Some(_)) => {
+        let host = display.render_node.is_some() as u8 + display.render_device.is_some() as u8;
+        match (display.gpu, host) {
+            (None, 0) | (Some(GpuMode::Agx), 1) => {}
+            (Some(GpuMode::Agx), _) | (None, _) => {
                 return Err(invalid(
-                    "the GPU of an apple machine is `gpu = \"agx\"` with a render_node, the \
-                     two together",
+                    "the GPU of an apple machine is `gpu = \"agx\"` with a render_node or a \
+                     render_device, the GPU and one of the two together",
                 ));
             }
             (Some(_), _) => {
@@ -3179,12 +3182,17 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         let id = format!("apple/agx@{:x}", map::GPU_ASC);
         // The host renderer of GZ5 on the render node of the host pick
         // (GF18); its device opens at the first fragment job.
-        let node = desc
-            .display
-            .as_ref()
-            .and_then(|display| display.render_node.clone())
-            .ok_or_else(|| invalid("the agx GPU has no render_node"))?;
-        let renderer = VulkanRenderer::new(ram.device_mem.clone(), RenderNode::Render(node));
+        // Card GZ11b: or on the software Vulkan that `render_device` names.
+        let display = desc.display.as_ref();
+        let node = match (
+            display.and_then(|display| display.render_node.clone()),
+            display.and_then(|display| display.render_device),
+        ) {
+            (Some(node), _) => RenderNode::Render(node),
+            (None, Some(RenderDevice::Software)) => RenderNode::Software,
+            (None, None) => return Err(invalid("the agx GPU has no render_node")),
+        };
+        let renderer = VulkanRenderer::new(ram.device_mem.clone(), node);
         // GZ10d: the texture cache arms its pages through the bus's watch,
         // which exists once the bus does.
         gpu_watch = Some(renderer.watch_slot());

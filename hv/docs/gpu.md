@@ -2,13 +2,14 @@
 
 ## Machine configuration
 
-The `Display` configuration in `vmlab-hv-proto/src/machine.rs` adds two
+The `Display` configuration in `vmlab-hv-proto/src/machine.rs` adds
 optional fields. They must be specified together on a `virtio-vga` display.
 
 | Field | Values | Absence |
 | --- | --- | --- |
 | `gpu` | `virgl`, `venus` | Software 2D device |
-| `render_node` | DRM render-node path, including a symlink to one | Required with `gpu` |
+| `render_node` | DRM render-node path, including a symlink to one | Required with `gpu`, unless `render_device` is set |
+| `render_device` | `software` (lavapipe), only with `gpu = "agx"` on the `apple` machine | Exactly one of it and `render_node` with `agx` |
 
 Example display section for a q35 machine:
 

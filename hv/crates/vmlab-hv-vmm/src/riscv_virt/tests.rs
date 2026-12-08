@@ -525,6 +525,7 @@ fn a_description_that_is_not_a_riscv64_virt_machine_is_refused_by_name() {
                 d.display = Some(Display {
                     gpu: Some(vmlab_hv_proto::machine::GpuMode::Agx),
                     render_node: Some("/dev/dri/renderD129".into()),
+                    render_device: None,
                     ..display(at(6))
                 })
             }),
@@ -556,6 +557,7 @@ fn display(pci: PciAddress) -> Display {
         gpu: None,
         vram_bytes: vmlab_hv_proto::machine::default_gpu_vram_bytes(),
         render_node: None,
+        render_device: None,
         pci,
         rom: None,
         socket: None,
