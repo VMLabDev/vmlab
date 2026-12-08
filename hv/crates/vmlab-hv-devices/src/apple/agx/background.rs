@@ -115,6 +115,7 @@ pub fn program(
     Ok(Program { preamble, main })
 }
 
+/// The USC word list at `va`, read from the job's context.
 pub fn usc(users: &mut UserVm, slot: u32, va: u64, what: &str) -> Result<UscList, String> {
     read_parsed(
         users,

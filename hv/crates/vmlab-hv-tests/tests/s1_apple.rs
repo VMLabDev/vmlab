@@ -5284,3 +5284,98 @@ fn a_gl_clear_on_mesa_asahi_reads_back_its_colour_in_both_layouts() {
     assert!(complaints.is_empty(), "{complaints:#?}");
     machine.quit();
 }
+
+/// The seam of card GZ7c (GS1-GPU.md row GZ7): the kernel and tree of the
+/// stage gz3 (`VMLAB_HV_TEST_APPLE_GZ3_LINUX`, built by `just asahi-gz7c`),
+/// whose tree has the triangle program `gz7-tri`. For each layout of GZ5,
+/// linear and GPU-tiled, the program clears an RGBA8 buffer of 100 by 70,
+/// draws two triangles of one uniform colour from a vertex buffer with one
+/// `glDrawArrays`, the right one clockwise and culled as a back face, and
+/// reads the buffer back with `glReadPixels`. At points away from the edges
+/// (GX5) the pixels are the triangle's colour inside the front triangle and
+/// the clear colour inside the culled one and outside both. The triangle is
+/// there only if the renderer walked the vertex job's stream and drew it
+/// with Mesa's shaders translated. The render node is
+/// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
+/// `renderD128`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ2 and Mesa for aarch64 built from their pinned sources (just asahi-gz7c)"
+)]
+fn a_gl_triangle_on_mesa_asahi_is_drawn_and_its_back_face_culled_in_both_layouts() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ3_LINUX") else {
+        eprintln!(
+            "skipping the triangle of apple GZ7c: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz7c)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz7c-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp /bin/gz7-tri; echo gz7-tri exit $?",
+    );
+    eprintln!("== gz7-tri ==\n{run}");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    eprintln!("== vmlab-hv's GPU lines ==");
+    for line in hv.lines().filter(|line| line.contains("agx")) {
+        eprintln!("{line}");
+    }
+    for line in [
+        "gz7-tri: GL_RENDERER Apple M1",
+        "gz7-tri: linear: modifier 0x0,",
+        "gz7-tri: linear: 0 of 11 points are wrong",
+        "gz7-tri: linear: the triangle is drawn and the back face culled",
+        "gz7-tri: gpu-tiled: modifier 0xc00000000000001,",
+        "gz7-tri: gpu-tiled: 0 of 11 points are wrong",
+        "gz7-tri: gpu-tiled: the triangle is drawn and the back face culled",
+        "gz7-tri: done",
+        "gz7-tri exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}

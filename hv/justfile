@@ -473,6 +473,22 @@ asahi-gz6 dir='target/asahi-gz3':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ3_LINUX="$gpu" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 a_gl_clear_on_mesa_asahi
 
+# Run the seam of asahi GZ7c: the build of asahi-gz3 in dir, whose tree has the triangle program gz7-tri; one glDrawArrays of two triangles of one colour, the clockwise one culled, reads back the triangle's colour inside the front one and the clear colour inside the culled one and outside, on a linear and a GPU-tiled buffer, through the draws of the vertex job's stream on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129)
+[group('test')]
+asahi-gz7c dir='target/asahi-gz3':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	scripts/asahi-linux.sh "{{dir}}/linux-gz2" "$src/build/m1n1.macho" gz2 >/dev/null
+	userland=$(scripts/asahi-mesa.sh "{{dir}}/mesa")
+	[ -n "$userland" ] && [ -x "$userland/bin/gz7-tri" ] || exit 1
+	gpu=$(scripts/asahi-linux.sh "{{dir}}/linux-gz2" "$src/build/m1n1.macho" gz3 "$userland")
+	[ -n "$gpu" ] && [ -s "$gpu" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ3_LINUX="$gpu" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 a_gl_triangle_on_mesa_asahi
+
 # Run the proof of asahi Z24: m1n1 v1.9.9 and the Asahi fork of Linux at asahi-7.3.4-2 with the fork's tree that keeps the DCP, built from their pinned sources in dir (P7); m1n1 writes the display memory of the ADT into /reserved-memory and apple,firmware-compat 13.5.0, Linux finds disp0_dart locked, binds apple-dcp and boots its RTKit
 [group('test')]
 asahi-z24 dir='target/asahi-z24':
