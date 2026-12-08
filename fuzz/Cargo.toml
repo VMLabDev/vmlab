@@ -114,6 +114,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "apple_agx_cdm"
+path = "fuzz_targets/apple_agx_cdm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "apple_agx_texture"
 path = "fuzz_targets/apple_agx_texture.rs"
 test = false

@@ -70,8 +70,12 @@
 //! of its pages, which the emulator's watch words log (`PageWatch`, GU2).
 
 pub mod background;
+pub mod cdm;
+#[cfg(test)]
+pub mod cdm_fuzzing;
 pub mod cmdbuf;
 pub mod cmdbuf_table;
+pub mod compute;
 pub mod etc;
 #[cfg(test)]
 pub mod fuzzing;
@@ -655,6 +659,8 @@ impl Firmware {
     }
 }
 
+#[cfg(test)]
+mod cdm_tests;
 #[cfg(test)]
 mod cmdbuf_tests;
 #[cfg(test)]

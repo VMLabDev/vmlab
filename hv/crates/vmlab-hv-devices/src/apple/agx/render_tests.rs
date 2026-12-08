@@ -1255,6 +1255,7 @@ fn the_cache_of_translated_programs_has_a_limit() {
         command: 0,
         vm_slot: fuzzing::VM_SLOT,
         stream: 0,
+        usc_base: 0,
         attachments: Vec::new(),
         fragment: Some(super::queue::Fragment {
             width: WIDTH,
