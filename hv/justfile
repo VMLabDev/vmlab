@@ -536,6 +536,23 @@ asahi-gz22 dir='target/asahi-gz22' cache='../.ci-cache/asahi-gs3':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" VMLAB_HV_TEST_APPLE_GZ22_DEQP="$gs3/deqp/deqp-vk.img" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 a_vulkan_triangle_on_mesa_honeykrisp
 
+# Run the dEQP GLES 3.1 baseline of asahi GZ15b: Mesa for aarch64 with its asahi driver and gz14-cs (scripts/asahi-mesa.sh), deqp-gles31's image with the must-pass list (scripts/asahi-deqp-gles31.sh) and the fork kernel of the stage gz22, built in dir; the guest runs, one case at a time, every case that cases names (names or prefixes ending in '.', else dEQP-GLES31.functional.compute.) on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129) and appends each case that did not pass, vmlab-hv's GPU lines by case and the counts to out (an absolute path)
+[group('test')]
+asahi-gz15b dir='target/asahi-gz15b' cases='' out='':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	userland=$(scripts/asahi-mesa.sh "{{dir}}/mesa")
+	[ -n "$userland" ] && [ -x "$userland/bin/gz14-cs" ] || exit 1
+	deqp=$(scripts/asahi-deqp-gles31.sh "{{dir}}/deqp-gles31")
+	[ -n "$deqp" ] && [ -s "$deqp" ] || exit 1
+	gpu=$(scripts/asahi-linux.sh "{{dir}}/linux-gz22" "$src/build/m1n1.macho" gz22 "$userland")
+	[ -n "$gpu" ] && [ -s "$gpu" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" VMLAB_HV_TEST_APPLE_GZ15B_DEQP="$deqp" VMLAB_HV_TEST_APPLE_GZ15B_CASES={{quote(cases)}} VMLAB_HV_TEST_APPLE_GZ15B_OUT={{quote(out)}} cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 the_deqp_gles31_cases_run_on_mesa_asahi
+
 # Run the seam of asahi GZ9c: the build of asahi-gz3 in dir, whose tree has the program gz9-blend; a depth buffer stored by a job with no draws and loaded by the next, overlapping triangles of smooth colours blended and depth-tested against a reference, flat varyings of the last vertex and a depth bias, on a 32-bit float depth buffer that Mesa may compress, through the draws on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129)
 [group('test')]
 asahi-gz9c dir='target/asahi-gz3':
