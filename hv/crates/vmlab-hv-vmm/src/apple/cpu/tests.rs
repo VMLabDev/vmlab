@@ -439,7 +439,11 @@ mod p2 {
             // The fast IPI requests are write-only.
             let tail = &results[rows.len() * 3..];
             assert_eq!(tail, [UNDEFINED, 0, UNDEFINED, UNDEFINED, 0, UNDEFINED]);
-            assert_eq!(f.rows(id).len(), present);
+            // Beside them, the rows of the trace of macOS (card MC5).
+            assert_eq!(
+                f.rows(id).len(),
+                present + super::super::super::trace_rows::TRACE_ROWS.len()
+            );
             // The two core types differ in their HID and EHID rows (M3).
             let missing = rows.len() - present;
             assert_eq!(missing, if id == 0 { 25 } else { 22 }, "core {id}");
@@ -1190,4 +1194,105 @@ fn the_stop_mode_stops_at_the_first_read_of_a_row_marked_d() {
         seen[0]
     );
     assert!(seen[0].contains("EL1,"), "{}", seen[0]);
+}
+
+/// The rows of the trace of macOS (P2 step 4, mark TR, card MC5): rows of
+/// `apple-m1` on both core types and on no other model, apart from the
+/// page's rows and the core's SPRR and GXF; stored at EL1 and EL2 and
+/// undefined at EL0; and, in the stop mode, a stop at a read that comes
+/// before any write, except for the rows whose first read the trace
+/// showed ([`super::super::trace_rows::READ_FIRST`]).
+#[test]
+fn the_rows_of_the_trace_are_stored_and_stop_at_a_read_before_a_write() {
+    use super::super::trace_rows::{READ_FIRST, TRACE_ROWS};
+    let m1_cores = || {
+        Cores::with_model(
+            Model::AppleM1,
+            (0..MAX_CPUS)
+                .map(|_| Arc::new(CoreFiq::new(Arc::new(Line::default()))))
+                .collect(),
+            Arc::new(|| 0),
+        )
+    };
+    let el2 = State::reset_at_el2(0x8_0000_4000, model(0));
+    let mut el1 = el2.clone();
+    el1.context.el = 1;
+    let mut el0 = el2.clone();
+    el0.context.el = 0;
+    let bringup = cores(1);
+    for &encoding in READ_FIRST {
+        assert!(
+            TRACE_ROWS.iter().any(|row| row.encoding == encoding),
+            "{} is a row of the trace",
+            encoding_name(encoding)
+        );
+    }
+    for row in TRACE_ROWS {
+        assert!(vendor(row.encoding), "{} is a vendor encoding", row.name);
+        assert!(
+            !vmlab_hv_tcg_aarch64::gxf::owns(row.encoding),
+            "{}",
+            row.name
+        );
+        assert!(
+            super::super::rows::M1_ROWS
+                .iter()
+                .all(|page| page.encoding != row.encoding),
+            "{} is not a row of the page",
+            row.name
+        );
+        assert_eq!(
+            TRACE_ROWS
+                .iter()
+                .filter(|other| other.encoding == row.encoding)
+                .count(),
+            1,
+            "{} once",
+            row.name
+        );
+        // Not a row of the CPU of the bring-up.
+        assert_eq!(bringup.mrs(0, row.encoding), None, "{}", row.name);
+
+        // Stored on both core types, at EL1 and EL2; undefined at EL0.
+        let m1 = m1_cores();
+        for (id, state, value) in [(0, &el2, 0x11), (4, &el2, 0x44), (0, &el1, 0x22)] {
+            assert_eq!(
+                m1.register(id, state, row.encoding, Some(value)),
+                Some(value)
+            );
+            assert_eq!(
+                m1.register(id, state, row.encoding, None),
+                Some(value),
+                "{}",
+                row.name
+            );
+        }
+        assert_eq!(m1.register(4, &el1, row.encoding, None), Some(0x44));
+        assert_eq!(m1.register(0, &el0, row.encoding, None), None);
+
+        // The stop mode at a read before any write.
+        let m1 = m1_cores();
+        let (lines, stop) = recorder();
+        m1.set_stop(stop);
+        assert_eq!(m1.register(0, &el2, row.encoding, None), Some(0));
+        let seen = lines.lock().clone();
+        if READ_FIRST.contains(&row.encoding) {
+            assert!(seen.is_empty(), "{}: {seen:?}", row.name);
+        } else {
+            assert_eq!(seen.len(), 1, "{}: {seen:?}", row.name);
+            assert!(
+                seen[0].contains(&format!("reads {}", row.name)),
+                "{}",
+                seen[0]
+            );
+            assert!(seen[0].contains("marked D"), "{}", seen[0]);
+        }
+        // After a write a read is no stop.
+        let m1 = m1_cores();
+        let (lines, stop) = recorder();
+        m1.set_stop(stop);
+        m1.register(0, &el2, row.encoding, Some(5));
+        assert_eq!(m1.register(0, &el2, row.encoding, None), Some(5));
+        assert!(lines.lock().is_empty(), "{}", row.name);
+    }
 }
