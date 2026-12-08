@@ -791,6 +791,8 @@ struct Parsed<'w> {
     offsets: HashMap<(u32, u32), u32>,
     body: Vec<Ins<'w>>,
     subpass_types: Vec<u32>,
+    /// The place in the body of each label.
+    labels: HashMap<u32, usize>,
 }
 
 /// What an invocation stopped at a barrier holds (GZ15): its values, its
@@ -940,6 +942,12 @@ fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
             _ => {}
         }
     }
+    let labels = body
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.opcode == op::LABEL)
+        .map(|(n, i)| (i.w[0], n))
+        .collect();
     Ok(Parsed {
         types,
         values,
@@ -948,6 +956,7 @@ fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
         offsets,
         body,
         subpass_types,
+        labels,
     })
 }
 
@@ -966,8 +975,15 @@ fn run_parsed(
     let decorations = &parsed.decorations;
     let offsets = &parsed.offsets;
     let subpass_types = &parsed.subpass_types;
-    let body: Vec<&Ins> = parsed.body.iter().collect();
-    let mut values = parsed.values.clone();
+    let body = &parsed.body;
+    // GZ17: a resumed invocation takes its values and variables from where
+    // it stopped, so they are not made again.
+    let resuming = resume.is_some();
+    let mut values = if resuming {
+        HashMap::new()
+    } else {
+        parsed.values.clone()
+    };
 
     let decoration = |id: u32, d: u32| -> Option<u32> {
         decorations
@@ -1150,6 +1166,7 @@ fn run_parsed(
                     .or_insert_with(|| zero(types, pointee));
                 continue;
             }
+            _ if resuming => continue,
             _ => zero(types, pointee),
         };
         memory.insert(id, v);
@@ -1175,12 +1192,7 @@ fn run_parsed(
         }
     };
 
-    let labels: HashMap<u32, usize> = body
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| i.opcode == op::LABEL)
-        .map(|(n, i)| (i.w[0], n))
-        .collect();
+    let labels = &parsed.labels;
     let target = |id: u32| -> Result<usize, ExecError> {
         labels
             .get(&id)
@@ -1451,17 +1463,27 @@ fn run_parsed(
                         types.get(&pointee)
                     )));
                 }
-                let mut v = if shared(var) {
+                // The element is found by reference and only it is copied:
+                // a register file or a hidden array of GD13 is large.
+                fn element(root: Option<&Val>, path: &[usize]) -> Result<Val, ExecError> {
+                    let mut v = match root {
+                        Some(v) => v,
+                        None => return Ok(Val::Undef),
+                    };
+                    for p in path {
+                        v = match v.parts()?.get(*p) {
+                            Some(v) => v,
+                            None => return Ok(Val::Undef),
+                        };
+                    }
+                    Ok(v.clone())
+                }
+                if shared(var) {
                     let c = compute.ok_or_else(|| ExecError("work group memory".into()))?;
-                    c.shared.borrow().get(&var).cloned()
+                    element(c.shared.borrow().get(&var), &path)?
                 } else {
-                    memory.get(&var).cloned()
+                    element(memory.get(&var), &path)?
                 }
-                .unwrap_or(Val::Undef);
-                for p in path {
-                    v = v.parts()?.get(p).cloned().unwrap_or(Val::Undef);
-                }
-                v
             }
             op::STORE if matches!(get(&values, w[0])?, Val::Device(_)) => {
                 let Val::Device(address) = get(&values, w[0])? else {

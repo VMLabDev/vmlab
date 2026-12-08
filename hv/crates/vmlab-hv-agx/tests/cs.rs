@@ -305,6 +305,7 @@ fn check_corpus(what: &str, corpus: &[Value]) -> (usize, BTreeMap<String, usize>
             ));
             continue;
         }
+        let begun = std::time::Instant::now();
         let program = program_of(p);
         if let Some(pre) = &program.preamble {
             check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), name);
@@ -387,7 +388,8 @@ fn check_corpus(what: &str, corpus: &[Value]) -> (usize, BTreeMap<String, usize>
             );
         }
         table.push(format!(
-            "{name}: local {local:?}, global {global:?}, {ran} of {all} invocations inside, {written} words"
+            "{name}: local {local:?}, global {global:?}, {ran} of {all} invocations inside, {written} words, {:.1} s",
+            begun.elapsed().as_secs_f64()
         ));
     }
     println!("{}", table.join("\n"));

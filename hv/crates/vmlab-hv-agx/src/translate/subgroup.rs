@@ -421,17 +421,26 @@ impl Tx<'_> {
         let result = match ins.op {
             Op::Shuffle => self.shuffle_result(ins, base, lane, threads, quad)?,
             _ => {
-                // The lanes of the window, read in order.
+                // The lanes of the window, read in order. Where the group
+                // is a whole number of windows every lane exists.
+                let whole = threads.is_multiple_of(width);
                 let mut lanes = Vec::new();
                 for k in 0..width {
                     let kk = self.m.constant_u32(k);
                     let t = self.m.emit(op::I_ADD, &u, &[base, kk]);
-                    let (exists, a, act) = self.lane_slot(t, threads);
-                    let on = self.m.emit(op::I_NOT_EQUAL, &b, &[act, zero]);
-                    let on = self.m.emit(op::LOGICAL_AND, &b, &[on, exists]);
-                    let below = self.m.emit(op::U_LESS_THAN, &b, &[kk, lane]);
-                    lanes.push((k, a, on, below));
+                    let (a, on) = if whole {
+                        let a = self.slot_word(t, 0);
+                        let act = self.slot_word(t, 2);
+                        (a, self.m.emit(op::I_NOT_EQUAL, &b, &[act, zero]))
+                    } else {
+                        let (exists, a, act) = self.lane_slot(t, threads);
+                        let on = self.m.emit(op::I_NOT_EQUAL, &b, &[act, zero]);
+                        (a, self.m.emit(op::LOGICAL_AND, &b, &[on, exists]))
+                    };
+                    lanes.push((k, a, on, kk));
                 }
+                // Whether a lane is below the thread's, where it is asked.
+                let below = |t: &mut Self, kk: Id| t.m.emit(op::U_LESS_THAN, &b, &[kk, lane]);
                 match ins.op {
                     Op::Ballot | Op::IcmpBallot | Op::FcmpBallot => {
                         let mut acc = zero;
@@ -447,11 +456,12 @@ impl Tx<'_> {
                     Op::Mfsr => {
                         let count = matches!(ins.modifier("sr"), Some(57 | 59));
                         let mut acc = zero;
-                        for (_, _, on, below) in &lanes {
+                        for (_, _, on, kk) in &lanes {
                             let take = if count {
                                 *on
                             } else {
-                                self.m.emit(op::LOGICAL_AND, &b, &[*on, *below])
+                                let below = below(self, *kk);
+                                self.m.emit(op::LOGICAL_AND, &b, &[*on, below])
                             };
                             let add = self.m.emit(op::SELECT, &u, &[take, one, zero]);
                             acc = self.m.emit(op::I_ADD, &u, &[acc, add]);
@@ -463,9 +473,10 @@ impl Tx<'_> {
                         let size = ins.srcs[0].size.min(32);
                         let prefix = ins.modifier("prefix").unwrap_or(0) != 0;
                         let mut acc = self.m.constant_u32(fold.identity(size));
-                        for (_, a, on, below) in &lanes {
+                        for (_, a, on, kk) in &lanes {
                             let take = if prefix {
-                                self.m.emit(op::LOGICAL_AND, &b, &[*on, *below])
+                                let below = below(self, *kk);
+                                self.m.emit(op::LOGICAL_AND, &b, &[*on, below])
                             } else {
                                 *on
                             };

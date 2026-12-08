@@ -1,6 +1,6 @@
 #version 450
 // a prefix sum over a group of 1,024 threads: a scan of each subgroup, the totals of the subgroups through local memory and barriers, scanned again.
-// global: 2048 1 1
+// global: 1024 1 1
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_KHR_shader_subgroup_basic : require
@@ -10,7 +10,7 @@ layout(local_size_x = 1024, local_size_y = 1, local_size_z = 1) in;
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
 const uint64_t OUT = 0x1000000000ul;
 const uint64_t IN = 0x2000000000ul;
-const uvec3 GLOBAL = uvec3(2048u, 1u, 1u);
+const uvec3 GLOBAL = uvec3(1024u, 1u, 1u);
 void put(uint i, uint v) {
     Words o = Words(OUT);
     o.w[i] = v;
