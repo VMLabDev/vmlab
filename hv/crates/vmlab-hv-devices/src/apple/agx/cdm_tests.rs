@@ -543,12 +543,55 @@ fn the_cdm_walk_takes_mutated_streams_without_a_panic() {
     assert!(accepted > 0);
 }
 
-/// A compute job at the renderer (GF31, GD8): the stream walked through
-/// the job's context, each launch's grid and kernel read, and a launch
-/// that runs threads refused by name, where before GZ14 the job completed
-/// with nothing done. A stream with no thread to run completes.
+/// The dispatcher of the tests: each dispatch and wait as a line, and at
+/// the first wait three words written to guest memory, as a dispatch before
+/// an indirect launch writes its group counts.
+#[derive(Default)]
+struct Recorder {
+    events: Vec<String>,
+    dispatches: Vec<super::compute::Dispatch>,
+    at_wait: Option<(u64, [u32; 3])>,
+}
+
+impl super::compute::Dispatcher for Recorder {
+    fn dispatch(
+        &mut self,
+        _: &mut super::uat::UserVm,
+        d: super::compute::Dispatch,
+    ) -> Result<(), String> {
+        self.events.push(format!(
+            "dispatch {:#x} {:?} of {:?}",
+            d.at,
+            d.grid.groups(),
+            d.grid.local
+        ));
+        self.dispatches.push(d);
+        Ok(())
+    }
+
+    fn wait(&mut self, users: &mut super::uat::UserVm) -> Result<(), String> {
+        use vm_memory::{Bytes, GuestAddress};
+        self.events.push("wait".into());
+        if let Some((pa, words)) = self.at_wait.take() {
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            users
+                .memory()
+                .write_slice(&bytes, GuestAddress(pa))
+                .unwrap();
+        }
+        Ok(())
+    }
+}
+
+/// A compute job at the renderer (GF31, GD8, GD9, GD10): the stream walked
+/// through the job's context, each launch's grid and kernel read, the
+/// kernel translated for its local size, and one dispatch per launch that
+/// runs threads, in the order of the stream. An indirect launch's words are
+/// read after a wait for the dispatches before it, and the job ends with a
+/// wait. A stream with no thread to run dispatches nothing and waits for
+/// nothing. A kernel or a stream that is refused fails by name.
 #[test]
-fn a_compute_job_refuses_a_launch_by_name_and_completes_with_nothing_to_run() {
+fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_one() {
     use super::compute;
     use super::fuzzing::{self, Scene};
     use super::queue::{Job, pipe};
@@ -566,6 +609,7 @@ fn a_compute_job_refuses_a_launch_by_name_and_completes_with_nothing_to_run() {
     let stream = fuzzing::UVA + 2 * PAGE;
     let words = fuzzing::UVA + 3 * PAGE;
     let code = words + 0x100;
+    let indirect = fuzzing::UVA + 4 * PAGE;
     // The kernel's word list (relative to the USC base, the context's
     // first page) and its code: a `stop`.
     let mut list = vec![usc::SHADER, 0];
@@ -584,50 +628,96 @@ fn a_compute_job_refuses_a_launch_by_name_and_completes_with_nothing_to_run() {
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();
+    let pipeline = pack(
+        "CDM Launch Word 1",
+        &[("Pipeline", words - fuzzing::UVA)],
+    );
 
     // Nothing but the batch's barrier: nothing to run.
     let mut s = Stream::new();
     s.first_barrier().terminate();
     write(stream, &s.words);
-    compute::run(&job, &mut users).unwrap();
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
 
-    // A launch of no threads, then one that runs: the second is refused,
-    // with its place and its grid.
+    // A launch of no threads, two direct launches, and an indirect one
+    // whose words the first wait writes: before it they are zero, which is
+    // no dispatch at all.
     let mut s = Stream::new();
     s.first_barrier().direct([0, 1, 1], [8, 1, 1]).barrier();
-    let at = s.words.len();
-    s.direct([24, 8, 1], [8, 4, 1]).barrier().terminate();
-    // Point the second launch at the kernel's word list.
-    s.words[at + 4..at + 8].copy_from_slice(&pack(
-        "CDM Launch Word 1",
-        &[("Pipeline", words - fuzzing::UVA)],
-    ));
+    let a = s.words.len();
+    s.direct([24, 8, 1], [8, 4, 1]).barrier();
+    let b = s.words.len();
+    s.direct([20, 1, 1], [8, 1, 1]).barrier();
+    let c = s.words.len();
+    s.indirect_global(indirect, [4, 2, 1]).barrier().terminate();
+    for at in [a, b, c] {
+        s.words[at + 4..at + 8].copy_from_slice(&pipeline);
+    }
     write(stream, &s.words);
+    write(indirect, &[0u8; 12]);
     let launches = compute::launches(&job, &mut users).unwrap();
-    assert_eq!(launches.len(), 2);
+    assert_eq!(launches.len(), 4);
     let grid = compute::grid(&job, &mut users, &launches[1]).unwrap();
     let kernel = compute::kernel(&job, &mut users, &launches[1], grid).unwrap();
     assert_eq!(kernel.list.shader, Some((code - fuzzing::UVA) as u32));
     assert!(kernel.program.preamble.is_none());
-    let err = compute::run(&job, &mut users).unwrap_err();
-    let want = format!(
-        "the compute launch at {:#x} of [3, 2, 1] groups of [8, 4, 1] threads",
-        stream + at as u64
+    let mut r = Recorder {
+        at_wait: Some((fuzzing::user_phys(indirect), [3, 5, 1])),
+        ..Recorder::default()
+    };
+    compute::run(&job, &mut users, &mut r).unwrap();
+    let at = |n: usize| stream + n as u64;
+    assert_eq!(
+        r.events,
+        [
+            format!("dispatch {:#x} [3, 2, 1] of [8, 4, 1]", at(a)),
+            format!("dispatch {:#x} [3, 1, 1] of [8, 1, 1]", at(b)),
+            "wait".to_string(),
+            format!("dispatch {:#x} [3, 5, 1] of [4, 2, 1]", at(c)),
+            "wait".to_string(),
+        ]
     );
-    assert!(err.contains(&want), "{err}");
-    assert!(err.contains("kernels are not run yet"), "{err}");
+    // Each dispatch carries its kernel for its local size, the uniforms and
+    // the global size in threads; a ragged one keeps its global size, which
+    // the kernel's guard holds (GD10).
+    let d = &r.dispatches[1];
+    assert_eq!(d.grid.global, [20, 1, 1]);
+    assert_eq!(&d.global_words()[..8], &20u64.to_le_bytes());
+    assert!(d.uniforms.len() >= 16);
+    assert_eq!(r.dispatches[2].grid.global, [12, 10, 1]);
+    assert_ne!(r.dispatches[0].spirv, r.dispatches[1].spirv);
+    assert_ne!(r.dispatches[1].spirv, r.dispatches[2].spirv);
+
+    // Without a wait the indirect launch reads zero groups and dispatches
+    // nothing: the words are read when the launch runs, not at the walk.
+    write(indirect, &[0u8; 12]);
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r).unwrap();
+    assert_eq!(r.events.len(), 3, "{:?}", r.events);
+    assert_eq!(r.events[2], "wait");
 
     // A kernel whose word list maps nothing is refused by name.
     let far = Job {
         usc_base: fuzzing::UVA + 0x100_0000,
         ..job.clone()
     };
-    let err = compute::run(&far, &mut users).unwrap_err();
+    let err = compute::run(&far, &mut users, &mut Recorder::default()).unwrap_err();
     assert!(err.contains("the kernel of the launch at"), "{err}");
+
+    // A kernel that names textures is refused by name (GZ16).
+    let mut textured = vec![usc::TEXTURE];
+    textured.extend_from_slice(&[0u8; 7]);
+    textured.extend_from_slice(&list);
+    write(words, &textured);
+    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    assert!(err.contains("names textures"), "{err}");
+    write(words, &list);
 
     // A stream the walk refuses names the stream.
     write(stream, &pack("CDM Stream Return", &[]));
-    let err = compute::run(&job, &mut users).unwrap_err();
+    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
     assert!(
         err.contains(&format!("the CDM stream at {stream:#x}")),
         "{err}"
