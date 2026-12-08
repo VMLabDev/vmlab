@@ -35,8 +35,8 @@ use vmlab_hv_agx::exec::{self, Env, Sample, SampleKind};
 use vmlab_hv_agx::program::{Program, from_parts};
 use vmlab_hv_agx::spirv::num;
 use vmlab_hv_agx::translate::{
-    Bindings, Class, DescriptorKind, HEAP_BINDING, SAMPLER_BINDING, Stage, TEXTURE_BINDING,
-    descriptors, translate,
+    Bindings, Class, DescriptorKind, HEAP_BINDING, SAMPLER_BINDING, Stage, TABLE_SECOND,
+    TABLE_TOP, TEXTURE_BINDING, descriptors, translate,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
@@ -204,9 +204,46 @@ const EPILOG: [u8; 14] = [
 /// The pixels each program runs at in E.
 const PIXELS: [(u32, u32); 4] = [(0, 0), (5, 3), (31, 17), (40, 63)];
 
-/// The device address of the descriptor set: high bits set, so a base
-/// read as 32 bits misses.
+/// The GPU address of the descriptor set, on a page of its own: high bits
+/// set, so a base read as 32 bits misses.
 const SET: u64 = 0x0000_0012_3456_0000;
+/// The device addresses of the address table of GD4, of its eight zero
+/// bytes and of the page of the set (`translate::vertex`).
+const TABLE: u64 = 0x1000_0000;
+const ZERO: u64 = 0x2000_0000;
+const DEVICE_PAGE: u64 = 0x5000_0000;
+
+/// The word at device address `a`: the address table that maps the page
+/// of [`SET`], its zero bytes, and the set's bytes.
+fn device_word(bytes: &[u8], a: u64) -> Option<u32> {
+    let second = TABLE + 8 * TABLE_TOP;
+    let entry = if (TABLE..TABLE + 8 * (TABLE_TOP + TABLE_SECOND)).contains(&a) {
+        let i = (a - TABLE) / 8;
+        let e = if i == SET >> 25 {
+            second
+        } else if i == TABLE_TOP + ((SET >> 14) & (TABLE_SECOND - 1)) {
+            DEVICE_PAGE
+        } else {
+            0
+        };
+        Some(e)
+    } else {
+        None
+    };
+    if let Some(e) = entry {
+        return Some(if a.is_multiple_of(8) {
+            e as u32
+        } else {
+            (e >> 32) as u32
+        });
+    }
+    if (ZERO..ZERO + 8).contains(&a) {
+        return Some(0);
+    }
+    let i = usize::try_from(a.checked_sub(DEVICE_PAGE)?).ok()?;
+    let w = bytes.get(i..i + 4)?;
+    Some(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+}
 
 /// The sampled image descriptor of the Vulkan driver, 64 bytes for each
 /// binding (`hk_descriptor_set.h`): the texture at 0, the sampler at 24,
@@ -459,11 +496,7 @@ fn the_vulkan_drivers_sampling_programs_ask_for_what_their_glsl_means() {
         let words = uniforms(name);
         for set in SETS {
             let bytes = set_bytes(set);
-            let memory = |a: u64| {
-                let i = usize::try_from(a.checked_sub(SET)?).ok()?;
-                let w = bytes.get(i..i + 4)?;
-                Some(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
-            };
+            let memory = |a: u64| device_word(&bytes, a);
             for &(x, y) in &PIXELS {
                 let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
                 let sample = |q: &Sample| {
@@ -489,7 +522,7 @@ fn the_vulkan_drivers_sampling_programs_ask_for_what_their_glsl_means() {
                     inputs: &exec::no_inputs,
                     sample: &sample,
                     vertex: [0; 2],
-                    push: &[],
+                    push: &[TABLE as u32, 0, ZERO as u32, 0],
                     memory: &memory,
                 };
                 let want = reference(name, x, y, set);
