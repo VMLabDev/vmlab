@@ -16,7 +16,7 @@ git log --oneline -1
 export CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8
 cargo build -q --release -p vmlab-hv
 cargo test -q --release -p vmlab-hv-tests --test s1_apple_acceptance --no-run 2>&1 | tail -3
-mkdir -p "$b/cmd"
+rm -rf "$b/cmd" && mkdir -p "$b/cmd"
 systemd-run --user -q --collect --unit gz11c-1822 -p MemoryMax=24G \
 	-E PATH="$PATH" -E CARGO_TARGET_DIR -E CARGO_BUILD_JOBS \
 	-E VMLAB_HV_BIN="$b/target/release/vmlab-hv" \
