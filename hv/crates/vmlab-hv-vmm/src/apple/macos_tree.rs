@@ -18,7 +18,8 @@
 //! property with the template flag (M9) that no row names is set to zeros
 //! of its size (V3h, V3k, V3m): what a loader that fills nothing of it
 //! leaves. The memory map of V3a is the layout's, and
-//! `kernel_collection::stage` writes it.
+//! `kernel_collection::stage` writes it. The panic region of V3o is the
+//! layout's too, right below the framebuffer and outside `mem_size`.
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
@@ -42,7 +43,9 @@
 //! memory map entries and `/defaults` `serial-device`, the `AAPL,phandle`
 //! of `/arm-io/uart0`), `src/kboot.c` (`random-seed`, `dram-base`,
 //! `dram-size`, the `mac-address-*` names, `serial-number`), `src/adt.c`
-//! (the cells and `ranges` of a `reg`); T1, the Asahi page "ADT". Read for
+//! (the cells and `ranges` of a `reg`); T1, the Asahi page "ADT"; T3, XNU
+//! `xnu-8796.141.3`, `pexpert/arm/pe_init.c` (the panic region: `/pram`
+//! `reg` and `/chosen` `embedded-panic-log-size`, a 32-bit size). Read for
 //! facts, nothing copied. No Apple file and no user's tree was read: the
 //! tests use made-up trees only (F1).
 
@@ -97,6 +100,12 @@ pub enum Source {
     Framebuffer,
     /// The `AAPL,phandle` of `/arm-io/uart0`, the kernel's console (H1).
     ConsolePhandle,
+    /// The panic region in the cells of the root: its base, and its size
+    /// as iBoot's own region's (V3o).
+    PanicRegion,
+    /// The most the kernel writes into the panic region: a 32-bit integer,
+    /// the region's size in bytes (V3o).
+    PanicLogSize,
 }
 
 /// One row of the fills.
@@ -318,6 +327,19 @@ pub const FILLS: &[Fill] = &[
         Always,
         Source::ConsolePhandle,
     ),
+    // V3o: the panic region (T3, `pexpert/arm/pe_init.c`): `/pram` `reg`
+    // is its base and the size of iBoot's region, which the file of a
+    // restore image holds as zeros, and `/chosen`
+    // `embedded-panic-log-size` the most the kernel writes there, which
+    // the file lacks. Without both a panic leaves no text in memory.
+    row("V3o", "/pram", "reg", Always, Source::PanicRegion),
+    row(
+        "V3o",
+        "/chosen",
+        "embedded-panic-log-size",
+        Always,
+        Source::PanicLogSize,
+    ),
 ];
 
 /// What the fills read of the machine.
@@ -332,6 +354,8 @@ pub struct Inputs {
     pub ethernet0: Option<[u8; 6]>,
     /// The framebuffer's base and size.
     pub framebuffer: (u64, u64),
+    /// The panic region's base and size (V3o).
+    pub panic_region: (u64, u64),
     /// Fills a buffer from the random source: the host's at a boot, a fixed
     /// pattern under test.
     pub seed: fn(&mut [u8]),
@@ -421,6 +445,15 @@ fn boot_cpu(root: &Node) -> Option<String> {
     Some(join("/cpus", boot.name()?))
 }
 
+/// A `reg` of one entry, `base` and `size`, in two cells each: the cells
+/// of the root.
+fn one_reg((base, size): (u64, u64)) -> Vec<u8> {
+    let mut cells = Vec::new();
+    cells.extend(cells64(base));
+    cells.extend(cells64(size));
+    cells.iter().flat_map(|cell| cell.to_le_bytes()).collect()
+}
+
 /// The value of a row for the property `property` of the node `path`, which
 /// has `existing` there now. `None`: the row writes nothing.
 fn value(
@@ -470,14 +503,13 @@ fn value(
             bytes.resize(existing.map_or(6, <[u8]>::len).max(6), 0);
             bytes
         }
-        Source::Framebuffer => {
-            let (base, size) = inputs.framebuffer;
-            let mut cells = Vec::new();
-            cells.extend(cells64(base));
-            cells.extend(cells64(size));
-            cells.iter().flat_map(|cell| cell.to_le_bytes()).collect()
-        }
+        Source::Framebuffer => one_reg(inputs.framebuffer),
         Source::ConsolePhandle => root.at("/arm-io/uart0")?.property("AAPL,phandle")?.to_vec(),
+        Source::PanicRegion => one_reg(inputs.panic_region),
+        Source::PanicLogSize => u32::try_from(inputs.panic_region.1)
+            .ok()?
+            .to_le_bytes()
+            .to_vec(),
     })
 }
 

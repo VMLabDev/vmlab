@@ -130,6 +130,7 @@ fn bindings(p: &Value) -> Bindings {
         tile: vec![(num(p, "tib_offset") as u32, 0)],
         samples: num(p, "samples") as u32,
         varyings,
+        uvs_point_size: None,
     }
 }
 
@@ -557,6 +558,9 @@ fn the_slice_4_programs_decode_translate_and_compute_what_they_mean() {
                         fetch: &none,
                         read: &read,
                         inputs: &input,
+                        vertex: [0; 2],
+                        push: &[],
+                        memory: &exec::no_memory,
                     };
                     match exec::run(&t.spirv, &env) {
                         Ok(e) => match check(name, &point, &e) {
