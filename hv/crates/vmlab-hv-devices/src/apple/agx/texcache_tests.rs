@@ -1,0 +1,226 @@
+//! The texture cache of card GZ10b against a page watch that logs as the
+//! emulator's does: the first write into an armed page, once.
+
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+use super::texcache::{Counts, Key, TextureCache};
+use crate::{PageWatch, WATCH_PAGE};
+
+/// A page watch: the armed pages, the log, and the arms that it refuses
+/// (any page at or past `refuse_from`).
+#[derive(Default)]
+struct FakeWatch {
+    armed: Mutex<BTreeSet<u64>>,
+    log: Mutex<Vec<u64>>,
+    arms: Mutex<Vec<(u64, u64)>>,
+    refuse_from: Option<u64>,
+}
+
+impl FakeWatch {
+    /// A write of the guest: logs each armed page that it touches.
+    fn write(&self, at: u64, len: u64) {
+        let mut armed = self.armed.lock().unwrap();
+        for page in at / WATCH_PAGE..=(at + len - 1) / WATCH_PAGE {
+            if armed.remove(&(page * WATCH_PAGE)) {
+                self.log.lock().unwrap().push(page * WATCH_PAGE);
+            }
+        }
+    }
+}
+
+impl PageWatch for FakeWatch {
+    fn arm(&self, address: u64, len: u64) -> bool {
+        self.arms.lock().unwrap().push((address, len));
+        if self.refuse_from.is_some_and(|from| address + len > from) {
+            return false;
+        }
+        let mut armed = self.armed.lock().unwrap();
+        for page in address / WATCH_PAGE..=(address + len - 1) / WATCH_PAGE {
+            armed.insert(page * WATCH_PAGE);
+        }
+        true
+    }
+
+    fn take(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.log.lock().unwrap())
+    }
+}
+
+fn key(n: u8) -> Key {
+    Key {
+        context: 7,
+        descriptor: [n; 24],
+    }
+}
+
+/// A conversion that counts its runs and gives `bytes` bytes of `fill`.
+fn converted(runs: &mut u32, fill: u8, bytes: usize) -> impl FnOnce() -> Result<Vec<u8>, String> {
+    *runs += 1;
+    move || Ok(vec![fill; bytes])
+}
+
+#[test]
+fn a_store_into_a_watched_page_drops_the_cached_image() {
+    let watch = FakeWatch::default();
+    let mut cache = TextureCache::new(1 << 20);
+    let ranges = [(0x10_0800, 0x2000), (0x20_0000, 0x1000)];
+    let mut runs = 0;
+    let image = cache
+        .get_or_convert(&watch, key(1), &ranges, converted(&mut runs, 1, 64))
+        .unwrap();
+    assert_eq!(&image[..], &[1; 64]);
+    // Arm before read: the ranges were armed, every page of them.
+    assert_eq!(*watch.arms.lock().unwrap(), ranges.to_vec());
+    assert_eq!(
+        *watch.armed.lock().unwrap(),
+        BTreeSet::from([0x10_0000, 0x10_1000, 0x10_2000, 0x20_0000])
+    );
+
+    // Kept: the second lookup converts nothing.
+    let again = cache
+        .get_or_convert(&watch, key(1), &ranges, || panic!("converted again"))
+        .unwrap();
+    assert_eq!(&again[..], &[1; 64]);
+
+    // A write outside the texture's pages keeps it.
+    watch.write(0x10_3000, 8);
+    watch.write(0x30_0000, 8);
+    cache
+        .get_or_convert(&watch, key(1), &ranges, || panic!("converted again"))
+        .unwrap();
+
+    // A store into the last page of the first range drops it, and the
+    // next lookup converts again and arms again.
+    watch.write(0x10_2ff8, 8);
+    let image = cache
+        .get_or_convert(&watch, key(1), &ranges, converted(&mut runs, 2, 64))
+        .unwrap();
+    assert_eq!(&image[..], &[2; 64]);
+    assert_eq!(watch.arms.lock().unwrap().len(), 4);
+    // A store into the second range, seen by `sync` alone.
+    watch.write(0x20_0010, 1);
+    assert_eq!(cache.sync(&watch), 1);
+    assert!(cache.is_empty());
+    assert_eq!(cache.bytes(), 0);
+    assert_eq!(
+        cache.counts(),
+        Counts {
+            hits: 2,
+            conversions: 2,
+            written: 2,
+            ..Counts::default()
+        }
+    );
+}
+
+/// Two images on one page (two views of a texture) both go at a write
+/// into it, and an image on other pages stays.
+#[test]
+fn a_write_drops_every_image_on_its_page_and_no_other() {
+    let watch = FakeWatch::default();
+    let mut cache = TextureCache::new(1 << 20);
+    let mut runs = 0;
+    for (n, ranges) in [
+        (1, vec![(0x4000, 0x2000)]),
+        (2, vec![(0x5000, 0x100)]),
+        (3, vec![(0x9000, 0x1000)]),
+    ] {
+        cache
+            .get_or_convert(&watch, key(n), &ranges, converted(&mut runs, n, 16))
+            .unwrap();
+    }
+    assert_eq!(cache.len(), 3);
+    watch.write(0x5080, 4);
+    assert_eq!(cache.sync(&watch), 2);
+    assert_eq!(cache.len(), 1);
+    cache
+        .get_or_convert(&watch, key(3), &[(0x9000, 0x1000)], || panic!("dropped"))
+        .unwrap();
+    // A write into a page of a dropped image, still armed: logged, and
+    // nothing is left to drop.
+    watch.write(0x4000, 4);
+    assert_eq!(cache.sync(&watch), 0);
+}
+
+/// The same descriptor at other pages (the guest moved the texture in the
+/// GPU's page tables): converted again. Another context is another image.
+#[test]
+fn a_texture_at_other_pages_or_in_another_context_is_converted_again() {
+    let watch = FakeWatch::default();
+    let mut cache = TextureCache::new(1 << 20);
+    let mut runs = 0;
+    cache
+        .get_or_convert(&watch, key(1), &[(0x4000, 0x1000)], converted(&mut runs, 1, 8))
+        .unwrap();
+    let moved = cache
+        .get_or_convert(&watch, key(1), &[(0x8000, 0x1000)], converted(&mut runs, 2, 8))
+        .unwrap();
+    assert_eq!(&moved[..], &[2; 8]);
+    let other = Key {
+        context: 8,
+        ..key(1)
+    };
+    cache
+        .get_or_convert(&watch, other, &[(0x8000, 0x1000)], converted(&mut runs, 3, 8))
+        .unwrap();
+    assert_eq!(runs, 3);
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.counts().moved, 1);
+    // The old pages left the index: a write there drops nothing.
+    watch.write(0x4000, 4);
+    assert_eq!(cache.sync(&watch), 0);
+}
+
+/// Room: the image used longest ago goes first; an image larger than the
+/// cache, or one whose pages cannot be armed, is given and not kept; a
+/// failed conversion keeps nothing.
+#[test]
+fn the_cache_keeps_its_bytes_and_only_what_it_could_arm() {
+    let watch = FakeWatch {
+        refuse_from: Some(0x100_0000),
+        ..FakeWatch::default()
+    };
+    let mut cache = TextureCache::new(100);
+    let mut runs = 0;
+    for n in 1..=3 {
+        let at = u64::from(n) * 0x1000;
+        cache
+            .get_or_convert(&watch, key(n), &[(at, 0x1000)], converted(&mut runs, n, 40))
+            .unwrap();
+    }
+    // 120 bytes do not fit 100: the first went.
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.bytes(), 80);
+    assert_eq!(cache.counts().evicted, 1);
+    // The second used now, so the third goes for the next.
+    cache
+        .get_or_convert(&watch, key(2), &[(0x2000, 0x1000)], || panic!("evicted"))
+        .unwrap();
+    cache
+        .get_or_convert(&watch, key(4), &[(0x4000, 0x1000)], converted(&mut runs, 4, 40))
+        .unwrap();
+    cache
+        .get_or_convert(&watch, key(2), &[(0x2000, 0x1000)], || panic!("evicted"))
+        .unwrap();
+    assert_eq!(cache.counts().evicted, 2);
+
+    let large = cache
+        .get_or_convert(&watch, key(5), &[(0x5000, 0x1000)], converted(&mut runs, 5, 101))
+        .unwrap();
+    assert_eq!(large.len(), 101);
+    let unarmed = cache
+        .get_or_convert(&watch, key(6), &[(0x100_0000, 0x1000)], converted(&mut runs, 6, 8))
+        .unwrap();
+    assert_eq!(&unarmed[..], &[6; 8]);
+    assert_eq!(cache.counts().unkept, 2);
+    assert!(
+        cache
+            .get_or_convert(&watch, key(7), &[(0x7000, 0x10)], || Err("bad".into()))
+            .is_err()
+    );
+    assert_eq!(cache.len(), 2);
+    cache.clear();
+    assert!(cache.is_empty());
+    assert_eq!(cache.bytes(), 0);
+}

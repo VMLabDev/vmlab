@@ -630,6 +630,55 @@ fn a_compiled_store_into_an_armed_page_is_logged() {
     assert_eq!(cpu.memory.code_ends(), Some(0));
 }
 
+/// Phase asahi GZ10b, the proof of S2: the GPU model's texture cache on the
+/// watch of an emulated CPU's memory. A CPU store into a page of a cached
+/// texture drops its image, and the next lookup converts the new bytes; a
+/// store elsewhere keeps it.
+#[test]
+fn a_cpu_store_into_a_texture_drops_its_cached_image() {
+    use vmlab_hv_devices::apple::agx::texcache::{Key, TextureCache};
+    const TEXTURE: u64 = RAM + 0x2_0000;
+    const LEN: usize = 0x3000;
+    let memory = ram();
+    let mut bus = GuestBus::new(memory.clone(), host_with_latch(), 1).unwrap();
+    let watch = bus.page_watch();
+    let mut cache = TextureCache::new(1 << 20);
+    let key = Key {
+        context: 1,
+        descriptor: [3; 24],
+    };
+    let ranges = [(TEXTURE, LEN as u64)];
+    memory
+        .write_slice(&[1; LEN], GuestAddress(TEXTURE))
+        .unwrap();
+    let read = |memory: &GuestMemory| {
+        let mut bytes = vec![0; LEN];
+        memory.read_slice(&mut bytes, GuestAddress(TEXTURE)).unwrap();
+        Ok(bytes)
+    };
+    let image = cache
+        .get_or_convert(&*watch, key, &ranges, || read(&memory))
+        .unwrap();
+    assert!(image.iter().all(|&b| b == 1));
+    // A store next to the texture, and a lookup: kept.
+    bus.write(TEXTURE + LEN as u64, &[9; 8]).unwrap();
+    cache
+        .get_or_convert(&*watch, key, &ranges, || panic!("converted again"))
+        .unwrap();
+    // A CPU store into its middle page: dropped, converted again.
+    bus.write(TEXTURE + 0x1800, &[2; 8]).unwrap();
+    let image = cache
+        .get_or_convert(&*watch, key, &ranges, || read(&memory))
+        .unwrap();
+    assert_eq!(image[0x1800..0x1808], [2; 8]);
+    assert_eq!(cache.counts().written, 1);
+    assert_eq!(cache.counts().conversions, 2);
+    // Armed again by that conversion: a store into the first page drops it.
+    bus.write(TEXTURE, &[4]).unwrap();
+    assert_eq!(cache.sync(&*watch), 1);
+    assert!(cache.is_empty());
+}
+
 /// Card #1284: a write that ends no translated code, of a device into a
 /// page without code or of another CPU to a device, leaves the links of
 /// compiled code as they are. Before, it moved the generation of the
