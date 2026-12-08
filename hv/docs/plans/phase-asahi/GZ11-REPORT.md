@@ -117,13 +117,116 @@ Host parts from the log of vmlab-hv, guest times from the program:
   (`hv/CLAUDE.md`). A card that adds the Mesa build and the gz11 stage to
   `asahi-g1.sh` and a software choice to the description closes it.
 - **L2. The manual checklist on the pinned Fedora image with a compositor.**
-  Not done in this card. It needs the Fedora image of the gate with
-  `gpu = "agx"` on `renderD129` and a compositor that runs the program; the
-  desktop screenshot is still owed.
+  Not done in this card. Card #1822 ran it: the section GZ11c below.
 - **L3. The reference is rendered at each run.** The container installs
   Ubuntu's current Mesa 25.2 packages. A newer package can change the
   reference within the tolerance only if zink or lavapipe changes how it
   rasterises.
+
+## GZ11c: the manual checklist on the pinned Fedora image
+
+Card #1822, by hand on helios on 2026-12-08, the branch `card-1822` at
+f1c1cbeb6. Codes `F5` to `F11` and `L4` to `L8` are new. The host GPU was
+`renderD129` through RADV's ICD alone, under `win3d-gpu-AMD1.lock`, held
+for 11 minutes (the run took 660 s). The host's kernel log that the
+account vmlab can read has no `amdgpu` error line from the run. The
+work folder is `b1822` on helios.
+
+How it ran:
+
+- **The machine** is the Fedora machine of Z16 (`s1_apple_acceptance.rs`)
+  with `gpu = "agx"` and `render_node` in its display, driven by the
+  ignored test `fedora_asahi_gz11c_by_hand`: after agent ready it runs
+  the steps that are put as files into `b1822/cmd`, one at a time
+  (`measure/gz11c/run.sh` and `step.sh`). The disk is the hv-gate's
+  Fedora disk under a qcow2 overlay. The disk of the cache is not written.
+- **The packages** (`measure/gz11c/rpms.sh`): dnf of a `fedora:44`
+  container resolves `weston`, `mesa-demos` and `glmark2` for aarch64
+  against the RPM database and repository files of the image's root. It
+  downloads 34 packages (25 MB), with weston 15.0.1-2.fc44 and
+  glmark2 2023.01-3.fc44, and replaces no installed package. The image's
+  Mesa 26.2.7-1.fc44 stays. guestfish copies them into the overlay, and
+  `rpm -Uvh` installs them in the guest.
+- **The Mach-O** (`measure/gz11c/macho.sh`): m1n1 v1.9.9 and U-Boot of
+  the gate with the fork's tree of the J274 of the stage gz22 of
+  `asahi-linux.sh` (the GPU kept), with the DCP, its mailbox and its DART
+  enabled again and the alias `dcp` put back as z24 to z30 have them.
+  The variables are those of `fedora.macho`. Only the tree differs from
+  the boot of Z16.
+
+The checklist:
+
+| Item | Result |
+|---|---|
+| Fedora boots with the AGX on `renderD129` to agent ready | Yes, at 78 s. Kernel 7.3.4-401.asahi.fc44.aarch64+16k. |
+| Fedora's `asahi` binds the GPU | Yes with the fork's tree (F6), not with `fedora.macho` (F5). `Initialized asahi 0.0.0 for 206400000.gpu on minor 1`, G13G, 8 cores. |
+| Fedora's display driver drives the screen | Yes: `apple-dcp` and `appledrm`, `fb0: appledrmfb`, the mode 1024x768. |
+| A compositor runs on the GPU | Yes: weston 15.0.1 on the DRM backend on `card2` (`apple`), `GL renderer: Apple M1 (G13G B1)`, `GL version: OpenGL ES 3.2 Mesa 26.2.7`, the rendering device `renderD128`. With `gbm-format=argb8888` only (F8), in a logind session (F7). |
+| A GLES 2 program runs under it | `glmark2-es2-wayland --size 400x300`, the scene `build`: `GL_RENDERER: Apple M1 (G13G B1)`, `GL_VERSION: OpenGL ES 3.2 Mesa 26.2.7`, the model drawn and lit, and it moves. glmark2 reported FPS 161 when it was stopped, but fragment jobs were aborted while it ran (F10), so this number is not a measure of speed. |
+| The GLES 2 scene of GZ11 | Not run (L7). |
+| A desktop screenshot through vmlab-hv | Yes, through the native frame protocol: `measure/gz11c/desktop.png` (1024x768, 28 KB, no secret in it). The glmark2 window is right. The shell's background, its panel and a `weston-terminal` are not on it (F11). |
+
+![The desktop of GZ11c](measure/gz11c/desktop.png)
+
+Findings:
+
+- **F5. The upstream tree of `fedora.macho` does not give Fedora the GPU.**
+  The tree of Linux 7.3.7 (stage z12) names the GPU `apple,agx-g13g` only,
+  and Fedora's `asahi.ko` matches `apple,agx-t8103` (its module aliases).
+  The stage also removed the alias `gpu`, so m1n1 fills in nothing for the
+  GPU. The display is `simpledrm` on the boot framebuffer, which Mesa has
+  no `kmsro` entry for. The fork's tree of gz22 fixes both.
+- **F6. The fork's tree with the DCP and the GPU together boots Fedora.**
+  m1n1 fills in the GPU's reserved memory and the DCP's carveouts in one
+  tree. The driver prints `Hwdata A first mismatch: 68`,
+  `Hwdata B first mismatch: 4056` and `Globals match`: it compares its own
+  tables with the values m1n1 gives. It goes on and binds.
+- **F7. weston needs a seat.** The agent's commands have no logind
+  session: weston stops at `fatal: your system should either provide the
+  logind D-Bus API, or use seatd`. It runs as a `systemd-run` unit with
+  `PAMName=login` on `/dev/tty2`, which gives a session on `seat0`. Its
+  first commit fails with `Permission denied` until `chvt 2` activates the
+  session. SELinux refuses the unit a standard output in a file that the
+  agent created, so the output goes to the journal and the log to
+  `/run/user/0`.
+- **F8. weston's default output format is refused by the renderer.**
+  `xrgb8888` is a render target of channels `0x28` (R8G8B8A8) with the
+  swizzle `[2, 1, 0, 0]`, and `agx/target.rs` takes R8G8B8A8 only with the
+  identity or `[2, 1, 0, 3]`: `not a format of GZ5`, and the fragment job
+  is aborted (`GPU channel error`, pipe type 1). `gbm-format=argb8888` in
+  `weston.ini` works around it.
+- **F9. Mesa 26.2.7 launches compute kernels that sample a texture.** At
+  weston's start and later (4 launches in the log), `agx/compute.rs`
+  refuses them: `samples the texture of state slot 0, which a kernel does
+  not yet`. Their jobs are aborted (9 channel errors on pipe type 2). Which
+  of Mesa's kernels it is was not found.
+- **F10. Fragment jobs are aborted while glmark2 runs.** The log has
+  19,420 channel errors on pipe type 1, and they stop when glmark2 ends.
+  Their cause is not in the log: the renderer logs each kind of refusal
+  once. The kinds logged in the run are F8's format, F9's kernel, a
+  compressed render target with image mode 0 that is `not written back
+  (GD6)`, and four warnings of a triangle strip whose fragment shader
+  reads the tile.
+- **F11. The shell's surfaces are not on the screen.** The background
+  colour (`0xff204060`), the panel and `weston-terminal` (shared-memory
+  buffers) are black, and after glmark2 ended the screen stayed as it was
+  (the screenshots before and after are identical). weston, its shell and
+  the terminal still ran. The cause was not found in this run. F9 and F10
+  are the candidates.
+
+What is left:
+
+- **L4.** The renderer takes R8G8B8A8 with the swizzle `[2, 1, 0, x]` (an
+  XRGB target) (F8).
+- **L5.** Compute kernels that sample a texture (F9).
+- **L6.** One log line for each aborted job with its reason, then the
+  cause of F10 and F11.
+- **L7.** The GZ11 scene on Fedora's Mesa. `gz11-scene` of `asahi-mesa.sh`
+  is linked against Debian's glibc and the pinned Mesa 26.3.1, and it
+  writes to `/dev/fb0`, which the compositor holds. It needs a build
+  against the image's libraries and a window under the compositor.
+- **L8.** `macho.sh` takes the tree of gz22 from a work folder by hand.
+  Neither the hv-gate nor `asahi-fedora.sh` builds it.
 
 ## How to run it again
 
@@ -133,3 +236,8 @@ kernel and the reference, and runs the seam; set
 `renderD129` if needed, never `renderD128`, and take C2's lock.
 `measure/gz11/seam.sh` is the run on helios, with the screenshot written
 to `b1760/screenshot.ppm` (`VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT`).
+
+GZ11c: `measure/gz11c/rpms.sh`, then `macho.sh <tree of gz22> dcp`, then
+`run.sh b1822/fork-dcp.macho` from the checkout of the branch as vmlab on
+helios. Give the steps with `step.sh <n> sh '<script>'`, `step.sh <n> shot`
+and `step.sh <n> quit`, and convert a screenshot with `topng.py`.
