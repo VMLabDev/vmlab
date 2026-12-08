@@ -55,7 +55,7 @@ pub use frag::{CfBinding, Input, SLOT_POS};
 pub use sample::{SAMPLER_BINDING, Sampler};
 pub use vertex::{
     INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP,
-    VERTEX_ID_HALF,
+    UVS_LIMIT, VERTEX_ID_HALF, uvs_place,
 };
 
 use std::collections::HashMap;
@@ -123,6 +123,11 @@ pub struct Bindings {
     pub samples: u32,
     /// The coefficient register bindings of a fragment program (GF15).
     pub varyings: Vec<CfBinding>,
+    /// The `slot` of a binding of [`Bindings::varyings`] is a UVS index,
+    /// as the renderer links a draw's two shaders (GZ9b), not Mesa's
+    /// `gl_varying_slot`: component `c` of the binding is the input at
+    /// [`uvs_place`]`(slot + c)`, where the vertex module writes that index.
+    pub uvs_varyings: bool,
     /// The UVS index of the point size of a vertex program, when it writes
     /// one: 4, after the position, in Mesa's layout (GZ7b).
     pub uvs_point_size: Option<u32>,
@@ -169,6 +174,9 @@ pub struct Interface {
     pub writes_sample_mask: bool,
     pub writes_depth: bool,
     pub writes_stencil: bool,
+    /// The UVS indices of the user varyings a vertex program writes, each
+    /// a scalar output at [`uvs_place`] of it (GZ9b).
+    pub varyings: Vec<u32>,
     /// A vertex program writes `Position`, and `PointSize`.
     pub writes_position: bool,
     pub writes_point_size: bool,
@@ -211,6 +219,23 @@ pub fn translate(
                 uniform_halves = uniform_halves.max((u32::from(last) + 2) & !1);
             }
         }
+    }
+    if bindings.uvs_varyings
+        && let Some(b) = bindings
+            .varyings
+            .iter()
+            .find(|b| b.slot != SLOT_POS && b.slot + b.offset + b.count > UVS_LIMIT)
+    {
+        return Err(TranslateError {
+            part: "main",
+            offset: 0,
+            op: "iter",
+            why: format!(
+                "a coefficient binding of UVS index {} and {} components, past the {UVS_LIMIT} the host's locations hold",
+                b.slot + b.offset,
+                b.count
+            ),
+        });
     }
     let mut t = Tx::new(stage, bindings, uniform_halves);
     if flow::has_control_flow(program) {
