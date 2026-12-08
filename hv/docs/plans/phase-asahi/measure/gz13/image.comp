@@ -1,4 +1,5 @@
 #version 460
+#extension GL_EXT_shader_image_load_formatted : require
 // GZ13 (GS1-GPU.md, GH10): load a texel of one storage image and store it
 // into another, with no format in the shader. KIND is image2D, iimage2D or
 // uimage2D.
