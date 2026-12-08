@@ -744,21 +744,20 @@ impl<'a> Tx<'a> {
                     return self.subgroup(ins).map_err(|w| bad(&w));
                 }
                 let d = ins.dests[0];
-                let v = if self.stage == Stage::Kernel
-                    && matches!(ins.modifier("sr"), Some(52 | 53))
-                {
-                    self.subgroup_position(ins.modifier("sr").unwrap_or(52))
-                } else if self.stage == Stage::Kernel {
-                    self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
-                        .map_err(|w| bad(&w))?
-                } else {
-                    let c = match ins.modifier("sr") {
-                        Some(80) => 0,
-                        Some(81) => 1,
-                        _ => return Err(bad("only thread_in_grid_x and _y")),
+                let v =
+                    if self.stage == Stage::Kernel && matches!(ins.modifier("sr"), Some(52 | 53)) {
+                        self.subgroup_position(ins.modifier("sr").unwrap_or(52))
+                    } else if self.stage == Stage::Kernel {
+                        self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
+                            .map_err(|w| bad(&w))?
+                    } else {
+                        let c = match ins.modifier("sr") {
+                            Some(80) => 0,
+                            Some(81) => 1,
+                            _ => return Err(bad("only thread_in_grid_x and _y")),
+                        };
+                        self.pixel(c)
                     };
-                    self.pixel(c)
-                };
                 self.write(&d, 0, v).ok_or_else(|| bad("dest"))?;
             }
             Op::Mov | Op::Not => {

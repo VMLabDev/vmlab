@@ -1073,7 +1073,9 @@ fn run_parsed(
                         _ => uint(c.index),
                     }
                 }
-                Some(b) if compute.is_some_and(|c| group::builtin(b, c.index, c.threads).is_some()) => {
+                Some(b)
+                    if compute.is_some_and(|c| group::builtin(b, c.index, c.threads).is_some()) =>
+                {
                     let c = compute.expect("checked");
                     group::builtin(b, c.index, c.threads).expect("checked")
                 }

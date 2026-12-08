@@ -690,3 +690,7 @@ impl Tx<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "subgroup_tests.rs"]
+mod tests;
