@@ -17,15 +17,26 @@
 //! image sampler sits 24 bytes after its texture, where the driver's
 //! sampled image descriptor keeps it; T, it translates with a sampler heap;
 //! V, `spirv-val` accepts the module for Vulkan 1.0 where the tool is
-//! installed.
+//! installed; E, the module, with the epilog of a render target behind its
+//! main part, run by the executor at four pixels for each descriptor set of
+//! [`SETS`] in guest memory, asks the host's texture unit for exactly the
+//! samples the GLSL means (the image and sampler bindings, the sampler of
+//! the heap where the border is emulated, the coordinate, the level, bias,
+//! gradients, offset and component, with the sampler's LOD bias of the
+//! descriptor applied as Vulkan applies it), by a reference written here,
+//! and writes the colour the GLSL makes of the answers.
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
+use vmlab_hv_agx::exec::{self, Env, Sample, SampleKind};
 use vmlab_hv_agx::program::{Program, from_parts};
+use vmlab_hv_agx::spirv::num;
 use vmlab_hv_agx::translate::{
-    Bindings, Class, DescriptorKind, HEAP_BINDING, Stage, descriptors, translate,
+    Bindings, Class, DescriptorKind, HEAP_BINDING, SAMPLER_BINDING, Stage, TEXTURE_BINDING,
+    descriptors, translate,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
@@ -181,4 +192,346 @@ fn the_vulkan_drivers_sampling_programs_bind_by_descriptor_and_translate() {
         heaps > 0,
         "no program indexes the sampler heap at {HEAP_BINDING}"
     );
+}
+
+/// The epilog the harness links behind a main part for E: `pixwait 12, 0`,
+/// `st_tile r4_r5_r6_r7, 0, 255, 0, i32, xyzw` (the driver's programs leave
+/// render target 0 in `r4` to `r7` for its epilog) and `stop`.
+const EPILOG: [u8; 14] = [
+    0x48, 0x0c, 0x00, 0x00, 0x09, 0x11, 0x00, 0x02, 0xf0, 0xfc, 0x00, 0x03, 0x88, 0x00,
+];
+
+/// The pixels each program runs at in E.
+const PIXELS: [(u32, u32); 4] = [(0, 0), (5, 3), (31, 17), (40, 63)];
+
+/// The device address of the descriptor set: high bits set, so a base
+/// read as 32 bits misses.
+const SET: u64 = 0x0000_0012_3456_0000;
+
+/// The sampled image descriptor of the Vulkan driver, 64 bytes for each
+/// binding (`hk_descriptor_set.h`): the texture at 0, the sampler at 24,
+/// then 16-bit fields, the sampler's index in the heap at 32, the index of
+/// its clamp-to-zero twin or a negative number at 34 (the border that the
+/// driver emulates, F2 of GZ21) and the sampler's LOD bias as a half at
+/// 36, and the border colour at 44 as four words.
+#[derive(Clone, Copy, Debug)]
+struct Set {
+    /// The clamp-to-zero sampler of every binding: negative where the
+    /// sampler's border is the chip's own.
+    clamp: i16,
+    /// The first and last level in word 1 of every texture descriptor
+    /// (bits 24 to 27 and 28 to 31).
+    levels: (u32, u32),
+}
+
+/// The sets of E: no emulated border, a border emulated with the heap's
+/// sampler 5, and one whose index is past the heap of 16, clamped to its
+/// last element (GR8), on a texture of one level.
+const SETS: [Set; 3] = [
+    Set {
+        clamp: -1,
+        levels: (0, 3),
+    },
+    Set {
+        clamp: 5,
+        levels: (0, 3),
+    },
+    Set {
+        clamp: 40,
+        levels: (2, 2),
+    },
+];
+
+/// The samplers of the heap in E.
+const HEAP: u32 = 16;
+
+/// The LOD bias of the sampler of each binding, exact in a half, and its
+/// bits.
+fn sampler_bias(binding: u32) -> (f32, u16) {
+    match binding {
+        0 => (1.0, 0x3c00),
+        1 => (0.25, 0x3400),
+        2 => (0.5, 0x3800),
+        _ => (-0.5, 0xb800),
+    }
+}
+
+/// The border colour of each binding, exact in a float.
+fn border(binding: u32) -> [f32; 4] {
+    match binding {
+        0 => [0.5, 0.25, 1.0, 0.0],
+        1 => [0.25, 0.75, 0.5, 1.0],
+        2 => [1.0, 0.0, 0.25, 0.5],
+        _ => [0.75, 0.5, 0.0, 0.25],
+    }
+}
+
+/// The bytes of the descriptor set of four bindings.
+fn set_bytes(set: Set) -> Vec<u8> {
+    let mut b = vec![0u8; 4 * 64];
+    for binding in 0..4u32 {
+        let at = 64 * binding as usize;
+        // Word 1 of the texture, its levels; the rest of the texture and
+        // the sampler are the host's (GZ10), not the program's.
+        let word1 = (set.levels.0 << 24) | (set.levels.1 << 28);
+        b[at + 4..at + 8].copy_from_slice(&word1.to_le_bytes());
+        b[at + 32..at + 34].copy_from_slice(&7u16.to_le_bytes());
+        b[at + 34..at + 36].copy_from_slice(&set.clamp.to_le_bytes());
+        b[at + 36..at + 38].copy_from_slice(&sampler_bias(binding).1.to_le_bytes());
+        for (i, c) in border(binding).iter().enumerate() {
+            b[at + 44 + 4 * i..at + 48 + 4 * i].copy_from_slice(&c.to_bits().to_le_bytes());
+        }
+    }
+    b
+}
+
+/// The answer of the texture unit: four values in eighths from a hash of
+/// the request, exact in a half.
+fn answer(q: &Sample) -> [u32; 4] {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{q:?}").bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    [0, 1, 2, 3].map(|i| (((h >> (16 * i)) & 0xff) as f32 / 8.0 + i as f32).to_bits())
+}
+
+/// The program of E: the main part with [`EPILOG`] behind it.
+fn program_with_epilog(p: &Value) -> Program {
+    let mut main = code(p["main"].as_str().unwrap());
+    main.extend(EPILOG);
+    let pre = p["preamble"].as_str().map(code);
+    from_parts(&main, pre.as_deref()).unwrap_or_else(|e| panic!("{}: {e}", p["name"]))
+}
+
+/// What one run must ask and give.
+struct Want {
+    samples: Vec<Sample>,
+    colour: [u32; 4],
+}
+
+/// The meaning of each GLSL program of `agx-oracle/vk/` at a pixel, with
+/// the descriptor set `set`. A sample whose sampler has an emulated border
+/// is asked twice: with the sampler of the descriptor and with the heap's
+/// clamp-to-zero twin, and the colour is the twin's answer plus the border
+/// colour times the difference (a gather keeps the twin's component where
+/// both agree, else takes the border's).
+fn reference(name: &str, x: u32, y: u32, set: Set) -> Want {
+    let (u, v) = ((x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0);
+    let heap = (set.clamp >= 0).then(|| HEAP_BINDING + (set.clamp as u32).min(HEAP - 1));
+    let f = |a: [u32; 4]| a.map(f32::from_bits);
+    let bits = |c: [f32; 4]| c.map(f32::to_bits);
+    // One sample of `binding`'s texture in state slot `ts` with its
+    // sampler in slot `ss`, and its colour.
+    let sample = |q: Sample, binding: u32, ss: u32, gather: bool| -> (Vec<Sample>, [f32; 4]) {
+        let mut a = q.clone();
+        a.sampler = Some(SAMPLER_BINDING + ss);
+        let ra = f(answer(&a));
+        match heap {
+            None => (vec![a], ra),
+            Some(h) => {
+                let mut b = q;
+                b.sampler = Some(h);
+                let rb = f(answer(&b));
+                let bc = border(binding);
+                let c = if gather {
+                    [0, 1, 2, 3].map(|i| if rb[i] == ra[i] { rb[i] } else { bc[2] })
+                } else {
+                    [0, 1, 2, 3].map(|i| bc[i] * (ra[i] - rb[i]) + rb[i])
+                };
+                (vec![a, b], c)
+            }
+        }
+    };
+    let implicit = |ts: u32, coord: Vec<f32>, bias: f32| {
+        let mut q = Sample::new(SampleKind::Implicit, TEXTURE_BINDING + ts, num::DIM_2D, false);
+        q.coord = coord;
+        q.bias = Some(bias);
+        q
+    };
+    let (samples, colour): (Vec<Sample>, [f32; 4]) = match name {
+        "tex2d" => sample(implicit(0, vec![u, v], sampler_bias(0).0), 0, 1, false),
+        "bias" => sample(implicit(0, vec![u, v], 0.75 + sampler_bias(0).0), 0, 1, false),
+        "separate" => sample(implicit(0, vec![u, v], sampler_bias(3).0), 3, 1, false),
+        "offset" => {
+            let mut q = implicit(0, vec![u, v], sampler_bias(0).0);
+            q.offset = Some(vec![1, -2]);
+            sample(q, 0, 1, false)
+        }
+        "lod" => {
+            let mut q = Sample::new(SampleKind::Explicit, TEXTURE_BINDING, num::DIM_2D, false);
+            q.coord = vec![u, v];
+            q.lod = Some(1.5 + sampler_bias(1).0);
+            sample(q, 1, 1, false)
+        }
+        "grad" => {
+            // The bias scales the gradients by 2 to its power.
+            let k = sampler_bias(0).0.exp2();
+            let mut q = Sample::new(SampleKind::Explicit, TEXTURE_BINDING, num::DIM_2D, false);
+            q.coord = vec![u, v];
+            q.grad = Some((vec![0.25 * k, 0.0], vec![0.0, 0.125 * k]));
+            sample(q, 0, 1, false)
+        }
+        "gather" => {
+            let mut q = Sample::new(SampleKind::Gather, TEXTURE_BINDING, num::DIM_2D, false);
+            q.coord = vec![u, v];
+            q.component = Some(2);
+            sample(q, 1, 1, true)
+        }
+        "two" => {
+            let (s0, c0) = sample(implicit(0, vec![u, v], sampler_bias(0).0), 0, 1, false);
+            let (s1, c1) = sample(implicit(1, vec![v, u], sampler_bias(1).0), 1, 2, false);
+            let c = [0, 1, 2, 3].map(|i| 0.5 * (c0[i] + c1[i]));
+            (s0.into_iter().chain(s1).collect(), c)
+        }
+        "fetch" => {
+            // Level 1 of a texture of one level is out of range: the
+            // driver moves x to the word list's u11, out of every image.
+            let mut q = Sample::new(SampleKind::Fetch, TEXTURE_BINDING, num::DIM_2D, false);
+            let fx = if set.levels.0 == set.levels.1 {
+                FETCH_OUT as i32
+            } else {
+                (x & 7) as i32
+            };
+            q.texel = vec![fx, (y & 7) as i32];
+            q.level = Some(1);
+            let r = f(answer(&q));
+            (vec![q], r)
+        }
+        other => panic!("no reference for {other}"),
+    };
+    Want {
+        samples,
+        colour: bits(colour),
+    }
+}
+
+/// The word list's u11 of `fetch`: the coordinate the driver gives a fetch
+/// at a level the texture lacks.
+const FETCH_OUT: u32 = 0x0000_dead;
+
+/// The uniform words of a run: the address of the set in `du8`, and the
+/// two constants of `fetch` that the driver put in its word list (the
+/// level 1 of the GLSL in u10h, the out-of-range coordinate in u11).
+fn uniforms(name: &str) -> Vec<u32> {
+    let mut u = vec![0u32; 24];
+    u[8] = SET as u32;
+    u[9] = (SET >> 32) as u32;
+    if name == "fetch" {
+        u[10] = 1 << 16;
+        u[11] = FETCH_OUT;
+    }
+    u
+}
+
+#[test]
+fn the_vulkan_drivers_sampling_programs_ask_for_what_their_glsl_means() {
+    // The epilog is the instruction it says it is.
+    let ep = from_parts(&EPILOG, None).unwrap();
+    assert_eq!(
+        text(&ep.main[1].disasm(ep.main[1].offset)),
+        "st_tile r4_r5_r6_r7, 0, 255, 0, i32, xyzw"
+    );
+    let corpus = corpus();
+    let (mut points, mut heaped) = (0, 0);
+    let mut failures = Vec::new();
+    for p in &corpus {
+        let name = p["name"].as_str().unwrap();
+        let prog = program_with_epilog(p);
+        let found = descriptors(&prog).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let bindings = Bindings {
+            textures: found
+                .iter()
+                .filter(|d| d.kind == DescriptorKind::Texture)
+                .map(|t| (t.slot, Class::Float))
+                .collect(),
+            tile: vec![(0, 0)],
+            samples: 1,
+            heap_samplers: HEAP,
+            ..Bindings::default()
+        };
+        let t = match translate(&prog, Stage::Fragment, &bindings) {
+            Ok(t) => t,
+            Err(e) => {
+                failures.push(format!("{name}: T: {e}"));
+                continue;
+            }
+        };
+        let words = uniforms(name);
+        for set in SETS {
+            let bytes = set_bytes(set);
+            let memory = |a: u64| {
+                let i = usize::try_from(a.checked_sub(SET)?).ok()?;
+                let w = bytes.get(i..i + 4)?;
+                Some(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+            };
+            for &(x, y) in &PIXELS {
+                let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+                let sample = |q: &Sample| {
+                    if !q.neighbour {
+                        asked.borrow_mut().push(q.clone());
+                    }
+                    answer(q)
+                };
+                let fetch = |binding: u32, fx: u32, fy: u32, level: u32| {
+                    let mut q = Sample::new(SampleKind::Fetch, binding, num::DIM_2D, false);
+                    q.texel = vec![fx as i32, fy as i32];
+                    q.level = Some(level as i32);
+                    sample(&q)
+                };
+                let none = |_, _, _, _| [0u32; 4];
+                let env = Env {
+                    frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+                    sample_id: 0,
+                    invocation: [x, y, 0],
+                    uniforms: &words,
+                    fetch: &fetch,
+                    read: &none,
+                    inputs: &exec::no_inputs,
+                    sample: &sample,
+                    vertex: [0; 2],
+                    push: &[],
+                    memory: &memory,
+                };
+                let want = reference(name, x, y, set);
+                match exec::run(&t.spirv, &env) {
+                    Ok(e) => {
+                        let got = asked.borrow().clone();
+                        let out = e.outputs.get(&0).copied().unwrap_or([0; 4]);
+                        if got != want.samples {
+                            failures.push(format!(
+                                "{name} at ({x}, {y}) {set:?}: E: asked\n{got:#?}\nwant\n{:#?}",
+                                want.samples
+                            ));
+                        } else if out != want.colour {
+                            failures.push(format!(
+                                "{name} at ({x}, {y}) {set:?}: E: colour {out:08x?}, want {:08x?}",
+                                want.colour
+                            ));
+                        } else {
+                            points += 1;
+                            if got
+                                .iter()
+                                .any(|q| q.sampler.is_some_and(|s| s >= HEAP_BINDING))
+                            {
+                                heaped += 1;
+                            }
+                        }
+                    }
+                    Err(e) => failures.push(format!("{name} at ({x}, {y}) {set:?}: E: {e}")),
+                }
+            }
+        }
+    }
+    println!(
+        "GZ23 E: {} programs, {points} points checked, {heaped} of them through the sampler heap",
+        corpus.len()
+    );
+    let shown: Vec<&String> = failures.iter().take(12).collect();
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{shown:#?}",
+        failures.len()
+    );
+    assert_eq!(points, PROGRAMS * SETS.len() * PIXELS.len());
+    assert!(heaped > 0, "no point reached the sampler heap");
 }
