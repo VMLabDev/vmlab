@@ -6,6 +6,8 @@
 # <first> to <last>, <per> files a run. Run as vmlab from the checkout of
 # the branch. The results are appended to b1761/results/gz8b.txt (and
 # gz8b.txt.hv.log), the output of each run to b1761/results/run-<n>.log.
+# GZ8B_MESA_DEBUG is the guest's AGX_MESA_DEBUG (nocompress) and GZ8B_OUT
+# another directory of results.
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
 b=/home/vmlab/src/stc/b1761
@@ -19,7 +21,8 @@ deqp=$d/deqp-gles2/deqp-gles2.img
 [ -s "$gpu" ] && [ -s "$deqp" ] || exit 1
 export CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8
 cargo build -q --release -p vmlab-hv
-mkdir -p "$b/results"
+results=${GZ8B_OUT:-$b/results}
+mkdir -p "$results"
 n=$first
 while [ "$n" -le "$last" ]; do
 	files=""
@@ -31,14 +34,15 @@ while [ "$n" -le "$last" ]; do
 	# only ours by path, before the lock is let go.
 	VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 		VMLAB_HV_TEST_APPLE_GZ8B_DEQP="$deqp" VMLAB_HV_TEST_APPLE_GZ8B_FILES="${files# }" \
-		VMLAB_HV_TEST_APPLE_GZ8B_OUT="$b/results/gz8b.txt" \
+		VMLAB_HV_TEST_APPLE_GZ8B_OUT="$results/gz8b.txt" \
+		VMLAB_HV_TEST_APPLE_GZ8B_MESA_DEBUG="${GZ8B_MESA_DEBUG:-}" \
 		VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
 		flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock bash -c '
 			timeout 1800 cargo test --release -p vmlab-hv-tests --test s1_apple -- \
 				--nocapture --test-threads 1 the_deqp_gles2_shader_cases_run_on_mesa_asahi
 			r=$?
 			pkill -f "^$1/target/release/vmlab-hv " && sleep 2
-			exit $r' run "$b" >"$b/results/run-$n.log" 2>&1
+			exit $r' run "$b" >"$results/run-$n.log" 2>&1
 	echo "files${files}: exit $? in $(($(date +%s) - start)) s"
 	n=$((n + per))
 done

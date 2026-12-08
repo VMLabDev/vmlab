@@ -13,6 +13,9 @@
 # start reaches no case, the cases left are `NotRun` and the file ends.
 # BusyBox sh and awk: the initramfs of the stage gz22 has nothing else.
 img=${GZ8B_IMAGE:-/mnt}
+# The kernel's messages stay off the console: the GPU driver prints a dozen
+# lines for each channel error, and the serial port carries the results.
+dmesg -n 1 2>/dev/null
 cd "$img/deqp-gles2" || exit 1
 export LD_LIBRARY_PATH=$img/deqp-gles2/lib:/lib:/usr/lib
 export EGL_PLATFORM=surfaceless MESA_SHADER_CACHE_DISABLE=true HOME=/tmp
