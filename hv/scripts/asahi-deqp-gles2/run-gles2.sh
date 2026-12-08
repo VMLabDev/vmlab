@@ -1,9 +1,9 @@
 #!/bin/sh
 # The runner of asahi GZ8b in the guest (hv/scripts/asahi-deqp-gles2.sh puts
 # it at the root of the image): runs deqp-gles2 on the case files of the
-# image named by number (`run-gles2.sh 0 1 2` for 000.txt to 002.txt) and
-# prints, for each file, one line for each case that did not pass and one
-# line of counts:
+# image named by number (`run-gles2.sh 0 1 2` for 000.txt to 002.txt, every
+# file with no argument) and prints, for each file, one line for each case
+# that did not pass and one line of counts:
 #
 #   @R <status> <case> <message>
 #   @C <file> <cases> Pass=<n> Fail=<n> ...
@@ -16,6 +16,9 @@ img=${GZ8B_IMAGE:-/mnt}
 cd "$img/deqp-gles2" || exit 1
 export LD_LIBRARY_PATH=$img/deqp-gles2/lib:/lib:/usr/lib
 export EGL_PLATFORM=surfaceless MESA_SHADER_CACHE_DISABLE=true HOME=/tmp
+if [ $# -eq 0 ]; then
+	set -- $(ls "$img/caselists" | sed -n 's/^0*\([0-9][0-9]*\)\.txt$/\1/p')
+fi
 for n in "$@"; do
 	file=$(printf '%s/caselists/%03d.txt' "$img" "$n")
 	[ -s "$file" ] || { echo "@E no case file $file"; continue; }
