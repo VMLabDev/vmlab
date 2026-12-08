@@ -38,7 +38,8 @@
 # linux-z14.macho, linux-z17.macho, linux-z20.macho, linux-z21.macho,
 # linux-z23.macho, linux-z24.macho, linux-z26.macho, linux-gz2.macho and
 # uboot.macho, and
-# with the agent the directory fedora (disk.img and fedora.macho).
+# with the agent the directory fedora (disk.img, fedora.macho, and
+# fedora-gpu.macho with the fork's tree of gz2 and the DCP: GZ11c's L8).
 set -euo pipefail
 
 dir=${1:?give a directory}
@@ -71,7 +72,7 @@ linuxgz2=$("$here/asahi-linux.sh" "$dir/linux-gz2" "$src/build/m1n1.macho" gz2)
 uboot=$("$here/asahi-uboot.sh" "$dir/u-boot" "$src/build/m1n1.macho" "$(dirname "$linux16k")/t8103-j274.dtb")
 fedora=
 if [ -n "$agent" ]; then
-	fedora=$("$here/asahi-fedora.sh" "$dir/fedora" "$src/build/m1n1.macho" "$(dirname "$linuxz12")/t8103-j274.dtb" "$dir/u-boot/u-boot-nodtb.bin.gz" "$agent")
+	fedora=$("$here/asahi-fedora.sh" "$dir/fedora" "$src/build/m1n1.macho" "$(dirname "$linuxz12")/t8103-j274.dtb" "$dir/u-boot/u-boot-nodtb.bin.gz" "$agent" "$(dirname "$linuxgz2")/t8103-j274.dtb")
 fi
 
 inputs=$dir/inputs
