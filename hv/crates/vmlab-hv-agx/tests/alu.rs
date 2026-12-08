@@ -218,6 +218,15 @@ fn approx(v: f64, n: u32, rel: f64, abs: f64) -> Want {
     }
 }
 
+/// The absolute tolerance of a sine or a cosine of an n-bit argument.
+fn trig_abs(x: f32, n: u32) -> f64 {
+    if n == 16 {
+        2e-3 + f64::from(x.abs()) * 2f64.powi(-10)
+    } else {
+        2e-4
+    }
+}
+
 /// The meaning of NIR operation `name` of `n` bits on sources `s`.
 fn reference(name: &str, n: u32, s: [u32; 4]) -> Want {
     let m = mask(n);
@@ -360,8 +369,10 @@ fn reference(name: &str, n: u32, s: [u32; 4]) -> Want {
         "fsqrt" => approx(f64::from(fa).sqrt(), n, 4e-6, 0.0),
         "fexp2" => approx(f64::from(fa).exp2(), n, 4e-6, 0.0),
         "flog2" => approx(f64::from(fa).log2(), n, 4e-6, 1e-6),
-        "fsin" => approx(f64::from(fa).sin(), n, 0.0, 2e-4),
-        "fcos" => approx(f64::from(fa).cos(), n, 0.0, 2e-4),
+        // In 16 bits the phase x / 2pi has 11 significant bits, so the
+        // error grows with the argument: about |x| * 2^-10 radians.
+        "fsin" => approx(f64::from(fa).sin(), n, 0.0, trig_abs(fa, n)),
+        "fcos" => approx(f64::from(fa).cos(), n, 0.0, trig_abs(fa, n)),
         // GLSL leaves pow undefined for x < 0, and for x = 0 with y <= 0.
         "fpow" if fa < 0.0 || (fa == 0.0 && fb <= 0.0) => Want::Undefined,
         "fpow" => approx(f64::from(fa).powf(f64::from(fb)), n, 1e-4, 1e-6),
