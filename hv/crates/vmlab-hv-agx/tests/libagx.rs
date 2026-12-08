@@ -160,6 +160,14 @@ impl Gpu {
         self.w32(a, v as u32);
         self.w32(a + 4, (v >> 32) as u32);
     }
+    fn r8(&self, a: u64) -> u8 {
+        (self.r32(a & !3) >> (8 * (a & 3))) as u8
+    }
+    fn w8(&mut self, a: u64, v: u8) {
+        let shift = 8 * (a & 3);
+        let old = self.r32(a & !3) & !(0xff << shift);
+        self.w32(a & !3, old | u32::from(v) << shift);
+    }
     /// Map `words` at `va` and write them.
     fn put(&mut self, va: u64, words: &[u32]) {
         self.map(va, 4 * words.len() as u64);
@@ -396,7 +404,90 @@ fn prims(prim: u64, n: u32, per_patch: u32) -> u32 {
         3 => n.saturating_sub(1),
         4 => n / 3,
         5 | 6 => n.saturating_sub(2),
+        10 => n / 4,
+        11 => n.saturating_sub(3),
+        12 => n / 6,
+        13 => {
+            if n >= 6 {
+                1 + (n - 6) / 2
+            } else {
+                0
+            }
+        }
         14 => n / per_patch,
+        _ => panic!("no reference for the primitive {prim}"),
+    }
+}
+
+/// The vertices of one primitive of `prim` once decomposed
+/// (`mesa_vertices_per_prim`).
+fn per_prim(prim: u64) -> u32 {
+    match prim {
+        0 => 1,
+        1..=3 => 2,
+        4..=6 => 3,
+        10 | 11 => 4,
+        12 | 13 => 6,
+        _ => panic!("no reference for the primitive {prim}"),
+    }
+}
+
+/// The vertex of the strip, loop or list `prim` that vertex `vert` of its
+/// decomposed primitive `i` of `count` is, with the first or the last
+/// vertex provoking, as GL and Vulkan order them.
+fn vertex_of(prim: u64, first_provokes: bool, i: u32, vert: u32, count: u32) -> u32 {
+    match prim {
+        0 | 1 | 4 | 10 | 12 => i * per_prim(prim) + vert,
+        // (0, 1), (1, 2), ..., (n - 1, 0).
+        2 => {
+            if i == count - 1 && vert == 1 {
+                0
+            } else {
+                i + vert
+            }
+        }
+        3 | 11 => i + vert,
+        // An odd triangle swaps its two vertices that do not provoke.
+        5 => {
+            let provoking = if first_provokes { 0 } else { 2 };
+            if i.is_multiple_of(2) || vert == provoking {
+                i + vert
+            } else {
+                i + (3 - provoking) - vert
+            }
+        }
+        // The fan's centre is the last vertex of each triangle, rotated to
+        // the front when the first provokes.
+        6 => {
+            let vert = if first_provokes { (vert + 1) % 3 } else { vert };
+            if vert == 0 { 0 } else { i + vert }
+        }
+        // The six cases of a triangle strip with adjacency (Vulkan 20.1.11),
+        // rotated by two for an odd primitive when the last provokes.
+        13 => {
+            let (first, last, even) = (i == 0, i == count - 1, i.is_multiple_of(2));
+            let even_or_first = even || first;
+            let vert = if !first_provokes && !even_or_first {
+                (vert + 4) % 6
+            } else {
+                vert
+            };
+            let offset: i64 = match vert {
+                0 => 0,
+                1 if first => 1,
+                1 if even => -2,
+                1 => 3,
+                2 if even_or_first => 2,
+                2 => 4,
+                3 if last => 5,
+                3 => 6,
+                4 if even_or_first => 4,
+                4 => 2,
+                _ if even_or_first => 3,
+                _ => -2,
+            };
+            (i64::from(i) * 2 + offset) as u32
+        }
         _ => panic!("no reference for the primitive {prim}"),
     }
 }
@@ -1309,6 +1400,256 @@ fn ref_tess_setup_indirect(p: &Value) -> usize {
     changed
 }
 
+/// `libagx_copy_uchar`: each thread copies the byte at its place, between
+/// buffers that are not word aligned.
+fn ref_copy_uchar(p: &Value) -> usize {
+    let n = 77u64;
+    let (dst, src) = (buf(0) + 3, buf(1) + 1);
+    let mut gpu = Gpu::default();
+    gpu.map(buf(0), 128);
+    gpu.put(buf(1), &(0..32).map(input).collect::<Vec<_>>());
+    let mut want = gpu.clone();
+    for i in 0..n {
+        let b = gpu.r8(src + i);
+        want.w8(dst + i, b);
+    }
+    let a = args(p, &[("dest", dst), ("src", src)]);
+    check(p, &a, [n as u32, 1, 1], &gpu, &want)
+}
+
+/// `AGX_ZERO_PAGE_ADDRESS`.
+const AGX_ZERO_PAGE: u64 = 1 << 32;
+
+/// The VDM words of an indexed draw (`agx_vdm_draw`, the `Index List`
+/// words of `cmdbuf.xml`): the header with its index buffer's high byte,
+/// the primitive, the restart flag, the index size and the five words it
+/// says follow, then the buffer's low word, the count, the instances, the
+/// index bias and the buffer's size in words.
+#[allow(clippy::too_many_arguments)]
+fn vdm_indexed(
+    topology: u32,
+    restart: bool,
+    size_log2: u32,
+    ib: u64,
+    range_b: u32,
+    count: u32,
+    instances: u32,
+    bias: u32,
+) -> [u32; 6] {
+    let present = 0b1_1111 << 20;
+    let header = (ib >> 32) as u32 & 0xff
+        | topology << 8
+        | u32::from(restart) << 16
+        | size_log2 << 17
+        | present
+        | 3 << 29;
+    [
+        header,
+        ib as u32,
+        count,
+        instances,
+        bias,
+        range_b.next_multiple_of(4) >> 2,
+    ]
+}
+
+/// `libagx_draw_robust_index`: the VDM draw of an indexed indirect draw,
+/// its index buffer kept where it holds every index the draw reads, the
+/// zero page where the draw starts past it, and otherwise a copy from the
+/// heap padded with zero indices (fewer than the 32 bytes that one
+/// subgroup sets).
+fn ref_draw_robust_index(p: &Value) -> usize {
+    let s = p["variant"].as_u64().unwrap() as u32;
+    let el = 1u32 << s;
+    let mut changed = 0;
+    // (first index, count, range in bytes)
+    let cases = [
+        (7u32, 50u32, 400u32),
+        (200, 30, 150 << s),
+        (5, 0, (60 << s) + 1),
+    ];
+    for (k, (first, count, range_b)) in cases.into_iter().enumerate() {
+        let in_el = (range_b.saturating_sub(first << s)) >> s;
+        let count = if k == 2 { in_el + 28 / el } else { count };
+        let (instances, bias) = (3u32, 0x40u32);
+        let (topology, restart) = (6u32, 0xffffu64 >> (16 - 8 * el.min(2)));
+        let mut gpu = Gpu::default();
+        gpu.map(buf(0), 64);
+        put_heap(&mut gpu, buf(1), buf(7), 0x24);
+        gpu.map(buf(7), 4096);
+        gpu.put(buf(2), &[count, instances, first, bias, 2]);
+        gpu.put(buf(5), &(0..160).map(input).collect::<Vec<_>>());
+        let mut want = gpu.clone();
+        let words = if (first << s) >= range_b {
+            vdm_indexed(topology, true, s, AGX_ZERO_PAGE, 4, count, instances, bias)
+        } else if ((first + count) << s) > range_b {
+            let src = buf(5) + u64::from(first << s);
+            let in_b = in_el << s;
+            let out_el = count.min(in_el + 32);
+            let out_b = out_el << s;
+            let padded = heap_alloc(&mut want, buf(1), out_b, 16);
+            for i in 0..u64::from(out_b) {
+                let v = if i < u64::from(in_b) {
+                    gpu.r8(src + i)
+                } else {
+                    0
+                };
+                want.w8(padded + i, v);
+            }
+            vdm_indexed(topology, true, s, padded, out_b, out_el, instances, bias)
+        } else {
+            let ib = buf(5) + u64::from(first << s);
+            vdm_indexed(
+                topology,
+                true,
+                s,
+                ib,
+                range_b - (first << s),
+                count,
+                instances,
+                bias,
+            )
+        };
+        for (i, w) in words.iter().enumerate() {
+            want.w32(buf(0) + 4 * i as u64, *w);
+        }
+        let a = args(
+            p,
+            &[
+                ("vdm", buf(0)),
+                ("heap", buf(1)),
+                ("cmd", buf(2)),
+                ("in_buf_ptr", buf(5)),
+                ("in_buf_range_B", u64::from(range_b)),
+                ("restart", restart),
+                ("topology", u64::from(topology)),
+            ],
+        );
+        changed += check(p, &a, [32, 1, 1], &gpu, &want);
+    }
+    changed
+}
+
+/// `libagx_unroll_restart`: an indexed draw with primitive restart unrolled
+/// into a list of its decomposed primitives without restarts, in an index
+/// buffer of the same size taken from the heap, with the draw that reads
+/// it. The primitives of each run between two restarts are numbered from
+/// the run's first index; an index past the buffer reads 0.
+fn ref_unroll_restart(p: &Value) -> usize {
+    let packed = p["variant"].as_u64().unwrap();
+    let mode = if packed >= 7 { packed + 3 } else { packed };
+    let mut changed = 0;
+    // (index size log2, first-vertex provoking, count, indices in the buffer)
+    let mut cases = vec![
+        ((packed % 3) as u32, packed % 2 == 0, 180u32, 300u32),
+        (((packed + 1) % 3) as u32, packed % 2 == 1, 90, 90),
+    ];
+    if packed == 0 {
+        // A run longer than the group, so that the search for the next
+        // restart takes a second window of 1,024.
+        cases.push((2, true, 1100, 1200));
+    }
+    for (s, first_provokes, count, size_el) in cases {
+        let el = 1u32 << s;
+        let restart = (u64::from(u32::MAX) >> (32 - 8 * el)) as u32;
+        let first = 6u32;
+        let long = count > 1024;
+        let indices: Vec<u32> = (0..size_el)
+            .map(|i| {
+                let r = input(u64::from(i) + 77);
+                let at_restart = if long {
+                    i == first + 1050
+                } else {
+                    r.is_multiple_of(11)
+                };
+                if at_restart {
+                    restart
+                } else {
+                    input(u64::from(i) + 5000) & 0x7f
+                }
+            })
+            .collect();
+        let mut bytes: Vec<u8> = indices
+            .iter()
+            .flat_map(|v| v.to_le_bytes()[..el as usize].to_vec())
+            .collect();
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        let mut gpu = Gpu::default();
+        gpu.put(
+            buf(1),
+            &bytes
+                .chunks(4)
+                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect::<Vec<_>>(),
+        );
+        let draw = [count, 4, first, 0x33, 9];
+        gpu.put(buf(2), &draw);
+        gpu.map(buf(3), 32);
+        put_heap(&mut gpu, buf(0), buf(7), 0x1c);
+        let per = per_prim(mode);
+        let max_verts = prims(mode, count, 1) * per;
+        gpu.map(buf(7), u64::from(0x40 + max_verts * el));
+        let mut want = gpu.clone();
+        let l = layout();
+        let h = |f| off(&l, "poly_heap", f);
+        let bottom = want.r32(buf(0) + h("bottom"));
+        let offs = bottom.next_multiple_of(16);
+        want.w32(buf(0) + h("bottom"), bottom + max_verts * el + 16);
+        let out = buf(7) + u64::from(offs);
+        let range = size_el - first;
+        let load = |id: u32| {
+            if id >= range {
+                0
+            } else {
+                indices[(first + id) as usize]
+            }
+        };
+        let mut out_prims = 0;
+        let mut needle = 0;
+        while needle < count {
+            let mut next = needle;
+            while next < count && load(next) != restart {
+                next += 1;
+            }
+            let sub = prims(mode, next - needle, 1);
+            for i in 0..sub {
+                for vtx in 0..per {
+                    let id = vertex_of(mode, first_provokes, i, vtx, sub);
+                    let y = load(needle.wrapping_add(id));
+                    let x = u64::from((out_prims + i) * per + vtx);
+                    for b in 0..u64::from(el) {
+                        want.w8(out + x * u64::from(el) + b, (y >> (8 * b)) as u8);
+                    }
+                }
+            }
+            out_prims += sub;
+            needle = next + 1;
+        }
+        for (i, v) in [out_prims * per, draw[1], offs / el, draw[3], draw[4]]
+            .iter()
+            .enumerate()
+        {
+            want.w32(buf(3) + 4 * i as u64, *v);
+        }
+        let a = args(
+            p,
+            &[
+                ("heap", buf(0)),
+                ("index_buffer", buf(1)),
+                ("in_draw", buf(2)),
+                ("out_draw", buf(3)),
+                ("max_draws", 1),
+                ("restart_index", u64::from(restart)),
+                ("index_buffer_size_el", u64::from(size_el)),
+                ("index_size_log2", u64::from(s)),
+                ("flatshade_first", u64::from(first_provokes)),
+            ],
+        );
+        changed += check(p, &a, [1024, 1, 1], &gpu, &want);
+    }
+    changed
+}
+
 type Reference = fn(&Value) -> usize;
 
 /// The kernels of GF26 with a reference of ours; each runs every variant.
@@ -1333,6 +1674,9 @@ const REFERENCES: &[(&str, Reference)] = &[
     ("copy_timestamp", ref_copy_timestamp),
     ("write_u32", ref_write_u32),
     ("tess_setup_indirect", ref_tess_setup_indirect),
+    ("copy_uchar", ref_copy_uchar),
+    ("draw_robust_index", ref_draw_robust_index),
+    ("unroll_restart", ref_unroll_restart),
 ];
 
 /// GZ17b's proof: E for every variant of each kernel of [`REFERENCES`].
