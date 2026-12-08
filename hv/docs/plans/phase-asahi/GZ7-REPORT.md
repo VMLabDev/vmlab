@@ -3,6 +3,7 @@ slug: phase-asahi-gz7a
 kind: verification
 created: 2026-12-08
 card: 1742
+updated: 2026-12-08 (card 1767, S2: the vertex half of the translator)
 ---
 
 # GZ7 of phase asahi GS1, first part: the command stream's table and the VDM walk
@@ -137,3 +138,139 @@ exit code and counts of the last `just ci::check`.
 - Nothing is drawn, and GU3 is not measured (S3).
 - The CDM stream's structures are in the table and tested, but no walk
   reads them (outside GS1).
+
+## S2 (GZ7b): the vertex half of the translator (card 1767)
+
+Measured on helios on 2026-12-08 at the commits of the branch `card-1767`.
+Codes `F5` to `F9` are new and belong to this section. Mesa at
+`mesa-26.3.1` (commit `fec8830e`) was read for facts (D3), and nothing was
+copied. No Apple file is in the repo or in CI (C2).
+
+### What the card built
+
+- **The corpus** (`hv/scripts/agx-oracle/tri.c`, run by `agx-oracle.sh`,
+  kept as `vmlab-hv-agx/tests/corpus/tri.jsonl`): the shaders of a
+  one-colour triangle as Mesa's GL driver makes them (F5). A vertex shader
+  is the API shader lowered by the passes of `agx_compile_variant` in its
+  order, Mesa's VS prolog (`agx_nir_vs_prolog`) for the vertex elements,
+  and the two joined by Mesa's own `agx_fast_link`. A fragment shader is
+  Mesa's prolog (`agx_nir_fs_prolog`), the API shader with its colour
+  lowered to the epilog, and Mesa's epilog (`agx_nir_fs_epilog`), fast-linked
+  the same way, with the GL driver's keys for one sample and the default
+  blend state. Each line carries the linked code, the main part's preamble
+  apart (the pre-shader, F6), the promoted constants (F7) and the uniform
+  layout. Seven programs: positions of 4, 2 and 3 floats (the last with a
+  stride of 20), a position scaled by a product of two uniforms that Mesa
+  computes in the pre-shader, and a constant or a uniform colour into
+  RGBA8 or BGRA8.
+- **The table** (`isa.rs`): `load`, the memory load of AGX2, with its
+  64-bit base (registers or uniforms), its index (a 32-bit register,
+  zero-extended or `.sx`, or a 16-bit immediate), shift, format, mask,
+  coherency and wait group.
+- **The vertex stage** (`translate/vertex.rs`): `Stage::Vertex` runs the
+  linked program once per vertex. `r5` and `r6` start as `VertexIndex` and
+  `InstanceIndex`. `load` reads guest memory by GPU address through the
+  address table of GD4, in the layout of the renderer's `address_table`
+  (`vulkan.rs`), by device address (`PhysicalStorageBuffer64`, the table's
+  address and that of eight zero bytes in 16 bytes of push constants). A GPU
+  address that maps nothing reads 0 through the zero bytes, with no branch;
+  a component that is not word-aligned is put together from two words. Of
+  the formats, `i8`, `i16` and `i32` are taken and the converting ones are
+  refused by name (F8). `st_var` of UVS indices 0 to 3 is `Position` and of
+  the point size's index (`Bindings::uvs_point_size`, 4 in Mesa's layout)
+  `PointSize`; a user varying is refused by name. The pre-shader is
+  translated in front of the main program, as GZ6 does for the background
+  programs, and `program::from_parts` puts a program together from the two
+  pieces of guest memory that the USC words' `SHADER` and `PRESHADER`
+  name.
+- **The executor** (`exec.rs`): vertex inputs and outputs, push constants
+  and device-address loads against a memory given by the test.
+- The fuzz body of T12 also translates its programs for the vertex stage.
+
+### The harness and its count
+
+`cargo test -p vmlab-hv-agx --test tri` checks each program: D, every
+line of the linked code and of the pre-shader equals Mesa's disassembly;
+S, both decode, each to its `stop`; T, it translates; V, `spirv-val`
+accepts the module (Vulkan 1.2 for one that reads memory, 1.0 otherwise);
+E, the executor computes the GL shader's meaning. For a vertex shader E
+runs at vertices 0, 1, 2, 7 and 20 with two uniform sets: the vertex buffer
+lies across a page boundary, its pages at device addresses apart and in
+the other order, and the bytes that are no attribute are `0xdeadbeef`.
+`Position` must be the attribute with the missing components 0 and 1,
+scaled for the scaled program, z moved by the clip control coefficient
+(`z + c (w - z)`, F9), and vertex 20, past the clamp, vertex 0's; the
+point size the uniform. For a fragment shader E checks the colour output.
+
+| What | Count |
+| --- | --- |
+| programs | 7 (4 vertex, 3 fragment) |
+| instructions decoded, each matched to Mesa's line | 76 |
+| modules `spirv-val` accepts | 7 |
+| vertex runs checked | 40 |
+
+A second test shows that E fails a wrong stride. Unit tests
+(`translate/vertex_tests.rs`, 13) cover `load` (Mesa's encoding and line,
+each vertex through the table, an unmapped page, a VA in another 32 MiB, a
+VA past 39 bits, a page boundary, an unaligned address, an immediate and
+a sign-extended index, a refused converting format, a refused index
+encoding), `st_var` (the position and the point size, a user varying and a
+fragment program refused) and the pre-shader (it runs ahead of the main
+program and replaces the uniform it writes), and `r5` and `r6`. GZ8's
+sweep of Mesa's encodings now also matches the memory `load` lines; the
+`load` of a texture or sampler state slot shares the display and stays
+outside the table.
+
+On helios `cargo test -p vmlab-hv-agx` passed every test (lib 26, and the
+harnesses `alu`, `bg_eot`, `deqp`, `tri`, `vary`). `agx-oracle.sh`, run again from
+the pushed branch in the work folder `/home/vmlab/src/stc/b1767/work`,
+wrote all five corpora (`bg_eot`, `alu`, `encodings`, `vary`, `tri`) byte
+for byte as the repo holds them. The card's result gives
+the command, commit, exit code and counts of the last `just ci::check`.
+
+### Findings
+
+- **F5. The GL driver's shaders are linked from parts.** The vertex
+  shader the hardware runs is the VS prolog, which fetches the attributes
+  (`load` from `du0`, the vertex buffer's base at uniform halves 0 to 3,
+  with the stride as the load's shift where it can be), followed by the
+  API shader's main part. The fragment shader is prolog, main part and
+  epilog; the epilog writes the tile. Two lowerings of that path live in
+  the gallium driver (`agx_nir_lower_sysvals`, `agx_nir_layout_uniforms`),
+  so the oracle puts the main part's system values at fixed uniform halves
+  instead, which is the form those passes give them.
+- **F6. The pre-shader is the main part's preamble, outside the linked
+  code.** `agx_fast_link` copies only the main runs; the USC words name the
+  preamble in the main part's own binary. None of the six plain programs
+  has one; a product of two uniforms gets one (`fmul r0, u7, u8`,
+  `mov u9, r0`).
+- **F7. A constant colour is a uniform.** With `promote_constants`, Mesa
+  moves the constants of the main part into uniforms (`u12` to `u14` for
+  the colour) that the USC words fill from the binary's read-only data
+  (`agx_rodata`). The renderer must push them like any other uniform.
+- **F8. Normalized 8- and 16-bit attributes use converting loads.** Mesa's
+  VS prolog loads a float or 32-bit attribute as `i32`, but an 8- or
+  16-bit normalized one with the converting format (`u8norm`, `u16norm`,
+  `agx_nir_lower_vbo`). Those are refused by name here and are left for
+  later work.
+- **F9. The GL driver always writes the point size and moves z.** Every
+  vertex shader writes UVS index 4 from a uniform (the fixed point size of
+  `agx_nir_lower_point_size`), and `nir_lower_clip_halfz_dynamic` adds
+  `c (w - z)` to z with `c` a uniform. The prolog also clamps the vertex
+  number to the attribute's clamp uniform (`csel r0, u2, r5, 0, r5, ult`)
+  at the robustness level the GL driver uses by default, so a renderer must
+  give that uniform the buffer's last vertex. The NIR pass read for facts
+  clamps only from robustness level GL up; why the default level clamps
+  too was not settled.
+
+### What this card did not show
+
+- No translated vertex shader has run on a Vulkan driver: the modules run
+  on the executor. The draw, the pipeline and the push constants of the
+  renderer are S3 (GZ7c), which also gives the translation its
+  `uvs_point_size` and the address table at a draw.
+- User varyings (`st_var` past the point size) and the link to the
+  fragment shader's coefficient bindings are not built (GZ7c, GZ9).
+- Converting loads (F8), instanced attributes (the instance divisor's
+  division is in the prolog's arithmetic and was not in the corpus) and
+  more than one vertex buffer are not in the corpus.
