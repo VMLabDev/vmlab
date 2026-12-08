@@ -138,7 +138,7 @@ impl Tx<'_> {
     pub(super) fn copy_in_by_address(&self) -> Result<(), String> {
         if self.by_address {
             return Err(
-                "an image load or store in a kernel with an image atomic, which GD14 runs by address (GZ16c)"
+                "an image load or store in a kernel with an image atomic, of a slot with no image by address (GD14, GZ16c)"
                     .into(),
             );
         }

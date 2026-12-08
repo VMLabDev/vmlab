@@ -33,10 +33,14 @@
 //! a swizzle other than the identity and BGRA). An image atomic needs no
 //! storage image: Mesa's code computes the texel's address from the PBE
 //! descriptor's sideband ([`encode_pbe`]) and writes guest memory (GZ16b).
-//! The store of such a format by address is GZ16c.
+//! An image of a format no host storage image holds, or of a kernel with an
+//! image atomic, is reached by address ([`WrittenImage::address_image`],
+//! GZ16c).
 
 use ash::vk;
-use vmlab_hv_agx::translate::Class;
+use vmlab_hv_agx::translate::{
+    AddressImage, Channel, ChannelKind, Class, Encoding, TexelFormat, TexelLayout, TexelTiling,
+};
 
 use super::cmdbuf::by_name;
 use super::miptree::{Miptree, Shape, Tiling};
@@ -264,7 +268,7 @@ impl WrittenImage {
     pub fn storage_format(&self) -> Result<vk::Format, String> {
         if self.srgb {
             return Err(
-                "an sRGB image, which no host storage image holds (GH10); its store by address is GZ16c"
+                "an sRGB image, which no host storage image holds (GH10)"
                     .into(),
             );
         }
@@ -306,6 +310,124 @@ impl WrittenImage {
             "a written image with the swizzle {:?}, which no host storage image holds (GH10)",
             self.swizzle
         ))
+    }
+}
+
+/// The format of a texel by address (GZ16c) of `channels`, `kind` and
+/// sRGB: channel 0 in the low bits, as GZ10's host formats read them
+/// (`sampling::host_format`), or the refusal by name.
+pub fn texel_format(
+    channels: u64,
+    kind: u64,
+    srgb: bool,
+    store_swizzle: [u8; 4],
+    load_swizzle: [u8; 4],
+) -> Result<TexelFormat, String> {
+    let ck = match kind {
+        0 => ChannelKind::Unorm,
+        1 => ChannelKind::Snorm,
+        2 => ChannelKind::Uint,
+        3 => ChannelKind::Sint,
+        4 => ChannelKind::Float,
+        k => return Err(format!("an image by address of type {k}")),
+    };
+    let ch = |bits: &[u32]| {
+        let mut out = [None; 4];
+        let mut shift = 0;
+        for (o, b) in out.iter_mut().zip(bits) {
+            *o = Some(Channel {
+                kind: ck,
+                bits: *b,
+                shift,
+            });
+            shift += b;
+        }
+        Encoding::Channels(out)
+    };
+    let (bytes, encoding) = match (channels, kind) {
+        (0x00, _) => (1, ch(&[8])),
+        (0x0a, _) => (2, ch(&[8, 8])),
+        (0x28, _) => (4, ch(&[8, 8, 8, 8])),
+        (0x09, _) => (2, ch(&[16])),
+        (0x23, _) => (4, ch(&[16, 16])),
+        (0x32, _) => (8, ch(&[16, 16, 16, 16])),
+        (0x21, _) => (4, ch(&[32])),
+        (0x31, _) => (8, ch(&[32, 32])),
+        (0x38, _) => (16, ch(&[32, 32, 32, 32])),
+        (0x26, 0 | 2 | 3) => (4, ch(&[10, 10, 10, 2])),
+        (0x25, 4) => (4, Encoding::Rg11B10F),
+        (0x27, 4) => (4, Encoding::Rgb9E5),
+        (0x0b, 0) => (2, ch(&[5, 6, 5])),
+        (0x0c, 0) => (2, ch(&[4, 4, 4, 4])),
+        (0x0d | 0x0e, _) => {
+            return Err(format!(
+                "an image by address of channels {channels:#x}, the 16-bit packed channels with a one-bit alpha, whose bit order no source gives"
+            ));
+        }
+        _ => {
+            return Err(format!(
+                "an image by address of channels {channels:#x} and type {kind}, which the shader does not convert"
+            ));
+        }
+    };
+    let f = TexelFormat {
+        bytes,
+        encoding,
+        srgb,
+        store_swizzle,
+        load_swizzle,
+    };
+    f.check().map_err(|e| format!("an image by address: {e}"))?;
+    Ok(f)
+}
+
+impl WrittenImage {
+    /// The image by address of state slot `slot` (GZ16c): the view's level
+    /// as `Miptree::offset` places its texels, and the format converted in
+    /// the shader. `load_swizzle` is what each component of a load reads
+    /// (a texture descriptor's swizzle); a PBE's loads are not made.
+    pub fn address_image(&self, slot: u32, load_swizzle: [u8; 4]) -> Result<AddressImage, String> {
+        let tree = self.miptree()?;
+        if self.shape.element.is_block() {
+            return Err("an image by address of a block format".into());
+        }
+        let format = texel_format(
+            self.channels,
+            self.kind,
+            self.srgb,
+            self.swizzle,
+            load_swizzle,
+        )?;
+        let lv = &tree.levels[self.level as usize];
+        let tiling = match self.shape.tiling {
+            Tiling::Linear => TexelTiling::Linear {
+                stride: self.shape.linear_stride,
+            },
+            Tiling::Gpu | Tiling::Twiddled => TexelTiling::Tiled {
+                tile: lv.tile,
+                across: lv.stride_el.div_ceil(lv.tile.0),
+            },
+        };
+        let layout = TexelLayout {
+            base: self.address.wrapping_add(lv.offset),
+            layer_stride: tree.layer_stride,
+            bytes: self.shape.element.bytes,
+            width: lv.width,
+            height: lv.height,
+            layers: lv.layers,
+            tiling,
+        };
+        if layout.bytes != format.bytes {
+            return Err(format!(
+                "an image by address of {}-byte elements in a {}-byte format",
+                layout.bytes, format.bytes
+            ));
+        }
+        Ok(AddressImage {
+            slot,
+            format,
+            layout,
+        })
     }
 }
 
