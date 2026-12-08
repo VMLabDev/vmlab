@@ -623,8 +623,10 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                     return Err(ExecError("load of a non-pointer".into()));
                 };
                 if unwritten.contains(&var) {
+                    let (sc, pointee) = vars[&var];
                     return Err(ExecError(format!(
-                        "a load of variable {var}, which nothing has stored to"
+                        "a load of variable {var} (storage class {sc}, type {:?}), which nothing has stored to",
+                        types.get(&pointee)
                     )));
                 }
                 let mut v = memory.get(&var).cloned().unwrap_or(Val::Undef);
