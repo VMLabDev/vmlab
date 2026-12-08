@@ -441,7 +441,10 @@ fn image_operands(
             _ => return Err(ExecError(format!("image operand {flag:#x}"))),
         }
     }
-    if mask >> 8 != 0 {
+    // `SignExtend` and `ZeroExtend` take no operand, and say what the
+    // executor's 32-bit texels already are: glslang writes them on the
+    // image loads and stores of an integer image (GZ16).
+    if (mask & !0x3000) >> 8 != 0 {
         return Err(ExecError(format!("image operands {mask:#x}")));
     }
     Ok(())
