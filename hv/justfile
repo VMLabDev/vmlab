@@ -505,6 +505,22 @@ asahi-gz10d dir='target/asahi-gz3':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ3_LINUX="$gpu" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 a_gl_textured_quad_and_cube_on_mesa_asahi
 
+# Run the seam of asahi GZ14c: the build of asahi-gz3 in dir, whose tree has the GLES 3.1 program gz14-cs; a compute shader fills a storage buffer dispatched directly, indirectly from counts the CPU wrote and indirectly from counts a first kernel wrote, and reads it back, through the dispatches of the compute job on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129)
+[group('test')]
+asahi-gz14c dir='target/asahi-gz3':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	scripts/asahi-linux.sh "{{dir}}/linux-gz2" "$src/build/m1n1.macho" gz2 >/dev/null
+	userland=$(scripts/asahi-mesa.sh "{{dir}}/mesa")
+	[ -n "$userland" ] && [ -x "$userland/bin/gz14-cs" ] || exit 1
+	gpu=$(scripts/asahi-linux.sh "{{dir}}/linux-gz2" "$src/build/m1n1.macho" gz3 "$userland")
+	[ -n "$gpu" ] && [ -s "$gpu" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ3_LINUX="$gpu" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 a_gles_compute_shader_on_mesa_asahi
+
 # Run the seam of asahi GZ22: Mesa for aarch64 with its Vulkan driver and gs3-vk, and deqp-vk's image, from the cache cache (scripts/asahi-gs3.sh), the fork kernel of the stage gz22 in dir; gs3-vk creates the device on Mesa's Vulkan driver, clears, draws one triangle and reads it back, and dEQP-VK.api.smoke.create_shader passes from the image on the ANS2, on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129)
 [group('test')]
 asahi-gz22 dir='target/asahi-gz22' cache='../.ci-cache/asahi-gs3':

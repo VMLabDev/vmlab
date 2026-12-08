@@ -1628,3 +1628,657 @@ fn a_draw_outside_gz7c_is_refused_by_name() {
     let image = read(&scene, LINEAR, 4);
     assert_eq!(image, [0xee; 4], "nothing is written");
 }
+
+// ---------------------------------------------------------------------
+// GZ9b: varyings, depth and blending in the draws.
+
+/// Where the blended scene's second vertex shader, its uniforms, the
+/// coefficient binding table and the interleaved vertex buffer are, past
+/// the triangle scene's; the depth buffer is in the pages of the tiled
+/// target, which the scene does not store.
+const VS2_WORDS: u64 = USC_PAGE + 0x2200;
+const VS2_UNIFORMS: u64 = USC_PAGE + 0x2300;
+const CF_TABLE: u64 = USC_PAGE + 0x2400;
+const COLOURED: u64 = USC_PAGE + 0x2800;
+const DEPTH: u64 = TILED;
+
+/// A vertex of the blended scene: clip-space x and y, and its colour.
+type Vertex = ([f32; 2], [f32; 4]);
+
+/// The blended scene's triangles: two of draw A at depth 0.25 that overlap
+/// in the middle, each over the clear colour and the second over the
+/// first, and one of draw B at depth 0.75 across the top of both and the
+/// clear colour beside them. Colours change across each triangle, and are
+/// half (A) or three quarters (B) opaque.
+const A: [[Vertex; 3]; 2] = [
+    [
+        ([-0.9, -0.8], [1.0, 0.0, 0.0, 0.5]),
+        ([0.3, -0.8], [1.0, 0.5, 0.0, 0.5]),
+        ([-0.3, 0.8], [1.0, 0.0, 0.5, 0.5]),
+    ],
+    [
+        ([-0.3, -0.8], [0.0, 1.0, 0.0, 0.5]),
+        ([0.9, -0.8], [0.0, 1.0, 0.5, 0.5]),
+        ([0.3, 0.8], [0.5, 1.0, 0.0, 0.5]),
+    ],
+];
+const B: [Vertex; 3] = [
+    ([-1.0, 0.1], [0.0, 0.0, 1.0, 0.75]),
+    ([1.0, 0.1], [0.0, 0.25, 1.0, 0.75]),
+    ([0.0, 0.98], [0.25, 0.0, 1.0, 0.75]),
+];
+const DEPTH_A: f32 = 0.25;
+const DEPTH_B: f32 = 0.75;
+
+/// The scene of an RGBA8 linear target cleared by Mesa's background
+/// program, with a vertex job whose stream draws [`A`] and then [`B`] with
+/// Mesa's shaders of the corpus (`pos2_colour`, `smooth_blend`): the
+/// colour a varying, blended over the tile by the epilog, under a depth
+/// test of `LessOrEqual` that writes. The depth buffer is GPU-tiled 32-bit
+/// float at [`DEPTH`], stored, and loaded when `load` (else cleared to 1).
+fn blend_scene(load: bool) -> Scene {
+    use super::vdm_tests::{Stream, header, pack};
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let rel = |va: u64| va - fuzzing::UVA;
+    let floats = |f: &[f32]| -> Vec<u8> { f.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    // The vertex buffer: x, y, r, g, b, a, 24 bytes a vertex.
+    let vertices: Vec<Vertex> = A.iter().flatten().chain(&B).copied().collect();
+    let bytes: Vec<u8> = vertices
+        .iter()
+        .flat_map(|(p, c)| floats(&[p[0], p[1], c[0], c[1], c[2], c[3]]))
+        .collect();
+    write(COLOURED, &bytes);
+    // The vertex shader of the corpus, and its uniforms for each draw (GZ7b
+    // F5, F9; the oracle's line names the halves): the two vertex buffers,
+    // the position's and the colour's bytes of the same buffer, their
+    // clamps, the clip control coefficient, which is the depth of every
+    // vertex (z 0, w 1), and the point size.
+    let (code, p) = tri_program("pos2_colour");
+    write(VS_CODE, &code);
+    for (words, uniforms, depth) in [
+        (VS_WORDS, VS_UNIFORMS, DEPTH_A),
+        (VS2_WORDS, VS2_UNIFORMS, DEPTH_B),
+    ] {
+        let mut halves = [0u16; 32];
+        let mut put32 = |half: u64, v: u32| {
+            halves[half as usize] = v as u16;
+            halves[half as usize + 1] = (v >> 16) as u16;
+        };
+        let base = p["vbo_base"].as_u64().unwrap();
+        put32(base, COLOURED as u32);
+        put32(base + 2, (COLOURED >> 32) as u32);
+        let colour = p["colour_vbo_base"].as_u64().unwrap();
+        put32(colour, (COLOURED + 8) as u32);
+        put32(colour + 2, ((COLOURED + 8) >> 32) as u32);
+        for c in p["clamp"].as_array().unwrap() {
+            put32(c.as_u64().unwrap(), vertices.len() as u32 - 1);
+        }
+        put32(p["clip_z"].as_u64().unwrap(), depth.to_bits());
+        put32(p["point_size"].as_u64().unwrap(), 1.0f32.to_bits());
+        let bytes: Vec<u8> = halves.iter().flat_map(|h| h.to_le_bytes()).collect();
+        write(uniforms, &bytes);
+        write(
+            words,
+            &program_words(
+                &[target::encode_uniform_word(0, 32, uniforms)],
+                VS_CODE,
+                0,
+                None,
+            ),
+        );
+    }
+    // The fragment shader: no uniforms.
+    let (code, p) = tri_program("smooth_blend");
+    write(FS_CODE, &code);
+    write(FS_WORDS, &program_words(&[], FS_CODE, 0, None));
+    // The coefficient binding table as Mesa's GL driver links it
+    // (`agx_link_varyings_vs_fs`): slot 0 is W, and the colour, at UVS
+    // index 4, the first user slot, 1 when Z is not read.
+    let cf = p["cf"].as_array().unwrap();
+    assert_eq!(cf.len(), 2, "{cf:?}");
+    let uvs = tri_program("pos2_colour").1["uvs_varyings"]
+        .as_u64()
+        .unwrap();
+    let mut table = pack(
+        "CF binding header",
+        &[
+            ("Number of 32-bit slots", 1 + 5),
+            (
+                "Number of coefficient registers",
+                p["nr_cf"].as_u64().unwrap(),
+            ),
+        ],
+    );
+    for b in cf {
+        let pos = b["slot"] == 0;
+        table.extend(pack(
+            "CF binding",
+            &[
+                ("Components", b["count"].as_u64().unwrap()),
+                ("Shade model", if b["perspective"] == true { 7 } else { 3 }),
+                ("Base slot", if pos { 0 } else { 1 + uvs - 4 }),
+                ("Base coefficient register", b["cf_base"].as_u64().unwrap()),
+            ],
+        ));
+    }
+    write(CF_TABLE, &table);
+    // The depth buffer: 0.5 everywhere when loaded, else a pattern the
+    // store must replace.
+    let fill = if load { 0.5f32.to_bits() } else { 0xeeee_eeee };
+    // Page by page: the job's pages are in reverse order in RAM.
+    for page in 0..4 {
+        write(
+            DEPTH + page * uat::PAGE,
+            &fill.to_le_bytes().repeat(uat::PAGE as usize / 4),
+        );
+    }
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    let zls = pack(
+        "ZLS Control",
+        &[("Z Store", 1), ("Z Load", u64::from(load))],
+    );
+    scene.kwrite64(
+        params + layout::fragment::ZLS_CTRL,
+        u64::from_le_bytes(zls.try_into().unwrap()),
+    );
+    scene.kwrite64(params + layout::fragment::Z_STORE, DEPTH);
+    if load {
+        scene.kwrite64(params + layout::fragment::Z_LOAD, DEPTH);
+    }
+    scene.kwrite32(
+        params + 0x348 + layout::fragment::BG_DEPTH,
+        1.0f32.to_bits(),
+    );
+    // One PPP record: the depth test, no scissor, the viewport of the
+    // framebuffer with depth = z, no culling, and the fragment shader with
+    // its bindings.
+    let f = |v: f32| u64::from(v.to_bits());
+    let (w, h) = (WIDTH as f32, HEIGHT as f32);
+    let face = pack("Fragment face", &[("Depth function", 3)]);
+    let record = [
+        header(&[
+            ("Fragment control", 1),
+            ("Fragment front face", 1),
+            ("Fragment back face", 1),
+            ("Viewport", 1),
+            ("Viewport count", 1),
+            ("Cull", 1),
+            ("Fragment shader", 1),
+        ]),
+        pack("Fragment control", &[]),
+        face.clone(),
+        face,
+        pack("Viewport control", &[]),
+        pack(
+            "Viewport",
+            &[
+                ("Translate X", f(w / 2.0)),
+                ("Scale X", f(w / 2.0)),
+                ("Translate Y", f(h / 2.0)),
+                ("Scale Y", f(h / 2.0)),
+                ("Translate Z", f(0.0)),
+                ("Scale Z", f(1.0)),
+            ],
+        ),
+        pack("Cull", &[("Flat shading vertex", 3)]),
+        pack(
+            "Fragment Shader Word 0",
+            &[
+                ("Uniform register count", 64),
+                ("CF binding count", cf.len() as u64),
+            ],
+        ),
+        pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
+        pack("Fragment Shader Word 2", &[("CF bindings", rel(CF_TABLE))]),
+        pack("Fragment Shader Word 3", &[]),
+    ]
+    .concat();
+    write(RECORDS, &record);
+    let outputs = p_uvs_size();
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(rel(VS_WORDS), outputs)
+        .ppp((RECORDS, record.len() as u64 / 4))
+        .draw(6, 6, 0)
+        .vertex_shader(rel(VS2_WORDS), outputs)
+        .draw(6, 3, 6)
+        .terminate();
+    write(STREAM, &s.words);
+    scene.kwrite64(
+        fuzzing::RUN_VERTEX + layout::vertex::JOB_PARAMS1 + layout::vertex::VDM_CTRL_STREAM_BASE,
+        STREAM,
+    );
+    scene
+}
+
+/// The outputs of `pos2_colour`'s UVS: the position, the colour and the
+/// point size.
+fn p_uvs_size() -> u64 {
+    tri_program("pos2_colour").1["uvs_size"].as_u64().unwrap()
+}
+
+/// What a triangle covers at a pixel's centre: its barycentric weights,
+/// `None` where the centre is too near an edge to say (GX5).
+fn cover(t: &[Vertex; 3], x: u32, y: u32) -> Option<Option<[f32; 3]>> {
+    let at = |v: &Vertex| {
+        (
+            (v.0[0] + 1.0) / 2.0 * WIDTH as f32,
+            (v.0[1] + 1.0) / 2.0 * HEIGHT as f32,
+        )
+    };
+    let (a, b, c) = (at(&t[0]), at(&t[1]), at(&t[2]));
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    let area = (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1);
+    let edge =
+        |p: (f32, f32), q: (f32, f32)| ((q.0 - p.0) * (py - p.1) - (px - p.0) * (q.1 - p.1)) / area;
+    let w = [edge(b, c), edge(c, a), edge(a, b)];
+    // A pixel's distance from an edge, as a weight: within a pixel and a
+    // half of an edge is too near.
+    let near = w.iter().any(|wi| wi.abs() < 0.04);
+    if near {
+        None
+    } else if w.iter().all(|wi| *wi > 0.0) {
+        Some(Some(w))
+    } else {
+        Some(None)
+    }
+}
+
+/// The reference of the blended scene (GX5): for each pixel whose centre
+/// is away from every edge, the colour (rounded to 8 bits after each
+/// blend, as the target holds it) and the depth, each triangle in order
+/// under `LessOrEqual` from `depth`, the depth buffer's start.
+fn blend_reference(depth: f32) -> Vec<Option<([f32; 4], f32)>> {
+    let tris: Vec<(&[Vertex; 3], f32)> = A
+        .iter()
+        .map(|t| (t, DEPTH_A))
+        .chain([(&B, DEPTH_B)])
+        .collect();
+    let mut out = Vec::new();
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let mut colour = COLOUR.map(|c| (c * 255.0).round() / 255.0);
+            let mut z = depth;
+            let mut sure = true;
+            for (t, d) in &tris {
+                match cover(t, x, y) {
+                    None => sure = false,
+                    Some(None) => {}
+                    Some(Some(w)) if *d <= z => {
+                        z = *d;
+                        let mut src = [0.0; 4];
+                        for (wk, v) in w.iter().zip(t.iter()) {
+                            for (s, c) in src.iter_mut().zip(v.1) {
+                                *s += wk * c;
+                            }
+                        }
+                        let a = src[3];
+                        for (c, s) in colour.iter_mut().zip(src) {
+                            let v = s * a + *c * (1.0 - a);
+                            *c = (v.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+                        }
+                    }
+                    Some(Some(_)) => {}
+                }
+            }
+            out.push(sure.then_some((colour, z)));
+        }
+    }
+    out
+}
+
+/// Check the blended scene against its reference: every sure pixel's colour
+/// within two steps of each channel, and its stored depth exact. Returns
+/// the pixels checked.
+fn check_blend(scene: &Scene, depth: f32) -> usize {
+    let reference = blend_reference(depth);
+    let image = Target {
+        index: 0,
+        format: Format::R32Float,
+        layout: Layout::GpuTiled,
+        width: WIDTH,
+        height: HEIGHT,
+        address: DEPTH,
+    };
+    let zs = read(scene, DEPTH, image.span());
+    let mut checked = 0;
+    let mut wrong = Vec::new();
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let Some((colour, z)) = reference[(y * WIDTH + x) as usize] else {
+                continue;
+            };
+            checked += 1;
+            let got = pixel_at(scene, x, y);
+            let want = colour.map(|c| (c * 255.0).round() as u8);
+            if got.iter().zip(want).any(|(g, w)| g.abs_diff(w) > 2) {
+                wrong.push(format!("colour at ({x}, {y}): {got:?}, not {want:?}"));
+            }
+            let at = image.offset(x, y);
+            let stored = f32::from_le_bytes(zs[at..at + 4].try_into().unwrap());
+            if stored != z {
+                wrong.push(format!("depth at ({x}, {y}): {stored}, not {z}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {checked} pixels wrong, the first: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(12)]
+    );
+    checked
+}
+
+/// The seam of GZ9b on the host: Mesa's vertex shader writes a colour
+/// varying that Mesa's fragment shader reads, smoothly interpolated, and
+/// blends over the tile in its epilog (`ld_tile` through the input
+/// attachment); two overlapping triangles of one draw blend over each
+/// other (a primitive at a time), and a later, farther draw fails the
+/// depth test over them and blends over the clear colour beside them. The
+/// colours read back match the reference within two steps (GX5), and the
+/// depth buffer stored in guest memory, cleared to the background's 1.0,
+/// holds each triangle's depth.
+#[test]
+fn blended_depth_tested_triangles_of_smooth_colours_match_the_reference() {
+    let scene = blend_scene(false);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.timing().unwrap().draws, 2);
+    let checked = check_blend(&scene, 1.0);
+    assert!(checked > (WIDTH * HEIGHT / 2) as usize, "{checked} pixels");
+    eprintln!("GZ9b: {checked} pixels match the reference");
+}
+
+/// A depth buffer the job loads: 0.5 everywhere, so draw A (0.25) passes
+/// and draw B (0.75) fails everywhere, and the stored buffer keeps 0.5
+/// where A did not draw.
+#[test]
+fn a_loaded_depth_buffer_tests_the_draws_and_is_stored_back() {
+    let scene = blend_scene(true);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    check_blend(&scene, 0.5);
+}
+
+/// A compressed depth buffer is refused by name before the device opens,
+/// with nothing written (GD8).
+#[test]
+fn a_compressed_depth_buffer_is_refused_by_name() {
+    let scene = blend_scene(false);
+    let zls = super::vdm_tests::pack(
+        "ZLS Control",
+        &[
+            ("Z Store", 1),
+            ("Z Store Compress", 1),
+            ("Z Load Compress", 1),
+        ],
+    );
+    scene.kwrite64(
+        fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1 + layout::fragment::ZLS_CTRL,
+        u64::from_le_bytes(zls.try_into().unwrap()),
+    );
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("a compressed depth buffer")),
+        "{notes:?}"
+    );
+    assert_eq!(read(&scene, LINEAR, 4), [0xee; 4], "nothing is written");
+}
+
+// ---------------------------------------------------------------------
+// GZ14c: the dispatches of a compute job.
+
+/// The GPU address of the buffer the kernels of the compute corpus write
+/// (`vmlab-hv-agx/tests/corpus/cs.jsonl`, `OUT`), mapped onto two pages of
+/// RAM in reverse order, so that a kernel's stores go page by page through
+/// the address table.
+const OUT_VA: u64 = 0x10_0000_0000;
+const OUT_PAGES: u64 = 2;
+const OUT_L1: u64 = fuzzing::RAM + 0x100_0000;
+const OUT_L0: u64 = OUT_L1 + uat::PAGE;
+const OUT_BACKING: u64 = fuzzing::RAM + 0x110_0000;
+/// A word no kernel wrote.
+const UNWRITTEN: u32 = 0xdead_beef;
+/// The compute job's stream, and its kernels' word lists and code, one
+/// kernel to [`CS_KERNEL`] bytes, all in the scene's user pages.
+const CS_STREAM: u64 = fuzzing::UVA + 2 * uat::PAGE;
+const CS_USC: u64 = fuzzing::UVA + 4 * uat::PAGE;
+const CS_KERNEL: u64 = 0x400;
+
+fn out_phys(va: u64) -> u64 {
+    let page = (va - OUT_VA) / uat::PAGE;
+    OUT_BACKING + (OUT_PAGES - 1 - page) * uat::PAGE + (va & (uat::PAGE - 1))
+}
+
+/// A kernel of the compute corpus by name: its code and main offset.
+fn cs_program(name: &str) -> (Vec<u8>, u64) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/cs.jsonl"
+    ));
+    for line in text.lines() {
+        let p: serde_json::Value = serde_json::from_str(line).unwrap();
+        if p["name"] == name {
+            assert_eq!(p["has_preamble"], false, "{name}");
+            let code = p["code"].as_str().unwrap();
+            let code = (0..code.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
+                .collect();
+            return (code, p["main_offset"].as_u64().unwrap());
+        }
+    }
+    panic!("no {name} in the compute corpus");
+}
+
+/// The scene with `OUT` mapped and filled with [`UNWRITTEN`], and the
+/// kernels of `names` each with its word list and code; the word list of
+/// each, relative to the USC base, the context's first page.
+fn compute_scene(memory: GuestMemory, names: &[&str]) -> (Scene, Vec<u64>) {
+    let scene = Scene::with_memory(memory);
+    let index = |va: u64, level: u32| (va >> (14 + 11 * level)) & 0x7ff;
+    let entry = |at: u64, value: u64| scene.memory.write_obj(value, GuestAddress(at)).unwrap();
+    entry(fuzzing::USER_L2 + index(OUT_VA, 2) * 8, OUT_L1 | 3);
+    entry(OUT_L1 + index(OUT_VA, 1) * 8, OUT_L0 | 3);
+    for page in 0..OUT_PAGES {
+        let va = OUT_VA + page * uat::PAGE;
+        entry(
+            OUT_L0 + index(va, 0) * 8,
+            (out_phys(va) & !(uat::PAGE - 1)) | 3 | (1 << 10),
+        );
+        let fill: Vec<u8> = (0..uat::PAGE / 4)
+            .flat_map(|_| UNWRITTEN.to_le_bytes())
+            .collect();
+        scene
+            .memory
+            .write_slice(&fill, GuestAddress(out_phys(va)))
+            .unwrap();
+    }
+    let mut lists = Vec::new();
+    for (n, name) in names.iter().enumerate() {
+        let (code, main) = cs_program(name);
+        let list_va = CS_USC + n as u64 * CS_KERNEL;
+        let code_va = list_va + 0x40;
+        assert!(code.len() as u64 <= CS_KERNEL - 0x40, "{name}");
+        let mut list = vec![target::usc::SHADER, 0];
+        list.extend_from_slice(&((code_va + main - fuzzing::UVA) as u32).to_le_bytes());
+        list.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+        list.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+        for (va, bytes) in [(list_va, &list), (code_va, &code)] {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+                .unwrap();
+        }
+        lists.push(list_va - fuzzing::UVA);
+    }
+    (scene, lists)
+}
+
+/// Write `stream` as the compute job's stream, each launch at the offsets
+/// `launches` pointed at the word list of its kernel.
+fn put_stream(scene: &Scene, mut stream: Vec<u8>, launches: &[(usize, u64)]) {
+    use super::cdm_tests::pack;
+    for (at, list) in launches {
+        stream[at + 4..at + 8].copy_from_slice(&pack("CDM Launch Word 1", &[("Pipeline", *list)]));
+    }
+    scene
+        .memory
+        .write_slice(&stream, GuestAddress(fuzzing::user_phys(CS_STREAM)))
+        .unwrap();
+}
+
+fn compute_job() -> Job {
+    Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream: CS_STREAM,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+    }
+}
+
+/// The words of `OUT` as guest RAM holds them.
+fn out_words(scene: &Scene, n: usize) -> Vec<u32> {
+    (0..n)
+        .map(|i| {
+            scene
+                .memory
+                .read_obj(GuestAddress(out_phys(OUT_VA + 4 * i as u64)))
+                .unwrap()
+        })
+        .collect()
+}
+
+/// GD9, GD10 and GD4 on a device: a compute job of a direct launch of
+/// Mesa's `two_stores` (`OUT[i] = i`, `OUT[65 + 2i] = i + 256` for 40
+/// threads in groups of 8), its barrier, and an indirect launch of Mesa's
+/// `single` whose three group counts are `OUT[1..4]`, the first launch's
+/// stores. The second launch runs one group of one thread for each of 1 by
+/// 2 by 3, each writing its group's number at its place in a grid of 5 by 3
+/// by 2: so it ran only if its words were read after the first dispatch
+/// finished, and its stores are over the first's only if it ran after it.
+/// The stores reach guest RAM through each way of GZ1 and through the
+/// copies of GD4's fallback, and no other word of the buffer is written.
+#[test]
+fn a_compute_job_dispatches_each_launch_and_an_indirect_one_reads_the_stores_before_it() {
+    use super::cdm_tests::Stream;
+    for mode in [ImportMode::Auto, ImportMode::HostPointer, ImportMode::Copy] {
+        let (scene, lists) = compute_scene(memfd_memory(), &["two_stores", "single"]);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+        let Some(imported) = open(&mut renderer) else {
+            return;
+        };
+        eprintln!("{mode:?}: guest RAM {imported:?}");
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([40, 1, 1], [8, 1, 1]).barrier();
+        let b = s.words.len();
+        s.indirect_global(OUT_VA + 4, [1, 1, 1])
+            .barrier()
+            .terminate();
+        put_stream(&scene, s.words.clone(), &[(a, lists[0]), (b, lists[1])]);
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        renderer
+            .run(&compute_job(), &mut users)
+            .unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+        let mut want = vec![UNWRITTEN; 2 * (uat::PAGE / 4) as usize];
+        for i in 0..40u32 {
+            want[i as usize] = i;
+            want[65 + 2 * i as usize] = i + 0x100;
+        }
+        for (place, value) in [(0, 0), (5, 10), (15, 100), (20, 110), (30, 200), (35, 210)] {
+            want[place] = value;
+        }
+        let got = out_words(&scene, want.len());
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(g, w, "{mode:?}: OUT[{i}]");
+        }
+        assert_eq!(renderer.cached_kernels(), Some(2), "{mode:?}");
+        // The same job again takes both pipelines from the cache (GD7).
+        renderer.run(&compute_job(), &mut users).unwrap();
+        assert_eq!(renderer.cached_kernels(), Some(2), "{mode:?}");
+    }
+}
+
+/// GD10's guard on a device: a direct launch of Mesa's `linear` with a
+/// global size of 200 threads in groups of 64 runs four groups, and the 56
+/// threads past the global size store nothing.
+#[test]
+fn a_ragged_launch_stores_nothing_past_its_global_size() {
+    use super::cdm_tests::Stream;
+    let (scene, lists) = compute_scene(memfd_memory(), &["linear"]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([200, 1, 1], [64, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    renderer.run(&compute_job(), &mut users).unwrap();
+    let got = out_words(&scene, 300);
+    for (i, g) in got.iter().enumerate() {
+        let want = if i < 200 { 3 * i as u32 + 7 } else { UNWRITTEN };
+        assert_eq!(*g, want, "OUT[{i}]");
+    }
+}
+
+/// The cache of kernel pipelines has a limit (GR8, GD7): one kernel of as
+/// many local sizes is as many pipelines, and past the limit the cache is
+/// dropped and the job still runs.
+#[test]
+fn the_cache_of_kernel_pipelines_has_a_limit() {
+    use super::cdm_tests::Stream;
+    let (scene, lists) = compute_scene(memfd_memory(), &["single"]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let mut most = 0;
+    for n in 1..=vulkan::MAX_KERNEL_PIPELINES as u32 + 6 {
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([n, 1, 1], [n, 1, 1]).barrier().terminate();
+        put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+        renderer
+            .run(&compute_job(), &mut users)
+            .unwrap_or_else(|e| panic!("job {n}: {e}"));
+        let cached = renderer.cached_kernels().unwrap();
+        assert!(cached <= vulkan::MAX_KERNEL_PIPELINES, "job {n}: {cached}");
+        most = most.max(cached);
+        // The one group of `n` threads: thread x writes its index at
+        // place x.
+        let got = out_words(&scene, n as usize);
+        assert_eq!(got[n as usize - 1], n - 1, "job {n}");
+    }
+    assert_eq!(most, vulkan::MAX_KERNEL_PIPELINES);
+}

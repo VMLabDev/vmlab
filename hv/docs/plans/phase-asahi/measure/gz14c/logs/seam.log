@@ -1,0 +1,22 @@
+d7191e8bd test(hv): the guest seam of asahi GZ14c, a GLES 3.1 compute shader dispatched directly and indirectly (gz14-cs)
+assets ready: /home/vmlab/src/stc/b1789/assets/linux-gz2/m1n1-linux-gz3.macho
+test a_gles_compute_shader_on_mesa_asahi_fills_a_storage_buffer_directly_and_indirectly ... == gz14-cs ==
+gz14-cs: GL_RENDERER Apple M1 (G13G B1)
+gz14-cs: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz14-cs: direct: 0 of 1024 words are wrong, 768 threads
+gz14-cs: direct: the buffer is filled
+gz14-cs: indirect: 0 of 1024 words are wrong, 320 threads
+gz14-cs: indirect: the buffer is filled
+gz14-cs: indirect-from-kernel: 0 of 1024 words are wrong, 192 threads
+gz14-cs: indirect-from-kernel: the buffer is filled
+gz14-cs: done
+gz14-cs exit 0
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796725040364021351,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796725042345192605,"vcpu":5}
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796725042347051041,"vcpu":5}
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796725042417368169,"vcpu":5}
+{"level":"INFO","message":"apple/agx@206400000: Initialize","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796725042417394629,"vcpu":5}
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796725045223234555,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the first compute job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796725045354894849,"vcpu":0}
+Initialized dockchannel UART at 0x23d128000
+pcie: Initialized controller 0

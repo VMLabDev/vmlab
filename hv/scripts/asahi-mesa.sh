@@ -8,7 +8,9 @@
 # header of Mesa's tree. Card GZ6 adds its clear program
 # (asahi-mesa/gz6-clear.c, ours), linked against Mesa's EGL, GLES 2 and GBM,
 # and card GZ7c its triangle program (asahi-mesa/gz7-tri.c, ours), the same,
-# and card GZ10d its texture program (asahi-mesa/gz10-tex.c, ours). Card
+# and card GZ10d its texture program (asahi-mesa/gz10-tex.c, ours).
+# Card GZ14c adds its GLES 3.1 compute program (asahi-mesa/gz14-cs.c, ours),
+# linked against Mesa's EGL and GLES. Card
 # GZ22 (GP-i of GS3) adds Mesa's Vulkan driver for the AGX (`hk`,
 # `-Dvulkan-drivers=asahi`) and zink (`-Dgallium-drivers=asahi,zink`), the
 # Vulkan loader of the distribution (libvulkan.so.1 of Debian's libvulkan1
@@ -47,6 +49,7 @@ cp "$here/asahi-mesa/gz4-fault.c" "$work/gz4-fault.c"
 cp "$here/asahi-mesa/gz6-clear.c" "$work/gz6-clear.c"
 cp "$here/asahi-mesa/gz7-tri.c" "$work/gz7-tri.c"
 cp "$here/asahi-mesa/gz10-tex.c" "$work/gz10-tex.c"
+cp "$here/asahi-mesa/gz14-cs.c" "$work/gz14-cs.c"
 cp "$here/asahi-mesa/gs3-vk.c" "$work/gs3-vk.c"
 cp "$here/asahi-mesa/gs3-vk.vert" "$work/gs3-vk.vert"
 cp "$here/asahi-mesa/gs3-vk.frag" "$work/gs3-vk.frag"
@@ -147,6 +150,9 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz7-tri /w/gz7-tri.c \
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz10-tex /w/gz10-tex.c \
 	-I/w/install/usr/include -I/w/mesa/include -L/w/install/usr/lib -lEGL -lGLESv2 -lgbm \
 	-Wl,-rpath-link,/w/install/usr/lib
+aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz14-cs /w/gz14-cs.c \
+	-I/w/install/usr/include -L/w/install/usr/lib -lEGL -lGLESv2 \
+	-Wl,-rpath-link,/w/install/usr/lib
 # The Vulkan program: its shaders as SPIR-V words in C arrays, the headers
 # of the tree of Mesa, and the loader of the distribution.
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_vert -o /w/gs3-vk.vert.h /w/gs3-vk.vert >/dev/null
@@ -157,7 +163,7 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gs3-vk /w/gs3-vk.c \
 # DT_NEEDED entries, from the arm64 libraries of the distribution.
 python3 - <<"PY"
 import os, shutil, subprocess
-roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gs3-vk"]
+roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz14-cs", "/w/root/bin/gs3-vk"]
 for d, _, files in os.walk("/w/root/usr/lib"):
     roots += [os.path.join(d, f) for f in files if ".so" in f and not os.path.islink(os.path.join(d, f))]
 search = ["/w/root/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/lib"]
