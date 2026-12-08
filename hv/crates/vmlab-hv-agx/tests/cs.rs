@@ -12,7 +12,8 @@
 //!
 //! For each kernel: D, every instruction's line in Mesa's syntax equals Mesa's
 //! disassembler's line; T, the AGX code translates as a kernel of its local
-//! size; E, the memory the two ways leave is the same word for word. The
+//! size; V, `spirv-val` accepts the translation for Vulkan 1.2, where the
+//! tool is installed; E, the memory the two ways leave is the same word for word. The
 //! first way runs the SPIR-V of the GLSL on the executor, the threads inside
 //! the global size only, as the GPU runs a launch whose global size is not a
 //! whole number of groups (GF21), against a memory where the GPU address is
@@ -23,6 +24,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::process::Command;
 
 use serde_json::Value;
 use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
@@ -226,6 +228,30 @@ impl DeviceMemory for Paged {
     }
 }
 
+/// `spirv-val` on a module for Vulkan 1.2, whose core has the device
+/// addresses of GD4; `None` where the tool is not installed.
+fn spirv_val(words: &[u32], name: &str) -> Option<Result<(), String>> {
+    Command::new("spirv-val").arg("--version").output().ok()?;
+    let path = std::env::temp_dir().join(format!("vmlab-agx-cs-{}-{name}.spv", std::process::id()));
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    std::fs::write(&path, bytes).ok()?;
+    let out = Command::new("spirv-val")
+        .args(["--target-env", "vulkan1.2"])
+        .arg(&path)
+        .output()
+        .ok()?;
+    let _ = std::fs::remove_file(&path);
+    Some(if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    })
+}
+
 fn push(global: [u32; 3]) -> Vec<u32> {
     let mut p = vec![TABLE as u32, (TABLE >> 32) as u32, ZERO as u32, 0];
     for g in global {
@@ -240,6 +266,7 @@ fn kernels_compute_what_their_glsl_computes() {
     let corpus = lines();
     assert_eq!(corpus.len(), KERNELS, "the corpus of mesa-26.3.1");
     let mut ragged = 0;
+    let mut validated = 0;
     let mut table = Vec::new();
     for p in &corpus {
         let name = p["name"].as_str().unwrap();
@@ -286,6 +313,10 @@ fn kernels_compute_what_their_glsl_computes() {
         let t = translate(&program, Stage::Kernel, &bindings)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(t.interface.push_bytes, KERNEL_PUSH_BYTES, "{name}");
+        if let Some(v) = spirv_val(&t.spirv, name) {
+            v.unwrap_or_else(|e| panic!("{name}: spirv-val: {e}"));
+            validated += 1;
+        }
         let start = buffers();
         let mut paged = Paged::new(&start);
         let all = exec::dispatch(
@@ -322,5 +353,6 @@ fn kernels_compute_what_their_glsl_computes() {
         ));
     }
     println!("{}", table.join("\n"));
+    println!("GZ14b compute corpus: {KERNELS} kernels, {validated} validated by spirv-val");
     assert!(ragged >= 8, "kernels with a ragged grid: {ragged}");
 }
