@@ -105,15 +105,27 @@ main(int argc, char **argv)
       .queueCount = 1,
       .pQueuePriorities = &prio,
    };
+   /* Custom border colours on, as an application that uses them turns them
+    * on: the driver then emulates the border in every sample, through a
+    * sampler of its heap (F2 of GZ21). */
+   VkPhysicalDeviceCustomBorderColorFeaturesEXT border = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT,
+      .customBorderColors = VK_TRUE,
+      .customBorderColorWithoutFormat = VK_TRUE,
+   };
    VkPhysicalDeviceVulkan13Features f13 = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+      .pNext = &border,
       .dynamicRendering = VK_TRUE,
    };
+   const char *extensions[] = {VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME};
    VkDeviceCreateInfo dci = {
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
       .pNext = &f13,
       .queueCreateInfoCount = 1,
       .pQueueCreateInfos = &q,
+      .enabledExtensionCount = 1,
+      .ppEnabledExtensionNames = extensions,
    };
    VkDevice dev;
    CHECK(vkCreateDevice(phys, &dci, NULL, &dev));
