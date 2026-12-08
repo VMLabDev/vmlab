@@ -131,9 +131,12 @@ pub fn state(ppp: &PppState) -> Result<State, String> {
     let two_sided = control.flag("Two-sided stencil");
     let stencil = if stencil_on {
         let fs = ppp.part(Part::FrontStencil);
-        let front_s = face(&front, fs.as_ref()).ok_or("a stencil test with no front stencil word")?;
+        let front_s =
+            face(&front, fs.as_ref()).ok_or("a stencil test with no front stencil word")?;
         let back_s = if two_sided {
-            let back = ppp.part(Part::BackFace).ok_or("two-sided stencil with no back face word")?;
+            let back = ppp
+                .part(Part::BackFace)
+                .ok_or("two-sided stencil with no back face word")?;
             let bs = ppp.part(Part::BackStencil);
             face(&back, bs.as_ref()).ok_or("two-sided stencil with no back stencil word")?
         } else {
@@ -189,7 +192,8 @@ fn entry(read: &mut Read, base: u64, index: u32, name: &'static str) -> Result<V
         .ok_or_else(|| format!("{name} {index} past the address space"))?;
     let mut bytes = vec![0u8; s.size];
     read(va, &mut bytes).map_err(|e| format!("{name} {index} at {va:#x}: {e}"))?;
-    s.unpack(&bytes).map_err(|e| format!("{name} {index}: {e}"))?;
+    s.unpack(&bytes)
+        .map_err(|e| format!("{name} {index}: {e}"))?;
     Ok(bytes)
 }
 
@@ -260,7 +264,11 @@ pub struct Buffers {
 }
 
 fn tiling(v: u64) -> Tiling {
-    if v == 0 { Tiling::Gpu } else { Tiling::Twiddled }
+    if v == 0 {
+        Tiling::Gpu
+    } else {
+        Tiling::Twiddled
+    }
 }
 
 /// The bytes between layers of a ZLS stride word: Mesa writes the pages of
@@ -296,7 +304,9 @@ impl Buffers {
                 return Ok(None);
             }
             if (load_on && load == 0) || (store_on && store == 0) {
-                return Err(format!("the {what} buffer is loaded or stored at address 0"));
+                return Err(format!(
+                    "the {what} buffer is loaded or stored at address 0"
+                ));
             }
             Ok(Some(Buffer {
                 load: load_on.then_some(load),
@@ -388,7 +398,8 @@ mod tests {
                 (Part::FragmentControl, control(&[])),
                 (
                     Part::FrontFace,
-                    by_name("Fragment face").pack(&[("Depth function", v), ("Disable depth write", 1)]),
+                    by_name("Fragment face")
+                        .pack(&[("Depth function", v), ("Disable depth write", 1)]),
                 ),
             ]);
             let s = state(&p).unwrap();
@@ -411,10 +422,14 @@ mod tests {
     #[test]
     fn one_sided_stencil_is_the_front_face_twice() {
         let p = ppp(&[
-            (Part::FragmentControl, control(&[("Stencil test enable", 1)])),
+            (
+                Part::FragmentControl,
+                control(&[("Stencil test enable", 1)]),
+            ),
             (
                 Part::FrontFace,
-                by_name("Fragment face").pack(&[("Depth function", 7), ("Stencil reference", 0x42)]),
+                by_name("Fragment face")
+                    .pack(&[("Depth function", 7), ("Stencil reference", 0x42)]),
             ),
             (Part::FrontStencil, stencil(2, 1, 3, 2, 0xf0, 0x0f)),
         ]);
@@ -459,7 +474,11 @@ mod tests {
         assert_eq!(back.compare, Compare::Less);
         assert_eq!(
             (back.fail, back.depth_fail, back.pass),
-            (StencilOp::Invert, StencilOp::IncrementWrap, StencilOp::DecrementWrap)
+            (
+                StencilOp::Invert,
+                StencilOp::IncrementWrap,
+                StencilOp::DecrementWrap
+            )
         );
         assert_eq!((back.read_mask, back.write_mask), (3, 4));
     }
@@ -468,7 +487,10 @@ mod tests {
     fn missing_words_are_refused() {
         assert!(state(&PppState::default()).is_err());
         let p = ppp(&[
-            (Part::FragmentControl, control(&[("Stencil test enable", 1)])),
+            (
+                Part::FragmentControl,
+                control(&[("Stencil test enable", 1)]),
+            ),
             (Part::FrontFace, by_name("Fragment face").pack(&[])),
         ]);
         assert!(state(&p).unwrap_err().contains("front stencil"));
@@ -577,7 +599,10 @@ mod tests {
         assert_eq!(b.depth_format, DepthFormat::Float32);
         let z = b.depth.unwrap();
         assert_eq!((z.load, z.store), (Some(0x1000_0000), Some(0x1000_0000)));
-        assert_eq!((z.load_tiling, z.store_tiling), (Tiling::Twiddled, Tiling::Twiddled));
+        assert_eq!(
+            (z.load_tiling, z.store_tiling),
+            (Tiling::Twiddled, Tiling::Twiddled)
+        );
         assert_eq!(z.layer_stride, 3 * 16384);
         let s = b.stencil.unwrap();
         assert_eq!((s.load, s.store), (None, Some(0x2000_0000)));
