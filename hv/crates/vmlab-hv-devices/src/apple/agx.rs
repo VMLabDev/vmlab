@@ -68,6 +68,12 @@
 //! GH6). No draw samples them yet. Card GZ10b keeps their host forms in
 //! a cache (`agx/texcache.rs`) that drops an image when the guest writes one
 //! of its pages, which the emulator's watch words log (`PageWatch`, GU2).
+//!
+//! Card GZ14 (GS2, GP-e) walks a compute job's CDM stream to its launches
+//! in the three modes (`agx/cdm.rs`) and reads each launch's grid and
+//! kernel (`agx/compute.rs`). A launch that runs threads fails the job by
+//! name until kernels are dispatched, where the job completed with nothing
+//! done before (GF31).
 
 pub mod background;
 pub mod cdm;
