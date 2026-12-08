@@ -23,7 +23,15 @@
 //! state, cached, with the viewport, the scissor, the cull mode and the
 //! front face as dynamic state, each shader's uniforms in a buffer of the
 //! job, and the address table in the push constants of shaders that read
-//! guest memory. The two fixed programs of GZ5 stay for the tests: `Preserve` loads each
+//! guest memory. GZ9b adds the depth and stencil attachment of the job
+//! (cleared to the background's values or loaded from guest memory, stored
+//! back when the job stores it), each draw's depth and stencil state as
+//! dynamic state, and the input attachments of a fragment shader that reads
+//! the tile, by `VK_KHR_dynamic_rendering_local_read`: the draws then run
+//! in a second rendering of the colour attachments in
+//! `RENDERING_LOCAL_READ_KHR`, after the background program's, and a draw
+//! that reads the tile is issued a primitive at a time with a barrier by
+//! region between them. The two fixed programs of GZ5 stay for the tests: `Preserve` loads each
 //! attachment and stores it back unchanged; `Test` draws the fixed test
 //! shader of the proof (P3) over the whole framebuffer: red is the pixel's
 //! column, green its row (both modulo 256), blue and alpha are bytes 2 and
@@ -49,13 +57,14 @@ use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 
 use super::background::{self, Background};
-use super::draw::{self, Plan, Shader, Topology};
+use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::queue::{Job, RenderError, Renderer, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::target::{self, Format, Target};
 use super::texcache::{self, TextureCache};
 use super::texture::TEXTURE_SIZE;
 use super::uat::{self, UserVm};
+use super::zs::{Compare, DepthFormat, StencilFace, StencilOp};
 use crate::{GuestMemory, PageWatch};
 
 /// Which Vulkan device the renderer opens.
@@ -630,8 +639,121 @@ struct DrawPipeline {
 }
 
 /// What a draw pipeline is cached by: the two modules, the attachment
-/// formats, the topology, the primitive restart and the push constants.
-type DrawKey = (Vec<u32>, Vec<u32>, Vec<vk::Format>, Topology, bool, bool);
+/// formats, the depth and stencil formats, the topology, the primitive
+/// restart and the push constants.
+type DrawKey = (
+    Vec<u32>,
+    Vec<u32>,
+    Vec<vk::Format>,
+    (vk::Format, vk::Format),
+    Topology,
+    bool,
+    bool,
+);
+
+/// The host form of a job's depth and stencil attachment (GZ9b): its format
+/// and aspects, and where each aspect's values are in the job's buffer of
+/// them, tightly packed rows.
+#[derive(Clone, Copy, Debug)]
+struct ZsHost {
+    format: vk::Format,
+    depth: bool,
+    stencil: bool,
+    /// The bytes of a depth value in the buffer: 4 for a float, 2 for a
+    /// 16-bit depth alone.
+    depth_texel: usize,
+    stencil_at: usize,
+    size: usize,
+}
+
+impl ZsHost {
+    /// A 16-bit depth with a stencil is a float depth on the host, which
+    /// has no combined 16-bit format everywhere; a depth or a stencil alone
+    /// keeps its own format.
+    fn of(z: &ZsPlan) -> ZsHost {
+        let float = z.buffers.depth_format == DepthFormat::Float32;
+        let (format, depth_texel) = match (z.depth, z.stencil, float) {
+            (true, true, _) => (vk::Format::D32_SFLOAT_S8_UINT, 4),
+            (true, false, true) => (vk::Format::D32_SFLOAT, 4),
+            (true, false, false) => (vk::Format::D16_UNORM, 2),
+            _ => (vk::Format::S8_UINT, 0),
+        };
+        let pixels = z.width as usize * z.height as usize;
+        let stencil_at = (pixels * depth_texel).next_multiple_of(16);
+        ZsHost {
+            format,
+            depth: z.depth,
+            stencil: z.stencil,
+            depth_texel,
+            stencil_at,
+            size: stencil_at + if z.stencil { pixels } else { 0 },
+        }
+    }
+
+    fn aspects(&self) -> vk::ImageAspectFlags {
+        let mut a = vk::ImageAspectFlags::empty();
+        if self.depth {
+            a |= vk::ImageAspectFlags::DEPTH;
+        }
+        if self.stencil {
+            a |= vk::ImageAspectFlags::STENCIL;
+        }
+        a
+    }
+
+    /// The pipeline's depth and stencil attachment formats.
+    fn formats(&self) -> (vk::Format, vk::Format) {
+        (
+            if self.depth {
+                self.format
+            } else {
+                vk::Format::UNDEFINED
+            },
+            if self.stencil {
+                self.format
+            } else {
+                vk::Format::UNDEFINED
+            },
+        )
+    }
+}
+
+fn vk_compare(c: Compare) -> vk::CompareOp {
+    match c {
+        Compare::Never => vk::CompareOp::NEVER,
+        Compare::Less => vk::CompareOp::LESS,
+        Compare::Equal => vk::CompareOp::EQUAL,
+        Compare::LessOrEqual => vk::CompareOp::LESS_OR_EQUAL,
+        Compare::Greater => vk::CompareOp::GREATER,
+        Compare::NotEqual => vk::CompareOp::NOT_EQUAL,
+        Compare::GreaterOrEqual => vk::CompareOp::GREATER_OR_EQUAL,
+        Compare::Always => vk::CompareOp::ALWAYS,
+    }
+}
+
+fn vk_stencil_op(o: StencilOp) -> vk::StencilOp {
+    match o {
+        StencilOp::Keep => vk::StencilOp::KEEP,
+        StencilOp::Zero => vk::StencilOp::ZERO,
+        StencilOp::Replace => vk::StencilOp::REPLACE,
+        StencilOp::IncrementClamp => vk::StencilOp::INCREMENT_AND_CLAMP,
+        StencilOp::DecrementClamp => vk::StencilOp::DECREMENT_AND_CLAMP,
+        StencilOp::Invert => vk::StencilOp::INVERT,
+        StencilOp::IncrementWrap => vk::StencilOp::INCREMENT_AND_WRAP,
+        StencilOp::DecrementWrap => vk::StencilOp::DECREMENT_AND_WRAP,
+    }
+}
+
+/// The stencil state of a draw with no stencil test.
+const NO_STENCIL: StencilFace = StencilFace {
+    compare: Compare::Always,
+    fail: StencilOp::Keep,
+    depth_fail: StencilOp::Keep,
+    pass: StencilOp::Keep,
+    read_mask: 0xff,
+    write_mask: 0,
+    reference: 0,
+};
 
 /// The stages of a draw pipeline's push constants, the address table: both
 /// shaders read the same 16 bytes.
@@ -705,6 +827,7 @@ struct Selected {
     host_pointer: bool,
     host_align: u64,
     window: u64,
+    local_read: bool,
     features: Features,
 }
 
@@ -730,6 +853,9 @@ pub struct Gpu {
     guest: HashMap<(Vec<u32>, Vec<vk::Format>), GuestPipeline>,
     /// The pipelines of draws (GZ7c, GD7: a cache).
     draws: HashMap<DrawKey, DrawPipeline>,
+    /// `dynamicRenderingLocalRead` is on: a fragment shader may read the
+    /// tile (GZ9b).
+    local_read: bool,
     features: Features,
     /// The RAM the import maps: kept until the device is gone.
     _memory: GuestMemory,
@@ -738,6 +864,142 @@ pub struct Gpu {
 // SAFETY: the handles are used from one thread at a time, under the
 // firmware's lock; the mappings are of memory the Gpu owns.
 unsafe impl Send for Gpu {}
+
+/// The copy of one aspect of the depth and stencil attachment to or from
+/// its packed rows at `at` in the job's buffer of them.
+fn zs_copy(z: &ZsPlan, aspect: vk::ImageAspectFlags, at: usize) -> vk::BufferImageCopy {
+    vk::BufferImageCopy::default()
+        .buffer_offset(at as u64)
+        .image_subresource(vk::ImageSubresourceLayers {
+            aspect_mask: aspect,
+            mip_level: 0,
+            base_array_layer: 0,
+            layer_count: 1,
+        })
+        .image_extent(vk::Extent3D {
+            width: z.width,
+            height: z.height,
+            depth: 1,
+        })
+}
+
+/// The depth (`stencil` false) or the stencil buffer of the job in guest
+/// memory at `address`: its span, and the image that lays it out.
+fn zs_span(
+    users: &mut UserVm,
+    slot: u32,
+    z: &ZsPlan,
+    stencil: bool,
+    address: u64,
+) -> Result<(Target, Vec<u8>), String> {
+    let image = z.image(stencil, address);
+    let mut span = vec![0u8; image.span()];
+    users.read(slot, address, &mut span).map_err(|f| {
+        format!(
+            "the {} buffer at {address:#x}: {f}",
+            if stencil { "stencil" } else { "depth" }
+        )
+    })?;
+    Ok((image, span))
+}
+
+/// Fill the job's buffer of depth and stencil values at `map` from guest
+/// memory, for the aspects the job loads: a 16-bit depth that the host holds
+/// as a float is converted.
+///
+/// # Safety
+///
+/// `map` is the mapping of at least `host.size` bytes.
+unsafe fn zs_load(
+    users: &mut UserVm,
+    slot: u32,
+    z: &ZsPlan,
+    host: &ZsHost,
+    map: *mut u8,
+) -> Result<(), String> {
+    // SAFETY: the function's contract: every write stays in `host.size`.
+    let out = unsafe { std::slice::from_raw_parts_mut(map, host.size) };
+    if let Some(address) = z.buffers.depth.and_then(|b| b.load).filter(|_| host.depth) {
+        let (image, span) = zs_span(users, slot, z, false, address)?;
+        let mut packed = vec![0u8; image.packed_size()];
+        image.load(&span, &mut packed);
+        if z.buffers.depth_format == DepthFormat::Unorm16 && host.depth_texel == 4 {
+            for (v, o) in packed
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(out.as_chunks_mut::<4>().0)
+            {
+                let d = f32::from(u16::from_le_bytes(*v)) / 65535.0;
+                *o = d.to_le_bytes();
+            }
+        } else {
+            out[..packed.len()].copy_from_slice(&packed);
+        }
+    }
+    if let Some(address) = z
+        .buffers
+        .stencil
+        .and_then(|b| b.load)
+        .filter(|_| host.stencil)
+    {
+        let (image, span) = zs_span(users, slot, z, true, address)?;
+        image.load(&span, &mut out[host.stencil_at..]);
+    }
+    Ok(())
+}
+
+/// Write the aspects the job stores from its buffer of depth and stencil
+/// values at `map` into guest memory, in their layout, the padding kept.
+///
+/// # Safety
+///
+/// `map` is the mapping of at least `host.size` bytes, which the device
+/// has finished writing.
+unsafe fn zs_store(
+    users: &mut UserVm,
+    slot: u32,
+    z: &ZsPlan,
+    host: &ZsHost,
+    map: *const u8,
+) -> Result<(), String> {
+    // SAFETY: the function's contract.
+    let values = unsafe { std::slice::from_raw_parts(map, host.size) };
+    if let Some(address) = z.buffers.depth.and_then(|b| b.store).filter(|_| host.depth) {
+        let (image, mut span) = zs_span(users, slot, z, false, address)?;
+        let packed: Vec<u8> =
+            if z.buffers.depth_format == DepthFormat::Unorm16 && host.depth_texel == 4 {
+                values[..image.packed_size() * 2]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|v| {
+                        let d = f32::from_le_bytes(*v);
+                        ((d.clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes()
+                    })
+                    .collect()
+            } else {
+                values[..image.packed_size()].to_vec()
+            };
+        image.store(&packed, &mut span);
+        users
+            .write(slot, address, &span)
+            .map_err(|f| format!("the write-back of the depth buffer at {address:#x}: {f}"))?;
+    }
+    if let Some(address) = z
+        .buffers
+        .stencil
+        .and_then(|b| b.store)
+        .filter(|_| host.stencil)
+    {
+        let (image, mut span) = zs_span(users, slot, z, true, address)?;
+        image.store(&values[host.stencil_at..], &mut span);
+        users
+            .write(slot, address, &span)
+            .map_err(|f| format!("the write-back of the stencil buffer at {address:#x}: {f}"))?;
+    }
+    Ok(())
+}
 
 fn vk_format(format: Format) -> vk::Format {
     match format {
@@ -860,6 +1122,7 @@ impl Gpu {
                 host_pointer,
                 host_align,
                 window,
+                local_read,
                 features,
             } = selected;
             let mut gpu = Gpu {
@@ -880,6 +1143,7 @@ impl Gpu {
                 pipelines: HashMap::new(),
                 guest: HashMap::new(),
                 draws: HashMap::new(),
+                local_read,
                 features,
                 _memory: memory.clone(),
             };
@@ -994,6 +1258,14 @@ impl Gpu {
             let dmabuf = has(ash::khr::external_memory_fd::NAME)
                 && has(ash::ext::external_memory_dma_buf::NAME);
             let host_pointer = has(ash::ext::external_memory_host::NAME);
+            // GZ9b: the input attachments of a fragment shader that reads
+            // the tile, inside dynamic rendering.
+            let local_read = has(ash::khr::dynamic_rendering_local_read::NAME) && {
+                let mut lr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default();
+                let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut lr);
+                instance.get_physical_device_features2(physical, &mut features);
+                lr.dynamic_rendering_local_read != 0
+            };
             let features = Features {
                 anisotropy: (base.sampler_anisotropy != 0)
                     .then_some(props.limits.max_sampler_anisotropy),
@@ -1004,6 +1276,9 @@ impl Gpu {
                     && fborder.custom_border_color_without_format != 0,
             };
             let mut extensions = Vec::new();
+            if local_read {
+                extensions.push(ash::khr::dynamic_rendering_local_read::NAME.as_ptr());
+            }
             if features.custom_border {
                 extensions.push(ash::ext::custom_border_color::NAME.as_ptr());
             }
@@ -1025,6 +1300,8 @@ impl Gpu {
                 .shader_int64(true)
                 .sampler_anisotropy(features.anisotropy.is_some())
                 .image_cube_array(features.cube_array);
+            let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
+                .dynamic_rendering_local_read(true);
             let priorities = [1.0];
             let queues = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(family)
@@ -1035,6 +1312,9 @@ impl Gpu {
                 .enabled_features(&enabled)
                 .push_next(&mut e12)
                 .push_next(&mut e13);
+            if local_read {
+                info = info.push_next(&mut elr);
+            }
             if features.custom_border {
                 info = info.push_next(&mut eborder);
             }
@@ -1051,6 +1331,7 @@ impl Gpu {
                 host_pointer,
                 host_align: host.min_imported_host_pointer_alignment,
                 window,
+                local_read,
                 features,
             })
         }
@@ -1460,6 +1741,7 @@ impl Gpu {
                 vk::PrimitiveTopology::TRIANGLE_LIST,
                 false,
                 false,
+                None,
             )
         }
     }
@@ -1467,7 +1749,9 @@ impl Gpu {
     /// A pipeline of the vertex shader `vert` and the fragment shader
     /// `frag` for attachments of `formats`, with the viewport and the
     /// scissor as dynamic state, and the cull mode and the front face too
-    /// when `cull` is set.
+    /// when `cull` is set. With `zs`, the depth and stencil attachment
+    /// formats (`UNDEFINED` for none), the depth and stencil state is
+    /// dynamic too (GZ9b).
     #[allow(clippy::too_many_arguments)]
     unsafe fn pipeline_of(
         &self,
@@ -1478,6 +1762,7 @@ impl Gpu {
         topology: vk::PrimitiveTopology,
         restart: bool,
         cull: bool,
+        zs: Option<(vk::Format, vk::Format)>,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -1513,16 +1798,30 @@ impl Gpu {
                 })
                 .collect();
             let blending = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend);
-            let dynamic = [
-                vk::DynamicState::VIEWPORT,
-                vk::DynamicState::SCISSOR,
-                vk::DynamicState::CULL_MODE,
-                vk::DynamicState::FRONT_FACE,
-            ];
-            let dynamic = vk::PipelineDynamicStateCreateInfo::default()
-                .dynamic_states(&dynamic[..if cull { 4 } else { 2 }]);
-            let mut rendering =
-                vk::PipelineRenderingCreateInfo::default().color_attachment_formats(formats);
+            let mut dynamic = vec![vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+            if cull {
+                dynamic.extend([vk::DynamicState::CULL_MODE, vk::DynamicState::FRONT_FACE]);
+            }
+            if zs.is_some() {
+                dynamic.extend([
+                    vk::DynamicState::DEPTH_TEST_ENABLE,
+                    vk::DynamicState::DEPTH_WRITE_ENABLE,
+                    vk::DynamicState::DEPTH_COMPARE_OP,
+                    vk::DynamicState::STENCIL_TEST_ENABLE,
+                    vk::DynamicState::STENCIL_OP,
+                    vk::DynamicState::STENCIL_COMPARE_MASK,
+                    vk::DynamicState::STENCIL_WRITE_MASK,
+                    vk::DynamicState::STENCIL_REFERENCE,
+                ]);
+            }
+            let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
+            let (depth_format, stencil_format) =
+                zs.unwrap_or((vk::Format::UNDEFINED, vk::Format::UNDEFINED));
+            let mut rendering = vk::PipelineRenderingCreateInfo::default()
+                .color_attachment_formats(formats)
+                .depth_attachment_format(depth_format)
+                .stencil_attachment_format(stencil_format);
+            let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
             let info = vk::GraphicsPipelineCreateInfo::default()
                 .stages(&stages)
                 .vertex_input_state(&vertex)
@@ -1531,6 +1830,7 @@ impl Gpu {
                 .rasterization_state(&raster)
                 .multisample_state(&multisample)
                 .color_blend_state(&blending)
+                .depth_stencil_state(&depth_stencil)
                 .dynamic_state(&dynamic)
                 .layout(layout)
                 .push_next(&mut rendering);
@@ -1717,7 +2017,18 @@ impl Gpu {
             let mut sampled: Made = Vec::new();
             let mut samplers = Vec::new();
             let plan = plan.filter(|p| !p.draws.is_empty());
+            // GZ9b: the depth and stencil attachment, its values from guest
+            // memory where the job loads them.
+            let zs = plan.and_then(|p| p.zs).map(|z| (z, ZsHost::of(&z)));
+            let mut zs_buffer: Option<Allocation> = None;
+            let local_read = self.local_read;
             let result = match plan {
+                Some(plan) if !local_read && plan.draws.iter().any(|d| plan.reads_tile(d)) => {
+                    Err(format!(
+                        "a fragment shader reads the tile, which needs VK_KHR_dynamic_rendering_local_read, which {} lacks",
+                        self.name
+                    ))
+                }
                 Some(plan) => self.draw_buffers(
                     users,
                     slot,
@@ -1730,6 +2041,15 @@ impl Gpu {
                 None => Ok(DrawBuffers::default()),
             }
             .and_then(|buffers| {
+                if let Some((z, host)) = &zs {
+                    let buffer = self.host_buffer(host.size.max(16) as u64)?;
+                    let map = buffer.map;
+                    zs_buffer = Some(buffer);
+                    zs_load(users, slot, z, host, map)?;
+                }
+                Ok(buffers)
+            })
+            .and_then(|buffers| {
                 self.record_and_wait(
                     targets,
                     &offsets,
@@ -1739,10 +2059,19 @@ impl Gpu {
                     tables.as_ref().map(|(t, _)| t.address),
                     bg.zip(uniforms.as_ref()),
                     plan.map(|p| (p, &buffers)),
+                    zs.zip(zs_buffer.as_ref())
+                        .map(|((z, host), buffer)| (z, host, buffer)),
                     &mut images,
                     &mut pool,
                 )
+            })
+            .and_then(|()| match (&zs, &zs_buffer) {
+                (Some((z, host)), Some(buffer)) => zs_store(users, slot, z, host, buffer.map),
+                _ => Ok(()),
             });
+            if let Some(buffer) = &zs_buffer {
+                self.free(buffer);
+            }
             if pool != vk::DescriptorPool::null() {
                 self.device.destroy_descriptor_pool(pool, None);
             }
@@ -1804,6 +2133,7 @@ impl Gpu {
         table: Option<u64>,
         bg: Option<(&Background, &Allocation)>,
         draws: Option<(&Plan, &DrawBuffers)>,
+        zs: Option<(ZsPlan, ZsHost, &Allocation)>,
         images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
         pool: &mut vk::DescriptorPool,
     ) -> VkResult<()> {
@@ -1811,13 +2141,22 @@ impl Gpu {
         // structures that ash builds.
         unsafe {
             let n = targets.len();
+            // GZ9b: a fragment shader that reads the tile reads the colour
+            // attachments as input attachments, in the layout of local read.
+            let reads_tile = draws.is_some_and(|(plan, _)| plan.attachment_count() != 0);
+            let draw_layout = if reads_tile {
+                vk::ImageLayout::RENDERING_LOCAL_READ_KHR
+            } else {
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+            };
+            let mut usage = vk::ImageUsageFlags::COLOR_ATTACHMENT
+                | vk::ImageUsageFlags::TRANSFER_SRC
+                | vk::ImageUsageFlags::TRANSFER_DST;
+            if reads_tile {
+                usage |= vk::ImageUsageFlags::INPUT_ATTACHMENT;
+            }
             for target in targets {
-                let made = self.image(
-                    target,
-                    vk::ImageUsageFlags::COLOR_ATTACHMENT
-                        | vk::ImageUsageFlags::TRANSFER_SRC
-                        | vk::ImageUsageFlags::TRANSFER_DST,
-                )?;
+                let made = self.image(target, usage)?;
                 images.push(made);
             }
             // The textures of a background program that loads: a copy of
@@ -1837,6 +2176,24 @@ impl Gpu {
                     textures.push((*binding, at, images.len() - 1));
                 }
             }
+            let ntex = textures.len();
+            // The depth and stencil attachment, last of the images.
+            let zs_image = match &zs {
+                Some((z, host, _)) => {
+                    let made = self.image_of(
+                        host.format,
+                        z.width,
+                        z.height,
+                        vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                            | vk::ImageUsageFlags::TRANSFER_SRC
+                            | vk::ImageUsageFlags::TRANSFER_DST,
+                        host.aspects(),
+                    )?;
+                    images.push(made);
+                    Some(made)
+                }
+                None => None,
+            };
             // The attachments by render target: the output at location
             // `rt` is attachment `rt`, and a render target the job does
             // not store is no attachment.
@@ -1880,6 +2237,14 @@ impl Gpu {
                             .descriptor_count(samplers_n),
                     );
                 }
+                if reads_tile {
+                    let count = draws.map_or(0, |(plan, _)| plan.attachment_count());
+                    sizes.push(
+                        vk::DescriptorPoolSize::default()
+                            .ty(vk::DescriptorType::INPUT_ATTACHMENT)
+                            .descriptor_count(count as u32),
+                    );
+                }
                 *pool = self
                     .device
                     .create_descriptor_pool(
@@ -1903,7 +2268,11 @@ impl Gpu {
             // GZ7c: each draw's pipeline and its two sets.
             let mut recorded = Vec::new();
             if let Some((plan, buffers)) = draws {
-                let pipelines = self.draw_pipelines(plan, &formats)?;
+                let zs_formats = zs.as_ref().map_or(
+                    (vk::Format::UNDEFINED, vk::Format::UNDEFINED),
+                    |(_, host, _)| host.formats(),
+                );
+                let pipelines = self.draw_pipelines(plan, &formats, zs_formats)?;
                 for (d, p) in plan.draws.iter().zip(&pipelines) {
                     let sets = self
                         .device
@@ -1933,6 +2302,29 @@ impl Gpu {
                                 .buffer_info(info)
                         })
                         .collect();
+                    // The fragment shader's input attachments: the colour
+                    // attachments it reads, in set 0.
+                    let inputs: Vec<(u32, [vk::DescriptorImageInfo; 1])> = plan.shaders[d.fs]
+                        .attachments
+                        .iter()
+                        .map(|rt| {
+                            (
+                                *rt,
+                                [vk::DescriptorImageInfo::default()
+                                    .image_view(views[*rt as usize])
+                                    .image_layout(draw_layout)],
+                            )
+                        })
+                        .collect();
+                    for (rt, info) in &inputs {
+                        writes.push(
+                            vk::WriteDescriptorSet::default()
+                                .dst_set(sets[0])
+                                .dst_binding(vmlab_hv_agx::translate::INPUT_ATTACHMENT_BINDING + rt)
+                                .descriptor_type(vk::DescriptorType::INPUT_ATTACHMENT)
+                                .image_info(info),
+                        );
+                    }
                     // GZ10d: each shader's textures and samplers in its set.
                     let mut image_infos: Vec<[vk::DescriptorImageInfo; 1]> = Vec::new();
                     let mut targets_of: Vec<(vk::DescriptorSet, u32, vk::DescriptorType)> =
@@ -2100,13 +2492,69 @@ impl Gpu {
                 if !textures.is_empty() {
                     self.barrier(
                         cb,
-                        &images[n..],
+                        &images[n..n + ntex],
                         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                         vk::AccessFlags::TRANSFER_WRITE,
                         vk::AccessFlags::SHADER_READ,
                         vk::PipelineStageFlags::TRANSFER,
                         vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    );
+                }
+                // GZ9b: the depth and stencil attachment, with the aspects
+                // the job loads copied in from their buffer.
+                if let (Some((z, host, buffer)), Some((image, _, _))) = (&zs, zs_image) {
+                    let loads = [
+                        (
+                            host.depth && z.buffers.depth.is_some_and(|b| b.load.is_some()),
+                            vk::ImageAspectFlags::DEPTH,
+                            0,
+                        ),
+                        (
+                            host.stencil && z.buffers.stencil.is_some_and(|b| b.load.is_some()),
+                            vk::ImageAspectFlags::STENCIL,
+                            host.stencil_at,
+                        ),
+                    ];
+                    let loaded = loads.iter().any(|(on, _, _)| *on);
+                    if loaded {
+                        self.zs_barrier(
+                            cb,
+                            image,
+                            host.aspects(),
+                            vk::ImageLayout::UNDEFINED,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            vk::AccessFlags::empty(),
+                            vk::AccessFlags::TRANSFER_WRITE,
+                            vk::PipelineStageFlags::TOP_OF_PIPE,
+                            vk::PipelineStageFlags::TRANSFER,
+                        );
+                        for (_, aspect, at) in loads.iter().filter(|(on, _, _)| *on) {
+                            d.cmd_copy_buffer_to_image(
+                                cb,
+                                buffer.buffer,
+                                image,
+                                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                                &[zs_copy(z, *aspect, *at)],
+                            );
+                        }
+                    }
+                    self.zs_barrier(
+                        cb,
+                        image,
+                        host.aspects(),
+                        if loaded {
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL
+                        } else {
+                            vk::ImageLayout::UNDEFINED
+                        },
+                        vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                        vk::AccessFlags::TRANSFER_WRITE,
+                        vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
                     );
                 }
                 self.barrier(
@@ -2178,11 +2626,79 @@ impl Gpu {
                     d.cmd_draw(cb, 3, 1, 0, 0);
                 }
                 // GD3: the draws, in the order of the stream, between the
-                // background program and the store.
+                // background program and the store: a second rendering of
+                // the colour attachments, with the depth and stencil
+                // attachment and in the layout of local read when a
+                // fragment shader reads the tile (GZ9b), which the
+                // background program's pipeline does not name.
+                let mut last_layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
                 if let Some((plan, buffers)) = draws {
+                    d.cmd_end_rendering(cb);
+                    self.barrier(
+                        cb,
+                        &images[..n],
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        draw_layout,
+                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                        vk::AccessFlags::COLOR_ATTACHMENT_READ
+                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                            | vk::AccessFlags::INPUT_ATTACHMENT_READ,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                            | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    );
+                    last_layout = draw_layout;
+                    let colour: Vec<_> = views
+                        .iter()
+                        .map(|view| {
+                            vk::RenderingAttachmentInfo::default()
+                                .image_view(*view)
+                                .image_layout(draw_layout)
+                                .load_op(vk::AttachmentLoadOp::LOAD)
+                                .store_op(vk::AttachmentStoreOp::STORE)
+                        })
+                        .collect();
+                    let zs_attachment = |load: bool| {
+                        let (z, _, _) = zs.as_ref().unwrap();
+                        vk::RenderingAttachmentInfo::default()
+                            .image_view(zs_image.unwrap().1)
+                            .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                            .load_op(if load {
+                                vk::AttachmentLoadOp::LOAD
+                            } else {
+                                vk::AttachmentLoadOp::CLEAR
+                            })
+                            .store_op(vk::AttachmentStoreOp::STORE)
+                            .clear_value(vk::ClearValue {
+                                depth_stencil: vk::ClearDepthStencilValue {
+                                    depth: z.buffers.clear_depth,
+                                    stencil: z.buffers.clear_stencil.into(),
+                                },
+                            })
+                    };
+                    let mut info = vk::RenderingInfo::default()
+                        .render_area(area)
+                        .layer_count(1)
+                        .color_attachments(&colour);
+                    let depth_info;
+                    let stencil_info;
+                    if let Some((z, host, _)) = &zs {
+                        if host.depth {
+                            depth_info =
+                                zs_attachment(z.buffers.depth.is_some_and(|b| b.load.is_some()));
+                            info = info.depth_attachment(&depth_info);
+                        }
+                        if host.stencil {
+                            stencil_info =
+                                zs_attachment(z.buffers.stencil.is_some_and(|b| b.load.is_some()));
+                            info = info.stencil_attachment(&stencil_info);
+                        }
+                    }
+                    d.cmd_begin_rendering(cb, &info);
                     for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
                         let push = plan.pushes(draw);
-                        self.record_draw(cb, draw, p, sets, buffers, n, push);
+                        let split = plan.reads_tile(draw);
+                        self.record_draw(cb, draw, p, sets, buffers, n, push, split);
                     }
                 }
                 d.cmd_end_rendering(cb);
@@ -2190,13 +2706,51 @@ impl Gpu {
                 self.barrier(
                     cb,
                     &images[..n],
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    last_layout,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                     vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
                     vk::AccessFlags::TRANSFER_READ,
                     vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
                     vk::PipelineStageFlags::TRANSFER,
                 );
+                // GZ9b: the aspects of the depth and stencil attachment the
+                // job stores, into their buffer.
+                if let (Some((z, host, buffer)), Some((image, _, _))) = (&zs, zs_image) {
+                    let stores = [
+                        (
+                            host.depth && z.buffers.depth.is_some_and(|b| b.store.is_some()),
+                            vk::ImageAspectFlags::DEPTH,
+                            0,
+                        ),
+                        (
+                            host.stencil && z.buffers.stencil.is_some_and(|b| b.store.is_some()),
+                            vk::ImageAspectFlags::STENCIL,
+                            host.stencil_at,
+                        ),
+                    ];
+                    if stores.iter().any(|(on, _, _)| *on) {
+                        self.zs_barrier(
+                            cb,
+                            image,
+                            host.aspects(),
+                            vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                            vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                            vk::AccessFlags::TRANSFER_READ,
+                            vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                            vk::PipelineStageFlags::TRANSFER,
+                        );
+                        for (_, aspect, at) in stores.iter().filter(|(on, _, _)| *on) {
+                            d.cmd_copy_image_to_buffer(
+                                cb,
+                                image,
+                                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                                buffer.buffer,
+                                &[zs_copy(z, *aspect, *at)],
+                            );
+                        }
+                    }
+                }
                 for ((target, at), (image, _, _)) in targets.iter().zip(offsets).zip(images.iter())
                 {
                     d.cmd_copy_image_to_buffer(
@@ -2245,7 +2799,28 @@ impl Gpu {
         target: &Target,
         usage: vk::ImageUsageFlags,
     ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
-        let format = vk_format(target.format);
+        // SAFETY: the function's contract.
+        unsafe {
+            self.image_of(
+                vk_format(target.format),
+                target.width,
+                target.height,
+                usage,
+                vk::ImageAspectFlags::COLOR,
+            )
+        }
+    }
+
+    /// A 2D image of `format` and size, with its memory and a view of
+    /// `aspects`.
+    unsafe fn image_of(
+        &self,
+        format: vk::Format,
+        width: u32,
+        height: u32,
+        usage: vk::ImageUsageFlags,
+        aspects: vk::ImageAspectFlags,
+    ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
@@ -2256,8 +2831,8 @@ impl Gpu {
                         .image_type(vk::ImageType::TYPE_2D)
                         .format(format)
                         .extent(vk::Extent3D {
-                            width: target.width,
-                            height: target.height,
+                            width,
+                            height,
                             depth: 1,
                         })
                         .mip_levels(1)
@@ -2297,7 +2872,10 @@ impl Gpu {
                     .image(image)
                     .view_type(vk::ImageViewType::TYPE_2D)
                     .format(format)
-                    .subresource_range(Self::RANGE),
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: aspects,
+                        ..Self::RANGE
+                    }),
                 None,
             ) {
                 Ok(view) => Ok((image, view, memory)),
@@ -2731,12 +3309,14 @@ impl Gpu {
         &mut self,
         plan: &Plan,
         formats: &[vk::Format],
+        zs: (vk::Format, vk::Format),
     ) -> VkResult<Vec<DrawPipeline>> {
         let key = |d: &draw::Draw| -> DrawKey {
             (
                 plan.shaders[d.vs].spirv.clone(),
                 plan.shaders[d.fs].spirv.clone(),
                 formats.to_vec(),
+                zs,
                 d.topology,
                 d.indices.as_ref().is_some_and(|i| i.restart),
                 plan.pushes(d),
@@ -2774,9 +3354,10 @@ impl Gpu {
                     &plan.shaders[d.vs],
                     &plan.shaders[d.fs],
                     formats,
+                    zs,
                     d.topology,
-                    k.4,
                     k.5,
+                    k.6,
                 )?
             };
             self.draws.insert(k, p);
@@ -2787,12 +3368,15 @@ impl Gpu {
 
     /// A draw pipeline of the vertex shader `vs` and the fragment shader
     /// `fs`: each set its shader's uniform buffer, sampled images and
-    /// samplers.
+    /// samplers, and the fragment shader's input attachments, the render
+    /// targets it reads (GZ9b).
+    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_pipeline(
         &self,
         vs: &Shader,
         fs: &Shader,
         formats: &[vk::Format],
+        zs: (vk::Format, vk::Format),
         topology: Topology,
         restart: bool,
         push: bool,
@@ -2847,6 +3431,14 @@ impl Gpu {
                             .iter()
                             .map(|t| binding(t.binding, vk::DescriptorType::SAMPLER)),
                     );
+                    if stage == vk::ShaderStageFlags::FRAGMENT {
+                        bindings.extend(shader.attachments.iter().map(|rt| {
+                            binding(
+                                vmlab_hv_agx::translate::INPUT_ATTACHMENT_BINDING + rt,
+                                vk::DescriptorType::INPUT_ATTACHMENT,
+                            )
+                        }));
+                    }
                     *set = self
                         .device
                         .create_descriptor_set_layout(
@@ -2874,8 +3466,16 @@ impl Gpu {
                     Topology::TriangleStrip => vk::PrimitiveTopology::TRIANGLE_STRIP,
                     Topology::TriangleFan => vk::PrimitiveTopology::TRIANGLE_FAN,
                 };
-                p.pipeline =
-                    self.pipeline_of(p.vs, p.fs, p.layout, formats, topology, restart, true)?;
+                p.pipeline = self.pipeline_of(
+                    p.vs,
+                    p.fs,
+                    p.layout,
+                    formats,
+                    topology,
+                    restart,
+                    true,
+                    Some(zs),
+                )?;
                 Ok(())
             })()
         };
@@ -2890,7 +3490,10 @@ impl Gpu {
     }
 
     /// Record draw `n` of a job into `cb`, inside the render pass; `push`
-    /// when its shaders take the address table.
+    /// when its shaders take the address table, `split` when its fragment
+    /// shader reads the tile: each primitive is a draw of its own, after a
+    /// barrier by region that makes the writes before it visible to its
+    /// reads of the input attachments (GZ9b).
     #[allow(clippy::too_many_arguments)]
     unsafe fn record_draw(
         &self,
@@ -2901,6 +3504,7 @@ impl Gpu {
         buffers: &DrawBuffers,
         n: usize,
         push: bool,
+        split: bool,
     ) {
         let d = &self.device;
         let v = draw.viewport;
@@ -2954,26 +3558,86 @@ impl Gpu {
                     vk::FrontFace::CLOCKWISE
                 },
             );
+            // GZ9b: the depth and stencil state. The host writes depth only
+            // under a depth test, so a write with an `Always` compare is a
+            // test that always passes.
+            let z = &draw.zs;
+            d.cmd_set_depth_test_enable(cb, draw.uses_depth());
+            d.cmd_set_depth_write_enable(cb, z.depth_write);
+            d.cmd_set_depth_compare_op(cb, vk_compare(z.depth_compare));
+            d.cmd_set_stencil_test_enable(cb, z.stencil.is_some());
+            let (front, back) = z.stencil.unwrap_or((NO_STENCIL, NO_STENCIL));
+            for (face, s) in [
+                (vk::StencilFaceFlags::FRONT, front),
+                (vk::StencilFaceFlags::BACK, back),
+            ] {
+                d.cmd_set_stencil_op(
+                    cb,
+                    face,
+                    vk_stencil_op(s.fail),
+                    vk_stencil_op(s.pass),
+                    vk_stencil_op(s.depth_fail),
+                    vk_compare(s.compare),
+                );
+                d.cmd_set_stencil_compare_mask(cb, face, s.read_mask.into());
+                d.cmd_set_stencil_write_mask(cb, face, s.write_mask.into());
+                d.cmd_set_stencil_reference(cb, face, s.reference.into());
+            }
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, p.layout, 0, sets, &[]);
             if push {
                 d.cmd_push_constants(cb, p.layout, PUSH_STAGES, 0, &buffers.push);
             }
-            match &draw.indices {
-                Some(i) => {
-                    d.cmd_bind_index_buffer(
-                        cb,
-                        buffers.indices,
-                        buffers.index_offsets[n],
-                        if i.wide {
-                            vk::IndexType::UINT32
-                        } else {
-                            vk::IndexType::UINT16
-                        },
-                    );
-                    d.cmd_draw_indexed(cb, draw.count, draw.instances, 0, draw.start as i32, 0);
-                }
-                None => d.cmd_draw(cb, draw.count, draw.instances, draw.start, 0),
+            if let Some(i) = &draw.indices {
+                d.cmd_bind_index_buffer(
+                    cb,
+                    buffers.indices,
+                    buffers.index_offsets[n],
+                    if i.wide {
+                        vk::IndexType::UINT32
+                    } else {
+                        vk::IndexType::UINT16
+                    },
+                );
             }
+            let issue = |count: u32, instances: u32, first: u32, instance: u32| match &draw.indices
+            {
+                Some(_) => {
+                    d.cmd_draw_indexed(cb, count, instances, first, draw.start as i32, instance)
+                }
+                None => d.cmd_draw(cb, count, instances, draw.start + first, instance),
+            };
+            let each = draw::primitive_vertices(draw.topology).filter(|_| split);
+            match each {
+                None => issue(draw.count, draw.instances, 0, 0),
+                Some(each) => {
+                    for instance in 0..draw.instances {
+                        for primitive in 0..draw.count / each {
+                            self.tile_barrier(cb);
+                            issue(each, 1, primitive * each, instance);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The barrier by region between two draws of the same pixels when the
+    /// second reads the tile (`VK_KHR_dynamic_rendering_local_read`).
+    unsafe fn tile_barrier(&self, cb: vk::CommandBuffer) {
+        // SAFETY: the function's contract: a command buffer of this device
+        // recording inside a rendering with local read.
+        unsafe {
+            self.device.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::DependencyFlags::BY_REGION,
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .dst_access_mask(vk::AccessFlags::INPUT_ATTACHMENT_READ)],
+                &[],
+                &[],
+            );
         }
     }
 
@@ -3000,6 +3664,47 @@ impl Gpu {
             self.device
                 .destroy_descriptor_set_layout(guest.set_layout, None);
             self.device.destroy_shader_module(guest.module, None);
+        }
+    }
+
+    /// A barrier of the depth and stencil attachment's `aspects`.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn zs_barrier(
+        &self,
+        cb: vk::CommandBuffer,
+        image: vk::Image,
+        aspects: vk::ImageAspectFlags,
+        old: vk::ImageLayout,
+        new: vk::ImageLayout,
+        src: vk::AccessFlags,
+        dst: vk::AccessFlags,
+        from: vk::PipelineStageFlags,
+        to: vk::PipelineStageFlags,
+    ) {
+        let barrier = vk::ImageMemoryBarrier::default()
+            .old_layout(old)
+            .new_layout(new)
+            .src_access_mask(src)
+            .dst_access_mask(dst)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(image)
+            .subresource_range(vk::ImageSubresourceRange {
+                aspect_mask: aspects,
+                ..Self::RANGE
+            });
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
+            self.device.cmd_pipeline_barrier(
+                cb,
+                from,
+                to,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[barrier],
+            );
         }
     }
 

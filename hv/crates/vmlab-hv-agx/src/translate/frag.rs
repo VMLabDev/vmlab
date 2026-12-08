@@ -73,7 +73,7 @@ pub struct Input {
 /// The state of slice 4 in one translation.
 #[derive(Default)]
 pub(super) struct FragState {
-    /// The input variable of each bound (slot, component).
+    /// The input variable of each bound (location, component).
     inputs: HashMap<(u32, u32), Id>,
     /// The coefficients of each `ldcf` register, computed at the start.
     coefficients: HashMap<u32, [Id; 3]>,
@@ -118,13 +118,23 @@ impl Tx<'_> {
         slots.iter().position(|s| *s == slot).unwrap_or(0) as u32
     }
 
+    /// The location and component of component `i` of binding `b`: by its
+    /// UVS index when the renderer links the draw (GZ9b), else by Mesa's
+    /// slot.
+    fn place(&self, b: CfBinding, i: u32) -> (u32, u32) {
+        if self.bindings.uvs_varyings {
+            super::uvs_place(b.slot + b.offset + i)
+        } else {
+            (self.location(b.slot), b.offset + i)
+        }
+    }
+
     fn input_var(&mut self, b: CfBinding, i: u32) -> Id {
-        let component = b.offset + i;
-        if let Some(v) = self.fs.inputs.get(&(b.slot, component)) {
+        let (location, component) = self.place(b, i);
+        if let Some(v) = self.fs.inputs.get(&(location, component)) {
             return *v;
         }
         let var = self.m.variable(num::SC_INPUT, &Type::Float);
-        let location = self.location(b.slot);
         self.m.decorate(var, num::DEC_LOCATION, &[location]);
         if component != 0 {
             self.m.decorate(var, num::DEC_COMPONENT, &[component]);
@@ -144,7 +154,7 @@ impl Tx<'_> {
             flat,
             noperspective,
         });
-        self.fs.inputs.insert((b.slot, component), var);
+        self.fs.inputs.insert((location, component), var);
         var
     }
 
