@@ -419,6 +419,9 @@ impl Tx<'_> {
                 binding,
                 class,
                 ms,
+                dim: num::DIM_SUBPASS_DATA,
+                arrayed: false,
+                depth: false,
             });
             let image = self.m.emit(op::LOAD, &ty, &[var]);
             let int = Type::Int {
