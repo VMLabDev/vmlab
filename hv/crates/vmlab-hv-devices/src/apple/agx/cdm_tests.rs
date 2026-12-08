@@ -443,11 +443,7 @@ fn the_grid_limits_are_held() {
     refused([1, 1, 1], [32, 32, 2], "2048 threads, more than 1024");
     refused([65536, 1, 1], [1, 1, 1], "65536 thread groups on axis 0");
     // Three axes whose product passes 64 bits (found by the fuzz body).
-    refused(
-        [1, 1, 1],
-        [u32::MAX, u32::MAX, u32::MAX],
-        "more than 1024",
-    );
+    refused([1, 1, 1], [u32::MAX, u32::MAX, u32::MAX], "more than 1024");
     // At the limits it is taken: 1024 threads, 65535 groups.
     let mut m = Memory::new();
     let mut s = Stream::new();
@@ -545,4 +541,97 @@ fn the_cdm_walk_takes_mutated_streams_without_a_panic() {
         cdm_fuzzing::one(&input[..(step() as usize) % input.len()]);
     }
     assert!(accepted > 0);
+}
+
+/// A compute job at the renderer (GF31, GD8): the stream walked through
+/// the job's context, each launch's grid and kernel read, and a launch
+/// that runs threads refused by name, where before GZ14 the job completed
+/// with nothing done. A stream with no thread to run completes.
+#[test]
+fn a_compute_job_refuses_a_launch_by_name_and_completes_with_nothing_to_run() {
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::queue::{Job, pipe};
+    use super::target::usc;
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = words + 0x100;
+    // The kernel's word list (relative to the USC base, the context's
+    // first page) and its code: a `stop`.
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((code - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(words, &list);
+    write(code, &[0x88, 0x00]);
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+
+    // Nothing but the batch's barrier: nothing to run.
+    let mut s = Stream::new();
+    s.first_barrier().terminate();
+    write(stream, &s.words);
+    compute::run(&job, &mut users).unwrap();
+
+    // A launch of no threads, then one that runs: the second is refused,
+    // with its place and its grid.
+    let mut s = Stream::new();
+    s.first_barrier().direct([0, 1, 1], [8, 1, 1]).barrier();
+    let at = s.words.len();
+    s.direct([24, 8, 1], [8, 4, 1]).barrier().terminate();
+    // Point the second launch at the kernel's word list.
+    s.words[at + 4..at + 8].copy_from_slice(&pack(
+        "CDM Launch Word 1",
+        &[("Pipeline", words - fuzzing::UVA)],
+    ));
+    write(stream, &s.words);
+    let launches = compute::launches(&job, &mut users).unwrap();
+    assert_eq!(launches.len(), 2);
+    let kernel = compute::kernel(
+        &job,
+        &mut users,
+        &launches[1],
+        compute::grid(&job, &mut users, &launches[1]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(kernel.list.shader, Some((code - fuzzing::UVA) as u32));
+    assert!(kernel.program.preamble.is_none());
+    let err = compute::run(&job, &mut users).unwrap_err();
+    let want = format!(
+        "the compute launch at {:#x} of [3, 2, 1] groups of [8, 4, 1] threads",
+        stream + at as u64
+    );
+    assert!(err.contains(&want), "{err}");
+    assert!(err.contains("kernels are not run yet"), "{err}");
+
+    // A kernel whose word list maps nothing is refused by name.
+    let far = Job {
+        usc_base: fuzzing::UVA + 0x100_0000,
+        ..job.clone()
+    };
+    let err = compute::run(&far, &mut users).unwrap_err();
+    assert!(err.contains("the kernel of the launch at"), "{err}");
+
+    // A stream the walk refuses names the stream.
+    write(stream, &pack("CDM Stream Return", &[]));
+    let err = compute::run(&job, &mut users).unwrap_err();
+    assert!(err.contains(&format!("the CDM stream at {stream:#x}")), "{err}");
 }
