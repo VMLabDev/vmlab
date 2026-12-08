@@ -154,7 +154,15 @@
 # initramfs is g1's with /tmp. It builds in a directory of its own, and
 # writes m1n1-linux-z26.macho.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20|z21|z23|z24|z26|gz2|gz3] [perf|kvm-guest|agent|userland]
+# The stage `z30` (card Z30) is z26 with linux-z30.config over its
+# configurations: the AF_UNIX sockets that Wayland runs on. Its tree and its
+# command line are z26's. The fourth argument is the tree of
+# hv/scripts/asahi-desktop.sh, the compositor and the client of the card
+# with glibc and their libraries, which goes into the initramfs as gz3's
+# does. It builds in a directory of its own, and writes
+# m1n1-linux-z30.macho.
+#
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20|z21|z23|z24|z26|z30|gz2|gz3] [perf|kvm-guest|agent|userland]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -183,7 +191,8 @@ z21) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z2
 z23 | z24) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config") ;;
 gz2 | gz3) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config" "$tests/linux-gz2.config") ;;
 z26) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config" "$tests/linux-z26.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17, z20, z21, z23, z24, z26, gz2 or gz3" >&2; exit 1 ;;
+z30) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config" "$tests/linux-z26.config" "$tests/linux-z30.config") ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17, z20, z21, z23, z24, z26, z30, gz2 or gz3" >&2; exit 1 ;;
 esac
 perf=${4:-}
 case "$stage" in
@@ -194,6 +203,11 @@ z6 | z15 | z20)
 	;;
 gz3)
 	[ -x "$perf/bin/gz3-gl" ] || { echo "asahi-linux: the stage gz3 needs the tree of asahi-mesa.sh as its fourth argument" >&2; exit 1; }
+	perf=$(realpath "$perf")
+	[ -n "$perf" ] && [ -d "$perf" ] && [ "$perf" != "/" ] || exit 1
+	;;
+z30)
+	[ -x "$perf/bin/z30-compositor" ] || { echo "asahi-linux: the stage z30 needs the tree of asahi-desktop.sh as its fourth argument" >&2; exit 1; }
 	perf=$(realpath "$perf")
 	[ -n "$perf" ] && [ -d "$perf" ] && [ "$perf" != "/" ] || exit 1
 	;;
@@ -213,7 +227,7 @@ fi
 linux_url=https://cdn.kernel.org/pub/linux/kernel/$linux_series/linux-$linux.tar.xz
 linux_tar=linux-$linux.tar.xz
 # W5: the Asahi fork at its tag (commit 201be96d), as DESIGN.md read it.
-if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = z26 ] || [ "$stage" = gz2 ] || [ "$stage" = gz3 ]; then
+if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = z26 ] || [ "$stage" = z30 ] || [ "$stage" = gz2 ] || [ "$stage" = gz3 ]; then
 	linux=asahi-7.3.4-2
 	linux_sum=726c1ba2a9e0ba2481f2e73372d5d3849d41a3478f2580d92af66b3fe7722401
 	linux_url=https://github.com/AsahiLinux/linux/archive/refs/tags/$linux.tar.gz
@@ -226,7 +240,7 @@ busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
 g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z20 | z21 | z23 | z24 | gz2 | gz3) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z17) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init" ;;
-z26) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init video=HDMI-A-1:1280x720@60" ;;
+z26 | z30) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init video=HDMI-A-1:1280x720@60" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
 z11) bootargs="earlycon console=ttySAC0,115200 root=/dev/nvme0n1p1 rootfstype=ext4 rw rootwait init=/init" ;;
 esac
@@ -322,7 +336,7 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24 | z26 | gz2 | gz3)
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24 | z26 | z30 | gz2 | gz3)
 	if [ "$stage" = z15 ]; then
 		install -m 0755 "$tests/init-z15" "$root/init"
 		mkdir -p "$root/usr/sbin" "$root/etc" "$root/root" "$root/tmp" "$root/run"
@@ -351,6 +365,15 @@ g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24 | z
 		mkdir -p "$root/lib" "$root/usr" "$root/tmp"
 		cp -a "$perf/lib/." "$root/lib/"
 		cp -a "$perf/usr/." "$root/usr/"
+		for program in "$perf"/bin/*; do
+			install -m 0755 "$program" "$root/bin/$(basename "$program")"
+		done
+	fi
+	# The userland of z30: glibc's loader and the libraries in /lib, the
+	# compositor and the client in /bin.
+	if [ "$stage" = z30 ]; then
+		mkdir -p "$root/lib" "$root/tmp"
+		cp -a "$perf/lib/." "$root/lib/"
 		for program in "$perf"/bin/*; do
 			install -m 0755 "$program" "$root/bin/$(basename "$program")"
 		done
@@ -423,8 +446,8 @@ fi
 # -ENOMEM, and the SEP's (`iommu@2412c0000`), which it takes for a DART of
 # page size 1 (card Z23, its U10). They are disabled with the DCP's.
 # The stage z24 (card Z24) keeps the DCP's alias and its three nodes: the
-# machine has the DCP, its mailbox and its two DARTs. So does z26.
-if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = z26 ]; then
+# machine has the DCP, its mailbox and its two DARTs. So do z26 and z30.
+if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = z26 ] || [ "$stage" = z30 ]; then
 	dtb=$dir/t8103-j274.dtb
 	nodes=(/soc/iommu@235004000 /soc/iommu@263200000 /soc/iommu@269010000 /soc/iommu@2412c0000
 		/reserved-memory/uat-handoff@10 /reserved-memory/uat-pagetables@20 /reserved-memory/uat-ttbs@30)
@@ -455,7 +478,8 @@ fi
 
 # The stage z26 (card Z26): the first type C port's DWC3 of the fork's tree
 # as the generic DWC3 in host mode, on its core registers, as z17 has it.
-if [ "$stage" = z26 ]; then
+# The stage z30 has the same tree.
+if [ "$stage" = z26 ] || [ "$stage" = z30 ]; then
 	dtb=$dir/t8103-j274.dtb
 	usb=/soc/usb@382280000
 	fdtget "$dtb" "$usb" reg >/dev/null || { echo "asahi-linux: the tree has no $usb" >&2; exit 1; }
@@ -591,6 +615,9 @@ if [ "$stage" = z24 ]; then
 fi
 if [ "$stage" = z26 ]; then
 	out=$dir/m1n1-linux-z26.macho
+fi
+if [ "$stage" = z30 ]; then
+	out=$dir/m1n1-linux-z30.macho
 fi
 if [ "$stage" = gz3 ]; then
 	out=$dir/m1n1-linux-gz3.macho

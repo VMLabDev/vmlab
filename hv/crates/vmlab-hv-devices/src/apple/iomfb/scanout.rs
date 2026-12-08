@@ -105,6 +105,84 @@ pub struct Scene {
     /// `0xAARRGGBB`.
     pub background: u32,
     pub layers: [Option<Layer>; SURFACES],
+    /// The colour matrix of the last `A422` (card Z30), applied to the
+    /// blended frame. Only the copy on the display has it: the scene of
+    /// the swaps keeps `None`, and IOMFB's state keeps the matrix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<Matrix>,
+}
+
+/// A colour matrix as `iomfb_set_matrix_req` carries it (card Z30, I7):
+/// nine coefficients in rows, each S31.32 in sign and magnitude, DRM's
+/// `drm_color_ctm` that the driver copies in. The output's red is the
+/// first row times the input's red, green and blue.
+pub type Matrix = [u64; 9];
+
+/// The size of `iomfb_set_matrix_req`.
+pub const SET_MATRIX_SIZE: usize = 80;
+
+/// The identity matrix, which the driver sends without a CTM.
+pub const IDENTITY: Matrix = [1 << 32, 0, 0, 0, 1 << 32, 0, 0, 0, 1 << 32];
+
+/// The matrix of an `iomfb_set_matrix_req`: its location, and its nine
+/// coefficients unless `matrix_null` is set. `None` when the input is not
+/// that size.
+pub fn parse_matrix(input: &[u8]) -> Option<(u32, Option<Matrix>)> {
+    if input.len() != SET_MATRIX_SIZE {
+        return None;
+    }
+    let matrix = std::array::from_fn(|n| u64_at(input, 4 + n * 8));
+    Some((u32_at(input, 0), (input[76] == 0).then_some(matrix)))
+}
+
+/// `iomfb_set_matrix_req` for `matrix` at `location`, as the driver writes
+/// it: for the tests.
+pub fn encode_matrix(location: u32, matrix: Option<&Matrix>) -> Vec<u8> {
+    let mut out = vec![0; SET_MATRIX_SIZE];
+    out[..4].copy_from_slice(&location.to_le_bytes());
+    match matrix {
+        Some(matrix) => {
+            for (n, value) in matrix.iter().enumerate() {
+                out[4 + n * 8..12 + n * 8].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        None => out[76] = 1,
+    }
+    out
+}
+
+/// A coefficient in units of 1/65536: the sign bit and the magnitude's
+/// 16 bits of fraction and 31 of integer, saturated.
+fn coefficient(value: u64) -> i64 {
+    let magnitude = ((value & !(1 << 63)) >> 16).min(i64::MAX as u64 >> 8) as i64;
+    if value >> 63 != 0 {
+        -magnitude
+    } else {
+        magnitude
+    }
+}
+
+/// `pixels` (XRGB8888) through `matrix`, each channel clamped to 0..=255.
+pub fn apply_matrix(matrix: &Matrix, pixels: &mut [u8]) {
+    if *matrix == IDENTITY {
+        return;
+    }
+    let m = matrix.map(coefficient);
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let input = [
+            i64::from(pixel[2]),
+            i64::from(pixel[1]),
+            i64::from(pixel[0]),
+        ];
+        let out = |row: usize| {
+            let sum = m[row * 3] * input[0] + m[row * 3 + 1] * input[1] + m[row * 3 + 2] * input[2];
+            ((sum + 0x8000) >> 16).clamp(0, 255) as u8
+        };
+        let (r, g, b) = (out(0), out(1), out(2));
+        pixel[0] = b;
+        pixel[1] = g;
+        pixel[2] = r;
+    }
 }
 
 /// A swap request as the model reads it.
@@ -215,6 +293,7 @@ impl Scene {
             height,
             background: 0xff00_0000,
             layers: [None; SURFACES],
+            matrix: None,
         }
     }
 
@@ -323,6 +402,9 @@ pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> V
                 out[o + 2] = blend(out[o + 2], r, a, layer.premultiplied);
             }
         }
+    }
+    if let Some(matrix) = &scene.matrix {
+        apply_matrix(matrix, &mut pixels);
     }
     pixels
 }
