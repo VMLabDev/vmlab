@@ -865,12 +865,14 @@ struct Selected {
     features: Features,
 }
 
-/// The device's limits of a thread group (GH7): `maxComputeWorkGroupSize`
-/// and `maxComputeWorkGroupInvocations`.
+/// The device's limits of a thread group (GH7): `maxComputeWorkGroupSize`,
+/// `maxComputeWorkGroupInvocations` and `maxComputeSharedMemorySize`.
 #[derive(Clone, Copy, Debug, Default)]
 struct ComputeLimits {
     size: [u32; 3],
     invocations: u32,
+    /// `maxComputeSharedMemorySize` (GZ15, GD11).
+    shared: u32,
 }
 
 /// The Vulkan device of the renderer.
@@ -1386,6 +1388,7 @@ impl Gpu {
                 limits: ComputeLimits {
                     size: props.limits.max_compute_work_group_size,
                     invocations: props.limits.max_compute_work_group_invocations,
+                    shared: props.limits.max_compute_shared_memory_size,
                 },
                 local_read,
                 features,
