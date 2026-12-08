@@ -1046,8 +1046,8 @@ pub fn heap(
     let class = class.unwrap_or(vmlab_hv_agx::translate::Class::Float);
     let mut out: Vec<Option<HostSampler>> = Vec::with_capacity(count as usize);
     let mut cache: HashMap<[u8; SAMPLER_SIZE], Option<HostSampler>> = HashMap::new();
-    for entry in bytes.chunks_exact(SAMPLER_SIZE) {
-        let key: [u8; SAMPLER_SIZE] = entry.try_into().expect("a sampler's bytes");
+    for entry in bytes.as_chunks::<SAMPLER_SIZE>().0 {
+        let key = *entry;
         let made = *cache.entry(key).or_insert_with(|| {
             texture::decode_sampler(entry)
                 .and_then(|s| sampling::host_sampler(&s, None, class, None))
