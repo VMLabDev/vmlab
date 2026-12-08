@@ -30,6 +30,13 @@
 //! 3 of a word the shader reads from guest RAM by its GPU address through
 //! the address table.
 //!
+//! A compute job runs its CDM launches at its start (GZ14c, GD9, GD10,
+//! [`super::compute`]): each launch is one dispatch of its kernel,
+//! translated for its local size, with a pipeline per kernel and local size,
+//! cached, and a barrier between dispatches; the stores reach guest RAM
+//! through the import, or are written back from the copies of GD4's
+//! fallback (`vulkan_kernels.rs`).
+//!
 //! The Vulkan objects are caches (GD7): the device, the import and the
 //! pipelines live as long as the renderer, the images and the table of a
 //! job only for the job. Nothing of them is in a snapshot.
