@@ -2517,6 +2517,7 @@ impl Gpu {
 
 #[path = "vulkan_kernels.rs"]
 mod kernels;
+pub use kernels::{MAX_COPY_PAGES, MAX_KERNEL_PIPELINES};
 
 impl Drop for Gpu {
     fn drop(&mut self) {

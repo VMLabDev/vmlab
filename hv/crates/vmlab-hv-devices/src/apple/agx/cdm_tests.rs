@@ -54,7 +54,7 @@ impl Memory {
     }
 }
 
-fn pack(name: &str, values: &[(&str, u64)]) -> Vec<u8> {
+pub(super) fn pack(name: &str, values: &[(&str, u64)]) -> Vec<u8> {
     by_name(name).pack(values)
 }
 
@@ -70,12 +70,12 @@ fn xyz(name: &str, v: [u32; 3]) -> Vec<u8> {
 }
 
 /// A stream being written: blocks one after the other.
-struct Stream {
-    words: Vec<u8>,
+pub(super) struct Stream {
+    pub(super) words: Vec<u8>,
 }
 
 impl Stream {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self { words: Vec::new() }
     }
 
@@ -86,7 +86,7 @@ impl Stream {
 
     /// The barrier Mesa puts first in a compute batch on the M1, one
     /// cluster (`agx_batch_init_state`).
-    fn first_barrier(&mut self) -> &mut Self {
+    pub(super) fn first_barrier(&mut self) -> &mut Self {
         let b = pack(
             "CDM Barrier",
             &[
@@ -100,7 +100,7 @@ impl Stream {
     }
 
     /// The barrier Mesa writes after every launch (`agx_cdm_barrier`).
-    fn barrier(&mut self) -> &mut Self {
+    pub(super) fn barrier(&mut self) -> &mut Self {
         let mut values = vec![("USC cache inval", 1)];
         let names: Vec<String> = (0..=19)
             .filter(|&n| n != 3)
@@ -129,7 +129,7 @@ impl Stream {
         self.push(&parts.concat())
     }
 
-    fn direct(&mut self, global: [u32; 3], local: [u32; 3]) -> &mut Self {
+    pub(super) fn direct(&mut self, global: [u32; 3], local: [u32; 3]) -> &mut Self {
         self.words01(mode::DIRECT);
         let parts = [xyz("CDM Global size", global), xyz("CDM Local size", local)];
         self.push(&parts.concat())
@@ -142,7 +142,7 @@ impl Stream {
         )
     }
 
-    fn indirect_global(&mut self, va: u64, local: [u32; 3]) -> &mut Self {
+    pub(super) fn indirect_global(&mut self, va: u64, local: [u32; 3]) -> &mut Self {
         self.words01(mode::INDIRECT_GLOBAL);
         let parts = [Self::indirect_address(va), xyz("CDM Local size", local)];
         self.push(&parts.concat())
@@ -170,7 +170,7 @@ impl Stream {
         self.push(&b)
     }
 
-    fn terminate(&mut self) -> &mut Self {
+    pub(super) fn terminate(&mut self) -> &mut Self {
         let b = pack("CDM Stream Terminate", &[]);
         self.push(&b)
     }
