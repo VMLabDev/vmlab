@@ -20,7 +20,7 @@ guestfish --ro -a "$fedora/root-agent.img" -m /dev/sda:/:subvol=root <<G
 copy-out /usr/lib/sysimage/rpm $r/usr/lib/sysimage
 copy-out /etc/yum.repos.d $r/etc
 copy-out /etc/pki $r/etc
-copy-out /etc/os-release $r/etc
+copy-out /usr/lib/os-release $r/etc
 copy-out /etc/dnf $r/etc
 G
 docker run --rm --network host -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
