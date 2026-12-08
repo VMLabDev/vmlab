@@ -14,15 +14,17 @@ fedora=${FEDORA_DIR:-/var/build/cache/vmlab/stc/.ci-cache/asahi-g1/fedora}
 [ -n "$b" ] && [ "$b" != "/" ] || exit 1
 pkgs=${*:-weston mesa-demos glmark2}
 r=$b/installroot
+[ -d "$r" ] && chmod -R u+w "$r"
 rm -rf "$r" "$b/rpms"
-mkdir -p "$r/etc" "$r/usr/lib/sysimage" "$b/rpms"
+mkdir -p "$r/etc/pki" "$r/usr/lib/sysimage" "$b/rpms"
 guestfish --ro -a "$fedora/root-agent.img" -m /dev/sda:/:subvol=root <<G
 copy-out /usr/lib/sysimage/rpm $r/usr/lib/sysimage
 copy-out /etc/yum.repos.d $r/etc
-copy-out /etc/pki $r/etc
+copy-out /etc/pki/rpm-gpg $r/etc/pki
 copy-out /usr/lib/os-release $r/etc
 copy-out /etc/dnf $r/etc
 G
+chmod -R u+w "$r"
 docker run --rm --network host -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
 	-v "$r:/r" -v "$b/rpms:/out" fedora:44 bash -euc '
 trap "chown -R \"\$HOST_UID:\$HOST_GID\" /r /out" EXIT
