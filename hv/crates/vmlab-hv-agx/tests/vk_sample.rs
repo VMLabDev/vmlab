@@ -35,8 +35,8 @@ use vmlab_hv_agx::exec::{self, Env, Sample, SampleKind};
 use vmlab_hv_agx::program::{Program, from_parts};
 use vmlab_hv_agx::spirv::num;
 use vmlab_hv_agx::translate::{
-    Bindings, Class, DescriptorKind, HEAP_BINDING, SAMPLER_BINDING, Stage, TABLE_SECOND,
-    TABLE_TOP, TEXTURE_BINDING, descriptors, translate,
+    Bindings, Class, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, SAMPLER_BINDING, Stage,
+    TABLE_SECOND, TABLE_TOP, TEXTURE_BINDING, descriptors, translate,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
@@ -262,19 +262,20 @@ struct Set {
 }
 
 /// The sets of E: no emulated border, a border emulated with the heap's
-/// sampler 5, and one whose index is past the heap of 16, clamped to its
-/// last element (GR8), on a texture of one level.
+/// sampler 5 (handle 33: the chip numbers the heap from 28), and one whose
+/// handle is past the heap of 16, clamped to its last element (GR8), on a
+/// texture of one level.
 const SETS: [Set; 3] = [
     Set {
         clamp: -1,
         levels: (0, 3),
     },
     Set {
-        clamp: 5,
+        clamp: 33,
         levels: (0, 3),
     },
     Set {
-        clamp: 40,
+        clamp: 68,
         levels: (2, 2),
     },
 ];
@@ -354,7 +355,10 @@ struct Want {
 /// both agree, else takes the border's).
 fn reference(name: &str, x: u32, y: u32, set: Set) -> Want {
     let (u, v) = ((x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0);
-    let heap = (set.clamp >= 0).then(|| HEAP_BINDING + (set.clamp as u32).min(HEAP - 1));
+    let heap = (set.clamp >= 0).then(|| {
+        let entry = (set.clamp as u32).wrapping_sub(HEAP_FIRST_HANDLE);
+        HEAP_BINDING + entry.min(HEAP - 1)
+    });
     let f = |a: [u32; 4]| a.map(f32::from_bits);
     let bits = |c: [f32; 4]| c.map(f32::to_bits);
     // One sample of `binding`'s texture in state slot `ts` with its
