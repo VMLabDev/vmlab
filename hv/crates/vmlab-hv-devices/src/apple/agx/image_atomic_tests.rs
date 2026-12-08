@@ -119,7 +119,10 @@ fn global(glsl: &str) -> [u32; 3] {
         .lines()
         .find_map(|l| l.strip_prefix("// global: "))
         .expect("a global size");
-    let v: Vec<u32> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    let v: Vec<u32> = line
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect();
     [v[0], v[1], v[2]]
 }
 
@@ -220,7 +223,11 @@ fn layouts(dimension: Dimension) -> Vec<Layout> {
             ),
         ],
         Dimension::D2Array => vec![
-            l("twiddled 16x8, 3 layers", shape(Tiling::Twiddled, 16, 8, 3), 0),
+            l(
+                "twiddled 16x8, 3 layers",
+                shape(Tiling::Twiddled, 16, 8, 3),
+                0,
+            ),
             l(
                 "GPU-tiled 70x8, 3 page-aligned layers",
                 page_aligned(shape(Tiling::Gpu, 70, 8, 3)),
@@ -285,14 +292,22 @@ impl DeviceMemory for Guest {
             // The top level: entry `i` names the `i`th second level.
             let i = (a - TABLE) / 8;
             let e = seconds + 8 * TABLE_SECOND * i;
-            return Some(if a.is_multiple_of(8) { e as u32 } else { (e >> 32) as u32 });
+            return Some(if a.is_multiple_of(8) {
+                e as u32
+            } else {
+                (e >> 32) as u32
+            });
         }
         if (seconds..seconds + 8 * TABLE_SECOND * TABLE_TOP).contains(&a) {
             // A second level: every page is at its own GPU address.
             let n = (a - seconds) / 8;
             let (i, j) = (n / TABLE_SECOND, n % TABLE_SECOND);
             let e = (i << 25) | (j * PAGE);
-            return Some(if a.is_multiple_of(8) { e as u32 } else { (e >> 32) as u32 });
+            return Some(if a.is_multiple_of(8) {
+                e as u32
+            } else {
+                (e >> 32) as u32
+            });
         }
         if (ZERO..ZERO + 16).contains(&a) {
             return Some(0);
@@ -355,7 +370,9 @@ fn state_slot_images(program: &Program, bindings: &mut Bindings) {
     for ins in program.preamble.iter().flatten().chain(&program.main) {
         match ins.op {
             Op::Imgw if ins.srcs[2].kind == Kind::Ts => {
-                bindings.images.push((ins.srcs[2].value as u32, Class::Uint));
+                bindings
+                    .images
+                    .push((ins.srcs[2].value as u32, Class::Uint));
             }
             Op::Smpi if ins.modifier("rw") == Some(1) && ins.srcs[1].kind == Kind::Ts => {
                 let ts = ins.srcs[1].value as u32;
@@ -475,7 +492,10 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
                 mem.insert(at + 4 * i as u64, u32::from_le_bytes(w.try_into().unwrap()));
             }
             let span = tree.size.div_ceil(4) as usize;
-            for (i, w) in noise(span, tree.size ^ u64::from(layout.level)).into_iter().enumerate() {
+            for (i, w) in noise(span, tree.size ^ u64::from(layout.level))
+                .into_iter()
+                .enumerate()
+            {
                 mem.insert(IMAGE + 4 * i as u64, w);
             }
             let before = Guest {
@@ -525,7 +545,8 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
                     );
                 }
                 assert_eq!(
-                    *w, theirs.words[a],
+                    *w,
+                    theirs.words[a],
                     "{what}: the word at {a:#x} (texel of the GLSL: {})",
                     written.contains(a)
                 );

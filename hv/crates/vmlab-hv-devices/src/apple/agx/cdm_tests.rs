@@ -1162,7 +1162,9 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
         .collect();
     assert_eq!(
         kinds,
-        ["dispatch", "wait", "dispatch", "wait", "forget", "dispatch", "wait"],
+        [
+            "dispatch", "wait", "dispatch", "wait", "forget", "dispatch", "wait"
+        ],
         "{:?}",
         r.events
     );

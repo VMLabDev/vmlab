@@ -2454,7 +2454,7 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
 /// again after the write-back.
 #[test]
 fn a_kernel_changes_an_image_by_an_image_atomic_after_a_store() {
-    use super::cdm_tests::{Stream, imga_program, img_program};
+    use super::cdm_tests::{Stream, img_program, imga_program};
     use super::image::{WrittenImage, encode_pbe};
     use super::miptree::{Element, Miptree, Shape, Tiling};
     use super::texture::{Dimension, Texture, encode_texture};
@@ -2563,10 +2563,7 @@ fn a_kernel_changes_an_image_by_an_image_atomic_after_a_store() {
         put_stream(
             &scene,
             s.words.clone(),
-            &[
-                (a, CS_USC - fuzzing::UVA),
-                (b, atomic_list - fuzzing::UVA),
-            ],
+            &[(a, CS_USC - fuzzing::UVA), (b, atomic_list - fuzzing::UVA)],
         );
         let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
         users.bind(fuzzing::VM_SLOT).unwrap();

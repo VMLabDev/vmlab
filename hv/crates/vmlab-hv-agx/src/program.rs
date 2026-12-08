@@ -57,12 +57,7 @@ pub struct Program {
 fn conditional_stop(code: &[u8], offset: usize) -> bool {
     matches!(
         decode_one(code, offset).map(|i| i.op),
-        Ok(Op::PopExec
-            | Op::ElseIcmp
-            | Op::ElseFcmp
-            | Op::WhileIcmp
-            | Op::WhileFcmp
-            | Op::JmpAny)
+        Ok(Op::PopExec | Op::ElseIcmp | Op::ElseFcmp | Op::WhileIcmp | Op::WhileFcmp | Op::JmpAny)
     )
 }
 
