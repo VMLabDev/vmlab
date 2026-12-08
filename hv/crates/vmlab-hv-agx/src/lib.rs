@@ -15,6 +15,10 @@
 //!   the harness of GD5 (`tests/bg_eot.rs`) checks results with where no
 //!   Vulkan driver may be taken.
 //!
+//! GZ14b adds the kernels of a CDM launch without barriers
+//! (`translate::Stage::Kernel`) and [`exec::dispatch`], which runs a grid of
+//! invocations against one device memory (`tests/cs.rs`, GD16).
+//!
 //! The harness's corpus is made by `hv/scripts/agx-oracle.sh` from Mesa's
 //! compiler at the pin of GW2. Asahi and Mesa sources were read for facts
 //! (D3); nothing of them is copied.

@@ -48,10 +48,12 @@
 mod alu;
 mod flow;
 mod frag;
+mod kernel;
 mod sample;
 mod vertex;
 
 pub use frag::{CfBinding, Input, SLOT_POS};
+pub use kernel::{KERNEL_PUSH_BYTES, PUSH_GLOBAL};
 pub use sample::{SAMPLER_BINDING, Sampler};
 pub use vertex::{
     INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP,
@@ -78,7 +80,7 @@ pub const VERTEX_SET: u32 = 1;
 pub fn descriptor_set(stage: Stage) -> u32 {
     match stage {
         Stage::Vertex => VERTEX_SET,
-        Stage::Fragment | Stage::Compute => 0,
+        Stage::Fragment | Stage::Compute | Stage::Kernel => 0,
     }
 }
 /// The binding of texture state slot `ts`: `TEXTURE_BINDING + ts`.
@@ -100,6 +102,9 @@ pub enum Stage {
     /// A vertex shader of the GL driver, its prolog and main part linked
     /// (GZ7b): one invocation per vertex.
     Vertex,
+    /// A compute kernel of a CDM launch (GZ14b): one invocation per
+    /// thread, in groups of [`Bindings::local_size`].
+    Kernel,
 }
 
 /// The component type of a texture, a tile or an output.
@@ -126,6 +131,8 @@ pub struct Bindings {
     /// The UVS index of the point size of a vertex program, when it writes
     /// one: 4, after the position, in Mesa's layout (GZ7b).
     pub uvs_point_size: Option<u32>,
+    /// The local size of a kernel, from its CDM launch (GF21).
+    pub local_size: [u32; 3],
 }
 
 /// A colour output of a fragment program.
@@ -174,7 +181,9 @@ pub struct Interface {
     pub writes_point_size: bool,
     /// The bytes of push constants a module that reads guest memory takes:
     /// the address table's device address and that of eight zero bytes
-    /// ([`PUSH_TABLE`], [`PUSH_ZERO`]); 0 for one that reads none.
+    /// ([`PUSH_TABLE`], [`PUSH_ZERO`]); 0 for one that reads none. A kernel
+    /// always takes [`KERNEL_PUSH_BYTES`]: the two and its global size
+    /// ([`PUSH_GLOBAL`]).
     pub push_bytes: u32,
 }
 
@@ -231,6 +240,10 @@ pub fn translate(
         t.vertex_prologue();
         t.vertex_output_prologue(&program.main);
     }
+    if stage == Stage::Kernel {
+        // The guard of the global size, ahead of everything.
+        t.kernel_guard();
+    }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
     }
@@ -261,6 +274,7 @@ struct Tx<'a> {
     iface: Interface,
     fs: frag::FragState,
     vs: vertex::VertexState,
+    ks: kernel::KernelState,
 }
 
 fn outside(ins: &Instr, part: &'static str, why: impl Into<String>) -> TranslateError {
@@ -337,6 +351,7 @@ impl<'a> Tx<'a> {
             exec: None,
             fs: frag::FragState::default(),
             vs: vertex::VertexState::default(),
+            ks: kernel::KernelState::default(),
             iface: Interface {
                 uniform_halves,
                 ..Interface::default()
@@ -486,7 +501,7 @@ impl<'a> Tx<'a> {
             }
             // A vertex program reads no special register (`Op::Mfsr`).
             Stage::Vertex => self.m.constant_u32(0),
-            Stage::Compute => {
+            Stage::Compute | Stage::Kernel => {
                 let v3 = Type::Vector(Box::new(u32_type()), 3);
                 let var = match self.invocation {
                     Some(v) => v,
@@ -623,12 +638,17 @@ impl<'a> Tx<'a> {
                     return Err(bad("a special register in a vertex program"));
                 }
                 let d = ins.dests[0];
-                let c = match ins.modifier("sr") {
-                    Some(80) => 0,
-                    Some(81) => 1,
-                    _ => return Err(bad("only thread_in_grid_x and _y")),
+                let v = if self.stage == Stage::Kernel {
+                    self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
+                        .map_err(|w| bad(&w))?
+                } else {
+                    let c = match ins.modifier("sr") {
+                        Some(80) => 0,
+                        Some(81) => 1,
+                        _ => return Err(bad("only thread_in_grid_x and _y")),
+                    };
+                    self.pixel(c)
                 };
-                let v = self.pixel(c);
                 self.write(&d, 0, v).ok_or_else(|| bad("dest"))?;
             }
             Op::Mov | Op::Not => {
@@ -730,6 +750,7 @@ impl<'a> Tx<'a> {
             Op::StVar => self.st_var(ins).map_err(|w| bad(&w))?,
             Op::NoVar => return Err(bad("no_var: a vertex with no outputs")),
             Op::Load => self.load(ins).map_err(|w| bad(&w))?,
+            Op::Store => self.store(ins).map_err(|w| bad(&w))?,
             Op::Iter | Op::Iterproj => self.iter(ins).map_err(|w| bad(&w))?,
             Op::Ldcf => self.ldcf(ins).map_err(|w| bad(&w))?,
             Op::LdTile => self.ld_tile(ins).map_err(|w| bad(&w))?,
@@ -957,6 +978,13 @@ impl<'a> Tx<'a> {
                 vec![vec![num::MODE_LOCAL_SIZE, 1, 1, 1]],
             ),
             Stage::Vertex => (num::MODEL_VERTEX, Vec::new()),
+            Stage::Kernel => {
+                let [x, y, z] = self.bindings.local_size;
+                (
+                    num::MODEL_GL_COMPUTE,
+                    vec![vec![num::MODE_LOCAL_SIZE, x, y, z]],
+                )
+            }
         };
         Translation {
             stage: self.stage,
