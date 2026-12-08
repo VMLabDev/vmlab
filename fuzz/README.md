@@ -83,6 +83,16 @@ draws. The target compiles `agx/cmdbuf.rs`, `cmdbuf_table.rs`, `vdm.rs` and
 `vdm_tests.rs` run the body over a seeded mutator of a triangle in the form
 of Mesa's, in the merge bar.
 
+`apple_agx_texture` is the texture readers of the same model (card GZ10):
+the input is read as a texture, a sampler and a border descriptor and as
+blocks of each ETC2 and EAC format; a texture's image is laid out, and when
+it spans at most 1 MiB, filled from the input, converted to the host form
+and back, and decoded when its format is ETC2 or EAC. The target compiles
+`agx/cmdbuf.rs`, `cmdbuf_table.rs`, `etc.rs`, `miptree.rs`, `texture.rs`
+and `texture_fuzzing.rs` by their paths. It needs no corpus. The tests of
+`texture_tests.rs` run the body over a seeded mutator of a mipmapped cube
+descriptor, in the merge bar.
+
 `apple_apfs` is an APFS container (card #1714), which comes from the user's
 restore image and later from the disk the template build composes: the
 reader, the checker and the comparison of BD4 of
