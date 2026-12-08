@@ -24,16 +24,51 @@
 //!   and at each wait each byte of a copy that a dispatch changed is written
 //!   back to its page. The other bytes of the page are left as they are.
 //!
+//! - **The images of a kernel** (GZ16, GD14): each image a dispatch names
+//!   is one storage image of the host for the whole job, found by the
+//!   address of its view and its level, so a later launch's load reads what
+//!   an earlier one wrote. At its first use the view is read from guest
+//!   memory in its layout (`image.rs`) and copied into the image ahead of
+//!   the dispatch; at each wait every image a dispatch since the last wait
+//!   wrote is copied out and written back in its layout, only the bytes
+//!   that differ from guest memory, and the ranges are given to the
+//!   renderer, whose texture cache drops what they cover. At most
+//!   [`MAX_JOB_IMAGE_BYTES`] of images a job (GR8). A format the host does
+//!   not bind as a storage image is refused by name (GH10).
+//!
 //! Sources: the Vulkan 1.3 specification (compute pipelines, push
-//! constants, `vkCmdDispatch`, memory barriers).
+//! constants, `vkCmdDispatch`, memory barriers, storage images, copies
+//! between buffers and images).
+
+use std::collections::HashMap;
 
 use ash::vk;
 use vm_memory::{Bytes, GuestAddress};
-use vmlab_hv_agx::translate::{KERNEL_PUSH_BYTES, UNIFORM_BINDING};
+use vmlab_hv_agx::translate::{KERNEL_PUSH_BYTES, TEXTURE_BINDING, UNIFORM_BINDING};
 
-use super::super::compute::{self, Dispatch};
+use super::super::compute::{self, Dispatch, ImageUse};
+use super::super::image::WrittenImage;
+use super::super::miptree::Miptree;
+use super::super::texture::Dimension;
 use super::super::uat::{self, UserVm};
 use super::{Allocation, Gpu, Table, VkResult, vkerr};
+
+/// The most bytes the storage images of one job take on the host (GR8).
+pub const MAX_JOB_IMAGE_BYTES: usize = 512 << 20;
+
+/// A storage image of a job (GZ16): the host image of a view, its staging
+/// buffer, and whether a dispatch since the last wait wrote it.
+struct HostImage {
+    image: vk::Image,
+    view: vk::ImageView,
+    memory: vk::DeviceMemory,
+    staging: Allocation,
+    info: WrittenImage,
+    tree: Miptree,
+    extent: vk::Extent3D,
+    layers: u32,
+    dirty: bool,
+}
 
 /// The most kernel pipelines the renderer keeps (GR8, GD7).
 pub const MAX_KERNEL_PIPELINES: usize = 64;
@@ -68,6 +103,15 @@ pub(super) struct Dispatches<'a> {
     /// freed after the wait.
     held: Vec<Allocation>,
     pools: Vec<vk::DescriptorPool>,
+    /// The storage images of the job, by the address of the view's first
+    /// layer and its level (GZ16).
+    images: HashMap<(u64, u32), HostImage>,
+    image_bytes: usize,
+    /// The guest physical ranges of the images written back, which the
+    /// renderer's texture cache drops.
+    pub(super) written: Vec<(u64, u64)>,
+    /// A dispatch of the job held a `store` (GD14).
+    pub(super) stores: bool,
 }
 
 impl<'a> Dispatches<'a> {
@@ -82,6 +126,10 @@ impl<'a> Dispatches<'a> {
             recorded: 0,
             held: Vec::new(),
             pools: Vec::new(),
+            images: HashMap::new(),
+            image_bytes: 0,
+            written: Vec::new(),
+            stores: false,
         }
     }
 
@@ -96,6 +144,12 @@ impl<'a> Dispatches<'a> {
             }
             if let Some(zero) = self.zero.take() {
                 self.gpu.free(&zero);
+            }
+            for (_, h) in self.images.drain() {
+                self.gpu.device.destroy_image_view(h.view, None);
+                self.gpu.device.destroy_image(h.image, None);
+                self.gpu.device.free_memory(h.memory, None);
+                self.gpu.free(&h.staging);
             }
         }
     }
@@ -204,10 +258,333 @@ impl<'a> Dispatches<'a> {
                 unsafe { self.gpu.destroy_kernel(&old) };
             }
         }
+        let images: Vec<u32> = dispatch
+            .images
+            .iter()
+            .map(|u| TEXTURE_BINDING + u.slot)
+            .collect();
         // SAFETY: the function's contract.
-        let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv)? };
+        let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &images)? };
         self.gpu.kernels.insert(dispatch.spirv.clone(), k);
         Ok(k)
+    }
+
+    /// The command buffer, begun when there is none.
+    unsafe fn begin(&mut self) -> VkResult<vk::CommandBuffer> {
+        if self.cb != vk::CommandBuffer::null() {
+            return Ok(self.cb);
+        }
+        // SAFETY: the function's contract: handles of this live device.
+        unsafe {
+            let d = &self.gpu.device;
+            let cb = d
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(self.gpu.pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .map_err(vkerr("vkAllocateCommandBuffers"))?[0];
+            self.cb = cb;
+            d.begin_command_buffer(
+                cb,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )
+            .map_err(vkerr("vkBeginCommandBuffer"))?;
+            Ok(cb)
+        }
+    }
+
+    /// The view of the storage image of `u`: the job's, or made, read from
+    /// guest memory and its upload recorded into the command buffer.
+    unsafe fn host_image(&mut self, users: &mut UserVm, u: &ImageUse) -> VkResult<vk::ImageView> {
+        let key = (u.image.address, u.image.level);
+        let what =
+            |e: String| format!("the image at {:#x} (slot {}): {e}", u.image.address, u.slot);
+        if let Some(h) = self.images.get_mut(&key) {
+            if h.info.shape != u.image.shape || h.info.channels != u.image.channels {
+                return Err(what(
+                    "two descriptors in one job name it with two layouts or formats".into(),
+                ));
+            }
+            h.dirty |= u.written;
+            return Ok(h.view);
+        }
+        if !self.gpu.features.storage_without_format {
+            return Err(what(format!(
+                "{} reads and writes no storage image without a format (GH10)",
+                self.gpu.name
+            )));
+        }
+        let format = u.image.storage_format().map_err(what)?;
+        let tree = u.image.miptree().map_err(what)?;
+        let (extent, layers) = u.image.extent(&tree);
+        let (_, len) = u.image.view_range(&tree);
+        if self.image_bytes + len > MAX_JOB_IMAGE_BYTES {
+            return Err(what(format!(
+                "the images of the job take more than {MAX_JOB_IMAGE_BYTES} bytes (GR8)"
+            )));
+        }
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds; the command buffer is waited for
+        // before any object it uses is freed.
+        unsafe {
+            let props = self
+                .gpu
+                .instance
+                .get_physical_device_format_properties(self.gpu.physical, format);
+            let need = vk::FormatFeatureFlags::STORAGE_IMAGE
+                | vk::FormatFeatureFlags::TRANSFER_SRC
+                | vk::FormatFeatureFlags::TRANSFER_DST;
+            if !props.optimal_tiling_features.contains(need) {
+                return Err(what(format!(
+                    "{} binds no storage image of {format:?} (GH10); its store by address is GZ16c",
+                    self.gpu.name
+                )));
+            }
+            let mut guest = vec![0u8; tree.size as usize];
+            users
+                .read(self.slot, u.image.address, &mut guest)
+                .map_err(|f| what(f.to_string()))?;
+            let view_bytes = u.image.view_from(&tree, &guest);
+            let staging = self.gpu.host_buffer(len as u64)?;
+            std::ptr::copy_nonoverlapping(view_bytes.as_ptr(), staging.map, len);
+            let three = u.image.dimension == Dimension::D3;
+            let d = &self.gpu.device;
+            let image = match d.create_image(
+                &vk::ImageCreateInfo::default()
+                    .image_type(if three {
+                        vk::ImageType::TYPE_3D
+                    } else {
+                        vk::ImageType::TYPE_2D
+                    })
+                    .format(format)
+                    .extent(extent)
+                    .mip_levels(1)
+                    .array_layers(layers)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .tiling(vk::ImageTiling::OPTIMAL)
+                    .usage(
+                        vk::ImageUsageFlags::STORAGE
+                            | vk::ImageUsageFlags::TRANSFER_SRC
+                            | vk::ImageUsageFlags::TRANSFER_DST,
+                    ),
+                None,
+            ) {
+                Ok(image) => image,
+                Err(e) => {
+                    self.gpu.free(&staging);
+                    return Err(what(format!("vkCreateImage: {e}")));
+                }
+            };
+            let req = d.get_image_memory_requirements(image);
+            let memory = self
+                .gpu
+                .memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                .ok_or_else(|| "no device-local memory type for an image".to_string())
+                .and_then(|index| {
+                    d.allocate_memory(
+                        &vk::MemoryAllocateInfo::default()
+                            .allocation_size(req.size)
+                            .memory_type_index(index),
+                        None,
+                    )
+                    .map_err(|e| format!("vkAllocateMemory of an image: {e}"))
+                });
+            let memory = match memory {
+                Ok(m) => m,
+                Err(e) => {
+                    d.destroy_image(image, None);
+                    self.gpu.free(&staging);
+                    return Err(what(e));
+                }
+            };
+            let range = vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: 0,
+                layer_count: layers,
+            };
+            let view_type = match u.image.dimension {
+                Dimension::D3 => vk::ImageViewType::TYPE_3D,
+                Dimension::D2 => vk::ImageViewType::TYPE_2D,
+                _ => vk::ImageViewType::TYPE_2D_ARRAY,
+            };
+            let view = d.bind_image_memory(image, memory, 0).and_then(|()| {
+                d.create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(view_type)
+                        .format(format)
+                        .subresource_range(range),
+                    None,
+                )
+            });
+            let view = match view {
+                Ok(v) => v,
+                Err(e) => {
+                    d.destroy_image(image, None);
+                    d.free_memory(memory, None);
+                    self.gpu.free(&staging);
+                    return Err(what(format!("the image's view: {e}")));
+                }
+            };
+            self.image_bytes += len;
+            self.images.insert(
+                key,
+                HostImage {
+                    image,
+                    view,
+                    memory,
+                    staging,
+                    info: u.image,
+                    tree,
+                    extent,
+                    layers,
+                    dirty: u.written,
+                },
+            );
+            // The upload, ahead of the dispatch: to the image in the
+            // general layout, which the kernel and the copies use.
+            let cb = self.begin()?;
+            let h = &self.images[&key];
+            let d = &self.gpu.device;
+            let to_dst = vk::ImageMemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::empty())
+                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(h.image)
+                .subresource_range(range);
+            d.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_dst],
+            );
+            d.cmd_copy_buffer_to_image(
+                cb,
+                h.staging.buffer,
+                h.image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[Self::region(h)],
+            );
+            let to_general = to_dst
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE)
+                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .new_layout(vk::ImageLayout::GENERAL);
+            d.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_general],
+            );
+            Ok(view)
+        }
+    }
+
+    /// The copy between a host image and its staging buffer: the view's
+    /// level, every layer, packed as `Miptree::to_host` packs it.
+    fn region(h: &HostImage) -> vk::BufferImageCopy {
+        vk::BufferImageCopy::default()
+            .buffer_offset(0)
+            .image_subresource(vk::ImageSubresourceLayers {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: h.layers,
+            })
+            .image_extent(h.extent)
+    }
+
+    /// Record the copy of every image written since the last wait into its
+    /// staging buffer, for the write-back after the wait.
+    unsafe fn record_downloads(&mut self) {
+        let cb = self.cb;
+        // SAFETY: the function's contract: a command buffer of this device
+        // in the recording state, and images of this device.
+        unsafe {
+            let d = &self.gpu.device;
+            for h in self.images.values().filter(|h| h.dirty) {
+                d.cmd_pipeline_barrier(
+                    cb,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+                    &[],
+                    &[],
+                );
+                d.cmd_copy_image_to_buffer(
+                    cb,
+                    h.image,
+                    vk::ImageLayout::GENERAL,
+                    h.staging.buffer,
+                    &[Self::region(h)],
+                );
+            }
+            d.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::HOST_READ)],
+                &[],
+                &[],
+            );
+        }
+    }
+
+    /// Write every image a dispatch wrote back to guest memory in its
+    /// layout: the bytes that differ from guest memory, in runs (GD14).
+    fn write_back_images(&mut self, users: &mut UserVm) -> VkResult<()> {
+        for h in self.images.values_mut().filter(|h| h.dirty) {
+            h.dirty = false;
+            let at = h.info.address;
+            let what = |e: String| format!("the write-back of the image at {at:#x}: {e}");
+            let (_, len) = h.info.view_range(&h.tree);
+            // SAFETY: the staging buffer maps `len` bytes, and the copy into
+            // it has completed (the wait).
+            let view = unsafe { std::slice::from_raw_parts(h.staging.map, len) };
+            let mut guest = vec![0u8; h.tree.size as usize];
+            users
+                .read(self.slot, at, &mut guest)
+                .map_err(|f| what(f.to_string()))?;
+            let mut new = guest.clone();
+            h.info.write_back(&h.tree, &mut new, view);
+            let mut i = 0;
+            while i < new.len() {
+                if new[i] == guest[i] {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < new.len() && new[i] != guest[i] {
+                    i += 1;
+                }
+                users
+                    .write(self.slot, at + start as u64, &new[start..i])
+                    .map_err(|f| what(f.to_string()))?;
+            }
+            let ranges = super::ranges(users, self.slot, at, h.tree.size).map_err(what)?;
+            self.written.extend(ranges);
+        }
+        Ok(())
     }
 
     /// Record `dispatch` into the command buffer, after a barrier when it
@@ -223,13 +600,17 @@ impl<'a> Dispatches<'a> {
                 dispatch.at, limits.size, limits.invocations
             ));
         }
+        self.stores |= dispatch.stores;
         // GD11, O2 of GZ13: a kernel whose local memory the device does not
         // have is refused by name; GU8 found none in the corpus
         // (`GZ15-REPORT.md`).
-        if dispatch.local_bytes.next_multiple_of(4) > limits.shared {
+        // GD13: the hidden array of a kernel's subgroup exchanges is work
+        // group memory beside its own.
+        let shared = dispatch.local_bytes.next_multiple_of(4) + dispatch.exchange_bytes;
+        if shared > limits.shared {
             return Err(format!(
-                "the launch at {:#x}: {} bytes of local memory, past the device's {} (GD11)",
-                dispatch.at, dispatch.local_bytes, limits.shared
+                "the launch at {:#x}: {} bytes of local memory and {} of the subgroup exchanges, past the device's {} (GD11, GD13)",
+                dispatch.at, dispatch.local_bytes, dispatch.exchange_bytes, limits.shared
             ));
         }
         // SAFETY: the function's contract: handles of this live device; the
@@ -237,6 +618,31 @@ impl<'a> Dispatches<'a> {
         unsafe {
             let (table, zero) = self.tables(users)?;
             let k = self.pipeline(users, dispatch)?;
+            let had = self.recorded != 0 && self.cb != vk::CommandBuffer::null();
+            if had {
+                // GD9: the barrier after a launch ends its dispatch; the
+                // next sees its stores, and an image upload recorded now
+                // comes after them.
+                self.gpu.device.cmd_pipeline_barrier(
+                    self.cb,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                        .dst_access_mask(
+                            vk::AccessFlags::SHADER_READ
+                                | vk::AccessFlags::SHADER_WRITE
+                                | vk::AccessFlags::TRANSFER_READ,
+                        )],
+                    &[],
+                    &[],
+                );
+            }
+            let mut views = Vec::with_capacity(dispatch.images.len());
+            for u in &dispatch.images {
+                views.push((TEXTURE_BINDING + u.slot, self.host_image(users, u)?));
+            }
             let uniforms = self.gpu.host_buffer(dispatch.uniforms.len() as u64)?;
             std::ptr::copy_nonoverlapping(
                 dispatch.uniforms.as_ptr(),
@@ -246,9 +652,18 @@ impl<'a> Dispatches<'a> {
             let buffer = uniforms.buffer;
             self.held.push(uniforms);
             let d = &self.gpu.device;
-            let sizes = [vk::DescriptorPoolSize::default()
-                .ty(vk::DescriptorType::UNIFORM_BUFFER)
-                .descriptor_count(1)];
+            let mut sizes = vec![
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::UNIFORM_BUFFER)
+                    .descriptor_count(1),
+            ];
+            if !views.is_empty() {
+                sizes.push(
+                    vk::DescriptorPoolSize::default()
+                        .ty(vk::DescriptorType::STORAGE_IMAGE)
+                        .descriptor_count(views.len() as u32),
+                );
+            }
             let pool = d
                 .create_descriptor_pool(
                     &vk::DescriptorPoolCreateInfo::default()
@@ -270,48 +685,33 @@ impl<'a> Dispatches<'a> {
                 .buffer(buffer)
                 .offset(0)
                 .range(vk::WHOLE_SIZE)];
-            d.update_descriptor_sets(
-                &[vk::WriteDescriptorSet::default()
+            let image_infos: Vec<[vk::DescriptorImageInfo; 1]> = views
+                .iter()
+                .map(|(_, view)| {
+                    [vk::DescriptorImageInfo::default()
+                        .image_view(*view)
+                        .image_layout(vk::ImageLayout::GENERAL)]
+                })
+                .collect();
+            let mut writes = vec![
+                vk::WriteDescriptorSet::default()
                     .dst_set(set)
                     .dst_binding(UNIFORM_BINDING)
                     .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-                    .buffer_info(&info)],
-                &[],
-            );
-            if self.cb == vk::CommandBuffer::null() {
-                let cb = d
-                    .allocate_command_buffers(
-                        &vk::CommandBufferAllocateInfo::default()
-                            .command_pool(self.gpu.pool)
-                            .level(vk::CommandBufferLevel::PRIMARY)
-                            .command_buffer_count(1),
-                    )
-                    .map_err(vkerr("vkAllocateCommandBuffers"))?[0];
-                self.cb = cb;
-                d.begin_command_buffer(
-                    cb,
-                    &vk::CommandBufferBeginInfo::default()
-                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                )
-                .map_err(vkerr("vkBeginCommandBuffer"))?;
-            } else if self.recorded != 0 {
-                // GD9: the barrier after a launch ends its dispatch; the
-                // next sees its stores.
-                d.cmd_pipeline_barrier(
-                    self.cb,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier::default()
-                        .src_access_mask(vk::AccessFlags::SHADER_WRITE)
-                        .dst_access_mask(
-                            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
-                        )],
-                    &[],
-                    &[],
+                    .buffer_info(&info),
+            ];
+            for ((binding, _), image_info) in views.iter().zip(&image_infos) {
+                writes.push(
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(*binding)
+                        .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+                        .image_info(image_info),
                 );
             }
-            let cb = self.cb;
+            d.update_descriptor_sets(&writes, &[]);
+            let cb = self.begin()?;
+            let d = &self.gpu.device;
             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, k.pipeline);
             d.cmd_bind_descriptor_sets(
                 cb,
@@ -383,18 +783,47 @@ impl compute::Dispatcher for Dispatches<'_> {
         // SAFETY: the command buffer is this device's and recording; its
         // objects are freed only after the wait.
         unsafe {
+            self.record_downloads();
             let waited = self.submit_and_wait();
             self.drop_recorded();
             waited?;
-            self.write_back(users)
+            self.write_back(users)?;
         }
+        self.write_back_images(users)
+    }
+
+    fn forget_images(&mut self) {
+        // SAFETY: called after a wait, so no pending command uses these
+        // handles (`compute::run`); a recorded command buffer is freed
+        // first all the same.
+        unsafe {
+            self.drop_recorded();
+            // GD4's copies were taken from guest memory before the images
+            // were written back into it: the next dispatch takes them
+            // again.
+            if let Some(table) = self.table.take() {
+                self.gpu.free_table(&table);
+            }
+            self.before.clear();
+            for (_, h) in self.images.drain() {
+                self.gpu.device.destroy_image_view(h.view, None);
+                self.gpu.device.destroy_image(h.image, None);
+                self.gpu.device.free_memory(h.memory, None);
+                self.gpu.free(&h.staging);
+            }
+        }
+        self.image_bytes = 0;
     }
 }
 
 impl Gpu {
     /// A compute pipeline of the translated kernel `spirv`, with the layout
     /// of a kernel.
-    pub(super) unsafe fn kernel_pipeline(&self, spirv: &[u32]) -> VkResult<KernelPipeline> {
+    pub(super) unsafe fn kernel_pipeline(
+        &self,
+        spirv: &[u32],
+        images: &[u32],
+    ) -> VkResult<KernelPipeline> {
         let mut k = KernelPipeline {
             module: vk::ShaderModule::null(),
             set_layout: vk::DescriptorSetLayout::null(),
@@ -409,11 +838,23 @@ impl Gpu {
                     .device
                     .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(spirv), None)
                     .map_err(vkerr("vkCreateShaderModule of a translated kernel"))?;
-                let bindings = [vk::DescriptorSetLayoutBinding::default()
-                    .binding(UNIFORM_BINDING)
-                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-                    .descriptor_count(1)
-                    .stage_flags(vk::ShaderStageFlags::COMPUTE)];
+                let mut bindings = vec![
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(UNIFORM_BINDING)
+                        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                        .descriptor_count(1)
+                        .stage_flags(vk::ShaderStageFlags::COMPUTE),
+                ];
+                // GZ16: the storage image of each image the kernel names.
+                for b in images {
+                    bindings.push(
+                        vk::DescriptorSetLayoutBinding::default()
+                            .binding(*b)
+                            .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+                            .descriptor_count(1)
+                            .stage_flags(vk::ShaderStageFlags::COMPUTE),
+                    );
+                }
                 k.set_layout = self
                     .device
                     .create_descriptor_set_layout(

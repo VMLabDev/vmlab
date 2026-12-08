@@ -12,14 +12,17 @@
 # GZ9c adds its blending and depth program (asahi-mesa/gz9-blend.c, ours),
 # linked against libm too.
 # Card GZ14c adds its GLES 3.1 compute program (asahi-mesa/gz14-cs.c, ours),
-# linked against Mesa's EGL and GLES. Card
+# linked against Mesa's EGL and GLES. Card GZ11 adds its scene program
+# (asahi-mesa/gz11-scene.c, ours), linked against EGL, GLES 2 and GBM. Card
 # GZ22 (GP-i of GS3) adds Mesa's Vulkan driver for the AGX (`hk`,
 # `-Dvulkan-drivers=asahi`) and zink (`-Dgallium-drivers=asahi,zink`), the
 # Vulkan loader of the distribution (libvulkan.so.1 of Debian's libvulkan1
 # for arm64), the driver's ICD file under the fixed name
 # /usr/share/vulkan/icd.d/asahi_icd.json, and its Vulkan program
 # (asahi-mesa/gs3-vk.c, ours), built against the Vulkan headers of Mesa's
-# tree with its two shaders compiled to SPIR-V by glslang.
+# tree with its two shaders compiled to SPIR-V by glslang. Card GZ23 adds
+# the fragment shader of its textured frame (asahi-mesa/gs3-vk-tex.frag),
+# compiled the same way into gs3-vk.
 #
 #   hv/scripts/asahi-mesa.sh <work-dir>
 #
@@ -53,9 +56,11 @@ cp "$here/asahi-mesa/gz7-tri.c" "$work/gz7-tri.c"
 cp "$here/asahi-mesa/gz10-tex.c" "$work/gz10-tex.c"
 cp "$here/asahi-mesa/gz9-blend.c" "$work/gz9-blend.c"
 cp "$here/asahi-mesa/gz14-cs.c" "$work/gz14-cs.c"
+cp "$here/asahi-mesa/gz11-scene.c" "$work/gz11-scene.c"
 cp "$here/asahi-mesa/gs3-vk.c" "$work/gs3-vk.c"
 cp "$here/asahi-mesa/gs3-vk.vert" "$work/gs3-vk.vert"
 cp "$here/asahi-mesa/gs3-vk.frag" "$work/gs3-vk.frag"
+cp "$here/asahi-mesa/gs3-vk-tex.frag" "$work/gs3-vk-tex.frag"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -159,17 +164,21 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz9-blend /w/gz9-blend.c 
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz14-cs /w/gz14-cs.c \
 	-I/w/install/usr/include -L/w/install/usr/lib -lEGL -lGLESv2 \
 	-Wl,-rpath-link,/w/install/usr/lib
+aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz11-scene /w/gz11-scene.c \
+	-I/w/install/usr/include -I/w/mesa/include -L/w/install/usr/lib -lEGL -lGLESv2 -lgbm \
+	-Wl,-rpath-link,/w/install/usr/lib
 # The Vulkan program: its shaders as SPIR-V words in C arrays, the headers
 # of the tree of Mesa, and the loader of the distribution.
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_vert -o /w/gs3-vk.vert.h /w/gs3-vk.vert >/dev/null
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_frag -o /w/gs3-vk.frag.h /w/gs3-vk.frag >/dev/null
+glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_tex_frag -o /w/gs3-vk-tex.frag.h /w/gs3-vk-tex.frag >/dev/null
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gs3-vk /w/gs3-vk.c \
 	-I/w -I/w/mesa/include /usr/lib/aarch64-linux-gnu/libvulkan.so.1
 # glibc and every library that the program and Mesa need, by their
 # DT_NEEDED entries, from the arm64 libraries of the distribution.
 python3 - <<"PY"
 import os, shutil, subprocess
-roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz9-blend", "/w/root/bin/gz14-cs", "/w/root/bin/gs3-vk"]
+roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz9-blend", "/w/root/bin/gz14-cs", "/w/root/bin/gz11-scene", "/w/root/bin/gs3-vk"]
 for d, _, files in os.walk("/w/root/usr/lib"):
     roots += [os.path.join(d, f) for f in files if ".so" in f and not os.path.islink(os.path.join(d, f))]
 search = ["/w/root/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/lib"]

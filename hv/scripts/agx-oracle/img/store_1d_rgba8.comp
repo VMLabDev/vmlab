@@ -1,0 +1,9 @@
+#version 450
+// A store of a 1d image of rgba8.
+// global: 64 1 1
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+layout(rgba8, binding = 0) writeonly uniform image1D img;
+void main() {
+    uvec3 g = gl_GlobalInvocationID;
+    imageStore(img, int(g.x), vec4(float(g.x) / 16.0, float(g.y) / 8.0, float(g.z) / 4.0, 1.0));
+}

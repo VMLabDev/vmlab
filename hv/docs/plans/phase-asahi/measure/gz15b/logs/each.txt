@@ -1,0 +1,120 @@
+@R Fail dEQP-GLES31.functional.compute.basic.shared_atomic_op_multiple_groups Comparison failed for Output.values[0]
+@C dEQP-GLES31.functional.compute.basic.shared_atomic_op_multiple_groups 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.shared_atomic_op_multiple_groups {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x62: no instruction of the table matches 320d","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746613035922358,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746632594280321,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746656852475383,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746677136857453,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746695514270573,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746714305981980,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746736002846513,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746758255922901,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746780603680229,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796746804136821601,"vcpu":1}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746827616452099,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746851145544571,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746876904393786,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746900027605261,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746920770769220,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746941239975104,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796746962896624427,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796746982928104982,"vcpu":1}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747003507539807,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747025288110095,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747044885824085,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747064896073170,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747083823855063,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747100933180887,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747117578389123,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747134052110696,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747150746111963,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747168019418731,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747193962759562,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747212716400414,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747230544994041,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747248115307803,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747265270285881,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747282217440542,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747298748228778,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_int {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747315096300578,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffef8000: main offset 0x2c: mfsr: total_active_threads_in_simdgroup is a register of the subgroup, which is emulated in GZ17 (GD13)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747331796506076,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch_reuse_command Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch_reuse_command 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch_reuse_command {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffef8000: main offset 0x2c: mfsr: total_active_threads_in_simdgroup is a register of the subgroup, which is emulated in GZ17 (GD13)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796747348217902441,"vcpu":0}
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffe30000: main offset 0x2c: mfsr: total_active_threads_in_simdgroup is a register of the subgroup, which is emulated in GZ17 (GD13)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796747364968346471,"vcpu":4}
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch_reuse_command Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch_reuse_command 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch_reuse_command {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffe30000: main offset 0x2c: mfsr: total_active_threads_in_simdgroup is a register of the subgroup, which is emulated in GZ17 (GD13)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796747381908619480,"vcpu":4}

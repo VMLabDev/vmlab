@@ -139,3 +139,14 @@ Mach-O comes from `VMLAB_E2E_ASAHI_M1N1`, mounted read-only at
 <m1n1.macho> z15 <vmlab-agent>`, the m1n1 of `hv/scripts/asahi-m1n1.sh` and the
 aarch64 agent of `guest/build-agent.sh linux-aarch64`. The scenario skips
 without it.
+
+The same scenario runs the machine with its GPU (`vm.asahi.gpu`, card GZ12 of
+`hv/docs/plans/phase-asahi/GS1-GPU.md`): `gpu { mode = "agx" }` on the host
+GPU of `VMLAB_E2E_RENDER_NODE`, which the scenario declares in the run's host
+config. `exec` runs the GLES 2 program `gz11-scene`, and `vm screenshot` must
+show its picture within the tolerance of GX5 against the reference. The
+Mach-O comes from `VMLAB_E2E_ASAHI_GPU_M1N1` (`hv/scripts/asahi-linux.sh <dir>
+<m1n1.macho> gz12 <mesa tree> <vmlab-agent>`, the tree of
+`hv/scripts/asahi-mesa.sh`), mounted at `/asahi/gpu.macho`, and the reference
+PPM from `VMLAB_E2E_ASAHI_GPU_REFERENCE` (`hv/scripts/asahi-gz11-reference.sh`),
+mounted at `/asahi/gz11-reference.ppm`. It skips without any of the three.

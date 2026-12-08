@@ -1,0 +1,41 @@
+#version 450
+// the integer reductions of a subgroup under a random mask, in a ragged launch.
+// global: 200 1 1
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+const uint64_t OUT = 0x1000000000ul;
+const uint64_t IN = 0x2000000000ul;
+const uvec3 GLOBAL = uvec3(200u, 1u, 1u);
+void put(uint i, uint v) {
+    Words o = Words(OUT);
+    o.w[i] = v;
+}
+uint get(uint i) {
+    Words o = Words(IN);
+    return o.w[i];
+}
+uint place() {
+    uvec3 g = gl_GlobalInvocationID;
+    return (g.z * GLOBAL.y + g.y) * GLOBAL.x + g.x;
+}
+void main() {
+    uint i = place();
+    uint x = get(i);
+    uint r = 1u;
+    if ((x & 1u) != 0u) {
+        uint s = subgroupAdd(x);
+        uint mn = subgroupMin(x);
+        uint mx = subgroupMax(x);
+        int smn = subgroupMin(int(x));
+        int smx = subgroupMax(int(x));
+        uint a = subgroupAnd(x | 0x10101u);
+        uint o = subgroupOr(x & 0x8421u);
+        uint e = subgroupXor(x);
+        r = s ^ (mn * 3u) ^ (mx * 5u) ^ (uint(smn) * 7u) ^ (uint(smx) * 9u) ^ (a * 11u) ^ (o * 13u) ^ (e * 15u);
+    }
+    put(i, r);
+}

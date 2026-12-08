@@ -1,0 +1,7 @@
+gz11-scene: GL_RENDERER zink Vulkan 1.4(llvmpipe (LLVM 20.1.2, 256 bits) (MESA_LLVMPIPE))
+gz11-scene: the reference of 256 by 192 is /w/reference.ppm
+gz11-scene: done
+libegl-mesa0:amd64	25.2.8-0ubuntu0.24.04.5
+libgl1-mesa-dri:amd64	25.2.8-0ubuntu0.24.04.5
+mesa-vulkan-drivers:amd64	25.2.8-0ubuntu0.24.04.5
+4f3b13f0e2a12580d4b1ba4789343667c0ab5ca85742e632d08b52807172a382  /home/vmlab/src/stc/b1760/assets/gz11-reference/reference.ppm

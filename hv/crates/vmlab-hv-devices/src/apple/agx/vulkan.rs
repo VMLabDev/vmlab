@@ -272,13 +272,17 @@ pub struct Textures {
 }
 
 /// The time of one fragment job by part (GU3), in nanoseconds: the walk of
-/// the VDM stream and the translation of its programs, then the render pass
-/// with its write-back.
+/// the VDM stream and the translation of its programs, the conversion of
+/// the textures its draws sample (GZ11), the render pass with the read-back
+/// of its attachments, and the write-back of those to guest RAM in their
+/// guest layouts. `render_ns` is the sum of the last two.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Timing {
     pub draws: usize,
     pub translate_ns: u64,
+    pub convert_ns: u64,
     pub render_ns: u64,
+    pub write_back_ns: u64,
 }
 
 impl VulkanRenderer {
@@ -407,7 +411,16 @@ impl VulkanRenderer {
             let gpu = self.gpu.as_mut().unwrap();
             let mut device = kernels::Dispatches::new(gpu, job.vm_slot);
             let result = compute::run(job, users, &mut device);
+            let written = std::mem::take(&mut device.written);
+            let stores = device.stores;
             device.release();
+            // GZ16, GD14: what the job's images wrote back is converted
+            // again, and after a kernel's store every texture of its
+            // address space is checked by its hash at its next use.
+            self.cache.invalidate(&written);
+            if stores && let Ok(context) = users.ttb0(job.vm_slot) {
+                self.cache.suspect(context);
+            }
             return result;
         }
         // GD3: the vertex job only completes its stamp and leaves its
@@ -496,13 +509,14 @@ impl VulkanRenderer {
         {
             zs_without_draws(users, job.vm_slot, &z)?;
         }
+        let translated = started.elapsed();
         // GZ10d: the host form of each texture the draws sample, from the
         // cache or converted from guest RAM.
         let textures = match &plan {
             Some(plan) => self.textures(users, job.vm_slot, plan)?,
             None => Textures::default(),
         };
-        let translated = started.elapsed();
+        let converted = started.elapsed();
         if self.open().is_err() {
             // The device did not open: the job completes with nothing
             // drawn; `open` said why once.
@@ -518,11 +532,24 @@ impl VulkanRenderer {
             plan.as_ref(),
             &textures,
         );
-        self.timing = Some(Timing {
+        let gpu = self.gpu.as_ref().unwrap();
+        let timing = Timing {
             draws: plan.as_ref().map_or(0, |p| p.draws.len()),
             translate_ns: translated.as_nanos() as u64,
-            render_ns: (started.elapsed() - translated).as_nanos() as u64,
-        });
+            convert_ns: (converted - translated).as_nanos() as u64,
+            render_ns: (started.elapsed() - converted).as_nanos() as u64,
+            write_back_ns: gpu.write_back_ns,
+        };
+        // GU3 (GZ11): the frame by part, for whoever asks the log for it.
+        log::debug!(
+            "apple/agx: a frame of {} draw(s): translation {} us, conversion {} us, render pass {} us, write-back {} us",
+            timing.draws,
+            timing.translate_ns / 1000,
+            timing.convert_ns / 1000,
+            (timing.render_ns - timing.write_back_ns.min(timing.render_ns)) / 1000,
+            timing.write_back_ns / 1000
+        );
+        self.timing = Some(timing);
         result
     }
 }
@@ -540,6 +567,19 @@ impl VulkanRenderer {
         let none: Arc<dyn PageWatch> = Arc::new(NoWatch);
         let watch = self.watch.get().cloned().unwrap_or(none);
         let mut bytes = 0u64;
+        // GD14: the textures a kernel's store may have changed, checked by
+        // the hash of their pages.
+        let memory = users.memory().clone();
+        self.cache.check(context, |ranges| {
+            let mut h = Vec::new();
+            for &(at, len) in ranges {
+                let mut page = vec![0u8; len as usize];
+                vm_memory::Bytes::read_slice(&memory, &mut page, vm_memory::GuestAddress(at))
+                    .ok()?;
+                h.extend_from_slice(&texcache::hash(&page).to_le_bytes());
+            }
+            Some(texcache::hash(&h))
+        });
         let before = self.cache.counts();
         for shader in &plan.shaders {
             let mut uses = Vec::with_capacity(shader.textures.len());
@@ -554,7 +594,7 @@ impl VulkanRenderer {
                 let ranges = ranges(users, slot, t.texture.address, tree.size).map_err(what)?;
                 let host = self
                     .cache
-                    .get_or_convert(
+                    .get_or_convert_hashed(
                         watch.as_ref(),
                         texcache::Key {
                             context,
@@ -566,11 +606,23 @@ impl VulkanRenderer {
                             users
                                 .read(slot, t.texture.address, &mut guest)
                                 .map_err(|f| f.to_string())?;
+                            // The hash of GD14's check, range by range as
+                            // the check reads them.
+                            let mut h = Vec::new();
+                            let mut at = 0usize;
+                            for &(_, len) in &ranges {
+                                let part = &guest[at..at + len as usize];
+                                h.extend_from_slice(&texcache::hash(part).to_le_bytes());
+                                at += len as usize;
+                            }
                             let host = tree.to_host(&guest);
-                            Ok(match t.image.format.etc {
-                                Some(etc) => super::etc::decode_host(&tree, etc, &host),
-                                None => host,
-                            })
+                            Ok((
+                                match t.image.format.etc {
+                                    Some(etc) => super::etc::decode_host(&tree, etc, &host),
+                                    None => host,
+                                },
+                                Some(texcache::hash(&h)),
+                            ))
                         },
                     )
                     .map_err(what)?;
@@ -832,6 +884,9 @@ struct DrawBuffers {
     textures: Vec<SampledImage>,
     shader_views: Vec<Vec<vk::ImageView>>,
     shader_samplers: Vec<Vec<vk::Sampler>>,
+    /// GZ23: for each shader the host sampler of each entry of the job's
+    /// sampler heap it indexes, or nothing.
+    shader_heaps: Vec<Vec<vk::Sampler>>,
 }
 
 /// The host image of a texture of a job, and the copies that fill it from
@@ -858,6 +913,12 @@ struct Features {
     cube_array: bool,
     /// `VK_EXT_custom_border_color` with `customBorderColorWithoutFormat`.
     custom_border: bool,
+    /// `shaderSampledImageArrayDynamicIndexing`: the array of the sampler
+    /// heap (GD19, GZ23).
+    dynamic_indexing: bool,
+    /// `shaderStorageImageReadWithoutFormat` and `...WriteWithoutFormat`:
+    /// the storage images of a kernel (GZ16, GH10).
+    storage_without_format: bool,
     /// `VK_EXT_provoking_vertex` with `provokingVertexLast` (GZ9c).
     provoking_last: bool,
     /// `depthBiasClamp` (GZ9c).
@@ -919,6 +980,8 @@ pub struct Gpu {
     /// tile (GZ9b).
     local_read: bool,
     features: Features,
+    /// The time of the last job's write-back to guest RAM (GU3).
+    write_back_ns: u64,
     /// The RAM the import maps: kept until the device is gone.
     _memory: GuestMemory,
 }
@@ -1329,6 +1392,7 @@ impl Gpu {
                 limits,
                 local_read,
                 features,
+                write_back_ns: 0,
                 _memory: memory.clone(),
             };
             // From here Drop destroys what was made, the instance included.
@@ -1460,9 +1524,12 @@ impl Gpu {
                     .then_some(props.limits.max_sampler_anisotropy),
                 mirror_clamp: f12.sampler_mirror_clamp_to_edge != 0,
                 cube_array: base.image_cube_array != 0,
+                dynamic_indexing: base.shader_sampled_image_array_dynamic_indexing != 0,
                 custom_border: has(ash::ext::custom_border_color::NAME)
                     && fborder.custom_border_colors != 0
                     && fborder.custom_border_color_without_format != 0,
+                storage_without_format: base.shader_storage_image_read_without_format != 0
+                    && base.shader_storage_image_write_without_format != 0,
                 provoking_last: has(ash::ext::provoking_vertex::NAME)
                     && fprovoking.provoking_vertex_last != 0,
                 depth_bias_clamp: base.depth_bias_clamp != 0,
@@ -1495,6 +1562,9 @@ impl Gpu {
                 .shader_int64(true)
                 .sampler_anisotropy(features.anisotropy.is_some())
                 .image_cube_array(features.cube_array)
+                .shader_sampled_image_array_dynamic_indexing(features.dynamic_indexing)
+                .shader_storage_image_read_without_format(features.storage_without_format)
+                .shader_storage_image_write_without_format(features.storage_without_format)
                 .depth_bias_clamp(features.depth_bias_clamp);
             let mut eprovoking =
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
@@ -2167,6 +2237,7 @@ impl Gpu {
         plan: Option<&Plan>,
         textures: &Textures,
     ) -> Result<(), String> {
+        self.write_back_ns = 0;
         // Each target as it is in guest RAM, for the load and the
         // write-back of the padding.
         let mut spans = Vec::with_capacity(targets.len());
@@ -2356,6 +2427,7 @@ impl Gpu {
                 return Err(why);
             }
             // GD6: each attachment back in its guest layout.
+            let written = std::time::Instant::now();
             let mut out = Ok(());
             for ((target, span), at) in targets.iter().zip(spans.iter_mut()).zip(&offsets) {
                 let packed = std::slice::from_raw_parts(staging.map.add(*at), target.packed_size());
@@ -2368,6 +2440,7 @@ impl Gpu {
                     break;
                 }
             }
+            self.write_back_ns = written.elapsed().as_nanos() as u64;
             self.free(&staging);
             out
         }
@@ -2471,6 +2544,7 @@ impl Gpu {
                         for sh in [d.vs, d.fs] {
                             images_n += plan.shaders[sh].textures.len() as u32;
                             samplers_n += plan.shaders[sh].samplers.len() as u32;
+                            samplers_n += plan.shaders[sh].heap.len() as u32;
                         }
                     }
                 }
@@ -2594,6 +2668,29 @@ impl Gpu {
                                 .push([vk::DescriptorImageInfo::default().sampler(*sampler)]);
                             targets_of.push((*set, u.binding, vk::DescriptorType::SAMPLER));
                         }
+                    }
+                    // GZ23: the array of the sampler heap, at its binding.
+                    let mut heap_infos: Vec<(vk::DescriptorSet, Vec<vk::DescriptorImageInfo>)> =
+                        Vec::new();
+                    for (set, sh) in sets.iter().zip([d.fs, d.vs]) {
+                        let heap = &buffers.shader_heaps[sh];
+                        if !heap.is_empty() {
+                            heap_infos.push((
+                                *set,
+                                heap.iter()
+                                    .map(|s| vk::DescriptorImageInfo::default().sampler(*s))
+                                    .collect(),
+                            ));
+                        }
+                    }
+                    for (set, infos) in &heap_infos {
+                        writes.push(
+                            vk::WriteDescriptorSet::default()
+                                .dst_set(*set)
+                                .dst_binding(vmlab_hv_agx::translate::HEAP_BINDING)
+                                .descriptor_type(vk::DescriptorType::SAMPLER)
+                                .image_info(infos),
+                        );
                     }
                     for ((set, binding, ty), info) in targets_of.iter().zip(&image_infos) {
                         writes.push(
@@ -3549,6 +3646,23 @@ impl Gpu {
                     mine.push(made);
                 }
                 out.shader_samplers.push(mine);
+                // GZ23: the heap, one host sampler for each distinct entry
+                // (GD19), shared by the entries that hold it.
+                let mut heap = Vec::with_capacity(shader.heap.len());
+                let mut distinct: Vec<(&sampling::HostSampler, vk::Sampler)> = Vec::new();
+                for h in &shader.heap {
+                    let made = match distinct.iter().find(|(d, _)| *d == h) {
+                        Some((_, s)) => *s,
+                        None => {
+                            let s = self.sampler(h)?;
+                            samplers.push(s);
+                            distinct.push((h, s));
+                            s
+                        }
+                    };
+                    heap.push(made);
+                }
+                out.shader_heaps.push(heap);
             }
             Ok(out)
         }
@@ -3685,6 +3799,15 @@ impl Gpu {
                             .iter()
                             .map(|t| binding(t.binding, vk::DescriptorType::SAMPLER)),
                     );
+                    if !shader.heap.is_empty() {
+                        bindings.push(
+                            binding(
+                                vmlab_hv_agx::translate::HEAP_BINDING,
+                                vk::DescriptorType::SAMPLER,
+                            )
+                            .descriptor_count(shader.heap.len() as u32),
+                        );
+                    }
                     if stage == vk::ShaderStageFlags::FRAGMENT {
                         bindings.extend(shader.attachments.iter().map(|rt| {
                             binding(

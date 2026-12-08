@@ -27,6 +27,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::spirv::{num, op};
 
+#[path = "exec_group.rs"]
+mod group;
+
 /// A value of the executor.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val {
@@ -50,6 +53,11 @@ pub enum Val {
     SampledImage(u32, u32),
     /// A pointer made from a device address (`OpConvertUToPtr`).
     Device(u64),
+    /// The texel of a storage image an atomic takes
+    /// (`OpImageTexelPointer`): the image's binding and the integer
+    /// coordinate, as a kernel's loads and stores of that image give it
+    /// (GZ16b).
+    Texel(u32, [u32; 3]),
 }
 
 impl Val {
@@ -101,11 +109,16 @@ const BUILTIN_LOCAL_INVOCATION_INDEX: u32 = 29;
 const OP_TYPE_RUNTIME_ARRAY: u16 = 29;
 const OP_U_DIV: u16 = 134;
 const OP_U_MOD: u16 = 137;
+/// What glslang writes for the image kernels of GZ16.
+const OP_VECTOR_SHUFFLE: u16 = 79;
 const DEC_OFFSET: u32 = 35;
+/// GZ17: `FindILsb` of GLSL.std.450.
+const GLSL_FIND_I_LSB: u32 = 73;
 /// GZ15: work group memory, barriers and atomics.
 const SC_WORKGROUP: u32 = 4;
 const OP_CONTROL_BARRIER: u16 = 224;
 const OP_MEMORY_BARRIER: u16 = 225;
+const OP_IMAGE_TEXEL_POINTER: u16 = 60;
 const OP_ATOMIC_EXCHANGE: u16 = 229;
 const OP_ATOMIC_COMPARE_EXCHANGE: u16 = 230;
 const OP_ATOMIC_I_ADD: u16 = 234;
@@ -462,7 +475,10 @@ fn image_operands(
             _ => return Err(ExecError(format!("image operand {flag:#x}"))),
         }
     }
-    if mask >> 8 != 0 {
+    // `SignExtend` and `ZeroExtend` take no operand, and say what the
+    // executor's 32-bit texels already are: glslang writes them on the
+    // image loads and stores of an integer image (GZ16).
+    if (mask & !0x3000) >> 8 != 0 {
         return Err(ExecError(format!("image operands {mask:#x}")));
     }
     Ok(())
@@ -501,6 +517,20 @@ pub trait DeviceMemory {
     fn read(&self, address: u64) -> Option<u32>;
     /// Write the word; `false` where the device has no memory.
     fn write(&mut self, address: u64, value: u32) -> bool;
+    /// The texel of the image at `binding` at the integer coordinate
+    /// (x, y and the layer or z, 0 where the image has none), its four
+    /// components as bits, for a fetch or a read of a [`dispatch`] (GZ16);
+    /// `None` where the device has no such image.
+    fn texel(&self, binding: u32, coord: [u32; 3]) -> Option<[u32; 4]> {
+        let _ = (binding, coord);
+        None
+    }
+    /// Write the texel of a storage image; `false` where the device has no
+    /// such image.
+    fn write_texel(&mut self, binding: u32, coord: [u32; 3], texel: [u32; 4]) -> bool {
+        let _ = (binding, coord, texel);
+        false
+    }
 }
 
 /// The grid of a [`dispatch`]: the number of groups and the local size on
@@ -524,8 +554,13 @@ struct Compute<'a> {
     index: u32,
     groups: [u32; 3],
     store: &'a dyn Fn(u64, u32) -> bool,
+    /// The texels of the device's images (GZ16).
+    texel: &'a dyn Fn(u32, [u32; 3]) -> Option<[u32; 4]>,
+    write_texel: &'a dyn Fn(u32, [u32; 3], [u32; 4]) -> bool,
     /// The work group memory of the invocation's group, by variable (GZ15).
     shared: &'a RefCell<HashMap<u32, Val>>,
+    /// The invocations of the group (GZ17).
+    threads: u32,
 }
 
 /// Run the compute module `words` over `grid`, with its uniform words and
@@ -554,6 +589,9 @@ pub fn dispatch(
     let cell = RefCell::new(memory);
     let read = |a: u64| cell.borrow().read(a);
     let store = |a: u64, v: u32| cell.borrow_mut().write(a, v);
+    let texel = |b: u32, c: [u32; 3]| cell.borrow().texel(b, c);
+    let write_texel = |b: u32, c: [u32; 3], t: [u32; 4]| cell.borrow_mut().write_texel(b, c, t);
+    let plain = |b: u32, x: u32, y: u32, _: u32| texel(b, [x, y, 0]).unwrap_or([0; 4]);
     let mut ran = 0;
     let [lx, ly, lz] = grid.local;
     for gz in 0..grid.groups[2] {
@@ -574,22 +612,29 @@ pub fn dispatch(
                     }
                 }
                 let shared = RefCell::new(HashMap::new());
-                let mut states: Vec<Option<Box<State>>> = members.iter().map(|_| None).collect();
+                let threads = lx * ly * lz;
+                // Each invocation: not yet run, stopped at a barrier, at a
+                // group instruction, ready to go on, or ended.
+                let mut slots: Vec<Slot> = members.iter().map(|_| Slot::Fresh).collect();
                 let mut barriers = 0;
+                let mut ended_since = 0;
                 loop {
-                    let (mut stopped, mut ended) = (0, 0);
                     for (k, &(gid, [x, y, z])) in members.iter().enumerate() {
-                        let resume = states[k].take();
-                        if barriers > 0 && resume.is_none() {
-                            continue;
-                        }
+                        let resume = match std::mem::replace(&mut slots[k], Slot::Ended) {
+                            Slot::Fresh => None,
+                            Slot::Ready(state) => Some(state),
+                            other => {
+                                slots[k] = other;
+                                continue;
+                            }
+                        };
                         let env = Env {
                             frag_coord: [0.0; 4],
                             sample_id: 0,
                             invocation: gid,
                             uniforms,
-                            fetch: &|_, _, _, _| [0; 4],
-                            read: &|_, _, _, _| [0; 4],
+                            fetch: &plain,
+                            read: &plain,
                             inputs: &no_inputs,
                             sample: &no_samples,
                             vertex: [0; 2],
@@ -602,30 +647,49 @@ pub fn dispatch(
                             index: (z * ly + y) * lx + x,
                             groups: grid.groups,
                             store: &store,
+                            texel: &texel,
+                            write_texel: &write_texel,
                             shared: &shared,
+                            threads,
                         };
-                        match run_parsed(&parsed, words, &env, None, Some(&c), resume)
+                        slots[k] = match run_parsed(&parsed, words, &env, None, Some(&c), resume)
                             .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?
                         {
-                            Outcome::Barrier(state) => {
-                                states[k] = Some(state);
-                                stopped += 1;
+                            Outcome::Barrier(state) => Slot::Barrier(state),
+                            Outcome::Group(state, r) => Slot::Group(state, r),
+                            Outcome::Done(_) => {
+                                ran += 1;
+                                ended_since += 1;
+                                Slot::Ended
                             }
-                            Outcome::Done(_) => ended += 1,
                             Outcome::Probe(_) => {
                                 return Err(ExecError("a probe in a dispatch".into()));
                             }
-                        }
+                        };
                     }
-                    ran += ended;
+                    // GZ17: the group instructions, for each subgroup and
+                    // instruction, over the invocations stopped at it.
+                    if slots.iter().any(|s| matches!(s, Slot::Group(..))) {
+                        resolve_groups(&members, &mut slots, lx, ly)?;
+                        continue;
+                    }
+                    let stopped = slots
+                        .iter()
+                        .filter(|s| matches!(s, Slot::Barrier(_)))
+                        .count();
                     if stopped == 0 {
                         break;
                     }
-                    if ended > 0 {
+                    if ended_since > 0 {
                         return Err(ExecError(format!(
-                            "group {:?}: after barrier {barriers}, {stopped} invocations reached another barrier and {ended} ended",
+                            "group {:?}: after barrier {barriers}, {stopped} invocations reached another barrier and {ended_since} ended",
                             [gx, gy, gz]
                         )));
+                    }
+                    for s in &mut slots {
+                        if let Slot::Barrier(state) = std::mem::replace(s, Slot::Ended) {
+                            *s = Slot::Ready(state);
+                        }
                     }
                     barriers += 1;
                 }
@@ -635,12 +699,66 @@ pub fn dispatch(
     Ok(ran)
 }
 
+/// Where an invocation of a [`dispatch`] is.
+enum Slot {
+    Fresh,
+    Ready(Box<State>),
+    Barrier(Box<State>),
+    Group(Box<State>, group::Request),
+    Ended,
+}
+
+/// Give every invocation stopped at a group instruction its result: the
+/// invocations of one subgroup stopped at one instruction are its active
+/// ones (GZ17).
+fn resolve_groups(
+    members: &[([u32; 3], [u32; 3])],
+    slots: &mut [Slot],
+    lx: u32,
+    ly: u32,
+) -> Result<(), ExecError> {
+    let index = |k: usize| {
+        let [x, y, z] = members[k].1;
+        (z * ly + y) * lx + x
+    };
+    let mut sets: HashMap<(u32, usize), Vec<usize>> = HashMap::new();
+    for (k, s) in slots.iter().enumerate() {
+        if let Slot::Group(state, _) = s {
+            sets.entry((index(k) / group::SIZE, state.pc))
+                .or_default()
+                .push(k);
+        }
+    }
+    for ks in sets.values() {
+        let lanes: Vec<(u32, &group::Request)> = ks
+            .iter()
+            .map(|&k| match &slots[k] {
+                Slot::Group(_, r) => (index(k) % group::SIZE, r),
+                _ => unreachable!("a member of the set is at the instruction"),
+            })
+            .collect();
+        if lanes.iter().any(|(_, r)| r.opcode != lanes[0].1.opcode) {
+            return Err(ExecError("two group instructions at one place".into()));
+        }
+        let results = group::resolve(&lanes)?;
+        for (&k, v) in ks.iter().zip(results) {
+            if let Slot::Group(mut state, r) = std::mem::replace(&mut slots[k], Slot::Ended) {
+                state.values.insert(r.result, v);
+                slots[k] = Slot::Ready(state);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Run the entry point of `words` once in `env`.
 pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
     match run_inner(words, env, None, None)? {
         Outcome::Done(e) => Ok(e),
         Outcome::Probe(_) => Err(ExecError("a probe with no target".into())),
-        Outcome::Barrier(_) => Err(ExecError("a barrier outside a dispatch".into())),
+        Outcome::Barrier(_) | Outcome::Group(..) => {
+            Err(ExecError("a barrier outside a dispatch".into()))
+        }
     }
 }
 
@@ -649,6 +767,9 @@ enum Outcome {
     Probe(Val),
     /// Stopped at a control barrier (GZ15).
     Barrier(Box<State>),
+    /// Stopped at a group instruction of the subgroup, after it, with its
+    /// operands (GZ17).
+    Group(Box<State>, group::Request),
 }
 
 /// The value at `path` inside a variable's value.
@@ -676,6 +797,8 @@ struct Parsed<'w> {
     offsets: HashMap<(u32, u32), u32>,
     body: Vec<Ins<'w>>,
     subpass_types: Vec<u32>,
+    /// The place in the body of each label.
+    labels: HashMap<u32, usize>,
 }
 
 /// What an invocation stopped at a barrier holds (GZ15): its values, its
@@ -825,6 +948,12 @@ fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
             _ => {}
         }
     }
+    let labels = body
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.opcode == op::LABEL)
+        .map(|(n, i)| (i.w[0], n))
+        .collect();
     Ok(Parsed {
         types,
         values,
@@ -833,6 +962,7 @@ fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
         offsets,
         body,
         subpass_types,
+        labels,
     })
 }
 
@@ -851,8 +981,15 @@ fn run_parsed(
     let decorations = &parsed.decorations;
     let offsets = &parsed.offsets;
     let subpass_types = &parsed.subpass_types;
-    let body: Vec<&Ins> = parsed.body.iter().collect();
-    let mut values = parsed.values.clone();
+    let body = &parsed.body;
+    // GZ17: a resumed invocation takes its values and variables from where
+    // it stopped, so they are not made again.
+    let resuming = resume.is_some();
+    let mut values = if resuming {
+        HashMap::new()
+    } else {
+        parsed.values.clone()
+    };
 
     let decoration = |id: u32, d: u32| -> Option<u32> {
         decorations
@@ -942,6 +1079,12 @@ fn run_parsed(
                         _ => uint(c.index),
                     }
                 }
+                Some(b)
+                    if compute.is_some_and(|c| group::builtin(b, c.index, c.threads).is_some()) =>
+                {
+                    let c = compute.expect("checked");
+                    group::builtin(b, c.index, c.threads).expect("checked")
+                }
                 Some(b) => return Err(ExecError(format!("input built-in {b}"))),
                 None => {
                     let location = decoration(id, num::DEC_LOCATION)
@@ -998,6 +1141,11 @@ fn run_parsed(
                 }
                 match types.get(&pointee) {
                     Some(Ty::Sampler) => Val::Sampler(binding),
+                    // An array of samplers (the sampler heap of GD19, GZ23):
+                    // element `i` is reported as binding `binding + i`.
+                    Some(Ty::Array(e, len)) if matches!(types.get(e), Some(Ty::Sampler)) => {
+                        Val::Composite((0..*len).map(|i| Val::Sampler(binding + i)).collect())
+                    }
                     Some(Ty::Image(dim, arrayed)) => {
                         image_kinds.insert(binding, (*dim, *arrayed));
                         Val::Image(binding)
@@ -1031,6 +1179,7 @@ fn run_parsed(
                     .or_insert_with(|| zero(types, pointee));
                 continue;
             }
+            _ if resuming => continue,
             _ => zero(types, pointee),
         };
         memory.insert(id, v);
@@ -1056,12 +1205,7 @@ fn run_parsed(
         }
     };
 
-    let labels: HashMap<u32, usize> = body
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| i.opcode == op::LABEL)
-        .map(|(n, i)| (i.w[0], n))
-        .collect();
+    let labels = &parsed.labels;
     let target = |id: u32| -> Result<usize, ExecError> {
         labels
             .get(&id)
@@ -1252,6 +1396,26 @@ fn run_parsed(
                 }
             }
             OP_CONVERT_U_TO_PTR => Val::Device(get(&values, w[2])?.int()?.0),
+            // GZ16b: the texel of a storage image, for an atomic; the
+            // sample is 0, a multisampled image being refused.
+            OP_IMAGE_TEXEL_POINTER => {
+                let Val::Ptr { var, .. } = get(&values, w[2])? else {
+                    return Err(ExecError("a texel pointer of a non-pointer".into()));
+                };
+                let Some(Val::Image(binding)) = memory.get(&var) else {
+                    return Err(ExecError("a texel pointer into a non-image".into()));
+                };
+                let binding = *binding;
+                if get(&values, w[4])?.bits32() != 0 {
+                    return Err(ExecError("a texel pointer to a sample other than 0".into()));
+                }
+                let coord = match get(&values, w[3])? {
+                    v @ Val::Composite(_) => v,
+                    v => Val::Composite(vec![v]),
+                };
+                let c = coord.parts()?;
+                Val::Texel(binding, [0, 1, 2].map(|i| c.get(i).map_or(0, Val::bits32)))
+            }
             op::ACCESS_CHAIN if matches!(get(&values, w[2])?, Val::Device(_)) => {
                 let Val::Device(mut address) = get(&values, w[2])? else {
                     unreachable!()
@@ -1332,17 +1496,27 @@ fn run_parsed(
                         types.get(&pointee)
                     )));
                 }
-                let mut v = if shared(var) {
+                // The element is found by reference and only it is copied:
+                // a register file or a hidden array of GD13 is large.
+                fn element(root: Option<&Val>, path: &[usize]) -> Result<Val, ExecError> {
+                    let mut v = match root {
+                        Some(v) => v,
+                        None => return Ok(Val::Undef),
+                    };
+                    for p in path {
+                        v = match v.parts()?.get(*p) {
+                            Some(v) => v,
+                            None => return Ok(Val::Undef),
+                        };
+                    }
+                    Ok(v.clone())
+                }
+                if shared(var) {
                     let c = compute.ok_or_else(|| ExecError("work group memory".into()))?;
-                    c.shared.borrow().get(&var).cloned()
+                    element(c.shared.borrow().get(&var), &path)?
                 } else {
-                    memory.get(&var).cloned()
+                    element(memory.get(&var), &path)?
                 }
-                .unwrap_or(Val::Undef);
-                for p in path {
-                    v = v.parts()?.get(p).cloned().unwrap_or(Val::Undef);
-                }
-                v
             }
             op::STORE if matches!(get(&values, w[0])?, Val::Device(_)) => {
                 let Val::Device(address) = get(&values, w[0])? else {
@@ -1412,6 +1586,32 @@ fn run_parsed(
             // so every write is seen by the next read: a memory barrier
             // orders nothing more.
             OP_MEMORY_BARRIER => continue,
+            // GZ17: a group instruction of the subgroup stops the
+            // invocation; the dispatch gives the result to every
+            // invocation of the subgroup stopped at it.
+            o if group::is_exchange(o) => {
+                if compute.is_none() {
+                    return Err(ExecError("a group instruction outside a dispatch".into()));
+                }
+                let r = group::request(o, w, &|id| get(&values, id))?;
+                return Ok(Outcome::Group(
+                    Box::new(State {
+                        values,
+                        memory,
+                        unwritten,
+                        effects,
+                        ptr_types,
+                        pc,
+                        steps,
+                    }),
+                    r,
+                ));
+            }
+            o if group::is_local(o) => {
+                let c = compute
+                    .ok_or_else(|| ExecError("a group instruction outside a dispatch".into()))?;
+                group::local(o, w, c.index % group::SIZE, &|id| get(&values, id))?
+            }
             OP_ATOMIC_EXCHANGE
             | OP_ATOMIC_COMPARE_EXCHANGE
             | OP_ATOMIC_I_ADD
@@ -1490,6 +1690,24 @@ fn run_parsed(
                         };
                         old
                     }
+                    Val::Texel(binding, at) => {
+                        if width != 32 {
+                            return Err(ExecError(format!("a {width}-bit image atomic")));
+                        }
+                        let mut texel = (c.texel)(binding, at).ok_or_else(|| {
+                            ExecError(format!(
+                                "an atomic at {at:?} of the image at binding {binding}, which the device does not have"
+                            ))
+                        })?;
+                        let old = u64::from(texel[0]);
+                        texel[0] = apply(old) as u32;
+                        if !(c.write_texel)(binding, at, texel) {
+                            return Err(ExecError(format!(
+                                "an atomic at {at:?} of the image at binding {binding}, which the device does not have"
+                            )));
+                        }
+                        old
+                    }
                     v => return Err(ExecError(format!("an atomic on {v:?}"))),
                 };
                 Val::Int {
@@ -1505,6 +1723,17 @@ fn run_parsed(
                     path.push(get(&values, *idx)?.bits32() as usize);
                 }
                 Val::Ptr { var, path }
+            }
+            OP_VECTOR_SHUFFLE => {
+                let a = get(&values, w[2])?;
+                let b = get(&values, w[3])?;
+                let both: Vec<Val> = a.parts()?.iter().chain(b.parts()?).cloned().collect();
+                Val::Composite(
+                    w[4..]
+                        .iter()
+                        .map(|i| both.get(*i as usize).cloned().unwrap_or(Val::Undef))
+                        .collect(),
+                )
             }
             op::COMPOSITE_CONSTRUCT => Val::Composite(
                 w[2..]
@@ -1554,6 +1783,12 @@ fn run_parsed(
                 let bits = get(&values, w[2])?.bits32();
                 match types.get(&w[0]) {
                     Some(Ty::Float) => Val::Float(f32::from_bits(bits)),
+                    // GZ17: a 16-bit integer keeps its width, so that a
+                    // signed group operation compares it as 16 bits.
+                    Some(Ty::Int(16)) => Val::Int {
+                        bits: u64::from(bits) & mask(16),
+                        width: 16,
+                    },
                     _ => Val::Int {
                         bits: u64::from(bits),
                         width: 32,
@@ -1677,6 +1912,20 @@ fn run_parsed(
                         width,
                     }
                 }
+                // GZ17: findLSB, which the subgroup kernels use.
+                GLSL_FIND_I_LSB => {
+                    let (a, width) = get(&values, w[4])?.int()?;
+                    let a = a & mask(width);
+                    let r = if a == 0 {
+                        u64::MAX
+                    } else {
+                        u64::from(a.trailing_zeros())
+                    };
+                    Val::Int {
+                        bits: r & mask(width),
+                        width,
+                    }
+                }
                 num::GLSL_FMA => {
                     let a = float(&get(&values, w[4])?)?;
                     let b = float(&get(&values, w[5])?)?;
@@ -1780,6 +2029,21 @@ fn run_parsed(
                     (q.dim, q.arrayed) = (*dim, *arrayed);
                 }
                 image_operands(&mut q, &w[4..], &|id| get(&values, id))?;
+                // A kernel reads the device's image at every component of
+                // its coordinate, at level 0 (GZ16).
+                if let Some(k) = compute
+                    && q.offset.is_none()
+                    && q.level.unwrap_or(0) == 0
+                {
+                    let at = [0, 1, 2].map(|i| c.get(i).map_or(0, Val::bits32));
+                    let texel = (k.texel)(binding, at).ok_or_else(|| {
+                        ExecError(format!(
+                            "a load at {at:?} of the image at binding {binding}, which the device does not have"
+                        ))
+                    })?;
+                    values.insert(w[1], texel_value(types, w[0], texel));
+                    continue;
+                }
                 let plain = c.len() == 2 && q.offset.is_none();
                 let texel = if ins.opcode == op::IMAGE_FETCH && !plain {
                     q.texel = c.iter().map(|v| v.bits32() as i32).collect();
@@ -1806,7 +2070,11 @@ fn run_parsed(
                 let Val::Image(binding) = get(&values, w[0])? else {
                     return Err(ExecError("write to a non-image".into()));
                 };
-                let coord = get(&values, w[1])?;
+                // A 1D image's coordinate is a scalar.
+                let coord = match get(&values, w[1])? {
+                    v @ Val::Composite(_) => v,
+                    v => Val::Composite(vec![v, Val::Int { bits: 0, width: 32 }]),
+                };
                 let c = coord.parts()?;
                 let texel = get(&values, w[2])?;
                 let t = texel.parts()?;
@@ -1814,6 +2082,18 @@ fn run_parsed(
                     Some(id) => get(&values, *id)?.bits32(),
                     None => 0,
                 };
+                // A kernel's store goes to the device's image, at every
+                // component of its coordinate (GZ16).
+                if let Some(k) = compute {
+                    let at = [0, 1, 2].map(|i| c.get(i).map_or(0, Val::bits32));
+                    let bits = [t[0].bits32(), t[1].bits32(), t[2].bits32(), t[3].bits32()];
+                    if !(k.write_texel)(binding, at, bits) {
+                        return Err(ExecError(format!(
+                            "a store at {at:?} of the image at binding {binding}, which the device does not have"
+                        )));
+                    }
+                    continue;
+                }
                 effects.writes.push((
                     binding,
                     c[0].bits32(),

@@ -1,0 +1,293 @@
+//! The written images of a kernel (card GZ16): the PBE descriptor of each
+//! layout of GF16, and the write-back of a host copy against the
+//! conversion GZ10 wrote, through the texture descriptor of the same image
+//! that Mesa puts beside the PBE descriptor (`agx_upload_textures`).
+//!
+//! For each layout: the PBE and the texture descriptor describe the same
+//! layout; the write-back of a view whose every element is distinct, read
+//! back through the texture descriptor's conversion, gives the view at its
+//! level and every other level as it was; the bytes of guest memory that
+//! no element of the view holds keep their values; and the view the model
+//! uploads first is the one the texture conversion reads.
+
+use ash::vk;
+use vmlab_hv_agx::translate::Class;
+
+use super::image::{WrittenImage, decode_pbe, encode_pbe};
+use super::miptree::{Element, Miptree, Shape, Tiling};
+use super::texture::{Dimension, Texture, decode_texture, encode_texture};
+
+const ADDRESS: u64 = 0x12_3456_0000;
+
+fn shape(tiling: Tiling, bytes: u32, width: u32, height: u32, layers: u32) -> Shape {
+    Shape {
+        tiling,
+        element: Element::pixel(bytes),
+        width,
+        height,
+        layers,
+        mipmapped: false,
+        mipmapped_z: false,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+    }
+}
+
+/// Guest bytes with no two alike in a run, from a seed.
+fn noise(n: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+/// The image as Mesa's two descriptors name it: the PBE of `level` and the
+/// texture descriptor of the same view.
+fn pair(
+    shape: Shape,
+    dimension: Dimension,
+    channels: u64,
+    kind: u64,
+    level: u32,
+) -> (Vec<u8>, Vec<u8>) {
+    let image = WrittenImage {
+        dimension,
+        channels,
+        kind,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level,
+        address: ADDRESS,
+        shape,
+    };
+    let texture = Texture {
+        dimension,
+        channels,
+        kind,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: level,
+        last_level: level,
+        address: ADDRESS,
+        acceleration: None,
+        shape,
+    };
+    (encode_pbe(&image), encode_texture(&texture))
+}
+
+/// The proof of one layout.
+fn write_back_against_gz10(
+    what: &str,
+    shape: Shape,
+    dimension: Dimension,
+    channels: u64,
+    level: u32,
+) {
+    let (pbe, tex) = pair(shape, dimension, channels, 0, level);
+    let image = decode_pbe(&pbe).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let texture = decode_texture(&tex).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(
+        image.shape, texture.shape,
+        "{what}: the two descriptors' layouts"
+    );
+    assert_eq!(image.level, texture.first_level, "{what}");
+    assert_eq!(image.address, texture.address, "{what}");
+    let tree = image.miptree().unwrap();
+    let reference: Miptree = texture.miptree().unwrap();
+    assert_eq!(tree, reference, "{what}");
+
+    let before = noise(tree.size as usize, 0x5eed ^ u64::from(level));
+    // The upload: the view as GZ10's conversion reads it.
+    let host_before = reference.to_host(&before);
+    let (at, len) = image.view_range(&tree);
+    assert!(len > 0, "{what}");
+    assert_eq!(
+        image.view_from(&tree, &before),
+        host_before[at..at + len],
+        "{what}: the upload"
+    );
+
+    // A view whose every element differs from what was there.
+    let view: Vec<u8> = host_before[at..at + len].iter().map(|b| !b).collect();
+    let mut guest = before.clone();
+    image.write_back(&tree, &mut guest, &view);
+    let host_after = reference.to_host(&guest);
+    assert_eq!(
+        &host_after[at..at + len],
+        &view[..],
+        "{what}: the view's level"
+    );
+    assert_eq!(
+        &host_after[..at],
+        &host_before[..at],
+        "{what}: the levels before it"
+    );
+    assert_eq!(
+        &host_after[at + len..],
+        &host_before[at + len..],
+        "{what}: the levels after it"
+    );
+
+    // Only the bytes of the view's elements changed: the write-back moved
+    // nothing else of the span.
+    let changed = guest.iter().zip(&before).filter(|(a, b)| a != b).count();
+    assert_eq!(changed, len, "{what}: bytes changed in guest memory");
+}
+
+#[test]
+fn a_linear_image_is_written_back_in_its_rows() {
+    let mut s = shape(Tiling::Linear, 4, 37, 11, 1);
+    s.linear_stride = 37 * 4 + 28;
+    write_back_against_gz10("linear 2D", s, Dimension::D2, 0x28, 0);
+}
+
+#[test]
+fn a_linear_array_is_written_back_layer_by_layer() {
+    let mut s = shape(Tiling::Linear, 8, 20, 9, 3);
+    s.linear_stride = 20 * 8;
+    s.linear_layer_stride = 0x800;
+    write_back_against_gz10("linear 2D array", s, Dimension::D2Array, 0x32, 0);
+}
+
+#[test]
+fn a_gpu_tiled_image_is_written_back_at_each_level() {
+    let mut s = shape(Tiling::Gpu, 4, 300, 129, 1);
+    s.mipmapped = true;
+    for level in [0, 1, 4, 8] {
+        write_back_against_gz10(
+            &format!("GPU-tiled 2D level {level}"),
+            s,
+            Dimension::D2,
+            0x28,
+            level,
+        );
+    }
+}
+
+#[test]
+fn a_gpu_tiled_array_and_cube_are_written_back_with_every_layer() {
+    let mut s = shape(Tiling::Gpu, 16, 64, 64, 6);
+    s.mipmapped = true;
+    s.page_aligned_layers = true;
+    write_back_against_gz10(
+        "GPU-tiled cube as a 2D array, level 2",
+        s,
+        Dimension::D2Array,
+        0x38,
+        2,
+    );
+    let s = shape(Tiling::Gpu, 1, 130, 70, 4);
+    write_back_against_gz10("GPU-tiled 2D array of R8", s, Dimension::D2Array, 0x00, 0);
+}
+
+#[test]
+fn a_gpu_tiled_3d_image_is_written_back_slice_by_slice() {
+    let mut s = shape(Tiling::Gpu, 4, 40, 24, 5);
+    s.mipmapped_z = true;
+    write_back_against_gz10("GPU-tiled 3D", s, Dimension::D3, 0x21, 0);
+}
+
+#[test]
+fn a_twiddled_image_is_written_back_at_each_level() {
+    let mut s = shape(Tiling::Twiddled, 4, 96, 40, 1);
+    s.mipmapped = true;
+    for level in [0, 2, 5] {
+        write_back_against_gz10(
+            &format!("twiddled 2D level {level}"),
+            s,
+            Dimension::D2,
+            0x28,
+            level,
+        );
+    }
+    let s = shape(Tiling::Twiddled, 8, 33, 17, 2);
+    write_back_against_gz10("twiddled 2D array", s, Dimension::D2Array, 0x31, 0);
+}
+
+#[test]
+fn the_storage_formats_of_the_gles_image_formats() {
+    let s = shape(Tiling::Gpu, 4, 16, 16, 1);
+    let format = |channels, kind| {
+        let mut w = decode_pbe(&pair(s, Dimension::D2, channels, kind, 0).0).unwrap();
+        w.shape.element = Element::pixel(4);
+        (w.storage_format(), w.class())
+    };
+    for (channels, kind, want, class) in [
+        (0x28, 0, vk::Format::R8G8B8A8_UNORM, Class::Float),
+        (0x28, 1, vk::Format::R8G8B8A8_SNORM, Class::Float),
+        (0x28, 2, vk::Format::R8G8B8A8_UINT, Class::Uint),
+        (0x28, 3, vk::Format::R8G8B8A8_SINT, Class::Sint),
+        (0x32, 4, vk::Format::R16G16B16A16_SFLOAT, Class::Float),
+        (0x32, 2, vk::Format::R16G16B16A16_UINT, Class::Uint),
+        (0x32, 3, vk::Format::R16G16B16A16_SINT, Class::Sint),
+        (0x38, 4, vk::Format::R32G32B32A32_SFLOAT, Class::Float),
+        (0x38, 2, vk::Format::R32G32B32A32_UINT, Class::Uint),
+        (0x38, 3, vk::Format::R32G32B32A32_SINT, Class::Sint),
+        (0x21, 4, vk::Format::R32_SFLOAT, Class::Float),
+        (0x21, 2, vk::Format::R32_UINT, Class::Uint),
+        (0x21, 3, vk::Format::R32_SINT, Class::Sint),
+    ] {
+        let (f, c) = format(channels, kind);
+        assert_eq!(f, Ok(want), "channels {channels:#x} type {kind}");
+        assert_eq!(c, class, "channels {channels:#x} type {kind}");
+    }
+    // BGRA is a host storage format; sRGB and another swizzle are not.
+    let mut w = decode_pbe(&pair(s, Dimension::D2, 0x28, 0, 0).0).unwrap();
+    w.swizzle = [2, 1, 0, 3];
+    assert_eq!(w.storage_format(), Ok(vk::Format::B8G8R8A8_UNORM));
+    w.swizzle = [1, 0, 2, 3];
+    assert!(w.storage_format().unwrap_err().contains("swizzle"));
+    w.swizzle = [0, 1, 2, 3];
+    w.srgb = true;
+    assert!(w.storage_format().unwrap_err().contains("sRGB"));
+}
+
+#[test]
+fn the_extent_of_a_view_is_its_level() {
+    let mut s = shape(Tiling::Gpu, 4, 300, 129, 3);
+    s.mipmapped = true;
+    let w = decode_pbe(&pair(s, Dimension::D2Array, 0x28, 0, 2).0).unwrap();
+    let (extent, layers) = w.extent(&w.miptree().unwrap());
+    assert_eq!(
+        (extent.width, extent.height, extent.depth, layers),
+        (75, 32, 1, 3)
+    );
+    let mut s = shape(Tiling::Gpu, 4, 40, 24, 5);
+    s.mipmapped_z = true;
+    let w = decode_pbe(&pair(s, Dimension::D3, 0x28, 0, 0).0).unwrap();
+    let (extent, layers) = w.extent(&w.miptree().unwrap());
+    assert_eq!(
+        (extent.width, extent.height, extent.depth, layers),
+        (40, 24, 5, 1)
+    );
+}
+
+#[test]
+fn what_a_written_image_cannot_be_is_refused_by_name() {
+    let s = shape(Tiling::Gpu, 4, 16, 16, 1);
+    let (pbe, _) = pair(s, Dimension::D2, 0x28, 0, 0);
+    // The field's bits set in the descriptor of a good image.
+    let refuse = |field: &str, start: u32, size: u32, value: u64, want: &str| {
+        let mut bytes = pbe.clone();
+        super::cmdbuf::set_bits(&mut bytes, start, size, value);
+        let err = decode_pbe(&bytes).unwrap_err();
+        assert!(err.contains(want), "{field} {value}: {err}");
+    };
+    refuse("Samples", 56, 1, 1, "multisampled");
+    refuse("Mode", 60, 2, 1, "sparse");
+    refuse("Compressed", 59, 1, 1, "compressed");
+    refuse("Dimension", 0, 4, 4, "dimension 4");
+    refuse("Layout", 4, 2, 3, "Interchange");
+    let mut s3 = shape(Tiling::Gpu, 4, 16, 16, 4);
+    s3.mipmapped = true;
+    s3.mipmapped_z = true;
+    let (pbe3, _) = pair(s3, Dimension::D3, 0x28, 0, 1);
+    assert!(decode_pbe(&pbe3).unwrap_err().contains("3D"));
+}

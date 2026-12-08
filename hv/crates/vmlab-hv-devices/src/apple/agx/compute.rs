@@ -15,14 +15,30 @@
 //!
 //! A launch the walk, the grid or the translation refuses fails the job by
 //! name (GD8). Before GZ14 a compute job completed with nothing done (GF31).
+//!
+//! GZ16 adds the images of a kernel (GP-g, GD14): each image an `imgw`
+//! writes and each image an `rw` fetch loads is a storage image of the
+//! host, read from guest memory at its first use in the job and written
+//! back in its layout at each wait ([`ImageUse`], `image.rs`).
+//!
+//! GZ16b adds a kernel with an image atomic, which Mesa writes as a crawl of
+//! the PBE descriptor from the texture table and a global `atomic` at the
+//! texel's address (GF25): its images are bytes of guest memory. Such a
+//! launch runs alone between two waits ([`Dispatch::by_address`]): the
+//! images the launches before it wrote are written back first, and every
+//! host copy of the job, GD4's copies of guest memory among them, is made
+//! again before it and after it, from guest memory.
 
+use vmlab_hv_agx::isa::{Kind, Op, Operand};
 use vmlab_hv_agx::program::Program;
 use vmlab_hv_agx::translate::{self, Bindings, Stage};
 
 use super::background;
 use super::cdm::{self, Grid, Launch, Size};
+use super::image::{self, WrittenImage};
 use super::queue::Job;
 use super::target::{self, UscList};
+use super::texture::{self, TEXTURE_SIZE};
 use super::uat::UserVm;
 
 /// One launch, ready to run: its grid and its kernel.
@@ -34,8 +50,18 @@ pub struct Kernel {
     pub program: Program,
 }
 
+/// An image a kernel stores into or loads through a storage image of the
+/// host (GZ16, GD14): its state slot, the image, and whether the kernel
+/// writes it. The host image binds at `TEXTURE_BINDING + slot`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageUse {
+    pub slot: u32,
+    pub image: WrittenImage,
+    pub written: bool,
+}
+
 /// One launch as the device records it: the translated kernel of its local
-/// size, the uniforms its USC words fill, and its grid.
+/// size, the uniforms its USC words fill, its grid, and its images.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dispatch {
     /// Where the launch is in the stream, for the errors.
@@ -43,8 +69,21 @@ pub struct Dispatch {
     pub spirv: Vec<u32>,
     pub uniforms: Vec<u8>,
     pub grid: Grid,
+    /// The storage images, at most one for each slot (GZ16).
+    pub images: Vec<ImageUse>,
+    /// The kernel holds a `store` or an `atomic`: it may change the bytes
+    /// of a texture that the host keeps a copy of (GD14).
+    pub stores: bool,
+    /// The kernel holds `flush_memory_to_texture`, the mark of an image
+    /// atomic (GF25): it reads and writes the bytes of images in guest
+    /// memory by address, so no host copy of an image may stand between
+    /// it and the launches around it (GD14, GZ16b).
+    pub by_address: bool,
     /// The bytes of local memory of a thread group (GZ15).
     pub local_bytes: u32,
+    /// The bytes of the hidden array of the subgroup exchanges beside it
+    /// (GD13, GZ17).
+    pub exchange_bytes: u32,
 }
 
 impl Dispatch {
@@ -69,6 +108,10 @@ pub trait Dispatcher {
     /// Run what is recorded and wait for it: guest memory then holds every
     /// store of the dispatches so far.
     fn wait(&mut self, users: &mut UserVm) -> Result<(), String>;
+    /// Drop every host copy of an image and of guest memory the job holds,
+    /// so that the next dispatch reads them from guest memory again (GD14,
+    /// GZ16b). Called after a wait, with nothing recorded.
+    fn forget_images(&mut self) {}
 }
 
 /// The launches of a compute job's stream, walked through its context.
@@ -111,36 +154,151 @@ pub fn kernel(
     })
 }
 
+/// The slots of the images of `program`: those an `imgw` writes, and
+/// those an `smpi` marked `rw` loads (GZ16). Any other sampling is
+/// `None`'s, with the slot.
+fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>, Option<u32>) {
+    let (mut written, mut loaded, mut sampled) = (Vec::new(), Vec::new(), None);
+    for ins in program.preamble.iter().flatten().chain(&program.main) {
+        let slot = |o: &Operand| (o.kind == Kind::Ts).then_some(o.value as u32);
+        match ins.op {
+            Op::Imgw => {
+                if let Some(ts) = slot(&ins.srcs[2])
+                    && !written.contains(&ts)
+                {
+                    written.push(ts);
+                }
+            }
+            Op::Smpi | Op::Smpf => match slot(&ins.srcs[1]) {
+                Some(ts) if ins.op == Op::Smpi && ins.modifier("rw") == Some(1) => {
+                    if !loaded.contains(&ts) {
+                        loaded.push(ts);
+                    }
+                }
+                Some(ts) => sampled = sampled.or(Some(ts)),
+                None => {}
+            },
+            _ => {}
+        }
+    }
+    (written, loaded, sampled)
+}
+
+/// The descriptor bytes of state slot `ts` that the kernel's USC words
+/// name.
+fn descriptor(
+    job: &Job,
+    users: &mut UserVm,
+    kernel: &Kernel,
+    ts: u32,
+    what: &str,
+) -> Result<[u8; TEXTURE_SIZE], String> {
+    let word = kernel
+        .list
+        .textures
+        .iter()
+        .find(|w| ts >= w.start && ts < w.start + w.count)
+        .ok_or_else(|| format!("{what}: no texture word names state slot {ts}"))?;
+    let at = word
+        .buffer
+        .wrapping_add(u64::from(ts - word.start) * TEXTURE_SIZE as u64);
+    let mut bytes = [0u8; TEXTURE_SIZE];
+    users
+        .read(job.vm_slot, at, &mut bytes)
+        .map_err(|f| format!("{what}: the descriptor of state slot {ts} at {at:#x}: {f}"))?;
+    Ok(bytes)
+}
+
 /// The dispatch of `kernel`: its program translated as a kernel of its
-/// launch's local size (GZ14b), and the uniforms its USC words fill. What
-/// the translation refuses, and a kernel that names textures or writes an
-/// image (GZ16), is refused by name.
+/// launch's local size (GZ14b), the uniforms its USC words fill, and its
+/// images (GZ16): the PBE descriptor of each slot an `imgw` writes, and the
+/// texture descriptor of each slot an `rw` fetch loads, which reads the
+/// written image of the same address and level when there is one (GD14),
+/// else a storage image of its own. What the translation refuses, a kernel
+/// that samples a texture, and an image that no host storage image holds,
+/// are refused by name.
 pub fn translate(job: &Job, users: &mut UserVm, kernel: &Kernel) -> Result<Dispatch, String> {
     let what = format!("the kernel of the launch at {:#x}", kernel.launch.at);
-    if !kernel.list.textures.is_empty() {
-        return Err(format!("{what} names textures, which GZ16 binds"));
+    let (written, loaded, sampled) = image_slots(&kernel.program);
+    if let Some(ts) = sampled {
+        return Err(format!(
+            "{what} samples the texture of state slot {ts}, which a kernel does not yet"
+        ));
     }
     let local_bytes = local_bytes(&kernel.list).map_err(|e| format!("{what}: {e}"))?;
-    let bindings = Bindings {
+    let mut bindings = Bindings {
         local_size: kernel.grid.local,
         local_bytes,
         ..Bindings::default()
     };
+    let mut images = Vec::new();
+    for &ts in &written {
+        let bytes = descriptor(job, users, kernel, ts, &what)?;
+        let image = image::decode_pbe(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+        image
+            .storage_format()
+            .map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+        bindings.images.push((ts, image.class()));
+        images.push(ImageUse {
+            slot: ts,
+            image,
+            written: true,
+        });
+    }
+    for &ts in &loaded {
+        let bytes = descriptor(job, users, kernel, ts, &what)?;
+        let t = texture::decode_texture(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+        let image =
+            WrittenImage::from_texture(&t).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+        let same = images
+            .iter()
+            .find(|u| u.written && u.image.address == image.address && u.image.level == image.level)
+            .map(|u| u.slot);
+        match same {
+            Some(pbe) => bindings.image_loads.push((ts, pbe)),
+            None => {
+                image
+                    .storage_format()
+                    .map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+                bindings.images.push((ts, image.class()));
+                bindings.image_loads.push((ts, ts));
+                images.push(ImageUse {
+                    slot: ts,
+                    image,
+                    written: false,
+                });
+            }
+        }
+    }
     let t = translate::translate(&kernel.program, Stage::Kernel, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;
     let i = &t.interface;
-    if !i.textures.is_empty() || !i.images.is_empty() {
+    if !i.textures.is_empty() {
         return Err(format!(
-            "{what} samples or writes an image, which GZ16 binds"
+            "{what} samples a texture, which a kernel does not yet"
         ));
     }
     let uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
+    let all = || {
+        kernel
+            .program
+            .preamble
+            .iter()
+            .flatten()
+            .chain(&kernel.program.main)
+    };
+    let stores = all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic));
+    let by_address = all().any(|ins| ins.op == Op::FlushMemoryToTexture);
     Ok(Dispatch {
         at: kernel.launch.at,
         spirv: t.spirv,
         uniforms,
         grid: kernel.grid,
+        images,
+        stores,
+        by_address,
         local_bytes,
+        exchange_bytes: i.exchange_bytes,
     })
 }
 
@@ -181,8 +339,25 @@ pub fn run(job: &Job, users: &mut UserVm, device: &mut dyn Dispatcher) -> Result
         }
         let kernel = kernel(job, users, &launch, grid)?;
         let dispatch = translate(job, users, &kernel)?;
+        // GD14: a launch that reaches images by address sees the images
+        // the launches before it wrote, in guest memory, and the launches
+        // after it see its atomics there.
+        let by_address = dispatch.by_address;
+        if by_address {
+            // The images written back, and GD4's copies taken again from
+            // the guest memory that holds them.
+            if pending {
+                device.wait(users)?;
+            }
+            device.forget_images();
+        }
         device.dispatch(users, dispatch)?;
         pending = true;
+        if by_address {
+            device.wait(users)?;
+            device.forget_images();
+            pending = false;
+        }
     }
     if pending {
         device.wait(users)?;
