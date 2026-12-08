@@ -214,7 +214,15 @@ pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
             users
                 .read(slot, at, &mut pbe)
                 .map_err(|f| format!("the PBE at {at:#x}: {f}"))?;
-            out.push(target::decode_pbe(word.start + n, &pbe)?);
+            let t = target::decode_pbe(word.start + n, &pbe)?;
+            t.drawable()?;
+            host_format(t.format).ok_or_else(|| {
+                format!(
+                    "render target {}: {:?}, which the renderer gives no host colour attachment",
+                    t.index, t.format
+                )
+            })?;
+            out.push(t);
         }
     }
     target::job_bytes(&out)?;
@@ -1315,20 +1323,121 @@ fn zs_without_draws(users: &mut UserVm, slot: u32, z: &ZsPlan) -> Result<(), Str
     }
 }
 
-fn vk_format(format: Format) -> vk::Format {
-    match format {
-        Format::R8Unorm => vk::Format::R8_UNORM,
-        Format::R8G8Unorm => vk::Format::R8G8_UNORM,
-        Format::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
-        Format::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
-        Format::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
-        Format::Bgra8Srgb => vk::Format::B8G8R8A8_SRGB,
-        Format::Rgb10A2Unorm => vk::Format::A2B10G10R10_UNORM_PACK32,
-        Format::R32Float => vk::Format::R32_SFLOAT,
-        Format::R32Uint => vk::Format::R32_UINT,
-        Format::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
-        Format::Rgba32Float => vk::Format::R32G32B32A32_SFLOAT,
+/// The host format of a render target's format, whose texels have the
+/// bytes of the guest's in memory, or `None` where the renderer has none:
+/// the packed 16-bit formats with alpha, whose host formats are not core
+/// Vulkan 1.0, and the shared exponent, which no host renders to (GZ26).
+pub fn host_format(format: Format) -> Option<vk::Format> {
+    use target::values::*;
+    use vk::Format as F;
+    let by_kind = |unorm, snorm, uint, sint, float| match format.kind {
+        UNORM => unorm,
+        SNORM => snorm,
+        UINT => uint,
+        SINT => sint,
+        FLOAT => float,
+        _ => None,
+    };
+    match (format.channels, format.srgb, format.bgra) {
+        (R8, true, _) => Some(F::R8_SRGB),
+        (R8, false, _) => by_kind(
+            Some(F::R8_UNORM),
+            Some(F::R8_SNORM),
+            Some(F::R8_UINT),
+            Some(F::R8_SINT),
+            None,
+        ),
+        (R8G8, true, _) => Some(F::R8G8_SRGB),
+        (R8G8, false, _) => by_kind(
+            Some(F::R8G8_UNORM),
+            Some(F::R8G8_SNORM),
+            Some(F::R8G8_UINT),
+            Some(F::R8G8_SINT),
+            None,
+        ),
+        (R8G8B8A8, true, false) => Some(F::R8G8B8A8_SRGB),
+        (R8G8B8A8, true, true) => Some(F::B8G8R8A8_SRGB),
+        (R8G8B8A8, false, false) => by_kind(
+            Some(F::R8G8B8A8_UNORM),
+            Some(F::R8G8B8A8_SNORM),
+            Some(F::R8G8B8A8_UINT),
+            Some(F::R8G8B8A8_SINT),
+            None,
+        ),
+        (R8G8B8A8, false, true) => by_kind(
+            Some(F::B8G8R8A8_UNORM),
+            Some(F::B8G8R8A8_SNORM),
+            Some(F::B8G8R8A8_UINT),
+            Some(F::B8G8R8A8_SINT),
+            None,
+        ),
+        (R16, _, _) => by_kind(
+            Some(F::R16_UNORM),
+            Some(F::R16_SNORM),
+            Some(F::R16_UINT),
+            Some(F::R16_SINT),
+            Some(F::R16_SFLOAT),
+        ),
+        (R16G16, _, _) => by_kind(
+            Some(F::R16G16_UNORM),
+            Some(F::R16G16_SNORM),
+            Some(F::R16G16_UINT),
+            Some(F::R16G16_SINT),
+            Some(F::R16G16_SFLOAT),
+        ),
+        (R16G16B16A16, _, _) => by_kind(
+            Some(F::R16G16B16A16_UNORM),
+            Some(F::R16G16B16A16_SNORM),
+            Some(F::R16G16B16A16_UINT),
+            Some(F::R16G16B16A16_SINT),
+            Some(F::R16G16B16A16_SFLOAT),
+        ),
+        (R32, _, _) => by_kind(
+            None,
+            None,
+            Some(F::R32_UINT),
+            Some(F::R32_SINT),
+            Some(F::R32_SFLOAT),
+        ),
+        (R32G32, _, _) => by_kind(
+            None,
+            None,
+            Some(F::R32G32_UINT),
+            Some(F::R32G32_SINT),
+            Some(F::R32G32_SFLOAT),
+        ),
+        (R32G32B32A32, _, _) => by_kind(
+            None,
+            None,
+            Some(F::R32G32B32A32_UINT),
+            Some(F::R32G32B32A32_SINT),
+            Some(F::R32G32B32A32_SFLOAT),
+        ),
+        // Red in the low bits, as Vulkan's packed formats name them from
+        // the high bits.
+        (R10G10B10A2, _, false) => by_kind(
+            Some(F::A2B10G10R10_UNORM_PACK32),
+            None,
+            Some(F::A2B10G10R10_UINT_PACK32),
+            None,
+            None,
+        ),
+        (R10G10B10A2, _, true) => by_kind(
+            Some(F::A2R10G10B10_UNORM_PACK32),
+            None,
+            Some(F::A2R10G10B10_UINT_PACK32),
+            None,
+            None,
+        ),
+        (R11G11B10, _, _) => by_kind(None, None, None, None, Some(F::B10G11R11_UFLOAT_PACK32)),
+        (R5G6B5, _, false) => by_kind(Some(F::B5G6R5_UNORM_PACK16), None, None, None, None),
+        (R5G6B5, _, true) => by_kind(Some(F::R5G6B5_UNORM_PACK16), None, None, None, None),
+        _ => None,
     }
+}
+
+fn vk_format(format: Format) -> vk::Format {
+    host_format(format).expect("checked when the render targets were read")
 }
 
 /// The SPIR-V of the test shader (`shaders/test.vert`, `test.frag`).
@@ -2321,13 +2430,31 @@ impl Gpu {
             })?;
             spans.push(span);
         }
+        // The metadata of each compressed target (GD6), at its address.
+        let mut metas = Vec::with_capacity(targets.len());
+        for target in targets {
+            let meta = match target.view.meta {
+                Some(address) => {
+                    let mut bytes = vec![0u8; target.meta_bytes()];
+                    users.read(slot, address, &mut bytes).map_err(|f| {
+                        format!(
+                            "the metadata of render target {} at {address:#x}: {f}",
+                            target.index
+                        )
+                    })?;
+                    Some((address, bytes))
+                }
+                None => None,
+            };
+            metas.push(meta);
+        }
         if let Program::Test { word } = program {
             if !word.is_multiple_of(4) {
                 return Err(format!(
                     "the test shader's word at {word:#x} is not aligned"
                 ));
             }
-            if targets.iter().any(|t| matches!(t.format, Format::R32Uint)) {
+            if targets.iter().any(|t| t.format.is_integer()) {
                 return Err("the test shader writes no integer target".into());
             }
         }
@@ -2348,10 +2475,17 @@ impl Gpu {
         // staging memory read.
         unsafe {
             let staging = self.host_buffer(staging_size as u64)?;
-            for ((target, span), at) in targets.iter().zip(&spans).zip(&offsets) {
+            for (((target, span), at), meta) in targets.iter().zip(&spans).zip(&offsets).zip(&metas)
+            {
                 let packed =
                     std::slice::from_raw_parts_mut(staging.map.add(*at), target.packed_size());
                 target.load(span, packed);
+                if let Some((_, meta)) = meta
+                    && let Err(why) = target.load_meta(span, meta, packed)
+                {
+                    self.free(&staging);
+                    return Err(why);
+                }
             }
             let tables = match program {
                 Program::Test { word } => {
@@ -2499,7 +2633,12 @@ impl Gpu {
             // GD6: each attachment back in its guest layout.
             let written = std::time::Instant::now();
             let mut out = Ok(());
-            for ((target, span), at) in targets.iter().zip(spans.iter_mut()).zip(&offsets) {
+            for (target_n, ((target, span), at)) in targets
+                .iter()
+                .zip(spans.iter_mut())
+                .zip(&offsets)
+                .enumerate()
+            {
                 let packed = std::slice::from_raw_parts(staging.map.add(*at), target.packed_size());
                 target.store(packed, span);
                 if let Err(f) = users.write(slot, target.address, span) {
@@ -2508,6 +2647,16 @@ impl Gpu {
                         target.index, target.address
                     ));
                     break;
+                }
+                if let Some((address, meta)) = &mut metas[target_n] {
+                    target.mark_meta(meta);
+                    if let Err(f) = users.write(slot, *address, meta) {
+                        out = Err(format!(
+                            "the write-back of the metadata of render target {} at {address:#x}: {f}",
+                            target.index
+                        ));
+                        break;
+                    }
                 }
             }
             self.write_back_ns = written.elapsed().as_nanos() as u64;

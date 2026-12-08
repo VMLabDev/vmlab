@@ -641,6 +641,7 @@ pub fn shaders(data: &[u8]) -> bool {
             width: 8,
             height: 8,
             address: SHADER_PAGE,
+            view: target::View::PLAIN,
         })
         .collect();
     let fragment = queue::Fragment {
