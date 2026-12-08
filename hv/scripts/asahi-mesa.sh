@@ -129,6 +129,7 @@ rm -rf /w/root/usr/lib/pkgconfig
 # by Mesa, under one fixed name where the loader looks by default.
 icd=$(ls /w/install/usr/share/vulkan/icd.d/asahi_icd.*.json)
 [ "$(echo "$icd" | wc -l)" = 1 ] || { echo "not one ICD file: $icd" >&2; exit 1; }
+[ -n "$icd" ] && [ -f "$icd" ] || exit 1
 grep -q "\"/usr/lib/libvulkan_asahi.so\"" "$icd" || { echo "the ICD file names another library" >&2; exit 1; }
 mkdir -p /w/root/usr/share/vulkan/icd.d
 cp "$icd" /w/root/usr/share/vulkan/icd.d/asahi_icd.json
