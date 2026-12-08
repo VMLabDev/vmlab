@@ -65,6 +65,8 @@ pub enum Kind {
     Imm,
     /// A float immediate: an 8-bit minifloat, `value` holds its bits.
     Fimm,
+    /// A coefficient register of a fragment program (GF15).
+    Cf,
 }
 
 /// The register hint of an ALU source: whether the value stays in the
@@ -171,6 +173,9 @@ impl Operand {
             Kind::Ss => {
                 let _ = write!(out, "ss{}", self.value);
             }
+            Kind::Cf => {
+                let _ = write!(out, "cf{}", self.value);
+            }
             Kind::Reg | Kind::Uniform => {
                 let (short, long) = if self.kind == Kind::Reg {
                     ("r", "dr")
@@ -249,6 +254,12 @@ enum Enc {
     Float,
     Half,
     Exreg32,
+    Diter,
+    Dldcf,
+    Cf,
+    Cfperspective,
+    Itersample,
+    Discard,
 }
 
 fn bit(v: u64, n: u32) -> u64 {
@@ -313,6 +324,12 @@ impl Enc {
             Enc::Float => "float",
             Enc::Half => "half",
             Enc::Exreg32 => "exreg32",
+            Enc::Diter => "diter",
+            Enc::Dldcf => "dldcf",
+            Enc::Cf => "cf",
+            Enc::Cfperspective => "cfperspective",
+            Enc::Itersample => "itersample",
+            Enc::Discard => "discard",
         }
     }
 
@@ -531,6 +548,44 @@ impl Enc {
                 op
             }
             Enc::Exreg32 => Operand::new(Kind::Reg, bits(v, 0, 7) << 1).size(32),
+            Enc::Diter => {
+                let count = match bits(v, 9, 10) {
+                    0 => 4,
+                    n => n as u8,
+                };
+                Operand::new(Kind::Reg, bits(v, 1, 8))
+                    .size(size32(bit(v, 0)))
+                    .count(count)
+            }
+            Enc::Dldcf => {
+                if bits(v, 9, 10) != 0b01 {
+                    return None;
+                }
+                Operand::new(Kind::Reg, bits(v, 1, 8))
+                    .size(size32(bit(v, 0)))
+                    .count(3)
+            }
+            Enc::Cf => {
+                if bit(v, 8) == 0 {
+                    Operand::new(Kind::Cf, bits(v, 0, 7))
+                } else {
+                    Operand::new(Kind::Reg, bits(v, 0, 7))
+                }
+            }
+            Enc::Cfperspective => Operand::new(Kind::Cf, bits(v, 0, 7)),
+            Enc::Itersample => match bits(v, 8, 9) {
+                0b11 => Operand::new(Kind::Reg, bits(v, 0, 7)),
+                0b01 => Operand::new(Kind::Imm, bits(v, 0, 7)),
+                _ if bits(v, 0, 7) == 0 => Operand::NONE,
+                _ => return None,
+            },
+            Enc::Discard => {
+                if bit(v, 8) == 0 {
+                    Operand::new(Kind::Reg, bits(v, 0, 7))
+                } else {
+                    Operand::new(Kind::Imm, bits(v, 0, 7))
+                }
+            }
         })
     }
 }
@@ -625,6 +680,9 @@ const SHIFT: EnumTable = &[
 pub const ROUND: EnumTable = &[(0, "rtz"), (1, "rte")];
 
 const GROUP: EnumTable = &[(0, "a"), (1, "b")];
+
+/// Where an iterator interpolates.
+pub const INTERPOLATION: EnumTable = &[(0, ""), (1, "sample"), (2, "centroid"), (3, "sample")];
 
 /// The formats of tile and image accesses.
 pub const FORMAT: EnumTable = &[
@@ -869,6 +927,16 @@ pub enum Op {
     Smpf,
     Smpi,
     Imgwblk,
+    PixWait,
+    PixRel,
+    NoVar,
+    StVar,
+    LdTile,
+    SampleMask,
+    ZsEmit,
+    Iter,
+    Iterproj,
+    Ldcf,
 }
 
 impl Op {
@@ -965,6 +1033,16 @@ impl Op {
             Op::Smpf => "smpf",
             Op::Smpi => "smpi",
             Op::Imgwblk => "imgwblk",
+            Op::PixWait => "pixwait",
+            Op::PixRel => "pixrel",
+            Op::NoVar => "no_var",
+            Op::StVar => "st_var",
+            Op::LdTile => "ld_tile",
+            Op::SampleMask => "sample_mask",
+            Op::ZsEmit => "zs_emit",
+            Op::Iter => "iter",
+            Op::Iterproj => "iterproj",
+            Op::Ldcf => "ldcf",
         }
     }
 
@@ -1532,6 +1610,83 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .flag("rtz", "53")
             .done(),
     );
+    // Slice 4 less sampling (GZ9): the pixel's wait and release, varyings
+    // out and in, the tile read, the sample mask and the depth/stencil
+    // emit.
+    for (op, name, opcode) in [
+        (Op::PixWait, "pixwait", "01001000"),
+        (Op::PixRel, "pixrel", "01011000"),
+    ] {
+        t.push(
+            Spec::new(op, name, (4, 4))
+                .exact("0:7", opcode)
+                .imm("i", "8:17")
+                .imm("j", "22:23")
+                .done(),
+        );
+    }
+    t.extend([
+        Spec::new(Op::NoVar, "no_var", (4, 4))
+            .exact("0:9 22 31", "100001010001")
+            .done(),
+        Spec::new(Op::StVar, "st_var", (4, 4))
+            .exact("0:6", "0010001")
+            .zero("8:9 22")
+            .exact("31", "1")
+            .src(Exreg32, "10:14 24:25")
+            .src(Uvs, "16:21 26:27 23")
+            .flag("last", "7")
+            .done(),
+        Spec::new(Op::LdTile, "ld_tile", (8, 10))
+            .exact("0:6", "1001001")
+            .exact("35", "1")
+            .dest(Memory, "9:14 60:61 8 36:39")
+            .src(Tilecoord, "16:21 58:59 55")
+            .src(Samples, "42:47 56:57 22")
+            .imm("offset", "28:34 40:41")
+            .enumerated("format", FORMAT, "24:27")
+            .enumerated("mask", MASK, "36:39")
+            .done(),
+        Spec::new(Op::SampleMask, "sample_mask", (4, 4))
+            .exact("0:7", "11000001")
+            .zero("15")
+            .src(Discard, "9:14 24:25 8")
+            .src(Discard, "16:21 26:27 23")
+            .done(),
+        Spec::new(Op::ZsEmit, "zs_emit", (4, 4))
+            .exact("0:7", "01000001")
+            .zero("15 22:23")
+            .src(Discard, "9:14 24:25 8")
+            .src(Zs, "16:21 26:27 29 30")
+            .done(),
+        Spec::new(Op::Iter, "iter", (4, 8))
+            .exact("0:7", "00100001")
+            .dest(Diter, "8:14 56:57 30:31")
+            .src(Cf, "16:21 58:59 23")
+            .src(Itersample, "32:39 48:49")
+            .flag("fwd", "22")
+            .flag("elide", "46")
+            .enumerated("interpolation", INTERPOLATION, "48:49")
+            .flag("kill", "52")
+            .done(),
+        Spec::new(Op::Iterproj, "iter", (4, 8))
+            .exact("0:7", "01100001")
+            .dest(Diter, "8:14 56:57 30:31")
+            .src(Cf, "16:21 58:59 23")
+            .src(Cfperspective, "24:29 60:61")
+            .src(Itersample, "32:39 48:49")
+            .flag("fwd", "22")
+            .flag("elide", "46")
+            .enumerated("interpolation", INTERPOLATION, "48:49")
+            .flag("kill", "52")
+            .done(),
+        Spec::new(Op::Ldcf, "ldcf", (4, 8))
+            .exact("0:7", "10100001")
+            .dest(Dldcf, "8:14 56:57 30:31")
+            .src(Cf, "16:21 58:59 23")
+            .src(Itersample, "32:39 48:49")
+            .done(),
+    ]);
     t
 });
 

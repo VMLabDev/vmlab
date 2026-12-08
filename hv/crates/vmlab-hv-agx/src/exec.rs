@@ -10,7 +10,7 @@
 //! The comparison on a real Vulkan is the seam of GZ6 and needs GZ5's
 //! renderer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::spirv::{num, op};
 
@@ -68,7 +68,33 @@ pub struct ExecError(pub String);
 /// The most instructions one run executes.
 pub const MAX_STEPS: u64 = 1 << 22;
 
+/// Where an input is interpolated.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum At {
+    Center,
+    Centroid,
+    Sample(i32),
+}
+
+/// A read of a scalar input of a fragment program (GZ9): its location and
+/// component and its decorations, where it is interpolated, and the pixel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InputAt {
+    pub location: u32,
+    pub component: u32,
+    pub flat: bool,
+    pub noperspective: bool,
+    pub at: At,
+    pub frag_coord: [f32; 4],
+}
+
+/// The inputs of a program that reads none.
+pub fn no_inputs(_: &InputAt) -> f32 {
+    0.0
+}
+
 /// What an invocation sees.
+#[derive(Clone, Copy)]
 pub struct Env<'a> {
     pub frag_coord: [f32; 4],
     pub sample_id: i32,
@@ -78,8 +104,13 @@ pub struct Env<'a> {
     /// A texel fetch: binding, x, y, sample (or level), the four
     /// components as bits.
     pub fetch: &'a dyn Fn(u32, u32, u32, u32) -> [u32; 4],
-    /// A read of a storage image: binding, x, y, sample.
+    /// A read of a storage image or of an input attachment: binding, x,
+    /// y, sample. An input attachment is read at the invocation's pixel.
     pub read: &'a dyn Fn(u32, u32, u32, u32) -> [u32; 4],
+    /// The value of a scalar input. A derivative (`OpDPdx`, `OpDPdy`) is
+    /// the difference of the value the module computes at the pixel to the
+    /// right or below, so the inputs are a function of `frag_coord`.
+    pub inputs: &'a dyn Fn(&InputAt) -> f32,
 }
 
 /// What an invocation did.
@@ -89,6 +120,12 @@ pub struct Effects {
     pub outputs: HashMap<u32, [u32; 4]>,
     /// The writes of storage images: binding, x, y, sample, components.
     pub writes: Vec<(u32, u32, u32, u32, [u32; 4])>,
+    /// The `SampleMask` the invocation wrote.
+    pub sample_mask: Option<u32>,
+    /// The `FragDepth` the invocation wrote, as bits.
+    pub depth: Option<u32>,
+    /// The `FragStencilRefEXT` the invocation wrote.
+    pub stencil: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +211,21 @@ fn mask(width: u32) -> u64 {
 
 /// Run the entry point of `words` once in `env`.
 pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
+    match run_inner(words, env, None)? {
+        Outcome::Done(e) => Ok(e),
+        Outcome::Probe(_) => Err(ExecError("a probe with no target".into())),
+    }
+}
+
+enum Outcome {
+    Done(Effects),
+    Probe(Val),
+}
+
+/// Run the module; with `probe`, stop at the instruction of the body at
+/// that index and give the value of the id, and take every derivative met
+/// on the way as zero (the run of a neighbouring pixel for a derivative).
+fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Outcome, ExecError> {
     if words.len() < 5 || words[0] != 0x0723_0203 {
         return Err(ExecError("not a SPIR-V module".into()));
     }
@@ -197,6 +249,7 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
     let mut decorations: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
     let mut body = Vec::new();
     let mut in_function = false;
+    let mut subpass_types: Vec<u32> = Vec::new();
     for ins in &insts {
         let w = ins.w;
         match ins.opcode {
@@ -223,6 +276,9 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                 types.insert(w[0], Ty::Struct(w[1..].to_vec()));
             }
             op::TYPE_IMAGE => {
+                if w[2] == num::DIM_SUBPASS_DATA {
+                    subpass_types.push(w[0]);
+                }
                 types.insert(w[0], Ty::Image);
             }
             op::TYPE_POINTER => {
@@ -242,6 +298,13 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                     _ => return Err(ExecError("constant of an unknown type".into())),
                 };
                 values.insert(w[1], v);
+            }
+            op::CONSTANT_COMPOSITE => {
+                let parts = w[2..]
+                    .iter()
+                    .map(|id| values.get(id).cloned().unwrap_or(Val::Undef))
+                    .collect();
+                values.insert(w[1], Val::Composite(parts));
             }
             op::CONSTANT_TRUE => {
                 values.insert(w[1], Val::Bool(true));
@@ -289,7 +352,24 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
     }
 
     let mut memory: HashMap<u32, Val> = HashMap::new();
+    // The Private and Output variables nothing has stored to yet: SPIR-V
+    // leaves their value undefined, so a load of one is the translator's
+    // mistake, which a driver would not report.
+    let mut unwritten: HashSet<u32> = vars
+        .iter()
+        .filter(|(_, (sc, _))| matches!(*sc, num::SC_PRIVATE | num::SC_OUTPUT))
+        .map(|(id, _)| *id)
+        .collect();
     let mut outputs: Vec<(u32, u32)> = Vec::new();
+    let mut builtin_outputs: Vec<(u32, u32)> = Vec::new();
+    // The scalar inputs by variable, and the bindings of input attachments.
+    let mut inputs: HashMap<u32, InputAt> = HashMap::new();
+    let mut subpasses: Vec<u32> = Vec::new();
+    let has = |id: u32, d: u32| -> bool {
+        decorations
+            .get(&id)
+            .is_some_and(|v| v.iter().any(|(k, _)| *k == d))
+    };
     for (&id, &(sc, pointee)) in &vars {
         let v = match sc {
             num::SC_INPUT => match decoration(id, num::DEC_BUILTIN) {
@@ -309,7 +389,21 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                         })
                         .collect(),
                 ),
-                _ => return Err(ExecError(format!("input {id} is not a known built-in"))),
+                Some(b) => return Err(ExecError(format!("input built-in {b}"))),
+                None => {
+                    let location = decoration(id, num::DEC_LOCATION)
+                        .ok_or_else(|| ExecError(format!("input {id} has no location")))?;
+                    let at = InputAt {
+                        location,
+                        component: decoration(id, num::DEC_COMPONENT).unwrap_or(0),
+                        flat: has(id, num::DEC_FLAT),
+                        noperspective: has(id, num::DEC_NO_PERSPECTIVE),
+                        at: At::Center,
+                        frag_coord: env.frag_coord,
+                    };
+                    inputs.insert(id, at);
+                    Val::Float((env.inputs)(&at))
+                }
             },
             num::SC_UNIFORM => {
                 // The words of the buffer fill its integers in order.
@@ -325,10 +419,17 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                 v
             }
             num::SC_UNIFORM_CONSTANT => {
-                Val::Image(decoration(id, num::DEC_BINDING).unwrap_or(u32::MAX))
+                let binding = decoration(id, num::DEC_BINDING).unwrap_or(u32::MAX);
+                if subpass_types.contains(&pointee) {
+                    subpasses.push(binding);
+                }
+                Val::Image(binding)
             }
             num::SC_OUTPUT => {
-                outputs.push((id, decoration(id, num::DEC_LOCATION).unwrap_or(0)));
+                match decoration(id, num::DEC_BUILTIN) {
+                    Some(b) => builtin_outputs.push((id, b)),
+                    None => outputs.push((id, decoration(id, num::DEC_LOCATION).unwrap_or(0))),
+                }
                 zero(&types, pointee)
             }
             _ => zero(&types, pointee),
@@ -389,10 +490,30 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
         if steps > MAX_STEPS {
             return Err(ExecError(format!("more than {MAX_STEPS} steps")));
         }
+        if let Some((at, id)) = probe
+            && pc == at
+        {
+            return Ok(Outcome::Probe(get(&values, id)?));
+        }
         let ins = body[pc];
         pc += 1;
         let w = ins.w;
         let v = match ins.opcode {
+            op::DPDX | op::DPDY if probe.is_some() => Val::Float(0.0),
+            op::DPDX | op::DPDY => {
+                let here = float(&get(&values, w[2])?)?;
+                let mut next = *env;
+                next.frag_coord[if ins.opcode == op::DPDX { 0 } else { 1 }] += 1.0;
+                let Outcome::Probe(there) = run_inner(words, &next, Some((pc - 1, w[2])))? else {
+                    return Err(ExecError("the neighbour's run ended early".into()));
+                };
+                Val::Float(float(&there)? - here)
+            }
+            op::F_MOD => {
+                let a = float(&get(&values, w[2])?)?;
+                let b = float(&get(&values, w[3])?)?;
+                Val::Float(a - b * (a / b).floor())
+            }
             op::RETURN => break,
             op::LABEL | op::SELECTION_MERGE | op::LOOP_MERGE => continue,
             op::BRANCH => {
@@ -501,6 +622,13 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                 let Val::Ptr { var, path } = get(&values, w[2])? else {
                     return Err(ExecError("load of a non-pointer".into()));
                 };
+                if unwritten.contains(&var) {
+                    let (sc, pointee) = vars[&var];
+                    return Err(ExecError(format!(
+                        "a load of variable {var} (storage class {sc}, type {:?}), which nothing has stored to",
+                        types.get(&pointee)
+                    )));
+                }
                 let mut v = memory.get(&var).cloned().unwrap_or(Val::Undef);
                 for p in path {
                     v = v.parts()?.get(p).cloned().unwrap_or(Val::Undef);
@@ -511,6 +639,7 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                 let Val::Ptr { var, path } = get(&values, w[0])? else {
                     return Err(ExecError("store to a non-pointer".into()));
                 };
+                unwritten.remove(&var);
                 let value = get(&values, w[1])?;
                 let mut slot = memory
                     .get_mut(&var)
@@ -732,6 +861,20 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                         _ => 1.0 / a.sqrt(),
                     })
                 }
+                n @ (num::GLSL_INTERPOLATE_AT_CENTROID | num::GLSL_INTERPOLATE_AT_SAMPLE) => {
+                    let Val::Ptr { var, .. } = get(&values, w[4])? else {
+                        return Err(ExecError("interpolation of a non-pointer".into()));
+                    };
+                    let mut q = *inputs
+                        .get(&var)
+                        .ok_or_else(|| ExecError("interpolation of a non-input".into()))?;
+                    q.at = if n == num::GLSL_INTERPOLATE_AT_CENTROID {
+                        At::Centroid
+                    } else {
+                        At::Sample(get(&values, w[5])?.bits32() as i32)
+                    };
+                    Val::Float((env.inputs)(&q))
+                }
                 n => return Err(ExecError(format!("GLSL.std.450 instruction {n}"))),
             },
             op::IMAGE_FETCH | op::IMAGE_READ => {
@@ -740,7 +883,11 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                 };
                 let coord = get(&values, w[3])?;
                 let c = coord.parts()?;
-                let (x, y) = (c[0].bits32(), c[1].bits32());
+                let (mut x, mut y) = (c[0].bits32(), c[1].bits32());
+                if subpasses.contains(&binding) {
+                    x = x.wrapping_add(env.frag_coord[0] as u32);
+                    y = y.wrapping_add(env.frag_coord[1] as u32);
+                }
                 let extra = match w.get(5) {
                     Some(id) => get(&values, *id)?.bits32(),
                     None => 0,
@@ -801,7 +948,18 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
             [p[0].bits32(), p[1].bits32(), p[2].bits32(), p[3].bits32()],
         );
     }
-    Ok(effects)
+    for (id, builtin) in builtin_outputs {
+        let v = memory.get(&id).cloned().unwrap_or(Val::Undef);
+        match builtin {
+            num::BUILTIN_SAMPLE_MASK => {
+                effects.sample_mask = Some(v.parts()?.first().map(Val::bits32).unwrap_or(0));
+            }
+            num::BUILTIN_FRAG_DEPTH => effects.depth = Some(v.bits32()),
+            num::BUILTIN_FRAG_STENCIL_REF => effects.stencil = Some(v.bits32()),
+            b => return Err(ExecError(format!("output built-in {b}"))),
+        }
+    }
+    Ok(Outcome::Done(effects))
 }
 
 #[cfg(test)]

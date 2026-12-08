@@ -1,0 +1,652 @@
+//! The depth and stencil of a render pass (card GZ9, `GS1-GPU.md` GP-b
+//! step 3): what the fragment job's parameters and the PPP state of a draw
+//! say, as values for the renderer.
+//!
+//! - [`Buffers`]: the depth and stencil buffers of a fragment job (GF10),
+//!   from its `ZLS Control` word (`zls_ctrl`), its load and store addresses
+//!   and the background object's values (`isp_bgobjdepth`,
+//!   `isp_bgobjvals`), which are the clear depth and stencil.
+//! - [`State`]: the depth and stencil state of a draw, from the PPP parts
+//!   `Fragment control`, `Fragment face` and `Fragment stencil` of each
+//!   face, as host dynamic state (depth compare and write, stencil ops,
+//!   masks and reference, two-sided stencil, the scissor and depth bias
+//!   enables).
+//! - [`read_scissor`] and [`read_depth_bias`]: an entry of the job's
+//!   scissor and depth bias arrays (`isp_scissor_base`, `isp_dbias_base`),
+//!   which a draw names by index.
+//!
+//! The fields are those of Mesa's `genxml/cmdbuf.xml` through our table.
+//! How they are filled is Mesa's GL driver (`agx_pipe.c`, `agx_state.c`,
+//! read for facts under D3). The renderer that issues the draws with this
+//! state is GZ7's.
+
+use super::cmdbuf::{Unpacked, by_name};
+use super::queue::ZsWords;
+use super::vdm::{Part, PppState, Read};
+
+/// A comparison of the depth or the stencil test (`ZS Func`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compare {
+    Never,
+    Less,
+    Equal,
+    LessOrEqual,
+    Greater,
+    NotEqual,
+    GreaterOrEqual,
+    Always,
+}
+
+impl Compare {
+    fn of(v: u64) -> Compare {
+        match v & 7 {
+            0 => Compare::Never,
+            1 => Compare::Less,
+            2 => Compare::Equal,
+            3 => Compare::LessOrEqual,
+            4 => Compare::Greater,
+            5 => Compare::NotEqual,
+            6 => Compare::GreaterOrEqual,
+            _ => Compare::Always,
+        }
+    }
+}
+
+/// What the stencil test does to the value (`Stencil Op`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StencilOp {
+    Keep,
+    Zero,
+    Replace,
+    IncrementClamp,
+    DecrementClamp,
+    Invert,
+    IncrementWrap,
+    DecrementWrap,
+}
+
+impl StencilOp {
+    fn of(v: u64) -> StencilOp {
+        match v & 7 {
+            0 => StencilOp::Keep,
+            1 => StencilOp::Zero,
+            2 => StencilOp::Replace,
+            3 => StencilOp::IncrementClamp,
+            4 => StencilOp::DecrementClamp,
+            5 => StencilOp::Invert,
+            6 => StencilOp::IncrementWrap,
+            _ => StencilOp::DecrementWrap,
+        }
+    }
+}
+
+/// The stencil test of one face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StencilFace {
+    pub compare: Compare,
+    pub fail: StencilOp,
+    pub depth_fail: StencilOp,
+    pub pass: StencilOp,
+    pub read_mask: u8,
+    pub write_mask: u8,
+    pub reference: u8,
+}
+
+/// The depth and stencil state of a draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct State {
+    pub depth_compare: Compare,
+    pub depth_write: bool,
+    /// The front and back faces' stencil tests, when the test is on.
+    pub stencil: Option<(StencilFace, StencilFace)>,
+    pub scissor: bool,
+    pub depth_bias: bool,
+}
+
+fn face(face: &Unpacked, stencil: Option<&Unpacked>) -> Option<StencilFace> {
+    let s = stencil?;
+    Some(StencilFace {
+        compare: Compare::of(s.get("Compare")),
+        fail: StencilOp::of(s.get("Stencil fail")),
+        depth_fail: StencilOp::of(s.get("Depth fail")),
+        pass: StencilOp::of(s.get("Depth pass")),
+        read_mask: s.get("Read mask") as u8,
+        write_mask: s.get("Write mask") as u8,
+        reference: face.get("Stencil reference") as u8,
+    })
+}
+
+/// The depth and stencil state of the PPP state current at a draw. Mesa's
+/// GL driver writes the control word and the front face with every
+/// fragment state; a draw without them is refused (GD8). The back face is
+/// the front one unless the stencil is two-sided.
+pub fn state(ppp: &PppState) -> Result<State, String> {
+    let control = ppp
+        .part(Part::FragmentControl)
+        .ok_or("a draw with no fragment control word")?;
+    let front = ppp
+        .part(Part::FrontFace)
+        .ok_or("a draw with no front face word")?;
+    let stencil_on = control.flag("Stencil test enable");
+    let two_sided = control.flag("Two-sided stencil");
+    let stencil = if stencil_on {
+        let fs = ppp.part(Part::FrontStencil);
+        let front_s =
+            face(&front, fs.as_ref()).ok_or("a stencil test with no front stencil word")?;
+        let back_s = if two_sided {
+            let back = ppp
+                .part(Part::BackFace)
+                .ok_or("two-sided stencil with no back face word")?;
+            let bs = ppp.part(Part::BackStencil);
+            face(&back, bs.as_ref()).ok_or("two-sided stencil with no back stencil word")?
+        } else {
+            front_s
+        };
+        Some((front_s, back_s))
+    } else {
+        None
+    };
+    Ok(State {
+        depth_compare: Compare::of(front.get("Depth function")),
+        depth_write: !front.flag("Disable depth write"),
+        stencil,
+        scissor: control.flag("Scissor enable"),
+        depth_bias: control.flag("Depth bias enable"),
+    })
+}
+
+/// An entry of the scissor array, in pixels, with the depth range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scissor {
+    pub min_x: u32,
+    /// One past the last column.
+    pub max_x: u32,
+    pub min_y: u32,
+    pub max_y: u32,
+    pub min_z: f32,
+    pub max_z: f32,
+}
+
+/// An entry of the depth bias array.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DepthBias {
+    pub constant: f32,
+    pub slope: f32,
+    pub clamp: f32,
+}
+
+/// The most entries of either array a draw may name: the width of the
+/// index fields of `Depth bias/Scissor` (GR8).
+pub const MAX_ENTRIES: u32 = 1 << 16;
+
+fn entry(read: &mut Read, base: u64, index: u32, name: &'static str) -> Result<Vec<u8>, String> {
+    if base == 0 {
+        return Err(format!("a {name} index {index} with no array"));
+    }
+    if index >= MAX_ENTRIES {
+        return Err(format!("{name} index {index}"));
+    }
+    let s = by_name(name);
+    let va = base
+        .checked_add(u64::from(index) * s.size as u64)
+        .ok_or_else(|| format!("{name} {index} past the address space"))?;
+    let mut bytes = vec![0u8; s.size];
+    read(va, &mut bytes).map_err(|e| format!("{name} {index} at {va:#x}: {e}"))?;
+    s.unpack(&bytes)
+        .map_err(|e| format!("{name} {index}: {e}"))?;
+    Ok(bytes)
+}
+
+/// Entry `index` of the scissor array at `base`. Mesa's GL driver writes an
+/// empty scissor as a maximum below the minimum, which is kept: the host
+/// scissor of it is empty.
+pub fn read_scissor(read: &mut Read, base: u64, index: u32) -> Result<Scissor, String> {
+    let bytes = entry(read, base, index, "Scissor")?;
+    let s = by_name("Scissor").unpack(&bytes)?;
+    Ok(Scissor {
+        min_x: s.get("Min X") as u32,
+        max_x: s.get("Max X") as u32,
+        min_y: s.get("Min Y") as u32,
+        max_y: s.get("Max Y") as u32,
+        min_z: s.float("Min Z"),
+        max_z: s.float("Max Z"),
+    })
+}
+
+/// Entry `index` of the depth bias array at `base`.
+pub fn read_depth_bias(read: &mut Read, base: u64, index: u32) -> Result<DepthBias, String> {
+    let bytes = entry(read, base, index, "Depth bias")?;
+    let s = by_name("Depth bias").unpack(&bytes)?;
+    Ok(DepthBias {
+        constant: s.float("Depth bias"),
+        slope: s.float("Slope scale"),
+        clamp: s.float("Clamp"),
+    })
+}
+
+/// The format of the depth buffer (`ZLS Format`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepthFormat {
+    Float32,
+    Unorm16,
+}
+
+/// The layout of a depth or stencil buffer (`ZLS Tiling`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tiling {
+    Gpu,
+    Twiddled,
+}
+
+/// One of the two buffers: where the pass loads it from and stores it to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Buffer {
+    /// The address the pass loads from, when it loads.
+    pub load: Option<u64>,
+    /// The address the pass stores to, when it stores.
+    pub store: Option<u64>,
+    pub load_tiling: Tiling,
+    pub store_tiling: Tiling,
+    pub compressed: bool,
+    /// The bytes from one layer to the next.
+    pub layer_stride: u64,
+}
+
+/// The depth and stencil buffers of a fragment job.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Buffers {
+    pub depth_format: DepthFormat,
+    pub depth: Option<Buffer>,
+    pub stencil: Option<Buffer>,
+    /// The depth of the background (the clear depth), in `[0, 1]`.
+    pub clear_depth: f32,
+    pub clear_stencil: u8,
+}
+
+fn tiling(v: u64) -> Tiling {
+    if v == 0 {
+        Tiling::Gpu
+    } else {
+        Tiling::Twiddled
+    }
+}
+
+/// The bytes between layers of a ZLS stride word: Mesa writes the pages of
+/// a layer, less one, from bit 14, with bit 0 set (`agx_pipe.c`).
+fn layer_stride(word: u64) -> u64 {
+    if word == 0 {
+        0
+    } else {
+        ((word >> 14) + 1) * 16384
+    }
+}
+
+impl Buffers {
+    /// The buffers the words of a fragment job name. A buffer is present
+    /// when the pass loads or stores it; a load or store with no address is
+    /// refused (GD8).
+    pub fn of(w: &ZsWords) -> Result<Buffers, String> {
+        let ctrl = w.zls_ctrl.to_le_bytes();
+        let c = by_name("ZLS Control").unpack(&ctrl)?;
+        // `unpack` refused a format with no name in `ZLS Format` (GD8).
+        let depth_format = match c.get("Z Format") {
+            0 => DepthFormat::Float32,
+            2 => DepthFormat::Unorm16,
+            f => return Err(format!("a depth buffer of format {f}")),
+        };
+        let buffer = |load_on: bool,
+                      store_on: bool,
+                      load: u64,
+                      store: u64,
+                      what: &str,
+                      p: &str,
+                      stride: u64|
+         -> Result<Option<Buffer>, String> {
+            if !load_on && !store_on {
+                return Ok(None);
+            }
+            if (load_on && load == 0) || (store_on && store == 0) {
+                return Err(format!(
+                    "the {what} buffer is loaded or stored at address 0"
+                ));
+            }
+            Ok(Some(Buffer {
+                load: load_on.then_some(load),
+                store: store_on.then_some(store),
+                load_tiling: tiling(c.get(&format!("{p} Load Tiling"))),
+                store_tiling: tiling(c.get(&format!("{p} Store Tiling"))),
+                compressed: c.flag(&format!("{p} Load Compress"))
+                    || c.flag(&format!("{p} Store Compress")),
+                layer_stride: layer_stride(stride),
+            }))
+        };
+        let depth = buffer(
+            c.flag("Z Load"),
+            c.flag("Z Store"),
+            w.z_load,
+            w.z_store,
+            "depth",
+            "Z",
+            w.z_stride,
+        )?;
+        let stencil = buffer(
+            c.flag("S Load"),
+            c.flag("S Store"),
+            w.s_load,
+            w.s_store,
+            "stencil",
+            "S",
+            w.s_stride,
+        )?;
+        let clear_depth = match depth_format {
+            DepthFormat::Float32 => f32::from_bits(w.bg_depth),
+            DepthFormat::Unorm16 => (w.bg_depth & 0xffff) as f32 / 65535.0,
+        };
+        Ok(Buffers {
+            depth_format,
+            depth,
+            stencil,
+            clear_depth,
+            clear_stencil: w.bg_vals as u8,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ppp(parts: &[(Part, Vec<u8>)]) -> PppState {
+        let mut p = PppState::default();
+        for (part, bytes) in parts {
+            p.parts.insert(*part, bytes.clone());
+        }
+        p
+    }
+
+    fn control(values: &[(&str, u64)]) -> Vec<u8> {
+        by_name("Fragment control").pack(values)
+    }
+
+    #[test]
+    fn a_depth_test_with_no_stencil() {
+        let p = ppp(&[
+            (Part::FragmentControl, control(&[("Scissor enable", 1)])),
+            (
+                Part::FrontFace,
+                by_name("Fragment face").pack(&[("Depth function", 1)]),
+            ),
+        ]);
+        let s = state(&p).unwrap();
+        assert_eq!(s.depth_compare, Compare::Less);
+        assert!(s.depth_write);
+        assert_eq!(s.stencil, None);
+        assert!(s.scissor);
+        assert!(!s.depth_bias);
+    }
+
+    #[test]
+    fn depth_write_off_and_every_compare() {
+        for (v, c) in [
+            (0, Compare::Never),
+            (2, Compare::Equal),
+            (3, Compare::LessOrEqual),
+            (4, Compare::Greater),
+            (5, Compare::NotEqual),
+            (6, Compare::GreaterOrEqual),
+            (7, Compare::Always),
+        ] {
+            let p = ppp(&[
+                (Part::FragmentControl, control(&[])),
+                (
+                    Part::FrontFace,
+                    by_name("Fragment face")
+                        .pack(&[("Depth function", v), ("Disable depth write", 1)]),
+                ),
+            ]);
+            let s = state(&p).unwrap();
+            assert_eq!(s.depth_compare, c);
+            assert!(!s.depth_write);
+        }
+    }
+
+    fn stencil(compare: u64, fail: u64, zfail: u64, pass: u64, rm: u64, wm: u64) -> Vec<u8> {
+        by_name("Fragment stencil").pack(&[
+            ("Compare", compare),
+            ("Stencil fail", fail),
+            ("Depth fail", zfail),
+            ("Depth pass", pass),
+            ("Read mask", rm),
+            ("Write mask", wm),
+        ])
+    }
+
+    #[test]
+    fn one_sided_stencil_is_the_front_face_twice() {
+        let p = ppp(&[
+            (
+                Part::FragmentControl,
+                control(&[("Stencil test enable", 1)]),
+            ),
+            (
+                Part::FrontFace,
+                by_name("Fragment face")
+                    .pack(&[("Depth function", 7), ("Stencil reference", 0x42)]),
+            ),
+            (Part::FrontStencil, stencil(2, 1, 3, 2, 0xf0, 0x0f)),
+        ]);
+        let (front, back) = state(&p).unwrap().stencil.unwrap();
+        assert_eq!(front, back);
+        assert_eq!(
+            front,
+            StencilFace {
+                compare: Compare::Equal,
+                fail: StencilOp::Zero,
+                depth_fail: StencilOp::IncrementClamp,
+                pass: StencilOp::Replace,
+                read_mask: 0xf0,
+                write_mask: 0x0f,
+                reference: 0x42,
+            }
+        );
+    }
+
+    #[test]
+    fn two_sided_stencil_reads_the_back_face() {
+        let p = ppp(&[
+            (
+                Part::FragmentControl,
+                control(&[("Stencil test enable", 1), ("Two-sided stencil", 1)]),
+            ),
+            (
+                Part::FrontFace,
+                by_name("Fragment face").pack(&[("Stencil reference", 1)]),
+            ),
+            (Part::FrontStencil, stencil(7, 0, 0, 2, 0xff, 0xff)),
+            (
+                Part::BackFace,
+                by_name("Fragment face").pack(&[("Stencil reference", 2)]),
+            ),
+            (Part::BackStencil, stencil(1, 5, 6, 7, 0x3, 0x4)),
+        ]);
+        let (front, back) = state(&p).unwrap().stencil.unwrap();
+        assert_eq!(front.reference, 1);
+        assert_eq!(front.compare, Compare::Always);
+        assert_eq!(back.reference, 2);
+        assert_eq!(back.compare, Compare::Less);
+        assert_eq!(
+            (back.fail, back.depth_fail, back.pass),
+            (
+                StencilOp::Invert,
+                StencilOp::IncrementWrap,
+                StencilOp::DecrementWrap
+            )
+        );
+        assert_eq!((back.read_mask, back.write_mask), (3, 4));
+    }
+
+    #[test]
+    fn missing_words_are_refused() {
+        assert!(state(&PppState::default()).is_err());
+        let p = ppp(&[
+            (
+                Part::FragmentControl,
+                control(&[("Stencil test enable", 1)]),
+            ),
+            (Part::FrontFace, by_name("Fragment face").pack(&[])),
+        ]);
+        assert!(state(&p).unwrap_err().contains("front stencil"));
+        let p = ppp(&[
+            (
+                Part::FragmentControl,
+                control(&[("Stencil test enable", 1), ("Two-sided stencil", 1)]),
+            ),
+            (Part::FrontFace, by_name("Fragment face").pack(&[])),
+            (Part::FrontStencil, stencil(7, 0, 0, 0, 0, 0)),
+        ]);
+        assert!(state(&p).unwrap_err().contains("back face"));
+    }
+
+    const BASE: u64 = 0x2_0000;
+
+    fn memory(entries: &[Vec<u8>]) -> impl FnMut(u64, &mut [u8]) -> Result<(), String> + use<> {
+        let bytes: Vec<u8> = entries.concat();
+        move |va: u64, buf: &mut [u8]| {
+            let at = va.checked_sub(BASE).ok_or("below the array")? as usize;
+            let src = bytes
+                .get(at..at + buf.len())
+                .ok_or_else(|| format!("{va:#x} does not map"))?;
+            buf.copy_from_slice(src);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn scissors_are_read_by_index() {
+        let s = |x0: u64, x1: u64, y0: u64, y1: u64, z0: f32, z1: f32| {
+            by_name("Scissor").pack(&[
+                ("Min X", x0),
+                ("Max X", x1),
+                ("Min Y", y0),
+                ("Max Y", y1),
+                ("Min Z", u64::from(z0.to_bits())),
+                ("Max Z", u64::from(z1.to_bits())),
+            ])
+        };
+        let mut read = memory(&[s(0, 640, 0, 480, 0.0, 1.0), s(10, 20, 30, 40, 0.25, 0.75)]);
+        assert_eq!(
+            read_scissor(&mut read, BASE, 1).unwrap(),
+            Scissor {
+                min_x: 10,
+                max_x: 20,
+                min_y: 30,
+                max_y: 40,
+                min_z: 0.25,
+                max_z: 0.75,
+            }
+        );
+        assert_eq!(read_scissor(&mut read, BASE, 0).unwrap().max_x, 640);
+        // Past the array: the read faults, and says which entry.
+        let e = read_scissor(&mut read, BASE, 2).unwrap_err();
+        assert!(e.contains("Scissor 2"), "{e}");
+        assert!(read_scissor(&mut read, 0, 0).is_err());
+        assert!(read_scissor(&mut read, BASE, MAX_ENTRIES).is_err());
+    }
+
+    #[test]
+    fn depth_biases_are_read_by_index() {
+        let d = |c: f32, s: f32, k: f32| {
+            by_name("Depth bias").pack(&[
+                ("Depth bias", u64::from(c.to_bits())),
+                ("Slope scale", u64::from(s.to_bits())),
+                ("Clamp", u64::from(k.to_bits())),
+            ])
+        };
+        let mut read = memory(&[d(0.0, 0.0, 0.0), d(2.0, 1.5, -0.5)]);
+        assert_eq!(
+            read_depth_bias(&mut read, BASE, 1).unwrap(),
+            DepthBias {
+                constant: 2.0,
+                slope: 1.5,
+                clamp: -0.5,
+            }
+        );
+        assert!(read_depth_bias(&mut read, BASE, 7).is_err());
+    }
+
+    fn zls(values: &[(&str, u64)]) -> u64 {
+        let b = by_name("ZLS Control").pack(values);
+        u64::from_le_bytes(b.try_into().unwrap())
+    }
+
+    #[test]
+    fn a_float_depth_buffer_loaded_and_stored_and_a_stencil_cleared_and_stored() {
+        let w = ZsWords {
+            zls_ctrl: zls(&[
+                ("Z Load", 1),
+                ("Z Store", 1),
+                ("S Store", 1),
+                ("Z Load Tiling", 1),
+                ("Z Store Tiling", 1),
+            ]),
+            z_load: 0x1000_0000,
+            z_store: 0x1000_0000,
+            s_store: 0x2000_0000,
+            z_stride: ((3 - 1) << 14) | 1,
+            bg_depth: 0.5f32.to_bits(),
+            bg_vals: 0x300 | 0x7f,
+            ..ZsWords::default()
+        };
+        let b = Buffers::of(&w).unwrap();
+        assert_eq!(b.depth_format, DepthFormat::Float32);
+        let z = b.depth.unwrap();
+        assert_eq!((z.load, z.store), (Some(0x1000_0000), Some(0x1000_0000)));
+        assert_eq!(
+            (z.load_tiling, z.store_tiling),
+            (Tiling::Twiddled, Tiling::Twiddled)
+        );
+        assert_eq!(z.layer_stride, 3 * 16384);
+        let s = b.stencil.unwrap();
+        assert_eq!((s.load, s.store), (None, Some(0x2000_0000)));
+        assert_eq!(s.store_tiling, Tiling::Gpu);
+        assert_eq!(b.clear_depth, 0.5);
+        assert_eq!(b.clear_stencil, 0x7f);
+    }
+
+    #[test]
+    fn a_16_bit_depth_clears_to_its_integer_and_no_buffer_is_none() {
+        let w = ZsWords {
+            zls_ctrl: zls(&[("Z Format", 2), ("Z Store", 1)]),
+            z_store: 0x1000,
+            bg_depth: 0xffff,
+            ..ZsWords::default()
+        };
+        let b = Buffers::of(&w).unwrap();
+        assert_eq!(b.depth_format, DepthFormat::Unorm16);
+        assert_eq!(b.clear_depth, 1.0);
+        assert_eq!(b.stencil, None);
+        let none = Buffers::of(&ZsWords::default()).unwrap();
+        assert_eq!((none.depth, none.stencil), (None, None));
+    }
+
+    #[test]
+    fn a_buffer_at_address_zero_is_refused() {
+        let w = ZsWords {
+            zls_ctrl: zls(&[("Z Load", 1)]),
+            ..ZsWords::default()
+        };
+        assert!(Buffers::of(&w).unwrap_err().contains("depth"));
+    }
+
+    #[test]
+    fn a_depth_format_with_no_name_is_refused() {
+        for f in [1u64, 3] {
+            let w = ZsWords {
+                zls_ctrl: f << 25,
+                ..ZsWords::default()
+            };
+            let e = Buffers::of(&w).unwrap_err();
+            assert!(e.contains("Z Format"), "{e}");
+        }
+    }
+}

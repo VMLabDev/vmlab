@@ -85,6 +85,7 @@ pub mod vdm;
 #[cfg(test)]
 pub mod vdm_fuzzing;
 pub mod vulkan;
+pub mod zs;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
