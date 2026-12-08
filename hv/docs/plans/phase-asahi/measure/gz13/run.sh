@@ -25,7 +25,7 @@ src=$(realpath "$src")
 [ -d "$src" ] && [ "$src" != / ] || exit 1
 lock=/home/vmlab/src/stc/win3d-gpu-AMD1.lock
 
-for f in gz13probe.c limits.comp plain.comp atomics.comp layout.comp prefix.comp image.comp; do
+for f in gz13probe.c limits.comp plain.comp atomics.comp layout.comp order.comp prefix.comp image.comp; do
     cp "$src/$f" "$work/$f"
 done
 cd "$work"
@@ -45,6 +45,11 @@ glsl layout-address.spv layout.comp
 glsl layout-address-pair.spv -DPAIR layout.comp
 glsl layout-workgroup.spv -DMEM_WG layout.comp
 glsl layout-workgroup-32k.spv -DMEM_WG -DBYTES=32768 layout.comp
+for width in 8 16 32; do
+    for bar in 0 1 2; do
+        glsl "order-$width-$bar.spv" "-DWIDTH=$width" "-DBAR=$bar" order.comp
+    done
+done
 glsl prefix-address-single.spv prefix.comp
 glsl prefix-address-alternate.spv -DALTERNATE prefix.comp
 glsl prefix-workgroup-single.spv -DSLOTS_WG prefix.comp

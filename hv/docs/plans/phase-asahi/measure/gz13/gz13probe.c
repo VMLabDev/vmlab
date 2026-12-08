@@ -619,6 +619,58 @@ static void gh9(struct gpu *g) {
         printf("gh9 layout-address.spv = not run: the device lacks 8-bit or 16-bit storage\n");
 }
 
+// A store by address, a barrier, a load by another thread: order-*.spv.
+static void order(struct gpu *g) {
+    static const char *bars[3] = {"barrier", "memoryBarrierBuffer and barrier", "memoryBarrier and barrier"};
+    if (!(g->has_store8 && g->has_store16 && g->has_scalar && g->has_int8 && g->has_int16)) {
+        printf("order = not run: the device lacks 8-bit or 16-bit storage\n");
+        return;
+    }
+    uint32_t groups = 8;
+    uint32_t *dst = (uint32_t *)(g->map + DST_OFF);
+    for (int width = 8; width <= 32; width *= 2) {
+        for (int bar = 0; bar < 3; bar++) {
+            char name[64];
+            snprintf(name, sizeof name, "order-%d-%d.spv", width, bar);
+            VkPipeline pipe = pipeline(g, name, g->layout);
+            if (!pipe) continue;
+            enum { RUNS = 5 };
+            uint64_t loads = 0, threads = 0, left = 0;
+            uint32_t runs_wrong = 0;
+            for (int r = 0; r < RUNS; r++) {
+                memset(dst, 0xff, groups * 1024 * 4);
+                memset(g->map + AUX_OFF, 0, (size_t)groups * 65536 * (width / 8));
+                struct push pc = {.src = g->addr + SRC_OFF, .dst = g->addr + DST_OFF,
+                                  .aux = g->addr + AUX_OFF, .count = groups * 1024};
+                dispatch(g, pipe, &pc, groups);
+                uint64_t before = loads;
+                for (uint32_t i = 0; i < groups * 1024; i++) {
+                    loads += dst[i];
+                    threads += dst[i] != 0;
+                }
+                runs_wrong += loads != before;
+                // What the CPU finds in the buffer afterwards.
+                for (uint32_t grp = 0; grp < groups; grp++) {
+                    for (uint32_t j = 0; j < 65536; j++) {
+                        uint32_t want = ((((j * 0x9e3779b9u) >> 9) ^ (grp * 77u)) | 1u) &
+                                        (uint32_t)((1ull << width) - 1);
+                        size_t at = AUX_OFF + ((size_t)grp * 65536 + j) * (width / 8);
+                        uint32_t got = width == 8 ? g->map[at]
+                                       : width == 16 ? *(uint16_t *)(g->map + at) : *(uint32_t *)(g->map + at);
+                        left += got != want;
+                    }
+                }
+            }
+            printf("order %d bits, %s = %s (%d runs of %u threads and %u loads: %llu loads in %llu threads "
+                   "of %u runs saw the value before the store, %llu cells wrong afterwards)\n",
+                   width, bars[bar], loads == 0 && left == 0 ? "ok" : "WRONG", RUNS, groups * 1024,
+                   groups * 1024 * 64, (unsigned long long)loads, (unsigned long long)threads, runs_wrong,
+                   (unsigned long long)left);
+            vkDestroyPipeline(g->dev, pipe, NULL);
+        }
+    }
+}
+
 // ----------------------------------------------------------- GH11, GU9
 
 static int by_double(const void *a, const void *b) {
@@ -919,6 +971,7 @@ int main(int argc, char **argv) {
     gh7(&g);
     gh8(&g);
     gh9(&g);
+    order(&g);
     gh10(&g);
     gu9(&g);
     CHECK(vkDeviceWaitIdle(g.dev));

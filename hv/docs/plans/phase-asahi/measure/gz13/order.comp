@@ -1,0 +1,50 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+// GZ13 (GS1-GPU.md, GH9, F2 of the report): is a store by a device address
+// seen by another thread of the work group after a barrier? Every thread
+// stores 64 cells of WIDTH bits (8, 16 or 32) into the slice of its work
+// group in a buffer (aux, zero before), passes the barrier, and loads 64
+// cells that threads of other waves stored. dst gets the count of loads
+// that saw the zero. No cell shares a store: a thread stores whole cells.
+//
+//   BAR 0  barrier()
+//   BAR 1  memoryBarrierBuffer(); barrier()
+//   BAR 2  memoryBarrier(); barrier()
+layout(local_size_x = 1024) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+#if WIDTH == 8
+#define CELL uint8_t
+#elif WIDTH == 16
+#define CELL uint16_t
+#else
+#define CELL uint
+#endif
+layout(buffer_reference, scalar, buffer_reference_align = 1) buffer Cells { CELL c[]; };
+layout(push_constant) uniform P { Words src; Words dst; Cells aux; uint count; uint mode; } p;
+uint value(uint grp, uint j) { return ((((j * 0x9e3779b9u) >> 9) ^ (grp * 77u)) | 1u) & ((1u << (WIDTH - 1)) * 2u - 1u); }
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    uint grp = gl_WorkGroupID.x;
+    uint base = grp * 65536;
+    for (uint k = 0; k < 64; k++) {
+        uint j = k * 1024 + tid;
+        p.aux.c[base + j] = CELL(value(grp, j));
+    }
+#if BAR == 1
+    memoryBarrierBuffer();
+#elif BAR == 2
+    memoryBarrier();
+#endif
+    barrier();
+    uint stale = 0;
+    for (uint k = 0; k < 64; k++) {
+        uint j = (k * 1024 + tid * 5 + 257) & 65535;
+        if (uint(p.aux.c[base + j]) != value(grp, j)) stale++;
+    }
+    p.dst.w[grp * 1024 + tid] = stale;
+}
