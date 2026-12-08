@@ -5512,6 +5512,10 @@ const GZ11_CHANNEL: u8 = 4;
 /// this in a channel is on an edge, where rasterisers may differ.
 const GZ11_EDGE: u8 = 24;
 
+/// A pixel of GZ11's comparison off the reference: its place in the
+/// picture, the screen's colour and the reference's.
+type Gz11Off = (u32, u32, [u8; 3], [u8; 3]);
+
 /// The comparison of GZ11: the region of the screenshot at `(x0, y0)`
 /// against the reference, every pixel but the outer row and column. Returns
 /// the pixels compared, those off the reference by more than
@@ -5521,7 +5525,7 @@ fn gz11_compare(
     screen: (u32, u32, &[u8]),
     (x0, y0): (u32, u32),
     reference: (u32, u32, &[u8]),
-) -> (usize, usize, Vec<(u32, u32, [u8; 3], [u8; 3])>) {
+) -> (usize, usize, Vec<Gz11Off>) {
     let (sw, _, spixels) = screen;
     let (rw, rh, rpixels) = reference;
     let at = |x: u32, y: u32| -> [u8; 3] {
@@ -5635,6 +5639,13 @@ fn the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference(
     }
     let mut serial = console_client(&console);
     let mut n = 0;
+    let fb = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "cat /proc/device-tree/chosen/framebuffer*/format; echo; dmesg | grep -i -e simple -e 'fb0'",
+    );
+    eprintln!("== the framebuffer ==\n{fb}");
     let run = shell(
         &mut machine,
         &mut serial,
