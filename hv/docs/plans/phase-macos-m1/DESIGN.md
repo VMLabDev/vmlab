@@ -455,7 +455,7 @@ DP1 may start it for its breakpoints (MQ11).
 
 | Code | Part | State (M11) | What macOS adds | Size |
 |---|---|---|---|---|
-| H1 | The serial console | Built | The kernel's console is `uart0` or the DockChannel port (M8). Which one the tree of the J274 selects, and what the command line must say, is MU6. | S |
+| H1 | The serial console | Built | The kernel's console is `uart0` or the DockChannel port (M8). Which one the tree of the J274 selects, and what the command line must say, is MU6. The open texts for the DockChannel port and the parts of a model are in `DQ3-DOCKCHANNEL.md` (card #1762). | S |
 | H2 | The AIC and the FIQ sources | Built | Apple's driver in place of Linux's, on the same registers. | S |
 | H3 | The power manager | A register file with the CPU start block | Apple's driver works from the tables of the tree: every device, clock and performance state. The register file takes its shape from those tables at boot, under V4. | M |
 | H4 | CPU start and idle | The reset address (`asahi:H8`) | The register blocks per CPU that the tree names (M6), the cluster blocks, the frequency states (`asahi:H9`). | M |
