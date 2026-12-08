@@ -257,8 +257,24 @@ impl Tx<'_> {
     fn offset(&mut self, o: &Operand, k: u16, n: u16) -> Result<(Option<Id>, Id), String> {
         let half = o.value as u16 + k;
         let field = |v: u32, c: u16| ((((v >> (4 * c)) & 0xf) as i32) << 28) >> 28;
+        // What the translation knows, or else what the trace of straight
+        // code knows (GZ23: Mesa's Vulkan programs sample again under the
+        // border's selection with the offset loaded before it).
+        let one = Operand {
+            value: i64::from(half),
+            size: 16,
+            count: 1,
+            ..*o
+        };
+        let known = match self.known.get(&half) {
+            Some(&v) => Some(v),
+            None => self
+                .found
+                .constant(&one, self.in_preamble, self.current)
+                .map(|v| v as u16),
+        };
         if o.kind == Kind::Reg
-            && let Some(&v) = self.known.get(&half)
+            && let Some(v) = known
         {
             let parts: Vec<Id> = (0..n)
                 .map(|c| self.m.constant_i32(field(u32::from(v), c)))

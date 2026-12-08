@@ -272,8 +272,9 @@ pub fn translate(
     }
     let found = bindless::find(program)?;
     let mut t = Tx::new(stage, bindings, uniform_halves);
-    t.iface.descriptors = found.descriptors;
-    t.memory = found.memory;
+    t.iface.descriptors = found.descriptors.clone();
+    t.memory = found.memory.clone();
+    t.found = found;
     if flow::has_control_flow(program) {
         // The flag of the thread's execution, which the control flow
         // instructions compute from `r0l`.
@@ -322,8 +323,13 @@ struct Tx<'a> {
     /// The slot of each sample in the memory form, by its part (whether
     /// the preamble) and offset (GZ23).
     memory: HashMap<(bool, usize), u32>,
-    /// The part being translated is the preamble.
+    /// The part being translated is the preamble, and the offset of the
+    /// instruction being translated.
     in_preamble: bool,
+    current: usize,
+    /// The constants of straight code ([`bindless`]), which outlive the
+    /// translation's own record of known halves across control flow.
+    found: bindless::Found,
     tiles: HashMap<u32, (Id, Class, bool)>,
     images: HashMap<u32, (Id, Class, bool)>,
     /// Register halves whose value the translation knows.
@@ -438,6 +444,8 @@ impl<'a> Tx<'a> {
             heap: None,
             memory: HashMap::new(),
             in_preamble: false,
+            current: 0,
+            found: bindless::Found::default(),
             tiles: HashMap::new(),
             images: HashMap::new(),
             known: HashMap::new(),
@@ -719,6 +727,7 @@ impl<'a> Tx<'a> {
     fn instr(&mut self, ins: &Instr, part: &'static str) -> Result<(), TranslateError> {
         let bad = |why: &str| outside(ins, part, why);
         self.in_preamble = part == "preamble";
+        self.current = ins.offset;
         match ins.op {
             Op::Stop | Op::Trap | Op::Wait => {}
             // The renderer fills the slot from the descriptor that

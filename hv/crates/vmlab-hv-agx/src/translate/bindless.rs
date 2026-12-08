@@ -89,10 +89,24 @@ pub struct Descriptor {
 
 /// The descriptors of a program, and the slot of each sample in the memory
 /// form, by its part and offset.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub(super) struct Found {
     pub descriptors: Vec<Descriptor>,
     pub memory: HashMap<(bool, usize), u32>,
+    /// The trace, and the position of each instruction by its part and
+    /// offset, for the constants the translation asks it for.
+    trace: Option<Trace>,
+    positions: HashMap<(bool, usize), usize>,
+}
+
+impl Found {
+    /// The value of the halves of `o` where the instruction at `offset` of
+    /// its part reads them, when the trace knows it: the translation asks
+    /// for a texel offset that control flow hides from its own record.
+    pub fn constant(&self, o: &Operand, preamble: bool, offset: usize) -> Option<u64> {
+        let pos = *self.positions.get(&(preamble, offset))?;
+        self.trace.as_ref()?.value(o, preamble, pos)
+    }
 }
 
 /// Every descriptor that `program` takes from memory, in the order the
@@ -258,6 +272,7 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
         for ins in part {
             let here = pos;
             pos += 1;
+            found.positions.insert((preamble, ins.offset), here);
             let bad = |why: String| TranslateError {
                 part: name,
                 offset: ins.offset,
@@ -333,6 +348,7 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
             }
         }
     }
+    found.trace = Some(trace);
     Ok(found)
 }
 
