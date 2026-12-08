@@ -99,6 +99,9 @@ pub mod initdata;
 pub mod miptree;
 pub mod queue;
 pub mod sampling;
+pub mod sparse;
+#[cfg(test)]
+mod sparse_tests;
 pub mod target;
 pub mod texcache;
 pub mod texture;

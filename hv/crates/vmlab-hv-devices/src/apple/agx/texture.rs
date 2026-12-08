@@ -15,7 +15,7 @@
 //! each format Mesa samples). Read for facts under D3, nothing copied.
 //!
 //! What Mesa's GL driver does not emit is refused by name (GD8):
-//! multisampled and sparse images, the `Interchange` layout, the channels
+//! multisampled images, the image modes 1 and 2, the `Interchange` layout, the channels
 //! that no format of Mesa's table names, and a `Compression` other than 0.
 
 use super::cmdbuf::by_name;
@@ -108,6 +108,10 @@ pub struct Texture {
     pub address: u64,
     /// The VA of a compressed image's metadata, at the view's first layer.
     pub acceleration: Option<u64>,
+    /// Sparse mode (`Mode` 3, GZ27): `address` names the entry of the
+    /// view's first layer in a sparse page table (`sparse.rs`), not the
+    /// image.
+    pub sparse: bool,
     /// The layout of the image from the view's first layer.
     pub shape: Shape,
 }
@@ -153,9 +157,13 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     if s.get("Samples") != 0 {
         return Err(name("a sample count".into()));
     }
-    if s.get("Mode") != 0 {
-        return Err(name(format!("image mode {} (sparse)", s.get("Mode"))));
-    }
+    // Mode 3 is the sparse mode Mesa's Vulkan driver writes (GZ27); the
+    // two modes between, which no driver writes, are refused.
+    let sparse = match s.get("Mode") {
+        0 => false,
+        3 => true,
+        m => return Err(name(format!("image mode {m}"))),
+    };
     if s.get("Compression") != 0 {
         return Err(name(format!("compression {:#x}", s.get("Compression"))));
     }
@@ -230,6 +238,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         last_level,
         address: s.get("Address"),
         acceleration,
+        sparse,
         shape,
     })
 }
@@ -287,6 +296,9 @@ pub fn encode_texture(t: &Texture) -> Vec<u8> {
         fields.push(("Compressed", 1));
         fields.push(("Extended", 1));
         fields.push(("Acceleration buffer", a));
+    }
+    if t.sparse {
+        fields.push(("Mode", 3));
     }
     let mut out = by_name("Texture").pack(&fields);
     if sh.tiling == Tiling::Linear {
