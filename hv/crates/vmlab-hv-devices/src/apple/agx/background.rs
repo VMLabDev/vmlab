@@ -195,6 +195,8 @@ pub fn background(
         uvs_point_size: None,
         uvs_varyings: false,
         local_size: [0; 3],
+        images: Vec::new(),
+        image_loads: Vec::new(),
         local_bytes: 0,
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings)
@@ -257,6 +259,8 @@ pub fn end_of_tile(
         uvs_point_size: None,
         uvs_varyings: false,
         local_size: [0; 3],
+        images: Vec::new(),
+        image_loads: Vec::new(),
         local_bytes: 0,
     };
     let t = translate::translate(&program, Stage::Compute, &bindings)

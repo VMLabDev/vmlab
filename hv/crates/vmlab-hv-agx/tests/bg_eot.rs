@@ -352,6 +352,8 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
                 uvs_point_size: None,
                 uvs_varyings: false,
                 local_size: [0; 3],
+                images: Vec::new(),
+                image_loads: Vec::new(),
                 local_bytes: 0,
             };
             let stage = if op == "store" {
@@ -436,6 +438,8 @@ fn the_result_check_catches_a_program_of_another_format() {
         uvs_point_size: None,
         uvs_varyings: false,
         local_size: [0; 3],
+        images: Vec::new(),
+        image_loads: Vec::new(),
         local_bytes: 0,
     };
     let t = translate(&program, Stage::Fragment, &bindings).unwrap();

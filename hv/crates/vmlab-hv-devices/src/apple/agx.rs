@@ -88,6 +88,9 @@ pub mod draw;
 pub mod etc;
 #[cfg(test)]
 pub mod fuzzing;
+pub mod image;
+#[cfg(test)]
+mod image_tests;
 pub mod initdata;
 pub mod miptree;
 pub mod queue;

@@ -407,7 +407,16 @@ impl VulkanRenderer {
             let gpu = self.gpu.as_mut().unwrap();
             let mut device = kernels::Dispatches::new(gpu, job.vm_slot);
             let result = compute::run(job, users, &mut device);
+            let written = std::mem::take(&mut device.written);
+            let stores = device.stores;
             device.release();
+            // GZ16, GD14: what the job's images wrote back is converted
+            // again, and after a kernel's store every texture of its
+            // address space is checked by its hash at its next use.
+            self.cache.invalidate(&written);
+            if stores && let Ok(context) = users.ttb0(job.vm_slot) {
+                self.cache.suspect(context);
+            }
             return result;
         }
         // GD3: the vertex job only completes its stamp and leaves its
@@ -540,6 +549,19 @@ impl VulkanRenderer {
         let none: Arc<dyn PageWatch> = Arc::new(NoWatch);
         let watch = self.watch.get().cloned().unwrap_or(none);
         let mut bytes = 0u64;
+        // GD14: the textures a kernel's store may have changed, checked by
+        // the hash of their pages.
+        let memory = users.memory().clone();
+        self.cache.check(context, |ranges| {
+            let mut h = Vec::new();
+            for &(at, len) in ranges {
+                let mut page = vec![0u8; len as usize];
+                vm_memory::Bytes::read_slice(&memory, &mut page, vm_memory::GuestAddress(at))
+                    .ok()?;
+                h.extend_from_slice(&texcache::hash(&page).to_le_bytes());
+            }
+            Some(texcache::hash(&h))
+        });
         let before = self.cache.counts();
         for shader in &plan.shaders {
             let mut uses = Vec::with_capacity(shader.textures.len());
@@ -554,7 +576,7 @@ impl VulkanRenderer {
                 let ranges = ranges(users, slot, t.texture.address, tree.size).map_err(what)?;
                 let host = self
                     .cache
-                    .get_or_convert(
+                    .get_or_convert_hashed(
                         watch.as_ref(),
                         texcache::Key {
                             context,
@@ -566,11 +588,23 @@ impl VulkanRenderer {
                             users
                                 .read(slot, t.texture.address, &mut guest)
                                 .map_err(|f| f.to_string())?;
+                            // The hash of GD14's check, range by range as
+                            // the check reads them.
+                            let mut h = Vec::new();
+                            let mut at = 0usize;
+                            for &(_, len) in &ranges {
+                                let part = &guest[at..at + len as usize];
+                                h.extend_from_slice(&texcache::hash(part).to_le_bytes());
+                                at += len as usize;
+                            }
                             let host = tree.to_host(&guest);
-                            Ok(match t.image.format.etc {
-                                Some(etc) => super::etc::decode_host(&tree, etc, &host),
-                                None => host,
-                            })
+                            Ok((
+                                match t.image.format.etc {
+                                    Some(etc) => super::etc::decode_host(&tree, etc, &host),
+                                    None => host,
+                                },
+                                Some(texcache::hash(&h)),
+                            ))
                         },
                     )
                     .map_err(what)?;
@@ -858,6 +892,9 @@ struct Features {
     cube_array: bool,
     /// `VK_EXT_custom_border_color` with `customBorderColorWithoutFormat`.
     custom_border: bool,
+    /// `shaderStorageImageReadWithoutFormat` and `...WriteWithoutFormat`:
+    /// the storage images of a kernel (GZ16, GH10).
+    storage_without_format: bool,
     /// `VK_EXT_provoking_vertex` with `provokingVertexLast` (GZ9c).
     provoking_last: bool,
     /// `depthBiasClamp` (GZ9c).
@@ -1463,6 +1500,8 @@ impl Gpu {
                 custom_border: has(ash::ext::custom_border_color::NAME)
                     && fborder.custom_border_colors != 0
                     && fborder.custom_border_color_without_format != 0,
+                storage_without_format: base.shader_storage_image_read_without_format != 0
+                    && base.shader_storage_image_write_without_format != 0,
                 provoking_last: has(ash::ext::provoking_vertex::NAME)
                     && fprovoking.provoking_vertex_last != 0,
                 depth_bias_clamp: base.depth_bias_clamp != 0,
@@ -1495,6 +1534,8 @@ impl Gpu {
                 .shader_int64(true)
                 .sampler_anisotropy(features.anisotropy.is_some())
                 .image_cube_array(features.cube_array)
+                .shader_storage_image_read_without_format(features.storage_without_format)
+                .shader_storage_image_write_without_format(features.storage_without_format)
                 .depth_bias_clamp(features.depth_bias_clamp);
             let mut eprovoking =
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
