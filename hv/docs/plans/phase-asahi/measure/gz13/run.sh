@@ -49,6 +49,9 @@ for width in 8 16 32; do
     for bar in 0 1 2; do
         glsl "order-$width-$bar.spv" "-DWIDTH=$width" "-DBAR=$bar" order.comp
     done
+    for first in 8 16 32; do
+        glsl "order-$width-1-after$first.spv" "-DWIDTH=$width" -DBAR=1 "-DFIRST=$first" order.comp
+    done
 done
 glsl prefix-address-single.spv prefix.comp
 glsl prefix-address-alternate.spv -DALTERNATE prefix.comp
