@@ -194,6 +194,7 @@ impl Tx<'_> {
         self.m.emit_void(op::STORE, &[exec, set]);
         let nodes = structure(code, part)?;
         self.known.clear();
+        self.part_end = code.last().map(|i| i.offset);
         self.nodes(&nodes, part)
     }
 
@@ -223,6 +224,13 @@ impl Tx<'_> {
                         if self.stage == Stage::Kernel && ins.op == Op::Barrier {
                             self.guarded(&std::mem::take(&mut piece), part)?;
                             self.barrier().map_err(|w| outside(ins, part, w))?;
+                            continue;
+                        }
+                        // GZ16b: a `stop` clears the flag, which the rest of
+                        // the run must read again.
+                        if ins.op == Op::Stop {
+                            piece.push(ins);
+                            self.guarded(&std::mem::take(&mut piece), part)?;
                             continue;
                         }
                         if !needs_derivative(ins) {

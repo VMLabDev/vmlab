@@ -14,8 +14,19 @@
  * Mesa's driver makes the frame a render job: a vertex job whose VDM
  * stream holds the draw, and a fragment job that clears, draws and stores.
  * The triangle is there only if the GPU model walked what this driver
- * writes and drew it with the translated shaders. Written for this repo
- * (C1, D3); it copies nothing of Mesa.
+ * writes and drew it with the translated shaders.
+ *
+ * `gs3-vk tex` (asahi GZ23, GP-j) draws a textured, mipmapped quad
+ * instead: an RGBA8 texture of 16 by 16 in optimal tiling with three
+ * levels, each texel of levels 0 and 2 a colour of its own, written by the
+ * CPU through VK_EXT_host_image_copy (no copy on the GPU), is sampled in
+ * one draw with two samplers of a descriptor set: the left half of an
+ * image of 64 by 64 at level 0 through a nearest sampler that clamps to
+ * the edge, the right half at level 2 through a nearest sampler that
+ * clamps to a custom border colour (VK_EXT_custom_border_color), whose
+ * border the driver emulates through its sampler heap. The CPU reads back
+ * every pixel: each is its texel of the level, or the border colour.
+ * Written for this repo (C1, D3); it copies nothing of Mesa.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -23,6 +34,7 @@
 #include <string.h>
 #include <vulkan/vulkan.h>
 
+#include "gs3-vk-tex.frag.h"
 #include "gs3-vk.frag.h"
 #include "gs3-vk.vert.h"
 
@@ -94,8 +106,11 @@ static int shader(VkDevice device, const uint32_t *code, size_t size, VkShaderMo
 	return 0;
 }
 
-int main(void)
+static int textured(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
+
+int main(int argc, char **argv)
 {
+	int tex = argc > 1 && strcmp(argv[1], "tex") == 0;
 	VkApplicationInfo app = {
 		.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
 		.pApplicationName = "gs3-vk",
@@ -169,17 +184,58 @@ int main(void)
 		.dynamicRendering = VK_TRUE,
 		.synchronization2 = VK_TRUE,
 	};
+	/* The textured frame: the texture written by the CPU, and a sampler
+	 * with a border colour of its own. */
+	VkPhysicalDeviceCustomBorderColorFeaturesEXT border = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT,
+	};
+	VkPhysicalDeviceHostImageCopyFeaturesEXT host_copy = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES_EXT,
+		.pNext = &border,
+	};
+	const char *extensions[] = {
+		VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME,
+		VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
+	};
+	if (tex) {
+		VkPhysicalDeviceFeatures2 features = {
+			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+			.pNext = &host_copy,
+		};
+		vkGetPhysicalDeviceFeatures2(physical, &features);
+		printf("gs3-vk: tex: hostImageCopy %u, customBorderColors %u, customBorderColorWithoutFormat %u\n",
+		       host_copy.hostImageCopy, border.customBorderColors,
+		       border.customBorderColorWithoutFormat);
+		if (!host_copy.hostImageCopy || !border.customBorderColors) {
+			printf("gs3-vk: tex: the device lacks a feature of the textured frame\n");
+			return 1;
+		}
+		host_copy.hostImageCopy = VK_TRUE;
+		border.customBorderColors = VK_TRUE;
+		border.customBorderColorWithoutFormat = VK_FALSE;
+		v13.pNext = &host_copy;
+	}
 	VkDeviceCreateInfo device_info = {
 		.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
 		.pNext = &v13,
 		.queueCreateInfoCount = 1,
 		.pQueueCreateInfos = &queue_info,
+		.enabledExtensionCount = tex ? 2 : 0,
+		.ppEnabledExtensionNames = tex ? extensions : NULL,
 	};
 	VkDevice device;
 	TRY(vkCreateDevice(physical, &device_info, NULL, &device), "vkCreateDevice");
 	printf("gs3-vk: the device is created\n");
 	VkQueue queue;
 	vkGetDeviceQueue(device, qf, 0, &queue);
+	if (tex) {
+		int r = textured(physical, device, queue, qf);
+		vkDestroyDevice(device, NULL);
+		vkDestroyInstance(instance, NULL);
+		if (r == 0)
+			printf("gs3-vk: done\n");
+		return r;
+	}
 	VkPhysicalDeviceMemoryProperties memory;
 	vkGetPhysicalDeviceMemoryProperties(physical, &memory);
 	const VkMemoryPropertyFlags host =
@@ -477,5 +533,526 @@ int main(void)
 	vkDestroyDevice(device, NULL);
 	vkDestroyInstance(instance, NULL);
 	printf("gs3-vk: done\n");
+	return wrong != 0;
+}
+
+/* The textured frame of `gs3-vk tex` (GZ23). */
+#define TEX 16
+#define LEVELS 3
+#define SIDE 64
+
+static const float border_colour[4] = { 0.2f, 0.9f, 0.4f, 1.0f };
+static const uint8_t border_expect[4] = { 51, 230, 102, 255 };
+
+/* The texel (i, j) of a level: level 0 and level 2 give each texel a
+ * colour of its own, level 1 is grey, so a texel read from the wrong place
+ * or the wrong level is a wrong colour. */
+static void texel(int level, int i, int j, uint8_t out[4])
+{
+	switch (level) {
+	case 0:
+		out[0] = (uint8_t)(i * 16);
+		out[1] = (uint8_t)(j * 16);
+		out[2] = 128;
+		break;
+	case 1:
+		out[0] = out[1] = out[2] = 128;
+		break;
+	default:
+		out[0] = 255;
+		out[1] = (uint8_t)(i * 64);
+		out[2] = (uint8_t)(j * 64);
+		break;
+	}
+	out[3] = 255;
+}
+
+/* What the fragment shader gives at pixel (x, y), and which of the three
+ * it is: 0 a texel of level 0, 2 a texel of level 2, 3 the border. No
+ * pixel centre falls on a texel's edge or on the border's. */
+static int expect(int x, int y, uint8_t out[4])
+{
+	float u = ((float)x + 0.5f) / SIDE, v = ((float)y + 0.5f) / SIDE;
+	if (u < 0.5f) {
+		texel(0, (int)(u * 2.0f * TEX), (int)(v * TEX), out);
+		return 0;
+	}
+	float s = (u - 0.5f) * 3.0f - 0.25f;
+	if (s < 0.0f || s >= 1.0f) {
+		memcpy(out, border_expect, 4);
+		return 3;
+	}
+	texel(2, (int)(s * (TEX >> 2)), (int)(v * (TEX >> 2)), out);
+	return 2;
+}
+
+static int buffer(VkPhysicalDevice physical, VkDevice device, VkDeviceSize size,
+		  VkBufferUsageFlags usage, const void *data, VkBuffer *out, VkDeviceMemory *mem)
+{
+	VkPhysicalDeviceMemoryProperties memory;
+	vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+	VkBufferCreateInfo info = {
+		.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+		.size = size,
+		.usage = usage,
+	};
+	TRY(vkCreateBuffer(device, &info, NULL, out), "vkCreateBuffer");
+	VkMemoryRequirements req;
+	vkGetBufferMemoryRequirements(device, *out, &req);
+	int type = memory_type(&memory, req.memoryTypeBits,
+			       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+				       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	if (type < 0) {
+		printf("gs3-vk: tex: no host-visible memory for a buffer\n");
+		return 1;
+	}
+	VkMemoryAllocateInfo alloc = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+		.allocationSize = req.size,
+		.memoryTypeIndex = (uint32_t)type,
+	};
+	TRY(vkAllocateMemory(device, &alloc, NULL, mem), "vkAllocateMemory");
+	TRY(vkBindBufferMemory(device, *out, *mem, 0), "vkBindBufferMemory");
+	void *mapped;
+	TRY(vkMapMemory(device, *mem, 0, VK_WHOLE_SIZE, 0, &mapped), "vkMapMemory");
+	memcpy(mapped, data, (size_t)size);
+	vkUnmapMemory(device, *mem);
+	return 0;
+}
+
+static int textured(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf)
+{
+	VkPhysicalDeviceMemoryProperties memory;
+	vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+	const VkMemoryPropertyFlags host =
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	PFN_vkTransitionImageLayoutEXT transition =
+		(PFN_vkTransitionImageLayoutEXT)vkGetDeviceProcAddr(device, "vkTransitionImageLayoutEXT");
+	PFN_vkCopyMemoryToImageEXT copy =
+		(PFN_vkCopyMemoryToImageEXT)vkGetDeviceProcAddr(device, "vkCopyMemoryToImageEXT");
+	if (!transition || !copy) {
+		printf("gs3-vk: tex: no entry points of VK_EXT_host_image_copy\n");
+		return 1;
+	}
+
+	/* The texture, optimal tiling, three levels, written by the CPU. */
+	VkImageCreateInfo tex_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+		.imageType = VK_IMAGE_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.extent = { TEX, TEX, 1 },
+		.mipLevels = LEVELS,
+		.arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_1_BIT,
+		.tiling = VK_IMAGE_TILING_OPTIMAL,
+		.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT,
+		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+	};
+	VkImage texture;
+	TRY(vkCreateImage(device, &tex_info, NULL, &texture), "vkCreateImage (texture)");
+	VkMemoryRequirements req;
+	vkGetImageMemoryRequirements(device, texture, &req);
+	int type = memory_type(&memory, req.memoryTypeBits, host);
+	if (type < 0)
+		type = memory_type(&memory, req.memoryTypeBits, 0);
+	if (type < 0) {
+		printf("gs3-vk: tex: no memory for the texture\n");
+		return 1;
+	}
+	VkMemoryAllocateInfo alloc = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+		.allocationSize = req.size,
+		.memoryTypeIndex = (uint32_t)type,
+	};
+	VkDeviceMemory texture_memory;
+	TRY(vkAllocateMemory(device, &alloc, NULL, &texture_memory), "vkAllocateMemory (texture)");
+	TRY(vkBindImageMemory(device, texture, texture_memory, 0), "vkBindImageMemory (texture)");
+	VkHostImageLayoutTransitionInfoEXT to_general = {
+		.sType = VK_STRUCTURE_TYPE_HOST_IMAGE_LAYOUT_TRANSITION_INFO_EXT,
+		.image = texture,
+		.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+		.newLayout = VK_IMAGE_LAYOUT_GENERAL,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, LEVELS, 0, 1 },
+	};
+	TRY(transition(device, 1, &to_general), "vkTransitionImageLayoutEXT");
+	static uint8_t levels[LEVELS][TEX * TEX * 4];
+	VkMemoryToImageCopyEXT regions[LEVELS];
+	for (int l = 0; l < LEVELS; l++) {
+		int side = TEX >> l;
+		for (int j = 0; j < side; j++)
+			for (int i = 0; i < side; i++)
+				texel(l, i, j, &levels[l][(j * side + i) * 4]);
+		regions[l] = (VkMemoryToImageCopyEXT){
+			.sType = VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY_EXT,
+			.pHostPointer = levels[l],
+			.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)l, 0, 1 },
+			.imageExtent = { (uint32_t)side, (uint32_t)side, 1 },
+		};
+	}
+	VkCopyMemoryToImageInfoEXT copy_info = {
+		.sType = VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INFO_EXT,
+		.dstImage = texture,
+		.dstImageLayout = VK_IMAGE_LAYOUT_GENERAL,
+		.regionCount = LEVELS,
+		.pRegions = regions,
+	};
+	TRY(copy(device, &copy_info), "vkCopyMemoryToImageEXT");
+	printf("gs3-vk: tex: %d levels written by the host, %llu bytes\n", LEVELS,
+	       (unsigned long long)req.size);
+	VkImageViewCreateInfo tex_view_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = texture,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, LEVELS, 0, 1 },
+	};
+	VkImageView texture_view;
+	TRY(vkCreateImageView(device, &tex_view_info, NULL, &texture_view),
+	    "vkCreateImageView (texture)");
+
+	/* The two samplers. */
+	VkSamplerCreateInfo near_info = {
+		.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+		.magFilter = VK_FILTER_NEAREST,
+		.minFilter = VK_FILTER_NEAREST,
+		.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+		.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+		.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+		.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+		.minLod = 0.0f,
+		.maxLod = 0.0f,
+	};
+	VkSampler near;
+	TRY(vkCreateSampler(device, &near_info, NULL, &near), "vkCreateSampler (nearest)");
+	VkSamplerCustomBorderColorCreateInfoEXT custom = {
+		.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+	};
+	memcpy(custom.customBorderColor.float32, border_colour, sizeof(border_colour));
+	VkSamplerCreateInfo border_info = near_info;
+	border_info.pNext = &custom;
+	border_info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	border_info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	border_info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	border_info.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+	border_info.maxLod = VK_LOD_CLAMP_NONE;
+	VkSampler bordered;
+	TRY(vkCreateSampler(device, &border_info, NULL, &bordered), "vkCreateSampler (border)");
+
+	/* The descriptor set: the texture and the two samplers. */
+	VkDescriptorSetLayoutBinding set_bindings[3] = {
+		{ 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
+		{ 1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
+		{ 2, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
+	};
+	VkDescriptorSetLayoutCreateInfo set_layout_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+		.bindingCount = 3,
+		.pBindings = set_bindings,
+	};
+	VkDescriptorSetLayout set_layout;
+	TRY(vkCreateDescriptorSetLayout(device, &set_layout_info, NULL, &set_layout),
+	    "vkCreateDescriptorSetLayout");
+	VkDescriptorPoolSize sizes[2] = {
+		{ VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1 },
+		{ VK_DESCRIPTOR_TYPE_SAMPLER, 2 },
+	};
+	VkDescriptorPoolCreateInfo pool_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+		.maxSets = 1,
+		.poolSizeCount = 2,
+		.pPoolSizes = sizes,
+	};
+	VkDescriptorPool descriptor_pool;
+	TRY(vkCreateDescriptorPool(device, &pool_info, NULL, &descriptor_pool),
+	    "vkCreateDescriptorPool");
+	VkDescriptorSetAllocateInfo set_alloc = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+		.descriptorPool = descriptor_pool,
+		.descriptorSetCount = 1,
+		.pSetLayouts = &set_layout,
+	};
+	VkDescriptorSet set;
+	TRY(vkAllocateDescriptorSets(device, &set_alloc, &set), "vkAllocateDescriptorSets");
+	VkDescriptorImageInfo image_desc = { VK_NULL_HANDLE, texture_view, VK_IMAGE_LAYOUT_GENERAL };
+	VkDescriptorImageInfo near_desc = { near, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+	VkDescriptorImageInfo border_desc = { bordered, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+	VkWriteDescriptorSet writes[3] = {
+		{ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0,
+		  .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+		  .pImageInfo = &image_desc },
+		{ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 1,
+		  .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
+		  .pImageInfo = &near_desc },
+		{ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 2,
+		  .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
+		  .pImageInfo = &border_desc },
+	};
+	vkUpdateDescriptorSets(device, 3, writes, 0, NULL);
+
+	/* The target, linear, in memory the CPU maps (F4 of GZ22). */
+	VkImageCreateInfo image_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+		.imageType = VK_IMAGE_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.extent = { SIDE, SIDE, 1 },
+		.mipLevels = 1,
+		.arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_1_BIT,
+		.tiling = VK_IMAGE_TILING_LINEAR,
+		.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+	};
+	VkImage image;
+	TRY(vkCreateImage(device, &image_info, NULL, &image), "vkCreateImage");
+	vkGetImageMemoryRequirements(device, image, &req);
+	type = memory_type(&memory, req.memoryTypeBits, host);
+	if (type < 0) {
+		printf("gs3-vk: tex: no host-visible memory for the image\n");
+		return 1;
+	}
+	alloc.allocationSize = req.size;
+	alloc.memoryTypeIndex = (uint32_t)type;
+	VkDeviceMemory image_memory;
+	TRY(vkAllocateMemory(device, &alloc, NULL, &image_memory), "vkAllocateMemory");
+	TRY(vkBindImageMemory(device, image, image_memory, 0), "vkBindImageMemory");
+	VkImageSubresource sub = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT };
+	VkSubresourceLayout layout;
+	vkGetImageSubresourceLayout(device, image, &sub, &layout);
+	VkImageViewCreateInfo view_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = image,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
+	VkImageView view;
+	TRY(vkCreateImageView(device, &view_info, NULL, &view), "vkCreateImageView");
+
+	/* Two triangles over the whole image. */
+	static const float quad[] = {
+		-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f,
+	};
+	VkBuffer vbo;
+	VkDeviceMemory vbo_memory;
+	if (buffer(physical, device, sizeof(quad), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, quad, &vbo,
+		   &vbo_memory))
+		return 1;
+
+	/* The pipeline. */
+	VkShaderModule vs, fs;
+	if (shader(device, gs3_vk_vert, sizeof(gs3_vk_vert), &vs) ||
+	    shader(device, gs3_vk_tex_frag, sizeof(gs3_vk_tex_frag), &fs))
+		return 1;
+	VkPipelineLayoutCreateInfo layout_info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.setLayoutCount = 1,
+		.pSetLayouts = &set_layout,
+	};
+	VkPipelineLayout pipeline_layout;
+	TRY(vkCreatePipelineLayout(device, &layout_info, NULL, &pipeline_layout),
+	    "vkCreatePipelineLayout");
+	VkPipelineShaderStageCreateInfo stages[2] = {
+		{ .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+		  .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vs, .pName = "main" },
+		{ .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+		  .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main" },
+	};
+	VkVertexInputBindingDescription binding = { 0, 2 * sizeof(float),
+						    VK_VERTEX_INPUT_RATE_VERTEX };
+	VkVertexInputAttributeDescription attribute = { 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 };
+	VkPipelineVertexInputStateCreateInfo vertex_input = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+		.vertexBindingDescriptionCount = 1,
+		.pVertexBindingDescriptions = &binding,
+		.vertexAttributeDescriptionCount = 1,
+		.pVertexAttributeDescriptions = &attribute,
+	};
+	VkPipelineInputAssemblyStateCreateInfo assembly = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+		.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+	};
+	VkViewport viewport = { 0, 0, SIDE, SIDE, 0, 1 };
+	VkRect2D scissor = { { 0, 0 }, { SIDE, SIDE } };
+	VkPipelineViewportStateCreateInfo viewport_state = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+		.viewportCount = 1,
+		.pViewports = &viewport,
+		.scissorCount = 1,
+		.pScissors = &scissor,
+	};
+	VkPipelineRasterizationStateCreateInfo raster = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+		.polygonMode = VK_POLYGON_MODE_FILL,
+		.cullMode = VK_CULL_MODE_NONE,
+		.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+		.lineWidth = 1.0f,
+	};
+	VkPipelineMultisampleStateCreateInfo multisample = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+		.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+	};
+	VkPipelineColorBlendAttachmentState blend_attachment = {
+		.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+				  VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+	};
+	VkPipelineColorBlendStateCreateInfo blend = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+		.attachmentCount = 1,
+		.pAttachments = &blend_attachment,
+	};
+	VkFormat colour_format = VK_FORMAT_R8G8B8A8_UNORM;
+	VkPipelineRenderingCreateInfo rendering_info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+		.colorAttachmentCount = 1,
+		.pColorAttachmentFormats = &colour_format,
+	};
+	VkGraphicsPipelineCreateInfo pipeline_info = {
+		.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+		.pNext = &rendering_info,
+		.stageCount = 2,
+		.pStages = stages,
+		.pVertexInputState = &vertex_input,
+		.pInputAssemblyState = &assembly,
+		.pViewportState = &viewport_state,
+		.pRasterizationState = &raster,
+		.pMultisampleState = &multisample,
+		.pColorBlendState = &blend,
+		.layout = pipeline_layout,
+	};
+	VkPipeline pipeline;
+	TRY(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &pipeline),
+	    "vkCreateGraphicsPipelines");
+
+	/* The commands. */
+	VkCommandPoolCreateInfo cpool_info = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+		.queueFamilyIndex = qf,
+	};
+	VkCommandPool pool;
+	TRY(vkCreateCommandPool(device, &cpool_info, NULL, &pool), "vkCreateCommandPool");
+	VkCommandBufferAllocateInfo cb_info = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+		.commandPool = pool,
+		.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+		.commandBufferCount = 1,
+	};
+	VkCommandBuffer cb;
+	TRY(vkAllocateCommandBuffers(device, &cb_info, &cb), "vkAllocateCommandBuffers");
+	VkCommandBufferBeginInfo begin = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+	};
+	TRY(vkBeginCommandBuffer(cb, &begin), "vkBeginCommandBuffer");
+	VkImageMemoryBarrier2 to_attachment = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+		.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+		.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+		.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+		.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+		.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.image = image,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
+	VkDependencyInfo dep = {
+		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+		.imageMemoryBarrierCount = 1,
+		.pImageMemoryBarriers = &to_attachment,
+	};
+	vkCmdPipelineBarrier2(cb, &dep);
+	VkRenderingAttachmentInfo colour = {
+		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+		.imageView = view,
+		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+	};
+	memcpy(colour.clearValue.color.float32, clear_colour, sizeof(clear_colour));
+	VkRenderingInfo rendering = {
+		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+		.renderArea = scissor,
+		.layerCount = 1,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &colour,
+	};
+	vkCmdBeginRendering(cb, &rendering);
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0, 1, &set, 0,
+				NULL);
+	VkDeviceSize zero = 0;
+	vkCmdBindVertexBuffers(cb, 0, 1, &vbo, &zero);
+	vkCmdDraw(cb, 6, 1, 0, 0);
+	vkCmdEndRendering(cb);
+	VkImageMemoryBarrier2 to_host = to_attachment;
+	to_host.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+	to_host.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+	to_host.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+	to_host.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+	to_host.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	to_host.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+	dep.pImageMemoryBarriers = &to_host;
+	vkCmdPipelineBarrier2(cb, &dep);
+	TRY(vkEndCommandBuffer(cb), "vkEndCommandBuffer");
+	VkFenceCreateInfo fence_info = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+	VkFence fence;
+	TRY(vkCreateFence(device, &fence_info, NULL, &fence), "vkCreateFence");
+	VkSubmitInfo submit = {
+		.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+		.commandBufferCount = 1,
+		.pCommandBuffers = &cb,
+	};
+	TRY(vkQueueSubmit(queue, 1, &submit, fence), "vkQueueSubmit");
+	TRY(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+	printf("gs3-vk: tex: the frame is done\n");
+
+	/* The read-back of every pixel. */
+	uint8_t *pixels;
+	TRY(vkMapMemory(device, image_memory, 0, VK_WHOLE_SIZE, 0, (void **)&pixels),
+	    "vkMapMemory");
+	pixels += layout.offset;
+	long wrong = 0, kinds[4] = { 0, 0, 0, 0 };
+	for (int y = 0; y < SIDE; y++)
+		for (int x = 0; x < SIDE; x++) {
+			uint8_t want[4];
+			int kind = expect(x, y, want);
+			const uint8_t *p = &pixels[y * layout.rowPitch + x * 4];
+			int same = 1;
+			for (int c = 0; c < 4; c++)
+				same &= abs((int)p[c] - (int)want[c]) <= 1;
+			if (same) {
+				kinds[kind]++;
+				continue;
+			}
+			if (wrong < 12)
+				printf("gs3-vk: tex: (%d, %d) is %u %u %u %u, not %u %u %u %u\n", x, y,
+				       p[0], p[1], p[2], p[3], want[0], want[1], want[2], want[3]);
+			wrong++;
+		}
+	printf("gs3-vk: tex: %ld of %d pixels are wrong: %ld are texels of level 0, %ld of level 2, %ld the border colour\n",
+	       wrong, SIDE * SIDE, kinds[0], kinds[2], kinds[3]);
+	if (wrong == 0)
+		printf("gs3-vk: tex: the textured quad is drawn\n");
+	vkUnmapMemory(device, image_memory);
+
+	vkDestroyFence(device, fence, NULL);
+	vkDestroyCommandPool(device, pool, NULL);
+	vkDestroyPipeline(device, pipeline, NULL);
+	vkDestroyPipelineLayout(device, pipeline_layout, NULL);
+	vkDestroyShaderModule(device, vs, NULL);
+	vkDestroyShaderModule(device, fs, NULL);
+	vkDestroyBuffer(device, vbo, NULL);
+	vkFreeMemory(device, vbo_memory, NULL);
+	vkDestroyImageView(device, view, NULL);
+	vkDestroyImage(device, image, NULL);
+	vkFreeMemory(device, image_memory, NULL);
+	vkDestroyDescriptorPool(device, descriptor_pool, NULL);
+	vkDestroyDescriptorSetLayout(device, set_layout, NULL);
+	vkDestroySampler(device, near, NULL);
+	vkDestroySampler(device, bordered, NULL);
+	vkDestroyImageView(device, texture_view, NULL);
+	vkDestroyImage(device, texture, NULL);
+	vkFreeMemory(device, texture_memory, NULL);
 	return wrong != 0;
 }

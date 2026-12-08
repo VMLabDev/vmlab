@@ -226,9 +226,9 @@ impl Tx<'_> {
         var
     }
 
-    /// The sampler of the job's sampler heap whose index the 16-bit
+    /// The sampler of the job's sampler heap whose handle the 16-bit
     /// register `index` holds (GD19, GZ23): an element of the heap's array,
-    /// declared at its first use, the index clamped to the array.
+    /// declared at its first use, the handle less 28 clamped to the array.
     fn heap_sampler(&mut self, index: &Operand) -> Result<Id, String> {
         let n = super::bindless::heap_size(self.bindings)?;
         if index.kind != Kind::Reg || index.size != 16 {
@@ -246,7 +246,11 @@ impl Tx<'_> {
                 v
             }
         };
-        let i = self.read(index, 0, false).ok_or("heap index")?;
+        let handle = self.read(index, 0, false).ok_or("heap index")?;
+        // The chip numbers the heap's samplers from 28; a handle below
+        // wraps past the array and takes its last entry.
+        let first = self.m.constant_u32(super::bindless::HEAP_FIRST_HANDLE);
+        let i = self.m.emit(op::I_SUB, &u32_type(), &[handle, first]);
         let last = self.m.constant_u32(n - 1);
         let past = self.m.emit(op::U_GREATER_THAN, &Type::Bool, &[i, last]);
         let i = self.m.emit(op::SELECT, &u32_type(), &[past, last, i]);

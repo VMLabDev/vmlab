@@ -24,6 +24,10 @@
 # img.jsonl (hv/crates/vmlab-hv-agx/tests/imgw.rs).
 # GZ17 adds the subgroup kernels of agx-oracle/sg/, compiled as the
 # compute kernels, written as sg.jsonl (hv/crates/vmlab-hv-agx/tests/cs.rs).
+# GZ16b adds the image atomic kernels of agx-oracle/imga/, their atomics
+# bindless through the texture table's uniform as the GL driver lowers
+# them, written as imga.jsonl
+# (hv/crates/vmlab-hv-devices/src/apple/agx/image_atomic_tests.rs).
 #
 #   hv/scripts/agx-oracle.sh <work-dir> [<corpus-out>]
 #
@@ -58,10 +62,11 @@ cp "$here/agx-oracle/vary.c" "$work/vary.c"
 cp "$here/agx-oracle/sample.c" "$work/sample.c"
 cp "$here/agx-oracle/tri.c" "$work/tri.c"
 cp "$here/agx-oracle/cs.c" "$work/cs.c"
-rm -rf "$work/cs" "$work/img" "$work/sg"
+rm -rf "$work/cs" "$work/img" "$work/sg" "$work/imga"
 cp -r "$here/agx-oracle/cs" "$work/cs"
 cp -r "$here/agx-oracle/img" "$work/img"
 cp -r "$here/agx-oracle/sg" "$work/sg"
+cp -r "$here/agx-oracle/imga" "$work/imga"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -186,9 +191,20 @@ for f in /w/sg/*.comp; do
 done
 LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
 	/w/cs-oracle "$@" >/w/sg.jsonl 2>/w/sg.log
+# The image atomic kernels of GZ16b.
+set --
+for f in /w/imga/*.comp; do
+	n=$(basename "$f" .comp)
+	glslangValidator -V --target-env vulkan1.2 -o "/w/csout/$n.raw.spv" "$f" >/w/csout/$n.log
+	spirv-opt --inline-entry-points-exhaustive --eliminate-dead-functions \
+		-o "/w/csout/$n.spv" "/w/csout/$n.raw.spv"
+	set -- "$@" "$n" "$f" "/w/csout/$n.spv"
+done
+LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
+	/w/cs-oracle "$@" >/w/imga.jsonl 2>/w/imga.log
 '
 cat "$work/corpus.log" "$work/alu.log" "$work/vary.log" "$work/sample.log" \
-	"$work/tri.log" "$work/cs.log" "$work/img.log" "$work/sg.log"
+	"$work/tri.log" "$work/cs.log" "$work/img.log" "$work/sg.log" "$work/imga.log"
 if [ -z "$out" ] || [ "$out" = "/" ]; then
 	echo "refusing an empty corpus path" >&2
 	exit 2
@@ -213,3 +229,5 @@ cp "$work/img.jsonl" "$corpus_dir/img.jsonl"
 echo "corpus: $corpus_dir/img.jsonl ($(wc -l <"$corpus_dir/img.jsonl") kernels)"
 cp "$work/sg.jsonl" "$corpus_dir/sg.jsonl"
 echo "corpus: $corpus_dir/sg.jsonl ($(wc -l <"$corpus_dir/sg.jsonl") kernels)"
+cp "$work/imga.jsonl" "$corpus_dir/imga.jsonl"
+echo "corpus: $corpus_dir/imga.jsonl ($(wc -l <"$corpus_dir/imga.jsonl") kernels)"

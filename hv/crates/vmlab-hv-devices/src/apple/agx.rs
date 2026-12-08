@@ -90,6 +90,8 @@ pub mod etc;
 pub mod fuzzing;
 pub mod image;
 #[cfg(test)]
+mod image_atomic_tests;
+#[cfg(test)]
 mod image_tests;
 pub mod initdata;
 pub mod miptree;

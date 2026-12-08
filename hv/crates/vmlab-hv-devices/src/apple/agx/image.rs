@@ -30,8 +30,10 @@
 //! compressed image, a 3D image at a level other than 0 of a mipmapped
 //! image (the descriptor names the level's depth, not the image's), and a
 //! format that no host storage image holds (GH10: sRGB, the block formats,
-//! a swizzle other than the identity and BGRA). GD14's access by address,
-//! which such a format and an image atomic need, is not built.
+//! a swizzle other than the identity and BGRA). An image atomic needs no
+//! storage image: Mesa's code computes the texel's address from the PBE
+//! descriptor's sideband ([`encode_pbe`]) and writes guest memory (GZ16b).
+//! The store of such a format by address is GZ16c.
 
 use ash::vk;
 use vmlab_hv_agx::translate::Class;
@@ -262,7 +264,7 @@ impl WrittenImage {
     pub fn storage_format(&self) -> Result<vk::Format, String> {
         if self.srgb {
             return Err(
-                "an sRGB image, which no host storage image holds (GH10); GD14's access by address is not built"
+                "an sRGB image, which no host storage image holds (GH10); its store by address is GZ16c"
                     .into(),
             );
         }
@@ -309,7 +311,10 @@ impl WrittenImage {
 
 /// A PBE descriptor of the forms [`decode_pbe`] takes, for the tests: the
 /// fields Mesa's `agx_batch_upload_pbe` writes for an image of `shape`
-/// viewed at `level`.
+/// viewed at `level`. A non-linear image's descriptor, which is not
+/// extended, carries the sideband the driver writes for image atomics
+/// (GZ16b): the level's offset, its tile and the layer stride, which
+/// `libagx_image_texel_address` reads to compute a texel's address.
 pub fn encode_pbe(image: &WrittenImage) -> Vec<u8> {
     let sh = &image.shape;
     let dim = match image.dimension {
@@ -350,6 +355,14 @@ pub fn encode_pbe(image: &WrittenImage) -> Vec<u8> {
         fields.push(("Levels", levels));
         fields.push(("Layers", u64::from(sh.layers)));
         fields.push(("Page-aligned layers", u64::from(sh.page_aligned_layers)));
+        if let Ok(tree) = Miptree::new(*sh)
+            && let Some(lv) = tree.levels.get(image.level as usize)
+        {
+            fields.push(("Level offset (sw)", lv.offset));
+            fields.push(("Tile width (sw)", u64::from(lv.tile.0)));
+            fields.push(("Tile height (sw)", u64::from(lv.tile.1)));
+            fields.push(("Layer stride (sw)", tree.layer_stride));
+        }
     }
     by_name("PBE").pack(&fields)
 }
