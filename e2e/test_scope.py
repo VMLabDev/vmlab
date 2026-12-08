@@ -60,6 +60,7 @@ class ScenarioScopeTests(unittest.TestCase):
             "vm.legacy.server2016",
             "vm.raspi",
             "vm.asahi",
+            "vm.asahi.gpu",
         })
         for feature in phase_4:
             with self.subTest(feature=feature):

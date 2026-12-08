@@ -3432,6 +3432,12 @@ m1n1, U-Boot and Linux.
   `hv/scripts/asahi-linux.sh`'s stage `z15` (Linux with the agent in its
   initramfs), waits for agent readiness and runs `vmlab exec` (`vm.asahi`).
   It takes the Mach-O from `VMLAB_E2E_ASAHI_M1N1` and skips without it.
+  With `gpu { mode = "agx" }` (`vm.asahi.gpu`, card GZ12) it boots the
+  Mach-O of stage `gz12` (`VMLAB_E2E_ASAHI_GPU_M1N1`) on the host GPU of
+  `VMLAB_E2E_RENDER_NODE`, runs the GLES 2 program `gz11-scene` through
+  `vmlab exec`, and compares `vmlab vm screenshot` with the reference of
+  `hv/scripts/asahi-gz11-reference.sh` (`VMLAB_E2E_ASAHI_GPU_REFERENCE`)
+  within GX5's tolerance; it skips without any of the three.
 - **Apple files (card #1682, macOS C2, C3, G11).** No file licensed by
   Apple is in the repository, a registry template, a release or CI,
   including a CI cache (C2). Each Apple file a build or boot of macOS on
