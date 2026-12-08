@@ -33,7 +33,7 @@ layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint
 #ifndef QUAL
 #define QUAL
 #endif
-layout(buffer_reference, scalar, buffer_reference_align = 1) QUAL buffer Cells { CELL c[]; };
+layout(buffer_reference, scalar, buffer_reference_align = WIDTH / 8) QUAL buffer Cells { CELL c[]; };
 #ifdef FIRST
 #if FIRST == 8
 #define CELL1 uint8_t
@@ -42,7 +42,7 @@ layout(buffer_reference, scalar, buffer_reference_align = 1) QUAL buffer Cells {
 #else
 #define CELL1 uint
 #endif
-layout(buffer_reference, scalar, buffer_reference_align = 1) QUAL buffer Cells1 { CELL1 c[]; };
+layout(buffer_reference, scalar, buffer_reference_align = FIRST / 8) QUAL buffer Cells1 { CELL1 c[]; };
 // Cells of FIRST bits that cover the bytes of 64 cells of WIDTH bits.
 #define COUNT1 (64 * WIDTH / FIRST)
 uint value1(uint grp, uint j) { return ((((j * 0x85ebca6bu) >> 7) ^ (grp * 51u)) | 1u) & ((1u << (FIRST - 1)) * 2u - 1u); }
