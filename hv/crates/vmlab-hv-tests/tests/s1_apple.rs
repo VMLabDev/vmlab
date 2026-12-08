@@ -67,6 +67,11 @@
 //! asahi-z27`): DPMS off makes the display black and DPMS on brings the
 //! console back, and an unbind and a bind of `apple-drm` restart the DCP's
 //! RTKit and IOMFB, after which the console is in the picture again.
+//! Card Z30 adds the proof of its row (`just asahi-z30` builds its input):
+//! a Wayland compositor of ours with software rendering flips the primary
+//! and the overlay plane with a CTM set, a screenshot of the desktop shows
+//! both planes through the colour matrix of `A422`, and the DCP sends one
+//! `D589` for each page flip that the compositor counts.
 //!
 //! Card Z8 adds the proof of its row, skipped with a printed reason
 //! without its input (`just asahi-z8` builds it): Linux's RTKit library
@@ -273,6 +278,26 @@ impl Running {
         cpu_model: Option<&str>,
         extra: &serde_json::Value,
     ) -> Self {
+        Self::start_logged(
+            dir, kernel, console, vcpus, disks, nics, cpu_model, extra, None,
+        )
+    }
+
+    /// A machine as [`Running::start_with_extra`] makes it, whose log
+    /// filter is `log` when it is given (card Z30: the DCP's swaps at
+    /// debug), else `VMLAB_HV_LOG` or the default of the tests.
+    #[allow(clippy::too_many_arguments)]
+    fn start_logged(
+        dir: &Path,
+        kernel: &Path,
+        console: &Path,
+        vcpus: u32,
+        disks: &serde_json::Value,
+        nics: &serde_json::Value,
+        cpu_model: Option<&str>,
+        extra: &serde_json::Value,
+        log: Option<&str>,
+    ) -> Self {
         let serial_log = dir.join("serial.log");
         let mut desc = serde_json::json!({
             "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
@@ -297,9 +322,9 @@ impl Running {
             Command::new(hv_binary())
                 .env(
                     "VMLAB_HV_LOG",
-                    std::env::var("VMLAB_HV_LOG").unwrap_or_else(|_| {
+                    log.map(str::to_owned).unwrap_or_else(|| std::env::var("VMLAB_HV_LOG").unwrap_or_else(|_| {
                         "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,vmlab_hv_devices::apple::agx=info".into()
-                    }),
+                    })),
                 )
                 .arg("--machine")
                 .arg(&machine)
@@ -4109,6 +4134,253 @@ fn dpms_and_an_unbind_and_bind_of_appledrm_each_return_the_picture() {
     }
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{log}");
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The page flips that the compositor of row Z30 makes before it holds
+/// the display.
+const Z30_FLIPS: usize = 240;
+
+/// The DCP's swaps in `log` (card Z30), from its debug lines: the mask of
+/// each `A408` it took, and how many swaps completed with `D589`.
+fn dcp_swaps(log: &str) -> (Vec<u32>, usize) {
+    let (mut masks, mut completed) = (Vec::new(), 0);
+    for line in log.lines() {
+        let Some(at) = line.find(": swap ") else {
+            continue;
+        };
+        let mut words = line[at + ": swap ".len()..].split_whitespace();
+        if words.next().and_then(|id| id.parse::<u32>().ok()).is_none() {
+            continue;
+        }
+        match words.next() {
+            Some(word) if word.starts_with("completes") => completed += 1,
+            Some(word) if word.starts_with("0x") => {
+                let hex: String = word[2..]
+                    .chars()
+                    .take_while(char::is_ascii_hexdigit)
+                    .collect();
+                let mask = u32::from_str_radix(&hex, 16);
+                masks.push(mask.unwrap_or_else(|_| panic!("a swap's mask in {line:?}")));
+            }
+            _ => {}
+        }
+    }
+    (masks, completed)
+}
+
+/// The pixel at (`x`, `y`) of an XRGB8888 screenshot `width` wide, as
+/// red, green and blue.
+fn rgb_at(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * width + x) * 4) as usize;
+    [pixels[i + 2], pixels[i + 1], pixels[i]]
+}
+
+/// Whether each channel of `got` is within 2 of `want`.
+fn near(got: [u8; 3], want: [u8; 3]) -> bool {
+    got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2)
+}
+
+/// The proof of row Z30 at the seam (a desktop on the DCP): the fork of
+/// Z26 with AF_UNIX and the userland of `hv/scripts/asahi-desktop.sh`
+/// (`just asahi-z30` builds it and sets `VMLAB_HV_TEST_APPLE_Z30_LINUX`),
+/// under `apple-m1` at 8 vCPUs with the boot framebuffer as the display.
+/// The compositor of ours takes `appledrm` from the console at 1280x720,
+/// waits for the client's surface, and flips [`Z30_FLIPS`] times, each an
+/// atomic commit of the primary plane (the desktop it composes in
+/// software: a blue background, a moving square, and the client's red
+/// window in a grey frame) and the overlay plane (a green panel at half
+/// alpha with a white edge); the first commit sets a CTM that trades red
+/// and blue. Then it holds the display. The DCP took one swap with both
+/// surfaces and sent one `D589` for each page flip that the compositor
+/// counts, after `A422` set the matrix; the screenshot shows the
+/// background, the window and the panel blended over it, each through the
+/// matrix. With `VMLAB_HV_TEST_APPLE_Z30_SCREENSHOT` the screenshot is
+/// written there as a PPM.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel and the Wayland userland of Z30 built from their pinned sources (just asahi-z30)"
+)]
+fn a_wayland_desktop_on_the_dcp_flips_both_planes_through_the_matrix_once_for_each_d589() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z30_LINUX") else {
+        eprintln!(
+            "skipping the desktop on the DCP of apple Z30: set VMLAB_HV_TEST_APPLE_Z30_LINUX (just asahi-z30)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-z30-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0},
+                    "rom": null},
+    });
+    let mut machine = Running::start_logged(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+        Some(
+            "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,vmlab_hv_devices::apple::iomfb=debug",
+        ),
+    );
+    let display = dir.path().join("display.sock");
+    let log = machine.wait_for("asahi init: shell");
+    assert!(log.contains("DCP booted"), "{}", machine.diagnostics());
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let fb = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "cat /sys/class/graphics/fb0/name /sys/class/graphics/fb0/virtual_size",
+    );
+    assert!(fb.contains("drmfb") && fb.contains("1280,720"), "{fb}");
+
+    // The console swaps no more once it is drawn: the log up to here is
+    // what came before the compositor.
+    let mut before = std::fs::read_to_string(&machine.hv_log).unwrap().len();
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = std::fs::read_to_string(&machine.hv_log).unwrap();
+        let (_, completed) = dcp_swaps(&now[before..]);
+        before = now.len();
+        if completed == 0 && machine.child.0.try_wait().unwrap().is_none() {
+            break;
+        }
+    }
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "mkdir -p /tmp/xdg && chmod 700 /tmp/xdg && export XDG_RUNTIME_DIR=/tmp/xdg WAYLAND_DISPLAY=wayland-0; \
+             z30-compositor {Z30_FLIPS} > /tmp/compositor.log 2>&1 & \
+             while [ ! -S /tmp/xdg/wayland-0 ]; do sleep 0.1; done; \
+             z30-client > /tmp/client.log 2>&1 & true"
+        ),
+    );
+    let report = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "while ! grep -q 'page flips,' /tmp/compositor.log && pidof z30-compositor > /dev/null; do \
+         sleep 0.5; done; cat /tmp/compositor.log /tmp/client.log",
+    );
+    eprintln!("== the compositor and the client ==\n{report}");
+    let line = report
+        .lines()
+        .find(|line| line.contains("page flips,"))
+        .unwrap_or_else(|| {
+            panic!(
+                "the compositor did not finish\n{report}\n{}",
+                machine.diagnostics()
+            )
+        });
+    let flips: usize = line
+        .split("z30 compositor: ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|word| word.parse().ok())
+        .unwrap();
+    assert_eq!(flips, Z30_FLIPS, "{line}");
+    assert!(report.contains("overlay plane"), "{report}");
+    assert!(report.contains("the CTM is set"), "{report}");
+    assert!(report.contains("z30 client: 60 frames shown"), "{report}");
+    // The page flips are paced by the blanks of the mode, 60 Hz of the
+    // machine's clock, in the guest's time: no faster than one a frame.
+    let each: f64 = line
+        .split(", ")
+        .nth(1)
+        .and_then(|part| part.split_whitespace().next())
+        .and_then(|word| word.parse().ok())
+        .unwrap();
+    assert!(each >= 15.0, "a page flip every {each} ms: {line}");
+
+    // One D589 for each page flip, and one swap with both surfaces for
+    // each commit. The compositor counts a flip when the driver passes on
+    // the D589, so every D589 is in the log by now; a second later none
+    // has come since, the display being held.
+    let log = std::fs::read_to_string(&machine.hv_log).unwrap();
+    let (masks, completed) = dcp_swaps(&log[before..]);
+    std::thread::sleep(Duration::from_secs(1));
+    let later = std::fs::read_to_string(&machine.hv_log).unwrap();
+    let (_, completed_later) = dcp_swaps(&later[before..]);
+    eprintln!(
+        "apple Z30: {flips} page flips, {completed} D589, {} swaps, {each} ms a flip",
+        masks.len()
+    );
+    assert_eq!(completed, flips, "one D589 for each page flip");
+    assert_eq!(completed_later, flips, "no D589 after the last flip");
+    assert_eq!(masks.len(), flips, "one swap for each commit");
+    assert!(
+        masks.iter().all(|mask| mask & 3 == 3),
+        "each swap sets the primary and the overlay surface: {masks:x?}"
+    );
+    assert!(
+        later[before..].contains("the colour matrix at location 9 is set"),
+        "A422 set the CTM\n{}",
+        &later[before..]
+    );
+
+    // The desktop through the matrix, which trades red and blue.
+    let (width, height, pixels, placeholder) = screenshot(&display);
+    assert!(!placeholder);
+    assert_eq!((width, height), (1280, 720));
+    if let Ok(path) = std::env::var("VMLAB_HV_TEST_APPLE_Z30_SCREENSHOT") {
+        let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+        for pixel in pixels.chunks(4) {
+            ppm.extend([pixel[2], pixel[1], pixel[0]]);
+        }
+        std::fs::write(&path, ppm).unwrap();
+        eprintln!("the screenshot is {path}");
+    }
+    for (what, x, y, want) in [
+        // The background: red 0x20, green 0x40, blue 0xc0.
+        ("the background", 100, 600, [0xc0, 0x40, 0x20]),
+        // The client's window, red 0xc0, green 0x30, blue 0x30, below
+        // its moving bar.
+        ("the window", 360, 350, [0x30, 0x30, 0xc0]),
+        ("the window's frame", 198, 300, [0xd0, 0xd0, 0xd0]),
+        // The overlay at (960, 528): green 0x80 at alpha 0x80,
+        // premultiplied, over the background (0x20, 0x40, 0xc0): red
+        // 0x0f, green 0x9f, blue 0x5f before the matrix.
+        ("the panel on the overlay", 1088, 592, [0x5f, 0x9f, 0x0f]),
+        ("the panel's edge", 962, 530, [0xff, 0xff, 0xff]),
+    ] {
+        let got = rgb_at(&pixels, width, x, y);
+        assert!(
+            near(got, want),
+            "{what} at ({x}, {y}) is {got:02x?}, not {want:02x?}"
+        );
+    }
+
+    shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "killall z30-compositor; sleep 1",
+    );
+    let log = machine.serial();
+    for line in [
+        "swap failed",
+        "swap_clear failed",
+        "set_digital_out_mode timed out",
+        "received unknown callback",
+        "Plane operation would have crashed DCP",
+    ] {
+        assert!(!log.contains(line), "the log has {line:?}\n{log}");
+    }
+    let complaints = hv_complaints(&machine);
     assert!(complaints.is_empty(), "{complaints:#?}");
     machine.quit();
 }
