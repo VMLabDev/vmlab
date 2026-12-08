@@ -20,6 +20,8 @@
 //! (GS1-GPU.md, GP-a steps 1 to 3).
 //! Card Z25 brings IOMFB, the DCP's framebuffer service, up to its modes.
 //! Card Z28 brings AFK, the DCP's system and DP-AV services, and the EDID.
+//! Card #1774 (macos-m1 DQ3, DK1 to DK4) brings the output side of the
+//! DockChannel UART.
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
@@ -35,6 +37,7 @@ pub mod atcphy;
 pub mod bootfb;
 pub mod cd321x;
 pub mod dart;
+pub mod dockchannel;
 pub mod i2c;
 pub mod iomfb;
 pub mod mailbox;
