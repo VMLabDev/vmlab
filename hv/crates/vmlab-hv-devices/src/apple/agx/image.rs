@@ -152,6 +152,41 @@ pub fn decode_pbe(bytes: &[u8]) -> Result<WrittenImage, String> {
 }
 
 impl WrittenImage {
+    /// The image a kernel loads through the texture descriptor `t` (an
+    /// `smpi` marked `rw`), as a storage image of the host: its first
+    /// level, and a cube as the 2D array of its faces, as Mesa reads it.
+    pub fn from_texture(t: &Texture) -> Result<WrittenImage, String> {
+        if t.acceleration.is_some() {
+            return Err("a loaded image: compressed".into());
+        }
+        let dimension = match t.dimension {
+            Dimension::D1 | Dimension::D2 => Dimension::D2,
+            Dimension::D3 => Dimension::D3,
+            _ => Dimension::D2Array,
+        };
+        if dimension == Dimension::D3 && t.shape.mipmapped && t.first_level != 0 {
+            return Err(format!(
+                "a loaded image: level {} of a mipmapped 3D image",
+                t.first_level
+            ));
+        }
+        // A storage image reads the format's channels and gives zero and
+        // one for the rest, which is the swizzle Mesa writes for them.
+        let swizzle = t.swizzle.map(|c| if c < 4 { c } else { 0 });
+        let image = WrittenImage {
+            dimension,
+            channels: t.channels,
+            kind: t.kind,
+            swizzle,
+            srgb: t.srgb,
+            level: t.first_level,
+            address: t.address,
+            shape: t.shape,
+        };
+        image.miptree()?;
+        Ok(image)
+    }
+
     /// The layout of the image in guest memory, from the view's first
     /// layer.
     pub fn miptree(&self) -> Result<Miptree, String> {
