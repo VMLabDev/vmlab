@@ -1275,9 +1275,8 @@ fn build(
                     image: host,
                 })
             };
-            table_uses.push(
-                one().map_err(|e| format!("{what} at {va:#x}, computed texture {n}: {e}"))?,
-            );
+            table_uses
+                .push(one().map_err(|e| format!("{what} at {va:#x}, computed texture {n}: {e}"))?);
         }
     }
     let uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;

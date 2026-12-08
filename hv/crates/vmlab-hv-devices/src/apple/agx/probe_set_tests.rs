@@ -58,7 +58,9 @@ fn the_set_reads_back_as_its_keys_sorted_once_and_its_lost_count() {
 fn a_set_of_the_wrong_size_or_past_the_table_is_refused_by_name() {
     let e = read_set(&[0u8; 16]).unwrap_err();
     assert!(e.contains("a probe's buffer of 16 bytes"), "{e}");
-    let many: Vec<u64> = (1..=u64::from(MAX_TABLE_IMAGES) + 1).map(|k| 64 * k).collect();
+    let many: Vec<u64> = (1..=u64::from(MAX_TABLE_IMAGES) + 1)
+        .map(|k| 64 * k)
+        .collect();
     let e = read_set(&buffer(&many, 0)).unwrap_err();
     assert!(e.contains("past the 4096 one table holds"), "{e}");
     let most = &many[..MAX_TABLE_IMAGES as usize];
@@ -141,22 +143,35 @@ fn the_blank_image_of_an_empty_table_is_one_zero_texel_of_the_tables_type() {
     let b = sampling::blank_image(&table_image(1, false, Class::Float)).unwrap();
     assert_eq!(b.format.format, vk::Format::R8G8B8A8_UNORM);
     assert_eq!(b.format.class(), Class::Float);
-    assert_eq!((b.view_type, b.extent, b.layers), (vk::ImageViewType::TYPE_2D, (1, 1, 1), 1));
+    assert_eq!(
+        (b.view_type, b.extent, b.layers),
+        (vk::ImageViewType::TYPE_2D, (1, 1, 1), 1)
+    );
     let (bytes, copies) = sampling::blank_upload(&b);
     assert_eq!(bytes, vec![0u8; BLANK_TEXEL as usize]);
     assert_eq!(copies.len(), 1);
     let cube = sampling::blank_image(&table_image(3, true, Class::Uint)).unwrap();
     assert_eq!(cube.format.chans[0], Chan::Uint(8));
-    assert_eq!((cube.view_type, cube.layers), (vk::ImageViewType::CUBE_ARRAY, 6));
+    assert_eq!(
+        (cube.view_type, cube.layers),
+        (vk::ImageViewType::CUBE_ARRAY, 6)
+    );
     assert!(cube.flags.contains(vk::ImageCreateFlags::CUBE_COMPATIBLE));
-    assert_eq!(sampling::blank_upload(&cube).0.len(), 6 * BLANK_TEXEL as usize);
+    assert_eq!(
+        sampling::blank_upload(&cube).0.len(),
+        6 * BLANK_TEXEL as usize
+    );
     let three = sampling::blank_image(&table_image(2, false, Class::Sint)).unwrap();
     assert_eq!(three.image_type, vk::ImageType::TYPE_3D);
     let ms = Image {
         ms: true,
         ..table_image(1, false, Class::Float)
     };
-    assert!(sampling::blank_image(&ms).unwrap_err().contains("multisampled"));
+    assert!(
+        sampling::blank_image(&ms)
+            .unwrap_err()
+            .contains("multisampled")
+    );
 }
 
 fn shader(push: bool, computed: bool) -> Shader {
@@ -216,12 +231,19 @@ fn a_draw(vs: usize, fs: usize) -> Draw {
 #[test]
 fn the_probes_plan_holds_the_draws_with_a_computed_texture_and_their_push_constants() {
     let mut plan = Plan {
-        shaders: vec![shader(false, false), shader(true, false), shader(true, true)],
+        shaders: vec![
+            shader(false, false),
+            shader(true, false),
+            shader(true, true),
+        ],
         draws: vec![a_draw(0, 0), a_draw(0, 2), a_draw(1, 1), a_draw(1, 2)],
         zs: None,
     };
     assert_eq!(
-        plan.draws.iter().map(|d| plan.push_bytes(d)).collect::<Vec<_>>(),
+        plan.draws
+            .iter()
+            .map(|d| plan.push_bytes(d))
+            .collect::<Vec<_>>(),
         vec![0, COMPUTED_PUSH_BYTES, PUSH_BYTES, COMPUTED_PUSH_BYTES]
     );
     // No shader in the probe form: no probe.

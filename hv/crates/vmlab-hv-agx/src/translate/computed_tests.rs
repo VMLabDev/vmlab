@@ -186,7 +186,12 @@ fn the_real_draw_samples_the_element_of_its_key_and_counts_a_miss() {
     let table = t.interface.table_image.expect("the table's image type");
     assert_eq!(
         (table.binding, table.class, table.dim, table.arrayed),
-        (TABLE_BINDING, Class::Float, crate::spirv::num::DIM_2D, false)
+        (
+            TABLE_BINDING,
+            Class::Float,
+            crate::spirv::num::DIM_2D,
+            false
+        )
     );
     assert_eq!(t.interface.push_bytes, COMPUTED_PUSH_BYTES);
     let mut keys: Vec<u64> = [0x80, 0x20, 0x200, 0x60, 0x100]

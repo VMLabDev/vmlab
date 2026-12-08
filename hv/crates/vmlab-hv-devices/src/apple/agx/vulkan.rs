@@ -4423,7 +4423,11 @@ impl Gpu {
                     vk_compare(s.compare),
                 );
                 d.cmd_set_stencil_compare_mask(cb, face, s.read_mask.into());
-                let write_mask = if buffers.probe { 0 } else { s.write_mask.into() };
+                let write_mask = if buffers.probe {
+                    0
+                } else {
+                    s.write_mask.into()
+                };
                 d.cmd_set_stencil_write_mask(cb, face, write_mask);
                 d.cmd_set_stencil_reference(cb, face, s.reference.into());
             }
