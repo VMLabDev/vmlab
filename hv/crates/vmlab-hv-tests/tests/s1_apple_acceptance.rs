@@ -336,6 +336,7 @@ impl Run {
             started,
         }
     }
+}
 
 fn exec(agent: &mut AgentClient, script: &str) -> ExecOutput {
     agent
