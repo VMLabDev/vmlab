@@ -28,7 +28,7 @@ chmod -R u+w "$r"
 docker run --rm --network host -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
 	-v "$r:/r" -v "$b/rpms:/out" fedora:44 bash -euc '
 trap "chown -R \"\$HOST_UID:\$HOST_GID\" /r /out" EXIT
-dnf -q -y --installroot=/r --forcearch=aarch64 --releasever=44 --use-host-config=no \
+dnf -q -y --installroot=/r --forcearch=aarch64 --releasever=44 \
 	--setopt=reposdir=/r/etc/yum.repos.d --setopt=install_weak_deps=False \
 	install --downloadonly --destdir=/out '"$pkgs"'
 ls /out > /out/list
