@@ -436,6 +436,7 @@ fn extract_gpu(b: &Block, issues: &mut IssueList) -> Option<Gpu> {
                 ("passthrough", GpuMode::Passthrough),
                 ("virgl", GpuMode::Virgl),
                 ("vulkan", GpuMode::Vulkan),
+                ("agx", GpuMode::Agx),
             ],
         )
     })?;
