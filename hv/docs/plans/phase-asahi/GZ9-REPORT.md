@@ -55,6 +55,16 @@ depth-tested triangles, is not in this card (see "The seam" at the end).
   - `zs_emit` (GH5): `FragDepth` with `DepthReplacing`, and
     `FragStencilRefEXT` under `StencilExportEXT`. A mask other than 0xff
     writes only on a matching `SampleId`.
+- **Starting values** (`output_prologue`): SPIR-V leaves a variable that
+  has no store undefined, so the outputs these instructions read back get
+  a value at the start of the module, ahead of any control flow. The
+  killed mask starts at 0 and `SampleMask` at every sample. `FragDepth`
+  starts at `FragCoord.z` and `FragStencilRefEXT` at 0, which a `zs_emit`
+  of some samples keeps for the others. A colour output that `st_tile`
+  writes starts at 0, because `st_tile` (GZ8) loads it to keep the
+  channels outside its mask. The executor refuses a load of a Private or
+  Output variable that has no store yet, which is how the `st_tile` case
+  was found.
 - **The executor** (`exec.rs`): inputs per pixel and sample, the
   `InterpolateAt*` functions, subpass reads, the builtin outputs, and
   `DPdx`/`DPdy` by running the module again for the neighbouring pixel up to
