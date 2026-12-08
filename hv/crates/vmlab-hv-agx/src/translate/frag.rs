@@ -159,7 +159,8 @@ impl Tx<'_> {
             }
         };
         let coord = self.m.emit(op::LOAD, &v4, &[var]);
-        self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[coord, c])
+        self.m
+            .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[coord, c])
     }
 
     /// The value of coefficient register `cf` at `at`.
@@ -382,7 +383,11 @@ impl Tx<'_> {
         for ins in code.iter().filter(|i| i.op == Op::LdTile) {
             let offset = ins.immediate("offset").unwrap_or(0) as u32;
             let rt = self.render_target(offset).ok_or_else(|| {
-                outside(ins, "main", format!("no render target at tile offset {offset}"))
+                outside(
+                    ins,
+                    "main",
+                    format!("no render target at tile offset {offset}"),
+                )
             })?;
             if self.fs.subpasses.contains_key(&rt) {
                 continue;
@@ -395,7 +400,9 @@ impl Tx<'_> {
                 .find(|s| s.op == Op::StTile && s.immediate("offset") == Some(u64::from(offset)))
                 .map(|s| format_class(s.modifier("format").unwrap_or(0)))
                 .unwrap_or_else(|| format_class(ins.modifier("format").unwrap_or(0)));
-            let out = self.output(rt, class).map_err(|w| outside(ins, "main", w))?;
+            let out = self
+                .output(rt, class)
+                .map_err(|w| outside(ins, "main", w))?;
             let ms = self.bindings.samples > 1;
             self.m.capability(num::CAP_INPUT_ATTACHMENT);
             let ty = Type::Subpass {
@@ -517,7 +524,8 @@ impl Tx<'_> {
             None => {
                 let arr = Type::Array(Box::new(int.clone()), 1);
                 let v = self.m.variable(num::SC_OUTPUT, &arr);
-                self.m.decorate(v, num::DEC_BUILTIN, &[num::BUILTIN_SAMPLE_MASK]);
+                self.m
+                    .decorate(v, num::DEC_BUILTIN, &[num::BUILTIN_SAMPLE_MASK]);
                 self.interface.push(v);
                 self.iface.writes_sample_mask = true;
                 self.fs.sample_mask = Some(v);
@@ -570,7 +578,8 @@ impl Tx<'_> {
                 Some(v) => v,
                 None => {
                     let v = self.m.variable(num::SC_OUTPUT, &Type::Float);
-                    self.m.decorate(v, num::DEC_BUILTIN, &[num::BUILTIN_FRAG_DEPTH]);
+                    self.m
+                        .decorate(v, num::DEC_BUILTIN, &[num::BUILTIN_FRAG_DEPTH]);
                     self.interface.push(v);
                     self.iface.writes_depth = true;
                     self.fs.depth_replacing = true;

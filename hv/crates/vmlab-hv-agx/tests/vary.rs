@@ -406,12 +406,7 @@ fn reference(name: &str, p: &Point) -> Option<Want> {
             let d = [0, 1, 2, 3].map(|c| dst(p.x, p.y, p.sample, c, false).to_bits());
             Want {
                 colour: [None; 4],
-                bits: Some([
-                    d[0].wrapping_add(p.u.u2),
-                    d[1] + 1,
-                    d[2] + 2,
-                    d[3] + 3,
-                ]),
+                bits: Some([d[0].wrapping_add(p.u.u2), d[1] + 1, d[2] + 2, d[3] + 3]),
                 tol: 0.0,
                 killed: None,
                 depth: None,
