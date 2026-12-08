@@ -1349,7 +1349,7 @@ fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> 
     // point size.
     let (code, p) = tri_program("pos2");
     write(VS_CODE, &code);
-    let mut halves = vec![0u16; 32];
+    let mut halves = [0u16; 32];
     let mut put32 = |half: u64, v: u32| {
         halves[half as usize] = v as u16;
         halves[half as usize + 1] = (v >> 16) as u16;

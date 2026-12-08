@@ -1383,6 +1383,7 @@ impl Gpu {
 
     /// The render pass of one fragment job (GD3) with its stored
     /// attachments, and their write-back to guest RAM (GD6).
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         users: &mut UserVm,
