@@ -1062,6 +1062,16 @@ colour mode of 24 bits, sets 1024x768, puts its framebuffer on the display
 in its 30-bit format and puts the DCP to sleep. The fork's Linux boots the
 DCP again after it.
 
+Z30 is built (card #1741): its proof is in `Z30-REPORT.md`. The DCP
+applies the colour matrix of `A422` (DRM's CTM, S31.32 by rows) to the
+blended frame and keeps it over a new conversation and in its snapshot.
+The stage `z30` is the fork of z26 with AF_UNIX and a Wayland compositor
+of ours with software rendering (`scripts/asahi-desktop/`), which flips
+the primary and the overlay plane in each atomic commit with a CTM set.
+240 page flips of the compositor are 240 swaps with both surfaces and 240
+`D589`, one every 16.9 ms of the guest's clock, and the screenshot shows
+the desktop and the overlay through the matrix. N25 is complete.
+
 The GPU is designed in `GS1-GPU.md` (card #1683): the firmware interface of
 G13 at 13.5, the command stream, the shader translator and the frame path,
 as the cards GZ1 to GZ12. GZ2 waits for Z8 and Z23.
