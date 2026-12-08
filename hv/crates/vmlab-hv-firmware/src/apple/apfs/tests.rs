@@ -2,6 +2,7 @@
 //! [`testing`] is accepted and read, and each broken copy of it is refused
 //! by the name of the rule it breaks.
 
+use super::btree;
 use super::check::{self, Report, Rule, rules};
 use super::container::{self, Container};
 use super::object;
@@ -521,7 +522,7 @@ fn an_extended_field_type_appears_once() {
         v.truncate(volume::INODE_VAL_LEN);
         let mut blob = vec![0u8; 4 + 8 + 40];
         put16(&mut blob, 0, 2);
-        put16(&mut blob, 2, 48);
+        put16(&mut blob, 2, 40);
         blob[4] = volume::INO_EXT_TYPE_DSTREAM;
         put16(&mut blob, 6, 40);
         blob[8] = volume::INO_EXT_TYPE_DSTREAM;
@@ -617,4 +618,150 @@ fn every_rule_has_a_page_and_text() {
         assert!(!rule.text.is_empty(), "{}", rule.name);
         assert!(rule.page > 0 || rule.name == "unreadable", "{}", rule.name);
     }
+}
+
+// The rules that Apple's containers corrected (card #1755, MU20): each
+// made-up case writes what Apple's code writes and is accepted, and the
+// form the reference describes, where Apple's differs, is refused.
+
+#[test]
+fn xf_used_data_counts_the_data_alone() {
+    // O7: one field of 40 bytes counted with its x_field_t, as page 108
+    // says, runs past the value.
+    let img = testing::container_with(|r| put16(&mut find(r, 17, 3).1, volume::INODE_VAL_LEN + 2, 44));
+    refused_among(&img, &rules::XFIELDS);
+    // Fewer bytes than the padded data.
+    let img = testing::container_with(|r| put16(&mut find(r, 17, 3).1, volume::INODE_VAL_LEN + 2, 32));
+    refused_among(&img, &rules::XFIELDS);
+    // Two fields: 5 bytes padded to 8, then 40, counted as 48.
+    let img = testing::container_with(|r| {
+        let v = &mut find(r, 17, 3).1;
+        v.truncate(volume::INODE_VAL_LEN);
+        let mut blob = vec![0u8; 4 + 8 + 48];
+        put16(&mut blob, 0, 2);
+        put16(&mut blob, 2, 48);
+        blob[4] = 4; // INO_EXT_TYPE_NAME
+        put16(&mut blob, 6, 5);
+        blob[8] = volume::INO_EXT_TYPE_DSTREAM;
+        put16(&mut blob, 10, 40);
+        blob[12..17].copy_from_slice(b"boot\0");
+        put64(&mut blob, 20, 10);
+        put64(&mut blob, 28, BS as u64);
+        v.extend(blob);
+    });
+    let r = report(&img);
+    assert!(r.accepted(), "{r}");
+    let x = volume::xfields(&[2, 0, 48, 0, 4, 0, 5, 0, 8, 0, 40, 0].iter().copied().chain([0u8; 48]).collect::<Vec<_>>()).unwrap();
+    assert_eq!((x.used, x.end, x.fields[1].2.len()), (48, 48, 40));
+}
+
+/// The made-up sealed volume's root, with each child named by `id`.
+fn rename_children(img: &mut Sparse, id: impl Fn(u64) -> u64) {
+    let root = btree::Node::parse(img.block(testing::SYS_ROOT).to_vec()).unwrap();
+    let entries = root.entries(&root.info.unwrap()).unwrap();
+    img.poke(testing::SYS_ROOT, |b| {
+        for e in &entries {
+            let at = e.value_at.unwrap();
+            let old = u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+            put64(b, at, id(old));
+        }
+    });
+    let hash = testing::root_hash(img);
+    img.edit(testing::SYS_INTEGRITY, |b| b[128..160].copy_from_slice(&hash));
+}
+
+#[test]
+fn a_sealed_parent_names_its_child_from_the_root() {
+    // O21: binv_child_oid is the child's identifier less the root's.
+    let img = testing::container();
+    let root = btree::Node::parse(img.block(testing::SYS_ROOT).to_vec()).unwrap();
+    let entries = root.entries(&root.info.unwrap()).unwrap();
+    let ids: Vec<u64> = entries.iter().map(|e| u64_le(e.value.as_ref().unwrap())).collect();
+    assert_eq!(
+        ids,
+        vec![
+            testing::SYS_LEAF_A_OID - testing::SYS_ROOT_OID,
+            testing::SYS_LEAF_B_OID - testing::SYS_ROOT_OID
+        ]
+    );
+    let c = Container::open(&img).unwrap();
+    let v = volume::volumes(&c).unwrap().remove(0).unwrap();
+    assert_eq!(v.read_file(&c, 16).unwrap(), testing::HELLO);
+    // The whole identifier, as page 127 reads, names no node.
+    let mut img = testing::container();
+    rename_children(&mut img, |offset| offset + testing::SYS_ROOT_OID);
+    refused_among(&img, &rules::BTREE_ORDER);
+    // An offset that names the other leaf breaks the parent's hash.
+    let mut img = testing::container();
+    rename_children(&mut img, |offset| 3 - offset);
+    refused_among(&img, &rules::NODE_HASH);
+}
+
+fn u64_le(b: &[u8]) -> u64 {
+    u64::from_le_bytes(b[..8].try_into().unwrap())
+}
+
+#[test]
+fn the_group_flag_may_stand_without_a_group() {
+    // O23: Apple's system volumes set the flag with a zero group.
+    let mut img = testing::container();
+    img.edit(testing::PRE_SB, |b| put64(b, 40, volume::APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE));
+    let r = report(&img);
+    assert!(r.accepted(), "{r}");
+    // A group without the flag is still refused.
+    let mut img = testing::container();
+    img.edit(testing::PRE_SB, |b| b[1015] = 1);
+    refused_by(&img, &rules::VOLUME_GROUP);
+}
+
+#[test]
+fn a_system_volume_of_a_group_keeps_the_plain_root_number() {
+    // O22: with the flag on the system volume, the root and the private
+    // directory are inodes 2 and 3, as on Apple's.
+    let mut img = testing::container();
+    img.edit(testing::SYS_SB, |b| put64(b, 40, volume::APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE));
+    let r = report(&img);
+    assert!(r.accepted(), "{r}");
+    let c = Container::open(&img).unwrap();
+    let v = volume::volumes(&c).unwrap().remove(0).unwrap();
+    assert_eq!(v.root_dir(&c), volume::ROOT_DIR_INO_NUM);
+    assert_eq!(v.lookup(&c, "hello.txt").unwrap(), 16);
+}
+
+/// The Preboot volume's records with the root and the private directory
+/// named in ROOT_DIR_PARENT, as Apple's volumes name them.
+fn named_in_the_sentinel(r: &mut Vec<(Vec<u8>, Vec<u8>)>) {
+    r.retain(|e| volume::key_id(&e.0) != (2, 9) || !e.0.ends_with(b"private-dir\0"));
+    put64(&mut find(r, 3, 3).1, 0, volume::ROOT_DIR_PARENT);
+    put32(&mut find(r, 2, 3).1, 56, 1);
+    r.push(testing::drec(1, "root", 2, volume::S_IFDIR, false));
+    r.push(testing::drec(1, "private-dir", 3, volume::S_IFDIR, false));
+    r.sort_by(|a, b| volume::fs_key_order(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
+}
+
+#[test]
+fn the_root_and_the_private_directory_live_in_root_dir_parent() {
+    // O22: entries in ROOT_DIR_PARENT, the private directory's parent.
+    let img = testing::container_with(named_in_the_sentinel);
+    let r = report(&img);
+    assert!(r.accepted(), "{r}");
+    // Another inode named there is refused.
+    let img = testing::container_with(|r| {
+        named_in_the_sentinel(r);
+        r.push(testing::drec(1, "stray", 16, volume::S_IFDIR, false));
+        r.sort_by(|a, b| volume::fs_key_order(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
+    });
+    refused_among(&img, &rules::DIR_ENTRY);
+    // A user inode whose parent is ROOT_DIR_PARENT is refused.
+    let img = testing::container_with(|r| put64(&mut find(r, 17, 3).1, 0, volume::ROOT_DIR_PARENT));
+    refused_by(&img, &rules::PARENT);
+}
+
+#[test]
+fn a_sealed_volume_may_have_no_role() {
+    // O24: Apple's cryptex volumes are sealed with no role.
+    let mut img = testing::container();
+    img.edit(testing::SYS_SB, |b| put16(b, 964, 0));
+    let r = report(&img);
+    assert!(r.accepted(), "{r}");
 }
