@@ -167,6 +167,16 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
                 back == packed,
                 "{format:?} {what}: the load differs from the store"
             );
+            // A compressed target: the store marks its tiles uncompressed,
+            // and the next job's load takes them as they are.
+            let mut meta = vec![0x5au8; t.meta_bytes()];
+            t.mark_meta(&mut meta);
+            assert_eq!(
+                t.load_meta(&guest, &meta, &mut back),
+                Ok(0),
+                "{format:?} {what}"
+            );
+            assert!(back == packed, "{format:?} {what}: the metadata changed the load");
             // The bytes the store owns: storing the old contents back
             // restores guest memory exactly, so no byte outside them moved.
             let mut old = vec![0u8; t.packed_size()];
@@ -327,7 +337,7 @@ fn a_compressed_target_is_marked_uncompressed_and_a_solid_tile_is_filled() {
     let tree = base.tree().unwrap();
     let colour = [9u8, 8, 7, 6];
     let from = tree.offset(0, 1, 16, 16) as usize;
-    for c in guest[from..from + 32].chunks_exact_mut(4) {
+    for c in guest[from..from + 32].as_chunks_mut::<4>().0 {
         c.copy_from_slice(&colour);
     }
     let mut meta = vec![0u8; base.meta_bytes()];
@@ -385,7 +395,7 @@ fn a_solid_tile_of_four_samples_covers_eight_by_eight_pixels() {
     );
     let mut guest = vec![0u8; t.span()];
     let from = t.offset(8, 0);
-    for c in guest[from..from + 8 * 16].chunks_exact_mut(4) {
+    for c in guest[from..from + 8 * 16].as_chunks_mut::<4>().0 {
         c.copy_from_slice(&1.5f32.to_le_bytes());
     }
     let mut meta = vec![0u8; t.meta_bytes()];

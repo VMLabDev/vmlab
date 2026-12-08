@@ -569,7 +569,9 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
     let mode = bits(raw, 60, 2);
     let address = u64::from(bits(raw, 64, 32)) << 4 | u64::from(bits(raw, 96, 4)) << 36;
     let level = bits(raw, 100, 4);
-    let page_aligned_layers = bits(raw, 124, 1) != 0;
+    // A linear stride takes the bits of the levels, layers and page
+    // alignment of a tiled image.
+    let page_aligned_layers = layout == pbe::GPU && bits(raw, 124, 1) != 0;
     let srgb = bits(raw, 125, 1) != 0;
     let extended = bits(raw, 127, 1) != 0;
     let multisampled = match dimension {
