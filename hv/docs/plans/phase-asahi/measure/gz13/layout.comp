@@ -8,7 +8,8 @@
 // group memory with VK_KHR_workgroup_memory_explicit_layout: three blocks
 // that alias. Without MEM_WG it is a slice of 65,536 bytes for each work
 // group in a buffer, reached by a device address (aux), the other way of
-// GD11. dst gets a mask of the steps that a thread saw wrong:
+// GD11. With PAIR the two 16-bit halves of a word come from one thread and
+// not from two. dst gets a mask of the steps that a thread saw wrong:
 //   1  bytes written by four threads, read as a word
 //   2  the same bytes read as 16 bits
 //   4  16-bit values written by two threads, read as bytes
@@ -63,10 +64,19 @@ void main() {
     }
     SYNC();
     // Step 4 and 8: the same in 16 bits.
+#ifdef PAIR
+    // The two halves of a word from one thread.
+    for (uint k = 0; k < BYTES / 4096; k++) {
+        uint q = k * 1024 + tid;
+        H(q * 2) = uint16_t(h16(grp, q * 2));
+        H(q * 2 + 1) = uint16_t(h16(grp, q * 2 + 1));
+    }
+#else
     for (uint k = 0; k < BYTES / 2048; k++) {
         uint j = k * 1024 + tid;
         H(j) = uint16_t(h16(grp, j));
     }
+#endif
     SYNC();
     for (uint k = 0; k < BYTES / 2048; k++) {
         uint j = (k * 1024 + tid * 3 + 129) & (BYTES / 2 - 1);

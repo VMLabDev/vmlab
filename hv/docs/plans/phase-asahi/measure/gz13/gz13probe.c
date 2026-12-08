@@ -545,6 +545,33 @@ static void gh9_one(struct gpu *g, const char *name, uint32_t groups, const char
     }
     printf("gh9 %s = %s (%u groups, %s, wrong steps 0x%x in %u threads, %.2f ms)\n", name,
            mask == 0 ? "ok" : "WRONG", groups, note, mask, threads, ms);
+    if (strstr(name, "address")) {
+        // What the kernel left in the buffer, read by the CPU: every 16-bit
+        // value of step 4 but those of the word of step 16. A wrong value
+        // that is still the bytes of step 1 is a store that was lost.
+        const uint16_t *h = (const uint16_t *)(g->map + AUX_OFF);
+        uint32_t wrong = 0, lost = 0, groups_wrong = 0;
+        for (uint32_t grp = 0; grp < groups; grp++) {
+            uint32_t here = 0;
+            for (uint32_t j = 0; j < 32768; j++) {
+                if (j == 10 || j == 11) continue;
+                uint32_t want = (((j * 0x85ebca6bu) >> 11) ^ (grp * 131u)) & 0xffffu;
+                uint32_t got = h[grp * 32768 + j];
+                if (got == want) continue;
+                uint32_t b0 = (((j * 2) * 0x9e3779b9u) >> 13 ^ grp * 29u) & 0xffu;
+                uint32_t b1 = (((j * 2 + 1) * 0x9e3779b9u) >> 13 ^ grp * 29u) & 0xffu;
+                lost += got == (b0 | b1 << 8);
+                if (!wrong)
+                    printf("gh9 %s first wrong = group %u, 16-bit index %u: got 0x%04x, want 0x%04x, "
+                           "step 1 left 0x%04x\n", name, grp, j, got, want, b0 | b1 << 8);
+                wrong++;
+                here++;
+            }
+            groups_wrong += here != 0;
+        }
+        printf("gh9 %s memory = %u of %u 16-bit values wrong in %u of %u groups, %u of them a lost store\n",
+               name, wrong, groups * 32766, groups_wrong, groups, lost);
+    }
     vkDestroyPipeline(g->dev, pipe, NULL);
 }
 
@@ -559,7 +586,10 @@ static void gh9(struct gpu *g) {
     } else
         printf("gh9 layout-workgroup.spv = not run: the device lacks the feature\n");
     if (g->has_store8 && g->has_store16 && g->has_scalar && g->has_int8 && g->has_int16)
+    {
         gh9_one(g, "layout-address.spv", 8, "65536 bytes of a buffer for each group");
+        gh9_one(g, "layout-address-pair.spv", 8, "65536 bytes of a buffer for each group");
+    }
     else
         printf("gh9 layout-address.spv = not run: the device lacks 8-bit or 16-bit storage\n");
 }
@@ -784,8 +814,9 @@ static void gh10(struct gpu *g) {
             run = 0;
         }
         // Two patterns. Bytes 0x52 to 0x57: every number of every float
-        // format of the list is normal. Bytes 0x30 to 0x3f: no NaN and no
-        // infinity, and B10G11R11 holds numbers with the exponent 0.
+        // format of the list is normal. The second, bytes 0x30 to 0x3f:
+        // no NaN and no infinity, B10G11R11 holds numbers with the exponent
+        // 0, and E5B9G9R9 holds numbers that have a second encoding.
         for (int pat = 0; run && pat < 2; pat++) {
             size_t bytes = (size_t)IMG_W * IMG_H * FORMATS[i].bytes;
             for (size_t k = 0; k < bytes; k++)
@@ -837,7 +868,7 @@ static void gh10(struct gpu *g) {
             image_free(g, &b);
         }
         printf("gh10 %s = sampled %d, storage %d, read without format %d, write without format %d, "
-               "atomic %d, load and store: %s, with exponents of 0: %s\n",
+               "atomic %d, load and store: %s, second pattern: %s\n",
                FORMATS[i].name, sm, st, rd, wr, at, result[0], result[1]);
     }
     printf("gh10 total = %u formats, %u storage, %u with the same bytes after a load and a store\n", total,

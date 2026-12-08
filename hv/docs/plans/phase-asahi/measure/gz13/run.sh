@@ -42,6 +42,7 @@ glsl plain.spv plain.comp
 glsl atomics-address.spv atomics.comp
 glsl atomics-workgroup.spv -DMEM_WG atomics.comp
 glsl layout-address.spv layout.comp
+glsl layout-address-pair.spv -DPAIR layout.comp
 glsl layout-workgroup.spv -DMEM_WG layout.comp
 glsl layout-workgroup-32k.spv -DMEM_WG -DBYTES=32768 layout.comp
 glsl prefix-address-single.spv prefix.comp
