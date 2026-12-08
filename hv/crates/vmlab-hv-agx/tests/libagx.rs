@@ -1881,7 +1881,8 @@ fn ref_decompress(p: &Value) -> usize {
     assert_eq!(
         paged.written.len(),
         texels.len(),
-        "{name}: the texels written"
+        "{name}: the texels written, the first {:?}",
+        paged.written.iter().take(12).collect::<Vec<_>>()
     );
     for (c, texel) in &texels {
         assert_eq!(paged.written.get(c), Some(texel), "{name}: the texel at {c:?}");
