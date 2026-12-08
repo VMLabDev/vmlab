@@ -966,8 +966,7 @@ fn run_inner(
                 let nth = reached.entry(pc - 1).or_insert(0);
                 *nth += 1;
                 let probe = Some((pc - 1, w[2], *nth));
-                let Outcome::Probe(there) = run_inner(words, &next, probe, compute)?
-                else {
+                let Outcome::Probe(there) = run_inner(words, &next, probe, compute)? else {
                     return Err(ExecError("the neighbour's run ended early".into()));
                 };
                 Val::Float(float(&there)? - here)

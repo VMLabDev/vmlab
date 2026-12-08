@@ -486,10 +486,12 @@ fn reference(name: &str, x: u32, y: u32, u: Uniforms) -> Want {
     let answers: Vec<[u32; 4]> = samples.iter().map(answer).collect();
     let colour = if name == "tex_in_loop" {
         // The sum of the answers, from 0, in the order of the loop.
-        answers.iter().fold([0.0f32; 4], |acc, a| {
-            [0, 1, 2, 3].map(|c| acc[c] + f32::from_bits(a[c]))
-        })
-        .map(f32::to_bits)
+        answers
+            .iter()
+            .fold([0.0f32; 4], |acc, a| {
+                [0, 1, 2, 3].map(|c| acc[c] + f32::from_bits(a[c]))
+            })
+            .map(f32::to_bits)
     } else if name == "tex_two" {
         let (a, b) = (answers[0], answers[1]);
         [0, 1, 2, 3].map(|c| (f32::from_bits(a[c]) + f32::from_bits(b[c])).to_bits())

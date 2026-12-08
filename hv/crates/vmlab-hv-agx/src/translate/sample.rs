@@ -479,8 +479,11 @@ impl Tx<'_> {
                             None => p,
                         })
                         .collect();
-                    self.m
-                        .emit(op::COMPOSITE_CONSTRUCT, &vector(Type::Float, s.comps), &parts)
+                    self.m.emit(
+                        op::COMPOSITE_CONSTRUCT,
+                        &vector(Type::Float, s.comps),
+                        &parts,
+                    )
                 };
                 let dx = vec(dx);
                 let dy = vec(dy);
@@ -491,42 +494,42 @@ impl Tx<'_> {
                     ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[min]);
                 }
             } else {
-            match lod_type {
-                "auto_lod" if lod.kind == Kind::Imm && lod.value == 0 => {}
-                "auto_lod_bias" | "lod_min" if regs => {
-                    let f = self.half_float(&lod, 0)?;
-                    let flag = if lod_type == "lod_min" {
-                        num::IMAGE_OPERANDS_LOD
-                    } else {
-                        num::IMAGE_OPERANDS_BIAS
-                    };
-                    ops.add(flag, &[f]);
-                }
-                "auto_lod_bias_min" if regs => {
-                    let bias = self.half_float(&lod, 0)?;
-                    let min = self.half_float(&lod, 1)?;
-                    self.m.capability(num::CAP_MIN_LOD);
-                    ops.add(num::IMAGE_OPERANDS_BIAS, &[bias]);
-                    ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[min]);
-                }
-                "lod_grad" | "lod_grad_min" if lod.kind == Kind::Reg => {
-                    let (mut dx, mut dy) = (Vec::new(), Vec::new());
-                    for c in 0..s.comps {
-                        dx.push(self.word_float(&lod, 4 * c)?);
-                        dy.push(self.word_float(&lod, 4 * c + 2)?);
+                match lod_type {
+                    "auto_lod" if lod.kind == Kind::Imm && lod.value == 0 => {}
+                    "auto_lod_bias" | "lod_min" if regs => {
+                        let f = self.half_float(&lod, 0)?;
+                        let flag = if lod_type == "lod_min" {
+                            num::IMAGE_OPERANDS_LOD
+                        } else {
+                            num::IMAGE_OPERANDS_BIAS
+                        };
+                        ops.add(flag, &[f]);
                     }
-                    let t = vector(Type::Float, s.comps);
-                    let dx = self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &dx);
-                    let dy = self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &dy);
-                    ops.add(num::IMAGE_OPERANDS_GRAD, &[dx, dy]);
-                    if lod_type == "lod_grad_min" {
-                        let min = self.half_float(&lod, 4 * s.comps)?;
+                    "auto_lod_bias_min" if regs => {
+                        let bias = self.half_float(&lod, 0)?;
+                        let min = self.half_float(&lod, 1)?;
                         self.m.capability(num::CAP_MIN_LOD);
+                        ops.add(num::IMAGE_OPERANDS_BIAS, &[bias]);
                         ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[min]);
                     }
+                    "lod_grad" | "lod_grad_min" if lod.kind == Kind::Reg => {
+                        let (mut dx, mut dy) = (Vec::new(), Vec::new());
+                        for c in 0..s.comps {
+                            dx.push(self.word_float(&lod, 4 * c)?);
+                            dy.push(self.word_float(&lod, 4 * c + 2)?);
+                        }
+                        let t = vector(Type::Float, s.comps);
+                        let dx = self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &dx);
+                        let dy = self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &dy);
+                        ops.add(num::IMAGE_OPERANDS_GRAD, &[dx, dy]);
+                        if lod_type == "lod_grad_min" {
+                            let min = self.half_float(&lod, 4 * s.comps)?;
+                            self.m.capability(num::CAP_MIN_LOD);
+                            ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[min]);
+                        }
+                    }
+                    _ => return Err(format!("the level operand of {lod_type}")),
                 }
-                _ => return Err(format!("the level operand of {lod_type}")),
-            }
             }
             let mut words = vec![si, xy];
             let (opcode, result) = if gather != 0 {
