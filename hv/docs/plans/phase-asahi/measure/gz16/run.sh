@@ -2,7 +2,8 @@
 # GZ16 of hv/docs/plans/phase-asahi/GS1-GPU.md: the tests of apple::agx
 # (the images of a compute job among them) on lavapipe, in the container of
 # measure/gz6/run.sh, from a clone of the branch in the work folder b1783 on
-# helios, with the shared virgl cache. No host GPU is used (MD15). Run as
+# helios, with the shared virgl cache. The checkout is mounted at its own
+# path, where the tests read the corpus. No host GPU is used (MD15). Run as
 # vmlab.
 set -eu
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
@@ -33,7 +34,7 @@ for line in open(sys.argv[1]):
 cp "$bin" "$work/devices-tests"
 git rev-parse HEAD > "$work/commit.txt"
 docker run --rm --device /dev/udmabuf -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
-    -v "$work:/w" -v "$virgl/lib:/virgl:ro" archlinux:latest bash -c 'set -eu
+    -v "$work:/w" -v "$b/src:$b/src:ro" -v "$virgl/lib:/virgl:ro" archlinux:latest bash -c 'set -eu
         pacman -Sy --noconfirm --needed vulkan-swrast vulkan-icd-loader libepoxy libdrm mesa > /w/pacman.log
         pacman -Q vulkan-swrast vulkan-icd-loader > /w/versions-arch.txt
         status=0
