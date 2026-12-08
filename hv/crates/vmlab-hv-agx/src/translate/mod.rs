@@ -926,7 +926,7 @@ impl<'a> Tx<'a> {
             | Op::Nand
             | Op::One => self.bitop(ins).map_err(|w| bad(&w))?,
             Op::Bitrev | Op::Popcnt | Op::Ffs => self.unary(ins).map_err(|w| bad(&w))?,
-            Op::Intl => return Err(bad("the bit interleave has no source of its meaning")),
+            Op::Intl => self.interleave(ins).map_err(|w| bad(&w))?,
             Op::Dfdx | Op::Dfdy => self.dfdx(ins).map_err(|w| bad(&w))?,
             Op::PixWait | Op::PixRel => {}
             Op::StVar => self.st_var(ins).map_err(|w| bad(&w))?,
