@@ -85,21 +85,21 @@ rules! {
     APFS_DEFRAG_PRERELEASE = "apfs-defrag-prerelease", 67, "APFS_FEATURE_DEFRAG_PRERELEASE is not set";
     APFS_FS_FLAGS = "apfs-fs-flags", 61, "apfs_fs_flags holds only defined flags";
     APFS_ROLE = "apfs-role", 63, "a volume has at most one role, of the defined values";
-    VOLUME_GROUP = "volume-group", 59, "apfs_volume_group_id is nonzero exactly when APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE is set";
+    VOLUME_GROUP = "volume-group", 59, "a nonzero apfs_volume_group_id has APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE set (the converse, O23)";
     SEALED_FIELDS = "sealed-fields", 59, "apfs_integrity_meta_oid and apfs_fext_tree_oid are zero unless APFS_INCOMPAT_SEALED_VOLUME is set";
     SEALED_VOLUME = "sealed-volume", 150, "a sealed volume is a system volume with integrity metadata, a file extent tree, and a file-system tree with BTREE_HASHED and BTREE_NOHEADER";
     FS_TREE = "fs-tree", 16, "the file-system tree's nodes are of subtype OBJECT_TYPE_FSTREE";
     FS_RECORD = "fs-record", 84, "a file-system record has a valid type and the key and value its type lays out";
-    ROOT_DIRECTORY = "root-directory", 96, "the root directory's inode exists, is a directory, and its parent is ROOT_DIR_PARENT";
-    PRIVATE_DIRECTORY = "private-directory", 96, "the private directory's inode exists and is a directory";
+    ROOT_DIRECTORY = "root-directory", 96, "the root directory's inode exists, is a directory, and its parent is ROOT_DIR_PARENT (its number, O22)";
+    PRIVATE_DIRECTORY = "private-directory", 96, "the private directory's inode exists and is a directory (its number, O22)";
     INODE = "inode", 89, "an inode's mode names a defined file type, its flags are valid, INODE_HAS_RSRC_FORK and INODE_NO_RSRC_FORK are not both set, INODE_MAINTAIN_DIR_STATS only on a directory";
     XFIELDS = "xfields", 109, "an object's extended fields fit, each type once, and xf_used_data counts them";
     DSTREAM = "dstream", 106, "a data stream's alloced_size is not below its size";
-    DIR_ENTRY = "dir-entry", 79, "a directory entry is in a directory, names an existing inode of its type, its name is null-terminated UTF-8, RESERVED_10 is clear";
+    DIR_ENTRY = "dir-entry", 79, "a directory entry is in a directory, or in ROOT_DIR_PARENT naming the root or the private directory (O22), names an existing inode of its type, its name is null-terminated UTF-8, RESERVED_10 is clear";
     NAME_HASH = "name-hash", 79, "a hashed directory entry key holds the hash of its name";
     DIR_CHILDREN = "dir-children", 75, "a directory's nchildren counts its entries";
     LINK_COUNT = "link-count", 76, "a file's nlink counts the entries that name it";
-    PARENT = "parent", 74, "an inode's parent_id names a directory";
+    PARENT = "parent", 74, "an inode's parent_id names a directory, or is ROOT_DIR_PARENT for the root and the private directory (O22)";
     SYMLINK = "symlink", 72, "a symbolic link has the extended attribute SYMLINK_EA_NAME";
     XATTR = "xattr", 82, "an extended attribute's name is null-terminated, exactly one of XATTR_DATA_EMBEDDED and XATTR_DATA_STREAM is set, an embedded value is xdata_len bytes and not above XATTR_MAX_EMBEDDED_SIZE";
     FILE_EXTENT = "file-extent", 104, "a file extent's length is a multiple of the block size and its blocks are inside the container";
@@ -968,8 +968,10 @@ impl Checker<'_, '_> {
         if !role_ok {
             self.refuse(&rules::APFS_ROLE, format!("{what}: role {r:#x}"));
         }
+        // Page 59 asks the converse too; Apple's unsealed and sealed
+        // system volumes set the flag with no group (O23).
         let group = sb.volume_group_id != [0; 16];
-        if group != (sb.features & volume::APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE != 0) {
+        if group && sb.features & volume::APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE == 0 {
             self.refuse(&rules::VOLUME_GROUP, what.clone());
         }
         let sealed = sb.sealed();
@@ -1020,7 +1022,7 @@ impl Checker<'_, '_> {
                 ));
             }
         }
-        let load = v.loader(c, sb.root_tree_type, &root.1);
+        let load = v.fs_loader(c, &root.1);
         let spec = TreeSpec {
             what: format!("{what}'s file-system tree"),
             subtype: Some(object::OBJECT_TYPE_FSTREE),
@@ -1337,8 +1339,17 @@ impl Checker<'_, '_> {
                 _ => {}
             }
         }
-        // The rules across records.
-        let root = volume::ROOT_DIR_INO_NUM + mark;
+        // The rules across records. The root and the private directory
+        // have their plain numbers on Apple's system volumes of a group,
+        // where page 96 adds UNIFIED_ID_SPACE_MARK (O22): either is taken.
+        let reserved = |n: u64| -> u64 {
+            if mark != 0 && !inodes.contains_key(&n) && inodes.contains_key(&(n + mark)) {
+                n + mark
+            } else {
+                n
+            }
+        };
+        let root = reserved(volume::ROOT_DIR_INO_NUM);
         match inodes.get(&root) {
             Some(i)
                 if i.is_dir()
@@ -1346,13 +1357,14 @@ impl Checker<'_, '_> {
                         || i.parent_id == volume::ROOT_DIR_PARENT + mark) => {}
             _ => self.refuse(&rules::ROOT_DIRECTORY, format!("{what}: inode {root}")),
         }
-        let private = volume::PRIV_DIR_INO_NUM + mark;
+        let private = reserved(volume::PRIV_DIR_INO_NUM);
         if !inodes.get(&private).is_some_and(Inode::is_dir) {
             self.refuse(
                 &rules::PRIVATE_DIRECTORY,
                 format!("{what}: inode {private}"),
             );
         }
+        let sentinel = |n: u64| n == volume::ROOT_DIR_PARENT || n == volume::ROOT_DIR_PARENT + mark;
         let mut children: HashMap<u64, i64> = HashMap::new();
         let mut links: HashMap<u64, i64> = HashMap::new();
         for (parent, name, file_id, flags) in &drecs {
@@ -1361,6 +1373,17 @@ impl Checker<'_, '_> {
                 String::from_utf8_lossy(name)
             );
             if *parent == volume::PURGEABLE_DIR_INO_NUM + mark {
+                continue;
+            }
+            // Apple names the root and the private directory in
+            // ROOT_DIR_PARENT, which no inode is (page 96, O22).
+            if sentinel(*parent) {
+                if *file_id != root && *file_id != private {
+                    self.refuse(
+                        &rules::DIR_ENTRY,
+                        format!("{place}: ROOT_DIR_PARENT holds inode {file_id}"),
+                    );
+                }
                 continue;
             }
             *children.entry(*parent).or_default() += 1;
@@ -1415,7 +1438,8 @@ impl Checker<'_, '_> {
                     format!("{place}: apfs_next_obj_id {}", sb.next_obj_id),
                 );
             }
-            if *id != root && !inodes.get(&i.parent_id).is_some_and(Inode::is_dir) {
+            let top = *id == root || (*id == private && sentinel(i.parent_id));
+            if !top && !inodes.get(&i.parent_id).is_some_and(Inode::is_dir) {
                 self.refuse(&rules::PARENT, format!("{place}: parent {}", i.parent_id));
             }
             let count = if i.is_dir() {
