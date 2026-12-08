@@ -691,7 +691,8 @@ impl Side {
         }
         if write
             && (self.exclusive.is_some()
-                || entry_watch(entry).is_none_or(|watch| watch.load(Ordering::Relaxed) & 1 != 0)
+                || entry_watch(entry)
+                    .is_none_or(|watch| watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED != 0)
                 || self.holds_code(entry.phys))
         {
             return;
@@ -2378,6 +2379,10 @@ fn bits_mask(bytes: u8) -> u128 {
     }
 }
 
+// The compiled store tests the same bits of the watch word as the
+// interpreter (phase asahi GZ10b).
+const _: () = assert!(jit::WATCH_BITS as u32 == vmlab_hv_tcg::WATCHED);
+
 /// The watch word of the page of a TLB entry, for a page that a CPU may
 /// write straight.
 #[inline(always)]
@@ -2655,7 +2660,7 @@ fn store<M: Memory, const N: usize>(
             && aligned(entry.flags as u8)
             && let Some(watch) = entry_watch(&entry)
             && !side.maybe_code(entry.phys)
-            && watch.load(Ordering::Relaxed) & 1 == 0
+            && watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED == 0
         {
             let offset = at & 0xfff;
             // SAFETY: `hit_host` found the access inside the page, whose
@@ -2666,7 +2671,7 @@ fn store<M: Memory, const N: usize>(
             // store was made: the store moves its stamp (the argument is at
             // `Memory::watch_code` of `GuestBus`).
             compiler_fence(Ordering::SeqCst);
-            if watch.load(Ordering::Relaxed) & 1 != 0 {
+            if watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED != 0 {
                 memory.wrote_straight(entry.phys | offset, N);
                 side.own_writes += 1;
                 side.tell_code(memory);

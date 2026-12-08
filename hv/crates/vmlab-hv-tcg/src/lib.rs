@@ -25,7 +25,7 @@ mod value;
 pub use cpu::{Privilege, Riscv64, SpecializationStats, TRACE_CACHE_BYTES, TraceProfile};
 pub use memory::{
     CodeStamp, FlatMemory, HostPage, Memory, Quiesce, RESERVATION_GRANULE, Rmw, SharedMemory,
-    next_identity,
+    WATCH_CODE, WATCH_GPU, WATCHED, next_identity,
 };
 use num_bigint::BigUint;
 use std::collections::BTreeMap;

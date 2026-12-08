@@ -66,6 +66,26 @@
 //!
 //! A host without the barrier or without a compare and exchange of 16 bytes
 //! runs a machine of more than one CPU as before: every write is stamped.
+//!
+//! # The GPU watch (phase asahi GZ10b)
+//!
+//! The GPU model keeps host images of guest textures and learns of a write
+//! into their pages from the same words (GU2 of `GS1-GPU.md`, measured in
+//! `GZ1-REPORT.md`). A word has two bits: `WATCH_CODE`, which is the odd
+//! word above, and `WATCH_GPU`. The count of the writes that ended a watch
+//! is above them. A CPU tests both bits after a straight store, in one
+//! test as before, and a write that finds either set comes past `wrote`,
+//! which clears both and puts each page whose `WATCH_GPU` it cleared into a
+//! log (`GpuWatch`). Only a cleared code bit ends code. A device write,
+//! the GPU model's own included, clears the bit too: a texture that the GPU
+//! rendered into is a changed texture.
+//!
+//! `GpuWatch::arm` sets `WATCH_GPU` with an atomic or, and then runs the
+//! barrier, with one CPU as well, since the GPU model is not the CPU's
+//! thread. A straight write whose second load found the bit clear came
+//! before that fence in its thread, so the model's read of the page after
+//! the arm sees its bytes. A stamped write loads the word after its bytes
+//! in the same way. So a write is either in the image or in the log.
 
 use std::sync::Arc;
 use std::sync::atomic::{
@@ -75,8 +95,10 @@ use std::sync::atomic::{
 
 use parking_lot::ReentrantMutex;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryRegion};
-use vmlab_hv_devices::GuestMemory;
-use vmlab_hv_tcg::{CodeStamp, Error, HostPage, Memory, Quiesce, Result, Rmw};
+use vmlab_hv_devices::{GuestMemory, PageWatch};
+use vmlab_hv_tcg::{
+    CodeStamp, Error, HostPage, Memory, Quiesce, Result, Rmw, WATCH_CODE, WATCH_GPU, WATCHED,
+};
 
 use super::VcpuHost;
 
@@ -93,15 +115,23 @@ struct Stamps {
     ends: Arc<AtomicU64>,
     /// For each page, the generation of its last stamped write.
     pages: Vec<AtomicU64>,
-    /// For each page, its watch word: odd while a CPU holds code that it
-    /// translated there.
+    /// For each page, its watch word: `WATCH_CODE` while a CPU holds code
+    /// that it translated there, `WATCH_GPU` while the GPU model keeps an
+    /// image of it (`GpuWatch`).
     watch: Vec<AtomicU32>,
+    /// The guest address of the region, for the log of `GpuWatch`.
+    base: u64,
+    /// The pages whose `WATCH_GPU` a write cleared, which every region
+    /// shares.
+    gpu_log: Arc<parking_lot::Mutex<Vec<u64>>>,
 }
 
 impl Stamps {
     /// A write reached the bytes. Their pages hold no code that is known to
-    /// hold any more: the watch words go even before the stamps move.
-    /// `true`: this write made one even (`Memory::ended_code`).
+    /// hold any more, and no image of the GPU model: the watch bits clear
+    /// before the stamps move, and a page whose `WATCH_GPU` this write
+    /// cleared goes into the log. `true`: this write ended code
+    /// (`Memory::ended_code`).
     fn wrote(&self, offset: usize, len: usize) -> bool {
         if len == 0 {
             self.generation.fetch_add(1, Ordering::SeqCst);
@@ -111,14 +141,25 @@ impl Stamps {
         let first = offset / PAGE as usize;
         let last = ((offset + len - 1) / PAGE as usize).min(self.pages.len() - 1);
         let pages = first.min(last)..=last;
-        for word in &self.watch[pages.clone()] {
-            let now = word.load(Ordering::SeqCst);
-            if now & 1 != 0 {
-                // Only a write makes an odd word even, so an exchange that
-                // fails found it even already.
-                ended |= word
-                    .compare_exchange(now, now.wrapping_add(1), Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok();
+        for (page, word) in pages.clone().zip(&self.watch[pages.clone()]) {
+            let mut now = word.load(Ordering::SeqCst);
+            // An exchange fails for another write that cleared the bits, a
+            // translator that set `WATCH_CODE` or the GPU model that set
+            // `WATCH_GPU` since the load: look again.
+            while now & WATCHED != 0 {
+                // The bits clear and the count above them moves, so a
+                // translator's word is not seen again (`watch_holds`).
+                let next = (now | WATCHED).wrapping_add(1);
+                match word.compare_exchange(now, next, Ordering::SeqCst, Ordering::SeqCst) {
+                    Ok(_) => {
+                        ended |= now & WATCH_CODE != 0;
+                        if now & WATCH_GPU != 0 {
+                            self.gpu_log.lock().push(self.base + page as u64 * PAGE);
+                        }
+                        break;
+                    }
+                    Err(seen) => now = seen,
+                }
             }
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -136,14 +177,26 @@ impl Stamps {
         ended
     }
 
-    /// Whether a page of the range holds code that a CPU translated.
+    /// Whether a page of the range holds code that a CPU translated or an
+    /// image of the GPU model: a write into it must reach `wrote`.
     #[inline(always)]
     fn watched(&self, offset: u64, len: usize) -> bool {
+        self.any_bit(offset, len, WATCHED)
+    }
+
+    /// Whether a page of the range holds code that a CPU translated.
+    #[inline(always)]
+    fn holds_code(&self, offset: u64, len: usize) -> bool {
+        self.any_bit(offset, len, WATCH_CODE)
+    }
+
+    #[inline(always)]
+    fn any_bit(&self, offset: u64, len: usize, bits: u32) -> bool {
         let first = (offset / PAGE) as usize;
         let last = ((offset + len.max(1) as u64 - 1) / PAGE) as usize;
         self.watch[first..=last]
             .iter()
-            .any(|word| word.load(Ordering::Relaxed) & 1 != 0)
+            .any(|word| word.load(Ordering::Relaxed) & bits != 0)
     }
 
     /// The newest generation of the pages of the range.
@@ -485,6 +538,11 @@ struct Shared {
     direct: bool,
     /// Held while a translator makes a watch word odd and runs the barrier.
     watching: parking_lot::Mutex<()>,
+    /// `Stamps::gpu_log`.
+    gpu_log: Arc<parking_lot::Mutex<Vec<u64>>>,
+    /// Whether the barrier that `GpuWatch::arm` runs is registered: asked
+    /// for at the first arm.
+    gpu_barrier: std::sync::OnceLock<bool>,
     /// The ranges, as (base, end), that a CPU reads and does not write: a
     /// flash bank that the machine maps as memory.
     roms: Vec<(u64, u64)>,
@@ -551,10 +609,10 @@ impl Shared {
                 }
                 return Ok(());
             }
-            // The bitmap makes the watch words even: one that is odd now
-            // ends code. A translator that makes one odd after this look
-            // finds its word changed (`watch_holds`).
-            *tally.ended += u64::from(region.stamps.watched(offset, bytes.len()));
+            // The bitmap clears the watch bits: a code bit set now ends
+            // code. A translator that sets one after this look finds its
+            // word changed (`watch_holds`).
+            *tally.ended += u64::from(region.stamps.holds_code(offset, bytes.len()));
             let _atomic = self.serialize.then(|| self.transaction.lock());
             // SAFETY: as above.
             unsafe { copy_out_to(host, bytes) };
@@ -647,6 +705,41 @@ impl Shared {
     }
 }
 
+/// The changed-page tracking of the memory for the GPU model (the module
+/// comment, "The GPU watch").
+struct GpuWatch {
+    shared: Arc<Shared>,
+}
+
+impl PageWatch for GpuWatch {
+    fn arm(&self, address: u64, len: u64) -> bool {
+        let shared = &*self.shared;
+        let Ok(bytes) = usize::try_from(len) else {
+            return false;
+        };
+        if bytes == 0 {
+            return true;
+        }
+        let Some((region, offset)) = shared.ram(address, bytes) else {
+            return false;
+        };
+        if !*shared.gpu_barrier.get_or_init(register_barrier) {
+            return false;
+        }
+        let first = (offset / PAGE) as usize;
+        let last = ((offset + len - 1) / PAGE) as usize;
+        for word in &region.stamps.watch[first..=last] {
+            word.fetch_or(WATCH_GPU, Ordering::SeqCst);
+        }
+        barrier();
+        true
+    }
+
+    fn take(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.shared.gpu_log.lock())
+    }
+}
+
 /// The memory of one emulated CPU. Every CPU of a machine has a clone.
 #[derive(Clone)]
 pub struct GuestBus {
@@ -715,6 +808,7 @@ impl GuestBus {
     ) -> std::result::Result<Self, String> {
         let generation = Arc::new(AtomicU64::new(0));
         let ends = Arc::new(AtomicU64::new(0));
+        let gpu_log = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let mut regions = Vec::new();
         for region in memory.iter() {
             let pages = region.len().div_ceil(PAGE);
@@ -723,6 +817,8 @@ impl GuestBus {
                 ends: ends.clone(),
                 pages: (0..pages).map(|_| AtomicU64::new(0)).collect(),
                 watch: (0..pages).map(|_| AtomicU32::new(0)).collect(),
+                base: region.start_addr().0,
+                gpu_log: gpu_log.clone(),
             });
             let watch = stamps.clone();
             if !region
@@ -762,6 +858,8 @@ impl GuestBus {
                 serialize: cpus > 1,
                 direct,
                 watching: parking_lot::Mutex::new(()),
+                gpu_log,
+                gpu_barrier: std::sync::OnceLock::new(),
                 roms: roms.iter().map(|(base, len)| (*base, base + len)).collect(),
             }),
             own: 0,
@@ -774,6 +872,14 @@ impl GuestBus {
     /// without a stamp (the module comment).
     pub fn writes_straight(&self) -> bool {
         self.shared.direct
+    }
+
+    /// The changed-page tracking of this memory for the GPU model (phase
+    /// asahi GZ10b): the module comment, "The GPU watch".
+    pub fn page_watch(&self) -> Arc<dyn PageWatch> {
+        Arc::new(GpuWatch {
+            shared: self.shared.clone(),
+        })
     }
 
     /// The region of RAM that holds the whole range, and the offset in it.
@@ -932,12 +1038,12 @@ impl Memory for GuestBus {
         // its barrier.
         let _watching = shared.watching.lock();
         let now = word.load(Ordering::SeqCst);
-        if now & 1 != 0 {
+        if now & WATCH_CODE != 0 {
             return Some(now);
         }
         // Only a translator makes an even word odd, and it holds the mutex.
-        let odd = now.wrapping_add(1);
-        word.store(odd, Ordering::SeqCst);
+        // The GPU model sets its own bit at any time, so the bit is or-ed in.
+        let odd = word.fetch_or(WATCH_CODE, Ordering::SeqCst) | WATCH_CODE;
         if shared.serialize {
             barrier();
         }
@@ -945,8 +1051,11 @@ impl Memory for GuestBus {
     }
 
     fn watch_holds(&self, address: u64, word: u32) -> bool {
+        // `WATCH_GPU` is the GPU model's: it comes and goes without a
+        // write that ends code.
         self.ram(address, 1).is_some_and(|(region, offset)| {
-            region.stamps.watch[(offset / PAGE) as usize].load(Ordering::SeqCst) == word
+            region.stamps.watch[(offset / PAGE) as usize].load(Ordering::SeqCst) & !WATCH_GPU
+                == word & !WATCH_GPU
         })
     }
 

@@ -65,7 +65,9 @@
 //! GF16 with mipmaps, layers, cubes, 3D and the metadata of a compressed
 //! image, converted to the host form and back (`agx/miptree.rs`), and the
 //! ETC2 and EAC formats the host lacks decoded on its CPU (`agx/etc.rs`,
-//! GH6). No draw samples them yet.
+//! GH6). No draw samples them yet. Card GZ10b keeps their host forms in
+//! a cache (`agx/texcache.rs`) that drops an image when the guest writes one
+//! of its pages, which the emulator's watch words log (`PageWatch`, GU2).
 
 pub mod background;
 pub mod cmdbuf;
@@ -77,6 +79,7 @@ pub mod initdata;
 pub mod miptree;
 pub mod queue;
 pub mod target;
+pub mod texcache;
 pub mod texture;
 #[cfg(test)]
 pub mod texture_fuzzing;
@@ -660,6 +663,8 @@ mod etc_tests;
 mod render_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod texcache_tests;
 #[cfg(test)]
 mod texture_tests;
 #[cfg(test)]
