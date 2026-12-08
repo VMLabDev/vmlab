@@ -139,6 +139,13 @@
 # its initramfs and its tree are gz3's. It builds in a directory of its
 # own, and writes m1n1-linux-gz22.macho.
 #
+# The stage `gz11` (card GZ11 of GS1-GPU.md) is gz3 with linux-gz11.config
+# over the configurations of gz2: the `simple-framebuffer` of the boot
+# framebuffer and /dev/fb0, without a text console, so that the program
+# gz11-scene copies its picture to the screen. Its fourth argument, its
+# initramfs, its tree and its command line are gz3's. It builds in a
+# directory of its own, and writes m1n1-linux-gz11.macho.
+#
 # The stage `z24` (card Z24, I9 and I10 of the design) is the kernel and
 # the initramfs of z23 with the fork's J274 tree less only the GPU's alias
 # and reserved memory and the four DARTs of absent devices: the alias
@@ -169,7 +176,7 @@
 # does. It builds in a directory of its own, and writes
 # m1n1-linux-z30.macho.
 #
-# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20|z21|z23|z24|z26|z30|gz2|gz3|gz22] [perf|kvm-guest|agent|userland]
+# Usage: scripts/asahi-linux.sh <directory> <m1n1.macho> [g1|z5|z6|z7|z8|z9|z11|z12|z13|z14|z15|z17|z20|z21|z23|z24|z26|z30|gz2|gz3|gz11|gz22] [perf|kvm-guest|agent|userland]
 # Prints the path of the Mach-O with its payloads.
 set -euo pipefail
 
@@ -197,10 +204,11 @@ z20) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z2
 z21) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z21.config") ;;
 z23 | z24) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config") ;;
 gz2 | gz3) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config" "$tests/linux-gz2.config") ;;
+gz11) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config" "$tests/linux-gz2.config" "$tests/linux-gz11.config") ;;
 gz22) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config" "$tests/linux-gz2.config" "$tests/linux-gz22.config") ;;
 z26) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config" "$tests/linux-z26.config") ;;
 z30) configs=("$tests/linux-g1.config" "$tests/linux-z5.config" "$tests/linux-z23.config" "$tests/linux-z26.config" "$tests/linux-z30.config") ;;
-*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17, z20, z21, z23, z24, z26, z30, gz2, gz3 or gz22" >&2; exit 1 ;;
+*) echo "asahi-linux: the stage is g1, z5, z6, z7, z8, z9, z11, z12, z13, z14, z15, z17, z20, z21, z23, z24, z26, z30, gz2, gz3, gz11 or gz22" >&2; exit 1 ;;
 esac
 perf=${4:-}
 case "$stage" in
@@ -209,7 +217,7 @@ z6 | z15 | z20)
 	perf=$(realpath "$perf")
 	[ -n "$perf" ] && [ -f "$perf" ] || exit 1
 	;;
-gz3 | gz22)
+gz3 | gz11 | gz22)
 	[ -x "$perf/bin/gz3-gl" ] || { echo "asahi-linux: the stage $stage needs the tree of asahi-mesa.sh as its fourth argument" >&2; exit 1; }
 	perf=$(realpath "$perf")
 	[ -n "$perf" ] && [ -d "$perf" ] && [ "$perf" != "/" ] || exit 1
@@ -235,7 +243,7 @@ fi
 linux_url=https://cdn.kernel.org/pub/linux/kernel/$linux_series/linux-$linux.tar.xz
 linux_tar=linux-$linux.tar.xz
 # W5: the Asahi fork at its tag (commit 201be96d), as DESIGN.md read it.
-if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = z26 ] || [ "$stage" = z30 ] || [ "$stage" = gz2 ] || [ "$stage" = gz3 ] || [ "$stage" = gz22 ]; then
+if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = z26 ] || [ "$stage" = z30 ] || [ "$stage" = gz2 ] || [ "$stage" = gz3 ] || [ "$stage" = gz11 ] || [ "$stage" = gz22 ]; then
 	linux=asahi-7.3.4-2
 	linux_sum=726c1ba2a9e0ba2481f2e73372d5d3849d41a3478f2580d92af66b3fe7722401
 	linux_url=https://github.com/AsahiLinux/linux/archive/refs/tags/$linux.tar.gz
@@ -246,7 +254,7 @@ busybox=busybox-static-1.37.0-r20
 busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
 busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z20 | z21 | z23 | z24 | gz2 | gz3 | gz22) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z20 | z21 | z23 | z24 | gz2 | gz3 | gz11 | gz22) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z17) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init" ;;
 z26 | z30) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init video=HDMI-A-1:1280x720@60" ;;
 z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw rootwait init=/init" ;;
@@ -307,7 +315,7 @@ make_linux() { make -C "$src" O="$build" ARCH=arm64 LLVM=1 "$@" >&2; }
 # The Rust toolchain of the stage gz2 (GR6), pinned by name: rustup's
 # rustc of it, its rust-src, and bindgen. The kernel checks the versions
 # (`make rustavailable`).
-if [ "$stage" = gz2 ] || [ "$stage" = gz3 ] || [ "$stage" = gz22 ]; then
+if [ "$stage" = gz2 ] || [ "$stage" = gz3 ] || [ "$stage" = gz11 ] || [ "$stage" = gz22 ]; then
 	toolchain=${LINUX_RUSTUP_TOOLCHAIN:-nightly-2026-07-21}
 	command -v rustup >/dev/null || { echo "asahi-linux: the stage gz2 needs rustup" >&2; exit 1; }
 	command -v bindgen >/dev/null || { echo "asahi-linux: the stage gz2 needs bindgen (cargo install bindgen-cli)" >&2; exit 1; }
@@ -344,7 +352,7 @@ install -m 0755 "$dir/busybox-aarch64/bin/busybox.static" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
 payloads=()
 case "$stage" in
-g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24 | z26 | z30 | gz2 | gz3 | gz22)
+g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24 | z26 | z30 | gz2 | gz3 | gz11 | gz22)
 	if [ "$stage" = z15 ]; then
 		install -m 0755 "$tests/init-z15" "$root/init"
 		mkdir -p "$root/usr/sbin" "$root/etc" "$root/root" "$root/tmp" "$root/run"
@@ -369,7 +377,7 @@ g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z17 | z20 | z21 | z23 | z24 | z
 	fi
 	# The userland of gz3: glibc's loader and libraries in /lib, Mesa in
 	# /usr/lib, the GL program and GZ4's fault program in /bin.
-	if [ "$stage" = gz3 ] || [ "$stage" = gz22 ]; then
+	if [ "$stage" = gz3 ] || [ "$stage" = gz11 ] || [ "$stage" = gz22 ]; then
 		mkdir -p "$root/lib" "$root/usr" "$root/tmp"
 		cp -a "$perf/lib/." "$root/lib/"
 		cp -a "$perf/usr/." "$root/usr/"
@@ -426,7 +434,7 @@ esac
 command -v fdtput >/dev/null || { echo "asahi-linux: fdtput (dtc) is missing" >&2; exit 1; }
 cp -- "$build/arch/arm64/boot/dts/apple/t8103-j274.dtb" "$dir/t8103-j274.dtb"
 # The stages gz2 and gz3 keep it: their machine has the GPU (cards GZ2, GZ3).
-if [ "$stage" != gz2 ] && [ "$stage" != gz3 ] && [ "$stage" != gz22 ]; then
+if [ "$stage" != gz2 ] && [ "$stage" != gz3 ] && [ "$stage" != gz11 ] && [ "$stage" != gz22 ]; then
 	fdtput -d "$dir/t8103-j274.dtb" /aliases gpu
 fi
 # The tree of Linux 7.3.7 (stage z12) also names the type C PHYs by the
@@ -470,8 +478,8 @@ if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = z26 ] || [ "$stage" 
 fi
 # The stage gz2: the tree of z23 with the GPU. Its reserved memory stays as
 # the fork has it, for m1n1 to fill in from `/arm-io/sgx` (`dt_set_gpu`).
-# The stages gz3 and gz22 have the same tree.
-if [ "$stage" = gz2 ] || [ "$stage" = gz3 ] || [ "$stage" = gz22 ]; then
+# The stages gz3, gz11 and gz22 have the same tree.
+if [ "$stage" = gz2 ] || [ "$stage" = gz3 ] || [ "$stage" = gz11 ] || [ "$stage" = gz22 ]; then
 	dtb=$dir/t8103-j274.dtb
 	fdtput -d "$dtb" /aliases dcp
 	for node in /soc/dcp@231c00000 /soc/mbox@231c08000 /soc/iommu@23130c000 \
@@ -629,6 +637,9 @@ if [ "$stage" = z30 ]; then
 fi
 if [ "$stage" = gz3 ]; then
 	out=$dir/m1n1-linux-gz3.macho
+fi
+if [ "$stage" = gz11 ]; then
+	out=$dir/m1n1-linux-gz11.macho
 fi
 if [ "$stage" = gz22 ]; then
 	out=$dir/m1n1-linux-gz22.macho
