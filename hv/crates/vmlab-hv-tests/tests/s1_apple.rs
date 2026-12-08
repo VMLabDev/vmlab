@@ -5496,7 +5496,12 @@ fn read_ppm(path: &Path) -> (u32, u32, Vec<u8>) {
     assert_eq!(fields[3], "255", "{} is not of 8 bits", path.display());
     let (width, height): (u32, u32) = (fields[1].parse().unwrap(), fields[2].parse().unwrap());
     let pixels = bytes[at + 1..].to_vec();
-    assert_eq!(pixels.len(), (width * height * 3) as usize, "{}", path.display());
+    assert_eq!(
+        pixels.len(),
+        (width * height * 3) as usize,
+        "{}",
+        path.display()
+    );
     (width, height, pixels)
 }
 
@@ -5529,7 +5534,11 @@ fn gz11_compare(
             compared += 1;
             let want = at(x, y);
             let got = rgb_at(spixels, sw, x0 + x, y0 + y);
-            if got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= GZ11_CHANNEL) {
+            if got
+                .iter()
+                .zip(want)
+                .all(|(g, w)| g.abs_diff(w) <= GZ11_CHANNEL)
+            {
                 continue;
             }
             let edge = (y - 1..=y + 1).any(|ny| {
