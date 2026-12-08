@@ -26,7 +26,8 @@
 //! The translation, by mode:
 //!
 //! - `auto_lod`, `auto_lod_bias`, `auto_lod_bias_min`: `OpImageSample-
-//!   ImplicitLod` with `Bias` and `MinLod`, fragment programs only. In a
+//!   ImplicitLod` with `Bias` and `MinLod`, fragment programs only (a
+//!   gather, which reads level 0, in a kernel too: #1843). In a
 //!   program with control flow the gradients of the coordinate are taken
 //!   ahead of the selection on the execution flag (GR3, [`super::flow`])
 //!   and the sample is `OpImageSampleExplicitLod` with `Grad`, a bias
@@ -425,7 +426,9 @@ impl Tx<'_> {
             return Err(format!("a gather at {lod_type}"));
         }
         let auto = matches!(lod_type, "auto_lod" | "auto_lod_bias" | "auto_lod_bias_min");
-        if auto && !fetch && self.stage != Stage::Fragment {
+        // A gather reads level 0 and takes no derivatives, so a kernel's
+        // gather is `OpImageGather` as a fragment program's is (#1843).
+        if auto && !fetch && gather == 0 && self.stage != Stage::Fragment {
             return Err("an implicit level outside a fragment program".into());
         }
         // In a structured part the gradients of the coordinate were taken

@@ -5,9 +5,10 @@
 # pipeline for each sampling kernel of agx-oracle/vkc/ and records the
 # copies of vkCmdCopyImageToBuffer, which it runs as its own read-back
 # kernel (agx-oracle/vk_kernel.c). With AGX_MESA_DEBUG=shaders,internal its
-# compiler prints each program, the driver's internal ones too, which agx-oracle/vk_split.py cuts into the corpus
-# that the translator's harness reads
-# (hv/crates/vmlab-hv-agx/tests/vk_kernel.rs).
+# compiler prints each program, the driver's internal ones too, which
+# agx-oracle/vk_split.py cuts into the corpus that the translator's harness
+# reads (hv/crates/vmlab-hv-agx/tests/vk_kernel.rs). A second copy of the
+# same format class reuses the driver's cached pipeline and prints nothing.
 #
 #   hv/scripts/agx-vk-kernel-oracle.sh <work-dir> [<corpus-out>]
 #
