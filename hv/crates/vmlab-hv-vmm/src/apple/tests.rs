@@ -2636,6 +2636,38 @@ mod p2_z22 {
         );
         assert_eq!(state.x(5), 0x1234, "the state is kept");
     }
+
+    /// P2 of card MC5 (phase macos-m1): the rows that rest on a trace of
+    /// the macOS kernel ([`super::super::trace_rows::TRACE_ROWS`], mark TR)
+    /// keep what an image at EL2 writes, each its own value, as the kernel
+    /// writes them at EL2 before it reads them back.
+    #[test]
+    fn the_rows_of_the_trace_keep_what_an_image_at_el2_writes() {
+        let rows = super::super::trace_rows::TRACE_ROWS;
+        assert!(rows.len() <= 8, "one source and one result register each");
+        let mut program = Vec::new();
+        for (at, row) in rows.iter().enumerate() {
+            let source = 1 + at as u32;
+            program.push(movz(source, 0x100 + at as u16, 0));
+            program.push(msr(row.encoding, source));
+        }
+        for (at, row) in rows.iter().enumerate() {
+            program.push(mrs(10 + at as u32, row.encoding));
+        }
+        program.extend([WFI, LOOP]);
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &program, &[]);
+        let state = run_to_wfi(&assembled, 64);
+        assert_eq!(state.context.el, 2);
+        for (at, row) in rows.iter().enumerate() {
+            assert_eq!(
+                state.x(10 + at),
+                0x100 + at as u64,
+                "{} reads back what was written",
+                row.name
+            );
+        }
+    }
 }
 
 /// m1n1's `dart_search` (W2 `src/dart.c`) over the tables in `ram` of the
