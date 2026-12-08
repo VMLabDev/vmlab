@@ -25,8 +25,14 @@
 //! puts anywhere but at `Miptree::offset` makes the two differ, and each
 //! word the second way changes is checked to be a texel the first way
 //! wrote. A kernel that also loads or stores an image through a state slot
-//! is refused by name: its images are guest memory, and a host copy of one
-//! would not see the atomics (GD14).
+//! reaches it by address too (GZ16c): the device makes each such slot an
+//! `AddressImage` from its descriptor (`WrittenImage::address_image`), and
+//! the translation loads and stores the texel at that place in guest
+//! memory, converting the format in the shader. Without one the slot is
+//! refused by name: a host copy of the image would not see the atomics
+//! (GD14). `atomic_load_2d_r32ui` loads the image its atomic changed, and
+//! `atomic_store_2d_r32ui` stores rgba8 into a second image, packed for
+//! the first way here, not by the translator's model.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,7 +42,8 @@ use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
 use vmlab_hv_agx::isa::{Instr, Kind, Op};
 use vmlab_hv_agx::program::{Program, decode_program};
 use vmlab_hv_agx::translate::{
-    Bindings, Class, KERNEL_PUSH_BYTES, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate,
+    Bindings, Class, KERNEL_PUSH_BYTES, PAGE, SWIZZLE_ONE, SWIZZLE_ZERO, Stage, TABLE_SECOND,
+    TABLE_TOP, TexelFormat, translate,
 };
 
 use super::image::{WrittenImage, encode_pbe};
@@ -48,8 +55,8 @@ const KERNELS: usize = 13;
 
 /// Where the translation's memory keeps the address table and the zero
 /// bytes; guest memory is reached through the table at its own address.
-const TABLE: u64 = 0x1000_0000;
-const ZERO: u64 = 0x3000_0000;
+pub(super) const TABLE: u64 = 0x1000_0000;
+pub(super) const ZERO: u64 = 0x3000_0000;
 /// The kernel of one texel a thread that runs over the whole of the views
 /// of more than one page tile across and down, not its GLSL's global size.
 const FULL: &str = "atomic_add_2d_r32ui";
@@ -63,10 +70,17 @@ const OPERATION_LAYOUTS: [&str; 2] = ["twiddled 32x8", "GPU-tiled 256x64 level 1
 /// The texture table and the images, as GPU addresses.
 const HEAP: u64 = 0x11_0000_0000;
 const IMAGE: u64 = 0x12_0000_0000;
+/// The second image of a kernel that stores into one beside its atomic.
+const DST: u64 = 0x13_0000_0000;
 
 fn lines() -> Vec<Value> {
+    corpus("imga.jsonl")
+}
+
+/// The lines of a corpus of `vmlab-hv-agx/tests/corpus`.
+pub(super) fn corpus(file: &str) -> Vec<Value> {
     let path = format!(
-        "{}/../vmlab-hv-agx/tests/corpus/imga.jsonl",
+        "{}/../vmlab-hv-agx/tests/corpus/{file}",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read_to_string(&path)
@@ -83,14 +97,14 @@ fn hex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-fn words(s: &str) -> Vec<u32> {
+pub(super) fn words(s: &str) -> Vec<u32> {
     (0..s.len())
         .step_by(8)
         .map(|i| u32::from_str_radix(&s[i..i + 8], 16).unwrap())
         .collect()
 }
 
-fn program_of(p: &Value) -> Program {
+pub(super) fn program_of(p: &Value) -> Program {
     let code = hex(p["code"].as_str().unwrap());
     let preamble = p["has_preamble"]
         .as_bool()
@@ -100,7 +114,7 @@ fn program_of(p: &Value) -> Program {
         .unwrap_or_else(|e| panic!("{}: {e}", p["name"]))
 }
 
-fn check_disasm(program: &[Instr], mesa: &str, what: &str) {
+pub(super) fn check_disasm(program: &[Instr], mesa: &str, what: &str) {
     let ours: Vec<String> = program.iter().map(|i| i.disasm(i.offset)).collect();
     let theirs: Vec<&str> = mesa.lines().collect();
     assert_eq!(
@@ -114,7 +128,7 @@ fn check_disasm(program: &[Instr], mesa: &str, what: &str) {
     }
 }
 
-fn global(glsl: &str) -> [u32; 3] {
+pub(super) fn global(glsl: &str) -> [u32; 3] {
     let line = glsl
         .lines()
         .find_map(|l| l.strip_prefix("// global: "))
@@ -258,30 +272,95 @@ fn layouts(dimension: Dimension) -> Vec<Layout> {
     }
 }
 
-/// Guest memory by GPU address, a word at each multiple of 4, and the
-/// atomic image as the first way's storage image.
+/// How the first way's storage image of a binding holds a texel: one
+/// 32-bit integer, or four 8-bit unorm channels (the `dst` of
+/// `atomic_store_2d_r32ui`), packed here without the translator's model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pack {
+    R32,
+    Rgba8,
+    /// A texel of a format by address (GZ16c), through the translator's
+    /// model of its conversion (`TexelFormat`, pinned by its own tests).
+    Format(TexelFormat),
+}
+
+/// A storage image of the first way: its binding, its layout, the view's
+/// level, its address and how a texel is packed.
 #[derive(Clone)]
-struct Guest {
-    words: BTreeMap<u64, u32>,
-    image: Option<(u32, Miptree, u32, u64)>,
+pub(super) struct GuestImage {
+    pub(super) binding: u32,
+    pub(super) tree: Miptree,
+    pub(super) level: u32,
+    pub(super) address: u64,
+    pub(super) pack: Pack,
+}
+
+/// Guest memory by GPU address, a word at each multiple of 4, and the
+/// images as the first way's storage images.
+#[derive(Clone)]
+pub(super) struct Guest {
+    pub(super) words: BTreeMap<u64, u32>,
+    pub(super) images: Vec<GuestImage>,
     /// The texels the first way wrote: their guest addresses.
-    texels: RefCell<BTreeSet<u64>>,
+    pub(super) texels: RefCell<BTreeSet<u64>>,
 }
 
 impl Guest {
     /// The guest address of texel `coord` of the storage image at
-    /// `binding`: the layer is z of a 3D image and the layer or face of
-    /// the others.
-    fn texel_address(&self, binding: u32, coord: [u32; 3]) -> Option<u64> {
-        let (b, tree, level, address) = self.image.as_ref()?;
-        if *b != binding {
-            return None;
-        }
-        let lv = tree.levels.get(*level as usize)?;
+    /// `binding`, and how it is packed: the layer is z of a 3D image and
+    /// the layer or face of the others.
+    fn texel_address(&self, binding: u32, coord: [u32; 3]) -> Option<(u64, Pack)> {
+        let g = self.images.iter().find(|g| g.binding == binding)?;
+        let lv = g.tree.levels.get(g.level as usize)?;
         if coord[0] >= lv.width || coord[1] >= lv.height || coord[2] >= lv.layers {
             return None;
         }
-        Some(address + tree.offset(*level, coord[2], coord[0], coord[1]))
+        Some((
+            g.address + g.tree.offset(g.level, coord[2], coord[0], coord[1]),
+            g.pack,
+        ))
+    }
+}
+
+/// Four unorm 8-bit channels of the float bits `texel`.
+pub(super) fn rgba8(texel: [u32; 4]) -> u32 {
+    texel
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let f = f32::from_bits(*b).clamp(0.0, 1.0);
+            ((f * 255.0).round_ties_even() as u32) << (8 * i)
+        })
+        .fold(0, |a, b| a | b)
+}
+
+impl Guest {
+    /// The words of the texel of `bytes` at `a`: a texel of one or two
+    /// bytes in the low bits of the first.
+    fn texel_words(&self, a: u64, bytes: u32) -> Option<[u32; 4]> {
+        let mut out = [0u32; 4];
+        if bytes < 4 {
+            let w = *self.words.get(&(a & !3))?;
+            out[0] = (w >> (8 * (a & 3))) & ((1u32 << (8 * bytes)) - 1);
+        } else {
+            for (i, o) in out.iter_mut().take(bytes as usize / 4).enumerate() {
+                *o = *self.words.get(&(a + 4 * i as u64))?;
+            }
+        }
+        Some(out)
+    }
+
+    fn write_texel_words(&mut self, a: u64, bytes: u32, words: [u32; 4]) -> bool {
+        if bytes < 4 {
+            let Some(w) = self.words.get_mut(&(a & !3)) else {
+                return false;
+            };
+            let sh = 8 * (a & 3);
+            let m = ((1u32 << (8 * bytes)) - 1) << sh;
+            *w = (*w & !m) | ((words[0] << sh) & m);
+            return true;
+        }
+        (0..bytes as usize / 4).all(|i| self.write(a + 4 * i as u64, words[i]))
     }
 }
 
@@ -326,21 +405,30 @@ impl DeviceMemory for Guest {
     }
 
     fn texel(&self, binding: u32, coord: [u32; 3]) -> Option<[u32; 4]> {
-        let a = self.texel_address(binding, coord)?;
-        Some([*self.words.get(&a)?, 0, 0, 1])
+        let (a, pack) = self.texel_address(binding, coord)?;
+        match pack {
+            Pack::Format(f) => Some(f.decode(self.texel_words(a, f.bytes)?)),
+            Pack::R32 => Some([*self.words.get(&a)?, 0, 0, 1]),
+            Pack::Rgba8 => panic!("a load of an rgba8 image"),
+        }
     }
 
     fn write_texel(&mut self, binding: u32, coord: [u32; 3], texel: [u32; 4]) -> bool {
-        let Some(a) = self.texel_address(binding, coord) else {
+        let Some((a, pack)) = self.texel_address(binding, coord) else {
             return false;
         };
         self.texels.borrow_mut().insert(a);
-        self.write(a, texel[0])
+        let w = match pack {
+            Pack::R32 => texel[0],
+            Pack::Rgba8 => rgba8(texel),
+            Pack::Format(f) => return self.write_texel_words(a, f.bytes, f.encode(texel)),
+        };
+        self.write(a, w)
     }
 }
 
 /// The bytes `n` from a seed, none alike in a run.
-fn noise(n: usize, seed: u64) -> Vec<u32> {
+pub(super) fn noise(n: usize, seed: u64) -> Vec<u32> {
     let mut x = seed | 1;
     (0..n)
         .map(|_| {
@@ -354,7 +442,7 @@ fn noise(n: usize, seed: u64) -> Vec<u32> {
         .collect()
 }
 
-fn push(global: [u32; 3]) -> Vec<u32> {
+pub(super) fn push(global: [u32; 3]) -> Vec<u32> {
     let mut p = vec![TABLE as u32, 0, ZERO as u32, 0];
     for g in global {
         p.extend([g, 0]);
@@ -363,33 +451,52 @@ fn push(global: [u32; 3]) -> Vec<u32> {
     p
 }
 
-/// The images of `program` through state slots, as the device binds them
-/// (`compute::translate`): each `imgw` slot written, and each `rw` load
-/// slot its own storage image.
-fn state_slot_images(program: &Program, bindings: &mut Bindings) {
+/// The second image of a GLSL, `dst`, written only: its binding and how
+/// its texel is packed.
+fn dst_image(glsl: &str) -> Option<(u32, Pack)> {
+    let line = glsl.lines().find(|l| l.contains(" dst;"))?;
+    let binding = line
+        .split("binding = ")
+        .nth(1)?
+        .chars()
+        .next()?
+        .to_digit(10)?;
+    let pack = if line.contains("rgba8,") {
+        Pack::Rgba8
+    } else {
+        Pack::R32
+    };
+    Some((binding, pack))
+}
+
+/// The state slots of `program`'s `imgw` and `rw` loads: Mesa's GL
+/// driver's texture slot `2n` and PBE slot `2n + 1` of image `n`.
+fn state_slots(program: &Program) -> BTreeSet<u32> {
+    let mut slots = BTreeSet::new();
     for ins in program.preamble.iter().flatten().chain(&program.main) {
         match ins.op {
             Op::Imgw if ins.srcs[2].kind == Kind::Ts => {
-                bindings
-                    .images
-                    .push((ins.srcs[2].value as u32, Class::Uint));
+                slots.insert(ins.srcs[2].value as u32);
             }
             Op::Smpi if ins.modifier("rw") == Some(1) && ins.srcs[1].kind == Kind::Ts => {
-                let ts = ins.srcs[1].value as u32;
-                bindings.images.push((ts, Class::Uint));
-                bindings.image_loads.push((ts, ts));
+                slots.insert(ins.srcs[1].value as u32);
             }
             _ => {}
         }
     }
+    slots
 }
+
+/// The texture descriptor's swizzle of an r32 image as Mesa writes it: red,
+/// then zero, zero and one.
+const R001: [u8; 4] = [0, SWIZZLE_ZERO, SWIZZLE_ZERO, SWIZZLE_ONE];
 
 #[test]
 fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
     let corpus = lines();
     assert_eq!(corpus.len(), KERNELS, "the corpus of mesa-26.3.1");
     let mut table = Vec::new();
-    let mut refused = Vec::new();
+    let mut by_slot = Vec::new();
     for p in &corpus {
         let name = p["name"].as_str().unwrap();
         let glsl = p["glsl"].as_str().unwrap();
@@ -417,36 +524,27 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
             .collect();
         let local = [local[0], local[1], local[2]];
         let kernel_global = global(glsl);
-        let mut bindings = Bindings {
+        let plain = Bindings {
             local_size: local,
             ..Bindings::default()
         };
-        state_slot_images(&program, &mut bindings);
-        let t = match translate(&program, Stage::Kernel, &bindings) {
-            Ok(t) => t,
-            Err(e) => {
-                // GD14: an image of the kernel through a state slot would
-                // be a host copy, which the atomics do not see.
-                assert!(
-                    !bindings.images.is_empty(),
-                    "{name}: refused with no image through a state slot: {e}"
-                );
-                assert!(
-                    e.to_string()
-                        .contains("in a kernel with an image atomic, which GD14 runs by address"),
-                    "{name}: {e}"
-                );
-                refused.push(name.to_string());
-                continue;
-            }
-        };
-        let halves = t.interface.uniform_halves;
-        assert!(halves >= 4, "{name}: the texture table's address is read");
-        let mut uniforms = vec![0u32; halves.div_ceil(2) as usize];
-        uniforms[0] = HEAP as u32;
-        uniforms[1] = (HEAP >> 32) as u32;
+        let slots = state_slots(&program);
+        if !slots.is_empty() {
+            // GD14: without an image by address for each slot, an image of
+            // the kernel through a state slot is refused by name.
+            let e = translate(&program, Stage::Kernel, &plain)
+                .expect_err("a state slot with no image by address");
+            assert!(
+                e.to_string().contains(
+                    "in a kernel with an image atomic, of a slot with no image by address"
+                ),
+                "{name}: {e}"
+            );
+            by_slot.push(name.to_string());
+        }
 
         let (binding, dimension, class) = atomic_image(glsl);
+        let dst = dst_image(glsl);
         let kind = if class == Class::Sint { 3 } else { 2 };
         for layout in layouts(dimension) {
             if dimension == Dimension::D2
@@ -466,6 +564,23 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
                 address: IMAGE,
                 shape: layout.shape,
             };
+            // `dst` has the same layout at its own address.
+            let dst_written = dst.map(|(b, pack)| {
+                let (channels, kind) = match pack {
+                    Pack::Rgba8 => (0x28, 0),
+                    _ => (0x21, 2),
+                };
+                (
+                    b,
+                    pack,
+                    WrittenImage {
+                        channels,
+                        kind,
+                        address: DST,
+                        ..image
+                    },
+                )
+            });
             let tree = Miptree::new(layout.shape).unwrap_or_else(|e| panic!("{what}: {e}"));
             let lv = &tree.levels[layout.level as usize];
             // The adds of one texel a thread run over the whole view, so
@@ -483,6 +598,37 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
                 lv.height,
                 lv.layers
             );
+
+            // GZ16c: each state slot an image by address, as the device
+            // makes it from the descriptor (`compute::translate`).
+            let mut bindings = plain.clone();
+            for &ts in &slots {
+                let (img, load) = if ts / 2 == binding {
+                    (image, R001)
+                } else {
+                    let (b, _, d) = dst_written.expect("a second image");
+                    assert_eq!(ts / 2, b, "{what}: slot {ts}");
+                    (d, [0, 1, 2, 3])
+                };
+                let a = img
+                    .address_image(ts, load)
+                    .unwrap_or_else(|e| panic!("{what}: slot {ts}: {e}"));
+                assert_eq!(
+                    a.layout.base,
+                    img.address + tree.levels[layout.level as usize].offset,
+                    "{what}: the level's address"
+                );
+                bindings.address_images.push(a);
+            }
+            let t = translate(&program, Stage::Kernel, &bindings)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            let halves = t.interface.uniform_halves;
+            assert!(halves >= 4, "{name}: the texture table's address is read");
+            assert!(t.interface.images.is_empty(), "{what}: no storage image");
+            let mut uniforms = vec![0u32; halves.div_ceil(2) as usize];
+            uniforms[0] = HEAP as u32;
+            uniforms[1] = (HEAP >> 32) as u32;
+
             // The texture table: four images' pairs of descriptors, the
             // unused ones zero, as the driver uploads null descriptors.
             let mut mem: BTreeMap<u64, u32> = (0..8 * 6).map(|i| (HEAP + 4 * i, 0)).collect();
@@ -492,15 +638,36 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
                 mem.insert(at + 4 * i as u64, u32::from_le_bytes(w.try_into().unwrap()));
             }
             let span = tree.size.div_ceil(4) as usize;
-            for (i, w) in noise(span, tree.size ^ u64::from(layout.level))
-                .into_iter()
-                .enumerate()
-            {
-                mem.insert(IMAGE + 4 * i as u64, w);
+            let mut images = vec![GuestImage {
+                binding,
+                tree: tree.clone(),
+                level: layout.level,
+                address: IMAGE,
+                pack: Pack::R32,
+            }];
+            for (base, seed) in [(IMAGE, 0), (DST, 0x5a5a)] {
+                if base == DST && dst.is_none() {
+                    continue;
+                }
+                for (i, w) in noise(span, tree.size ^ u64::from(layout.level) ^ seed)
+                    .into_iter()
+                    .enumerate()
+                {
+                    mem.insert(base + 4 * i as u64, w);
+                }
+            }
+            if let Some((b, pack, _)) = dst_written {
+                images.push(GuestImage {
+                    binding: b,
+                    tree: tree.clone(),
+                    level: layout.level,
+                    address: DST,
+                    pack,
+                });
             }
             let before = Guest {
                 words: mem,
-                image: Some((binding, tree.clone(), layout.level, IMAGE)),
+                images,
                 texels: RefCell::default(),
             };
 
@@ -520,7 +687,7 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
             .unwrap_or_else(|e| panic!("{what}: the SPIR-V of the GLSL: {e}"));
 
             let mut ours = before.clone();
-            ours.image = None;
+            ours.images.clear();
             exec::dispatch(
                 &t.spirv,
                 &Grid {
@@ -554,10 +721,10 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
             table.push(format!("{what}: {} texels", written.len()));
         }
     }
-    eprintln!("GZ16b image atomics:\n{}", table.join("\n"));
-    eprintln!("refused by name (GD14): {refused:?}");
+    eprintln!("GZ16b and GZ16c image atomics:\n{}", table.join("\n"));
+    eprintln!("with images through state slots, by address (GZ16c): {by_slot:?}");
     assert_eq!(
-        refused,
+        by_slot,
         ["atomic_load_2d_r32ui", "atomic_store_2d_r32ui"],
         "the kernels with an image through a state slot beside the atomic"
     );

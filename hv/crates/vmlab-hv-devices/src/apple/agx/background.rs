@@ -200,6 +200,7 @@ pub fn background(
         images: Vec::new(),
         image_loads: Vec::new(),
         local_bytes: 0,
+        address_images: Vec::new(),
         computed: Default::default(),
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings)
@@ -266,6 +267,7 @@ pub fn end_of_tile(
         images: Vec::new(),
         image_loads: Vec::new(),
         local_bytes: 0,
+        address_images: Vec::new(),
         computed: Default::default(),
     };
     let t = translate::translate(&program, Stage::Compute, &bindings)

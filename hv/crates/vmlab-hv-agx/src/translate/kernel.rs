@@ -233,7 +233,7 @@ impl Tx<'_> {
 
     /// Write the 32-bit `value` at the GPU address `va` through the address
     /// table, when it maps and is a multiple of four.
-    fn device_store(&mut self, va: Id, value: Id) {
+    pub(super) fn device_store(&mut self, va: Id, value: Id) {
         let w = u64_type();
         let b = Type::Bool;
         let (at, present) = self.device_address(va);
