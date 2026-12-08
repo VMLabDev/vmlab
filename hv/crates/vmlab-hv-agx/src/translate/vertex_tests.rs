@@ -31,7 +31,6 @@ fn set_bit(bytes: &mut [u8], bit: usize, on: bool) {
 /// with the zero bytes at `0x2000_0000`.
 struct Memory {
     table: Vec<u64>,
-    page_va: u64,
     page: Vec<u8>,
 }
 
@@ -47,11 +46,7 @@ impl Memory {
         let page = (0..PAGE as usize / 4)
             .flat_map(|i| fill(i).to_le_bytes())
             .collect();
-        Memory {
-            table,
-            page_va,
-            page,
-        }
+        Memory { table, page }
     }
 
     fn word(&self, a: u64) -> Option<u32> {
