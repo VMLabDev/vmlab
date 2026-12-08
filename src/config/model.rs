@@ -1030,6 +1030,10 @@ pub enum GpuMode {
     Passthrough,
     Virgl,
     Vulkan,
+    /// The Apple M1's own GPU (phase asahi GS1, card GZ12): vmlab-hv's
+    /// model of the AGX, which renders the guest's jobs through the host
+    /// GPU's Vulkan. A `board = "j274"` machine's only mode.
+    Agx,
 }
 
 impl GpuMode {
@@ -1040,6 +1044,7 @@ impl GpuMode {
             GpuMode::Passthrough => "passthrough",
             GpuMode::Virgl => "virgl",
             GpuMode::Vulkan => "vulkan",
+            GpuMode::Agx => "agx",
         }
     }
 
@@ -1060,7 +1065,7 @@ pub struct Gpu {
     /// The host GPU by name (§5.2), declared in the host config rather than
     /// here because a PCI address is a fact about one machine: the device
     /// itself under `passthrough`, the GPU that renders under
-    /// `virgl`/`vulkan`. `None` takes the host's default.
+    /// `virgl`/`vulkan`/`agx`. `None` takes the host's default.
     pub host_gpu: Option<String>,
     pub span: Span,
 }

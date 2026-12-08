@@ -526,11 +526,11 @@ type Gpu {
   virtual_display: bool?
   @doc("BAR2 size in bytes; power of two sufficient for three 3840x2160 XRGB frames and the cursor, default 128MiB; requires virtual_display")
   virtual_display_memory: std.ByteSize?
-  @doc("Mode: `passthrough` | `virgl` | `vulkan` (required)")
-  @options(["passthrough", "virgl", "vulkan"]) mode: utf8
-  @doc("Name of a host GPU declared in the host config (`gpu \"<name>\" {}`), matched case-insensitively: the device for `passthrough`, the GPU that renders for `virgl`/`vulkan`; default: the host's default GPU")
+  @doc("Mode: `passthrough` | `virgl` | `vulkan` | `agx` (required). `agx` is the Apple M1's own GPU, rendered through the host GPU's Vulkan: the only mode of a `board = \"j274\"` machine, and refused on every other VM")
+  @options(["passthrough", "virgl", "vulkan", "agx"]) mode: utf8
+  @doc("Name of a host GPU declared in the host config (`gpu \"<name>\" {}`), matched case-insensitively: the device for `passthrough`, the GPU that renders for `virgl`/`vulkan`/`agx`; default: the host's default GPU")
   host_gpu: utf8?
-  @doc("Host-visible GPU memory window for virgl/vulkan; power of two from 256MiB to 256GiB, default 4GiB. Does not reserve physical VRAM; refused for passthrough")
+  @doc("Host-visible GPU memory window for virgl/vulkan; power of two from 256MiB to 256GiB, default 4GiB. Does not reserve physical VRAM; refused for passthrough and agx")
   vram: std.ByteSize?
 }
 

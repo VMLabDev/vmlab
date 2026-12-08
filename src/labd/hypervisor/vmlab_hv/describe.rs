@@ -454,6 +454,10 @@ pub(crate) fn vm(
         Some(VmGpuMode::Virgl) => Some(GpuMode::Virgl),
         Some(VmGpuMode::Vulkan) => Some(GpuMode::Venus),
         Some(VmGpuMode::Passthrough) | None => None,
+        Some(VmGpuMode::Agx) => bail!(
+            "vm \"{name}\": gpu mode = \"agx\" is the GPU of the Apple M1 machine \
+             (board = \"j274\") only"
+        ),
     };
     let render_node = match (accelerated, &paths.gpu_render_node) {
         (None, _) => None,
@@ -1407,6 +1411,23 @@ fn board_machine(
     let Some(serial_log) = &paths.serial_log else {
         bail!("vm \"{name}\": vmlab-hv needs a serial log path");
     };
+    // The M1's own GPU (GS1-GPU.md GF18, GF19): `gpu = "agx"` beside the
+    // boot framebuffer, rendering on the render node of the host GPU the lab
+    // daemon picked. Validation refuses every other mode on a board.
+    let (gpu, render_node) = match resolved.gpu.as_ref().map(|g| g.mode) {
+        None => (None, None),
+        Some(VmGpuMode::Agx) if apple => match &paths.gpu_render_node {
+            Some(node) => (Some(GpuMode::Agx), Some(node.clone())),
+            None => bail!(
+                "vm \"{name}\": the M1's GPU renders on a host GPU's render node, and none was \
+                 resolved"
+            ),
+        },
+        Some(mode) => bail!(
+            "vm \"{name}\": a board = \"{b}\" machine takes no gpu mode = \"{}\" ({phase})",
+            mode.as_str()
+        ),
+    };
     // com1 is the PL011, the console, which the serial log is; com2 the
     // mini UART that the firmware stage names in `/chosen/vmlab,agent-uart`.
     // On the Apple machine com1 is the first serial port and com2 the
@@ -1487,9 +1508,9 @@ fn board_machine(
             } else {
                 DisplayDevice::Bcm2835Fb
             },
-            gpu: None,
+            gpu,
             vram_bytes: vmlab_hv_proto::machine::default_gpu_vram_bytes(),
-            render_node: None,
+            render_node,
             pci: PciAddress {
                 bus: 0,
                 device: 0,
@@ -2285,6 +2306,65 @@ mod tests {
                 .to_string();
             assert!(err.contains("phase asahi N27"), "{body}: {err}");
         }
+    }
+
+    /// Card GZ12 (GS1-GPU.md GF18, GF19): a `gpu { mode = "agx" }` on the
+    /// Apple M1 machine is `gpu = "agx"` beside its boot framebuffer, on the
+    /// render node of the host GPU the lab daemon picked; without a render
+    /// node, or with any other mode, nothing is described. Without a `gpu
+    /// {}` the display has no GPU, as before.
+    #[test]
+    fn an_agx_gpu_on_the_m1_renders_on_the_picked_render_node() {
+        let r = aarch64(r#"profile = "asahi" board = "j274" gpu { mode = "agx" }"#);
+        let paths = VmPaths {
+            m1n1: Some("/lab/boot/m1n1.macho".into()),
+            gpu_render_node: Some("/dev/dri/renderD129".into()),
+            ..vm_paths()
+        };
+        let d = vm("l", &r, &paths, QemuAccel::Tcg, &roms()).unwrap();
+        let display = d.display.as_ref().unwrap();
+        assert_eq!(
+            (display.device, display.gpu, display.render_node.as_deref()),
+            (
+                DisplayDevice::AppleBootFb,
+                Some(GpuMode::Agx),
+                Some(std::path::Path::new("/dev/dri/renderD129"))
+            )
+        );
+        assert_eq!(
+            display.vram_bytes,
+            vmlab_hv_proto::machine::default_gpu_vram_bytes()
+        );
+        let unresolved = VmPaths {
+            gpu_render_node: None,
+            ..paths.clone()
+        };
+        let err = vm("l", &r, &unresolved, QemuAccel::Tcg, &roms()).unwrap_err();
+        assert!(err.to_string().contains("render node"), "{err}");
+        for mode in ["virgl", "vulkan"] {
+            let other = aarch64(&format!(
+                r#"profile = "asahi" board = "j274" gpu {{ mode = "{mode}" }}"#
+            ));
+            let err = vm("l", &other, &paths, QemuAccel::Tcg, &roms())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("mode = \"agx\""), "{mode}: {err}");
+        }
+        let bare = aarch64(r#"profile = "asahi" board = "j274""#);
+        let d = vm("l", &bare, &paths, QemuAccel::Tcg, &roms()).unwrap();
+        let display = d.display.as_ref().unwrap();
+        assert_eq!((display.gpu, display.render_node.as_deref()), (None, None));
+        // A Raspberry Pi has no GPU, and an x86 VM is not the M1.
+        let pi = aarch64(r#"profile = "raspios" board = "pi4b" gpu { mode = "agx" }"#);
+        assert!(vm("l", &pi, &paths, QemuAccel::Tcg, &roms()).is_err());
+        let pc = declared(
+            r#"profile = "linux-modern" firmware = "seabios" gpu { mode = "agx" }"#,
+            None,
+        );
+        let err = vm("l", &pc, &gpu_paths(), QemuAccel::Kvm, &roms())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("j274"), "{err}");
     }
 
     /// What a board machine cannot take is refused before a spawn: KVM, a
