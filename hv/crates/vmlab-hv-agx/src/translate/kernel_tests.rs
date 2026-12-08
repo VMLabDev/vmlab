@@ -229,17 +229,37 @@ fn the_registers_of_the_subgroup_count_the_threads_of_the_grid() {
 }
 
 #[test]
-fn a_store_of_eight_or_sixteen_bits_is_refused_by_name() {
+fn a_store_of_eight_or_sixteen_bits_writes_its_bytes_and_keeps_the_rest() {
     // The format field "7:9 48": i32 is 2 (bit 8), i8 is 0 and i16 is 1.
+    // #1843: each thread stores the low bytes of its place on x at
+    // `OUT + bytes * x`, two threads or four into one word.
     let mut i8_store = STORE;
     i8_store[1] &= !1;
     let mut i16_store = i8_store;
     i16_store[0] |= 0x80;
-    for (store, name) in [(i8_store, "i8"), (i16_store, "i16")] {
-        let program = from_parts(&kernel(80, store, BASE_LO), None).unwrap();
-        let e = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap_err();
-        assert_eq!(e.op, "store");
-        assert!(e.why.contains(name), "{e}");
+    for (store, bytes) in [(i8_store, 1u64), (i16_store, 2)] {
+        let mut m = Memory::new(true);
+        // A word past the stores keeps what it holds.
+        m.page.insert(DEVICE_PAGE + 4 * 4, 0x1234_5678);
+        run(
+            &kernel(80, store, BASE_LO),
+            [8, 1, 1],
+            [1, 1, 1],
+            [8, 1, 1],
+            &mut m,
+        );
+        let mut want = vec![0u8; 16];
+        for x in 0..8u64 {
+            for k in 0..bytes {
+                want[(bytes * x + k) as usize] = (x >> (8 * k)) as u8;
+            }
+        }
+        for w in 0..(2 * bytes) {
+            let at = (4 * w) as usize;
+            let word = u32::from_le_bytes(want[at..at + 4].try_into().unwrap());
+            assert_eq!(m.page[&(DEVICE_PAGE + 4 * w)], word, "{bytes} bytes, word {w}");
+        }
+        assert_eq!(m.page[&(DEVICE_PAGE + 4 * 4)], 0x1234_5678, "{bytes} bytes");
     }
 }
 

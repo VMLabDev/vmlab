@@ -28,9 +28,11 @@
 //!   the address table of GD4. A store to an address that maps nothing, or
 //!   that is not a multiple of four, writes nothing: it is a selection
 //!   around the write, where a `load` reads the zero bytes with no branch.
-//!   Only `i32` is taken. An 8-bit or 16-bit store is a part of a word that
-//!   another invocation may write at the same time, which needs 8-bit and
-//!   16-bit access to device memory; it is refused by name.
+//!   An 8-bit or 16-bit store (`i8`, `i16`, #1843: the read-back kernel
+//!   of the Vulkan driver stores an rgba8 texel so) is a part of a word
+//!   that another invocation may write at the same time: each component is
+//!   an atomic AND that clears its bytes and an atomic OR that sets them,
+//!   as GZ16c's store of a narrow texel by address is (`texel.rs`).
 
 use super::{Stage, Tx, alu::u64_type};
 use crate::isa::{Instr, Kind, enum_name};
@@ -182,13 +184,18 @@ impl Tx<'_> {
         }
         let (value, base, index) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
-        if format != Some("i32") {
-            return Err(format!(
-                "the format {}: only i32 is stored, a narrower store needs 8-bit and 16-bit access to device memory",
-                format.unwrap_or("?")
-            ));
-        }
-        if value.kind != Kind::Reg || value.size != 32 {
+        let bytes: u64 = match format {
+            Some("i8") => 1,
+            Some("i16") => 2,
+            Some("i32") => 4,
+            _ => {
+                return Err(format!(
+                    "the format {}: only i8, i16 and i32 are stored",
+                    format.unwrap_or("?")
+                ));
+            }
+        };
+        if value.kind != Kind::Reg || (value.size != 32 && bytes == 4) {
             return Err("a 32-bit element from 16-bit registers".into());
         }
         if !matches!(base.kind, Kind::Reg | Kind::Uniform) || base.size != 64 {
@@ -210,7 +217,7 @@ impl Tx<'_> {
             _ => return Err("index".into()),
         };
         let shift = u64::from(ins.modifier("shift").unwrap_or(0));
-        let scale = self.m.constant_u64(4 << shift);
+        let scale = self.m.constant_u64(bytes << shift);
         let offset = self.m.emit(op::I_MUL, &w, &[index, scale]);
         let element = self.m.emit(op::I_ADD, &w, &[base, offset]);
         let mask = ins.modifier("mask").unwrap_or(0);
@@ -219,16 +226,39 @@ impl Tx<'_> {
             if mask & (1 << c) == 0 {
                 continue;
             }
-            let k = self.m.constant_u64(c * 4);
+            let k = self.m.constant_u64(c * bytes);
             let va = self.m.emit(op::I_ADD, &w, &[element, k]);
             let v = self.read(&value, n, false).ok_or("value")?;
-            self.device_store(va, v);
+            if bytes == 4 {
+                self.device_store(va, v);
+            } else {
+                self.device_store_narrow(va, v, bytes as u32);
+            }
             n += 1;
         }
         if n != u16::from(value.count) {
             return Err("the mask and the registers differ".into());
         }
         Ok(())
+    }
+
+    /// Write the `bytes` (1 or 2) low bytes of `value` at the GPU address
+    /// `va` inside its word, when the word maps and the invocation is
+    /// inside the global size (#1843).
+    fn device_store_narrow(&mut self, va: Id, value: Id, bytes: u32) {
+        let Some(var) = self.ks.active else {
+            self.device_merge(va, value, bytes);
+            return;
+        };
+        let a = self.m.emit(op::LOAD, &Type::Bool, &[var]);
+        let then = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m.emit_void(op::BRANCH_CONDITIONAL, &[a, then, merge]);
+        self.m.label(then);
+        self.device_merge(va, value, bytes);
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
     }
 
     /// Write the 32-bit `value` at the GPU address `va` through the address

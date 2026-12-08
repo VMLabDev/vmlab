@@ -610,12 +610,6 @@ pub fn dispatch(
     // texel as before.
     let sampled = |q: &Sample| cell.borrow().sample(q);
     let sample = |q: &Sample| sampled(q).unwrap_or([0; 4]);
-    let fetch = |b: u32, x: u32, y: u32, level: u32| {
-        let mut q = Sample::new(SampleKind::Fetch, b, 0, false);
-        q.texel = vec![x as i32, y as i32];
-        q.level = Some(level as i32);
-        sampled(&q).unwrap_or_else(|| plain(b, x, y, level))
-    };
     let mut ran = 0;
     let [lx, ly, lz] = grid.local;
     for gz in 0..grid.groups[2] {
@@ -657,7 +651,7 @@ pub fn dispatch(
                             sample_id: 0,
                             invocation: gid,
                             uniforms,
-                            fetch: &fetch,
+                            fetch: &plain,
                             read: &plain,
                             inputs: &no_inputs,
                             sample: &sample,
@@ -2134,6 +2128,16 @@ fn run_parsed(
                     })?;
                     values.insert(w[1], texel_value(types, w[0], texel));
                     continue;
+                }
+                // #1843: a kernel's fetch of a sampled image at a level or
+                // an offset goes to the device's texture unit.
+                if let Some(k) = compute {
+                    q.texel = c.iter().map(|v| v.bits32() as i32).collect();
+                    if let Some(texel) = (k.sampled)(&q) {
+                        values.insert(w[1], texel_value(types, w[0], texel));
+                        continue;
+                    }
+                    q.texel.clear();
                 }
                 let plain = c.len() == 2 && q.offset.is_none();
                 let texel = if ins.opcode == op::IMAGE_FETCH && !plain {
