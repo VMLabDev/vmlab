@@ -198,6 +198,8 @@ struct Paged {
     /// The image a kernel writes, by its binding, and the texels written.
     image: Option<u32>,
     written: BTreeMap<[u32; 3], [u32; 4]>,
+    /// The stores of texels, a texel written twice counted twice.
+    stores: usize,
 }
 
 impl Paged {
@@ -238,6 +240,7 @@ impl Paged {
             texture: None,
             image: None,
             written: BTreeMap::new(),
+            stores: 0,
         }
     }
 
@@ -289,6 +292,7 @@ impl DeviceMemory for Paged {
             return false;
         }
         self.written.insert(coord, texel);
+        self.stores += 1;
         true
     }
 }
@@ -1881,7 +1885,8 @@ fn ref_decompress(p: &Value) -> usize {
     assert_eq!(
         paged.written.len(),
         texels.len(),
-        "{name}: the texels written, the first {:?}",
+        "{name}: the texels written ({} stores), the first {:?}",
+        paged.stores,
         paged.written.iter().take(12).collect::<Vec<_>>()
     );
     for (c, texel) in &texels {
