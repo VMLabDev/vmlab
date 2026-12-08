@@ -45,5 +45,7 @@ while [ "$n" -le "$last" ]; do
 			pkill -f "^$1/target/release/vmlab-hv " && sleep 2
 			exit $r' run "$b" >"$results/run-$n.log" 2>&1
 	echo "files${files}: exit $? in $(($(date +%s) - start)) s"
+	# Another user of the lock that waits takes it before the next run.
+	sleep 15
 	n=$((n + per))
 done
