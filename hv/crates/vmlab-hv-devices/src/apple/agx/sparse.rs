@@ -147,7 +147,8 @@ impl Pages {
                 table.bytes()
             ));
         }
-        let mut pages = Vec::with_capacity((u64::from(table.layers) * table.pages_per_layer) as usize);
+        let mut pages =
+            Vec::with_capacity((u64::from(table.layers) * table.pages_per_layer) as usize);
         for z in 0..table.layers {
             for p in 0..table.pages_per_layer {
                 let at = table.entry(z, p) as usize;

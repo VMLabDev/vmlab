@@ -21,7 +21,11 @@ fn shape(tiling: Tiling, width: u32, height: u32, layers: u32) -> Shape {
         layers,
         mipmapped: false,
         mipmapped_z: false,
-        linear_stride: if tiling == Tiling::Linear { width * 4 } else { 0 },
+        linear_stride: if tiling == Tiling::Linear {
+            width * 4
+        } else {
+            0
+        },
         linear_layer_stride: 0,
         page_aligned_layers: layers > 1,
         compressed: false,
@@ -72,7 +76,10 @@ fn an_entry_is_an_enable_bit_and_the_address_of_a_page() {
     assert_eq!(decode_entry(&[0, 0, 0, 0]).unwrap(), None);
     let e = encode_entry(Some(0x15_2345_c000));
     // Address >> 14 in bits 0 to 25, Unknown in bit 30, Enabled in bit 31.
-    assert_eq!(u32::from_le_bytes(e), 0xc000_0000 | (0x15_2345_c000u64 >> 14) as u32);
+    assert_eq!(
+        u32::from_le_bytes(e),
+        0xc000_0000 | (0x15_2345_c000u64 >> 14) as u32
+    );
     assert_eq!(decode_entry(&e).unwrap(), Some(0x15_2345_c000));
     // Disabled with an address left in it: not resident.
     let stale = (0x15_2345_c000u64 >> 14) as u32;
@@ -127,7 +134,10 @@ fn half_a_sparse_image_bound_reads_zero_and_not_resident_in_the_rest() {
     bind(&table, &mut bytes, 0, 8, 8, Some(0x2_0000_0000));
     let pages = Pages::read(table, &bytes).unwrap();
     let guest = pages.assemble(&tree, read).unwrap();
-    assert_eq!(guest[(9 * PAGE + 5) as usize], byte_at(0x2_0000_0000 + PAGE + 5));
+    assert_eq!(
+        guest[(9 * PAGE + 5) as usize],
+        byte_at(0x2_0000_0000 + PAGE + 5)
+    );
     assert!(guest.iter().all(|b| *b != 0));
     assert!(pages.residency(&tree).codes.iter().all(|c| *c == 0));
 
@@ -135,7 +145,11 @@ fn half_a_sparse_image_bound_reads_zero_and_not_resident_in_the_rest() {
     bind(&table, &mut bytes, 0, 4, 4, None);
     let pages = Pages::read(table, &bytes).unwrap();
     let guest = pages.assemble(&tree, read).unwrap();
-    assert!(guest[(4 * PAGE) as usize..(8 * PAGE) as usize].iter().all(|b| *b == 0));
+    assert!(
+        guest[(4 * PAGE) as usize..(8 * PAGE) as usize]
+            .iter()
+            .all(|b| *b == 0)
+    );
     assert_eq!(pages.residency(&tree).code(0, 0, 0, 64), 1);
 }
 
@@ -187,7 +201,11 @@ fn the_forms_mesas_vulkan_driver_does_not_write_are_refused_by_name() {
     let tree = Miptree::new(shape(Tiling::Gpu, 128, 128, 1)).unwrap();
     let table = Table::new(&tree).unwrap();
     // A short table, and an entry with stray bits.
-    assert!(Pages::read(table, &[0u8; 16]).unwrap_err().contains("takes"));
+    assert!(
+        Pages::read(table, &[0u8; 16])
+            .unwrap_err()
+            .contains("takes")
+    );
     let mut bytes = vec![0u8; table.bytes() as usize];
     bytes[4..8].copy_from_slice(&encode_entry(Some(0x4000)));
     assert!(Pages::read(table, &bytes).is_ok());
