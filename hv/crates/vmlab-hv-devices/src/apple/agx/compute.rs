@@ -43,6 +43,8 @@ pub struct Dispatch {
     pub spirv: Vec<u32>,
     pub uniforms: Vec<u8>,
     pub grid: Grid,
+    /// The bytes of local memory of a thread group (GZ15).
+    pub local_bytes: u32,
 }
 
 impl Dispatch {
@@ -118,8 +120,10 @@ pub fn translate(job: &Job, users: &mut UserVm, kernel: &Kernel) -> Result<Dispa
     if !kernel.list.textures.is_empty() {
         return Err(format!("{what} names textures, which GZ16 binds"));
     }
+    let local_bytes = local_bytes(&kernel.list).map_err(|e| format!("{what}: {e}"))?;
     let bindings = Bindings {
         local_size: kernel.grid.local,
+        local_bytes,
         ..Bindings::default()
     };
     let t = translate::translate(&kernel.program, Stage::Kernel, &bindings)
@@ -136,7 +140,27 @@ pub fn translate(job: &Job, users: &mut UserVm, kernel: &Kernel) -> Result<Dispa
         spirv: t.spirv,
         uniforms,
         grid: kernel.grid,
+        local_bytes,
     })
+}
+
+/// The bytes of local memory a kernel's `USC Shared` word names (GF22,
+/// GZ15): none without the word or its flag. A kernel's layout is
+/// `Vertex/compute`; an imageblock layout is a fragment program's, and is
+/// refused by name.
+pub fn local_bytes(list: &UscList) -> Result<u32, String> {
+    match list.shared {
+        Some(w) if w.uses => {
+            if w.layout != target::SHARED_LAYOUT_COMPUTE {
+                return Err(format!(
+                    "a USC Shared word of layout {:#x}, not the Vertex/compute of a kernel",
+                    w.layout
+                ));
+            }
+            Ok(w.bytes)
+        }
+        _ => Ok(0),
+    }
 }
 
 /// Run a compute job: each launch with threads is translated and given to

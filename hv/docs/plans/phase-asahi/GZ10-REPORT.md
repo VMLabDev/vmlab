@@ -3,7 +3,7 @@ slug: phase-asahi-gz10a
 kind: verification
 created: 2026-12-08
 card: 1754
-updated: 2026-12-08 (card 1772, S4: the textures in a draw and the seam)
+updated: 2026-12-08 (card 1799, the textured cube mesh of GZ9c)
 ---
 
 # GZ10 of phase asahi GS1, first part: the layouts, the descriptors and GH6
@@ -311,3 +311,23 @@ and nothing was copied. No Apple file is in the repo or in CI (C2).
   only at the implicit level.
 - No host render test samples a texture: the corpus programs of GZ10c read
   a varying, and helios has no software Vulkan (GZ5).
+
+## The textured cube mesh (card 1799, with GZ9c)
+
+Measured on helios on 2026-12-08 at `23ed8b61e` of the branch `card-1799`
+(`measure/gz9c/logs/gz10-seam.log`). GZ10d left a cube as geometry for a
+seam after GZ9b, because its texture coordinates are a varying.
+
+- `gz10-tex` draws a third frame: a cube of side 1 rotated by 35 degrees
+  about y and 25 about x, 24 vertices of a clip-space position and texture
+  coordinates, 36 16-bit indices drawn by one `glDrawElements`, back faces
+  culled, each face the whole of a 16 by 16 GPU-tiled texture of 4 by 4
+  blocks of one colour, nearest filters, through
+  `texture2D(tex, v_uv)`. The program projects the same cube, and checks
+  every pixel at least a pixel from a face's edges and from a block's edges
+  against its block, or the clear colour.
+- On RADV `renderD129` under C2: `frame 3: 0 of 5938 points of the cube mesh
+  are wrong`, frames 1 and 2 as before, the seam test passed (1 passed, 0
+  failed). The renderer needed no change: GZ9b's link of the varyings
+  carries the texture coordinates.
+

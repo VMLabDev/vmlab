@@ -714,6 +714,30 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
     assert!(err.contains("names textures"), "{err}");
     write(words, &list);
 
+    // GZ15: a `USC Shared` word of the Vertex/compute layout gives the
+    // kernel its bytes of local memory, 0 counting 65,536 (GF22); without
+    // its flag the kernel has none; an imageblock layout is refused.
+    for (word, bytes) in [
+        ([usc::SHARED, 0x01 | (0x24 << 2), 0, 0x11], Some(0x1100)),
+        ([usc::SHARED, 0x01 | (0x24 << 2), 0, 0], Some(65536)),
+        ([usc::SHARED, 0x24 << 2, 0, 0x11], Some(0)),
+        ([usc::SHARED, 0x01 | (0x2f << 2), 0, 0x11], None),
+    ] {
+        let mut shared = word.to_vec();
+        shared.extend_from_slice(&list);
+        write(words, &shared);
+        let mut r = Recorder::default();
+        match (compute::run(&job, &mut users, &mut r), bytes) {
+            (Ok(()), Some(b)) => {
+                assert!(!r.dispatches.is_empty());
+                assert!(r.dispatches.iter().all(|d| d.local_bytes == b));
+            }
+            (Err(e), None) => assert!(e.contains("not the Vertex/compute"), "{e}"),
+            (got, want) => panic!("{word:x?}: {got:?}, want {want:?}"),
+        }
+    }
+    write(words, &list);
+
     // A stream the walk refuses names the stream.
     write(stream, &pack("CDM Stream Return", &[]));
     let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();

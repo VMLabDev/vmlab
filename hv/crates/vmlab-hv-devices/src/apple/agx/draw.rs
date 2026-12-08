@@ -77,9 +77,27 @@
 //!   region between them ([`MAX_SPLIT_PRIMITIVES`] at most a job), and a
 //!   strip or a fan is refused by name.
 //!
-//! What GZ9b does not draw is refused by name (GD8): a depth bias, a
-//! fragment shader that writes the stencil reference, what [`sampling`]
-//! refuses of a texture or a sampler, more than one viewport.
+//! GZ9c adds the forms Mesa's GL driver gives that the host tests of GZ9b
+//! did not:
+//!
+//! - GL's provoking vertex, the last: a flat binding of `Flat vertex 2`
+//!   is the host's last vertex (`VK_EXT_provoking_vertex`), a property of
+//!   the draw's pipeline; a fragment shader of flat bindings of both the
+//!   first and the last vertex, and `Flat vertex 1`, are refused by name;
+//! - the depth bias: the entry of the job's depth bias array that `Depth
+//!   bias/Scissor` names ([`zs::read_depth_bias`]). Mesa's GL driver writes
+//!   GL's units times two (`agx_upload_depth_bias`), and Mesa's Vulkan
+//!   driver takes the host's constant factor as the entry unchanged for a
+//!   float depth buffer (`hk_depth_bias_factor`), so the entry is the host's
+//!   constant factor, slope factor and clamp. A 16-bit depth buffer's bias
+//!   is an integer of the hardware (`DRM_ASAHI_RENDER_DBIAS_IS_INT`), whose
+//!   host unit is the driver's, and is refused by name;
+//! - a compressed depth or stencil buffer, loaded and stored in the form of
+//!   GD6 with its metadata ([`zs::check_plain`]).
+//!
+//! What GZ9c does not draw is refused by name (GD8): a fragment shader that
+//! writes the stencil reference, what [`sampling`] refuses of a texture or
+//! a sampler, more than one viewport.
 //! Every count has a limit and every guest read goes through the job's
 //! context (GR8).
 //!
@@ -153,6 +171,9 @@ pub struct Shader {
     /// The places (location, component) of a vertex shader's user varyings,
     /// or of a fragment shader's inputs.
     pub varyings: Vec<(u32, u32)>,
+    /// A fragment shader's flat bindings take the last vertex of a
+    /// primitive, GL's provoking vertex (GZ9c).
+    pub flat_last: bool,
 }
 
 /// The host topology of a draw.
@@ -239,6 +260,10 @@ pub struct Draw {
     pub scissor: Rect,
     /// The depth and stencil state (GZ9b).
     pub zs: zs::State,
+    /// The depth bias, when the draw enables it (GZ9c).
+    pub depth_bias: Option<zs::DepthBias>,
+    /// The host's provoking vertex is the last (GZ9c).
+    pub provoking_last: bool,
 }
 
 impl Draw {
@@ -416,8 +441,9 @@ pub fn plan(
 }
 
 /// The depth and stencil attachment of the job: the buffers its words name,
-/// and an aspect for each a draw uses.
-fn zs_plan(fragment: &Fragment, plan: &Plan) -> Result<Option<ZsPlan>, String> {
+/// and an aspect for each a draw uses. With no draws it is the buffers the
+/// job loads or stores, which the renderer moves without the device (GZ9c).
+pub fn zs_plan(fragment: &Fragment, plan: &Plan) -> Result<Option<ZsPlan>, String> {
     let buffers = zs::Buffers::of(&fragment.zs)?;
     let depth = buffers.depth.is_some() || plan.draws.iter().any(Draw::uses_depth);
     let stencil = buffers.stencil.is_some() || plan.draws.iter().any(|d| d.zs.stencil.is_some());
@@ -427,9 +453,15 @@ fn zs_plan(fragment: &Fragment, plan: &Plan) -> Result<Option<ZsPlan>, String> {
     for (what, b) in [("depth", buffers.depth), ("stencil", buffers.stencil)] {
         let Some(b) = b else { continue };
         if b.compressed {
-            return Err(format!(
-                "a compressed {what} buffer, which GZ9b does not load or store"
-            ));
+            // GZ9c: the layout of its metadata, refused here when it has
+            // none (an image under 16 pixels a side is never compressed).
+            let bytes = match (what, buffers.depth_format) {
+                ("stencil", _) => 1,
+                (_, zs::DepthFormat::Float32) => 4,
+                (_, zs::DepthFormat::Unorm16) => 2,
+            };
+            zs::meta_tree(bytes, fragment.width, fragment.height)
+                .map_err(|e| format!("the compressed {what} buffer: {e}"))?;
         }
         if (b.load.is_some() && b.load_tiling != zs::Tiling::Gpu)
             || (b.store.is_some() && b.store_tiling != zs::Tiling::Gpu)
@@ -449,13 +481,14 @@ fn zs_plan(fragment: &Fragment, plan: &Plan) -> Result<Option<ZsPlan>, String> {
 }
 
 /// The bindings by UVS index of the coefficient binding table at `va`, of
-/// `count` entries after its header (GZ9b).
+/// `count` entries after its header (GZ9b), and whether its flat bindings
+/// take the last vertex (GZ9c).
 fn read_cf_bindings(
     users: &mut UserVm,
     slot: u32,
     va: u64,
     count: u32,
-) -> Result<Vec<translate::CfBinding>, String> {
+) -> Result<(Vec<translate::CfBinding>, bool), String> {
     if count > MAX_CF_BINDINGS {
         return Err(format!("{count} coefficient bindings"));
     }
@@ -478,14 +511,23 @@ fn read_cf_bindings(
     let reads_z = entries.iter().any(|e| e.2 == 1);
     let user_base = 1 + u32::from(reads_z);
     let mut out = Vec::with_capacity(entries.len());
+    let (mut first, mut last) = (false, false);
     for (components, shade, source, base, cf_base) in entries {
         let (smooth, perspective) = match shade {
             0x7 => (true, true),
             0x3 => (true, false),
-            0x0 => (false, false),
+            0x0 => {
+                first = true;
+                (false, false)
+            }
+            // GZ9c: GL's provoking vertex, the last of the primitive.
+            0x2 => {
+                last = true;
+                (false, false)
+            }
             other => {
                 return Err(format!(
-                    "a flat varying of the provoking vertex of shade model {other:#x}, which the host's first vertex is not"
+                    "a flat varying of the provoking vertex of shade model {other:#x}, which is neither the host's first vertex nor its last"
                 ));
             }
         };
@@ -509,7 +551,13 @@ fn read_cf_bindings(
             perspective,
         });
     }
-    Ok(out)
+    if first && last {
+        return Err(
+            "flat varyings of both the first and the last vertex, of which the host takes one a draw"
+                .into(),
+        );
+    }
+    Ok((out, last))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -539,9 +587,11 @@ fn one(
         front_ccw: cull.flag("Front face CCW"),
     };
     let state = zs::state(&d.ppp)?;
-    if state.depth_bias {
-        return Err("a depth bias, which GZ9b does not draw".into());
-    }
+    let depth_bias = if state.depth_bias {
+        Some(depth_bias(users, slot, fragment, d)?)
+    } else {
+        None
+    };
     if let Some(o) = d.ppp.part(Part::OutputSelect) {
         let clip = (0..16).any(|n| o.flag(&format!("Clip distance plane {n}")));
         if clip || o.flag("Viewport target") || o.flag("Render target") {
@@ -709,7 +759,38 @@ fn one(
         viewport,
         scissor,
         zs: state,
+        depth_bias,
+        provoking_last: shaders[fs].flat_last,
     }))
+}
+
+/// The depth bias of a draw that enables it (GZ9c): the entry of the job's
+/// array that `Depth bias/Scissor` names, the host's factors for a float
+/// depth buffer.
+fn depth_bias(
+    users: &mut UserVm,
+    slot: u32,
+    fragment: &Fragment,
+    d: &vdm::Draw,
+) -> Result<zs::DepthBias, String> {
+    if zs::Buffers::of(&fragment.zs)?.depth_format == zs::DepthFormat::Unorm16 {
+        return Err(
+            "a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's"
+                .into(),
+        );
+    }
+    let index = d
+        .ppp
+        .depth_bias()
+        .ok_or("Depth bias enable with no depth bias index")?;
+    let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
+        users.read(slot, va, buf).map_err(|f| f.to_string())
+    };
+    let b = zs::read_depth_bias(&mut read, fragment.zs.dbias_base, index)?;
+    if ![b.constant, b.slope, b.clamp].iter().all(|f| f.is_finite()) {
+        return Err(format!("a depth bias that is not finite: {b:?}"));
+    }
+    Ok(b)
 }
 
 /// What a shader of a draw is linked by (GZ9b): a vertex shader by the UVS
@@ -841,6 +922,15 @@ fn shader(
     } else {
         fragment.sampler_count
     };
+    let cf = match link {
+        Link::Fragment { cf_bindings, count } if count != 0 => read_cf_bindings(
+            users,
+            slot,
+            fragment.usc_base.wrapping_add(cf_bindings),
+            count,
+        )?,
+        _ => (Vec::new(), false),
+    };
     let bindings = match link {
         Link::Vertex { point_size } => Bindings {
             uvs_point_size: point_size,
@@ -848,19 +938,10 @@ fn shader(
             heap_samplers,
             ..Bindings::default()
         },
-        Link::Fragment { cf_bindings, count } => Bindings {
+        Link::Fragment { .. } => Bindings {
             tile: tile.to_vec(),
             samples: 1,
-            varyings: if count == 0 {
-                Vec::new()
-            } else {
-                read_cf_bindings(
-                    users,
-                    slot,
-                    fragment.usc_base.wrapping_add(cf_bindings),
-                    count,
-                )?
-            },
+            varyings: cf.0.clone(),
             uvs_varyings: true,
             textures: classes,
             heap_samplers,
@@ -1014,6 +1095,7 @@ fn shader(
         push: i.push_bytes != 0,
         attachments: i.attachments.iter().map(|a| a.slot).collect(),
         varyings,
+        flat_last: cf.1,
         spirv: t.spirv,
         uniforms,
         textures,
