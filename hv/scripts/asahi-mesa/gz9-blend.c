@@ -231,7 +231,6 @@ static uint8_t to8(double v)
 	return (uint8_t)lround(v * 255.0);
 }
 
-static const float black[4] = { 0, 0, 0, 1 };
 static const uint8_t black8[4] = { 0, 0, 0, 255 };
 
 /* Frames 1 and 2: the depth stored by a job with no draws, then loaded. */
