@@ -1,0 +1,11 @@
+#version 450
+// A load and a store of the same image: the load of the texture slot
+// sees the image the kernel writes through the PBE slot (GD14).
+// global: 16 8 1
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(rgba32f, binding = 0) uniform image2D img;
+void main() {
+    uvec3 g = gl_GlobalInvocationID;
+    vec4 v = imageLoad(img, ivec2(int(g.x), int(g.y)));
+    imageStore(img, ivec2(int(g.x), int(g.y)), vec4(v.x * 2.0 + float(g.x), v.y * 2.0 + float(g.y), v.z * 2.0 + 0.5, v.w * 2.0 + 1.0));
+}

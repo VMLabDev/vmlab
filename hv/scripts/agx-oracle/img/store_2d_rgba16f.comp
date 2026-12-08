@@ -1,0 +1,9 @@
+#version 450
+// A store of a 2D image of rgba16f.
+// global: 16 8 1
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(rgba16f, binding = 0) writeonly uniform image2D img;
+void main() {
+    uvec3 g = gl_GlobalInvocationID;
+    imageStore(img, ivec2(int(g.x), int(g.y)), vec4(float(g.x) * 1.5 - 3.0, float(g.y) * 0.25, float(g.z) + 0.5, -2.0));
+}

@@ -103,6 +103,36 @@ zero_bases(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+/* GZ16: the images of a kernel bound as the GL driver binds them
+ * (gallium/drivers/asahi, agx_nir_lower_bindings and agx_upload_textures,
+ * read for facts): image `binding` is a pair of descriptors after the
+ * kernel's textures, of which there are none here, the texture descriptor
+ * at state slot 2 * binding for loads and the PBE descriptor after it for
+ * stores. The image's deref becomes that slot as an immediate, as the
+ * driver writes it when the index is constant.
+ */
+static bool
+bind_images(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   bool store;
+   switch (intr->intrinsic) {
+   case nir_intrinsic_image_deref_load:
+      store = false;
+      break;
+   case nir_intrinsic_image_deref_store:
+      store = true;
+      break;
+   default:
+      return false;
+   }
+   nir_deref_instr *deref = nir_src_as_deref(intr->src[0]);
+   nir_variable *var = nir_deref_instr_get_variable(deref);
+   unsigned slot = var->data.binding * 2 + (store ? 1 : 0);
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_rewrite_image_intrinsic(intr, nir_imm_intN_t(b, slot, 16), false);
+   return true;
+}
+
 /* The size and alignment of a variable of local memory, as Mesa's Vulkan
  * driver lays it out (hk_shader.c): a boolean takes 4 bytes.
  */
@@ -144,6 +174,9 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
       NIR_PASS(progress, s, nir_opt_dce);
       NIR_PASS(progress, s, nir_opt_constant_folding);
    } while (progress);
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, bind_images,
+            nir_metadata_control_flow, NULL);
+   NIR_PASS(_, s, nir_opt_dce);
    NIR_PASS(_, s, nir_lower_system_values);
    NIR_PASS(_, s, nir_lower_compute_system_values, NULL);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, zero_bases,
@@ -156,6 +189,11 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
             shared_var_info);
    NIR_PASS(_, s, nir_lower_explicit_io, nir_var_mem_shared,
             nir_address_format_32bit_offset);
+   /* The texture and image lowering the GL driver runs ahead of Mesa's
+    * preprocessing (agx_state.c, agx_shader_initialize); a kernel without
+    * images is unchanged by it.
+    */
+   NIR_PASS(_, s, agx_nir_lower_texture);
    agx_preprocess_nir(s);
 
    /* GZ15: an atomic is packed for one GPU: the M1's G13G needs no cluster

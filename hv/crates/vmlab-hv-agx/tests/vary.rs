@@ -134,6 +134,8 @@ fn bindings(p: &Value) -> Bindings {
         uvs_point_size: None,
         uvs_varyings: false,
         local_size: [0; 3],
+        images: Vec::new(),
+        image_loads: Vec::new(),
         local_bytes: 0,
     }
 }

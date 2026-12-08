@@ -101,6 +101,8 @@ const BUILTIN_LOCAL_INVOCATION_INDEX: u32 = 29;
 const OP_TYPE_RUNTIME_ARRAY: u16 = 29;
 const OP_U_DIV: u16 = 134;
 const OP_U_MOD: u16 = 137;
+/// What glslang writes for the image kernels of GZ16.
+const OP_VECTOR_SHUFFLE: u16 = 79;
 const DEC_OFFSET: u32 = 35;
 /// GZ15: work group memory, barriers and atomics.
 const SC_WORKGROUP: u32 = 4;
@@ -462,7 +464,10 @@ fn image_operands(
             _ => return Err(ExecError(format!("image operand {flag:#x}"))),
         }
     }
-    if mask >> 8 != 0 {
+    // `SignExtend` and `ZeroExtend` take no operand, and say what the
+    // executor's 32-bit texels already are: glslang writes them on the
+    // image loads and stores of an integer image (GZ16).
+    if (mask & !0x3000) >> 8 != 0 {
         return Err(ExecError(format!("image operands {mask:#x}")));
     }
     Ok(())
@@ -501,6 +506,20 @@ pub trait DeviceMemory {
     fn read(&self, address: u64) -> Option<u32>;
     /// Write the word; `false` where the device has no memory.
     fn write(&mut self, address: u64, value: u32) -> bool;
+    /// The texel of the image at `binding` at the integer coordinate
+    /// (x, y and the layer or z, 0 where the image has none), its four
+    /// components as bits, for a fetch or a read of a [`dispatch`] (GZ16);
+    /// `None` where the device has no such image.
+    fn texel(&self, binding: u32, coord: [u32; 3]) -> Option<[u32; 4]> {
+        let _ = (binding, coord);
+        None
+    }
+    /// Write the texel of a storage image; `false` where the device has no
+    /// such image.
+    fn write_texel(&mut self, binding: u32, coord: [u32; 3], texel: [u32; 4]) -> bool {
+        let _ = (binding, coord, texel);
+        false
+    }
 }
 
 /// The grid of a [`dispatch`]: the number of groups and the local size on
@@ -524,6 +543,9 @@ struct Compute<'a> {
     index: u32,
     groups: [u32; 3],
     store: &'a dyn Fn(u64, u32) -> bool,
+    /// The texels of the device's images (GZ16).
+    texel: &'a dyn Fn(u32, [u32; 3]) -> Option<[u32; 4]>,
+    write_texel: &'a dyn Fn(u32, [u32; 3], [u32; 4]) -> bool,
     /// The work group memory of the invocation's group, by variable (GZ15).
     shared: &'a RefCell<HashMap<u32, Val>>,
 }
@@ -554,6 +576,9 @@ pub fn dispatch(
     let cell = RefCell::new(memory);
     let read = |a: u64| cell.borrow().read(a);
     let store = |a: u64, v: u32| cell.borrow_mut().write(a, v);
+    let texel = |b: u32, c: [u32; 3]| cell.borrow().texel(b, c);
+    let write_texel = |b: u32, c: [u32; 3], t: [u32; 4]| cell.borrow_mut().write_texel(b, c, t);
+    let plain = |b: u32, x: u32, y: u32, _: u32| texel(b, [x, y, 0]).unwrap_or([0; 4]);
     let mut ran = 0;
     let [lx, ly, lz] = grid.local;
     for gz in 0..grid.groups[2] {
@@ -588,8 +613,8 @@ pub fn dispatch(
                             sample_id: 0,
                             invocation: gid,
                             uniforms,
-                            fetch: &|_, _, _, _| [0; 4],
-                            read: &|_, _, _, _| [0; 4],
+                            fetch: &plain,
+                            read: &plain,
                             inputs: &no_inputs,
                             sample: &no_samples,
                             vertex: [0; 2],
@@ -602,6 +627,8 @@ pub fn dispatch(
                             index: (z * ly + y) * lx + x,
                             groups: grid.groups,
                             store: &store,
+                            texel: &texel,
+                            write_texel: &write_texel,
                             shared: &shared,
                         };
                         match run_parsed(&parsed, words, &env, None, Some(&c), resume)
@@ -1506,6 +1533,17 @@ fn run_parsed(
                 }
                 Val::Ptr { var, path }
             }
+            OP_VECTOR_SHUFFLE => {
+                let a = get(&values, w[2])?;
+                let b = get(&values, w[3])?;
+                let both: Vec<Val> = a.parts()?.iter().chain(b.parts()?).cloned().collect();
+                Val::Composite(
+                    w[4..]
+                        .iter()
+                        .map(|i| both.get(*i as usize).cloned().unwrap_or(Val::Undef))
+                        .collect(),
+                )
+            }
             op::COMPOSITE_CONSTRUCT => Val::Composite(
                 w[2..]
                     .iter()
@@ -1780,6 +1818,21 @@ fn run_parsed(
                     (q.dim, q.arrayed) = (*dim, *arrayed);
                 }
                 image_operands(&mut q, &w[4..], &|id| get(&values, id))?;
+                // A kernel reads the device's image at every component of
+                // its coordinate, at level 0 (GZ16).
+                if let Some(k) = compute
+                    && q.offset.is_none()
+                    && q.level.unwrap_or(0) == 0
+                {
+                    let at = [0, 1, 2].map(|i| c.get(i).map_or(0, Val::bits32));
+                    let texel = (k.texel)(binding, at).ok_or_else(|| {
+                        ExecError(format!(
+                            "a load at {at:?} of the image at binding {binding}, which the device does not have"
+                        ))
+                    })?;
+                    values.insert(w[1], texel_value(types, w[0], texel));
+                    continue;
+                }
                 let plain = c.len() == 2 && q.offset.is_none();
                 let texel = if ins.opcode == op::IMAGE_FETCH && !plain {
                     q.texel = c.iter().map(|v| v.bits32() as i32).collect();
@@ -1806,7 +1859,11 @@ fn run_parsed(
                 let Val::Image(binding) = get(&values, w[0])? else {
                     return Err(ExecError("write to a non-image".into()));
                 };
-                let coord = get(&values, w[1])?;
+                // A 1D image's coordinate is a scalar.
+                let coord = match get(&values, w[1])? {
+                    v @ Val::Composite(_) => v,
+                    v => Val::Composite(vec![v, Val::Int { bits: 0, width: 32 }]),
+                };
                 let c = coord.parts()?;
                 let texel = get(&values, w[2])?;
                 let t = texel.parts()?;
@@ -1814,6 +1871,18 @@ fn run_parsed(
                     Some(id) => get(&values, *id)?.bits32(),
                     None => 0,
                 };
+                // A kernel's store goes to the device's image, at every
+                // component of its coordinate (GZ16).
+                if let Some(k) = compute {
+                    let at = [0, 1, 2].map(|i| c.get(i).map_or(0, Val::bits32));
+                    let bits = [t[0].bits32(), t[1].bits32(), t[2].bits32(), t[3].bits32()];
+                    if !(k.write_texel)(binding, at, bits) {
+                        return Err(ExecError(format!(
+                            "a store at {at:?} of the image at binding {binding}, which the device does not have"
+                        )));
+                    }
+                    continue;
+                }
                 effects.writes.push((
                     binding,
                     c[0].bits32(),
