@@ -105,8 +105,9 @@ key), the fork kernel of the stage gz11, and the reference picture on zink over
 lavapipe in an Ubuntu container, which is rendered at each run. The seam's log
 is `test-results/gz11/seam.log`. The stage adds about 19 minutes to a gate
 with a cold cache (measured on helios, with the builds of `vmlab-hv` and the
-test binary) and about 95 seconds to a warm one, of which the test is 8
-seconds (`hv/docs/plans/phase-asahi/measure/gz11b`). It runs alone with
+test binary), about 30 minutes when a change of `asahi-gs3.sh` makes a new
+key and the `deqp-vk` image is built again (1755 s at b786b2fb3), and about
+95 seconds to a warm one, of which the test is 8 seconds (`hv/docs/plans/phase-asahi/measure/gz11b`). It runs alone with
 `just ci::hv-gate-gz11`, which builds the `--gz11` inputs of `asahi-g1.sh`
 only, or `just ci::hv-gate-gz11 <inputs>` on a directory that `asahi-g1.sh`
 printed. It needs docker and the network for the containers' packages.
