@@ -901,10 +901,12 @@ fn a_pick_of_64_textures_takes_the_probe_then_the_table() {
             computed: Computed::Probe,
             ..base.clone()
         };
-        let tp = translate(&prog, Stage::Fragment, &probe).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let tp =
+            translate(&prog, Stage::Fragment, &probe).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(tp.interface.computed, "{name}");
         if val {
-            spirv_val(&tp.spirv, &format!("{name}-probe")).unwrap_or_else(|e| panic!("{name}: {e}"));
+            spirv_val(&tp.spirv, &format!("{name}-probe"))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
         }
         for set in SETS {
             let bytes = pick_bytes(set, &values);
@@ -923,7 +925,9 @@ fn a_pick_of_64_textures_takes_the_probe_then_the_table() {
             assert_eq!(want.len(), 48);
             let probed = host.probed();
             if probed != want {
-                failures.push(format!("{name} {set:?}: probed {probed:x?}, want {want:x?}"));
+                failures.push(format!(
+                    "{name} {set:?}: probed {probed:x?}, want {want:x?}"
+                ));
                 continue;
             }
             assert_eq!(host.word(PROBE + PROBE_LOST), 0, "{name}");
@@ -936,7 +940,8 @@ fn a_pick_of_64_textures_takes_the_probe_then_the_table() {
                 },
                 ..base.clone()
             };
-            let t = translate(&prog, Stage::Fragment, &real).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let t =
+                translate(&prog, Stage::Fragment, &real).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(t.interface.table_images, images);
             if val && set.clamp < 0 {
                 spirv_val(&t.spirv, name).unwrap_or_else(|e| panic!("{name}: {e}"));

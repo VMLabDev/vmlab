@@ -652,20 +652,21 @@ pub fn dispatch(
                             shared: &shared,
                             threads,
                         };
-                        slots[k] = match run_parsed(&parsed, words, &env, None, Some(&c), resume, None)
-                            .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?
-                        {
-                            Outcome::Barrier(state) => Slot::Barrier(state),
-                            Outcome::Group(state, r) => Slot::Group(state, r),
-                            Outcome::Done(_) => {
-                                ran += 1;
-                                ended_since += 1;
-                                Slot::Ended
-                            }
-                            Outcome::Probe(_) => {
-                                return Err(ExecError("a probe in a dispatch".into()));
-                            }
-                        };
+                        slots[k] =
+                            match run_parsed(&parsed, words, &env, None, Some(&c), resume, None)
+                                .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?
+                            {
+                                Outcome::Barrier(state) => Slot::Barrier(state),
+                                Outcome::Group(state, r) => Slot::Group(state, r),
+                                Outcome::Done(_) => {
+                                    ran += 1;
+                                    ended_since += 1;
+                                    Slot::Ended
+                                }
+                                Outcome::Probe(_) => {
+                                    return Err(ExecError("a probe in a dispatch".into()));
+                                }
+                            };
                     }
                     // GZ17: the group instructions, for each subgroup and
                     // instruction, over the invocations stopped at it.

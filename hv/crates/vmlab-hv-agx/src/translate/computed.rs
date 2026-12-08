@@ -171,9 +171,7 @@ impl Tx<'_> {
         let h = self.m.emit(op::BITWISE_XOR, &u, &[lo, hi]);
         let golden = self.m.constant_u32(0x9e37_79b1);
         let h = self.m.emit(op::I_MUL, &u, &[h, golden]);
-        let shift = self
-            .m
-            .constant_u32(32 - PROBE_SLOTS.trailing_zeros());
+        let shift = self.m.constant_u32(32 - PROBE_SLOTS.trailing_zeros());
         let h = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[h, shift]);
         let h = self.m.emit(op::U_CONVERT, &w, &[h]);
         let mask = self.m.constant_u64(PROBE_SLOTS - 1);
@@ -266,7 +264,9 @@ impl Tx<'_> {
     pub(super) fn table_image(&mut self, t: &Type, images: u32, index: Id) -> Result<Id, String> {
         let var = match &self.table {
             Some((v, known)) if known == t => *v,
-            Some(_) => return Err("the table of computed textures sampled as two kinds of image".into()),
+            Some(_) => {
+                return Err("the table of computed textures sampled as two kinds of image".into());
+            }
             None => {
                 if images == 0 || images > MAX_TABLE_IMAGES {
                     return Err(format!(
@@ -279,7 +279,8 @@ impl Tx<'_> {
                 {
                     self.m.capability(num::CAP_SAMPLED_CUBE_ARRAY);
                 }
-                self.m.capability(CAP_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING);
+                self.m
+                    .capability(CAP_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING);
                 let array_t = Type::Array(Box::new(t.clone()), images);
                 let v = self.m.variable(num::SC_UNIFORM_CONSTANT, &array_t);
                 self.m

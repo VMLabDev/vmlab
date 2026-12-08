@@ -54,25 +54,25 @@
 
 mod alu;
 mod bindless;
+mod computed;
 mod flow;
 mod frag;
 mod image;
-mod computed;
 mod kernel;
 mod memory;
 mod sample;
 mod subgroup;
 mod vertex;
 
+pub use bindless::computed_samples;
 pub use bindless::{
     Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, MAX_HEAP_SAMPLERS,
     MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors,
 };
-pub use bindless::computed_samples;
 pub use computed::{
     COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
-    PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, PROBE_TRIES, PUSH_LOOKUP, PUSH_PROBE,
-    TABLE_BINDING, probe_slot, table_entries,
+    PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, PROBE_TRIES, PUSH_LOOKUP, PUSH_PROBE, TABLE_BINDING,
+    probe_slot, table_entries,
 };
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{KERNEL_PUSH_BYTES, PUSH_GLOBAL};
@@ -181,7 +181,8 @@ pub struct Bindings {
     pub image_loads: Vec<(u32, u32)>,
     /// The bytes of local memory of a kernel's thread group, from its
     /// `USC Shared` word (GF22, GZ15).
-    pub local_bytes: u32,    /// How a texture at an offset the thread computes is taken (rungs 2
+    pub local_bytes: u32,
+    /// How a texture at an offset the thread computes is taken (rungs 2
     /// and 3 of GD18, GZ24): refused, the probe form, or the real draw
     /// with its table.
     pub computed: Computed,
