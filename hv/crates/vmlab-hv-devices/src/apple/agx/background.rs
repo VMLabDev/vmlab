@@ -193,6 +193,7 @@ pub fn background(
         samples: 1,
         varyings: Vec::new(),
         uvs_point_size: None,
+        local_size: [0; 3],
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;
@@ -252,6 +253,7 @@ pub fn end_of_tile(
         samples: 1,
         varyings: Vec::new(),
         uvs_point_size: None,
+        local_size: [0; 3],
     };
     let t = translate::translate(&program, Stage::Compute, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;
