@@ -1,0 +1,11 @@
+#version 460
+// GZ13 (GS1-GPU.md, GH10): load a texel of one storage image and store it
+// into another, with no format in the shader. KIND is image2D, iimage2D or
+// uimage2D.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform readonly KIND from;
+layout(set = 0, binding = 1) uniform writeonly KIND to;
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    imageStore(to, at, imageLoad(from, at));
+}

@@ -1,0 +1,135 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+// GZ13 (GS1-GPU.md, GU9, GH11): a prefix sum over a work group of 1,024
+// threads, written by hand in the form that GD13 gives a kernel with
+// subgroup instructions. A subgroup is 32 threads in the order of the
+// thread index (GF23). The kernel is what GF26 says of Mesa's prefix sums,
+// from that description and not from Mesa's source:
+//
+//   1. a subgroup inclusive scan of the input            (exchange)
+//   2. a broadcast of the subgroup's total from lane 31  (exchange)
+//   3. lane 31 stores the total into local memory; thread group barrier
+//   4. a loop while any thread is active: the first 32 threads scan the 32
+//      totals in local memory, one doubling step and one thread group
+//      barrier in each turn
+//   5. the result is the scan of step 1 plus the total before the subgroup
+//
+// An exchange: every thread writes its operand and whether it is active
+// into its slot of a hidden array, all threads pass a barrier, and each
+// thread reads the slots of its subgroup. A thread past the global size
+// (GF21) is not active and still passes every barrier.
+//
+//   SLOTS_WG   the hidden array is work group memory, behind the kernel's
+//              own local memory of 256 bytes in one block. Without it the
+//              array is a slice for each work group in a buffer (aux).
+//   ALTERNATE  two hidden arrays used in turn, so an exchange is one
+//              barrier. Without it one array, and a second barrier after
+//              the reads, before the next exchange may write.
+//
+// "Any thread is active" (GD13) is one atomic OR into one of three words
+// used in turn, the same barrier, and a read: turn k sets word k mod 3 and
+// thread 0 clears word (k + 2) mod 3 after the barrier.
+layout(local_size_x = 1024) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+layout(push_constant) uniform P { Words src; Words dst; Words aux; uint count; uint mode; } p;
+
+#ifdef ALTERNATE
+#define ARRAYS 2
+#else
+#define ARRAYS 1
+#endif
+#define SLOTS (ARRAYS * 1024)
+// The words of the hidden part: values, active flags, the three "any" words.
+#define HIDDEN (2 * SLOTS + 4)
+
+#ifdef SLOTS_WG
+#extension GL_EXT_shared_memory_block : require
+shared Kernel { uint w[64]; } km;
+shared Hidden { uint kernel[64]; uint val[SLOTS]; uint act[SLOTS]; uint any[4]; } hid;
+#define LOCAL(i) km.w[i]
+#define VAL(i) hid.val[i]
+#define ACT(i) hid.act[i]
+#define ANY(i) hid.any[i]
+#define SYNC() barrier()
+#else
+shared uint local[64];
+#define LOCAL(i) local[i]
+#define VAL(i) p.aux.w[gl_WorkGroupID.x * HIDDEN + (i)]
+#define ACT(i) p.aux.w[gl_WorkGroupID.x * HIDDEN + SLOTS + (i)]
+#define ANY(i) p.aux.w[gl_WorkGroupID.x * HIDDEN + 2 * SLOTS + (i)]
+#define SYNC() { memoryBarrierBuffer(); barrier(); }
+#endif
+
+uint turn = 0;
+
+// The first half of an exchange. Returns the base of the array to read.
+uint exchange(uint tid, uint value, bool active) {
+    uint base = turn * 1024;
+    VAL(base + tid) = value;
+    ACT(base + tid) = active ? 1u : 0u;
+    SYNC();
+    return base;
+}
+
+// The second half, after the reads.
+void exchanged() {
+#ifdef ALTERNATE
+    turn ^= 1;
+#else
+    SYNC();
+#endif
+}
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    uint sub = tid >> 5;
+    uint lane = tid & 31;
+    uint gi = gl_GlobalInvocationID.x;
+    bool live = gi < p.count;
+    uint x = 0;
+    if (live) x = p.src.w[gi];
+    if (tid == 0) { ANY(0) = 0; ANY(1) = 0; ANY(2) = 0; }
+
+    // 1. The subgroup inclusive scan.
+    uint base = exchange(tid, x, live);
+    uint scan = 0;
+    for (uint k = 0; k <= lane; k++) {
+        uint j = base + sub * 32 + k;
+        if (ACT(j) != 0) scan += VAL(j);
+    }
+    exchanged();
+
+    // 2. The broadcast from lane 31.
+    base = exchange(tid, scan, live);
+    uint total = VAL(base + sub * 32 + 31);
+    exchanged();
+
+    // 3. Local memory and the thread group barrier.
+    if (lane == 31) LOCAL(sub) = total;
+    SYNC();
+
+    // 4. The loop.
+    uint from = 0;
+    uint step = 1;
+    for (uint k = 0;; k++) {
+        bool mine = tid < 32 && step < 32;
+        if (mine) atomicOr(ANY(k % 3), 1u);
+        SYNC();
+        bool any = ANY(k % 3) != 0;
+        if (tid == 0) ANY((k + 2) % 3) = 0;
+        if (!any) break;
+        if (mine) {
+            uint v = LOCAL(from + tid);
+            if (tid >= step) v += LOCAL(from + tid - step);
+            LOCAL((from ^ 32) + tid) = v;
+        }
+        SYNC();
+        from ^= 32;
+        step <<= 1;
+    }
+
+    // 5. The result.
+    uint before = 0;
+    if (sub > 0) before = LOCAL(from + sub - 1);
+    if (live) p.dst.w[gi] = scan + before;
+}
