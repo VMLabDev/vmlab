@@ -57,8 +57,8 @@ fn tiled(format: Format, width: u32, height: u32) -> Target {
         width,
         height,
         address: 0,
+        view: target::View::PLAIN,
     }
-    view: target::View::PLAIN,
 }
 
 /// A tile is one page; in it the pixels go in Morton order, x in the even
@@ -630,7 +630,6 @@ fn check_targets_of(scene: &Scene, which: &[usize], pixel: impl Fn(u32, u32, boo
         layout: Layout::GpuTiled,
         address: TILED,
         ..linear
-        view: target::View::PLAIN,
     };
     let all = [(linear, false), (tiled, true)];
     for (image, bgra) in which.iter().map(|n| all[*n]) {
