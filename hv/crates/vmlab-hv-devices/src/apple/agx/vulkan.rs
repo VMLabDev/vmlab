@@ -959,6 +959,14 @@ fn zs_meta_mark(
     users
         .read(slot, meta, &mut bytes)
         .map_err(|f| format!("the {what} buffer's metadata at {meta:#x}: {f}"))?;
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log::info!(
+            "apple/agx: a compressed {what} buffer of {} by {} is stored with its tiles marked uncompressed (GD6)",
+            z.width,
+            z.height
+        );
+    }
     tree.mark_uncompressed(&mut bytes);
     users
         .write(slot, meta, &bytes)
@@ -1083,6 +1091,14 @@ fn zs_without_draws(users: &mut UserVm, slot: u32, z: &ZsPlan) -> Result<(), Str
     if !stores(z.buffers.depth) && !stores(z.buffers.stencil) {
         return Ok(());
     }
+    log::info!(
+        "apple/agx: a job with no draws stores its {}{}{} buffer of {} by {}",
+        if stores(z.buffers.depth) { "depth" } else { "" },
+        if stores(z.buffers.depth) && stores(z.buffers.stencil) { " and " } else { "" },
+        if stores(z.buffers.stencil) { "stencil" } else { "" },
+        z.width,
+        z.height
+    );
     let host = ZsHost::of(z);
     let mut values = vec![0u8; host.size];
     if host.depth {

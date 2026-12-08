@@ -489,7 +489,7 @@ asahi-gz7c dir='target/asahi-gz3':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ3_LINUX="$gpu" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 a_gl_triangle_on_mesa_asahi
 
-# Run the seam of asahi GZ10d: the build of asahi-gz3 in dir, whose tree has the texture program gz10-tex; a mipmapped texture drawn at levels 0, 2 and 4 and a cube map's six faces read back as their texels, and a texture changed between two frames shows the change in the second, through the textures and samplers of the draws on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129)
+# Run the seam of asahi GZ10d: the build of asahi-gz3 in dir, whose tree has the texture program gz10-tex; a mipmapped texture drawn at levels 0, 2 and 4 and a cube map's six faces read back as their texels, a texture changed between two frames shows the change in the second, and a textured cube mesh whose texture coordinates are a varying (GZ9c) matches its reference, through the textures and samplers of the draws on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129)
 [group('test')]
 asahi-gz10d dir='target/asahi-gz3':
 	#!/usr/bin/env bash
@@ -504,6 +504,22 @@ asahi-gz10d dir='target/asahi-gz3':
 	cargo build --release -p vmlab-hv
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ3_LINUX="$gpu" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 a_gl_textured_quad_and_cube_on_mesa_asahi
+
+# Run the seam of asahi GZ9c: the build of asahi-gz3 in dir, whose tree has the program gz9-blend; a depth buffer stored by a job with no draws and loaded by the next, overlapping triangles of smooth colours blended and depth-tested against a reference, flat varyings of the last vertex and a depth bias, on a 32-bit float depth buffer that Mesa may compress, through the draws on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129)
+[group('test')]
+asahi-gz9c dir='target/asahi-gz3':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	scripts/asahi-linux.sh "{{dir}}/linux-gz2" "$src/build/m1n1.macho" gz2 >/dev/null
+	userland=$(scripts/asahi-mesa.sh "{{dir}}/mesa")
+	[ -n "$userland" ] && [ -x "$userland/bin/gz9-blend" ] || exit 1
+	gpu=$(scripts/asahi-linux.sh "{{dir}}/linux-gz2" "$src/build/m1n1.macho" gz3 "$userland")
+	[ -n "$gpu" ] && [ -s "$gpu" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ3_LINUX="$gpu" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 blended_depth_tested_triangles_on_mesa_asahi
 
 # Run the proof of asahi Z24: m1n1 v1.9.9 and the Asahi fork of Linux at asahi-7.3.4-2 with the fork's tree that keeps the DCP, built from their pinned sources in dir (P7); m1n1 writes the display memory of the ADT into /reserved-memory and apple,firmware-compat 13.5.0, Linux finds disp0_dart locked, binds apple-dcp and boots its RTKit
 [group('test')]

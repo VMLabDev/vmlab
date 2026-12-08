@@ -2045,7 +2045,7 @@ fn a_compressed_depth_buffer_with_no_metadata_is_refused_by_name() {
 
 /// The metadata of the compressed depth buffer of the GZ9c tests: 512
 /// bytes for 100 by 70, 8 by 8 tiles of 16 by 16 after the padding to
-/// powers of two.
+/// powers of two, of which 7 by 5 cover the buffer.
 const META: u64 = USC_PAGE + 0x3000;
 
 /// The scene of [`blend_scene`] with a stream of no draws, its depth buffer
@@ -2140,12 +2140,13 @@ fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     assert!(stored_depths(&scene).iter().all(|d| *d == 0.25));
+    // The 7 by 5 tiles of 100 by 70 are marked, the rest of the 8 by 8
+    // the metadata pads to stays as it was.
     let meta = read(&scene, META, 512);
-    assert!(
-        meta.chunks(8).all(|w| w == 0x7f7f_7f7f_7f7f_7f7fu64.to_le_bytes()),
-        "{:x?}",
-        &meta[..16]
-    );
+    let plain = 0x7f7f_7f7f_7f7f_7f7fu64.to_le_bytes();
+    let marked = meta.chunks(8).filter(|w| *w == plain).count();
+    assert_eq!(marked, 7 * 5, "{:x?}", &meta[..16]);
+    assert!(meta.chunks(8).all(|w| w == plain || w == [0; 8]));
     // Loaded from fresh metadata: plain values.
     let scene = no_draw_scene(true, 0.25, true);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
