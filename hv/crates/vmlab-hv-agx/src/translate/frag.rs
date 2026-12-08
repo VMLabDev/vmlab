@@ -387,7 +387,14 @@ impl Tx<'_> {
             if self.fs.subpasses.contains_key(&rt) {
                 continue;
             }
-            let class = format_class(ins.modifier("format").unwrap_or(0));
+            // The class of the tile is that of the render target's store,
+            // as the renderer makes its attachment: a float target whose
+            // tile is raw (`i16`, `i32`) is read in its stored class.
+            let class = code
+                .iter()
+                .find(|s| s.op == Op::StTile && s.immediate("offset") == Some(u64::from(offset)))
+                .map(|s| format_class(s.modifier("format").unwrap_or(0)))
+                .unwrap_or_else(|| format_class(ins.modifier("format").unwrap_or(0)));
             let out = self.output(rt, class).map_err(|w| outside(ins, "main", w))?;
             let ms = self.bindings.samples > 1;
             self.m.capability(num::CAP_INPUT_ATTACHMENT);
@@ -442,7 +449,10 @@ impl Tx<'_> {
         let rt = self
             .render_target(offset)
             .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
-        let class = format_class(ins.modifier("format").unwrap_or(0));
+        let class = match self.outputs.get(&rt) {
+            Some((_, c)) => *c,
+            None => format_class(ins.modifier("format").unwrap_or(0)),
+        };
         let out = self.output(rt, class)?;
         let texel = self.m.emit(op::LOAD, &vec4(class), &[out]);
         let mask = ins.modifier("mask").unwrap_or(0);
