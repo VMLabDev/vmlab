@@ -545,6 +545,31 @@ static void gh9_one(struct gpu *g, const char *name, uint32_t groups, const char
     }
     printf("gh9 %s = %s (%u groups, %s, wrong steps 0x%x in %u threads, %.2f ms)\n", name,
            mask == 0 ? "ok" : "WRONG", groups, note, mask, threads, ms);
+    if (mask & 4) {
+        // What the threads of step 4 saw in place of the 16-bit value: the
+        // bytes that step 1 left there (the store of the other thread had
+        // not arrived at the barrier), or another value.
+        uint32_t old_bytes = 0, half = 0, other = 0;
+        for (uint32_t i = 0; i < groups * 1024; i++) {
+            if (!(dst[i] & 4)) continue;
+            uint32_t grp = i / 1024, seen = dst[8192 + i] & 0xffffu, j = dst[8192 + i] >> 16;
+            uint32_t want = (((j * 0x85ebca6bu) >> 11) ^ (grp * 131u)) & 0xffffu;
+            uint32_t b0 = (((j * 2) * 0x9e3779b9u) >> 13 ^ grp * 29u) & 0xffu;
+            uint32_t b1 = (((j * 2 + 1) * 0x9e3779b9u) >> 13 ^ grp * 29u) & 0xffu;
+            uint32_t was = b0 | b1 << 8;
+            if (seen == was)
+                old_bytes++;
+            else if ((seen & 0xffu) == (want & 0xffu) || (seen >> 8) == (want >> 8))
+                half++;
+            else
+                other++;
+            if (old_bytes + half + other == 1)
+                printf("gh9 %s first wrong read = group %u thread %u, 16-bit index %u: saw 0x%04x, want "
+                       "0x%04x, step 1 left 0x%04x\n", name, grp, i % 1024, j, seen, want, was);
+        }
+        printf("gh9 %s wrong reads = %u saw the bytes of step 1, %u saw one right byte, %u another value\n",
+               name, old_bytes, half, other);
+    }
     if (strstr(name, "address")) {
         // What the kernel left in the buffer, read by the CPU: every 16-bit
         // value of step 4 but those of the word of step 16. A wrong value
