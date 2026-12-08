@@ -19,8 +19,14 @@
  * (GR5) and keep the rest. It reads every pixel back with glReadPixels and
  * checks points away from the edges of the quads (GX5).
  *
- * The coordinates come from gl_FragCoord, not from varyings: no varying is
- * drawn before GZ9b links them. Lossless compression is turned off
+ * The coordinates of those two frames come from gl_FragCoord. A third frame
+ * (GZ9c) draws a textured cube mesh, its texture coordinates in a varying:
+ * a cube rotated about two axes, its 24 vertices and 36 indices drawn with
+ * glDrawElements, back faces culled, each face the whole of a 16 by 16
+ * texture of 4 by 4 blocks of one colour, nearest filters. Each pixel at
+ * least a pixel from a face's edges and away from a block's edges is
+ * checked against the block its texture coordinates fall in, computed here
+ * from the same projection. Lossless compression is turned off
  * (ASAHI_MESA_DEBUG=nocompress): Mesa uploads into a compressed texture by
  * a compute blit that writes an image, which GZ16 runs.
  *
@@ -36,6 +42,7 @@
 #include <GLES2/gl2ext.h>
 #include <fcntl.h>
 #include <gbm.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,9 +140,9 @@ static GLuint shader(GLenum kind, const char *source)
 	return s;
 }
 
-static GLuint program(const char *fs_source)
+static GLuint program_of(const char *vs_text, const char *fs_source)
 {
-	GLuint vs = shader(GL_VERTEX_SHADER, vs_source);
+	GLuint vs = shader(GL_VERTEX_SHADER, vs_text);
 	GLuint fs = shader(GL_FRAGMENT_SHADER, fs_source);
 	if (!vs || !fs)
 		return 0;
@@ -143,6 +150,7 @@ static GLuint program(const char *fs_source)
 	glAttachShader(p, vs);
 	glAttachShader(p, fs);
 	glBindAttribLocation(p, 0, "pos");
+	glBindAttribLocation(p, 1, "uv");
 	glLinkProgram(p);
 	GLint ok = 0;
 	glGetProgramiv(p, GL_LINK_STATUS, &ok);
@@ -151,6 +159,11 @@ static GLuint program(const char *fs_source)
 		return 0;
 	}
 	return p;
+}
+
+static GLuint program(const char *fs_source)
+{
+	return program_of(vs_source, fs_source);
 }
 
 /* A quad of pixels [x0, x1) by [y0, y1), rows from the bottom, as two
@@ -178,6 +191,177 @@ static const GLfloat axes[6][3] = {
 };
 
 static GLuint prog_tex, prog_cube, tex, cube;
+
+/* GZ9c: the textured cube mesh. */
+static const char *vs_mesh_source =
+	"attribute vec3 pos;\n"
+	"attribute vec2 uv;\n"
+	"varying vec2 v_uv;\n"
+	"void main() { v_uv = uv; gl_Position = vec4(pos, 1.0); }\n";
+static const char *fs_mesh_source =
+	"precision highp float;\n"
+	"uniform sampler2D tex;\n"
+	"varying vec2 v_uv;\n"
+	"void main() { gl_FragColor = texture2D(tex, v_uv); }\n";
+#define BLOCKS 4
+#define MESH_TEX 16
+
+/* The colour of block (i, j) of the mesh's texture. */
+static void block_colour(int i, int j, uint8_t out[4])
+{
+	out[0] = (uint8_t)(30 + 60 * i);
+	out[1] = (uint8_t)(30 + 60 * j);
+	out[2] = (uint8_t)(220 - 25 * (i + j));
+	out[3] = 255;
+}
+
+/* A mesh vertex: clip-space x, y, z and its texture coordinates. */
+struct mesh_vertex {
+	float x, y, z, u, v;
+};
+
+static struct mesh_vertex mesh[24];
+static GLushort mesh_indices[36];
+static GLuint prog_mesh, mesh_tex;
+
+/* The cube of side 1 rotated by 35 degrees about y and 25 about x, its
+ * x over the frame's aspect, z halved: four corners a face, each face's
+ * corners in turn around its outward normal, (0, 0), (1, 0), (1, 1) and
+ * (0, 1) of the texture. */
+static void make_mesh(void)
+{
+	static const int faces[6][4][3] = {
+		{ { 1, -1, -1 }, { 1, 1, -1 }, { 1, 1, 1 }, { 1, -1, 1 } },
+		{ { -1, -1, 1 }, { -1, 1, 1 }, { -1, 1, -1 }, { -1, -1, -1 } },
+		{ { -1, 1, -1 }, { -1, 1, 1 }, { 1, 1, 1 }, { 1, 1, -1 } },
+		{ { -1, -1, 1 }, { -1, -1, -1 }, { 1, -1, -1 }, { 1, -1, 1 } },
+		{ { -1, -1, 1 }, { 1, -1, 1 }, { 1, 1, 1 }, { -1, 1, 1 } },
+		{ { 1, -1, -1 }, { -1, -1, -1 }, { -1, 1, -1 }, { 1, 1, -1 } },
+	};
+	static const float uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+	const float b = 35.0f * 3.14159265f / 180.0f, a = 25.0f * 3.14159265f / 180.0f;
+	for (int f = 0; f < 6; f++) {
+		for (int k = 0; k < 4; k++) {
+			float x = 0.5f * faces[f][k][0], y = 0.5f * faces[f][k][1], z = 0.5f * faces[f][k][2];
+			float x1 = cosf(b) * x + sinf(b) * z, z1 = -sinf(b) * x + cosf(b) * z;
+			float y2 = cosf(a) * y - sinf(a) * z1, z2 = sinf(a) * y + cosf(a) * z1;
+			struct mesh_vertex *m = &mesh[4 * f + k];
+			m->x = x1 * (float)HEIGHT / WIDTH;
+			m->y = y2;
+			m->z = 0.5f * z2;
+			m->u = uv[k][0];
+			m->v = uv[k][1];
+		}
+		static const int tri[6] = { 0, 1, 2, 0, 2, 3 };
+		for (int i = 0; i < 6; i++)
+			mesh_indices[6 * f + i] = (GLushort)(4 * f + tri[i]);
+	}
+}
+
+static int mesh_texture(void)
+{
+	static uint8_t texels[MESH_TEX * MESH_TEX * 4];
+	for (int y = 0; y < MESH_TEX; y++)
+		for (int x = 0; x < MESH_TEX; x++)
+			block_colour(x * BLOCKS / MESH_TEX, y * BLOCKS / MESH_TEX,
+				     &texels[(y * MESH_TEX + x) * 4]);
+	glGenTextures(1, &mesh_tex);
+	glBindTexture(GL_TEXTURE_2D, mesh_tex);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, MESH_TEX, MESH_TEX, 0, GL_RGBA,
+		     GL_UNSIGNED_BYTE, texels);
+	return glGetError() == GL_NO_ERROR;
+}
+
+static void draw_mesh(void)
+{
+	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glEnable(GL_CULL_FACE);
+	glCullFace(GL_BACK);
+	glFrontFace(GL_CCW);
+	glUseProgram(prog_mesh);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, mesh_tex);
+	glUniform1i(glGetUniformLocation(prog_mesh, "tex"), 0);
+	GLuint buffers[2];
+	glGenBuffers(2, buffers);
+	glBindBuffer(GL_ARRAY_BUFFER, buffers[0]);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(mesh), mesh, GL_STATIC_DRAW);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(mesh_indices), mesh_indices, GL_STATIC_DRAW);
+	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(mesh[0]), (void *)0);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(mesh[0]),
+			      (void *)(3 * sizeof(float)));
+	glEnableVertexAttribArray(0);
+	glEnableVertexAttribArray(1);
+	glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, 0);
+	glDisable(GL_CULL_FACE);
+}
+
+/* The colour of pixel (px, py) of the mesh frame, or 0 when it is too near
+ * an edge of a face or of a block to say (GX5). */
+static int mesh_expected(int px, int py, uint8_t want[4])
+{
+	double cx = px + 0.5, cy = py + 0.5;
+	memset(want, 0, 4);
+	want[3] = 255;
+	for (int f = 0; f < 6; f++) {
+		double x[4], y[4];
+		for (int k = 0; k < 4; k++) {
+			x[k] = (mesh[4 * f + k].x + 1.0) / 2.0 * WIDTH;
+			y[k] = (mesh[4 * f + k].y + 1.0) / 2.0 * HEIGHT;
+		}
+		/* The parallelogram P0 + s (P1 - P0) + t (P3 - P0). */
+		double e1x = x[1] - x[0], e1y = y[1] - y[0];
+		double e3x = x[3] - x[0], e3y = y[3] - y[0];
+		double area = e1x * e3y - e1y * e3x;
+		if (fabs(area) < 1.0)
+			continue;
+		double dx = cx - x[0], dy = cy - y[0];
+		double s = (dx * e3y - dy * e3x) / area;
+		double t = (e1x * dy - e1y * dx) / area;
+		double ds = fabs(area) / hypot(e3x, e3y), dt = fabs(area) / hypot(e1x, e1y);
+		int inside = s > 0 && s < 1 && t > 0 && t < 1;
+		int near_edge = fabs(s * ds) < 1.0 || fabs((1 - s) * ds) < 1.0 ||
+				fabs(t * dt) < 1.0 || fabs((1 - t) * dt) < 1.0;
+		if (near_edge && (area > 0 || inside))
+			return 0;
+		/* A back face (clockwise on the screen) is culled. */
+		if (!inside || area < 0)
+			continue;
+		double bs = s * BLOCKS, bt = t * BLOCKS;
+		int i = (int)bs, j = (int)bt;
+		if ((bs - i) * ds / BLOCKS < 1.0 || (i + 1 - bs) * ds / BLOCKS < 1.0 ||
+		    (bt - j) * dt / BLOCKS < 1.0 || (j + 1 - bt) * dt / BLOCKS < 1.0)
+			return 0;
+		block_colour(i, j, want);
+	}
+	return 1;
+}
+
+static int check_mesh(const uint8_t *pixels, int *count)
+{
+	int wrong = 0;
+	for (int y = 0; y < HEIGHT; y++)
+		for (int x = 0; x < WIDTH; x++) {
+			uint8_t want[4];
+			if (!mesh_expected(x, y, want))
+				continue;
+			(*count)++;
+			const uint8_t *p = &pixels[(y * WIDTH + x) * 4];
+			int same = 1;
+			for (int c = 0; c < 4; c++)
+				same &= abs((int)p[c] - (int)want[c]) <= 1;
+			if (!same && wrong++ < 4)
+				printf("gz10-tex: frame 3: (%d, %d) of the cube mesh is %u %u %u %u, not %u %u %u %u\n",
+				       x, y, p[0], p[1], p[2], p[3], want[0], want[1], want[2], want[3]);
+		}
+	return wrong;
+}
 
 static int textures(void)
 {
@@ -396,6 +580,25 @@ static long frames(EGLDisplay display, struct gbm_device *gbm)
 		printf("gz10-tex: frame %d: %d of %d points are wrong\n", frame, bad, count);
 		wrong += bad;
 	}
+	/* GZ9c: the textured cube mesh. */
+	draw_mesh();
+	memset(pixels, 0x5a, sizeof(pixels));
+	glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	if (glGetError() != GL_NO_ERROR) {
+		fail("glReadPixels of the cube mesh");
+		wrong = -1;
+		goto out;
+	}
+	{
+		int count = 0;
+		int bad = check_mesh(pixels, &count);
+		printf("gz10-tex: frame 3: %d of %d points of the cube mesh are wrong\n", bad, count);
+		if (count < 400) {
+			printf("gz10-tex: frame 3: too few points of the cube mesh to check\n");
+			bad++;
+		}
+		wrong += bad;
+	}
 out:
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glDeleteFramebuffers(1, &framebuffer);
@@ -435,8 +638,10 @@ int main(void)
 
 	prog_tex = program(fs_tex_source);
 	prog_cube = program(fs_cube_source);
-	if (!prog_tex || !prog_cube)
+	prog_mesh = program_of(vs_mesh_source, fs_mesh_source);
+	if (!prog_tex || !prog_cube || !prog_mesh)
 		return fail("the programs");
+	make_mesh();
 	static GLfloat vertices[9 * 12];
 	for (int i = 0; i < 9; i++)
 		quad(&vertices[12 * i], rects[i].x0, rects[i].y0, rects[i].x1, rects[i].y1);
@@ -446,12 +651,12 @@ int main(void)
 	glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
 	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
 	glEnableVertexAttribArray(0);
-	if (!textures())
+	if (!textures() || !mesh_texture())
 		return fail("the textures");
 
 	long wrong = frames(display, gbm);
 	if (wrong == 0)
-		printf("gz10-tex: the textures are drawn, their levels and faces, and the change shows\n");
+		printf("gz10-tex: the textures are drawn, their levels and faces, the change shows, and the cube mesh is textured\n");
 
 	eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 	eglDestroyContext(display, context);

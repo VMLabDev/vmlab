@@ -72,7 +72,7 @@ use super::target::{self, Format, Target};
 use super::texcache::{self, TextureCache};
 use super::texture::TEXTURE_SIZE;
 use super::uat::{self, UserVm};
-use super::zs::{Compare, DepthFormat, StencilFace, StencilOp};
+use super::zs::{self, Compare, DepthFormat, StencilFace, StencilOp};
 use crate::{GuestMemory, PageWatch};
 
 /// Which Vulkan device the renderer opens.
@@ -487,6 +487,15 @@ impl VulkanRenderer {
             )?),
             _ => None,
         };
+        // GZ9c: a job with no draws still stores the depth and stencil
+        // buffers it names, which the render pass takes only for draws:
+        // their values move without the device.
+        if program == Program::Guest
+            && plan.as_ref().is_none_or(|p| p.draws.is_empty())
+            && let Some(z) = draw::zs_plan(&fragment, &Plan::default())?
+        {
+            zs_without_draws(users, job.vm_slot, &z)?;
+        }
         // GZ10d: the host form of each texture the draws sample, from the
         // cache or converted from guest RAM.
         let textures = match &plan {
@@ -673,13 +682,14 @@ struct DrawPipeline {
 
 /// What a draw pipeline is cached by: the two modules, the attachment
 /// formats, the depth and stencil formats, the topology, the primitive
-/// restart and the push constants.
+/// restart, the push constants and the last vertex as the provoking one.
 type DrawKey = (
     Vec<u32>,
     Vec<u32>,
     Vec<vk::Format>,
     (vk::Format, vk::Format),
     Topology,
+    bool,
     bool,
     bool,
 );
@@ -848,6 +858,10 @@ struct Features {
     cube_array: bool,
     /// `VK_EXT_custom_border_color` with `customBorderColorWithoutFormat`.
     custom_border: bool,
+    /// `VK_EXT_provoking_vertex` with `provokingVertexLast` (GZ9c).
+    provoking_last: bool,
+    /// `depthBiasClamp` (GZ9c).
+    depth_bias_clamp: bool,
 }
 
 /// What [`Gpu::select`] found and made.
@@ -949,9 +963,67 @@ fn zs_span(
     Ok((image, span))
 }
 
+/// The bytes of one value of the depth (`stencil` false) or the stencil
+/// buffer.
+fn zs_value_bytes(z: &ZsPlan, stencil: bool) -> u32 {
+    match (stencil, z.buffers.depth_format) {
+        (true, _) => 1,
+        (false, DepthFormat::Float32) => 4,
+        (false, DepthFormat::Unorm16) => 2,
+    }
+}
+
+/// GZ9c: the metadata at `meta` of a compressed buffer the job loads, which
+/// must say the buffer holds its values plainly ([`zs::check_plain`]).
+fn zs_meta_check(
+    users: &mut UserVm,
+    slot: u32,
+    z: &ZsPlan,
+    stencil: bool,
+    meta: u64,
+) -> Result<(), String> {
+    let what = if stencil { "stencil" } else { "depth" };
+    let tree = zs::meta_tree(zs_value_bytes(z, stencil), z.width, z.height)?;
+    let mut bytes = vec![0u8; zs::meta_size(&tree)];
+    users
+        .read(slot, meta, &mut bytes)
+        .map_err(|f| format!("the {what} buffer's metadata at {meta:#x}: {f}"))?;
+    zs::check_plain(&tree, &bytes, what)
+}
+
+/// GZ9c: mark every tile of a compressed buffer the job stored
+/// uncompressed in its metadata at `meta`, the form of GD6.
+fn zs_meta_mark(
+    users: &mut UserVm,
+    slot: u32,
+    z: &ZsPlan,
+    stencil: bool,
+    meta: u64,
+) -> Result<(), String> {
+    let what = if stencil { "stencil" } else { "depth" };
+    let tree = zs::meta_tree(zs_value_bytes(z, stencil), z.width, z.height)?;
+    let mut bytes = vec![0u8; zs::meta_size(&tree)];
+    users
+        .read(slot, meta, &mut bytes)
+        .map_err(|f| format!("the {what} buffer's metadata at {meta:#x}: {f}"))?;
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log::info!(
+            "apple/agx: a compressed {what} buffer of {} by {} is stored with its tiles marked uncompressed (GD6)",
+            z.width,
+            z.height
+        );
+    }
+    tree.mark_uncompressed(&mut bytes);
+    users
+        .write(slot, meta, &bytes)
+        .map_err(|f| format!("the write-back of the {what} buffer's metadata at {meta:#x}: {f}"))
+}
+
 /// Fill the job's buffer of depth and stencil values at `map` from guest
 /// memory, for the aspects the job loads: a 16-bit depth that the host holds
-/// as a float is converted.
+/// as a float is converted. A compressed buffer is loaded when its metadata
+/// says its values are plain (GZ9c).
 ///
 /// # Safety
 ///
@@ -966,6 +1038,9 @@ unsafe fn zs_load(
     // SAFETY: the function's contract: every write stays in `host.size`.
     let out = unsafe { std::slice::from_raw_parts_mut(map, host.size) };
     if let Some(address) = z.buffers.depth.and_then(|b| b.load).filter(|_| host.depth) {
+        if let Some(meta) = z.buffers.depth.and_then(|b| b.meta_load) {
+            zs_meta_check(users, slot, z, false, meta)?;
+        }
         let (image, span) = zs_span(users, slot, z, false, address)?;
         let mut packed = vec![0u8; image.packed_size()];
         image.load(&span, &mut packed);
@@ -989,6 +1064,9 @@ unsafe fn zs_load(
         .and_then(|b| b.load)
         .filter(|_| host.stencil)
     {
+        if let Some(meta) = z.buffers.stencil.and_then(|b| b.meta_load) {
+            zs_meta_check(users, slot, z, true, meta)?;
+        }
         let (image, span) = zs_span(users, slot, z, true, address)?;
         image.load(&span, &mut out[host.stencil_at..]);
     }
@@ -1031,6 +1109,9 @@ unsafe fn zs_store(
         users
             .write(slot, address, &span)
             .map_err(|f| format!("the write-back of the depth buffer at {address:#x}: {f}"))?;
+        if let Some(meta) = z.buffers.depth.and_then(|b| b.meta_store) {
+            zs_meta_mark(users, slot, z, false, meta)?;
+        }
     }
     if let Some(address) = z
         .buffers
@@ -1043,8 +1124,60 @@ unsafe fn zs_store(
         users
             .write(slot, address, &span)
             .map_err(|f| format!("the write-back of the stencil buffer at {address:#x}: {f}"))?;
+        if let Some(meta) = z.buffers.stencil.and_then(|b| b.meta_store) {
+            zs_meta_mark(users, slot, z, true, meta)?;
+        }
     }
     Ok(())
+}
+
+/// The depth and stencil buffers of a job with no draws (GZ9c): each aspect
+/// it stores holds what it loaded, else the background's value, the clear.
+fn zs_without_draws(users: &mut UserVm, slot: u32, z: &ZsPlan) -> Result<(), String> {
+    let stores = |b: Option<zs::Buffer>| b.is_some_and(|b| b.store.is_some());
+    if !stores(z.buffers.depth) && !stores(z.buffers.stencil) {
+        return Ok(());
+    }
+    log::info!(
+        "apple/agx: a job with no draws stores its {}{}{} buffer of {} by {}",
+        if stores(z.buffers.depth) { "depth" } else { "" },
+        if stores(z.buffers.depth) && stores(z.buffers.stencil) {
+            " and "
+        } else {
+            ""
+        },
+        if stores(z.buffers.stencil) {
+            "stencil"
+        } else {
+            ""
+        },
+        z.width,
+        z.height
+    );
+    let host = ZsHost::of(z);
+    let mut values = vec![0u8; host.size];
+    if host.depth {
+        let pixels = z.width as usize * z.height as usize;
+        let clear = z.buffers.clear_depth;
+        let value: Vec<u8> = if host.depth_texel == 2 {
+            ((clear.clamp(0.0, 1.0) * 65535.0).round() as u16)
+                .to_le_bytes()
+                .to_vec()
+        } else {
+            clear.to_le_bytes().to_vec()
+        };
+        for v in values[..pixels * host.depth_texel].chunks_exact_mut(host.depth_texel) {
+            v.copy_from_slice(&value);
+        }
+    }
+    if host.stencil {
+        values[host.stencil_at..].fill(z.buffers.clear_stencil);
+    }
+    // SAFETY: `values` holds `host.size` bytes, and no device writes it.
+    unsafe {
+        zs_load(users, slot, z, &host, values.as_mut_ptr())?;
+        zs_store(users, slot, z, &host, values.as_ptr())
+    }
 }
 
 fn vk_format(format: Format) -> vk::Format {
@@ -1277,11 +1410,13 @@ impl Gpu {
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
             let mut fborder = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default();
+            let mut fprovoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default();
             let (int64, base) = {
                 let mut features = vk::PhysicalDeviceFeatures2::default()
                     .push_next(&mut f12)
                     .push_next(&mut f13)
-                    .push_next(&mut fborder);
+                    .push_next(&mut fborder)
+                    .push_next(&mut fprovoking);
                 instance.get_physical_device_features2(physical, &mut features);
                 (features.features.shader_int64, features.features)
             };
@@ -1326,6 +1461,9 @@ impl Gpu {
                 custom_border: has(ash::ext::custom_border_color::NAME)
                     && fborder.custom_border_colors != 0
                     && fborder.custom_border_color_without_format != 0,
+                provoking_last: has(ash::ext::provoking_vertex::NAME)
+                    && fprovoking.provoking_vertex_last != 0,
+                depth_bias_clamp: base.depth_bias_clamp != 0,
             };
             let mut extensions = Vec::new();
             if local_read {
@@ -1333,6 +1471,9 @@ impl Gpu {
             }
             if features.custom_border {
                 extensions.push(ash::ext::custom_border_color::NAME.as_ptr());
+            }
+            if features.provoking_last {
+                extensions.push(ash::ext::provoking_vertex::NAME.as_ptr());
             }
             if dmabuf {
                 extensions.push(ash::khr::external_memory_fd::NAME.as_ptr());
@@ -1351,7 +1492,10 @@ impl Gpu {
             let enabled = vk::PhysicalDeviceFeatures::default()
                 .shader_int64(true)
                 .sampler_anisotropy(features.anisotropy.is_some())
-                .image_cube_array(features.cube_array);
+                .image_cube_array(features.cube_array)
+                .depth_bias_clamp(features.depth_bias_clamp);
+            let mut eprovoking =
+                vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
                 .dynamic_rendering_local_read(true);
             let priorities = [1.0];
@@ -1369,6 +1513,9 @@ impl Gpu {
             }
             if features.custom_border {
                 info = info.push_next(&mut eborder);
+            }
+            if features.provoking_last {
+                info = info.push_next(&mut eprovoking);
             }
             let device = instance
                 .create_device(physical, &info, None)
@@ -1808,6 +1955,7 @@ impl Gpu {
                 false,
                 false,
                 None,
+                false,
             )
         }
     }
@@ -1829,6 +1977,7 @@ impl Gpu {
         restart: bool,
         cull: bool,
         zs: Option<(vk::Format, vk::Format)>,
+        provoking_last: bool,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -1850,10 +1999,17 @@ impl Gpu {
             let viewport = vk::PipelineViewportStateCreateInfo::default()
                 .viewport_count(1)
                 .scissor_count(1);
-            let raster = vk::PipelineRasterizationStateCreateInfo::default()
+            let mut provoking =
+                vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT::default()
+                    .provoking_vertex_mode(vk::ProvokingVertexModeEXT::LAST_VERTEX);
+            let mut raster = vk::PipelineRasterizationStateCreateInfo::default()
                 .polygon_mode(vk::PolygonMode::FILL)
                 .cull_mode(vk::CullModeFlags::NONE)
                 .line_width(1.0);
+            // GZ9c: GL's provoking vertex, the last.
+            if provoking_last {
+                raster = raster.push_next(&mut provoking);
+            }
             let multisample = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(vk::SampleCountFlags::TYPE_1);
             let blend: Vec<_> = formats
@@ -1878,6 +2034,8 @@ impl Gpu {
                     vk::DynamicState::STENCIL_COMPARE_MASK,
                     vk::DynamicState::STENCIL_WRITE_MASK,
                     vk::DynamicState::STENCIL_REFERENCE,
+                    vk::DynamicState::DEPTH_BIAS_ENABLE,
+                    vk::DynamicState::DEPTH_BIAS,
                 ]);
             }
             let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
@@ -2098,6 +2256,27 @@ impl Gpu {
                 Some(plan) if !local_read && plan.draws.iter().any(|d| plan.reads_tile(d)) => {
                     Err(format!(
                         "a fragment shader reads the tile, which needs VK_KHR_dynamic_rendering_local_read, which {} lacks",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.provoking_last
+                        && plan.draws.iter().any(|d| d.provoking_last) =>
+                {
+                    Err(format!(
+                        "a flat varying of the last vertex, which needs VK_EXT_provoking_vertex, which {} lacks",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.depth_bias_clamp
+                        && plan
+                            .draws
+                            .iter()
+                            .any(|d| d.depth_bias.is_some_and(|b| b.clamp != 0.0)) =>
+                {
+                    Err(format!(
+                        "a clamped depth bias, which needs depthBiasClamp, which {} lacks",
                         self.name
                     ))
                 }
@@ -3389,6 +3568,7 @@ impl Gpu {
                 d.topology,
                 d.indices.as_ref().is_some_and(|i| i.restart),
                 plan.pushes(d),
+                d.provoking_last,
             )
         };
         let keys: Vec<DrawKey> = plan.draws.iter().map(key).collect();
@@ -3427,6 +3607,7 @@ impl Gpu {
                     d.topology,
                     k.5,
                     k.6,
+                    k.7,
                 )?
             };
             self.draws.insert(k, p);
@@ -3449,6 +3630,7 @@ impl Gpu {
         topology: Topology,
         restart: bool,
         push: bool,
+        provoking_last: bool,
     ) -> VkResult<DrawPipeline> {
         let mut p = DrawPipeline {
             vs: vk::ShaderModule::null(),
@@ -3544,6 +3726,7 @@ impl Gpu {
                     restart,
                     true,
                     Some(zs),
+                    provoking_last,
                 )?;
                 Ok(())
             })()
@@ -3652,6 +3835,15 @@ impl Gpu {
                 d.cmd_set_stencil_write_mask(cb, face, s.write_mask.into());
                 d.cmd_set_stencil_reference(cb, face, s.reference.into());
             }
+            // GZ9c: the depth bias, the entry of the job's array as the
+            // host's factors (`draw.rs`).
+            d.cmd_set_depth_bias_enable(cb, draw.depth_bias.is_some());
+            let b = draw.depth_bias.unwrap_or(zs::DepthBias {
+                constant: 0.0,
+                slope: 0.0,
+                clamp: 0.0,
+            });
+            d.cmd_set_depth_bias(cb, b.constant, b.clamp, b.slope);
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, p.layout, 0, sets, &[]);
             if push {
                 d.cmd_push_constants(cb, p.layout, PUSH_STAGES, 0, &buffers.push);
