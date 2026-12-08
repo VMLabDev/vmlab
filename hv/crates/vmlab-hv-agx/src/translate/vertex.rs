@@ -32,9 +32,13 @@
 //! - **`st_var`** (GF15): the outputs of a vertex shader are numbered in
 //!   the UVS. Mesa's `agx_nir_lower_uvs` puts the position first, at 0 to
 //!   3, and the point size after it when the shader writes one, which the
-//!   GL driver's always does. Those are `Position` and `PointSize`. A user
-//!   varying is refused by name: it needs the link of the vertex outputs to
-//!   the fragment shader's coefficient bindings, which is GZ7c's and GZ9's.
+//!   GL driver's always does. Those are `Position` and `PointSize`. Every
+//!   other index is a user varying (GZ9b): a scalar output at location
+//!   `index / 4`, component `index % 4` ([`uvs_place`]), which the
+//!   fragment shader's inputs meet at the same place when the renderer
+//!   names its coefficient bindings by UVS index
+//!   ([`super::Bindings::uvs_varyings`]). An index past the host's 32
+//!   locations is refused by name.
 //! - **The pre-shader** is the preamble of the main part, which the USC
 //!   words name apart from the code (`PRESHADER`). It runs once for a draw
 //!   and writes uniform registers (`uniform_store`). It is straight code that
@@ -79,12 +83,24 @@ const CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES: u32 = 5347;
 const MEMORY_ACCESS_ALIGNED: u32 = 2;
 const OP_CONVERT_U_TO_PTR: u16 = 120;
 
+/// The UVS indices a module may place: four components to a location, in
+/// the 32 locations of `maxVertexOutputComponents` 128.
+pub const UVS_LIMIT: u32 = 128;
+
+/// The location and component of UVS index `index`, where a vertex module
+/// writes it and a fragment module reads it (GZ9b).
+pub fn uvs_place(index: u32) -> (u32, u32) {
+    (index / 4, index % 4)
+}
+
 /// The state of the vertex half in one translation.
 #[derive(Default)]
 pub(super) struct VertexState {
     position: Option<Id>,
     point_size: Option<Id>,
     push: Option<Id>,
+    /// The output of each user varying, by UVS index.
+    varyings: std::collections::BTreeMap<u32, Id>,
 }
 
 impl Tx<'_> {
@@ -120,18 +136,37 @@ impl Tx<'_> {
 
     /// The outputs the `st_var` of `code` write, with their starting
     /// values, at the start of the module ahead of any control flow: a
-    /// position component the program never writes is 0, and the point size
-    /// 1.
+    /// position component the program never writes is 0, the point size
+    /// 1, and a user varying 0.
     pub(super) fn vertex_output_prologue(&mut self, code: &[Instr]) {
         let mut position = false;
         let mut point_size = false;
+        let mut user = std::collections::BTreeSet::new();
         for ins in code.iter().filter(|i| i.op == Op::StVar) {
             let index = ins.srcs[1];
             if index.kind != Kind::Imm {
                 continue;
             }
-            position |= index.value < 4;
-            point_size |= Some(index.value as u32) == self.bindings.uvs_point_size;
+            let at = index.value as u32;
+            position |= at < 4;
+            if Some(at) == self.bindings.uvs_point_size {
+                point_size = true;
+            } else if (4..UVS_LIMIT).contains(&at) {
+                user.insert(at);
+            }
+        }
+        for index in user {
+            let v = self.m.variable(num::SC_OUTPUT, &Type::Float);
+            let (location, component) = uvs_place(index);
+            self.m.decorate(v, num::DEC_LOCATION, &[location]);
+            if component != 0 {
+                self.m.decorate(v, num::DEC_COMPONENT, &[component]);
+            }
+            self.interface.push(v);
+            let zero = self.m.constant_f32(0.0);
+            self.m.emit_void(op::STORE, &[v, zero]);
+            self.vs.varyings.insert(index, v);
+            self.iface.varyings.push(index);
         }
         if position {
             let v4 = Type::Vector(Box::new(Type::Float), 4);
@@ -178,9 +213,15 @@ impl Tx<'_> {
             self.m.emit_void(op::STORE, &[var, f]);
             return Ok(());
         }
-        Err(format!(
-            "UVS index {index} is a user varying, which needs the link to the fragment shader (GZ7c, GZ9)"
-        ))
+        match self.vs.varyings.get(&index) {
+            Some(var) => {
+                self.m.emit_void(op::STORE, &[*var, f]);
+                Ok(())
+            }
+            None => Err(format!(
+                "UVS index {index}, past the {UVS_LIMIT} the host's locations hold"
+            )),
+        }
     }
 
     fn builtin_output(&mut self, t: &Type, builtin: u32) -> Id {

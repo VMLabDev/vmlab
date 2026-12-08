@@ -131,6 +131,7 @@ fn bindings(p: &Value) -> Bindings {
         samples: num(p, "samples") as u32,
         varyings,
         uvs_point_size: None,
+        uvs_varyings: false,
         local_size: [0; 3],
     }
 }

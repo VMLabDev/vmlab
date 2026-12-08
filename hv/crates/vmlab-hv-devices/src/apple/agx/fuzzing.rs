@@ -588,6 +588,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 samples: 1 + u32::from(data.first().copied().unwrap_or(0) & 3),
                 varyings: Vec::new(),
                 uvs_point_size: Some(4),
+                uvs_varyings: false,
                 local_size: [8, 4, 1],
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
