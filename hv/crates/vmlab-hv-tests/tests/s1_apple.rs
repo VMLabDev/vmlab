@@ -5473,3 +5473,98 @@ fn a_gl_textured_quad_and_cube_on_mesa_asahi_are_drawn_and_a_changed_texture_sho
     assert!(complaints.is_empty(), "{complaints:#?}");
     machine.quit();
 }
+
+/// The seam of card GZ14c (GS1-GPU.md row GZ14, `GZ14-REPORT.md` S3): the
+/// kernel and tree of the stage gz3 (`VMLAB_HV_TEST_APPLE_GZ3_LINUX`, built
+/// by `just asahi-gz14c`), whose tree has the GLES 3.1 program `gz14-cs`. A
+/// compute shader fills a storage buffer with a function of each thread's
+/// place, dispatched directly (`glDispatchCompute`), indirectly from counts
+/// the CPU wrote, and indirectly from counts a first kernel wrote in the
+/// same compute job; each time every word of the grid is read back with the
+/// shader's value and every word past it unwritten. The values are there
+/// only if the renderer translated Mesa's kernels and dispatched each
+/// launch, and the last case only if it read the indirect words after the
+/// dispatch before them (GD9, GD10). The render node is
+/// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
+/// `renderD128`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ2 and Mesa for aarch64 built from their pinned sources (just asahi-gz14c)"
+)]
+fn a_gles_compute_shader_on_mesa_asahi_fills_a_storage_buffer_directly_and_indirectly() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ3_LINUX") else {
+        eprintln!(
+            "skipping the compute shader of apple GZ14c: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz14c)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz14c-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp /bin/gz14-cs; echo gz14-cs exit $?",
+    );
+    eprintln!("== gz14-cs ==\n{run}");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    eprintln!("== vmlab-hv's GPU lines ==");
+    for line in hv.lines().filter(|line| line.contains("agx")) {
+        eprintln!("{line}");
+    }
+    for line in [
+        "gz14-cs: GL_RENDERER Apple M1",
+        "gz14-cs: direct: 0 of 1024 words are wrong, 768 threads",
+        "gz14-cs: direct: the buffer is filled",
+        "gz14-cs: indirect: 0 of 1024 words are wrong, 320 threads",
+        "gz14-cs: indirect: the buffer is filled",
+        "gz14-cs: indirect-from-kernel: 0 of 1024 words are wrong, 192 threads",
+        "gz14-cs: indirect-from-kernel: the buffer is filled",
+        "gz14-cs: done",
+        "gz14-cs exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
