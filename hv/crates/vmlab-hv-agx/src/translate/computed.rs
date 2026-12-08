@@ -218,7 +218,7 @@ impl Tx<'_> {
         let keys = self.push_word(PUSH_LOOKUP);
         let entries = table_entries(images);
         let eight = self.m.constant_u32(8);
-        let mut key_at = |t: &mut Self, i: Id| {
+        let key_at = |t: &mut Self, i: Id| {
             let off = t.m.emit(op::I_MUL, &u, &[i, eight]);
             let off = t.m.emit(op::U_CONVERT, &w, &[off]);
             let at = t.m.emit(op::I_ADD, &w, &[keys, off]);
