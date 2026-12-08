@@ -290,6 +290,52 @@ impl Run {
     fn secs(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
     }
+
+    /// Start vmlab-hv on the description `machine` in `dir`, and connect to
+    /// its control socket.
+    fn start(dir: &Path, machine: &Path, serial_log: PathBuf, agent_sock: PathBuf) -> Run {
+        let control_path = dir.join("control.sock");
+        let hv_log = dir.join("hv.log");
+        let log_file = std::fs::File::create(&hv_log).unwrap();
+        let started = Instant::now();
+        let mut child = Machine(
+            Command::new(release_binary())
+                .env(
+                    "VMLAB_HV_LOG",
+                    std::env::var("VMLAB_HV_LOG")
+                        .unwrap_or_else(|_| "warn,vmlab_hv_vmm::apple=info".into()),
+                )
+                .arg("--machine")
+                .arg(machine)
+                .arg("--control")
+                .arg(&control_path)
+                .stdout(Stdio::from(log_file.try_clone().unwrap()))
+                .stderr(Stdio::from(log_file))
+                .spawn()
+                .expect("spawn vmlab-hv"),
+        );
+        let control = loop {
+            if let Ok(client) = Client::connect(&control_path) {
+                break client;
+            }
+            if child.0.try_wait().unwrap().is_some() {
+                panic!(
+                    "vmlab-hv ended before it served its control socket\n{}",
+                    std::fs::read_to_string(&hv_log).unwrap_or_default()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        Run {
+            child,
+            control,
+            serial_log,
+            hv_log,
+            agent_sock,
+            control_dir: dir.to_path_buf(),
+            started,
+        }
+    }
 }
 
 fn exec(agent: &mut AgentClient, script: &str) -> ExecOutput {
@@ -464,6 +510,18 @@ fn interrupts(table: &str, name: &str) -> u64 {
 }
 
 fn write_description(dir: &Path, fedora: &Path, switch: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    write_description_with(dir, fedora, &fedora.join("fedora.macho"), None, switch)
+}
+
+/// The description of the test's machine, booting `macho`, with the AGX on
+/// the host's `render_node` when one is given (GZ11c).
+fn write_description_with(
+    dir: &Path,
+    fedora: &Path,
+    macho: &Path,
+    render_node: Option<&str>,
+    switch: &Path,
+) -> (PathBuf, PathBuf, PathBuf) {
     let disk = dir.join("nvme.qcow2");
     let image = fedora.join("disk.img");
     let size = std::fs::metadata(&image).unwrap().len();
@@ -474,7 +532,7 @@ fn write_description(dir: &Path, fedora: &Path, switch: &Path) -> (PathBuf, Path
     let desc = serde_json::json!({
         "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
         "cpu_model": "apple-m1", "vcpus": 8, "memory_mib": 8192,
-        "boot": {"kind": "kernel", "kernel": fedora.join("fedora.macho"), "initrd": null,
+        "boot": {"kind": "kernel", "kernel": macho, "initrd": null,
                  "cmdline": ""},
         "disks": [{"id": "vmlab-ans", "path": disk, "format": "qcow2", "read_only": false,
                    "vmstate": true, "bus": "apple_nvme"}],
@@ -487,6 +545,11 @@ fn write_description(dir: &Path, fedora: &Path, switch: &Path) -> (PathBuf, Path
         "tablet": {"bus": 0, "device": 0, "function": 0},
         "serial_log": serial_log,
     });
+    let mut desc = desc;
+    if let Some(node) = render_node {
+        desc["display"]["gpu"] = "agx".into();
+        desc["display"]["render_node"] = node.into();
+    }
     let machine = dir.join("machine.json");
     std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
     (machine, serial_log, agent_sock)
@@ -539,47 +602,7 @@ fn fedora_asahi_run(usb_only: bool) {
     let switch = dir.path().join("switch.sock");
     let peer = TcpPeer::bind(&switch, TRANSFER).expect("the test peer");
     let (machine, serial_log, agent_sock) = write_description(dir.path(), &fedora, &switch);
-    let control_path = dir.path().join("control.sock");
-    let hv_log = dir.path().join("hv.log");
-    let log_file = std::fs::File::create(&hv_log).unwrap();
-    let started = Instant::now();
-    let mut child = Machine(
-        Command::new(release_binary())
-            .env(
-                "VMLAB_HV_LOG",
-                std::env::var("VMLAB_HV_LOG")
-                    .unwrap_or_else(|_| "warn,vmlab_hv_vmm::apple=info".into()),
-            )
-            .arg("--machine")
-            .arg(&machine)
-            .arg("--control")
-            .arg(&control_path)
-            .stdout(Stdio::from(log_file.try_clone().unwrap()))
-            .stderr(Stdio::from(log_file))
-            .spawn()
-            .expect("spawn vmlab-hv"),
-    );
-    let control = loop {
-        if let Ok(client) = Client::connect(&control_path) {
-            break client;
-        }
-        if child.0.try_wait().unwrap().is_some() {
-            panic!(
-                "vmlab-hv ended before it served its control socket\n{}",
-                std::fs::read_to_string(&hv_log).unwrap_or_default()
-            );
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    let mut run = Run {
-        child,
-        control,
-        serial_log,
-        hv_log,
-        agent_sock,
-        control_dir: dir.path().to_path_buf(),
-        started,
-    };
+    let mut run = Run::start(dir.path(), &machine, serial_log, agent_sock);
 
     // The bar: agent ready (RO7 9).
     let mut agent = run.agent();
@@ -998,6 +1021,189 @@ fn fedora_asahi_run(usb_only: bool) {
         "RO7 7: the power-off ended the machine at {:.1} s",
         run.secs()
     );
+}
+
+/// GZ11c of `hv/docs/plans/phase-asahi/GS1-GPU.md`: the manual checklist of
+/// GZ11 on the pinned Fedora image with a compositor, by hand on a host GPU
+/// under C2. Not a test of the merge bar: it is ignored and run only by
+/// `hv/docs/plans/phase-asahi/measure/gz11c/run.sh`.
+///
+/// The machine of [`fedora_asahi_run`] with the AGX on the host's render
+/// node (`VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129`; never
+/// `renderD128`), booting `VMLAB_HV_TEST_APPLE_GZ11C_MACHO` when it is set,
+/// else the disk's `fedora.macho`. `VMLAB_HV_TEST_APPLE_GZ11C_DIR` is the
+/// work directory. Before the boot, its `rpms/` is copied into the root of
+/// the machine's overlay at `/var/tmp/gz11c` (guestfish, the disk in blocks
+/// of 4096 bytes); the disk of the cache is not written. After agent ready
+/// the test runs, in name order, each file of `cmd/` that has no answer
+/// yet: `<n>.sh` through the agent as a shell script, its exit code and
+/// output written to `<n>.out`; `<n>.shot`, a screenshot of the native
+/// frame protocol written to `<n>.ppm`; `<n>.quit`, the agent's power-off.
+/// So the checklist is given one step at a time, by hand. The serial and
+/// vmlab-hv logs are copied into the directory at the end.
+#[test]
+#[ignore = "the manual checklist of GZ11c: by hand on a host GPU under C2 (measure/gz11c/run.sh)"]
+fn fedora_asahi_gz11c_by_hand() {
+    let (Some(fedora), Some(work)) = (
+        std::env::var_os("VMLAB_HV_TEST_APPLE_FEDORA").map(PathBuf::from),
+        std::env::var_os("VMLAB_HV_TEST_APPLE_GZ11C_DIR").map(PathBuf::from),
+    ) else {
+        eprintln!(
+            "skipping GZ11c: set VMLAB_HV_TEST_APPLE_FEDORA and VMLAB_HV_TEST_APPLE_GZ11C_DIR"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let macho = std::env::var_os("VMLAB_HV_TEST_APPLE_GZ11C_MACHO")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| fedora.join("fedora.macho"));
+    let cmd = work.join("cmd");
+    std::fs::create_dir_all(&cmd).unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz11c-")
+        .tempdir()
+        .unwrap();
+    let switch = dir.path().join("switch.sock");
+    let _peer = vmlab_hv_tests::tcp_peer::TcpPeer::bind(&switch, 1 << 20).expect("the test peer");
+    let (machine, serial_log, agent_sock) =
+        write_description_with(dir.path(), &fedora, &macho, Some(&node), &switch);
+    let rpms = work.join("rpms");
+    if rpms.is_dir() {
+        let status = Command::new("guestfish")
+            .arg("--blocksize=4096")
+            .arg("--format=qcow2")
+            .arg("-a")
+            .arg(dir.path().join("nvme.qcow2"))
+            .args(["-m", "/dev/sda3:/:subvol=root"])
+            .args(["mkdir-p", "/var/tmp/gz11c", ":", "copy-in"])
+            .arg(&rpms)
+            .arg("/var/tmp/gz11c")
+            .status()
+            .expect("guestfish");
+        assert!(status.success(), "guestfish copies the packages in");
+    }
+    let mut run = Run::start(dir.path(), &machine, serial_log, agent_sock);
+    let mut agent = run.agent();
+    eprintln!(
+        "GZ11c: agent ready at {:.1} s ({} {})",
+        run.secs(),
+        agent.info().os,
+        agent.info().agent_version
+    );
+    let display = run.control_dir.join("display.sock");
+    let mut done = std::collections::BTreeSet::new();
+    'steps: loop {
+        let mut names: Vec<String> = std::fs::read_dir(&cmd)
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| {
+                name.ends_with(".sh") || name.ends_with(".shot") || name.ends_with(".quit")
+            })
+            .filter(|name| !done.contains(name))
+            .collect();
+        names.sort();
+        let Some(name) = names.into_iter().next() else {
+            if run.ended() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        };
+        done.insert(name.clone());
+        let (stem, kind) = name.rsplit_once('.').unwrap();
+        eprintln!("GZ11c: step {name} at {:.1} s", run.secs());
+        match kind {
+            "sh" => {
+                let script = std::fs::read_to_string(cmd.join(&name)).unwrap();
+                let text = match agent.exec(&["sh", "-c", &script], NO_LIMIT) {
+                    Ok(out) => format!(
+                        "exit {}\n== stdout ==\n{}\n== stderr ==\n{}",
+                        out.exit_code,
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    ),
+                    Err(e) => format!("agent error: {e}\n"),
+                };
+                std::fs::write(cmd.join(format!("{stem}.out")), text).unwrap();
+            }
+            "shot" => {
+                let (width, height, pixels, placeholder) = screenshot(&display);
+                let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+                for px in pixels.chunks(4) {
+                    ppm.extend_from_slice(&[px[2], px[1], px[0]]);
+                }
+                std::fs::write(cmd.join(format!("{stem}.ppm")), ppm).unwrap();
+                std::fs::write(
+                    cmd.join(format!("{stem}.out")),
+                    format!("{width}x{height} placeholder={placeholder}\n"),
+                )
+                .unwrap();
+            }
+            _ => {
+                let _ = agent.shutdown("powerdown", NO_LIMIT);
+                let status = run.child.0.wait().unwrap();
+                std::fs::write(cmd.join(format!("{stem}.out")), format!("{status}\n")).unwrap();
+                break 'steps;
+            }
+        }
+    }
+    std::fs::write(work.join("serial.log"), run.serial()).unwrap();
+    let _ = std::fs::copy(&run.hv_log, work.join("hv.log"));
+}
+
+/// One frame of the native frame protocol on a new connection, which
+/// starts with the whole screen: its width, its height and its pixels as
+/// XRGB8888, and whether it is the placeholder (as `s1_apple.rs` takes it).
+fn screenshot(socket: &Path) -> (u32, u32, Vec<u8>, bool) {
+    use std::os::unix::fs::FileExt;
+    use vmlab_hv_display::{Capabilities, Client, FrameFlags, Message, SurfaceKind};
+    let client = Client::connect(
+        socket,
+        Capabilities(Capabilities::FRAMES | Capabilities::FRAME_FLAGS),
+    )
+    .expect("connect to display.sock");
+    let (mut buffers, mut size) = (Vec::new(), (0, 0, 0));
+    loop {
+        let packet = client.receive().expect("a display message");
+        match packet.message {
+            Message::SurfaceConfigure {
+                width,
+                height,
+                stride,
+                kind: SurfaceKind::Shm,
+                ..
+            } => {
+                buffers = packet.fds;
+                size = (width, height, stride);
+            }
+            Message::FrameReady {
+                flags,
+                surface_id,
+                buffer,
+                seq,
+                ..
+            } => {
+                let (width, height, stride) = size;
+                let mut raw = vec![0; stride as usize * height as usize];
+                std::fs::File::from(buffers[buffer as usize].try_clone().unwrap())
+                    .read_exact_at(&mut raw, 0)
+                    .unwrap();
+                client.release(surface_id, buffer, seq).unwrap();
+                let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+                for row in raw.chunks(stride as usize) {
+                    pixels.extend_from_slice(&row[..width as usize * 4]);
+                }
+                let placeholder = flags.0 & FrameFlags::PLACEHOLDER != 0;
+                return (width, height, pixels, placeholder);
+            }
+            _ => {}
+        }
+    }
 }
 
 #[test]
