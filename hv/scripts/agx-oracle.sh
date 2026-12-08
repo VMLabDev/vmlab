@@ -22,6 +22,8 @@
 # GZ16 adds the image kernels of agx-oracle/img/, compiled the same way
 # with their images bound as the GL driver binds them, written as
 # img.jsonl (hv/crates/vmlab-hv-agx/tests/imgw.rs).
+# GZ17 adds the subgroup kernels of agx-oracle/sg/, compiled as the
+# compute kernels, written as sg.jsonl (hv/crates/vmlab-hv-agx/tests/cs.rs).
 #
 #   hv/scripts/agx-oracle.sh <work-dir> [<corpus-out>]
 #
@@ -56,9 +58,10 @@ cp "$here/agx-oracle/vary.c" "$work/vary.c"
 cp "$here/agx-oracle/sample.c" "$work/sample.c"
 cp "$here/agx-oracle/tri.c" "$work/tri.c"
 cp "$here/agx-oracle/cs.c" "$work/cs.c"
-rm -rf "$work/cs" "$work/img"
+rm -rf "$work/cs" "$work/img" "$work/sg"
 cp -r "$here/agx-oracle/cs" "$work/cs"
 cp -r "$here/agx-oracle/img" "$work/img"
+cp -r "$here/agx-oracle/sg" "$work/sg"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -172,9 +175,20 @@ for f in /w/img/*.comp; do
 done
 LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
 	/w/cs-oracle "$@" >/w/img.jsonl 2>/w/img.log
+# The subgroup kernels of GZ17.
+set --
+for f in /w/sg/*.comp; do
+	n=$(basename "$f" .comp)
+	glslangValidator -V --target-env vulkan1.2 -o "/w/csout/$n.raw.spv" "$f" >/w/csout/$n.log
+	spirv-opt --inline-entry-points-exhaustive --eliminate-dead-functions \
+		-o "/w/csout/$n.spv" "/w/csout/$n.raw.spv"
+	set -- "$@" "$n" "$f" "/w/csout/$n.spv"
+done
+LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
+	/w/cs-oracle "$@" >/w/sg.jsonl 2>/w/sg.log
 '
 cat "$work/corpus.log" "$work/alu.log" "$work/vary.log" "$work/sample.log" \
-	"$work/tri.log" "$work/cs.log" "$work/img.log"
+	"$work/tri.log" "$work/cs.log" "$work/img.log" "$work/sg.log"
 if [ -z "$out" ] || [ "$out" = "/" ]; then
 	echo "refusing an empty corpus path" >&2
 	exit 2
@@ -197,3 +211,5 @@ cp "$work/cs.jsonl" "$corpus_dir/cs.jsonl"
 echo "corpus: $corpus_dir/cs.jsonl ($(wc -l <"$corpus_dir/cs.jsonl") kernels)"
 cp "$work/img.jsonl" "$corpus_dir/img.jsonl"
 echo "corpus: $corpus_dir/img.jsonl ($(wc -l <"$corpus_dir/img.jsonl") kernels)"
+cp "$work/sg.jsonl" "$corpus_dir/sg.jsonl"
+echo "corpus: $corpus_dir/sg.jsonl ($(wc -l <"$corpus_dir/sg.jsonl") kernels)"

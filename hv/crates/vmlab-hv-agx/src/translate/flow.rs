@@ -170,6 +170,18 @@ fn build<'p>(
     out
 }
 
+/// Whether a tree holds, at any depth, an exchange of GD13 or a thread
+/// group barrier.
+fn holds_exchange(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Run(run) => run
+            .iter()
+            .any(|i| i.op == Op::Barrier || subgroup::is_exchange(i)),
+        Node::Flow(_) => false,
+        Node::Loop(body) => holds_exchange(body),
+    })
+}
+
 impl Tx<'_> {
     /// A part with control flow: the flag starts set, then the tree.
     pub(super) fn structured(
@@ -196,6 +208,23 @@ impl Tx<'_> {
                     // of the run, so what one piece knows the next does.
                     let mut piece: Vec<&Instr> = Vec::new();
                     for ins in run {
+                        // GD13, GR10: an exchange and a thread group
+                        // barrier need every thread of the group, so they
+                        // run outside the selection; only the exchange's
+                        // write runs under the flag.
+                        if self.stage == Stage::Kernel && subgroup::is_exchange(ins) {
+                            self.guarded(&std::mem::take(&mut piece), part)?;
+                            let v = self.exchange(ins).map_err(|w| outside(ins, part, w))?;
+                            self.hoisted = Some(Hoisted::Value(v));
+                            self.guarded(&[ins], part)?;
+                            self.hoisted = None;
+                            continue;
+                        }
+                        if self.stage == Stage::Kernel && ins.op == Op::Barrier {
+                            self.guarded(&std::mem::take(&mut piece), part)?;
+                            self.barrier().map_err(|w| outside(ins, part, w))?;
+                            continue;
+                        }
                         if !needs_derivative(ins) {
                             piece.push(ins);
                             continue;
@@ -224,7 +253,14 @@ impl Tx<'_> {
                     self.nodes(body, part)?;
                     self.m.emit_void(op::BRANCH, &[latch]);
                     self.m.label(latch);
-                    let active = self.m.emit(op::LOAD, &Type::Bool, &[exec]);
+                    // GR10: a loop around an exchange or a barrier repeats
+                    // while any thread of the group is active, so that
+                    // every thread reaches each of its exchanges.
+                    let active = if self.stage == Stage::Kernel && holds_exchange(body) {
+                        self.group_any()
+                    } else {
+                        self.m.emit(op::LOAD, &Type::Bool, &[exec])
+                    };
                     self.m
                         .emit_void(op::BRANCH_CONDITIONAL, &[active, header, merge]);
                     self.m.label(merge);

@@ -59,12 +59,14 @@ mod image;
 mod kernel;
 mod memory;
 mod sample;
+mod subgroup;
 mod vertex;
 
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{KERNEL_PUSH_BYTES, PUSH_GLOBAL};
 pub use memory::DEVICE_SEQUENCE;
 pub use sample::{SAMPLER_BINDING, Sampler};
+pub use subgroup::exchange_bytes;
 pub use vertex::{
     INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP, UVS_LIMIT,
     VERTEX_ID_HALF, uvs_place,
@@ -215,6 +217,10 @@ pub struct Interface {
     /// always takes [`KERNEL_PUSH_BYTES`]: the two and its global size
     /// ([`PUSH_GLOBAL`]).
     pub push_bytes: u32,
+    /// The bytes of work group memory of the hidden array of GD13, beside
+    /// the kernel's own local memory: 0 for a kernel without a subgroup
+    /// instruction (GZ17).
+    pub exchange_bytes: u32,
 }
 
 /// A translated program.
@@ -302,8 +308,8 @@ pub fn translate(
             }
         }
         // The guard of the global size, ahead of everything: a flag where
-        // the kernel has a barrier (GZ15).
-        t.kernel_guard(memory::has_barrier(program));
+        // the kernel has a barrier (GZ15) or an exchange (GZ17, GD13).
+        t.kernel_guard(memory::has_barrier(program) || subgroup::has_exchange(program));
     }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
@@ -734,8 +740,15 @@ impl<'a> Tx<'a> {
                 if self.stage == Stage::Vertex {
                     return Err(bad("a special register in a vertex program"));
                 }
+                if self.stage == Stage::Kernel && subgroup::is_exchange(ins) {
+                    return self.subgroup(ins).map_err(|w| bad(&w));
+                }
                 let d = ins.dests[0];
-                let v = if self.stage == Stage::Kernel {
+                let v = if self.stage == Stage::Kernel
+                    && matches!(ins.modifier("sr"), Some(52 | 53))
+                {
+                    self.subgroup_position(ins.modifier("sr").unwrap_or(52))
+                } else if self.stage == Stage::Kernel {
                     self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
                         .map_err(|w| bad(&w))?
                 } else {
@@ -901,6 +914,9 @@ impl<'a> Tx<'a> {
             }
             Op::NotA | Op::MovA => {
                 return Err(bad("an undefined truth table"));
+            }
+            Op::Ballot | Op::IcmpBallot | Op::FcmpBallot | Op::Shuffle | Op::Quad | Op::Simd => {
+                self.subgroup(ins).map_err(|w| bad(&w))?
             }
         }
         Ok(())

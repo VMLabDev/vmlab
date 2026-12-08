@@ -27,6 +27,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::spirv::{num, op};
 
+#[path = "exec_group.rs"]
+mod group;
+
 /// A value of the executor.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val {
@@ -548,6 +551,8 @@ struct Compute<'a> {
     write_texel: &'a dyn Fn(u32, [u32; 3], [u32; 4]) -> bool,
     /// The work group memory of the invocation's group, by variable (GZ15).
     shared: &'a RefCell<HashMap<u32, Val>>,
+    /// The invocations of the group (GZ17).
+    threads: u32,
 }
 
 /// Run the compute module `words` over `grid`, with its uniform words and
@@ -599,15 +604,22 @@ pub fn dispatch(
                     }
                 }
                 let shared = RefCell::new(HashMap::new());
-                let mut states: Vec<Option<Box<State>>> = members.iter().map(|_| None).collect();
+                let threads = lx * ly * lz;
+                // Each invocation: not yet run, stopped at a barrier, at a
+                // group instruction, ready to go on, or ended.
+                let mut slots: Vec<Slot> = members.iter().map(|_| Slot::Fresh).collect();
                 let mut barriers = 0;
+                let mut ended_since = 0;
                 loop {
-                    let (mut stopped, mut ended) = (0, 0);
                     for (k, &(gid, [x, y, z])) in members.iter().enumerate() {
-                        let resume = states[k].take();
-                        if barriers > 0 && resume.is_none() {
-                            continue;
-                        }
+                        let resume = match std::mem::replace(&mut slots[k], Slot::Ended) {
+                            Slot::Fresh => None,
+                            Slot::Ready(state) => Some(state),
+                            other => {
+                                slots[k] = other;
+                                continue;
+                            }
+                        };
                         let env = Env {
                             frag_coord: [0.0; 4],
                             sample_id: 0,
@@ -630,29 +642,46 @@ pub fn dispatch(
                             texel: &texel,
                             write_texel: &write_texel,
                             shared: &shared,
+                            threads,
                         };
-                        match run_parsed(&parsed, words, &env, None, Some(&c), resume)
+                        slots[k] = match run_parsed(&parsed, words, &env, None, Some(&c), resume)
                             .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?
                         {
-                            Outcome::Barrier(state) => {
-                                states[k] = Some(state);
-                                stopped += 1;
+                            Outcome::Barrier(state) => Slot::Barrier(state),
+                            Outcome::Group(state, r) => Slot::Group(state, r),
+                            Outcome::Done(_) => {
+                                ran += 1;
+                                ended_since += 1;
+                                Slot::Ended
                             }
-                            Outcome::Done(_) => ended += 1,
                             Outcome::Probe(_) => {
                                 return Err(ExecError("a probe in a dispatch".into()));
                             }
-                        }
+                        };
                     }
-                    ran += ended;
+                    // GZ17: the group instructions, for each subgroup and
+                    // instruction, over the invocations stopped at it.
+                    if slots.iter().any(|s| matches!(s, Slot::Group(..))) {
+                        resolve_groups(&members, &mut slots, lx, ly)?;
+                        continue;
+                    }
+                    let stopped = slots
+                        .iter()
+                        .filter(|s| matches!(s, Slot::Barrier(_)))
+                        .count();
                     if stopped == 0 {
                         break;
                     }
-                    if ended > 0 {
+                    if ended_since > 0 {
                         return Err(ExecError(format!(
-                            "group {:?}: after barrier {barriers}, {stopped} invocations reached another barrier and {ended} ended",
+                            "group {:?}: after barrier {barriers}, {stopped} invocations reached another barrier and {ended_since} ended",
                             [gx, gy, gz]
                         )));
+                    }
+                    for s in &mut slots {
+                        if let Slot::Barrier(state) = std::mem::replace(s, Slot::Ended) {
+                            *s = Slot::Ready(state);
+                        }
                     }
                     barriers += 1;
                 }
@@ -662,12 +691,66 @@ pub fn dispatch(
     Ok(ran)
 }
 
+/// Where an invocation of a [`dispatch`] is.
+enum Slot {
+    Fresh,
+    Ready(Box<State>),
+    Barrier(Box<State>),
+    Group(Box<State>, group::Request),
+    Ended,
+}
+
+/// Give every invocation stopped at a group instruction its result: the
+/// invocations of one subgroup stopped at one instruction are its active
+/// ones (GZ17).
+fn resolve_groups(
+    members: &[([u32; 3], [u32; 3])],
+    slots: &mut [Slot],
+    lx: u32,
+    ly: u32,
+) -> Result<(), ExecError> {
+    let index = |k: usize| {
+        let [x, y, z] = members[k].1;
+        (z * ly + y) * lx + x
+    };
+    let mut sets: HashMap<(u32, usize), Vec<usize>> = HashMap::new();
+    for (k, s) in slots.iter().enumerate() {
+        if let Slot::Group(state, _) = s {
+            sets.entry((index(k) / group::SIZE, state.pc))
+                .or_default()
+                .push(k);
+        }
+    }
+    for ks in sets.values() {
+        let lanes: Vec<(u32, &group::Request)> = ks
+            .iter()
+            .map(|&k| match &slots[k] {
+                Slot::Group(_, r) => (index(k) % group::SIZE, r),
+                _ => unreachable!("a member of the set is at the instruction"),
+            })
+            .collect();
+        if lanes.iter().any(|(_, r)| r.opcode != lanes[0].1.opcode) {
+            return Err(ExecError("two group instructions at one place".into()));
+        }
+        let results = group::resolve(&lanes)?;
+        for (&k, v) in ks.iter().zip(results) {
+            if let Slot::Group(mut state, r) = std::mem::replace(&mut slots[k], Slot::Ended) {
+                state.values.insert(r.result, v);
+                slots[k] = Slot::Ready(state);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Run the entry point of `words` once in `env`.
 pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
     match run_inner(words, env, None, None)? {
         Outcome::Done(e) => Ok(e),
         Outcome::Probe(_) => Err(ExecError("a probe with no target".into())),
-        Outcome::Barrier(_) => Err(ExecError("a barrier outside a dispatch".into())),
+        Outcome::Barrier(_) | Outcome::Group(..) => {
+            Err(ExecError("a barrier outside a dispatch".into()))
+        }
     }
 }
 
@@ -676,6 +759,9 @@ enum Outcome {
     Probe(Val),
     /// Stopped at a control barrier (GZ15).
     Barrier(Box<State>),
+    /// Stopped at a group instruction of the subgroup, after it, with its
+    /// operands (GZ17).
+    Group(Box<State>, group::Request),
 }
 
 /// The value at `path` inside a variable's value.
@@ -968,6 +1054,10 @@ fn run_parsed(
                         BUILTIN_NUM_WORKGROUPS => Val::Composite(c.groups.map(uint).to_vec()),
                         _ => uint(c.index),
                     }
+                }
+                Some(b) if compute.is_some_and(|c| group::builtin(b, c.index, c.threads).is_some()) => {
+                    let c = compute.expect("checked");
+                    group::builtin(b, c.index, c.threads).expect("checked")
                 }
                 Some(b) => return Err(ExecError(format!("input built-in {b}"))),
                 None => {
@@ -1439,6 +1529,32 @@ fn run_parsed(
             // so every write is seen by the next read: a memory barrier
             // orders nothing more.
             OP_MEMORY_BARRIER => continue,
+            // GZ17: a group instruction of the subgroup stops the
+            // invocation; the dispatch gives the result to every
+            // invocation of the subgroup stopped at it.
+            o if group::is_exchange(o) => {
+                if compute.is_none() {
+                    return Err(ExecError("a group instruction outside a dispatch".into()));
+                }
+                let r = group::request(o, w, &|id| get(&values, id))?;
+                return Ok(Outcome::Group(
+                    Box::new(State {
+                        values,
+                        memory,
+                        unwritten,
+                        effects,
+                        ptr_types,
+                        pc,
+                        steps,
+                    }),
+                    r,
+                ));
+            }
+            o if group::is_local(o) => {
+                let c = compute
+                    .ok_or_else(|| ExecError("a group instruction outside a dispatch".into()))?;
+                group::local(o, w, c.index % group::SIZE, &|id| get(&values, id))?
+            }
             OP_ATOMIC_EXCHANGE
             | OP_ATOMIC_COMPARE_EXCHANGE
             | OP_ATOMIC_I_ADD

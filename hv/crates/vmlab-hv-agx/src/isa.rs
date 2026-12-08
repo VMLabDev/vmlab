@@ -777,6 +777,30 @@ pub const ROUND: EnumTable = &[(0, "rtz"), (1, "rte")];
 const GROUP: EnumTable = &[(0, "a"), (1, "b")];
 
 /// The operations of `atomic` and `latomic` (GZ15, GF24).
+/// The window of a subgroup instruction: its quad or its whole SIMD
+/// group of 32 threads (GZ17).
+pub const QUAD: EnumTable = &[(0, "quad"), (1, "")];
+
+/// The lanes a `shuffle` reads: the index itself, or the thread's own lane
+/// combined with it.
+pub const SHUFFLE_OP: EnumTable = &[(0, ""), (1, "xor"), (2, "up"), (3, "down")];
+
+/// The operations of the subgroup arithmetic `quad` and `simd`.
+pub const SUBOP: EnumTable = &[
+    (0, "and"),
+    (1, "fadd"),
+    (2, "or"),
+    (3, "fmul"),
+    (4, "xor"),
+    (5, "fmin"),
+    (7, "fmax"),
+    (16, "iadd"),
+    (20, "smin"),
+    (22, "smax"),
+    (28, "umin"),
+    (30, "umax"),
+];
+
 pub const ATOMIC: EnumTable = &[
     (0, "add"),
     (1, "sub"),
@@ -1071,6 +1095,12 @@ pub enum Op {
     UnknownBarrier2,
     DeviceBarrier1,
     DeviceBarrier2,
+    Ballot,
+    IcmpBallot,
+    FcmpBallot,
+    Shuffle,
+    Quad,
+    Simd,
 }
 
 /// The memory barriers of GF24: the instructions of AGX2's group "Memory
@@ -1208,6 +1238,12 @@ impl Op {
             Op::Lload => "lload",
             Op::Lstore => "lstore",
             Op::Barrier => "barrier",
+            Op::Ballot => "ballot",
+            Op::IcmpBallot => "icmp_ballot",
+            Op::FcmpBallot => "fcmp_ballot",
+            Op::Shuffle => "shuffle",
+            Op::Quad => "quad",
+            Op::Simd => "simd",
             o => MEMORY_BARRIERS
                 .iter()
                 .find(|b| b.0 == o)
@@ -1948,7 +1984,62 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         Spec::new(Op::Barrier, "barrier", (2, 2))
             .exact("0:7", "01101000")
             .done(),
+        // GZ17 (GP-f step 3): the subgroup instructions. `ballot` of the
+        // constant true, the alias of `icmp_ballot` comparing 1 with 0
+        // under `ine`, is the mask of the active threads; it comes first so
+        // that it is printed as Mesa prints it.
+        Spec::new(Op::Ballot, "ballot", (8, 8))
+            .exact("0:6", "0110010")
+            .exact("16 47 48", "111")
+            .zero("17:25 28:37 49:63")
+            .dest(Dalu, "7:14 44:45")
+            .done(),
+        Spec::new(Op::IcmpBallot, "ballot", (8, 8))
+            .exact("0:6", "0110010")
+            .zero("49:60")
+            .dest(Dalu, "7:14 44:45")
+            .src(Alu, "16:25 42:43")
+            .src(Alu, "28:37 40:41")
+            .enumerated("quad", QUAD, "48")
+            .enumerated("condition", ICOND, "61:63 47")
+            .done(),
+        // The float sources of `fcmp_ballot` are ten bits and two, which
+        // AGX2 reads as the float encoding: the two are its `abs` and
+        // `neg`. Its condition is an integer condition in AGX2.
+        Spec::new(Op::FcmpBallot, "ballot", (8, 8))
+            .exact("0:6", "0100010")
+            .zero("49:60")
+            .dest(Dalu, "7:14 44:45")
+            .src(Float, "16:25 42:43")
+            .src(Float, "28:37 40:41")
+            .enumerated("quad", QUAD, "48")
+            .enumerated("condition", ICOND, "61:63 47")
+            .done(),
+        Spec::new(Op::Shuffle, "shuffle", (6, 6))
+            .exact("0:6", "1101111")
+            .zero("15 27")
+            .dest(Dalu, DEST1)
+            .src(Alu, SRC1)
+            .src(Alu, SRC2)
+            .enumerated("quad", QUAD, "26")
+            .flag("rotate", "47")
+            .enumerated("op", SHUFFLE_OP, "38:39")
+            .done(),
     ]);
+    for (op, name, simd) in [(Op::Quad, "quad", "0"), (Op::Simd, "simd", "1")] {
+        t.push(
+            Spec::new(op, name, (6, 6))
+                .exact("0:6", "1101111")
+                .exact("15", "1")
+                .zero("26:27 31:37 41")
+                .exact("29", simd)
+                .dest(Dalu, DEST1)
+                .src(Alu, SRC1)
+                .flag("prefix", "30")
+                .enumerated("op", SUBOP, "28 38:40 47")
+                .done(),
+        );
+    }
     for (op, name, a, b, c) in MEMORY_BARRIERS {
         t.push(
             Spec::new(op, name, (2, 2))
@@ -2199,12 +2290,20 @@ mod tests {
             line("b1800080004a00000900"),
             " imgwblk  r0l, ts0, r0, 0, 2d, i32"
         );
+        // GZ17: the subgroup instructions, as Mesa printed them for the
+        // dEQP compute corpus.
+        assert_eq!(line("320d460000000100"), " ballot   r3, r3l, 0, ieq");
+        assert_eq!(line("3219010000800100"), " ballot   r6");
+        assert_eq!(line("ef0944160400"), " shuffle  $r2, r2, r0h");
+        assert_eq!(line("ef9588628081"), " simd     $r5, $r4, prefix, umin");
+        assert_eq!(line("6f8944220080"), " simd     r2, r2, iadd");
     }
 
     #[test]
     fn an_instruction_outside_the_table_is_an_error() {
-        // shuffle, a SIMD-group instruction of AGX2 that is not in GZ8.
-        let e = decode_one(&hex("6f0000000000"), 0).unwrap_err();
+        // stack_load, a stack instruction of AGX2 that no corpus reaches
+        // (GU10).
+        let e = decode_one(&hex("350000040040"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
     }
 
