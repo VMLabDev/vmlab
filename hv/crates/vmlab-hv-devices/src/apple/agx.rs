@@ -679,6 +679,8 @@ mod etc_tests;
 #[cfg(test)]
 mod render_tests;
 #[cfg(test)]
+mod sampling_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod texcache_tests;

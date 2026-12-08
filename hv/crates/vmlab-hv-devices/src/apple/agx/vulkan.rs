@@ -498,6 +498,7 @@ impl VulkanRenderer {
         let none: Arc<dyn PageWatch> = Arc::new(NoWatch);
         let watch = self.watch.get().cloned().unwrap_or(none);
         let mut bytes = 0u64;
+        let before = self.cache.counts();
         for shader in &plan.shaders {
             let mut uses = Vec::with_capacity(shader.textures.len());
             for t in &shader.textures {
@@ -547,6 +548,16 @@ impl VulkanRenderer {
                 uses.push(out.uploads.len() - 1);
             }
             out.of_shader.push(uses);
+        }
+        let after = self.cache.counts();
+        if after.written > before.written {
+            log::info!(
+                "apple/agx: the guest wrote the pages of {} cached texture(s): converted again ({} kept, {} conversions, {} hits so far)",
+                after.written - before.written,
+                self.cache.len(),
+                after.conversions,
+                after.hits
+            );
         }
         Ok(out)
     }

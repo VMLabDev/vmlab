@@ -184,6 +184,11 @@ static int textures(void)
 	static uint8_t texels[TEX * TEX * 4];
 	glGenTextures(1, &tex);
 	glBindTexture(GL_TEXTURE_2D, tex);
+	/* The mipmap filter before the first level: Mesa's state tracker then
+	 * allocates every level at once. Set after it, level 0 is allocated
+	 * alone and copied into the full texture by a compute kernel when the
+	 * texture is first drawn, which the model does not run yet. */
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
 	for (int n = 0, size = TEX; n < LEVELS; n++, size /= 2) {
 		for (int y = 0; y < size; y++)
 			for (int x = 0; x < size; x++) {
@@ -196,13 +201,13 @@ static int textures(void)
 		glTexImage2D(GL_TEXTURE_2D, n, GL_RGBA, size, size, 0, GL_RGBA,
 			     GL_UNSIGNED_BYTE, texels);
 	}
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 
 	glGenTextures(1, &cube);
 	glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	for (int f = 0; f < 6; f++) {
 		uint8_t c[4];
 		face_colour(f, c);
@@ -211,7 +216,6 @@ static int textures(void)
 		glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, GL_RGBA, CUBE, CUBE, 0,
 			     GL_RGBA, GL_UNSIGNED_BYTE, texels);
 	}
-	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);

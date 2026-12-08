@@ -5461,6 +5461,13 @@ fn a_gl_textured_quad_and_cube_on_mesa_asahi_are_drawn_and_a_changed_texture_sho
             machine.diagnostics()
         );
     }
+    // GR5 through the cache of GZ10b: the second frame's textures were
+    // converted again because the guest wrote their pages.
+    assert!(
+        hv.contains("the guest wrote the pages of"),
+        "the texture cache saw no guest write\n{}",
+        machine.diagnostics()
+    );
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");

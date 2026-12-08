@@ -1,0 +1,329 @@
+//! The host values of textures and samplers (card GZ10d, `sampling.rs`):
+//! the format of each kind of descriptor, the image and view of each
+//! dimension, the copies of each level, the border words of each channel
+//! kind, and each refusal.
+
+use ash::vk;
+use vmlab_hv_agx::translate::{Class, Image};
+
+use super::etc::Etc;
+use super::miptree::{Element, Miptree, Shape, Tiling};
+use super::sampling::{
+    Chan, HostBorder, custom_border, host_format, host_image, host_sampler,
+};
+use super::texture::{Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap};
+
+fn shape(width: u32, height: u32, layers: u32, mipmapped: bool) -> Shape {
+    Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(4),
+        width,
+        height,
+        layers,
+        mipmapped,
+        mipmapped_z: false,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+    }
+}
+
+fn texture(shape: Shape, dimension: Dimension, channels: u64, kind: u64) -> Texture {
+    Texture {
+        dimension,
+        channels,
+        kind,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: 0x15_0000_0000,
+        acceleration: None,
+        shape,
+    }
+}
+
+fn image(dim: u32, arrayed: bool, class: Class) -> Image {
+    Image {
+        slot: 0,
+        binding: 1,
+        class,
+        ms: false,
+        dim,
+        arrayed,
+        depth: false,
+    }
+}
+
+fn sampler() -> Sampler {
+    Sampler {
+        min_lod: 0.0,
+        max_lod: 15.0,
+        max_anisotropy: 1,
+        magnify: Filter::Nearest,
+        minify: Filter::Linear,
+        mip: MipFilter::Nearest,
+        wrap: [Wrap::Repeat, Wrap::ClampToEdge, Wrap::MirroredRepeat],
+        pixel_coordinates: false,
+        compare: None,
+        border: Border::TransparentBlack,
+        seamful_cubes: false,
+    }
+}
+
+#[test]
+fn the_host_format_of_each_kind_of_descriptor() {
+    let t = |channels, kind, srgb| {
+        let mut t = texture(shape(8, 8, 1, false), Dimension::D2, channels, kind);
+        t.srgb = srgb;
+        host_format(&t)
+    };
+    assert_eq!(t(0x28, 0, false).unwrap().format, vk::Format::R8G8B8A8_UNORM);
+    assert_eq!(t(0x28, 0, true).unwrap().format, vk::Format::R8G8B8A8_SRGB);
+    assert_eq!(t(0x28, 2, false).unwrap().format, vk::Format::R8G8B8A8_UINT);
+    assert_eq!(t(0x28, 3, false).unwrap().class(), Class::Sint);
+    assert_eq!(t(0x09, 4, false).unwrap().format, vk::Format::R16_SFLOAT);
+    assert_eq!(t(0x32, 1, false).unwrap().format, vk::Format::R16G16B16A16_SNORM);
+    assert_eq!(t(0x38, 4, false).unwrap().format, vk::Format::R32G32B32A32_SFLOAT);
+    assert_eq!(
+        t(0x26, 0, false).unwrap().format,
+        vk::Format::A2B10G10R10_UNORM_PACK32
+    );
+    assert_eq!(
+        t(0x25, 4, false).unwrap().format,
+        vk::Format::B10G11R11_UFLOAT_PACK32
+    );
+    assert_eq!(t(0x0b, 0, false).unwrap().format, vk::Format::B5G6R5_UNORM_PACK16);
+    let etc = t(0x58, 0, true).unwrap();
+    assert_eq!(
+        (etc.format, etc.etc),
+        (vk::Format::R8G8B8A8_SRGB, Some(Etc::Rgb8))
+    );
+    let r11 = t(0x5b, 1, false).unwrap();
+    assert_eq!(
+        (r11.format, r11.etc),
+        (vk::Format::R16_SNORM, Some(Etc::R11 { signed: true }))
+    );
+    assert_eq!(t(0x74, 0, true).unwrap().format, vk::Format::BC1_RGBA_SRGB_BLOCK);
+    assert_eq!(t(0x77, 1, false).unwrap().format, vk::Format::BC4_SNORM_BLOCK);
+    assert_eq!(t(0x64, 0, false).unwrap().format, vk::Format::ASTC_6X6_UNORM_BLOCK);
+    // Refused by name.
+    assert!(t(0x0d, 0, false).unwrap_err().contains("one-bit alpha"));
+    assert!(t(0x36, 4, false).unwrap_err().contains("R32G32B32"));
+    assert!(t(0x28, 5, false).unwrap_err().contains("XR"));
+    assert!(t(0x21, 0, false).unwrap_err().contains("no host format"));
+}
+
+#[test]
+fn a_mipmapped_2d_texture_is_an_image_of_every_level_and_a_view_of_the_descriptors() {
+    let mut t = texture(shape(64, 64, 1, true), Dimension::D2, 0x28, 0);
+    t.first_level = 1;
+    t.last_level = 4;
+    t.swizzle = [2, 1, 0, 4];
+    let tree = Miptree::new(t.shape).unwrap();
+    let h = host_image(&t, &tree, &image(1, false, Class::Float)).unwrap();
+    assert_eq!(h.image_type, vk::ImageType::TYPE_2D);
+    assert_eq!(h.view_type, vk::ImageViewType::TYPE_2D);
+    assert_eq!((h.extent, h.levels, h.layers), ((64, 64, 1), 7, 1));
+    assert_eq!((h.first_level, h.view_levels), (1, 4));
+    assert_eq!(
+        h.components,
+        [
+            vk::ComponentSwizzle::B,
+            vk::ComponentSwizzle::G,
+            vk::ComponentSwizzle::R,
+            vk::ComponentSwizzle::ONE,
+        ]
+    );
+    assert!(!h.identity());
+    // Each level's copy at its offset in the host form, of its size.
+    let copies = super::sampling::copies(&tree, &h);
+    assert_eq!(copies.len(), 7);
+    for (n, c) in copies.iter().enumerate() {
+        assert_eq!(c.offset, tree.host_offset(n as u32));
+        assert_eq!(c.extent, (64 >> n, 64 >> n, 1));
+        assert_eq!(c.layers, 1);
+    }
+}
+
+#[test]
+fn a_cube_an_array_and_a_3d_texture_take_their_host_shapes() {
+    let cube = texture(shape(16, 16, 6, false), Dimension::Cube, 0x28, 0);
+    let tree = Miptree::new(cube.shape).unwrap();
+    let h = host_image(&cube, &tree, &image(3, false, Class::Float)).unwrap();
+    assert_eq!(h.view_type, vk::ImageViewType::CUBE);
+    assert_eq!(h.flags, vk::ImageCreateFlags::CUBE_COMPATIBLE);
+    assert_eq!(h.layers, 6);
+    assert_eq!(super::sampling::copies(&tree, &h)[0].layers, 6);
+
+    let array = texture(shape(8, 4, 5, false), Dimension::D2Array, 0x28, 0);
+    let tree = Miptree::new(array.shape).unwrap();
+    let h = host_image(&array, &tree, &image(1, true, Class::Float)).unwrap();
+    assert_eq!((h.view_type, h.layers), (vk::ImageViewType::TYPE_2D_ARRAY, 5));
+
+    let mut three = texture(shape(16, 8, 4, true), Dimension::D3, 0x28, 0);
+    three.shape.mipmapped_z = true;
+    let tree = Miptree::new(three.shape).unwrap();
+    let h = host_image(&three, &tree, &image(2, false, Class::Float)).unwrap();
+    assert_eq!((h.image_type, h.extent, h.layers), (vk::ImageType::TYPE_3D, (16, 8, 4), 1));
+    let copies = super::sampling::copies(&tree, &h);
+    assert_eq!((copies[1].extent, copies[1].layers), ((8, 4, 2), 1));
+
+    // A 1D descriptor, lowered by Mesa to 2D, is an image of one row.
+    let one = texture(shape(32, 1, 1, false), Dimension::D1, 0x28, 0);
+    let tree = Miptree::new(one.shape).unwrap();
+    let h = host_image(&one, &tree, &image(1, false, Class::Float)).unwrap();
+    assert_eq!(h.extent, (32, 1, 1));
+}
+
+#[test]
+fn an_etc_texture_is_copied_from_its_decoded_pixels() {
+    let mut s = shape(8, 8, 1, true);
+    s.element = Element::block(8, 4, 4);
+    let t = texture(s, Dimension::D2, 0x5b, 0);
+    let tree = Miptree::new(t.shape).unwrap();
+    let h = host_image(&t, &tree, &image(1, false, Class::Float)).unwrap();
+    let copies = super::sampling::copies(&tree, &h);
+    // Levels of 8, 4, 2 and 1 pixels a side, 2 bytes a decoded pixel.
+    let offsets: Vec<u64> = copies.iter().map(|c| c.offset).collect();
+    assert_eq!(offsets, vec![0, 128, 160, 168]);
+}
+
+#[test]
+fn a_texture_unlike_the_programs_declaration_is_refused_by_name() {
+    let t = texture(shape(16, 16, 6, false), Dimension::Cube, 0x28, 0);
+    let tree = Miptree::new(t.shape).unwrap();
+    let why = host_image(&t, &tree, &image(1, false, Class::Float)).unwrap_err();
+    assert!(why.contains("Cube") && why.contains("Dim 1"), "{why}");
+    let why = host_image(&t, &tree, &image(3, false, Class::Uint)).unwrap_err();
+    assert!(why.contains("sampled as Uint"), "{why}");
+    let mut depth = image(3, false, Class::Float);
+    depth.depth = true;
+    assert!(host_image(&t, &tree, &depth).unwrap_err().contains("depth"));
+}
+
+#[test]
+fn a_custom_borders_words_unpack_by_the_channels_mesa_packed_them_in() {
+    let f = |words, chans| match custom_border(words, chans, Class::Float).unwrap() {
+        HostBorder::Float(v) => v,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        f([255, 0, 0x80, 255], [Chan::Unorm(8); 4]),
+        [1.0, 0.0, 128.0 / 255.0, 1.0]
+    );
+    // sRGB colour channels in 12 bits.
+    assert_eq!(
+        f(
+            [4095, 0, 0, 255],
+            [Chan::Unorm(12), Chan::Unorm(12), Chan::Unorm(12), Chan::Unorm(8)]
+        ),
+        [1.0, 0.0, 0.0, 1.0]
+    );
+    // snorm: the most negative value clamps to -1.
+    assert_eq!(
+        f([0x80, 0x7f, 0, 0], [Chan::Snorm(8); 4]),
+        [-1.0, 1.0, 0.0, 0.0]
+    );
+    // Half floats below 32 bits, the bits themselves at 32.
+    assert_eq!(
+        f([0x3c00, 0xc000, 0x3800, 0], [Chan::Float(16); 4]),
+        [1.0, -2.0, 0.5, 0.0]
+    );
+    assert_eq!(f([0x3f80_0000, 0, 0, 0], [Chan::Float(32); 4])[0], 1.0);
+    match custom_border([0xff, 7, 0, 0], [Chan::Sint(8); 4], Class::Sint).unwrap() {
+        HostBorder::Int(v) => assert_eq!(v, [-1, 7, 0, 0]),
+        other => panic!("{other:?}"),
+    }
+    match custom_border([0x3ff, 1, 0, 0], [Chan::Uint(10); 4], Class::Uint).unwrap() {
+        HostBorder::Int(v) => assert_eq!(v, [1023, 1, 0, 0]),
+        other => panic!("{other:?}"),
+    }
+    assert!(custom_border([0; 4], [Chan::None; 4], Class::Float).is_err());
+}
+
+#[test]
+fn a_sampler_takes_the_host_filters_wraps_levels_and_border() {
+    let h = host_sampler(&sampler(), None, Class::Float, None).unwrap();
+    assert_eq!((h.mag, h.min), (vk::Filter::NEAREST, vk::Filter::LINEAR));
+    assert_eq!(h.mipmap, vk::SamplerMipmapMode::NEAREST);
+    assert_eq!(
+        h.address,
+        [
+            vk::SamplerAddressMode::REPEAT,
+            vk::SamplerAddressMode::CLAMP_TO_EDGE,
+            vk::SamplerAddressMode::MIRRORED_REPEAT,
+        ]
+    );
+    assert_eq!((h.min_lod, h.max_lod), (0.0, 15.0));
+    assert_eq!(h.anisotropy, None);
+    assert_eq!(
+        h.border,
+        HostBorder::Fixed(vk::BorderColor::FLOAT_TRANSPARENT_BLACK)
+    );
+
+    // No mip filter: the base level only, keeping the minification filter.
+    let mut s = sampler();
+    s.mip = MipFilter::None;
+    s.max_anisotropy = 8;
+    s.border = Border::OpaqueWhite;
+    let h = host_sampler(&s, None, Class::Float, None).unwrap();
+    assert_eq!((h.min_lod, h.max_lod), (0.0, 0.25));
+    assert_eq!(h.anisotropy, Some(8.0));
+    assert_eq!(h.border, HostBorder::Fixed(vk::BorderColor::FLOAT_OPAQUE_WHITE));
+
+    // An integer texture: nearest everywhere, integer borders.
+    let mut s = sampler();
+    s.magnify = Filter::Linear;
+    s.mip = MipFilter::Linear;
+    s.border = Border::OpaqueBlack;
+    let h = host_sampler(&s, None, Class::Uint, None).unwrap();
+    assert_eq!((h.mag, h.min), (vk::Filter::NEAREST, vk::Filter::NEAREST));
+    assert_eq!(h.mipmap, vk::SamplerMipmapMode::NEAREST);
+    assert_eq!(h.border, HostBorder::Fixed(vk::BorderColor::INT_OPAQUE_BLACK));
+
+    let mut s = sampler();
+    s.wrap[0] = Wrap::MirroredClampToEdge;
+    assert!(host_sampler(&s, None, Class::Float, None).unwrap().mirror_clamp);
+}
+
+#[test]
+fn a_custom_border_is_unpacked_for_the_one_texture_it_pairs_with() {
+    let t = texture(shape(8, 8, 1, false), Dimension::D2, 0x28, 0);
+    let tree = Miptree::new(t.shape).unwrap();
+    let pair = host_image(&t, &tree, &image(1, false, Class::Float)).unwrap();
+    let mut s = sampler();
+    s.border = Border::Custom;
+    s.wrap = [Wrap::ClampToBorder; 3];
+    let h = host_sampler(&s, Some([0, 255, 0, 255]), Class::Float, Some(&pair)).unwrap();
+    assert_eq!(h.border, HostBorder::Float([0.0, 1.0, 0.0, 1.0]));
+    // No room for the border, no one texture, a swizzle: refused by name.
+    let why = host_sampler(&s, None, Class::Float, Some(&pair)).unwrap_err();
+    assert!(why.contains("compact"), "{why}");
+    let why = host_sampler(&s, Some([0; 4]), Class::Float, None).unwrap_err();
+    assert!(why.contains("more than one texture"), "{why}");
+    let mut swizzled = t;
+    swizzled.swizzle = [3, 2, 1, 0];
+    let pair = host_image(&swizzled, &tree, &image(1, false, Class::Float)).unwrap();
+    let why = host_sampler(&s, Some([0; 4]), Class::Float, Some(&pair)).unwrap_err();
+    assert!(why.contains("swizzle"), "{why}");
+}
+
+#[test]
+fn a_comparison_and_unnormalised_coordinates_are_refused_by_name() {
+    let mut s = sampler();
+    s.compare = Some(2);
+    assert!(
+        host_sampler(&s, None, Class::Float, None)
+            .unwrap_err()
+            .contains("depth comparison")
+    );
+    let mut s = sampler();
+    s.pixel_coordinates = true;
+    assert!(
+        host_sampler(&s, None, Class::Float, None)
+            .unwrap_err()
+            .contains("unnormalised")
+    );
+}
