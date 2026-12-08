@@ -679,6 +679,7 @@ fn bindings() -> Bindings {
         samples: 1,
         varyings: Vec::new(),
         uvs_point_size: None,
+        uvs_varyings: false,
     }
 }
 

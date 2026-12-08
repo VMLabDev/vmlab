@@ -350,6 +350,7 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
                 samples,
                 varyings: Vec::new(),
                 uvs_point_size: None,
+                uvs_varyings: false,
             };
             let stage = if op == "store" {
                 Stage::Compute
@@ -431,6 +432,7 @@ fn the_result_check_catches_a_program_of_another_format() {
         samples: 1,
         varyings: Vec::new(),
         uvs_point_size: None,
+        uvs_varyings: false,
     };
     let t = translate(&program, Stage::Fragment, &bindings).unwrap();
     let caught = std::panic::catch_unwind(|| check_result(&t, &narrow_key, "mutant"));
