@@ -1,0 +1,28 @@
+{
+ "group": "compute",
+ "cases": 78,
+ "cases_with_a_stream": 72,
+ "job_fields": {
+  "cdm_ctrl_stream_base": 80
+ },
+ "job_fields_not_zero": {
+  "cdm_ctrl_stream_base": 80
+ },
+ "blocks": {
+  "Compute": 190,
+  "Uniform": 132,
+  "Shared": 95,
+  "Shader": 95,
+  "Registers": 95,
+  "Local size": 95,
+  "Barrier": 95,
+  "Global size": 94,
+  "Preshader": 87,
+  "Stream Terminate": 80,
+  "Stream Link": 14,
+  "Sampler state": 10,
+  "Sampler": 10,
+  "No preshader": 8,
+  "Indirect buffer": 1
+ }
+}

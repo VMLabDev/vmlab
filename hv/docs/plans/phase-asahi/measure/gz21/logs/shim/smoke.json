@@ -1,0 +1,39 @@
+{
+ "group": "smoke",
+ "cases": 6,
+ "status": {
+  "Fail": 4,
+  "Pass": 2
+ },
+ "cases_that_compiled": 6,
+ "shaders": 8,
+ "shaders_by_stage": {
+  "FRAGMENT": 4,
+  "VERTEX": 4
+ },
+ "distinct_parts": 3,
+ "distinct_preambles": 0,
+ "instructions": 19,
+ "mnemonics": {
+  "mov": 7,
+  "csel": 5,
+  "st_var": 4,
+  "load": 1,
+  "wait": 1,
+  "stop": 1
+ },
+ "texture_instructions": {},
+ "texture_instruction_examples": {},
+ "shaders_with_a_texture_handle": 0,
+ "shaders_with_a_computed_handle": 0,
+ "shaders_with_a_handle_in_main": 0,
+ "shaders_with_a_handle_computed_by_the_thread": 0,
+ "distinct_shaders_with_a_texture_handle": 0,
+ "distinct_shaders_with_a_computed_handle": 0,
+ "distinct_shaders_with_a_handle_in_main": 0,
+ "distinct_shaders_with_a_handle_computed_by_the_thread": 0,
+ "handles": {},
+ "cases_with_a_texture_handle_by_subgroup": {},
+ "cases_with_a_handle_computed_by_the_thread_by_subgroup": {},
+ "first_cases_with_a_handle_computed_by_the_thread": []
+}
