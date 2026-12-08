@@ -47,7 +47,7 @@ pub enum Dimension {
 pub fn element(channels: u64) -> Option<Element> {
     Some(match channels {
         0x00 => Element::pixel(1),                                    // R8
-        0x09 | 0x0a | 0x0b | 0x0c | 0x0d | 0x0e => Element::pixel(2), // R16, R8G8, the 16-bit packed
+        0x09..=0x0e => Element::pixel(2), // R16, R8G8, the 16-bit packed
         0x21 | 0x23 | 0x25 | 0x26 | 0x27 | 0x28 => Element::pixel(4), // R32 .. R8G8B8A8
         0x31 | 0x32 => Element::pixel(8),                             // R32G32, R16G16B16A16
         0x36 => Element::pixel(12),                                   // R32G32B32 (emulated)

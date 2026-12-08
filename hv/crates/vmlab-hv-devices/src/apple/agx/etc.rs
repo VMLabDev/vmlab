@@ -74,7 +74,7 @@ impl Etc {
                 let rgba = rgb_block(word(&block[8..16]), false);
                 let alpha = eac_block(word(&block[..8]));
                 for (i, p) in rgba.iter().enumerate() {
-                    let a = (alpha[i] as i32).clamp(0, 255) as u8;
+                    let a = alpha[i].clamp(0, 255) as u8;
                     out[i * 4..i * 4 + 4].copy_from_slice(&[p[0], p[1], p[2], a]);
                 }
             }
@@ -307,7 +307,7 @@ fn rgb_block(v: u64, punch: bool) -> [[u8; 4]; 16] {
                 let half = usize::from(if flip { y >= 2 } else { x >= 2 });
                 let mut m = ETC1[tables[half]][idx];
                 // Not opaque: the small modifiers are 0.
-                if punch && !opaque && idx % 2 == 0 {
+                if punch && !opaque && idx.is_multiple_of(2) {
                     m = 0;
                 }
                 let base = bases[half];
