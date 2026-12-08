@@ -1322,7 +1322,13 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
             Some(F::R16G16B16A16_SINT),
             Some(F::R16G16B16A16_SFLOAT),
         ),
-        (R32, _, _) => by_kind(None, None, Some(F::R32_UINT), Some(F::R32_SINT), Some(F::R32_SFLOAT)),
+        (R32, _, _) => by_kind(
+            None,
+            None,
+            Some(F::R32_UINT),
+            Some(F::R32_SINT),
+            Some(F::R32_SFLOAT),
+        ),
         (R32G32, _, _) => by_kind(
             None,
             None,
@@ -2399,7 +2405,8 @@ impl Gpu {
         // staging memory read.
         unsafe {
             let staging = self.host_buffer(staging_size as u64)?;
-            for (((target, span), at), meta) in targets.iter().zip(&spans).zip(&offsets).zip(&metas) {
+            for (((target, span), at), meta) in targets.iter().zip(&spans).zip(&offsets).zip(&metas)
+            {
                 let packed =
                     std::slice::from_raw_parts_mut(staging.map.add(*at), target.packed_size());
                 target.load(span, packed);
@@ -2556,8 +2563,11 @@ impl Gpu {
             // GD6: each attachment back in its guest layout.
             let written = std::time::Instant::now();
             let mut out = Ok(());
-            for (target_n, ((target, span), at)) in
-                targets.iter().zip(spans.iter_mut()).zip(&offsets).enumerate()
+            for (target_n, ((target, span), at)) in targets
+                .iter()
+                .zip(spans.iter_mut())
+                .zip(&offsets)
+                .enumerate()
             {
                 let packed = std::slice::from_raw_parts(staging.map.add(*at), target.packed_size());
                 target.store(packed, span);

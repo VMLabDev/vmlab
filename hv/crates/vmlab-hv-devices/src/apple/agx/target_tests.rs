@@ -12,7 +12,9 @@ use super::vulkan;
 
 /// A pseudo-random byte for `n` and `seed`.
 fn byte(n: usize, seed: u64) -> u8 {
-    let mut x = (n as u64).wrapping_add(seed).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut x = (n as u64)
+        .wrapping_add(seed)
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15);
     x ^= x >> 29;
     x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     (x >> 32) as u8
@@ -63,7 +65,15 @@ fn forms(format: Format) -> Vec<(&'static str, Target)> {
         ("3 layers", gpu(format, 40, 24, layered)),
         (
             "2 samples",
-            gpu(format, 33, 20, View { samples: 2, ..View::PLAIN }),
+            gpu(
+                format,
+                33,
+                20,
+                View {
+                    samples: 2,
+                    ..View::PLAIN
+                },
+            ),
         ),
         (
             "4 samples, 2 layers",
@@ -78,7 +88,18 @@ fn forms(format: Format) -> Vec<(&'static str, Target)> {
                 },
             ),
         ),
-        ("compressed", gpu(format, 48, 40, View { meta, ..View::PLAIN })),
+        (
+            "compressed",
+            gpu(
+                format,
+                48,
+                40,
+                View {
+                    meta,
+                    ..View::PLAIN
+                },
+            ),
+        ),
         (
             "compressed, level 1 of 6, 2 layers",
             gpu(
@@ -97,7 +118,16 @@ fn forms(format: Format) -> Vec<(&'static str, Target)> {
         ),
         (
             "compressed, 4 samples",
-            gpu(format, 20, 16, View { samples: 4, meta, ..View::PLAIN }),
+            gpu(
+                format,
+                20,
+                16,
+                View {
+                    samples: 4,
+                    meta,
+                    ..View::PLAIN
+                },
+            ),
         ),
     ]
 }
@@ -111,7 +141,11 @@ fn forms(format: Format) -> Vec<(&'static str, Target)> {
 #[test]
 fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
     let formats = Format::all();
-    assert_eq!(formats.len(), 56, "the renderable formats of ail_pixel_format");
+    assert_eq!(
+        formats.len(),
+        56,
+        "the renderable formats of ail_pixel_format"
+    );
     let mut checked = 0;
     for (n, format) in formats.iter().enumerate() {
         for (what, t) in forms(*format) {
@@ -122,19 +156,27 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
             let span = t.span();
             assert!(span > 0, "{format:?} {what}");
             let before: Vec<u8> = (0..span).map(|i| byte(i, 7 + n as u64)).collect();
-            let packed: Vec<u8> = (0..t.packed_size()).map(|i| byte(i, 1000 + n as u64)).collect();
+            let packed: Vec<u8> = (0..t.packed_size())
+                .map(|i| byte(i, 1000 + n as u64))
+                .collect();
             let mut guest = before.clone();
             t.store(&packed, &mut guest);
             let mut back = vec![0u8; t.packed_size()];
             t.load(&guest, &mut back);
-            assert!(back == packed, "{format:?} {what}: the load differs from the store");
+            assert!(
+                back == packed,
+                "{format:?} {what}: the load differs from the store"
+            );
             // The bytes the store owns: storing the old contents back
             // restores guest memory exactly, so no byte outside them moved.
             let mut old = vec![0u8; t.packed_size()];
             t.load(&before, &mut old);
             let mut restored = guest.clone();
             t.store(&old, &mut restored);
-            assert!(restored == before, "{format:?} {what}: the store wrote outside its texels");
+            assert!(
+                restored == before,
+                "{format:?} {what}: the store wrote outside its texels"
+            );
             checked += 1;
         }
     }
@@ -146,7 +188,15 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
 /// `libagx_image_texel_address`).
 #[test]
 fn the_samples_of_a_pixel_are_side_by_side_in_a_tile_of_the_whole_pixel() {
-    let t = gpu(Format::Rgba8Unorm, 70, 40, View { samples: 4, ..View::PLAIN });
+    let t = gpu(
+        Format::Rgba8Unorm,
+        70,
+        40,
+        View {
+            samples: 4,
+            ..View::PLAIN
+        },
+    );
     let tree = t.tree().unwrap();
     assert_eq!(tree.levels[0].tile, (32, 32), "16-byte pixels");
     assert_eq!(t.offset(1, 0), 16);
@@ -160,8 +210,20 @@ fn the_samples_of_a_pixel_are_side_by_side_in_a_tile_of_the_whole_pixel() {
     t.store(&packed, &mut guest);
     let o = t.offset(5, 2) + 12;
     assert_eq!(&guest[o..o + 4], &[1, 2, 3, 4]);
-    let two = gpu(Format::Rgba16Float, 70, 40, View { samples: 2, ..View::PLAIN });
-    assert_eq!(two.tree().unwrap().levels[0].tile, (32, 32), "16-byte pixels");
+    let two = gpu(
+        Format::Rgba16Float,
+        70,
+        40,
+        View {
+            samples: 2,
+            ..View::PLAIN
+        },
+    );
+    assert_eq!(
+        two.tree().unwrap().levels[0].tile,
+        (32, 32),
+        "16-byte pixels"
+    );
 }
 
 /// A layer of a view is a layer stride after the one before it, and a
@@ -251,7 +313,11 @@ fn a_compressed_target_is_marked_uncompressed_and_a_solid_tile_is_filled() {
     for z in 0..2 {
         for y in 0..2 {
             for x in 0..2 {
-                assert_eq!(word(&meta, 1, z, x, y), plain, "level 1 ({x}, {y}) of layer {z}");
+                assert_eq!(
+                    word(&meta, 1, z, x, y),
+                    plain,
+                    "level 1 ({x}, {y}) of layer {z}"
+                );
             }
         }
         assert_eq!(word(&meta, 0, z, 0, 0), 0, "level 0 of layer {z}");
@@ -276,7 +342,11 @@ fn a_compressed_target_is_marked_uncompressed_and_a_solid_tile_is_filled() {
         [packed[at], packed[at + 1], packed[at + 2], packed[at + 3]]
     };
     for (x, y) in [(16, 16), (31, 31), (20, 25)] {
-        assert_eq!(px(x, y), colour, "({x}, {y}) of layer 1 is the tile's colour");
+        assert_eq!(
+            px(x, y),
+            colour,
+            "({x}, {y}) of layer 1 is the tile's colour"
+        );
     }
     assert_eq!(px(15, 16), [0; 4], "outside the tile");
     assert_eq!(px(32, 16), [0; 4], "outside the tile");
@@ -308,7 +378,11 @@ fn a_solid_tile_of_four_samples_covers_eight_by_eight_pixels() {
         },
     );
     let mtree = t.meta_tree().unwrap().unwrap();
-    assert_eq!(mtree.metadata.as_ref().unwrap().levels[0].1, 3, "40 samples across");
+    assert_eq!(
+        mtree.metadata.as_ref().unwrap().levels[0].1,
+        3,
+        "40 samples across"
+    );
     let mut guest = vec![0u8; t.span()];
     let from = t.offset(8, 0);
     for c in guest[from..from + 8 * 16].chunks_exact_mut(4) {
@@ -345,7 +419,10 @@ fn the_tilebuffer_layout_of_eight_attachments_is_mesas() {
     let f = |channels, kind| Format::of(channels, kind, false, false);
     assert_eq!(Format::Rgba8Unorm.tile_align(), 1);
     assert_eq!(Format::Rgba8Srgb.tile_align(), 4);
-    assert_eq!(Format::of(values::R8, values::UNORM, true, false).tile_bytes(), 4);
+    assert_eq!(
+        Format::of(values::R8, values::UNORM, true, false).tile_bytes(),
+        4
+    );
     assert_eq!(f(values::R10G10B10A2, values::UINT).tile_bytes(), 8);
     assert_eq!(f(values::R5G6B5, values::UNORM).tile_bytes(), 6);
     assert_eq!(f(values::R11G11B10, values::FLOAT).tile_bytes(), 4);
@@ -359,7 +436,10 @@ fn the_tilebuffer_layout_of_eight_attachments_is_mesas() {
     );
     let eight: Vec<Target> = (0..8).map(|i| at(i, Format::Rgba16Float)).collect();
     let layout = target::tile_layout(&eight, 1);
-    assert_eq!(layout.offsets, (0..8).map(|i| (8 * i, i)).collect::<Vec<_>>());
+    assert_eq!(
+        layout.offsets,
+        (0..8).map(|i| (8 * i, i)).collect::<Vec<_>>()
+    );
     assert!(layout.spilled.is_empty());
     assert_eq!(layout.sample_bytes, 64);
     let four = target::tile_layout(&eight, 4);
@@ -384,12 +464,34 @@ fn the_tilebuffer_layout_of_eight_attachments_is_mesas() {
 /// (GZ26b), and a format with no host colour attachment is named.
 #[test]
 fn a_layered_or_multisampled_attachment_and_a_format_without_a_host_one_are_refused() {
-    let layered = gpu(Format::Rgba8Unorm, 16, 16, View { layers: 2, ..View::PLAIN });
+    let layered = gpu(
+        Format::Rgba8Unorm,
+        16,
+        16,
+        View {
+            layers: 2,
+            ..View::PLAIN
+        },
+    );
     let why = layered.drawable().unwrap_err();
-    assert!(why.contains("2 layers, a layered render pass") && why.contains("GZ26b"), "{why}");
-    let msaa = gpu(Format::Rgba8Unorm, 16, 16, View { samples: 4, ..View::PLAIN });
+    assert!(
+        why.contains("2 layers, a layered render pass") && why.contains("GZ26b"),
+        "{why}"
+    );
+    let msaa = gpu(
+        Format::Rgba8Unorm,
+        16,
+        16,
+        View {
+            samples: 4,
+            ..View::PLAIN
+        },
+    );
     let why = msaa.drawable().unwrap_err();
-    assert!(why.contains("4 samples, a multisampled render pass"), "{why}");
+    assert!(
+        why.contains("4 samples, a multisampled render pass"),
+        "{why}"
+    );
     let compressed = gpu(
         Format::Rgba8Unorm,
         16,

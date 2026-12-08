@@ -630,7 +630,11 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
                 1,
             )
         }
-        pbe::GPU => (Layout::GpuTiled, bits(raw, 104, 4) + 1, bits(raw, 108, 14) + 1),
+        pbe::GPU => (
+            Layout::GpuTiled,
+            bits(raw, 104, 4) + 1,
+            bits(raw, 108, 14) + 1,
+        ),
         pbe::TWIDDLED => return Err(name("the twiddled layout (GZ10)".into())),
         other => return Err(name(format!("layout {other}"))),
     };
@@ -640,7 +644,9 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         )));
     }
     if level >= levels {
-        return Err(name(format!("level {level} of an image of {levels} levels")));
+        return Err(name(format!(
+            "level {level} of an image of {levels} levels"
+        )));
     }
     if layers > 1 && dimension != pbe::DIM_2D_ARRAY && dimension != pbe::DIM_2D_ARRAY_MS {
         return Err(name(format!("{layers} layers on dimension {dimension}")));
@@ -649,7 +655,11 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         return Err(name("a compressed image that is not GPU-tiled".into()));
     }
     let comps = (Format::of(channels, kind, false, false).components()).min(3) as usize;
-    let rgb = swizzle.iter().take(comps).enumerate().all(|(i, s)| *s as usize == i);
+    let rgb = swizzle
+        .iter()
+        .take(comps)
+        .enumerate()
+        .all(|(i, s)| *s as usize == i);
     let bgr = comps == 3 && swizzle[..3] == [2, 1, 0];
     // An X format leaves its fourth component unnamed.
     let alpha = Format::of(channels, kind, false, false).components() < 4
@@ -747,7 +757,14 @@ pub fn solid_tile_word(bytes: u32) -> Option<u64> {
 
 impl Target {
     /// A target of one level, one layer and one sample.
-    pub fn plain(index: u32, format: Format, layout: Layout, width: u32, height: u32, address: u64) -> Target {
+    pub fn plain(
+        index: u32,
+        format: Format,
+        layout: Layout,
+        width: u32,
+        height: u32,
+        address: u64,
+    ) -> Target {
         Target {
             index,
             format,
@@ -951,7 +968,11 @@ impl Target {
         for z in 0..self.view.layers {
             for y in 0..self.height {
                 for x in 0..self.width {
-                    f(packed, tree.offset(self.view.level, z, x, y) as usize, element);
+                    f(
+                        packed,
+                        tree.offset(self.view.level, z, x, y) as usize,
+                        element,
+                    );
                     packed += element;
                 }
             }
@@ -1014,11 +1035,15 @@ impl Target {
         for z in 0..self.view.layers {
             for ty in 0..th {
                 for tx in 0..tw {
-                    let at = mtree.metadata_offset(n, z, tx, ty).expect("a level with metadata") as usize;
+                    let at = mtree
+                        .metadata_offset(n, z, tx, ty)
+                        .expect("a level with metadata") as usize;
                     let word = meta
                         .get(at..at + 8)
                         .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
-                        .ok_or_else(|| format!("render target {}: the metadata is short", self.index))?;
+                        .ok_or_else(|| {
+                            format!("render target {}: the metadata is short", self.index)
+                        })?;
                     if word == 0 || word == plain {
                         continue;
                     }
@@ -1072,7 +1097,9 @@ impl Target {
         for z in 0..self.view.layers {
             for ty in 0..th {
                 for tx in 0..tw {
-                    let at = mtree.metadata_offset(n, z, tx, ty).expect("a level with metadata") as usize;
+                    let at = mtree
+                        .metadata_offset(n, z, tx, ty)
+                        .expect("a level with metadata") as usize;
                     meta[at..at + 8].copy_from_slice(&word);
                 }
             }
