@@ -8,6 +8,7 @@
 # dEQP-GLES31.functional.compute.). The results are appended to
 # b1811/results/gz15b.txt, the output of the run to
 # b1811/results/run-<time>.log. GZ15B_DIR is another work folder.
+# check-shell-paths: no-errexit the exit status of the run is reported, not acted on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
 b=${GZ15B_DIR:-/home/vmlab/src/stc/b1811}

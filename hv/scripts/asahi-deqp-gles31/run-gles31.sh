@@ -14,6 +14,7 @@
 # When a start reaches no case, the cases left are `NotRun`. An argument
 # that names no case prints `@E`. `--list <argument>...` prints the names
 # and runs nothing. BusyBox sh and awk: the initramfs has nothing else.
+# check-shell-paths: no-errexit a case that fails or crashes deqp-gles31 is a result, and the runner goes on
 img=${GZ15B_IMAGE:-/mnt}
 list=$img/caselists/gles31-main.txt
 names() {
