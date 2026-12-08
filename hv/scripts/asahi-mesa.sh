@@ -7,7 +7,8 @@
 # fault program (asahi-mesa/gz4-fault.c, ours), built against the UAPI
 # header of Mesa's tree. Card GZ6 adds its clear program
 # (asahi-mesa/gz6-clear.c, ours), linked against Mesa's EGL, GLES 2 and GBM,
-# and card GZ7c its triangle program (asahi-mesa/gz7-tri.c, ours), the same.
+# and card GZ7c its triangle program (asahi-mesa/gz7-tri.c, ours), the same,
+# and card GZ10d its texture program (asahi-mesa/gz10-tex.c, ours).
 # Card GZ14c adds its GLES 3.1 compute program (asahi-mesa/gz14-cs.c, ours),
 # linked against Mesa's EGL and GLES.
 #
@@ -40,6 +41,7 @@ cp "$here/asahi-mesa/gz3-gl.c" "$work/gz3-gl.c"
 cp "$here/asahi-mesa/gz4-fault.c" "$work/gz4-fault.c"
 cp "$here/asahi-mesa/gz6-clear.c" "$work/gz6-clear.c"
 cp "$here/asahi-mesa/gz7-tri.c" "$work/gz7-tri.c"
+cp "$here/asahi-mesa/gz10-tex.c" "$work/gz10-tex.c"
 cp "$here/asahi-mesa/gz14-cs.c" "$work/gz14-cs.c"
 
 docker run --rm --network host \
@@ -122,6 +124,9 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz6-clear /w/gz6-clear.c 
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz7-tri /w/gz7-tri.c \
 	-I/w/install/usr/include -I/w/mesa/include -L/w/install/usr/lib -lEGL -lGLESv2 -lgbm \
 	-Wl,-rpath-link,/w/install/usr/lib
+aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz10-tex /w/gz10-tex.c \
+	-I/w/install/usr/include -I/w/mesa/include -L/w/install/usr/lib -lEGL -lGLESv2 -lgbm \
+	-Wl,-rpath-link,/w/install/usr/lib
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz14-cs /w/gz14-cs.c \
 	-I/w/install/usr/include -L/w/install/usr/lib -lEGL -lGLESv2 \
 	-Wl,-rpath-link,/w/install/usr/lib
@@ -129,7 +134,7 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz14-cs /w/gz14-cs.c \
 # DT_NEEDED entries, from the arm64 libraries of the distribution.
 python3 - <<"PY"
 import os, shutil, subprocess
-roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz14-cs"]
+roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz14-cs"]
 for d, _, files in os.walk("/w/root/usr/lib"):
     roots += [os.path.join(d, f) for f in files if ".so" in f and not os.path.islink(os.path.join(d, f))]
 search = ["/w/root/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/lib"]

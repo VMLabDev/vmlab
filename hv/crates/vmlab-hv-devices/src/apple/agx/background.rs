@@ -193,6 +193,7 @@ pub fn background(
         samples: 1,
         varyings: Vec::new(),
         uvs_point_size: None,
+        uvs_varyings: false,
         local_size: [0; 3],
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings)
@@ -253,6 +254,7 @@ pub fn end_of_tile(
         samples: 1,
         varyings: Vec::new(),
         uvs_point_size: None,
+        uvs_varyings: false,
         local_size: [0; 3],
     };
     let t = translate::translate(&program, Stage::Compute, &bindings)

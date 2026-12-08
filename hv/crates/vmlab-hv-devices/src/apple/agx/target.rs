@@ -104,6 +104,9 @@ pub struct UniformWord {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UscList {
     pub textures: Vec<TextureWord>,
+    /// The `Sampler` words, of the same form: the stride of the samplers is
+    /// the shader word's (GZ10d).
+    pub samplers: Vec<TextureWord>,
     pub uniforms: Vec<UniformWord>,
     /// The main program's code, relative to `usc_exec_base_isp`.
     pub shader: Option<u32>,
@@ -134,11 +137,18 @@ pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
         wide[..size].copy_from_slice(word);
         let value = u64::from_le_bytes(wide);
         match tag {
-            usc::TEXTURE => out.textures.push(TextureWord {
-                start: ((value >> 8) & 0xff) as u32,
-                count: ((value >> 20) & 0x7f) as u32,
-                buffer: ((value >> 27) & ((1 << 36) - 1)) << 3,
-            }),
+            usc::TEXTURE | usc::SAMPLER => {
+                let word = TextureWord {
+                    start: ((value >> 8) & 0xff) as u32,
+                    count: ((value >> 20) & 0x7f) as u32,
+                    buffer: ((value >> 27) & ((1 << 36) - 1)) << 3,
+                };
+                if tag == usc::TEXTURE {
+                    out.textures.push(word);
+                } else {
+                    out.samplers.push(word);
+                }
+            }
             usc::UNIFORM | usc::UNIFORM_HIGH => {
                 let size = ((value >> 20) & 0x3f) as u32;
                 out.uniforms.push(UniformWord {

@@ -261,6 +261,9 @@ pub struct Effects {
     pub position: Option<[u32; 4]>,
     /// The `PointSize` a vertex invocation wrote, as bits.
     pub point_size: Option<u32>,
+    /// The scalar outputs a vertex invocation wrote (its user varyings,
+    /// GZ9b) by location and component, as bits.
+    pub varyings: HashMap<(u32, u32), u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -735,6 +738,7 @@ fn run_inner(
         .collect();
     let mut outputs: Vec<(u32, u32)> = Vec::new();
     let mut builtin_outputs: Vec<(u32, u32)> = Vec::new();
+    let mut scalar_outputs: Vec<(u32, u32, u32)> = Vec::new();
     // The scalar inputs by variable, and the bindings of input attachments.
     let mut inputs: HashMap<u32, InputAt> = HashMap::new();
     let mut subpasses: Vec<u32> = Vec::new();
@@ -858,6 +862,13 @@ fn run_inner(
             num::SC_OUTPUT => {
                 match decoration(id, num::DEC_BUILTIN) {
                     Some(b) => builtin_outputs.push((id, b)),
+                    None if matches!(types.get(&pointee), Some(Ty::Float)) => {
+                        scalar_outputs.push((
+                            id,
+                            decoration(id, num::DEC_LOCATION).unwrap_or(0),
+                            decoration(id, num::DEC_COMPONENT).unwrap_or(0),
+                        ))
+                    }
                     None => outputs.push((id, decoration(id, num::DEC_LOCATION).unwrap_or(0))),
                 }
                 zero(&types, pointee)
@@ -1535,6 +1546,10 @@ fn run_inner(
             location,
             [p[0].bits32(), p[1].bits32(), p[2].bits32(), p[3].bits32()],
         );
+    }
+    for (id, location, component) in scalar_outputs {
+        let v = memory.get(&id).cloned().unwrap_or(Val::Undef);
+        effects.varyings.insert((location, component), v.bits32());
     }
     for (id, builtin) in builtin_outputs {
         let v = memory.get(&id).cloned().unwrap_or(Val::Undef);

@@ -316,15 +316,40 @@ fn st_var_writes_the_position_and_the_point_size() {
     assert_eq!(fx.point_size, Some(one));
 }
 
+/// GZ9b: an index other than the position and the point size is a user
+/// varying, a scalar output at location `index / 4`, component `index % 4`;
+/// one the program never writes is not an output, and one written only on
+/// some paths starts at 0.
 #[test]
-fn st_var_of_a_user_varying_or_outside_a_vertex_program_is_refused() {
+fn st_var_of_a_user_varying_is_an_output_at_its_uvs_place() {
     let mut code = Vec::new();
+    code.extend(LDIMM_R0_ONE);
+    code.extend([0x11, 0x00, 0x89, 0x80]); // st_var r0, 9
     code.extend(ST_VAR_R0_4_LAST);
     code.extend(STOP);
     let program = from_parts(&code, None).unwrap();
-    let no_point_size = Bindings::default();
-    let e = translate(&program, Stage::Vertex, &no_point_size).unwrap_err();
-    assert!(e.why.contains("user varying"), "{e}");
+    assert!(
+        program.main[1].disasm(0x6).ends_with("st_var   r0, 9"),
+        "{}",
+        program.main[1].disasm(0x6)
+    );
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    assert_eq!(t.interface.varyings, vec![9]);
+    let memory = Memory::new(VA, |_| 0);
+    let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+    let one = 1.0f32.to_bits();
+    assert_eq!(fx.varyings.get(&(2, 1)), Some(&one));
+    assert_eq!(fx.varyings.len(), 1);
+    // With no point size in the layout, index 4 is a user varying too.
+    let t = translate(&program, Stage::Vertex, &Bindings::default()).unwrap();
+    assert_eq!(t.interface.varyings, vec![4, 9]);
+    assert!(!t.interface.writes_point_size);
+    let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+    assert_eq!(fx.varyings.get(&(1, 0)), Some(&one));
+}
+
+#[test]
+fn st_var_outside_a_vertex_program_is_refused() {
     let mut code = Vec::new();
     code.extend(ST_VAR_R8_0);
     code.extend(STOP);
