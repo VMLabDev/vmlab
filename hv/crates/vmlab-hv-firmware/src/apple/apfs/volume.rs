@@ -327,8 +327,11 @@ pub fn fs_key_order(a: &[u8], b: &[u8]) -> Ordering {
 
 /// The extended fields of an inode or a directory entry (pages 108 and
 /// 109): their types, flags and data, and where the padded data ends,
-/// counted as `xf_used_data` counts (O7). The reader only asks that each
-/// field fit; the checker compares the end with `xf_used_data`.
+/// counted as `xf_used_data` counts. Page 108 says that count includes the
+/// array of x_field_t; every inode and directory entry of Apple's
+/// containers counts the padded data alone (O7), and so does the reader.
+/// The reader only asks that each field fit; the checker compares the end
+/// with `xf_used_data`.
 pub struct Xfields {
     pub fields: Vec<(u8, u8, Vec<u8>)>,
     pub used: usize,
@@ -349,32 +352,32 @@ pub fn xfields(blob: &[u8]) -> Result<Xfields, String> {
     let n = usize::from(u16_at(blob, 0));
     let used = usize::from(u16_at(blob, 2));
     let data = &blob[4..];
-    if used > data.len() || n * 4 > used {
+    let base = n * 4;
+    if base + used > data.len() {
         return Err(format!(
-            "{n} extended fields using {used} bytes do not fit {} bytes",
+            "{n} extended fields with {used} bytes of data do not fit {} bytes",
             data.len()
         ));
     }
-    let base = n * 4;
     let mut rel = 0usize;
     let mut fields = Vec::with_capacity(n);
     for i in 0..n {
         let x_type = data[i * 4];
         let x_flags = data[i * 4 + 1];
         let size = usize::from(u16_at(data, i * 4 + 2));
-        let at = base + rel;
-        if at + size > used {
+        if rel + size > used {
             return Err(format!(
-                "extended field {i} of {size} bytes runs past the {used} bytes used"
+                "extended field {i} of {size} bytes runs past the {used} bytes of data"
             ));
         }
+        let at = base + rel;
         fields.push((x_type, x_flags, data[at..at + size].to_vec()));
         rel = (rel + size).next_multiple_of(8);
     }
     Ok(Xfields {
         fields,
         used,
-        end: base + rel,
+        end: rel,
     })
 }
 
@@ -471,6 +474,25 @@ impl Volume {
         c.loader(storage, self.omap_for(storage), Container::node_size(root))
     }
 
+    /// The loader for the nodes of the file-system tree. In a sealed
+    /// volume a parent's binv_child_oid is the child's identifier less the
+    /// identifier of the root node, apfs_root_tree_oid: page 127 calls it
+    /// the child's identifier, and every hashed parent of Apple's sealed
+    /// volumes holds the difference (O21).
+    pub fn fs_loader<'a>(&'a self, c: &'a Container<'_>, root: &[u8]) -> Box<btree::Loader<'a>> {
+        let inner = self.loader(c, self.sb.root_tree_type, root);
+        if !self.sb.sealed() {
+            return inner;
+        }
+        let base = self.sb.root_tree_oid;
+        Box::new(move |oid| {
+            let oid = oid
+                .checked_add(base)
+                .ok_or_else(|| format!("a child offset {oid} past the last identifier"))?;
+            inner(oid)
+        })
+    }
+
     /// The records of the file-system tree whose keys `cmp` calls
     /// `Equal`.
     pub fn records(
@@ -479,7 +501,7 @@ impl Volume {
         cmp: &dyn Fn(&[u8]) -> Ordering,
     ) -> Result<Vec<Record>, String> {
         let (addr, root) = self.fs_root(c)?;
-        let load = self.loader(c, self.sb.root_tree_type, &root);
+        let load = self.fs_loader(c, &root);
         let mut out = Vec::new();
         btree::range(addr, root, &*load, cmp, &mut |e| {
             out.push(Record {
@@ -505,12 +527,15 @@ impl Volume {
         Inode::read(id, value)
     }
 
-    /// The inode number of the root directory: with a volume group, the
-    /// system volume's numbers are above UNIFIED_ID_SPACE_MARK (page 96).
-    pub fn root_dir(&self) -> u64 {
-        if self.sb.features & APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE != 0
-            && self.sb.role == APFS_VOL_ROLE_SYSTEM
-        {
+    /// The inode number of the root directory. Page 96 adds
+    /// UNIFIED_ID_SPACE_MARK to it on the system volume of a volume group;
+    /// Apple's system volumes keep ROOT_DIR_INO_NUM (O22). The reader
+    /// takes ROOT_DIR_INO_NUM, and the marked number only when the volume
+    /// has no inode 2 and is the system volume of a group.
+    pub fn root_dir(&self, c: &Container<'_>) -> u64 {
+        let marked = self.sb.features & APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE != 0
+            && self.sb.role == APFS_VOL_ROLE_SYSTEM;
+        if marked && self.inode(c, ROOT_DIR_INO_NUM).is_err() {
             ROOT_DIR_INO_NUM + UNIFIED_ID_SPACE_MARK
         } else {
             ROOT_DIR_INO_NUM
@@ -534,7 +559,7 @@ impl Volume {
 
     /// The inode at `path`, its parts separated by `/`, from the root.
     pub fn lookup(&self, c: &Container<'_>, path: &str) -> Result<u64, String> {
-        let mut at = self.root_dir();
+        let mut at = self.root_dir(c);
         for part in path.split('/').filter(|p| !p.is_empty()) {
             at = self.child(c, at, part)?;
         }

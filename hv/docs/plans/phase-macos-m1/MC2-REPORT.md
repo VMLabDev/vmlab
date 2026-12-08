@@ -345,3 +345,68 @@ empty and `just ci::apple-assets` passed before and after.
   than above: `chip-id`), 3 pending, 42 zeroed. V4 accepts it. Of the 21
   nodes of the map, 1 is absent from the tree (`/arm-io/i2c4`), which is
   logged and not a difference.
+
+## Addendum (card 1755): the APFS checker accepts the four containers
+
+Measured on helios on 2026-12-08, as the account vmlab, by the checklist
+F5, at the commit `c94da6cb8` of the branch `card-1755`. The four
+containers were taken from the linked restore image into the work folder
+`b1755` (the two GPT images unpacked with `7z` to their APFS partition),
+and a program there that links `vmlab-hv-firmware` of that commit ran
+`check::check` on each. `git status --porcelain` was empty and
+`just ci::apple-assets` passed before and after. Facts of the open
+implementations linux-apfs-rw and apfsprogs were read by MD8 (MQ13 yes),
+and nothing of them was copied.
+
+**Before and after**, violations by rule:
+
+| Container | Before (MC2) | After |
+|---|---|---|
+| `OS` | 785,407 | 0 |
+| `Cryptex1,SystemOS` | 144 | 0 |
+| `Cryptex1,AppOS` | 2 | 0 |
+| `BaseSystem` | 2 | 0 |
+
+**The causes**, each a line of `OPEN` in `apfs/mod.rs`:
+
+- **O7, a fault of the reader.** `xf_used_data` counts the padded data
+  without the array of `x_field_t`, where page 108 counts both. The reader
+  refused those inodes, and the inodes it lost made `xfields` 411,693,
+  `dir-entry` 338,167, `parent` 35,544 and `root-directory` and
+  `private-directory` of `OS`.
+- **O21, a fault of the reader.** In a sealed volume `binv_child_oid` is the
+  child's identifier less `apfs_root_tree_oid`, where page 127 calls it the
+  identifier. Read as the identifier it names no node or the wrong node:
+  `btree-order` of `AppOS` and `BaseSystem`, and `btree-order` 134,
+  `btree-level` 3, `node-hash` 3, `btree-counts`, `root-directory` and
+  `private-directory` of `SystemOS`.
+- **O22, a rule too strict.** On a system volume with
+  `APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE` the root and the private directory
+  are inodes 2 and 3 with the parent `ROOT_DIR_PARENT`, named by entries
+  in `ROOT_DIR_PARENT`, where page 96 adds `UNIFIED_ID_SPACE_MARK`. The
+  checker takes either number, and an entry in `ROOT_DIR_PARENT` only when
+  it names one of the two.
+- **O23, a rule too strict.** The group flag is set with a zero
+  `apfs_volume_group_id` (`OS`, `BaseSystem`), where page 59 asks both or
+  neither. The checker refuses a group without the flag only.
+- **O24, a rule too strict.** The two cryptex volumes are sealed with no
+  role, where page 150 asks the system role. The checker takes the system
+  role or none.
+
+**The open items of MU20:**
+
+- **O1 confirmed.** Every object read carries the Fletcher check value as
+  the reader computes it. No `object-checksum` violation in the four.
+- **O4 confirmed for case-insensitive volumes.** All four volumes are
+  case-insensitive. Directory entry keys: 402,194 (`OS`), 7,023
+  (`SystemOS`), 1,996 (`AppOS`), 57,027 (`BaseSystem`), every one hashed,
+  none in both forms or neither. No case-sensitive volume was read.
+- **O7 corrected**, as above.
+- **O8 confirmed.** On the three sealed volumes the root hash is the hash
+  of the root node, and every hashed parent holds the SHA-256 of the whole
+  child node: 165, 10,726 and 5,556 links (`AppOS`, `SystemOS`,
+  `BaseSystem`), no `node-hash` violation.
+
+Each changed rule has a made-up case in `apfs/tests.rs` that writes what
+Apple's containers hold and is accepted, and one that breaks the rule and
+is refused. The tests of the module and the fuzz target pass.
