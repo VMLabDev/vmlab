@@ -107,6 +107,8 @@ const OP_U_MOD: u16 = 137;
 /// What glslang writes for the image kernels of GZ16.
 const OP_VECTOR_SHUFFLE: u16 = 79;
 const DEC_OFFSET: u32 = 35;
+/// GZ17: `FindILsb` of GLSL.std.450.
+const GLSL_FIND_I_LSB: u32 = 73;
 /// GZ15: work group memory, barriers and atomics.
 const SC_WORKGROUP: u32 = 4;
 const OP_CONTROL_BARRIER: u16 = 224;
@@ -1708,6 +1710,12 @@ fn run_parsed(
                 let bits = get(&values, w[2])?.bits32();
                 match types.get(&w[0]) {
                     Some(Ty::Float) => Val::Float(f32::from_bits(bits)),
+                    // GZ17: a 16-bit integer keeps its width, so that a
+                    // signed group operation compares it as 16 bits.
+                    Some(Ty::Int(16)) => Val::Int {
+                        bits: u64::from(bits) & mask(16),
+                        width: 16,
+                    },
                     _ => Val::Int {
                         bits: u64::from(bits),
                         width: 32,
@@ -1825,6 +1833,20 @@ fn run_parsed(
                         u64::MAX
                     } else {
                         u64::from(63 - a.leading_zeros())
+                    };
+                    Val::Int {
+                        bits: r & mask(width),
+                        width,
+                    }
+                }
+                // GZ17: findLSB, which the subgroup kernels use.
+                GLSL_FIND_I_LSB => {
+                    let (a, width) = get(&values, w[4])?.int()?;
+                    let a = a & mask(width);
+                    let r = if a == 0 {
+                        u64::MAX
+                    } else {
+                        u64::from(a.trailing_zeros())
                     };
                     Val::Int {
                         bits: r & mask(width),
