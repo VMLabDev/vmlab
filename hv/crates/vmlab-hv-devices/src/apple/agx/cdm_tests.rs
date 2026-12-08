@@ -1,0 +1,635 @@
+//! The walk of the CDM stream (card GZ14, GP-e): streams written here in
+//! the form of Mesa's GL driver (`agx_batch_init_state`, `agx_cdm_launch`,
+//! `agx_cdm_barrier`, read for facts under D3), walked to their launches,
+//! a test per mode with the grid each gives, and the refusals of GD8.
+
+use super::cdm::{self, Grid, Size, block, mode};
+use super::cmdbuf::by_name;
+
+/// The context's memory of a test: bytes from `BASE` on.
+const BASE: u64 = 0x1_0000_0000;
+/// Where the indirect words are, after the stream.
+const WORDS: u64 = BASE + 0x1000;
+/// A kernel's USC word list, relative to the USC base: 64-aligned.
+const PIPELINE: u64 = 0x4_2c0;
+
+struct Memory {
+    bytes: Vec<u8>,
+}
+
+impl Memory {
+    fn new() -> Self {
+        Self {
+            bytes: vec![0; 0x4000],
+        }
+    }
+
+    fn at(&mut self, va: u64, bytes: &[u8]) {
+        let at = (va - BASE) as usize;
+        self.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn words(&mut self, va: u64, words: &[u32]) {
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        self.at(va, &bytes);
+    }
+
+    fn reader(&self) -> impl FnMut(u64, &mut [u8]) -> Result<(), String> + '_ {
+        |at: u64, buf: &mut [u8]| {
+            let from = at
+                .checked_sub(BASE)
+                .filter(|o| (*o as usize) + buf.len() <= self.bytes.len())
+                .ok_or_else(|| "not mapped".to_string())? as usize;
+            buf.copy_from_slice(&self.bytes[from..from + buf.len()]);
+            Ok(())
+        }
+    }
+
+    fn walk(&self, va: u64) -> Result<Vec<cdm::Launch>, String> {
+        cdm::walk(&mut self.reader(), va)
+    }
+
+    fn grid(&self, launch: &cdm::Launch) -> Result<Grid, String> {
+        cdm::grid(&mut self.reader(), launch)
+    }
+}
+
+fn pack(name: &str, values: &[(&str, u64)]) -> Vec<u8> {
+    by_name(name).pack(values)
+}
+
+fn xyz(name: &str, v: [u32; 3]) -> Vec<u8> {
+    pack(
+        name,
+        &[
+            ("X", u64::from(v[0])),
+            ("Y", u64::from(v[1])),
+            ("Z", u64::from(v[2])),
+        ],
+    )
+}
+
+/// A stream being written: blocks one after the other.
+struct Stream {
+    words: Vec<u8>,
+}
+
+impl Stream {
+    fn new() -> Self {
+        Self { words: Vec::new() }
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> &mut Self {
+        self.words.extend_from_slice(bytes);
+        self
+    }
+
+    /// The barrier Mesa puts first in a compute batch on the M1, one
+    /// cluster (`agx_batch_init_state`).
+    fn first_barrier(&mut self) -> &mut Self {
+        let b = pack(
+            "CDM Barrier",
+            &[
+                ("USC cache inval", 1),
+                ("Unk 5", 1),
+                ("Unk 6", 1),
+                ("Unk 8", 1),
+            ],
+        );
+        self.push(&b)
+    }
+
+    /// The barrier Mesa writes after every launch (`agx_cdm_barrier`).
+    fn barrier(&mut self) -> &mut Self {
+        let mut values = vec![("USC cache inval", 1)];
+        let names: Vec<String> = (0..=19)
+            .filter(|&n| n != 3)
+            .map(|n| format!("Unk {n}"))
+            .collect();
+        for n in &names {
+            values.push((n.as_str(), 1));
+        }
+        let b = pack("CDM Barrier", &values);
+        self.push(&b)
+    }
+
+    fn words01(&mut self, mode: u64) -> &mut Self {
+        let parts = [
+            pack(
+                "CDM Launch Word 0",
+                &[
+                    ("Uniform register count", 64),
+                    ("Texture state register count", 8),
+                    ("Preshader register count", 16),
+                    ("Mode", mode),
+                ],
+            ),
+            pack("CDM Launch Word 1", &[("Pipeline", PIPELINE)]),
+        ];
+        self.push(&parts.concat())
+    }
+
+    fn direct(&mut self, global: [u32; 3], local: [u32; 3]) -> &mut Self {
+        self.words01(mode::DIRECT);
+        let parts = [xyz("CDM Global size", global), xyz("CDM Local size", local)];
+        self.push(&parts.concat())
+    }
+
+    fn indirect_address(va: u64) -> Vec<u8> {
+        pack(
+            "CDM Indirect",
+            &[("Address hi", va >> 32), ("Address lo", va & 0xffff_ffff)],
+        )
+    }
+
+    fn indirect_global(&mut self, va: u64, local: [u32; 3]) -> &mut Self {
+        self.words01(mode::INDIRECT_GLOBAL);
+        let parts = [Self::indirect_address(va), xyz("CDM Local size", local)];
+        self.push(&parts.concat())
+    }
+
+    fn indirect_local(&mut self, va: u64) -> &mut Self {
+        self.words01(mode::INDIRECT_LOCAL);
+        self.push(&Self::indirect_address(va))
+    }
+
+    fn link(&mut self, target: u64, with_return: bool) -> &mut Self {
+        let b = pack(
+            "CDM Stream Link",
+            &[
+                ("Target hi", target >> 32),
+                ("Target lo", target & 0xffff_ffff),
+                ("With return", u64::from(with_return)),
+            ],
+        );
+        self.push(&b)
+    }
+
+    fn ret(&mut self) -> &mut Self {
+        let b = pack("CDM Stream Return", &[]);
+        self.push(&b)
+    }
+
+    fn terminate(&mut self) -> &mut Self {
+        let b = pack("CDM Stream Terminate", &[]);
+        self.push(&b)
+    }
+}
+
+/// `glDispatchCompute(3, 2, 1)` of a kernel of 8 by 4 threads, as the GL
+/// driver writes it: the batch's barrier, the launch, its barrier, the
+/// terminate.
+fn one_dispatch() -> Stream {
+    let mut s = Stream::new();
+    s.first_barrier()
+        .direct([24, 8, 1], [8, 4, 1])
+        .barrier()
+        .terminate();
+    s
+}
+
+#[test]
+fn the_block_types_and_modes_are_the_genxml_values() {
+    let blocks = by_name("CDM Launch Word 0").field("Block Type");
+    assert_eq!(blocks.exact, Some(u64::from(block::LAUNCH)));
+    for (name, value) in [
+        ("CDM Stream Link", block::STREAM_LINK),
+        ("CDM Stream Terminate", block::STREAM_TERMINATE),
+        ("CDM Barrier", block::BARRIER),
+        ("CDM Stream Return", block::STREAM_RETURN),
+    ] {
+        assert_eq!(
+            by_name(name).field("Block Type").exact,
+            Some(u64::from(value)),
+            "{name}"
+        );
+    }
+    let modes = super::cmdbuf::CDM_MODE.values;
+    assert_eq!(
+        modes,
+        &[
+            ("Direct", mode::DIRECT),
+            ("Indirect global", mode::INDIRECT_GLOBAL),
+            ("Indirect local", mode::INDIRECT_LOCAL),
+        ]
+    );
+}
+
+/// Mode `Direct`: the global size in threads, the local size, the counts
+/// and the kernel's word list of the launch.
+#[test]
+fn a_direct_launch_is_one_dispatch_of_its_sizes() {
+    let mut m = Memory::new();
+    m.at(BASE, &one_dispatch().words);
+    let launches = m.walk(BASE).unwrap();
+    assert_eq!(launches.len(), 1);
+    let l = launches[0];
+    assert_eq!(l.at, BASE + 4);
+    assert_eq!(l.pipeline, PIPELINE);
+    assert_eq!(l.counts.uniforms, 64);
+    assert_eq!(l.counts.textures, 8);
+    assert_eq!(l.counts.preshader, 16);
+    assert_eq!(
+        l.size,
+        Size::Direct {
+            global: [24, 8, 1],
+            local: [8, 4, 1]
+        }
+    );
+    let grid = m.grid(&l).unwrap();
+    assert_eq!(grid.groups(), [3, 2, 1]);
+    assert_eq!(grid.threads_per_group(), 32);
+    assert!(!grid.is_ragged());
+    assert!(!grid.is_empty());
+}
+
+/// The global size is in threads (`agx_launch_grid`): a last group that
+/// is not full is one more group, and the guard has work.
+#[test]
+fn a_ragged_global_size_rounds_the_groups_up() {
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    // glDispatchCompute(3, 1, 1) with a last block of 5 of 8 threads.
+    s.direct([21, 1, 1], [8, 1, 1]).barrier().terminate();
+    m.at(BASE, &s.words);
+    let grid = m.grid(&m.walk(BASE).unwrap()[0]).unwrap();
+    assert_eq!(grid.groups(), [3, 1, 1]);
+    assert!(grid.is_ragged());
+}
+
+/// Mode `Indirect global`: three words of group counts, read when the
+/// launch runs, not when the stream is walked (GD10).
+#[test]
+fn an_indirect_global_launch_reads_group_counts_when_it_runs() {
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.first_barrier()
+        .indirect_global(WORDS, [16, 1, 1])
+        .barrier()
+        .terminate();
+    m.at(BASE, &s.words);
+    // The words are not there yet when the stream is walked.
+    m.words(WORDS, &[0xffff_ffff; 3]);
+    let launches = m.walk(BASE).unwrap();
+    assert_eq!(
+        launches[0].size,
+        Size::IndirectGlobal {
+            va: WORDS,
+            local: [16, 1, 1]
+        }
+    );
+    // A dispatch before it wrote them.
+    m.words(WORDS, &[5, 2, 1]);
+    let grid = m.grid(&launches[0]).unwrap();
+    assert_eq!(grid.global, [80, 2, 1]);
+    assert_eq!(grid.local, [16, 1, 1]);
+    assert_eq!(grid.groups(), [5, 2, 1]);
+    // A count of zero groups is no dispatch, not a refusal.
+    m.words(WORDS, &[0, 2, 1]);
+    assert!(m.grid(&launches[0]).unwrap().is_empty());
+    // A count whose threads do not fit 32 bits is refused by name.
+    m.words(WORDS, &[0x1000_0000, 1, 1]);
+    let err = m.grid(&launches[0]).unwrap_err();
+    assert!(err.contains("groups of 16 threads"), "{err}");
+}
+
+/// Mode `Indirect local`: six words, the global size in threads and the
+/// local size (`poly/geometry.h`).
+#[test]
+fn an_indirect_local_launch_reads_both_sizes_when_it_runs() {
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.indirect_local(WORDS + 0x40).barrier().terminate();
+    m.at(BASE, &s.words);
+    let launches = m.walk(BASE).unwrap();
+    assert_eq!(launches[0].size, Size::IndirectLocal { va: WORDS + 0x40 });
+    // A vertex shader as a kernel: 100 vertices by 3 instances, groups of
+    // 64 (`agx_launch_gs_prerast`).
+    m.words(WORDS + 0x40, &[100, 3, 1, 64, 1, 1]);
+    let grid = m.grid(&launches[0]).unwrap();
+    assert_eq!(grid.global, [100, 3, 1]);
+    assert_eq!(grid.local, [64, 1, 1]);
+    assert_eq!(grid.groups(), [2, 3, 1]);
+    assert!(grid.is_ragged());
+    // An indirect word that maps nothing is refused by name.
+    let far = cdm::Launch {
+        size: Size::IndirectLocal { va: BASE + 0x8000 },
+        ..launches[0]
+    };
+    let err = m.grid(&far).unwrap_err();
+    assert!(err.contains("the words of an indirect launch"), "{err}");
+}
+
+/// Several launches, each its own dispatch, in the order of the stream.
+#[test]
+fn launches_come_in_stream_order_with_their_modes() {
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.first_barrier()
+        .direct([1, 1, 1], [1, 1, 1])
+        .barrier()
+        .indirect_global(WORDS, [32, 1, 1])
+        .barrier()
+        .indirect_local(WORDS + 0x10)
+        .barrier()
+        .terminate();
+    m.at(BASE, &s.words);
+    let launches = m.walk(BASE).unwrap();
+    let kinds: Vec<u8> = launches
+        .iter()
+        .map(|l| match l.size {
+            Size::Direct { .. } => 0,
+            Size::IndirectGlobal { .. } => 1,
+            Size::IndirectLocal { .. } => 2,
+        })
+        .collect();
+    assert_eq!(kinds, [0, 1, 2]);
+    // Direct: 8 + 24 bytes, then a barrier of 4; indirect global: 8 + 8 +
+    // 12, then 4.
+    assert_eq!(launches[0].at, BASE + 4);
+    assert_eq!(launches[1].at, BASE + 4 + 32 + 4);
+    assert_eq!(launches[2].at, BASE + 4 + 32 + 4 + 28 + 4);
+}
+
+/// A stream with only the batch's barrier has no launch: the job has
+/// nothing to run.
+#[test]
+fn a_stream_of_no_launch_walks_to_nothing() {
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.first_barrier().terminate();
+    m.at(BASE, &s.words);
+    assert_eq!(m.walk(BASE).unwrap(), vec![]);
+}
+
+/// Links that jump, call and return (mark D: the GL driver writes none).
+#[test]
+fn links_jump_call_and_return() {
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.direct([1, 1, 1], [1, 1, 1])
+        .link(BASE + 0x800, true)
+        .direct([3, 1, 1], [1, 1, 1])
+        .link(BASE + 0xc00, false);
+    m.at(BASE, &s.words);
+    let mut sub = Stream::new();
+    sub.direct([2, 1, 1], [1, 1, 1]).ret();
+    m.at(BASE + 0x800, &sub.words);
+    let mut end = Stream::new();
+    end.direct([4, 1, 1], [1, 1, 1]).terminate();
+    m.at(BASE + 0xc00, &end.words);
+    let order: Vec<u32> = m
+        .walk(BASE)
+        .unwrap()
+        .iter()
+        .map(|l| match l.size {
+            Size::Direct { global, .. } => global[0],
+            _ => 0,
+        })
+        .collect();
+    assert_eq!(order, [1, 2, 3, 4]);
+}
+
+#[test]
+fn what_mesa_does_not_write_is_refused_by_name() {
+    let refused = |s: &Stream, what: &str| {
+        let mut m = Memory::new();
+        m.at(BASE, &s.words);
+        let err = m.walk(BASE).unwrap_err();
+        assert!(err.contains(what), "{err} does not name {what}");
+    };
+    let mut s = Stream::new();
+    s.ret();
+    refused(&s, "a CDM stream return at 0x100000000 with no call");
+    let mut s = Stream::new();
+    s.push(&pack("CDM Barrier", &[("Returns", 1)])).terminate();
+    refused(&s, "with its Returns bit");
+    let mut s = Stream::new();
+    s.push(&(5u32 << 29).to_le_bytes());
+    refused(&s, "a CDM block of type 5");
+    // A bit no field covers: the word of G14X is not the M1's.
+    let mut s = Stream::new();
+    s.words01(mode::DIRECT);
+    s.words[3] |= 0x01;
+    refused(&s, "CDM Launch Word 0");
+    // A mode with no name.
+    let mut s = Stream::new();
+    s.words01(mode::DIRECT);
+    s.words[3] |= 0x18;
+    refused(&s, "CDM Launch Word 0");
+    // A terminate with another bit set.
+    let mut s = Stream::new();
+    s.terminate();
+    s.words[5] = 1;
+    refused(&s, "CDM Stream Terminate");
+    // A stream that runs off its memory.
+    let mut s = Stream::new();
+    s.link(BASE + 0x8000, false);
+    refused(&s, "a CDM block at 0x100008000");
+}
+
+#[test]
+fn the_grid_limits_are_held() {
+    let refused = |global: [u32; 3], local: [u32; 3], what: &str| {
+        let mut m = Memory::new();
+        let mut s = Stream::new();
+        s.direct(global, local).terminate();
+        m.at(BASE, &s.words);
+        let err = m.walk(BASE).unwrap_err();
+        assert!(err.contains(what), "{err} does not name {what}");
+        assert!(err.contains("the launch at 0x100000000"), "{err}");
+    };
+    refused([1, 1, 1], [0, 1, 1], "a local size of [0, 1, 1]");
+    refused([1, 1, 1], [32, 32, 2], "2048 threads, more than 1024");
+    refused([65536, 1, 1], [1, 1, 1], "65536 thread groups on axis 0");
+    // Three axes whose product passes 64 bits (found by the fuzz body).
+    refused([1, 1, 1], [u32::MAX, u32::MAX, u32::MAX], "more than 1024");
+    // At the limits it is taken: 1024 threads, 65535 groups.
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.direct([65535 * 1024, 1, 1], [1024, 1, 1]).terminate();
+    m.at(BASE, &s.words);
+    let grid = m.grid(&m.walk(BASE).unwrap()[0]).unwrap();
+    assert_eq!(grid.groups(), [65535, 1, 1]);
+    // A global size of zero is an empty grid, not a refusal.
+    let mut s = Stream::new();
+    s.direct([0, 4, 1], [1, 1, 1]).terminate();
+    m.at(BASE, &s.words);
+    assert!(m.grid(&m.walk(BASE).unwrap()[0]).unwrap().is_empty());
+}
+
+#[test]
+fn the_walk_limits_are_held() {
+    // Links with a return nested past the limit.
+    let mut m = Memory::new();
+    for n in 0..=cdm::MAX_DEPTH as u64 {
+        let mut s = Stream::new();
+        s.link(BASE + 0x100 * (n + 1), true);
+        m.at(BASE + 0x100 * n, &s.words);
+    }
+    assert!(m.walk(BASE).unwrap_err().contains("nested deeper than 8"));
+    // A loop of links is a stream of too many blocks.
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.first_barrier().link(BASE, false);
+    m.at(BASE, &s.words);
+    assert!(m.walk(BASE).unwrap_err().contains("more than 65536 blocks"));
+    // A loop through a launch is a stream of too many launches.
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.direct([1, 1, 1], [1, 1, 1]).link(BASE, false);
+    m.at(BASE, &s.words);
+    assert!(
+        m.walk(BASE)
+            .unwrap_err()
+            .contains("more than 16384 launches")
+    );
+}
+
+/// The fuzz body takes the stream of each mode whole, and the merge bar's
+/// fuzzing: a fixed count of mutated images, with no wall-clock limit.
+#[test]
+fn the_cdm_walk_takes_mutated_streams_without_a_panic() {
+    use super::cdm_fuzzing;
+    assert_eq!(cdm_fuzzing::BASE, BASE);
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.first_barrier()
+        .direct([24, 8, 1], [8, 4, 1])
+        .barrier()
+        .indirect_global(WORDS, [16, 1, 1])
+        .barrier()
+        .indirect_local(WORDS + 0x10)
+        .barrier()
+        .terminate();
+    m.at(BASE, &s.words);
+    m.words(WORDS, &[5, 2, 1]);
+    m.words(WORDS + 0x10, &[100, 3, 1, 64, 1, 1]);
+    let image = m.bytes[..0x1100].to_vec();
+    assert_eq!(cdm_fuzzing::one(&image).map(|l| l.len()), Some(3));
+    let stream = s.words.len() as u64;
+    let mut state = 0x1781u64;
+    let mut step = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut accepted = 0;
+    for _ in 0..3000 {
+        let mut input = image.clone();
+        for _ in 0..(step() % 4) + 1 {
+            let pick = step();
+            let at = match pick % 4 {
+                0 | 1 => (pick >> 8) % stream,
+                2 => 0x1000 + (pick >> 8) % 0x40,
+                _ => (pick >> 8) % input.len() as u64,
+            } as usize
+                & !3;
+            let value = match step() % 4 {
+                0 => 0,
+                1 => u32::MAX,
+                2 => 1 << (step() % 32),
+                _ => step() as u32,
+            };
+            let at = at.min(input.len() - 4);
+            input[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        if cdm_fuzzing::one(&input).is_some() {
+            accepted += 1;
+        }
+        cdm_fuzzing::one(&input[..(step() as usize) % input.len()]);
+    }
+    assert!(accepted > 0);
+}
+
+/// A compute job at the renderer (GF31, GD8): the stream walked through
+/// the job's context, each launch's grid and kernel read, and a launch
+/// that runs threads refused by name, where before GZ14 the job completed
+/// with nothing done. A stream with no thread to run completes.
+#[test]
+fn a_compute_job_refuses_a_launch_by_name_and_completes_with_nothing_to_run() {
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::queue::{Job, pipe};
+    use super::target::usc;
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = words + 0x100;
+    // The kernel's word list (relative to the USC base, the context's
+    // first page) and its code: a `stop`.
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((code - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(words, &list);
+    write(code, &[0x88, 0x00]);
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+
+    // Nothing but the batch's barrier: nothing to run.
+    let mut s = Stream::new();
+    s.first_barrier().terminate();
+    write(stream, &s.words);
+    compute::run(&job, &mut users).unwrap();
+
+    // A launch of no threads, then one that runs: the second is refused,
+    // with its place and its grid.
+    let mut s = Stream::new();
+    s.first_barrier().direct([0, 1, 1], [8, 1, 1]).barrier();
+    let at = s.words.len();
+    s.direct([24, 8, 1], [8, 4, 1]).barrier().terminate();
+    // Point the second launch at the kernel's word list.
+    s.words[at + 4..at + 8].copy_from_slice(&pack(
+        "CDM Launch Word 1",
+        &[("Pipeline", words - fuzzing::UVA)],
+    ));
+    write(stream, &s.words);
+    let launches = compute::launches(&job, &mut users).unwrap();
+    assert_eq!(launches.len(), 2);
+    let grid = compute::grid(&job, &mut users, &launches[1]).unwrap();
+    let kernel = compute::kernel(&job, &mut users, &launches[1], grid).unwrap();
+    assert_eq!(kernel.list.shader, Some((code - fuzzing::UVA) as u32));
+    assert!(kernel.program.preamble.is_none());
+    let err = compute::run(&job, &mut users).unwrap_err();
+    let want = format!(
+        "the compute launch at {:#x} of [3, 2, 1] groups of [8, 4, 1] threads",
+        stream + at as u64
+    );
+    assert!(err.contains(&want), "{err}");
+    assert!(err.contains("kernels are not run yet"), "{err}");
+
+    // A kernel whose word list maps nothing is refused by name.
+    let far = Job {
+        usc_base: fuzzing::UVA + 0x100_0000,
+        ..job.clone()
+    };
+    let err = compute::run(&far, &mut users).unwrap_err();
+    assert!(err.contains("the kernel of the launch at"), "{err}");
+
+    // A stream the walk refuses names the stream.
+    write(stream, &pack("CDM Stream Return", &[]));
+    let err = compute::run(&job, &mut users).unwrap_err();
+    assert!(
+        err.contains(&format!("the CDM stream at {stream:#x}")),
+        "{err}"
+    );
+}
