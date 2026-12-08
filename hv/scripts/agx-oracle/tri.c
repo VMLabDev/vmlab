@@ -39,6 +39,16 @@
  *
  * Uniform halves of a fragment shader: 0-15 the ABI's (AGX_ABI_FUNI_COUNT),
  * then FS_COLOUR, the colour of the "uniform" program, four 32-bit floats.
+ *
+ * GZ9b adds a triangle of smooth colours, blended: the vertex shader
+ * "pos2_colour" reads a position of two floats and a colour of four from
+ * two vertex buffers (nr_vbos 2, so the halves after the first vertex move)
+ * and writes the colour to VARYING_SLOT_VAR0, its one user varying, which
+ * agx_nir_lower_uvs places after the point size; the fragment shader
+ * "smooth_blend" writes that varying, interpolated smoothly, through an
+ * epilog that blends it over the tile with GL's SRC_ALPHA,
+ * ONE_MINUS_SRC_ALPHA. Their lines carry the UVS index of the varying and
+ * the coefficient register bindings Mesa chose.
  */
 
 #include <fcntl.h>
@@ -62,8 +72,10 @@
 #include "compiler/nir/nir_builder.h"
 #include "util/format/u_format.h"
 
-#define NR_VBOS   1
-#define VS_CLIP_Z (AGX_ABI_VUNI_COUNT_GL(NR_VBOS, false))
+/* The vertex buffers of the program being compiled: one, or two for the
+ * program with a colour attribute (GZ9b). Each runs in its own child. */
+static unsigned nr_vbos = 1;
+#define VS_CLIP_Z (AGX_ABI_VUNI_COUNT_GL(nr_vbos, false))
 #define VS_POINT_SIZE (VS_CLIP_Z + 2)
 #define VS_USER (VS_POINT_SIZE + 2)
 #define VS_UNIFORMS (VS_USER + 4)
@@ -177,6 +189,8 @@ struct vs_program {
    unsigned comps;
    enum pipe_format format;
    unsigned stride;
+   /* A second vertex buffer of four floats, written to VAR0 (GZ9b). */
+   bool colour;
 };
 
 static const struct vs_program vs_programs[] = {
@@ -187,6 +201,9 @@ static const struct vs_program vs_programs[] = {
     * uniforms is the same for every vertex, so Mesa computes it in the
     * preamble, the pre-shader of the USC words. */
    {"pos2_scaled", 2, PIPE_FORMAT_R32G32_FLOAT, 8},
+   /* gl_Position = vec4(a_pos, 0, 1); v_colour = a_colour, interleaved in
+    * one buffer of 24 bytes a vertex that the GL driver names twice. */
+   {"pos2_colour", 2, PIPE_FORMAT_R32G32_FLOAT, 24, true},
    {NULL},
 };
 
@@ -203,6 +220,20 @@ compile_vs(FILE *out, const struct vs_program *p)
                                 .dest_type = nir_type_float32,
                                 .io_semantics.location = VERT_ATTRIB_GENERIC0,
                                 .io_semantics.num_slots = 1);
+   if (p->colour) {
+      nr_vbos = 2;
+      s->info.inputs_read |= BITFIELD64_BIT(VERT_ATTRIB_GENERIC1);
+      nir_def *colour =
+         nir_load_input(&b, 4, 32, nir_imm_int(&b, 0), .base = 1,
+                        .component = 0, .dest_type = nir_type_float32,
+                        .io_semantics.location = VERT_ATTRIB_GENERIC1,
+                        .io_semantics.num_slots = 1);
+      nir_store_output(&b, colour, nir_imm_int(&b, 0), .write_mask = 0xf,
+                       .src_type = nir_type_float32,
+                       .io_semantics.location = VARYING_SLOT_VAR0,
+                       .io_semantics.num_slots = 1);
+      s->info.outputs_written |= BITFIELD64_BIT(VARYING_SLOT_VAR0);
+   }
    if (!strcmp(p->name, "pos2_scaled")) {
       nir_def *st = nir_fmul(&b, nir_load_preamble(&b, 1, 32, .base = VS_USER),
                              nir_load_preamble(&b, 1, 32, .base = VS_USER + 2));
@@ -264,6 +295,11 @@ compile_vs(FILE *out, const struct vs_program *p)
       .stride = p->stride,
       .format = p->format,
    };
+   if (p->colour)
+      pk.attribs[1] = (struct agx_velem_key){
+         .stride = p->stride,
+         .format = PIPE_FORMAT_R32G32B32A32_FLOAT,
+      };
    if (pk.attribs[0].format != p->format) {
       fprintf(stderr, "the format does not fit the key\n");
       exit(3);
@@ -294,10 +330,18 @@ compile_vs(FILE *out, const struct vs_program *p)
            "\"vbo_base\":%u,\"first_vertex\":%u,\"clip_z\":%u,\"point_size\":%u,\"user\":%u,"
            "\"uniforms\":%u,\"push_count\":%u,\"nr_gprs\":%u,"
            "\"prolog_size\":%u,\"uvs_size\":%u,",
-           AGX_ABI_VUNI_VBO_BASE(0), AGX_ABI_VUNI_FIRST_VERTEX(NR_VBOS),
+           AGX_ABI_VUNI_VBO_BASE(0), AGX_ABI_VUNI_FIRST_VERTEX(nr_vbos),
            VS_CLIP_Z, VS_POINT_SIZE, VS_USER, VS_UNIFORMS, main.info.push_count,
            MAX2(main.info.nr_gprs, prolog.info.nr_gprs), prolog.info.main_size,
            uvs.size);
+   if (p->colour)
+      fprintf(out,
+              "\"nr_vbos\":%u,\"colour_vbo_base\":%u,\"clamp\":[%u,%u],"
+              "\"uvs_varyings\":%u,",
+              nr_vbos, AGX_ABI_VUNI_VBO_BASE(1),
+              AGX_ABI_VUNI_VBO_CLAMP(nr_vbos, 0),
+              AGX_ABI_VUNI_VBO_CLAMP(nr_vbos, 1),
+              uvs.group_offs[UVS_VARYINGS]);
    rodata(out, &main, &prolog, NULL);
    hex(out, "code", code, linked_size);
    fprintf(out, ",");
@@ -323,12 +367,15 @@ compile_vs(FILE *out, const struct vs_program *p)
 struct fs_program {
    const char *name;
    enum pipe_format format;
+   /* The colour is VAR0, blended over the tile (GZ9b). */
+   bool blend;
 };
 
 static const struct fs_program fs_programs[] = {
    {"constant", PIPE_FORMAT_R8G8B8A8_UNORM},
    {"uniform", PIPE_FORMAT_R8G8B8A8_UNORM},
    {"uniform_bgra8", PIPE_FORMAT_B8G8R8A8_UNORM},
+   {"smooth_blend", PIPE_FORMAT_R8G8B8A8_UNORM, true},
    {NULL},
 };
 
@@ -341,7 +388,15 @@ compile_fs(FILE *out, const struct fs_program *p)
    nir_shader *s = b.shader;
    s->info.fs.untyped_color_outputs = true;
    nir_def *colour;
-   if (!strcmp(p->name, "constant"))
+   if (p->blend) {
+      s->info.inputs_read |= BITFIELD64_BIT(VARYING_SLOT_VAR0);
+      colour = nir_load_interpolated_input(
+         &b, 4, 32,
+         nir_load_barycentric_pixel(&b, 32, .interp_mode = INTERP_MODE_SMOOTH),
+         nir_imm_int(&b, 0), .component = 0, .dest_type = nir_type_float32,
+         .io_semantics.location = VARYING_SLOT_VAR0,
+         .io_semantics.num_slots = 1);
+   } else if (!strcmp(p->name, "constant"))
       colour = nir_imm_vec4(&b, 0.25, 0.5, 0.75, 1.0);
    else
       colour = nir_load_preamble(&b, 4, 32, .base = FS_COLOUR);
@@ -403,9 +458,15 @@ compile_fs(FILE *out, const struct fs_program *p)
       ek.remap[rt] = link.broadcast_rt0 ? 0 : rt;
       ek.rt_formats[rt] = rt == 0 ? p->format : PIPE_FORMAT_NONE;
       ek.blend.rt[rt].colormask = 0xf;
-      ek.blend.rt[rt].mode = agx_pack_blend_standard(
-         PIPE_BLEND_ADD, PIPE_BLENDFACTOR_ONE, PIPE_BLENDFACTOR_ZERO,
-         PIPE_BLEND_ADD, PIPE_BLENDFACTOR_ONE, PIPE_BLENDFACTOR_ZERO);
+      if (p->blend && rt == 0)
+         ek.blend.rt[rt].mode = agx_pack_blend_standard(
+            PIPE_BLEND_ADD, PIPE_BLENDFACTOR_SRC_ALPHA,
+            PIPE_BLENDFACTOR_INV_SRC_ALPHA, PIPE_BLEND_ADD,
+            PIPE_BLENDFACTOR_SRC_ALPHA, PIPE_BLENDFACTOR_INV_SRC_ALPHA);
+      else
+         ek.blend.rt[rt].mode = agx_pack_blend_standard(
+            PIPE_BLEND_ADD, PIPE_BLENDFACTOR_ONE, PIPE_BLENDFACTOR_ZERO,
+            PIPE_BLEND_ADD, PIPE_BLENDFACTOR_ONE, PIPE_BLENDFACTOR_ZERO);
    }
    nir_builder eb = nir_builder_init_simple_shader(
       MESA_SHADER_COMPUTE, &agx_nir_options, "AGX meta shader");
@@ -443,6 +504,20 @@ compile_fs(FILE *out, const struct fs_program *p)
            MAX2(main.info.push_count, epilog.info.push_count),
            MAX3(main.info.nr_gprs, prolog.info.nr_gprs, epilog.info.nr_gprs),
            main.info.varyings.fs.nr_cf);
+   const struct agx_varyings_fs *vf = &main.info.varyings.fs;
+   if (vf->nr_bindings) {
+      fprintf(out, "\"reads_z\":%s,\"cf\":[", vf->reads_z ? "true" : "false");
+      for (unsigned i = 0; i < vf->nr_bindings; ++i) {
+         const struct agx_cf_binding *c = &vf->bindings[i];
+         fprintf(out,
+                 "%s{\"cf_base\":%u,\"slot\":%u,\"offset\":%u,\"count\":%u,"
+                 "\"smooth\":%s,\"perspective\":%s}",
+                 i ? "," : "", c->cf_base, (unsigned)c->slot, c->offset,
+                 c->count, c->smooth ? "true" : "false",
+                 c->perspective ? "true" : "false");
+      }
+      fprintf(out, "],");
+   }
    rodata(out, &main, &prolog, &epilog);
    hex(out, "code", code, linked_size);
    fprintf(out, ",");
