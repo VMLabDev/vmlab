@@ -8,9 +8,7 @@ use vmlab_hv_agx::translate::{Class, Image};
 
 use super::etc::Etc;
 use super::miptree::{Element, Miptree, Shape, Tiling};
-use super::sampling::{
-    Chan, HostBorder, custom_border, host_format, host_image, host_sampler,
-};
+use super::sampling::{Chan, HostBorder, custom_border, host_format, host_image, host_sampler};
 use super::texture::{Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap};
 
 fn shape(width: u32, height: u32, layers: u32, mipmapped: bool) -> Shape {
@@ -79,13 +77,22 @@ fn the_host_format_of_each_kind_of_descriptor() {
         t.srgb = srgb;
         host_format(&t)
     };
-    assert_eq!(t(0x28, 0, false).unwrap().format, vk::Format::R8G8B8A8_UNORM);
+    assert_eq!(
+        t(0x28, 0, false).unwrap().format,
+        vk::Format::R8G8B8A8_UNORM
+    );
     assert_eq!(t(0x28, 0, true).unwrap().format, vk::Format::R8G8B8A8_SRGB);
     assert_eq!(t(0x28, 2, false).unwrap().format, vk::Format::R8G8B8A8_UINT);
     assert_eq!(t(0x28, 3, false).unwrap().class(), Class::Sint);
     assert_eq!(t(0x09, 4, false).unwrap().format, vk::Format::R16_SFLOAT);
-    assert_eq!(t(0x32, 1, false).unwrap().format, vk::Format::R16G16B16A16_SNORM);
-    assert_eq!(t(0x38, 4, false).unwrap().format, vk::Format::R32G32B32A32_SFLOAT);
+    assert_eq!(
+        t(0x32, 1, false).unwrap().format,
+        vk::Format::R16G16B16A16_SNORM
+    );
+    assert_eq!(
+        t(0x38, 4, false).unwrap().format,
+        vk::Format::R32G32B32A32_SFLOAT
+    );
     assert_eq!(
         t(0x26, 0, false).unwrap().format,
         vk::Format::A2B10G10R10_UNORM_PACK32
@@ -94,7 +101,10 @@ fn the_host_format_of_each_kind_of_descriptor() {
         t(0x25, 4, false).unwrap().format,
         vk::Format::B10G11R11_UFLOAT_PACK32
     );
-    assert_eq!(t(0x0b, 0, false).unwrap().format, vk::Format::B5G6R5_UNORM_PACK16);
+    assert_eq!(
+        t(0x0b, 0, false).unwrap().format,
+        vk::Format::B5G6R5_UNORM_PACK16
+    );
     let etc = t(0x58, 0, true).unwrap();
     assert_eq!(
         (etc.format, etc.etc),
@@ -105,9 +115,18 @@ fn the_host_format_of_each_kind_of_descriptor() {
         (r11.format, r11.etc),
         (vk::Format::R16_SNORM, Some(Etc::R11 { signed: true }))
     );
-    assert_eq!(t(0x74, 0, true).unwrap().format, vk::Format::BC1_RGBA_SRGB_BLOCK);
-    assert_eq!(t(0x77, 1, false).unwrap().format, vk::Format::BC4_SNORM_BLOCK);
-    assert_eq!(t(0x64, 0, false).unwrap().format, vk::Format::ASTC_6X6_UNORM_BLOCK);
+    assert_eq!(
+        t(0x74, 0, true).unwrap().format,
+        vk::Format::BC1_RGBA_SRGB_BLOCK
+    );
+    assert_eq!(
+        t(0x77, 1, false).unwrap().format,
+        vk::Format::BC4_SNORM_BLOCK
+    );
+    assert_eq!(
+        t(0x64, 0, false).unwrap().format,
+        vk::Format::ASTC_6X6_UNORM_BLOCK
+    );
     // Refused by name.
     assert!(t(0x0d, 0, false).unwrap_err().contains("one-bit alpha"));
     assert!(t(0x36, 4, false).unwrap_err().contains("R32G32B32"));
@@ -160,13 +179,19 @@ fn a_cube_an_array_and_a_3d_texture_take_their_host_shapes() {
     let array = texture(shape(8, 4, 5, false), Dimension::D2Array, 0x28, 0);
     let tree = Miptree::new(array.shape).unwrap();
     let h = host_image(&array, &tree, &image(1, true, Class::Float)).unwrap();
-    assert_eq!((h.view_type, h.layers), (vk::ImageViewType::TYPE_2D_ARRAY, 5));
+    assert_eq!(
+        (h.view_type, h.layers),
+        (vk::ImageViewType::TYPE_2D_ARRAY, 5)
+    );
 
     let mut three = texture(shape(16, 8, 4, true), Dimension::D3, 0x28, 0);
     three.shape.mipmapped_z = true;
     let tree = Miptree::new(three.shape).unwrap();
     let h = host_image(&three, &tree, &image(2, false, Class::Float)).unwrap();
-    assert_eq!((h.image_type, h.extent, h.layers), (vk::ImageType::TYPE_3D, (16, 8, 4), 1));
+    assert_eq!(
+        (h.image_type, h.extent, h.layers),
+        (vk::ImageType::TYPE_3D, (16, 8, 4), 1)
+    );
     let copies = super::sampling::copies(&tree, &h);
     assert_eq!((copies[1].extent, copies[1].layers), ((8, 4, 2), 1));
 
@@ -217,7 +242,12 @@ fn a_custom_borders_words_unpack_by_the_channels_mesa_packed_them_in() {
     assert_eq!(
         f(
             [4095, 0, 0, 255],
-            [Chan::Unorm(12), Chan::Unorm(12), Chan::Unorm(12), Chan::Unorm(8)]
+            [
+                Chan::Unorm(12),
+                Chan::Unorm(12),
+                Chan::Unorm(12),
+                Chan::Unorm(8)
+            ]
         ),
         [1.0, 0.0, 0.0, 1.0]
     );
@@ -271,7 +301,10 @@ fn a_sampler_takes_the_host_filters_wraps_levels_and_border() {
     let h = host_sampler(&s, None, Class::Float, None).unwrap();
     assert_eq!((h.min_lod, h.max_lod), (0.0, 0.25));
     assert_eq!(h.anisotropy, Some(8.0));
-    assert_eq!(h.border, HostBorder::Fixed(vk::BorderColor::FLOAT_OPAQUE_WHITE));
+    assert_eq!(
+        h.border,
+        HostBorder::Fixed(vk::BorderColor::FLOAT_OPAQUE_WHITE)
+    );
 
     // An integer texture: nearest everywhere, integer borders.
     let mut s = sampler();
@@ -281,11 +314,18 @@ fn a_sampler_takes_the_host_filters_wraps_levels_and_border() {
     let h = host_sampler(&s, None, Class::Uint, None).unwrap();
     assert_eq!((h.mag, h.min), (vk::Filter::NEAREST, vk::Filter::NEAREST));
     assert_eq!(h.mipmap, vk::SamplerMipmapMode::NEAREST);
-    assert_eq!(h.border, HostBorder::Fixed(vk::BorderColor::INT_OPAQUE_BLACK));
+    assert_eq!(
+        h.border,
+        HostBorder::Fixed(vk::BorderColor::INT_OPAQUE_BLACK)
+    );
 
     let mut s = sampler();
     s.wrap[0] = Wrap::MirroredClampToEdge;
-    assert!(host_sampler(&s, None, Class::Float, None).unwrap().mirror_clamp);
+    assert!(
+        host_sampler(&s, None, Class::Float, None)
+            .unwrap()
+            .mirror_clamp
+    );
 }
 
 #[test]

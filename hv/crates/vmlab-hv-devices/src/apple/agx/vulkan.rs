@@ -565,9 +565,16 @@ impl VulkanRenderer {
 
 /// The guest physical ranges of the `size` bytes at `va` of context `slot`,
 /// page by page through the UAT, adjacent pages merged.
-pub fn ranges(users: &mut UserVm, slot: u32, va: u64, size: u64) -> Result<Vec<(u64, u64)>, String> {
+pub fn ranges(
+    users: &mut UserVm,
+    slot: u32,
+    va: u64,
+    size: u64,
+) -> Result<Vec<(u64, u64)>, String> {
     let mut out: Vec<(u64, u64)> = Vec::new();
-    let end = va.checked_add(size).ok_or("a texture past the end of the VA")?;
+    let end = va
+        .checked_add(size)
+        .ok_or("a texture past the end of the VA")?;
     let mut at = va;
     while at < end {
         let take = (uat::PAGE - (at & (uat::PAGE - 1))).min(end - at);
@@ -1940,7 +1947,8 @@ impl Gpu {
                         }
                         for (u, sampler) in shader.samplers.iter().zip(&buffers.shader_samplers[sh])
                         {
-                            image_infos.push([vk::DescriptorImageInfo::default().sampler(*sampler)]);
+                            image_infos
+                                .push([vk::DescriptorImageInfo::default().sampler(*sampler)]);
                             targets_of.push((*set, u.binding, vk::DescriptorType::SAMPLER));
                         }
                     }
@@ -2703,7 +2711,8 @@ impl Gpu {
                 });
             }
             for (shader, uses) in plan.shaders.iter().zip(&textures.of_shader) {
-                out.shader_views.push(uses.iter().map(|u| views[*u]).collect());
+                out.shader_views
+                    .push(uses.iter().map(|u| views[*u]).collect());
                 let mut mine = Vec::with_capacity(shader.samplers.len());
                 for s in &shader.samplers {
                     let made = self.sampler(&s.sampler)?;

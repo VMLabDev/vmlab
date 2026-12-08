@@ -502,7 +502,9 @@ fn shader(
             if ts >= MAX_SLOTS || descriptors.contains_key(&ts) {
                 continue;
             }
-            let at = word.buffer.wrapping_add(u64::from(ts - word.start) * TEXTURE_SIZE as u64);
+            let at = word
+                .buffer
+                .wrapping_add(u64::from(ts - word.start) * TEXTURE_SIZE as u64);
             let mut bytes = [0u8; TEXTURE_SIZE];
             users
                 .read(slot, at, &mut bytes)
@@ -563,9 +565,9 @@ fn shader(
     let mut textures = Vec::with_capacity(i.textures.len());
     for image in &i.textures {
         let ts = image.slot;
-        let descriptor = *descriptors
-            .get(&ts)
-            .ok_or_else(|| format!("{what} at {va:#x} samples texture {ts}, which no word names"))?;
+        let descriptor = *descriptors.get(&ts).ok_or_else(|| {
+            format!("{what} at {va:#x} samples texture {ts}, which no word names")
+        })?;
         let one = || -> Result<TextureUse, String> {
             let texture = texture::decode_texture(&descriptor)?;
             let tree = texture.miptree()?;
@@ -593,7 +595,11 @@ fn shader(
         _ => None,
     };
     let class = match textures.first() {
-        Some(first) if textures.iter().all(|t| t.image.format.class() == first.image.format.class()) => {
+        Some(first)
+            if textures
+                .iter()
+                .all(|t| t.image.format.class() == first.image.format.class()) =>
+        {
             Some(first.image.format.class())
         }
         Some(_) => None,
@@ -601,8 +607,9 @@ fn shader(
     };
     for s in &i.samplers {
         let ss = s.slot;
-        let at = slot_va(&words.samplers, ss, stride)
-            .ok_or_else(|| format!("{what} at {va:#x} samples with sampler {ss}, which no word names"))?;
+        let at = slot_va(&words.samplers, ss, stride).ok_or_else(|| {
+            format!("{what} at {va:#x} samples with sampler {ss}, which no word names")
+        })?;
         let one = |users: &mut UserVm| -> Result<SamplerUse, String> {
             let mut bytes = vec![0u8; stride as usize];
             users

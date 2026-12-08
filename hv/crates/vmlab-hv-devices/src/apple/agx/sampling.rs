@@ -257,9 +257,7 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
                 Etc::Rg11 { signed: false } => {
                     (F::R16G16_UNORM, [Unorm(11), Unorm(11), None, None])
                 }
-                Etc::Rg11 { signed: true } => {
-                    (F::R16G16_SNORM, [Snorm(11), Snorm(11), None, None])
-                }
+                Etc::Rg11 { signed: true } => (F::R16G16_SNORM, [Snorm(11), Snorm(11), None, None]),
             };
             Some(HostFormat {
                 format,
@@ -294,18 +292,21 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
         0x74..=0x7b => {
             let s = usize::from(srgb);
             let (format, chans) = match (t.channels, k) {
-                (0x74, _) => (
-                    [F::BC1_RGBA_UNORM_BLOCK, F::BC1_RGBA_SRGB_BLOCK][s],
-                    c8(4),
-                ),
+                (0x74, _) => ([F::BC1_RGBA_UNORM_BLOCK, F::BC1_RGBA_SRGB_BLOCK][s], c8(4)),
                 (0x75, _) => ([F::BC2_UNORM_BLOCK, F::BC2_SRGB_BLOCK][s], c8(4)),
                 (0x76, _) => ([F::BC3_UNORM_BLOCK, F::BC3_SRGB_BLOCK][s], c8(4)),
                 (0x77, 1) => (F::BC4_SNORM_BLOCK, [Snorm(14), None, None, None]),
                 (0x77, _) => (F::BC4_UNORM_BLOCK, [Unorm(14), None, None, None]),
                 (0x78, 1) => (F::BC5_SNORM_BLOCK, [Snorm(14), Snorm(14), None, None]),
                 (0x78, _) => (F::BC5_UNORM_BLOCK, [Unorm(14), Unorm(14), None, None]),
-                (0x79, _) => (F::BC6H_SFLOAT_BLOCK, [Float(16), Float(16), Float(16), None]),
-                (0x7a, _) => (F::BC6H_UFLOAT_BLOCK, [Float(16), Float(16), Float(16), None]),
+                (0x79, _) => (
+                    F::BC6H_SFLOAT_BLOCK,
+                    [Float(16), Float(16), Float(16), None],
+                ),
+                (0x7a, _) => (
+                    F::BC6H_UFLOAT_BLOCK,
+                    [Float(16), Float(16), Float(16), None],
+                ),
                 _ => ([F::BC7_UNORM_BLOCK, F::BC7_SRGB_BLOCK][s], c8(4)),
             };
             Some(HostFormat {
@@ -473,7 +474,11 @@ pub fn copies(tree: &Miptree, image: &HostImage) -> Vec<Copy> {
     let mut out = Vec::with_capacity(tree.levels.len());
     let mut at = 0u64;
     for (n, lv) in tree.levels.iter().enumerate() {
-        let (depth, layers) = if three { (lv.layers, 1) } else { (1, lv.layers) };
+        let (depth, layers) = if three {
+            (lv.layers, 1)
+        } else {
+            (1, lv.layers)
+        };
         out.push(Copy {
             offset: match image.format.etc {
                 Some(_) => at,
@@ -536,7 +541,11 @@ fn half(h: u16) -> f32 {
 
 /// The colour of a custom border's four words in channels `chans`, as the
 /// host's custom border colour.
-pub fn custom_border(words: [u32; 4], chans: [Chan; 4], class: Class) -> Result<HostBorder, String> {
+pub fn custom_border(
+    words: [u32; 4],
+    chans: [Chan; 4],
+    class: Class,
+) -> Result<HostBorder, String> {
     if class == Class::Float {
         let mut out = [0f32; 4];
         for ((o, w), c) in out.iter_mut().zip(words).zip(chans) {
@@ -601,24 +610,31 @@ pub fn host_sampler(
     pair: Option<&HostImage>,
 ) -> Result<HostSampler, String> {
     if s.compare.is_some() {
-        return Err("a sampler with a depth comparison, which samples a depth texture (GZ9b)".into());
+        return Err(
+            "a sampler with a depth comparison, which samples a depth texture (GZ9b)".into(),
+        );
     }
     if s.pixel_coordinates {
         return Err("a sampler of unnormalised coordinates".into());
     }
-    let address = [address(s.wrap[0])?, address(s.wrap[1])?, address(s.wrap[2])?];
+    let address = [
+        address(s.wrap[0])?,
+        address(s.wrap[1])?,
+        address(s.wrap[2])?,
+    ];
     let int = class != Class::Float;
     let border = match s.border {
-        Border::TransparentBlack if int => HostBorder::Fixed(vk::BorderColor::INT_TRANSPARENT_BLACK),
+        Border::TransparentBlack if int => {
+            HostBorder::Fixed(vk::BorderColor::INT_TRANSPARENT_BLACK)
+        }
         Border::TransparentBlack => HostBorder::Fixed(vk::BorderColor::FLOAT_TRANSPARENT_BLACK),
         Border::OpaqueBlack if int => HostBorder::Fixed(vk::BorderColor::INT_OPAQUE_BLACK),
         Border::OpaqueBlack => HostBorder::Fixed(vk::BorderColor::FLOAT_OPAQUE_BLACK),
         Border::OpaqueWhite if int => HostBorder::Fixed(vk::BorderColor::INT_OPAQUE_WHITE),
         Border::OpaqueWhite => HostBorder::Fixed(vk::BorderColor::FLOAT_OPAQUE_WHITE),
         Border::Custom => {
-            let words = border.ok_or(
-                "a custom border in a compact sampler array, which has no room for it",
-            )?;
+            let words = border
+                .ok_or("a custom border in a compact sampler array, which has no room for it")?;
             let image = pair.ok_or(
                 "a custom border in a shader that samples more than one texture, which the border is packed for one of",
             )?;
