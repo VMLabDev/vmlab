@@ -52,7 +52,7 @@ impl Memory {
     fn word(&self, a: u64) -> Option<u32> {
         if (TABLE..TABLE + 8 * self.table.len() as u64).contains(&a) {
             let e = self.table[((a - TABLE) / 8) as usize];
-            return Some(if a % 8 == 0 {
+            return Some(if a.is_multiple_of(8) {
                 e as u32
             } else {
                 (e >> 32) as u32

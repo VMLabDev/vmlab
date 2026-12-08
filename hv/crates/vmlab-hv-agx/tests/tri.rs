@@ -163,7 +163,7 @@ impl Memory {
         let end = Self::TABLE + 8 * self.table.len() as u64;
         if (Self::TABLE..end).contains(&a) {
             let e = self.table[((a - Self::TABLE) / 8) as usize];
-            return Some(if (a - Self::TABLE) % 8 == 0 {
+            return Some(if (a - Self::TABLE).is_multiple_of(8) {
                 e as u32
             } else {
                 (e >> 32) as u32

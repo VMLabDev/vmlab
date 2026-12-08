@@ -686,7 +686,7 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                         ))
                     })
                 };
-                if address % u64::from(width / 8) != 0 {
+                if !address.is_multiple_of(u64::from(width / 8)) {
                     return Err(ExecError(format!(
                         "a {width}-bit read of device address {address:#x}, which is not aligned"
                     )));
