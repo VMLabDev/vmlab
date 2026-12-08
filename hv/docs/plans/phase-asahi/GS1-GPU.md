@@ -24,7 +24,8 @@ the GPU on helios.
 
 The section "GS2: the compute stage" near the end is a later addition (card
 #1766, 2026-12-08). It continues every list of codes and says so at its
-start.
+start. The section "GS3: the Vulkan driver of Mesa" after it is the addition
+of card #1784 (2026-12-08), and does the same.
 
 A number marked *measured* was counted in the sources at the commits of
 "What was read", in the sandbox of the card on 2026-12-06. "How to read
@@ -81,6 +82,9 @@ conversation stays outside (GX1 to GX9).
   copy by the guest (GD6).
 - **The compute stage is designed in "GS2: the compute stage"** (added
   2026-12-08): 8 more cards (GZ13 to GZ20), 20.5 units (*est.*).
+- **The Vulkan driver of Mesa is designed in "GS3: the Vulkan driver of
+  Mesa"** (added 2026-12-08): 10 more cards (GZ21 to GZ30), 25.5 units
+  (*est.*).
 
 ## Sources: what was read
 
@@ -630,7 +634,9 @@ the vmlab side 2.5. GZ7, GZ8 and GZ10 are the first to split.
   driver of Mesa need. Designed and sized again in "GS2: the compute
   stage": 20.5 units in GZ13 to GZ20.
 - The Vulkan driver of Mesa (`src/asahi/vulkan`): sparse images and what
-  else it emits that the GL driver does not. L, after compute.
+  else it emits that the GL driver does not. L, after compute. Designed and
+  sized again in "GS3: the Vulkan driver of Mesa": 25.5 units in GZ21 to
+  GZ30.
 - The DCP path of GP-d. M, after Z26.
 - Snapshots with a GPU (GQ3). M.
 - Speed: a pipeline cache on disk, layout conversion on the host GPU. M,
@@ -746,6 +752,7 @@ the code of GZ3 to GZ8 in `hv/crates/vmlab-hv-devices/src/apple/agx/`
   `(groups - 1) * local + last block` for each axis (`agx_launch_grid`).
   Mesa writes a barrier after every launch (`agx_launch_internal`) and, in
   the GL driver, no stream link: it ends the batch when the stream is full.
+  The last half of that sentence is not exact, and GF32 corrects it.
 - **GF22. A kernel's memory is declared in its word list.** The `USC
   Shared` word has a layout, a flag "uses shared memory" and the bytes for
   each thread group in units of 256, where 0 means 65,536
@@ -1024,7 +1031,9 @@ values after a barrier (F1 of the report).
   the CDM stream as a rule, draws that a kernel writes as VDM words
   (`libagx/draws.cl`, `libagx_draw_robust_index`), sparse images. They
   belong to the stage "The Vulkan driver of Mesa" of "After GS1", which
-  stays uncarded. OpenCL in the guest is not a target of any stage.
+  stays uncarded. OpenCL in the guest is not a target of any stage. That
+  stage is now "GS3: the Vulkan driver of Mesa", and its list is longer
+  than these three (GF32 to GF40).
 
 ### Risks of the stage
 
@@ -1135,7 +1144,8 @@ in the gate. With GS2 the GPU is about 68 units (*est.*), not 60. GZ15 is
 the first to split, into atomics and local memory.
 
 **After GS2**, as before: the Vulkan driver of Mesa (GX14), the DCP path,
-snapshots, speed. None is carded here.
+snapshots, speed. None is carded here. The first is designed in "GS3: the
+Vulkan driver of Mesa".
 
 ### Questions of the stage for the operator
 
@@ -1187,6 +1197,706 @@ grep -n -B4 -A30 'if (compute) {' gallium/drivers/asahi/agx_batch.c       # GF20
 cd ../../linux
 grep -n -A30 '^struct drm_asahi_cmd_compute' include/uapi/drm/asahi_drm.h
 grep -n 'preempt\|helper' drivers/gpu/drm/asahi/queue/compute.rs
+```
+
+## GS3: the Vulkan driver of Mesa
+
+This section is the design addition of card #1784 (operator decision MD17,
+GQ5 option O2, thread 2, posts 429 and 430). After the compute stage, the
+Vulkan driver of Mesa (`src/asahi/vulkan`, named `hk` in its files and
+"honeykrisp" in Vulkan's driver ID) is the planned target of the GPU model.
+This section designs that stage. It is a design: it adds no feature code and
+creates no card. The rules of GS1 hold (C1, C2, D3), with MD15: no software
+Vulkan on helios, device tests in the lavapipe container of
+`measure/gz6/run.sh`, a host GPU on helios for manual checks only. The codes
+continue those of this document: `GW7` and `GW8`, `GF32` to `GF45`, `GD17`
+to `GD24`, `GP-i` to `GP-m`, `GH12` to `GH16`, `GX15` to `GX19`, `GR17` to
+`GR23`, `GU14` to `GU21`, `GZ21` to `GZ30`, `GQ8` to `GQ12`. *Measured* here
+is counted or run in the sandbox of card #1784 and on helios (work folder
+`/home/vmlab/src/stc/b1784`) on 2026-12-08, at the pins of GW1 and GW2.
+
+Post 428 of thread 2 could not be read from the sandbox of this card. The
+card gives its statement: GL programs can run through the Vulkan driver with
+the GL-on-Vulkan layer of Mesa. GF42 checks that statement in the sources.
+
+### Summary of GS3
+
+- **The Vulkan driver is one more client of the same model.** It uses the
+  same compiler, the same kernels of `libagx` and the same lowering of
+  geometry shaders and tessellation as the GL driver (GF39). No part of the
+  model is for Vulkan alone.
+- **The three items of GX14 are smaller than GX14 assumed.** Both drivers
+  write stream links, and the walks of GZ7 and GZ14 already follow them
+  (GF32). A draw that a kernel writes is VDM words in a hole of the stream,
+  which GD3 and GD9 already read at the right time (GF33). Sparse images are
+  new and are 2.5 units (GF34, GD20).
+- **The largest new item is not in GX14: textures by descriptor in memory.**
+  The Vulkan driver binds no texture in the word list of a shader. The shader
+  takes the 24 bytes of a texture descriptor from guest memory, at a base
+  address plus an offset that it may compute (GF35). The model reads
+  textures only from word lists today. This is GD18 and two cards.
+- **Occlusion queries are missing in the model for both drivers.** The GPU
+  counts visible samples into a buffer that the job names (GF37). Neither
+  GS1 nor GS2 designs it, and the renderer has no code for it (*measured*).
+  GLES 3.0 needs it as well. GZ25.
+- **The guest side is small.** The script that builds Mesa for the guest
+  exists and turns the Vulkan driver off with one option. With that option
+  set to `asahi`, and `zink` added, the build passes in the same container
+  with no new package, in 79 s (*measured*, GF43). The pinned conformance
+  tree already holds the Vulkan tests (GF44).
+- **Transform feedback is not a GL-only tail.** The card asks whether GZ18
+  is kept or dropped as GL-only. The Vulkan driver states
+  `VK_EXT_transform_feedback` and builds it on the same chain of kernels,
+  and the GL-on-Vulkan layer needs it for OpenGL 3.0 (GF39, GF42). So every
+  card of GS2 stays (GD23).
+- **One stack is possible by the sources, and not proven.** The
+  GL-on-Vulkan layer of Mesa (`zink`) names this driver in its own code, and
+  the driver states all but two of the items that zink's document lists up
+  to OpenGL 3.3 (GF42). Which GL version results, and whether it draws
+  without a window system, is measured in the guest by GZ30. The model adds
+  nothing for zink: the model sees only what the Vulkan driver writes.
+- **10 cards** (GZ21 to GZ30), 25.5 units (*est.*), against the L (6 units)
+  that "After GS1" named. GQ12 asks about the size. With GS3 the GPU is
+  about 94 units (*est.*).
+
+### Sources of GS3
+
+GW1 to GW6 at their pins. Of GW2, read for this stage: `src/asahi/vulkan/`
+(21,699 lines in 48 files, *measured* with its build files),
+`libagx/draws.cl`, `libagx/query.cl`, `libagx/libagx_dgc.h`,
+`genxml/cmdbuf.xml`, `layout/`, `drm-shim/`, `docs/drivers/asahi.rst`, and
+of the Gallium driver `agx_state.c`, `agx_uniforms.c` and
+`agx_nir_lower_bindings.c`. Two sources are new:
+
+- **GW7. Mesa's `src/gallium/drivers/zink`** at the tag of GW2, and
+  `docs/drivers/zink.rst`: the GL-on-Vulkan layer. MIT. Read for facts under
+  D3: `zink_screen.c`, `zink_query.c`, `zink_state.c`. Nothing is copied.
+- **GW8. VK-GL-CTS** at the tag `opengl-es-cts-3.2.14.1` (commit
+  `067e8832`), the pin of GZ8's corpus (`hv/scripts/agx-deqp.sh`): its
+  `external/vulkancts/mustpass/main/`. Apache-2.0. Only the lists of case
+  names were read, and their lines counted.
+
+Of this repo, at `d0d1df60`: `hv/scripts/asahi-mesa.sh`,
+`hv/scripts/agx-deqp.sh`, `GZ13-REPORT.md`, `GZ1-REPORT.md`, and of the
+model `vdm.rs`, `cdm.rs`, `texture.rs` and `vulkan.rs` of
+`hv/crates/vmlab-hv-devices/src/apple/agx/` and `hv/crates/vmlab-hv-agx/`.
+
+### What was read: the facts of GS3
+
+- **GF32. Stream links: both drivers write them, and the model follows
+  them.** One function of the same form in each driver gives a stream a new
+  block of 65,536 bytes and writes a link to it when the stream is full
+  (`agx_ensure_cmdbuf_has_space` in `agx_state.c`, `hk_ensure_cs_has_space`
+  in `hk_cmd_buffer.c`), for the VDM and for the CDM stream. So the sentence
+  of GF21, that the GL driver writes no stream link, is not exact. The
+  Vulkan driver has one more use: at the end of a command buffer it joins
+  compute streams that follow each other with a link, and writes the CDM
+  terminate after that (`hk_cs_merge_cdm`, `hk_EndCommandBuffer`). A link
+  with a return (a call) and the CDM return have helpers in
+  `libagx/libagx_dgc.h`, and no file of either driver calls them
+  (*measured*). In this repo the walks of GZ7 and GZ14 follow a link, a
+  call and a return with limits (`vdm.rs`, `cdm.rs`). Two details matter.
+  For a linked CDM stream the Vulkan driver gives the kernel an end address
+  of start plus 65,536, with the comment "XXX" (`hk_queue.c`), so the end
+  of the job is not the end of the stream, and the walk must end at the
+  terminate, as it does. And the VDM block of a render pass can start with
+  a barrier that asks for a cache flush (`hk_cs_init_graphics`), which the
+  walk reads and does nothing for.
+- **GF33. A draw that a kernel writes.** For an indexed draw under robust
+  buffer access whose index range may pass the end of the index buffer, the
+  driver leaves a hole of fixed size in the VDM stream
+  (`hk_cs_alloc_for_indirect`) and launches the kernel
+  `libagx_draw_robust_index` in front of the render job. The kernel runs a
+  grid of 32 threads. It copies the indices into a padded buffer that it
+  takes from the heap of GF27, uses the subgroup's broadcast for the
+  address, and thread 0 writes the index list words of the draw into the
+  hole (`libagx/draws.cl`, `hk_cmd_draw.c`). Two more kernels write draw
+  parameters and no stream words: `libagx_predicate_indirect` copies up to
+  `maxDrawCount` indirect commands and zeroes those past the count that a
+  buffer holds, for `drawIndirectCount`, and `libagx_draw_without_adj`
+  rewrites an indirect draw with adjacency. The driver states
+  `maxDrawIndirectCount` 65,535 and writes one indirect index list for each
+  possible draw. All three are launched with "barrier all" and a mark that
+  puts them in the compute stream in front of the render pass.
+- **GF34. Sparse.** The driver states `sparseBinding`,
+  `sparseResidencyBuffer`, `sparseResidencyImage2D` and
+  `sparseResidencyAliased`, with strict non-resident reads, a sparse
+  address space of 2^39 bytes, and no sparse 3D or multisampled image
+  (`hk_physical_device.c`). There are two mechanisms. Sparse binding of a
+  buffer or of an image is a change of the GPU's page tables through the
+  kernel's bind call, and an unbound range is bound to scratch pages so that
+  no gap is left (`hk_queue.c`, `hk_flush_bind`). An image with sparse
+  residency has, beside that, a **sparse page table** in guest memory that
+  the driver writes from the CPU: the texture descriptor is in sparse mode
+  and its address names the table, not the image. The table is an array of
+  folios, each with 4-byte "sparse block" entries that hold an enable bit
+  and the GPU address of one 16K page, one table for each layer
+  (`docs/drivers/asahi.rst`, `hk_queue.c`). The standard block of Vulkan is
+  64K, so one bind writes four entries. In a shader, a sample or an image
+  load has a sparse form that also gives a residency code
+  (`agx_nir_lower_texture.c`, `agx_pack.c`). The Gallium driver has no
+  sparse image. The model refuses a texture in sparse mode by name
+  (`texture.rs`).
+- **GF35. Textures by descriptor in memory (bindless).** The hardware takes
+  a texture either from a numbered texture state register, which the word
+  list of a shader fills from a `USC Texture` word, or from memory at a
+  64-bit base in a uniform register plus a 32-bit offset in a register
+  (`agx_translate_bindless_handle` in `agx_compile.c`). The Vulkan driver
+  uses the second form for every texture and image of a program: the base
+  is the address of a descriptor set, which the word list loads as a uniform
+  from the root table of the draw (`hk_upload_usc_words`), and the offset is
+  the binding's offset plus the array index times the stride
+  (`hk_nir_lower_descriptors.c`, `load_image_handle`). For a binding
+  without an array the offset is a constant in the code. For an array it is
+  computed, and with descriptor indexing the driver states arrays of up to
+  2^20 descriptors. A sampled image descriptor is 64 bytes: the 24 bytes of
+  the texture, the sampler, a 16-bit sampler index, a second index for a
+  border colour, and the level bias as a half float, which the shader loads
+  as data. The pre-shader can also copy a descriptor into a texture or
+  sampler state register (`tex_state_store`, `sampler_state_store` in
+  `agx_emit_store_preamble`). The GL driver uses the same memory form when
+  a texture index is not a constant or the count passes the registers
+  (`agx_nir_lower_bindings.c`), so GL programs with texture arrays indexed
+  by a variable need it as well. The model's translator and texture reader
+  have no code for it (*measured*: no match for the words in
+  `vmlab-hv-agx` and `apple/agx`).
+- **GF36. Samplers come from a heap.** A job names a sampler heap and a
+  count (`sampler_heap`, `sampler_count` of GF10 and GF20). The Vulkan
+  driver has one heap for the device, states at most 4,000 samplers, and
+  fills the fields of a job only when a stream uses the heap. A shader
+  names a sampler by the 16-bit index that it loads from the descriptor.
+- **GF37. Queries.** An occlusion query is the GPU's work. The render job
+  names a buffer of 64-bit results (`isp_oclqry_base` in `hk_queue.c`). The
+  PPP state of a draw holds a visibility mode and an index into that buffer
+  (`Fragment occlusion query`, 15 bits of index, in `cmdbuf.xml`), and the
+  GPU counts into the slot. Both drivers use it. The model reads the two
+  PPP words (`vdm.rs`) and counts nothing: the renderer has no occlusion
+  code (*measured*). Every other query of the Vulkan driver is memory that
+  kernels and shaders write: pipeline statistics, transform feedback
+  counters, the copy of results with their availability, the reset, and
+  timestamps, which the firmware interface writes (GP-a step 6) and a
+  kernel copies (`libagx/query.cl`, `hk_query_pool.c`).
+- **GF38. Which kernels only the Vulkan driver launches.** Of the 29
+  kernels of GF26, 11 are launched by the Vulkan driver and not by the GL
+  driver (*measured* by name): `fast_clear`, `predicate_indirect`,
+  `draw_without_adj`, `draw_robust_index`, `copy_query`, `reset_query`,
+  `copy_xfb_counters`, `increment_statistic`, `write_u32`, `write_u32s` and
+  `copy_timestamp`. One is launched by the GL driver only
+  (`copy_query_gl`). So GF26's "the fast clear of a compressed image" is a
+  kernel that the GL driver never launches.
+- **GF39. What is the same as in the GL driver.** Geometry shaders,
+  tessellation and transform feedback are the chains of GF27 to GF29, from
+  the same library (`hk_launch_gs_prerast`, `hk_launch_tess`, and
+  `hk_shader.c`: "Transform feedback is layered on top of geometry
+  shaders"). The clear, the load and the store are the background and
+  end-of-tile programs of GF13. Vertex fetch is by address. Blending is
+  shader code.
+- **GF40. What a render pass of the Vulkan driver uses that the proofs of
+  GS1 do not.** Eight colour attachments, of which those that do not fit
+  the tile buffer are "spilled" and written as images (`agx_tilebuffer.h`,
+  `hk_usc_upload_spilled_rt_descs`). Layered rendering, and multiview as a
+  copy of each draw for each view with the layer set from the view index
+  (`hk_lower_multiview`). A render pass that continues in a second control
+  stream: the driver puts the "partial" background and end-of-tile programs
+  into the main slots of that job (`hk_cs_init_graphics`), so the second
+  job loads what the first one stored, for every format and for
+  multisampled targets. Sample locations set by the program. Subgroup
+  instructions in every stage, with a subgroup of 32 (`subgroupSize`,
+  `subgroupSupportedStages`). `maxComputeSharedMemorySize` is 32,768
+  (`HK_MAX_SHARED_SIZE`), which is the limit that the gate's lavapipe
+  states (`GZ13-REPORT.md`, F2). The driver states the block-compressed
+  formats of BC, ETC2 and ASTC LDR.
+- **GF41. The submit.** One call of the Vulkan driver can carry many
+  compute and render commands with their barriers, and the driver cuts a
+  long list into calls of at most 64 commands and corrects the barriers
+  (`queue_submit_looped`). A compute command can name the helper program of
+  GX6 when a kernel needs scratch memory.
+- **GF42. One stack: zink on this driver, checked in the sources.** zink
+  knows the driver: `zink_screen.c` lists `VK_DRIVER_ID_MESA_HONEYKRISP`
+  among the drivers for which it tracks render passes. `zink.rst` lists
+  what zink needs for each OpenGL version. Checked against
+  `hk_physical_device.c` up to OpenGL 3.3 (*measured* by name): every
+  feature and extension is stated but two. `VK_EXT_conditional_rendering`
+  is off in the driver. zink states the capability anyway and leaves the
+  Vulkan call out when the extension is absent (`zink_query.c`). Of the
+  six line features the driver states `bresenhamLines` only, and zink's
+  document says that these are not all validated. For OpenGL 4.2 the
+  document lists `vertexPipelineStoresAndAtomics`, which the driver states
+  only under a configuration option that is off by default
+  (`hk_drirc_gen.py`). Without it zink gives the vertex stages no storage
+  buffer. What OpenGL and GLES versions zink states on this driver is not
+  computed from the sources here (GU19). So the statement of post 428 holds
+  as far as the sources go: nothing in them stops GL programs from running
+  through the Vulkan driver, and the pin says nothing about how well. The
+  Gallium driver `asahi` is still in Mesa at the pin, so the GL driver is
+  not replaced by Mesa itself.
+- **GF43. The guest side today, and a measured build.** The pinned Fedora
+  image has no Mesa Vulkan driver (GU4). The proofs of GZ3 to GZ6 run on
+  the P7 initramfs with a Mesa that `hv/scripts/asahi-mesa.sh` builds for
+  aarch64 at the pin of GW2 in a Debian container: first Mesa's host tools
+  that compile the kernels of `libagx`, then the cross build. The script
+  passes `-Dvulkan-drivers=` (none) and `-Dgallium-drivers=asahi`. With
+  `-Dvulkan-drivers=asahi` and `-Dgallium-drivers=asahi,zink` and nothing
+  else changed, the same steps pass on helios (*measured*): 23 s for the
+  host tools and 56 s for the cross build at 8 cores, 1,214 build steps.
+  The result has `libvulkan_asahi.so` (15.3 MB, 14.4 MB stripped), its ICD
+  file with API version 1.4.363, and zink inside `libgallium-26.3.1.so`
+  (24.2 MB). The driver needs `libdrm`, `libz`, `libstdc++`, `libm`,
+  `libgcc_s` and `libc` at run time, which the script already copies. The
+  build makes no Vulkan loader: a program needs `libvulkan.so.1` of the
+  distribution (Debian's `libvulkan1` for arm64), and zink opens it too.
+  The ICD file is named after the `cpu` of the cross file
+  (`asahi_icd.cortex-a72.json`).
+- **GF44. The Vulkan tests are in the pinned tree.** VK-GL-CTS at the tag
+  of GW8 holds the Vulkan test program (`deqp-vk`) and its must-pass list
+  `vk-default`: 98 files, 2,937,575 cases (*measured*). By group, in
+  cases: `api` 322,243 (of which `api.smoke` 6 and `api.copy_and_blit`
+  259,961), `binding_model` 146,471, `compute` 60,806 (of which
+  `compute.pipeline.basic` 78), `draw` 30,740 (of which
+  `draw.dynamic_rendering.primary_cmd_buff.basic_draw` 163,
+  `indexed_draw` 160 and `indirect_draw` 352), `glsl` 23,927, `query_pool`
+  18,256, `sparse_resources` 19,042, `subgroups` 39,299,
+  `transform_feedback` 133,681, `texture` 28,069, `tessellation` 1,103,
+  `geometry` 199. The tag is of the GLES conformance suite, not a release
+  of the Vulkan one. The newest Vulkan release tag is `vulkan-cts-1.4.7.1`
+  (*measured* in the list of tags). The driver states conformance version
+  1.4.0.0.
+- **GF45. Mesa's test device runs the GL driver without a GPU.** GZ8's
+  corpus comes from the GLES tests run on the host on Mesa's `drm-shim` for
+  this GPU, where the compiler prints every program (`agx-deqp.sh`). The
+  shim answers the parameter call and creates buffers, and does nothing
+  for the calls of memory binding, queues and submits (`drm-shim/`).
+  Whether the Vulkan driver starts on it is GU14.
+
+### The decisions of GS3
+
+- **GD17. No Vulkan path in the model.** Each thing that the Vulkan driver
+  writes and the GL driver does not is added to the part that already reads
+  that kind of thing: the walks, the texture reader, the translator, the
+  renderer. A test of GS3 that passes must not make a test of GS1 or GS2
+  fail, and the harness of GD5 and GD16 stays the same program with one
+  more front (GD22).
+- **GD18. A texture by descriptor is found in three rungs.** The model
+  keeps textures as host copies keyed by their descriptor (GD4), so it must
+  know the descriptor before the host draw.
+  1. **Constant.** The translator follows the offset register of a sample
+     or an image instruction back to its definition. When it is a constant,
+     the model reads the uniform word of the base from the word list, adds
+     the offset, reads the 24 bytes, and binds the host copy as it does for
+     a `USC Texture` word. The same for a descriptor that the pre-shader
+     copies into a state register.
+  2. **Computed.** The translated shader has one array of host images and
+     a table in a host buffer from the address of a descriptor's image to
+     the index in that array. It reads the descriptor from guest memory
+     through the address table of GD4, looks the address up, and samples
+     the image at that index. The table holds the textures that the context
+     has in the cache. To fill it, the model runs the draw or the launch a
+     first time as a **probe**: the same program with every store, atomic,
+     tile write and image write left out, which writes the addresses of the
+     descriptors that it reaches into a list. The model reads the list,
+     makes the missing copies, and runs the real draw.
+  3. **Refused.** A miss in the real draw after a probe (a program whose
+     texture choice depends on its own stores) samples zero and is counted
+     and logged by name (GX16).
+
+  Rung 1 is exact and has no cost at run time. Rung 2 costs a second run of
+  the vertex and fragment work of such a draw. GU15 measures how many
+  programs of the first test groups and of zink need rung 2. The other way
+  was weighed: scan the memory of a descriptor set for descriptors. It is
+  not sound, because a set holds buffer addresses and data between the
+  descriptors and the stream does not give its layout.
+- **GD19. The sampler heap is read whole.** At the start of a job that
+  names a heap, the model reads `sampler_count` entries (at most 4,000 by
+  GR8's limit, the count that the driver states) and makes a host sampler
+  for each distinct one, cached by content. The translated shader has an
+  array of host samplers and indexes it with the 16-bit index, with a
+  bound. A sampler and a texture are separate host objects, as they are on
+  the chip.
+- **GD20. Sparse images are emulated in the copy, not with host sparse.**
+  For a texture in sparse mode the conversion of GD4 reads the sparse page
+  table and then each enabled page by its own address, and writes zero for
+  a page that is not enabled, which is what strict non-resident reads
+  state. The residency code of a sparse sample comes from a small host
+  image of one texel for each 16K page and level, which the same pass
+  fills. The write log of GU2 watches the table's pages with the image's,
+  so a bind converts the image again. A write to a page that is not enabled
+  is dropped. Sparse binding without residency needs no model code beyond
+  GP-a step 5: the kernel changes the page tables and asks for a flush, and
+  the address table of GD4 is derived again. The host needs no sparse
+  feature. This keeps GD7: the sparse state is guest memory.
+- **GD21. Occlusion queries are host occlusion queries.** The renderer
+  opens a host query for each run of draws with one visibility mode and
+  index, and at the end of the fragment job writes the results into the
+  64-bit slots of the job's buffer in guest memory. Whether the GPU adds to
+  a slot or sets it, and what it writes for the boolean mode, is not stated
+  in what was read (GU17). GZ25 reads both drivers for it first.
+- **GD22. The harness gets the Vulkan driver as a second front.** GD5's
+  oracle compiles a shader with Mesa's compiler through the GL driver. For
+  GS3 the same shaders reach the compiler through the Vulkan driver on the
+  host, on Mesa's test device (GF45, GU14), with the Vulkan tests as the
+  corpus: the compiler prints the programs, and the driver's own decoder
+  prints the streams. This gives the count of instructions and of computed
+  texture offsets before any guest runs (GU15). If the Vulkan driver does
+  not start on the test device, the corpus comes from the guest at the
+  seam, which is slower and later.
+- **GD23. The cards of GS2 stay as they are.** The Vulkan driver needs all
+  of them (the table in "The effect on the compute stage"). Their seams
+  stay GL programs, because the GL driver runs in the guest today and the
+  Vulkan driver does not before GZ22.
+- **GD24. The Vulkan tests run from the machine's disk, not from the
+  initramfs.** `deqp-vk` and its data are large (*est.* several hundred
+  megabytes, GU18). The P7 initramfs keeps the proof program. The tests are
+  an ext4 image that the guest mounts from the NVMe namespace of the
+  machine, built once and kept in the cache of the gate.
+
+### The five parts of GS3
+
+#### GP-i. The guest side (size M)
+
+`hv/scripts/asahi-mesa.sh` gains the two options of GF43, the Vulkan loader
+of the distribution, the ICD file under a fixed name, and a Vulkan program
+of ours (`gs3-vk.c`: an instance, the device, a render to an image, a read
+back) built against Mesa's Vulkan headers. A second script cross-builds
+`deqp-vk` from the tree of GW8 for the surfaceless target, as `agx-deqp.sh`
+builds `deqp-gles2` for the host, and packs it with the case lists of GZ28
+into the image of GD24. Both results are kept under `.ci-cache` of
+`ci::hv-gate` beside `asahi-g1`, in a directory named by a hash of the two
+pins, the container image and the scripts, so a changed pin builds again and
+an unchanged one costs nothing. Nothing of Mesa or of the tests enters the
+repo. The pinned Fedora image is used by hand only (GZ29): its Vulkan driver
+comes from Fedora's package of the image's Mesa version, if there is one
+(GU20).
+
+Mark: E for the build in the gate. D for the Fedora path until GZ29.
+
+#### GP-j. Textures and samplers by descriptor (size 2 M, *est.* 3,000 lines)
+
+GD18 and GD19. In the translator: the trace of an offset register to a
+constant, the memory form of `smpf`, `smpi`, `imgw` and the image load, the
+two state stores of the pre-shader, the table lookup, and the probe form of
+a program. In the renderer: the arrays of host images and samplers with
+GH12, the table, the probe run and its list. Fuzz targets for the table and
+the heap reader (GR21).
+
+Mark: E for rung 1 with GZ23's program. E for rung 2 with GZ24's. The count
+of GX16 is in the log of every seam.
+
+#### GP-k. Queries and draws that kernels write (size M, *est.* 1,500 lines)
+
+GD21. The 11 kernels of GF38 through the harness of GD16, each against a
+reference of ours. The hole of GF33 needs no code of its own, and needs two
+proofs: that the VDM walk of a fragment job runs after the compute job in
+front of it has finished on the host (GD9), and that no parsed stream is
+kept across jobs by its address (GD7). `libagx_draw_robust_index` uses the
+subgroup broadcast, so it needs GZ17. The indirect index lists of a
+multi-draw are GZ18's indirect draw, up to 65,535 times in one stream, which
+sets the walk's limit of draws.
+
+Mark: E for the occlusion query, the robust index draw and
+`drawIndirectCount` with GZ25's program. D for the query kernels that no
+seam program reaches, until the baseline of GZ28 does.
+
+#### GP-l. The render pass of the Vulkan driver (size M, *est.* 2,000 lines)
+
+GF40: spilled colour attachments as image writes (GZ16's `imgw`), eight
+attachments with the local read of GH3, layers and the layer output, the
+second control stream of a render pass with exact load after store for
+every attachment format and for multisampled targets (GD6's write-back in
+the guest layout, sample by sample), sample locations by GH16 or refused by
+name, and ASTC by GH15. Multiview needs nothing: the driver writes it as
+more draws and a layer.
+
+Mark: E by item with the test that reaches it. D for formats that no test
+names.
+
+#### GP-m. Sparse (size M, *est.* 1,500 lines)
+
+GD20: the reader of the sparse page table with limits and a fuzz target,
+the conversion through it, the residency image, the sparse forms of the
+sample and the image load in the translator, the write-back of a sparse
+attachment page by page.
+
+Mark: E for a 2D image with GZ27's program. D for arrays and mip tails
+until the baseline reaches them.
+
+### Host Vulkan: what GS3 needs
+
+Beyond GH1 to GH11:
+
+- **GH12.** Descriptor indexing: arrays of sampled images, storage images
+  and samplers of a size set at run time, indexed by a value that is not
+  uniform, partly bound, updated after bind. The sizes that the model asks
+  for: 4,000 samplers, and images up to a limit of ours (*est.* 65,536).
+  Core in Vulkan 1.2 as a feature set (*from memory*). The limits of RADV
+  and lavapipe are *from memory* large enough, and GZ21 measures them.
+- **GH13.** Precise occlusion queries inside dynamic rendering
+  (`occlusionQueryPrecise`).
+- **GH14.** Eight colour attachments with the local read of GH3 on all of
+  them, and the layer output of a vertex shader (`shaderOutputLayer`).
+- **GH15.** ASTC LDR. Where the host lacks it, it is decoded on the host
+  CPU at upload, as GH6 does for ETC2. That is a decoder of ours of *est.*
+  1,500 lines, and GZ26 may leave ASTC refused by name if no test group of
+  GZ28 names it.
+- **GH16.** `VK_EXT_sample_locations`. Lavapipe lacks it (*from memory*).
+  Without it a program that sets sample locations is refused by name
+  (GX18).
+
+Not needed on the host: sparse resources (GD20), transform feedback,
+geometry and tessellation shaders (GD15), multiview, and the host's
+subgroup instructions (GD13).
+
+### Where the offload stops, for GS3
+
+- **GX15. Subgroup instructions outside a kernel.** The driver states
+  subgroup operations in every stage (GF40). GD13 needs a barrier, which
+  only a compute shader has. A vertex or fragment program with a subgroup
+  instruction is refused by name (GD8). The group `subgroups` of the Vulkan
+  tests is not in any baseline of GS3.
+- **GX16. A texture that the probe did not see** (GD18, rung 3): zero, a
+  count and a log line.
+- **GX17. The window system.** The machine has no display driver before
+  Z26, so a Vulkan swapchain has nothing to present to. Proof programs
+  render to an image and copy it to the boot framebuffer, as GZ11's does.
+  The group `wsi` is not run.
+- **GX18. Sample locations without GH16, and line modes that the driver
+  does not state.**
+- **GX19. Conformance.** A baseline of the Vulkan tests is a list of what
+  passes on the model. It is not a conformance submission, and GX5 holds
+  for every picture test in it.
+
+### Risks of GS3
+
+- **GR17. The probe is wrong or slow** (GD18). It is wrong where a texture
+  choice depends on a store of the same draw, which GX16 counts. It is slow
+  where a heavy fragment program runs twice. If GU15 finds that most
+  programs of zink need rung 2, the cost of one stack is a second run of
+  most draws, and GQ8 is answered by that number.
+- **GR18. The Vulkan tests are too many for the emulator.** 2.9 million
+  cases at R6's speed is not a gate. The baseline of GZ28 is a list of
+  groups chosen for what they reach, with a measured time (GU18), and the
+  gate runs a fixed sample of it.
+- **GR19. Two Mesa versions again** (GR15). The gate runs the pin (26.3.1).
+  The Fedora image has 26.2.7 and no Vulkan driver, and what the manual
+  check can install is GU20.
+- **GR20. One stack hides whose fault a failure is.** A wrong picture of a
+  GL program through zink can be zink's, the Vulkan driver's or the
+  model's. The GL driver gives a second path to the same picture. GZ30
+  keeps both and compares them, and that is one reason for GQ8's
+  recommendation.
+- **GR21. More guest input reaches the host GPU.** A descriptor table, a
+  sampler heap and a sparse page table are three more structures of guest
+  indices and addresses. GR8's rules hold: every index has a bound and each
+  reader a fuzz target with the card that writes it.
+- **GR22. The model reads its own write-back.** With the second control
+  stream of a render pass (GF40), the bytes that GD6 stores are loaded by
+  the next job of the same render pass, not only read by the guest CPU. A
+  multisampled or depth target that the model stores with any loss comes
+  back wrong. GS1's proofs do not reach this.
+- **GR23. 25.5 units is an estimate on four unknowns** (GU14, GU15, GU17,
+  GU18). Without the test device (GU14) the corpus comes from the guest,
+  and GZ21 and GZ28 grow by a size each. If rung 2 is the common case, GZ24
+  is L.
+
+### Unknowns of GS3, and the card that settles each
+
+- **GU14.** Whether the Vulkan driver starts on Mesa's test device on the
+  host and prints its programs and streams there (GD22). GZ21.
+- **GU15.** For the first test groups of GZ28 and for zink's GL programs:
+  the instructions reached (as GU6 and GU8), and how many programs take a
+  texture at a computed offset. GZ21 for the Vulkan tests, GZ30 for zink.
+- **GU16.** GH12 to GH16 on helios's RADV under C2 and on lavapipe in the
+  container. GZ21.
+- **GU17.** What the GPU writes into an occlusion slot: added or set, a
+  sample count or a flag, by mode. GZ25 reads `hk_query_pool.c`,
+  `agx_query.c` and `asahi.rst`. If no source says, the model does what
+  makes both drivers' query tests pass, and marks it D6.
+- **GU18.** The size of `deqp-vk` with its data for aarch64, and the time
+  of a test case in the guest, by group. GZ22 for the size, GZ28 for the
+  time.
+- **GU19.** Which OpenGL and GLES versions zink states on the Vulkan driver
+  in the guest, and whether a surfaceless EGL context of zink draws without
+  a swapchain (GX17). GZ30.
+- **GU20.** Whether Fedora has a package of the Vulkan driver for the
+  image's Mesa, and how the manual check gets it into the image without a
+  network in the guest. GZ29.
+- **GU21.** Whether the first seam program of GZ22 (a clear and a triangle
+  through Vulkan) makes the driver write anything that GZ7 and GZ9 refuse.
+  GZ22 finds it by running, and names each refusal.
+
+### The effect on the compute stage
+
+Which cards of GS2 the Vulkan driver needs:
+
+| Card | Needed by the Vulkan driver | Why |
+|---|---|---|
+| GZ13 | yes, done | The host facts hold for both drivers. `HK_MAX_SHARED_SIZE` is 32,768, so a kernel of a Vulkan program never passes lavapipe's limit (F2 of the report). Mesa's own kernels can. |
+| GZ14 | yes, built | The CDM walk and the first kernel. The joined compute streams of GF32 are links, which the walk follows. |
+| GZ15 | yes | Compute shaders, and every kernel of GF38. |
+| GZ16 | yes | Image writes in kernels, and the spilled attachments of GF40. |
+| GZ17 | yes | `draw_robust_index` uses a subgroup broadcast (GF33), and the geometry and tessellation chains use the prefix sums. |
+| GZ18 | yes | Indirect draws are in every Vulkan program that uses them and in GF33. Transform feedback is `VK_EXT_transform_feedback` by the same chain (GF39), and zink needs that extension for OpenGL 3.0 (GF42). |
+| GZ19 | yes | `geometryShader` and `tessellationShader` are stated, by the same chains. |
+| GZ20 | no | It is the proof of GS2 with a GL scene. It stays as the gate of GS2. |
+
+So nothing of GS2 is a GL-only tail. The only GL-only piece is the kernel
+`copy_query_gl` and the GL seam programs. GZ18 is kept. What changes in GS2
+is one sentence of scope: where a card of GS2 reads a texture in a kernel,
+it reads it from a `USC Texture` word, and the memory form waits for GZ23.
+
+The order between the stages: GZ21 and GZ22 need nothing of GS2. GZ23 needs
+GZ10. GZ24 to GZ27 need the GS2 cards that their rows name. So GS3 can start
+beside GS2, and its first picture (a triangle through Vulkan) does not wait
+for compute.
+
+### Stages and cards of GS3
+
+GS3 has four steps. Each ends in a guest that does more through Vulkan (D7).
+
+- **GS3.1 The driver runs.** A Vulkan program in the guest creates the
+  device, clears and draws a triangle, and reads it back.
+- **GS3.2 Textures and queries.** Textures by descriptor, the sampler heap,
+  occlusion queries, draws that kernels write.
+- **GS3.3 The rest of the render pass, and sparse.**
+- **GS3.4 The proof.** The baseline of the Vulkan tests, the known picture
+  through Vulkan in the gate, and GL through zink beside the GL driver.
+
+The rules of the GZ table hold: every card ends with `just ci::check` at
+exit 0, lists its sources, keeps D1 to D3 and C1, and marks each part E or
+D. A card that touches a host GPU carries the lines of GR9 and MD15: device
+tests in the lavapipe container, `renderD129` by hand under the lock.
+
+| Card | Title | What to do | Proof | Size | After | With |
+|---|---|---|---|---|---|---|
+| GZ21 | asahi GPU: the Vulkan driver's facts, a measured spike | GU14, GU15 for the Vulkan tests, GU16. The Vulkan driver of the pin built on the host and run on Mesa's test device with `deqp-vk` of GW8 for the groups of GZ28, the programs and streams printed (GD22). A probe of ours for GH12 to GH16 on RADV under C2 and on lavapipe in the container. No feature code. | A report beside this document with each answer, the counts of instructions and of computed texture offsets by group, the driver versions and the commands. GD18 and GD22 confirmed or changed. | S | none | GZ22 |
+| GZ22 | asahi GPU: the Vulkan driver in the guest, to a triangle | GP-i: the two options and the loader in `asahi-mesa.sh`, `gs3-vk`, the `deqp-vk` build and its image (GD24), the cache of the gate. What the first program makes the driver write that the model refuses (GU21), each fixed or named. GU18 for the size. | Seam: `gs3-vk` in the guest creates the device on Mesa's Vulkan driver, clears, draws one triangle of one colour and reads the pixels back, as GZ7's seam does through GL. `dEQP-VK.api.smoke.create_shader` passes in the guest from the image. | M | GZ7, GZ9 | GZ21 |
+| GZ23 | asahi GPU: textures by descriptor, the constant case | GP-j, rung 1 of GD18, GD19: the trace of the offset, the memory form of the sample and image instructions, the state stores of the pre-shader, the sampler heap and the host arrays (GH12). | Harness: sampling programs compiled through the Vulkan driver's front, each against the same SPIR-V on the host. Seam: `gs3-vk` draws a textured, mipmapped quad with two samplers, and the read-back matches. `dEQP-VK.api.smoke.triangle` and `dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.basic_draw.*` (163) as a baseline. | M | GZ10, GZ22 | GZ24 |
+| GZ24 | asahi GPU: textures at a computed offset | GP-j, rungs 2 and 3: the table, the probe form of a program, the probe run, the count of GX16. | Harness: a program that picks one of 64 textures by a value from a buffer, against the host. Seam: the same in the guest with `VK_EXT_descriptor_indexing`, and a GL program with an array of samplers indexed by a uniform on the GL driver. The baseline of `dEQP-VK.descriptor_indexing.*` (110). The time of a draw with and without the probe. | M | GZ23 | GZ25 |
+| GZ25 | asahi GPU: occlusion queries and draws that kernels write | GP-k: GD21 and GU17, the 11 kernels of GF38 against references, the two proofs of GF33, the limit of draws in one stream. | Harness for the kernels. Seam: `gs3-vk` reads an exact occlusion count of a half-covered quad, draws with `drawIndexedIndirectCount`, and draws an indexed draw under robust buffer access whose indices pass the buffer's end. A GLES 3.0 occlusion query on the GL driver. The baseline of `dEQP-VK.query_pool.occlusion_query.*` (432). | M | GZ17, GZ18, GZ22 | GZ26 |
+| GZ26 | asahi GPU: the render pass of the Vulkan driver | GP-l: spilled attachments, eight attachments, layers, load after store across two control streams for every format and for multisampled targets (GR22), sample locations, ASTC by GH15 or refused. | A test per attachment format of store then load, exact. Seam: `gs3-vk` renders to eight attachments, to a layered image, and suspends and resumes a multisampled render pass, each read back. The baselines of `dEQP-VK.renderpass.suballocation.simple.*` (9) and `dEQP-VK.multiview.masks.*` (8). | M | GZ16, GZ23 | GZ27 |
+| GZ27 | asahi GPU: sparse images and sparse binding | GP-m (GD20). | A test of the page table reader. Seam: `gs3-vk` binds half the blocks of a sparse 2D image, samples it with the residency result, binds the rest and samples again, and writes a sparse buffer in a compute shader. The baseline of `dEQP-VK.sparse_resources.image_sparse_residency.2d.*` (189) and `buffer.ssbo.*` (69). | M | GZ15, GZ23 | GZ26 |
+| GZ28 | asahi GPU: the baseline of the Vulkan tests | The first group in the guest, in this order: `api.smoke` (6), `draw.dynamic_rendering.primary_cmd_buff.basic_draw`, `indexed_draw` and `indirect_draw` (675), `compute.pipeline.basic` (78), `glsl` (23,927), then `texture`, `query_pool`, `geometry` and `tessellation` as GU18's time allows. Each failure named and sorted: the model's (fixed here or carded by the leader), the host driver's (GX5), refused by a GX. A fixed sample of the passing cases for the gate. | The baseline file with the pass count of each group and every failure by name and kind, recorded as GZ8's is. The harness count of instructions for the same groups. The gate's sample passes on lavapipe in the container and on `renderD129` by hand. | L | GZ19, GZ25, GZ26 | GZ30 |
+| GZ29 | asahi GS3: the known picture through Vulkan | A Vulkan scene of ours in the P7 initramfs: textured and blended geometry, a compute shader that fills a texture, an occlusion query that the scene's colour depends on, copied to the framebuffer device of N23. In `ci::hv-gate` by the rule of MD15. The same on the pinned Fedora image by hand on `renderD129` under C2 (GU20). The manual and the PRD say that a `gpu {}` of an Apple M1 machine runs Vulkan. | Seam: the screenshot of the native frame protocol matches the reference picture, which the same program renders on the host's Vulkan, within the tolerance of GX5. The manual checklist. | S | GZ11, GZ25, GZ26 | GZ28 |
+| GZ30 | asahi GPU: GL through the Vulkan driver, measured | GU19 and GU15 for zink. The guest runs the GL proof programs of GZ11 and GZ20 and the dEQP GLES 2 shader groups of GZ8 a second time with `MESA_LOADER_DRIVER_OVERRIDE=zink`. No model code is expected. What the run shows to be missing is fixed here or named. | A report: the versions that zink states, the pass rate of the groups through zink beside the rate on the GL driver, each difference named with its side (GR20), the share of draws that took the probe, and the time of the proof scene both ways. The numbers that GQ8 needs. | M | GZ20, GZ24, GZ28 | GZ29 |
+
+GZ21 can start today. GZ22 can start when GZ9 is in `next`, which it is.
+The order after that is GZ23, then GZ24 and GZ25, then GZ26 and GZ27 side
+by side, then GZ28, GZ29 and GZ30.
+
+**The size.** GZ21 and GZ29 are S. GZ22 to GZ27 and GZ30 are M. GZ28 is L.
+That is 25.5 units (*est.*). By part: the spike 1, GP-i 2.5, GP-j 5, GP-k
+2.5, GP-l 2.5, GP-m 2.5, the baseline 6, the proof 1, zink 2.5. "After
+GS1" named L, 6 units, for "sparse images and what else it emits". The
+19.5 more are: textures by descriptor (5), which GX14 did not list.
+Occlusion queries, which no stage had. The guest side and the baseline,
+which are the proof that the card asks for (8.5). The render pass items
+(2.5). And the measurement of one stack (2.5). GZ28 is the first to split,
+by test group.
+
+**After GS3**, as before: the DCP path, snapshots, speed. And new: a
+Vulkan swapchain on the DCP (GX17), subgroup instructions outside kernels
+(GX15), and the Vulkan conformance tests at a release tag.
+
+### Questions of GS3 for the operator
+
+Each has a recommendation. The design follows it until the operator answers.
+
+- **GQ8. One stack in the guest, or two?** O1: keep both drivers as
+  targets, the GL driver for GL programs and the Vulkan driver for Vulkan
+  programs. O2: the Vulkan driver only, with GL through zink, and the GL
+  driver's seams retired. O3: decide after GZ30. By the sources O2 is
+  possible (GF42). It is not measured, zink costs a second layer in every
+  failure (GR20), and rung 2 of GD18 may make it slow (GR17). The model
+  work is the same in all three. Recommended: O3, with both kept until
+  then. This follows the question of post 428 and does not change MD17.
+- **GQ9. Is GZ18 kept?** The card asks whether transform feedback is a
+  GL-only tail. It is not (GF39, GF42). Recommended: keep GZ15 to GZ20 as
+  they are carded.
+- **GQ10. May GS3 start beside GS2?** MD17 puts the Vulkan driver after
+  the compute stage. GZ21 to GZ23 need nothing of GS2, and they are the
+  cards that settle the largest unknowns (GU14, GU15). Recommended: card
+  GZ21 and GZ22 now, GZ23 with them, and the rest when their GS2 cards are
+  accepted.
+- **GQ11. Which test tree?** O1: the pinned tree of GW8, which already
+  builds for GZ8 and holds the Vulkan tests. O2: a second pin at a Vulkan
+  release tag (`vulkan-cts-1.4.7.1` today). The baseline is not a
+  conformance claim in either case (GX19). Recommended: O1, one pin.
+- **GQ12. The size.** 25.5 units, not 6. It can stop with a whole result
+  at three points: after GZ23 (a textured picture through Vulkan, 6
+  units), after GZ26 and GZ29 without sparse and without the baseline
+  (14.5 units), or after GZ29 with all of GP-j to GP-m and no zink run
+  (23 units). Recommended: card GZ21 and GZ22, and look again after GZ21,
+  whose answers move GZ24 and GZ28 the most (GR23).
+
+GQ6 is answered by MD15 for this stage as well: device tests run in the
+lavapipe container, and helios gets no software Vulkan.
+
+### How to read GS3 again
+
+```sh
+# In the clones of "How to read again" below, with zink added:
+git -C mesa sparse-checkout add src/gallium/drivers/zink
+cd mesa/src
+find asahi/vulkan -type f | xargs cat | wc -l                   # GW2: 21699
+# GF32: both drivers link, nobody calls or returns
+grep -n 'agx_cs_jump\|agx_cdm_jump' asahi/vulkan/*.[ch] gallium/drivers/asahi/*.c
+grep -rn 'agx_[cv]dm_call\|agx_cdm_return' asahi gallium/drivers/asahi | \
+  grep -v libagx_dgc.h                                          # nothing
+grep -n 'stream_linked' asahi/vulkan/hk_queue.c
+# GF33
+grep -n -A12 'needs_idx_robust) {' asahi/vulkan/hk_cmd_draw.c
+grep -n -B2 -A8 '^libagx_draw_robust_index\|^libagx_predicate_indirect' \
+  asahi/libagx/draws.cl
+# GF34
+grep -n 'sparse' asahi/vulkan/hk_physical_device.c
+grep -n -A40 '^hk_flush_bind' asahi/vulkan/hk_queue.c
+grep -n -A14 'Sparse page tables' ../docs/drivers/asahi.rst
+# GF35, GF36
+grep -n -B4 -A10 '^agx_translate_bindless_handle' asahi/compiler/agx_compile.c
+grep -n -A22 '^load_image_handle' asahi/vulkan/hk_nir_lower_descriptors.c
+grep -n -A25 'struct hk_sampled_image_descriptor {' asahi/vulkan/hk_descriptor_set.h
+grep -n 'uses_sampler_heap\|maxSamplerAllocationCount' asahi/vulkan/*.c
+# GF37
+grep -n 'isp_oclqry_base' asahi/vulkan/hk_queue.c
+grep -n -A3 'struct name="Fragment occlusion query"' asahi/genxml/cmdbuf.xml
+# GF38: the kernels by driver
+grep -h -A1 '^KERNEL' asahi/libagx/*.cl | grep -o '^libagx_[a-z_0-9]*' | \
+  while read k; do
+    printf '%s gl=%s vk=%s\n' "$k" \
+      "$(cat gallium/drivers/asahi/*.[ch] | grep -c "\b$k")" \
+      "$(cat asahi/vulkan/*.[ch] | grep -c "\b$k")"
+  done
+# GF40
+grep -n 'bg.partial\|eot.partial' asahi/vulkan/hk_cmd_buffer.c
+grep -n 'subgroupSize\|HK_MAX_SHARED_SIZE\|HK_MAX_RTS' asahi/vulkan/*.[ch]
+# GF42
+grep -n 'HONEYKRISP' gallium/drivers/zink/zink_screen.c
+grep -n 'EXT_conditional_rendering\|Lines =\|vertexPipelineStores' \
+  asahi/vulkan/hk_physical_device.c
+grep -n 'have_EXT_conditional_rendering' gallium/drivers/zink/zink_query.c
+cd ../..
+
+# GF44: the lists of the pinned test tree, by blob, without a checkout
+git init -q cts && cd cts
+git fetch -q --depth 1 --filter=blob:none \
+  https://github.com/KhronosGroup/VK-GL-CTS.git tag opengl-es-cts-3.2.14.1
+d=external/vulkancts/mustpass/main/vk-default
+for f in $(git ls-tree -r --name-only FETCH_HEAD $d); do
+  git cat-file -p FETCH_HEAD:$f | wc -l
+done | paste -sd+ | bc                                          # 2937575
+git cat-file -p FETCH_HEAD:$d/api.txt | grep -c '^dEQP-VK\.api\.smoke\.'  # 6
+git ls-remote --tags https://github.com/KhronosGroup/VK-GL-CTS.git \
+  'refs/tags/vulkan-cts-1.4.*'
+cd ..
+
+# GF43: the measured build, on helios as vmlab. A copy of
+# hv/scripts/asahi-mesa.sh's container steps with, in the cross build,
+#   -Dvulkan-drivers=asahi -Dgallium-drivers=asahi,zink
+# and nothing else changed (the host tools keep -Dvulkan-drivers=).
+# Work folder /home/vmlab/src/stc/b1784/work, docker 29.9.3, debian:trixie,
+# docker run --cpus 8, ninja -j8. Read from the result:
+ls -l install/usr/lib/libvulkan_asahi.so install/usr/lib/libgallium-26.3.1.so
+aarch64-linux-gnu-readelf -d install/usr/lib/libvulkan_asahi.so | grep NEEDED
+cat install/usr/share/vulkan/icd.d/*.json
 ```
 
 ## How to read again
