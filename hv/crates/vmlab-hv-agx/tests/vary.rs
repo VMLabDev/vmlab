@@ -317,7 +317,7 @@ fn f16_round(v: f32) -> f32 {
 }
 
 /// The meaning of each program of `vary.c`.
-fn reference(name: &str, p: &Point) -> Want {
+fn reference(name: &str, p: &Point) -> Option<Want> {
     let v4 = |f: &dyn Fn(u32) -> Var| -> [f32; 4] { [0, 1, 2, 3].map(|c| p.var(f(c))) };
     let with = |at: At, noperspective: bool| {
         move |c| Var {
@@ -331,12 +331,14 @@ fn reference(name: &str, p: &Point) -> Want {
         ..smooth(slot, c)
     };
     let fc = p.fc();
-    match name {
+    Some(match name {
         "smooth" => Want::colour(v4(&with(At::Center, false)), 1e-6),
         "noperspective" => Want::colour(v4(&with(At::Center, true)), 1e-6),
         "centroid" => Want::colour(v4(&with(At::Centroid, false)), 1e-6),
         "centroid_noperspective" => Want::colour(v4(&with(At::Centroid, true)), 1e-6),
         "sample2" => Want::colour(v4(&with(At::Sample(2), false)), 1e-6),
+        // A sample index past the samples of the pixel is undefined in GL.
+        "sample_u" if p.u.u2 >= 4 => return None,
         "sample_u" => Want::colour(v4(&with(At::Sample(p.u.u2 as i32), false)), 1e-6),
         "two_varyings" => {
             let lin = |c| Var {
@@ -443,15 +445,19 @@ fn reference(name: &str, p: &Point) -> Want {
             w
         }
         other => panic!("no reference for {other}"),
-    }
+    })
 }
 
 fn close(got: f32, want: f32, tol: f32) -> bool {
     got == want || (got - want).abs() <= tol * want.abs().max(1.0)
 }
 
-fn check(name: &str, p: &Point, e: &Effects) -> Result<(), String> {
-    let w = reference(name, p);
+/// Check a run against the reference: `Ok(false)` where the program is
+/// undefined and nothing is checked.
+fn check(name: &str, p: &Point, e: &Effects) -> Result<bool, String> {
+    let Some(w) = reference(name, p) else {
+        return Ok(false);
+    };
     let out = e.outputs.get(&0).copied().unwrap_or([0; 4]);
     match w.bits {
         Some(bits) => {
@@ -485,7 +491,7 @@ fn check(name: &str, p: &Point, e: &Effects) -> Result<(), String> {
     if e.stencil != w.stencil {
         return Err(format!("stencil {:?}, want {:?}", e.stencil, w.stencil));
     }
-    Ok(())
+    Ok(true)
 }
 
 #[test]
@@ -496,7 +502,7 @@ fn the_slice_4_programs_decode_translate_and_compute_what_they_mean() {
     let dir = std::env::temp_dir().join(format!("vmlab-agx-vary-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut reached: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let (mut points, mut validated) = (0, 0);
+    let (mut points, mut validated, mut undefined) = (0, 0, 0);
     let mut failures = Vec::new();
     for p in &corpus {
         let name = p["name"].as_str().unwrap();
@@ -557,15 +563,14 @@ fn the_slice_4_programs_decode_translate_and_compute_what_they_mean() {
                         read: &read,
                         inputs: &input,
                     };
-                    points += 1;
                     match exec::run(&t.spirv, &env) {
-                        Ok(e) => {
-                            if let Err(why) = check(name, &point, &e) {
-                                failures.push(format!(
-                                    "{name} at ({x}, {y}) sample {sample} {u:?}: E: {why}"
-                                ));
-                            }
-                        }
+                        Ok(e) => match check(name, &point, &e) {
+                            Ok(true) => points += 1,
+                            Ok(false) => undefined += 1,
+                            Err(why) => failures.push(format!(
+                                "{name} at ({x}, {y}) sample {sample} {u:?}: E: {why}"
+                            )),
+                        },
                         Err(e) => failures.push(format!("{name}: E: {e}")),
                     }
                 }
@@ -574,7 +579,7 @@ fn the_slice_4_programs_decode_translate_and_compute_what_they_mean() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     println!(
-        "GZ9 slice 4 corpus: {} programs, {points} points checked, {validated} validated by spirv-val",
+        "GZ9 slice 4 corpus: {} programs, {points} points checked, {undefined} undefined in GL and skipped, {validated} validated by spirv-val",
         corpus.len()
     );
     println!("instructions reached: {reached:?}");
