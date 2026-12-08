@@ -1450,7 +1450,11 @@ fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> 
         ),
         pack(
             "Cull",
-            &[("Front face CCW", 1), ("Cull back", u64::from(cull_back))],
+            &[
+                ("Front face CCW", 1),
+                ("Cull back", u64::from(cull_back)),
+                ("Flat shading vertex", 3),
+            ],
         ),
         pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
         pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),

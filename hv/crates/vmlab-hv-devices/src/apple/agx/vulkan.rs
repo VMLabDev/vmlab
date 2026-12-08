@@ -17,7 +17,13 @@
 //! translated program is drawn over the whole framebuffer with its uniform
 //! words and the textures of the targets it loads, and the end-of-tile
 //! program, translated and checked to be the store, is the write-back.
-//! The two fixed programs of GZ5 stay for the tests: `Preserve` loads each
+//! Between the background program and the store the render pass records
+//! the draws of the vertex job that preceded the fragment job (GZ7c, GD3,
+//! [`super::draw`]): a pipeline per pair of translated shaders and fixed
+//! state, cached, with the viewport, the scissor, the cull mode and the
+//! front face as dynamic state, each shader's uniforms in a buffer of the
+//! job, and the address table in the push constants of shaders that read
+//! guest memory. The two fixed programs of GZ5 stay for the tests: `Preserve` loads each
 //! attachment and stores it back unchanged; `Test` draws the fixed test
 //! shader of the proof (P3) over the whole framebuffer: red is the pixel's
 //! column, green its row (both modulo 256), blue and alpha are bytes 2 and

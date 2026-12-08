@@ -57,8 +57,10 @@
 //! Card GZ7 adds GP-b steps 1 and 3 as values: the table of the 84
 //! structures of the command stream with its reader (`agx/cmdbuf.rs`), and
 //! the walk of a vertex job's VDM stream to its draws, each with the vertex
-//! and PPP state current at it (`agx/vdm.rs`). The renderer does not draw
-//! them yet.
+//! and PPP state current at it (`agx/vdm.rs`). Card GZ7c draws them
+//! (`agx/draw.rs`): a vertex job leaves its stream for the fragment job
+//! that follows it, which walks it and records each draw, with its two
+//! translated shaders, between the background program and the store (GD3).
 //!
 //! Card GZ10 adds the textures of GP-b step 5 as values: the texture,
 //! sampler and border descriptors (`agx/texture.rs`), the three layouts of
