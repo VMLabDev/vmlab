@@ -81,7 +81,7 @@ pub struct ImageUse {
 
 /// One launch as the device records it: the translated kernel of its local
 /// size, the uniforms its USC words fill, its grid, and its images.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dispatch {
     /// Where the launch is in the stream, for the errors.
     pub at: u64,
@@ -264,12 +264,12 @@ pub fn translate(
     let (written, loaded) = image_slots(&kernel.program);
     let local_bytes = local_bytes(&kernel.list).map_err(|e| format!("{what}: {e}"))?;
     // #1843: the textures it may sample, by the words and by state stores.
-    let found =
+    let slots =
         draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
     let mut bindings = Bindings {
         local_size: kernel.grid.local,
         local_bytes,
-        textures: found.classes.clone(),
+        textures: slots.classes.clone(),
         heap_samplers: if job.sampler_heap == 0 {
             0
         } else {
@@ -357,7 +357,7 @@ pub fn translate(
         job.vm_slot,
         &kernel.list,
         i,
-        &found,
+        &slots,
         draw::extended(kernel.launch.counts.samplers),
         job.sampler_heap,
         &what,
