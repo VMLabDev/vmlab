@@ -636,7 +636,7 @@ static void order_one(struct gpu *g, int width, int bar, int first) {
     }
     VkPipeline pipe = pipeline(g, name, g->layout);
     if (!pipe) return;
-    uint64_t loads = 0, threads = 0, left = 0, loads1 = 0;
+    uint64_t loads = 0, threads = 0, left = 0, loads1 = 0, own = 0;
     uint32_t runs_wrong = 0;
     for (int r = 0; r < RUNS; r++) {
         memset(dst, 0xff, groups * 1024 * 4);
@@ -646,9 +646,10 @@ static void order_one(struct gpu *g, int width, int bar, int first) {
         dispatch(g, pipe, &pc, groups);
         uint64_t before = loads;
         for (uint32_t i = 0; i < groups * 1024; i++) {
-            loads += dst[i] & 0xffffu;
+            loads += dst[i] & 0xffu;
+            own += (dst[i] >> 8) & 0xffu;
             loads1 += dst[i] >> 16;
-            threads += (dst[i] & 0xffffu) != 0;
+            threads += (dst[i] & 0xffu) != 0;
         }
         runs_wrong += loads != before;
         // What the CPU finds in the buffer afterwards.
@@ -663,10 +664,11 @@ static void order_one(struct gpu *g, int width, int bar, int first) {
         }
     }
     printf("%s = %s (%d runs of %u threads and %u loads: %llu loads in %llu threads of %u runs did not see "
-           "the store, %llu wrong loads in the round before, %llu cells wrong afterwards)\n",
-           what, loads == 0 && left == 0 && loads1 == 0 ? "ok" : "WRONG", RUNS, groups * 1024,
+           "the store of another thread, %llu loads not the thread's own store, %llu wrong loads in the "
+           "round before, %llu cells wrong afterwards)\n",
+           what, loads == 0 && left == 0 && loads1 == 0 && own == 0 ? "ok" : "WRONG", RUNS, groups * 1024,
            groups * 1024 * 64, (unsigned long long)loads, (unsigned long long)threads, runs_wrong,
-           (unsigned long long)loads1, (unsigned long long)left);
+           (unsigned long long)own, (unsigned long long)loads1, (unsigned long long)left);
     vkDestroyPipeline(g->dev, pipe, NULL);
 }
 
@@ -677,7 +679,8 @@ static void order(struct gpu *g) {
     }
     for (int width = 8; width <= 32; width *= 2) {
         for (int bar = 0; bar < 3; bar++) order_one(g, width, bar, 0);
-        for (int first = 8; first <= 32; first *= 2) order_one(g, width, 1, first);
+        for (int first = 8; first <= 32; first *= 2)
+            for (int bar = 1; bar <= 2; bar++) order_one(g, width, bar, first);
     }
 }
 

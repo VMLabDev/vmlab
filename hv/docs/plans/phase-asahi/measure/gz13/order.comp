@@ -9,9 +9,10 @@
 // seen by another thread of the work group after a barrier? Every thread
 // stores 64 cells of WIDTH bits (8, 16 or 32) into the slice of its work
 // group in a buffer (aux, zero before), passes the barrier, and loads 64
-// cells that threads of other waves stored. The low half of dst gets the
-// count of loads that did not see the store. No cell shares a store: a
-// thread stores whole cells.
+// cells that threads of other waves stored, and then its own 64. The low
+// byte of dst gets the count of loads that did not see the store of
+// another thread, the next byte the same for the thread's own stores. No
+// cell shares a store: a thread stores whole cells.
 //
 //   BAR 0  barrier()
 //   BAR 1  memoryBarrierBuffer(); barrier()
@@ -81,5 +82,11 @@ void main() {
         uint j = (k * 1024 + tid * 5 + 257) & 65535;
         if (uint(Cells(p.aux).c[base + j]) != value(grp, j)) stale++;
     }
-    p.dst.w[grp * 1024 + tid] = stale | wrong1 << 16;
+    // The thread's own cells, loaded after the same barrier.
+    uint own = 0;
+    for (uint k = 0; k < 64; k++) {
+        uint j = k * 1024 + tid;
+        if (uint(Cells(p.aux).c[base + j]) != value(grp, j)) own++;
+    }
+    p.dst.w[grp * 1024 + tid] = stale | own << 8 | wrong1 << 16;
 }
