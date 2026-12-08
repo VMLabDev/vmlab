@@ -63,8 +63,8 @@ pub struct Dispatch {
     pub grid: Grid,
     /// The storage images, at most one for each slot (GZ16).
     pub images: Vec<ImageUse>,
-    /// The kernel holds a `store`: it may change the bytes of a texture
-    /// that the host keeps a copy of (GD14).
+    /// The kernel holds a `store` or an `atomic`: it may change the bytes
+    /// of a texture that the host keeps a copy of (GD14).
     pub stores: bool,
     /// The bytes of local memory of a thread group (GZ15).
     pub local_bytes: u32,
@@ -265,7 +265,7 @@ pub fn translate(job: &Job, users: &mut UserVm, kernel: &Kernel) -> Result<Dispa
         .iter()
         .flatten()
         .chain(&kernel.program.main)
-        .any(|ins| ins.op == Op::Store);
+        .any(|ins| matches!(ins.op, Op::Store | Op::Atomic));
     Ok(Dispatch {
         at: kernel.launch.at,
         spirv: t.spirv,

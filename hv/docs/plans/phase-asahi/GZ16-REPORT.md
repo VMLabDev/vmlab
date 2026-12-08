@@ -70,7 +70,7 @@ is at the end.
   address and level of a written image reads that image. Any other load
   slot is a storage image of its own, not written. A kernel that samples a
   texture is refused by name. `Dispatch` carries the images, and whether
-  the kernel holds a `store`. The refusal of GZ14c, "a kernel that names
+  the kernel holds a `store` or an `atomic` (GZ15's global atomic). The refusal of GZ14c, "a kernel that names
   textures", is gone. A kernel whose words name textures that it does not
   use binds nothing.
 - **The storage images on the device** (`vulkan_kernels.rs`). One host image
@@ -87,7 +87,7 @@ is at the end.
   has them, and refuses an image where it does not.
 - **The hash check of GD14** (`texcache.rs`). A texture converted for a draw
   keeps a hash of its guest bytes, range by range. After a compute job with
-  a `store`, every texture of that address space is marked
+  a `store` or an `atomic`, every texture of that address space is marked
   (`TextureCache::suspect`). The next draw of the space hashes each marked
   texture again (`TextureCache::check`). It drops the texture when the hash
   differs or none is known. A texture that is not marked is never hashed.
@@ -151,7 +151,7 @@ Every test below ran on helios. The ones in `vmlab-hv-agx` and the tests of
 
 - **The cost.** `the_cost_of_the_hash_of_gd14` hashed 64 MiB in 8.5 ms
   (7.9 GB/s) in the release build on helios. That is the same order as
-  GZ1's 2 ms for 64 MiB. The check runs only after a job with a `store`,
+  GZ1's 2 ms for 64 MiB. The check runs only after a job with a `store` or an `atomic`,
   and only over the textures of that address space. The cost per frame is
   therefore the size of the textures a draw of that space has cached. A
   program that writes buffers in every frame and samples 64 MiB of

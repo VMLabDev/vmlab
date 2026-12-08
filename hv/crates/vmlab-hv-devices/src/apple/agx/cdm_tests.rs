@@ -754,9 +754,15 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
 /// The code of the kernel `name` of the image corpus (GZ16,
 /// `vmlab-hv-agx/tests/corpus/img.jsonl`): its bytes and its main offset.
 pub(super) fn img_program(name: &str) -> (Vec<u8>, u64) {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../vmlab-hv-agx/tests/corpus/img.jsonl"
+    corpus_program("img.jsonl", name)
+}
+
+/// The code of the kernel `name` of the corpus `file` of
+/// `vmlab-hv-agx/tests/corpus`: its bytes and its main offset.
+fn corpus_program(file: &str, name: &str) -> (Vec<u8>, u64) {
+    let path = format!(
+        "{}/../vmlab-hv-agx/tests/corpus/{file}",
+        env!("CARGO_MANIFEST_DIR")
     );
     for line in std::fs::read_to_string(path).unwrap().lines() {
         let p: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -770,7 +776,7 @@ pub(super) fn img_program(name: &str) -> (Vec<u8>, u64) {
             return (code, p["main_offset"].as_u64().unwrap());
         }
     }
-    panic!("no {name} in the image corpus");
+    panic!("no {name} in the corpus {file}");
 }
 
 /// The images of a kernel (GZ16, GD14), as Mesa's GL driver binds image
@@ -924,4 +930,63 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
     );
     let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
     assert!(err.contains("sRGB") && err.contains("slot 1"), "{err}");
+}
+
+/// GD14's check follows a kernel that writes device memory by a global
+/// atomic and by nothing else, as it follows one with a `store`: Mesa's
+/// `atomic_noreturn` (`vmlab-hv-agx/tests/corpus/cs.jsonl`) holds an
+/// `atomic` and no `store`, and its dispatch says it writes.
+#[test]
+fn a_kernel_whose_only_write_is_an_atomic_is_checked_as_one_that_stores() {
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::queue::{Job, pipe};
+    use super::target::usc;
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_agx::isa::Op;
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = words + 0x100;
+    let (bytes, main) = corpus_program("cs.jsonl", "atomic_noreturn");
+    let program = vmlab_hv_agx::program::from_parts(&bytes[main as usize..], None).unwrap();
+    assert!(program.main.iter().any(|i| i.op == Op::Atomic));
+    assert!(!program.main.iter().any(|i| i.op == Op::Store));
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((code + main - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(words, &list);
+    write(code, &bytes);
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([200, 1, 1], [64, 1, 1]).barrier().terminate();
+    s.words[a + 4..a + 8].copy_from_slice(&pack(
+        "CDM Launch Word 1",
+        &[("Pipeline", words - fuzzing::UVA)],
+    ));
+    write(stream, &s.words);
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r).unwrap();
+    assert_eq!(r.dispatches.len(), 1);
+    assert!(r.dispatches[0].stores);
 }
