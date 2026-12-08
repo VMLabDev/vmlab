@@ -160,7 +160,7 @@ SRC
       | "`macos`" | "q35" | "ovmf" | "false" | "false" | "sata" | "virtio-net-pci" | "vmware" | "4" | "8GiB" | "`cpu_model = \"Skylake-Client-v4,-hle,-rtm,kvm=on,vendor=GenuineIntel,vmware-cpuid-freq=on\"`, `hyperv = false`, `apple_smc = true`, `input = \"usb\"`, `tsc = \"host\"`, `acpi_shutdown = false`. Intel macOS through OpenCore, which the template carries." |
       | "`raspios`" | "" | "" | "" | "" | "" | "" | "" | "4" | "2GiB" | "`agent_transport = \"board-uart\"`, `acpi_shutdown = false`. Raspberry Pi OS (64-bit) on a `board` machine, which decides the rest; a board without 2 GiB (the Pi 400, the boards of the Pi 3 family, the Pi 500) takes its own size." |
       | "`ubuntu-raspi`" | "" | "" | "" | "" | "" | "" | "" | "4" | "2GiB" | "As `raspios`, for Ubuntu for Raspberry Pi (arm64)." |
-      | "`asahi`" | "" | "" | "" | "" | "" | "" | "" | "4" | "8GiB" | "`agent_transport = \"board-uart\"`, `acpi_shutdown = false`. Linux booted by m1n1 on the Apple M1 machine (`board = \"j274\"`), which decides the rest; the agent on its second serial port." |
+      | "`asahi`" | "" | "" | "" | "" | "" | "" | "" | "4" | "8GiB" | "`agent_transport = \"board-uart\"`, `acpi_shutdown = false`. Linux booted by m1n1 on the Apple M1 machine (`board = \"j274\"`), which decides the rest; the agent on its second serial port. The VM's `gpu { mode = \"agx\" }` adds the M1's GPU." |
       | "`container`" | "" | "" | "" | "" | "" | "" | "" | "1" | "256MiB" | "Micro-VM size for an OCI container; nothing else applies to a container." |
       | "`custom`" | "" | "" | "" | "" | "" | "" | "" | "" | "" | "Nothing assumed; supply everything on the VM or template and in `qemu_args`." |
   }

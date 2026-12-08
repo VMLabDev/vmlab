@@ -103,6 +103,8 @@ rides the machine's second serial port, `serial@235208000`. The guest image
 names it: the m1n1 Mach-O carries m1n1's variable
 `chosen.vmlab,agent-uart=/soc/serial@235208000`, which m1n1 writes into
 `/chosen` of the Linux tree, and the agent finds the tty of that node.
+The profile declares no GPU: a guest with Asahi's GPU driver and Mesa's
+`asahi` gets the M1's GPU from the VM's own `gpu { mode = "agx" }`.
 DOC
 
   p <<'DOC'

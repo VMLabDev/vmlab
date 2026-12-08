@@ -347,6 +347,10 @@ fn vm_refusals(
         }
         return why;
     }
+    let agx = |g: Option<&crate::config::model::Gpu>| g.is_some_and(|g| g.mode == GpuMode::Agx);
+    if agx(vm.gpu.as_ref()) || agx(hardware.and_then(|h| h.gpu.as_ref())) {
+        why.push(agx_elsewhere(name));
+    }
     if emulated {
         let arch = arch.as_deref().unwrap_or_default();
         if has_floppy {
@@ -420,11 +424,8 @@ fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: 
             "a board has one NIC, its own; keep one `nic {}` block",
         );
     }
-    if vm.gpu.is_some() {
-        refuse(
-            "a `gpu {}` block",
-            "its display is the firmware's framebuffer; remove it",
-        );
+    if let Some(gpu) = &vm.gpu {
+        board_gpu_refusal(board, gpu.mode, &mut refuse);
     }
     if vm.audio || vm.microphone {
         refuse("a sound card", "remove `audio` and `microphone`");
@@ -531,12 +532,37 @@ fn board_hardware_refusals(
     if h.tpm {
         refuse("a TPM", "set `tpm = false`");
     }
-    if h.gpu.is_some() {
-        refuse("a `gpu {}` block", "remove it");
+    if let Some(gpu) = &h.gpu {
+        board_gpu_refusal(board, gpu.mode, &mut refuse);
     }
     if h.cpu_model.is_some() {
         refuse("a `cpu_model`", "remove it");
     }
+}
+
+/// A board VM's `gpu {}`: the Apple M1 machine has its own GPU, `mode =
+/// "agx"` (phase asahi GS1, card GZ12), and takes no other mode; a Raspberry
+/// Pi's display is its firmware's framebuffer, with no GPU at all.
+fn board_gpu_refusal(board: super::model::Board, mode: GpuMode, refuse: &mut impl FnMut(&str, &str)) {
+    match (board.is_apple(), mode) {
+        (true, GpuMode::Agx) => {}
+        (true, _) => refuse(
+            &format!("gpu mode = \"{}\"", mode.as_str()),
+            "the M1's GPU is its own, rendered through the host GPU's Vulkan: set mode = \"agx\"",
+        ),
+        (false, _) => refuse(
+            "a `gpu {}` block",
+            "its display is the firmware's framebuffer; remove it",
+        ),
+    }
+}
+
+/// `gpu { mode = "agx" }` on a VM that is not the Apple M1 machine.
+fn agx_elsewhere(name: &str) -> String {
+    format!(
+        "vm \"{name}\": gpu mode = \"agx\" is the GPU of the Apple M1 machine (board = \"j274\") \
+         only, which vmlab-hv models (phase asahi GS1); use \"virgl\" or \"vulkan\" here"
+    )
 }
 
 /// A floppy drive on an emulated `virt` machine, which has none.
@@ -1040,6 +1066,8 @@ pub fn vmlab_online_snapshot_refusal(hardware: &ResolvedVm) -> Option<String> {
     let what = match gpu.mode {
         GpuMode::Passthrough => "a host GPU passed through (`gpu { mode = \"passthrough\" }`)",
         GpuMode::Virgl | GpuMode::Vulkan => "an accelerated GPU (`gpu {}`)",
+        // GS1-GPU.md GQ3: refused as HV D9 says, in GS1.
+        GpuMode::Agx => "the Apple M1's GPU (`gpu { mode = \"agx\" }`)",
     };
     Some(format!(
         "\"{}\" runs on vmlab-hv with {what}, whose state vmlab-hv cannot save (PRD §22) — \
@@ -1958,6 +1986,9 @@ mod tests {
         );
         let vfio = vmlab_online_snapshot_refusal(&hw(r#"gpu { mode = "passthrough" }"#)).unwrap();
         assert!(vfio.contains("passed through"), "{vfio}");
+        // GS1-GPU.md GQ3: the M1's GPU is refused as HV D9 says, in GS1.
+        let agx = vmlab_online_snapshot_refusal(&hw(r#"gpu { mode = "agx" }"#)).unwrap();
+        assert!(agx.contains("Apple M1's GPU"), "{agx}");
     }
 
     #[test]

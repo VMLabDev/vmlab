@@ -2093,6 +2093,12 @@ fn check_gpu(
     if let Some(size) = gpu.vram {
         let error = if gpu.mode == super::model::GpuMode::Passthrough {
             Some("`vram` is meaningless for GPU passthrough".to_string())
+        } else if gpu.mode == GpuMode::Agx {
+            Some(
+                "`vram` is meaningless for gpu mode = \"agx\": the M1's GPU renders into the \
+                 machine's own memory"
+                    .to_string(),
+            )
         } else {
             vmlab_hv_proto::machine::validate_gpu_vram_bytes(size).err()
         };
@@ -2101,7 +2107,7 @@ fn check_gpu(
         }
     }
     if gpu.virtual_display && gpu.mode != GpuMode::Passthrough {
-        issues.push(Issue::at(gpu.span, format!("{who}: virtual_display requires gpu mode = \"passthrough\"; virgl and vulkan are not supported")));
+        issues.push(Issue::at(gpu.span, format!("{who}: virtual_display requires gpu mode = \"passthrough\"; virgl, vulkan and agx are not supported")));
     }
     if let Some(size) = gpu.virtual_display_memory {
         if !gpu.virtual_display {
@@ -5785,6 +5791,57 @@ lab "l" {
         assert!(
             es.iter()
                 .any(|e| e.contains("board = \"j274\" machine only")),
+            "{es:#?}"
+        );
+    }
+
+    /// Card GZ12 (GS1-GPU.md): `gpu { mode = "agx" }` is the Apple M1
+    /// machine's own GPU. It validates there, with a `host_gpu` or without;
+    /// the M1 refuses every other mode, naming `agx`, and `vram`, which the
+    /// M1's GPU does not have; a Raspberry Pi and an x86 VM refuse `agx`.
+    #[test]
+    fn agx_is_the_gpu_of_the_m1_and_of_no_other_vm() {
+        let dir = tempfile::tempdir().unwrap();
+        let m1n1 = dir.path().join("m1n1.macho");
+        std::fs::write(&m1n1, b"macho").unwrap();
+        let mac = |gpu: &str| {
+            hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "mac" {{ template = "scratch" arch = "aarch64" disk = 8GiB board = "j274" profile = "asahi" m1n1 = "{}" gpu {{ {gpu} }} }}"#,
+                    m1n1.display()
+                ),
+            )
+        };
+        for gpu in [r#"mode = "agx""#, r#"mode = "agx" host_gpu = "AMD1""#] {
+            let es = mac(gpu);
+            assert!(es.is_empty(), "{gpu}: {es:#?}");
+        }
+        for mode in ["virgl", "vulkan", "passthrough"] {
+            let es = mac(&format!(r#"mode = "{mode}""#));
+            assert!(
+                es.iter().any(|e| e.contains(&format!("gpu mode = \"{mode}\""))
+                    && e.contains("set mode = \"agx\"")),
+                "{mode}: {es:#?}"
+            );
+        }
+        let es = mac(r#"mode = "agx" vram = 1GiB"#);
+        assert!(
+            es.iter().any(|e| e.contains("`vram` is meaningless for gpu mode = \"agx\"")),
+            "{es:#?}"
+        );
+        let es = hv_errs(
+            &HvHost::kvm(),
+            r#"vm "pi" { template = "scratch" arch = "aarch64" disk = 8GiB board = "pi4b" profile = "raspios" gpu { mode = "agx" } }"#,
+        );
+        assert!(es.iter().any(|e| e.contains("a `gpu {}` block")), "{es:#?}");
+        let es = hv_errs(
+            &HvHost::kvm(),
+            r#"vm "pc" { template = "x86_64/t" gpu { mode = "agx" } }"#,
+        );
+        assert!(
+            es.iter()
+                .any(|e| e.contains("vm \"pc\"") && e.contains("board = \"j274\") only")),
             "{es:#?}"
         );
     }
