@@ -1541,14 +1541,21 @@ impl Engine<'_> {
         retire: Retire,
         why: String,
     ) {
-        self.note(why);
+        // One line for each aborted job, with its reason (GZ11c L6): the
+        // warning of `note` comes once for each distinct reason.
         if state.errored.len() >= MAX_QUEUES {
+            self.said.push(format!(
+                "a job on pipe {} (slot {}) refused with no channel error, {MAX_QUEUES} queues wait already: {why}",
+                queue.pipe, retire.slot
+            ));
+            self.note(why);
             return;
         }
         self.said.push(format!(
-            "a channel error on pipe {} (slot {}, value {:#x})",
+            "a channel error on pipe {} (slot {}, value {:#x}): {why}",
             queue.pipe, retire.slot, retire.value
         ));
+        self.note(why);
         state.errored.push(Errored {
             queue: queue.info,
             pipe: queue.pipe,
