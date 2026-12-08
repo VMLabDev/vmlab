@@ -87,7 +87,7 @@ rules! {
     APFS_ROLE = "apfs-role", 63, "a volume has at most one role, of the defined values";
     VOLUME_GROUP = "volume-group", 59, "a nonzero apfs_volume_group_id has APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE set (the converse, O23)";
     SEALED_FIELDS = "sealed-fields", 59, "apfs_integrity_meta_oid and apfs_fext_tree_oid are zero unless APFS_INCOMPAT_SEALED_VOLUME is set";
-    SEALED_VOLUME = "sealed-volume", 150, "a sealed volume is a system volume with integrity metadata, a file extent tree, and a file-system tree with BTREE_HASHED and BTREE_NOHEADER";
+    SEALED_VOLUME = "sealed-volume", 150, "a sealed volume is a system volume or has no role (O24), with integrity metadata, a file extent tree, and a file-system tree with BTREE_HASHED and BTREE_NOHEADER";
     FS_TREE = "fs-tree", 16, "the file-system tree's nodes are of subtype OBJECT_TYPE_FSTREE";
     FS_RECORD = "fs-record", 84, "a file-system record has a valid type and the key and value its type lays out";
     ROOT_DIRECTORY = "root-directory", 96, "the root directory's inode exists, is a directory, and its parent is ROOT_DIR_PARENT (its number, O22)";
@@ -1004,7 +1004,9 @@ impl Checker<'_, '_> {
         let root_info = btree::Node::parse(root.1.clone()).ok().and_then(|n| n.info);
         if sealed {
             let tree_flags = root_info.map_or(0, |i| i.flags);
-            if sb.role != volume::APFS_VOL_ROLE_SYSTEM
+            // Page 150 asks the system role; Apple's cryptex volumes are
+            // sealed with no role (O24).
+            if (sb.role != volume::APFS_VOL_ROLE_SYSTEM && sb.role != 0)
                 || sb.integrity_meta_oid == 0
                 || sb.fext_tree_oid == 0
                 || tree_flags & (btree::BTREE_HASHED | btree::BTREE_NOHEADER)
