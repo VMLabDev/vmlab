@@ -6,7 +6,8 @@
 # the initramfs of the stage gz3 of asahi-linux.sh (P7). Card GZ4 adds its
 # fault program (asahi-mesa/gz4-fault.c, ours), built against the UAPI
 # header of Mesa's tree. Card GZ6 adds its clear program
-# (asahi-mesa/gz6-clear.c, ours), linked against Mesa's EGL, GLES 2 and GBM.
+# (asahi-mesa/gz6-clear.c, ours), linked against Mesa's EGL, GLES 2 and GBM,
+# and card GZ7c its triangle program (asahi-mesa/gz7-tri.c, ours), the same.
 #
 #   hv/scripts/asahi-mesa.sh <work-dir>
 #
@@ -36,6 +37,7 @@ work=$(cd "$work" && pwd)
 cp "$here/asahi-mesa/gz3-gl.c" "$work/gz3-gl.c"
 cp "$here/asahi-mesa/gz4-fault.c" "$work/gz4-fault.c"
 cp "$here/asahi-mesa/gz6-clear.c" "$work/gz6-clear.c"
+cp "$here/asahi-mesa/gz7-tri.c" "$work/gz7-tri.c"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -114,11 +116,14 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz4-fault /w/gz4-fault.c 
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz6-clear /w/gz6-clear.c \
 	-I/w/install/usr/include -I/w/mesa/include -L/w/install/usr/lib -lEGL -lGLESv2 -lgbm \
 	-Wl,-rpath-link,/w/install/usr/lib
+aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz7-tri /w/gz7-tri.c \
+	-I/w/install/usr/include -I/w/mesa/include -L/w/install/usr/lib -lEGL -lGLESv2 -lgbm \
+	-Wl,-rpath-link,/w/install/usr/lib
 # glibc and every library that the program and Mesa need, by their
 # DT_NEEDED entries, from the arm64 libraries of the distribution.
 python3 - <<"PY"
 import os, shutil, subprocess
-roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear"]
+roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri"]
 for d, _, files in os.walk("/w/root/usr/lib"):
     roots += [os.path.join(d, f) for f in files if ".so" in f and not os.path.islink(os.path.join(d, f))]
 search = ["/w/root/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/lib"]

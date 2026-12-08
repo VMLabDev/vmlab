@@ -1286,3 +1286,345 @@ fn the_cache_of_translated_programs_has_a_limit() {
     let pixel = read(&scene, LINEAR, 4);
     assert!(pixel[0] >= 0xfe, "{pixel:?}");
 }
+
+// ---------------------------------------------------------------------
+// GZ7c: the draws of the vertex job's stream in the render pass.
+
+/// Where the triangle scene's stream, records, programs and buffers are, in
+/// the job's USC page past the clear's.
+const STREAM: u64 = USC_PAGE + 0x1000;
+const RECORDS: u64 = USC_PAGE + 0x1400;
+const VS_WORDS: u64 = USC_PAGE + 0x1800;
+const FS_WORDS: u64 = USC_PAGE + 0x1880;
+const VS_CODE: u64 = USC_PAGE + 0x1900;
+const FS_CODE: u64 = USC_PAGE + 0x1a00;
+const VS_UNIFORMS: u64 = USC_PAGE + 0x1c00;
+const FS_UNIFORMS: u64 = USC_PAGE + 0x1d00;
+const VERTICES: u64 = USC_PAGE + 0x2000;
+const SCISSORS: u64 = USC_PAGE + 0x2100;
+/// The triangle's colour, the uniform colour of the fragment shader.
+const TRI_COLOUR: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+/// A shader of the corpus of the triangle (`vmlab-hv-agx/tests/corpus/
+/// tri.jsonl`), by name: its code and the corpus line.
+fn tri_program(name: &str) -> (Vec<u8>, serde_json::Value) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/tri.jsonl"
+    ));
+    for line in text.lines() {
+        let p: serde_json::Value = serde_json::from_str(line).unwrap();
+        if p["name"] == name {
+            assert_eq!(p["has_preamble"], false, "{name}");
+            let code = p["code"].as_str().unwrap();
+            let code = (0..code.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
+                .collect();
+            return (code, p);
+        }
+    }
+    panic!("no {name} in the triangle corpus");
+}
+
+/// The clear scene of an RGBA8 linear target with a vertex job whose stream
+/// draws `vertices` (clip-space x and y, two floats each) as triangles, in
+/// draws of three from vertex 0, with Mesa's shaders of the corpus (the
+/// position of two floats, the uniform colour), back faces culled when
+/// `cull_back`, GL's counter-clockwise the front as Mesa writes it for an
+/// FBO, and the scissor `scissor`
+/// (min x, min y, max x, max y).
+fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> Scene {
+    use super::vdm_tests::{Stream, header, pack};
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let rel = |va: u64| va - fuzzing::UVA;
+    // The vertex shader: its code, and its uniforms as Mesa's GL driver
+    // lays them out (GZ7b F5, F9): the vertex buffer at halves 0 to 3, the
+    // clamp of the vertex number at 4, the clip control coefficient and the
+    // point size.
+    let (code, p) = tri_program("pos2");
+    write(VS_CODE, &code);
+    let mut halves = [0u16; 32];
+    let mut put32 = |half: u64, v: u32| {
+        halves[half as usize] = v as u16;
+        halves[half as usize + 1] = (v >> 16) as u16;
+    };
+    put32(p["vbo_base"].as_u64().unwrap(), VERTICES as u32);
+    put32(p["vbo_base"].as_u64().unwrap() + 2, (VERTICES >> 32) as u32);
+    put32(
+        p["vbo_base"].as_u64().unwrap() + 4,
+        vertices.len() as u32 - 1,
+    );
+    put32(p["clip_z"].as_u64().unwrap(), 0.0f32.to_bits());
+    put32(p["point_size"].as_u64().unwrap(), 1.0f32.to_bits());
+    let bytes: Vec<u8> = halves.iter().flat_map(|h| h.to_le_bytes()).collect();
+    write(VS_UNIFORMS, &bytes);
+    write(
+        VS_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(0, 32, VS_UNIFORMS)],
+            VS_CODE,
+            0,
+            None,
+        ),
+    );
+    let floats: Vec<u8> = vertices
+        .iter()
+        .flatten()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+    write(VERTICES, &floats);
+    // The fragment shader: the uniform colour into the tile.
+    let (code, p) = tri_program("uniform");
+    write(FS_CODE, &code);
+    let colour: Vec<u8> = TRI_COLOUR.iter().flat_map(|c| c.to_le_bytes()).collect();
+    write(FS_UNIFORMS, &colour);
+    let start = p["colour"].as_u64().unwrap() as u32;
+    write(
+        FS_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(start, 8, FS_UNIFORMS)],
+            FS_CODE,
+            0,
+            None,
+        ),
+    );
+    // The scissor array of the fragment job.
+    let [min_x, min_y, max_x, max_y] = scissor;
+    write(
+        SCISSORS,
+        &pack(
+            "Scissor",
+            &[
+                ("Min X", min_x),
+                ("Min Y", min_y),
+                ("Max X", max_x),
+                ("Max Y", max_y),
+                ("Max Z", 1.0f32.to_bits().into()),
+            ],
+        ),
+    );
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite64(params + layout::fragment::SCISSOR_BASE, SCISSORS);
+    // One PPP record of the state of the draw: the fragment control and
+    // faces of no depth test, the viewport of the framebuffer, the cull
+    // word and the fragment shader.
+    let f = |v: f32| u64::from(v.to_bits());
+    let (w, h) = (WIDTH as f32, HEIGHT as f32);
+    let record = [
+        header(&[
+            ("Fragment control", 1),
+            ("Fragment front face", 1),
+            ("Fragment back face", 1),
+            ("Depth bias/scissor", 1),
+            ("Viewport", 1),
+            ("Viewport count", 1),
+            ("Cull", 1),
+            ("Fragment shader", 1),
+        ]),
+        pack("Fragment control", &[("Scissor enable", 1)]),
+        pack(
+            "Fragment face",
+            &[("Depth function", 7), ("Disable depth write", 1)],
+        ),
+        pack(
+            "Fragment face",
+            &[("Depth function", 7), ("Disable depth write", 1)],
+        ),
+        pack("Depth bias/Scissor", &[("Scissor", 0)]),
+        pack("Viewport control", &[]),
+        pack(
+            "Viewport",
+            &[
+                ("Translate X", f(w / 2.0)),
+                ("Scale X", f(w / 2.0)),
+                ("Translate Y", f(h / 2.0)),
+                ("Scale Y", f(h / 2.0)),
+                ("Translate Z", f(0.5)),
+                ("Scale Z", f(0.5)),
+            ],
+        ),
+        pack(
+            "Cull",
+            &[
+                // Mesa's state tracker flips GL's counter-clockwise for an
+                // FBO (`st_atom_rasterizer.c`): the front face is clockwise
+                // in gallium's terms.
+                ("Front face CCW", 0),
+                ("Cull back", u64::from(cull_back)),
+                ("Flat shading vertex", 3),
+            ],
+        ),
+        pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
+        pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
+        pack("Fragment Shader Word 2", &[]),
+        pack("Fragment Shader Word 3", &[]),
+    ]
+    .concat();
+    write(RECORDS, &record);
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(rel(VS_WORDS), 5)
+        .ppp((RECORDS, record.len() as u64 / 4));
+    for n in 0..vertices.len() as u64 / 3 {
+        s.draw(6, 3, 3 * n);
+    }
+    s.terminate();
+    write(STREAM, &s.words);
+    scene.kwrite64(
+        fuzzing::RUN_VERTEX + layout::vertex::JOB_PARAMS1 + layout::vertex::VDM_CTRL_STREAM_BASE,
+        STREAM,
+    );
+    scene
+}
+
+/// Pixel (`x`, `y`) of the scene's linear target.
+fn pixel_at(scene: &Scene, x: u32, y: u32) -> [u8; 4] {
+    let bytes = read(scene, LINEAR + u64::from(y * STRIDE + 4 * x), 4);
+    [bytes[0], bytes[1], bytes[2], bytes[3]]
+}
+
+fn near(got: [u8; 4], want: [f32; 4]) -> bool {
+    got.iter()
+        .zip(want)
+        .all(|(g, w)| g.abs_diff((w * 255.0).round() as u8) <= 1)
+}
+
+/// The seam of GZ7c on the host: the vertex job's stream draws one
+/// triangle, with Mesa's vertex shader reading its positions from guest
+/// memory through the address table and Mesa's fragment shader writing the
+/// uniform colour, between the clear and the store. Inside the triangle the
+/// pixels are its colour, outside they are the clear colour, at points away
+/// from the edges (GX5). A second triangle of the other winding is culled
+/// as a back face, and the time of the job by part is printed (GU3).
+#[test]
+fn a_triangle_of_the_vertex_jobs_stream_is_drawn_between_the_clear_and_the_store() {
+    // Left: counter-clockwise in GL's clip space, the front. Right: the
+    // same shape clockwise, a back face.
+    let vertices = [
+        [-0.9, -0.8],
+        [-0.1, -0.8],
+        [-0.5, 0.8],
+        [0.1, -0.8],
+        [0.5, 0.8],
+        [0.9, -0.8],
+    ];
+    let scene = triangle_scene(&vertices, true, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let timing = renderer.timing().unwrap();
+    assert_eq!(timing.draws, 2);
+    eprintln!(
+        "GU3: {} draws, walk and translation {} us, render pass and write-back {} us",
+        timing.draws,
+        timing.translate_ns / 1000,
+        timing.render_ns / 1000
+    );
+    // Clip (x, y) to the pixel: row y counts from the start of memory, as
+    // the viewport's translate and scale give it.
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    let inside = [
+        at(-0.5, -0.3),
+        at(-0.5, 0.2),
+        at(-0.7, -0.6),
+        at(-0.3, -0.6),
+    ];
+    let culled = [at(0.5, -0.3), at(0.5, 0.2)];
+    let outside = [
+        at(-0.95, 0.9),
+        at(0.0, 0.0),
+        at(-0.5, -0.95),
+        at(0.95, -0.95),
+        at(-0.8, 0.6),
+    ];
+    for (x, y) in inside {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
+    }
+    for (x, y) in outside.into_iter().chain(culled) {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, COLOUR), "outside at ({x}, {y}): {got:?}");
+    }
+    // Without culling the second triangle is drawn too.
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    for (x, y) in culled {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, TRI_COLOUR), "not culled at ({x}, {y}): {got:?}");
+    }
+    assert_eq!(renderer.cached_draws(), Some(1));
+}
+
+/// The scissor that the draw names clips it: the left half of the
+/// framebuffer only.
+#[test]
+fn the_scissor_of_a_draw_clips_it() {
+    let vertices = [[-0.9, -0.9], [0.9, -0.9], [0.0, 0.9]];
+    let scene = triangle_scene(
+        &vertices,
+        false,
+        [0, 0, u64::from(WIDTH / 2), HEIGHT.into()],
+    );
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let y = HEIGHT / 4;
+    let got = pixel_at(&scene, WIDTH / 2 - 8, y);
+    assert!(near(got, TRI_COLOUR), "left: {got:?}");
+    let got = pixel_at(&scene, WIDTH / 2 + 8, y);
+    assert!(near(got, COLOUR), "right: {got:?}");
+}
+
+/// What the renderer does not draw yet is refused by name before the device
+/// opens, and the job takes a channel error with nothing written (GD8): a
+/// quad, which has no host topology.
+#[test]
+fn a_draw_outside_gz7c_is_refused_by_name() {
+    let vertices = [[-0.9, -0.9], [0.9, -0.9], [0.0, 0.9]];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    // The draw's primitive: quads.
+    let index_list = super::vdm_tests::pack(
+        "Index List",
+        &[
+            ("Primitive", 0xe),
+            ("Index count present", 1),
+            ("Instance count present", 1),
+            ("Start present", 1),
+        ],
+    );
+    let mut s = super::vdm_tests::Stream::new();
+    s.barrier(false).vertex_shader(VS_WORDS - fuzzing::UVA, 5);
+    // The index list follows the VDM state and the PPP block of 8 bytes.
+    let at = STREAM + s.words.len() as u64 + 8;
+    scene
+        .memory
+        .write_slice(&index_list, GuestAddress(more_phys(at)))
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes.iter().any(|n| n.contains("draw 0: a draw of quads")),
+        "{notes:?}"
+    );
+    let image = read(&scene, LINEAR, 4);
+    assert_eq!(image, [0xee; 4], "nothing is written");
+}
