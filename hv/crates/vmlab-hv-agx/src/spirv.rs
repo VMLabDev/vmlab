@@ -23,6 +23,8 @@ pub mod op {
     pub const TYPE_FLOAT: u16 = 22;
     pub const TYPE_VECTOR: u16 = 23;
     pub const TYPE_IMAGE: u16 = 25;
+    pub const TYPE_SAMPLER: u16 = 26;
+    pub const TYPE_SAMPLED_IMAGE: u16 = 27;
     pub const TYPE_ARRAY: u16 = 28;
     pub const TYPE_STRUCT: u16 = 30;
     pub const TYPE_POINTER: u16 = 32;
@@ -41,7 +43,14 @@ pub mod op {
     pub const COMPOSITE_CONSTRUCT: u16 = 80;
     pub const COMPOSITE_EXTRACT: u16 = 81;
     pub const COMPOSITE_INSERT: u16 = 82;
+    pub const SAMPLED_IMAGE: u16 = 86;
+    pub const IMAGE_SAMPLE_IMPLICIT_LOD: u16 = 87;
+    pub const IMAGE_SAMPLE_EXPLICIT_LOD: u16 = 88;
+    pub const IMAGE_SAMPLE_DREF_IMPLICIT_LOD: u16 = 89;
+    pub const IMAGE_SAMPLE_DREF_EXPLICIT_LOD: u16 = 90;
     pub const IMAGE_FETCH: u16 = 95;
+    pub const IMAGE_GATHER: u16 = 96;
+    pub const IMAGE_DREF_GATHER: u16 = 97;
     pub const IMAGE_READ: u16 = 98;
     pub const IMAGE_WRITE: u16 = 99;
     pub const CONVERT_F_TO_U: u16 = 109;
@@ -108,7 +117,10 @@ pub mod num {
     pub const CAP_SHADER: u32 = 1;
     pub const CAP_INT64: u32 = 11;
     pub const CAP_INT16: u32 = 22;
+    pub const CAP_IMAGE_GATHER_EXTENDED: u32 = 25;
     pub const CAP_STORAGE_IMAGE_MULTISAMPLE: u32 = 27;
+    pub const CAP_MIN_LOD: u32 = 42;
+    pub const CAP_SAMPLED_CUBE_ARRAY: u32 = 45;
     pub const CAP_SAMPLE_RATE_SHADING: u32 = 35;
     pub const CAP_INPUT_ATTACHMENT: u32 = 40;
     pub const CAP_INTERPOLATION_FUNCTION: u32 = 52;
@@ -145,8 +157,15 @@ pub mod num {
     pub const DIM_SUBPASS_DATA: u32 = 6;
     pub const BUILTIN_GLOBAL_INVOCATION_ID: u32 = 28;
     pub const DIM_2D: u32 = 1;
+    pub const DIM_3D: u32 = 2;
+    pub const DIM_CUBE: u32 = 3;
+    pub const IMAGE_OPERANDS_BIAS: u32 = 0x1;
     pub const IMAGE_OPERANDS_LOD: u32 = 0x2;
+    pub const IMAGE_OPERANDS_GRAD: u32 = 0x4;
+    pub const IMAGE_OPERANDS_CONST_OFFSET: u32 = 0x8;
+    pub const IMAGE_OPERANDS_OFFSET: u32 = 0x10;
     pub const IMAGE_OPERANDS_SAMPLE: u32 = 0x40;
+    pub const IMAGE_OPERANDS_MIN_LOD: u32 = 0x80;
     /// GLSL.std.450 instructions of slice 3.
     pub const GLSL_ROUND_EVEN: u32 = 2;
     pub const GLSL_TRUNC: u32 = 3;
@@ -183,11 +202,20 @@ pub enum Type {
     /// A struct with one member of the given type at offset 0, decorated as
     /// a uniform block.
     Block(Box<Type>),
+    /// An image: `dim` is a SPIR-V `Dim`, `depth` marks the image of a
+    /// depth comparison.
     Image {
         sampled_type: Box<Type>,
+        dim: u32,
+        depth: bool,
+        arrayed: bool,
         ms: bool,
         storage: bool,
     },
+    /// A sampler state.
+    Sampler,
+    /// An image and a sampler together (`OpTypeSampledImage`).
+    SampledImage(Box<Type>),
     /// An input attachment: the colour of the render target at the
     /// invocation's own pixel (GH3).
     Subpass {
@@ -322,13 +350,16 @@ impl Module {
             Type::Block(e) => vec![self.ty(e)],
             Type::Image {
                 sampled_type,
+                dim,
+                depth,
+                arrayed,
                 ms,
                 storage,
             } => vec![
                 self.ty(sampled_type),
-                num::DIM_2D,
-                0,
-                0,
+                *dim,
+                u32::from(*depth),
+                u32::from(*arrayed),
                 u32::from(*ms),
                 if *storage { 2 } else { 1 },
                 0,
@@ -342,6 +373,8 @@ impl Module {
                 2,
                 0,
             ],
+            Type::Sampler => Vec::new(),
+            Type::SampledImage(i) => vec![self.ty(i)],
             Type::Pointer(sc, e) => vec![*sc, self.ty(e)],
             Type::Function(r) => vec![self.ty(r)],
         };
@@ -355,6 +388,8 @@ impl Module {
             Type::Array(..) => op::TYPE_ARRAY,
             Type::Block(..) => op::TYPE_STRUCT,
             Type::Image { .. } | Type::Subpass { .. } => op::TYPE_IMAGE,
+            Type::Sampler => op::TYPE_SAMPLER,
+            Type::SampledImage(..) => op::TYPE_SAMPLED_IMAGE,
             Type::Pointer(..) => op::TYPE_POINTER,
             Type::Function(..) => op::TYPE_FUNCTION,
         };

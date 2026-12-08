@@ -50,7 +50,7 @@ impl Tx<'_> {
         self.m.emit(op::EXT_INST, &Type::Float, &operands)
     }
 
-    fn half_to_float(&mut self, bits: Id) -> Id {
+    pub(super) fn half_to_float(&mut self, bits: Id) -> Id {
         let glsl = self.m.glsl();
         let v2 = Type::Vector(Box::new(Type::Float), 2);
         let pair = self
