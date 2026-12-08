@@ -23,9 +23,10 @@
 //! uniform register of a preamble). So a constant that the preamble puts
 //! into a uniform register for the main part (class C of GZ21) is followed
 //! too. The base must be a uniform pair that the program never writes: its
-//! value is the word list's, which the renderer reads. Anything else is
-//! refused by name (GD8): an offset that the program computes waits for
-//! the later rungs of GD18 (GZ24).
+//! value is the word list's, which the renderer reads. An offset of the
+//! memory form that the main part computes is rung 2 ([`super::computed`],
+//! GZ24). Anything else is refused by name (GD8): a state store whose
+//! offset the preamble computes (class B of GZ21) has no rung yet.
 //!
 //! A texture sampled in the memory form gets a slot of its own from
 //! [`MEMORY_SLOT`], one per distinct base and offset, and its binding is
@@ -101,6 +102,10 @@ pub struct Descriptor {
 pub(super) struct Found {
     pub descriptors: Vec<Descriptor>,
     pub memory: HashMap<(bool, usize), u32>,
+    /// The samples in the memory form of the main part whose offset the
+    /// thread computes (rung 2, GZ24), by offset: the uniform half of the
+    /// base.
+    pub computed: HashMap<usize, u16>,
     /// The trace, and the position of each instruction by its part and
     /// offset, for the constants the translation asks it for.
     trace: Option<Trace>,
@@ -117,10 +122,18 @@ impl Found {
     }
 }
 
-/// Every descriptor that `program` takes from memory, in the order the
-/// program names them; or why one of them is outside rung 1.
+/// Every descriptor that `program` takes from memory at an offset rung 1
+/// knows, in the order the program names them; or why one of them is
+/// outside rungs 1 and 2.
 pub fn descriptors(program: &Program) -> Result<Vec<Descriptor>, TranslateError> {
     find(program).map(|f| f.descriptors)
+}
+
+/// The number of samples of `program` that take a texture at an offset
+/// the thread computes (rung 2 of GD18, GZ24): a draw of such a program
+/// runs its probe first.
+pub fn computed_samples(program: &Program) -> Result<usize, TranslateError> {
+    find(program).map(|f| f.computed.len())
 }
 
 /// Whether `op` is a control flow instruction, after which the trace knows
@@ -344,12 +357,24 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                     base.value >> 1
                 )));
             }
-            let offset = trace.value(&offset, preamble, here).ok_or_else(|| {
-                bad(
-                    "a descriptor offset that the program computes, which waits for the later rungs of GD18 (GZ24)"
-                        .into(),
-                )
-            })?;
+            let offset = match trace.value(&offset, preamble, here) {
+                Some(v) => v,
+                // A texture sampled at an offset that the thread computes
+                // is rung 2 (GZ24, [`super::computed`]): the main part
+                // takes it from the table of the draw. A state store's
+                // offset that the preamble computes (class B of GZ21) has
+                // no rung yet.
+                None if slot.is_none() && !preamble => {
+                    found.computed.insert(ins.offset, base.value as u16);
+                    continue;
+                }
+                None => {
+                    return Err(bad(
+                        "a descriptor offset that the preamble computes, which no rung of GD18 takes yet"
+                            .into(),
+                    ));
+                }
+            };
             let offset = u32::try_from(offset)
                 .map_err(|_| bad("a descriptor offset past 32 bits".into()))?;
             let base = base.value as u16;

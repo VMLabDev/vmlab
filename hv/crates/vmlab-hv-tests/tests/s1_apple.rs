@@ -6288,6 +6288,188 @@ fn gz15b_counts(results: &[&str]) -> std::collections::BTreeMap<String, u64> {
     sum
 }
 
+/// GZ8b (the seam of row GZ8 of `hv/docs/plans/phase-asahi/GS1-GPU.md`):
+/// the 16K fork kernel of the stage gz22 (`VMLAB_HV_TEST_APPLE_GZ22_LINUX`),
+/// whose initramfs holds Mesa's GL driver for the AGX, with the image of
+/// the GLES 2 tests (`VMLAB_HV_TEST_APPLE_GZ8B_DEQP`,
+/// `hv/scripts/asahi-deqp-gles2.sh`) as the ANS2's disk. The guest mounts
+/// the image and its runner runs `deqp-gles2` on the case files named by
+/// `VMLAB_HV_TEST_APPLE_GZ8B_FILES` (numbers separated by spaces, else
+/// every file): the cases of `dEQP-GLES2.functional.shaders` of the
+/// must-pass list, with `ASAHI_MESA_DEBUG` set to
+/// `VMLAB_HV_TEST_APPLE_GZ8B_MESA_DEBUG` (`nocompress` keeps Mesa from
+/// compressing the render targets). Every case of each file gets a
+/// result, a crash of `deqp-gles2` included. The results are the
+/// baseline, not a bar: the
+/// test asserts that the run reached every case, and appends the lines of
+/// each case that did not pass and the counts of each file to
+/// `VMLAB_HV_TEST_APPLE_GZ8B_OUT` when it is set, with vmlab-hv's GPU lines
+/// beside it (`<out>.hv.log`). The render node is
+/// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
+/// `renderD128`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-gles2 built from their pinned sources (just asahi-gz8b)"
+)]
+fn the_deqp_gles2_shader_cases_run_on_mesa_asahi_in_the_guest() {
+    let (Some(boot), Some(deqp)) = (
+        input("VMLAB_HV_TEST_APPLE_GZ22_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_GZ8B_DEQP"),
+    ) else {
+        eprintln!(
+            "skipping the dEQP GLES 2 baseline of apple GZ8b: set VMLAB_HV_TEST_APPLE_GZ22_LINUX \
+             and VMLAB_HV_TEST_APPLE_GZ8B_DEQP (just asahi-gz8b)"
+        );
+        return;
+    };
+    let files = std::env::var("VMLAB_HV_TEST_APPLE_GZ8B_FILES").unwrap_or_default();
+    assert!(
+        files.chars().all(|c| c.is_ascii_digit() || c == ' '),
+        "VMLAB_HV_TEST_APPLE_GZ8B_FILES holds numbers and spaces: {files:?}"
+    );
+    let debug = std::env::var("VMLAB_HV_TEST_APPLE_GZ8B_MESA_DEBUG").unwrap_or_default();
+    assert!(
+        debug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ','),
+        "VMLAB_HV_TEST_APPLE_GZ8B_MESA_DEBUG holds Mesa's flag names: {debug:?}"
+    );
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz8b-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let disks = serde_json::json!([
+        {"id": "vmlab-ans", "path": deqp, "format": "raw", "read_only": true,
+         "vmstate": false, "bus": "apple_nvme"}
+    ]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &disks,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let mounted = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "mkdir -p /mnt && mount -t ext4 -o ro,noload /dev/nvme0n1 /mnt && \
+         cat /mnt/caselists/groups.txt; echo mount exit $?",
+    );
+    assert!(
+        mounted.contains("mount exit 0"),
+        "the image is not mounted\n{mounted}\n{}",
+        machine.diagnostics()
+    );
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("ASAHI_MESA_DEBUG={debug} sh /mnt/run-gles2.sh {files}"),
+    );
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let results: Vec<&str> = run
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| line.starts_with('@'))
+        .collect();
+    let counts = gz8b_counts(&results);
+    eprintln!("== dEQP GLES 2: counts by file ==");
+    for line in results.iter().filter(|line| line.starts_with("@C ")) {
+        eprintln!("{line}");
+    }
+    eprintln!("== dEQP GLES 2: in all ==\n{counts:?}");
+    if let Some(out) =
+        std::env::var_os("VMLAB_HV_TEST_APPLE_GZ8B_OUT").filter(|out| !out.is_empty())
+    {
+        let out = PathBuf::from(out);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&out)
+            .unwrap();
+        for line in &results {
+            writeln!(file, "{line}").unwrap();
+        }
+        let mut hv_out = out.into_os_string();
+        hv_out.push(".hv.log");
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(hv_out)
+            .unwrap();
+        for line in hv.lines().filter(|line| line.contains("agx")) {
+            writeln!(file, "{line}").unwrap();
+        }
+    }
+    assert!(
+        results.contains(&"@D gz8b done"),
+        "the runner did not end\n{run}\n{}",
+        machine.diagnostics()
+    );
+    let errors: Vec<&&str> = results
+        .iter()
+        .filter(|line| line.starts_with("@E "))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "the runner could not run every file: {errors:#?}\n{run}"
+    );
+    assert!(
+        results.iter().any(|line| line.starts_with("@C ")),
+        "no case file ran\n{run}"
+    );
+    machine.quit();
+}
+
+/// The cases of the `@C` lines of the GZ8b runner, summed by status, with
+/// the total under `cases`.
+fn gz8b_counts(results: &[&str]) -> std::collections::BTreeMap<String, u64> {
+    let mut sum = std::collections::BTreeMap::new();
+    for line in results {
+        let Some(rest) = line.strip_prefix("@C ") else {
+            continue;
+        };
+        let mut words = rest.split_whitespace().skip(1);
+        if let Some(total) = words.next().and_then(|w| w.parse::<u64>().ok()) {
+            *sum.entry("cases".to_string()).or_default() += total;
+        }
+        for word in words {
+            if let Some((kind, count)) = word.split_once('=')
+                && let Ok(count) = count.parse::<u64>()
+            {
+                *sum.entry(kind.to_string()).or_default() += count;
+            }
+        }
+    }
+    sum
+}
+
 /// The seam of card GZ14c (GS1-GPU.md row GZ14, `GZ14-REPORT.md` S3): the
 /// kernel and tree of the stage gz3 (`VMLAB_HV_TEST_APPLE_GZ3_LINUX`, built
 /// by `just asahi-gz14c`), whose tree has the GLES 3.1 program `gz14-cs`. A

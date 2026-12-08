@@ -141,23 +141,36 @@ fn a_sampler_in_a_register_needs_the_jobs_heap() {
 }
 
 #[test]
-fn an_offset_the_program_computes_is_refused_by_name() {
-    // r4 is never written: its value is the thread's.
+fn an_offset_the_thread_computes_is_rung_2() {
+    // r4 is never written: its value is the thread's (GZ24).
     let p = program(&[], &[SMPF_MEMORY, STOP]);
-    let e = descriptors(&p).unwrap_err();
-    assert!(e.why.contains("later rungs of GD18"), "{e}");
+    assert!(descriptors(&p).unwrap().is_empty());
+    assert_eq!(computed_samples(&p).unwrap(), 1);
     // u10 from r0, which the preamble never set.
     let p = program(&[MOV_U10, STOP], &[MOV_R4, SMPF_MEMORY, STOP]);
-    assert!(descriptors(&p).is_err());
+    assert_eq!(computed_samples(&p).unwrap(), 1);
     // The last write before the read is what counts.
     let p = program(
         &[MOV_U10, LDIMM_R0, MOV_U10, STOP],
         &[MOV_R4, SMPF_MEMORY, STOP],
     );
     assert_eq!(descriptors(&p).unwrap()[0].offset, 112);
+    assert_eq!(computed_samples(&p).unwrap(), 0);
     // u10 is the word list's, and the ldimm after the sample is late.
     let p = program(&[STOP], &[MOV_R4, SMPF_MEMORY, LDIMM_R0, STOP]);
-    assert!(descriptors(&p).is_err());
+    assert_eq!(computed_samples(&p).unwrap(), 1);
+}
+
+#[test]
+fn a_state_store_at_an_offset_the_preamble_computes_is_refused() {
+    // `load ts0, du2, r4`-like: the offset of a state store in a register
+    // the preamble never wrote (class B of GZ21) has no rung yet. The
+    // trace refuses it by name; the immediate form is the one Mesa writes
+    // for class A, so this is checked through the memory form in the
+    // preamble, which is not rung 2.
+    let p = program(&[SMPF_MEMORY, STOP], &[STOP]);
+    let e = descriptors(&p).unwrap_err();
+    assert!(e.why.contains("no rung of GD18"), "{e}");
 }
 
 #[test]
