@@ -266,8 +266,7 @@ pub fn translate(
     let (written, loaded) = image_slots(&kernel.program);
     let local_bytes = local_bytes(&kernel.list).map_err(|e| format!("{what}: {e}"))?;
     // #1843: the textures it may sample, by the words and by state stores.
-    let slots =
-        draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
+    let slots = draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
     let mut bindings = Bindings {
         local_size: kernel.grid.local,
         local_bytes,

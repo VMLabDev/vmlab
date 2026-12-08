@@ -127,13 +127,19 @@ fn expected(p: &Value) -> (usize, usize) {
 /// view of the image's canonical format, an unsigned integer one
 /// (`hk_cmd_meta.c`).
 fn class(p: &Value) -> Class {
-    if is_copy(p) { Class::Uint } else { Class::Float }
+    if is_copy(p) {
+        Class::Uint
+    } else {
+        Class::Float
+    }
 }
 
 fn spirv_val(words: &[u32], name: &str) -> Option<Result<(), String>> {
     Command::new("spirv-val").arg("--version").output().ok()?;
-    let path =
-        std::env::temp_dir().join(format!("vmlab-agx-vk-kernel-{}-{name}.spv", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "vmlab-agx-vk-kernel-{}-{name}.spv",
+        std::process::id()
+    ));
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     std::fs::write(&path, bytes).ok()?;
     let out = Command::new("spirv-val")
@@ -702,8 +708,7 @@ fn the_drivers_read_back_kernel_fetches_each_texel_into_the_buffer() {
             let mut asked = Vec::new();
             for y in 0..r.grid[1] {
                 for x in 0..r.grid[0] {
-                    let mut q =
-                        Sample::new(SampleKind::Fetch, TEXTURE_BINDING, num::DIM_2D, true);
+                    let mut q = Sample::new(SampleKind::Fetch, TEXTURE_BINDING, num::DIM_2D, true);
                     q.texel = vec![
                         (x + r.offset[0]) as i32,
                         (y + r.offset[1]) as i32,
@@ -714,9 +719,10 @@ fn the_drivers_read_back_kernel_fetches_each_texel_into_the_buffer() {
                     asked.push(q);
                     let at = OUT + r.buffer + u64::from(y * row + x * texel);
                     if texel == 4 {
-                        let w = a.iter().enumerate().fold(0u32, |w, (c, v)| {
-                            w | ((v & 0xff) << (8 * c))
-                        });
+                        let w = a
+                            .iter()
+                            .enumerate()
+                            .fold(0u32, |w, (c, v)| w | ((v & 0xff) << (8 * c)));
                         want.insert(at, w);
                     } else {
                         for (c, v) in a.iter().enumerate() {

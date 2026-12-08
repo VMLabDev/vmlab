@@ -1128,9 +1128,8 @@ pub fn sampled(
         let from_memory = found.samplers.get(&ss).copied();
         let at = match from_memory {
             Some(_) => 0,
-            None => slot_va(&words.samplers, ss, stride).ok_or_else(|| {
-                format!("{what} samples with sampler {ss}, which no word names")
-            })?,
+            None => slot_va(&words.samplers, ss, stride)
+                .ok_or_else(|| format!("{what} samples with sampler {ss}, which no word names"))?,
         };
         let one = |users: &mut UserVm| -> Result<SamplerUse, String> {
             // A sampler of a state store is 8 bytes with no border behind

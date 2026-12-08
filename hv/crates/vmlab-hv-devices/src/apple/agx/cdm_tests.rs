@@ -1221,3 +1221,172 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
     assert!(atomic.images.is_empty(), "{:?}", atomic.images);
     assert_eq!(atomic.uniforms[..8], heap.to_le_bytes());
 }
+
+/// The code of the kernel `name` of the Vulkan kernel corpus (#1843,
+/// `vmlab-hv-agx/tests/corpus/vk_kernel.jsonl`): the bytes of its main
+/// part and of its preamble, from Mesa's disassembly.
+fn vk_kernel_program(name: &str) -> (Vec<u8>, Vec<u8>) {
+    let path = format!(
+        "{}/../vmlab-hv-agx/tests/corpus/vk_kernel.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let code = |disasm: &str| -> Vec<u8> {
+        let mut out = Vec::new();
+        for line in disasm.lines() {
+            let hex = line.split_whitespace().nth(1).unwrap();
+            for i in (0..hex.len()).step_by(2) {
+                out.push(u8::from_str_radix(&hex[i..i + 2], 16).unwrap());
+            }
+        }
+        out
+    };
+    for line in std::fs::read_to_string(path).unwrap().lines() {
+        let p: serde_json::Value = serde_json::from_str(line).unwrap();
+        if p["name"] == name {
+            return (
+                code(p["main"].as_str().unwrap()),
+                code(p["preamble"].as_str().unwrap()),
+            );
+        }
+    }
+    panic!("no {name} in the corpus vk_kernel.jsonl");
+}
+
+/// R2 of `GZ23-REPORT.md` (#1843): the Vulkan driver's read-back kernel
+/// (`vkCmdCopyImageToBuffer`), whose preamble copies the descriptor of the
+/// image from its set into state slot 0 and whose main part fetches it, is
+/// a launch with one texture: the descriptor read from the set at the
+/// address its uniforms name, an unsigned view of a 2D array at the image's
+/// address, no sampler and no heap. A launch that samples follows a wait
+/// for the launches before it, so guest memory holds what they stored.
+#[test]
+fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::miptree::{Element, Shape, Tiling};
+    use super::queue::{Job, pipe};
+    use super::target::{encode_uniform_word, usc};
+    use super::texture::{Dimension, Texture, encode_texture};
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_agx::translate::TEXTURE_BINDING;
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = words + 0x100;
+    let set = fuzzing::UVA + 4 * PAGE;
+    let root = set + 0x1000;
+    let uniforms = set + 0x2000;
+    let image_va = fuzzing::UVA + 5 * PAGE;
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+
+    // The image: rgba8 of 16 by 16, two layers, its unsigned view.
+    let tex = encode_texture(&Texture {
+        dimension: Dimension::D2Array,
+        channels: 0x28,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: image_va,
+        acceleration: None,
+        sparse: false,
+        shape: Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(4),
+            width: 16,
+            height: 16,
+            layers: 2,
+            mipmapped: false,
+            mipmapped_z: false,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+        },
+    });
+    // The driver's push descriptor at 48 in its set; the root table and
+    // the set in u0 to u3.
+    write(set + 48, &tex);
+    write(uniforms, &[root.to_le_bytes(), set.to_le_bytes()].concat());
+
+    let (main, preamble) = vk_kernel_program("copy_rgba8");
+    let preamble_code = code + 0x400;
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((code - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&encode_uniform_word(0, 8, uniforms));
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0]);
+    list.extend_from_slice(&[usc::PRESHADER, 0, 0, 0]);
+    list.extend_from_slice(&((preamble_code - fuzzing::UVA) as u32).to_le_bytes());
+    write(words, &list);
+    write(code, &main);
+    write(preamble_code, &preamble);
+
+    // Two copies, as the driver records two regions.
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([64, 32, 1], [32, 32, 1]).barrier();
+    let b = s.words.len();
+    s.direct([32, 32, 2], [32, 32, 1]).barrier().terminate();
+    for at in [a, b] {
+        s.words[at + 4..at + 8].copy_from_slice(&pack(
+            "CDM Launch Word 1",
+            &[("Pipeline", words - fuzzing::UVA)],
+        ));
+    }
+    write(stream, &s.words);
+
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r).unwrap();
+    assert_eq!(
+        r.events,
+        [
+            format!("dispatch {:#x} [2, 1, 1] of [32, 32, 1]", stream + a as u64),
+            "wait".to_string(),
+            format!("dispatch {:#x} [1, 1, 2] of [32, 32, 1]", stream + b as u64),
+            "wait".to_string(),
+        ]
+    );
+    for d in &r.dispatches {
+        assert!(d.samples());
+        assert!(d.stores && !d.by_address && d.images.is_empty());
+        let t = &d.sampled.textures;
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!(t[0].binding, TEXTURE_BINDING);
+        assert_eq!(t[0].texture.address, image_va);
+        assert_eq!(t[0].texture.dimension, Dimension::D2Array);
+        assert_eq!(t[0].image.layers, 2);
+        assert_eq!(t[0].image.format.format, ash::vk::Format::R8G8B8A8_UINT);
+        assert!(d.sampled.samplers.is_empty() && d.sampled.heap.is_empty());
+    }
+
+    // A descriptor that does not decode is refused by name, with the
+    // kernel.
+    write(set + 48, &[0xffu8; 24]);
+    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    assert!(
+        err.contains("the kernel of the launch at") && err.contains("texture 0"),
+        "{err}"
+    );
+}

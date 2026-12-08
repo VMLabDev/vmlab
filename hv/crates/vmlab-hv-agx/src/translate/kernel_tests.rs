@@ -257,7 +257,11 @@ fn a_store_of_eight_or_sixteen_bits_writes_its_bytes_and_keeps_the_rest() {
         for w in 0..(2 * bytes) {
             let at = (4 * w) as usize;
             let word = u32::from_le_bytes(want[at..at + 4].try_into().unwrap());
-            assert_eq!(m.page[&(DEVICE_PAGE + 4 * w)], word, "{bytes} bytes, word {w}");
+            assert_eq!(
+                m.page[&(DEVICE_PAGE + 4 * w)],
+                word,
+                "{bytes} bytes, word {w}"
+            );
         }
         assert_eq!(m.page[&(DEVICE_PAGE + 4 * 4)], 0x1234_5678, "{bytes} bytes");
     }

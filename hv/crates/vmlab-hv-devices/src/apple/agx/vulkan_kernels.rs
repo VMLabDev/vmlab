@@ -52,9 +52,7 @@ use std::collections::HashMap;
 
 use ash::vk;
 use vm_memory::{Bytes, GuestAddress};
-use vmlab_hv_agx::translate::{
-    HEAP_BINDING, KERNEL_PUSH_BYTES, TEXTURE_BINDING, UNIFORM_BINDING,
-};
+use vmlab_hv_agx::translate::{HEAP_BINDING, KERNEL_PUSH_BYTES, TEXTURE_BINDING, UNIFORM_BINDING};
 
 use super::super::compute::{self, Dispatch, ImageUse};
 use super::super::draw::TextureUse;
@@ -291,8 +289,16 @@ impl<'a> Dispatches<'a> {
         let sampled = &dispatch.sampled;
         let layout = KernelLayout {
             images: &images,
-            textures: &sampled.textures.iter().map(|t| t.binding).collect::<Vec<_>>(),
-            samplers: &sampled.samplers.iter().map(|s| s.binding).collect::<Vec<_>>(),
+            textures: &sampled
+                .textures
+                .iter()
+                .map(|t| t.binding)
+                .collect::<Vec<_>>(),
+            samplers: &sampled
+                .samplers
+                .iter()
+                .map(|s| s.binding)
+                .collect::<Vec<_>>(),
             heap: sampled.heap.len() as u32,
         };
         // SAFETY: the function's contract.
@@ -650,25 +656,24 @@ impl<'a> Dispatches<'a> {
             self.held.push(staging);
             let made = self.gpu.sampled_image(&t.image)?;
             self.textures.push(made);
-            let copies: Vec<vk::BufferImageCopy> =
-                super::super::sampling::copies(&tree, &t.image)
-                    .iter()
-                    .map(|c| {
-                        vk::BufferImageCopy::default()
-                            .buffer_offset(c.offset)
-                            .image_subresource(vk::ImageSubresourceLayers {
-                                aspect_mask: vk::ImageAspectFlags::COLOR,
-                                mip_level: c.level,
-                                base_array_layer: 0,
-                                layer_count: c.layers,
-                            })
-                            .image_extent(vk::Extent3D {
-                                width: c.extent.0,
-                                height: c.extent.1,
-                                depth: c.extent.2,
-                            })
-                    })
-                    .collect();
+            let copies: Vec<vk::BufferImageCopy> = super::super::sampling::copies(&tree, &t.image)
+                .iter()
+                .map(|c| {
+                    vk::BufferImageCopy::default()
+                        .buffer_offset(c.offset)
+                        .image_subresource(vk::ImageSubresourceLayers {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            mip_level: c.level,
+                            base_array_layer: 0,
+                            layer_count: c.layers,
+                        })
+                        .image_extent(vk::Extent3D {
+                            width: c.extent.0,
+                            height: c.extent.1,
+                            depth: c.extent.2,
+                        })
+                })
+                .collect();
             let range = vk::ImageSubresourceRange {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 base_mip_level: 0,
