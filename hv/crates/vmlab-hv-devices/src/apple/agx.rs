@@ -63,6 +63,7 @@
 pub mod background;
 pub mod cmdbuf;
 pub mod cmdbuf_table;
+pub mod etc;
 #[cfg(test)]
 pub mod fuzzing;
 pub mod initdata;
@@ -643,6 +644,8 @@ impl Firmware {
 
 #[cfg(test)]
 mod cmdbuf_tests;
+#[cfg(test)]
+mod etc_tests;
 #[cfg(test)]
 mod render_tests;
 #[cfg(test)]
