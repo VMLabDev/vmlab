@@ -1567,7 +1567,11 @@ fn run_inner(
                 let Val::Image(binding) = get(&values, w[0])? else {
                     return Err(ExecError("write to a non-image".into()));
                 };
-                let coord = get(&values, w[1])?;
+                // A 1D image's coordinate is a scalar.
+                let coord = match get(&values, w[1])? {
+                    v @ Val::Composite(_) => v,
+                    v => Val::Composite(vec![v, Val::Int { bits: 0, width: 32 }]),
+                };
                 let c = coord.parts()?;
                 let texel = get(&values, w[2])?;
                 let t = texel.parts()?;
