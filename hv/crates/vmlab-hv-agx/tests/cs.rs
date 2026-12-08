@@ -107,7 +107,10 @@ fn global(glsl: &str) -> [u32; 3] {
         .lines()
         .find_map(|l| l.strip_prefix("// global: "))
         .expect("a global line");
-    let v: Vec<u32> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    let v: Vec<u32> = line
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect();
     [v[0], v[1], v[2]]
 }
 
@@ -175,8 +178,9 @@ impl Paged {
             if table.len() < len {
                 table.resize(len, 0);
             }
-            let entry =
-                TABLE_TOP as usize + s * TABLE_SECOND as usize + ((va >> 14) & (TABLE_SECOND - 1)) as usize;
+            let entry = TABLE_TOP as usize
+                + s * TABLE_SECOND as usize
+                + ((va >> 14) & (TABLE_SECOND - 1)) as usize;
             table[entry] = device;
         }
         let mut words = HashMap::new();
@@ -310,8 +314,8 @@ fn kernels_compute_what_their_glsl_computes() {
             local_size: local,
             ..Bindings::default()
         };
-        let t = translate(&program, Stage::Kernel, &bindings)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let t =
+            translate(&program, Stage::Kernel, &bindings).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(t.interface.push_bytes, KERNEL_PUSH_BYTES, "{name}");
         if let Some(v) = spirv_val(&t.spirv, name) {
             v.unwrap_or_else(|e| panic!("{name}: spirv-val: {e}"));
@@ -332,7 +336,10 @@ fn kernels_compute_what_their_glsl_computes() {
         )
         .unwrap_or_else(|e| panic!("{name}: the translation: {e}"));
         let threads: u64 = local.iter().map(|n| u64::from(*n)).product();
-        assert_eq!(all, threads * groups.iter().map(|n| u64::from(*n)).product::<u64>());
+        assert_eq!(
+            all,
+            threads * groups.iter().map(|n| u64::from(*n)).product::<u64>()
+        );
 
         let theirs = &flat.0;
         let ours = paged.buffers(&start);

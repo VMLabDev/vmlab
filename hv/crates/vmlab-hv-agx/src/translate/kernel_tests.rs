@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::spirv::num;
 use crate::exec::{self, DeviceMemory, Grid};
 use crate::program::from_parts;
+use crate::spirv::num;
 use crate::translate::{Bindings, PAGE, TABLE_SECOND, TABLE_TOP, translate};
 
 /// `mov $r0, thread_in_grid_x`.
@@ -27,12 +27,7 @@ const DEVICE_PAGE: u64 = 0x5000_0000;
 
 /// `mov $r1, <sr>`.
 fn mfsr_r1(sr: u32) -> [u8; 4] {
-    [
-        0xf2,
-        0x05,
-        (sr & 0x3f) as u8,
-        (((sr >> 6) & 3) << 2) as u8,
-    ]
+    [0xf2, 0x05, (sr & 0x3f) as u8, (((sr >> 6) & 3) << 2) as u8]
 }
 
 /// r0 the thread's place on x, r1 a special register, then the store of r1
@@ -124,7 +119,13 @@ fn the_local_size_is_a_constant_of_the_module() {
     // threads_per_threadgroup_x, _y and _z (4 to 6).
     for (sr, want) in [(4, 8), (5, 2), (6, 1)] {
         let mut m = Memory::new(true);
-        run(&kernel(sr, STORE, BASE_LO), [8, 2, 1], [2, 1, 1], [16, 1, 1], &mut m);
+        run(
+            &kernel(sr, STORE, BASE_LO),
+            [8, 2, 1],
+            [2, 1, 1],
+            [16, 1, 1],
+            &mut m,
+        );
         for x in 0..16 {
             assert_eq!(m.page[&(DEVICE_PAGE + 4 * x)], want, "sr {sr}, thread {x}");
         }
@@ -135,7 +136,13 @@ fn the_local_size_is_a_constant_of_the_module() {
 fn the_guard_stops_the_threads_past_the_global_size() {
     // threadgroup_in_grid_x: groups of 8, a global size of 13.
     let mut m = Memory::new(true);
-    run(&kernel(0, STORE, BASE_LO), [8, 1, 1], [2, 1, 1], [13, 1, 1], &mut m);
+    run(
+        &kernel(0, STORE, BASE_LO),
+        [8, 1, 1],
+        [2, 1, 1],
+        [13, 1, 1],
+        &mut m,
+    );
     assert_eq!(m.writes, 13);
     for x in 0..16u64 {
         let want = if x < 13 { (x / 8) as u32 } else { 0 };
@@ -143,14 +150,26 @@ fn the_guard_stops_the_threads_past_the_global_size() {
     }
     // A global size of 0 on another axis runs no thread.
     let mut m = Memory::new(true);
-    run(&kernel(0, STORE, BASE_LO), [8, 1, 1], [2, 1, 1], [16, 0, 1], &mut m);
+    run(
+        &kernel(0, STORE, BASE_LO),
+        [8, 1, 1],
+        [2, 1, 1],
+        [16, 0, 1],
+        &mut m,
+    );
     assert_eq!(m.writes, 0);
 }
 
 #[test]
 fn a_store_where_nothing_maps_writes_nothing() {
     let mut m = Memory::new(false);
-    run(&kernel(80, STORE, BASE_LO), [4, 1, 1], [1, 1, 1], [4, 1, 1], &mut m);
+    run(
+        &kernel(80, STORE, BASE_LO),
+        [4, 1, 1],
+        [1, 1, 1],
+        [4, 1, 1],
+        &mut m,
+    );
     assert_eq!(m.writes, 0);
 }
 
@@ -160,7 +179,13 @@ fn a_store_to_an_address_that_is_not_a_multiple_of_four_writes_nothing() {
     let mut lo = BASE_LO;
     lo[2] = 2;
     let mut m = Memory::new(true);
-    run(&kernel(80, STORE, lo), [4, 1, 1], [1, 1, 1], [4, 1, 1], &mut m);
+    run(
+        &kernel(80, STORE, lo),
+        [4, 1, 1],
+        [1, 1, 1],
+        [4, 1, 1],
+        &mut m,
+    );
     assert_eq!(m.writes, 0);
 }
 

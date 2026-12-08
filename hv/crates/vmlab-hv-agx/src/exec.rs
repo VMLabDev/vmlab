@@ -553,9 +553,8 @@ pub fn dispatch(
                                 groups: grid.groups,
                                 store: &store,
                             };
-                            run_inner(words, &env, None, Some(&c)).map_err(|e| {
-                                ExecError(format!("invocation {gid:?}: {}", e.0))
-                            })?;
+                            run_inner(words, &env, None, Some(&c))
+                                .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?;
                             ran += 1;
                         }
                     }
@@ -938,7 +937,8 @@ fn run_inner(
                 let here = float(&get(&values, w[2])?)?;
                 let mut next = *env;
                 next.frag_coord[if ins.opcode == op::DPDX { 0 } else { 1 }] += 1.0;
-                let Outcome::Probe(there) = run_inner(words, &next, Some((pc - 1, w[2])), compute)? else {
+                let Outcome::Probe(there) = run_inner(words, &next, Some((pc - 1, w[2])), compute)?
+                else {
                     return Err(ExecError("the neighbour's run ended early".into()));
                 };
                 Val::Float(float(&there)? - here)
@@ -967,8 +967,10 @@ fn run_inner(
             | OP_U_DIV
             | OP_U_MOD => {
                 let opcode = ins.opcode;
-                zip_int(&get(&values, w[2])?, &get(&values, w[3])?, &|a, b, width| {
-                    match opcode {
+                zip_int(
+                    &get(&values, w[2])?,
+                    &get(&values, w[3])?,
+                    &|a, b, width| match opcode {
                         op::I_ADD => Ok(a.wrapping_add(b)),
                         op::I_SUB => Ok(a.wrapping_sub(b)),
                         op::I_MUL => Ok(a.wrapping_mul(b)),
@@ -982,8 +984,8 @@ fn run_inner(
                             let sh = (b.min(u64::from(width - 1))) as u32;
                             Ok((sext(a, width) >> sh) as u64)
                         }
-                    }
-                })?
+                    },
+                )?
             }
             op::S_NEGATE => {
                 let (a, width) = get(&values, w[2])?.int()?;
@@ -1067,7 +1069,11 @@ fn run_inner(
                 };
                 let mut t = match ptr_types.get(&w[2]).and_then(|p| types.get(p)) {
                     Some(Ty::Pointer(p)) => *p,
-                    _ => return Err(ExecError("an access chain of an untyped device pointer".into())),
+                    _ => {
+                        return Err(ExecError(
+                            "an access chain of an untyped device pointer".into(),
+                        ));
+                    }
                 };
                 for idx in &w[3..] {
                     let (bits, width) = get(&values, *idx)?.int()?;
@@ -1084,9 +1090,8 @@ fn run_inner(
                             (member, 0)
                         }
                         Some(Ty::Array(e, _)) => {
-                            let stride = decoration(t, num::DEC_ARRAY_STRIDE).ok_or_else(|| {
-                                ExecError("a device array with no stride".into())
-                            })?;
+                            let stride = decoration(t, num::DEC_ARRAY_STRIDE)
+                                .ok_or_else(|| ExecError("a device array with no stride".into()))?;
                             (*e, i64::from(stride))
                         }
                         Some(Ty::Vector(e, _)) => {
@@ -1148,8 +1153,9 @@ fn run_inner(
                 let Val::Device(address) = get(&values, w[0])? else {
                     unreachable!()
                 };
-                let c = compute
-                    .ok_or_else(|| ExecError("a store to device memory outside a dispatch".into()))?;
+                let c = compute.ok_or_else(|| {
+                    ExecError("a store to device memory outside a dispatch".into())
+                })?;
                 let (bits, width) = get(&values, w[1])?.int()?;
                 if !address.is_multiple_of(u64::from(width / 8)) {
                     return Err(ExecError(format!(
