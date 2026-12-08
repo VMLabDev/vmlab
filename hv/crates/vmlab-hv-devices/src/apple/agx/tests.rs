@@ -1234,6 +1234,77 @@ fn a_job_that_runs_too_long_gives_timeout_and_retires_after_resume() {
     );
 }
 
+/// A renderer whose host device is lost under the job, as amdgpu does to
+/// work that runs past its 2 s `lockup_timeout` (B4 of GZ8-REPORT.md).
+struct Lost;
+
+impl Renderer for Lost {
+    fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        Err(RenderError::Lost(super::vulkan::vkerr_text(
+            "vkQueueSubmit",
+            ash::vk::Result::ERROR_DEVICE_LOST,
+        )))
+    }
+}
+
+/// B4 of GZ8-REPORT.md: a job under which the host lost its device ran too
+/// long for the host, so it ends as a job that runs too long does:
+/// `Timeout` with its count and slot, the halt and the pending stamp, no
+/// fault information and no channel error; it retires after `resume`, and
+/// the next job of the queue runs.
+#[test]
+fn a_job_whose_host_device_is_lost_gives_timeout_and_retires_after_resume() {
+    let clock: Clock = Arc::new(|| 1);
+    let (mut asc, scene) = gpu_with(Box::new(Lost), clock);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    let at = fuzzing::ring_messages(fuzzing::EVENT);
+    assert_eq!(scene.kread32(at), event_msg::TIMEOUT);
+    assert_eq!(scene.kread32(at + event_msg::TIMEOUT_COUNTER), 1);
+    assert_eq!(
+        scene.kread32(at + event_msg::TIMEOUT_SLOT),
+        fuzzing::VTX_SLOT
+    );
+    assert_eq!(fault_register(&mut asc), 0);
+    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED), 1);
+    assert_eq!(
+        pending(&scene, 0),
+        (1 | fuzzing::VTX_SLOT << 4, fuzzing::VTX_VALUE)
+    );
+    driver_recovers(&scene);
+    assert_eq!(look(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT),
+        fuzzing::VTX_VALUE
+    );
+    assert_eq!(
+        event(&scene, 1),
+        (event_msg::FLAG, [1 << fuzzing::VTX_SLOT, 0, 0, 0])
+    );
+}
+
+/// B4: the renderer tells a lost device from a refusal by the text its
+/// Vulkan errors carry, so it drops that device and opens another.
+#[test]
+fn a_vulkan_call_that_returns_device_lost_is_told_from_a_refusal() {
+    use super::vulkan::{device_lost, vkerr_text};
+    use ash::vk::Result as R;
+    assert!(device_lost(&vkerr_text("vkQueueSubmit", R::ERROR_DEVICE_LOST)));
+    assert!(device_lost(&vkerr_text("vkWaitForFences", R::ERROR_DEVICE_LOST)));
+    for other in [
+        R::ERROR_OUT_OF_DEVICE_MEMORY,
+        R::ERROR_OUT_OF_HOST_MEMORY,
+        R::ERROR_INITIALIZATION_FAILED,
+        R::TIMEOUT,
+    ] {
+        assert!(!device_lost(&vkerr_text("vkQueueSubmit", other)), "{other:?}");
+    }
+    assert!(!device_lost("draw 0: smpf: an implicit level outside a fragment program"));
+}
+
 /// GD8 and reviewer note N3 of #1711: the fragment job's finalize names a
 /// firmware stamp that does not map. Its microsequence fails at the end,
 /// so none of its timestamps is written; the job gives `ChannelError`

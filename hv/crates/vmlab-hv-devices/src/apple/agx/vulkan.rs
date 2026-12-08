@@ -386,8 +386,17 @@ impl Renderer for VulkanRenderer {
                     fault,
                 })?;
         }
-        // What the renderer does not take is refused by name (GD8).
-        self.draw(job, users).map_err(RenderError::Refused)
+        // What the renderer does not take is refused by name (GD8). A lost
+        // device is dropped, and the next job opens a new one (B4).
+        self.draw(job, users).map_err(|why| {
+            if device_lost(&why) {
+                log::warn!("apple/agx: the host lost the Vulkan device: {why}; the next job opens it again");
+                self.gpu = None;
+                RenderError::Lost(why)
+            } else {
+                RenderError::Refused(why)
+            }
+        })
     }
 
     fn reset(&mut self) {
@@ -1314,7 +1323,19 @@ fn udmabuf(memfd: i32, offset: u64, size: u64) -> Result<OwnedFd, String> {
 type VkResult<T> = Result<T, String>;
 
 fn vkerr(what: &'static str) -> impl Fn(vk::Result) -> String {
-    move |e| format!("{what}: {e}")
+    move |e| vkerr_text(what, e)
+}
+
+/// The text of a Vulkan call's error, as the renderer's refusals carry it.
+pub(super) fn vkerr_text(what: &str, e: vk::Result) -> String {
+    format!("{what}: {e}")
+}
+
+/// Whether a refusal of the renderer is a Vulkan call that returned
+/// `VK_ERROR_DEVICE_LOST` ([`vkerr`]'s form): the host's driver ended the
+/// device's work, and every later call on that device fails the same way.
+pub(super) fn device_lost(why: &str) -> bool {
+    why.contains(&vk::Result::ERROR_DEVICE_LOST.to_string())
 }
 
 impl Gpu {

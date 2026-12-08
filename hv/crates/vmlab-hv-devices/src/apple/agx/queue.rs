@@ -526,6 +526,11 @@ pub enum RenderError {
     Fault { va: u64, write: bool, fault: Fault },
     /// The renderer refuses the job (GD8), and says why.
     Refused(String),
+    /// The host lost the device under the job (B4 of GZ8-REPORT.md): its
+    /// driver ended work of ours that ran past its own limit, which on
+    /// amdgpu is the 2 s `lockup_timeout`. The firmware's answer to a job
+    /// that runs too long is `Timeout`, so that is what the guest gets.
+    Lost(String),
 }
 
 impl std::fmt::Display for RenderError {
@@ -537,6 +542,7 @@ impl std::fmt::Display for RenderError {
                 if *write { "write" } else { "read" }
             ),
             RenderError::Refused(why) => f.write_str(why),
+            RenderError::Lost(why) => write!(f, "the host lost the device: {why}"),
         }
     }
 }
@@ -1306,6 +1312,12 @@ impl Engine<'_> {
                 })
             }
             Err(RenderError::Refused(why)) => Err(refused(format!("the renderer: {why}"))),
+            Err(lost @ RenderError::Lost(_)) => {
+                self.note(format!(
+                    "a job of pipe {pipe_type} at {command:#x} after {took} ns on the host: {lost}"
+                ));
+                Err(Failure::Timeout)
+            }
         }
     }
 
