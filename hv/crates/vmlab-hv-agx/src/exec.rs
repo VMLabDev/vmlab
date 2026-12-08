@@ -323,7 +323,8 @@ struct Ins<'w> {
     w: &'w [u32],
 }
 
-fn f16_to_f32(h: u16) -> f32 {
+/// The float of a half float, as `UnpackHalf2x16` gives it.
+pub fn f16_to_f32(h: u16) -> f32 {
     let sign = u32::from(h >> 15) << 31;
     let exp = u32::from((h >> 10) & 0x1f);
     let man = u32::from(h & 0x3ff);
@@ -342,7 +343,9 @@ fn f16_to_f32(h: u16) -> f32 {
     f32::from_bits(bits)
 }
 
-fn f32_to_f16(f: f32) -> u16 {
+/// The half float of a float, rounded to the nearest even, as
+/// `PackHalf2x16` gives it.
+pub fn f32_to_f16(f: f32) -> u16 {
     let b = f.to_bits();
     let sign = ((b >> 16) & 0x8000) as u16;
     let exp = ((b >> 23) & 0xff) as i32;

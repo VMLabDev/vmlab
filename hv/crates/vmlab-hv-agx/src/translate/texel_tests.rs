@@ -1,0 +1,166 @@
+//! The Rust model of the conversions of `texel.rs` at values the formats'
+//! specifications fix, and the place of a texel in a small layout.
+
+use super::*;
+
+fn chans(kind: ChannelKind, bits: &[(u32, u32)]) -> Encoding {
+    let mut out = [None; 4];
+    for (i, (b, s)) in bits.iter().enumerate() {
+        out[i] = Some(Channel {
+            kind,
+            bits: *b,
+            shift: *s,
+        });
+    }
+    Encoding::Channels(out)
+}
+
+fn format(bytes: u32, encoding: Encoding, srgb: bool) -> TexelFormat {
+    TexelFormat {
+        bytes,
+        encoding,
+        srgb,
+        store_swizzle: [0, 1, 2, 3],
+        load_swizzle: [0, 1, 2, 3],
+    }
+}
+
+fn f(v: [f32; 4]) -> [u32; 4] {
+    v.map(f32::to_bits)
+}
+
+#[test]
+fn unorm_rounds_to_the_nearest_even_and_clamps() {
+    let rgba8 = format(
+        4,
+        chans(ChannelKind::Unorm, &[(8, 0), (8, 8), (8, 16), (8, 24)]),
+        false,
+    );
+    rgba8.check().unwrap();
+    // 0.5 * 255 = 127.5 rounds to 128; -1 and NaN clamp to 0, 2 to 255.
+    assert_eq!(rgba8.encode(f([0.5, -1.0, f32::NAN, 2.0]))[0], 0xff00_0080);
+    let back = rgba8.decode([0xff00_0080, 0, 0, 0]);
+    assert_eq!(f32::from_bits(back[0]), 128.0 / 255.0);
+    assert_eq!(f32::from_bits(back[3]), 1.0);
+}
+
+#[test]
+fn srgb_follows_the_curve_on_the_colour_channels_only() {
+    let srgb = format(
+        4,
+        chans(ChannelKind::Unorm, &[(8, 0), (8, 8), (8, 16), (8, 24)]),
+        true,
+    );
+    srgb.check().unwrap();
+    // Linear 0.5 is sRGB 0.7354, 187.5 of 255: 188. Alpha stays linear.
+    let w = srgb.encode(f([0.5, 0.0, 1.0, 0.5]))[0];
+    assert_eq!(w, 0x80ff_00bc);
+    let back = srgb.decode([w, 0, 0, 0]);
+    assert!((f32::from_bits(back[0]) - 0.5).abs() < 0.003);
+    assert!((f32::from_bits(back[2]) - 1.0).abs() < 1.0e-6);
+}
+
+#[test]
+fn the_packed_16_bit_formats_put_red_in_the_low_bits() {
+    let rgb565 = format(
+        2,
+        chans(ChannelKind::Unorm, &[(5, 0), (6, 5), (5, 11)]),
+        false,
+    );
+    rgb565.check().unwrap();
+    assert_eq!(rgb565.encode(f([1.0, 0.0, 1.0, 0.0]))[0], 0xf81f);
+    assert_eq!(rgb565.encode(f([0.0, 1.0, 0.0, 0.0]))[0], 0x07e0);
+    let rgba4 = format(
+        2,
+        chans(ChannelKind::Unorm, &[(4, 0), (4, 4), (4, 8), (4, 12)]),
+        false,
+    );
+    assert_eq!(rgba4.encode(f([1.0, 0.0, 0.2, 1.0]))[0], 0xf30f);
+}
+
+#[test]
+fn the_packed_floats_agree_with_their_extensions() {
+    let r11 = format(4, Encoding::Rg11B10F, false);
+    r11.check().unwrap();
+    // 1.0 is exponent 15, mantissa 0, in both widths.
+    assert_eq!(
+        r11.encode(f([1.0, 1.0, 1.0, 0.0]))[0],
+        0x3c0 | 0x3c0 << 11 | 0x1e0 << 22
+    );
+    // Negative values are 0, past the largest finite is the largest finite.
+    assert_eq!(r11.encode(f([-3.0, 1.0e6, 0.0, 0.0]))[0], 0x7bf << 11);
+    assert_eq!(r11.encode(f([f32::INFINITY, 0.0, 0.0, 0.0]))[0], 0x7c0);
+    let back = r11.decode([0x3c0 | 0x3c0 << 11 | 0x1e0 << 22, 0, 0, 0]);
+    assert_eq!(&back[..3], &f([1.0, 1.0, 1.0, 0.0])[..3]);
+
+    let e5 = format(4, Encoding::Rgb9E5, false);
+    // (1, 1, 1): exponent 16 (bias 15, one more for the mantissa's point),
+    // each mantissa 256.
+    let w = e5.encode(f([1.0, 1.0, 1.0, 0.0]))[0];
+    assert_eq!(w, 256 | 256 << 9 | 256 << 18 | 16 << 27);
+    assert_eq!(&e5.decode([w, 0, 0, 0])[..3], &f([1.0, 1.0, 1.0, 0.0])[..3]);
+    // A mantissa that rounds up to 512 takes the next exponent.
+    let w = e5.encode(f([1.999, 0.0, 0.5, 0.0]))[0];
+    assert_eq!(w >> 27, 17);
+    assert_eq!(w & 0x1ff, 256);
+    // The largest value, and what is past it.
+    let w = e5.encode(f([1.0e9, 0.0, 0.0, 0.0]))[0];
+    assert_eq!(f32::from_bits(e5.decode([w, 0, 0, 0])[0]), 65408.0);
+}
+
+#[test]
+fn integer_and_snorm_channels_truncate_and_extend() {
+    let rg16i = format(4, chans(ChannelKind::Sint, &[(16, 0), (16, 16)]), false);
+    rg16i.check().unwrap();
+    let w = rg16i.encode([(-2i32) as u32, 0x1_0005, 0, 0])[0];
+    assert_eq!(w, 0x0005_fffe);
+    assert_eq!(rg16i.decode([w, 0, 0, 0])[0], (-2i32) as u32);
+    let snorm = format(1, chans(ChannelKind::Snorm, &[(8, 0)]), false);
+    assert_eq!(snorm.encode(f([-1.0, 0.0, 0.0, 0.0]))[0], 0x81);
+    assert_eq!(f32::from_bits(snorm.decode([0x80, 0, 0, 0])[0]), -1.0);
+}
+
+#[test]
+fn a_load_swizzle_reads_constants_and_absent_channels() {
+    let mut r32 = format(4, chans(ChannelKind::Uint, &[(32, 0)]), false);
+    r32.load_swizzle = [0, SWIZZLE_ZERO, SWIZZLE_ZERO, SWIZZLE_ONE];
+    assert_eq!(r32.decode([7, 0, 0, 0]), [7, 0, 0, 1]);
+    r32.load_swizzle = [0, 1, 2, 3];
+    assert_eq!(r32.decode([7, 0, 0, 0]), [7, 0, 0, 1]);
+}
+
+#[test]
+fn refused_formats_are_named() {
+    let f3 = format(4, chans(ChannelKind::Float, &[(8, 0)]), false);
+    assert!(f3.check().unwrap_err().contains("float channel"));
+    let wide = format(2, chans(ChannelKind::Uint, &[(16, 8)]), false);
+    assert!(wide.check().unwrap_err().contains("channel of 16 bits"));
+    let srgb16 = format(2, chans(ChannelKind::Unorm, &[(16, 0)]), true);
+    assert!(srgb16.check().is_err());
+}
+
+#[test]
+fn a_tiled_texel_is_morton_ordered_inside_its_tile() {
+    let l = TexelLayout {
+        base: 0,
+        layer_stride: 0x10000,
+        bytes: 4,
+        width: 100,
+        height: 100,
+        layers: 2,
+        tiling: TexelTiling::Tiled {
+            tile: (64, 64),
+            across: 2,
+        },
+    };
+    assert_eq!(l.offset(1, 0, 0), 4);
+    assert_eq!(l.offset(0, 1, 0), 8);
+    assert_eq!(l.offset(3, 3, 0), 60);
+    assert_eq!(l.offset(64, 0, 0), 64 * 64 * 4);
+    assert_eq!(l.offset(0, 64, 1), 0x10000 + 2 * 64 * 64 * 4);
+    let lin = TexelLayout {
+        tiling: TexelTiling::Linear { stride: 512 },
+        ..l
+    };
+    assert_eq!(lin.offset(3, 2, 1), 0x10000 + 1024 + 12);
+}

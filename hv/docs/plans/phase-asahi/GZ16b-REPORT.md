@@ -191,3 +191,8 @@ The rest of GZ16b, and GZ16c of `GZ16-REPORT.md`, are two cards:
   `atomic_store_2d_r32ui` of this corpus become its first proofs. Size M.
 - **GZ16d: the seam and the dEQP baseline**, as GZ16c of `GZ16-REPORT.md`
   wrote it, with the image atomic's draw. Size S, after GZ16c.
+
+Note of #1828 (GZ16c): neither GZ16c nor GZ16d removes R2 of
+`GZ23-REPORT.md`, a driver kernel that samples a texture. GZ16c builds
+images loaded and stored by address (`GZ16c-REPORT.md`), and a sampled
+texture in a kernel stays refused.

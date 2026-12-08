@@ -1,0 +1,278 @@
+//! Stores and loads of images by address in each format the shader converts
+//! (card GZ16c of `hv/docs/plans/phase-asahi/GS1-GPU.md`, GD14, GH10), each
+//! texel's address checked against [`Miptree::offset`].
+//!
+//! Mesa's own kernels of `vmlab-hv-agx/tests/corpus/img.jsonl` (an `imgw`
+//! through PBE slot 1, and `read_write`'s load through texture slot 0 and
+//! store through slot 1) run with their image bound as the device binds an
+//! image of a format no host storage image holds: an `AddressImage` made
+//! from the descriptor's image (`WrittenImage::address_image`). The formats
+//! are those GH10 names (sRGB, the packed 16-bit R5G6B5 and R4G4B4A4,
+//! E5B9G9R9, and R11G11B10, which a device may not bind either), sRGB with
+//! the BGRA swizzle, and formats a host binds, so that the conversion of
+//! every kind of channel runs.
+//!
+//! For each format and layout: the first way runs the SPIR-V of the GLSL on
+//! the executor with a storage image whose texel `(x, y)` is the element at
+//! [`Miptree::offset`] of the view's level from the image's address,
+//! packed and unpacked by the translator's Rust model of the format
+//! (`TexelFormat::encode`, `decode`, which its own tests pin to the values
+//! of the formats' specifications). The second runs the translation over
+//! the same guest memory reached by address. Their guest memory must be
+//! equal word for word, and every word the translation changed must hold a
+//! texel the GLSL wrote: a texel the translation put anywhere but at
+//! `Miptree::offset`, or converted in another way than the model, makes
+//! the two differ.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use vmlab_hv_agx::exec::{self, Grid};
+use vmlab_hv_agx::translate::{Bindings, Stage, translate};
+
+use super::image::WrittenImage;
+use super::image_atomic_tests::{
+    Guest, GuestImage, Pack, check_disasm, corpus, global, noise, program_of, push, words,
+};
+use super::miptree::{Element, Miptree, Shape, Tiling};
+use super::texture::Dimension;
+
+/// The image, as a GPU address.
+const IMAGE: u64 = 0x12_0000_0000;
+
+/// One format: its name, the descriptor's channels, type, sRGB and
+/// swizzle, and whether the host binds a storage image of it.
+struct Format {
+    what: &'static str,
+    channels: u64,
+    kind: u64,
+    srgb: bool,
+    swizzle: [u8; 4],
+    bytes: u32,
+}
+
+const fn fmt(what: &'static str, channels: u64, kind: u64, srgb: bool, bytes: u32) -> Format {
+    Format {
+        what,
+        channels,
+        kind,
+        srgb,
+        swizzle: [0, 1, 2, 3],
+        bytes,
+    }
+}
+
+/// The float formats: those of GH10, then formats the host binds.
+const FLOAT_FORMATS: [Format; 12] = [
+    fmt("rgba8 sRGB", 0x28, 0, true, 4),
+    fmt("rg8 sRGB", 0x0a, 0, true, 2),
+    fmt("r8 sRGB", 0x00, 0, true, 1),
+    fmt("r5g6b5", 0x0b, 0, false, 2),
+    fmt("r4g4b4a4", 0x0c, 0, false, 2),
+    fmt("e5b9g9r9", 0x27, 4, false, 4),
+    fmt("r11g11b10f", 0x25, 4, false, 4),
+    fmt("rgba8", 0x28, 0, false, 4),
+    fmt("rgba8 snorm", 0x28, 1, false, 4),
+    fmt("rgb10a2", 0x26, 0, false, 4),
+    fmt("rgba16f", 0x32, 4, false, 8),
+    fmt("rgba32f", 0x38, 4, false, 16),
+];
+
+/// The integer formats, stored by `store_2d_rgba32ui` and `..i`.
+const INT_FORMATS: [Format; 3] = [
+    fmt("rgba16ui", 0x32, 2, false, 8),
+    fmt("rg16i", 0x23, 3, false, 4),
+    fmt("r8ui", 0x00, 2, false, 1),
+];
+
+/// One layout of the image for elements of `bytes`.
+fn layouts(bytes: u32) -> Vec<(String, Shape, u32)> {
+    let s = |tiling, width, height| Shape {
+        tiling,
+        element: Element::pixel(bytes),
+        width,
+        height,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+    };
+    let mut linear = s(Tiling::Linear, 24, 9);
+    linear.linear_stride = (24 * bytes).next_multiple_of(16) + 32;
+    let mut mip = s(Tiling::Gpu, 256, 64);
+    mip.mipmapped = true;
+    vec![
+        ("linear 24x9, padded stride".into(), linear, 0),
+        ("twiddled 32x8".into(), s(Tiling::Twiddled, 32, 8), 0),
+        ("GPU-tiled 160x72".into(), s(Tiling::Gpu, 160, 72), 0),
+        ("GPU-tiled 256x64 level 1".into(), mip, 1),
+    ]
+}
+
+/// Run kernel `name` with its image of format `f` at each layout by
+/// address; the texels the GLSL wrote, in all.
+fn run(name: &str, f: &Format, table: &mut Vec<String>) -> usize {
+    let p = corpus("img.jsonl")
+        .into_iter()
+        .find(|p| p["name"] == name)
+        .unwrap_or_else(|| panic!("{name} in img.jsonl"));
+    let program = program_of(&p);
+    check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), name);
+    let glsl = p["glsl"].as_str().unwrap();
+    let local: Vec<u32> = p["local"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as u32)
+        .collect();
+    let local = [local[0], local[1], local[2]];
+    let global = global(glsl);
+    let groups = [0, 1, 2].map(|c| global[c].div_ceil(local[c]));
+    let mut total = 0;
+    for (layout, shape, level) in layouts(f.bytes) {
+        let what = format!("{name}, {}, {layout}", f.what);
+        let image = WrittenImage {
+            dimension: Dimension::D2,
+            channels: f.channels,
+            kind: f.kind,
+            swizzle: f.swizzle,
+            srgb: f.srgb,
+            level,
+            address: IMAGE,
+            shape,
+        };
+        let tree = Miptree::new(shape).unwrap_or_else(|e| panic!("{what}: {e}"));
+        // Every slot the kernel names is the one image, as `read_write`
+        // binds its texture and PBE descriptors at one address.
+        let mut bindings = Bindings {
+            local_size: local,
+            ..Bindings::default()
+        };
+        let mut format = None;
+        for slot in [0, 1] {
+            let a = image
+                .address_image(slot, f.swizzle)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            // The place of a texel of the module against the model's.
+            for (x, y) in [(0, 0), (1, 0), (0, 1), (5, 3), (15, 7), (23, 7)] {
+                assert_eq!(
+                    a.layout.base - IMAGE + a.layout.offset(x, y, 0),
+                    tree.offset(level, 0, x, y),
+                    "{what}: texel ({x}, {y})"
+                );
+            }
+            format = Some(a.format);
+            bindings.address_images.push(a);
+        }
+        let format = format.expect("a format");
+        let t =
+            translate(&program, Stage::Kernel, &bindings).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(t.interface.images.is_empty(), "{what}: no storage image");
+
+        let span = tree.size.div_ceil(4) as usize + 1;
+        let mem: BTreeMap<u64, u32> = noise(span, tree.size ^ f.channels)
+            .into_iter()
+            .enumerate()
+            .map(|(i, w)| (IMAGE + 4 * i as u64, w))
+            .collect();
+        let before = Guest {
+            words: mem,
+            images: vec![GuestImage {
+                binding: 0,
+                tree: tree.clone(),
+                level,
+                address: IMAGE,
+                pack: Pack::Format(format),
+            }],
+            texels: RefCell::default(),
+        };
+        let mut theirs = before.clone();
+        exec::dispatch(
+            &words(p["spirv"].as_str().unwrap()),
+            &Grid {
+                groups,
+                local,
+                limit: Some(global),
+            },
+            &[],
+            &[],
+            &mut theirs,
+        )
+        .unwrap_or_else(|e| panic!("{what}: the SPIR-V of the GLSL: {e}"));
+        let mut ours = before.clone();
+        ours.images.clear();
+        exec::dispatch(
+            &t.spirv,
+            &Grid {
+                groups,
+                local,
+                limit: None,
+            },
+            &[],
+            &push(global),
+            &mut ours,
+        )
+        .unwrap_or_else(|e| panic!("{what}: the translation: {e}"));
+
+        // The words of each texel the GLSL wrote.
+        let written: BTreeSet<u64> = theirs
+            .texels
+            .borrow()
+            .iter()
+            .flat_map(|a| (0..u64::from(f.bytes.div_ceil(4))).map(move |i| (a & !3) + 4 * i))
+            .collect();
+        assert_eq!(
+            theirs.texels.borrow().len() as u32,
+            global[0] * global[1],
+            "{what}: a texel for each thread"
+        );
+        for (a, w) in &ours.words {
+            if *w != before.words[a] {
+                assert!(
+                    written.contains(a),
+                    "{what}: the translation changed {a:#x}, which holds no texel the GLSL wrote"
+                );
+            }
+            assert_eq!(
+                *w, theirs.words[a],
+                "{what}: the word at {a:#x}: the translation {w:#010x}, the GLSL {:#010x}",
+                theirs.words[a]
+            );
+        }
+        total += theirs.texels.borrow().len();
+        table.push(format!("{what}: {} texels", theirs.texels.borrow().len()));
+    }
+    total
+}
+
+#[test]
+fn a_store_by_address_puts_each_format_at_its_miptree_offset() {
+    let mut table = Vec::new();
+    for f in &FLOAT_FORMATS {
+        assert!(run("store_2d_rgba32f", f, &mut table) > 0);
+    }
+    let bgra = Format {
+        swizzle: [2, 1, 0, 3],
+        ..fmt("bgra8 sRGB", 0x28, 0, true, 4)
+    };
+    run("store_2d_rgba32f", &bgra, &mut table);
+    run("store_2d_rgba32ui", &INT_FORMATS[0], &mut table);
+    run("store_2d_rgba32i", &INT_FORMATS[1], &mut table);
+    run("store_2d_rgba32ui", &INT_FORMATS[2], &mut table);
+    eprintln!("GZ16c stores by address:\n{}", table.join("\n"));
+}
+
+#[test]
+fn a_load_by_address_reads_each_format_from_its_miptree_offset() {
+    // `read_write` loads its image's texel and stores twice it plus the
+    // thread's coordinates into the same texel: the load's conversion and
+    // place, then the store's.
+    let mut table = Vec::new();
+    for f in &FLOAT_FORMATS {
+        run("read_write", f, &mut table);
+    }
+    eprintln!("GZ16c loads by address:\n{}", table.join("\n"));
+}

@@ -702,6 +702,12 @@ pub struct Display {
     pub vram_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render_node: Option<PathBuf>,
+    /// The host device of an `agx` GPU when it is not a render node (card
+    /// GZ11b of phase asahi): `software` is the first Vulkan device of type
+    /// CPU, lavapipe in the container of `ci::hv-gate`. Only the apple
+    /// machine takes it, in place of `render_node`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_device: Option<RenderDevice>,
     pub pci: PciAddress,
     pub rom: Option<PathBuf>,
     /// Native display socket; absent uses display.sock beside the control socket.
@@ -843,6 +849,14 @@ pub enum GpuMode {
     /// beside the boot framebuffer `apple-boot-fb`. Only the apple machine
     /// takes it, and every other machine refuses it.
     Agx,
+}
+
+/// A host Vulkan device named by its kind rather than by a render node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderDevice {
+    /// The first physical device of type CPU (Mesa's lavapipe).
+    Software,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

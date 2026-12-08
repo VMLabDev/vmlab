@@ -1133,6 +1133,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         && (display.device != DisplayDevice::Bcm2835Fb
             || display.gpu.is_some()
             || display.render_node.is_some()
+            || display.render_device.is_some()
             || display.rom.is_some()
             || display.vram_bytes != vmlab_hv_proto::machine::default_gpu_vram_bytes()
             || display.pci

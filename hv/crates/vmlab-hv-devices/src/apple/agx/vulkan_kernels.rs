@@ -339,7 +339,7 @@ impl<'a> Dispatches<'a> {
                 | vk::FormatFeatureFlags::TRANSFER_DST;
             if !props.optimal_tiling_features.contains(need) {
                 return Err(what(format!(
-                    "{} binds no storage image of {format:?} (GH10); its store by address is GZ16c",
+                    "{} binds no storage image of {format:?} (GH10)",
                     self.gpu.name
                 )));
             }
@@ -813,6 +813,22 @@ impl compute::Dispatcher for Dispatches<'_> {
             }
         }
         self.image_bytes = 0;
+    }
+
+    fn binds_storage(&self, format: vk::Format) -> bool {
+        if !self.gpu.features.storage_without_format {
+            return false;
+        }
+        // SAFETY: a query of this live instance's physical device.
+        let props = unsafe {
+            self.gpu
+                .instance
+                .get_physical_device_format_properties(self.gpu.physical, format)
+        };
+        let need = vk::FormatFeatureFlags::STORAGE_IMAGE
+            | vk::FormatFeatureFlags::TRANSFER_SRC
+            | vk::FormatFeatureFlags::TRANSFER_DST;
+        props.optimal_tiling_features.contains(need)
     }
 }
 

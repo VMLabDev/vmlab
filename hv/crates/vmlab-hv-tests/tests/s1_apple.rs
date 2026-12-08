@@ -5580,7 +5580,9 @@ fn gz11_compare(
 /// edge of the reference, which are at most 2 % of the picture. The frame
 /// times by part (GU3) are in the log. The render node is
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
-/// `renderD128`). With `VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT` the screenshot
+/// `renderD128`); `software` there is the software Vulkan of the
+/// description's `render_device`, as `ci::hv-gate-gz11` runs it on lavapipe
+/// in a container (card GZ11b, MD15). With `VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT` the screenshot
 /// is written there as a PPM.
 #[test]
 #[cfg_attr(
@@ -5610,11 +5612,17 @@ fn the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference(
         .unwrap();
     let console = dir.path().join("console.sock");
     let none = serde_json::json!([]);
-    let extra = serde_json::json!({
-        "display": {"device": "apple-boot-fb", "gpu": "agx",
-                    "render_node": node,
-                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    // GZ11b: `software` is lavapipe, the description's `render_device`.
+    let mut display = serde_json::json!({
+        "device": "apple-boot-fb", "gpu": "agx",
+        "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
     });
+    if node == "software" {
+        display["render_device"] = "software".into();
+    } else {
+        display["render_node"] = node.into();
+    }
+    let extra = serde_json::json!({ "display": display });
     let mut machine = Running::start_logged(
         dir.path(),
         &boot,

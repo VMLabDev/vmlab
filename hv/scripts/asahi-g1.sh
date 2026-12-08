@@ -29,18 +29,31 @@
 # Linux 7.3.7 tree of the stage z12 and U-Boot). Its package is pinned by
 # URL and sha256 in that script and kept in <directory>/fedora, which the
 # gate's cache keeps: once a copy is there, no run downloads it again, and
-# each run checks its sha256. Nothing is committed.
+# each run checks its sha256. Nothing is committed. Card GZ11b adds the Mesa
+# userland of scripts/asahi-gs3.sh, kept in the directory asahi-gs3 beside
+# the one given (the cache of `just asahi-gz22`), the 16K fork kernel of the
+# stage gz11 with that userland in its initramfs, and the reference picture
+# of scripts/asahi-gz11-reference.sh, for the seam that `ci::hv-gate-gz11`
+# runs on lavapipe in a container. With --gz11 first it builds m1n1 and
+# those three only, so that stage runs alone.
 #
-# Usage: hv/scripts/asahi-g1.sh <directory> [linux-aarch64 agent]
+# Usage: hv/scripts/asahi-g1.sh [--gz11] <directory> [linux-aarch64 agent]
 # Prints the directory `inputs` in it, with m1n1.macho, proxyclient,
 # linux.macho, linux16k.macho, linux-z6.macho, linuxz8.macho,
 # linux-z12.macho, linux-z13.macho, linux-z11.macho, root-z11.img,
 # linux-z14.macho, linux-z17.macho, linux-z20.macho, linux-z21.macho,
-# linux-z23.macho, linux-z24.macho, linux-z26.macho, linux-gz2.macho and
-# uboot.macho, and
-# with the agent the directory fedora (disk.img and fedora.macho).
+# linux-z23.macho, linux-z24.macho, linux-z26.macho, linux-gz2.macho,
+# linux-gz11.macho, gz11-reference.ppm and uboot.macho, and
+# with the agent the directory fedora (disk.img and fedora.macho). With
+# --gz11 the directory has m1n1.macho, linux-gz11.macho and
+# gz11-reference.ppm.
 set -euo pipefail
 
+only=
+if [ "${1:-}" = --gz11 ]; then
+	only=gz11
+	shift
+fi
 dir=${1:?give a directory}
 agent=${2:-}
 [ "$dir" != "/" ] || { echo "asahi-g1: refusing /" >&2; exit 1; }
@@ -51,6 +64,24 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 src=$("$here/asahi-m1n1.sh" "$dir/m1n1")
 [ -n "$src" ] && [ -s "$src/build/m1n1.macho" ] || exit 1
+
+# Card GZ11b: the userland of the cache beside this one, the stage gz11
+# with it, and the reference picture.
+gs3=$("$here/asahi-gs3.sh" "$(dirname "$dir")/asahi-gs3")
+[ -n "$gs3" ] && [ -x "$gs3/mesa/root/bin/gz11-scene" ] || exit 1
+linuxgz11=$("$here/asahi-linux.sh" "$dir/linux-gz11" "$src/build/m1n1.macho" gz11 "$gs3/mesa/root")
+gz11ref=$("$here/asahi-gz11-reference.sh" "$dir/gz11-reference")
+[ -n "$linuxgz11" ] && [ -s "$linuxgz11" ] && [ -n "$gz11ref" ] && [ -s "$gz11ref" ] || exit 1
+inputs=$dir/inputs
+mkdir -p "$inputs"
+ln -sfn "$src/build/m1n1.macho" "$inputs/m1n1.macho"
+ln -sfn "$linuxgz11" "$inputs/linux-gz11.macho"
+ln -sfn "$gz11ref" "$inputs/gz11-reference.ppm"
+if [ "$only" = gz11 ]; then
+	echo "$inputs"
+	exit 0
+fi
+
 linux=$("$here/asahi-linux.sh" "$dir/linux" "$src/build/m1n1.macho" g1)
 linux16k=$("$here/asahi-linux.sh" "$dir/linux16k" "$src/build/m1n1.macho" z5)
 perf=$("$here/asahi-perf.sh" "$dir/perf")
@@ -74,9 +105,6 @@ if [ -n "$agent" ]; then
 	fedora=$("$here/asahi-fedora.sh" "$dir/fedora" "$src/build/m1n1.macho" "$(dirname "$linuxz12")/t8103-j274.dtb" "$dir/u-boot/u-boot-nodtb.bin.gz" "$agent")
 fi
 
-inputs=$dir/inputs
-mkdir -p "$inputs"
-ln -sfn "$src/build/m1n1.macho" "$inputs/m1n1.macho"
 ln -sfn "$src/proxyclient" "$inputs/proxyclient"
 ln -sfn "$linux" "$inputs/linux.macho"
 ln -sfn "$linux16k" "$inputs/linux16k.macho"
