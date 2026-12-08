@@ -466,10 +466,11 @@ impl VulkanRenderer {
         // GZ9c: a job with no draws still stores the depth and stencil
         // buffers it names, which the render pass takes only for draws:
         // their values move without the device.
-        if program == Program::Guest && plan.as_ref().is_none_or(|p| p.draws.is_empty()) {
-            if let Some(z) = draw::zs_plan(&fragment, &Plan::default())? {
-                zs_without_draws(users, job.vm_slot, &z)?;
-            }
+        if program == Program::Guest
+            && plan.as_ref().is_none_or(|p| p.draws.is_empty())
+            && let Some(z) = draw::zs_plan(&fragment, &Plan::default())?
+        {
+            zs_without_draws(users, job.vm_slot, &z)?;
         }
         // GZ10d: the host form of each texture the draws sample, from the
         // cache or converted from guest RAM.
