@@ -14,9 +14,12 @@
 //! every invocation of every group, one after another, against one device
 //! memory that the module's loads read and its stores write. That order is
 //! one the host may choose for a kernel without barriers, shared memory or
-//! atomics, where no invocation reads what another wrote (GX12). A kernel
-//! with a barrier needs the invocations of a group run to the barrier and
-//! on, which this executor does not do (GR14, GZ15).
+//! atomics, where no invocation reads what another wrote (GX12). GZ15 adds
+//! the barrier, work group memory and atomics (GP-f step 5, GR14): the
+//! invocations of a group run one after another to the group's next
+//! control barrier, each stopped there as a [`State`], then on to the next;
+//! work group memory is the group's; an atomic is exact, because one
+//! invocation runs at a time.
 
 use std::cell::RefCell;
 
@@ -99,6 +102,21 @@ const OP_TYPE_RUNTIME_ARRAY: u16 = 29;
 const OP_U_DIV: u16 = 134;
 const OP_U_MOD: u16 = 137;
 const DEC_OFFSET: u32 = 35;
+/// GZ15: work group memory, barriers and atomics.
+const SC_WORKGROUP: u32 = 4;
+const OP_CONTROL_BARRIER: u16 = 224;
+const OP_MEMORY_BARRIER: u16 = 225;
+const OP_ATOMIC_EXCHANGE: u16 = 229;
+const OP_ATOMIC_COMPARE_EXCHANGE: u16 = 230;
+const OP_ATOMIC_I_ADD: u16 = 234;
+const OP_ATOMIC_I_SUB: u16 = 235;
+const OP_ATOMIC_S_MIN: u16 = 236;
+const OP_ATOMIC_U_MIN: u16 = 237;
+const OP_ATOMIC_S_MAX: u16 = 238;
+const OP_ATOMIC_U_MAX: u16 = 239;
+const OP_ATOMIC_AND: u16 = 240;
+const OP_ATOMIC_OR: u16 = 241;
+const OP_ATOMIC_XOR: u16 = 242;
 
 /// The most instructions one run executes.
 pub const MAX_STEPS: u64 = 1 << 22;
@@ -282,6 +300,7 @@ enum Ty {
     Other,
 }
 
+#[derive(Clone, Copy)]
 struct Ins<'w> {
     opcode: u16,
     w: &'w [u32],
@@ -501,10 +520,18 @@ struct Compute<'a> {
     index: u32,
     groups: [u32; 3],
     store: &'a dyn Fn(u64, u32) -> bool,
+    /// The work group memory of the invocation's group, by variable (GZ15).
+    shared: &'a RefCell<HashMap<u32, Val>>,
 }
 
 /// Run the compute module `words` over `grid`, with its uniform words and
 /// push constants, against `memory`. Gives the number of invocations run.
+///
+/// The invocations of a group run one after another to the group's next
+/// control barrier, and then on to the one after it (GZ15, GP-f step 5):
+/// every invocation of the group must reach the same barriers, or the run
+/// is an error, as a barrier outside uniform control flow is undefined on
+/// the host. Work group memory is the group's, and starts zero.
 pub fn dispatch(
     words: &[u32],
     grid: &Grid,
@@ -519,6 +546,7 @@ pub fn dispatch(
             "a grid of {groups} groups of {threads} is more than {MAX_INVOCATIONS} invocations"
         )));
     }
+    let parsed = parse(words)?;
     let cell = RefCell::new(memory);
     let read = |a: u64| cell.borrow().read(a);
     let store = |a: u64, v: u32| cell.borrow_mut().write(a, v);
@@ -527,6 +555,7 @@ pub fn dispatch(
     for gz in 0..grid.groups[2] {
         for gy in 0..grid.groups[1] {
             for gx in 0..grid.groups[0] {
+                let mut members = Vec::new();
                 for z in 0..lz {
                     for y in 0..ly {
                         for x in 0..lx {
@@ -536,31 +565,65 @@ pub fn dispatch(
                             {
                                 continue;
                             }
-                            let env = Env {
-                                frag_coord: [0.0; 4],
-                                sample_id: 0,
-                                invocation: gid,
-                                uniforms,
-                                fetch: &|_, _, _, _| [0; 4],
-                                read: &|_, _, _, _| [0; 4],
-                                inputs: &no_inputs,
-                                sample: &no_samples,
-                                vertex: [0; 2],
-                                push,
-                                memory: &read,
-                            };
-                            let c = Compute {
-                                workgroup: [gx, gy, gz],
-                                local: [x, y, z],
-                                index: (z * ly + y) * lx + x,
-                                groups: grid.groups,
-                                store: &store,
-                            };
-                            run_inner(words, &env, None, Some(&c))
-                                .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?;
-                            ran += 1;
+                            members.push((gid, [x, y, z]));
                         }
                     }
+                }
+                let shared = RefCell::new(HashMap::new());
+                let mut states: Vec<Option<Box<State>>> = members.iter().map(|_| None).collect();
+                let mut barriers = 0;
+                loop {
+                    let (mut stopped, mut ended) = (0, 0);
+                    for (k, &(gid, [x, y, z])) in members.iter().enumerate() {
+                        let resume = states[k].take();
+                        if barriers > 0 && resume.is_none() {
+                            continue;
+                        }
+                        let env = Env {
+                            frag_coord: [0.0; 4],
+                            sample_id: 0,
+                            invocation: gid,
+                            uniforms,
+                            fetch: &|_, _, _, _| [0; 4],
+                            read: &|_, _, _, _| [0; 4],
+                            inputs: &no_inputs,
+                            sample: &no_samples,
+                            vertex: [0; 2],
+                            push,
+                            memory: &read,
+                        };
+                        let c = Compute {
+                            workgroup: [gx, gy, gz],
+                            local: [x, y, z],
+                            index: (z * ly + y) * lx + x,
+                            groups: grid.groups,
+                            store: &store,
+                            shared: &shared,
+                        };
+                        match run_parsed(&parsed, words, &env, None, Some(&c), resume)
+                            .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?
+                        {
+                            Outcome::Barrier(state) => {
+                                states[k] = Some(state);
+                                stopped += 1;
+                            }
+                            Outcome::Done(_) => ended += 1,
+                            Outcome::Probe(_) => {
+                                return Err(ExecError("a probe in a dispatch".into()));
+                            }
+                        }
+                    }
+                    ran += ended;
+                    if stopped == 0 {
+                        break;
+                    }
+                    if ended > 0 {
+                        return Err(ExecError(format!(
+                            "group {:?}: after barrier {barriers}, {stopped} invocations reached another barrier and {ended} ended",
+                            [gx, gy, gz]
+                        )));
+                    }
+                    barriers += 1;
                 }
             }
         }
@@ -573,12 +636,54 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
     match run_inner(words, env, None, None)? {
         Outcome::Done(e) => Ok(e),
         Outcome::Probe(_) => Err(ExecError("a probe with no target".into())),
+        Outcome::Barrier(_) => Err(ExecError("a barrier outside a dispatch".into())),
     }
 }
 
 enum Outcome {
     Done(Effects),
     Probe(Val),
+    /// Stopped at a control barrier (GZ15).
+    Barrier(Box<State>),
+}
+
+/// The value at `path` inside a variable's value.
+fn at_path<'v>(root: &'v mut Val, path: &[usize]) -> Result<&'v mut Val, ExecError> {
+    let mut slot = root;
+    for &p in path {
+        slot = match slot {
+            Val::Composite(v) => v
+                .get_mut(p)
+                .ok_or_else(|| ExecError("store index out of range".into()))?,
+            _ => return Err(ExecError("store into a scalar".into())),
+        };
+    }
+    Ok(slot)
+}
+
+/// The module's words read once: its types, constants, variables,
+/// decorations and the body of its one function. A [`dispatch`] reads it
+/// once for all its invocations.
+struct Parsed<'w> {
+    types: HashMap<u32, Ty>,
+    values: HashMap<u32, Val>,
+    vars: HashMap<u32, (u32, u32)>,
+    decorations: HashMap<u32, Vec<(u32, u32)>>,
+    offsets: HashMap<(u32, u32), u32>,
+    body: Vec<Ins<'w>>,
+    subpass_types: Vec<u32>,
+}
+
+/// What an invocation stopped at a barrier holds (GZ15): its values, its
+/// variables, its effects so far and where it goes on.
+struct State {
+    values: HashMap<u32, Val>,
+    memory: HashMap<u32, Val>,
+    unwritten: HashSet<u32>,
+    effects: Effects,
+    ptr_types: HashMap<u32, u32>,
+    pc: usize,
+    steps: u64,
 }
 
 /// Run the module; with `probe`, stop at the instruction of the body at
@@ -590,6 +695,11 @@ fn run_inner(
     probe: Option<(usize, u32)>,
     compute: Option<&Compute>,
 ) -> Result<Outcome, ExecError> {
+    let parsed = parse(words)?;
+    run_parsed(&parsed, words, env, probe, compute, None)
+}
+
+fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
     if words.len() < 5 || words[0] != 0x0723_0203 {
         return Err(ExecError("not a SPIR-V module".into()));
     }
@@ -703,10 +813,38 @@ fn run_inner(
             }
             op::FUNCTION => in_function = true,
             op::FUNCTION_END => in_function = false,
-            _ if in_function => body.push(ins),
+            _ if in_function => body.push(*ins),
             _ => {}
         }
     }
+    Ok(Parsed {
+        types,
+        values,
+        vars,
+        decorations,
+        offsets,
+        body,
+        subpass_types,
+    })
+}
+
+/// Run a parsed module from its start, or from the barrier where `resume`
+/// stopped.
+fn run_parsed(
+    parsed: &Parsed,
+    words: &[u32],
+    env: &Env,
+    probe: Option<(usize, u32)>,
+    compute: Option<&Compute>,
+    resume: Option<Box<State>>,
+) -> Result<Outcome, ExecError> {
+    let types = &parsed.types;
+    let vars = &parsed.vars;
+    let decorations = &parsed.decorations;
+    let offsets = &parsed.offsets;
+    let subpass_types = &parsed.subpass_types;
+    let body: Vec<&Ins> = parsed.body.iter().collect();
+    let mut values = parsed.values.clone();
 
     let decoration = |id: u32, d: u32| -> Option<u32> {
         decorations
@@ -873,6 +1011,18 @@ fn run_inner(
                 }
                 zero(&types, pointee)
             }
+            // GZ15: work group memory is the group's, kept by the dispatch;
+            // it starts zero.
+            SC_WORKGROUP => {
+                let c = compute.ok_or_else(|| {
+                    ExecError(format!("work group variable {id} outside a dispatch"))
+                })?;
+                c.shared
+                    .borrow_mut()
+                    .entry(id)
+                    .or_insert_with(|| zero(types, pointee));
+                continue;
+            }
             _ => zero(&types, pointee),
         };
         memory.insert(id, v);
@@ -929,6 +1079,17 @@ fn run_inner(
     let mut ptr_types: HashMap<u32, u32> = HashMap::new();
     let mut pc = 0;
     let mut steps = 0u64;
+    if let Some(saved) = resume {
+        let saved = *saved;
+        values = saved.values;
+        memory = saved.memory;
+        unwritten = saved.unwritten;
+        effects = saved.effects;
+        ptr_types = saved.ptr_types;
+        pc = saved.pc;
+        steps = saved.steps;
+    }
+    let shared = |var: u32| vars.get(&var).is_some_and(|(sc, _)| *sc == SC_WORKGROUP);
     while pc < body.len() {
         steps += 1;
         if steps > MAX_STEPS {
@@ -1154,7 +1315,13 @@ fn run_inner(
                         types.get(&pointee)
                     )));
                 }
-                let mut v = memory.get(&var).cloned().unwrap_or(Val::Undef);
+                let mut v = if shared(var) {
+                    let c = compute.ok_or_else(|| ExecError("work group memory".into()))?;
+                    c.shared.borrow().get(&var).cloned()
+                } else {
+                    memory.get(&var).cloned()
+                }
+                .unwrap_or(Val::Undef);
                 for p in path {
                     v = v.parts()?.get(p).cloned().unwrap_or(Val::Undef);
                 }
@@ -1193,19 +1360,126 @@ fn run_inner(
                 };
                 unwritten.remove(&var);
                 let value = get(&values, w[1])?;
-                let mut slot = memory
-                    .get_mut(&var)
-                    .ok_or_else(|| ExecError("store target".into()))?;
-                for p in path {
-                    slot = match slot {
-                        Val::Composite(v) => v
-                            .get_mut(p)
-                            .ok_or_else(|| ExecError("store index out of range".into()))?,
-                        _ => return Err(ExecError("store into a scalar".into())),
-                    };
+                if shared(var) {
+                    let c = compute.ok_or_else(|| ExecError("work group memory".into()))?;
+                    let mut map = c.shared.borrow_mut();
+                    let root = map
+                        .get_mut(&var)
+                        .ok_or_else(|| ExecError("store target".into()))?;
+                    *at_path(root, &path)? = value;
+                } else {
+                    let root = memory
+                        .get_mut(&var)
+                        .ok_or_else(|| ExecError("store target".into()))?;
+                    *at_path(root, &path)? = value;
                 }
-                *slot = value;
                 continue;
+            }
+            // GZ15: a barrier of the work group stops the invocation; the
+            // dispatch runs the others of its group to it and then goes on.
+            OP_CONTROL_BARRIER => {
+                if compute.is_none() {
+                    return Err(ExecError("a control barrier outside a dispatch".into()));
+                }
+                return Ok(Outcome::Barrier(Box::new(State {
+                    values,
+                    memory,
+                    unwritten,
+                    effects,
+                    ptr_types,
+                    pc,
+                    steps,
+                })));
+            }
+            // The executor runs one invocation at a time against one memory,
+            // so every write is seen by the next read: a memory barrier
+            // orders nothing more.
+            OP_MEMORY_BARRIER => continue,
+            OP_ATOMIC_EXCHANGE
+            | OP_ATOMIC_COMPARE_EXCHANGE
+            | OP_ATOMIC_I_ADD
+            | OP_ATOMIC_I_SUB
+            | OP_ATOMIC_S_MIN
+            | OP_ATOMIC_U_MIN
+            | OP_ATOMIC_S_MAX
+            | OP_ATOMIC_U_MAX
+            | OP_ATOMIC_AND
+            | OP_ATOMIC_OR
+            | OP_ATOMIC_XOR => {
+                let c = compute
+                    .ok_or_else(|| ExecError("an atomic outside a dispatch".into()))?;
+                let width = result_width(w[0]);
+                let (value, comparator) = if ins.opcode == OP_ATOMIC_COMPARE_EXCHANGE {
+                    (get(&values, w[6])?.int()?.0, get(&values, w[7])?.int()?.0)
+                } else {
+                    (get(&values, w[5])?.int()?.0, 0)
+                };
+                let opcode = ins.opcode;
+                let apply = |old: u64| -> u64 {
+                    let (a, b) = (old & mask(width), value & mask(width));
+                    let (sa, sb) = (sext(a, width), sext(b, width));
+                    let r = match opcode {
+                        OP_ATOMIC_EXCHANGE => b,
+                        OP_ATOMIC_COMPARE_EXCHANGE => {
+                            if a == comparator & mask(width) {
+                                b
+                            } else {
+                                a
+                            }
+                        }
+                        OP_ATOMIC_I_ADD => a.wrapping_add(b),
+                        OP_ATOMIC_I_SUB => a.wrapping_sub(b),
+                        OP_ATOMIC_S_MIN => sa.min(sb) as u64,
+                        OP_ATOMIC_U_MIN => a.min(b),
+                        OP_ATOMIC_S_MAX => sa.max(sb) as u64,
+                        OP_ATOMIC_U_MAX => a.max(b),
+                        OP_ATOMIC_AND => a & b,
+                        OP_ATOMIC_OR => a | b,
+                        _ => a ^ b,
+                    };
+                    r & mask(width)
+                };
+                let old = match get(&values, w[2])? {
+                    Val::Device(address) => {
+                        if width != 32 || !address.is_multiple_of(4) {
+                            return Err(ExecError(format!(
+                                "a {width}-bit atomic at device address {address:#x}"
+                            )));
+                        }
+                        let old = (env.memory)(address).ok_or_else(|| {
+                            ExecError(format!(
+                                "an atomic at device address {address:#x}, where there is no memory"
+                            ))
+                        })?;
+                        if !(c.store)(address, apply(u64::from(old)) as u32) {
+                            return Err(ExecError(format!(
+                                "an atomic at device address {address:#x}, where there is no memory"
+                            )));
+                        }
+                        u64::from(old)
+                    }
+                    Val::Ptr { var, path } => {
+                        let mut map = c.shared.borrow_mut();
+                        let root = if shared(var) {
+                            map.get_mut(&var)
+                        } else {
+                            memory.get_mut(&var)
+                        }
+                        .ok_or_else(|| ExecError("atomic target".into()))?;
+                        let slot = at_path(root, &path)?;
+                        let (old, _) = slot.int()?;
+                        *slot = Val::Int {
+                            bits: apply(old),
+                            width,
+                        };
+                        old
+                    }
+                    v => return Err(ExecError(format!("an atomic on {v:?}"))),
+                };
+                Val::Int {
+                    bits: old & mask(width),
+                    width,
+                }
             }
             op::ACCESS_CHAIN => {
                 let Val::Ptr { var, mut path } = get(&values, w[2])? else {

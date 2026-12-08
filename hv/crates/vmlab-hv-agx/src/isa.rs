@@ -262,6 +262,11 @@ enum Enc {
     Discard,
     Membase,
     Memindex,
+    AtomicDest,
+    LocalAtomicDest,
+    AtomicSource,
+    LocalMembase,
+    LocalMemindex,
 }
 
 fn bit(v: u64, n: u32) -> u64 {
@@ -334,6 +339,11 @@ impl Enc {
             Enc::Discard => "discard",
             Enc::Membase => "membase",
             Enc::Memindex => "memindex",
+            Enc::AtomicDest => "atomic_dest",
+            Enc::LocalAtomicDest => "local_atomic_dest",
+            Enc::AtomicSource => "atomic_source",
+            Enc::LocalMembase => "localmembase",
+            Enc::LocalMemindex => "localmemindex",
         }
     }
 
@@ -620,6 +630,53 @@ impl Enc {
                     Operand::new(Kind::Imm, bits(v, 0, 15))
                 }
             }
+            // GZ15: the old value of an atomic, a 32-bit register, or none
+            // where bit 8 is clear (and the register field zero).
+            Enc::AtomicDest => {
+                if bit(v, 8) == 1 {
+                    Operand::new(Kind::Reg, bits(v, 0, 7)).size(32)
+                } else if bits(v, 0, 8) == 0 {
+                    Operand::NONE
+                } else {
+                    return None;
+                }
+            }
+            Enc::LocalAtomicDest => {
+                if bits(v, 8, 9) == 0b11 {
+                    Operand::new(Kind::Reg, bits(v, 0, 7)).size(32)
+                } else if bits(v, 0, 8) == 0 {
+                    Operand::NONE
+                } else {
+                    return None;
+                }
+            }
+            // The operand of an atomic: one 32-bit register, two for a
+            // compare and exchange (bits 8 to 11 are the operation).
+            Enc::AtomicSource => {
+                let count = if bits(v, 8, 11) == 0b0011 { 2 } else { 1 };
+                Operand::new(Kind::Reg, bits(v, 0, 7))
+                    .size(32)
+                    .count(count)
+            }
+            // The byte address of a local memory access: a 16-bit
+            // register, zero, or a 16-bit uniform.
+            Enc::LocalMembase => match (bit(v, 8), bit(v, 9)) {
+                (0, 0) => Operand::new(Kind::Reg, bits(v, 0, 7)),
+                (0, _) if bits(v, 0, 7) == 0 => Operand::NONE,
+                (0, _) => return None,
+                _ => Operand::new(Kind::Uniform, bits(v, 0, 7) | bit(v, 9) << 8),
+            },
+            // The index of a local memory access: a 16-bit register or a
+            // signed 16-bit immediate.
+            Enc::LocalMemindex => {
+                if bit(v, 16) == 1 {
+                    Operand::new(Kind::Imm, bits(v, 0, 15) as u16 as i16 as i64 as u64)
+                } else if bits(v, 8, 16) == 0 {
+                    Operand::new(Kind::Reg, bits(v, 0, 7))
+                } else {
+                    return None;
+                }
+            }
         })
     }
 }
@@ -715,6 +772,21 @@ const SHIFT: EnumTable = &[
 pub const ROUND: EnumTable = &[(0, "rtz"), (1, "rte")];
 
 const GROUP: EnumTable = &[(0, "a"), (1, "b")];
+
+/// The operations of `atomic` and `latomic` (GZ15, GF24).
+pub const ATOMIC: EnumTable = &[
+    (0, "add"),
+    (1, "sub"),
+    (2, "xchg"),
+    (3, "cmpxchg"),
+    (4, "umin"),
+    (5, "imin"),
+    (6, "umax"),
+    (7, "imax"),
+    (8, "and"),
+    (9, "or"),
+    (10, "xor"),
+];
 
 /// The cache coherency of a memory access; the default prints nothing.
 pub const COHERENCY: EnumTable = &[(0, ""), (1, "coherent1"), (2, "coherent2"), (3, "coherent")];
@@ -978,7 +1050,41 @@ pub enum Op {
     Ldcf,
     Load,
     Store,
+    Atomic,
+    Latomic,
+    Lload,
+    Lstore,
+    Barrier,
+    MemoryBarrier,
+    ImageBarrier1,
+    ImageBarrier2,
+    ImageBarrier3,
+    ImageBarrier4,
+    FlushMemoryToTexture,
+    MemoryBarrier2,
+    MemoryBarrier3,
+    UnknownBarrier1,
+    UnknownBarrier2,
+    DeviceBarrier1,
+    DeviceBarrier2,
 }
+
+/// The memory barriers of GF24: the instructions of AGX2's group "Memory
+/// barrier", with their bits `a`, `b` and `c`.
+const MEMORY_BARRIERS: [(Op, &str, &str, &str, &str); 12] = [
+    (Op::MemoryBarrier, "memory_barrier", "01", "10", "1001"),
+    (Op::ImageBarrier1, "image_barrier_1", "10", "10", "1010"),
+    (Op::ImageBarrier2, "image_barrier_2", "11", "10", "1010"),
+    (Op::ImageBarrier3, "image_barrier_3", "10", "01", "1010"),
+    (Op::ImageBarrier4, "image_barrier_4", "11", "01", "1010"),
+    (Op::FlushMemoryToTexture, "flush_memory_to_texture", "00", "00", "0100"),
+    (Op::MemoryBarrier2, "memory_barrier_2", "10", "10", "1001"),
+    (Op::MemoryBarrier3, "memory_barrier_3", "10", "01", "1001"),
+    (Op::UnknownBarrier1, "unknown_barrier_1", "00", "11", "0011"),
+    (Op::UnknownBarrier2, "unknown_barrier_2", "00", "11", "0000"),
+    (Op::DeviceBarrier1, "device_barrier_1", "11", "01", "1001"),
+    (Op::DeviceBarrier2, "device_barrier_2", "11", "10", "1001"),
+];
 
 impl Op {
     /// The name of the instruction in AGX2.
@@ -1086,6 +1192,16 @@ impl Op {
             Op::Ldcf => "ldcf",
             Op::Load => "load",
             Op::Store => "store",
+            Op::Atomic => "atomic",
+            Op::Latomic => "latomic",
+            Op::Lload => "lload",
+            Op::Lstore => "lstore",
+            Op::Barrier => "barrier",
+            o => MEMORY_BARRIERS
+                .iter()
+                .find(|b| b.0 == o)
+                .map(|b| b.1)
+                .expect("a memory barrier"),
         }
     }
 
@@ -1760,7 +1876,61 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .enumerated("coherency", COHERENCY, "44:45")
             .enumerated("group", GROUP, "30")
             .done(),
+        // GZ15 (GP-f step 2): an atomic on a 64-bit address, the index in
+        // 32-bit elements; the operation's bits are also the top of its
+        // source field.
+        Spec::new(Op::Atomic, "atomic", (8, 8))
+            .exact("0:5", "010101")
+            .exact("26 31 46", "111")
+            .dest(AtomicDest, "10:15 40:41 47")
+            .src(AtomicSource, "48:55 6:9")
+            .src(Membase, "16:19 36:39 27")
+            .src(Memindex, "20:23 32:35 56:63 24 25")
+            .enumerated("op", ATOMIC, "6:9")
+            .enumerated("coherency", COHERENCY, "44:45")
+            .enumerated("group", GROUP, "30")
+            .done(),
+        // An atomic on local memory: the base a byte address.
+        Spec::new(Op::Latomic, "latomic", (6, 10))
+            .exact("0:5", "011001")
+            .exact("36 47", "11")
+            .dest(LocalAtomicDest, "9:14 60:61 38 8")
+            .src(AtomicSource, "64:71 24:27")
+            .src(LocalMembase, "16:21 58:59 22:23")
+            .src(LocalMemindex, "28:33 48:57 34")
+            .enumerated("op", ATOMIC, "24:27")
+            .done(),
+        Spec::new(Op::Lload, "lload", (6, 8))
+            .exact("0:6", "1101001")
+            .dest(Memory, "9:14 60:61 8 36:39")
+            .src(LocalMembase, "16:21 58:59 22:23")
+            .src(LocalMemindex, "28:33 48:57 34")
+            .enumerated("format", FORMAT, "24:27")
+            .enumerated("mask", MASK, "36:39")
+            .done(),
+        Spec::new(Op::Lstore, "lstore", (6, 8))
+            .exact("0:6", "0101001")
+            .src(Memory, "9:14 60:61 8 36:39")
+            .src(LocalMembase, "16:21 58:59 22:23")
+            .src(LocalMemindex, "28:33 48:57 34")
+            .enumerated("format", FORMAT, "24:27")
+            .enumerated("mask", MASK, "36:39")
+            .done(),
+        // The thread group barrier.
+        Spec::new(Op::Barrier, "barrier", (2, 2))
+            .exact("0:7", "01101000")
+            .done(),
     ]);
+    for (op, name, a, b, c) in MEMORY_BARRIERS {
+        t.push(
+            Spec::new(op, name, (2, 2))
+                .exact("0:7", "11110101")
+                .exact("8:9", b)
+                .exact("10:11", a)
+                .exact("12:15", c)
+                .done(),
+        );
+    }
     t
 });
 

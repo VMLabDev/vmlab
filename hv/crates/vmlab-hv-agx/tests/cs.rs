@@ -1,7 +1,12 @@
 //! The harness of GD16 for GZ14b (`hv/docs/plans/phase-asahi/GS1-GPU.md`,
-//! `GZ14-REPORT.md` S2): compute kernels without barriers, the kernel half
-//! of the translator (GP-f steps 1 and 5) against Mesa's compiler at the pin
-//! of GW2 as a running program.
+//! `GZ14-REPORT.md` S2): compute kernels, the kernel half of the translator
+//! (GP-f steps 1, 2 and 5) against Mesa's compiler at the pin of GW2 as a
+//! running program. GZ15 adds a kernel for each atomic operation on global
+//! and on local memory, each width of local memory, and barriers in one and
+//! two axes, in a loop, after a store by address, and in a ragged launch;
+//! the translation gets the bytes of local memory Mesa's compiler states
+//! for the kernel (`local_bytes`), as the renderer reads them from the
+//! `USC Shared` word.
 //!
 //! The corpus `tests/corpus/cs.jsonl` is made by `hv/scripts/agx-oracle.sh`
 //! (`agx-oracle/cs.c`): each kernel of `agx-oracle/cs/` is GLSL, compiled to
@@ -35,7 +40,12 @@ use vmlab_hv_agx::translate::{
 };
 
 /// The kernels of the corpus of mesa-26.3.1 (fec8830e).
-const KERNELS: usize = 14;
+const KERNELS: usize = 48;
+/// The kernels Mesa's compiler writes with instructions of a later card,
+/// and the reason: an atomic whose result every thread uses becomes one
+/// atomic for the subgroup and a scan of it (`nir_opt_uniform_atomics`),
+/// the subgroup instructions of GZ17 (GD13).
+const LATER: &[(&str, &str)] = &[("latomic_ticket", "GZ17")];
 /// The GPU addresses of the buffers the kernels write and read
 /// (`agx-oracle/cs/*.comp`, `OUT` and `IN`).
 const OUT: u64 = 0x10_0000_0000;
@@ -272,9 +282,25 @@ fn kernels_compute_what_their_glsl_computes() {
     let mut ragged = 0;
     let mut validated = 0;
     let mut table = Vec::new();
+    let mut reached: BTreeMap<String, usize> = BTreeMap::new();
+    let started = std::time::Instant::now();
     for p in &corpus {
         let name = p["name"].as_str().unwrap();
         let glsl = p["glsl"].as_str().unwrap();
+        for part in ["preamble_disasm", "main_disasm"] {
+            for line in p[part].as_str().unwrap_or("").lines() {
+                if let Some(m) = line.get(28..).and_then(|l| l.split_whitespace().next()) {
+                    *reached.entry(m.to_string()).or_default() += 1;
+                }
+            }
+        }
+        if let Some((_, why)) = LATER.iter().find(|(n, _)| *n == name) {
+            let code = hex(p["code"].as_str().unwrap());
+            let decoded = decode_program(&code, None, num(p, "main_offset") as usize);
+            assert!(decoded.is_err(), "{name}: decodes, but needs {why}");
+            table.push(format!("{name}: refused, it needs {why}: {}", decoded.unwrap_err()));
+            continue;
+        }
         let program = program_of(p);
         if let Some(pre) = &program.preamble {
             check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), name);
@@ -312,6 +338,7 @@ fn kernels_compute_what_their_glsl_computes() {
 
         let bindings = Bindings {
             local_size: local,
+            local_bytes: num(p, "local_bytes") as u32,
             ..Bindings::default()
         };
         let t =
@@ -360,6 +387,27 @@ fn kernels_compute_what_their_glsl_computes() {
         ));
     }
     println!("{}", table.join("\n"));
-    println!("GZ14b compute corpus: {KERNELS} kernels, {validated} validated by spirv-val");
+    println!(
+        "compute corpus: {KERNELS} kernels, {} refused for a later card, {validated} validated by spirv-val, in {:.1} s",
+        LATER.len(),
+        started.elapsed().as_secs_f64()
+    );
+    println!(
+        "GU8: {} instructions of Mesa reached, by mnemonic: {reached:?}",
+        reached.len()
+    );
     assert!(ragged >= 8, "kernels with a ragged grid: {ragged}");
+    for m in [
+        "atomic",
+        "latomic",
+        "lload",
+        "lstore",
+        "barrier",
+        "memory_barrier",
+        "unknown_barrier_1",
+        "unknown_barrier_2",
+        "image_barrier_1",
+    ] {
+        assert!(reached.contains_key(m), "the corpus reaches no {m}");
+    }
 }

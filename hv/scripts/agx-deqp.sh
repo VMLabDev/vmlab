@@ -99,10 +99,10 @@ esac
 if [ ! -x "/w/cts-build/modules/$MODULE/deqp-$MODULE" ]; then
 	(cd /w/cts && git config --global --add safe.directory "*" &&
 		python3 external/fetch_sources.py >/w/cts-fetch.log 2>&1)
-	[ -f /w/cts-build/build.ninja ] || cmake -S /w/cts -B /w/cts-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+	cmake -S /w/cts -B /w/cts-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 		-DDEQP_TARGET=surfaceless -DCMAKE_PREFIX_PATH=/w/inst \
 		-DCMAKE_C_FLAGS=-I/w/inst/include -DCMAKE_CXX_FLAGS=-I/w/inst/include \
-		-DCMAKE_EXE_LINKER_FLAGS=-L/w/inst/lib \
+		"-DCMAKE_EXE_LINKER_FLAGS=-L/w/inst/lib -Wl,-rpath-link,/w/inst/lib" \
 		>/w/cts-cmake.log 2>&1
 	ninja -C /w/cts-build "deqp-$MODULE" >/w/cts-ninja.log 2>&1
 fi

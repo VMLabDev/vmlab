@@ -49,11 +49,13 @@ mod alu;
 mod flow;
 mod frag;
 mod kernel;
+mod memory;
 mod sample;
 mod vertex;
 
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{KERNEL_PUSH_BYTES, PUSH_GLOBAL};
+pub use memory::DEVICE_SEQUENCE;
 pub use sample::{SAMPLER_BINDING, Sampler};
 pub use vertex::{
     INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP, UVS_LIMIT,
@@ -138,6 +140,9 @@ pub struct Bindings {
     pub uvs_point_size: Option<u32>,
     /// The local size of a kernel, from its CDM launch (GF21).
     pub local_size: [u32; 3],
+    /// The bytes of local memory of a kernel's thread group, from its
+    /// `USC Shared` word (GF22, GZ15).
+    pub local_bytes: u32,
 }
 
 /// A colour output of a fragment program.
@@ -266,8 +271,19 @@ pub fn translate(
         t.vertex_output_prologue(&program.main);
     }
     if stage == Stage::Kernel {
-        // The guard of the global size, ahead of everything.
-        t.kernel_guard();
+        // GX13: the two barriers Mesa names unknown only in its sequence.
+        for (code, part) in [(program.preamble.as_deref(), "preamble"), (Some(&program.main[..]), "main")] {
+            if let Some(i) = code.and_then(memory::stray_unknown_barrier) {
+                return Err(outside(
+                    i,
+                    part,
+                    "an unknown barrier outside the sequence Mesa writes for a device-wide memory barrier (GX13)",
+                ));
+            }
+        }
+        // The guard of the global size, ahead of everything: a flag where
+        // the kernel has a barrier (GZ15).
+        t.kernel_guard(memory::has_barrier(program));
     }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
@@ -776,6 +792,29 @@ impl<'a> Tx<'a> {
             Op::NoVar => return Err(bad("no_var: a vertex with no outputs")),
             Op::Load => self.load(ins).map_err(|w| bad(&w))?,
             Op::Store => self.store(ins).map_err(|w| bad(&w))?,
+            Op::Atomic => self.atomic(ins).map_err(|w| bad(&w))?,
+            Op::Latomic => self.latomic(ins).map_err(|w| bad(&w))?,
+            Op::Lload => self.lload(ins).map_err(|w| bad(&w))?,
+            Op::Lstore => self.lstore(ins).map_err(|w| bad(&w))?,
+            Op::Barrier => self.barrier().map_err(|w| bad(&w))?,
+            // GX13: the memory barriers order caches the host does not
+            // have; `flush_memory_to_texture` is GD14's mark (GZ16).
+            Op::MemoryBarrier
+            | Op::ImageBarrier1
+            | Op::ImageBarrier2
+            | Op::ImageBarrier3
+            | Op::ImageBarrier4
+            | Op::FlushMemoryToTexture
+            | Op::MemoryBarrier2
+            | Op::MemoryBarrier3
+            | Op::UnknownBarrier1
+            | Op::UnknownBarrier2
+            | Op::DeviceBarrier1
+            | Op::DeviceBarrier2 => {
+                if self.stage != Stage::Kernel {
+                    return Err(bad("a memory barrier outside a kernel"));
+                }
+            }
             Op::Iter | Op::Iterproj => self.iter(ins).map_err(|w| bad(&w))?,
             Op::Ldcf => self.ldcf(ins).map_err(|w| bad(&w))?,
             Op::LdTile => self.ld_tile(ins).map_err(|w| bad(&w))?,

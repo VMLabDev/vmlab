@@ -1,0 +1,100 @@
+//! Tests of GP-f step 2 (GZ15) on instructions as Mesa's compiler wrote
+//! them for the kernels of `tests/corpus/cs.jsonl`. What the atomics, local
+//! memory and barriers compute is the harness of `tests/cs.rs`.
+
+use super::*;
+use crate::program::from_parts;
+use crate::translate::{Bindings, translate};
+
+const BARRIER: [u8; 2] = [0x68, 0x00];
+const STOP: [u8; 2] = [0x88, 0x00];
+/// The memory barriers of `barrier_device`, in the order Mesa wrote them.
+const SEQUENCE: [[u8; 2]; 7] = [
+    [0xf5, 0x96],
+    [0xf5, 0x33],
+    [0xf5, 0x9a],
+    [0xf5, 0x9e],
+    [0xf5, 0x03],
+    [0xf5, 0x99],
+    [0xf5, 0x9d],
+];
+/// `latomic _, r2, r4l, 0, add` of `latomic_add`.
+const LATOMIC: [u8; 10] = [0x19, 0x80, 0x08, 0x00, 0x14, 0x80, 0x00, 0x00, 0x04, 0x00];
+/// `lload r2, r2l, 0, i32, x` of `barrier_ragged`.
+const LLOAD: [u8; 8] = [0x69, 0x89, 0x04, 0x02, 0x14, 0x00, 0x00, 0x00];
+
+fn translate_code(code: &[u8], stage: Stage) -> Result<Vec<u32>, String> {
+    let program = from_parts(code, None).map_err(|e| e.to_string())?;
+    let bindings = Bindings {
+        local_size: [64, 1, 1],
+        local_bytes: 256,
+        ..Bindings::default()
+    };
+    translate(&program, stage, &bindings)
+        .map(|t| t.spirv)
+        .map_err(|e| e.to_string())
+}
+
+/// The number of instructions of `opcode` in a module.
+fn count(words: &[u32], opcode: u16) -> usize {
+    let mut i = 5;
+    let mut n = 0;
+    while i < words.len() {
+        if words[i] as u16 == opcode {
+            n += 1;
+        }
+        i += (words[i] >> 16) as usize;
+    }
+    n
+}
+
+fn code(parts: &[&[u8]]) -> Vec<u8> {
+    parts.iter().flat_map(|p| p.iter().copied()).collect()
+}
+
+#[test]
+fn a_barrier_is_a_control_barrier_and_the_guard_a_flag() {
+    let with = translate_code(&code(&[&BARRIER, &STOP]), Stage::Kernel).unwrap();
+    assert_eq!(count(&with, OP_CONTROL_BARRIER), 1);
+    // The one return is the end of the function: the guard returns early
+    // only in a kernel without a barrier.
+    assert_eq!(count(&with, op::RETURN), 1);
+    let without = translate_code(&code(&[&LLOAD, &STOP]), Stage::Kernel).unwrap();
+    assert_eq!(count(&without, OP_CONTROL_BARRIER), 0);
+    assert_eq!(count(&without, op::RETURN), 2);
+}
+
+#[test]
+fn the_memory_barriers_become_nothing_in_mesas_sequence() {
+    let mut parts: Vec<&[u8]> = SEQUENCE.iter().map(|b| &b[..]).collect();
+    parts.push(&BARRIER);
+    parts.push(&STOP);
+    let words = translate_code(&code(&parts), Stage::Kernel).unwrap();
+    assert_eq!(count(&words, OP_CONTROL_BARRIER), 1);
+}
+
+#[test]
+fn an_unknown_barrier_outside_mesas_sequence_is_refused_by_name() {
+    for stray in [&SEQUENCE[1], &SEQUENCE[4]] {
+        let e = translate_code(&code(&[stray, &BARRIER, &STOP]), Stage::Kernel).unwrap_err();
+        assert!(e.contains("unknown barrier"), "{e}");
+    }
+    // The sequence cut short is refused too.
+    let parts: Vec<&[u8]> = SEQUENCE[..5].iter().map(|b| &b[..]).chain([&STOP[..]]).collect();
+    let e = translate_code(&code(&parts), Stage::Kernel).unwrap_err();
+    assert!(e.contains("unknown barrier"), "{e}");
+}
+
+#[test]
+fn local_memory_atomics_and_barriers_are_refused_outside_a_kernel() {
+    for part in [&BARRIER[..], &LATOMIC[..], &LLOAD[..], &SEQUENCE[0][..]] {
+        let e = translate_code(&code(&[part, &STOP]), Stage::Fragment).unwrap_err();
+        assert!(e.contains("outside a kernel"), "{e}");
+    }
+}
+
+#[test]
+fn a_local_atomic_reads_the_array_of_the_launchs_size() {
+    let words = translate_code(&code(&[&LATOMIC, &STOP]), Stage::Kernel).unwrap();
+    assert_eq!(count(&words, 234), 1, "one OpAtomicIAdd");
+}
