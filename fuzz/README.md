@@ -103,6 +103,15 @@ and `texture_fuzzing.rs` by their paths. It needs no corpus. The tests of
 `texture_tests.rs` run the body over a seeded mutator of a mipmapped cube
 descriptor, in the merge bar.
 
+`apple_agx_probe_set` is the probe's set of the same model (card GZ24b): the
+buffer a probe draw of a texture at a computed offset wrote, which the
+guest's translated program fills with any 64-bit values. The input is read
+as such a buffer as it is, and cut or repeated to its size, and must give
+sorted keys, each once, at most a table's. The target compiles
+`agx/probe_set.rs` and `probe_set_fuzzing.rs` by their paths. It needs no
+corpus. The tests of `probe_set_tests.rs` run the body over a seeded mutator
+of a set of 48 keys, in the merge bar.
+
 `apple_apfs` is an APFS container (card #1714), which comes from the user's
 restore image and later from the disk the template build composes: the
 reader, the checker and the comparison of BD4 of

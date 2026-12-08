@@ -2717,7 +2717,7 @@ impl Gpu {
                     let bytes = std::slice::from_raw_parts(map as *const u8, len);
                     match &mut pass {
                         Pass::Probe(out) => {
-                            let (keys, lost) = draw::read_set(bytes)
+                            let (keys, lost) = super::probe_set::read_set(bytes)
                                 .map_err(|e| format!("draw {n}: {e}"))?;
                             out.push(draw::Probed { draw: n, keys, lost });
                         }

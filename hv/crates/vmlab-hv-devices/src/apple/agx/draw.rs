@@ -122,6 +122,7 @@ use vmlab_hv_agx::translate::{self, Bindings, Class, Computed, Stage};
 
 use super::background;
 use super::cmdbuf;
+use super::probe_set;
 use super::queue::Fragment;
 use super::sampling::{self, HostImage, HostSampler};
 use super::target::{self, Target, TextureWord};
@@ -213,6 +214,27 @@ pub struct Source {
     list: u64,
     link: Link,
     extended: bool,
+}
+
+impl Source {
+    /// The stage of the program.
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    /// A fragment shader at `list` with no coefficient bindings.
+    #[cfg(test)]
+    pub fn fragment(list: u64) -> Source {
+        Source {
+            stage: Stage::Fragment,
+            list,
+            link: Link::Fragment {
+                cf_bindings: 0,
+                count: 0,
+            },
+            extended: false,
+        }
+    }
 }
 
 /// What the probe of one draw left in its set (GZ24).
@@ -1286,7 +1308,7 @@ fn build(
 
 /// The class of the textures of a draw's table (GZ24): one class, as the
 /// table is one array of one image type; `Float` for an empty table.
-fn table_class(descriptors: &[[u8; TEXTURE_SIZE]]) -> Result<Class, String> {
+pub fn table_class(descriptors: &[[u8; TEXTURE_SIZE]]) -> Result<Class, String> {
     let mut classes = descriptors
         .iter()
         .map(|d| sampling::class(super::cmdbuf::bits(d, 13, 3)));
@@ -1297,51 +1319,6 @@ fn table_class(descriptors: &[[u8; TEXTURE_SIZE]]) -> Result<Class, String> {
             "textures at computed offsets of two classes, {first:?} and {other:?}, which one table of one image type does not hold"
         )),
     }
-}
-
-/// The keys of a probe's set as a table (GZ24): the keys sorted, each
-/// once, without the empty slot's 0, refused past
-/// [`translate::MAX_TABLE_IMAGES`] (GR21: the set is written by the guest's
-/// program, so its contents are hostile input).
-pub fn table_keys(set: &[u64]) -> Result<Vec<u64>, String> {
-    let mut keys: Vec<u64> = set
-        .iter()
-        .copied()
-        .filter(|k| *k != 0 && *k != translate::EMPTY_KEY)
-        .collect();
-    keys.sort_unstable();
-    keys.dedup();
-    if keys.len() > translate::MAX_TABLE_IMAGES as usize {
-        return Err(format!(
-            "{} textures at computed offsets in one draw, past the {} one table holds",
-            keys.len(),
-            translate::MAX_TABLE_IMAGES
-        ));
-    }
-    Ok(keys)
-}
-
-/// The keys of the probe's buffer `bytes` ([`translate::PROBE_BYTES`] of
-/// them), and its lost count (GZ24, GR21): the set read back after the
-/// probe draw.
-pub fn read_set(bytes: &[u8]) -> Result<(Vec<u64>, u32), String> {
-    if bytes.len() as u64 != translate::PROBE_BYTES {
-        return Err(format!(
-            "a probe's buffer of {} bytes, not {}",
-            bytes.len(),
-            translate::PROBE_BYTES
-        ));
-    }
-    let at = translate::PROBE_LOST as usize;
-    let lost = u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
-    let slots = &bytes[translate::PROBE_SLOTS_AT as usize..];
-    let set: Vec<u64> = slots
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|w| u64::from_le_bytes(*w))
-        .collect();
-    Ok((table_keys(&set)?, lost))
 }
 
 /// The real form of each probed draw of `plan` (GZ24): the descriptor at
@@ -1364,7 +1341,7 @@ pub fn resolve(
         if n >= plan.draws.len() {
             return Err(what("a probe of no draw".into()));
         }
-        let keys = table_keys(&p.keys).map_err(what)?;
+        let keys = probe_set::table_keys(&p.keys).map_err(what)?;
         if p.lost != 0 {
             log::warn!(
                 "apple/agx: GX16: the probe of draw {n} lost {} key(s) of textures at computed offsets (rung 3 of GD18): their samples give zero",
