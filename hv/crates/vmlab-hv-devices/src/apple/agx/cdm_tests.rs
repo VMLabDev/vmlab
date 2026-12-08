@@ -875,6 +875,7 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
             last_level: 0,
             address,
             acceleration: None,
+            sparse: false,
             shape: shape(bytes),
         })
     };
@@ -1085,6 +1086,7 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
         last_level: 0,
         address: image_va,
         acceleration: None,
+        sparse: false,
         shape,
     });
     let pbe = encode_pbe(&WrittenImage {

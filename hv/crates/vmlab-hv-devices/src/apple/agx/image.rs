@@ -161,6 +161,11 @@ impl WrittenImage {
         if t.acceleration.is_some() {
             return Err("a loaded image: compressed".into());
         }
+        if t.sparse {
+            // The storage image of a kernel is the image's own memory; a
+            // sparse one reaches it through its page table (GZ27, GD20).
+            return Err("a loaded image in sparse mode, which a kernel does not yet".into());
+        }
         let dimension = match t.dimension {
             Dimension::D1 | Dimension::D2 => Dimension::D2,
             Dimension::D3 => Dimension::D3,
@@ -278,6 +283,7 @@ impl WrittenImage {
             last_level: self.level,
             address: self.address,
             acceleration: None,
+            sparse: false,
             shape: self.shape,
         };
         let host = sampling::host_format(&t)?;

@@ -2374,6 +2374,7 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
             last_level: 0,
             address: OUT_VA,
             acceleration: None,
+            sparse: false,
             shape,
         });
         let pbe = encode_pbe(&WrittenImage {
@@ -2501,6 +2502,7 @@ fn a_kernel_changes_an_image_by_an_image_atomic_after_a_store() {
             last_level: 0,
             address: OUT_VA,
             acceleration: None,
+            sparse: false,
             shape,
         });
         let pbe = encode_pbe(&WrittenImage {
