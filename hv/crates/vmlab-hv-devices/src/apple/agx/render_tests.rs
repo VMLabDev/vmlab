@@ -1162,6 +1162,8 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
         bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
         zs: Default::default(),
+        sampler_heap: 0,
+        sampler_count: 0,
     };
     let linear = Target {
         index: 0,
@@ -1264,7 +1266,11 @@ fn the_cache_of_translated_programs_has_a_limit() {
             eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
             bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
             zs: Default::default(),
+            sampler_heap: 0,
+            sampler_count: 0,
         }),
+        sampler_heap: 0,
+        sampler_count: 0,
     };
     let mut most = 0;
     for n in 0..vulkan::MAX_GUEST_PIPELINES as u32 + 6 {
@@ -2155,6 +2161,8 @@ fn compute_job() -> Job {
         usc_base: fuzzing::UVA,
         attachments: Vec::new(),
         fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
     }
 }
 

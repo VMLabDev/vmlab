@@ -1025,6 +1025,11 @@ fn run_parsed(
                 }
                 match types.get(&pointee) {
                     Some(Ty::Sampler) => Val::Sampler(binding),
+                    // An array of samplers (the sampler heap of GD19, GZ23):
+                    // element `i` is reported as binding `binding + i`.
+                    Some(Ty::Array(e, len)) if matches!(types.get(e), Some(Ty::Sampler)) => {
+                        Val::Composite((0..*len).map(|i| Val::Sampler(binding + i)).collect())
+                    }
                     Some(Ty::Image(dim, arrayed)) => {
                         image_kinds.insert(binding, (*dim, *arrayed));
                         Val::Image(binding)
