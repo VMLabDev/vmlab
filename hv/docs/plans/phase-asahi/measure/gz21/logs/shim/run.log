@@ -1,0 +1,26 @@
+smoke: 6 cases in 1 s: [('Fail', 4), ('Pass', 2)]
+smoke: 8 shaders, 3 distinct parts, 19 instructions, 0 shaders with a texture handle, 0 with a computed one, 0 computed in main
+smoke: 6 cases in 2 s: [('Fail', 4), ('Pass', 2)]
+smoke: 4 of 6 cases printed a stream, 4 render and 4 compute commands
+draw: 675 cases in 11 s: [('Fail', 675)]
+draw: 1525 shaders, 15 distinct parts, 386 instructions, 0 shaders with a texture handle, 0 with a computed one, 0 computed in main
+draw: 675 cases in 14 s: [('Crash', 86), ('Fail', 589)]
+draw: 675 of 675 cases printed a stream, 659 render and 1496 compute commands
+compute: 78 cases in 1 s: [('Fail', 72), ('NotSupported', 5), ('Pass', 1)]
+compute: 77 shaders, 76 distinct parts, 2612 instructions, 10 shaders with a texture handle, 0 with a computed one, 0 computed in main
+compute: 78 cases in 1 s: [('Fail', 72), ('NotSupported', 5), ('Pass', 1)]
+compute: 72 of 78 cases printed a stream, 0 render and 80 compute commands
+glsl: 23927 cases in 151 s: [('Fail', 19793), ('NotSupported', 3522), ('Pass', 612)]
+glsl: 39795 shaders, 7165 distinct parts, 251507 instructions, 7516 shaders with a texture handle, 1597 with a computed one, 1551 computed in main
+texture: 28069 cases in 657 s: [('Fail', 10545), ('NotSupported', 17402), ('Pass', 122)]
+texture: 21336 shaders, 80 distinct parts, 1904 instructions, 10668 shaders with a texture handle, 0 with a computed one, 0 computed in main
+query_pool: 18256 cases in 11 s: [('Crash', 23), ('Fail', 4825), ('NotRun', 11211), ('NotSupported', 30), ('Pass', 2167)]
+query_pool: 25364 shaders, 104 distinct parts, 2954 instructions, 0 shaders with a texture handle, 0 with a computed one, 0 computed in main
+geometry: 199 cases in 3 s: [('Fail', 179), ('NotSupported', 20)]
+geometry: 911 shaders, 176 distinct parts, 8041 instructions, 26 shaders with a texture handle, 0 with a computed one, 0 computed in main
+tessellation: 1103 cases in 15 s: [('Fail', 302), ('NotSupported', 713), ('Pass', 88)]
+tessellation: 2817 shaders, 475 distinct parts, 230284 instructions, 0 shaders with a texture handle, 0 with a computed one, 0 computed in main
+/home/vmlab/src/stc/b1794/w/shim
+query_pool: 18256 cases in 1015 s: [('Crash', 4), ('DeviceLost', 3422), ('Fail', 6324), ('NotSupported', 98), ('Pass', 8408)]
+query_pool: 62335 shaders, 130 distinct parts, 3526 instructions, 0 shaders with a texture handle, 0 with a computed one, 0 computed in main
+/home/vmlab/src/stc/b1794/w/shim

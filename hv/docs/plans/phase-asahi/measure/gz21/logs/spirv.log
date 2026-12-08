@@ -1,0 +1,6 @@
+flat.frag.spv = ok
+full-layer.vert.spv = ok
+full.vert.spv = ok
+index.frag.spv = ok
+local.frag.spv = ok
+mrt.frag.spv = ok
