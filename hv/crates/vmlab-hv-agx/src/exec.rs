@@ -98,6 +98,8 @@ const BUILTIN_LOCAL_INVOCATION_INDEX: u32 = 29;
 const OP_TYPE_RUNTIME_ARRAY: u16 = 29;
 const OP_U_DIV: u16 = 134;
 const OP_U_MOD: u16 = 137;
+/// What glslang writes for the image kernels of GZ16.
+const OP_VECTOR_SHUFFLE: u16 = 79;
 const DEC_OFFSET: u32 = 35;
 
 /// The most instructions one run executes.
@@ -1237,6 +1239,17 @@ fn run_inner(
                     path.push(get(&values, *idx)?.bits32() as usize);
                 }
                 Val::Ptr { var, path }
+            }
+            OP_VECTOR_SHUFFLE => {
+                let a = get(&values, w[2])?;
+                let b = get(&values, w[3])?;
+                let both: Vec<Val> = a.parts()?.iter().chain(b.parts()?).cloned().collect();
+                Val::Composite(
+                    w[4..]
+                        .iter()
+                        .map(|i| both.get(*i as usize).cloned().unwrap_or(Val::Undef))
+                        .collect(),
+                )
             }
             op::COMPOSITE_CONSTRUCT => Val::Composite(
                 w[2..]
