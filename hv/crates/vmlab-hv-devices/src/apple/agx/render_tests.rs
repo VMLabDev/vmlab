@@ -1355,16 +1355,28 @@ fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> 
     };
     put32(p["vbo_base"].as_u64().unwrap(), VERTICES as u32);
     put32(p["vbo_base"].as_u64().unwrap() + 2, (VERTICES >> 32) as u32);
-    put32(p["vbo_base"].as_u64().unwrap() + 4, vertices.len() as u32 - 1);
+    put32(
+        p["vbo_base"].as_u64().unwrap() + 4,
+        vertices.len() as u32 - 1,
+    );
     put32(p["clip_z"].as_u64().unwrap(), 0.0f32.to_bits());
     put32(p["point_size"].as_u64().unwrap(), 1.0f32.to_bits());
     let bytes: Vec<u8> = halves.iter().flat_map(|h| h.to_le_bytes()).collect();
     write(VS_UNIFORMS, &bytes);
     write(
         VS_WORDS,
-        &program_words(&[target::encode_uniform_word(0, 32, VS_UNIFORMS)], VS_CODE, 0, None),
+        &program_words(
+            &[target::encode_uniform_word(0, 32, VS_UNIFORMS)],
+            VS_CODE,
+            0,
+            None,
+        ),
     );
-    let floats: Vec<u8> = vertices.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+    let floats: Vec<u8> = vertices
+        .iter()
+        .flatten()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
     write(VERTICES, &floats);
     // The fragment shader: the uniform colour into the tile.
     let (code, p) = tri_program("uniform");
@@ -1374,7 +1386,12 @@ fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> 
     let start = p["colour"].as_u64().unwrap() as u32;
     write(
         FS_WORDS,
-        &program_words(&[target::encode_uniform_word(start, 8, FS_UNIFORMS)], FS_CODE, 0, None),
+        &program_words(
+            &[target::encode_uniform_word(start, 8, FS_UNIFORMS)],
+            FS_CODE,
+            0,
+            None,
+        ),
     );
     // The scissor array of the fragment job.
     let [min_x, min_y, max_x, max_y] = scissor;
@@ -1410,8 +1427,14 @@ fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> 
             ("Fragment shader", 1),
         ]),
         pack("Fragment control", &[("Scissor enable", 1)]),
-        pack("Fragment face", &[("Depth function", 7), ("Disable depth write", 1)]),
-        pack("Fragment face", &[("Depth function", 7), ("Disable depth write", 1)]),
+        pack(
+            "Fragment face",
+            &[("Depth function", 7), ("Disable depth write", 1)],
+        ),
+        pack(
+            "Fragment face",
+            &[("Depth function", 7), ("Disable depth write", 1)],
+        ),
         pack("Depth bias/Scissor", &[("Scissor", 0)]),
         pack("Viewport control", &[]),
         pack(
@@ -1506,9 +1529,20 @@ fn a_triangle_of_the_vertex_jobs_stream_is_drawn_between_the_clear_and_the_store
             ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
         )
     };
-    let inside = [at(-0.5, -0.3), at(-0.5, 0.2), at(-0.7, -0.6), at(-0.3, -0.6)];
+    let inside = [
+        at(-0.5, -0.3),
+        at(-0.5, 0.2),
+        at(-0.7, -0.6),
+        at(-0.3, -0.6),
+    ];
     let culled = [at(0.5, -0.3), at(0.5, 0.2)];
-    let outside = [at(-0.95, 0.9), at(0.0, 0.0), at(-0.5, -0.95), at(0.95, -0.95), at(-0.8, 0.6)];
+    let outside = [
+        at(-0.95, 0.9),
+        at(0.0, 0.0),
+        at(-0.5, -0.95),
+        at(0.95, -0.95),
+        at(-0.8, 0.6),
+    ];
     for (x, y) in inside {
         let got = pixel_at(&scene, x, y);
         assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
@@ -1533,7 +1567,11 @@ fn a_triangle_of_the_vertex_jobs_stream_is_drawn_between_the_clear_and_the_store
 #[test]
 fn the_scissor_of_a_draw_clips_it() {
     let vertices = [[-0.9, -0.9], [0.9, -0.9], [0.0, 0.9]];
-    let scene = triangle_scene(&vertices, false, [0, 0, u64::from(WIDTH / 2), HEIGHT.into()]);
+    let scene = triangle_scene(
+        &vertices,
+        false,
+        [0, 0, u64::from(WIDTH / 2), HEIGHT.into()],
+    );
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
         return;

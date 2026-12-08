@@ -285,7 +285,10 @@ fn one(
         return Ok(None);
     }
     let scissor = if state.scissor {
-        let index = d.ppp.scissor().ok_or("Scissor enable with no scissor index")?;
+        let index = d
+            .ppp
+            .scissor()
+            .ok_or("Scissor enable with no scissor index")?;
         let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
             users.read(slot, va, buf).map_err(|f| f.to_string())
         };
@@ -307,8 +310,28 @@ fn one(
         .ppp
         .fragment_shader
         .ok_or("no fragment shader in the PPP state")?;
-    let vs = shader(users, slot, fragment, targets, tile, Stage::Vertex, vs_list, shaders, known)?;
-    let fs = shader(users, slot, fragment, targets, tile, Stage::Fragment, fs.pipeline, shaders, known)?;
+    let vs = shader(
+        users,
+        slot,
+        fragment,
+        targets,
+        tile,
+        Stage::Vertex,
+        vs_list,
+        shaders,
+        known,
+    )?;
+    let fs = shader(
+        users,
+        slot,
+        fragment,
+        targets,
+        tile,
+        Stage::Fragment,
+        fs.pipeline,
+        shaders,
+        known,
+    )?;
     let indices = match d.indices {
         None => None,
         Some(i) => {
@@ -331,7 +354,11 @@ fn one(
                         "a primitive restart in a draw of {topology:?}, which the host restarts only in a strip or a fan"
                     ));
                 }
-                let all_ones = if i.size == 4 { u32::MAX } else { (1u32 << (8 * i.size)) - 1 };
+                let all_ones = if i.size == 4 {
+                    u32::MAX
+                } else {
+                    (1u32 << (8 * i.size)) - 1
+                };
                 if d.vertex.restart_index != Some(all_ones) {
                     return Err(format!(
                         "a restart index {:?} for indices of {} bytes, which the host takes only as all ones",
@@ -347,7 +374,11 @@ fn one(
                 1 => raw
                     .iter()
                     .flat_map(|b| {
-                        let v = if i.restart && *b == 0xff { 0xffff } else { u16::from(*b) };
+                        let v = if i.restart && *b == 0xff {
+                            0xffff
+                        } else {
+                            u16::from(*b)
+                        };
                         v.to_le_bytes()
                     })
                     .collect(),
@@ -399,7 +430,9 @@ fn shader(
     let words = background::usc(users, slot, va, what)?;
     let program = background::program(users, slot, fragment.usc_base, &words, what)?;
     if !words.textures.is_empty() {
-        return Err(format!("{what} at {va:#x} names textures, which GZ10 samples"));
+        return Err(format!(
+            "{what} at {va:#x} names textures, which GZ10 samples"
+        ));
     }
     let bindings = match stage {
         Stage::Vertex => Bindings {
@@ -423,7 +456,9 @@ fn shader(
         }
         _ => {
             if !i.inputs.is_empty() {
-                return Err(format!("{what} at {va:#x} reads varyings, which GZ9b links"));
+                return Err(format!(
+                    "{what} at {va:#x} reads varyings, which GZ9b links"
+                ));
             }
             if !i.attachments.is_empty() || !i.tiles.is_empty() || !i.images.is_empty() {
                 return Err(format!(
@@ -434,7 +469,9 @@ fn shader(
                 return Err(format!("{what} at {va:#x} samples, which GZ10 draws"));
             }
             if i.writes_depth || i.writes_stencil {
-                return Err(format!("{what} at {va:#x} writes depth or stencil, which GZ9 draws"));
+                return Err(format!(
+                    "{what} at {va:#x} writes depth or stencil, which GZ9 draws"
+                ));
             }
             if i.push_bytes != 0 {
                 return Err(format!("{what} at {va:#x} reads guest memory by address"));

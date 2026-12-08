@@ -2151,8 +2151,10 @@ impl Gpu {
             )
         };
         let keys: Vec<DrawKey> = plan.draws.iter().map(key).collect();
-        let fresh: std::collections::HashSet<&DrawKey> =
-            keys.iter().filter(|k| !self.draws.contains_key(*k)).collect();
+        let fresh: std::collections::HashSet<&DrawKey> = keys
+            .iter()
+            .filter(|k| !self.draws.contains_key(*k))
+            .collect();
         if fresh.len() > MAX_DRAW_PIPELINES {
             return Err(format!(
                 "a job of {} distinct draw pipelines, past the {MAX_DRAW_PIPELINES} the renderer keeps",
@@ -2176,7 +2178,14 @@ impl Gpu {
             }
             // SAFETY: the function's contract.
             let p = unsafe {
-                self.draw_pipeline(&k.0, &k.1, formats, d.topology, k.4, plan.shaders[d.vs].push)?
+                self.draw_pipeline(
+                    &k.0,
+                    &k.1,
+                    formats,
+                    d.topology,
+                    k.4,
+                    plan.shaders[d.vs].push,
+                )?
             };
             self.draws.insert(k, p);
             out.push(p);
@@ -2208,15 +2217,19 @@ impl Gpu {
             (|| -> VkResult<()> {
                 let module = |code: &[u32]| {
                     self.device
-                        .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(code), None)
+                        .create_shader_module(
+                            &vk::ShaderModuleCreateInfo::default().code(code),
+                            None,
+                        )
                         .map_err(vkerr("vkCreateShaderModule of a translated shader"))
                 };
                 p.vs = module(vs)?;
                 p.fs = module(fs)?;
-                for (set, stage) in p.sets.iter_mut().zip([
-                    vk::ShaderStageFlags::FRAGMENT,
-                    vk::ShaderStageFlags::VERTEX,
-                ]) {
+                for (set, stage) in p
+                    .sets
+                    .iter_mut()
+                    .zip([vk::ShaderStageFlags::FRAGMENT, vk::ShaderStageFlags::VERTEX])
+                {
                     let bindings = [vk::DescriptorSetLayoutBinding::default()
                         .binding(vmlab_hv_agx::translate::UNIFORM_BINDING)
                         .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
