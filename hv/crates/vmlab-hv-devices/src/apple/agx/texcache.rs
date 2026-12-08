@@ -240,7 +240,7 @@ impl TextureCache {
             let image = self.images.get_mut(&key).unwrap();
             image.suspect = false;
             self.counts.checked += 1;
-            let now = image.hash.and(hash(&image.ranges));
+            let now = image.hash.and_then(|_| hash(&image.ranges));
             if now.is_none() || now != image.hash {
                 self.remove(&key);
                 self.counts.changed += 1;

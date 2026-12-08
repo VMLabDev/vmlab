@@ -336,7 +336,7 @@ fn an_image_write_back_drops_the_images_on_its_pages() {
 /// is asserted): 64 MiB, the most a texture's pages take.
 #[test]
 fn the_cost_of_the_hash_of_gd14() {
-    let bytes: Vec<u8> = (0..64u32 << 20).map(|i| (i * 2_654_435_761) as u8).collect();
+    let bytes: Vec<u8> = (0..64u32 << 20).map(|i| i.wrapping_mul(2_654_435_761) as u8).collect();
     let started = std::time::Instant::now();
     let h = super::texcache::hash(&bytes);
     let took = started.elapsed();
