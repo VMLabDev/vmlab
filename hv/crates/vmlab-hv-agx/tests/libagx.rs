@@ -865,6 +865,10 @@ fn write_query(want: &mut Gpu, dst: u64, idx: u64, flags: u64, v: u64) {
 /// available by its availability word, or, in a pool without one, when the
 /// 64-bit result at its index is not the unavailable mark; its reports are
 /// at its index, or at the slot `oq_index` names for an occlusion query.
+/// The mark is read at `results[first + i]`, the query's index in 64-bit
+/// words, not at its first report: `libagx_copy_query` of `query.cl` reads
+/// it there for any number of reports and with `oq_index` (N2 of GZ17b,
+/// checked in GZ17c).
 fn ref_copy_query(p: &Value) -> usize {
     let mut changed = 0;
     let (n, first, reports) = (40u64, 3u64, 3u64);
@@ -1543,30 +1547,30 @@ fn ref_unroll_restart(p: &Value) -> usize {
     let packed = p["variant"].as_u64().unwrap();
     let mode = if packed >= 7 { packed + 3 } else { packed };
     let mut changed = 0;
-    // (index size log2, first-vertex provoking, count, indices in the buffer)
-    let mut cases = vec![
-        ((packed % 3) as u32, packed % 2 == 0, 180u32, 300u32),
-        (((packed + 1) % 3) as u32, packed % 2 == 1, 90, 90),
-    ];
+    // (index size log2, first-vertex provoking, count, indices in the
+    // buffer, the restarts in the draw). Each run between two restarts is a
+    // search of the whole group with its barriers, which bounds how many
+    // the executor takes: three runs, one of them empty, and the last four
+    // indices of the draw past the buffer.
+    let first = 6u32;
+    let mut cases = vec![(
+        (packed % 3) as u32,
+        packed % 2 == 0,
+        100u32,
+        first + 96,
+        vec![40u32, 41],
+    )];
     if packed == 0 {
         // A run longer than the group, so that the search for the next
         // restart takes a second window of 1,024.
-        cases.push((2, true, 1100, 1200));
+        cases.push((2, true, 1100, 1200, vec![1050]));
     }
-    for (s, first_provokes, count, size_el) in cases {
+    for (s, first_provokes, count, size_el, restarts) in cases {
         let el = 1u32 << s;
         let restart = (u64::from(u32::MAX) >> (32 - 8 * el)) as u32;
-        let first = 6u32;
-        let long = count > 1024;
         let indices: Vec<u32> = (0..size_el)
             .map(|i| {
-                let r = input(u64::from(i) + 77);
-                let at_restart = if long {
-                    i == first + 1050
-                } else {
-                    r.is_multiple_of(11)
-                };
-                if at_restart {
+                if i >= first && restarts.contains(&(i - first)) {
                     restart
                 } else {
                     input(u64::from(i) + 5000) & 0x7f
@@ -1654,6 +1658,124 @@ fn ref_unroll_restart(p: &Value) -> usize {
     changed
 }
 
+/// The bits of `x` at the even places and those of `y` at the odd
+/// (`nir_interleave`).
+fn interleave(x: u32, y: u32) -> u32 {
+    (0..16).fold(0, |v, i| {
+        v | (x >> i & 1) << (2 * i) | (y >> i & 1) << (2 * i + 1)
+    })
+}
+
+/// The metadata word of tile (x, y) of layer z of a compressed image of
+/// `w` by `h` tiles: the coordinates interleaved over the bits of the
+/// smaller side, the rest of the larger side's coordinate above them, and
+/// the layers strided (`index_metadata` of `compression.cl`).
+fn metadata_index(x: u32, y: u32, z: u32, w: u32, h: u32, layer_stride: u32) -> u32 {
+    let major = if w > h { x } else { y };
+    let minor = w.min(h);
+    let bits = if minor <= 1 {
+        0
+    } else {
+        32 - (minor - 1).leading_zeros()
+    };
+    let mask = (1 << bits) - 1;
+    interleave(x & mask, y & mask) + ((major & !mask) << bits) + layer_stride * z
+}
+
+/// The pixel of a twiddled image at (x, y): its tile's place in raster
+/// order of tiles `tw` by `th`, each row of tiles `aligned_w` pixels wide,
+/// and Morton order inside the tile (`libagx_twiddle_coordinates`).
+fn twiddled(x: u32, y: u32, tw: u32, th: u32, aligned_w: u32) -> u32 {
+    let (ox, oy) = (x & (tw - 1), y & (th - 1));
+    (y - oy) * aligned_w + (x - ox) * th + interleave(ox, oy)
+}
+
+/// `libagx_fast_clear`: one thread a 16 by 16 tile of samples of a
+/// compressed image, which marks its metadata solid in both words and
+/// writes eight copies of the colour, as wide as a sample of every sample
+/// of a pixel, at the start of the tile in the body, the tile placed as a
+/// twiddled image of the image's pixels places it. A multisampled image's
+/// tile of samples is 8 by 8 pixels at four samples and 16 by 8 at two.
+fn ref_fast_clear(p: &Value) -> usize {
+    let v = p["variant"].as_u64().unwrap() as u32;
+    let (bs_log2, samples_log2) = (v % 5, v / 5);
+    let samples = 1u32 << samples_log2;
+    let block = (1u32 << bs_log2) * samples;
+    let stretch = |x: u32, y: u32| match samples {
+        4 => (x / 2, y / 2),
+        2 => (x, y / 2),
+        _ => (x, y),
+    };
+    let colour = [input(1), input(2), input(3), input(4)];
+    let solid = 0x0505_0505u32 ^ v;
+    let mut changed = 0;
+    // (tiles across, tiles down, layers, the tile of the twiddled layout)
+    for (w, h, layers, tw, th) in [(4u32, 2u32, 2u32, 16u32, 16u32), (1, 4, 1, 32, 8)] {
+        let meta_stride = 8u32;
+        let aligned_w = stretch(16 * w, 16 * h).0.next_multiple_of(tw);
+        let mut writes: Vec<(u64, u32)> = Vec::new();
+        let mut layer_end = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let (px, py) = stretch(16 * x, 16 * y);
+                let offs = twiddled(px, py, tw, th, aligned_w) * block / 16;
+                layer_end = layer_end.max(offs + 8);
+            }
+        }
+        let body_stride = layer_end + 3;
+        for z in 0..layers {
+            for y in 0..h {
+                for x in 0..w {
+                    let m = metadata_index(x, y, z, w, h, meta_stride);
+                    let at = buf(0) + 8 * u64::from(m);
+                    writes.push((at, solid));
+                    writes.push((at + 4, solid));
+                    let (px, py) = stretch(16 * x, 16 * y);
+                    let offs = twiddled(px, py, tw, th, aligned_w) * block / 16 + z * body_stride;
+                    let at = buf(1) + 16 * u64::from(offs);
+                    if block == 1 {
+                        writes.push((at, colour[0]));
+                        writes.push((at + 4, colour[1]));
+                    } else {
+                        for i in 0..u64::from(8 * block / 16) {
+                            for (c, word) in colour.iter().enumerate() {
+                                writes.push((at + 16 * i + 4 * c as u64, *word));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut gpu = Gpu::default();
+        gpu.map(buf(0), 8 * u64::from(meta_stride * layers));
+        gpu.map(buf(1), 16 * u64::from(body_stride * layers));
+        let mut want = gpu.clone();
+        for (a, word) in writes {
+            want.w32(a, word);
+        }
+        let a = args(
+            p,
+            &[
+                ("meta", buf(0)),
+                ("body", buf(1)),
+                ("width_tl", u64::from(w)),
+                ("height_tl", u64::from(h)),
+                ("tile_w_el", u64::from(tw)),
+                ("tile_h_el", u64::from(th)),
+                ("meta_layer_stride_tl", u64::from(meta_stride)),
+                ("body_layer_stride_uint4", u64::from(body_stride)),
+                ("a", u64::from(colour[0])),
+                ("b", u64::from(colour[1])),
+                ("c", u64::from(colour[2])),
+                ("d", u64::from(colour[3])),
+                ("solid_mode", u64::from(solid)),
+            ],
+        );
+        changed += check(p, &a, [w, h, layers], &gpu, &want);
+    }
+    changed
+}
+
 type Reference = fn(&Value) -> usize;
 
 /// The kernels of GF26 with a reference of ours; each runs every variant.
@@ -1681,6 +1803,7 @@ const REFERENCES: &[(&str, Reference)] = &[
     ("copy_uchar", ref_copy_uchar),
     ("draw_robust_index", ref_draw_robust_index),
     ("unroll_restart", ref_unroll_restart),
+    ("fast_clear", ref_fast_clear),
 ];
 
 /// GZ17b's proof: E for every variant of each kernel of [`REFERENCES`].
