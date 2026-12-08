@@ -8,8 +8,8 @@
 // `llvmpipe`. The shaders of <spv-dir> are built by run.sh. Output is
 // `key = value` lines:
 //
-//   GH7   the compute limits, and limits.spv: 1,024 threads on one axis
-//         with 65,536 bytes of work group memory
+//   GH7   the compute limits, and limits*.spv: 1,024 threads on one axis
+//         with 32,768 and with 65,536 bytes of work group memory
 //   GH8   atomics-*.spv: the eleven atomic operations of GF24 on a device
 //         address and on work group memory
 //   GH9   layout-*.spv: local memory read and written in 8, 16 and 32 bits,
@@ -410,8 +410,16 @@ static uint32_t hash32(uint32_t x) {
 
 // ------------------------------------------------------------------ GH7
 
-static void gh7(struct gpu *g) {
-    VkPipeline pipe = pipeline(g, "limits.spv", g->layout);
+// Whether `bytes` of work group memory are inside the device's limit.
+static const char *inside(struct gpu *g, uint32_t bytes) {
+    static char text[64];
+    if (bytes <= g->limits.maxComputeSharedMemorySize) return "inside the limit";
+    snprintf(text, sizeof text, "OVER the limit of %u", g->limits.maxComputeSharedMemorySize);
+    return text;
+}
+
+static void gh7_one(struct gpu *g, const char *name, uint32_t bytes) {
+    VkPipeline pipe = pipeline(g, name, g->layout);
     if (!pipe) return;
     uint32_t groups = 8;
     uint32_t *dst = (uint32_t *)(g->map + DST_OFF);
@@ -421,9 +429,14 @@ static void gh7(struct gpu *g) {
     double ms = dispatch(g, pipe, &pc, groups);
     uint64_t bad = 0;
     for (uint32_t i = 0; i < groups * 1024; i++) bad += dst[i];
-    printf("gh7 limits.spv = %s (8 groups of 1024 threads, 65536 bytes shared, wrong words %llu, %.2f ms)\n",
-           bad == 0 ? "ok" : "WRONG", (unsigned long long)bad, ms);
+    printf("gh7 %s = %s (8 groups of 1024 threads, %u bytes shared, %s, wrong words %llu, %.2f ms)\n", name,
+           bad == 0 ? "ok" : "WRONG", bytes, inside(g, bytes), (unsigned long long)bad, ms);
     vkDestroyPipeline(g->dev, pipe, NULL);
+}
+
+static void gh7(struct gpu *g) {
+    gh7_one(g, "limits-32k.spv", 32768);
+    gh7_one(g, "limits.spv", 65536);
 }
 
 // ------------------------------------------------------------------ GH8
@@ -516,7 +529,7 @@ static void gh8(struct gpu *g) {
 
 // ------------------------------------------------------------------ GH9
 
-static void gh9_one(struct gpu *g, const char *name, uint32_t groups) {
+static void gh9_one(struct gpu *g, const char *name, uint32_t groups, const char *note) {
     VkPipeline pipe = pipeline(g, name, g->layout);
     if (!pipe) return;
     uint32_t *dst = (uint32_t *)(g->map + DST_OFF);
@@ -530,18 +543,23 @@ static void gh9_one(struct gpu *g, const char *name, uint32_t groups) {
         mask |= dst[i];
         threads += dst[i] != 0;
     }
-    printf("gh9 %s = %s (%u groups, wrong steps 0x%x in %u threads, %.2f ms)\n", name,
-           mask == 0 ? "ok" : "WRONG", groups, mask, threads, ms);
+    printf("gh9 %s = %s (%u groups, %s, wrong steps 0x%x in %u threads, %.2f ms)\n", name,
+           mask == 0 ? "ok" : "WRONG", groups, note, mask, threads, ms);
     vkDestroyPipeline(g->dev, pipe, NULL);
 }
 
 static void gh9(struct gpu *g) {
     if (g->has_explicit && g->has_explicit8 && g->has_explicit16 && g->has_int8 && g->has_int16)
-        gh9_one(g, "layout-workgroup.spv", 8);
-    else
+    {
+        char note[64];
+        snprintf(note, sizeof note, "%s", inside(g, 32768));
+        gh9_one(g, "layout-workgroup-32k.spv", 8, note);
+        snprintf(note, sizeof note, "%s", inside(g, 65536));
+        gh9_one(g, "layout-workgroup.spv", 8, note);
+    } else
         printf("gh9 layout-workgroup.spv = not run: the device lacks the feature\n");
     if (g->has_store8 && g->has_store16 && g->has_scalar && g->has_int8 && g->has_int16)
-        gh9_one(g, "layout-address.spv", 8);
+        gh9_one(g, "layout-address.spv", 8, "65536 bytes of a buffer for each group");
     else
         printf("gh9 layout-address.spv = not run: the device lacks 8-bit or 16-bit storage\n");
 }
@@ -752,69 +770,75 @@ static void gh10(struct gpu *g) {
         int at = !!(o & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_ATOMIC_BIT);
         int sm = !!(o & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT);
         storage += st;
-        char result[128] = "not run";
+        char result[2][128] = {"not run", "not run"};
         int kind = FORMATS[i].kind;
-        if (st && rd && wr && kind < 3 && pipes[kind]) {
-            struct image a, b;
-            if (image_make(g, f, &a) != 0) {
-                snprintf(result, sizeof result, "no image");
-            } else if (image_make(g, f, &b) != 0) {
-                image_free(g, &a);
-                snprintf(result, sizeof result, "no image");
-            } else {
-                size_t bytes = (size_t)IMG_W * IMG_H * FORMATS[i].bytes;
-                // Bytes 0x30 to 0x3f: no NaN and no infinity in any float
-                // format of the list.
-                for (size_t k = 0; k < bytes; k++) in[k] = 0x30 + (uint8_t)((k * 7 + k / 5) & 15);
-                memset(out, 0, bytes);
-                VkDescriptorImageInfo ia = {.imageView = a.view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-                VkDescriptorImageInfo ib = {.imageView = b.view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-                VkWriteDescriptorSet w[2] = {
-                    {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0,
-                     .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                     .pImageInfo = &ia},
-                    {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 1,
-                     .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                     .pImageInfo = &ib}};
-                vkUpdateDescriptorSets(g->dev, 2, w, 0, NULL);
-                VkBufferImageCopy up = {.bufferOffset = SRC_OFF,
-                                        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                                        .imageExtent = {IMG_W, IMG_H, 1}};
-                VkBufferImageCopy down = up;
-                down.bufferOffset = DST_OFF;
-                begin(g);
+        struct image a, b;
+        int run = st && rd && wr && kind < 3 && pipes[kind];
+        if (run && image_make(g, f, &a) != 0) {
+            snprintf(result[0], sizeof result[0], "no image");
+            run = 0;
+        }
+        if (run && image_make(g, f, &b) != 0) {
+            image_free(g, &a);
+            snprintf(result[0], sizeof result[0], "no image");
+            run = 0;
+        }
+        // Two patterns. Bytes 0x52 to 0x57: every number of every float
+        // format of the list is normal. Bytes 0x30 to 0x3f: no NaN and no
+        // infinity, and B10G11R11 holds numbers with the exponent 0.
+        for (int pat = 0; run && pat < 2; pat++) {
+            size_t bytes = (size_t)IMG_W * IMG_H * FORMATS[i].bytes;
+            for (size_t k = 0; k < bytes; k++)
+                in[k] = pat == 0 ? 0x52 + (uint8_t)((k * 5 + k / 7) % 6) : 0x30 + (uint8_t)((k * 7 + k / 5) & 15);
+            memset(out, 0, bytes);
+            VkDescriptorImageInfo ia = {.imageView = a.view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorImageInfo ib = {.imageView = b.view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+            VkWriteDescriptorSet w[2] = {
+                {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0,
+                 .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ia},
+                {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 1,
+                 .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ib}};
+            vkUpdateDescriptorSets(g->dev, 2, w, 0, NULL);
+            VkBufferImageCopy up = {.bufferOffset = SRC_OFF,
+                                    .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                    .imageExtent = {IMG_W, IMG_H, 1}};
+            VkBufferImageCopy down = up;
+            down.bufferOffset = DST_OFF;
+            begin(g);
+            if (pat == 0) {
                 to_general(g, a.img);
                 to_general(g, b.img);
-                vkCmdCopyBufferToImage(g->cmd, g->buf, a.img, VK_IMAGE_LAYOUT_GENERAL, 1, &up);
-                all_barrier(g);
-                vkCmdBindPipeline(g->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[kind]);
-                vkCmdBindDescriptorSets(g->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g->img_layout, 0, 1, &set, 0,
-                                        NULL);
-                vkCmdDispatch(g->cmd, IMG_W / 8, IMG_H / 8, 1);
-                all_barrier(g);
-                vkCmdCopyImageToBuffer(g->cmd, b.img, VK_IMAGE_LAYOUT_GENERAL, g->buf, 1, &down);
-                submit(g);
-                size_t diff = 0;
-                int far = 0;
-                for (size_t k = 0; k < bytes; k++) {
-                    int d = abs((int)in[k] - (int)out[k]);
-                    diff += d != 0;
-                    if (d > far) far = d;
-                }
-                if (diff == 0) {
-                    snprintf(result, sizeof result, "same bytes");
-                    same++;
-                } else {
-                    snprintf(result, sizeof result, "DIFFERENT in %zu of %zu bytes, by at most %d", diff,
-                             bytes, far);
-                }
-                image_free(g, &a);
-                image_free(g, &b);
+            }
+            vkCmdCopyBufferToImage(g->cmd, g->buf, a.img, VK_IMAGE_LAYOUT_GENERAL, 1, &up);
+            all_barrier(g);
+            vkCmdBindPipeline(g->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[kind]);
+            vkCmdBindDescriptorSets(g->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g->img_layout, 0, 1, &set, 0, NULL);
+            vkCmdDispatch(g->cmd, IMG_W / 8, IMG_H / 8, 1);
+            all_barrier(g);
+            vkCmdCopyImageToBuffer(g->cmd, b.img, VK_IMAGE_LAYOUT_GENERAL, g->buf, 1, &down);
+            submit(g);
+            size_t diff = 0;
+            int far = 0;
+            for (size_t k = 0; k < bytes; k++) {
+                int d = abs((int)in[k] - (int)out[k]);
+                diff += d != 0;
+                if (d > far) far = d;
+            }
+            if (diff == 0) {
+                snprintf(result[pat], sizeof result[pat], "same bytes");
+                same += pat == 0;
+            } else {
+                snprintf(result[pat], sizeof result[pat], "DIFFERENT in %zu of %zu bytes, by at most %d", diff,
+                         bytes, far);
             }
         }
+        if (run) {
+            image_free(g, &a);
+            image_free(g, &b);
+        }
         printf("gh10 %s = sampled %d, storage %d, read without format %d, write without format %d, "
-               "atomic %d, load and store: %s\n",
-               FORMATS[i].name, sm, st, rd, wr, at, result);
+               "atomic %d, load and store: %s, with exponents of 0: %s\n",
+               FORMATS[i].name, sm, st, rd, wr, at, result[0], result[1]);
     }
     printf("gh10 total = %u formats, %u storage, %u with the same bytes after a load and a store\n", total,
            storage, same);

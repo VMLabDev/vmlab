@@ -1,25 +1,30 @@
 #version 460
 #extension GL_EXT_buffer_reference : require
 // GZ13 (GS1-GPU.md, GH7): a work group of 1,024 invocations on one axis
-// with 65,536 bytes of work group memory, without an extension. Every
-// thread writes 16 words of the 16,384 and, after a barrier, reads 16 words
-// that other threads wrote. dst gets the count of wrong words of a thread.
+// with BYTES of work group memory (65,536, or 32,768 from run.sh), without
+// an extension. Every thread writes one word in each 1,024 and, after a
+// barrier, reads as many words that other threads wrote. dst gets the
+// count of wrong words of a thread.
 layout(local_size_x = 1024) in;
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
 layout(push_constant) uniform P { Words src; Words dst; Words aux; uint count; uint mode; } p;
-shared uint mem[16384];
+#ifndef BYTES
+#define BYTES 65536
+#endif
+#define WORDS (BYTES / 4)
+shared uint mem[WORDS];
 uint value(uint grp, uint j) { return (grp * 0x9e3779b9u) ^ (j * 0x85ebca6bu); }
 void main() {
     uint tid = gl_LocalInvocationIndex;
     uint grp = gl_WorkGroupID.x;
-    for (uint k = 0; k < 16; k++) {
+    for (uint k = 0; k < WORDS / 1024; k++) {
         uint j = k * 1024 + tid;
         mem[j] = value(grp, j);
     }
     barrier();
     uint bad = 0;
-    for (uint k = 0; k < 16; k++) {
-        uint j = (k * 1024 + tid * 7 + 513) & 16383;
+    for (uint k = 0; k < WORDS / 1024; k++) {
+        uint j = (k * 1024 + tid * 7 + 513) & (WORDS - 1);
         if (mem[j] != value(grp, j)) bad++;
     }
     p.dst.w[grp * 1024 + tid] = bad;

@@ -3,8 +3,8 @@
 #extension GL_EXT_scalar_block_layout : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
-// GZ13 (GS1-GPU.md, GH9, GD11): local memory of 65,536 bytes that the same
-// kernel reads and writes in 8, 16 and 32 bits. With MEM_WG it is work
+// GZ13 (GS1-GPU.md, GH9, GD11): local memory of BYTES (65,536, or 32,768
+// from run.sh) that the same kernel reads and writes in 8, 16 and 32 bits. With MEM_WG it is work
 // group memory with VK_KHR_workgroup_memory_explicit_layout: three blocks
 // that alias. Without MEM_WG it is a slice of 65,536 bytes for each work
 // group in a buffer, reached by a device address (aux), the other way of
@@ -15,12 +15,15 @@
 //   8  the same read as a word
 //  16  an atomic add on the word, read as bytes
 layout(local_size_x = 1024) in;
+#ifndef BYTES
+#define BYTES 65536
+#endif
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
 #ifdef MEM_WG
 #extension GL_EXT_shared_memory_block : require
-shared B8 { uint8_t b[65536]; } m8;
-shared B16 { uint16_t h[32768]; } m16;
-shared B32 { uint w[16384]; } m32;
+shared B8 { uint8_t b[BYTES]; } m8;
+shared B16 { uint16_t h[BYTES / 2]; } m16;
+shared B32 { uint w[BYTES / 4]; } m32;
 #define B(j) m8.b[j]
 #define H(j) m16.h[j]
 #define W(j) m32.w[j]
@@ -45,13 +48,13 @@ void main() {
     uint bad = 0;
     // Step 1 and 2: thread t writes the bytes t, t + 1024, ... so the four
     // bytes of a word come from four threads.
-    for (uint k = 0; k < 64; k++) {
+    for (uint k = 0; k < BYTES / 1024; k++) {
         uint j = k * 1024 + tid;
         B(j) = uint8_t(b8(grp, j));
     }
     SYNC();
-    for (uint k = 0; k < 64; k++) {
-        uint j = (k * 1024 + tid * 5 + 257) & 65535;
+    for (uint k = 0; k < BYTES / 1024; k++) {
+        uint j = (k * 1024 + tid * 5 + 257) & (BYTES - 1);
         uint q = j >> 2;
         uint want = b8(grp, q * 4) | b8(grp, q * 4 + 1) << 8 | b8(grp, q * 4 + 2) << 16 | b8(grp, q * 4 + 3) << 24;
         if (W(q) != want) bad |= 1;
@@ -60,13 +63,13 @@ void main() {
     }
     SYNC();
     // Step 4 and 8: the same in 16 bits.
-    for (uint k = 0; k < 32; k++) {
+    for (uint k = 0; k < BYTES / 2048; k++) {
         uint j = k * 1024 + tid;
         H(j) = uint16_t(h16(grp, j));
     }
     SYNC();
-    for (uint k = 0; k < 32; k++) {
-        uint j = (k * 1024 + tid * 3 + 129) & 32767;
+    for (uint k = 0; k < BYTES / 2048; k++) {
+        uint j = (k * 1024 + tid * 3 + 129) & (BYTES / 2 - 1);
         uint v = h16(grp, j);
         if (uint(B(j * 2)) != (v & 0xffu) || uint(B(j * 2 + 1)) != (v >> 8)) bad |= 4;
         uint q = j >> 1;

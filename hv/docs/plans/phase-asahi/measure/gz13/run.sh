@@ -37,11 +37,13 @@ glsl() {
     glslangValidator -V --target-env vulkan1.3 -o "$out" "$@" > /dev/null
 }
 glsl limits.spv limits.comp
+glsl limits-32k.spv -DBYTES=32768 limits.comp
 glsl plain.spv plain.comp
 glsl atomics-address.spv atomics.comp
 glsl atomics-workgroup.spv -DMEM_WG atomics.comp
 glsl layout-address.spv layout.comp
 glsl layout-workgroup.spv -DMEM_WG layout.comp
+glsl layout-workgroup-32k.spv -DMEM_WG -DBYTES=32768 layout.comp
 glsl prefix-address-single.spv prefix.comp
 glsl prefix-address-alternate.spv -DALTERNATE prefix.comp
 glsl prefix-workgroup-single.spv -DSLOTS_WG prefix.comp
