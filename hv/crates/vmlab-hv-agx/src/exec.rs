@@ -176,6 +176,9 @@ pub struct Sample {
     pub sample: Option<u32>,
     /// The component a gather takes.
     pub component: Option<u32>,
+    /// The request is made by the run of a neighbouring pixel up to a
+    /// derivative (GZ9d): one the program itself does not make there.
+    pub neighbour: bool,
 }
 
 impl Sample {
@@ -199,6 +202,7 @@ impl Sample {
             offset: None,
             sample: None,
             component: None,
+            neighbour: false,
         }
     }
 }
@@ -582,12 +586,16 @@ enum Outcome {
 }
 
 /// Run the module; with `probe`, stop at the instruction of the body at
-/// that index and give the value of the id, and take every derivative met
-/// on the way as zero (the run of a neighbouring pixel for a derivative).
+/// that index on its arrival of that number (from 1) and give the value of
+/// the id, and take every derivative met on the way as zero (the run of a
+/// neighbouring pixel for a derivative). The number is how often the run
+/// that asks reached the derivative, so a derivative in a loop sees the
+/// neighbour's value of the same iteration: SPIR-V defines a derivative
+/// only where the quad runs together.
 fn run_inner(
     words: &[u32],
     env: &Env,
-    probe: Option<(usize, u32)>,
+    probe: Option<(usize, u32, u32)>,
     compute: Option<&Compute>,
 ) -> Result<Outcome, ExecError> {
     if words.len() < 5 || words[0] != 0x0723_0203 {
@@ -929,15 +937,22 @@ fn run_inner(
     let mut ptr_types: HashMap<u32, u32> = HashMap::new();
     let mut pc = 0;
     let mut steps = 0u64;
+    // The arrivals of a probe at its instruction, and how often this run
+    // reached each derivative.
+    let mut arrivals = 0u32;
+    let mut reached: HashMap<usize, u32> = HashMap::new();
     while pc < body.len() {
         steps += 1;
         if steps > MAX_STEPS {
             return Err(ExecError(format!("more than {MAX_STEPS} steps")));
         }
-        if let Some((at, id)) = probe
+        if let Some((at, id, nth)) = probe
             && pc == at
         {
-            return Ok(Outcome::Probe(get(&values, id)?));
+            arrivals += 1;
+            if arrivals == nth {
+                return Ok(Outcome::Probe(get(&values, id)?));
+            }
         }
         let ins = body[pc];
         pc += 1;
@@ -948,8 +963,10 @@ fn run_inner(
                 let here = float(&get(&values, w[2])?)?;
                 let mut next = *env;
                 next.frag_coord[if ins.opcode == op::DPDX { 0 } else { 1 }] += 1.0;
-                let Outcome::Probe(there) = run_inner(words, &next, Some((pc - 1, w[2])), compute)?
-                else {
+                let nth = reached.entry(pc - 1).or_insert(0);
+                *nth += 1;
+                let probe = Some((pc - 1, w[2], *nth));
+                let Outcome::Probe(there) = run_inner(words, &next, probe, compute)? else {
                     return Err(ExecError("the neighbour's run ended early".into()));
                 };
                 Val::Float(float(&there)? - here)
@@ -1457,6 +1474,7 @@ fn run_inner(
                     _ => SampleKind::Explicit,
                 };
                 let mut q = Sample::new(kind, image, dim, arrayed);
+                q.neighbour = probe.is_some();
                 q.sampler = Some(sampler);
                 q.coord = floats(&get(&values, w[3])?)?;
                 let mut rest = 4;
@@ -1484,6 +1502,7 @@ fn run_inner(
                 let coord = get(&values, w[3])?;
                 let c = coord.parts()?;
                 let mut q = Sample::new(SampleKind::Fetch, binding, 0, false);
+                q.neighbour = probe.is_some();
                 if let Some((dim, arrayed)) = image_kinds.get(&binding) {
                     (q.dim, q.arrayed) = (*dim, *arrayed);
                 }

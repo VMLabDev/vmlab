@@ -38,7 +38,7 @@ use vmlab_hv_agx::translate::{
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
-const PROGRAMS: usize = 40;
+const PROGRAMS: usize = 43;
 /// The w of `FragCoord` at every pixel.
 const RHW: f32 = 0.5;
 /// The pixels each program runs at.
@@ -419,10 +419,80 @@ fn reference(name: &str, x: u32, y: u32, u: Uniforms) -> Want {
             s.sample = Some(u.u3);
             vec![s]
         }
+        // An implicit level in control flow (GZ9d, GR3): the gradients of
+        // the coordinate taken where the quad runs together, the sample
+        // made at them; a bias scales them by 2^bias.
+        "tex_in_branch" | "bias_in_branch" if v[0] < u.u0 => {
+            let mut s = explicit(d2, xy.clone());
+            let k = if name == "bias_in_branch" {
+                u.u1.exp2()
+            } else {
+                1.0
+            };
+            let g = |c: u32, dx: f32, dy: f32| {
+                let at = |dx: f32, dy: f32| {
+                    input(&InputAt {
+                        location: 0,
+                        component: c,
+                        flat: false,
+                        noperspective: false,
+                        at: At::Center,
+                        frag_coord: [fc[0] + dx, fc[1] + dy, fc[2], fc[3]],
+                    })
+                };
+                (at(dx, dy) - at(0.0, 0.0)) * k
+            };
+            s.grad = Some((
+                vec![g(0, 1.0, 0.0), g(1, 1.0, 0.0)],
+                vec![g(0, 0.0, 1.0), g(1, 0.0, 1.0)],
+            ));
+            vec![s]
+        }
+        "tex_in_branch" | "bias_in_branch" => {
+            return Want {
+                samples: Vec::new(),
+                colour: [u.u2.to_bits(); 4],
+            };
+        }
+        "tex_in_loop" => (0..u.u3 as i32)
+            .map(|i| {
+                let k = (i + 1) as f32;
+                let at = |c: u32, dx: f32, dy: f32| {
+                    k * input(&InputAt {
+                        location: 0,
+                        component: c,
+                        flat: false,
+                        noperspective: false,
+                        at: At::Center,
+                        frag_coord: [fc[0] + dx, fc[1] + dy, fc[2], fc[3]],
+                    })
+                };
+                let mut s = explicit(d2, vec![at(0, 0.0, 0.0), at(1, 0.0, 0.0)]);
+                s.grad = Some((
+                    vec![
+                        at(0, 1.0, 0.0) - at(0, 0.0, 0.0),
+                        at(1, 1.0, 0.0) - at(1, 0.0, 0.0),
+                    ],
+                    vec![
+                        at(0, 0.0, 1.0) - at(0, 0.0, 0.0),
+                        at(1, 0.0, 1.0) - at(1, 0.0, 0.0),
+                    ],
+                ));
+                s
+            })
+            .collect(),
         other => panic!("no reference for {other}"),
     };
     let answers: Vec<[u32; 4]> = samples.iter().map(answer).collect();
-    let colour = if name == "tex_two" {
+    let colour = if name == "tex_in_loop" {
+        // The sum of the answers, from 0, in the order of the loop.
+        answers
+            .iter()
+            .fold([0.0f32; 4], |acc, a| {
+                [0, 1, 2, 3].map(|c| acc[c] + f32::from_bits(a[c]))
+            })
+            .map(f32::to_bits)
+    } else if name == "tex_two" {
         let (a, b) = (answers[0], answers[1]);
         [0, 1, 2, 3].map(|c| (f32::from_bits(a[c]) + f32::from_bits(b[c])).to_bits())
     } else if shadow {
@@ -495,8 +565,12 @@ fn the_sampling_programs_decode_translate_and_ask_for_what_they_mean() {
             let words = u.words();
             for &(x, y) in &PIXELS {
                 let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+                // What the neighbour's run up to a derivative asks is not
+                // the program's request at this pixel.
                 let sample = |q: &Sample| {
-                    asked.borrow_mut().push(q.clone());
+                    if !q.neighbour {
+                        asked.borrow_mut().push(q.clone());
+                    }
                     answer(q)
                 };
                 // The plain 2D fetch the executor hands to `fetch`.

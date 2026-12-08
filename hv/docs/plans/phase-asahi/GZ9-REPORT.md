@@ -3,7 +3,7 @@ slug: phase-asahi-gz9-fragment
 kind: verification
 created: 2026-12-08
 card: 1753
-updated: 2026-12-08 (card 1769, GZ9b: the renderer's varyings, depth, stencil and tile reads)
+updated: 2026-12-08 (card 1800, GZ9d: derivatives and per-sample shading)
 ---
 
 # GZ9 of GS1: varyings, depth, stencil, blending and multisampling
@@ -254,3 +254,112 @@ guest seam needs, and proposes the rest as two cards:
   program, including the 9 instructions of the dEQP corpus in control flow
   (GR3), and the per-sample loops of the epilog, with their tests on the
   executor.
+
+## GZ9d: derivatives and per-sample shading (card 1800)
+
+Measured on helios on 2026-12-08 at the commits of the branch `card-1800`.
+Codes `F7` to `F10` are new and belong to this section. Mesa at
+`mesa-26.3.1` (commit `fec8830e`) was read for facts (D3), and nothing was
+copied. The oracle, rerun in `b1800/work`, wrote every corpus the repo held
+byte for byte before the new programs were added.
+
+### What the card built
+
+- **The corpus.** `vary.c`: `dfdx` (`dFdx` and `dFdy` of varyings and of
+  products of them), `dfdx_half` (16 bits), `dfdx_in_branch` (both inside a
+  branch kept by a discard) and `dfdx_in_loop` (inside a loop of a uniform
+  count). `sample.c`: `tex_in_branch`, `bias_in_branch` and `tex_in_loop`,
+  an implicit level inside control flow. `tri.c`: `sample_blend`, the
+  blending fragment shader of GZ9b at four samples with its varying read at
+  the sample, through the GL driver's sample-shading path
+  (`agx_nir_lower_sample_intrinsics`, `agx_nir_lower_to_per_sample`, the
+  epilog compiled `inside_sample_loop` and not terminal) and the fast link's
+  per-sample loop (`agx_fast_link` with `nr_samples_shaded` 4).
+- **`dfdx` and `dfdy`** (`translate/alu.rs`): `OpDPdx` and `OpDPdy` of the
+  source, in a fragment program only, with `sat` and 16-bit operands.
+  Mesa writes `dfdx` for `ddx`, `ddx_coarse` and `ddx_fine` alike.
+- **Derivatives where the quad runs** (`translate/flow.rs`, GR3). In a
+  program with control flow every instruction runs inside a selection on
+  the execution flag, where SPIR-V leaves a derivative undefined. An
+  instruction that needs one (`dfdx`, `dfdy`, `smpf` at an implicit level
+  that is not a gather) now splits its run: its derivatives are taken ahead
+  of the selection from the registers as they are, and the instruction runs
+  under the flag with them. An inactive thread's registers keep their
+  values, which is what the chip's quad reads as well.
+- **An implicit level in control flow** (`translate/sample.rs`): the
+  gradients of the coordinate taken that way, and the sample made as
+  `OpImageSampleExplicitLod` with `Grad`; a bias scales both gradients by
+  2^bias, which adds the bias to the level, and a minimum level stays
+  `MinLod`. Without control flow the sample stays implicit, as before.
+- **The per-sample loop** (`translate/mod.rs`): `st_tile` takes a sample
+  mask in a register, the samples of the loop's iteration. The host runs one
+  invocation per sample (the module reads `SampleId`), every iteration of
+  the guest's loop runs in each, and only the iteration of the invocation's
+  own sample writes the tile. `ld_tile` reads the invocation's own sample
+  of the input attachment, `iter` at the sample of `ffs r1l`, the loop's
+  `while`, `jmp_any` and `pop_exec` were already translated.
+- **The executor** (`exec.rs`): a derivative's neighbour run stops at the
+  same arrival at the instruction as the run that asks, so a derivative in
+  a loop sees the neighbour's value of the same iteration, and a sample the
+  neighbour's run requests is marked (`Sample::neighbour`).
+
+### Proofs
+
+`cargo test -p vmlab-hv-agx` on helios, all D, S, T, V (`spirv-val`) and E:
+
+| Harness | Programs | Points the executor checks | Before |
+| --- | --- | --- | --- |
+| `vary` | 32 | 572 | 28, 512 |
+| `sample` | 43 | 688 | 40, 640 |
+| `tri` | 10 | the colour of each of 4 samples of `sample_blend` | 9 |
+
+- `vary` checks `dfdx` and `dfdy` straight, in 16 bits, in a branch (with
+  the discard the derivative decides) and in a loop of 0, 1 and 2
+  iterations, each against the neighbour's value less the pixel's computed
+  in the same order. It now asserts that the corpus reaches `dfdx` and
+  `dfdy` (5 of each). 20 points are skipped: the 16 of `sample_u` as
+  before, and the 4 of `dfdx_in_loop` at a count of 65,539 (F9).
+- `sample` checks that an implicit level in a branch and in a loop asks
+  for an explicit sample at the gradients of the coordinate (scaled by
+  2^bias for `bias_in_branch`), and that the branch not taken asks nothing.
+- `tri` checks `sample_blend`: for each sample its varying at that sample
+  over its own tile sample, with the loop's other iterations writing
+  nothing. It now asserts that the corpus reaches `while_icmp`, `jmp_any`
+  and `ffs`.
+- The instructions the harnesses reach rise by `dfdx` and `dfdy` (10),
+  three `smpf` in control flow, and the fast link's loop (`while_icmp`,
+  `jmp_any`, `pop_exec`, `ffs` and an `st_tile` and `ld_tile` with a
+  register mask).
+
+### Findings
+
+- **F7. The 9 instructions of GR3 are samples.** Every one of the 9
+  instructions of the dEQP corpus in control flow is an `smpf` at
+  `auto_lod`; the corpus has no `dfdx` or `dfdy` at all (GLES 2 has no
+  derivatives without `OES_standard_derivatives`). The `vary` corpus is
+  where `dfdx` and `dfdy` are shown. The dEQP harness decodes and counts;
+  it does not translate, as before.
+- **F8. Mesa makes a select of a branch of derivatives.** A branch whose
+  body is arithmetic and derivatives becomes `csel` with the derivatives
+  taken for every thread; only a branch with a side effect keeps them
+  inside. `dfdx_in_branch` keeps its branch with a discard.
+- **F9. A derivative in a loop is defined only for a uniform count.** The
+  guest's loop repeats while any thread of its group is active, the host's
+  loop per invocation. Where a quad runs a loop a different number of times
+  the derivatives inside are undefined on the host, as they are in GL; the
+  dEQP loop (`discard.dynamic_loop_texture`) has a uniform count. The
+  executor takes a derivative by running the neighbour up to it, so a loop
+  of n iterations costs n^2/2 runs of its body, and the harness does not run
+  `dfdx_in_loop` past 64 iterations.
+- **F10. The sample loop's register.** Compiled without
+  `inside_sample_loop`, the epilog put its sample mask in `r0l`, the loop's
+  nesting counter; the GL driver sets the key for every part with sample
+  shading, the epilog included (`agx_compile_nir`), and then it is `r0h`.
+  `tri.c` sets it for both parts.
+
+### Left
+
+Not shown: the translated modules on a host device. The executor shows
+what each module computes; the derivatives, the gradients and the
+per-sample invocations themselves are the host's (GX5), and no render test
+or guest seam of this card draws them.
