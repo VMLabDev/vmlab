@@ -247,3 +247,7 @@ impl Tx<'_> {
         self.m.label(merge);
     }
 }
+
+#[cfg(test)]
+#[path = "kernel_tests.rs"]
+mod tests;

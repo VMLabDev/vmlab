@@ -1,0 +1,257 @@
+//! Tests of the kernel half (GZ14b): the special registers, the guard and
+//! `store`, on instructions as Mesa's compiler wrote them for the kernels of
+//! `tests/corpus/cs.jsonl`, and on edits of their bits. The corpus itself is
+//! the harness of `tests/cs.rs`.
+
+use std::collections::HashMap;
+
+use super::*;
+use crate::spirv::num;
+use crate::exec::{self, DeviceMemory, Grid};
+use crate::program::from_parts;
+use crate::translate::{Bindings, PAGE, TABLE_SECOND, TABLE_TOP, translate};
+
+/// `mov $r0, thread_in_grid_x`.
+const GRID_X: [u8; 4] = [0xf2, 0x01, 0x10, 0x04];
+/// `ldimm r2, 0` and `ldimm r3, 16`: the base `0x10_0000_0000` in `dr2`.
+const BASE_LO: [u8; 6] = [0x62, 0x09, 0x00, 0x00, 0x00, 0x00];
+const BASE_HI: [u8; 6] = [0x62, 0x0d, 0x10, 0x00, 0x00, 0x00];
+/// `store r1, dr2, r0.sx, i32, x, a`.
+const STORE: [u8; 8] = [0x45, 0x09, 0x04, 0x04, 0x00, 0xc0, 0x12, 0x00];
+const STOP: [u8; 2] = [0x88, 0x00];
+
+const OUT: u64 = 0x10_0000_0000;
+const TABLE: u64 = 0x1000_0000;
+const ZERO: u64 = 0x2000_0000;
+const DEVICE_PAGE: u64 = 0x5000_0000;
+
+/// `mov $r1, <sr>`.
+fn mfsr_r1(sr: u32) -> [u8; 4] {
+    [
+        0xf2,
+        0x05,
+        (sr & 0x3f) as u8,
+        (((sr >> 6) & 3) << 2) as u8,
+    ]
+}
+
+/// r0 the thread's place on x, r1 a special register, then the store of r1
+/// at `OUT + 4 * r0`.
+fn kernel(sr: u32, store: [u8; 8], base_lo: [u8; 6]) -> Vec<u8> {
+    let mut code = GRID_X.to_vec();
+    code.extend(mfsr_r1(sr));
+    code.extend(base_lo);
+    code.extend(BASE_HI);
+    code.extend(store);
+    code.extend(STOP);
+    code
+}
+
+/// One page of guest memory at `OUT`, mapped or not, and the writes made.
+struct Memory {
+    table: Vec<u64>,
+    page: HashMap<u64, u32>,
+    writes: usize,
+}
+
+impl Memory {
+    fn new(mapped: bool) -> Memory {
+        let mut table = vec![0u64; (TABLE_TOP + TABLE_SECOND) as usize];
+        if mapped {
+            table[(OUT >> 25) as usize & (TABLE_TOP as usize - 1)] = TABLE + 8 * TABLE_TOP;
+            table[(TABLE_TOP + ((OUT >> 14) & (TABLE_SECOND - 1))) as usize] = DEVICE_PAGE;
+        }
+        let page = (0..PAGE / 4).map(|i| (DEVICE_PAGE + 4 * i, 0)).collect();
+        Memory {
+            table,
+            page,
+            writes: 0,
+        }
+    }
+}
+
+impl DeviceMemory for Memory {
+    fn read(&self, a: u64) -> Option<u32> {
+        if (TABLE..TABLE + 8 * self.table.len() as u64).contains(&a) {
+            let e = self.table[((a - TABLE) / 8) as usize];
+            return Some(if a.is_multiple_of(8) {
+                e as u32
+            } else {
+                (e >> 32) as u32
+            });
+        }
+        if (ZERO..ZERO + 8).contains(&a) {
+            return Some(0);
+        }
+        self.page.get(&a).copied()
+    }
+    fn write(&mut self, a: u64, v: u32) -> bool {
+        self.writes += 1;
+        match self.page.get_mut(&a) {
+            Some(w) => {
+                *w = v;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+fn bindings(local: [u32; 3]) -> Bindings {
+    Bindings {
+        local_size: local,
+        ..Bindings::default()
+    }
+}
+
+fn run(code: &[u8], local: [u32; 3], groups: [u32; 3], global: [u32; 3], memory: &mut Memory) {
+    let program = from_parts(code, None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings(local)).unwrap();
+    let mut push = vec![TABLE as u32, 0, ZERO as u32, 0];
+    for g in global {
+        push.extend([g, 0]);
+    }
+    let grid = Grid {
+        groups,
+        local,
+        limit: None,
+    };
+    exec::dispatch(&t.spirv, &grid, &[], &push, memory).unwrap();
+}
+
+#[test]
+fn the_local_size_is_a_constant_of_the_module() {
+    // threads_per_threadgroup_x, _y and _z (4 to 6).
+    for (sr, want) in [(4, 8), (5, 2), (6, 1)] {
+        let mut m = Memory::new(true);
+        run(&kernel(sr, STORE, BASE_LO), [8, 2, 1], [2, 1, 1], [16, 1, 1], &mut m);
+        for x in 0..16 {
+            assert_eq!(m.page[&(DEVICE_PAGE + 4 * x)], want, "sr {sr}, thread {x}");
+        }
+    }
+}
+
+#[test]
+fn the_guard_stops_the_threads_past_the_global_size() {
+    // threadgroup_in_grid_x: groups of 8, a global size of 13.
+    let mut m = Memory::new(true);
+    run(&kernel(0, STORE, BASE_LO), [8, 1, 1], [2, 1, 1], [13, 1, 1], &mut m);
+    assert_eq!(m.writes, 13);
+    for x in 0..16u64 {
+        let want = if x < 13 { (x / 8) as u32 } else { 0 };
+        assert_eq!(m.page[&(DEVICE_PAGE + 4 * x)], want, "thread {x}");
+    }
+    // A global size of 0 on another axis runs no thread.
+    let mut m = Memory::new(true);
+    run(&kernel(0, STORE, BASE_LO), [8, 1, 1], [2, 1, 1], [16, 0, 1], &mut m);
+    assert_eq!(m.writes, 0);
+}
+
+#[test]
+fn a_store_where_nothing_maps_writes_nothing() {
+    let mut m = Memory::new(false);
+    run(&kernel(80, STORE, BASE_LO), [4, 1, 1], [1, 1, 1], [4, 1, 1], &mut m);
+    assert_eq!(m.writes, 0);
+}
+
+#[test]
+fn a_store_to_an_address_that_is_not_a_multiple_of_four_writes_nothing() {
+    // ldimm r2, 2: the base is OUT + 2.
+    let mut lo = BASE_LO;
+    lo[2] = 2;
+    let mut m = Memory::new(true);
+    run(&kernel(80, STORE, lo), [4, 1, 1], [1, 1, 1], [4, 1, 1], &mut m);
+    assert_eq!(m.writes, 0);
+}
+
+#[test]
+fn the_registers_of_the_subgroup_are_refused_by_name() {
+    for sr in [52, 53, 56, 57, 58, 59] {
+        let program = from_parts(&kernel(sr, STORE, BASE_LO), None).unwrap();
+        let e = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap_err();
+        assert_eq!(e.op, "mfsr");
+        assert!(e.why.contains("GZ17"), "{sr}: {e}");
+    }
+    // core_index has no meaning on the host.
+    let program = from_parts(&kernel(20, STORE, BASE_LO), None).unwrap();
+    let e = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap_err();
+    assert!(e.why.contains("core_index"), "{e}");
+}
+
+#[test]
+fn a_store_of_eight_or_sixteen_bits_is_refused_by_name() {
+    // The format field "7:9 48": i32 is 2 (bit 8), i8 is 0 and i16 is 1.
+    let mut i8_store = STORE;
+    i8_store[1] &= !1;
+    let mut i16_store = i8_store;
+    i16_store[0] |= 0x80;
+    for (store, name) in [(i8_store, "i8"), (i16_store, "i16")] {
+        let program = from_parts(&kernel(80, store, BASE_LO), None).unwrap();
+        let e = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap_err();
+        assert_eq!(e.op, "store");
+        assert!(e.why.contains(name), "{e}");
+    }
+}
+
+#[test]
+fn a_store_outside_a_kernel_is_refused() {
+    let mut code = BASE_LO.to_vec();
+    code.extend(BASE_HI);
+    code.extend(STORE);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    for stage in [Stage::Fragment, Stage::Compute, Stage::Vertex] {
+        let e = translate(&program, stage, &bindings([8, 1, 1])).unwrap_err();
+        assert_eq!(e.op, "store", "{stage:?}");
+        assert!(e.why.contains("outside a kernel"), "{stage:?}: {e}");
+    }
+}
+
+#[test]
+fn a_kernel_is_a_compute_entry_of_its_local_size_with_the_global_size_pushed() {
+    let program = from_parts(&kernel(80, STORE, BASE_LO), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings([7, 3, 2])).unwrap();
+    assert_eq!(t.interface.push_bytes, KERNEL_PUSH_BYTES);
+    // OpExecutionMode %main LocalSize 7 3 2.
+    let w = &t.spirv;
+    let found = (5..w.len().saturating_sub(5)).any(|i| {
+        w[i] == (6 << 16 | u32::from(op::EXECUTION_MODE))
+            && w[i + 2] == num::MODE_LOCAL_SIZE
+            && w[i + 3..i + 6] == [7, 3, 2]
+    });
+    assert!(found, "no LocalSize 7 3 2");
+}
+
+#[test]
+fn the_executor_stores_only_inside_a_dispatch_and_bounds_a_grid() {
+    let program = from_parts(&kernel(80, STORE, BASE_LO), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings([4, 1, 1])).unwrap();
+    let m = Memory::new(true);
+    let read = |a: u64| m.read(a);
+    let push = [TABLE as u32, 0, ZERO as u32, 0, 4, 0, 1, 0, 1, 0];
+    let env = exec::Env {
+        frag_coord: [0.0; 4],
+        sample_id: 0,
+        invocation: [1, 0, 0],
+        uniforms: &[],
+        fetch: &|_, _, _, _| [0; 4],
+        read: &|_, _, _, _| [0; 4],
+        inputs: &exec::no_inputs,
+        sample: &exec::no_samples,
+        vertex: [0; 2],
+        push: &push,
+        memory: &read,
+    };
+    let e = exec::run(&t.spirv, &env).unwrap_err();
+    assert!(e.0.contains("outside a dispatch"), "{e}");
+
+    let mut m = Memory::new(true);
+    let grid = Grid {
+        groups: [65, 1, 1],
+        local: [1024, 1, 1],
+        limit: None,
+    };
+    let e = exec::dispatch(&t.spirv, &grid, &[], &push, &mut m).unwrap_err();
+    assert!(e.0.contains("invocations"), "{e}");
+    assert_eq!(m.writes, 0);
+}
