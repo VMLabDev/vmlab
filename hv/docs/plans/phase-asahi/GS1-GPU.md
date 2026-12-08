@@ -994,8 +994,13 @@ Mark: E by chain, for the kernels that the seam programs make Mesa write.
 - **GH11.** A control barrier inside a loop, in a group of 1,024, as GD13
   uses it. Lavapipe runs a barrier by suspending the thread (*from memory*).
 
-None of these is measured. GZ13 measures all five on helios's RADV under
-C2 and on the CI's lavapipe, as GZ1 did for GH1 to GH6.
+GZ13 measured all five on helios's RADV under C2 and on lavapipe
+(`GZ13-REPORT.md`). GH8, GH9 and GH11 hold on both. GH7 holds on RADV, and
+lavapipe states 32,768 bytes of work group memory. GH10 is a table in the
+report. GD11 and GD13 are confirmed there, GD11 with a rule for a kernel
+over the host's limit. One fact is new: memory that a kernel reaches by a
+device address must be decorated `Coherent`, or RADV shows a thread old
+values after a barrier (F1 of the report).
 
 ### Where the offload stops, for the stage
 
