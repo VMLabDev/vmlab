@@ -510,6 +510,9 @@ impl std::fmt::Display for RenderError {
 /// returns: the model runs one job at a time, in the order of the queues.
 pub trait Renderer: Send {
     fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError>;
+    /// The GPU lost its state (the power domain went off): drop every
+    /// cache (GD7).
+    fn reset(&mut self) {}
 }
 
 /// The renderer of GZ3: it draws nothing. It checks that every address of
