@@ -203,5 +203,6 @@ fn gr3_derivatives_in_control_flow_are_counted() {
         cases.len(),
         cases.iter().take(20).collect::<Vec<_>>()
     );
-    assert!(total > 0);
+    // The counts of the run at the pins of `agx-deqp.sh`.
+    assert_eq!((total, in_branch, in_loop, cases.len()), (165, 8, 1, 8));
 }
