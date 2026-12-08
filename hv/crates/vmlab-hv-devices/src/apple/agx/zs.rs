@@ -288,9 +288,11 @@ impl Buffers {
     pub fn of(w: &ZsWords) -> Result<Buffers, String> {
         let ctrl = w.zls_ctrl.to_le_bytes();
         let c = by_name("ZLS Control").unpack(&ctrl)?;
+        // `unpack` refused a format with no name in `ZLS Format` (GD8).
         let depth_format = match c.get("Z Format") {
             0 => DepthFormat::Float32,
-            _ => DepthFormat::Unorm16,
+            2 => DepthFormat::Unorm16,
+            f => return Err(format!("a depth buffer of format {f}")),
         };
         let buffer = |load_on: bool,
                       store_on: bool,
@@ -634,5 +636,17 @@ mod tests {
             ..ZsWords::default()
         };
         assert!(Buffers::of(&w).unwrap_err().contains("depth"));
+    }
+
+    #[test]
+    fn a_depth_format_with_no_name_is_refused() {
+        for f in [1u64, 3] {
+            let w = ZsWords {
+                zls_ctrl: f << 25,
+                ..ZsWords::default()
+            };
+            let e = Buffers::of(&w).unwrap_err();
+            assert!(e.contains("Z Format"), "{e}");
+        }
     }
 }

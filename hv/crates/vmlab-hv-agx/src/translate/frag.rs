@@ -501,36 +501,89 @@ impl Tx<'_> {
         }
     }
 
+    /// The outputs of `sample_mask` and `zs_emit`, made and given their
+    /// starting values at the start of the module, ahead of any control
+    /// flow: SPIR-V leaves a variable without a store undefined, and Vulkan
+    /// a declared built-in output that a path never writes.
+    ///
+    /// - The killed mask starts at 0, and `SampleMask` at every sample, so a
+    ///   path that kills nothing covers the pixel.
+    /// - `FragDepth` starts at `FragCoord.z`, the depth the rasteriser
+    ///   computed, which a `zs_emit` of some samples keeps for the others.
+    /// - `FragStencilRefEXT` starts at 0: the stencil reference of the draw
+    ///   is not the shader's to see, and a `zs_emit` of some samples writes
+    ///   0 for the others.
+    pub(super) fn output_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        if code.iter().any(|i| i.op == Op::SampleMask) && self.fs.killed.is_none() {
+            let killed = self.m.variable(num::SC_PRIVATE, &u32_type());
+            let zero = self.m.constant_u32(0);
+            self.m.emit_void(op::STORE, &[killed, zero]);
+            self.fs.killed = Some(killed);
+            let arr = Type::Array(Box::new(int.clone()), 1);
+            let out = self.m.variable(num::SC_OUTPUT, &arr);
+            self.m
+                .decorate(out, num::DEC_BUILTIN, &[num::BUILTIN_SAMPLE_MASK]);
+            self.interface.push(out);
+            self.iface.writes_sample_mask = true;
+            let all = self.m.constant_u32(u32::MAX);
+            let all = self.m.emit(op::BITCAST, &int, &[all]);
+            let ptr = self.m.emit(
+                op::ACCESS_CHAIN,
+                &Type::Pointer(num::SC_OUTPUT, Box::new(int.clone())),
+                &[out, zero],
+            );
+            self.m.emit_void(op::STORE, &[ptr, all]);
+            self.fs.sample_mask = Some(out);
+        }
+        for ins in code.iter().filter(|i| i.op == Op::ZsEmit) {
+            let (depth, stencil) = zs_parts(&ins.srcs[1])
+                .ok_or_else(|| outside(ins, "main", "neither depth nor stencil"))?;
+            if depth.is_some() && self.fs.frag_depth.is_none() {
+                let v = self.m.variable(num::SC_OUTPUT, &Type::Float);
+                self.m
+                    .decorate(v, num::DEC_BUILTIN, &[num::BUILTIN_FRAG_DEPTH]);
+                self.interface.push(v);
+                self.iface.writes_depth = true;
+                self.fs.depth_replacing = true;
+                let z = self.frag_coord_component(2);
+                self.m.emit_void(op::STORE, &[v, z]);
+                self.fs.frag_depth = Some(v);
+            }
+            if stencil.is_some() && self.fs.stencil.is_none() {
+                self.m.capability(num::CAP_STENCIL_EXPORT);
+                self.m.extension("SPV_EXT_shader_stencil_export");
+                let v = self.m.variable(num::SC_OUTPUT, &int);
+                self.m
+                    .decorate(v, num::DEC_BUILTIN, &[num::BUILTIN_FRAG_STENCIL_REF]);
+                self.interface.push(v);
+                self.iface.writes_stencil = true;
+                let zero = self.m.constant_u32(0);
+                let zero = self.m.emit(op::BITCAST, &int, &[zero]);
+                self.m.emit_void(op::STORE, &[v, zero]);
+                self.fs.stencil = Some(v);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn sample_mask(&mut self, ins: &Instr) -> Result<(), String> {
         if self.stage != Stage::Fragment {
             return Err("sample_mask outside a fragment program".into());
         }
         let target = self.samples(&ins.srcs[0])?;
         let live = self.samples(&ins.srcs[1])?;
-        let killed = match self.fs.killed {
-            Some(v) => v,
-            None => {
-                let v = self.m.variable(num::SC_PRIVATE, &u32_type());
-                self.fs.killed = Some(v);
-                v
-            }
-        };
+        let (killed, out) = self
+            .fs
+            .killed
+            .zip(self.fs.sample_mask)
+            .ok_or("a sample_mask the prologue did not see")?;
         let int = Type::Int {
             width: 32,
             signed: true,
-        };
-        let out = match self.fs.sample_mask {
-            Some(v) => v,
-            None => {
-                let arr = Type::Array(Box::new(int.clone()), 1);
-                let v = self.m.variable(num::SC_OUTPUT, &arr);
-                self.m
-                    .decorate(v, num::DEC_BUILTIN, &[num::BUILTIN_SAMPLE_MASK]);
-                self.interface.push(v);
-                self.iface.writes_sample_mask = true;
-                self.fs.sample_mask = Some(v);
-                v
-            }
         };
         let not_live = self.m.emit(op::NOT, &u32_type(), &[live]);
         let kill = self
@@ -556,12 +609,7 @@ impl Tx<'_> {
             return Err("zs_emit outside a fragment program".into());
         }
         let (mask, zs) = (ins.srcs[0], ins.srcs[1]);
-        let (depth, stencil) = match (zs.kind, zs.size, zs.count) {
-            (Kind::Reg, 32, 1) => (Some(zs.value as u16), None),
-            (Kind::Reg, 16, 1) => (None, Some(zs.value as u16)),
-            (Kind::Reg, 16, 3) => (Some(zs.value as u16), Some(zs.value as u16 + 2)),
-            _ => return Err("neither depth nor stencil".into()),
-        };
+        let (depth, stencil) = zs_parts(&zs).ok_or("neither depth nor stencil")?;
         // A mask of some samples writes only for the invocation's sample.
         let hit = match mask.kind {
             Kind::Imm if mask.value & 0xff == 0xff => None,
@@ -574,19 +622,10 @@ impl Tx<'_> {
             }
         };
         if let Some(h) = depth {
-            let var = match self.fs.frag_depth {
-                Some(v) => v,
-                None => {
-                    let v = self.m.variable(num::SC_OUTPUT, &Type::Float);
-                    self.m
-                        .decorate(v, num::DEC_BUILTIN, &[num::BUILTIN_FRAG_DEPTH]);
-                    self.interface.push(v);
-                    self.iface.writes_depth = true;
-                    self.fs.depth_replacing = true;
-                    self.fs.frag_depth = Some(v);
-                    v
-                }
-            };
+            let var = self
+                .fs
+                .frag_depth
+                .ok_or("a zs_emit the prologue did not see")?;
             let reg = Operand {
                 kind: Kind::Reg,
                 value: i64::from(h),
@@ -606,20 +645,10 @@ impl Tx<'_> {
                 width: 32,
                 signed: true,
             };
-            let var = match self.fs.stencil {
-                Some(v) => v,
-                None => {
-                    self.m.capability(num::CAP_STENCIL_EXPORT);
-                    self.m.extension("SPV_EXT_shader_stencil_export");
-                    let v = self.m.variable(num::SC_OUTPUT, &int);
-                    self.m
-                        .decorate(v, num::DEC_BUILTIN, &[num::BUILTIN_FRAG_STENCIL_REF]);
-                    self.interface.push(v);
-                    self.iface.writes_stencil = true;
-                    self.fs.stencil = Some(v);
-                    v
-                }
-            };
+            let var = self
+                .fs
+                .stencil
+                .ok_or("a zs_emit the prologue did not see")?;
             let half = self.load_half(true, h);
             let wide = self.m.emit(op::U_CONVERT, &u32_type(), &[half]);
             let mut s = self.m.emit(op::BITCAST, &int, &[wide]);
@@ -630,5 +659,16 @@ impl Tx<'_> {
             self.m.emit_void(op::STORE, &[var, s]);
         }
         Ok(())
+    }
+}
+
+/// The depth and stencil registers of a `zs_emit`'s source: 32 bits of
+/// depth, 16 of stencil, or both in three halves.
+fn zs_parts(zs: &Operand) -> Option<(Option<u16>, Option<u16>)> {
+    match (zs.kind, zs.size, zs.count) {
+        (Kind::Reg, 32, 1) => Some((Some(zs.value as u16), None)),
+        (Kind::Reg, 16, 1) => Some((None, Some(zs.value as u16))),
+        (Kind::Reg, 16, 3) => Some((Some(zs.value as u16), Some(zs.value as u16 + 2))),
+        _ => None,
     }
 }

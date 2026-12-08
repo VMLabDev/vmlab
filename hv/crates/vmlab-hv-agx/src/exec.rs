@@ -10,7 +10,7 @@
 //! The comparison on a real Vulkan is the seam of GZ6 and needs GZ5's
 //! renderer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::spirv::{num, op};
 
@@ -352,6 +352,14 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
     }
 
     let mut memory: HashMap<u32, Val> = HashMap::new();
+    // The Private and Output variables nothing has stored to yet: SPIR-V
+    // leaves their value undefined, so a load of one is the translator's
+    // mistake, which a driver would not report.
+    let mut unwritten: HashSet<u32> = vars
+        .iter()
+        .filter(|(_, (sc, _))| matches!(*sc, num::SC_PRIVATE | num::SC_OUTPUT))
+        .map(|(id, _)| *id)
+        .collect();
     let mut outputs: Vec<(u32, u32)> = Vec::new();
     let mut builtin_outputs: Vec<(u32, u32)> = Vec::new();
     // The scalar inputs by variable, and the bindings of input attachments.
@@ -614,6 +622,11 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                 let Val::Ptr { var, path } = get(&values, w[2])? else {
                     return Err(ExecError("load of a non-pointer".into()));
                 };
+                if unwritten.contains(&var) {
+                    return Err(ExecError(format!(
+                        "a load of variable {var}, which nothing has stored to"
+                    )));
+                }
                 let mut v = memory.get(&var).cloned().unwrap_or(Val::Undef);
                 for p in path {
                     v = v.parts()?.get(p).cloned().unwrap_or(Val::Undef);
@@ -624,6 +637,7 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                 let Val::Ptr { var, path } = get(&values, w[0])? else {
                     return Err(ExecError("store to a non-pointer".into()));
                 };
+                unwritten.remove(&var);
                 let value = get(&values, w[1])?;
                 let mut slot = memory
                     .get_mut(&var)

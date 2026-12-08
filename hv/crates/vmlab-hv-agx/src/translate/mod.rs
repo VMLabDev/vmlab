@@ -179,9 +179,11 @@ pub fn translate(
     }
     if stage == Stage::Fragment {
         // Slice 4's work at the start of the module, ahead of any control
-        // flow: the coefficients of `ldcf` and the tiles `ld_tile` reads.
+        // flow: the coefficients of `ldcf`, the tiles `ld_tile` reads, and
+        // the starting values of the outputs of `sample_mask` and `zs_emit`.
         t.ldcf_prologue(&program.main)?;
         t.tile_prologue(&program.main)?;
+        t.output_prologue(&program.main)?;
     }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
