@@ -1238,6 +1238,11 @@ fn run_inner(
                     width,
                 }
             }
+            op::BITCAST if matches!(types.get(&w[0]), Some(Ty::Pointer(_))) => {
+                // A 64-bit device address as a pointer, as glslang writes
+                // the constructor of a buffer reference.
+                Val::Device(get(&values, w[2])?.int()?.0)
+            }
             op::BITCAST => {
                 let bits = get(&values, w[2])?.bits32();
                 match types.get(&w[0]) {
