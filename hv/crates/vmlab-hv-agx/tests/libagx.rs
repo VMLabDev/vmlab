@@ -34,6 +34,21 @@ use vmlab_hv_agx::translate::{
 /// The variants and kernels of mesa-26.3.1 (fec8830e) for the G13G.
 const VARIANTS: usize = 62;
 const KERNELS: usize = 29;
+/// The kernels whose variants the translation or the decoder refuses, and
+/// the words of the refusal. None is refused by GR10.
+const REFUSED: &[(&str, &str)] = &[
+    // The compressed image is read with `smpi` through a texture
+    // descriptor of the launch, which a kernel of the harness has none of.
+    ("decompress", "smpi: no binding for ts0"),
+    // An 8-bit store: a byte of a word another thread may write.
+    ("copy_uchar", "store: the format i8"),
+    ("draw_robust_index", "store: the format i8"),
+    ("unroll_restart", "store: the format i8"),
+    // The helper of GX6: its doorbells and stack maps are not decoded.
+    ("helper", "no instruction of the table matches"),
+];
+/// The variants that translate.
+const TRANSLATED: usize = 43;
 /// A word nothing wrote.
 const UNWRITTEN: u32 = 0xdead_beef;
 /// Where the translation's memory keeps the address table, the zero bytes
@@ -1307,7 +1322,8 @@ fn kernels_compute_what_their_references_compute() {
     );
 }
 
-/// D and T for every variant of the corpus.
+/// D and T for every variant of the corpus, and GU8 for the kernels: the
+/// instructions of Mesa they reach, by mnemonic.
 #[test]
 fn every_variant_decodes_as_mesa_prints_it() {
     let corpus = corpus();
@@ -1317,6 +1333,7 @@ fn every_variant_decodes_as_mesa_prints_it() {
     assert_eq!(names.len(), KERNELS, "the kernels of GF26");
     let mut reached: BTreeMap<String, usize> = BTreeMap::new();
     let mut table = Vec::new();
+    let mut translated = 0;
     for p in &corpus {
         let name = label(p);
         for part in ["preamble_disasm", "main_disasm"] {
@@ -1331,9 +1348,15 @@ fn every_variant_decodes_as_mesa_prints_it() {
             .as_bool()
             .unwrap()
             .then(|| num(p, "preamble_offset") as usize);
+        let refused = REFUSED.iter().find(|(n, _)| p["name"] == *n);
         let program = match decode_program(&code, preamble, num(p, "main_offset") as usize) {
             Ok(program) => program,
             Err(e) => {
+                let e = e.to_string();
+                assert!(
+                    refused.is_some_and(|(_, why)| e.contains(why)),
+                    "{name} does not decode: {e}"
+                );
                 table.push(format!("{name}: does not decode: {e}"));
                 continue;
             }
@@ -1342,10 +1365,30 @@ fn every_variant_decodes_as_mesa_prints_it() {
             check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), &name);
         }
         check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), &name);
-        table.push(match translate_of(p) {
-            Ok(_) => format!("{name}: translates"),
-            Err(e) => format!("{name}: refused: {e}"),
-        });
+        match translate_of(p) {
+            Ok(_) => {
+                assert!(refused.is_none(), "{name} translates, but is in REFUSED");
+                translated += 1;
+                table.push(format!("{name}: translates"));
+            }
+            Err(e) => {
+                assert!(
+                    refused.is_some_and(|(_, why)| e.contains(why)),
+                    "{name} is refused: {e}"
+                );
+                table.push(format!("{name}: refused: {e}"));
+            }
+        }
+    }
+    assert_eq!(translated, TRANSLATED, "the variants that translate");
+    for (name, _) in REFERENCES {
+        assert!(
+            !REFUSED.iter().any(|(n, _)| n == name),
+            "{name} has a reference but is refused"
+        );
+    }
+    for m in ["shuffle", "simd", "ballot", "barrier", "atomic", "latomic"] {
+        assert!(reached.contains_key(m), "the kernels reach no {m}");
     }
     println!("{}", table.join("\n"));
     println!(
