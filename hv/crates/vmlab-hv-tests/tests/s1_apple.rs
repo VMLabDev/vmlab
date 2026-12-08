@@ -5379,3 +5379,90 @@ fn a_gl_triangle_on_mesa_asahi_is_drawn_and_its_back_face_culled_in_both_layouts
     assert!(complaints.is_empty(), "{complaints:#?}");
     machine.quit();
 }
+
+/// GZ10d (S4 of `hv/docs/plans/phase-asahi/GZ10-REPORT.md`): the GL program
+/// `gz10-tex` in the guest draws two frames of a mipmapped texture at levels
+/// 0, 2 and 4 and of the six faces of a cube map, both GPU-tiled, sampled
+/// from `gl_FragCoord`; between them it changes a square of level 0 and one
+/// face, and the second frame shows the change (GR5). Each frame's read-back
+/// is the texels only when the model decoded the descriptors and samplers,
+/// converted the layouts and bound them in the draws; the change only when
+/// it saw the guest's write into the texture's pages.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ2 and Mesa for aarch64 built from their pinned sources (just asahi-gz10d)"
+)]
+fn a_gl_textured_quad_and_cube_on_mesa_asahi_are_drawn_and_a_changed_texture_shows_next_frame() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ3_LINUX") else {
+        eprintln!(
+            "skipping the textures of apple GZ10d: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz10d)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz10d-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp /bin/gz10-tex; echo gz10-tex exit $?",
+    );
+    eprintln!("== gz10-tex ==\n{run}");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    eprintln!("== vmlab-hv's GPU lines ==");
+    for line in hv.lines().filter(|line| line.contains("agx")) {
+        eprintln!("{line}");
+    }
+    for line in [
+        "gz10-tex: GL_RENDERER Apple M1",
+        "gz10-tex: frame 1: 0 of 34 points are wrong",
+        "gz10-tex: frame 2: 0 of 34 points are wrong",
+        "gz10-tex: the textures are drawn, their levels and faces, and the change shows",
+        "gz10-tex: done",
+        "gz10-tex exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
