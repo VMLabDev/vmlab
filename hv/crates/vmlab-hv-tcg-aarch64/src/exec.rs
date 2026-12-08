@@ -691,9 +691,8 @@ impl Side {
         }
         if write
             && (self.exclusive.is_some()
-                || entry_watch(entry).is_none_or(|watch| {
-                    watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED != 0
-                })
+                || entry_watch(entry)
+                    .is_none_or(|watch| watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED != 0)
                 || self.holds_code(entry.phys))
         {
             return;

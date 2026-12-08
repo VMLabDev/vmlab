@@ -151,10 +151,20 @@ fn a_texture_at_other_pages_or_in_another_context_is_converted_again() {
     let mut cache = TextureCache::new(1 << 20);
     let mut runs = 0;
     cache
-        .get_or_convert(&watch, key(1), &[(0x4000, 0x1000)], converted(&mut runs, 1, 8))
+        .get_or_convert(
+            &watch,
+            key(1),
+            &[(0x4000, 0x1000)],
+            converted(&mut runs, 1, 8),
+        )
         .unwrap();
     let moved = cache
-        .get_or_convert(&watch, key(1), &[(0x8000, 0x1000)], converted(&mut runs, 2, 8))
+        .get_or_convert(
+            &watch,
+            key(1),
+            &[(0x8000, 0x1000)],
+            converted(&mut runs, 2, 8),
+        )
         .unwrap();
     assert_eq!(&moved[..], &[2; 8]);
     let other = Key {
@@ -162,7 +172,12 @@ fn a_texture_at_other_pages_or_in_another_context_is_converted_again() {
         ..key(1)
     };
     cache
-        .get_or_convert(&watch, other, &[(0x8000, 0x1000)], converted(&mut runs, 3, 8))
+        .get_or_convert(
+            &watch,
+            other,
+            &[(0x8000, 0x1000)],
+            converted(&mut runs, 3, 8),
+        )
         .unwrap();
     assert_eq!(runs, 3);
     assert_eq!(cache.len(), 2);
@@ -198,7 +213,12 @@ fn the_cache_keeps_its_bytes_and_only_what_it_could_arm() {
         .get_or_convert(&watch, key(2), &[(0x2000, 0x1000)], || panic!("evicted"))
         .unwrap();
     cache
-        .get_or_convert(&watch, key(4), &[(0x4000, 0x1000)], converted(&mut runs, 4, 40))
+        .get_or_convert(
+            &watch,
+            key(4),
+            &[(0x4000, 0x1000)],
+            converted(&mut runs, 4, 40),
+        )
         .unwrap();
     cache
         .get_or_convert(&watch, key(2), &[(0x2000, 0x1000)], || panic!("evicted"))
@@ -206,11 +226,21 @@ fn the_cache_keeps_its_bytes_and_only_what_it_could_arm() {
     assert_eq!(cache.counts().evicted, 2);
 
     let large = cache
-        .get_or_convert(&watch, key(5), &[(0x5000, 0x1000)], converted(&mut runs, 5, 101))
+        .get_or_convert(
+            &watch,
+            key(5),
+            &[(0x5000, 0x1000)],
+            converted(&mut runs, 5, 101),
+        )
         .unwrap();
     assert_eq!(large.len(), 101);
     let unarmed = cache
-        .get_or_convert(&watch, key(6), &[(0x100_0000, 0x1000)], converted(&mut runs, 6, 8))
+        .get_or_convert(
+            &watch,
+            key(6),
+            &[(0x100_0000, 0x1000)],
+            converted(&mut runs, 6, 8),
+        )
         .unwrap();
     assert_eq!(&unarmed[..], &[6; 8]);
     assert_eq!(cache.counts().unkept, 2);

@@ -622,7 +622,9 @@ fn a_compiled_store_into_an_armed_page_is_logged() {
     assert!(after.compiled_runs > before.compiled_runs, "{after:?}");
     assert_eq!(watch.take(), vec![DATA]);
     let mut bytes = [0; 8];
-    memory.read_slice(&mut bytes, GuestAddress(DATA + 8)).unwrap();
+    memory
+        .read_slice(&mut bytes, GuestAddress(DATA + 8))
+        .unwrap();
     assert_eq!(u64::from_le_bytes(bytes), 3);
     // Disarmed by that store: the next run logs nothing.
     call(&mut cpu, 4);
@@ -653,7 +655,9 @@ fn a_cpu_store_into_a_texture_drops_its_cached_image() {
         .unwrap();
     let read = |memory: &GuestMemory| {
         let mut bytes = vec![0; LEN];
-        memory.read_slice(&mut bytes, GuestAddress(TEXTURE)).unwrap();
+        memory
+            .read_slice(&mut bytes, GuestAddress(TEXTURE))
+            .unwrap();
         Ok(bytes)
     };
     let image = cache
