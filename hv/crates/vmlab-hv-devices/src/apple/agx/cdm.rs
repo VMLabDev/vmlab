@@ -118,7 +118,7 @@ impl Grid {
     /// Whether the guard of the global size has work: some group has
     /// threads past the global size.
     pub fn is_ragged(&self) -> bool {
-        (0..3).any(|d| self.global[d] % self.local[d] != 0)
+        (0..3).any(|d| !self.global[d].is_multiple_of(self.local[d]))
     }
 }
 
@@ -255,8 +255,10 @@ pub fn grid(read: &mut Read, launch: &Launch) -> Result<Grid, String> {
     let words = |read: &mut Read, va: u64, n: usize| -> Result<Vec<u32>, String> {
         let bytes = read_bytes(read, va, n * 4, "the words of an indirect launch")?;
         Ok(bytes
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
             .collect())
     };
     let (global, local) = match launch.size {

@@ -605,13 +605,8 @@ fn a_compute_job_refuses_a_launch_by_name_and_completes_with_nothing_to_run() {
     write(stream, &s.words);
     let launches = compute::launches(&job, &mut users).unwrap();
     assert_eq!(launches.len(), 2);
-    let kernel = compute::kernel(
-        &job,
-        &mut users,
-        &launches[1],
-        compute::grid(&job, &mut users, &launches[1]).unwrap(),
-    )
-    .unwrap();
+    let grid = compute::grid(&job, &mut users, &launches[1]).unwrap();
+    let kernel = compute::kernel(&job, &mut users, &launches[1], grid).unwrap();
     assert_eq!(kernel.list.shader, Some((code - fuzzing::UVA) as u32));
     assert!(kernel.program.preamble.is_none());
     let err = compute::run(&job, &mut users).unwrap_err();
@@ -633,5 +628,8 @@ fn a_compute_job_refuses_a_launch_by_name_and_completes_with_nothing_to_run() {
     // A stream the walk refuses names the stream.
     write(stream, &pack("CDM Stream Return", &[]));
     let err = compute::run(&job, &mut users).unwrap_err();
-    assert!(err.contains(&format!("the CDM stream at {stream:#x}")), "{err}");
+    assert!(
+        err.contains(&format!("the CDM stream at {stream:#x}")),
+        "{err}"
+    );
 }
