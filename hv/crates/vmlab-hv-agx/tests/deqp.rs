@@ -116,7 +116,7 @@ fn the_conformance_shaders_decode_as_mesa_prints_them_up_to_later_slices() {
         }
     }
     println!(
-        "GZ8 dEQP corpus: {} distinct parts of programs ({shaders} as compiled), {lines} instructions, {matched} decoded and matched to Mesa's line",
+        "GZ8 dEQP corpus: {} distinct parts of programs ({shaders} parts as compiled), {lines} instructions, {matched} decoded and matched to Mesa's line",
         corpus.len()
     );
     println!("parts wholly in the table: {whole}");
