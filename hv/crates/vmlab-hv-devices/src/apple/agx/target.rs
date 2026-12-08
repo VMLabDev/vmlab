@@ -113,7 +113,22 @@ pub struct UscList {
     /// The preamble's code, relative to the same base, when the list ends
     /// with `Preshader`.
     pub preshader: Option<u32>,
+    /// The `USC Shared` word (GF22, GZ15).
+    pub shared: Option<SharedWord>,
 }
+
+/// A `USC Shared` word: whether the program uses local memory, its layout,
+/// and the bytes of each thread group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedWord {
+    pub uses: bool,
+    pub layout: u8,
+    /// The field counts 256 bytes, and its 0 is 65,536 (GF22).
+    pub bytes: u32,
+}
+
+/// The layout `Vertex/compute` of a `USC Shared` word, the one of a kernel.
+pub const SHARED_LAYOUT_COMPUTE: u8 = 0x24;
 
 /// The words of a USC word list, up to its end (`Preshader` or `No
 /// preshader`).
@@ -159,6 +174,14 @@ pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
                 });
             }
             usc::SHADER => out.shader = Some((value >> 16) as u32),
+            usc::SHARED => {
+                let groups = ((value >> 24) & 0xff) as u32;
+                out.shared = Some(SharedWord {
+                    uses: value & (1 << 8) != 0,
+                    layout: ((value >> 10) & 0x3f) as u8,
+                    bytes: if groups == 0 { 65536 } else { groups * 256 },
+                });
+            }
             usc::PRESHADER => {
                 out.preshader = Some((value >> 32) as u32);
                 return Ok(out);

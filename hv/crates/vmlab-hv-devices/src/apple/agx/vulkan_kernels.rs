@@ -223,6 +223,15 @@ impl<'a> Dispatches<'a> {
                 dispatch.at, limits.size, limits.invocations
             ));
         }
+        // GD11, O2 of GZ13: a kernel whose local memory the device does not
+        // have is refused by name; GU8 found none in the corpus
+        // (`GZ15-REPORT.md`).
+        if dispatch.local_bytes.next_multiple_of(4) > limits.shared {
+            return Err(format!(
+                "the launch at {:#x}: {} bytes of local memory, past the device's {} (GD11)",
+                dispatch.at, dispatch.local_bytes, limits.shared
+            ));
+        }
         // SAFETY: the function's contract: handles of this live device; the
         // command buffer is waited for before any object it uses is freed.
         unsafe {
