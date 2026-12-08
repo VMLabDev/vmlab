@@ -146,21 +146,6 @@ impl Gpu {
         self.w32(a, v as u32);
         self.w32(a + 4, (v >> 32) as u32);
     }
-    fn r8(&self, a: u64) -> u8 {
-        (self.r32(a & !3) >> (8 * (a & 3))) as u8
-    }
-    fn w8(&mut self, a: u64, v: u8) {
-        let w = self.r32(a & !3);
-        let s = 8 * (a & 3);
-        self.w32(a & !3, (w & !(0xff << s)) | u32::from(v) << s);
-    }
-    fn r16(&self, a: u64) -> u16 {
-        u16::from(self.r8(a)) | u16::from(self.r8(a + 1)) << 8
-    }
-    fn w16(&mut self, a: u64, v: u16) {
-        self.w8(a, v as u8);
-        self.w8(a + 1, (v >> 8) as u8);
-    }
     /// Map `words` at `va` and write them.
     fn put(&mut self, va: u64, words: &[u32]) {
         self.map(va, 4 * words.len() as u64);
@@ -1042,6 +1027,231 @@ fn ref_write_u32(p: &Value) -> usize {
     check(p, &a, [1, 1, 1], &gpu, &want)
 }
 
+/// The heap of libpoly: `poly_heap_alloc_offs` takes `size + align` bytes
+/// from the bottom and gives the bottom aligned up; a size of zero takes
+/// nothing and gives a null pointer (`poly_heap_alloc`).
+fn heap_alloc(want: &mut Gpu, heap: u64, size: u32, align: u32) -> u64 {
+    let l = layout();
+    let h = |f| off(&l, "poly_heap", f);
+    if size == 0 {
+        return 0;
+    }
+    let bottom = want.r32(heap + h("bottom"));
+    want.w32(heap + h("bottom"), bottom + size + align);
+    want.r64(heap + h("base")) + u64::from(bottom.next_multiple_of(align))
+}
+
+/// A heap of libpoly at `at` over the buffer at `base`, far from full.
+fn put_heap(gpu: &mut Gpu, at: u64, base: u64, bottom: u32) {
+    let l = layout();
+    let h = |f| off(&l, "poly_heap", f);
+    gpu.map(at, h("sizeof"));
+    gpu.w64(at + h("base"), base);
+    gpu.w32(at + h("bottom"), bottom);
+    gpu.w32(at + h("size"), 1 << 24);
+}
+
+/// A structure of `bytes` at `at`, filled with generated words so that a
+/// write the reference does not make shows.
+fn put_filled(gpu: &mut Gpu, at: u64, bytes: u64, seed: u64) {
+    gpu.put(at, &(0..bytes / 4).map(|i| input(seed + i)).collect::<Vec<_>>());
+}
+
+/// `libagx_gs_setup_indirect`: the vertex and geometry parameters of an
+/// indirect draw with a geometry shader: the grids, the primitives and the
+/// draw of the rasterization by the shape of its output, the index buffer
+/// moved to the first vertex, and the count, vertex and index buffers taken
+/// from the heap.
+fn ref_gs_setup_indirect(p: &Value) -> usize {
+    let l = layout();
+    let vp = |f| off(&l, "poly_vertex_params", f);
+    let g = |f| off(&l, "poly_geometry_params", f);
+    let d = |f| off(&l, "poly_indirect_draw", f);
+    let mut changed = 0;
+    // (primitive, shape, prefix summing, index size, outputs)
+    for (prim, shape, prefix, index_size, outputs) in [
+        (4u64, 0u32, 1u64, 2u64, 0b1011_0001u64),
+        (5, 1, 0, 0, 0),
+        (1, 3, 1, 4, 0x8000_0000_0000_0003),
+        (0, 2, 0, 1, 1),
+    ] {
+        let (vertices, instances, first) = (47u32, 3u32, 9u32);
+        let (range, max_indices, stride) = (500u64, 6u32, 12u32);
+        let mut gpu = Gpu::default();
+        gpu.put(buf(1), &[vertices, instances, first, 0]);
+        put_filled(&mut gpu, buf(2), vp("sizeof"), 100);
+        put_filled(&mut gpu, buf(3), g("sizeof"), 200);
+        gpu.w32(buf(3) + g("count_buffer_stride"), stride);
+        put_heap(&mut gpu, buf(4), buf(7), 0x44);
+        let mut want = gpu.clone();
+        want.w32(buf(2) + vp("verts_per_instance"), vertices);
+        want.w32(buf(2) + vp("grid"), vertices);
+        want.w32(buf(2) + vp("grid") + 4, instances);
+        let per_instance = prims(prim, vertices, 1);
+        let input_prims = per_instance * instances;
+        want.w32(buf(3) + g("grid"), per_instance);
+        want.w32(buf(3) + g("grid") + 4, instances);
+        want.w32(buf(3) + g("input_primitives"), input_prims);
+        let log2 = if per_instance <= 1 {
+            0
+        } else {
+            32 - (per_instance - 1).leading_zeros()
+        };
+        want.w32(buf(3) + g("primitives_log2"), log2);
+        let (index_count, draw_instances) = match shape {
+            0 => (max_indices * input_prims, 1),
+            1 | 2 => (max_indices, input_prims),
+            _ => (max_indices * per_instance, instances),
+        };
+        want.w32(buf(3) + g("draw") + d("index_count"), index_count);
+        want.w32(buf(3) + g("draw") + d("instance_count"), draw_instances);
+        if index_size != 0 {
+            want.w64(
+                buf(2) + vp("index_buffer"),
+                buf(5) + u64::from(first) * index_size,
+            );
+            want.w32(
+                buf(2) + vp("index_buffer_range_el"),
+                (range - u64::from(first)) as u32,
+            );
+        }
+        let vertex_bytes = vertices * instances * outputs.count_ones() * 16;
+        if prefix != 0 {
+            let at = heap_alloc(&mut want, buf(4), input_prims * stride, 16);
+            want.w64(buf(3) + g("count_buffer"), at);
+        }
+        let at = heap_alloc(&mut want, buf(4), vertex_bytes, 16);
+        want.w64(buf(2) + vp("output_buffer"), at);
+        want.w64(buf(2) + vp("outputs"), outputs);
+        if shape == 0 {
+            let at = heap_alloc(&mut want, buf(4), index_count * 4, 16);
+            want.w32(
+                buf(3) + g("draw") + d("first_index"),
+                ((at - buf(7)) / 4) as u32,
+            );
+            want.w64(buf(3) + g("output_index_buffer"), at);
+        }
+        let a = args(
+            p,
+            &[
+                ("index_buffer", buf(5)),
+                ("draw", buf(1)),
+                ("vp", buf(2)),
+                ("p", buf(3)),
+                ("heap", buf(4)),
+                ("vs_outputs", outputs),
+                ("index_size_B", index_size),
+                ("index_buffer_range_el", range),
+                ("prim", prim),
+                ("is_prefix_summing", prefix),
+                ("max_indices", u64::from(max_indices)),
+                ("shape", u64::from(shape)),
+            ],
+        );
+        changed += check(p, &a, [1, 1, 1], &gpu, &want);
+    }
+    changed
+}
+
+/// `libagx_tess_setup_indirect`: the parameters of an indirect draw with
+/// tessellation: the patches, their buffers taken from the heap in one
+/// allocation, the index buffer moved to the first index, the grids and
+/// workgroups of the vertex, control and tessellation stages, and the count
+/// of control invocations where one is asked for.
+fn ref_tess_setup_indirect(p: &Value) -> usize {
+    let l = layout();
+    let vp = |f| off(&l, "poly_vertex_params", f);
+    let t = |f| off(&l, "poly_tess_params", f);
+    let mut changed = 0;
+    // (vertices, instances, patch sizes in and out, index size, outputs, statistic)
+    for (count, instances, in_size, out_size, index_size, outputs, stat) in [
+        (90u32, 2u32, 3u32, 4u32, 2u64, 0b111u64, true),
+        (64, 1, 4, 4, 0, 0b1, false),
+        (35, 3, 5, 1, 4, 0xf0f0, true),
+    ] {
+        let (range, first, stride_el) = (400u64, 13u32, 24u32);
+        let mut gpu = Gpu::default();
+        put_filled(&mut gpu, buf(0), t("sizeof"), 300);
+        gpu.w64(buf(0) + t("heap"), buf(4));
+        gpu.w32(buf(0) + t("input_patch_size"), in_size);
+        gpu.w32(buf(0) + t("output_patch_size"), out_size);
+        gpu.w32(buf(0) + t("tcs_stride_el"), stride_el);
+        put_filled(&mut gpu, buf(1), 4 * 18, 400);
+        put_filled(&mut gpu, buf(2), vp("sizeof"), 500);
+        gpu.put(buf(3), &[count, instances, first, 0, 0]);
+        put_heap(&mut gpu, buf(4), buf(7), 0x28);
+        gpu.put(buf(6), &[17]);
+        let mut want = gpu.clone();
+        let patches = count / in_size;
+        if stat {
+            count_into(&mut want, &[buf(6)], patches);
+        }
+        let unrolled = patches * instances;
+        let coord = unrolled * stride_el * 4;
+        let counts = coord + unrolled * 4;
+        let vb = counts + unrolled * 4;
+        let total = vb + count * instances * outputs.count_ones() * 16;
+        let blob = heap_alloc(&mut want, buf(4), total, 16);
+        want.w64(buf(0) + t("tcs_buffer"), blob);
+        want.w32(buf(0) + t("patches_per_instance"), patches);
+        want.w64(buf(0) + t("coord_allocs"), blob + u64::from(coord));
+        want.w32(buf(0) + t("nr_patches"), unrolled);
+        want.w64(buf(2) + vp("output_buffer"), blob + u64::from(vb));
+        want.w64(buf(2) + vp("outputs"), outputs);
+        want.w64(buf(0) + t("counts"), blob + u64::from(counts));
+        want.w32(buf(2) + vp("verts_per_instance"), count);
+        if index_size != 0 {
+            want.w64(
+                buf(2) + vp("index_buffer"),
+                buf(5) + u64::from(first) * index_size,
+            );
+            want.w32(
+                buf(2) + vp("index_buffer_range_el"),
+                (range - u64::from(first)) as u32,
+            );
+        }
+        let grids = [
+            count,
+            instances,
+            1,
+            64,
+            1,
+            1,
+            patches * out_size,
+            instances,
+            1,
+            out_size,
+            1,
+            1,
+            unrolled,
+            1,
+            1,
+            64,
+            1,
+            1,
+        ];
+        for (i, v) in grids.iter().enumerate() {
+            want.w32(buf(1) + 4 * i as u64, *v);
+        }
+        let a = args(
+            p,
+            &[
+                ("p", buf(0)),
+                ("grids", buf(1)),
+                ("vp", buf(2)),
+                ("indirect", buf(3)),
+                ("in_index_buffer", buf(5)),
+                ("in_index_buffer_range_el", range),
+                ("in_index_size_B", index_size),
+                ("vertex_outputs", outputs),
+                ("tcs_statistic", if stat { buf(6) } else { 0 }),
+            ],
+        );
+        changed += check(p, &a, [1, 1, 1], &gpu, &want);
+    }
+    changed
+}
+
 type Reference = fn(&Value) -> usize;
 
 /// The kernels of GF26 with a reference of ours; each runs every variant.
@@ -1053,6 +1263,7 @@ const REFERENCES: &[(&str, Reference)] = &[
     ("draw_without_adj", ref_draw_without_adj),
     ("increment_ia", ref_increment_ia),
     ("increment_ia_restart", ref_increment_ia_restart),
+    ("gs_setup_indirect", ref_gs_setup_indirect),
     ("prefix_sum_geom", ref_prefix_sum_geom),
     ("prefix_sum_tess", ref_prefix_sum_tess),
     ("copy_query", ref_copy_query),
@@ -1064,6 +1275,7 @@ const REFERENCES: &[(&str, Reference)] = &[
     ("write_u32s", ref_write_u32s),
     ("copy_timestamp", ref_copy_timestamp),
     ("write_u32", ref_write_u32),
+    ("tess_setup_indirect", ref_tess_setup_indirect),
 ];
 
 /// GZ17b's proof: E for every variant of each kernel of [`REFERENCES`].
