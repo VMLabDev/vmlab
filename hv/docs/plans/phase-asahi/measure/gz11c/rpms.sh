@@ -30,7 +30,7 @@ docker run --rm --network host -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
 trap "chown -R \"\$HOST_UID:\$HOST_GID\" /r /out" EXIT
 dnf -q -y --installroot=/r --forcearch=aarch64 --releasever=44 \
 	--setopt=reposdir=/r/etc/yum.repos.d --setopt=install_weak_deps=False \
-	install --downloadonly --destdir=/out '"$pkgs"'
+	download --resolve --destdir=/out '"$pkgs"'
 ls /out > /out/list
 '
 echo "rpms: $(grep -c rpm "$b/rpms/list") in $b/rpms"
