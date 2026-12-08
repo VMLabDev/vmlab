@@ -176,7 +176,10 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
                 Ok(0),
                 "{format:?} {what}"
             );
-            assert!(back == packed, "{format:?} {what}: the metadata changed the load");
+            assert!(
+                back == packed,
+                "{format:?} {what}: the metadata changed the load"
+            );
             // The bytes the store owns: storing the old contents back
             // restores guest memory exactly, so no byte outside them moved.
             let mut old = vec![0u8; t.packed_size()];
