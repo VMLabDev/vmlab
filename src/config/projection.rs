@@ -646,7 +646,7 @@ mod tests {
     fn enum_options_come_from_the_schema() {
         assert_eq!(
             projection().options("gpu", "mode"),
-            ["passthrough", "virgl", "vulkan"]
+            ["passthrough", "virgl", "vulkan", "agx"]
         );
         assert_eq!(projection().options("media", "kind"), ["iso", "floppy"]);
         assert_eq!(

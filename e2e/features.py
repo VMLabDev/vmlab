@@ -220,6 +220,7 @@ FEATURES: dict[str, str] = {
     "vm.macos": "macOS Tahoe on the `macos` profile: the selected hypervisor, agent, exec, display and stop",
     "vm.raspi": "a Raspberry Pi 4B built from Raspberry Pi OS Lite reaches agent ready and runs `apt update` through NAT",
     "vm.asahi": "an Apple M1 machine (`board = \"j274\"`) boots its m1n1 Mach-O, reaches agent ready on the second serial port and `vmlab exec` runs",
+    "vm.asahi.gpu": "an Apple M1 machine with `gpu { mode = \"agx\" }` reaches agent ready, and the picture of the GLES 2 program `vmlab exec` runs is in `vmlab vm screenshot`",
 }
 
 # -- hypervisor scope (PRD §22) --------------------------------------------
@@ -309,7 +310,9 @@ _GROUPS: dict[str, list[str]] = {
           "vm.legacy.server2016",
           # Phase raspi's Pi 4B on the emulator, delivered after phase 4,
           # and phase asahi's Apple M1 machine (card Z15).
-          "vm.raspi", "vm.asahi"],
+          "vm.raspi", "vm.asahi",
+          # Its GPU (GS1-GPU.md, card GZ12).
+          "vm.asahi.gpu"],
 }
 
 # Features in scope on every run, and why (PRD §22): the aarch64 guest runs
