@@ -25,7 +25,8 @@
 //!   sample mask other than all samples writes only when the invocation's
 //!   `SampleId` is in the mask, so a multisampled program runs per sample.
 //! - `smpi` with an immediate level 0: a texel fetch (`OpImageFetch`) of
-//!   the texture whose state slot it names, 2D or 2D multisampled.
+//!   the texture whose state slot it names, 2D or 2D multisampled. GZ10c
+//!   takes every mode of `smpf` and `smpi` (`sample.rs`).
 //! - `imgwblk` (GD6): the end-of-tile write of a render target's tile into
 //!   the image of its state slot, for every sample, in a compute dispatch
 //!   of one invocation per pixel.
@@ -47,9 +48,11 @@
 mod alu;
 mod flow;
 mod frag;
+mod sample;
 mod vertex;
 
 pub use frag::{CfBinding, Input, SLOT_POS};
+pub use sample::{SAMPLER_BINDING, Sampler};
 pub use vertex::{
     INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP,
     VERTEX_ID_HALF,
@@ -141,6 +144,11 @@ pub struct Image {
     pub binding: u32,
     pub class: Class,
     pub ms: bool,
+    /// The SPIR-V `Dim` of the image, whether it is arrayed, and whether it
+    /// is the depth image of a comparison.
+    pub dim: u32,
+    pub arrayed: bool,
+    pub depth: bool,
 }
 
 /// The interface of a translated module: how to bind it.
@@ -150,6 +158,8 @@ pub struct Interface {
     pub uniform_halves: u32,
     pub outputs: Vec<Output>,
     pub textures: Vec<Image>,
+    /// The sampler states the samples of the textures take.
+    pub samplers: Vec<Sampler>,
     pub tiles: Vec<Image>,
     pub images: Vec<Image>,
     /// The scalar varyings a fragment program reads.
@@ -239,7 +249,9 @@ struct Tx<'a> {
     sample_id: Option<Id>,
     invocation: Option<Id>,
     outputs: HashMap<u32, (Id, Class)>,
-    textures: HashMap<u32, (Id, Class, bool)>,
+    /// The variable and image type of each texture slot (GZ10c).
+    textures: HashMap<u32, (Id, Type)>,
+    samplers: HashMap<u32, Id>,
     tiles: HashMap<u32, (Id, Class, bool)>,
     images: HashMap<u32, (Id, Class, bool)>,
     /// Register halves whose value the translation knows.
@@ -318,6 +330,7 @@ impl<'a> Tx<'a> {
             invocation: None,
             outputs: HashMap::new(),
             textures: HashMap::new(),
+            samplers: HashMap::new(),
             tiles: HashMap::new(),
             images: HashMap::new(),
             known: HashMap::new(),
@@ -515,30 +528,24 @@ impl<'a> Tx<'a> {
         self.m.emit(op::LOAD, &int, &[var])
     }
 
+    /// The storage image of a tile (`which` 1) or of a written texture
+    /// (`which` 2). A sampled texture is `Tx::texture`'s.
     fn image(&mut self, which: u8, slot: u32, class: Class, ms: bool) -> Id {
         let map = match which {
-            0 => &self.textures,
             1 => &self.tiles,
             _ => &self.images,
         };
         if let Some((id, _, _)) = map.get(&slot) {
             return *id;
         }
-        let storage = which != 0;
-        if storage {
-            self.m
-                .capability(num::CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT);
-            self.m
-                .capability(num::CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT);
-            if ms {
-                self.m.capability(num::CAP_STORAGE_IMAGE_MULTISAMPLE);
-            }
+        self.m
+            .capability(num::CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT);
+        self.m
+            .capability(num::CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT);
+        if ms {
+            self.m.capability(num::CAP_STORAGE_IMAGE_MULTISAMPLE);
         }
-        let t = Type::Image {
-            sampled_type: Box::new(class_type(class)),
-            ms,
-            storage,
-        };
+        let t = Self::image_type(class, ms, true);
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &t);
         let binding = if which == 1 {
             TILE_BINDING + slot
@@ -553,12 +560,11 @@ impl<'a> Tx<'a> {
             binding,
             class,
             ms,
+            dim: num::DIM_2D,
+            arrayed: false,
+            depth: false,
         };
         match which {
-            0 => {
-                self.textures.insert(slot, (var, class, ms));
-                self.iface.textures.push(image);
-            }
             1 => {
                 self.tiles.insert(slot, (var, class, ms));
                 self.iface.tiles.push(image);
@@ -574,6 +580,9 @@ impl<'a> Tx<'a> {
     fn image_type(class: Class, ms: bool, storage: bool) -> Type {
         Type::Image {
             sampled_type: Box::new(class_type(class)),
+            dim: num::DIM_2D,
+            depth: false,
+            arrayed: false,
             ms,
             storage,
         }
@@ -633,6 +642,17 @@ impl<'a> Tx<'a> {
                 self.write(&d, 0, v).ok_or_else(|| bad("dest"))?;
                 if ins.op == Op::Mov && s.kind == Kind::Imm {
                     self.know(&d, s.value as u64);
+                }
+                // A copy of a known register is known: Mesa moves the
+                // packed texel offset of a sample this way (GZ10c).
+                if ins.op == Op::Mov && s.kind == Kind::Reg && s.size == d.size {
+                    let from: Option<Vec<u16>> =
+                        s.halves().map(|h| self.known.get(&h).copied()).collect();
+                    if let Some(from) = from {
+                        for (h, v) in d.halves().zip(from) {
+                            self.known.insert(h, v);
+                        }
+                    }
                 }
             }
             Op::UniformStore => {
@@ -731,12 +751,11 @@ impl<'a> Tx<'a> {
             | Op::JmpAny
             | Op::JmpNone => return Err(bad("control flow outside a structured part")),
             Op::StTile => self.st_tile(ins).map_err(|w| bad(&w))?,
-            Op::Smpi => self.smpi(ins).map_err(|w| bad(&w))?,
+            Op::Smpi | Op::Smpf => self.sample(ins).map_err(|w| bad(&w))?,
             Op::Imgwblk => self.imgwblk(ins).map_err(|w| bad(&w))?,
             Op::NotA | Op::MovA => {
                 return Err(bad("an undefined truth table"));
             }
-            Op::Smpf => return Err(bad("sampling is GZ10")),
         }
         Ok(())
     }
@@ -860,101 +879,6 @@ impl<'a> Tx<'a> {
                 v
             }
         })
-    }
-
-    fn smpi(&mut self, ins: &Instr) -> Result<(), String> {
-        let dest = ins.dests[0];
-        let (heap, texture, coord, lod, zs) = (
-            ins.srcs[0],
-            ins.srcs[1],
-            ins.srcs[3],
-            ins.srcs[4],
-            ins.srcs[5],
-        );
-        if heap.kind != Kind::None || zs.kind != Kind::None {
-            return Err("a heap or a compare/offset operand".into());
-        }
-        if texture.kind != Kind::Ts {
-            return Err("only a texture state slot".into());
-        }
-        if lod.kind != Kind::Imm || lod.value != 0 {
-            return Err("only level 0".into());
-        }
-        for flag in ["shadow", "query_lod", "sparse", "kill"] {
-            if ins.modifier(flag) != Some(0) {
-                return Err(flag.to_string());
-            }
-        }
-        if ins.modifier("lod_type") != Some(0) || ins.modifier("gather") != Some(0) {
-            return Err("only a plain fetch".into());
-        }
-        let ms = match enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) {
-            Some("2d") => false,
-            Some("2d_ms") => true,
-            other => return Err(format!("dimension {}", other.unwrap_or("?"))),
-        };
-        if coord.kind != Kind::Reg {
-            return Err("coordinates not in registers".into());
-        }
-        let slot = texture.value as u32;
-        let class = self
-            .bindings
-            .textures
-            .iter()
-            .find(|(ts, _)| *ts == slot)
-            .map(|(_, c)| *c)
-            .ok_or_else(|| format!("no binding for ts{slot}"))?;
-        let var = self.image(0, slot, class, ms);
-        let image = self
-            .m
-            .emit(op::LOAD, &Self::image_type(class, ms, false), &[var]);
-        let x = self.read(&coord, 0, false).ok_or("coordinate")?;
-        let y = self.read(&coord, 1, false).ok_or("coordinate")?;
-        let v2 = Type::Vector(Box::new(u32_type()), 2);
-        let xy = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y]);
-        let texel = if ms {
-            let s = self.read(&coord, 2, false).ok_or("sample")?;
-            self.m.emit(
-                op::IMAGE_FETCH,
-                &vec4(class),
-                &[image, xy, num::IMAGE_OPERANDS_SAMPLE, s],
-            )
-        } else {
-            let zero = self.m.constant_u32(0);
-            self.m.emit(
-                op::IMAGE_FETCH,
-                &vec4(class),
-                &[image, xy, num::IMAGE_OPERANDS_LOD, zero],
-            )
-        };
-        let mask = ins.modifier("mask").unwrap_or(0);
-        let mut element = 0;
-        for ch in 0..4u32 {
-            if mask & (1 << ch) == 0 {
-                continue;
-            }
-            let comp = self
-                .m
-                .emit(op::COMPOSITE_EXTRACT, &class_type(class), &[texel, ch]);
-            let bits = match (class, dest.size) {
-                (Class::Float, 16) => {
-                    let glsl = self.m.glsl();
-                    let zero = self.m.constant_f32(0.0);
-                    let v2f = Type::Vector(Box::new(Type::Float), 2);
-                    let pair = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2f, &[comp, zero]);
-                    self.m.emit(
-                        op::EXT_INST,
-                        &u32_type(),
-                        &[glsl, num::GLSL_PACK_HALF_2X16, pair],
-                    )
-                }
-                (Class::Uint, _) => comp,
-                _ => self.m.emit(op::BITCAST, &u32_type(), &[comp]),
-            };
-            self.write(&dest, element, bits).ok_or("dest")?;
-            element += 1;
-        }
-        Ok(())
     }
 
     fn imgwblk(&mut self, ins: &Instr) -> Result<(), String> {

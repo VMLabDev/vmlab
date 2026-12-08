@@ -589,6 +589,7 @@ fn run(t: &Translation, u: [u32; 4], x: u32, y: u32) -> Result<[u32; 4], String>
         fetch: &none,
         read: &none,
         inputs: &exec::no_inputs,
+        sample: &exec::no_samples,
         vertex: [0; 2],
         push: &[],
         memory: &exec::no_memory,

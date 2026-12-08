@@ -315,9 +315,13 @@ impl Renderer for VulkanRenderer {
 
 impl VulkanRenderer {
     fn draw(&mut self, job: &Job, users: &mut UserVm) -> Result<(), String> {
+        // GD9: a compute job runs its launches at its start (GZ14).
+        if job.pipe == pipe::COMPUTE {
+            return super::compute::run(job, users);
+        }
         // GD3: the vertex job only completes its stamp and leaves its
         // stream for the fragment job that follows it, which walks it and
-        // draws. Compute is GZ8's.
+        // draws.
         if job.pipe == pipe::VERTEX {
             if job.stream != 0 {
                 let pending = self.streams.entry(job.vm_slot).or_default();

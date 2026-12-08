@@ -281,6 +281,7 @@ fn run_vertex(
         vertex: [vertex, 0],
         push: &push,
         memory: &read,
+        sample: &exec::no_samples,
     };
     exec::run(&t.spirv, &env).map_err(|e| e.to_string())
 }
@@ -376,6 +377,7 @@ fn check_fragment(p: &Value, t: &Translation) -> Vec<String> {
         vertex: [0; 2],
         push: &push,
         memory: &exec::no_memory,
+        sample: &exec::no_samples,
     };
     match exec::run(&t.spirv, &env) {
         Err(e) => vec![format!("{name}: {e}")],
