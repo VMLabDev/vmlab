@@ -1,0 +1,9 @@
+#version 450
+// GZ16b: an image atomic on a 2D array, the layer from z.
+// global: 16 8 3
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(r32ui, binding = 0) uniform uimage2DArray img;
+void main() {
+    uvec3 g = gl_GlobalInvocationID;
+    imageAtomicAdd(img, ivec3(int(g.x), int(g.y), int(g.z)), g.x + 16u * g.y + 1000u * g.z + 1u);
+}

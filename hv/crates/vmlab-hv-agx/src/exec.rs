@@ -53,6 +53,11 @@ pub enum Val {
     SampledImage(u32, u32),
     /// A pointer made from a device address (`OpConvertUToPtr`).
     Device(u64),
+    /// The texel of a storage image an atomic takes
+    /// (`OpImageTexelPointer`): the image's binding and the integer
+    /// coordinate, as a kernel's loads and stores of that image give it
+    /// (GZ16b).
+    Texel(u32, [u32; 3]),
 }
 
 impl Val {
@@ -113,6 +118,7 @@ const GLSL_FIND_I_LSB: u32 = 73;
 const SC_WORKGROUP: u32 = 4;
 const OP_CONTROL_BARRIER: u16 = 224;
 const OP_MEMORY_BARRIER: u16 = 225;
+const OP_IMAGE_TEXEL_POINTER: u16 = 60;
 const OP_ATOMIC_EXCHANGE: u16 = 229;
 const OP_ATOMIC_COMPARE_EXCHANGE: u16 = 230;
 const OP_ATOMIC_I_ADD: u16 = 234;
@@ -1390,6 +1396,26 @@ fn run_parsed(
                 }
             }
             OP_CONVERT_U_TO_PTR => Val::Device(get(&values, w[2])?.int()?.0),
+            // GZ16b: the texel of a storage image, for an atomic; the
+            // sample is 0, a multisampled image being refused.
+            OP_IMAGE_TEXEL_POINTER => {
+                let Val::Ptr { var, .. } = get(&values, w[2])? else {
+                    return Err(ExecError("a texel pointer of a non-pointer".into()));
+                };
+                let Some(Val::Image(binding)) = memory.get(&var) else {
+                    return Err(ExecError("a texel pointer into a non-image".into()));
+                };
+                let binding = *binding;
+                if get(&values, w[4])?.bits32() != 0 {
+                    return Err(ExecError("a texel pointer to a sample other than 0".into()));
+                }
+                let coord = match get(&values, w[3])? {
+                    v @ Val::Composite(_) => v,
+                    v => Val::Composite(vec![v]),
+                };
+                let c = coord.parts()?;
+                Val::Texel(binding, [0, 1, 2].map(|i| c.get(i).map_or(0, Val::bits32)))
+            }
             op::ACCESS_CHAIN if matches!(get(&values, w[2])?, Val::Device(_)) => {
                 let Val::Device(mut address) = get(&values, w[2])? else {
                     unreachable!()
@@ -1662,6 +1688,24 @@ fn run_parsed(
                             bits: apply(old),
                             width,
                         };
+                        old
+                    }
+                    Val::Texel(binding, at) => {
+                        if width != 32 {
+                            return Err(ExecError(format!("a {width}-bit image atomic")));
+                        }
+                        let mut texel = (c.texel)(binding, at).ok_or_else(|| {
+                            ExecError(format!(
+                                "an atomic at {at:?} of the image at binding {binding}, which the device does not have"
+                            ))
+                        })?;
+                        let old = u64::from(texel[0]);
+                        texel[0] = apply(old) as u32;
+                        if !(c.write_texel)(binding, at, texel) {
+                            return Err(ExecError(format!(
+                                "an atomic at {at:?} of the image at binding {binding}, which the device does not have"
+                            )));
+                        }
                         old
                     }
                     v => return Err(ExecError(format!("an atomic on {v:?}"))),

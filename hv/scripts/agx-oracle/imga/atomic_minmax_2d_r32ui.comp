@@ -1,0 +1,11 @@
+#version 450
+// GZ16b: unsigned min and max on a 2D image of r32ui.
+// global: 16 8 1
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(r32ui, binding = 0) uniform uimage2D img;
+void main() {
+    uvec3 g = gl_GlobalInvocationID;
+    ivec2 p = ivec2(int(g.x), int(g.y));
+    imageAtomicMin(img, p, 0x80000000u + g.x);
+    imageAtomicMax(img, p, g.y * 1000u);
+}

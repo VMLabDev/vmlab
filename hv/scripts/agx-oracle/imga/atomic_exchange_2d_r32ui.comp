@@ -1,0 +1,12 @@
+#version 450
+// GZ16b: an exchange, and an add of the value it returns: the texel ends
+// as the new value plus the old one.
+// global: 16 8 1
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(r32ui, binding = 0) uniform uimage2D img;
+void main() {
+    uvec3 g = gl_GlobalInvocationID;
+    ivec2 p = ivec2(int(g.x), int(g.y));
+    uint old = imageAtomicExchange(img, p, g.x + 100u * g.y);
+    imageAtomicAdd(img, p, old);
+}

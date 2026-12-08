@@ -339,7 +339,7 @@ impl<'a> Dispatches<'a> {
                 | vk::FormatFeatureFlags::TRANSFER_DST;
             if !props.optimal_tiling_features.contains(need) {
                 return Err(what(format!(
-                    "{} binds no storage image of {format:?} (GH10); GD14's access by address is not built",
+                    "{} binds no storage image of {format:?} (GH10); its store by address is GZ16c",
                     self.gpu.name
                 )));
             }
@@ -790,6 +790,29 @@ impl compute::Dispatcher for Dispatches<'_> {
             self.write_back(users)?;
         }
         self.write_back_images(users)
+    }
+
+    fn forget_images(&mut self) {
+        // SAFETY: called after a wait, so no pending command uses these
+        // handles (`compute::run`); a recorded command buffer is freed
+        // first all the same.
+        unsafe {
+            self.drop_recorded();
+            // GD4's copies were taken from guest memory before the images
+            // were written back into it: the next dispatch takes them
+            // again.
+            if let Some(table) = self.table.take() {
+                self.gpu.free_table(&table);
+            }
+            self.before.clear();
+            for (_, h) in self.images.drain() {
+                self.gpu.device.destroy_image_view(h.view, None);
+                self.gpu.device.destroy_image(h.image, None);
+                self.gpu.device.free_memory(h.memory, None);
+                self.gpu.free(&h.staging);
+            }
+        }
+        self.image_bytes = 0;
     }
 }
 
