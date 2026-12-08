@@ -3,6 +3,7 @@ slug: phase-asahi-gz10a
 kind: verification
 created: 2026-12-08
 card: 1754
+updated: 2026-12-08 (card 1772, S4: the textures in a draw and the seam)
 ---
 
 # GZ10 of phase asahi GS1, first part: the layouts, the descriptors and GH6
@@ -177,3 +178,135 @@ counts of the last `just ci::check`.
   without it needs a CPU decoder like GH6's.
 - The layouts are checked against Mesa's rules as read, not against a
   running Mesa's images: S4's seam is the first that will.
+
+## S4 (GZ10d): the textures in a draw and the seam (card 1772)
+
+Measured on helios on 2026-12-08 at the commits of the branch `card-1772`.
+The raw output is in `measure/gz10d/logs/`. Codes `F6` to `F10` are new
+and belong to this section. Mesa at `mesa-26.3.1` was read for facts (D3),
+and nothing was copied. No Apple file is in the repo or in CI (C2).
+
+### What the card built
+
+- **The textures and samplers of a draw** (`apple/agx/draw.rs`). Each
+  shader's `Texture` words give the class of each slot to the translation
+  (from the descriptor's `Type`); each texture the translation says the
+  program samples is decoded (`decode_texture`) with its miptree, and each
+  sampler is read from the shader's `Sampler` words, 8 bytes apart, or 24
+  with its border behind it when the shader word's `Sampler states` is
+  extended (F8). The vertex shader takes textures the same way.
+- **The host values** (`apple/agx/sampling.rs`, pure). The host format of
+  each `Channels` and `Type`, sRGB included, the packed 32-bit channels,
+  `R5G6B5` and `R4G4B4A4` low bits first; ETC2 and EAC decoded by GH6 to
+  RGBA8 and 16-bit channels; BC and ASTC as the host's block formats where
+  the device samples them. The image of each dimension (a 1D descriptor as
+  a 2D image of one row, a cube `CUBE_COMPATIBLE`, 3D with its minified
+  depth), every level and layer, the view of the descriptor's levels and
+  swizzle; the copy of each level from the host form. The sampler: filters,
+  mip filter (none is the base level only), wraps, level-of-detail range,
+  anisotropy, and the border: the fixed colours, float or integer by the
+  texture's class, and a custom border unpacked from the format's channels
+  as Mesa packs it (`agx_pack_border`) into the host's custom border
+  colour. Refused by name (GD8): a depth comparison and the depth image it
+  reads (GZ9b draws depth), unnormalised coordinates, the `XR` type, the
+  16-bit channels with a one-bit alpha, the emulated R32G32B32, a custom
+  border on a shader of more than one texture or under a swizzle, a texture
+  whose dimension or class is not the program's.
+- **The upload and the binding** (`apple/agx/vulkan.rs`). Each distinct
+  texture of a job's draws once: its host form from the cache of GZ10b, or
+  converted from guest RAM; one buffer of them; an image per texture filled
+  by a copy per level before the render pass, with a barrier to the vertex
+  and fragment stages; a sampler per sampler; each shader's set of the draw
+  pipeline (GZ7c) has its sampled images at `1 + ts` and samplers at
+  `128 + ss` beside its uniform buffer. The device enables
+  `samplerAnisotropy`, `samplerMirrorClampToEdge`, `imageCubeArray` and
+  `VK_EXT_custom_border_color` where it has them, and a sampler that needs
+  a missing one is refused by name. At most 1 GiB of textures a job (GR8).
+- **The cache in the machine** (GZ10b's open item). Each renderer keeps a
+  `TextureCache`, keyed by the descriptor and the context's table base,
+  with the guest physical ranges of each texture computed through the UAT
+  page by page. The machine gives it the bus's `page_watch` once the bus
+  exists (`vmlab-hv-vmm` `apple.rs`). The power domain going off clears it
+  (`Renderer::reset`, a new default method of the shared trait). A drop by
+  a guest write is logged.
+- **The guest program** `hv/scripts/asahi-mesa/gz10-tex.c` (ours), built by
+  `asahi-mesa.sh`. On a linear RGBA8 buffer of 128 by 64 it draws two
+  frames of nine quads: a mipmapped 64 by 64 RGBA8 texture whose level 0 is
+  a pattern and whose other levels are one colour each, at levels 0, 2 and
+  4 (the implicit level of `gl_FragCoord` times 1/64, 1/16 and 1/4, nearest
+  filters), and a 16 by 16 cube map whose six faces are one colour each, in
+  the direction of each face. Both textures are GPU-tiled. Between the
+  frames it changes a 16 by 16 square of level 0 and one face with
+  `glTexSubImage2D`. It checks 34 points a frame.
+- **The seam test**
+  `a_gl_textured_quad_and_cube_on_mesa_asahi_are_drawn_and_a_changed_texture_shows_next_frame`
+  (`vmlab-hv-tests` `s1_apple.rs`), the recipe `just asahi-gz10d`, and
+  `measure/gz10d/seam.sh`.
+
+### Proofs
+
+- **Seam.** On RADV `renderD129` under C2 (`flock win3d-gpu-AMD1.lock`,
+  `timeout 1800`, RADV's ICD alone), guest RAM imported as a udmabuf, the
+  assets built from their pins in `/home/vmlab/src/stc/b1772/assets`:
+  `frame 1: 0 of 34 points are wrong`, `frame 2: 0 of 34 points are
+  wrong`, `gz10-tex exit 0`, the test passed (1 passed, 0 failed). Level 0
+  is the texel under each pixel, levels 2 and 4 their colours, each face
+  its colour; in frame 2 the changed square and face show the change and
+  the rest is as before. vmlab-hv logged `the guest wrote the pages of 2
+  cached texture(s): converted again (2 kept, 4 conversions, 0 hits so
+  far)`, which the test asserts: frame 2 was converted again because the
+  guest CPU's tiling store hit the armed pages (GR5), not because the
+  descriptor moved.
+- **Unit tests** (`apple/agx/sampling_tests.rs`): the host format of each
+  kind of descriptor and each refusal; the image, view and copies of a
+  mipmapped 2D texture, a cube, an array, a mipmapped 3D texture and a 1D
+  one; the copies of an ETC texture from its decoded pixels; the dimension,
+  class and depth refusals; the custom border of each channel kind; the
+  host sampler's filters, wraps, levels, anisotropy and borders, the
+  integer case, the custom border's pairing, and the refusals.
+  `cargo test -p vmlab-hv-devices --lib apple::agx::` on helios: 219
+  passed, 0 failed.
+
+### Findings
+
+- **F6. Level 0 alone, copied by a kernel.** The first seam run drew level
+  0 as transparent black and every other level right. Mesa's state tracker
+  allocates only level 0 when the minification filter is still GL's
+  default at the first `glTexImage2D` (`allocate_full_mipmap`), then
+  allocates the full texture at the next level and copies level 0 into it
+  with a compute kernel, which the translation refused (`no instruction of
+  the table matches 6800`, a channel error on the compute pipe). The
+  program now sets the mipmap filter first. The kernel is GZ14's to take.
+- **F7. Compression is off in the seam.** Mesa compresses a renderable
+  texture of at least 16 by 16 (`agx_compression_allowed`) and uploads into
+  it by a staging blit that writes an image from a compute kernel
+  (`agx_transfer_map`), which is GZ16. The program sets
+  `ASAHI_MESA_DEBUG=nocompress`. With GZ16 the seam can draw compressed
+  textures.
+- **F8. Samplers are 8 or 24 bytes apart.** With a custom border on any
+  sampler of a stage, Mesa writes every sampler of that stage with its
+  border behind it and says so in the shader word's `Sampler states` (`8
+  extended`, `16 extended`). Sampler 0 of the GL driver is the fetch
+  sampler, so the API's samplers start at slot 1.
+- **F9. GLES 2 samples cubes seamful.** The state tracker sets
+  `seamless_cube_map` only for GLES 3 and for GL's switch, so a GLES 2
+  context writes `Seamful cube maps`. The host samples every cube
+  seamless; the two differ only where a linear filter crosses a face edge.
+- **F10. `gl_FragCoord` needs no varying.** The x and y of the position are
+  read from the thread's position (GZ8), so the seam's coordinates do not
+  need GZ9b's link of varyings, which the renderer still refuses.
+
+### What this card did not show
+
+- A cube as geometry with textured faces needs texture coordinates in
+  varyings, which the renderer refuses until GZ9b links them. The seam
+  draws a cube map instead; a textured cube mesh belongs in a seam after
+  GZ9b.
+- Linear filtering and linear mipmapping, anisotropy, borders, arrays, 3D,
+  ETC, BC and ASTC, and textures in a vertex shader are built and unit
+  tested but drawn by no guest program. Whether RADV samples ASTC was not
+  measured; the device check refuses a format it does not sample.
+- F1 of GZ10c (`textureLod` at level 0) is not measured: the seam samples
+  only at the implicit level.
+- No host render test samples a texture: the corpus programs of GZ10c read
+  a varying, and helios has no software Vulkan (GZ5).
