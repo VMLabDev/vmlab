@@ -3,7 +3,7 @@ slug: phase-asahi-gz7a
 kind: verification
 created: 2026-12-08
 card: 1742
-updated: 2026-12-08 (card 1767, S2: the vertex half of the translator)
+updated: 2026-12-08 (card 1768, S3: the draw into the render pass and the triangle seam)
 ---
 
 # GZ7 of phase asahi GS1, first part: the command stream's table and the VDM walk
@@ -277,3 +277,122 @@ the command, commit, exit code and counts of the last `just ci::check`.
 - Converting loads (F8), instanced attributes (the instance divisor's
   division is in the prolog's arithmetic and was not in the corpus) and
   more than one vertex buffer are not in the corpus.
+
+## S3 (GZ7c): the draw into the render pass and the triangle seam (card 1768)
+
+Measured on helios on 2026-12-08 at the commits of the branch `card-1768`.
+The raw output is in `measure/gz7c/logs/`. Codes `F10` to `F13` are new and
+belong to this section. The Asahi fork at `asahi-7.3.4-2` and Mesa at
+`mesa-26.3.1` were read for facts (D3), and nothing was copied. No Apple
+file is in the repo or in CI (C2).
+
+### What the card built
+
+- **The walk runs for the fragment job** (GD3, `vulkan.rs`). A vertex job
+  leaves its VDM stream in a queue of its context; the fragment job that
+  follows takes the oldest and walks it. The kernel queues a render's
+  vertex job first and the fragment job waits for it on a barrier, so the
+  oldest stream is the job's. At most 16 streams wait per context (GR8).
+- **The draws as values** (`apple/agx/draw.rs`, `plan`). For each draw of
+  the walk: the topology, the vertex shader that the VDM state's USC words
+  name and the fragment shader that the PPP state's name, each decoded with
+  its pre-shader, translated once a job and its uniform words read once
+  (F10); the viewport, the scissor of the job's scissor array, culling,
+  and the index buffer of an indexed draw, copied from guest memory as 16-
+  or 32-bit indices. Refused by name before the device opens (GD8): line
+  loops and quads, a depth or stencil test or a depth bias (GZ9), more than
+  one viewport, a fragment shader that reads varyings, the tile or textures
+  (GZ9b, GZ10), a vertex shader that names textures, a primitive restart in
+  a list or with an index other than all ones, more than 64 MiB of indices.
+  A rasterizer discard, an empty scissor or a viewport of no area draws
+  nothing.
+- **The draws in the render pass** (`vulkan.rs`, `record_draw`): after the
+  background program's full-screen triangle and before the end of the pass
+  that the write-back stores, in the order of the stream. A pipeline per
+  pair of translated shaders and fixed state (the topology, the primitive
+  restart, the attachment formats, the push constants), cached, at most 256
+  (GD7, GR8). The viewport, the scissor, the cull mode and the front face
+  are dynamic state. Each shader's uniforms are a block of one buffer of
+  the job; set 0 is the fragment shader's, set 1 the vertex shader's
+  (`translate::VERTEX_SET`, F11). The address table of GD4 is in 16 bytes of
+  push constants that both shaders see (F12).
+- **The guest program** `hv/scripts/asahi-mesa/gz7-tri.c` (ours), built by
+  `asahi-mesa.sh` beside `gz6-clear`. For each layout, linear and
+  GPU-tiled, it clears an RGBA8 buffer of 100 by 70 and draws with one
+  `glDrawArrays` two triangles of one uniform colour from a vertex buffer:
+  on the left counter-clockwise, on the right clockwise, with back faces
+  culled. It reads every pixel back and checks 11 points away from the
+  edges (GX5).
+- **The seam test**
+  `a_gl_triangle_on_mesa_asahi_is_drawn_and_its_back_face_culled_in_both_layouts`
+  (`vmlab-hv-tests` `s1_apple.rs`) and the recipe `just asahi-gz7c`.
+
+### Proofs
+
+- **Seam.** On RADV `renderD129` under C2 (`flock win3d-gpu-AMD1.lock`,
+  `timeout 1800`, RADV's ICD alone), guest RAM imported as a udmabuf, at
+  `b8199d821`: `linear: 0 of 11 points are wrong, 1120 pixels are the
+  triangle's colour`, the same for `gpu-tiled` (modifier
+  `0xc00000000000001`), `gz7-tri exit 0`; the test passed (1 passed, 0
+  failed). Inside the counter-clockwise triangle the pixels are its colour
+  255 0 128 255, inside the culled one and outside both the clear colour
+  64 128 191 255. The assets are those of `just asahi-gz3` built from their
+  pins in the work folder `/home/vmlab/src/stc/b1768/assets`
+  (`measure/gz7c/seam.sh`).
+- **On the host, through the job engine** (`apple/agx/render_tests.rs`),
+  with the shaders of the corpus of GZ7b (`pos2`, `uniform`) and the clear
+  of GZ6: the triangle drawn between the clear and the store with a
+  clockwise one culled, and drawn too when culling is off; the scissor of
+  a draw clipping it to the left half; a draw of quads refused by name with
+  nothing written. `measure/gz7c/run.sh` ran the tests of `apple::agx` at
+  `0c219e26c`: on lavapipe (Arch `vulkan-swrast` 26.3.1) 197 passed, 0
+  failed; on RADV `renderD129` under C2 the render tests passed, 24 passed,
+  0 failed. In `ci::check` the render tests print `SKIP`, as helios has no
+  software Vulkan (`GZ5-REPORT.md`); the refusal needs no device and runs.
+
+### GU3: the time of a frame by part
+
+The first part, the walk and the translation, measured by the renderer
+(`VulkanRenderer::timing`) on the host test's job of two draws, printed by
+the test: 766 us on lavapipe and 749 us on RADV, against 23.0 ms and 8.7 ms
+for the render pass with its write-back, which includes making the
+pipeline of the first job. The translation is a small part of a frame of
+one draw. GZ11 measures the whole frame.
+
+### Findings
+
+- **F10. Both pipes have one USC heap.** The kernel fills
+  `usc_exec_base_ta` of the vertex job and `usc_exec_base_isp` of the
+  fragment job from the same field of the queue (`queue/render.rs`), so the
+  fragment job's base names the vertex shader's USC words too.
+- **F11. A draw needs two uniform buffers.** The translation put every
+  module's uniform buffer at set 0, binding 0. A draw binds a vertex and a
+  fragment module in one pipeline, so a vertex module's bindings are now in
+  set 1. The executor of GD5 does not look at sets, so the harnesses are
+  unchanged.
+- **F12. The GL driver's fragment shader loads its uniforms.** The first
+  guest run refused the job: the fragment shader's pre-shader has a
+  `load`, which GZ7b allowed only in a vertex program. The corpus of GZ7b
+  puts the main part's values at fixed uniform halves (F5), so it did not
+  show this. The draw now gives both shaders the address table; a `load`
+  stays refused in a compute program (an end-of-tile program's dispatch has
+  no table), and the renderer still refuses a background program that
+  reads memory.
+- **F13. `Front face CCW` is gallium's winding, rows down.** The second
+  guest run drew the culled triangle and culled the drawn one. Mesa's
+  state tracker flips GL's `front_ccw` for an FBO, whose rows run up
+  (`st_atom_rasterizer.c`), and the GL driver writes gallium's value
+  (`agx_state.c`). Under a viewport that gives the host the guest's
+  framebuffer coordinates the bit is Vulkan's `COUNTER_CLOCKWISE`.
+
+### What this card did not show
+
+- One draw state per job in the seam; indexed draws, primitive restart,
+  points and lines are built and refused by name where the host differs,
+  but no guest program has drawn them.
+- Varyings, depth, stencil and blending are refused (GZ9, GZ9b), textures
+  (GZ10). The region clips are not applied: Mesa derives them from the
+  same viewport and scissor that the draw is clipped to.
+- In the copy fallback of GD4 (a region of RAM that does not import), the
+  pages a shader loads from are not copied, so its loads read zeros. Both
+  devices on helios import guest RAM.
