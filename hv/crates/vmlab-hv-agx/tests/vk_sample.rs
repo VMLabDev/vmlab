@@ -379,18 +379,25 @@ fn reference(name: &str, x: u32, y: u32, set: Set) -> Want {
             }
         }
     };
-    let implicit = |ts: u32, coord: Vec<f32>, bias: f32| {
-        let mut q = Sample::new(SampleKind::Implicit, TEXTURE_BINDING + ts, num::DIM_2D, false);
+    // Every implicit sample of the corpus is in a program with control
+    // flow (the border's selection), so the translation takes the
+    // gradients of the coordinate ahead of it and asks for the explicit
+    // sample at them, a bias b scaling both by 2^b (GR3, GZ9d). The
+    // coordinate moves by 1/64 a pixel.
+    let implicit = |ts: u32, coord: Vec<f32>, bias: f32, swap: bool| {
+        let mut q = Sample::new(SampleKind::Explicit, TEXTURE_BINDING + ts, num::DIM_2D, false);
         q.coord = coord;
-        q.bias = Some(bias);
+        let d = (1.0f32 / 64.0) * bias.exp2();
+        let (dx, dy) = (vec![d, 0.0], vec![0.0, d]);
+        q.grad = Some(if swap { (dy, dx) } else { (dx, dy) });
         q
     };
     let (samples, colour): (Vec<Sample>, [f32; 4]) = match name {
-        "tex2d" => sample(implicit(0, vec![u, v], sampler_bias(0).0), 0, 1, false),
-        "bias" => sample(implicit(0, vec![u, v], 0.75 + sampler_bias(0).0), 0, 1, false),
-        "separate" => sample(implicit(0, vec![u, v], sampler_bias(3).0), 3, 1, false),
+        "tex2d" => sample(implicit(0, vec![u, v], sampler_bias(0).0, false), 0, 1, false),
+        "bias" => sample(implicit(0, vec![u, v], 0.75 + sampler_bias(0).0, false), 0, 1, false),
+        "separate" => sample(implicit(0, vec![u, v], sampler_bias(3).0, false), 3, 1, false),
         "offset" => {
-            let mut q = implicit(0, vec![u, v], sampler_bias(0).0);
+            let mut q = implicit(0, vec![u, v], sampler_bias(0).0, false);
             q.offset = Some(vec![1, -2]);
             sample(q, 0, 1, false)
         }
@@ -415,8 +422,8 @@ fn reference(name: &str, x: u32, y: u32, set: Set) -> Want {
             sample(q, 1, 1, true)
         }
         "two" => {
-            let (s0, c0) = sample(implicit(0, vec![u, v], sampler_bias(0).0), 0, 1, false);
-            let (s1, c1) = sample(implicit(1, vec![v, u], sampler_bias(1).0), 1, 2, false);
+            let (s0, c0) = sample(implicit(0, vec![u, v], sampler_bias(0).0, false), 0, 1, false);
+            let (s1, c1) = sample(implicit(1, vec![v, u], sampler_bias(1).0, true), 1, 2, false);
             let c = [0, 1, 2, 3].map(|i| 0.5 * (c0[i] + c1[i]));
             (s0.into_iter().chain(s1).collect(), c)
         }
@@ -532,7 +539,7 @@ fn the_vulkan_drivers_sampling_programs_ask_for_what_their_glsl_means() {
                         let out = e.outputs.get(&0).copied().unwrap_or([0; 4]);
                         if got != want.samples {
                             failures.push(format!(
-                                "{name} at ({x}, {y}) {set:?}: E: asked\n{got:#?}\nwant\n{:#?}",
+                                "{name} at ({x}, {y}) {set:?}: E: asked\n{got:?}\nwant\n{:?}",
                                 want.samples
                             ));
                         } else if out != want.colour {
