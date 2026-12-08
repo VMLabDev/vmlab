@@ -561,8 +561,8 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
             // `dst` has the same layout at its own address.
             let dst_written = dst.map(|(b, pack)| {
                 let (channels, kind) = match pack {
-                    Pack::R32 => (0x21, 2),
                     Pack::Rgba8 => (0x28, 0),
+                    _ => (0x21, 2),
                 };
                 (
                     b,
