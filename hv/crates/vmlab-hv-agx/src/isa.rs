@@ -477,7 +477,11 @@ impl Enc {
                 } else if bits(v, 8, 9) == 0b01 {
                     Operand::new(Kind::Uniform, low | bit(v, 6) << 8).size(size32(bit(v, 7)))
                 } else if self == Enc::Add {
-                    let size = if bit(v, 8) != 0 { 64 } else { size32(bit(v, 9)) };
+                    let size = if bit(v, 8) != 0 {
+                        64
+                    } else {
+                        size32(bit(v, 9))
+                    };
                     let mut op = Operand::new(Kind::Reg, low).size(size);
                     op.hint = hint(bits(v, 6, 7))?;
                     op

@@ -733,7 +733,6 @@ pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
                     })
                 }
                 n => return Err(ExecError(format!("GLSL.std.450 instruction {n}"))),
-
             },
             op::IMAGE_FETCH | op::IMAGE_READ => {
                 let Val::Image(binding) = get(&values, w[2])? else {

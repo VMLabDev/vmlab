@@ -118,7 +118,12 @@ pub(super) fn structure<'p>(
     Ok(build(code, 0, code.len(), &loops))
 }
 
-fn build<'p>(code: &'p [Instr], start: usize, end: usize, loops: &[(usize, usize)]) -> Vec<Node<'p>> {
+fn build<'p>(
+    code: &'p [Instr],
+    start: usize,
+    end: usize,
+    loops: &[(usize, usize)],
+) -> Vec<Node<'p>> {
     let mut out = Vec::new();
     let mut run = Vec::new();
     let mut i = start;
@@ -236,7 +241,9 @@ impl Tx<'_> {
         let u = u32_type();
         let half = self.load_half(true, 0);
         let v = self.m.emit(op::U_CONVERT, &u, &[half]);
-        let n = self.m.constant_u32(ins.immediate("nest").unwrap_or(0) as u32);
+        let n = self
+            .m
+            .constant_u32(ins.immediate("nest").unwrap_or(0) as u32);
         let zero = self.m.constant_u32(0);
         let one = self.m.constant_u32(1);
         let new = match ins.op {

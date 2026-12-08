@@ -631,7 +631,9 @@ impl<'a> Tx<'a> {
                 return Err(bad("derivatives need the threads of a quad (GZ9)"));
             }
             Op::JmpIncomplete | Op::Ret | Op::CallReg | Op::Call => {
-                return Err(bad("calls and returns are outside the form of slice 2 (GX6)"));
+                return Err(bad(
+                    "calls and returns are outside the form of slice 2 (GX6)",
+                ));
             }
             Op::PopExec
             | Op::IfIcmp

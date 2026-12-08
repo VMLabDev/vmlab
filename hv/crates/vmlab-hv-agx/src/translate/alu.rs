@@ -104,9 +104,7 @@ impl Tx<'_> {
         let f = if sat {
             let zero = self.m.constant_f32(0.0);
             let one = self.m.constant_f32(1.0);
-            let above = self
-                .m
-                .emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[f, zero]);
+            let above = self.m.emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[f, zero]);
             let below = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[f, one]);
             let low = self.m.emit(op::SELECT, &Type::Float, &[below, f, one]);
             self.m.emit(op::SELECT, &Type::Float, &[above, low, zero])
@@ -348,7 +346,12 @@ impl Tx<'_> {
                 (half as i64 - 1) as u32,
             )
         } else {
-            (0.0, 2f64.powi(width as i32) as f32, 0, ((1u64 << width) - 1) as u32)
+            (
+                0.0,
+                2f64.powi(width as i32) as f32,
+                0,
+                ((1u64 << width) - 1) as u32,
+            )
         };
         let lo_c = self.m.constant_f32(lo_f);
         let top_c = self.m.constant_f32(top_f);
@@ -593,7 +596,9 @@ impl Tx<'_> {
                 let two = self.m.constant_f32(2.0);
                 let three = self.m.constant_f32(3.0);
                 let four = self.m.constant_f32(4.0);
-                let first = self.m.emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[q, one]);
+                let first = self
+                    .m
+                    .emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[q, one]);
                 let middle = self
                     .m
                     .emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[q, three]);

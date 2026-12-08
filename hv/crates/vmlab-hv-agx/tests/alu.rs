@@ -122,7 +122,12 @@ enum Want {
     Bits(u32),
     /// A float within a relative and an absolute tolerance, in a 32-bit
     /// float or in the low half as a half float; a NaN wants a NaN.
-    Float { v: f64, half: bool, rel: f64, abs: f64 },
+    Float {
+        v: f64,
+        half: bool,
+        rel: f64,
+        abs: f64,
+    },
     /// The operation is undefined here in NIR.
     Undefined,
 }
@@ -203,8 +208,16 @@ fn exact(v: f32, n: u32) -> Want {
 /// A float result of a function whose rounding no source gives.
 fn approx(v: f64, n: u32, rel: f64, abs: f64) -> Want {
     // Past the largest finite value of the width the result is infinite.
-    let largest = if n == 16 { 65504.0 } else { f64::from(f32::MAX) };
-    let v = if v.abs() > largest { v.signum() * f64::INFINITY } else { v };
+    let largest = if n == 16 {
+        65504.0
+    } else {
+        f64::from(f32::MAX)
+    };
+    let v = if v.abs() > largest {
+        v.signum() * f64::INFINITY
+    } else {
+        v
+    };
     let (rel, abs) = if n == 16 {
         (rel.max(2e-3), abs.max(2e-3))
     } else {
@@ -322,7 +335,14 @@ fn reference(name: &str, n: u32, s: [u32; 4]) -> Want {
         "idiv" | "irem" | "imod" if sb == 0 || (sa == smin && sb == -1) => Want::Undefined,
         "idiv" => bits(sa / sb),
         "irem" => bits(sa % sb),
-        "imod" => bits(sa.rem_euclid(sb) + if sb < 0 && sa.rem_euclid(sb) != 0 { sb } else { 0 }),
+        "imod" => bits(
+            sa.rem_euclid(sb)
+                + if sb < 0 && sa.rem_euclid(sb) != 0 {
+                    sb
+                } else {
+                    0
+                },
+        ),
         "uhadd" => bits((i64::from(a) + i64::from(b)) >> 1),
         "ihadd" => bits((sa + sb) >> 1),
         "urhadd" => bits((i64::from(a) + i64::from(b) + 1) >> 1),
@@ -396,7 +416,11 @@ fn reference(name: &str, n: u32, s: [u32; 4]) -> Want {
         "f2f16_rtz" => {
             let h = f16_bits(fa);
             // Toward zero: one step back where nearest rounded away.
-            let h = if f16_value(h).abs() > fa.abs() { h - 1 } else { h };
+            let h = if f16_value(h).abs() > fa.abs() {
+                h - 1
+            } else {
+                h
+            };
             Want::Bits(u32::from(h))
         }
         "f2f32" => Want::Bits(fa.to_bits()),
@@ -520,12 +544,27 @@ fn uniform_sets(kind: &str, name: &str, n: u32) -> Vec<[u32; 4]> {
     }
     match name {
         "ubitfield_extract" | "ibitfield_extract" => {
-            vec![[0xdead_beef, 3, 5, 0], [0x8765_4321, 1, 9, 0], [0xffff_0f0f, 0, 0, 0], [0x1234_5678, 8, 4, 0]]
+            vec![
+                [0xdead_beef, 3, 5, 0],
+                [0x8765_4321, 1, 9, 0],
+                [0xffff_0f0f, 0, 0, 0],
+                [0x1234_5678, 8, 4, 0],
+            ]
         }
         "bitfield_insert" => {
-            vec![[0xdead_beef, 0x5, 3, 4], [0, 0xffff, 1, 6], [0xffff_ffff, 0, 0, 0], [0x1234_5678, 0x3c, 8, 2]]
+            vec![
+                [0xdead_beef, 0x5, 3, 4],
+                [0, 0xffff, 1, 6],
+                [0xffff_ffff, 0, 0, 0],
+                [0x1234_5678, 0x3c, 8, 2],
+            ]
         }
-        _ if n == 16 => vec![[5, 3, 7, 4], [0xfff0, 0x8000, 0x7ff0, 9], [100, 0x5678, 2, 12], [0xbeef, 1, 9, 3]],
+        _ if n == 16 => vec![
+            [5, 3, 7, 4],
+            [0xfff0, 0x8000, 0x7ff0, 9],
+            [100, 0x5678, 2, 12],
+            [0xbeef, 1, 9, 3],
+        ],
         _ => vec![
             [5, 3, 7, 4],
             [0xffff_fff0, 0x8000_0000, 0x7fff_fff0, 9],
@@ -655,7 +694,11 @@ fn every_generated_program_translates_and_computes_its_meaning() {
                 .map(|p| p["code"].clone())
                 .unwrap_or_else(|| panic!("{name} {bits}"))
         };
-        assert_eq!(code(16), code(32), "{name}: the 16-bit program is not the 32-bit one");
+        assert_eq!(
+            code(16),
+            code(32),
+            "{name}: the 16-bit program is not the 32-bit one"
+        );
     }
     for p in &corpus {
         let what = format!(
@@ -670,7 +713,12 @@ fn every_generated_program_translates_and_computes_its_meaning() {
             check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), &what);
         }
         check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), &what);
-        let all: Vec<_> = program.preamble.iter().flatten().chain(&program.main).collect();
+        let all: Vec<_> = program
+            .preamble
+            .iter()
+            .flatten()
+            .chain(&program.main)
+            .collect();
         instructions += all.len();
         if all.iter().any(|i| {
             matches!(
@@ -718,7 +766,9 @@ fn every_generated_program_translates_and_computes_its_meaning() {
         "GZ8 harness: {} programs ({flow} with loops or branches), {instructions} instructions decoded and matched to Mesa's disassembly",
         corpus.len()
     );
-    println!("E: {checked} points checked, {skipped} skipped where NIR leaves the result undefined");
+    println!(
+        "E: {checked} points checked, {skipped} skipped where NIR leaves the result undefined"
+    );
     if validator {
         println!("spirv-val: {validated} modules accepted for Vulkan 1.0");
     } else {
@@ -737,7 +787,11 @@ fn every_swept_encoding_the_table_decodes_prints_as_mesa_prints_it() {
     for p in lines("encodings.jsonl") {
         let code = hex(p["bytes"].as_str().unwrap());
         let line = p["line"].as_str().unwrap();
-        let mnemonic = line[28..].split_whitespace().next().unwrap_or("").to_string();
+        let mnemonic = line[28..]
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string();
         match decode_one(&code, 0) {
             Ok(i) => {
                 let ours = i.disasm(0);
@@ -821,7 +875,10 @@ fn the_result_check_catches_a_program_of_another_operation() {
             .unwrap_or_else(|| panic!("{name}"))
             .clone()
     };
-    for (kind, real, other) in [("alu", "iadd", "isub"), ("cf", "loop_count", "loop_continue")] {
+    for (kind, real, other) in [
+        ("alu", "iadd", "isub"),
+        ("cf", "loop_count", "loop_continue"),
+    ] {
         let p = find(kind, real);
         let program = program_of(&p).unwrap();
         let t = translate(&program, Stage::Fragment, &bindings()).unwrap();
