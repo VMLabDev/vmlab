@@ -1913,15 +1913,15 @@ fn blend_reference(depth: f32) -> Vec<Option<([f32; 4], f32)>> {
                     Some(Some(w)) if *d <= z => {
                         z = *d;
                         let mut src = [0.0; 4];
-                        for (k, v) in t.iter().enumerate() {
-                            for c in 0..4 {
-                                src[c] += w[k] * v.1[c];
+                        for (wk, v) in w.iter().zip(t.iter()) {
+                            for (s, c) in src.iter_mut().zip(v.1) {
+                                *s += wk * c;
                             }
                         }
                         let a = src[3];
-                        for c in 0..4 {
-                            let v = src[c] * a + colour[c] * (1.0 - a);
-                            colour[c] = (v.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+                        for (c, s) in colour.iter_mut().zip(src) {
+                            let v = s * a + *c * (1.0 - a);
+                            *c = (v.clamp(0.0, 1.0) * 255.0).round() / 255.0;
                         }
                     }
                     Some(Some(_)) => {}

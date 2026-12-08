@@ -719,9 +719,14 @@ unsafe fn zs_load(
         let mut packed = vec![0u8; image.packed_size()];
         image.load(&span, &mut packed);
         if z.buffers.depth_format == DepthFormat::Unorm16 && host.depth_texel == 4 {
-            for (v, o) in packed.chunks_exact(2).zip(out.chunks_exact_mut(4)) {
-                let d = f32::from(u16::from_le_bytes([v[0], v[1]])) / 65535.0;
-                o.copy_from_slice(&d.to_le_bytes());
+            for (v, o) in packed
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(out.as_chunks_mut::<4>().0)
+            {
+                let d = f32::from(u16::from_le_bytes(*v)) / 65535.0;
+                *o = d.to_le_bytes();
             }
         } else {
             out[..packed.len()].copy_from_slice(&packed);
@@ -760,9 +765,11 @@ unsafe fn zs_store(
         let packed: Vec<u8> =
             if z.buffers.depth_format == DepthFormat::Unorm16 && host.depth_texel == 4 {
                 values[..image.packed_size() * 2]
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .flat_map(|v| {
-                        let d = f32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+                        let d = f32::from_le_bytes(*v);
                         ((d.clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes()
                     })
                     .collect()
