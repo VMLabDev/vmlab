@@ -263,6 +263,10 @@ enum Enc {
     Discard,
     Membase,
     Memindex,
+    StateTs,
+    StateSs,
+    Ureg64Shift2,
+    HeapOffs,
     AtomicDest,
     LocalAtomicDest,
     AtomicSource,
@@ -341,6 +345,10 @@ impl Enc {
             Enc::Discard => "discard",
             Enc::Membase => "membase",
             Enc::Memindex => "memindex",
+            Enc::StateTs => "ts",
+            Enc::StateSs => "ss",
+            Enc::Ureg64Shift2 => "ureg64_shift2",
+            Enc::HeapOffs => "heap_offs",
             Enc::AtomicDest => "atomic_dest",
             Enc::LocalAtomicDest => "local_atomic_dest",
             Enc::AtomicSource => "atomic_source",
@@ -633,6 +641,24 @@ impl Enc {
                     Operand::new(Kind::Imm, bits(v, 0, 15) as u16 as i16 as i64 as u64)
                 } else {
                     Operand::new(Kind::Imm, bits(v, 0, 15))
+                }
+            }
+            // GZ23: the state slot a state store of a preamble fills.
+            Enc::StateTs => Operand::new(Kind::Ts, bits(v, 0, 6)),
+            Enc::StateSs => Operand::new(Kind::Ss, bits(v, 0, 6)),
+            // The 64-bit uniform base of a state store, in units of four
+            // halves.
+            Enc::Ureg64Shift2 => Operand::new(Kind::Uniform, bits(v, 0, 4) << 2).size(64),
+            // The byte offset of a state store from its base: a 32-bit
+            // register (an even half) or a 31-bit immediate.
+            Enc::HeapOffs => {
+                if bit(v, 31) == 0 {
+                    if bit(v, 0) != 0 || bits(v, 9, 30) != 0 {
+                        return None;
+                    }
+                    Operand::new(Kind::Reg, bits(v, 0, 8)).size(32)
+                } else {
+                    Operand::new(Kind::Imm, bits(v, 0, 30))
                 }
             }
             // GZ15: the old value of an atomic, a 32-bit register, or none
@@ -1054,6 +1080,8 @@ pub enum Op {
     Ldcf,
     Load,
     Store,
+    TexStateStore,
+    SamplerStateStore,
     Atomic,
     Latomic,
     Lload,
@@ -1203,6 +1231,8 @@ impl Op {
             Op::Ldcf => "ldcf",
             Op::Load => "load",
             Op::Store => "store",
+            Op::TexStateStore => "tex_state_store",
+            Op::SamplerStateStore => "sampler_state_store",
             Op::Atomic => "atomic",
             Op::Latomic => "latomic",
             Op::Lload => "lload",
@@ -1904,6 +1934,26 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .enumerated("coherency", COHERENCY, "44:45")
             .enumerated("group", GROUP, "30")
             .done(),
+        // GZ23: the state stores of a preamble (GF35, F1 of GZ21): a copy of
+        // a texture or sampler descriptor from memory, at a 64-bit uniform
+        // base plus an offset, into a state slot, which Mesa's compiler
+        // writes for a handle of the Vulkan driver whose offset is the same
+        // for every thread (`agx_emit_store_preamble`). Mesa prints both
+        // as `load`.
+        Spec::new(Op::TexStateStore, "load", (8, 8))
+            .exact("0:7 20", "111101101")
+            .dest(StateTs, "8:14")
+            .src(Ureg64Shift2, "59:63")
+            .src(HeapOffs, "26:56 58")
+            .enumerated("group", GROUP, "16")
+            .done(),
+        Spec::new(Op::SamplerStateStore, "load", (8, 8))
+            .exact("0:7 20", "110101101")
+            .dest(StateSs, "8:14")
+            .src(Ureg64Shift2, "59:63")
+            .src(HeapOffs, "26:56 58")
+            .enumerated("group", GROUP, "16")
+            .done(),
         // GZ15 (GP-f step 2): an atomic on a 64-bit address, the index in
         // 32-bit elements; the operation's bits are also the top of its
         // source field.
@@ -2180,6 +2230,8 @@ mod tests {
         assert_eq!(line("8800"), " stop");
         assert_eq!(line("0800"), " trap");
         assert_eq!(line("3800"), " wait     a");
+        assert_eq!(line("ed0010c00000000c"), " load     ts0, du2, 48, a");
+        assert_eq!(line("ad03112000000010"), " load     ss3, du4, r4, b");
         assert_eq!(
             line("120184012c84012c"),
             " csel     r0, u2, ^r0, u2, ^r0, ult"

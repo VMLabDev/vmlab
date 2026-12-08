@@ -158,6 +158,9 @@ pub struct Shader {
     /// The textures and samplers the program samples, by binding.
     pub textures: Vec<TextureUse>,
     pub samplers: Vec<SamplerUse>,
+    /// The job's sampler heap, entry by entry, when the program indexes it
+    /// (GD19, GZ23): bound as one array at [`translate::HEAP_BINDING`].
+    pub heap: Vec<HostSampler>,
     /// A shader that reads guest memory: it takes the address table in its
     /// push constants. Mesa's vertex shaders read their attributes so, and
     /// its fragment shaders' preambles their uniforms.
@@ -869,6 +872,56 @@ fn shader(
             descriptors.insert(ts, bytes);
         }
     }
+    // GZ23: the descriptors the program takes from memory, at a base the
+    // word list loads plus an offset the translation knows. A state store
+    // runs after the word list, so its descriptor replaces a word's.
+    let in_memory =
+        translate::descriptors(&program).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+    let mut memory_samplers: HashMap<u32, [u8; SAMPLER_SIZE]> = HashMap::new();
+    if !in_memory.is_empty() {
+        let halves = in_memory
+            .iter()
+            .map(|d| u32::from(d.base) + 4)
+            .max()
+            .unwrap_or(0);
+        let uniforms = background::uniforms(users, slot, &words, halves)?;
+        for d in &in_memory {
+            let at = usize::from(d.base) * 2;
+            let base = u64::from_le_bytes(uniforms[at..at + 8].try_into().expect("8 bytes"));
+            let at = base.wrapping_add(u64::from(d.offset));
+            let kind = match d.kind {
+                translate::DescriptorKind::Texture => "texture",
+                translate::DescriptorKind::Sampler => "sampler",
+            };
+            let read_err = |f| {
+                format!(
+                    "{what} at {va:#x}: the {kind} descriptor of slot {} at {at:#x} (u{} + {}): {f}",
+                    d.slot,
+                    d.base >> 1,
+                    d.offset
+                )
+            };
+            match d.kind {
+                translate::DescriptorKind::Texture => {
+                    let mut bytes = [0u8; TEXTURE_SIZE];
+                    users.read(slot, at, &mut bytes).map_err(read_err)?;
+                    classes.retain(|(ts, _)| *ts != d.slot);
+                    classes.push((d.slot, sampling::class(super::cmdbuf::bits(&bytes, 13, 3))));
+                    descriptors.insert(d.slot, bytes);
+                }
+                translate::DescriptorKind::Sampler => {
+                    let mut bytes = [0u8; SAMPLER_SIZE];
+                    users.read(slot, at, &mut bytes).map_err(read_err)?;
+                    memory_samplers.insert(d.slot, bytes);
+                }
+            }
+        }
+    }
+    let heap_samplers = if fragment.sampler_heap == 0 {
+        0
+    } else {
+        fragment.sampler_count
+    };
     let cf = match link {
         Link::Fragment { cf_bindings, count } if count != 0 => read_cf_bindings(
             users,
@@ -882,6 +935,7 @@ fn shader(
         Link::Vertex { point_size } => Bindings {
             uvs_point_size: point_size,
             textures: classes,
+            heap_samplers,
             ..Bindings::default()
         },
         Link::Fragment { .. } => Bindings {
@@ -890,6 +944,7 @@ fn shader(
             varyings: cf.0.clone(),
             uvs_varyings: true,
             textures: classes,
+            heap_samplers,
             ..Bindings::default()
         },
     };
@@ -977,14 +1032,27 @@ fn shader(
     };
     for s in &i.samplers {
         let ss = s.slot;
-        let at = slot_va(&words.samplers, ss, stride).ok_or_else(|| {
-            format!("{what} at {va:#x} samples with sampler {ss}, which no word names")
-        })?;
+        let from_memory = memory_samplers.get(&ss).copied();
+        let at = match from_memory {
+            Some(_) => 0,
+            None => slot_va(&words.samplers, ss, stride).ok_or_else(|| {
+                format!("{what} at {va:#x} samples with sampler {ss}, which no word names")
+            })?,
+        };
         let one = |users: &mut UserVm| -> Result<SamplerUse, String> {
-            let mut bytes = vec![0u8; stride as usize];
-            users
-                .read(slot, at, &mut bytes)
-                .map_err(|f| format!("at {at:#x}: {f}"))?;
+            // A sampler of a state store is 8 bytes with no border behind
+            // it: the Vulkan driver emulates a custom border through the
+            // heap (GZ23).
+            let (bytes, extended) = match from_memory {
+                Some(b) => (b.to_vec(), false),
+                None => {
+                    let mut bytes = vec![0u8; stride as usize];
+                    users
+                        .read(slot, at, &mut bytes)
+                        .map_err(|f| format!("at {at:#x}: {f}"))?;
+                    (bytes, extended)
+                }
+            };
             let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
             let border = if extended {
                 Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
@@ -1008,6 +1076,12 @@ fn shader(
         };
         samplers.push(one(users).map_err(|e| format!("{what} at {va:#x}, sampler {ss}: {e}"))?);
     }
+    let heap = if i.heap_samplers == 0 {
+        Vec::new()
+    } else {
+        heap(users, slot, fragment.sampler_heap, i.heap_samplers, class)
+            .map_err(|e| format!("{what} at {va:#x}: {e}"))?
+    };
     let uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
     let varyings = match stage {
         Stage::Vertex => i
@@ -1026,7 +1100,51 @@ fn shader(
         uniforms,
         textures,
         samplers,
+        heap,
     });
     known.insert(key, shaders.len() - 1);
     Ok(shaders.len() - 1)
+}
+
+/// The `count` samplers of the sampler heap at `va`, read whole (GD19,
+/// GZ23), each made a host sampler. The heap holds 8-byte `Sampler`
+/// descriptors with no border (the Vulkan driver keeps a custom border in
+/// the descriptor set and samples a clamp-to-zero sampler of the heap). An
+/// entry that does not decode is one the driver has not filled: it is
+/// given the first entry's host sampler, and an index that reaches it
+/// samples with that.
+pub fn heap(
+    users: &mut UserVm,
+    slot: u32,
+    va: u64,
+    count: u32,
+    class: Option<vmlab_hv_agx::translate::Class>,
+) -> Result<Vec<HostSampler>, String> {
+    if count > translate::MAX_HEAP_SAMPLERS {
+        return Err(format!(
+            "a sampler heap of {count} samplers, past the {} the model binds",
+            translate::MAX_HEAP_SAMPLERS
+        ));
+    }
+    let mut bytes = vec![0u8; count as usize * SAMPLER_SIZE];
+    users
+        .read(slot, va, &mut bytes)
+        .map_err(|f| format!("the sampler heap at {va:#x}: {f}"))?;
+    let class = class.unwrap_or(vmlab_hv_agx::translate::Class::Float);
+    let mut out: Vec<Option<HostSampler>> = Vec::with_capacity(count as usize);
+    let mut cache: HashMap<[u8; SAMPLER_SIZE], Option<HostSampler>> = HashMap::new();
+    for entry in bytes.as_chunks::<SAMPLER_SIZE>().0 {
+        let key = *entry;
+        let made = *cache.entry(key).or_insert_with(|| {
+            texture::decode_sampler(entry)
+                .and_then(|s| sampling::host_sampler(&s, None, class, None))
+                .ok()
+        });
+        out.push(made);
+    }
+    let first =
+        out.iter().flatten().next().copied().ok_or_else(|| {
+            format!("the sampler heap at {va:#x} holds no sampler the model takes")
+        })?;
+    Ok(out.into_iter().map(|s| s.unwrap_or(first)).collect())
 }
