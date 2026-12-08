@@ -83,6 +83,16 @@ draws. The target compiles `agx/cmdbuf.rs`, `cmdbuf_table.rs`, `vdm.rs` and
 `vdm_tests.rs` run the body over a seeded mutator of a triangle in the form
 of Mesa's, in the merge bar.
 
+`apple_agx_cdm` is the command stream of a compute job for the same model
+(card GZ14): the input is the job context's only memory, mapped at
+`0x1_0000_0000`, where the CDM stream starts; its links and the words of
+its indirect launches point into the same bytes. The body walks the stream
+to its launches and reads the grid of each. The target compiles
+`agx/cmdbuf.rs`, `cmdbuf_table.rs`, `vdm.rs`, `cdm.rs` and `cdm_fuzzing.rs`
+by their paths. It needs no corpus. The tests of `cdm_tests.rs` run the
+body over a seeded mutator of a stream of the three modes in the form of
+Mesa's, in the merge bar.
+
 `apple_agx_texture` is the texture readers of the same model (card GZ10):
 the input is read as a texture, a sampler and a border descriptor and as
 blocks of each ETC2 and EAC format; a texture's image is laid out, and when

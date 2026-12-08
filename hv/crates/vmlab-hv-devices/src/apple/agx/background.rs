@@ -87,7 +87,7 @@ fn read_parsed<T>(
 }
 
 /// The program that a USC word list names, decoded.
-fn program(
+pub fn program(
     users: &mut UserVm,
     slot: u32,
     base: u64,
@@ -115,7 +115,7 @@ fn program(
     Ok(Program { preamble, main })
 }
 
-fn usc(users: &mut UserVm, slot: u32, va: u64, what: &str) -> Result<UscList, String> {
+pub fn usc(users: &mut UserVm, slot: u32, va: u64, what: &str) -> Result<UscList, String> {
     read_parsed(
         users,
         slot,

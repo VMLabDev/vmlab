@@ -180,6 +180,10 @@ pub mod layout {
         pub const SIZE: u64 = 0x31c;
         /// `cdm_ctrl_stream_base` within `JobParameters1`.
         pub const CDM_CTRL_STREAM_BASE: u64 = 0x08;
+        /// `usc_exec_base_cp` within `JobParameters1`, after five pointers
+        /// and the stream base (GZ14): the base of the launches' USC
+        /// addresses.
+        pub const USC_EXEC_BASE: u64 = 0x30;
     }
     /// `Barrier`.
     pub mod barrier {
@@ -431,6 +435,9 @@ pub struct Job {
     /// The VDM control stream of a vertex job, the CDM stream of a compute
     /// job, as a VA of the context; 0 for a fragment job.
     pub stream: u64,
+    /// The base of a compute job's USC addresses (`usc_exec_base_cp`), a
+    /// VA of the context; 0 for the other jobs (GZ14).
+    pub usc_base: u64,
     /// The attachments of the start operation: a VA of the context and a
     /// size each.
     pub attachments: Vec<(u64, u32)>,
@@ -1179,6 +1186,15 @@ impl Engine<'_> {
                 .map_err(refused)?,
             None => 0,
         };
+        let usc_base = if code == op::START_COMPUTE {
+            let va = params + layout::compute::USC_EXEC_BASE;
+            self.vm
+                .read_u64(va)
+                .map_err(fault("the compute job's parameters", va))
+                .map_err(refused)?
+        } else {
+            0
+        };
         let fragment = if code == op::START_FRAGMENT {
             Some(self.fragment(at, params).map_err(refused)?)
         } else {
@@ -1189,6 +1205,7 @@ impl Engine<'_> {
             command,
             vm_slot,
             stream,
+            usc_base,
             attachments: list,
             fragment,
         };
