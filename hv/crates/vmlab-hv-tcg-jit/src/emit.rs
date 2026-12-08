@@ -31,8 +31,8 @@
 //! aligned to its size hits where it stays in its page, and one that
 //! crosses into the next page misses. A pair of 16 bytes hits where its 16
 //! bytes are in one page: two accesses of 8 bytes. A store then reads the
-//! watch word of its page and asks the thunk to tell the memory when it is
-//! odd (card S3). A miss is a stub after the block (H7c) that puts the words
+//! watch word of its page and asks the thunk to tell the memory when a bit
+//! of `WATCH_BITS` is set (card S3, phase asahi GZ10b). A miss is a stub after the block (H7c) that puts the words
 //! of the access and of its leave into the frame and runs the access in the
 //! thunk, which can leave the block through the exit of its instruction. Before it runs,
 //! the words that it reads are in the frame. After it, the words that it
@@ -79,7 +79,8 @@ use crate::{
     BUDGET, CHAIN, CONTEXT_ACCESSES, CONTEXT_BLOCK, CONTEXT_BUDGET, CONTEXT_CHAINED, CONTEXT_ENV,
     CONTEXT_HITS, CONTEXT_JUMP, CONTEXT_JUMP_GENERATION, CONTEXT_READS, CONTEXT_REFUND,
     CONTEXT_THUNK, CONTEXT_USER_READS, CONTEXT_USER_WRITES, CONTEXT_WRITES, Features, JUMP,
-    JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP, LOWEST_CODE, MISS, SITES, TERMINAL, VERIFY, WATCHED,
+    JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP, LOWEST_CODE, MISS, SITES, TERMINAL, VERIFY, WATCH_BITS,
+    WATCHED,
 };
 use vmlab_hv_tcg_ir::block::{Code, FIRST_EFFECT, Generic, Kind as GenericKind, Op, Place, Slot};
 use vmlab_hv_tcg_ir::native::{Binary, ScalarType, Unary};
@@ -1815,11 +1816,12 @@ impl Emitter<'_> {
                 self.asm
                     .store_sized(Rm::Mem(RAX, offset), source, bytes.min(8));
             }
-            // The watch word of the page: odd while a CPU holds code of it.
+            // The watch word of the page: watched while a CPU holds code of
+            // it or the GPU model keeps an image of it.
             let watched = self.asm.label();
             let back = self.asm.label();
             self.asm.mov(RCX, Rm::Mem(RCX, WATCH));
-            self.asm.test_byte_imm(Rm::Mem(RCX, 0), 1);
+            self.asm.test_byte_imm(Rm::Mem(RCX, 0), WATCH_BITS);
             self.asm.jcc(Cond::Ne, watched);
             self.asm.bind(back);
             if logged {
