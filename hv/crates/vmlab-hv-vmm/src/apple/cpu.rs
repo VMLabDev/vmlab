@@ -442,7 +442,9 @@ const KIND_DEFERRED: u64 = 2;
 
 /// The rows whose reset value is vmlab-hv's own under `apple-m1` (mark D),
 /// which the stop mode stops at when they are read before any write (P2):
-/// `ICH_VTR_EL2`, which reads 0 with no open text for the M1's value.
+/// `ICH_VTR_EL2`, which reads 0 with no open text for the M1's value, and
+/// the rows of [`super::trace_rows::TRACE_ROWS`] (mark TR) whose first
+/// read the trace has not shown yet.
 pub const RESET_D: &[u16] = &[ICH_VTR];
 
 /// What the stop mode calls with its line (P2): it ends the machine.
@@ -493,6 +495,8 @@ impl CoreRows {
                 .collect(),
             Model::AppleM1 => super::rows::M1_ROWS
                 .iter()
+                // The rows that rest on a trace of macOS (P2, mark TR).
+                .chain(super::trace_rows::TRACE_ROWS)
                 // SPRR and GXF are the core's (card Z18).
                 .filter(|row| !vmlab_hv_tcg_aarch64::gxf::owns(row.encoding))
                 .filter_map(|row| {
@@ -677,7 +681,9 @@ impl Cores {
 
     /// Whether the reset value of the row `encoding` is marked D (P2).
     fn reset_d(&self, encoding: u16) -> bool {
-        self.model == Model::Bringup || RESET_D.contains(&encoding)
+        self.model == Model::Bringup
+            || RESET_D.contains(&encoding)
+            || super::trace_rows::reset_d(encoding)
     }
 
     /// Stop the machine at an access of core `id`, in the stop mode (P2):
