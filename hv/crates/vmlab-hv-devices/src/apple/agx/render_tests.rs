@@ -2042,3 +2042,243 @@ fn a_compressed_depth_buffer_is_refused_by_name() {
     );
     assert_eq!(read(&scene, LINEAR, 4), [0xee; 4], "nothing is written");
 }
+
+// ---------------------------------------------------------------------
+// GZ14c: the dispatches of a compute job.
+
+/// The GPU address of the buffer the kernels of the compute corpus write
+/// (`vmlab-hv-agx/tests/corpus/cs.jsonl`, `OUT`), mapped onto two pages of
+/// RAM in reverse order, so that a kernel's stores go page by page through
+/// the address table.
+const OUT_VA: u64 = 0x10_0000_0000;
+const OUT_PAGES: u64 = 2;
+const OUT_L1: u64 = fuzzing::RAM + 0x100_0000;
+const OUT_L0: u64 = OUT_L1 + uat::PAGE;
+const OUT_BACKING: u64 = fuzzing::RAM + 0x110_0000;
+/// A word no kernel wrote.
+const UNWRITTEN: u32 = 0xdead_beef;
+/// The compute job's stream, and its kernels' word lists and code, one
+/// kernel to [`CS_KERNEL`] bytes, all in the scene's user pages.
+const CS_STREAM: u64 = fuzzing::UVA + 2 * uat::PAGE;
+const CS_USC: u64 = fuzzing::UVA + 4 * uat::PAGE;
+const CS_KERNEL: u64 = 0x400;
+
+fn out_phys(va: u64) -> u64 {
+    let page = (va - OUT_VA) / uat::PAGE;
+    OUT_BACKING + (OUT_PAGES - 1 - page) * uat::PAGE + (va & (uat::PAGE - 1))
+}
+
+/// A kernel of the compute corpus by name: its code and main offset.
+fn cs_program(name: &str) -> (Vec<u8>, u64) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/cs.jsonl"
+    ));
+    for line in text.lines() {
+        let p: serde_json::Value = serde_json::from_str(line).unwrap();
+        if p["name"] == name {
+            assert_eq!(p["has_preamble"], false, "{name}");
+            let code = p["code"].as_str().unwrap();
+            let code = (0..code.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
+                .collect();
+            return (code, p["main_offset"].as_u64().unwrap());
+        }
+    }
+    panic!("no {name} in the compute corpus");
+}
+
+/// The scene with `OUT` mapped and filled with [`UNWRITTEN`], and the
+/// kernels of `names` each with its word list and code; the word list of
+/// each, relative to the USC base, the context's first page.
+fn compute_scene(memory: GuestMemory, names: &[&str]) -> (Scene, Vec<u64>) {
+    let scene = Scene::with_memory(memory);
+    let index = |va: u64, level: u32| (va >> (14 + 11 * level)) & 0x7ff;
+    let entry = |at: u64, value: u64| scene.memory.write_obj(value, GuestAddress(at)).unwrap();
+    entry(fuzzing::USER_L2 + index(OUT_VA, 2) * 8, OUT_L1 | 3);
+    entry(OUT_L1 + index(OUT_VA, 1) * 8, OUT_L0 | 3);
+    for page in 0..OUT_PAGES {
+        let va = OUT_VA + page * uat::PAGE;
+        entry(
+            OUT_L0 + index(va, 0) * 8,
+            (out_phys(va) & !(uat::PAGE - 1)) | 3 | (1 << 10),
+        );
+        let fill: Vec<u8> = (0..uat::PAGE / 4)
+            .flat_map(|_| UNWRITTEN.to_le_bytes())
+            .collect();
+        scene
+            .memory
+            .write_slice(&fill, GuestAddress(out_phys(va)))
+            .unwrap();
+    }
+    let mut lists = Vec::new();
+    for (n, name) in names.iter().enumerate() {
+        let (code, main) = cs_program(name);
+        let list_va = CS_USC + n as u64 * CS_KERNEL;
+        let code_va = list_va + 0x40;
+        assert!(code.len() as u64 <= CS_KERNEL - 0x40, "{name}");
+        let mut list = vec![target::usc::SHADER, 0];
+        list.extend_from_slice(&((code_va + main - fuzzing::UVA) as u32).to_le_bytes());
+        list.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+        list.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+        for (va, bytes) in [(list_va, &list), (code_va, &code)] {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+                .unwrap();
+        }
+        lists.push(list_va - fuzzing::UVA);
+    }
+    (scene, lists)
+}
+
+/// Write `stream` as the compute job's stream, each launch at the offsets
+/// `launches` pointed at the word list of its kernel.
+fn put_stream(scene: &Scene, mut stream: Vec<u8>, launches: &[(usize, u64)]) {
+    use super::cdm_tests::pack;
+    for (at, list) in launches {
+        stream[at + 4..at + 8].copy_from_slice(&pack("CDM Launch Word 1", &[("Pipeline", *list)]));
+    }
+    scene
+        .memory
+        .write_slice(&stream, GuestAddress(fuzzing::user_phys(CS_STREAM)))
+        .unwrap();
+}
+
+fn compute_job() -> Job {
+    Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream: CS_STREAM,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+    }
+}
+
+/// The words of `OUT` as guest RAM holds them.
+fn out_words(scene: &Scene, n: usize) -> Vec<u32> {
+    (0..n)
+        .map(|i| {
+            scene
+                .memory
+                .read_obj(GuestAddress(out_phys(OUT_VA + 4 * i as u64)))
+                .unwrap()
+        })
+        .collect()
+}
+
+/// GD9, GD10 and GD4 on a device: a compute job of a direct launch of
+/// Mesa's `two_stores` (`OUT[i] = i`, `OUT[65 + 2i] = i + 256` for 40
+/// threads in groups of 8), its barrier, and an indirect launch of Mesa's
+/// `single` whose three group counts are `OUT[1..4]`, the first launch's
+/// stores. The second launch runs one group of one thread for each of 1 by
+/// 2 by 3, each writing its group's number at its place in a grid of 5 by 3
+/// by 2: so it ran only if its words were read after the first dispatch
+/// finished, and its stores are over the first's only if it ran after it.
+/// The stores reach guest RAM through each way of GZ1 and through the
+/// copies of GD4's fallback, and no other word of the buffer is written.
+#[test]
+fn a_compute_job_dispatches_each_launch_and_an_indirect_one_reads_the_stores_before_it() {
+    use super::cdm_tests::Stream;
+    for mode in [ImportMode::Auto, ImportMode::HostPointer, ImportMode::Copy] {
+        let (scene, lists) = compute_scene(memfd_memory(), &["two_stores", "single"]);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+        let Some(imported) = open(&mut renderer) else {
+            return;
+        };
+        eprintln!("{mode:?}: guest RAM {imported:?}");
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([40, 1, 1], [8, 1, 1]).barrier();
+        let b = s.words.len();
+        s.indirect_global(OUT_VA + 4, [1, 1, 1])
+            .barrier()
+            .terminate();
+        put_stream(&scene, s.words.clone(), &[(a, lists[0]), (b, lists[1])]);
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        renderer
+            .run(&compute_job(), &mut users)
+            .unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+        let mut want = vec![UNWRITTEN; 2 * (uat::PAGE / 4) as usize];
+        for i in 0..40u32 {
+            want[i as usize] = i;
+            want[65 + 2 * i as usize] = i + 0x100;
+        }
+        for (place, value) in [(0, 0), (5, 10), (15, 100), (20, 110), (30, 200), (35, 210)] {
+            want[place] = value;
+        }
+        let got = out_words(&scene, want.len());
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(g, w, "{mode:?}: OUT[{i}]");
+        }
+        assert_eq!(renderer.cached_kernels(), Some(2), "{mode:?}");
+        // The same job again takes both pipelines from the cache (GD7).
+        renderer.run(&compute_job(), &mut users).unwrap();
+        assert_eq!(renderer.cached_kernels(), Some(2), "{mode:?}");
+    }
+}
+
+/// GD10's guard on a device: a direct launch of Mesa's `linear` with a
+/// global size of 200 threads in groups of 64 runs four groups, and the 56
+/// threads past the global size store nothing.
+#[test]
+fn a_ragged_launch_stores_nothing_past_its_global_size() {
+    use super::cdm_tests::Stream;
+    let (scene, lists) = compute_scene(memfd_memory(), &["linear"]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([200, 1, 1], [64, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    renderer.run(&compute_job(), &mut users).unwrap();
+    let got = out_words(&scene, 300);
+    for (i, g) in got.iter().enumerate() {
+        let want = if i < 200 { 3 * i as u32 + 7 } else { UNWRITTEN };
+        assert_eq!(*g, want, "OUT[{i}]");
+    }
+}
+
+/// The cache of kernel pipelines has a limit (GR8, GD7): one kernel of as
+/// many local sizes is as many pipelines, and past the limit the cache is
+/// dropped and the job still runs.
+#[test]
+fn the_cache_of_kernel_pipelines_has_a_limit() {
+    use super::cdm_tests::Stream;
+    let (scene, lists) = compute_scene(memfd_memory(), &["single"]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let mut most = 0;
+    for n in 1..=vulkan::MAX_KERNEL_PIPELINES as u32 + 6 {
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([n, 1, 1], [n, 1, 1]).barrier().terminate();
+        put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+        renderer
+            .run(&compute_job(), &mut users)
+            .unwrap_or_else(|e| panic!("job {n}: {e}"));
+        let cached = renderer.cached_kernels().unwrap();
+        assert!(cached <= vulkan::MAX_KERNEL_PIPELINES, "job {n}: {cached}");
+        most = most.max(cached);
+        // The one group of `n` threads: thread x writes its index at
+        // place x.
+        let got = out_words(&scene, n as usize);
+        assert_eq!(got[n as usize - 1], n - 1, "job {n}");
+    }
+    assert_eq!(most, vulkan::MAX_KERNEL_PIPELINES);
+}

@@ -38,6 +38,13 @@
 //! 3 of a word the shader reads from guest RAM by its GPU address through
 //! the address table.
 //!
+//! A compute job runs its CDM launches at its start (GZ14c, GD9, GD10,
+//! [`super::compute`]): each launch is one dispatch of its kernel,
+//! translated for its local size, with a pipeline per kernel and local size,
+//! cached, and a barrier between dispatches; the stores reach guest RAM
+//! through the import, or are written back from the copies of GD4's
+//! fallback (`vulkan_kernels.rs`).
+//!
 //! The Vulkan objects are caches (GD7): the device, the import and the
 //! pipelines live as long as the renderer, the images and the table of a
 //! job only for the job. Nothing of them is in a snapshot.
@@ -57,6 +64,7 @@ use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 
 use super::background::{self, Background};
+use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::queue::{Job, RenderError, Renderer, pipe};
 use super::sampling::{self, HostBorder, HostImage};
@@ -323,6 +331,11 @@ impl VulkanRenderer {
         self.gpu.as_ref().map(|gpu| gpu.guest.len())
     }
 
+    /// How many kernel pipelines are cached, once the device is open.
+    pub fn cached_kernels(&self) -> Option<usize> {
+        self.gpu.as_ref().map(|gpu| gpu.kernels.len())
+    }
+
     /// How many draw pipelines are cached, once the device is open.
     pub fn cached_draws(&self) -> Option<usize> {
         self.gpu.as_ref().map(|gpu| gpu.draws.len())
@@ -382,9 +395,20 @@ impl Renderer for VulkanRenderer {
 
 impl VulkanRenderer {
     fn draw(&mut self, job: &Job, users: &mut UserVm) -> Result<(), String> {
-        // GD9: a compute job runs its launches at its start (GZ14).
+        // GD9: a compute job runs its launches at its start (GZ14), one
+        // dispatch each (GZ14c).
         if job.pipe == pipe::COMPUTE {
-            return super::compute::run(job, users);
+            if self.open().is_err() {
+                // The device did not open: the launches are translated, so
+                // a refusal still fails by name, and nothing runs; `open`
+                // said why once.
+                return compute::run(job, users, &mut compute::NoDevice);
+            }
+            let gpu = self.gpu.as_mut().unwrap();
+            let mut device = kernels::Dispatches::new(gpu, job.vm_slot);
+            let result = compute::run(job, users, &mut device);
+            device.release();
+            return result;
         }
         // GD3: the vertex job only completes its stamp and leaves its
         // stream for the fragment job that follows it, which walks it and
@@ -616,6 +640,15 @@ struct Allocation {
     address: u64,
 }
 
+/// The address table of a job (GD4) and the copies of GD4's fallback: the
+/// pages that are not imported, each copied at `copies` in the order of
+/// `copied`, its VA and its PA.
+struct Table {
+    table: Allocation,
+    copies: Option<Allocation>,
+    copied: Vec<(u64, u64)>,
+}
+
 /// The Vulkan objects of a translated background program (GD7: cached).
 #[derive(Clone, Copy)]
 struct GuestPipeline {
@@ -827,8 +860,17 @@ struct Selected {
     host_pointer: bool,
     host_align: u64,
     window: u64,
+    limits: ComputeLimits,
     local_read: bool,
     features: Features,
+}
+
+/// The device's limits of a thread group (GH7): `maxComputeWorkGroupSize`
+/// and `maxComputeWorkGroupInvocations`.
+#[derive(Clone, Copy, Debug, Default)]
+struct ComputeLimits {
+    size: [u32; 3],
+    invocations: u32,
 }
 
 /// The Vulkan device of the renderer.
@@ -853,6 +895,10 @@ pub struct Gpu {
     guest: HashMap<(Vec<u32>, Vec<vk::Format>), GuestPipeline>,
     /// The pipelines of draws (GZ7c, GD7: a cache).
     draws: HashMap<DrawKey, DrawPipeline>,
+    /// The pipelines of kernels, by their SPIR-V, which holds the local
+    /// size (GZ14c, GD7: a cache).
+    kernels: HashMap<Vec<u32>, kernels::KernelPipeline>,
+    limits: ComputeLimits,
     /// `dynamicRenderingLocalRead` is on: a fragment shader may read the
     /// tile (GZ9b).
     local_read: bool,
@@ -1122,6 +1168,7 @@ impl Gpu {
                 host_pointer,
                 host_align,
                 window,
+                limits,
                 local_read,
                 features,
             } = selected;
@@ -1143,6 +1190,8 @@ impl Gpu {
                 pipelines: HashMap::new(),
                 guest: HashMap::new(),
                 draws: HashMap::new(),
+                kernels: HashMap::new(),
+                limits,
                 local_read,
                 features,
                 _memory: memory.clone(),
@@ -1244,8 +1293,11 @@ impl Gpu {
             let family = instance
                 .get_physical_device_queue_family_properties(physical)
                 .iter()
-                .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
-                .ok_or_else(|| format!("{name} has no graphics queue"))?
+                .position(|q| {
+                    q.queue_flags
+                        .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
+                })
+                .ok_or_else(|| format!("{name} has no queue of graphics and compute"))?
                 as u32;
             let available = instance
                 .enumerate_device_extension_properties(physical)
@@ -1331,6 +1383,10 @@ impl Gpu {
                 host_pointer,
                 host_align: host.min_imported_host_pointer_alignment,
                 window,
+                limits: ComputeLimits {
+                    size: props.limits.max_compute_work_group_size,
+                    invocations: props.limits.max_compute_work_group_invocations,
+                },
                 local_read,
                 features,
             })
@@ -1703,6 +1759,16 @@ impl Gpu {
         }
     }
 
+    unsafe fn free_table(&self, table: &Table) {
+        // SAFETY: the function's contract.
+        unsafe {
+            self.free(&table.table);
+            if let Some(copies) = &table.copies {
+                self.free(copies);
+            }
+        }
+    }
+
     unsafe fn free(&self, allocation: &Allocation) {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -1848,8 +1914,9 @@ impl Gpu {
         &self,
         users: &UserVm,
         slot: u32,
-        named: &[u64],
-    ) -> VkResult<(Allocation, Option<Allocation>)> {
+        copy: impl Fn(u64) -> bool,
+        limit: usize,
+    ) -> VkResult<Table> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
@@ -1861,13 +1928,19 @@ impl Gpu {
                     "the context {slot} maps more than {MAX_TABLE_PAGES} pages (GR8)"
                 ));
             }
-            // The copies of GD4's fallback: each named page that maps and
-            // is not imported.
+            // The copies of GD4's fallback: each page `copy` names that
+            // maps and is not imported.
             let copied: Vec<(u64, u64)> = pages
                 .iter()
                 .copied()
-                .filter(|(va, pa)| named.contains(va) && self.device_address(*pa).is_none())
+                .filter(|(va, pa)| copy(*va) && self.device_address(*pa).is_none())
                 .collect();
+            if copied.len() > limit {
+                return Err(format!(
+                    "the context {slot} has {} pages of RAM that are not imported, past the {limit} the fallback of GD4 copies (GR8)",
+                    copied.len()
+                ));
+            }
             let copies = if copied.is_empty() {
                 None
             } else {
@@ -1911,7 +1984,11 @@ impl Gpu {
                 })
             });
             std::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, table.map, words.len() * 8);
-            Ok((table, copies))
+            Ok(Table {
+                table,
+                copies,
+                copied,
+            })
         }
     }
 
@@ -1974,18 +2051,16 @@ impl Gpu {
                     std::slice::from_raw_parts_mut(staging.map.add(*at), target.packed_size());
                 target.load(span, packed);
             }
-            let named = match program {
-                Program::Test { word } => vec![word & !(uat::PAGE - 1)],
-                Program::Preserve | Program::Guest => Vec::new(),
-            };
             let tables = match program {
-                Program::Test { .. } => match self.table(users, slot, &named) {
-                    Ok(tables) => Some(tables),
-                    Err(why) => {
-                        self.free(&staging);
-                        return Err(why);
+                Program::Test { word } => {
+                    match self.table(users, slot, |va| va == word & !(uat::PAGE - 1), 1) {
+                        Ok(tables) => Some(tables),
+                        Err(why) => {
+                            self.free(&staging);
+                            return Err(why);
+                        }
                     }
-                },
+                }
                 Program::Preserve | Program::Guest => None,
             };
             let uniforms = match bg {
@@ -1999,11 +2074,8 @@ impl Gpu {
                         Some(buffer)
                     }
                     Err(why) => {
-                        if let Some((table, copies)) = &tables {
-                            self.free(table);
-                            if let Some(copies) = copies {
-                                self.free(copies);
-                            }
+                        if let Some(tables) = &tables {
+                            self.free_table(tables);
                         }
                         self.free(&staging);
                         return Err(why);
@@ -2056,7 +2128,7 @@ impl Gpu {
                     &staging,
                     extent,
                     program,
-                    tables.as_ref().map(|(t, _)| t.address),
+                    tables.as_ref().map(|t| t.table.address),
                     bg.zip(uniforms.as_ref()),
                     plan.map(|p| (p, &buffers)),
                     zs.zip(zs_buffer.as_ref())
@@ -2094,11 +2166,8 @@ impl Gpu {
                 self.device.destroy_image(image, None);
                 self.device.free_memory(memory, None);
             }
-            if let Some((table, copies)) = &tables {
-                self.free(table);
-                if let Some(copies) = copies {
-                    self.free(copies);
-                }
+            if let Some(tables) = &tables {
+                self.free_table(tables);
             }
             if let Err(why) = result {
                 self.free(&staging);
@@ -3229,10 +3298,10 @@ impl Gpu {
                 extra.push(indices);
             }
             if plan.needs_table() {
-                let (table, copies) = self.table(users, slot, &[])?;
-                out.push[..8].copy_from_slice(&table.address.to_le_bytes());
-                extra.push(table);
-                extra.extend(copies);
+                let table = self.table(users, slot, |_| false, 0)?;
+                out.push[..8].copy_from_slice(&table.table.address.to_le_bytes());
+                extra.push(table.table);
+                extra.extend(table.copies);
                 let zero = self.host_buffer(16)?;
                 std::ptr::write_bytes(zero.map, 0, 16);
                 out.push[8..].copy_from_slice(&zero.address.to_le_bytes());
@@ -3758,6 +3827,10 @@ impl Gpu {
     }
 }
 
+#[path = "vulkan_kernels.rs"]
+mod kernels;
+pub use kernels::{MAX_COPY_PAGES, MAX_KERNEL_PIPELINES};
+
 impl Drop for Gpu {
     fn drop(&mut self) {
         // SAFETY: no command is pending (each job waits for its fence), and
@@ -3772,6 +3845,9 @@ impl Drop for Gpu {
             }
             for p in self.draws.values() {
                 self.destroy_draw(p);
+            }
+            for k in self.kernels.values() {
+                self.destroy_kernel(k);
             }
             for window in &self.windows {
                 self.device.destroy_buffer(window.buffer, None);
