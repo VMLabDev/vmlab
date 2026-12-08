@@ -20,7 +20,9 @@
 # for arm64), the driver's ICD file under the fixed name
 # /usr/share/vulkan/icd.d/asahi_icd.json, and its Vulkan program
 # (asahi-mesa/gs3-vk.c, ours), built against the Vulkan headers of Mesa's
-# tree with its two shaders compiled to SPIR-V by glslang.
+# tree with its two shaders compiled to SPIR-V by glslang. Card GZ23 adds
+# the fragment shader of its textured frame (asahi-mesa/gs3-vk-tex.frag),
+# compiled the same way into gs3-vk.
 #
 #   hv/scripts/asahi-mesa.sh <work-dir>
 #
@@ -58,6 +60,7 @@ cp "$here/asahi-mesa/gz11-scene.c" "$work/gz11-scene.c"
 cp "$here/asahi-mesa/gs3-vk.c" "$work/gs3-vk.c"
 cp "$here/asahi-mesa/gs3-vk.vert" "$work/gs3-vk.vert"
 cp "$here/asahi-mesa/gs3-vk.frag" "$work/gs3-vk.frag"
+cp "$here/asahi-mesa/gs3-vk-tex.frag" "$work/gs3-vk-tex.frag"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -168,6 +171,7 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz11-scene /w/gz11-scene.
 # of the tree of Mesa, and the loader of the distribution.
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_vert -o /w/gs3-vk.vert.h /w/gs3-vk.vert >/dev/null
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_frag -o /w/gs3-vk.frag.h /w/gs3-vk.frag >/dev/null
+glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_tex_frag -o /w/gs3-vk-tex.frag.h /w/gs3-vk-tex.frag >/dev/null
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gs3-vk /w/gs3-vk.c \
 	-I/w -I/w/mesa/include /usr/lib/aarch64-linux-gnu/libvulkan.so.1
 # glibc and every library that the program and Mesa need, by their

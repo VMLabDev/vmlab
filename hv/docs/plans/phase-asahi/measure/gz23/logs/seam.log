@@ -1,0 +1,27 @@
+    Finished `release` profile [optimized] target(s) in 16.85s
+     Running tests/s1_apple.rs (/home/vmlab/src/stc/b1814/target/release/deps/s1_apple-603803d2253eb3a4)
+
+running 1 test
+test a_textured_mipmapped_quad_with_two_samplers_on_mesa_honeykrisp_is_read_back ... == gs3-vk tex ==
+
+[    3.366191] random: crng init done
+gs3-vk: device Apple M1 (G13G B1), API 1.4.363
+gs3-vk: driver Honeykrisp (id 26), Mesa 26.3.1 (git-fec8830e9c)
+gs3-vk: tex: hostImageCopy 1, customBorderColors 1, customBorderColorWithoutFormat 1
+gs3-vk: the device is created
+gs3-vk: tex: 3 levels written by the host, 16384 bytes
+gs3-vk: tex: the frame is done
+gs3-vk: tex: 0 of 4096 pixels are wrong: 2048 are texels of level 0, 1408 of level 2, 640 the border colour
+gs3-vk: tex: the textured quad is drawn
+gs3-vk: done
+gs3-vk exit 0
+
+== vmlab-hv's GPU lines ==
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796750065307947412,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796750067280586092,"vcpu":7}
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796750067282212251,"vcpu":7}
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796750067332494235,"vcpu":7}
+{"level":"INFO","message":"apple/agx@206400000: Initialize","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796750067332518491,"vcpu":7}
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796750069783275117,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796750070080654716,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the first fragment job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796750070080668813,"vcpu":0}
