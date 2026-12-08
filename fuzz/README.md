@@ -73,6 +73,16 @@ translation as it is. It needs no corpus. The tests of `fuzzing.rs` run the
 body for a fixed number of iterations over a seeded mutator, in the merge
 bar.
 
+`apple_agx_vdm` is the command stream of a vertex job for the same model
+(card GZ7): the input is the job context's only memory, mapped at
+`0x1_0000_0000`, where the VDM stream starts; its PPP records and links
+point into the same bytes. The body reads every structure of the table from
+the input's start, the input as a PPP record, and walks the stream to its
+draws. The target compiles `agx/cmdbuf.rs`, `cmdbuf_table.rs`, `vdm.rs` and
+`vdm_fuzzing.rs` by their paths. It needs no corpus. The tests of
+`vdm_tests.rs` run the body over a seeded mutator of a triangle in the form
+of Mesa's, in the merge bar.
+
 `apple_apfs` is an APFS container (card #1714), which comes from the user's
 restore image and later from the disk the template build composes: the
 reader, the checker and the comparison of BD4 of

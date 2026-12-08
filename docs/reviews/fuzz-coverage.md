@@ -27,11 +27,12 @@ has a proptest, quickcheck or other randomised test.
 | T10 | `apple_agx` | `fuzz/` | GZ3 | the M1's GPU firmware model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `initdata::read`, the UAT walkers of the kernel and the user contexts, the pipe channels, work queues, commands and microsequences of `queue::Engine`, the flush requests and the event channel, and GZ4's error conversation (the halt and `resume`, `RecoverChannel`, `DestroyContext`) |
 | T11 | `apple_apfs` | `fuzz/` | #1714 | an APFS container (`vmlab-hv-firmware/src/apple/apfs/`, compiled by its paths): `Container::open` and its checkpoint, the object maps and B-tree walks, `volume::volumes`, path lookup and `read_file`, `check::check`, `seal::compare` |
 | T12 | `apple_agx_shaders` | `fuzz/` | GZ6 | the guest's shader programs of the M1's GPU model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths, and `vmlab-hv-agx`): `target::usc_list` with its `Uniform`, `Uniform high`, `Shader`, `Preshader` and `Texture` words, `background::background` and `background::end_of_tile` (the code read through the UAT, the uniform buffer, the texture slots, the tile offsets), `program::decode_run` and `translate::translate` |
+| T13 | `apple_agx_vdm` | `fuzz/` | GZ7 | the command stream of the M1's GPU model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `cmdbuf` (the table of the 84 structures of GF11 and `Struct::unpack`), `vdm::walk` with its blocks, links, returns and draws, and `vdm::ppp_record` |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11 and T12. The
-bodies of T8, T9, T10, T11 and T12 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
-`agx::fuzzing::one`, `apple::apfs::fuzzing::one` and `agx::fuzzing::shaders`, which the tests
-of `vmlab-hv-firmware` (T8, T9, T11) and `vmlab-hv-devices` (T10, T12) also run for a fixed number of iterations over a
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12 and T13. The
+bodies of T8, T9, T10, T11, T12 and T13 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
+`agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders` and `agx::vdm_fuzzing::one`, which the tests
+of `vmlab-hv-firmware` (T8, T9, T11) and `vmlab-hv-devices` (T10, T12, T13) also run for a fixed number of iterations over a
 seeded mutator, so the merge bar fuzzes them. T6 and T7 reach private
 modules of the main crate through `vmlab::fuzzing` (`src/fuzzing.rs`), which is
 compiled under `--cfg fuzzing` only.
@@ -88,6 +89,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P33 | Sail IR | `vmlab-hv-sail-ir/src/lib.rs:712` | build-time model | yes, T4 |
 | P72 | Raspberry Pi firmware stage: `config.txt`, MBR, GPT and FAT, the kernel image, the device tree, overlays and parameters | `vmlab-hv-firmware/src/raspi/mod.rs` `prepare` | the SD card, which the guest writes before a reset | **yes, T8** |
 | P80 | the M1 GPU model: the USC word lists of a fragment job's background and end-of-tile programs, their code (straight code of the AGX table) and uniform words, translated to SPIR-V | `vmlab-hv-devices/src/apple/agx/background.rs` `background`, `end_of_tile`; `vmlab-hv-agx/src/program.rs` `decode_run`, `translate.rs` `translate` | guest memory that the guest's Mesa writes, through the UAT | **yes, T12** |
+| P81 | the M1 GPU model: a vertex job's VDM control stream, its PPP records, links and index lists, read with the table of the 84 structures of the command stream | `vmlab-hv-devices/src/apple/agx/vdm.rs` `walk`, `ppp_record`; `cmdbuf.rs` `Struct::unpack` | guest memory that the guest's Mesa writes, through the UAT | **yes, T13** |
 
 ### 2.3 vmlab: frames a guest sends into the userspace fabric
 
