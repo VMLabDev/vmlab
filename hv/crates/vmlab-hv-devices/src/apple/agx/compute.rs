@@ -68,6 +68,9 @@ pub struct Dispatch {
     pub stores: bool,
     /// The bytes of local memory of a thread group (GZ15).
     pub local_bytes: u32,
+    /// The bytes of the hidden array of the subgroup exchanges beside it
+    /// (GD13, GZ17).
+    pub exchange_bytes: u32,
 }
 
 impl Dispatch {
@@ -274,6 +277,7 @@ pub fn translate(job: &Job, users: &mut UserVm, kernel: &Kernel) -> Result<Dispa
         images,
         stores,
         local_bytes,
+        exchange_bytes: i.exchange_bytes,
     })
 }
 

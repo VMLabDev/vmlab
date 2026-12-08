@@ -569,6 +569,23 @@ asahi-gz9c dir='target/asahi-gz3':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ3_LINUX="$gpu" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 blended_depth_tested_triangles_on_mesa_asahi
 
+# Run the seam of asahi GZ11: the build of asahi-gz3's userland in dir, whose tree has the GLES 2 program gz11-scene, and the fork kernel of the stage gz11 with the boot framebuffer's /dev/fb0; the program renders its fixed scene with Mesa's asahi and copies it to /dev/fb0, and the screenshot of the native frame protocol matches the reference picture that the same program renders on zink over lavapipe in a container (scripts/asahi-gz11-reference.sh) within the tolerance, on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129)
+[group('test')]
+asahi-gz11 dir='target/asahi-gz3':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	userland=$(scripts/asahi-mesa.sh "{{dir}}/mesa")
+	[ -n "$userland" ] && [ -x "$userland/bin/gz11-scene" ] || exit 1
+	gpu=$(scripts/asahi-linux.sh "{{dir}}/linux-gz11" "$src/build/m1n1.macho" gz11 "$userland")
+	[ -n "$gpu" ] && [ -s "$gpu" ] || exit 1
+	reference=$(scripts/asahi-gz11-reference.sh "{{dir}}/gz11-reference")
+	[ -n "$reference" ] && [ -s "$reference" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ11_LINUX="$gpu" VMLAB_HV_TEST_APPLE_GZ11_REFERENCE="$reference" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 the_known_picture_of_mesa_asahi
+
 # Run the proof of asahi Z24: m1n1 v1.9.9 and the Asahi fork of Linux at asahi-7.3.4-2 with the fork's tree that keeps the DCP, built from their pinned sources in dir (P7); m1n1 writes the display memory of the ADT into /reserved-memory and apple,firmware-compat 13.5.0, Linux finds disp0_dart locked, binds apple-dcp and boots its RTKit
 [group('test')]
 asahi-z24 dir='target/asahi-z24':
