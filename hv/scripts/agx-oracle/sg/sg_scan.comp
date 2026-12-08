@@ -1,0 +1,40 @@
+#version 450
+// inclusive and exclusive scans of a subgroup under a random mask.
+// global: 200 1 1
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+const uint64_t OUT = 0x1000000000ul;
+const uint64_t IN = 0x2000000000ul;
+const uvec3 GLOBAL = uvec3(200u, 1u, 1u);
+void put(uint i, uint v) {
+    Words o = Words(OUT);
+    o.w[i] = v;
+}
+uint get(uint i) {
+    Words o = Words(IN);
+    return o.w[i];
+}
+uint place() {
+    uvec3 g = gl_GlobalInvocationID;
+    return (g.z * GLOBAL.y + g.y) * GLOBAL.x + g.x;
+}
+void main() {
+    uint i = place();
+    uint x = get(i);
+    uint r = 2u;
+    if ((x & 2u) != 0u) {
+        uint a = subgroupInclusiveAdd(x & 0xffffu);
+        uint b = subgroupExclusiveAdd(x >> 16);
+        uint c = subgroupExclusiveMin(x);
+        int d = subgroupExclusiveMax(int(x));
+        uint e = subgroupInclusiveOr(x & 0x1111u);
+        uint f = subgroupExclusiveXor(x);
+        uint g = subgroupExclusiveAnd(x | 0xff00ffu);
+        r = a ^ (b * 3u) ^ (c * 5u) ^ (uint(d) * 7u) ^ (e * 9u) ^ (f * 11u) ^ (g * 13u);
+    }
+    put(i, r);
+}

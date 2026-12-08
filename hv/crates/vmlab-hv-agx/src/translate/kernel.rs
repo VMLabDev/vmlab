@@ -61,6 +61,8 @@ pub(super) struct KernelState {
     pub(super) active: Option<Id>,
     /// The work group array of local memory (GZ15).
     pub(super) local: Option<Id>,
+    /// The hidden array of the exchanges of GD13 (GZ17).
+    pub(super) slots: Option<Id>,
 }
 
 /// What a special register of GF23 is in a kernel.
@@ -79,12 +81,6 @@ fn kernel_sr(code: u32) -> Result<Sr, String> {
         48..=50 => Sr::Local(code - 48),
         51 => Sr::Index,
         4..=6 => Sr::Size(code - 4),
-        52 | 53 | 56..=59 => {
-            return Err(format!(
-                "{} is a register of the subgroup, which is emulated in GZ17 (GD13)",
-                crate::isa::enum_name(crate::isa::SR, code).unwrap_or("?")
-            ));
-        }
         other => {
             return Err(format!(
                 "special register {} has no meaning in a kernel of the host",
