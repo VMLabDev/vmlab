@@ -63,10 +63,10 @@ shared uint local[64];
 uint turn = 0;
 
 // The first half of an exchange. Returns the base of the array to read.
-uint exchange(uint tid, uint value, bool active) {
+uint exchange(uint tid, uint value, bool on) {
     uint base = turn * 1024;
     VAL(base + tid) = value;
-    ACT(base + tid) = active ? 1u : 0u;
+    ACT(base + tid) = on ? 1u : 0u;
     SYNC();
     return base;
 }
