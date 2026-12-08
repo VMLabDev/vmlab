@@ -218,7 +218,7 @@ fn approx(v: f64, n: u32, rel: f64, abs: f64) -> Want {
 /// The meaning of NIR operation `name` of `n` bits on sources `s`.
 fn reference(name: &str, n: u32, s: [u32; 4]) -> Want {
     let m = mask(n);
-    let [a, b, c, d] = [s[0] & m, s[1] & m, s[2] & m, s[3] & m];
+    let [a, b, c] = [s[0] & m, s[1] & m, s[2] & m];
     let (sa, sb) = (sx(a, n), sx(b, n));
     let bits = |v: i64| Want::Bits(v as u32 & m);
     let boolean = |v: bool| Want::Bits(u32::from(v));
@@ -359,6 +359,8 @@ fn reference(name: &str, n: u32, s: [u32; 4]) -> Want {
         "flog2" => approx(f64::from(fa).log2(), n, 4e-6, 1e-6),
         "fsin" => approx(f64::from(fa).sin(), n, 0.0, 2e-4),
         "fcos" => approx(f64::from(fa).cos(), n, 0.0, 2e-4),
+        // GLSL leaves pow undefined for x < 0, and for x = 0 with y <= 0.
+        "fpow" if fa < 0.0 || (fa == 0.0 && fb <= 0.0) => Want::Undefined,
         "fpow" => approx(f64::from(fa).powf(f64::from(fb)), n, 1e-4, 1e-6),
         "fdiv" => approx(f64::from(fa) / f64::from(fb), n, 4e-6, 0.0),
         "f2i32" | "f2u32" | "f2i16" | "f2u16" => {
