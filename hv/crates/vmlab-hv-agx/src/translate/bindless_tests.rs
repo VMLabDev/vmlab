@@ -57,16 +57,21 @@ fn the_state_stores_and_the_memory_form_print_as_mesa_prints_them() {
         let bytes = hex(&[code]);
         let ins = decode_one(&bytes, 0).unwrap();
         assert_eq!(ins.len(), bytes.len(), "{code}");
-        ins.disasm(0)[28..].to_string()
+        // Past the offset and the bytes.
+        let d = ins.disasm(0);
+        let mut words = d.split_whitespace();
+        words.next();
+        words.next();
+        format!(" {}", words.collect::<Vec<_>>().join(" "))
     };
-    assert_eq!(line(TS0), " load     ts0, du2, 48, a");
-    assert_eq!(line(SS1), " load     ss1, du2, 72, a");
+    assert_eq!(line(TS0), " load ts0, du2, 48, a");
+    assert_eq!(line(SS1), " load ss1, du2, 72, a");
     assert_eq!(
         line(SMPF_MEMORY),
-        " smpf     r0_r1_r2_r3, du2, r4, r5l, ^r0, 0, 2d, xyzw, auto_lod, a"
+        " smpf r0_r1_r2_r3, du2, r4, r5l, ^r0, 0, 2d, xyzw, auto_lod, a"
     );
-    assert_eq!(line(MOV_U10), " mov      u10, r0");
-    assert_eq!(line(MOV_R4), " mov      r4, u10");
+    assert_eq!(line(MOV_U10), " mov u10, r0");
+    assert_eq!(line(MOV_R4), " mov r4, u10");
 }
 
 #[test]

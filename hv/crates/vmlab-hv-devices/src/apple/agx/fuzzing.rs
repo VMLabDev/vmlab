@@ -645,6 +645,8 @@ pub fn shaders(data: &[u8]) -> bool {
         eot_usc: (SHADER_PAGE - UVA + EOT_WORDS) as u32 | 4,
         bg_usc: (SHADER_PAGE - UVA + BG_WORDS) as u32 | 4,
         zs: Default::default(),
+        sampler_heap: 0,
+        sampler_count: 0,
     };
     let mut users = UserVm::new(scene.memory.clone(), TTBS);
     let eot = background::end_of_tile(&mut users, VM_SLOT, &fragment, &targets).is_ok();

@@ -625,6 +625,8 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
         usc_base: fuzzing::UVA,
         attachments: Vec::new(),
         fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();

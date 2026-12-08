@@ -907,6 +907,8 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
                 usc_base: 0,
                 attachments: vec![],
                 fragment: None,
+                sampler_heap: 0,
+                sampler_count: 0,
             },
             Job {
                 pipe: pipe::FRAGMENT,
@@ -916,6 +918,8 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
                 usc_base: 0,
                 attachments: vec![(fuzzing::ATTACHMENT, fuzzing::ATTACHMENT_SIZE)],
                 fragment: Some(Fragment::default()),
+                sampler_heap: 0,
+                sampler_count: 0,
             },
         ]
     );

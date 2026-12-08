@@ -822,6 +822,9 @@ struct DrawBuffers {
     textures: Vec<SampledImage>,
     shader_views: Vec<Vec<vk::ImageView>>,
     shader_samplers: Vec<Vec<vk::Sampler>>,
+    /// GZ23: for each shader the host sampler of each entry of the job's
+    /// sampler heap it indexes, or nothing.
+    shader_heaps: Vec<Vec<vk::Sampler>>,
 }
 
 /// The host image of a texture of a job, and the copies that fill it from
@@ -848,6 +851,9 @@ struct Features {
     cube_array: bool,
     /// `VK_EXT_custom_border_color` with `customBorderColorWithoutFormat`.
     custom_border: bool,
+    /// `shaderSampledImageArrayDynamicIndexing`: the array of the sampler
+    /// heap (GD19, GZ23).
+    dynamic_indexing: bool,
 }
 
 /// What [`Gpu::select`] found and made.
@@ -1323,6 +1329,7 @@ impl Gpu {
                     .then_some(props.limits.max_sampler_anisotropy),
                 mirror_clamp: f12.sampler_mirror_clamp_to_edge != 0,
                 cube_array: base.image_cube_array != 0,
+                dynamic_indexing: base.shader_sampled_image_array_dynamic_indexing != 0,
                 custom_border: has(ash::ext::custom_border_color::NAME)
                     && fborder.custom_border_colors != 0
                     && fborder.custom_border_color_without_format != 0,
@@ -1351,7 +1358,8 @@ impl Gpu {
             let enabled = vk::PhysicalDeviceFeatures::default()
                 .shader_int64(true)
                 .sampler_anisotropy(features.anisotropy.is_some())
-                .image_cube_array(features.cube_array);
+                .image_cube_array(features.cube_array)
+                .shader_sampled_image_array_dynamic_indexing(features.dynamic_indexing);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
                 .dynamic_rendering_local_read(true);
             let priorities = [1.0];
@@ -2289,6 +2297,7 @@ impl Gpu {
                         for sh in [d.vs, d.fs] {
                             images_n += plan.shaders[sh].textures.len() as u32;
                             samplers_n += plan.shaders[sh].samplers.len() as u32;
+                            samplers_n += plan.shaders[sh].heap.len() as u32;
                         }
                     }
                 }
@@ -2412,6 +2421,29 @@ impl Gpu {
                                 .push([vk::DescriptorImageInfo::default().sampler(*sampler)]);
                             targets_of.push((*set, u.binding, vk::DescriptorType::SAMPLER));
                         }
+                    }
+                    // GZ23: the array of the sampler heap, at its binding.
+                    let mut heap_infos: Vec<(vk::DescriptorSet, Vec<vk::DescriptorImageInfo>)> =
+                        Vec::new();
+                    for (set, sh) in sets.iter().zip([d.fs, d.vs]) {
+                        let heap = &buffers.shader_heaps[sh];
+                        if !heap.is_empty() {
+                            heap_infos.push((
+                                *set,
+                                heap.iter()
+                                    .map(|s| vk::DescriptorImageInfo::default().sampler(*s))
+                                    .collect(),
+                            ));
+                        }
+                    }
+                    for (set, infos) in &heap_infos {
+                        writes.push(
+                            vk::WriteDescriptorSet::default()
+                                .dst_set(*set)
+                                .dst_binding(vmlab_hv_agx::translate::HEAP_BINDING)
+                                .descriptor_type(vk::DescriptorType::SAMPLER)
+                                .image_info(infos),
+                        );
                     }
                     for ((set, binding, ty), info) in targets_of.iter().zip(&image_infos) {
                         writes.push(
@@ -3367,6 +3399,23 @@ impl Gpu {
                     mine.push(made);
                 }
                 out.shader_samplers.push(mine);
+                // GZ23: the heap, one host sampler for each distinct entry
+                // (GD19), shared by the entries that hold it.
+                let mut heap = Vec::with_capacity(shader.heap.len());
+                let mut distinct: Vec<(&sampling::HostSampler, vk::Sampler)> = Vec::new();
+                for h in &shader.heap {
+                    let made = match distinct.iter().find(|(d, _)| *d == h) {
+                        Some((_, s)) => *s,
+                        None => {
+                            let s = self.sampler(h)?;
+                            samplers.push(s);
+                            distinct.push((h, s));
+                            s
+                        }
+                    };
+                    heap.push(made);
+                }
+                out.shader_heaps.push(heap);
             }
             Ok(out)
         }
@@ -3500,6 +3549,15 @@ impl Gpu {
                             .iter()
                             .map(|t| binding(t.binding, vk::DescriptorType::SAMPLER)),
                     );
+                    if !shader.heap.is_empty() {
+                        bindings.push(
+                            binding(
+                                vmlab_hv_agx::translate::HEAP_BINDING,
+                                vk::DescriptorType::SAMPLER,
+                            )
+                            .descriptor_count(shader.heap.len() as u32),
+                        );
+                    }
                     if stage == vk::ShaderStageFlags::FRAGMENT {
                         bindings.extend(shader.attachments.iter().map(|rt| {
                             binding(
