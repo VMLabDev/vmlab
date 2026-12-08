@@ -20,7 +20,7 @@
 //! address table of GD4, and every word of every page the launch maps
 //! equals what the reference leaves in a copy of the same memory.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 
 use serde_json::Value;
@@ -28,7 +28,7 @@ use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
 use vmlab_hv_agx::isa::Instr;
 use vmlab_hv_agx::program::{Program, decode_program};
 use vmlab_hv_agx::translate::{
-    Bindings, KERNEL_PUSH_BYTES, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate,
+    Bindings, Class, KERNEL_PUSH_BYTES, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate,
 };
 
 /// The variants and kernels of mesa-26.3.1 (fec8830e) for the G13G.
@@ -37,18 +37,11 @@ const KERNELS: usize = 29;
 /// The kernels whose variants the translation or the decoder refuses, and
 /// the words of the refusal. None is refused by GR10.
 const REFUSED: &[(&str, &str)] = &[
-    // The compressed image is read with `smpi` through a texture
-    // descriptor of the launch, which a kernel of the harness has none of.
-    ("decompress", "smpi: no binding for ts0"),
-    // An 8-bit store: a byte of a word another thread may write.
-    ("copy_uchar", "store: the format i8"),
-    ("draw_robust_index", "store: the format i8"),
-    ("unroll_restart", "store: the format i8"),
     // The helper of GX6: its doorbells and stack maps are not decoded.
     ("helper", "no instruction of the table matches"),
 ];
 /// The variants that translate.
-const TRANSLATED: usize = 43;
+const TRANSLATED: usize = 61;
 /// A word nothing wrote.
 const UNWRITTEN: u32 = 0xdead_beef;
 /// Where the translation's memory keeps the address table, the zero bytes
@@ -123,14 +116,25 @@ fn local_of(p: &Value) -> [u32; 3] {
     [l[0], l[1], l[2]]
 }
 
-fn translate_of(p: &Value) -> Result<vmlab_hv_agx::translate::Translation, String> {
-    let program = program_of(p);
-    let bindings = Bindings {
+/// The bindings of a variant's launch: its local size and memory, and for
+/// `decompress` the compressed image's texture descriptor in state slot 0
+/// and the uncompressed image's PBE descriptor in slot 1, which its
+/// preamble loads from the launch's `images` (GZ17c).
+fn bindings_of(p: &Value) -> Bindings {
+    let mut bindings = Bindings {
         local_size: local_of(p),
         local_bytes: num(p, "local_bytes") as u32,
         ..Bindings::default()
     };
-    translate(&program, Stage::Kernel, &bindings).map_err(|e| e.to_string())
+    if p["name"] == "decompress" {
+        bindings.textures = vec![(0, Class::Uint)];
+        bindings.images = vec![(1, Class::Uint)];
+    }
+    bindings
+}
+
+fn translate_of(p: &Value) -> Result<vmlab_hv_agx::translate::Translation, String> {
+    translate(&program_of(p), Stage::Kernel, &bindings_of(p)).map_err(|e| e.to_string())
 }
 
 /// Guest memory by GPU address, a word for each four bytes of a mapped page.
@@ -164,6 +168,14 @@ impl Gpu {
         self.w32(a, v as u32);
         self.w32(a + 4, (v >> 32) as u32);
     }
+    fn r8(&self, a: u64) -> u8 {
+        (self.r32(a & !3) >> (8 * (a & 3))) as u8
+    }
+    fn w8(&mut self, a: u64, v: u8) {
+        let shift = 8 * (a & 3);
+        let old = self.r32(a & !3) & !(0xff << shift);
+        self.w32(a & !3, old | u32::from(v) << shift);
+    }
     /// Map `words` at `va` and write them.
     fn put(&mut self, va: u64, words: &[u32]) {
         self.map(va, 4 * words.len() as u64);
@@ -173,6 +185,9 @@ impl Gpu {
     }
 }
 
+/// The texel of a generated image at a coordinate.
+type Texels = fn([u32; 3]) -> [u32; 4];
+
 /// The memory of the translation: the address table of GD4 at `TABLE`, the
 /// zero bytes at `ZERO`, and the pages of [`Gpu`] in the reverse of their
 /// order from `PAGES`.
@@ -180,6 +195,14 @@ struct Paged {
     table: Vec<u64>,
     pages: HashMap<u64, u64>,
     words: HashMap<u64, u32>,
+    /// The texture a kernel reads, by its binding: a texel for each
+    /// coordinate, generated (GZ17c).
+    texture: Option<(u32, Texels)>,
+    /// The image a kernel writes, by its binding, and the texels written.
+    image: Option<u32>,
+    written: BTreeMap<[u32; 3], [u32; 4]>,
+    /// The stores of texels, a texel written twice counted twice.
+    stores: usize,
 }
 
 impl Paged {
@@ -217,6 +240,10 @@ impl Paged {
             table,
             pages,
             words,
+            texture: None,
+            image: None,
+            written: BTreeMap::new(),
+            stores: 0,
         }
     }
 
@@ -258,6 +285,18 @@ impl DeviceMemory for Paged {
             }
             None => false,
         }
+    }
+    fn texel(&self, binding: u32, coord: [u32; 3]) -> Option<[u32; 4]> {
+        let (b, texel) = self.texture?;
+        (b == binding).then(|| texel(coord))
+    }
+    fn write_texel(&mut self, binding: u32, coord: [u32; 3], texel: [u32; 4]) -> bool {
+        if self.image != Some(binding) {
+            return false;
+        }
+        self.written.insert(coord, texel);
+        self.stores += 1;
+        true
     }
 }
 
@@ -400,7 +439,90 @@ fn prims(prim: u64, n: u32, per_patch: u32) -> u32 {
         3 => n.saturating_sub(1),
         4 => n / 3,
         5 | 6 => n.saturating_sub(2),
+        10 => n / 4,
+        11 => n.saturating_sub(3),
+        12 => n / 6,
+        13 => {
+            if n >= 6 {
+                1 + (n - 6) / 2
+            } else {
+                0
+            }
+        }
         14 => n / per_patch,
+        _ => panic!("no reference for the primitive {prim}"),
+    }
+}
+
+/// The vertices of one primitive of `prim` once decomposed
+/// (`mesa_vertices_per_prim`).
+fn per_prim(prim: u64) -> u32 {
+    match prim {
+        0 => 1,
+        1..=3 => 2,
+        4..=6 => 3,
+        10 | 11 => 4,
+        12 | 13 => 6,
+        _ => panic!("no reference for the primitive {prim}"),
+    }
+}
+
+/// The vertex of the strip, loop or list `prim` that vertex `vert` of its
+/// decomposed primitive `i` of `count` is, with the first or the last
+/// vertex provoking, as GL and Vulkan order them.
+fn vertex_of(prim: u64, first_provokes: bool, i: u32, vert: u32, count: u32) -> u32 {
+    match prim {
+        0 | 1 | 4 | 10 | 12 => i * per_prim(prim) + vert,
+        // (0, 1), (1, 2), ..., (n - 1, 0).
+        2 => {
+            if i == count - 1 && vert == 1 {
+                0
+            } else {
+                i + vert
+            }
+        }
+        3 | 11 => i + vert,
+        // An odd triangle swaps its two vertices that do not provoke.
+        5 => {
+            let provoking = if first_provokes { 0 } else { 2 };
+            if i.is_multiple_of(2) || vert == provoking {
+                i + vert
+            } else {
+                i + (3 - provoking) - vert
+            }
+        }
+        // The fan's centre is the last vertex of each triangle, rotated to
+        // the front when the first provokes.
+        6 => {
+            let vert = if first_provokes { (vert + 1) % 3 } else { vert };
+            if vert == 0 { 0 } else { i + vert }
+        }
+        // The six cases of a triangle strip with adjacency (Vulkan 20.1.11),
+        // rotated by two for an odd primitive when the last provokes.
+        13 => {
+            let (first, last, even) = (i == 0, i == count - 1, i.is_multiple_of(2));
+            let even_or_first = even || first;
+            let vert = if !first_provokes && !even_or_first {
+                (vert + 4) % 6
+            } else {
+                vert
+            };
+            let offset: i64 = match vert {
+                0 => 0,
+                1 if first => 1,
+                1 if even => -2,
+                1 => 3,
+                2 if even_or_first => 2,
+                2 => 4,
+                3 if last => 5,
+                3 => 6,
+                4 if even_or_first => 4,
+                4 => 2,
+                _ if even_or_first => 3,
+                _ => -2,
+            };
+            (i64::from(i) * 2 + offset) as u32
+        }
         _ => panic!("no reference for the primitive {prim}"),
     }
 }
@@ -778,6 +900,10 @@ fn write_query(want: &mut Gpu, dst: u64, idx: u64, flags: u64, v: u64) {
 /// available by its availability word, or, in a pool without one, when the
 /// 64-bit result at its index is not the unavailable mark; its reports are
 /// at its index, or at the slot `oq_index` names for an occlusion query.
+/// The mark is read at `results[first + i]`, the query's index in 64-bit
+/// words, not at its first report: `libagx_copy_query` of `query.cl` reads
+/// it there for any number of reports and with `oq_index` (N2 of GZ17b,
+/// checked in GZ17c).
 fn ref_copy_query(p: &Value) -> usize {
     let mut changed = 0;
     let (n, first, reports) = (40u64, 3u64, 3u64);
@@ -1313,6 +1439,509 @@ fn ref_tess_setup_indirect(p: &Value) -> usize {
     changed
 }
 
+/// `libagx_copy_uchar`: each thread copies the byte at its place, between
+/// buffers that are not word aligned.
+fn ref_copy_uchar(p: &Value) -> usize {
+    let n = 77u64;
+    let (dst, src) = (buf(0) + 3, buf(1) + 1);
+    let mut gpu = Gpu::default();
+    gpu.map(buf(0), 128);
+    gpu.put(buf(1), &(0..32).map(input).collect::<Vec<_>>());
+    let mut want = gpu.clone();
+    for i in 0..n {
+        let b = gpu.r8(src + i);
+        want.w8(dst + i, b);
+    }
+    let a = args(p, &[("dest", dst), ("src", src)]);
+    check(p, &a, [n as u32, 1, 1], &gpu, &want)
+}
+
+/// `AGX_ZERO_PAGE_ADDRESS`.
+const AGX_ZERO_PAGE: u64 = 1 << 32;
+
+/// The VDM words of an indexed draw (`agx_vdm_draw`, the `Index List`
+/// words of `cmdbuf.xml`): the header with its index buffer's high byte,
+/// the primitive, the restart flag, the index size and the five words it
+/// says follow, then the buffer's low word, the count, the instances, the
+/// index bias and the buffer's size in words.
+#[allow(clippy::too_many_arguments)]
+fn vdm_indexed(
+    topology: u32,
+    restart: bool,
+    size_log2: u32,
+    ib: u64,
+    range_b: u32,
+    count: u32,
+    instances: u32,
+    bias: u32,
+) -> [u32; 6] {
+    let present = 0b1_1111 << 20;
+    let header = (ib >> 32) as u32 & 0xff
+        | topology << 8
+        | u32::from(restart) << 16
+        | size_log2 << 17
+        | present
+        | 3 << 29;
+    [
+        header,
+        ib as u32,
+        count,
+        instances,
+        bias,
+        range_b.next_multiple_of(4) >> 2,
+    ]
+}
+
+/// `libagx_draw_robust_index`: the VDM draw of an indexed indirect draw,
+/// its index buffer kept where it holds every index the draw reads, the
+/// zero page where the draw starts past it, and otherwise a copy from the
+/// heap padded with zero indices (fewer than the 32 bytes that one
+/// subgroup sets).
+fn ref_draw_robust_index(p: &Value) -> usize {
+    let s = p["variant"].as_u64().unwrap() as u32;
+    let el = 1u32 << s;
+    let mut changed = 0;
+    // (first index, count, range in bytes). The copy starts at a word:
+    // `libagx_memcpy_to_aligned` copies the bytes before the source's
+    // first word one by one and then stores whole words at the destination
+    // moved by as many bytes, which is not a multiple of four, and a word
+    // stored there writes nothing in the translation (F7 of GZ17c).
+    let cases = [
+        (7u32, 50u32, 400u32),
+        (200, 30, 150 << s),
+        (4, 0, (60 << s) + 1),
+    ];
+    for (k, (first, count, range_b)) in cases.into_iter().enumerate() {
+        let in_el = (range_b.saturating_sub(first << s)) >> s;
+        let count = if k == 2 { in_el + 28 / el } else { count };
+        let (instances, bias) = (3u32, 0x40u32);
+        let (topology, restart) = (6u32, 0xffffu64 >> (16 - 8 * el.min(2)));
+        let mut gpu = Gpu::default();
+        gpu.map(buf(0), 64);
+        put_heap(&mut gpu, buf(1), buf(7), 0x24);
+        gpu.map(buf(7), 4096);
+        gpu.put(buf(2), &[count, instances, first, bias, 2]);
+        gpu.put(buf(5), &(0..160).map(input).collect::<Vec<_>>());
+        let mut want = gpu.clone();
+        let words = if (first << s) >= range_b {
+            vdm_indexed(topology, true, s, AGX_ZERO_PAGE, 4, count, instances, bias)
+        } else if ((first + count) << s) > range_b {
+            let src = buf(5) + u64::from(first << s);
+            let in_b = in_el << s;
+            let out_el = count.min(in_el + 32);
+            let out_b = out_el << s;
+            let padded = heap_alloc(&mut want, buf(1), out_b, 16);
+            for i in 0..u64::from(out_b) {
+                let v = if i < u64::from(in_b) {
+                    gpu.r8(src + i)
+                } else {
+                    0
+                };
+                want.w8(padded + i, v);
+            }
+            vdm_indexed(topology, true, s, padded, out_b, out_el, instances, bias)
+        } else {
+            let ib = buf(5) + u64::from(first << s);
+            vdm_indexed(
+                topology,
+                true,
+                s,
+                ib,
+                range_b - (first << s),
+                count,
+                instances,
+                bias,
+            )
+        };
+        for (i, w) in words.iter().enumerate() {
+            want.w32(buf(0) + 4 * i as u64, *w);
+        }
+        let a = args(
+            p,
+            &[
+                ("vdm", buf(0)),
+                ("heap", buf(1)),
+                ("cmd", buf(2)),
+                ("in_buf_ptr", buf(5)),
+                ("in_buf_range_B", u64::from(range_b)),
+                ("restart", restart),
+                ("topology", u64::from(topology)),
+            ],
+        );
+        changed += check(p, &a, [32, 1, 1], &gpu, &want);
+    }
+    changed
+}
+
+/// `libagx_unroll_restart`: an indexed draw with primitive restart unrolled
+/// into a list of its decomposed primitives without restarts, in an index
+/// buffer of the same size taken from the heap, with the draw that reads
+/// it. The primitives of each run between two restarts are numbered from
+/// the run's first index; an index past the buffer reads 0.
+fn ref_unroll_restart(p: &Value) -> usize {
+    let packed = p["variant"].as_u64().unwrap();
+    let mode = if packed >= 7 { packed + 3 } else { packed };
+    let mut changed = 0;
+    // (index size log2, first-vertex provoking, count, indices in the
+    // buffer, the restarts in the draw). Each run between two restarts is a
+    // search of the whole group with its barriers, which bounds how many
+    // the executor takes: three runs, one of them empty, and the last four
+    // indices of the draw past the buffer.
+    let first = 6u32;
+    let mut cases = vec![(
+        (packed % 3) as u32,
+        packed.is_multiple_of(2),
+        100u32,
+        first + 96,
+        vec![40u32, 41],
+    )];
+    if packed == 0 {
+        // A run longer than the group, so that the search for the next
+        // restart takes a second window of 1,024.
+        cases.push((2, true, 1100, 1200, vec![1050]));
+    }
+    for (s, first_provokes, count, size_el, restarts) in cases {
+        let el = 1u32 << s;
+        let restart = (u64::from(u32::MAX) >> (32 - 8 * el)) as u32;
+        let indices: Vec<u32> = (0..size_el)
+            .map(|i| {
+                if i >= first && restarts.contains(&(i - first)) {
+                    restart
+                } else {
+                    input(u64::from(i) + 5000) & 0x7f
+                }
+            })
+            .collect();
+        let mut bytes: Vec<u8> = indices
+            .iter()
+            .flat_map(|v| v.to_le_bytes()[..el as usize].to_vec())
+            .collect();
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        let mut gpu = Gpu::default();
+        gpu.put(
+            buf(1),
+            &bytes
+                .chunks(4)
+                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect::<Vec<_>>(),
+        );
+        let draw = [count, 4, first, 0x33, 9];
+        gpu.put(buf(2), &draw);
+        gpu.map(buf(3), 32);
+        put_heap(&mut gpu, buf(0), buf(7), 0x1c);
+        let per = per_prim(mode);
+        let max_verts = prims(mode, count, 1) * per;
+        gpu.map(buf(7), u64::from(0x40 + max_verts * el));
+        let mut want = gpu.clone();
+        let l = layout();
+        let h = |f| off(&l, "poly_heap", f);
+        let bottom = want.r32(buf(0) + h("bottom"));
+        let offs = bottom.next_multiple_of(16);
+        want.w32(buf(0) + h("bottom"), bottom + max_verts * el + 16);
+        let out = buf(7) + u64::from(offs);
+        let range = size_el - first;
+        let load = |id: u32| {
+            if id >= range {
+                0
+            } else {
+                indices[(first + id) as usize]
+            }
+        };
+        let mut out_prims = 0;
+        let mut needle = 0;
+        while needle < count {
+            let mut next = needle;
+            while next < count && load(next) != restart {
+                next += 1;
+            }
+            let sub = prims(mode, next - needle, 1);
+            for i in 0..sub {
+                for vtx in 0..per {
+                    let id = vertex_of(mode, first_provokes, i, vtx, sub);
+                    let y = load(needle.wrapping_add(id));
+                    let x = u64::from((out_prims + i) * per + vtx);
+                    for b in 0..u64::from(el) {
+                        want.w8(out + x * u64::from(el) + b, (y >> (8 * b)) as u8);
+                    }
+                }
+            }
+            out_prims += sub;
+            needle = next + 1;
+        }
+        for (i, v) in [out_prims * per, draw[1], offs / el, draw[3], draw[4]]
+            .iter()
+            .enumerate()
+        {
+            want.w32(buf(3) + 4 * i as u64, *v);
+        }
+        let a = args(
+            p,
+            &[
+                ("heap", buf(0)),
+                ("index_buffer", buf(1)),
+                ("in_draw", buf(2)),
+                ("out_draw", buf(3)),
+                ("max_draws", 1),
+                ("restart_index", u64::from(restart)),
+                ("index_buffer_size_el", u64::from(size_el)),
+                ("index_size_log2", u64::from(s)),
+                ("flatshade_first", u64::from(first_provokes)),
+            ],
+        );
+        changed += check(p, &a, [1024, 1, 1], &gpu, &want);
+    }
+    changed
+}
+
+/// The bits of `x` at the even places and those of `y` at the odd
+/// (`nir_interleave`).
+fn interleave(x: u32, y: u32) -> u32 {
+    (0..16).fold(0, |v, i| {
+        v | (x >> i & 1) << (2 * i) | (y >> i & 1) << (2 * i + 1)
+    })
+}
+
+/// The metadata word of tile (x, y) of layer z of a compressed image of
+/// `w` by `h` tiles: the coordinates interleaved over the bits of the
+/// smaller side, the rest of the larger side's coordinate above them, and
+/// the layers strided (`index_metadata` of `compression.cl`).
+fn metadata_index(x: u32, y: u32, z: u32, w: u32, h: u32, layer_stride: u32) -> u32 {
+    let major = if w > h { x } else { y };
+    let minor = w.min(h);
+    let bits = if minor <= 1 {
+        0
+    } else {
+        32 - (minor - 1).leading_zeros()
+    };
+    let mask = (1 << bits) - 1;
+    interleave(x & mask, y & mask) + ((major & !mask) << bits) + layer_stride * z
+}
+
+/// The pixel of a twiddled image at (x, y): its tile's place in raster
+/// order of tiles `tw` by `th`, each row of tiles `aligned_w` pixels wide,
+/// and Morton order inside the tile (`libagx_twiddle_coordinates`).
+fn twiddled(x: u32, y: u32, tw: u32, th: u32, aligned_w: u32) -> u32 {
+    let (ox, oy) = (x & (tw - 1), y & (th - 1));
+    (y - oy) * aligned_w + (x - ox) * th + interleave(ox, oy)
+}
+
+/// `libagx_fast_clear`: one thread a 16 by 16 tile of samples of a
+/// compressed image, which marks its metadata solid in both words and
+/// writes eight copies of the colour, as wide as a sample of every sample
+/// of a pixel, at the start of the tile in the body, the tile placed as a
+/// twiddled image of the image's pixels places it. A multisampled image's
+/// tile of samples is 8 by 8 pixels at four samples and 16 by 8 at two.
+fn ref_fast_clear(p: &Value) -> usize {
+    let v = p["variant"].as_u64().unwrap() as u32;
+    let (bs_log2, samples_log2) = (v % 5, v / 5);
+    let samples = 1u32 << samples_log2;
+    let block = (1u32 << bs_log2) * samples;
+    let stretch = |x: u32, y: u32| match samples {
+        4 => (x / 2, y / 2),
+        2 => (x, y / 2),
+        _ => (x, y),
+    };
+    let colour = [input(1), input(2), input(3), input(4)];
+    let solid = 0x0505_0505u32 ^ v;
+    let mut changed = 0;
+    // (tiles across, tiles down, layers, the tile of the twiddled layout)
+    for (w, h, layers, tw, th) in [(4u32, 2u32, 2u32, 16u32, 16u32), (1, 4, 1, 32, 8)] {
+        let meta_stride = 8u32;
+        let aligned_w = stretch(16 * w, 16 * h).0.next_multiple_of(tw);
+        let mut writes: Vec<(u64, u32)> = Vec::new();
+        let mut layer_end = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let (px, py) = stretch(16 * x, 16 * y);
+                let offs = twiddled(px, py, tw, th, aligned_w) * block / 16;
+                layer_end = layer_end.max(offs + 8);
+            }
+        }
+        let body_stride = layer_end + 3;
+        for z in 0..layers {
+            for y in 0..h {
+                for x in 0..w {
+                    let m = metadata_index(x, y, z, w, h, meta_stride);
+                    let at = buf(0) + 8 * u64::from(m);
+                    writes.push((at, solid));
+                    writes.push((at + 4, solid));
+                    let (px, py) = stretch(16 * x, 16 * y);
+                    let offs = twiddled(px, py, tw, th, aligned_w) * block / 16 + z * body_stride;
+                    let at = buf(1) + 16 * u64::from(offs);
+                    if block == 1 {
+                        writes.push((at, colour[0]));
+                        writes.push((at + 4, colour[1]));
+                    } else {
+                        for i in 0..u64::from(8 * block / 16) {
+                            for (c, word) in colour.iter().enumerate() {
+                                writes.push((at + 16 * i + 4 * c as u64, *word));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut gpu = Gpu::default();
+        gpu.map(buf(0), 8 * u64::from(meta_stride * layers));
+        gpu.map(buf(1), 16 * u64::from(body_stride * layers));
+        let mut want = gpu.clone();
+        for (a, word) in writes {
+            want.w32(a, word);
+        }
+        let a = args(
+            p,
+            &[
+                ("meta", buf(0)),
+                ("body", buf(1)),
+                ("width_tl", u64::from(w)),
+                ("height_tl", u64::from(h)),
+                ("tile_w_el", u64::from(tw)),
+                ("tile_h_el", u64::from(th)),
+                ("meta_layer_stride_tl", u64::from(meta_stride)),
+                ("body_layer_stride_uint4", u64::from(body_stride)),
+                ("a", u64::from(colour[0])),
+                ("b", u64::from(colour[1])),
+                ("c", u64::from(colour[2])),
+                ("d", u64::from(colour[3])),
+                ("solid_mode", u64::from(solid)),
+            ],
+        );
+        changed += check(p, &a, [w, h, layers], &gpu, &want);
+    }
+    changed
+}
+
+/// The texel of the compressed image of `decompress_run` at a coordinate.
+fn compressed_texel(c: [u32; 3]) -> [u32; 4] {
+    let n = u64::from(c[0] | c[1] << 10 | c[2] << 20);
+    [0, 1, 2, 3].map(|k| input(4 * n + k))
+}
+
+/// The tiles to decompress, the memory before and after, and the run.
+type DecompressRun = (Vec<[u32; 3]>, Gpu, Gpu, Paged);
+
+/// `libagx_decompress` on a launch of 3 by 2 tiles and two layers, each
+/// third tile uncompressed already: one group of 32 threads a 16 by 16
+/// tile, each thread reading half a row of samples through the texture
+/// descriptor of state slot 0 and writing them through the PBE descriptor
+/// of slot 1, and thread 0 then marking the tile uncompressed. The texels
+/// come from the device's image, the compression of the body being the
+/// host's (GD6). Gives the tiles to decompress, the memory before and
+/// after with every tile marked, and what the run left.
+fn decompress_run(p: &Value) -> DecompressRun {
+    let name = label(p);
+    let (w, h, layers, stride) = (3u32, 2u32, 2u32, 8u32);
+    let uncompressed = 0x0123_4567_89ab_cdefu64;
+    let mut gpu = Gpu::default();
+    put_filled(&mut gpu, buf(0), 48, 900);
+    gpu.map(buf(1), 8 * u64::from(stride * layers));
+    let mut want = gpu.clone();
+    let mut tiles = Vec::new();
+    for z in 0..layers {
+        for y in 0..h {
+            for x in 0..w {
+                let at = buf(1) + 8 * u64::from(metadata_index(x, y, z, w, h, stride));
+                if (x + y + z).is_multiple_of(3) {
+                    gpu.w64(at, uncompressed);
+                } else {
+                    gpu.w64(at, 0x0c0c_0c0c_0c0c_0c0c);
+                    tiles.push([x, y, z]);
+                }
+                want.w64(at, uncompressed);
+            }
+        }
+    }
+    let t = translate_of(p).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let texture = t
+        .interface
+        .textures
+        .iter()
+        .find(|i| i.slot == 0)
+        .expect("ts0");
+    let image = t
+        .interface
+        .images
+        .iter()
+        .find(|i| i.slot == 1)
+        .expect("ts1");
+    let a = args(
+        p,
+        &[
+            ("images", buf(0)),
+            ("metadata", buf(1)),
+            ("tile_uncompressed", uncompressed),
+            ("metadata_layer_stride_tl", u64::from(stride)),
+            ("metadata_width_tl", u64::from(w)),
+            ("metadata_height_tl", u64::from(h)),
+        ],
+    );
+    let mut paged = Paged::new(&gpu);
+    paged.texture = Some((texture.binding, compressed_texel));
+    paged.image = Some(image.binding);
+    exec::dispatch(
+        &t.spirv,
+        &Grid {
+            groups: [w, h, layers],
+            local: local_of(p),
+            limit: None,
+        },
+        &uniforms(p, &a),
+        &push([32 * w, h, layers]),
+        &mut paged,
+    )
+    .unwrap_or_else(|e| panic!("{name}: {e}"));
+    (tiles, gpu, want, paged)
+}
+
+/// F8 of GZ17c: `decompress` translates with its two state slots bound,
+/// and its result needs the lockstep of its one SIMD group, which neither
+/// the executor nor a host's work group gives. Every thread of a group
+/// loads the tile's metadata and returns when it is already the word of an
+/// uncompressed tile; thread 0 writes that word at the end, with no barrier
+/// between (Mesa's group is the SIMD group, whose 32 threads load before
+/// any stores). The executor runs a group's threads one after another to
+/// its next barrier, so thread 0 marks the tile and the other 31 return:
+/// each tile gets the half row of thread 0 alone. This test holds that
+/// behaviour, texel for texel, and fails when the translation orders the
+/// group's loads before its stores, which is when `decompress` joins
+/// [`REFERENCES`] with the whole tile as its reference.
+#[test]
+fn decompress_runs_thread_zero_alone_without_the_lockstep_of_its_simd_group() {
+    let corpus = corpus();
+    let of: Vec<&Value> = corpus
+        .iter()
+        .filter(|p| p["name"] == "decompress")
+        .collect();
+    assert_eq!(of.len(), 3);
+    for p in of {
+        let name = label(p);
+        let samples = 1u32 << p["variant_args"]["log2_samples__3"].as_u64().unwrap();
+        let (tiles, gpu, want, paged) = decompress_run(p);
+        assert_eq!(paged.stores, 8 * tiles.len(), "{name}: the texel stores");
+        compare(&name, &gpu, &paged.gpu(&gpu), &want);
+        if samples > 1 {
+            // Mesa writes a multisampled image as a 2D image at a place it
+            // computes (`agx_nir_lower_texture_early`), so the texels of
+            // these variants land where the store by address of GZ16e will
+            // put them, which the device's image here does not model.
+            continue;
+        }
+        // Thread 0's half row: the first eight texels of the tile's first
+        // row.
+        let mut thread0 = BTreeSet::new();
+        for [x, y, z] in &tiles {
+            for i in 0..8 {
+                thread0.insert([16 * x + i, 16 * y, *z]);
+            }
+        }
+        let written: BTreeSet<[u32; 3]> = paged.written.keys().copied().collect();
+        assert_eq!(written, thread0, "{name}: the texels written");
+        for (c, texel) in &paged.written {
+            assert_eq!(*texel, compressed_texel(*c), "{name}: the texel at {c:?}");
+        }
+    }
+}
+
 type Reference = fn(&Value) -> usize;
 
 /// The kernels of GF26 with a reference of ours; each runs every variant.
@@ -1337,6 +1966,10 @@ const REFERENCES: &[(&str, Reference)] = &[
     ("copy_timestamp", ref_copy_timestamp),
     ("write_u32", ref_write_u32),
     ("tess_setup_indirect", ref_tess_setup_indirect),
+    ("copy_uchar", ref_copy_uchar),
+    ("draw_robust_index", ref_draw_robust_index),
+    ("unroll_restart", ref_unroll_restart),
+    ("fast_clear", ref_fast_clear),
 ];
 
 /// GZ17b's proof: E for every variant of each kernel of [`REFERENCES`].
