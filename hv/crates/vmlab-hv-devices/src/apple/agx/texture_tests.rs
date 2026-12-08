@@ -620,3 +620,45 @@ fn sampler_modes() {
         [0x3f80_0000, 0, 0x3f00_0000, 0x3f80_0000]
     );
 }
+
+/// The body of T14 over a seeded mutator of a mipmapped cube's descriptor
+/// followed by texel bytes: bit flips and bytes set in the descriptor,
+/// which reach every field, with no wall-clock limit.
+#[test]
+fn the_texture_readers_take_mutated_descriptors_without_a_panic() {
+    use super::texture_fuzzing;
+    let mut s = shape(Tiling::Gpu, RGBA8, 32, 32);
+    s.mipmapped = true;
+    s.layers = 6;
+    s.page_aligned_layers = true;
+    let mut t = texture(s, Dimension::Cube);
+    t.last_level = 5;
+    let mut image = encode_texture(&t);
+    image.extend((0..4096u32).map(|n| (n * 7) as u8));
+    assert_eq!(texture_fuzzing::one(&image), Some(t));
+    let mut state = 0x1754u64;
+    let mut step = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut accepted = 0;
+    for _ in 0..3000 {
+        let mut input = image.clone();
+        for _ in 0..(step() % 4) + 1 {
+            let pick = step();
+            let at = ((pick >> 8) % 24) as usize;
+            match step() % 3 {
+                0 => input[at] ^= 1 << (pick % 8),
+                1 => input[at] = (pick >> 32) as u8,
+                _ => input[at] = 0,
+            }
+        }
+        if texture_fuzzing::one(&input).is_some() {
+            accepted += 1;
+        }
+        texture_fuzzing::one(&input[..(step() as usize) % input.len()]);
+    }
+    assert!(accepted > 0);
+}

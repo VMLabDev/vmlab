@@ -114,6 +114,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "apple_agx_texture"
+path = "fuzz_targets/apple_agx_texture.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "apple_apfs"
 path = "fuzz_targets/apple_apfs.rs"
 test = false

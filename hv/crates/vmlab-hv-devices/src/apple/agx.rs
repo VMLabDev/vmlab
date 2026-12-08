@@ -71,6 +71,8 @@ pub mod miptree;
 pub mod queue;
 pub mod target;
 pub mod texture;
+#[cfg(test)]
+pub mod texture_fuzzing;
 pub mod uat;
 pub mod vdm;
 #[cfg(test)]
