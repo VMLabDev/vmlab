@@ -246,6 +246,7 @@ enum Enc {
     Lod,
     Zs,
     Exreg16,
+    Pbesource,
     Uvs,
     Dalu64,
     Dhalf,
@@ -318,6 +319,7 @@ impl Enc {
             Enc::Lod => "lod",
             Enc::Zs => "zs",
             Enc::Exreg16 => "exreg16",
+            Enc::Pbesource => "pbesource",
             Enc::Uvs => "uvs",
             Enc::Dalu64 => "dalu64",
             Enc::Dhalf => "dhalf",
@@ -463,6 +465,9 @@ impl Enc {
                 }
             }
             Enc::Exreg16 => Operand::new(Kind::Reg, bits(v, 0, 7)),
+            Enc::Pbesource => Operand::new(Kind::Reg, bits(v, 0, 7))
+                .size(size32(bit(v, 8)))
+                .count(4),
             Enc::Uvs => {
                 if bit(v, 8) == 0 {
                     Operand::new(Kind::Reg, bits(v, 0, 7))
@@ -966,6 +971,12 @@ pub enum Op {
     Smpf,
     Smpi,
     Imgwblk,
+    Imgw,
+    ImageBarrier1,
+    ImageBarrier2,
+    ImageBarrier3,
+    ImageBarrier4,
+    FlushMemoryToTexture,
     PixWait,
     PixRel,
     NoVar,
@@ -1074,6 +1085,12 @@ impl Op {
             Op::Smpf => "smpf",
             Op::Smpi => "smpi",
             Op::Imgwblk => "imgwblk",
+            Op::Imgw => "imgw",
+            Op::ImageBarrier1 => "image_barrier_1",
+            Op::ImageBarrier2 => "image_barrier_2",
+            Op::ImageBarrier3 => "image_barrier_3",
+            Op::ImageBarrier4 => "image_barrier_4",
+            Op::FlushMemoryToTexture => "flush_memory_to_texture",
             Op::PixWait => "pixwait",
             Op::PixRel => "pixrel",
             Op::NoVar => "no_var",
@@ -1653,6 +1670,37 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .flag("rtz", "53")
             .done(),
     );
+    // GZ16: the image write of a kernel, whose format is the PBE
+    // descriptor's, and the memory barriers of the group that Mesa writes
+    // around images (GX13: no host code).
+    t.push(
+        Spec::new(Op::Imgw, "imgw", (6, 8))
+            .exact("0:7", "11110001")
+            .src(Pbesource, "9:14 56:57 8")
+            .src(Heap, "48:52 39")
+            .src(Texture, "32:37 62:63 38:39")
+            .src(Coord, "16:21 58:59 22 47")
+            .src(Uvs, "24:29 60:61 31")
+            .exact("23 43 46", "111")
+            .enumerated("dim", DIM, "40:42 55")
+            .flag("rtz", "53")
+            .enumerated("coherency", COHERENCY, "44:45")
+            .done(),
+    );
+    for (op, name, byte) in [
+        (Op::ImageBarrier1, "image_barrier_1", "10101010"),
+        (Op::ImageBarrier2, "image_barrier_2", "10101110"),
+        (Op::ImageBarrier3, "image_barrier_3", "10101001"),
+        (Op::ImageBarrier4, "image_barrier_4", "10101101"),
+        (Op::FlushMemoryToTexture, "flush_memory_to_texture", "01000000"),
+    ] {
+        t.push(
+            Spec::new(op, name, (2, 2))
+                .exact("0:7", "11110101")
+                .exact("8:15", byte)
+                .done(),
+        );
+    }
     // Slice 4 less sampling (GZ9): the pixel's wait and release, varyings
     // out and in, the tile read, the sample mask and the depth/stencil
     // emit.

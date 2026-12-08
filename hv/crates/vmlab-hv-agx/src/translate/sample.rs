@@ -38,10 +38,14 @@
 //!   on gathers only, so any other computed offset is refused.
 //! - `smpi`: `OpImageFetch` with its level (or sample) and offset.
 //!
+//! `rw` (with or without `coherent`) is the load of an image in a kernel
+//! (GZ16): a fetch, of the storage image of a written image when the slot
+//! is one of `Bindings::image_loads` (`image.rs`).
+//!
 //! Refused (GD8): a texture from the heap or a register, a sampler from a
 //! register, `query_lod` (a level query), sparse residency, `kill`, `rw`
-//! and `coherent`, an offset on a cube, and every operand form Mesa does
-//! not write.
+//! and `coherent` outside a kernel's fetch, an offset on a cube, and every
+//! operand form Mesa does not write.
 
 use super::{Class, Image, Stage, Tx, class_type, vec4};
 use crate::isa::{DIM, Instr, Kind, Op, Operand, enum_name};
@@ -59,15 +63,15 @@ pub struct Sampler {
 
 /// The image a `dim` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Shape {
-    dim: u32,
-    arrayed: bool,
-    ms: bool,
+pub(super) struct Shape {
+    pub(super) dim: u32,
+    pub(super) arrayed: bool,
+    pub(super) ms: bool,
     /// The components of the coordinate before the layer or sample.
-    comps: u16,
+    pub(super) comps: u16,
 }
 
-fn shape(dim: u32) -> Result<Shape, String> {
+pub(super) fn shape(dim: u32) -> Result<Shape, String> {
     let s = |dim, arrayed, ms, comps| Shape {
         dim,
         arrayed,
@@ -271,7 +275,26 @@ impl Tx<'_> {
         if !fetch && sampler.kind != Kind::Ss {
             return Err("only a sampler state slot".into());
         }
-        for flag in ["query_lod", "sparse", "kill", "rw", "coherent"] {
+        // `rw` and `coherent` mark the load of an image (GZ16): a fetch in
+        // a kernel. One of an image the kernel writes reads its storage
+        // binding (GD14).
+        let image_load = ins.modifier("rw") == Some(1);
+        if image_load && !(fetch && self.stage == Stage::Kernel) {
+            return Err("rw outside a fetch of a kernel".into());
+        }
+        if ins.modifier("coherent") == Some(1) && !image_load {
+            return Err("coherent".into());
+        }
+        if image_load
+            && let Some(&(_, image)) = self
+                .bindings
+                .image_loads
+                .iter()
+                .find(|(ts, _)| *ts == texture.value as u32)
+        {
+            return self.image_read(ins, image);
+        }
+        for flag in ["query_lod", "sparse", "kill"] {
             if ins.modifier(flag) != Some(0) {
                 return Err(flag.to_string());
             }
@@ -504,6 +527,18 @@ impl Tx<'_> {
         if shadow && gather == 0 && mask != 1 {
             return Err("a comparison that writes more than one component".into());
         }
+        self.put_texel(&dest, mask, class, texel)
+    }
+
+    /// The components of `mask` of a texel of `class` into `dest`, in
+    /// order, at the width of `dest`.
+    pub(super) fn put_texel(
+        &mut self,
+        dest: &Operand,
+        mask: u32,
+        class: Class,
+        texel: Id,
+    ) -> Result<(), String> {
         if dest.kind != Kind::Reg {
             return Err("a destination not in registers".into());
         }
@@ -530,7 +565,7 @@ impl Tx<'_> {
                 (Class::Uint, _) => comp,
                 _ => self.m.emit(op::BITCAST, &u32_type(), &[comp]),
             };
-            self.write(&dest, element, bits).ok_or("dest")?;
+            self.write(dest, element, bits).ok_or("dest")?;
             element += 1;
         }
         Ok(())
