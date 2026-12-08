@@ -303,6 +303,7 @@ impl ZsPlan {
             height: self.height,
             address,
         }
+        view: target::View::PLAIN,
     }
 }
 
