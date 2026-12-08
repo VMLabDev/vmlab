@@ -10,6 +10,14 @@
 //! compiler allocates it to values of programs that have no control flow,
 //! such as the pixel coordinate in the background programs of a load.
 //!
+//! A `stop` inside control flow does not end its part (GZ16b): Mesa's
+//! `libagx` asserts (in the address arithmetic of an image atomic, for one)
+//! end the threads that fail them with a `stop` under an `if`, and the part
+//! goes on after it. Such a `stop` is followed by a control flow
+//! instruction that closes or flips its selection (`pop_exec`, `else`,
+//! `while`, `jmp_exec_any`), which neither trap padding nor the start of a
+//! preamble is (`conditional_stop`).
+//!
 //! After the `stop` of a part, up to the next part or the end of the binary,
 //! the bytes are `trap` padding, then zero bytes where the next part is
 //! aligned. Mesa's compiler puts the main program first
@@ -43,6 +51,21 @@ pub struct Program {
     pub main: Vec<Instr>,
 }
 
+/// Whether the instruction at `offset` of `code`, after a `stop`, closes or
+/// flips a selection: then the `stop` was inside control flow and the part
+/// goes on (GZ16b).
+fn conditional_stop(code: &[u8], offset: usize) -> bool {
+    matches!(
+        decode_one(code, offset).map(|i| i.op),
+        Ok(Op::PopExec
+            | Op::ElseIcmp
+            | Op::ElseFcmp
+            | Op::WhileIcmp
+            | Op::WhileFcmp
+            | Op::JmpAny)
+    )
+}
+
 /// Decode one part: instructions up to and including `stop`, then trap
 /// padding to the end of `code`.
 pub fn decode_part(code: &[u8], part: &'static str) -> Result<Vec<Instr>, ProgramError> {
@@ -52,7 +75,7 @@ pub fn decode_part(code: &[u8], part: &'static str) -> Result<Vec<Instr>, Progra
         let ins =
             decode_one(code, offset).map_err(|source| ProgramError::Decode { part, source })?;
         offset += ins.len();
-        let stop = ins.op == Op::Stop;
+        let stop = ins.op == Op::Stop && !conditional_stop(code, offset);
         out.push(ins);
         if stop {
             while offset < code.len() {
@@ -116,7 +139,7 @@ pub fn decode_run(code: &[u8], part: &'static str) -> Result<Vec<Instr>, Program
         let ins =
             decode_one(code, offset).map_err(|source| ProgramError::Decode { part, source })?;
         offset += ins.len();
-        let stop = ins.op == Op::Stop;
+        let stop = ins.op == Op::Stop && !conditional_stop(code, offset);
         out.push(ins);
         if stop {
             return Ok(out);

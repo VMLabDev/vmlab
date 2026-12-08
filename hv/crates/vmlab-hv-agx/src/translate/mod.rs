@@ -87,6 +87,10 @@ use crate::spirv::{Id, Module, Type, num, op, u16_type, u32_type};
 const REG_HALVES: u32 = 256;
 /// The binding of the uniform buffer.
 pub const UNIFORM_BINDING: u32 = 0;
+/// The `r0l` of a thread that a `stop` under control flow ended (GZ16b):
+/// past the pops of any part Mesa writes, so the thread is never active
+/// again.
+const STOPPED: u16 = 0x8000;
 /// The descriptor set of a vertex module's bindings (GZ7c): a draw binds a
 /// vertex and a fragment module in one pipeline, each with its own uniform
 /// buffer, so the vertex module's are in set 1 and every other stage's in
@@ -380,6 +384,9 @@ struct Tx<'a> {
     /// atomic (GF25): its images are bytes of guest memory, which the
     /// atomics reach by address (GD14, GZ16b).
     by_address: bool,
+    /// The offset of the last instruction of the structured part being
+    /// translated: its `stop` ends the part, not a thread.
+    part_end: Option<usize>,
     /// Register halves whose value the translation knows.
     known: HashMap<u16, u16>,
     /// The execution flag of a program with control flow.
@@ -498,6 +505,7 @@ impl<'a> Tx<'a> {
             images: HashMap::new(),
             storage: HashMap::new(),
             by_address: false,
+            part_end: None,
             known: HashMap::new(),
             exec: None,
             hoisted: None,
@@ -779,6 +787,17 @@ impl<'a> Tx<'a> {
         self.in_preamble = part == "preamble";
         self.current = ins.offset;
         match ins.op {
+            // GZ16b: a `stop` under the execution flag ends the thread: its
+            // counter is set past any pop the part gives back, so it runs
+            // nothing more, and it stays for the exchanges and barriers of
+            // its group (GR10). The last `stop` of a part is its end.
+            Op::Stop if self.exec.is_some() && Some(ins.offset) != self.part_end => {
+                let gone = self.m.constant_u16(STOPPED);
+                self.store_half(true, 0, gone);
+                let exec = self.exec.expect("checked");
+                let f = self.m.constant_bool(false);
+                self.m.emit_void(op::STORE, &[exec, f]);
+            }
             Op::Stop | Op::Trap | Op::Wait => {}
             // The renderer fills the slot from the descriptor that
             // `bindless::find` names (GZ23); the module has nothing to do.
