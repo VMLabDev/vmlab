@@ -46,9 +46,12 @@ glsl layout-address-coherent.spv -DQUAL=coherent layout.comp
 glsl layout-workgroup.spv -DMEM_WG layout.comp
 glsl layout-workgroup-32k.spv -DMEM_WG -DBYTES=32768 layout.comp
 for width in 8 16 32; do
-    for bar in 0 1; do
+    for bar in 0 1 2; do
         glsl "order-$width-$bar.spv" "-DWIDTH=$width" "-DBAR=$bar" order.comp
-        glsl "order-$width-$bar-coherent.spv" "-DWIDTH=$width" "-DBAR=$bar" -DQUAL=coherent order.comp
+    done
+    for first in 8 16 32; do
+        glsl "order-$width-1-after$first.spv" "-DWIDTH=$width" -DBAR=1 "-DFIRST=$first" order.comp
+        glsl "order-$width-1-after$first-coherent.spv" "-DWIDTH=$width" -DBAR=1 "-DFIRST=$first" -DQUAL=coherent order.comp
     done
 done
 glsl prefix-address-plain.spv prefix.comp

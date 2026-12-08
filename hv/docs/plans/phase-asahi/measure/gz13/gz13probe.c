@@ -537,14 +537,23 @@ static void gh9_one(struct gpu *g, const char *name, uint32_t groups, const char
     memset(g->map + AUX_OFF, 0xa5, (size_t)groups * 65536);
     struct push pc = {.src = g->addr + SRC_OFF, .dst = g->addr + DST_OFF, .aux = g->addr + AUX_OFF,
                       .count = groups * 1024};
-    double ms = dispatch(g, pipe, &pc, groups);
-    uint32_t mask = 0, threads = 0;
-    for (uint32_t i = 0; i < groups * 1024; i++) {
-        mask |= dst[i];
-        threads += dst[i] != 0;
+    // Five runs. What follows the first line is of the last run.
+    double ms = 0;
+    uint32_t mask = 0, threads = 0, runs_wrong = 0;
+    for (int r = 0; r < 5; r++) {
+        memset(dst, 0xff, groups * 1024 * 4);
+        memset(g->map + AUX_OFF, 0xa5, (size_t)groups * 65536);
+        ms = dispatch(g, pipe, &pc, groups);
+        uint32_t here = 0;
+        for (uint32_t i = 0; i < groups * 1024; i++) {
+            mask |= dst[i] & 0x1f;
+            here += (dst[i] & 0x1f) != 0;
+        }
+        threads += here;
+        runs_wrong += here != 0;
     }
-    printf("gh9 %s = %s (%u groups, %s, wrong steps 0x%x in %u threads, %.2f ms)\n", name,
-           mask == 0 ? "ok" : "WRONG", groups, note, mask, threads, ms);
+    printf("gh9 %s = %s (5 runs of %u groups, %s, wrong steps 0x%x in %u threads of %u runs, last run %.2f "
+           "ms)\n", name, mask == 0 ? "ok" : "WRONG", groups, note, mask, threads, runs_wrong, ms);
     if (mask & 4) {
         // What the threads of step 4 saw in place of the 16-bit value: the
         // bytes that step 1 left there (the store of the other thread had
@@ -620,15 +629,24 @@ static void gh9(struct gpu *g) {
 }
 
 // A store by address, a barrier, a load by another thread: order-*.spv.
-static void order_one(struct gpu *g, int width, int bar, int coherent) {
+// `first` is 0, or the width of the cells that the same bytes held before.
+static void order_one(struct gpu *g, int width, int bar, int first, int coherent) {
+    static const char *bars[3] = {"barrier", "memoryBarrierBuffer and barrier", "memoryBarrier and barrier"};
     enum { RUNS = 5 };
     uint32_t groups = 8;
     uint32_t *dst = (uint32_t *)(g->map + DST_OFF);
-    char name[64];
-    snprintf(name, sizeof name, "order-%d-%d%s.spv", width, bar, coherent ? "-coherent" : "");
+    char name[64], what[96];
+    if (first) {
+        snprintf(name, sizeof name, "order-%d-%d-after%d%s.spv", width, bar, first, coherent ? "-coherent" : "");
+        snprintf(what, sizeof what, "order %d bits after %d bits, %s, %s", width, first,
+                 coherent ? "coherent" : "not coherent", bars[bar]);
+    } else {
+        snprintf(name, sizeof name, "order-%d-%d.spv", width, bar);
+        snprintf(what, sizeof what, "order %d bits, %s", width, bars[bar]);
+    }
     VkPipeline pipe = pipeline(g, name, g->layout);
     if (!pipe) return;
-    uint64_t loads = 0, threads = 0, left = 0, primed = 0, own = 0;
+    uint64_t loads = 0, threads = 0, left = 0, loads1 = 0;
     uint32_t runs_wrong = 0;
     for (int r = 0; r < RUNS; r++) {
         memset(dst, 0xff, groups * 1024 * 4);
@@ -638,10 +656,9 @@ static void order_one(struct gpu *g, int width, int bar, int coherent) {
         dispatch(g, pipe, &pc, groups);
         uint64_t before = loads;
         for (uint32_t i = 0; i < groups * 1024; i++) {
-            loads += dst[i] & 0xffu;
-            own += (dst[i] >> 8) & 0xffu;
-            primed += dst[i] >> 16;
-            threads += (dst[i] & 0xffu) != 0;
+            loads += dst[i] & 0xffffu;
+            loads1 += dst[i] >> 16;
+            threads += (dst[i] & 0xffffu) != 0;
         }
         runs_wrong += loads != before;
         // What the CPU finds in the buffer afterwards.
@@ -655,13 +672,11 @@ static void order_one(struct gpu *g, int width, int bar, int coherent) {
             }
         }
     }
-    printf("order %d bits, %s, %s = %s (%d runs of %u threads and %u loads: %llu loads in %llu threads of %u "
-           "runs did not see the store of another thread, %llu loads not the thread's own store, %llu cells "
-           "wrong afterwards, sum of step 1 %llu)\n",
-           width, coherent ? "coherent" : "not coherent", bar ? "memoryBarrierBuffer and barrier" : "barrier",
-           loads == 0 && left == 0 && own == 0 && primed == 0 ? "ok" : "WRONG", RUNS, groups * 1024,
+    printf("%s = %s (%d runs of %u threads and %u loads: %llu loads in %llu threads of %u runs did not see "
+           "the store, %llu wrong loads in the round before, %llu cells wrong afterwards)\n",
+           what, loads == 0 && left == 0 && loads1 == 0 ? "ok" : "WRONG", RUNS, groups * 1024,
            groups * 1024 * 64, (unsigned long long)loads, (unsigned long long)threads, runs_wrong,
-           (unsigned long long)own, (unsigned long long)left, (unsigned long long)primed);
+           (unsigned long long)loads1, (unsigned long long)left);
     vkDestroyPipeline(g->dev, pipe, NULL);
 }
 
@@ -670,9 +685,13 @@ static void order(struct gpu *g) {
         printf("order = not run: the device lacks 8-bit or 16-bit storage\n");
         return;
     }
-    for (int coherent = 0; coherent < 2; coherent++)
-        for (int width = 8; width <= 32; width *= 2)
-            for (int bar = 0; bar < 2; bar++) order_one(g, width, bar, coherent);
+    for (int width = 8; width <= 32; width *= 2) {
+        for (int bar = 0; bar < 3; bar++) order_one(g, width, bar, 0, 0);
+        for (int first = 8; first <= 32; first *= 2) {
+            order_one(g, width, 1, first, 0);
+            order_one(g, width, 1, first, 1);
+        }
+    }
 }
 
 // ----------------------------------------------------------- GH11, GU9
