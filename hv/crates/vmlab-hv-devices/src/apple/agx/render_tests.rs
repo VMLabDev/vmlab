@@ -2015,10 +2015,10 @@ fn a_loaded_depth_buffer_tests_the_draws_and_is_stored_back() {
     check_blend(&scene, 0.5);
 }
 
-/// A compressed depth buffer is refused by name before the device opens,
-/// with nothing written (GD8).
+/// A compressed depth buffer whose metadata has no address is refused by
+/// name before the device opens, with nothing written (GD8).
 #[test]
-fn a_compressed_depth_buffer_is_refused_by_name() {
+fn a_compressed_depth_buffer_with_no_metadata_is_refused_by_name() {
     let scene = blend_scene(false);
     let zls = super::vdm_tests::pack(
         "ZLS Control",
@@ -2037,7 +2037,7 @@ fn a_compressed_depth_buffer_is_refused_by_name() {
     assert!(
         notes
             .iter()
-            .any(|n| n.contains("a compressed depth buffer")),
+            .any(|n| n.contains("a compressed depth buffer whose metadata is at address 0")),
         "{notes:?}"
     );
     assert_eq!(read(&scene, LINEAR, 4), [0xee; 4], "nothing is written");
@@ -2428,4 +2428,158 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
         );
         eprintln!("{tiling:?} in {mode:?}: {changed} bytes written back");
     }
+}
+
+/// The metadata of the compressed depth buffer of the GZ9c tests: 512
+/// bytes for 100 by 70, 8 by 8 tiles of 16 by 16 after the padding to
+/// powers of two, of which 7 by 5 cover the buffer.
+const META: u64 = USC_PAGE + 0x3000;
+
+/// The scene of [`blend_scene`] with a stream of no draws, its depth buffer
+/// cleared to `clear` by the background unless `load`, and compressed with
+/// its metadata at [`META`] when `compressed`.
+fn no_draw_scene(load: bool, clear: f32, compressed: bool) -> Scene {
+    use super::vdm_tests::{Stream, pack};
+    let scene = blend_scene(load);
+    let mut s = Stream::new();
+    s.terminate();
+    scene
+        .memory
+        .write_slice(&s.words, GuestAddress(more_phys(STREAM)))
+        .unwrap();
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite32(params + 0x348 + layout::fragment::BG_DEPTH, clear.to_bits());
+    let c = u64::from(compressed);
+    let zls = pack(
+        "ZLS Control",
+        &[
+            ("Z Store", 1),
+            ("Z Load", u64::from(load)),
+            ("Z Store Compress", c),
+            ("Z Load Compress", c),
+        ],
+    );
+    scene.kwrite64(
+        params + layout::fragment::ZLS_CTRL,
+        u64::from_le_bytes(zls.try_into().unwrap()),
+    );
+    if compressed {
+        scene.kwrite64(params + layout::fragment::Z_STORE_COMP, META);
+        if load {
+            scene.kwrite64(params + layout::fragment::Z_LOAD_COMP, META);
+        }
+        scene
+            .memory
+            .write_slice(&[0u8; 512], GuestAddress(more_phys(META)))
+            .unwrap();
+    }
+    scene
+}
+
+/// Every pixel of the stored depth buffer of a GZ9c scene.
+fn stored_depths(scene: &Scene) -> Vec<f32> {
+    let image = Target {
+        index: 0,
+        format: Format::R32Float,
+        layout: Layout::GpuTiled,
+        width: WIDTH,
+        height: HEIGHT,
+        address: DEPTH,
+    };
+    let zs = read(scene, DEPTH, image.span());
+    let mut out = Vec::new();
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = image.offset(x, y);
+            out.push(f32::from_le_bytes(zs[at..at + 4].try_into().unwrap()));
+        }
+    }
+    out
+}
+
+/// GZ9c: a job with no draws stores its depth buffer, which the render
+/// pass takes only for draws: cleared, it holds the background's depth
+/// everywhere; loaded, what it held. Without the device: these move no
+/// pixel through it.
+#[test]
+fn a_job_with_no_draws_stores_its_cleared_or_loaded_depth_buffer() {
+    let scene = no_draw_scene(false, 0.375, false);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let depths = stored_depths(&scene);
+    assert!(depths.iter().all(|d| *d == 0.375), "{:?}", &depths[..8]);
+    let scene = no_draw_scene(true, 0.375, false);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(stored_depths(&scene).iter().all(|d| *d == 0.5));
+}
+
+/// GZ9c: a compressed depth buffer is stored in the form of GD6, its values
+/// in the GPU tiling and every tile of its metadata marked uncompressed, and
+/// loaded back from that form or from fresh metadata; a tile in another
+/// mode is refused by name.
+#[test]
+fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile_is_refused() {
+    let scene = no_draw_scene(false, 0.25, true);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(stored_depths(&scene).iter().all(|d| *d == 0.25));
+    // The 7 by 5 tiles of 100 by 70 are marked, the rest of the 8 by 8
+    // the metadata pads to stays as it was.
+    let meta = read(&scene, META, 512);
+    let plain = 0x7f7f_7f7f_7f7f_7f7fu64.to_le_bytes();
+    let marked = meta.chunks(8).filter(|w| *w == plain).count();
+    assert_eq!(marked, 7 * 5, "{:x?}", &meta[..16]);
+    assert!(meta.chunks(8).all(|w| w == plain || w == [0; 8]));
+    // Loaded from fresh metadata: plain values.
+    let scene = no_draw_scene(true, 0.25, true);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(stored_depths(&scene).iter().all(|d| *d == 0.5));
+    // A tile in a compressed mode.
+    let scene = no_draw_scene(true, 0.25, true);
+    scene
+        .memory
+        .write_slice(&[0x11u8; 8], GuestAddress(more_phys(META + 8)))
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("which the model does not decode")),
+        "{notes:?}"
+    );
+}
+
+/// GZ9c: a depth bias on a 16-bit depth buffer is refused by name before
+/// the device opens: the hardware takes it as an integer (GD8).
+#[test]
+fn a_depth_bias_on_a_16_bit_depth_buffer_is_refused_by_name() {
+    use super::vdm_tests::pack;
+    let scene = blend_scene(false);
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    let zls = pack("ZLS Control", &[("Z Store", 1), ("Z Format", 2)]);
+    scene.kwrite64(
+        params + layout::fragment::ZLS_CTRL,
+        u64::from_le_bytes(zls.try_into().unwrap()),
+    );
+    // The fragment control word of the one PPP record, with the bias on.
+    let control = pack("Fragment control", &[("Depth bias enable", 1)]);
+    scene
+        .memory
+        .write_slice(&control, GuestAddress(more_phys(RECORDS + 4)))
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("a depth bias on a 16-bit depth buffer")),
+        "{notes:?}"
+    );
 }

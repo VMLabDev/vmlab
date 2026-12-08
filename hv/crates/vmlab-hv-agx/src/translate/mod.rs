@@ -24,6 +24,10 @@
 //!   float tile formats and as unsigned components for the integer ones. A
 //!   sample mask other than all samples writes only when the invocation's
 //!   `SampleId` is in the mask, so a multisampled program runs per sample.
+//!   A mask in a register is the samples of one iteration of the loop the
+//!   fast link wraps around a program shaded per sample (GZ9d): the host
+//!   runs every iteration in each sample's invocation, and only the
+//!   iteration of its own sample writes.
 //! - `smpi` with an immediate level 0: a texel fetch (`OpImageFetch`) of
 //!   the texture whose state slot it names, 2D or 2D multisampled. GZ10c
 //!   takes every mode of `smpf` and `smpi` (`sample.rs`).
@@ -31,6 +35,9 @@
 //!   the image of its state slot, for every sample, in a compute dispatch
 //!   of one invocation per pixel.
 //! - `wait` has no meaning in SPIR-V, where a fetch completes in order.
+//! - `dfdx` and `dfdy` (GZ9d): `OpDPdx` and `OpDPdy`, in a fragment program
+//!   only; in a program with control flow they are taken where the whole
+//!   quad runs ([`flow`], GR3).
 //!
 //! GZ8 adds slices 2 and 3 for the programs of Mesa's GL driver:
 //!
@@ -309,10 +316,41 @@ struct Tx<'a> {
     known: HashMap<u16, u16>,
     /// The execution flag of a program with control flow.
     exec: Option<Id>,
+    /// The derivatives of the next instruction, taken ahead of the
+    /// selection on the execution flag that runs it (GR3, [`flow`]).
+    hoisted: Option<Hoisted>,
     iface: Interface,
     fs: frag::FragState,
     vs: vertex::VertexState,
     ks: kernel::KernelState,
+}
+
+/// What an instruction that needs a derivative takes from its quad,
+/// computed where every thread of the quad runs (GR3).
+enum Hoisted {
+    /// The result of `dfdx` or `dfdy`.
+    Value(Id),
+    /// The derivatives in x and in y of each component of the coordinate of
+    /// a sample at an implicit level, which then samples at those
+    /// gradients.
+    Grad(Vec<Id>, Vec<Id>),
+}
+
+/// Whether an instruction needs the values of its quad's other threads:
+/// `dfdx`, `dfdy`, and a sample at an implicit level that is not a gather
+/// (a gather reads level 0).
+pub(super) fn needs_derivative(ins: &Instr) -> bool {
+    match ins.op {
+        Op::Dfdx | Op::Dfdy => true,
+        Op::Smpf => {
+            ins.modifier("gather") == Some(0)
+                && matches!(
+                    enum_name(crate::isa::LOD_TYPE, ins.modifier("lod_type").unwrap_or(0)),
+                    Some("auto_lod" | "auto_lod_bias" | "auto_lod_bias_min")
+                )
+        }
+        _ => false,
+    }
 }
 
 fn outside(ins: &Instr, part: &'static str, why: impl Into<String>) -> TranslateError {
@@ -388,6 +426,7 @@ impl<'a> Tx<'a> {
             storage: HashMap::new(),
             known: HashMap::new(),
             exec: None,
+            hoisted: None,
             fs: frag::FragState::default(),
             vs: vertex::VertexState::default(),
             ks: kernel::KernelState::default(),
@@ -780,11 +819,7 @@ impl<'a> Tx<'a> {
             | Op::One => self.bitop(ins).map_err(|w| bad(&w))?,
             Op::Bitrev | Op::Popcnt | Op::Ffs => self.unary(ins).map_err(|w| bad(&w))?,
             Op::Intl => return Err(bad("the bit interleave has no source of its meaning")),
-            Op::Dfdx | Op::Dfdy => {
-                return Err(bad(
-                    "derivatives need the threads of a quad in uniform control flow (GR3)",
-                ));
-            }
+            Op::Dfdx | Op::Dfdy => self.dfdx(ins).map_err(|w| bad(&w))?,
             Op::PixWait | Op::PixRel => {}
             Op::StVar => self.st_var(ins).map_err(|w| bad(&w))?,
             Op::NoVar => return Err(bad("no_var: a vertex with no outputs")),
@@ -877,9 +912,6 @@ impl<'a> Tx<'a> {
         {
             return Err("only the invocation's own pixel".into());
         }
-        if samples.kind != Kind::Imm {
-            return Err("only an immediate sample mask".into());
-        }
         let offset = ins.immediate("offset").unwrap_or(0) as u32;
         let rt = self
             .render_target(offset)
@@ -912,10 +944,13 @@ impl<'a> Tx<'a> {
             };
             new = self.m.emit(op::COMPOSITE_INSERT, &out_ty, &[comp, new, ch]);
         }
-        let all = (samples.value as u32 & 0xff) == 0xff;
+        // A mask of some samples, or one in a register (the samples of an
+        // iteration of the loop of a program shaded per sample, GZ9d),
+        // writes only for the invocation's sample.
+        let all = samples.kind == Kind::Imm && (samples.value as u32 & 0xff) == 0xff;
         if !all {
             let bit = self.sample_bit();
-            let m = self.m.constant_u32(samples.value as u32);
+            let m = self.samples(&samples)?;
             let zero = self.m.constant_u32(0);
             let hit = self.m.emit(op::BITWISE_AND, &u32_type(), &[bit, m]);
             let hit = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[hit, zero]);

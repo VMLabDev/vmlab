@@ -371,6 +371,10 @@ struct fs_program {
    enum pipe_format format;
    /* The colour is VAR0, blended over the tile (GZ9b). */
    bool blend;
+   /* The samples of the tile; with more than one the colour is VAR0 at
+    * the sample, so the shader runs per sample in the loop of the fast
+    * link (GZ9d). */
+   unsigned samples;
 };
 
 static const struct fs_program fs_programs[] = {
@@ -378,6 +382,7 @@ static const struct fs_program fs_programs[] = {
    {"uniform", PIPE_FORMAT_R8G8B8A8_UNORM},
    {"uniform_bgra8", PIPE_FORMAT_B8G8R8A8_UNORM},
    {"smooth_blend", PIPE_FORMAT_R8G8B8A8_UNORM, true},
+   {"sample_blend", PIPE_FORMAT_R8G8B8A8_UNORM, true, 4},
    {NULL},
 };
 
@@ -390,11 +395,16 @@ compile_fs(FILE *out, const struct fs_program *p)
    nir_shader *s = b.shader;
    s->info.fs.untyped_color_outputs = true;
    nir_def *colour;
+   unsigned samples = p->samples ? p->samples : 1;
    if (p->blend) {
       s->info.inputs_read |= BITFIELD64_BIT(VARYING_SLOT_VAR0);
       colour = nir_load_interpolated_input(
          &b, 4, 32,
-         nir_load_barycentric_pixel(&b, 32, .interp_mode = INTERP_MODE_SMOOTH),
+         samples > 1
+            ? nir_load_barycentric_sample(&b, 32,
+                                          .interp_mode = INTERP_MODE_SMOOTH)
+            : nir_load_barycentric_pixel(&b, 32,
+                                         .interp_mode = INTERP_MODE_SMOOTH),
          nir_imm_int(&b, 0), .component = 0, .dest_type = nir_type_float32,
          .io_semantics.location = VARYING_SLOT_VAR0,
          .io_semantics.num_slots = 1);
@@ -409,11 +419,26 @@ compile_fs(FILE *out, const struct fs_program *p)
    s->info.outputs_written |= BITFIELD64_BIT(FRAG_RESULT_DATA0);
 
    agx_preprocess_nir(s);
+   /* A sample-qualified input makes GLSL's front end run the shader per
+    * sample; the lowered input here carries no variable to say it. */
+   if (samples > 1)
+      s->info.fs.uses_sample_shading = true;
+   /* agx_create_shader_state: the sample intrinsics, sample shading on */
+   NIR_PASS(_, s, agx_nir_lower_sample_intrinsics, true);
 
    /* agx_compile_variant, a fragment shader with no framebuffer fetch */
    struct agx_fs_epilog_link_info link = {0};
    NIR_PASS(_, s, agx_nir_lower_discard_zs_emit);
    NIR_PASS(_, s, agx_nir_lower_fs_output_to_epilog, &link);
+   if (s->info.fs.uses_sample_shading) {
+      /* the sample mask of the loop kept in its register for the epilog */
+      nir_builder e =
+         nir_builder_at(nir_after_impl(nir_shader_get_entrypoint(s)));
+      nir_export_agx(
+         &e, nir_load_exported_agx(&e, 1, 16, .base = AGX_ABI_FIN_SAMPLE_MASK),
+         .base = AGX_ABI_FOUT_SAMPLE_MASK);
+      NIR_PASS(_, s, agx_nir_lower_to_per_sample);
+   }
    NIR_PASS(_, s, agx_nir_lower_sample_mask);
    NIR_PASS(_, s, agx_nir_lower_fs_active_samples_to_register);
    NIR_PASS(_, s, agx_nir_lower_multisampled_image_store);
@@ -427,6 +452,8 @@ compile_fs(FILE *out, const struct fs_program *p)
       .promote_constants = true,
       .no_stop = true,
       .reserved_preamble = FS_UNIFORMS,
+      /* the GL driver's dynamic sample shading */
+      .fs.inside_sample_loop = s->info.fs.uses_sample_shading,
    };
    struct agx_shader_part main = {0};
    compile_part(s, &key, &main);
@@ -452,7 +479,7 @@ compile_fs(FILE *out, const struct fs_program *p)
 
    struct agx_fs_epilog_key ek = {
       .link = link,
-      .nr_samples = 1,
+      .nr_samples = samples,
    };
    for (unsigned rt = 0; rt < 8; ++rt) {
       /* A single colour buffer, GL's default blend state: no blending
@@ -478,27 +505,41 @@ compile_fs(FILE *out, const struct fs_program *p)
    NIR_PASS(_, eb.shader, agx_nir_lower_multisampled_image_store);
    NIR_PASS(_, eb.shader, nir_shader_intrinsics_pass, refuse_sysvals,
             nir_metadata_all, NULL);
+   /* agx_build_meta_shader_internal: an epilog that runs per sample is
+    * not terminal, the loop's footer stops, and it is compiled for the
+    * inside of the loop */
    struct agx_shader_key epilog_key = {
       .dev = agx_gather_device_key(&dev),
       .promote_constants = true,
       .secondary = true,
+      .no_stop = eb.shader->info.fs.uses_sample_shading,
+      /* agx_compile_nir: inside the loop r0l is the loop's */
+      .fs.inside_sample_loop = eb.shader->info.fs.uses_sample_shading,
    };
    struct agx_shader_part epilog = {0};
    compile_part(eb.shader, &epilog_key, &epilog);
 
    struct agx_linked_shader linked = {0};
-   agx_fast_link(&linked, &dev, true, &main, &prolog, &epilog, 0);
+   /* asahi's nr_samples_shaded: the samples when the epilog key says the
+    * shader runs per sample */
+   unsigned shaded = link.sample_shading ? samples : 0;
+   agx_fast_link(&linked, &dev, true, &main, &prolog, &epilog, shaded);
    size_t linked_size =
       prolog.info.main_size + main.info.main_size + epilog.info.main_size;
+   /* the loop's header and its footer (agx_linker.c) */
+   if (shaded > 1)
+      linked_size += 8 + 44;
    const uint8_t *code = agx_bo_map(linked.bo);
 
    enum pipe_format format = p->format;
    struct agx_tilebuffer_layout tib =
-      agx_build_tilebuffer_layout(&format, 1, 1, false);
+      agx_build_tilebuffer_layout(&format, 1, samples, false);
 
    fprintf(out, "{\"kind\":\"tri\",\"stage\":\"fragment\",\"name\":\"%s\","
                 "\"format\":\"%s\",",
            p->name, util_format_short_name(p->format));
+   if (samples > 1)
+      fprintf(out, "\"samples\":%u,\"samples_shaded\":%u,", samples, shaded);
    fprintf(out,
            "\"colour\":%u,\"uniforms\":%u,\"tib_offset\":%u,"
            "\"push_count\":%u,\"nr_gprs\":%u,\"nr_cf\":%u,",

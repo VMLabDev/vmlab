@@ -1,0 +1,368 @@
+23ed8b61e fix(hv-agx): gz9-blend drops an unused constant
+assets ready: /home/vmlab/src/stc/b1799/assets/linux-gz2/m1n1-linux-gz3.macho
+
+running 1 test
+test a_gl_textured_quad_and_cube_on_mesa_asahi_are_drawn_and_a_changed_texture_shows_next_frame ... == gz10-tex ==
+
+gz10-tex: GL_RENDERER Apple M1 (G13G B1)
+gz10-tex: frame 1: 0 of 34 points are wrong
+gz10-tex: frame 2: 0 of 34 points are wrong
+gz10-tex: frame 3: 0 of 5938 points of the cube mesh are wrong
+gz10-tex: the textures are drawn, their levels and faces, the change shows, and the cube mesh is textured
+gz10-tex: done
+gz10-tex exit 0
+
+== vmlab-hv's GPU lines ==
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796729709214458914,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796729711261496409,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796729711263350328,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796729711326703209,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: Initialize","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796729711326733636,"vcpu":6}
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796729713271404671,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796729713381344162,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the first fragment job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796729713381360152,"vcpu":0}
+{"level":"INFO","message":"apple/agx: the guest wrote the pages of 2 cached texture(s): converted again (2 kept, 4 conversions, 0 hits so far)","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-6","unix_ns":1796729713397928852,"vcpu":6}
+== serial ==
+Initialized dockchannel UART at 0x23d128000
+Initializing
+Device info:
+
+CPU init (MIDR: 0x611f0221 smp_id:0x0)...
+
+boot_args at 0x804bb0000
+
+
+
+m1n1 v1.9.9
+Copyright The Asahi Linux Contributors
+Licensed under the MIT license
+
+Running in EL2
+
+OS FW version: 13.5 (iBoot-8422.141.2)
+System FW version: 13.5 (iBoot-8422.141.2)
+Heap base: 0x804bb4000
+MCC: MCC node not found!
+MMU: Initializing...
+MMU: RAM base: 0x800000000
+MMU: Top of normal RAM: 0x9ffccc000
+MMU: defaults node not found!
+MMU: SCTLR_EL1: c50838 -> 30901085
+MMU: running with MMU and caches enabled!
+AIC: Version 1 @ 0x23b100000
+Primary WDT register @ 0x23d2b0000
+Primary WDT disabled
+pmgr: Cleaning up device states...
+pmgr: initialized, 12 devices on 1 dies found.
+/product node not found!
+display: Display is external
+display: External display found, reconfiguring
+dart: dart /arm-io/dart-dcp at 0x23130c000 is a t8020
+dart: dart /arm-io/dart-disp0 at 0x231304000 is a t8020
+rtkit(dcp): booting with version 12
+display: waited 0 ms for display status
+display: connected:1 timing_cnt:3 color_cnt:1
+display: timing mode: valid=1 1024x768 60.00 Hz
+display: color mode: valid=1 colorimetry=1 eotf=1 encoding=1 bpp=24
+display: swapped! (swap_id=0)
+display: Modeset took 257 ms
+display: Sleeping DCP (external)
+fb init: 1024x768 (30) [s=1024] @0x9ffd00000
+fb console: max rows 44, max cols 48
+fb: display logo
+asc: Error getting ASC node /arm-io/sep
+Initialization complete.
+Checking for payloads...
+Devicetree compatible value: apple,j274
+Found a devicetree for apple,j274 at 0x800bb0000
+Found a gzip compressed payload at 0x800bc0a73
+Uncompressing... 2971104 bytes uncompressed to 7878664 bytes
+Found a kernel at 0x805000000
+Found a gzip compressed payload at 0x800e96053
+Uncompressing... 11810462 bytes uncompressed to 44643840 bytes
+Found a cpio initramfs at 0x805800000
+Found a variable at 0x8019d96f1: chosen.bootargs=earlycon console=ttySAC0,115200 rdinit=/init
+No more payloads at 0x8019d972e
+cpufreq: Initializing clusters
+Starting secondary CPUs...
+Starting CPU 1 (0:0:1)... RVBAR entry on secondary CPU
+*
+*  MPIDR: 0x80000001
+*  CPU part: 0x22 rev: 0x11
+*  CPU: M1 Icestorm
+*  Running in EL2
+
+*  Index: 1 (table: 0x800890258)
+
+Starting CPU 2 (0:0:2)... RVBAR entry on secondary CPU
+*
+*  MPIDR: 0x80000002
+*  CPU part: 0x22 rev: 0x11
+*  CPU: M1 Icestorm
+*  Running in EL2
+
+*  Index: 2 (table: 0x800890298)
+
+Starting CPU 3 (0:0:3)... RVBAR entry on secondary CPU
+*
+*  MPIDR: 0x80000003
+*  CPU part: 0x22 rev: 0x11
+*  CPU: M1 Icestorm
+*  Running in EL2
+
+*  Index: 3 (table: 0x8008902d8)
+
+Starting CPU 4 (0:1:0)... RVBAR entry on secondary CPU
+*
+*  MPIDR: 0x80010100
+*  CPU part: 0x23 rev: 0x11
+*  CPU: M1 Firestorm
+*  Running in EL2
+
+*  Index: 4 (table: 0x800890318)
+
+Starting CPU 5 (0:1:1)... RVBAR entry on secondary CPU
+*
+*  MPIDR: 0x80010101
+*  CPU part: 0x23 rev: 0x11
+*  CPU: M1 Firestorm
+*  Running in EL2
+
+*  Index: 5 (table: 0x800890358)
+
+Starting CPU 6 (0:1:2)... RVBAR entry on secondary CPU
+*
+*  MPIDR: 0x80010102
+*  CPU part: 0x23 rev: 0x11
+*  CPU: M1 Firestorm
+*  Running in EL2
+
+*  Index: 6 (table: 0x800890398)
+
+Starting CPU 7 (0:1:3)... RVBAR entry on secondary CPU
+*
+*  MPIDR: 0x80010103
+*  CPU part: 0x23 rev: 0x11
+*  CPU: M1 Firestorm
+*  Running in EL2
+
+*  Index: 7 (table: 0x8008903d8)
+
+
+CPU vulnerability status:
+
+FDT: bootargs = 'earlycon console=ttySAC0,115200 rdinit=/init'
+FDT: initrd at 0x805800000 size 0x2a93600
+FDT: /product node not found
+FDT: framebuffer@9ffd00000 base 0x9ffd00000 size 0x300000
+asc: Error getting ASC node /arm-io/sep
+SEP: couldn't get enough random bytes for KASLR seed
+ADT: no random-seed available!
+FDT: reporting device serial number: VMDCE05BA77E
+FDT: CPU 1 MPIDR=0x1 release-addr=0x800890268
+FDT: CPU 2 MPIDR=0x2 release-addr=0x8008902a8
+FDT: CPU 3 MPIDR=0x3 release-addr=0x8008902e8
+FDT: CPU 4 MPIDR=0x10100 release-addr=0x800890328
+FDT: CPU 5 MPIDR=0x10101 release-addr=0x800890368
+FDT: CPU 6 MPIDR=0x10102 release-addr=0x8008903a8
+FDT: CPU 7 MPIDR=0x10103 release-addr=0x8008903e8
+FDT: Pruned 0/4 CPU references in [AIC]/affinities/e-core-pmu-affinity
+FDT: Pruned 0/4 CPU references in [AIC]/affinities/p-core-pmu-affinity
+ADT: /arm-io/wlan not found
+ADT: /arm-io/bluetooth not found
+ADT: tunable tunable_CIO_CIO3PLL_TOP not found
+ADT: tunable tunable_CIO_CIO3PLL_TOP not found
+FDT: GPU: Initializing GPU info
+FDT: GPU: Max power table: 0 3780000 5120000 7452000 11700000 17028000 19530000 
+FDT: GPU: Core leakage table: 1000.000 
+FDT: GPU: SRAM leakage table: 45.000 
+FDT: sep alias not found in devtree
+FDT: pmp not found in devtree
+ADT: nvram partition not found
+ADT: no keyboard found
+FDT: Disabling missing device /soc/cio@381ac0000
+FDT: Disabling missing device /soc/cio@501ac0000
+FDT: Disabling missing device /soc/i2c@235014000
+FDT: Disabling missing device /soc/i2c@235018000
+FDT: Disabling missing device /soc/i2c@23501c000
+ADT: '/arm-io/sio' not found
+FDT: 'isp' not found
+FDT: 'isp' not found
+FDT: DRAM at 0x800000000 size 0x200000000
+FDT: Usable memory is 0x800000000..0x9ffca4000 (0x1ffca4000)
+FDT: Adding reserved-memory node flash@9ffcc8000 (9ffcc8000..9ffccc000) to RAM map
+FDT: Adding reserved-memory node globals (9ffca8000..9ffcbc000) to RAM map
+FDT: Adding reserved-memory node hw-cal-a (9ffcc0000..9ffcc8000) to RAM map
+FDT: Adding reserved-memory node hw-cal-b (9ffcbc000..9ffcc0000) to RAM map
+FDT: Adding reserved-memory node uat-handoff@10 (9ffccc000..9ffcd0000) to RAM map
+FDT: Adding reserved-memory node uat-pagetables@20 (9ffcd0000..9ffcd4000) to RAM map
+FDT: Adding reserved-memory node uat-ttbs@30 (9ffcd4000..9ffcd8000) to RAM map
+FDT prepared at 0x808294000
+pmgr: Error getting node /arm-io/ane
+tunables: Failed to enable power: /arm-io/ane
+mca-switch node not found!
+pcie: Initializing t8103 PCIe controller
+pcie: ADT uses 4 reg entries per port
+pcie: No axi2af tunables
+pcie: No common tunables
+pcie: No PHY tunables
+pcie: Initializing port 0
+pcie: Port 0 max speed = 2
+pcie: Initializing port 1
+pcie: Port 1 max speed = 2
+pcie: Initializing port 2
+pcie: Port 2 max speed = 2
+pcie: Initialized controller 0
+pcie: Error getting node /arm-io/apcie0
+pcie: Error getting node /arm-io/apcie-ge0
+pcie: Error getting node /arm-io/apcie-ge1
+Setting SMP mode to WFE...
+Preparing to boot kernel at 0x805000000 with fdt at 0x808294000
+Valid payload found
+Preparing to run next stage at 0x805000000...
+MMU: shutting down...
+MMU: shutdown successful, clearing caches
+Vectoring to next stage...
+[    0.000000] Booting Linux on physical CPU 0x0000000000 [0x611f0221]
+[    0.000000] Linux version 7.3.4 (vmlab@helios) (clang version 23.1.4, LLD 23.1.4) #3 SMP PREEMPT Tue Dec  8 21:25:52 AEST 2026
+[    0.000000] Machine model: Apple Mac mini (M1, 2020)
+[    0.000000] earlycon: s5l0 MMIO32:0x0000000235200000 (options '')
+[    0.000000] printk: legacy bootconsole [s5l0] enabled
+[    0.000000] OF: reserved mem: 0x00000009ffcc8000..0x00000009ffccbfff (16 KiB) map non-reusable flash@9ffcc8000
+[    0.000000] OF: reserved mem: 0x0000000800400000..0x0000000800403fff (16 KiB) map non-reusable flash@800400000
+[    0.000000] OF: reserved mem: 0x00000009ffca8000..0x00000009ffcbbfff (80 KiB) map non-reusable globals
+[    0.000000] OF: reserved mem: 0x00000009ffcc0000..0x00000009ffcc7fff (32 KiB) map non-reusable hw-cal-a
+[    0.000000] OF: reserved mem: 0x00000009ffcbc000..0x00000009ffcbffff (16 KiB) map non-reusable hw-cal-b
+[    0.000000] OF: reserved mem: 0x00000009ffccc000..0x00000009ffccffff (16 KiB) map non-reusable uat-handoff@10
+[    0.000000] OF: reserved mem: 0x00000009ffcd0000..0x00000009ffcd3fff (16 KiB) map non-reusable uat-pagetables@20
+[    0.000000] OF: reserved mem: 0x00000009ffcd4000..0x00000009ffcd7fff (16 KiB) map non-reusable uat-ttbs@30
+[    0.000000] Zone ranges:
+[    0.000000]   DMA      [mem 0x0000000800000000-0x00000009ffcd7fff]
+[    0.000000]   DMA32    empty
+[    0.000000]   Normal   empty
+[    0.000000] Movable zone start for each node
+[    0.000000] Early memory node ranges
+[    0.000000]   node   0: [mem 0x0000000800000000-0x00000009ffca3fff]
+[    0.000000]   node   0: [mem 0x00000009ffca8000-0x00000009ffcd7fff]
+[    0.000000] Initmem setup node 0 [mem 0x0000000800000000-0x00000009ffcd7fff]
+[    0.000000] On node 0, zone DMA: 1 pages in unavailable ranges
+[    0.000000] On node 0, zone DMA: 202 pages in unavailable ranges
+[    0.000000] percpu: Embedded 5 pages/cpu s37152 r0 d44768 u81920
+[    0.000000] Detected VIPT I-cache on CPU0
+[    0.000000] CPU features: detected: Virtualization Host Extensions
+[    0.000000] CPU features: detected: Spectre-v2
+[    0.000000] CPU features: detected: Spectre-v4
+[    0.000000] CPU features: detected: Spectre-BHB
+[    0.000000] CPU features: detected: Kernel page table isolation (KPTI)
+[    0.000000] alternatives: applying boot alternatives
+[    0.000000] Kernel command line: earlycon console=ttySAC0,115200 rdinit=/init
+[    0.000000] printk: log buffer data + meta data: 131072 + 458752 = 589824 bytes
+[    0.000000] Dentry cache hash table entries: 1048576 (order: 9, 8388608 bytes, linear)
+[    0.000000] Inode-cache hash table entries: 524288 (order: 8, 4194304 bytes, linear)
+[    0.000000] software IO TLB: SWIOTLB bounce buffer size adjusted to 7MB
+[    0.000000] software IO TLB: area num 8.
+[    0.000000] software IO TLB: mapped [mem 0x00000009fc384000-0x00000009fcb84000] (8MB)
+[    0.000000] Built 1 zonelists, mobility grouping on.  Total pages: 524085
+[    0.000000] mem auto-init: stack:all(zero), heap alloc:off, heap free:off
+[    0.000000] SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=8, Nodes=1
+[    0.000000] rcu: Hierarchical RCU implementation.
+[    0.000000] rcu: RCU calculated value of scheduler-enlistment delay is 25 jiffies.
+[    0.000000] NR_IRQS: 64, nr_irqs: 64, preallocated irqs: 0
+[    0.000000] Root IRQ handler: aic_handle_irq
+[    0.000000] Root FIQ handler: aic_handle_fiq
+[    0.000000] irq_apple_aic: Using Fast IPIs
+[    0.000000] irq_apple_aic: Initialized with 896/1024 IRQs * 1/1 die(s), 7 FIQs, 32 vIPIs
+[    0.000000] rcu: srcu_init: Setting srcu_struct sizes based on contention.
+[    0.000000] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645041785100000 ns
+[    0.000000] arch_timer: cp15 timer running at 24.00MHz (hyp-virt).
+[    0.000000] clocksource: arch_sys_counter: mask: 0xffffffffffffff max_cycles: 0x588fe9dc0, max_idle_ns: 440795202592 ns
+[    0.000056] sched_clock: 56 bits at 24MHz, resolution 41ns, wraps every 4398046511097ns
+[    0.007166] Console: colour dummy device 80x25
+[    0.009180] Calibrating delay loop (skipped), value calculated using timer frequency.. 48.00 BogoMIPS (lpj=96000)
+[    0.010340] pid_max: default: 32768 minimum: 301
+[    0.014369] Mount-cache hash table entries: 16384 (order: 3, 131072 bytes, linear)
+[    0.014721] Mountpoint-cache hash table entries: 16384 (order: 3, 131072 bytes, linear)
+[    0.025066] VFS: Finished mounting rootfs on nullfs
+[    0.058267] rcu: Hierarchical SRCU implementation.
+[    0.058531] rcu: 	Max phase no-delay instances is 1000.
+[    0.062316] Timer migration: 1 hierarchy levels; 8 children per group; 1 crossnode level
+[    0.066307] smp: Bringing up secondary CPUs ...
+[    0.071124] Detected VIPT I-cache on CPU1
+[    0.079193] CPU1: Booted secondary processor 0x0000000001 [0x611f0221]
+[    0.098176] Detected VIPT I-cache on CPU2
+[    0.106449] CPU2: Booted secondary processor 0x0000000002 [0x611f0221]
+[    0.124861] Detected VIPT I-cache on CPU3
+[    0.132919] CPU3: Booted secondary processor 0x0000000003 [0x611f0221]
+[    0.150171] Detected VIPT I-cache on CPU4
+[    0.158111] CPU4: Booted secondary processor 0x0000010100 [0x611f0231]
+[    0.175084] Detected VIPT I-cache on CPU5
+[    0.183340] CPU5: Booted secondary processor 0x0000010101 [0x611f0231]
+[    0.201486] Detected VIPT I-cache on CPU6
+[    0.209428] CPU6: Booted secondary processor 0x0000010102 [0x611f0231]
+[    0.227501] Detected VIPT I-cache on CPU7
+[    0.235936] CPU7: Booted secondary processor 0x0000010103 [0x611f0231]
+[    0.250434] smp: Brought up 1 node, 8 CPUs
+[    0.251765] SMP: Total of 8 processors activated.
+[    0.251873] CPU: All CPU(s) started at EL2
+[    0.252073] CPU features: detected: CRC32 instructions
+[    0.252204] CPU features: detected: Data independent timing control (DIT)
+[    0.252339] CPU features: detected: RCpc load-acquire (LDAPR)
+[    0.252509] CPU features: detected: LSE atomic instructions
+[    0.252618] CPU features: detected: Privileged Access Never
+[    0.252697] CPU features: detected: Speculation barrier (SB)
+[    0.252783] CPU features: detected: TLB range maintenance instructions
+[    0.252943] CPU features: detected: Speculative Store Bypassing Safe (SSBS)
+[    0.253122] CPU features: detected: Known broken GICv3 SEIS implementation
+[    0.263483] alternatives: applying system-wide alternatives
+[    0.282632] CPU features: detected: ACTLR virtualization (IMPDEF, Apple)
+[    0.284909] CPU features: detected: ICV_DIR_EL1 trapping
+[    0.407769] Memory: 8262736K/8385360K available (4672K kernel code, 654K rwdata, 1280K rodata, 896K init, 241K bss, 114448K reserved, 0K cma-reserved)
+[    0.435507] devtmpfs: initialized
+[    0.462254] posixtimers hash table entries: 4096 (order: 2, 65536 bytes, linear)
+[    0.463257] futex hash table entries: 2048 (131072 bytes on 1 NUMA nodes, total 128 KiB, linear).
+[    0.478231] DMA: preallocated 1024 KiB GFP_KERNEL|GFP_DMA pool for atomic allocations
+[    0.484648] ASID allocator initialised with 32768 entries
+[    0.496016] /soc/usb@382280000: Fixed dependency cycle(s) with /soc/i2c@235010000/usb-pd@38/connector
+[    0.496472] /soc/phy@383000000: Fixed dependency cycle(s) with /soc/usb@382280000
+[    0.496594] /soc/phy@383000000: Fixed dependency cycle(s) with /soc/i2c@235010000/usb-pd@38/connector
+[    0.496764] /soc/i2c@235010000/usb-pd@38/connector: Fixed dependency cycle(s) with /soc/phy@383000000
+[    0.496930] /soc/usb@382280000: Fixed dependency cycle(s) with /soc/phy@383000000
+[    0.497051] /soc/i2c@235010000/usb-pd@38/connector: Fixed dependency cycle(s) with /soc/usb@382280000
+[    0.497211] /soc/usb@502280000: Fixed dependency cycle(s) with /soc/i2c@235010000/usb-pd@3f/connector
+[    0.497358] /soc/phy@503000000: Fixed dependency cycle(s) with /soc/usb@502280000
+[    0.497470] /soc/phy@503000000: Fixed dependency cycle(s) with /soc/i2c@235010000/usb-pd@3f/connector
+[    0.497612] /soc/i2c@235010000/usb-pd@3f/connector: Fixed dependency cycle(s) with /soc/phy@503000000
+[    0.497755] /soc/usb@502280000: Fixed dependency cycle(s) with /soc/phy@503000000
+[    0.497870] /soc/i2c@235010000/usb-pd@3f/connector: Fixed dependency cycle(s) with /soc/usb@502280000
+[    0.499142] /soc/pcie@690000000: Fixed dependency cycle(s) with /soc/pcie@690000000
+[    0.499256] /soc/pcie@690000000/pci@0,0: Fixed dependency cycle(s) with /soc/pcie@690000000/pci@0,0
+[    0.499401] /soc/pcie@690000000/pci@1,0: Fixed dependency cycle(s) with /soc/pcie@690000000/pci@1,0
+[    0.499544] /soc/pcie@690000000/pci@2,0: Fixed dependency cycle(s) with /soc/pcie@690000000/pci@2,0
+[    0.576916] iommu: Default domain type: Translated
+[    0.579725] iommu: DMA domain TLB invalidation policy: strict mode
+[    0.617501] clocksource: Switched to clocksource arch_sys_counter
+[    0.684790] workingset: timestamp_bits=62 (anon: 57) max_order=19 bucket_order=0 (anon: 0)
+[    0.691761] Unpacking initramfs...
+[    0.761145] Freeing initrd memory: 43584K
+[    0.798051] 235200000.serial: ttySAC0 MMIO32:0x0000000235200000 (irq = 62, base_baud = 0) is a APPLE S5L
+[    0.800313] printk: legacy console [ttySAC0] enabled
+[    0.800313] printk: legacy console [ttySAC0] enabled
+[    0.800796] printk: legacy bootconsole [s5l0] disabled
+[    0.800796] printk: legacy bootconsole [s5l0] disabled
+[    0.804220] 235208000.serial: ttySAC2 MMIO32:0x0000000235208000 (irq = 63, base_baud = 0) is a APPLE S5L
+[    1.841090] apple-dart 382f00000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, bypass forced: 0, locked: 0, AS 32 -> 36] initialized
+[    1.846816] platform 382280000.usb: Adding to iommu group 0
+[    1.850363] apple-dart 382f80000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, bypass forced: 0, locked: 0, AS 32 -> 36] initialized
+[    1.852950] apple-dart 502f00000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, bypass forced: 0, locked: 0, AS 32 -> 36] initialized
+[    1.855075] platform 502280000.usb: Adding to iommu group 1
+[    1.855459] apple-dart 502f80000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, bypass forced: 0, locked: 0, AS 32 -> 36] initialized
+[    1.856854] apple-dart 681008000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, bypass forced: 0, locked: 0, AS 32 -> 36] initialized
+[    1.858250] apple-dart 682008000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, bypass forced: 0, locked: 0, AS 32 -> 36] initialized
+[    1.860265] apple-dart 683008000.iommu: DART [pagesize 4000, 16 streams, bypass support: 1, bypass forced: 0, locked: 0, AS 32 -> 36] initialized
+[    1.864741] asahi 206400000.gpu: Probing...
+[    1.871118] asahi 206400000.gpu: MMU: Initializing...
+[    1.871991] asahi 206400000.gpu: MMU: Initializing kernel page table
+[    1.872301] asahi 206400000.gpu: MMU: Creating kernel page tables
+[    1.875048] asahi 206400000.gpu: MMU: Kernel page tables created
+[    1.875492] asahi 206400000.g
+… (6736 more characters)

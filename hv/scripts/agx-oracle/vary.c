@@ -211,6 +211,11 @@ static const struct program programs[] = {
    {"depth_stencil", PIPE_FORMAT_R32G32B32A32_FLOAT, 1},
    {"depth_discard", PIPE_FORMAT_R32G32B32A32_FLOAT, 1},
    {"depth_ms4", PIPE_FORMAT_R32G32B32A32_FLOAT, 4},
+   /* dfdx and dfdy (GZ9d): straight, in 16 bits, in a branch, in a loop */
+   {"dfdx", PIPE_FORMAT_R32G32B32A32_FLOAT, 1},
+   {"dfdx_half", PIPE_FORMAT_R16G16B16A16_FLOAT, 1},
+   {"dfdx_in_branch", PIPE_FORMAT_R32G32B32A32_FLOAT, 1},
+   {"dfdx_in_loop", PIPE_FORMAT_R32G32B32A32_FLOAT, 1},
    {NULL},
 };
 
@@ -316,6 +321,66 @@ build(nir_builder *b, const char *name)
       if (strstr(name, "stencil"))
          out_s(b, nir_load_preamble(b, 1, 32, .base = 10));
       out_rt0(b, v, nir_type_float32);
+   } else if (!strcmp(name, "dfdx")) {
+      /* (dFdx(x), dFdy(y), dFdx(z * z), dFdy(w * x)) of VAR0 */
+      nir_def *v = varying(b, V0, 4, 0, "pixel", INTERP_MODE_SMOOTH);
+      nir_def *x = nir_channel(b, v, 0), *y = nir_channel(b, v, 1);
+      nir_def *z = nir_channel(b, v, 2), *w = nir_channel(b, v, 3);
+      out_rt0(b,
+              nir_vec4(b, nir_ddx(b, x), nir_ddy(b, y),
+                       nir_ddx(b, nir_fmul(b, z, z)),
+                       nir_ddy(b, nir_fmul(b, w, x))),
+              nir_type_float32);
+   } else if (!strcmp(name, "dfdx_half")) {
+      /* (dFdx(x), dFdy(y), 0, 0) of VAR0 in 16 bits */
+      nir_def *v = nir_f2f16(b, varying(b, V0, 2, 0, "pixel",
+                                        INTERP_MODE_SMOOTH));
+      nir_def *zero = nir_imm_float16(b, 0.0);
+      out_rt0(b,
+              nir_vec4(b, nir_ddx(b, nir_channel(b, v, 0)),
+                       nir_ddy(b, nir_channel(b, v, 1)), zero, zero),
+              nir_type_float16);
+   } else if (!strcmp(name, "dfdx_in_branch")) {
+      /* if (VAR0.y > u1) { a = dFdx(x * x); if (a < u0) discard; the
+       * colour is (a, dFdy(x * y), z, w) }, else VAR0. The discard keeps
+       * the branch: Mesa would make a select of a branch of arithmetic. */
+      nir_def *v = varying(b, V0, 4, 0, "pixel", INTERP_MODE_SMOOTH);
+      nir_def *u1 = nir_load_preamble(b, 1, 32, .base = 6);
+      nir_def *x = nir_channel(b, v, 0), *y = nir_channel(b, v, 1);
+      b->shader->info.fs.uses_discard = true;
+      nir_push_if(b, nir_flt(b, u1, y));
+      nir_def *a = nir_ddx(b, nir_fmul(b, x, x));
+      nir_demote_if(b, nir_flt(b, a, u0));
+      nir_def *d = nir_vec4(b, a, nir_ddy(b, nir_fmul(b, x, y)),
+                            nir_channel(b, v, 2), nir_channel(b, v, 3));
+      nir_push_else(b, NULL);
+      nir_pop_if(b, NULL);
+      out_rt0(b, nir_if_phi(b, d, v), nir_type_float32);
+   } else if (!strcmp(name, "dfdx_in_loop")) {
+      /* for (i = 0; i < u2; ++i) a += dFdx(x * x * (i + 1)); the colour
+       * is (a, dFdy(y), 0, 0) */
+      nir_def *v = varying(b, V0, 4, 0, "pixel", INTERP_MODE_SMOOTH);
+      nir_def *u2 = nir_load_preamble(b, 1, 32, .base = 10);
+      nir_def *x = nir_channel(b, v, 0), *y = nir_channel(b, v, 1);
+      nir_variable *i =
+         nir_local_variable_create(b->impl, glsl_int_type(), "i");
+      nir_variable *a =
+         nir_local_variable_create(b->impl, glsl_float_type(), "a");
+      nir_store_var(b, i, nir_imm_int(b, 0), 1);
+      nir_store_var(b, a, nir_imm_float(b, 0.0), 1);
+      nir_loop *loop = nir_push_loop(b);
+      {
+         nir_def *n = nir_load_var(b, i);
+         nir_break_if(b, nir_ige(b, n, u2));
+         nir_def *k = nir_i2f32(b, nir_iadd_imm(b, n, 1));
+         nir_def *d = nir_ddx(b, nir_fmul(b, nir_fmul(b, x, x), k));
+         nir_store_var(b, a, nir_fadd(b, nir_load_var(b, a), d), 1);
+         nir_store_var(b, i, nir_iadd_imm(b, n, 1), 1);
+      }
+      nir_pop_loop(b, loop);
+      nir_def *zero = nir_imm_float(b, 0.0);
+      out_rt0(b, nir_vec4(b, nir_load_var(b, a), nir_ddy(b, y), zero, zero),
+              nir_type_float32);
    } else {
       fprintf(stderr, "no program %s\n", name);
       exit(2);

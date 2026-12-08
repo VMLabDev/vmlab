@@ -28,6 +28,16 @@
 //! code in which no thread is active, which changes no thread, so it is
 //! translated as nothing. Any other jump, a call and a return are refused
 //! (GX6).
+//!
+//! An instruction that needs its quad (`dfdx`, `dfdy`, a sample at an
+//! implicit level: GR3) is not left inside the selection on the flag, where
+//! the threads of a quad part and SPIR-V leaves a derivative undefined. Its
+//! derivatives are taken before the selection, where the whole quad runs,
+//! from the registers as they are, and only its writes run under the flag:
+//! an inactive thread's registers keep their values, which is what the
+//! chip's quad reads too. A loop repeats per thread, so a derivative in a
+//! loop is defined where the quad runs the loop the same number of times,
+//! as Mesa's loops of a uniform count do.
 
 use super::*;
 
@@ -180,18 +190,23 @@ impl Tx<'_> {
         for node in nodes {
             match node {
                 Node::Run(run) => {
-                    let active = self.m.emit(op::LOAD, &Type::Bool, &[exec]);
-                    let then = self.m.id();
-                    let merge = self.m.id();
-                    self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
-                    self.m
-                        .emit_void(op::BRANCH_CONDITIONAL, &[active, then, merge]);
-                    self.m.label(then);
+                    // An instruction that needs its quad takes it here,
+                    // outside the selection, and runs under the flag with
+                    // what it took. The flag is the same for every piece
+                    // of the run, so what one piece knows the next does.
+                    let mut piece: Vec<&Instr> = Vec::new();
                     for ins in run {
-                        self.instr(ins, part)?;
+                        if !needs_derivative(ins) {
+                            piece.push(ins);
+                            continue;
+                        }
+                        self.guarded(&std::mem::take(&mut piece), part)?;
+                        let taken = self.hoist(ins).map_err(|w| outside(ins, part, w))?;
+                        self.hoisted = Some(taken);
+                        self.guarded(&[ins], part)?;
+                        self.hoisted = None;
                     }
-                    self.m.emit_void(op::BRANCH, &[merge]);
-                    self.m.label(merge);
+                    self.guarded(&piece, part)?;
                     // A value written under the flag is not known after it.
                     self.known.clear();
                 }
@@ -217,6 +232,27 @@ impl Tx<'_> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Instructions under a selection on the execution flag.
+    fn guarded(&mut self, run: &[&Instr], part: &'static str) -> Result<(), TranslateError> {
+        if run.is_empty() {
+            return Ok(());
+        }
+        let exec = self.exec.expect("a structured part has the flag");
+        let active = self.m.emit(op::LOAD, &Type::Bool, &[exec]);
+        let then = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[active, then, merge]);
+        self.m.label(then);
+        for ins in run {
+            self.instr(ins, part)?;
+        }
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
         Ok(())
     }
 
