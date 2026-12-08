@@ -140,6 +140,7 @@ fn bindings(p: &Value) -> Bindings {
         tile: vec![(num(p, "tib_offset") as u32, 0)],
         samples: 1,
         varyings,
+        uvs_point_size: None,
     }
 }
 
