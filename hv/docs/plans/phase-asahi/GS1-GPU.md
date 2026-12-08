@@ -1055,6 +1055,14 @@ values after a barrier (F1 of the report).
   the structural checks (the module validates, the instructions are
   counted), and the results run on lavapipe on the CI runner and in the
   container of `measure/gz5/run.sh`. GZ14 decides with a size in hand.
+  **Decided in GZ14b (`GZ14b-REPORT.md`): the executor grows.** A grid of
+  invocations without barriers took `exec.rs` from 1,313 to 1,574 lines, and
+  the barrier, work group memory and atomics of GZ15 are about 550 more
+  (*est.*), about 2,100 lines against the 5,000 (*est.*) of GP-f that they
+  check. `ci::check` keeps running kernel results on the executor, and
+  lavapipe stays at the seam and in `measure/`. The fallback above applies
+  when `exec.rs` passes 2,500 lines or a harness takes more than 60 s in
+  the debug build of the merge bar.
 - **GR15. The pin moves under the kernels.** The kernels of GF26 are part
   of the Mesa that the guest runs (26.2.7 in the pinned Fedora image, GU4),
   and the harness builds Mesa at the pin of GW2 (26.3.1). A chain can differ
