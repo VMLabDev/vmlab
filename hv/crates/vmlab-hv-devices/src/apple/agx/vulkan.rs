@@ -439,7 +439,7 @@ struct GuestPipeline {
 /// The Vulkan objects of a draw's pair of translated shaders and fixed
 /// state (GP-b step 4, GD7: cached): set 0 is the fragment shader's uniform
 /// buffer, set 1 the vertex shader's, and the push constants the address
-/// table of a vertex shader that reads guest memory.
+/// table of shaders that read guest memory, for both stages.
 #[derive(Clone, Copy)]
 struct DrawPipeline {
     vs: vk::ShaderModule,
@@ -450,8 +450,14 @@ struct DrawPipeline {
 }
 
 /// What a draw pipeline is cached by: the two modules, the attachment
-/// formats, the topology and the primitive restart.
-type DrawKey = (Vec<u32>, Vec<u32>, Vec<vk::Format>, Topology, bool);
+/// formats, the topology, the primitive restart and the push constants.
+type DrawKey = (Vec<u32>, Vec<u32>, Vec<vk::Format>, Topology, bool, bool);
+
+/// The stages of a draw pipeline's push constants, the address table: both
+/// shaders read the same 16 bytes.
+const PUSH_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
+    vk::ShaderStageFlags::VERTEX.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw(),
+);
 
 /// The alignment of each uniform block in a job's buffer of them: at least
 /// `minUniformBufferOffsetAlignment`, which Vulkan caps at 256.
@@ -1800,7 +1806,7 @@ impl Gpu {
                 // background program and the store.
                 if let Some((plan, buffers)) = draws {
                     for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
-                        let push = plan.shaders[draw.vs].push;
+                        let push = plan.pushes(draw);
                         self.record_draw(cb, draw, p, sets, buffers, n, push);
                     }
                 }
@@ -2148,6 +2154,7 @@ impl Gpu {
                 formats.to_vec(),
                 d.topology,
                 d.indices.as_ref().is_some_and(|i| i.restart),
+                plan.pushes(d),
             )
         };
         let keys: Vec<DrawKey> = plan.draws.iter().map(key).collect();
@@ -2184,7 +2191,7 @@ impl Gpu {
                     formats,
                     d.topology,
                     k.4,
-                    plan.shaders[d.vs].push,
+                    k.5,
                 )?
             };
             self.draws.insert(k, p);
@@ -2244,7 +2251,7 @@ impl Gpu {
                         .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
                 }
                 let ranges = [vk::PushConstantRange::default()
-                    .stage_flags(vk::ShaderStageFlags::VERTEX)
+                    .stage_flags(PUSH_STAGES)
                     .size(vmlab_hv_agx::translate::PUSH_BYTES)];
                 let mut info = vk::PipelineLayoutCreateInfo::default().set_layouts(&p.sets);
                 if push {
@@ -2278,7 +2285,7 @@ impl Gpu {
     }
 
     /// Record draw `n` of a job into `cb`, inside the render pass; `push`
-    /// when its vertex shader takes the address table.
+    /// when its shaders take the address table.
     #[allow(clippy::too_many_arguments)]
     unsafe fn record_draw(
         &self,
@@ -2344,7 +2351,7 @@ impl Gpu {
             );
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, p.layout, 0, sets, &[]);
             if push {
-                d.cmd_push_constants(cb, p.layout, vk::ShaderStageFlags::VERTEX, 0, &buffers.push);
+                d.cmd_push_constants(cb, p.layout, PUSH_STAGES, 0, &buffers.push);
             }
             match &draw.indices {
                 Some(i) => {

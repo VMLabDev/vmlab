@@ -68,8 +68,9 @@ pub const MAX_INDEX_BYTES: u64 = 64 << 20;
 pub struct Shader {
     pub spirv: Vec<u32>,
     pub uniforms: Vec<u8>,
-    /// A vertex shader that reads guest memory: it takes the address table
-    /// in its push constants.
+    /// A shader that reads guest memory: it takes the address table in its
+    /// push constants. Mesa's vertex shaders read their attributes so, and
+    /// its fragment shaders' preambles their uniforms.
     pub push: bool,
 }
 
@@ -165,10 +166,16 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Whether a vertex shader reads guest memory: the job needs the
-    /// address table.
+    /// Whether a draw's shaders read guest memory: it takes the address
+    /// table.
+    pub fn pushes(&self, d: &Draw) -> bool {
+        self.shaders[d.vs].push || self.shaders[d.fs].push
+    }
+
+    /// Whether a shader reads guest memory: the job needs the address
+    /// table.
     pub fn needs_table(&self) -> bool {
-        self.draws.iter().any(|d| self.shaders[d.vs].push)
+        self.draws.iter().any(|d| self.pushes(d))
     }
 }
 
@@ -472,9 +479,6 @@ fn shader(
                 return Err(format!(
                     "{what} at {va:#x} writes depth or stencil, which GZ9 draws"
                 ));
-            }
-            if i.push_bytes != 0 {
-                return Err(format!("{what} at {va:#x} reads guest memory by address"));
             }
             for o in &i.outputs {
                 let format = targets.iter().find(|t| t.index == o.rt).map(|t| t.format);
