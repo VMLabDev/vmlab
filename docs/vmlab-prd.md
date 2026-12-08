@@ -242,6 +242,7 @@ Each VM block can express:
   - `passthrough` — full VFIO passthrough of a host GPU (below). Exclusive: the device leaves the host for the VM's lifetime.
   - `virgl` — paravirtualised OpenGL (virtio-gpu-gl + virglrenderer): the guest's GL is rendered on the host GPU, which stays shared — multiple VMs can accelerate at once. Requires guest virtio-gpu drivers (mature on Linux; Windows guest 3D support for virtio-gpu is limited and should be documented honestly rather than promised).
   - `vulkan` — paravirtualised Vulkan via virtio-gpu Venus. Newer and less settled than virgl; offered with the same guest-support caveats.
+  - `agx` — the Apple M1's own GPU, vmlab-hv's model of the AGX, on a `board = "j274"` machine only (§22.9). The guest's driver is Asahi's, unchanged, and the model renders its jobs through the host GPU's Vulkan.
 
   **Shared-memory monitor.** `virtual_display = true` inside a passthrough `gpu {}` enables the version-one virtual monitor for Windows on `hypervisor = "vmlab"`. Default false. It requires the Windows indirect display driver and the virtio-win IVSHMEM driver in the guest. Native viewing, VNC, recording, and vision commands use its frames after the first publication, with the emulated display retained for boot and fallback. A blanked or absent driver, or a heartbeat that stops advancing for three seconds, returns output to the emulated display. Viewer resize hints become preferred guest modes, clamped to 3840x2160. QEMU, virgl, and vulkan refuse this option. `virtual_display_memory` defaults to `128MiB` and requires `virtual_display = true`. It must be a power of two sufficient for three 3840x2160 XRGB8888 buffers plus the 4KiB header and 256x256 cursor area, so 128MiB is the minimum accepted size. These settings apply at VM start and are the lab's choice, never inherited from a sealed template.
 
@@ -3406,12 +3407,37 @@ m1n1, U-Boot and Linux.
   On this machine the guest image sets that property, through m1n1's
   variable `chosen.vmlab,agent-uart=/soc/serial@235208000` appended to the
   Mach-O, which m1n1 writes into the Linux tree's `/chosen`.
+- **The GPU (card GZ12, `hv/docs/plans/phase-asahi/GS1-GPU.md`).** `gpu {
+  mode = "agx" }` on a `j274` VM, its own or its template's, gives the guest
+  the M1's GPU: vmlab-hv's model of the AGX beside the boot framebuffer,
+  which runs the jobs of Asahi's GPU driver and Mesa's `asahi` through the
+  host GPU's Vulkan and shows the guest no host device. `agx` is the only
+  mode of a `j274` (each other mode is refused, naming `agx`) and is refused
+  on every other VM; `vram` and `virtual_display` are refused with it. The
+  host GPU is picked as for `vulkan` (§5.2: `host_gpu`, else the default,
+  else the first render node with a warning), and validation runs the same
+  pick. The description's display is `apple-boot-fb` with `gpu = "agx"` and
+  the picked GPU's `render_node`; the emulator's environment gets the
+  loader filter of `vulkan` (`VK_LOADER_DRIVERS_SELECT` from the driver, or
+  the host GPU's `vulkan_icd`) and not the PCI-filter layer. Without a `gpu
+  {}` the machine has no GPU, as before. The picture reaches the screen
+  when the guest copies it into the boot framebuffer, so `vmlab
+  screenshot` shows it. Online snapshots are refused, as for every
+  accelerated GPU on vmlab-hv (GQ3); offline ones are not affected. GS1
+  runs OpenGL ES 2 programs.
 - **Profile.** `asahi` sets `agent_transport = "board-uart"`, four vCPUs,
-  8 GiB and `acpi_shutdown = false`.
+  8 GiB and `acpi_shutdown = false`. It declares no GPU: the VM's `gpu {
+  mode = "agx" }` adds it.
 - **e2e.** The `asahi` scenario brings up a `j274` VM on the Mach-O of
   `hv/scripts/asahi-linux.sh`'s stage `z15` (Linux with the agent in its
   initramfs), waits for agent readiness and runs `vmlab exec` (`vm.asahi`).
   It takes the Mach-O from `VMLAB_E2E_ASAHI_M1N1` and skips without it.
+  With `gpu { mode = "agx" }` (`vm.asahi.gpu`, card GZ12) it boots the
+  Mach-O of stage `gz12` (`VMLAB_E2E_ASAHI_GPU_M1N1`) on the host GPU of
+  `VMLAB_E2E_RENDER_NODE`, runs the GLES 2 program `gz11-scene` through
+  `vmlab exec`, and compares `vmlab vm screenshot` with the reference of
+  `hv/scripts/asahi-gz11-reference.sh` (`VMLAB_E2E_ASAHI_GPU_REFERENCE`)
+  within GX5's tolerance; it skips without any of the three.
 - **Apple files (card #1682, macOS C2, C3, G11).** No file licensed by
   Apple is in the repository, a registry template, a release or CI,
   including a CI cache (C2). Each Apple file a build or boot of macOS on
