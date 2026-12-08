@@ -202,7 +202,11 @@ fn rgb_block(v: u64, punch: bool) -> [[u8; 4]; 16] {
     // RGB8A1 has no individual mode: its bit 33 is the opaque flag.
     let (differential, opaque) = if punch { (true, flag) } else { (flag, true) };
     let (r, g, b) = (bits(v, 59, 5), bits(v, 51, 5), bits(v, 43, 5));
-    let (dr, dg, db) = (delta(bits(v, 56, 3)), delta(bits(v, 48, 3)), delta(bits(v, 40, 3)));
+    let (dr, dg, db) = (
+        delta(bits(v, 56, 3)),
+        delta(bits(v, 48, 3)),
+        delta(bits(v, 40, 3)),
+    );
     let outside = |c: i32| !(0..=31).contains(&c);
     let transparent = |idx: usize| punch && !opaque && idx == 2;
     if differential && outside(r + dr) {
@@ -212,14 +216,13 @@ fn rgb_block(v: u64, punch: bool) -> [[u8; 4]; 16] {
             ext4(bits(v, 52, 4)),
             ext4(bits(v, 48, 4)),
         ];
-        let c2 = [ext4(bits(v, 44, 4)), ext4(bits(v, 40, 4)), ext4(bits(v, 36, 4))];
-        let d = DISTANCE[(bits(v, 34, 2) << 1 | bits(v, 32, 1)) as usize];
-        let paint = [
-            c1,
-            c2.map(|c| c + d),
-            c2,
-            c2.map(|c| c - d),
+        let c2 = [
+            ext4(bits(v, 44, 4)),
+            ext4(bits(v, 40, 4)),
+            ext4(bits(v, 36, 4)),
         ];
+        let d = DISTANCE[(bits(v, 34, 2) << 1 | bits(v, 32, 1)) as usize];
+        let paint = [c1, c2.map(|c| c + d), c2, c2.map(|c| c - d)];
         paint_pixels(v, &paint, transparent, &mut out);
     } else if differential && outside(g + dg) {
         // H: two colours, each with the distance either side.
@@ -228,7 +231,11 @@ fn rgb_block(v: u64, punch: bool) -> [[u8; 4]; 16] {
             ext4(bits(v, 56, 3) << 1 | bits(v, 52, 1)),
             ext4(bits(v, 51, 1) << 3 | bits(v, 47, 3)),
         ];
-        let c2 = [ext4(bits(v, 43, 4)), ext4(bits(v, 39, 4)), ext4(bits(v, 35, 4))];
+        let c2 = [
+            ext4(bits(v, 43, 4)),
+            ext4(bits(v, 39, 4)),
+            ext4(bits(v, 35, 4)),
+        ];
         let value = |c: [i32; 3]| c[0] << 16 | c[1] << 8 | c[2];
         let low = i32::from(value(c1) >= value(c2));
         let d = DISTANCE[(bits(v, 34, 1) << 2 | bits(v, 32, 1) << 1 | low) as usize];
@@ -251,7 +258,11 @@ fn rgb_block(v: u64, punch: bool) -> [[u8; 4]; 16] {
             ext7(bits(v, 25, 7)),
             ext6(bits(v, 19, 6)),
         ];
-        let vv = [ext6(bits(v, 13, 6)), ext7(bits(v, 6, 7)), ext6(bits(v, 0, 6))];
+        let vv = [
+            ext6(bits(v, 13, 6)),
+            ext7(bits(v, 6, 7)),
+            ext6(bits(v, 0, 6)),
+        ];
         for y in 0..4 {
             for x in 0..4 {
                 let p = &mut out[y * 4 + x];
@@ -273,8 +284,16 @@ fn rgb_block(v: u64, punch: bool) -> [[u8; 4]; 16] {
             ]
         } else {
             [
-                [ext4(bits(v, 60, 4)), ext4(bits(v, 52, 4)), ext4(bits(v, 44, 4))],
-                [ext4(bits(v, 56, 4)), ext4(bits(v, 48, 4)), ext4(bits(v, 40, 4))],
+                [
+                    ext4(bits(v, 60, 4)),
+                    ext4(bits(v, 52, 4)),
+                    ext4(bits(v, 44, 4)),
+                ],
+                [
+                    ext4(bits(v, 56, 4)),
+                    ext4(bits(v, 48, 4)),
+                    ext4(bits(v, 40, 4)),
+                ],
             ]
         };
         let tables = [bits(v, 37, 3) as usize, bits(v, 34, 3) as usize];
@@ -331,7 +350,11 @@ fn index3(v: u64, x: usize, y: usize) -> usize {
 
 /// The parts of an EAC block: base, multiplier, table.
 fn eac_parts(v: u64) -> (i32, i32, &'static [i32; 8]) {
-    (bits(v, 56, 8), bits(v, 52, 4), &EAC[bits(v, 48, 4) as usize])
+    (
+        bits(v, 56, 8),
+        bits(v, 52, 4),
+        &EAC[bits(v, 48, 4) as usize],
+    )
 }
 
 /// An 8-bit EAC block, row by row, before the clamp.

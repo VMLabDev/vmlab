@@ -49,6 +49,16 @@ fn every_vector_matches_the_oracle() {
         etc.decode_block(&block, &mut out);
         match etc {
             Etc::Rgb8 | Etc::Rgb8A1 | Etc::Rgba8 => {
+                let mut want = want.clone();
+                if etc == Etc::Rgb8A1 {
+                    // The oracle keeps the colour of a transparent pixel;
+                    // the format makes it transparent black, as Mesa does.
+                    for p in want.chunks_mut(4) {
+                        if p[3] == 0 {
+                            p.fill(0);
+                        }
+                    }
+                }
                 assert_eq!(&out[..64], &want[..], "{line}");
             }
             Etc::R11 { signed } | Etc::Rg11 { signed } => {
@@ -102,7 +112,8 @@ fn blocks_by_hand() {
     assert!(out.chunks(4).all(|p| p == [2, 2, 2, 255]));
     // Differential, base 31 in each channel with deltas 0, table 7 on both
     // halves, index 3 (-183) everywhere: 255 - 183 = 72.
-    let v: u64 = (31 << 59) | (31 << 51) | (31 << 43) | (7 << 37) | (7 << 34) | (1 << 33) | 0xffff_ffff;
+    let v: u64 =
+        (31 << 59) | (31 << 51) | (31 << 43) | (7 << 37) | (7 << 34) | (1 << 33) | 0xffff_ffff;
     Etc::Rgb8.decode_block(&v.to_be_bytes(), &mut out);
     assert!(out.chunks(4).all(|p| p == [72, 72, 72, 255]));
     // The same in RGB8A1 with bit 33, the opaque bit, clear: index 3 keeps
