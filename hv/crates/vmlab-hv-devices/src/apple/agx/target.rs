@@ -290,15 +290,6 @@ pub enum Layout {
     GpuTiled,
 }
 
-/// The `Layout` of an image.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layout {
-    /// Rows of `stride` bytes.
-    Linear { stride: u32 },
-    /// Tiles of one page in raster order, Morton order inside.
-    GpuTiled,
-}
-
 /// The values of the PBE's `Channels`, `Type` and `Dimension` that the
 /// renderer knows (`genxml/cmdbuf.xml`).
 mod pbe {
