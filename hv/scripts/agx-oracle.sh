@@ -31,7 +31,8 @@
 # GZ17b adds Mesa's own kernels (GF26): every variant of libagx_g13g[]
 # that the build precompiles for the M1, printed by agx-oracle/libagx.c and
 # joined to the argument structures of libagx_shaders.h by
-# agx-oracle/libagx.py, written as libagx.jsonl.gz
+# agx-oracle/libagx.py, written as libagx.jsonl.gz, with the layouts of
+# the structures they reach by pointer as libagx_layout.json
 # (hv/crates/vmlab-hv-agx/tests/libagx.rs).
 #
 #   hv/scripts/agx-oracle.sh <work-dir> [<corpus-out>]
@@ -215,6 +216,7 @@ cc -o /w/libagx /w/libagx.o -Wl,--start-group $libs -Wl,--end-group \
 	$(pkg-config --libs libdrm) -lstdc++ -lm -lpthread -lexpat -lz -ldl
 LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
 	/w/libagx >/w/libagx-raw.jsonl 2>/w/libagx.log
+/w/libagx --layout >/w/libagx_layout.json
 python3 /w/libagx.py /w/build/src/asahi/lib/libagx_shaders.h \
 	/w/libagx-raw.jsonl /w/libagx.jsonl 2>>/w/libagx.log
 '
@@ -248,4 +250,5 @@ echo "corpus: $corpus_dir/sg.jsonl ($(wc -l <"$corpus_dir/sg.jsonl") kernels)"
 cp "$work/imga.jsonl" "$corpus_dir/imga.jsonl"
 echo "corpus: $corpus_dir/imga.jsonl ($(wc -l <"$corpus_dir/imga.jsonl") kernels)"
 gzip -9nc "$work/libagx.jsonl" >"$corpus_dir/libagx.jsonl.gz"
+cp "$work/libagx_layout.json" "$corpus_dir/libagx_layout.json"
 echo "corpus: $corpus_dir/libagx.jsonl.gz ($(wc -l <"$work/libagx.jsonl") variants)"

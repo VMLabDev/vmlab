@@ -11,14 +11,19 @@
  * It runs under Mesa's asahi drm-shim, as the other programs of the oracle.
  *
  *    libagx
+ *    libagx --layout
  *
- * prints one line for each program of the table: its index, the header of
+ * The first prints one line for each program of the table: its index, the header of
  * agx_precompiled_kernel_info that precedes its code (the offsets, the
  * registers, the workgroup size, the bytes of local memory and the
  * constants mapped as uniforms), the code, and Mesa's disassembly of its
  * preamble and main part. The names, the variants and the argument
  * structures come from libagx_shaders.h, which agx-oracle/libagx.py joins
- * to these lines.
+ * to these lines. The second prints the offsets and sizes of the structures
+ * of libpoly and libagx that the kernels read and write through pointers
+ * among their arguments (poly/geometry.h, poly/tessellator.h,
+ * libagx/query.h), as one JSON object, so that the harness lays them out
+ * as Mesa's build does.
  */
 
 #include <fcntl.h>
@@ -30,6 +35,9 @@
 #include "asahi/compiler/agx_compile.h"
 #include "asahi/isa/disasm.h"
 #include "libagx_shaders.h"
+#include "poly/geometry.h"
+#include "poly/tessellator.h"
+#include "query.h"
 
 static void
 json_string(FILE *fp, const char *s)
@@ -64,9 +72,89 @@ disasm(const char *label, const uint8_t *code, size_t len)
    free(text);
 }
 
-int
-main(void)
+static bool first_struct;
+
+static void
+open_struct(const char *name, unsigned size)
 {
+   printf("%s\"%s\":{\"sizeof\":%u", first_struct ? "" : ",", name, size);
+   first_struct = false;
+}
+
+#define STRUCT(s)    open_struct(#s, (unsigned)sizeof(struct s))
+#define FIELD(s, f)  printf(",\"%s\":%u", #f, (unsigned)offsetof(struct s, f))
+#define END()        printf("}")
+
+static void
+layout(void)
+{
+   first_struct = true;
+   printf("{");
+   STRUCT(poly_heap);
+   FIELD(poly_heap, base);
+   FIELD(poly_heap, bottom);
+   FIELD(poly_heap, size);
+   END();
+   STRUCT(poly_vertex_params);
+   FIELD(poly_vertex_params, index_buffer);
+   FIELD(poly_vertex_params, index_size_B);
+   FIELD(poly_vertex_params, index_buffer_range_el);
+   FIELD(poly_vertex_params, verts_per_instance);
+   FIELD(poly_vertex_params, grid);
+   FIELD(poly_vertex_params, output_buffer);
+   FIELD(poly_vertex_params, outputs);
+   END();
+   STRUCT(poly_indirect_draw);
+   FIELD(poly_indirect_draw, index_count);
+   FIELD(poly_indirect_draw, instance_count);
+   FIELD(poly_indirect_draw, first_index);
+   END();
+   STRUCT(poly_geometry_params);
+   FIELD(poly_geometry_params, count_buffer);
+   FIELD(poly_geometry_params, output_index_buffer);
+   FIELD(poly_geometry_params, grid);
+   FIELD(poly_geometry_params, draw);
+   FIELD(poly_geometry_params, input_primitives);
+   FIELD(poly_geometry_params, primitives_log2);
+   FIELD(poly_geometry_params, count_buffer_stride);
+   FIELD(poly_geometry_params, input_topology);
+   END();
+   STRUCT(poly_tess_params);
+   FIELD(poly_tess_params, heap);
+   FIELD(poly_tess_params, patch_coord_buffer);
+   FIELD(poly_tess_params, coord_allocs);
+   FIELD(poly_tess_params, out_draws);
+   FIELD(poly_tess_params, tcs_buffer);
+   FIELD(poly_tess_params, counts);
+   FIELD(poly_tess_params, index_buffer);
+   FIELD(poly_tess_params, statistic);
+   FIELD(poly_tess_params, input_patch_size);
+   FIELD(poly_tess_params, output_patch_size);
+   FIELD(poly_tess_params, patches_per_instance);
+   FIELD(poly_tess_params, tcs_stride_el);
+   FIELD(poly_tess_params, nr_patches);
+   FIELD(poly_tess_params, points_mode);
+   FIELD(poly_tess_params, isolines);
+   END();
+   STRUCT(libagx_xfb_counter_copy);
+   FIELD(libagx_xfb_counter_copy, dest);
+   FIELD(libagx_xfb_counter_copy, src);
+   END();
+   STRUCT(libagx_imm_write);
+   FIELD(libagx_imm_write, address);
+   FIELD(libagx_imm_write, value);
+   END();
+   printf("}\n");
+}
+
+int
+main(int argc, char **argv)
+{
+   if (argc > 1 && !strcmp(argv[1], "--layout")) {
+      layout();
+      return 0;
+   }
+
    int fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
    if (fd < 0) {
       perror("open (is the asahi drm-shim preloaded?)");

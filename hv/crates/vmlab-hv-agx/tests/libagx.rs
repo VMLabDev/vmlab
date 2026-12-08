@@ -327,9 +327,35 @@ fn launch(p: &Value, args: &[u8], global: [u32; 3], gpu: &Gpu) -> Gpu {
     paged.gpu(gpu)
 }
 
-/// Every word of `ours` against the reference's.
-fn compare(name: &str, ours: &Gpu, want: &Gpu) -> usize {
-    let mut changed = 0;
+
+/// The layouts of the structures of libpoly and libagx that the kernels
+/// reach through pointers (`tests/corpus/libagx_layout.json`, from
+/// `agx-oracle/libagx.c --layout`).
+fn layout() -> Value {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/libagx_layout.json");
+    serde_json::from_str(&std::fs::read_to_string(path).expect(path)).expect("the layouts")
+}
+
+/// The offset of `field` in `structure`, or its size for `sizeof`.
+fn off(layout: &Value, structure: &str, field: &str) -> u64 {
+    layout[structure][field]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no {structure}.{field}"))
+}
+
+/// The buffers of a launch: each at its own GPU address, a megabyte apart.
+fn buf(k: u64) -> u64 {
+    0x10_0000_0000 + k * 0x10_0000
+}
+
+/// Generated words, as the compute corpus's `input`.
+fn input(i: u64) -> u32 {
+    (i as u32).wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995
+}
+
+/// The words the reference changed from `start`, after every mapped word
+/// of the translation's memory is checked against the reference's.
+fn compare(name: &str, start: &Gpu, ours: &Gpu, want: &Gpu) -> usize {
     for (a, w) in &want.0 {
         assert_eq!(
             ours.0[a], *w,
@@ -337,71 +363,732 @@ fn compare(name: &str, ours: &Gpu, want: &Gpu) -> usize {
             ours.0[a]
         );
     }
-    for (a, w) in &want.0 {
-        if *w != UNWRITTEN {
-            changed += 1;
+    let changed = want.0.iter().filter(|(a, w)| start.0[a] != **w).count();
+    assert!(changed > 0, "{name}: the reference changed nothing");
+    changed
+}
+
+/// One launch of a variant against its reference: the words it changed.
+fn check(p: &Value, a: &[u8], global: [u32; 3], gpu: &Gpu, want: &Gpu) -> usize {
+    let ours = launch(p, a, global, gpu);
+    compare(&label(p), gpu, &ours, want)
+}
+
+/// The primitives of `n` vertices of `prim` (`enum mesa_prim`) as GL
+/// decomposes them, and of patches of `per_patch` vertices.
+fn prims(prim: u64, n: u32, per_patch: u32) -> u32 {
+    match prim {
+        0 => n,
+        1 => n / 2,
+        2 => {
+            if n >= 2 {
+                n
+            } else {
+                0
+            }
         }
-        let _ = a;
+        3 => n.saturating_sub(1),
+        4 => n / 3,
+        5 | 6 => n.saturating_sub(2),
+        14 => n / per_patch,
+        _ => panic!("no reference for the primitive {prim}"),
+    }
+}
+
+/// `libagx_fill`: each thread writes the value at its place.
+fn ref_fill(p: &Value) -> usize {
+    let n = 100;
+    let mut gpu = Gpu::default();
+    gpu.map(buf(0), 4 * 128);
+    let mut want = gpu.clone();
+    for i in 0..n {
+        want.w32(buf(0) + 4 * i, 0xc0ff_ee11);
+    }
+    let a = args(p, &[("address", buf(0)), ("value", 0xc0ff_ee11)]);
+    check(p, &a, [n as u32, 1, 1], &gpu, &want)
+}
+
+/// `libagx_copy_uint4`: each thread copies the 16 bytes at its place.
+fn ref_copy_uint4(p: &Value) -> usize {
+    let n = 70u64;
+    let mut gpu = Gpu::default();
+    gpu.map(buf(0), 16 * 96);
+    gpu.put(buf(1), &(0..4 * 96).map(input).collect::<Vec<_>>());
+    let mut want = gpu.clone();
+    for i in 0..4 * n {
+        want.w32(buf(0) + 4 * i, input(i));
+    }
+    let a = args(p, &[("dest", buf(0)), ("src", buf(1))]);
+    check(p, &a, [n as u32, 1, 1], &gpu, &want)
+}
+
+/// `libagx_fill_uint4`: a layer of `x` four-word texels a row `y`, each
+/// layer `layer_stride_uint4` texels after the last.
+fn ref_fill_uint4(p: &Value) -> usize {
+    let (w, h, stride) = (40u64, 3u64, 50u64);
+    let mut gpu = Gpu::default();
+    gpu.map(buf(0), 16 * stride * (h + 1));
+    let mut want = gpu.clone();
+    let v = [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444];
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..4 {
+                want.w32(buf(0) + 16 * (x + y * stride) + 4 * c, v[c as usize]);
+            }
+        }
+    }
+    let a = args(
+        p,
+        &[
+            ("address", buf(0)),
+            ("layer_stride_uint4", stride),
+            ("a", u64::from(v[0])),
+            ("b", u64::from(v[1])),
+            ("c", u64::from(v[2])),
+            ("d", u64::from(v[3])),
+        ],
+    );
+    check(p, &a, [w as u32, h as u32, 1], &gpu, &want)
+}
+
+/// `libagx_predicate_indirect`: draw `i` copies its four words (five for
+/// an indexed draw) from `in` with a stride, or writes zeros past the
+/// count of draws.
+fn ref_predicate_indirect(p: &Value) -> usize {
+    let words = if p["variant"] == 1 { 5 } else { 4 };
+    let (draws, count, stride) = (40u64, 23u32, 7u64);
+    let mut gpu = Gpu::default();
+    gpu.map(buf(0), 4 * words * 64);
+    gpu.put(buf(1), &(0..stride * 64).map(input).collect::<Vec<_>>());
+    gpu.put(buf(2), &[count]);
+    let mut want = gpu.clone();
+    for d in 0..draws {
+        for i in 0..words {
+            let v = if d < u64::from(count) {
+                input(d * stride + i)
+            } else {
+                0
+            };
+            want.w32(buf(0) + 4 * (d * words + i), v);
+        }
+    }
+    let a = args(
+        p,
+        &[
+            ("out", buf(0)),
+            ("in", buf(1)),
+            ("draw_count", buf(2)),
+            ("stride_el", stride),
+        ],
+    );
+    check(p, &a, [draws as u32, 1, 1], &gpu, &want)
+}
+
+/// `libagx_draw_without_adj`: the draw without its adjacent vertices, and
+/// for an indexed draw the index buffer moved to its first vertex.
+fn ref_draw_without_adj(p: &Value) -> usize {
+    let l = layout();
+    let vp = |f| off(&l, "poly_vertex_params", f);
+    let mut changed = 0;
+    // (primitive, vertices, index size)
+    for (prim, count, index_size) in [(13u64, 17u32, 2u64), (11, 9, 4), (10, 22, 0)] {
+        let (range, first) = (300u64, 11u32);
+        let mut gpu = Gpu::default();
+        gpu.put(buf(1), &[count, 5, first, 77]);
+        gpu.map(buf(0), 16);
+        gpu.map(buf(2), off(&l, "poly_vertex_params", "sizeof"));
+        let mut want = gpu.clone();
+        let remapped = match prim {
+            13 => 3 * (count.saturating_sub(4) / 2),
+            11 => 2 * count.saturating_sub(3),
+            _ => count / 2,
+        };
+        for (i, v) in [remapped, 5, 0, 0].iter().enumerate() {
+            want.w32(buf(0) + 4 * i as u64, *v);
+        }
+        if index_size != 0 {
+            want.w64(
+                buf(2) + vp("index_buffer"),
+                buf(3) + u64::from(first) * index_size,
+            );
+            want.w32(
+                buf(2) + vp("index_buffer_range_el"),
+                (range - u64::from(first)) as u32,
+            );
+        }
+        let a = args(
+            p,
+            &[
+                ("out", buf(0)),
+                ("in", buf(1)),
+                ("vp", buf(2)),
+                ("index_buffer", buf(3)),
+                ("index_buffer_range_el", range),
+                ("index_size_B", index_size),
+                ("prim", prim),
+            ],
+        );
+        changed += check(p, &a, [1, 1, 1], &gpu, &want);
     }
     changed
 }
 
-/// D and T for every variant of the corpus.
-#[test]
-fn every_variant_decodes_as_mesa_prints_it() {
-    let corpus = corpus();
-    assert_eq!(corpus.len(), VARIANTS, "the variants of mesa-26.3.1");
-    let mut names: Vec<&str> = corpus.iter().map(|p| p["name"].as_str().unwrap()).collect();
-    names.dedup();
-    assert_eq!(names.len(), KERNELS, "the kernels of GF26");
-    let mut reached: BTreeMap<String, usize> = BTreeMap::new();
-    let mut table = Vec::new();
-    for p in &corpus {
-        let name = label(p);
-        for part in ["preamble_disasm", "main_disasm"] {
-            for line in p[part].as_str().unwrap_or("").lines() {
-                if let Some(m) = line.get(28..).and_then(|l| l.split_whitespace().next()) {
-                    *reached.entry(m.to_string()).or_default() += 1;
+/// Add `v` to each counter of `ptrs` that is not null.
+fn count_into(want: &mut Gpu, ptrs: &[u64], v: u32) {
+    for a in ptrs.iter().filter(|a| **a != 0) {
+        let old = want.r32(*a);
+        want.w32(*a, old.wrapping_add(v));
+    }
+}
+
+/// `libagx_increment_ia`: the counters of input assembly for a draw.
+fn ref_increment_ia(p: &Value) -> usize {
+    let mut changed = 0;
+    for (prim, nulls) in [(4u64, 0u64), (5, 0b01010), (14, 0b10001), (1, 0)] {
+        let mut gpu = Gpu::default();
+        let counters: Vec<u64> = (0..5)
+            .map(|k| if nulls >> k & 1 == 1 { 0 } else { buf(k) })
+            .collect();
+        for (k, c) in counters.iter().enumerate() {
+            if *c != 0 {
+                gpu.put(*c, &[input(k as u64) & 0xffff]);
+            }
+        }
+        let draw = [31u32, 3, 0, 0];
+        gpu.put(buf(5), &draw);
+        let mut want = gpu.clone();
+        count_into(&mut want, &[counters[0], counters[2]], draw[0] * draw[1]);
+        count_into(
+            &mut want,
+            &[counters[1], counters[3], counters[4]],
+            prims(prim, draw[0], 4) * draw[1],
+        );
+        let a = args(
+            p,
+            &[
+                ("ia_vertices", counters[0]),
+                ("ia_primitives", counters[1]),
+                ("vs_invocations", counters[2]),
+                ("c_prims", counters[3]),
+                ("c_invs", counters[4]),
+                ("draw", buf(5)),
+                ("prim", prim),
+                ("verts_per_patch", 4),
+            ],
+        );
+        changed += check(p, &a, [1, 1, 1], &gpu, &want);
+    }
+    changed
+}
+
+/// `libagx_increment_ia_restart`: the same counters for an indexed draw
+/// with primitive restart, counted by one group of 1,024 threads: the
+/// vertices that are not the restart index, and the primitives of each run
+/// between two restarts.
+fn ref_increment_ia_restart(p: &Value) -> usize {
+    let mut changed = 0;
+    for (prim, index_size, count) in [(4u64, 4u64, 2100u32), (5, 2, 700), (3, 4, 40)] {
+        let restart: u32 = if index_size == 2 { 0xffff } else { 0xffff_ffff };
+        let start = 6u32;
+        let range = start + count + 5;
+        let indices: Vec<u32> = (0..range)
+            .map(|i| {
+                if input(u64::from(i)) % 13 == 0 {
+                    restart
+                } else {
+                    input(u64::from(i) + 1000) & 0x7fff
+                }
+            })
+            .collect();
+        let mut gpu = Gpu::default();
+        let words: Vec<u32> = if index_size == 4 {
+            indices.clone()
+        } else {
+            indices
+                .chunks(2)
+                .map(|c| c[0] | c.get(1).copied().unwrap_or(0) << 16)
+                .collect()
+        };
+        gpu.put(buf(6), &words);
+        for k in 0..5 {
+            gpu.put(buf(k), &[100 * k as u32]);
+        }
+        let draw = [count, 3, start, 0, 0];
+        gpu.put(buf(5), &draw);
+        let mut want = gpu.clone();
+        let window = &indices[start as usize..(start + count) as usize];
+        let kept = window.iter().filter(|i| **i != restart).count() as u32;
+        count_into(&mut want, &[buf(0), buf(2)], kept * draw[1]);
+        let mut total = 0;
+        let mut run = 0;
+        for i in window {
+            if *i == restart {
+                total += prims(prim, run, 1);
+                run = 0;
+            } else {
+                run += 1;
+            }
+        }
+        total += prims(prim, run, 1);
+        count_into(&mut want, &[buf(1), buf(3), buf(4)], total * draw[1]);
+        let a = args(
+            p,
+            &[
+                ("ia_vertices", buf(0)),
+                ("ia_primitives", buf(1)),
+                ("vs_invocations", buf(2)),
+                ("c_prims", buf(3)),
+                ("c_invs", buf(4)),
+                ("draw", buf(5)),
+                ("index_buffer", buf(6)),
+                ("index_buffer_range_el", u64::from(range)),
+                ("restart_index", u64::from(restart)),
+                ("index_size_B", index_size),
+                ("prim", prim),
+                ("verts_per_patch", 1),
+            ],
+        );
+        changed += check(p, &a, [1024, 1, 1], &gpu, &want);
+    }
+    changed
+}
+
+/// The inclusive prefix sum of word `word` of each of `len` rows of
+/// `stride` words at `base`, in place.
+fn prefix_sum(want: &mut Gpu, base: u64, len: u64, stride: u64, word: u64) {
+    let mut sum = 0u32;
+    for i in 0..len {
+        let a = base + 4 * (i * stride + word);
+        sum = sum.wrapping_add(want.r32(a));
+        want.w32(a, sum);
+    }
+}
+
+/// `libagx_prefix_sum_geom`: group `g` sums word `g` of the rows of the
+/// geometry count buffer, over more rows than one group has threads.
+fn ref_prefix_sum_geom(p: &Value) -> usize {
+    let l = layout();
+    let g = |f| off(&l, "poly_geometry_params", f);
+    let (len, stride) = (2500u64, 2u64);
+    let mut gpu = Gpu::default();
+    gpu.put(
+        buf(1),
+        &(0..len * stride).map(|i| input(i) & 0xff).collect::<Vec<_>>(),
+    );
+    gpu.map(buf(0), g("sizeof"));
+    gpu.w64(buf(0) + g("count_buffer"), buf(1));
+    gpu.w32(buf(0) + g("input_primitives"), len as u32);
+    gpu.w32(buf(0) + g("count_buffer_stride"), 4 * stride as u32);
+    let mut want = gpu.clone();
+    for word in 0..stride {
+        prefix_sum(&mut want, buf(1), len, stride, word);
+    }
+    let a = args(p, &[("p", buf(0))]);
+    check(p, &a, [1024 * stride as u32, 1, 1], &gpu, &want)
+}
+
+/// `libagx_prefix_sum_tess`: the prefix sum of the counts of the patches,
+/// then one thread allocates the index buffer of their total from the heap
+/// and writes the indexed draw, and the second variant counts the
+/// primitives into the clipper statistics.
+fn ref_prefix_sum_tess(p: &Value) -> usize {
+    let l = layout();
+    let t = |f| off(&l, "poly_tess_params", f);
+    let h = |f| off(&l, "poly_heap", f);
+    let stats = p["variant"] == 1;
+    let mut changed = 0;
+    for (patches, points, isolines) in [(1500u64, 0u32, 0u32), (37, 1, 0), (600, 0, 1)] {
+        let mut gpu = Gpu::default();
+        gpu.put(
+            buf(1),
+            &(0..patches).map(|i| input(i) % 40).collect::<Vec<_>>(),
+        );
+        gpu.map(buf(0), t("sizeof"));
+        gpu.w64(buf(0) + t("counts"), buf(1));
+        gpu.w32(buf(0) + t("nr_patches"), patches as u32);
+        gpu.w64(buf(0) + t("heap"), buf(2));
+        gpu.w64(buf(0) + t("out_draws"), buf(3));
+        gpu.w32(buf(0) + t("points_mode"), points);
+        gpu.w32(buf(0) + t("isolines"), isolines);
+        gpu.map(buf(2), h("sizeof"));
+        let (heap_base, bottom) = (buf(7), 0x1234u32);
+        gpu.w64(buf(2) + h("base"), heap_base);
+        gpu.w32(buf(2) + h("bottom"), bottom);
+        gpu.w32(buf(2) + h("size"), 1 << 24);
+        gpu.map(buf(3), 20);
+        gpu.put(buf(4), &[5]);
+        gpu.put(buf(5), &[9]);
+        let mut want = gpu.clone();
+        prefix_sum(&mut want, buf(1), patches, 1, 0);
+        let total = want.r32(buf(1) + 4 * (patches - 1));
+        let size = total * 4;
+        let alloc = bottom.next_multiple_of(16);
+        want.w32(buf(2) + h("bottom"), bottom + size + 16);
+        want.w64(buf(0) + t("index_buffer"), heap_base + u64::from(alloc));
+        for (i, v) in [total, 1, alloc / 4, 0, 0].iter().enumerate() {
+            want.w32(buf(3) + 4 * i as u64, *v);
+        }
+        if stats {
+            let prims = if points != 0 {
+                total
+            } else if isolines != 0 {
+                total / 2
+            } else {
+                total / 3
+            };
+            count_into(&mut want, &[buf(4), buf(5)], prims);
+        }
+        let a = args(p, &[("p", buf(0)), ("c_prims", buf(4)), ("c_invs", buf(5))]);
+        changed += check(p, &a, [1024, 1, 1], &gpu, &want);
+    }
+    changed
+}
+
+const QUERY_RESULT_64_BIT: u64 = 0x1;
+const QUERY_RESULT_WITH_AVAILABILITY_BIT: u64 = 0x2;
+const QUERY_RESULT_PARTIAL_BIT: u64 = 0x8;
+/// `LIBAGX_QUERY_UNAVAILABLE`.
+const UNAVAILABLE: u64 = u64::MAX;
+
+/// Write result `idx` of a query at `dst`, in 64 or 32 bits by `flags`
+/// (`vk_write_query`).
+fn write_query(want: &mut Gpu, dst: u64, idx: u64, flags: u64, v: u64) {
+    if flags & QUERY_RESULT_64_BIT != 0 {
+        want.w64(dst + 8 * idx, v);
+    } else {
+        want.w32(dst + 4 * idx, v as u32);
+    }
+}
+
+/// `libagx_copy_query`: `vkCmdCopyQueryPoolResults`. Query `first + i` is
+/// available by its availability word, or, in a pool without one, when the
+/// 64-bit result at its index is not the unavailable mark; its reports are
+/// at its index, or at the slot `oq_index` names for an occlusion query.
+fn ref_copy_query(p: &Value) -> usize {
+    let mut changed = 0;
+    let (n, first, reports) = (40u64, 3u64, 3u64);
+    for (with_avail, with_oq, flags) in [
+        (true, false, QUERY_RESULT_64_BIT | QUERY_RESULT_WITH_AVAILABILITY_BIT),
+        (false, true, QUERY_RESULT_PARTIAL_BIT),
+        (false, false, QUERY_RESULT_WITH_AVAILABILITY_BIT),
+    ] {
+        let queries = first + n + 8;
+        let mut gpu = Gpu::default();
+        let avail = |q: u64| u32::from(input(q + 50) % 3 != 0);
+        if with_avail {
+            gpu.put(buf(0), &(0..queries).map(avail).collect::<Vec<_>>());
+        }
+        let results: Vec<u64> = (0..queries * reports)
+            .map(|i| {
+                if input(i + 7) % 4 == 0 {
+                    UNAVAILABLE
+                } else {
+                    u64::from(input(i)) << 8 | u64::from(input(i + 1) & 0xff)
+                }
+            })
+            .collect();
+        let words: Vec<u32> = results
+            .iter()
+            .flat_map(|v| [*v as u32, (v >> 32) as u32])
+            .collect();
+        gpu.put(buf(1), &words);
+        let oq: Vec<u16> = (0..queries).map(|q| ((q * 7 + 5) % queries) as u16).collect();
+        if with_oq {
+            let w: Vec<u32> = oq
+                .chunks(2)
+                .map(|c| u32::from(c[0]) | u32::from(*c.get(1).unwrap_or(&0)) << 16)
+                .collect();
+            gpu.put(buf(2), &w);
+        }
+        let stride = 8 * (reports + 2);
+        gpu.map(buf(3), stride * n);
+        let mut want = gpu.clone();
+        for i in 0..n {
+            let q = first + i;
+            let dst = buf(3) + i * stride;
+            let available = if with_avail {
+                avail(q) != 0
+            } else {
+                results[q as usize] != UNAVAILABLE
+            };
+            let slot = if with_oq { u64::from(oq[q as usize]) } else { q };
+            if available || flags & QUERY_RESULT_PARTIAL_BIT != 0 {
+                for r in 0..reports {
+                    write_query(&mut want, dst, r, flags, results[(slot * reports + r) as usize]);
                 }
             }
-        }
-        let code = hex(p["code"].as_str().unwrap());
-        let preamble = p["has_preamble"]
-            .as_bool()
-            .unwrap()
-            .then(|| num(p, "preamble_offset") as usize);
-        let program = match decode_program(&code, preamble, num(p, "main_offset") as usize) {
-            Ok(program) => program,
-            Err(e) => {
-                table.push(format!("{name}: does not decode: {e}"));
-                continue;
+            if flags & QUERY_RESULT_WITH_AVAILABILITY_BIT != 0 {
+                write_query(&mut want, dst, reports, flags, u64::from(available));
             }
-        };
-        if let Some(pre) = &program.preamble {
-            check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), &name);
         }
-        check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), &name);
-        table.push(match translate_of(p) {
-            Ok(_) => format!("{name}: translates"),
-            Err(e) => format!("{name}: refused: {e}"),
-        });
+        let a = args(
+            p,
+            &[
+                ("availability", if with_avail { buf(0) } else { 0 }),
+                ("results", buf(1)),
+                ("oq_index", if with_oq { buf(2) } else { 0 }),
+                ("dst_addr", buf(3)),
+                ("dst_stride", stride),
+                ("first_query", first),
+                ("flags", flags),
+                ("reports_per_query", reports),
+            ],
+        );
+        changed += check(p, &a, [n as u32, 1, 1], &gpu, &want);
+    }
+    changed
+}
+
+/// `libagx_reset_query`: `vkCmdResetQueryPool`, each query's availability
+/// set, or in a pool without availability words its reports set to the
+/// unavailable mark, and otherwise its reports zero.
+fn ref_reset_query(p: &Value) -> usize {
+    let mut changed = 0;
+    let (n, first, reports) = (40u64, 5u64, 2u64);
+    for (with_avail, with_oq, set) in [(true, false, 1u64), (false, true, 0), (false, false, 1)] {
+        let queries = first + n + 8;
+        let mut gpu = Gpu::default();
+        if with_avail {
+            gpu.put(buf(0), &(0..queries).map(|q| input(q) | 2).collect::<Vec<_>>());
+        }
+        gpu.put(buf(1), &(0..2 * queries * reports).map(input).collect::<Vec<_>>());
+        let oq: Vec<u16> = (0..queries).map(|q| ((q * 5 + 3) % queries) as u16).collect();
+        if with_oq {
+            let w: Vec<u32> = oq
+                .chunks(2)
+                .map(|c| u32::from(c[0]) | u32::from(*c.get(1).unwrap_or(&0)) << 16)
+                .collect();
+            gpu.put(buf(2), &w);
+        }
+        let mut want = gpu.clone();
+        for q in first..first + n {
+            let mut value = 0;
+            if with_avail {
+                want.w32(buf(0) + 4 * q, set as u32);
+            } else if set == 0 {
+                value = UNAVAILABLE;
+            }
+            let slot = if with_oq { u64::from(oq[q as usize]) } else { q };
+            for r in 0..reports {
+                want.w64(buf(1) + 8 * (slot * reports + r), value);
+            }
+        }
+        let a = args(
+            p,
+            &[
+                ("availability", if with_avail { buf(0) } else { 0 }),
+                ("results", buf(1)),
+                ("oq_index", if with_oq { buf(2) } else { 0 }),
+                ("first_query", first),
+                ("reports_per_query", reports),
+                ("set_available", set),
+            ],
+        );
+        changed += check(p, &a, [n as u32, 1, 1], &gpu, &want);
+    }
+    changed
+}
+
+/// `libagx_copy_query_gl`: a GL query's 64-bit value written as the type
+/// the buffer asks for, as a boolean of 4 or 8 bytes where it asks for one,
+/// saturated into 32 bits.
+fn ref_copy_query_gl(p: &Value) -> usize {
+    let mut changed = 0;
+    let values = [
+        0u64,
+        5,
+        0x1_0000_0000,
+        0x8000_0001,
+        0xffff_ffff_ffff_fff0,
+        0x7fff_ffff,
+    ];
+    for value in values {
+        for value_type in 0..4u64 {
+            for bool_size in [0u64, 4, 8] {
+                let mut gpu = Gpu::default();
+                gpu.put(buf(0), &[value as u32, (value >> 32) as u32]);
+                gpu.put(buf(1), &[0x5555_5555, 0x6666_6666]);
+                let mut want = gpu.clone();
+                let mut v = value;
+                if bool_size == 4 {
+                    v &= 0xffff_ffff;
+                }
+                if bool_size != 0 {
+                    v = u64::from(v != 0);
+                }
+                match value_type {
+                    0 => want.w32(buf(1), (v as i64).clamp(i32::MIN.into(), i32::MAX.into()) as u32),
+                    1 => want.w32(buf(1), v.min(u32::MAX.into()) as u32),
+                    _ => want.w64(buf(1), v),
+                }
+                let a = args(
+                    p,
+                    &[
+                        ("query", buf(0)),
+                        ("dest", buf(1)),
+                        ("value_type", value_type),
+                        ("bool_size", bool_size),
+                    ],
+                );
+                let ours = launch(p, &a, [1, 1, 1], &gpu);
+                for (addr, w) in &want.0 {
+                    assert_eq!(
+                        ours.0[addr], *w,
+                        "copy_query_gl: value {value:#x}, type {value_type}, bool {bool_size}: the word at {addr:#x}"
+                    );
+                }
+                changed += want.0.iter().filter(|(a, w)| gpu.0[a] != **w).count();
+            }
+        }
+    }
+    changed
+}
+
+/// `libagx_copy_xfb_counters`: four threads, each copying a counter of
+/// transform feedback, or zero where its source is null.
+fn ref_copy_xfb_counters(p: &Value) -> usize {
+    let l = layout();
+    let x = |f| off(&l, "libagx_xfb_counter_copy", f);
+    let mut gpu = Gpu::default();
+    gpu.map(buf(0), x("sizeof"));
+    for i in 0..4u64 {
+        gpu.put(buf(1) + 64 * i, &[0xaaaa_0000 + i as u32]);
+        gpu.w64(buf(0) + x("dest") + 8 * i, buf(1) + 64 * i);
+        let src = if i == 2 { 0 } else { buf(2) + 64 * i };
+        if src != 0 {
+            gpu.put(src, &[input(i)]);
+        }
+        gpu.w64(buf(0) + x("src") + 8 * i, src);
+    }
+    let mut want = gpu.clone();
+    for i in 0..4u64 {
+        let v = if i == 2 { 0 } else { input(i) };
+        want.w32(buf(1) + 64 * i, v);
+    }
+    let a = args(p, &[("push", buf(0))]);
+    check(p, &a, [4, 1, 1], &gpu, &want)
+}
+
+/// `libagx_increment_statistic`.
+fn ref_increment_statistic(p: &Value) -> usize {
+    let mut gpu = Gpu::default();
+    gpu.put(buf(0), &[0xffff_fff0]);
+    let mut want = gpu.clone();
+    want.w32(buf(0), 0xffff_fff0u32.wrapping_add(0x25));
+    let a = args(p, &[("statistic", buf(0)), ("delta", 0x25)]);
+    check(p, &a, [1, 1, 1], &gpu, &want)
+}
+
+/// `libagx_increment_cs_invocations`: the threads of an indirect dispatch.
+fn ref_increment_cs_invocations(p: &Value) -> usize {
+    let mut gpu = Gpu::default();
+    gpu.put(buf(0), &[7, 3, 5]);
+    gpu.put(buf(1), &[1000]);
+    let mut want = gpu.clone();
+    want.w32(buf(1), 1000 + 64 * 7 * 3 * 5);
+    let a = args(
+        p,
+        &[
+            ("grid", buf(0)),
+            ("statistic", buf(1)),
+            ("local_size_threads", 64),
+        ],
+    );
+    check(p, &a, [1, 1, 1], &gpu, &want)
+}
+
+/// `libagx_write_u32s`: thread `i` writes the value of write `i` at its
+/// address.
+fn ref_write_u32s(p: &Value) -> usize {
+    let l = layout();
+    let w = |f| off(&l, "libagx_imm_write", f);
+    let n = 45u64;
+    let mut gpu = Gpu::default();
+    gpu.map(buf(0), w("sizeof") * n);
+    gpu.map(buf(1), 4 * 4 * n);
+    for i in 0..n {
+        let at = buf(0) + i * w("sizeof");
+        gpu.w64(at + w("address"), buf(1) + 4 * ((i * 37) % (4 * n)));
+        gpu.w32(at + w("value"), input(i));
+    }
+    let mut want = gpu.clone();
+    for i in 0..n {
+        want.w32(buf(1) + 4 * ((i * 37) % (4 * n)), input(i));
+    }
+    let a = args(p, &[("p", buf(0))]);
+    check(p, &a, [n as u32, 1, 1], &gpu, &want)
+}
+
+/// `libagx_copy_timestamp`: one 64-bit word.
+fn ref_copy_timestamp(p: &Value) -> usize {
+    let mut gpu = Gpu::default();
+    gpu.put(buf(0), &[0, 0]);
+    gpu.put(buf(1), &[0x89ab_cdef, 0x0123_4567]);
+    let mut want = gpu.clone();
+    want.w64(buf(0), 0x0123_4567_89ab_cdef);
+    let a = args(p, &[("dest", buf(0)), ("src", buf(1))]);
+    check(p, &a, [1, 1, 1], &gpu, &want)
+}
+
+/// `libagx_write_u32`: one word.
+fn ref_write_u32(p: &Value) -> usize {
+    let mut gpu = Gpu::default();
+    gpu.map(buf(0), 64);
+    let mut want = gpu.clone();
+    want.w32(buf(0) + 8, 0x1234_5678);
+    let a = args(p, &[("address", buf(0) + 8), ("value", 0x1234_5678)]);
+    check(p, &a, [1, 1, 1], &gpu, &want)
+}
+
+type Reference = fn(&Value) -> usize;
+
+/// The kernels of GF26 with a reference of ours; each runs every variant.
+const REFERENCES: &[(&str, Reference)] = &[
+    ("fill", ref_fill),
+    ("copy_uint4", ref_copy_uint4),
+    ("fill_uint4", ref_fill_uint4),
+    ("predicate_indirect", ref_predicate_indirect),
+    ("draw_without_adj", ref_draw_without_adj),
+    ("increment_ia", ref_increment_ia),
+    ("increment_ia_restart", ref_increment_ia_restart),
+    ("prefix_sum_geom", ref_prefix_sum_geom),
+    ("prefix_sum_tess", ref_prefix_sum_tess),
+    ("copy_query", ref_copy_query),
+    ("reset_query", ref_reset_query),
+    ("copy_query_gl", ref_copy_query_gl),
+    ("copy_xfb_counters", ref_copy_xfb_counters),
+    ("increment_statistic", ref_increment_statistic),
+    ("increment_cs_invocations", ref_increment_cs_invocations),
+    ("write_u32s", ref_write_u32s),
+    ("copy_timestamp", ref_copy_timestamp),
+    ("write_u32", ref_write_u32),
+];
+
+/// GZ17b's proof: E for every variant of each kernel of [`REFERENCES`].
+#[test]
+fn kernels_compute_what_their_references_compute() {
+    let corpus = corpus();
+    let started = std::time::Instant::now();
+    let mut table = Vec::new();
+    let mut variants = 0;
+    for (name, reference) in REFERENCES {
+        let of: Vec<&Value> = corpus.iter().filter(|p| p["name"] == *name).collect();
+        assert!(!of.is_empty(), "no kernel {name} in the corpus");
+        for p in of {
+            let begun = std::time::Instant::now();
+            let changed = reference(p);
+            variants += 1;
+            table.push(format!(
+                "{}: {changed} words as the reference, {:.1} s",
+                label(p),
+                begun.elapsed().as_secs_f64()
+            ));
+        }
     }
     println!("{}", table.join("\n"));
     println!(
-        "GU8: {} instructions of Mesa reached, by mnemonic: {reached:?}",
-        reached.len()
+        "libagx: {} kernels of {KERNELS}, {variants} variants, against their references, in {:.1} s",
+        REFERENCES.len(),
+        started.elapsed().as_secs_f64()
     );
-}
-
-#[test]
-fn write_u32_writes_its_word() {
-    let corpus = corpus();
-    let p = corpus.iter().find(|p| p["name"] == "write_u32").unwrap();
-    let mut gpu = Gpu::default();
-    gpu.map(0x10_0000_0000, 64);
-    let a = args(p, &[("address", 0x10_0000_0008), ("value", 0x1234_5678)]);
-    let ours = launch(p, &a, [1, 1, 1], &gpu);
-    let mut want = gpu.clone();
-    want.w32(0x10_0000_0008, 0x1234_5678);
-    compare("write_u32", &ours, &want);
 }
