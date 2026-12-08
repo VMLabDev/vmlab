@@ -1162,6 +1162,8 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
         bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
         zs: Default::default(),
+        sampler_heap: 0,
+        sampler_count: 0,
     };
     let linear = Target {
         index: 0,
@@ -1264,7 +1266,11 @@ fn the_cache_of_translated_programs_has_a_limit() {
             eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
             bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
             zs: Default::default(),
+            sampler_heap: 0,
+            sampler_count: 0,
         }),
+        sampler_heap: 0,
+        sampler_count: 0,
     };
     let mut most = 0;
     for n in 0..vulkan::MAX_GUEST_PIPELINES as u32 + 6 {
@@ -1525,11 +1531,14 @@ fn a_triangle_of_the_vertex_jobs_stream_is_drawn_between_the_clear_and_the_store
     let timing = renderer.timing().unwrap();
     assert_eq!(timing.draws, 2);
     eprintln!(
-        "GU3: {} draws, walk and translation {} us, render pass and write-back {} us",
+        "GU3: {} draws, walk and translation {} us, conversion {} us, render pass and write-back {} us, of it the write-back {} us",
         timing.draws,
         timing.translate_ns / 1000,
-        timing.render_ns / 1000
+        timing.convert_ns / 1000,
+        timing.render_ns / 1000,
+        timing.write_back_ns / 1000
     );
+    assert!(timing.write_back_ns <= timing.render_ns, "{timing:?}");
     // Clip (x, y) to the pixel: row y counts from the start of memory, as
     // the viewport's translate and scale give it.
     let at = |x: f32, y: f32| {
@@ -2155,6 +2164,8 @@ fn compute_job() -> Job {
         usc_base: fuzzing::UVA,
         attachments: Vec::new(),
         fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
     }
 }
 

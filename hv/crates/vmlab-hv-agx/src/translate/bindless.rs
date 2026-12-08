@@ -1,0 +1,398 @@
+//! Textures and samplers by descriptor in memory, the constant case (asahi
+//! GZ23, GS3 GP-j: rung 1 of GD18 as `GZ21-REPORT.md` changed it, and GD19;
+//! `hv/docs/plans/phase-asahi/GS1-GPU.md`).
+//!
+//! Mesa's Vulkan driver binds no texture in a shader's word list. A shader
+//! takes the 24 bytes of a texture descriptor, or the 8 of a sampler, from
+//! guest memory at a 64-bit base in a uniform register (the address of a
+//! descriptor set, which the word list loads) plus a byte offset (GF35). It
+//! does so in two forms (F1 of GZ21):
+//!
+//! - **A state store of the preamble** (`load ts<n>, du<m>, <offset>` and
+//!   `load ss<n>, ...`, Mesa's `tex_state_store` and `sampler_state_store`):
+//!   the descriptor is copied into a state slot, which the main part
+//!   samples as it samples a slot of a `USC Texture` word.
+//! - **The memory form of a sample**: `smpf` or `smpi` with the base and an
+//!   offset register in place of the slot.
+//!
+//! This module finds, for each, the base and the offset before the draw:
+//! [`descriptors`]. The offset is an immediate, or a register whose value
+//! the **trace** knows: a half that the program writes exactly once, before
+//! the first control flow instruction of its part, from an immediate or
+//! from halves that the trace knows (`ldimm`, `mov`, and the `mov` into a
+//! uniform register of a preamble). So a constant that the preamble puts
+//! into a uniform register for the main part (class C of GZ21) is followed
+//! too. The base must be a uniform pair that the program never writes: its
+//! value is the word list's, which the renderer reads. Anything else is
+//! refused by name (GD8): an offset that the program computes waits for
+//! the later rungs of GD18 (GZ24).
+//!
+//! A texture sampled in the memory form gets a slot of its own from
+//! [`MEMORY_SLOT`], one per distinct base and offset, and its binding is
+//! that number. The renderer reads each descriptor and binds the host copy
+//! there as it binds a `USC Texture` word's.
+//!
+//! A sampler in a register (the custom border emulation of the Vulkan
+//! driver, F2 of GZ21) is an index into the job's **sampler heap** (GF36,
+//! GD19): the module declares an array of [`Bindings::heap_samplers`] host
+//! samplers at [`HEAP_BINDING`] and indexes it with the register, clamped
+//! to the array (GR8). In rung 1 the descriptor, and so the index loaded
+//! from it, is one for the whole draw, so the index is dynamically uniform.
+//!
+//! Sources: GW2, Mesa at `mesa-26.3.1`: `isa/AGX2.xml` and
+//! `compiler/agx_pack.c` (the two state stores), `compiler/agx_compile.c`
+//! (`agx_emit_store_preamble`), `vulkan/hk_nir_lower_descriptors.c`
+//! (`lower_tex`), `vulkan/hk_descriptor_set.h` (the sampled image
+//! descriptor), `vulkan/hk_device.c` (the heap of 8-byte samplers). Read
+//! for facts under D3, nothing copied.
+
+use std::collections::HashMap;
+
+use super::{Bindings, TranslateError};
+use crate::isa::{Instr, Kind, Op, Operand};
+use crate::program::Program;
+
+/// The first slot of a texture sampled in the memory form; its binding is
+/// its slot. State slots are 0 to 127.
+pub const MEMORY_SLOT: u32 = 256;
+/// The most textures one program samples in the memory form (GR8).
+pub const MAX_MEMORY_TEXTURES: u32 = 64;
+/// The binding of the array of the job's sampler heap. The executor
+/// reports element `i` as binding `HEAP_BINDING + i`.
+pub const HEAP_BINDING: u32 = 4096;
+/// The most samplers of a heap the model binds: GR8's limit, over the
+/// 4,000 that the Vulkan driver states.
+pub const MAX_HEAP_SAMPLERS: u32 = 4096;
+
+/// What a descriptor in memory is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DescriptorKind {
+    /// A `Texture` descriptor, 24 bytes.
+    Texture,
+    /// A `Sampler` descriptor, 8 bytes.
+    Sampler,
+}
+
+/// A descriptor a program takes from memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Descriptor {
+    pub kind: DescriptorKind,
+    /// The texture or sampler state slot it fills, or for a texture sampled
+    /// in the memory form its slot from [`MEMORY_SLOT`].
+    pub slot: u32,
+    /// The uniform half at which the 64-bit base starts. The word list
+    /// fills it, and the program does not write it.
+    pub base: u16,
+    /// The byte offset from the base.
+    pub offset: u32,
+}
+
+/// The descriptors of a program, and the slot of each sample in the memory
+/// form, by its part and offset.
+#[derive(Default)]
+pub(super) struct Found {
+    pub descriptors: Vec<Descriptor>,
+    pub memory: HashMap<(bool, usize), u32>,
+    /// The trace, and the position of each instruction by its part and
+    /// offset, for the constants the translation asks it for.
+    trace: Option<Trace>,
+    positions: HashMap<(bool, usize), usize>,
+}
+
+impl Found {
+    /// The value of the halves of `o` where the instruction at `offset` of
+    /// its part reads them, when the trace knows it: the translation asks
+    /// for a texel offset that control flow hides from its own record.
+    pub fn constant(&self, o: &Operand, preamble: bool, offset: usize) -> Option<u64> {
+        let pos = *self.positions.get(&(preamble, offset))?;
+        self.trace.as_ref()?.value(o, preamble, pos)
+    }
+}
+
+/// Every descriptor that `program` takes from memory, in the order the
+/// program names them; or why one of them is outside rung 1.
+pub fn descriptors(program: &Program) -> Result<Vec<Descriptor>, TranslateError> {
+    find(program).map(|f| f.descriptors)
+}
+
+/// Whether `op` is a control flow instruction, after which the trace knows
+/// nothing new.
+fn is_flow(op: Op) -> bool {
+    matches!(
+        op,
+        Op::PopExec
+            | Op::IfIcmp
+            | Op::ElseIcmp
+            | Op::WhileIcmp
+            | Op::UpdateExec
+            | Op::IfFcmp
+            | Op::ElseFcmp
+            | Op::WhileFcmp
+            | Op::JmpAny
+            | Op::JmpNone
+            | Op::JmpIncomplete
+            | Op::Ret
+            | Op::CallReg
+            | Op::Call
+    )
+}
+
+/// A half of a register file: the uniform file is the draw's, and each
+/// part has its own general registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Half {
+    Reg { preamble: bool, half: u16 },
+    Uniform(u16),
+}
+
+fn halves_of(o: &Operand, preamble: bool) -> Vec<Half> {
+    match o.kind {
+        Kind::Reg => o
+            .halves()
+            .map(|half| Half::Reg { preamble, half })
+            .collect(),
+        Kind::Uniform => o.halves().map(Half::Uniform).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The halves an instruction writes: its dests, and `r0l` for control flow
+/// (the nesting counter).
+fn writes(ins: &Instr, preamble: bool) -> Vec<Half> {
+    let mut w: Vec<Half> = ins
+        .dests
+        .iter()
+        .flat_map(|d| halves_of(d, preamble))
+        .collect();
+    if is_flow(ins.op) {
+        w.push(Half::Reg { preamble, half: 0 });
+    }
+    w
+}
+
+/// The constants of straight code (see the module's documentation).
+///
+/// A half is known where an instruction reads it when its last write
+/// before that instruction, in the order of the code, is a constant write
+/// ahead of the first control flow instruction of its part. Ahead of any
+/// control flow every thread runs every instruction, and with no loop the
+/// order of the code is the order of every run, so no other write can come
+/// between. In a part with a loop a write later in the code can reach an
+/// earlier read, so there a half is known only when it is written once.
+struct Trace {
+    /// The value of each constant write: the half and the position.
+    constant: HashMap<(Half, usize), u16>,
+    /// The positions of the writes of each half, in order.
+    writes: HashMap<Half, Vec<usize>>,
+    /// The parts (whether the preamble) that hold a loop.
+    loops: Vec<bool>,
+}
+
+impl Trace {
+    fn new(parts: &[(bool, &[Instr])]) -> Trace {
+        let mut t = Trace {
+            constant: HashMap::new(),
+            writes: HashMap::new(),
+            loops: Vec::new(),
+        };
+        let mut pos = 0;
+        for (pre, part) in parts {
+            if part
+                .iter()
+                .any(|i| matches!(i.op, Op::JmpAny | Op::WhileIcmp | Op::WhileFcmp))
+            {
+                t.loops.push(*pre);
+            }
+            for ins in *part {
+                for h in writes(ins, *pre) {
+                    t.writes.entry(h).or_default().push(pos);
+                }
+                pos += 1;
+            }
+        }
+        let mut pos = 0;
+        for (pre, part) in parts {
+            let mut straight = true;
+            for ins in *part {
+                if is_flow(ins.op) {
+                    straight = false;
+                }
+                if straight {
+                    t.step(ins, *pre, pos);
+                }
+                pos += 1;
+            }
+        }
+        t
+    }
+
+    /// The value of one half where position `pos` reads it.
+    fn half(&self, h: Half, pos: usize) -> Option<u16> {
+        let writes = self.writes.get(&h)?;
+        let last = *writes.iter().rev().find(|w| **w < pos)?;
+        if let Half::Reg { preamble, .. } = h
+            && self.loops.contains(&preamble)
+            && writes.len() != 1
+        {
+            return None;
+        }
+        self.constant.get(&(h, last)).copied()
+    }
+
+    /// The value of the halves of `o` as one number, at position `pos`.
+    fn value(&self, o: &Operand, preamble: bool, pos: usize) -> Option<u64> {
+        if o.kind == Kind::Imm {
+            return Some(o.value as u64);
+        }
+        if o.abs || o.neg || o.sx {
+            return None;
+        }
+        let hs = halves_of(o, preamble);
+        if hs.is_empty() {
+            return None;
+        }
+        let mut v = 0u64;
+        for (i, h) in hs.iter().enumerate() {
+            v |= u64::from(self.half(*h, pos)?) << (16 * i);
+        }
+        Some(v)
+    }
+
+    fn step(&mut self, ins: &Instr, preamble: bool, pos: usize) {
+        let value = match ins.op {
+            Op::Ldimm16 | Op::Ldimm32 => ins.immediate("imm"),
+            Op::Mov | Op::UniformStore => {
+                let (d, s) = (ins.dests[0], ins.srcs[0]);
+                if s.kind != Kind::Imm && s.halves().count() != d.halves().count() {
+                    None
+                } else {
+                    self.value(&s, preamble, pos)
+                }
+            }
+            _ => None,
+        };
+        let Some(value) = value else { return };
+        for (i, h) in halves_of(&ins.dests[0], preamble).into_iter().enumerate() {
+            self.constant.insert((h, pos), (value >> (16 * i)) as u16);
+        }
+    }
+
+    /// Whether the program writes any half of the uniform pair `base`.
+    fn writes_uniform(&self, base: &Operand) -> bool {
+        halves_of(base, false)
+            .iter()
+            .any(|h| self.writes.contains_key(h))
+    }
+}
+
+pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
+    let pre: &[Instr] = program.preamble.as_deref().unwrap_or(&[]);
+    let parts: [(bool, &[Instr]); 2] = [(true, pre), (false, &program.main)];
+    let trace = Trace::new(&parts);
+    let mut found = Found::default();
+    let mut slots: HashMap<(DescriptorKind, u32), Descriptor> = HashMap::new();
+    let mut memory: HashMap<(u16, u32), u32> = HashMap::new();
+    let mut pos = 0;
+    for (preamble, part) in parts {
+        let name = if preamble { "preamble" } else { "main" };
+        for ins in part {
+            let here = pos;
+            pos += 1;
+            found.positions.insert((preamble, ins.offset), here);
+            let bad = |why: String| TranslateError {
+                part: name,
+                offset: ins.offset,
+                op: ins.op.name(),
+                why,
+            };
+            let (kind, slot, base, offset) = match ins.op {
+                Op::TexStateStore | Op::SamplerStateStore => {
+                    if !preamble {
+                        return Err(bad("a state store outside the preamble".into()));
+                    }
+                    let kind = if ins.op == Op::TexStateStore {
+                        DescriptorKind::Texture
+                    } else {
+                        DescriptorKind::Sampler
+                    };
+                    (
+                        kind,
+                        Some(ins.dests[0].value as u32),
+                        ins.srcs[0],
+                        ins.srcs[1],
+                    )
+                }
+                Op::Smpf | Op::Smpi if ins.srcs[0].kind == Kind::Uniform => {
+                    (DescriptorKind::Texture, None, ins.srcs[0], ins.srcs[1])
+                }
+                _ => continue,
+            };
+            if base.kind != Kind::Uniform || base.size != 64 {
+                return Err(bad("a descriptor base that is not a uniform pair".into()));
+            }
+            if trace.writes_uniform(&base) {
+                return Err(bad(format!(
+                    "a descriptor base in u{}, which the program writes",
+                    base.value >> 1
+                )));
+            }
+            let offset = trace.value(&offset, preamble, here).ok_or_else(|| {
+                bad(
+                    "a descriptor offset that the program computes, which waits for the later rungs of GD18 (GZ24)"
+                        .into(),
+                )
+            })?;
+            let offset = u32::try_from(offset)
+                .map_err(|_| bad("a descriptor offset past 32 bits".into()))?;
+            let base = base.value as u16;
+            let slot = match slot {
+                Some(s) => s,
+                None => {
+                    let next = MEMORY_SLOT + memory.len() as u32;
+                    let s = *memory.entry((base, offset)).or_insert(next);
+                    if s - MEMORY_SLOT >= MAX_MEMORY_TEXTURES {
+                        return Err(bad(format!(
+                            "more than {MAX_MEMORY_TEXTURES} textures in the memory form"
+                        )));
+                    }
+                    found.memory.insert((preamble, ins.offset), s);
+                    s
+                }
+            };
+            let d = Descriptor {
+                kind,
+                slot,
+                base,
+                offset,
+            };
+            match slots.get(&(kind, slot)) {
+                Some(known) if *known != d => {
+                    return Err(bad(format!("two descriptors for the {kind:?} slot {slot}")));
+                }
+                Some(_) => {}
+                None => {
+                    slots.insert((kind, slot), d);
+                    found.descriptors.push(d);
+                }
+            }
+        }
+    }
+    found.trace = Some(trace);
+    Ok(found)
+}
+
+/// The number of samplers the module's heap array holds, or why a sampler
+/// in a register cannot be taken.
+pub(super) fn heap_size(bindings: &Bindings) -> Result<u32, String> {
+    match bindings.heap_samplers {
+        0 => Err("a sampler from the heap, and the job names no sampler heap".into()),
+        n if n > MAX_HEAP_SAMPLERS => Err(format!(
+            "a sampler heap of {n} samplers, past the {MAX_HEAP_SAMPLERS} the model binds"
+        )),
+        n => Ok(n),
+    }
+}
+
+#[cfg(test)]
+#[path = "bindless_tests.rs"]
+mod tests;

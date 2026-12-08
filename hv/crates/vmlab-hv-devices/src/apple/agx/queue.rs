@@ -126,6 +126,11 @@ pub mod layout {
         pub const SIZE: u64 = 0x608;
         /// `vdm_ctrl_stream_base` within `JobParameters1`.
         pub const VDM_CTRL_STREAM_BASE: u64 = 0x90;
+        /// `EncoderParams::sampler_array` and `sampler_count` (GZ23): the
+        /// sampler heap of the command, 0x28 bytes of `EncoderParams`
+        /// before the five words in front of `meta`.
+        pub const SAMPLER_ARRAY: u64 = 0x548;
+        pub const SAMPLER_COUNT: u64 = 0x550;
     }
     /// `RunFragment`.
     pub mod fragment {
@@ -176,6 +181,12 @@ pub mod layout {
         /// in the low byte, the clear stencil.
         pub const BG_DEPTH: u64 = 0x30;
         pub const BG_VALS: u64 = 0x34;
+        /// `EncoderParams::sampler_array` and `sampler_count` (GZ23), the
+        /// sampler heap of the render pass: `EncoderParams` ends at the
+        /// five words in front of `meta` (`process_empty_tiles` to
+        /// `unk_v13_3`).
+        pub const SAMPLER_ARRAY: u64 = 0x8ac;
+        pub const SAMPLER_COUNT: u64 = 0x8b4;
     }
     /// `RunCompute`.
     pub mod compute {
@@ -191,6 +202,10 @@ pub mod layout {
         /// and the stream base (GZ14): the base of the launches' USC
         /// addresses.
         pub const USC_EXEC_BASE: u64 = 0x30;
+        /// `EncoderParams::sampler_array` and `sampler_count` (GZ23):
+        /// `EncoderParams` is right in front of `meta`.
+        pub const SAMPLER_ARRAY: u64 = 0x274;
+        pub const SAMPLER_COUNT: u64 = 0x27c;
     }
     /// `Barrier`.
     pub mod barrier {
@@ -450,6 +465,11 @@ pub struct Job {
     pub attachments: Vec<(u64, u32)>,
     /// What a fragment job's parameters say of its render pass (GZ5).
     pub fragment: Option<Fragment>,
+    /// The sampler heap of the command (GF36, GD19, GZ23): a VA of the
+    /// context and the count of 8-byte samplers; 0 and 0 when the stream
+    /// uses none.
+    pub sampler_heap: u64,
+    pub sampler_count: u32,
 }
 
 /// The fields of a fragment job's parameters that the renderer needs: the
@@ -468,6 +488,9 @@ pub struct Fragment {
     pub bg_usc: u32,
     /// The depth and stencil of the render pass (GZ9).
     pub zs: ZsWords,
+    /// The sampler heap of the render command (GZ23), as [`Job`] has it.
+    pub sampler_heap: u64,
+    pub sampler_count: u32,
 }
 
 /// The words of a fragment job's parameters for its depth and stencil
@@ -1215,6 +1238,31 @@ impl Engine<'_> {
         } else {
             None
         };
+        let (heap_at, count_at) = match code {
+            op::START_VERTEX => (layout::vertex::SAMPLER_ARRAY, layout::vertex::SAMPLER_COUNT),
+            op::START_FRAGMENT => (
+                layout::fragment::SAMPLER_ARRAY,
+                layout::fragment::SAMPLER_COUNT,
+            ),
+            _ => (
+                layout::compute::SAMPLER_ARRAY,
+                layout::compute::SAMPLER_COUNT,
+            ),
+        };
+        let heap = || -> Result<(u64, u32), Fault> {
+            Ok((
+                self.vm.read_u64(command + heap_at)?,
+                self.vm.read_u32(command + count_at)?,
+            ))
+        };
+        let (sampler_heap, sampler_count) = heap()
+            .map_err(fault("the command's encoder parameters", command))
+            .map_err(refused)?;
+        let fragment = fragment.map(|f| Fragment {
+            sampler_heap,
+            sampler_count,
+            ..f
+        });
         let job = Job {
             pipe: pipe_type,
             command,
@@ -1223,6 +1271,8 @@ impl Engine<'_> {
             usc_base,
             attachments: list,
             fragment,
+            sampler_heap,
+            sampler_count,
         };
         if let Err(why) = self.users.bind(vm_slot) {
             return Err(refused(format!(
@@ -1291,6 +1341,8 @@ impl Engine<'_> {
                     bg_depth: self.vm.read_u32(params2 + BG_DEPTH)?,
                     bg_vals: self.vm.read_u32(params2 + BG_VALS)?,
                 },
+                sampler_heap: 0,
+                sampler_count: 0,
             })
         };
         read().map_err(fault("the fragment job's parameters", params1))
