@@ -9,10 +9,10 @@
 # b1811/results/gz15b.txt, the output of the run to
 # b1811/results/run-<time>.log. GZ15B_DIR is another work folder, GZ15B_OUT
 # another file of results.
-# GZ15B_EACH=1 runs each argument in a machine of its own, one run and one
-# hold of the lock each: vmlab-hv logs a refusal of the renderer once per
-# process, so a case whose kernel an earlier case already had refused
-# shows its refusal only in a fresh machine.
+# GZ15B_EACH=1 runs each argument in a machine of its own, all in one hold
+# of the lock: vmlab-hv logs a refusal of the renderer once per process,
+# so a case whose kernel an earlier case already had refused shows its
+# refusal only in a fresh machine.
 # check-shell-paths: no-errexit the exit status of the run is reported, not acted on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
@@ -32,25 +32,26 @@ export CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8
 cargo build -q --release -p vmlab-hv || exit 1
 echo "assets: $gpu $deqp"
 [ "${1:-}" = assets ] && exit 0
-run() {
-	log=$b/results/run-$(date +%Y%m%d-%H%M%S-%N).log
-	start=$(date +%s)
-	# A run that the timeout ends can leave its machine: it is stopped, only
-	# ours by path, before the lock is let go.
-	VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
-		VMLAB_HV_TEST_APPLE_GZ15B_DEQP="$deqp" VMLAB_HV_TEST_APPLE_GZ15B_CASES="$1" \
-		VMLAB_HV_TEST_APPLE_GZ15B_OUT="${GZ15B_OUT:-$b/results/gz15b.txt}" \
-		VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
-		flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock bash -c '
-			timeout 1800 cargo test --release -p vmlab-hv-tests --test s1_apple -- \
-				--nocapture --test-threads 1 the_deqp_gles31_cases_run_on_mesa_asahi
-			r=$?
-			pkill -f "^$1/target/release/vmlab-hv " && sleep 2
-			exit $r' run "$b" >"$log" 2>&1
-	echo "exit $? in $(($(date +%s) - start)) s, log $log"
-}
-if [ "${GZ15B_EACH:-}" = 1 ]; then
-	for c in "$@"; do run "$c"; done
-else
-	run "${*:-}"
-fi
+log=$b/results/run-$(date +%Y%m%d-%H%M%S).log
+start=$(date +%s)
+if [ "${GZ15B_EACH:-}" = 1 ]; then each=1; else each=0; set -- "${*:-}"; fi
+# A run that the timeout ends can leave its machine: it is stopped, only
+# ours by path, before the lock is let go. The timeout is the whole hold.
+VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
+	VMLAB_HV_TEST_APPLE_GZ15B_DEQP="$deqp" \
+	VMLAB_HV_TEST_APPLE_GZ15B_OUT="${GZ15B_OUT:-$b/results/gz15b.txt}" \
+	VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
+	flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 bash -c '
+		b=$1; shift
+		r=0
+		for cases in "$@"; do
+			echo "== cases: $cases"
+			VMLAB_HV_TEST_APPLE_GZ15B_CASES=$cases cargo test --release -p vmlab-hv-tests \
+				--test s1_apple -- --nocapture --test-threads 1 \
+				the_deqp_gles31_cases_run_on_mesa_asahi || r=1
+			pkill -f "^$b/target/release/vmlab-hv " && sleep 2
+		done
+		exit $r' run "$b" "$@" >"$log" 2>&1
+r=$?
+pkill -f "^$b/target/release/vmlab-hv "
+echo "exit $r ($each: a machine per argument) in $(($(date +%s) - start)) s, log $log"
