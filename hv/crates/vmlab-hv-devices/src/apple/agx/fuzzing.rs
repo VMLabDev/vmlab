@@ -572,13 +572,14 @@ pub fn shaders(data: &[u8]) -> bool {
         for stage in [
             vmlab_hv_agx::translate::Stage::Fragment,
             vmlab_hv_agx::translate::Stage::Compute,
+            vmlab_hv_agx::translate::Stage::Vertex,
         ] {
             let bindings = vmlab_hv_agx::translate::Bindings {
                 textures: vec![(0, vmlab_hv_agx::translate::Class::Float)],
                 tile: vec![(0, 0)],
                 samples: 1 + u32::from(data.first().copied().unwrap_or(0) & 3),
                 varyings: Vec::new(),
-                uvs_point_size: None,
+                uvs_point_size: Some(4),
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
         }
