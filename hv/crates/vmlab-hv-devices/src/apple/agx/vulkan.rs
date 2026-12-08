@@ -272,13 +272,17 @@ pub struct Textures {
 }
 
 /// The time of one fragment job by part (GU3), in nanoseconds: the walk of
-/// the VDM stream and the translation of its programs, then the render pass
-/// with its write-back.
+/// the VDM stream and the translation of its programs, the conversion of
+/// the textures its draws sample (GZ11), the render pass with the read-back
+/// of its attachments, and the write-back of those to guest RAM in their
+/// guest layouts. `render_ns` is the sum of the last two.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Timing {
     pub draws: usize,
     pub translate_ns: u64,
+    pub convert_ns: u64,
     pub render_ns: u64,
+    pub write_back_ns: u64,
 }
 
 impl VulkanRenderer {
@@ -496,13 +500,14 @@ impl VulkanRenderer {
         {
             zs_without_draws(users, job.vm_slot, &z)?;
         }
+        let translated = started.elapsed();
         // GZ10d: the host form of each texture the draws sample, from the
         // cache or converted from guest RAM.
         let textures = match &plan {
             Some(plan) => self.textures(users, job.vm_slot, plan)?,
             None => Textures::default(),
         };
-        let translated = started.elapsed();
+        let converted = started.elapsed();
         if self.open().is_err() {
             // The device did not open: the job completes with nothing
             // drawn; `open` said why once.
@@ -518,11 +523,24 @@ impl VulkanRenderer {
             plan.as_ref(),
             &textures,
         );
-        self.timing = Some(Timing {
+        let gpu = self.gpu.as_ref().unwrap();
+        let timing = Timing {
             draws: plan.as_ref().map_or(0, |p| p.draws.len()),
             translate_ns: translated.as_nanos() as u64,
-            render_ns: (started.elapsed() - translated).as_nanos() as u64,
-        });
+            convert_ns: (converted - translated).as_nanos() as u64,
+            render_ns: (started.elapsed() - converted).as_nanos() as u64,
+            write_back_ns: gpu.write_back_ns,
+        };
+        // GU3 (GZ11): the frame by part, for whoever asks the log for it.
+        log::debug!(
+            "apple/agx: a frame of {} draw(s): translation {} us, conversion {} us, render pass {} us, write-back {} us",
+            timing.draws,
+            timing.translate_ns / 1000,
+            timing.convert_ns / 1000,
+            (timing.render_ns - timing.write_back_ns.min(timing.render_ns)) / 1000,
+            timing.write_back_ns / 1000
+        );
+        self.timing = Some(timing);
         result
     }
 }
@@ -919,6 +937,8 @@ pub struct Gpu {
     /// tile (GZ9b).
     local_read: bool,
     features: Features,
+    /// The time of the last job's write-back to guest RAM (GU3).
+    write_back_ns: u64,
     /// The RAM the import maps: kept until the device is gone.
     _memory: GuestMemory,
 }
@@ -1329,6 +1349,7 @@ impl Gpu {
                 limits,
                 local_read,
                 features,
+                write_back_ns: 0,
                 _memory: memory.clone(),
             };
             // From here Drop destroys what was made, the instance included.
@@ -2167,6 +2188,7 @@ impl Gpu {
         plan: Option<&Plan>,
         textures: &Textures,
     ) -> Result<(), String> {
+        self.write_back_ns = 0;
         // Each target as it is in guest RAM, for the load and the
         // write-back of the padding.
         let mut spans = Vec::with_capacity(targets.len());
@@ -2356,6 +2378,7 @@ impl Gpu {
                 return Err(why);
             }
             // GD6: each attachment back in its guest layout.
+            let written = std::time::Instant::now();
             let mut out = Ok(());
             for ((target, span), at) in targets.iter().zip(spans.iter_mut()).zip(&offsets) {
                 let packed = std::slice::from_raw_parts(staging.map.add(*at), target.packed_size());
@@ -2368,6 +2391,7 @@ impl Gpu {
                     break;
                 }
             }
+            self.write_back_ns = written.elapsed().as_nanos() as u64;
             self.free(&staging);
             out
         }
