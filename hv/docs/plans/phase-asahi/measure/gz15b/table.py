@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """GZ15b: the baseline tables from the results of measure/gz15b/run.sh.
 
-    table.py <gz15b.txt>
+    table.py <gz15b.txt> [<more.txt>...]
 
 <gz15b.txt> holds the runner's `@R <status> <case> <message>` and
 `@C <case> <cases> <status>=<n> ...` lines, and the seam test's
 `@H <case> <line of vmlab-hv>` lines. Prints, as Markdown, the counts of
 each group of the run, then each case that did not pass with dEQP's
 message and the first warning vmlab-hv logged while the case ran (the
-renderer's refusal), with the card that the refusal names.
+renderer's refusal), with the card that the refusal names. vmlab-hv logs
+each refusal once per process, so a case whose refusal an earlier case
+of the same machine already logged has none in <gz15b.txt>; the other
+files (runs of measure/gz15b/run.sh with GZ15B_EACH=1, a machine per
+case) give it. The counts are those of <gz15b.txt>.
 """
 
 import collections
@@ -35,7 +39,7 @@ def cause(line):
     return "?", "other"
 
 
-def main(path):
+def main(path, *more):
     results = {}
     counts = collections.defaultdict(collections.Counter)
     warnings = collections.defaultdict(list)
@@ -58,6 +62,17 @@ def main(path):
             record = json.loads(rest)
             if record.get("level") == "WARN":
                 warnings[case].append(record["message"])
+    fresh = collections.defaultdict(list)
+    for extra in more:
+        for line in open(extra):
+            if line.startswith("@H "):
+                _, case, rest = line.rstrip("\n").split(" ", 2)
+                record = json.loads(rest)
+                if record.get("level") == "WARN":
+                    fresh[case].append(record["message"])
+    for case, messages in fresh.items():
+        if not warnings.get(case):
+            warnings[case] = messages
     failed = []
     for line in open(path):
         words = line.rstrip("\n").split(" ", 3)
@@ -78,20 +93,26 @@ def main(path):
     print("| Case (under `dEQP-GLES31.functional.compute.`) | dEQP | Refusal of the renderer | Card |")
     print("|---|---|---|---|")
     by_card = collections.Counter()
+    distinct = collections.Counter()
     for case, status, message in failed:
         logged = warnings.get(case, [])
         if logged:
             text = re.sub(r"^apple/agx@[0-9a-f]+: the renderer: ", "", logged[0])
             text = re.sub(r"0x[0-9a-f]{6,}", "...", text)
-            card, _ = cause(logged[0])
+            card, what = cause(logged[0])
+            distinct[(card, text)] += 1
         else:
-            text, card = "none logged", "?"
+            card, what = "?", "none logged"
         by_card[card] += 1
         short = case.removeprefix("dEQP-GLES31.functional.compute.")
-        print(f"| `{short}` | {status}: {message} | {text} | {card} |")
+        print(f"| `{short}` | {status}: {message} | {what} | {card} |")
+    print()
+    print("| Refusal (the first warning of vmlab-hv in the case) | Card | Cases |")
+    print("|---|---|---|")
+    for (card, text), count in sorted(distinct.items(), key=lambda kv: (kv[0][0], -kv[1])):
+        print(f"| {text} | {card} | {count} |")
     print()
     print("Failures by card: " + ", ".join(f"{k} {v}" for k, v in sorted(by_card.items())))
-
 
 if __name__ == "__main__":
     main(*sys.argv[1:])
