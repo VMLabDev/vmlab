@@ -1,0 +1,608 @@
+//! The harness of GD5 for `smpf` and `smpi` with their modes (asahi GZ10c,
+//! `hv/docs/plans/phase-asahi/GZ10-REPORT.md` S3): bias, explicit level,
+//! gradients, shadow compare, gather, offsets and texel fetch.
+//!
+//! The corpus is `tests/corpus/sample.jsonl`, the fragment programs of
+//! `hv/scripts/agx-oracle/sample.c` compiled by Mesa's AGX compiler at the
+//! pin of GW2 with the texture lowerings of the GL driver. Each samples a
+//! texture at the coordinate of a smooth varying, in one mode, and writes
+//! the result to render target 0.
+//!
+//! For each program: D, every instruction's line equals Mesa's; S, each
+//! part decodes; T, it translates; V, `spirv-val` accepts the module for
+//! Vulkan 1.0 where the tool is installed; E, the module, run by the
+//! executor at four pixels for each set of uniforms, asks the host's
+//! texture unit for exactly the samples the NIR program asks for (the
+//! instruction, the image and sampler bindings, the dimension, the
+//! coordinate and layer, the reference, the bias, level, gradients and
+//! minimum level, the offset, the sample and the component), by a reference
+//! written here, and writes what the texture unit answers.
+//!
+//! The texture unit of the executor answers each request with values made
+//! from a hash of the whole request, so a translation that asks for anything
+//! else, or writes the wrong components, gives a wrong colour. The filtering
+//! itself is the host's (GX5).
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+use vmlab_hv_agx::exec::{self, At, Env, InputAt, Sample, SampleKind};
+use vmlab_hv_agx::isa::Op;
+use vmlab_hv_agx::program::{Program, decode_program};
+use vmlab_hv_agx::spirv::num;
+use vmlab_hv_agx::translate::{
+    Bindings, CfBinding, Class, SAMPLER_BINDING, Stage, TEXTURE_BINDING, translate,
+};
+
+/// The programs of the corpus at mesa-26.3.1 (fec8830e).
+const PROGRAMS: usize = 40;
+/// The w of `FragCoord` at every pixel.
+const RHW: f32 = 0.5;
+/// The pixels each program runs at.
+const PIXELS: [(u32, u32); 4] = [(0, 0), (5, 3), (31, 17), (40, 33)];
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn corpus() -> Vec<Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/sample.jsonl");
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a JSON line"))
+        .collect()
+}
+
+fn num(v: &Value, k: &str) -> u64 {
+    v[k].as_u64().unwrap_or_else(|| panic!("{k}"))
+}
+
+fn program_of(p: &Value) -> Result<Program, String> {
+    let code = hex(p["code"].as_str().unwrap());
+    let preamble = p["has_preamble"]
+        .as_bool()
+        .unwrap()
+        .then(|| num(p, "preamble_offset") as usize);
+    decode_program(&code, preamble, num(p, "main_offset") as usize).map_err(|e| e.to_string())
+}
+
+fn check_disasm(program: &[vmlab_hv_agx::isa::Instr], mesa: &str, what: &str) {
+    let ours: Vec<String> = program.iter().map(|i| i.disasm(i.offset)).collect();
+    let theirs: Vec<&str> = mesa.lines().collect();
+    assert_eq!(
+        ours.len(),
+        theirs.len(),
+        "{what}: ours\n{}\nMesa's\n{mesa}",
+        ours.join("\n")
+    );
+    for (o, t) in ours.iter().zip(&theirs) {
+        assert_eq!(o.trim_end(), t.trim_end(), "{what}");
+    }
+}
+
+fn spirv_val(words: &[u32], dir: &Path, name: &str) -> Result<(), String> {
+    let path = dir.join(format!("{name}.spv"));
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let out = Command::new("spirv-val")
+        .args(["--target-env", "vulkan1.0"])
+        .arg(&path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    }
+}
+
+fn spirv_val_present() -> bool {
+    Command::new("spirv-val").arg("--version").output().is_ok()
+}
+
+/// The component type of each texture a program samples (`sample.c`).
+fn textures(name: &str) -> Vec<(u32, Class)> {
+    match name {
+        "tex_two" => vec![(0, Class::Float), (2, Class::Float)],
+        "gather_int" => vec![(0, Class::Sint)],
+        "txf_uint" => vec![(0, Class::Uint)],
+        _ => vec![(0, Class::Float)],
+    }
+}
+
+fn bindings(p: &Value) -> Bindings {
+    let varyings = p["cf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| CfBinding {
+            cf_base: num(c, "cf_base") as u32,
+            slot: num(c, "slot") as u32,
+            offset: num(c, "offset") as u32,
+            count: num(c, "count") as u32,
+            smooth: c["smooth"].as_bool().unwrap(),
+            perspective: c["perspective"].as_bool().unwrap(),
+        })
+        .collect();
+    Bindings {
+        textures: textures(p["name"].as_str().unwrap()),
+        tile: vec![(num(p, "tib_offset") as u32, 0)],
+        samples: 1,
+        varyings,
+        uvs_point_size: None,
+    }
+}
+
+/// The texture coordinate, VAR0 (location 0), smooth: a plane in the pixel
+/// for each component. Anything else the module reads is far off.
+fn input(q: &InputAt) -> f32 {
+    if q.location != 0 || q.flat || q.noperspective || q.at != At::Center {
+        return 1.0e9;
+    }
+    let (x, y) = (q.frag_coord[0], q.frag_coord[1]);
+    match q.component {
+        0 => 0.25 + 0.75 * x + 0.125 * y,
+        1 => -0.5 + 0.375 * x + 1.25 * y,
+        2 => 1.3 + 0.25 * x + 0.5 * y,
+        _ => 2.6 + 0.125 * x - 0.0625 * y,
+    }
+}
+
+/// The uniforms of one run (`sample.c`'s header). u0 and u1 are halves
+/// exactly, as the levels and biases they become are 16-bit floats.
+#[derive(Clone, Copy, Debug)]
+struct Uniforms {
+    u0: f32,
+    u1: f32,
+    u2: f32,
+    u3: u32,
+}
+
+impl Uniforms {
+    fn words(&self) -> Vec<u32> {
+        vec![
+            0,
+            0,
+            self.u0.to_bits(),
+            self.u1.to_bits(),
+            self.u2.to_bits(),
+            self.u3,
+            0,
+            0,
+        ]
+    }
+}
+
+const UNIFORMS: [Uniforms; 4] = [
+    Uniforms {
+        u0: 1.5,
+        u1: -0.25,
+        u2: 0.375,
+        u3: 2,
+    },
+    Uniforms {
+        u0: -2.75,
+        u1: 3.5,
+        u2: 0.8125,
+        u3: 0,
+    },
+    Uniforms {
+        u0: 0.0,
+        u1: 0.5,
+        u2: -1.0,
+        u3: 3,
+    },
+    Uniforms {
+        u0: 7.25,
+        u1: 1.0,
+        u2: 1.5,
+        u3: 1,
+    },
+];
+
+/// The answer of the texture unit: four values in eighths from a hash of
+/// the request, exact in a half.
+fn answer(q: &Sample) -> [u32; 4] {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{q:?}").bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    [0, 1, 2, 3].map(|i| (((h >> (16 * i)) & 0xff) as f32 / 8.0 + i as f32).to_bits())
+}
+
+/// What one run must ask and give.
+struct Want {
+    samples: Vec<Sample>,
+    /// The colour of render target 0, as bits.
+    colour: [u32; 4],
+}
+
+fn layer(f: f32) -> f32 {
+    ((f.round_ties_even().max(0.0) as u32) & 0xffff) as f32
+}
+
+/// The 4-bit field of a texel offset, as the chip reads it.
+fn nibble(v: i32) -> i32 {
+    ((v & 0xf) << 28) >> 28
+}
+
+/// The meaning of each program of `sample.c` at a pixel.
+fn reference(name: &str, x: u32, y: u32, u: Uniforms) -> Want {
+    let fc = [x as f32 + 0.5, y as f32 + 0.5, 0.0, RHW];
+    let v = [0, 1, 2, 3].map(|c| {
+        input(&InputAt {
+            location: 0,
+            component: c,
+            flat: false,
+            noperspective: false,
+            at: At::Center,
+            frag_coord: fc,
+        })
+    });
+    let t = |f: f32| f as i32;
+    let (d2, d3, cube) = (num::DIM_2D, num::DIM_3D, num::DIM_CUBE);
+    let q = |kind, dim, arrayed, coord: Vec<f32>| {
+        let mut s = Sample::new(kind, TEXTURE_BINDING, dim, arrayed);
+        s.sampler = Some(SAMPLER_BINDING + 1);
+        s.coord = coord;
+        s
+    };
+    let implicit = |dim, coord| q(SampleKind::Implicit, dim, false, coord);
+    let explicit = |dim, coord| q(SampleKind::Explicit, dim, false, coord);
+    let gather = |component: Option<u32>| {
+        let mut s = q(SampleKind::Gather, d2, false, vec![v[0], v[1]]);
+        s.component = component;
+        s
+    };
+    let fetch = |dim, arrayed, texel: Vec<i32>| {
+        let mut s = Sample::new(SampleKind::Fetch, TEXTURE_BINDING, dim, arrayed);
+        s.texel = texel;
+        s.level = Some(0);
+        s
+    };
+    let xy = vec![v[0], v[1]];
+    let xyz = vec![v[0], v[1], v[2]];
+    let txy = vec![t(v[0]), t(v[1])];
+    let mut shadow = false;
+    let samples: Vec<Sample> = match name {
+        "tex_2d" | "tex_half" | "lod_zero" => vec![implicit(d2, xy)],
+        "tex_1d" => vec![implicit(d2, vec![v[0], 0.5])],
+        "tex_3d" => vec![implicit(d3, xyz)],
+        "tex_cube" => vec![implicit(cube, xyz)],
+        "tex_2d_array" => vec![q(
+            SampleKind::Implicit,
+            d2,
+            true,
+            vec![v[0], v[1], layer(v[2])],
+        )],
+        "tex_cube_array" => vec![q(
+            SampleKind::Implicit,
+            cube,
+            true,
+            vec![v[0], v[1], v[2], layer(v[3])],
+        )],
+        "tex_two" => {
+            let mut b = implicit(d2, xy.clone());
+            b.image = TEXTURE_BINDING + 2;
+            b.sampler = Some(SAMPLER_BINDING + 2);
+            vec![implicit(d2, xy), b]
+        }
+        "bias" => {
+            let mut s = implicit(d2, xy);
+            s.bias = Some(u.u0);
+            vec![s]
+        }
+        "bias_min" => {
+            let mut s = implicit(d2, xy);
+            s.bias = Some(u.u0);
+            s.min_lod = Some(u.u1);
+            vec![s]
+        }
+        "lod" | "lod_cube" => {
+            let mut s = if name == "lod" {
+                explicit(d2, xy)
+            } else {
+                explicit(cube, xyz)
+            };
+            s.lod = Some(u.u0);
+            vec![s]
+        }
+        "grad_2d" | "grad_min" | "grad_2d_array" => {
+            let mut s = explicit(d2, xy);
+            if name == "grad_min" {
+                s.grad = Some((vec![u.u0, u.u2], vec![u.u2, u.u0]));
+                s.min_lod = Some(u.u1);
+            } else {
+                s.grad = Some((vec![u.u0, u.u1], vec![u.u1, u.u0]));
+            }
+            if name == "grad_2d_array" {
+                s.arrayed = true;
+                s.coord.push(layer(v[2]));
+            }
+            vec![s]
+        }
+        "grad_3d" | "offset_grad" => {
+            let mut s = explicit(d3, xyz);
+            s.grad = Some((vec![u.u0, u.u1, u.u2], vec![u.u2, u.u0, u.u1]));
+            if name == "offset_grad" {
+                s.offset = Some(vec![3, 0, -1]);
+            }
+            vec![s]
+        }
+        "shadow_2d" | "shadow_lod" | "shadow_bias" | "shadow_cube" | "shadow_2d_array"
+        | "offset_shadow" => {
+            shadow = true;
+            let mut s = match name {
+                "shadow_lod" => explicit(d2, xy),
+                "shadow_cube" => implicit(cube, xyz),
+                "shadow_2d_array" => q(
+                    SampleKind::Implicit,
+                    d2,
+                    true,
+                    vec![v[0], v[1], layer(v[2])],
+                ),
+                _ => implicit(d2, xy),
+            };
+            s.dref = Some(u.u2);
+            match name {
+                "shadow_lod" => s.lod = Some(u.u0),
+                "shadow_bias" => s.bias = Some(u.u0),
+                "offset_shadow" => s.offset = Some(vec![-1, 5]),
+                _ => {}
+            }
+            vec![s]
+        }
+        "gather_r" => vec![gather(Some(0))],
+        "gather_g" => vec![gather(Some(1))],
+        "gather_a" => vec![gather(Some(3))],
+        "gather_int" => vec![gather(Some(2))],
+        "gather_shadow" => {
+            let mut s = gather(None);
+            s.dref = Some(u.u2);
+            vec![s]
+        }
+        "offset" => {
+            let mut s = implicit(d2, xy);
+            s.offset = Some(vec![1, -2]);
+            vec![s]
+        }
+        "offset_lod" => {
+            let mut s = explicit(d2, xy);
+            s.lod = Some(u.u0);
+            s.offset = Some(vec![-8, 7]);
+            vec![s]
+        }
+        "offset_gather" => {
+            let mut s = gather(Some(1));
+            s.offset = Some(vec![2, -3]);
+            vec![s]
+        }
+        "offset_gather_u" => {
+            let mut s = gather(Some(0));
+            let k = u.u3 as i32;
+            s.offset = Some(vec![nibble(k), nibble(-k)]);
+            vec![s]
+        }
+        "txf" | "txf_uint" => vec![fetch(d2, false, txy)],
+        "txf_lod" => {
+            let mut s = fetch(d2, false, txy);
+            s.level = Some(u.u3 as i32);
+            vec![s]
+        }
+        "txf_offset" => {
+            let mut s = fetch(d2, false, txy);
+            s.offset = Some(vec![4, -5]);
+            vec![s]
+        }
+        "txf_array" => vec![fetch(
+            d2,
+            true,
+            vec![t(v[0]), t(v[1]), (t(v[2]) as u32 & 0xffff) as i32],
+        )],
+        "txf_3d" => vec![fetch(d3, false, vec![t(v[0]), t(v[1]), t(v[2])])],
+        "txf_ms" => {
+            let mut s = fetch(d2, false, txy);
+            s.level = None;
+            s.sample = Some(u.u3);
+            vec![s]
+        }
+        other => panic!("no reference for {other}"),
+    };
+    let answers: Vec<[u32; 4]> = samples.iter().map(answer).collect();
+    let colour = if name == "tex_two" {
+        let (a, b) = (answers[0], answers[1]);
+        [0, 1, 2, 3].map(|c| (f32::from_bits(a[c]) + f32::from_bits(b[c])).to_bits())
+    } else if shadow {
+        [answers[0][0], 0, 0, 0]
+    } else {
+        answers[0]
+    };
+    Want { samples, colour }
+}
+
+#[test]
+fn the_sampling_programs_decode_translate_and_ask_for_what_they_mean() {
+    let corpus = corpus();
+    assert_eq!(corpus.len(), PROGRAMS);
+    let val = spirv_val_present();
+    let dir = std::env::temp_dir().join(format!("vmlab-agx-sample-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut reached: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut modes: BTreeMap<String, usize> = BTreeMap::new();
+    let (mut points, mut validated) = (0, 0);
+    let mut failures = Vec::new();
+    for p in &corpus {
+        let name = p["name"].as_str().unwrap();
+        // S and D.
+        let program = program_of(p).unwrap_or_else(|e| panic!("{name}: S: {e}"));
+        if let Some(pre) = &program.preamble {
+            check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), name);
+        }
+        check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), name);
+        for i in program.preamble.iter().flatten().chain(&program.main) {
+            *reached.entry(i.op.name()).or_default() += 1;
+            if matches!(i.op, Op::Smpf | Op::Smpi) {
+                let text = i.disasm(i.offset);
+                let lod = [
+                    "auto_lod_bias_min",
+                    "auto_lod_bias",
+                    "auto_lod",
+                    "lod_min",
+                    "lod_grad_min",
+                    "lod_grad",
+                ]
+                .into_iter()
+                .find(|m| text.contains(m));
+                for m in lod.into_iter().chain(["shadow", "gather_"]) {
+                    if text.contains(m) {
+                        *modes.entry(m.to_string()).or_default() += 1;
+                    }
+                }
+            }
+        }
+        // T.
+        let b = bindings(p);
+        let t = match translate(&program, Stage::Fragment, &b) {
+            Ok(t) => t,
+            Err(e) => {
+                failures.push(format!("{name}: T: {e}"));
+                continue;
+            }
+        };
+        // V.
+        if val {
+            if let Err(e) = spirv_val(&t.spirv, &dir, name) {
+                failures.push(format!("{name}: V: {e}"));
+                continue;
+            }
+            validated += 1;
+        }
+        // E.
+        for u in UNIFORMS {
+            let words = u.words();
+            for &(x, y) in &PIXELS {
+                let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+                let sample = |q: &Sample| {
+                    asked.borrow_mut().push(q.clone());
+                    answer(q)
+                };
+                // The plain 2D fetch the executor hands to `fetch`.
+                let fetch = |binding: u32, fx: u32, fy: u32, extra: u32| {
+                    let mut q = Sample::new(SampleKind::Fetch, binding, num::DIM_2D, false);
+                    q.texel = vec![fx as i32, fy as i32];
+                    if name == "txf_ms" {
+                        q.sample = Some(extra);
+                    } else {
+                        q.level = Some(extra as i32);
+                    }
+                    sample(&q)
+                };
+                let none = |_, _, _, _| [0u32; 4];
+                let env = Env {
+                    frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, RHW],
+                    sample_id: 0,
+                    invocation: [x, y, 0],
+                    uniforms: &words,
+                    fetch: &fetch,
+                    read: &none,
+                    inputs: &input,
+                    sample: &sample,
+                    vertex: [0; 2],
+                    push: &[],
+                    memory: &exec::no_memory,
+                };
+                let want = reference(name, x, y, u);
+                match exec::run(&t.spirv, &env) {
+                    Ok(e) => {
+                        let got = asked.borrow().clone();
+                        let out = e.outputs.get(&0).copied().unwrap_or([0; 4]);
+                        if got != want.samples {
+                            failures.push(format!(
+                                "{name} at ({x}, {y}) {u:?}: E: asked\n{got:#?}\nwant\n{:#?}",
+                                want.samples
+                            ));
+                        } else if out != want.colour {
+                            failures.push(format!(
+                                "{name} at ({x}, {y}) {u:?}: E: colour {out:08x?}, want {:08x?}",
+                                want.colour
+                            ));
+                        } else {
+                            points += 1;
+                        }
+                    }
+                    Err(e) => failures.push(format!("{name}: E: {e}")),
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    println!(
+        "GZ10c sampling corpus: {} programs, {points} points checked, {validated} validated by spirv-val",
+        corpus.len()
+    );
+    println!("instructions reached: {reached:?}");
+    println!("modes reached: {modes:?}");
+    let shown: Vec<&String> = failures.iter().take(20).collect();
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{shown:#?}",
+        failures.len()
+    );
+    for m in [
+        "auto_lod",
+        "auto_lod_bias",
+        "auto_lod_bias_min",
+        "lod_min",
+        "lod_grad",
+        "lod_grad_min",
+        "shadow",
+        "gather_",
+    ] {
+        assert!(modes.contains_key(m), "the corpus reaches no {m}");
+    }
+    for op in [Op::Smpf, Op::Smpi] {
+        assert!(reached.contains_key(op.name()), "no {}", op.name());
+    }
+}
+
+/// `tex_2d` and `lod_zero` (`textureLod` at level 0) are the same code:
+/// Mesa writes `auto_lod` for both (`agx_lod_mode_for_nir`), so the
+/// translation can only give them one meaning, the implicit level.
+#[test]
+fn a_sample_at_level_zero_is_the_code_of_an_implicit_level() {
+    let corpus = corpus();
+    let code = |n: &str| {
+        corpus
+            .iter()
+            .find(|p| p["name"] == n)
+            .map(|p| p["code"].as_str().unwrap().to_string())
+            .unwrap()
+    };
+    assert_eq!(code("tex_2d"), code("lod_zero"));
+}
+
+/// A level query (`query_lod`, bit 31) is outside slice 4 and refused by
+/// name.
+#[test]
+fn a_level_query_is_refused() {
+    let corpus = corpus();
+    let p = corpus.iter().find(|p| p["name"] == "tex_2d").unwrap();
+    let program = program_of(p).unwrap();
+    let smpf = program.main.iter().find(|i| i.op == Op::Smpf).unwrap();
+    let mut code = hex(p["code"].as_str().unwrap());
+    code[smpf.offset + 3] |= 0x80;
+    let program = decode_program(&code, None, 0).unwrap();
+    let e = translate(&program, Stage::Fragment, &bindings(p)).unwrap_err();
+    assert!(e.why.contains("query_lod"), "{e}");
+}

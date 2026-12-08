@@ -87,6 +87,7 @@ fn run(spirv: &[u32], uniforms: &[u32], memory: &Memory, vertex: u32) -> Result<
         vertex: [vertex, 0],
         push: &push,
         memory: &read,
+        sample: &exec::no_samples,
     };
     exec::run(spirv, &env).map_err(|e| e.to_string())
 }
@@ -387,6 +388,7 @@ fn the_vertex_and_instance_numbers_are_r5_and_r6() {
         vertex: [41, 7],
         push: &push,
         memory: &read,
+        sample: &exec::no_samples,
     };
     let fx = exec::run(&t.spirv, &env).unwrap();
     assert_eq!(fx.position, Some([41, 7, 0, 0]));

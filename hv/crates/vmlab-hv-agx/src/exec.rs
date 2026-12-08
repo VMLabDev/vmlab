@@ -31,6 +31,10 @@ pub enum Val {
     },
     /// An image, by its binding.
     Image(u32),
+    /// A sampler, by its binding.
+    Sampler(u32),
+    /// An image and a sampler together: their bindings.
+    SampledImage(u32, u32),
     /// A pointer made from a device address (`OpConvertUToPtr`).
     Device(u64),
 }
@@ -104,6 +108,86 @@ pub fn no_inputs(_: &InputAt) -> f32 {
     0.0
 }
 
+/// Which image instruction a [`Sample`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SampleKind {
+    /// `OpImageSampleImplicitLod` and its `Dref` form: the host picks the
+    /// level from the derivatives of the coordinate.
+    Implicit,
+    /// `OpImageSampleExplicitLod` and its `Dref` form: a level or
+    /// gradients.
+    Explicit,
+    /// `OpImageGather` and `OpImageDrefGather`.
+    Gather,
+    /// `OpImageFetch` (other than the plain 2D fetch [`Env::fetch`] takes).
+    Fetch,
+}
+
+/// What an image instruction asks of the host's texture unit (GZ10c):
+/// everything the module gives it, so that a harness can check the request
+/// against what the AGX program meant. The filtering itself, like the
+/// interpolation of an input, is the host's (GX5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sample {
+    pub kind: SampleKind,
+    /// The binding of the image and of the sampler (none for a fetch).
+    pub image: u32,
+    pub sampler: Option<u32>,
+    /// The SPIR-V `Dim` of the image and whether it is arrayed.
+    pub dim: u32,
+    pub arrayed: bool,
+    /// The coordinate of a sample, with the layer last as a float.
+    pub coord: Vec<f32>,
+    /// The coordinate of a fetch, with the layer last.
+    pub texel: Vec<i32>,
+    /// The reference of a depth comparison.
+    pub dref: Option<f32>,
+    pub bias: Option<f32>,
+    /// The explicit level of a sample.
+    pub lod: Option<f32>,
+    /// The level of a fetch.
+    pub level: Option<i32>,
+    /// The gradients in x and in y.
+    pub grad: Option<(Vec<f32>, Vec<f32>)>,
+    pub min_lod: Option<f32>,
+    /// The texel offset, constant or not.
+    pub offset: Option<Vec<i32>>,
+    /// The sample of a multisampled fetch.
+    pub sample: Option<u32>,
+    /// The component a gather takes.
+    pub component: Option<u32>,
+}
+
+impl Sample {
+    /// A request of `kind` of the image at binding `image` with nothing
+    /// else given.
+    pub fn new(kind: SampleKind, image: u32, dim: u32, arrayed: bool) -> Sample {
+        Sample {
+            kind,
+            image,
+            sampler: None,
+            dim,
+            arrayed,
+            coord: Vec::new(),
+            texel: Vec::new(),
+            dref: None,
+            bias: None,
+            lod: None,
+            level: None,
+            grad: None,
+            min_lod: None,
+            offset: None,
+            sample: None,
+            component: None,
+        }
+    }
+}
+
+/// The texture unit of a program that samples nothing.
+pub fn no_samples(_: &Sample) -> [u32; 4] {
+    [0; 4]
+}
+
 /// What an invocation sees.
 #[derive(Clone, Copy)]
 pub struct Env<'a> {
@@ -122,6 +206,10 @@ pub struct Env<'a> {
     /// the difference of the value the module computes at the pixel to the
     /// right or below, so the inputs are a function of `frag_coord`.
     pub inputs: &'a dyn Fn(&InputAt) -> f32,
+    /// A sample, a gather or a fetch other than a plain 2D fetch: the four
+    /// components as bits (a depth comparison that is not a gather gives
+    /// its result in the first).
+    pub sample: &'a dyn Fn(&Sample) -> [u32; 4],
     /// The `VertexIndex` and `InstanceIndex` of a vertex invocation.
     pub vertex: [u32; 2],
     /// The words of the push constants.
@@ -164,7 +252,9 @@ enum Ty {
     Vector(u32, u32),
     Array(u32, u32),
     Struct(Vec<u32>),
-    Image,
+    /// An image: its `Dim` and whether it is arrayed.
+    Image(u32, bool),
+    Sampler,
     Pointer(u32),
     Other,
 }
@@ -233,6 +323,103 @@ fn mask(width: u32) -> u64 {
         u64::MAX
     } else {
         (1 << width) - 1
+    }
+}
+
+/// The components of a float scalar or vector.
+fn floats(v: &Val) -> Result<Vec<f32>, ExecError> {
+    let one = |v: &Val| match v {
+        Val::Float(f) => Ok(*f),
+        v => Err(ExecError(format!("{v:?} is not a float"))),
+    };
+    match v {
+        Val::Composite(parts) => parts.iter().map(one).collect(),
+        v => Ok(vec![one(v)?]),
+    }
+}
+
+/// The components of an integer scalar or vector, signed.
+fn ints(v: &Val) -> Vec<i32> {
+    match v {
+        Val::Composite(parts) => parts.iter().map(|p| p.bits32() as i32).collect(),
+        v => vec![v.bits32() as i32],
+    }
+}
+
+/// Read the image operands `w` (the mask, then its operands in the order
+/// of its bits) into `q`.
+fn image_operands(
+    q: &mut Sample,
+    w: &[u32],
+    get: &dyn Fn(u32) -> Result<Val, ExecError>,
+) -> Result<(), ExecError> {
+    let Some((&mask, mut ids)) = w.split_first() else {
+        return Ok(());
+    };
+    let mut next = || -> Result<Val, ExecError> {
+        let (id, rest) = ids
+            .split_first()
+            .ok_or_else(|| ExecError("image operands end early".into()))?;
+        ids = rest;
+        get(*id)
+    };
+    let float = |v: Val| match v {
+        Val::Float(f) => Ok(f),
+        v => Err(ExecError(format!("{v:?} is not a float"))),
+    };
+    for bit in 0..8 {
+        let flag = 1u32 << bit;
+        if mask & flag == 0 {
+            continue;
+        }
+        match flag {
+            num::IMAGE_OPERANDS_BIAS => q.bias = Some(float(next()?)?),
+            num::IMAGE_OPERANDS_LOD => match next()? {
+                Val::Float(f) => q.lod = Some(f),
+                v => q.level = Some(v.bits32() as i32),
+            },
+            num::IMAGE_OPERANDS_GRAD => {
+                let dx = floats(&next()?)?;
+                let dy = floats(&next()?)?;
+                q.grad = Some((dx, dy));
+            }
+            num::IMAGE_OPERANDS_CONST_OFFSET | num::IMAGE_OPERANDS_OFFSET => {
+                q.offset = Some(ints(&next()?));
+            }
+            num::IMAGE_OPERANDS_SAMPLE => q.sample = Some(next()?.bits32()),
+            num::IMAGE_OPERANDS_MIN_LOD => q.min_lod = Some(float(next()?)?),
+            _ => return Err(ExecError(format!("image operand {flag:#x}"))),
+        }
+    }
+    if mask >> 8 != 0 {
+        return Err(ExecError(format!("image operands {mask:#x}")));
+    }
+    Ok(())
+}
+
+/// The result of an image instruction of type `ty` from the bits of four
+/// components: a vector of the type's components, or the first as a
+/// scalar.
+fn texel_value(types: &HashMap<u32, Ty>, ty: u32, texel: [u32; 4]) -> Val {
+    let scalar = |t: Option<&Ty>, b: u32| match t {
+        Some(Ty::Float) => Val::Float(f32::from_bits(b)),
+        _ => Val::Int {
+            bits: u64::from(b),
+            width: 32,
+        },
+    };
+    match types.get(&ty) {
+        Some(Ty::Vector(e, n)) => {
+            let e = types.get(e);
+            Val::Composite(
+                texel
+                    .iter()
+                    .take(*n as usize)
+                    .map(|b| scalar(e, *b))
+                    .collect(),
+            )
+        }
+        t => scalar(t, texel[0]),
     }
 }
 
@@ -306,13 +493,16 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                 if w[2] == num::DIM_SUBPASS_DATA {
                     subpass_types.push(w[0]);
                 }
-                types.insert(w[0], Ty::Image);
+                types.insert(w[0], Ty::Image(w[2], w[4] != 0));
             }
             op::TYPE_POINTER => {
                 types.insert(w[0], Ty::Pointer(w[2]));
             }
-            op::TYPE_FUNCTION => {
+            op::TYPE_FUNCTION | op::TYPE_SAMPLED_IMAGE => {
                 types.insert(w[0], Ty::Other);
+            }
+            op::TYPE_SAMPLER => {
+                types.insert(w[0], Ty::Sampler);
             }
             op::CONSTANT => {
                 let v = match types.get(&w[0]) {
@@ -392,6 +582,8 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
     // The scalar inputs by variable, and the bindings of input attachments.
     let mut inputs: HashMap<u32, InputAt> = HashMap::new();
     let mut subpasses: Vec<u32> = Vec::new();
+    // The Dim and arrayedness of each image binding.
+    let mut image_kinds: HashMap<u32, (u32, bool)> = HashMap::new();
     let has = |id: u32, d: u32| -> bool {
         decorations
             .get(&id)
@@ -478,7 +670,14 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                 if subpass_types.contains(&pointee) {
                     subpasses.push(binding);
                 }
-                Val::Image(binding)
+                match types.get(&pointee) {
+                    Some(Ty::Sampler) => Val::Sampler(binding),
+                    Some(Ty::Image(dim, arrayed)) => {
+                        image_kinds.insert(binding, (*dim, *arrayed));
+                        Val::Image(binding)
+                    }
+                    _ => Val::Image(binding),
+                }
             }
             num::SC_OUTPUT => {
                 match decoration(id, num::DEC_BUILTIN) {
@@ -957,42 +1156,84 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                 }
                 n => return Err(ExecError(format!("GLSL.std.450 instruction {n}"))),
             },
+            op::SAMPLED_IMAGE => {
+                let (Val::Image(image), Val::Sampler(sampler)) =
+                    (get(&values, w[2])?, get(&values, w[3])?)
+                else {
+                    return Err(ExecError("a sampled image of other values".into()));
+                };
+                Val::SampledImage(image, sampler)
+            }
+            op::IMAGE_SAMPLE_IMPLICIT_LOD
+            | op::IMAGE_SAMPLE_EXPLICIT_LOD
+            | op::IMAGE_SAMPLE_DREF_IMPLICIT_LOD
+            | op::IMAGE_SAMPLE_DREF_EXPLICIT_LOD
+            | op::IMAGE_GATHER
+            | op::IMAGE_DREF_GATHER => {
+                let Val::SampledImage(image, sampler) = get(&values, w[2])? else {
+                    return Err(ExecError("a sample of a non-sampled image".into()));
+                };
+                let (dim, arrayed) = image_kinds.get(&image).copied().unwrap_or((0, false));
+                let kind = match ins.opcode {
+                    op::IMAGE_SAMPLE_IMPLICIT_LOD | op::IMAGE_SAMPLE_DREF_IMPLICIT_LOD => {
+                        SampleKind::Implicit
+                    }
+                    op::IMAGE_GATHER | op::IMAGE_DREF_GATHER => SampleKind::Gather,
+                    _ => SampleKind::Explicit,
+                };
+                let mut q = Sample::new(kind, image, dim, arrayed);
+                q.sampler = Some(sampler);
+                q.coord = floats(&get(&values, w[3])?)?;
+                let mut rest = 4;
+                match ins.opcode {
+                    op::IMAGE_SAMPLE_DREF_IMPLICIT_LOD
+                    | op::IMAGE_SAMPLE_DREF_EXPLICIT_LOD
+                    | op::IMAGE_DREF_GATHER => {
+                        q.dref = Some(float(&get(&values, w[4])?)?);
+                        rest = 5;
+                    }
+                    op::IMAGE_GATHER => {
+                        q.component = Some(get(&values, w[4])?.bits32());
+                        rest = 5;
+                    }
+                    _ => {}
+                }
+                image_operands(&mut q, &w[rest..], &|id| get(&values, id))?;
+                let texel = (env.sample)(&q);
+                texel_value(&types, w[0], texel)
+            }
             op::IMAGE_FETCH | op::IMAGE_READ => {
                 let Val::Image(binding) = get(&values, w[2])? else {
                     return Err(ExecError("fetch from a non-image".into()));
                 };
                 let coord = get(&values, w[3])?;
                 let c = coord.parts()?;
-                let (mut x, mut y) = (c[0].bits32(), c[1].bits32());
-                if subpasses.contains(&binding) {
-                    x = x.wrapping_add(env.frag_coord[0] as u32);
-                    y = y.wrapping_add(env.frag_coord[1] as u32);
+                let mut q = Sample::new(SampleKind::Fetch, binding, 0, false);
+                if let Some((dim, arrayed)) = image_kinds.get(&binding) {
+                    (q.dim, q.arrayed) = (*dim, *arrayed);
                 }
-                let extra = match w.get(5) {
-                    Some(id) => get(&values, *id)?.bits32(),
-                    None => 0,
-                };
-                let texel = if ins.opcode == op::IMAGE_FETCH {
-                    (env.fetch)(binding, x, y, extra)
+                image_operands(&mut q, &w[4..], &|id| get(&values, id))?;
+                let plain = c.len() == 2 && q.offset.is_none();
+                let texel = if ins.opcode == op::IMAGE_FETCH && !plain {
+                    q.texel = c.iter().map(|v| v.bits32() as i32).collect();
+                    (env.sample)(&q)
                 } else {
-                    (env.read)(binding, x, y, extra)
+                    let (mut x, mut y) = (c[0].bits32(), c[1].bits32());
+                    if subpasses.contains(&binding) {
+                        x = x.wrapping_add(env.frag_coord[0] as u32);
+                        y = y.wrapping_add(env.frag_coord[1] as u32);
+                    }
+                    let extra = match w.get(5) {
+                        Some(id) => get(&values, *id)?.bits32(),
+                        None => 0,
+                    };
+                    if ins.opcode == op::IMAGE_FETCH {
+                        (env.fetch)(binding, x, y, extra)
+                    } else {
+                        (env.read)(binding, x, y, extra)
+                    }
                 };
-                let elem = match types.get(&w[0]) {
-                    Some(Ty::Vector(e, _)) => types.get(e).cloned().unwrap_or(Ty::Other),
-                    _ => Ty::Other,
-                };
-                Val::Composite(
-                    texel
-                        .iter()
-                        .map(|b| match elem {
-                            Ty::Float => Val::Float(f32::from_bits(*b)),
-                            _ => Val::Int {
-                                bits: u64::from(*b),
-                                width: 32,
-                            },
-                        })
-                        .collect(),
-                )
+                texel_value(&types, w[0], texel)
             }
             op::IMAGE_WRITE => {
                 let Val::Image(binding) = get(&values, w[0])? else {
