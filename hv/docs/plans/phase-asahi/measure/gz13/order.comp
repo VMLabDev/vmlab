@@ -5,22 +5,24 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
-// GZ13 (GS1-GPU.md, GH9, F2 of the report): is a store by a device address
-// seen by another thread of the work group after a barrier? Every thread
-// stores 64 cells of WIDTH bits (8, 16 or 32) into the slice of its work
-// group in a buffer (aux, zero before), passes the barrier, and loads 64
-// cells that threads of other waves stored, and then its own 64. The low
-// byte of dst gets the count of loads that did not see the store of
-// another thread, the next byte the same for the thread's own stores. No
-// cell shares a store: a thread stores whole cells.
+// GZ13 (GS1-GPU.md, F2 of the report): is a store by a device address seen
+// by another thread of the work group after a barrier? The slice of a work
+// group in a buffer (aux) is zero before. Every thread
 //
+//   1. loads the 64 cells of WIDTH bits (8, 16 or 32) that it will check,
+//      so that a cache near the thread holds them, and passes a barrier
+//   2. stores 64 cells of its own, and passes a barrier
+//   3. loads the 64 cells of step 1, which threads of other waves stored,
+//      and then its own 64
+//
+// The low byte of dst gets the count of loads of step 3 that did not see
+// the store of another thread, the next byte the same for the thread's own
+// stores, and the high half the sum of step 1, which is 0. No cell shares
+// a store: a thread stores whole cells.
+//
+//   QUAL   `coherent` or nothing: the qualifier of the block of the cells
 //   BAR 0  barrier()
 //   BAR 1  memoryBarrierBuffer(); barrier()
-//   BAR 2  memoryBarrier(); barrier()
-//
-// With FIRST (8, 16 or 32) the same bytes are first stored, checked and
-// passed a barrier in cells of FIRST bits, as layout.comp does. The high
-// half of dst counts the loads of that first round that were wrong.
 layout(local_size_x = 1024) in;
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
 #if WIDTH == 8
@@ -30,63 +32,42 @@ layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint
 #else
 #define CELL uint
 #endif
-layout(buffer_reference, scalar, buffer_reference_align = 1) buffer Cells { CELL c[]; };
-#ifdef FIRST
-#if FIRST == 8
-#define CELL1 uint8_t
-#elif FIRST == 16
-#define CELL1 uint16_t
-#else
-#define CELL1 uint
+#ifndef QUAL
+#define QUAL
 #endif
-layout(buffer_reference, scalar, buffer_reference_align = 1) buffer Cells1 { CELL1 c[]; };
-// Cells of FIRST bits that cover the bytes of 64 cells of WIDTH bits.
-#define COUNT1 (64 * WIDTH / FIRST)
-uint value1(uint grp, uint j) { return ((((j * 0x85ebca6bu) >> 7) ^ (grp * 51u)) | 1u) & ((1u << (FIRST - 1)) * 2u - 1u); }
-#endif
-layout(push_constant) uniform P { Words src; Words dst; Words aux; uint count; uint mode; } p;
+layout(buffer_reference, scalar, buffer_reference_align = 1) QUAL buffer Cells { CELL c[]; };
+layout(push_constant) uniform P { Words src; Words dst; Cells aux; uint count; uint mode; } p;
 uint value(uint grp, uint j) { return ((((j * 0x9e3779b9u) >> 9) ^ (grp * 77u)) | 1u) & ((1u << (WIDTH - 1)) * 2u - 1u); }
 void sync() {
 #if BAR == 1
     memoryBarrierBuffer();
-#elif BAR == 2
-    memoryBarrier();
 #endif
     barrier();
 }
 void main() {
     uint tid = gl_LocalInvocationIndex;
     uint grp = gl_WorkGroupID.x;
-    uint wrong1 = 0;
-#ifdef FIRST
-    uint base1 = grp * (COUNT1 * 1024);
-    for (uint k = 0; k < COUNT1; k++) {
-        uint j = k * 1024 + tid;
-        Cells1(p.aux).c[base1 + j] = CELL1(value1(grp, j));
-    }
-    sync();
-    for (uint k = 0; k < COUNT1; k++) {
-        uint j = (k * 1024 + tid * 7 + 513) & (COUNT1 * 1024 - 1);
-        if (uint(Cells1(p.aux).c[base1 + j]) != value1(grp, j)) wrong1++;
-    }
-    sync();
-#endif
     uint base = grp * 65536;
+    uint before = 0;
+    for (uint k = 0; k < 64; k++) {
+        uint j = (k * 1024 + tid * 5 + 257) & 65535;
+        before += uint(p.aux.c[base + j]);
+    }
+    sync();
     for (uint k = 0; k < 64; k++) {
         uint j = k * 1024 + tid;
-        Cells(p.aux).c[base + j] = CELL(value(grp, j));
+        p.aux.c[base + j] = CELL(value(grp, j));
     }
     sync();
     uint stale = 0;
     for (uint k = 0; k < 64; k++) {
         uint j = (k * 1024 + tid * 5 + 257) & 65535;
-        if (uint(Cells(p.aux).c[base + j]) != value(grp, j)) stale++;
+        if (uint(p.aux.c[base + j]) != value(grp, j)) stale++;
     }
-    // The thread's own cells, loaded after the same barrier.
     uint own = 0;
     for (uint k = 0; k < 64; k++) {
         uint j = k * 1024 + tid;
-        if (uint(Cells(p.aux).c[base + j]) != value(grp, j)) own++;
+        if (uint(p.aux.c[base + j]) != value(grp, j)) own++;
     }
-    p.dst.w[grp * 1024 + tid] = stale | own << 8 | wrong1 << 16;
+    p.dst.w[grp * 1024 + tid] = stale | own << 8 | before << 16;
 }

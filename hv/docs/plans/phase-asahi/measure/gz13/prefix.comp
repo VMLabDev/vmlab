@@ -22,6 +22,8 @@
 //   SLOTS_WG   the hidden array is work group memory, behind the kernel's
 //              own local memory of 256 bytes in one block. Without it the
 //              array is a slice for each work group in a buffer (aux).
+//   QUAL       `coherent` or nothing: the qualifier of the block of the
+//              hidden array where it is reached by address.
 //   ALTERNATE  two hidden arrays used in turn, so an exchange is one
 //              barrier. Without it one array, and a second barrier after
 //              the reads, before the next exchange may write.
@@ -52,11 +54,15 @@ shared Hidden { uint kernel[64]; uint val[SLOTS]; uint act[SLOTS]; uint any[4]; 
 #define ANY(i) hid.any[i]
 #define SYNC() barrier()
 #else
+#ifndef QUAL
+#define QUAL
+#endif
+layout(buffer_reference, std430, buffer_reference_align = 4) QUAL buffer Slots { uint w[]; };
 shared uint local[64];
 #define LOCAL(i) local[i]
-#define VAL(i) p.aux.w[gl_WorkGroupID.x * HIDDEN + (i)]
-#define ACT(i) p.aux.w[gl_WorkGroupID.x * HIDDEN + SLOTS + (i)]
-#define ANY(i) p.aux.w[gl_WorkGroupID.x * HIDDEN + 2 * SLOTS + (i)]
+#define VAL(i) Slots(p.aux).w[gl_WorkGroupID.x * HIDDEN + (i)]
+#define ACT(i) Slots(p.aux).w[gl_WorkGroupID.x * HIDDEN + SLOTS + (i)]
+#define ANY(i) Slots(p.aux).w[gl_WorkGroupID.x * HIDDEN + 2 * SLOTS + (i)]
 #define SYNC() { memoryBarrierBuffer(); barrier(); }
 #endif
 

@@ -8,8 +8,8 @@
 // group memory with VK_KHR_workgroup_memory_explicit_layout: three blocks
 // that alias. Without MEM_WG it is a slice of 65,536 bytes for each work
 // group in a buffer, reached by a device address (aux), the other way of
-// GD11. With PAIR the two 16-bit halves of a word come from one thread and
-// not from two. dst gets a mask of the steps that a thread saw wrong:
+// GD11. QUAL is `coherent` or nothing: the qualifier of the blocks that are
+// reached by address. dst gets a mask of the steps that a thread saw wrong:
 //   1  bytes written by four threads, read as a word
 //   2  the same bytes read as 16 bits
 //   4  16-bit values written by two threads, read as bytes
@@ -19,7 +19,11 @@ layout(local_size_x = 1024) in;
 #ifndef BYTES
 #define BYTES 65536
 #endif
+#ifndef QUAL
+#define QUAL
+#endif
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) QUAL buffer Local { uint w[]; };
 #ifdef MEM_WG
 #extension GL_EXT_shared_memory_block : require
 shared B8 { uint8_t b[BYTES]; } m8;
@@ -33,12 +37,12 @@ layout(push_constant) uniform P { Words src; Words dst; Words aux; uint count; u
 #else
 #extension GL_EXT_shader_8bit_storage : require
 #extension GL_EXT_shader_16bit_storage : require
-layout(buffer_reference, scalar, buffer_reference_align = 1) buffer Bytes { uint8_t b[]; };
-layout(buffer_reference, scalar, buffer_reference_align = 2) buffer Halves { uint16_t h[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 1) QUAL buffer Bytes { uint8_t b[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 2) QUAL buffer Halves { uint16_t h[]; };
 layout(push_constant) uniform P { Words src; Words dst; Words aux; uint count; uint mode; } p;
 #define B(j) Bytes(p.aux).b[gl_WorkGroupID.x * 65536 + (j)]
 #define H(j) Halves(p.aux).h[gl_WorkGroupID.x * 32768 + (j)]
-#define W(j) p.aux.w[gl_WorkGroupID.x * 16384 + (j)]
+#define W(j) Local(p.aux).w[gl_WorkGroupID.x * 16384 + (j)]
 #define SYNC() { memoryBarrierBuffer(); barrier(); }
 #endif
 uint b8(uint grp, uint j) { return ((j * 0x9e3779b9u) >> 13 ^ grp * 29u) & 0xffu; }
@@ -64,19 +68,10 @@ void main() {
     }
     SYNC();
     // Step 4 and 8: the same in 16 bits.
-#ifdef PAIR
-    // The two halves of a word from one thread.
-    for (uint k = 0; k < BYTES / 4096; k++) {
-        uint q = k * 1024 + tid;
-        H(q * 2) = uint16_t(h16(grp, q * 2));
-        H(q * 2 + 1) = uint16_t(h16(grp, q * 2 + 1));
-    }
-#else
     for (uint k = 0; k < BYTES / 2048; k++) {
         uint j = k * 1024 + tid;
         H(j) = uint16_t(h16(grp, j));
     }
-#endif
     SYNC();
     for (uint k = 0; k < BYTES / 2048; k++) {
         uint j = (k * 1024 + tid * 3 + 129) & (BYTES / 2 - 1);

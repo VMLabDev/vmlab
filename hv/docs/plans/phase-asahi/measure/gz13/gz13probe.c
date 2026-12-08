@@ -613,30 +613,22 @@ static void gh9(struct gpu *g) {
     if (g->has_store8 && g->has_store16 && g->has_scalar && g->has_int8 && g->has_int16)
     {
         gh9_one(g, "layout-address.spv", 8, "65536 bytes of a buffer for each group");
-        gh9_one(g, "layout-address-pair.spv", 8, "65536 bytes of a buffer for each group");
+        gh9_one(g, "layout-address-coherent.spv", 8, "65536 bytes of a buffer for each group");
     }
     else
         printf("gh9 layout-address.spv = not run: the device lacks 8-bit or 16-bit storage\n");
 }
 
 // A store by address, a barrier, a load by another thread: order-*.spv.
-// `first` is 0, or the width of the cells that the same bytes held before.
-static void order_one(struct gpu *g, int width, int bar, int first) {
-    static const char *bars[3] = {"barrier", "memoryBarrierBuffer and barrier", "memoryBarrier and barrier"};
+static void order_one(struct gpu *g, int width, int bar, int coherent) {
     enum { RUNS = 5 };
     uint32_t groups = 8;
     uint32_t *dst = (uint32_t *)(g->map + DST_OFF);
-    char name[64], what[96];
-    if (first) {
-        snprintf(name, sizeof name, "order-%d-%d-after%d.spv", width, bar, first);
-        snprintf(what, sizeof what, "order %d bits after %d bits, %s", width, first, bars[bar]);
-    } else {
-        snprintf(name, sizeof name, "order-%d-%d.spv", width, bar);
-        snprintf(what, sizeof what, "order %d bits, %s", width, bars[bar]);
-    }
+    char name[64];
+    snprintf(name, sizeof name, "order-%d-%d%s.spv", width, bar, coherent ? "-coherent" : "");
     VkPipeline pipe = pipeline(g, name, g->layout);
     if (!pipe) return;
-    uint64_t loads = 0, threads = 0, left = 0, loads1 = 0, own = 0;
+    uint64_t loads = 0, threads = 0, left = 0, primed = 0, own = 0;
     uint32_t runs_wrong = 0;
     for (int r = 0; r < RUNS; r++) {
         memset(dst, 0xff, groups * 1024 * 4);
@@ -648,7 +640,7 @@ static void order_one(struct gpu *g, int width, int bar, int first) {
         for (uint32_t i = 0; i < groups * 1024; i++) {
             loads += dst[i] & 0xffu;
             own += (dst[i] >> 8) & 0xffu;
-            loads1 += dst[i] >> 16;
+            primed += dst[i] >> 16;
             threads += (dst[i] & 0xffu) != 0;
         }
         runs_wrong += loads != before;
@@ -663,12 +655,13 @@ static void order_one(struct gpu *g, int width, int bar, int first) {
             }
         }
     }
-    printf("%s = %s (%d runs of %u threads and %u loads: %llu loads in %llu threads of %u runs did not see "
-           "the store of another thread, %llu loads not the thread's own store, %llu wrong loads in the "
-           "round before, %llu cells wrong afterwards)\n",
-           what, loads == 0 && left == 0 && loads1 == 0 && own == 0 ? "ok" : "WRONG", RUNS, groups * 1024,
+    printf("order %d bits, %s, %s = %s (%d runs of %u threads and %u loads: %llu loads in %llu threads of %u "
+           "runs did not see the store of another thread, %llu loads not the thread's own store, %llu cells "
+           "wrong afterwards, sum of step 1 %llu)\n",
+           width, coherent ? "coherent" : "not coherent", bar ? "memoryBarrierBuffer and barrier" : "barrier",
+           loads == 0 && left == 0 && own == 0 && primed == 0 ? "ok" : "WRONG", RUNS, groups * 1024,
            groups * 1024 * 64, (unsigned long long)loads, (unsigned long long)threads, runs_wrong,
-           (unsigned long long)own, (unsigned long long)loads1, (unsigned long long)left);
+           (unsigned long long)own, (unsigned long long)left, (unsigned long long)primed);
     vkDestroyPipeline(g->dev, pipe, NULL);
 }
 
@@ -677,11 +670,9 @@ static void order(struct gpu *g) {
         printf("order = not run: the device lacks 8-bit or 16-bit storage\n");
         return;
     }
-    for (int width = 8; width <= 32; width *= 2) {
-        for (int bar = 0; bar < 3; bar++) order_one(g, width, bar, 0);
-        for (int first = 8; first <= 32; first *= 2)
-            for (int bar = 1; bar <= 2; bar++) order_one(g, width, bar, first);
-    }
+    for (int coherent = 0; coherent < 2; coherent++)
+        for (int width = 8; width <= 32; width *= 2)
+            for (int bar = 0; bar < 2; bar++) order_one(g, width, bar, coherent);
 }
 
 // ----------------------------------------------------------- GH11, GU9
@@ -716,8 +707,10 @@ static void prefix_run(struct gpu *g, const char *name, VkPipeline pipe, uint32_
 }
 
 static void gu9(struct gpu *g) {
+    // The address forms are coherent, but the one named plain.
     static const char *names[] = {"prefix-workgroup-alternate.spv", "prefix-workgroup-single.spv",
-                                  "prefix-address-alternate.spv", "prefix-address-single.spv"};
+                                  "prefix-address-alternate.spv", "prefix-address-single.spv",
+                                  "prefix-address-plain.spv"};
     uint32_t list[8], nlist = 0;
     const char *env = getenv("GZ13_GROUPS");
     char *copy = strdup(env && *env ? env : "1,64,1024");

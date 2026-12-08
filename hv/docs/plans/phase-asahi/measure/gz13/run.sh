@@ -42,21 +42,18 @@ glsl plain.spv plain.comp
 glsl atomics-address.spv atomics.comp
 glsl atomics-workgroup.spv -DMEM_WG atomics.comp
 glsl layout-address.spv layout.comp
-glsl layout-address-pair.spv -DPAIR layout.comp
+glsl layout-address-coherent.spv -DQUAL=coherent layout.comp
 glsl layout-workgroup.spv -DMEM_WG layout.comp
 glsl layout-workgroup-32k.spv -DMEM_WG -DBYTES=32768 layout.comp
 for width in 8 16 32; do
-    for bar in 0 1 2; do
+    for bar in 0 1; do
         glsl "order-$width-$bar.spv" "-DWIDTH=$width" "-DBAR=$bar" order.comp
-    done
-    for first in 8 16 32; do
-        for bar in 1 2; do
-            glsl "order-$width-$bar-after$first.spv" "-DWIDTH=$width" "-DBAR=$bar" "-DFIRST=$first" order.comp
-        done
+        glsl "order-$width-$bar-coherent.spv" "-DWIDTH=$width" "-DBAR=$bar" -DQUAL=coherent order.comp
     done
 done
-glsl prefix-address-single.spv prefix.comp
-glsl prefix-address-alternate.spv -DALTERNATE prefix.comp
+glsl prefix-address-plain.spv prefix.comp
+glsl prefix-address-single.spv -DQUAL=coherent prefix.comp
+glsl prefix-address-alternate.spv -DQUAL=coherent -DALTERNATE prefix.comp
 glsl prefix-workgroup-single.spv -DSLOTS_WG prefix.comp
 glsl prefix-workgroup-alternate.spv -DSLOTS_WG -DALTERNATE prefix.comp
 glsl image-float.spv -DKIND=image2D image.comp
