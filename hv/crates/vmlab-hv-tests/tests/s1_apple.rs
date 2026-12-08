@@ -5859,6 +5859,234 @@ fn a_vulkan_triangle_on_mesa_honeykrisp_is_drawn_and_deqp_vk_creates_a_shader() 
     machine.quit();
 }
 
+/// The machine of the Vulkan seams of GS3 (GZ22, GZ23): the 16K fork
+/// kernel of the stage gz22 (`VMLAB_HV_TEST_APPLE_GZ22_LINUX`) with the
+/// image of the Vulkan tests (`VMLAB_HV_TEST_APPLE_GZ22_DEQP`) as the
+/// ANS2's disk, at its shell, on the render node
+/// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
+/// `renderD128`). `None` when either input is not set.
+fn gs3_machine(what: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
+    let (Some(boot), Some(deqp)) = (
+        input("VMLAB_HV_TEST_APPLE_GZ22_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_GZ22_DEQP"),
+    ) else {
+        eprintln!(
+            "skipping {what}: set VMLAB_HV_TEST_APPLE_GZ22_LINUX and VMLAB_HV_TEST_APPLE_GZ22_DEQP \
+             (just asahi-gz23)"
+        );
+        return None;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gs3-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let disks = serde_json::json!([
+        {"id": "vmlab-ans", "path": deqp, "format": "raw", "read_only": true,
+         "vmstate": false, "bus": "apple_nvme"}
+    ]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &disks,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let serial = console_client(&console);
+    Some((dir, machine, serial))
+}
+
+/// The GPU lines of vmlab-hv's log, printed.
+fn print_agx_lines(machine: &Running) {
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    eprintln!("== vmlab-hv's GPU lines ==");
+    for line in hv.lines().filter(|line| line.contains("agx")) {
+        eprintln!("{line}");
+    }
+}
+
+/// GZ23 (GP-j of GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`), the seam
+/// of textures by descriptor: on the machine of [`gs3_machine`],
+/// `gs3-vk tex` writes an RGBA8 texture of 16 by 16 with three levels in
+/// optimal tiling from the CPU (`VK_EXT_host_image_copy`) and draws a quad
+/// over an image of 64 by 64 that samples it with two samplers of one
+/// descriptor set: the left half at level 0 through a nearest sampler that
+/// clamps to the edge, the right half at level 2 through a nearest sampler
+/// that clamps to a custom border colour, which Mesa's driver emulates
+/// through the sampler heap (GD19). Every pixel is read back: its texel of
+/// the level, or the border colour. The texture and both samplers reach
+/// the model only as descriptors in guest memory (rung 1 of GD18), and the
+/// border's sampler only through the heap of the job's encoder parameters.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (just asahi-gz23)"
+)]
+fn a_textured_mipmapped_quad_with_two_samplers_on_mesa_honeykrisp_is_read_back() {
+    let Some((_dir, mut machine, mut serial)) = gs3_machine("the textured quad of apple GZ23")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let env = "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp";
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("{env} /bin/gs3-vk tex; echo gs3-vk exit $?"),
+    );
+    eprintln!("== gs3-vk tex ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gs3-vk: driver Honeykrisp",
+        "gs3-vk: the device is created",
+        "gs3-vk: tex: 3 levels written by the host",
+        "gs3-vk: tex: the frame is done",
+        "gs3-vk: tex: 0 of 4096 pixels are wrong",
+        "gs3-vk: tex: the textured quad is drawn",
+        "gs3-vk: done",
+        "gs3-vk exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The result of each case of a run of `deqp-vk`: the name, and the status
+/// word of the line after it (`Pass`, `Fail`, `NotSupported`, ...).
+fn deqp_results(out: &str) -> Vec<(String, String)> {
+    let mut results = Vec::new();
+    let mut case: Option<String> = None;
+    for line in out.lines() {
+        if let Some(rest) = line.trim().strip_prefix("Test case '") {
+            case = rest.split('\'').next().map(str::to_string);
+        } else if let Some(name) = &case {
+            let word = line.trim().split([' ', '(']).next().unwrap_or("");
+            if [
+                "Pass",
+                "Fail",
+                "NotSupported",
+                "QualityWarning",
+                "CompatibilityWarning",
+                "InternalError",
+                "Crash",
+                "Timeout",
+                "ResourceError",
+            ]
+            .contains(&word)
+            {
+                results.push((name.clone(), line.trim().to_string()));
+                case = None;
+            }
+        }
+    }
+    results
+}
+
+/// The dEQP baseline of row GZ23: `dEQP-VK.api.smoke.triangle` and the 163
+/// cases of `dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.basic_draw`
+/// (the case list of GZ28 on the image), each run by `deqp-vk` in the
+/// guest of [`gs3_machine`]. The test records: it prints each case with
+/// its result and the counts, and holds only that every case gave one
+/// (a crash of `deqp-vk` leaves the rest without), not that it passed. The
+/// numbers are in `GZ23-REPORT.md`.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (just asahi-gz23)"
+)]
+fn the_deqp_vk_baseline_of_gz23_gives_every_case_a_result() {
+    let Some((_dir, mut machine, mut serial)) = gs3_machine("the dEQP baseline of apple GZ23")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let mount = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "mkdir -p /mnt && mount -t ext4 -o ro,noload /dev/nvme0n1 /mnt && \
+         wc -l < /mnt/caselists/draw.dynamic_rendering.primary_cmd_buff.basic_draw.txt",
+    );
+    let listed: usize = mount
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .next_back()
+        .unwrap_or_else(|| panic!("no case list\n{mount}"));
+    let deqp = "cd /mnt/deqp-vk && LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib \
+                MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images=disable \
+                --deqp-log-shader-sources=disable";
+    let mut results = Vec::new();
+    for (what, args) in [
+        (
+            "triangle",
+            "--deqp-case=dEQP-VK.api.smoke.triangle --deqp-log-filename=/tmp/gz23-tri.qpa",
+        ),
+        (
+            "basic_draw",
+            "--deqp-caselist-file=/mnt/caselists/draw.dynamic_rendering.primary_cmd_buff.basic_draw.txt \
+             --deqp-log-filename=/tmp/gz23-draw.qpa",
+        ),
+    ] {
+        let out = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            &format!("{deqp} {args}; echo deqp-vk exit $?; cd /"),
+        );
+        eprintln!("== deqp-vk {what} ==\n{out}");
+        results.extend(deqp_results(&out));
+    }
+    print_agx_lines(&machine);
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    for (case, result) in &results {
+        let word = result.split([' ', '(']).next().unwrap_or("").to_string();
+        eprintln!("GZ23 baseline: {case} {result}");
+        *counts.entry(word).or_default() += 1;
+    }
+    eprintln!(
+        "GZ23 baseline: {} of {} cases gave a result: {counts:?}",
+        results.len(),
+        listed + 1
+    );
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert_eq!(
+        results.len(),
+        listed + 1,
+        "a case of the baseline gave no result\n{}",
+        machine.diagnostics()
+    );
+    machine.quit();
+}
+
 /// GZ15b (S2 of `hv/docs/plans/phase-asahi/GZ15-REPORT.md`, the seam of
 /// row GZ15 of `GS1-GPU.md`): the 16K fork kernel of the stage gz22
 /// (`VMLAB_HV_TEST_APPLE_GZ22_LINUX`), whose initramfs holds Mesa's GL

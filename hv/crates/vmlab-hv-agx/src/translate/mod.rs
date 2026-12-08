@@ -64,8 +64,8 @@ mod subgroup;
 mod vertex;
 
 pub use bindless::{
-    Descriptor, DescriptorKind, HEAP_BINDING, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT,
-    descriptors,
+    Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, MAX_HEAP_SAMPLERS,
+    MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors,
 };
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{KERNEL_PUSH_BYTES, PUSH_GLOBAL};
