@@ -90,6 +90,10 @@ pub mod op {
     pub const NOT: u16 = 200;
     pub const BIT_REVERSE: u16 = 204;
     pub const BIT_COUNT: u16 = 205;
+    pub const DPDX: u16 = 207;
+    pub const DPDY: u16 = 208;
+    pub const F_MOD: u16 = 141;
+    pub const CONSTANT_COMPOSITE: u16 = 44;
     pub const LOOP_MERGE: u16 = 246;
     pub const SELECTION_MERGE: u16 = 247;
     pub const LABEL: u16 = 248;
@@ -106,12 +110,16 @@ pub mod num {
     pub const CAP_INT16: u32 = 22;
     pub const CAP_STORAGE_IMAGE_MULTISAMPLE: u32 = 27;
     pub const CAP_SAMPLE_RATE_SHADING: u32 = 35;
+    pub const CAP_INPUT_ATTACHMENT: u32 = 40;
+    pub const CAP_INTERPOLATION_FUNCTION: u32 = 52;
+    pub const CAP_STENCIL_EXPORT: u32 = 5013;
     pub const CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT: u32 = 55;
     pub const CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT: u32 = 56;
     pub const MODEL_FRAGMENT: u32 = 4;
     pub const MODEL_GL_COMPUTE: u32 = 5;
     pub const MODE_ORIGIN_UPPER_LEFT: u32 = 7;
     pub const MODE_LOCAL_SIZE: u32 = 17;
+    pub const MODE_DEPTH_REPLACING: u32 = 12;
     pub const SC_UNIFORM_CONSTANT: u32 = 0;
     pub const SC_INPUT: u32 = 1;
     pub const SC_UNIFORM: u32 = 2;
@@ -120,13 +128,20 @@ pub mod num {
     pub const DEC_BLOCK: u32 = 2;
     pub const DEC_ARRAY_STRIDE: u32 = 6;
     pub const DEC_BUILTIN: u32 = 11;
+    pub const DEC_NO_PERSPECTIVE: u32 = 13;
     pub const DEC_FLAT: u32 = 14;
+    pub const DEC_COMPONENT: u32 = 31;
+    pub const DEC_INPUT_ATTACHMENT_INDEX: u32 = 43;
     pub const DEC_LOCATION: u32 = 30;
     pub const DEC_BINDING: u32 = 33;
     pub const DEC_DESCRIPTOR_SET: u32 = 34;
     pub const DEC_OFFSET: u32 = 35;
     pub const BUILTIN_FRAG_COORD: u32 = 15;
     pub const BUILTIN_SAMPLE_ID: u32 = 18;
+    pub const BUILTIN_SAMPLE_MASK: u32 = 20;
+    pub const BUILTIN_FRAG_DEPTH: u32 = 22;
+    pub const BUILTIN_FRAG_STENCIL_REF: u32 = 5014;
+    pub const DIM_SUBPASS_DATA: u32 = 6;
     pub const BUILTIN_GLOBAL_INVOCATION_ID: u32 = 28;
     pub const DIM_2D: u32 = 1;
     pub const IMAGE_OPERANDS_LOD: u32 = 0x2;
@@ -143,6 +158,9 @@ pub mod num {
     pub const GLSL_INVERSE_SQRT: u32 = 32;
     pub const GLSL_FMA: u32 = 50;
     pub const GLSL_FIND_U_MSB: u32 = 75;
+    /// GLSL.std.450 `InterpolateAtCentroid` and `InterpolateAtSample`.
+    pub const GLSL_INTERPOLATE_AT_CENTROID: u32 = 76;
+    pub const GLSL_INTERPOLATE_AT_SAMPLE: u32 = 77;
     /// GLSL.std.450 `UnpackHalf2x16`.
     pub const GLSL_UNPACK_HALF_2X16: u32 = 62;
     /// GLSL.std.450 `PackHalf2x16`.
@@ -168,6 +186,12 @@ pub enum Type {
         sampled_type: Box<Type>,
         ms: bool,
         storage: bool,
+    },
+    /// An input attachment: the colour of the render target at the
+    /// invocation's own pixel (GH3).
+    Subpass {
+        sampled_type: Box<Type>,
+        ms: bool,
     },
     Pointer(u32, Box<Type>),
     Function(Box<Type>),
@@ -290,6 +314,15 @@ impl Module {
                 if *storage { 2 } else { 1 },
                 0,
             ],
+            Type::Subpass { sampled_type, ms } => vec![
+                self.ty(sampled_type),
+                num::DIM_SUBPASS_DATA,
+                0,
+                0,
+                u32::from(*ms),
+                2,
+                0,
+            ],
             Type::Pointer(sc, e) => vec![*sc, self.ty(e)],
             Type::Function(r) => vec![self.ty(r)],
         };
@@ -302,7 +335,7 @@ impl Module {
             Type::Vector(..) => op::TYPE_VECTOR,
             Type::Array(..) => op::TYPE_ARRAY,
             Type::Block(..) => op::TYPE_STRUCT,
-            Type::Image { .. } => op::TYPE_IMAGE,
+            Type::Image { .. } | Type::Subpass { .. } => op::TYPE_IMAGE,
             Type::Pointer(..) => op::TYPE_POINTER,
             Type::Function(..) => op::TYPE_FUNCTION,
         };
@@ -398,6 +431,16 @@ impl Module {
 
     pub fn constant_f32(&mut self, v: f32) -> Id {
         self.constant_bits(&Type::Float, v.to_bits())
+    }
+
+    /// A constant vector of `t` from constant ids.
+    pub fn constant_composite(&mut self, t: &Type, parts: &[Id]) -> Id {
+        let ty = self.ty(t);
+        let id = self.id();
+        let mut words = vec![ty, id];
+        words.extend_from_slice(parts);
+        inst(&mut self.globals, op::CONSTANT_COMPOSITE, &words);
+        id
     }
 
     pub fn decorate(&mut self, target: Id, decoration: u32, extra: &[u32]) {

@@ -577,6 +577,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 textures: vec![(0, vmlab_hv_agx::translate::Class::Float)],
                 tile: vec![(0, 0)],
                 samples: 1 + u32::from(data.first().copied().unwrap_or(0) & 3),
+                varyings: Vec::new(),
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
         }

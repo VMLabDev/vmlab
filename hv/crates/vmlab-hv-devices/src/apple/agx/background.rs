@@ -190,6 +190,7 @@ pub fn background(
         textures,
         tile: target::tile_offsets(targets)?,
         samples: 1,
+        varyings: Vec::new(),
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;
@@ -244,6 +245,7 @@ pub fn end_of_tile(
         textures: Vec::new(),
         tile: target::tile_offsets(targets)?,
         samples: 1,
+        varyings: Vec::new(),
     };
     let t = translate::translate(&program, Stage::Compute, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;

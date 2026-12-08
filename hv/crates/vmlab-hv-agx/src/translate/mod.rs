@@ -46,6 +46,9 @@
 
 mod alu;
 mod flow;
+mod frag;
+
+pub use frag::{CfBinding, Input, SLOT_POS};
 
 use std::collections::HashMap;
 
@@ -61,6 +64,9 @@ pub const UNIFORM_BINDING: u32 = 0;
 pub const TEXTURE_BINDING: u32 = 1;
 /// The binding of the tile of render target `rt`: `TILE_BINDING + rt`.
 pub const TILE_BINDING: u32 = 64;
+/// The binding of the input attachment of render target `rt`, which
+/// `ld_tile` reads: `INPUT_ATTACHMENT_BINDING + rt`.
+pub const INPUT_ATTACHMENT_BINDING: u32 = 96;
 
 /// Where a translated program runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +97,8 @@ pub struct Bindings {
     pub tile: Vec<(u32, u32)>,
     /// The samples per pixel of the tile and its images.
     pub samples: u32,
+    /// The coefficient register bindings of a fragment program (GF15).
+    pub varyings: Vec<CfBinding>,
 }
 
 /// A colour output of a fragment program.
@@ -120,6 +128,13 @@ pub struct Interface {
     pub textures: Vec<Image>,
     pub tiles: Vec<Image>,
     pub images: Vec<Image>,
+    /// The scalar varyings a fragment program reads.
+    pub inputs: Vec<Input>,
+    /// The input attachments `ld_tile` reads, by render target.
+    pub attachments: Vec<Image>,
+    pub writes_sample_mask: bool,
+    pub writes_depth: bool,
+    pub writes_stencil: bool,
 }
 
 /// A translated program.
@@ -162,6 +177,12 @@ pub fn translate(
         // instructions compute from `r0l`.
         t.exec = Some(t.m.variable(num::SC_PRIVATE, &Type::Bool));
     }
+    if stage == Stage::Fragment {
+        // Slice 4's work at the start of the module, ahead of any control
+        // flow: the coefficients of `ldcf` and the tiles `ld_tile` reads.
+        t.ldcf_prologue(&program.main)?;
+        t.tile_prologue(&program.main)?;
+    }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
     }
@@ -188,6 +209,7 @@ struct Tx<'a> {
     /// The execution flag of a program with control flow.
     exec: Option<Id>,
     iface: Interface,
+    fs: frag::FragState,
 }
 
 fn outside(ins: &Instr, part: &'static str, why: impl Into<String>) -> TranslateError {
@@ -261,6 +283,7 @@ impl<'a> Tx<'a> {
             images: HashMap::new(),
             known: HashMap::new(),
             exec: None,
+            fs: frag::FragState::default(),
             iface: Interface {
                 uniform_halves,
                 ..Interface::default()
@@ -425,6 +448,14 @@ impl<'a> Tx<'a> {
     }
 
     fn sample_bit(&mut self) -> Id {
+        let id = self.sample_id_value();
+        let id = self.m.emit(op::BITCAST, &u32_type(), &[id]);
+        let one = self.m.constant_u32(1);
+        self.m.emit(op::SHIFT_LEFT_LOGICAL, &u32_type(), &[one, id])
+    }
+
+    /// The invocation's `SampleId`, a signed 32-bit value.
+    fn sample_id_value(&mut self) -> Id {
         let int = Type::Int {
             width: 32,
             signed: true,
@@ -439,10 +470,7 @@ impl<'a> Tx<'a> {
                 v
             }
         };
-        let id = self.m.emit(op::LOAD, &int, &[var]);
-        let id = self.m.emit(op::BITCAST, &u32_type(), &[id]);
-        let one = self.m.constant_u32(1);
-        self.m.emit(op::SHIFT_LEFT_LOGICAL, &u32_type(), &[one, id])
+        self.m.emit(op::LOAD, &int, &[var])
     }
 
     fn image(&mut self, which: u8, slot: u32, class: Class, ms: bool) -> Id {
@@ -628,8 +656,19 @@ impl<'a> Tx<'a> {
             Op::Bitrev | Op::Popcnt | Op::Ffs => self.unary(ins).map_err(|w| bad(&w))?,
             Op::Intl => return Err(bad("the bit interleave has no source of its meaning")),
             Op::Dfdx | Op::Dfdy => {
-                return Err(bad("derivatives need the threads of a quad (GZ9)"));
+                return Err(bad(
+                    "derivatives need the threads of a quad in uniform control flow (GR3)",
+                ));
             }
+            Op::PixWait | Op::PixRel => {}
+            Op::NoVar | Op::StVar => {
+                return Err(bad("varyings out are of the vertex stage (GZ7)"));
+            }
+            Op::Iter | Op::Iterproj => self.iter(ins).map_err(|w| bad(&w))?,
+            Op::Ldcf => self.ldcf(ins).map_err(|w| bad(&w))?,
+            Op::LdTile => self.ld_tile(ins).map_err(|w| bad(&w))?,
+            Op::SampleMask => self.sample_mask(ins).map_err(|w| bad(&w))?,
+            Op::ZsEmit => self.zs_emit(ins).map_err(|w| bad(&w))?,
             Op::JmpIncomplete | Op::Ret | Op::CallReg | Op::Call => {
                 return Err(bad(
                     "calls and returns are outside the form of slice 2 (GX6)",
@@ -713,22 +752,7 @@ impl<'a> Tx<'a> {
             .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
         let class = format_class(ins.modifier("format").unwrap_or(0));
         let out_ty = vec4(class);
-        let var = match self.outputs.get(&rt) {
-            Some((v, c)) if *c == class => *v,
-            Some(_) => return Err(format!("render target {rt} written as two classes")),
-            None => {
-                let v = self.m.variable(num::SC_OUTPUT, &out_ty);
-                self.m.decorate(v, num::DEC_LOCATION, &[rt]);
-                self.interface.push(v);
-                self.outputs.insert(rt, (v, class));
-                self.iface.outputs.push(Output {
-                    rt,
-                    location: rt,
-                    class,
-                });
-                v
-            }
-        };
+        let var = self.output(rt, class)?;
         let mask = ins.modifier("mask").unwrap_or(0);
         let old = self.m.emit(op::LOAD, &out_ty, &[var]);
         let mut new = old;
@@ -769,6 +793,27 @@ impl<'a> Tx<'a> {
         }
         self.m.emit_void(op::STORE, &[var, new]);
         Ok(())
+    }
+
+    /// The colour output of render target `rt`, the tile of a fragment
+    /// program.
+    fn output(&mut self, rt: u32, class: Class) -> Result<Id, String> {
+        Ok(match self.outputs.get(&rt) {
+            Some((v, c)) if *c == class => *v,
+            Some(_) => return Err(format!("render target {rt} written as two classes")),
+            None => {
+                let v = self.m.variable(num::SC_OUTPUT, &vec4(class));
+                self.m.decorate(v, num::DEC_LOCATION, &[rt]);
+                self.interface.push(v);
+                self.outputs.insert(rt, (v, class));
+                self.iface.outputs.push(Output {
+                    rt,
+                    location: rt,
+                    class,
+                });
+                v
+            }
+        })
     }
 
     fn smpi(&mut self, ins: &Instr) -> Result<(), String> {
@@ -929,6 +974,13 @@ impl<'a> Tx<'a> {
 
     fn finish(self) -> Translation {
         let (model, modes) = match self.stage {
+            Stage::Fragment if self.fs.depth_replacing => (
+                num::MODEL_FRAGMENT,
+                vec![
+                    vec![num::MODE_ORIGIN_UPPER_LEFT],
+                    vec![num::MODE_DEPTH_REPLACING],
+                ],
+            ),
             Stage::Fragment => (num::MODEL_FRAGMENT, vec![vec![num::MODE_ORIGIN_UPPER_LEFT]]),
             Stage::Compute => (
                 num::MODEL_GL_COMPUTE,
