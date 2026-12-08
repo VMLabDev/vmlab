@@ -1052,7 +1052,7 @@ impl Tx<'_> {
             for (i, word) in words.into_iter().enumerate() {
                 let k = self.m.constant_u64(4 * i as u64);
                 let at = self.m.emit(op::I_ADD, &w, &[va, k]);
-                self.device_store(at, word);
+                self.device_store(at, word, 4);
             }
         } else {
             self.device_merge(va, words[0], img.format.bytes);
