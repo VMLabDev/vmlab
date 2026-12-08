@@ -54,8 +54,8 @@ mod vertex;
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use sample::{SAMPLER_BINDING, Sampler};
 pub use vertex::{
-    INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP,
-    UVS_LIMIT, VERTEX_ID_HALF, uvs_place,
+    INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP, UVS_LIMIT,
+    VERTEX_ID_HALF, uvs_place,
 };
 
 use std::collections::HashMap;

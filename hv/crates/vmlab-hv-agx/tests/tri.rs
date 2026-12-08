@@ -44,8 +44,8 @@ use vmlab_hv_agx::exec::{self, Effects, Env};
 use vmlab_hv_agx::isa::{Instr, Op};
 use vmlab_hv_agx::program::{Program, from_parts};
 use vmlab_hv_agx::translate::{
-    Bindings, CfBinding, PAGE, PUSH_BYTES, Stage, TABLE_SECOND, TABLE_TOP, Translation,
-    translate, uvs_place,
+    Bindings, CfBinding, PAGE, PUSH_BYTES, Stage, TABLE_SECOND, TABLE_TOP, Translation, translate,
+    uvs_place,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
@@ -361,10 +361,7 @@ fn check_vertex(p: &Value, t: &Translation) -> Vec<String> {
     let name = p["name"].as_str().unwrap();
     let comps = num(p, "comps") as u32;
     let colour = p.get("nr_vbos").is_some();
-    let memory = vertex_memory(
-        num(p, "stride"),
-        if colour { COLOUR_FLOATS } else { comps },
-    );
+    let memory = vertex_memory(num(p, "stride"), if colour { COLOUR_FLOATS } else { comps });
     let mut failures = Vec::new();
     for (clip_z, point_size, s, t_) in [(0.0, 1.0, 1.0, 1.0), (0.5, 3.5, 2.0, 0.75)] {
         let uniforms = vertex_uniforms(p, clip_z, point_size, s, t_);
@@ -444,7 +441,9 @@ fn check_blend(p: &Value, t: &Translation) -> Vec<String> {
         sample: &exec::no_samples,
     };
     let a = SMOOTH[3];
-    let want: Vec<f32> = (0..4).map(|c| SMOOTH[c] * a + UNDER[c] * (1.0 - a)).collect();
+    let want: Vec<f32> = (0..4)
+        .map(|c| SMOOTH[c] * a + UNDER[c] * (1.0 - a))
+        .collect();
     match exec::run(&t.spirv, &env) {
         Err(e) => vec![format!("{name}: {e}")],
         Ok(fx) => match fx.outputs.get(&0) {

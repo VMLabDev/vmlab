@@ -391,12 +391,16 @@ fn zs_plan(fragment: &Fragment, plan: &Plan) -> Result<Option<ZsPlan>, String> {
     for (what, b) in [("depth", buffers.depth), ("stencil", buffers.stencil)] {
         let Some(b) = b else { continue };
         if b.compressed {
-            return Err(format!("a compressed {what} buffer, which GZ9b does not load or store"));
+            return Err(format!(
+                "a compressed {what} buffer, which GZ9b does not load or store"
+            ));
         }
         if (b.load.is_some() && b.load_tiling != zs::Tiling::Gpu)
             || (b.store.is_some() && b.store_tiling != zs::Tiling::Gpu)
         {
-            return Err(format!("a twiddled {what} buffer, which GZ9b does not load or store"));
+            return Err(format!(
+                "a twiddled {what} buffer, which GZ9b does not load or store"
+            ));
         }
     }
     Ok(Some(ZsPlan {
@@ -727,7 +731,12 @@ fn shader(
             varyings: if count == 0 {
                 Vec::new()
             } else {
-                read_cf_bindings(users, slot, fragment.usc_base.wrapping_add(cf_bindings), count)?
+                read_cf_bindings(
+                    users,
+                    slot,
+                    fragment.usc_base.wrapping_add(cf_bindings),
+                    count,
+                )?
             },
             uvs_varyings: true,
             ..Bindings::default()
@@ -777,7 +786,11 @@ fn shader(
     }
     let uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
     let varyings = match stage {
-        Stage::Vertex => i.varyings.iter().map(|u| translate::uvs_place(*u)).collect(),
+        Stage::Vertex => i
+            .varyings
+            .iter()
+            .map(|u| translate::uvs_place(*u))
+            .collect(),
         _ => i.inputs.iter().map(|x| (x.location, x.component)).collect(),
     };
     shaders.push(Shader {

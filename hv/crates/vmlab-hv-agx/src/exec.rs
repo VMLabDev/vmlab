@@ -1282,9 +1282,7 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
     }
     for (id, location, component) in scalar_outputs {
         let v = memory.get(&id).cloned().unwrap_or(Val::Undef);
-        effects
-            .varyings
-            .insert((location, component), v.bits32());
+        effects.varyings.insert((location, component), v.bits32());
     }
     for (id, builtin) in builtin_outputs {
         let v = memory.get(&id).cloned().unwrap_or(Val::Undef);

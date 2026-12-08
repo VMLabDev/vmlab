@@ -1701,7 +1701,10 @@ fn blend_scene(load: bool) -> Scene {
     // vertex (z 0, w 1), and the point size.
     let (code, p) = tri_program("pos2_colour");
     write(VS_CODE, &code);
-    for (words, uniforms, depth) in [(VS_WORDS, VS_UNIFORMS, DEPTH_A), (VS2_WORDS, VS2_UNIFORMS, DEPTH_B)] {
+    for (words, uniforms, depth) in [
+        (VS_WORDS, VS_UNIFORMS, DEPTH_A),
+        (VS2_WORDS, VS2_UNIFORMS, DEPTH_B),
+    ] {
         let mut halves = [0u16; 32];
         let mut put32 = |half: u64, v: u32| {
             halves[half as usize] = v as u16;
@@ -1722,7 +1725,12 @@ fn blend_scene(load: bool) -> Scene {
         write(uniforms, &bytes);
         write(
             words,
-            &program_words(&[target::encode_uniform_word(0, 32, uniforms)], VS_CODE, 0, None),
+            &program_words(
+                &[target::encode_uniform_word(0, 32, uniforms)],
+                VS_CODE,
+                0,
+                None,
+            ),
         );
     }
     // The fragment shader: no uniforms.
@@ -1734,12 +1742,17 @@ fn blend_scene(load: bool) -> Scene {
     // index 4, the first user slot, 1 when Z is not read.
     let cf = p["cf"].as_array().unwrap();
     assert_eq!(cf.len(), 2, "{cf:?}");
-    let uvs = tri_program("pos2_colour").1["uvs_varyings"].as_u64().unwrap();
+    let uvs = tri_program("pos2_colour").1["uvs_varyings"]
+        .as_u64()
+        .unwrap();
     let mut table = pack(
         "CF binding header",
         &[
             ("Number of 32-bit slots", 1 + 5),
-            ("Number of coefficient registers", p["nr_cf"].as_u64().unwrap()),
+            (
+                "Number of coefficient registers",
+                p["nr_cf"].as_u64().unwrap(),
+            ),
         ],
     );
     for b in cf {
@@ -1778,7 +1791,10 @@ fn blend_scene(load: bool) -> Scene {
     if load {
         scene.kwrite64(params + layout::fragment::Z_LOAD, DEPTH);
     }
-    scene.kwrite32(params + 0x348 + layout::fragment::BG_DEPTH, 1.0f32.to_bits());
+    scene.kwrite32(
+        params + 0x348 + layout::fragment::BG_DEPTH,
+        1.0f32.to_bits(),
+    );
     // One PPP record: the depth test, no scissor, the viewport of the
     // framebuffer with depth = z, no culling, and the fragment shader with
     // its bindings.
@@ -1813,7 +1829,10 @@ fn blend_scene(load: bool) -> Scene {
         pack("Cull", &[("Flat shading vertex", 3)]),
         pack(
             "Fragment Shader Word 0",
-            &[("Uniform register count", 64), ("CF binding count", cf.len() as u64)],
+            &[
+                ("Uniform register count", 64),
+                ("CF binding count", cf.len() as u64),
+            ],
         ),
         pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
         pack("Fragment Shader Word 2", &[("CF bindings", rel(CF_TABLE))]),
@@ -1856,7 +1875,8 @@ fn cover(t: &[Vertex; 3], x: u32, y: u32) -> Option<Option<[f32; 3]>> {
     let (a, b, c) = (at(&t[0]), at(&t[1]), at(&t[2]));
     let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
     let area = (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1);
-    let edge = |p: (f32, f32), q: (f32, f32)| ((q.0 - p.0) * (py - p.1) - (px - p.0) * (q.1 - p.1)) / area;
+    let edge =
+        |p: (f32, f32), q: (f32, f32)| ((q.0 - p.0) * (py - p.1) - (px - p.0) * (q.1 - p.1)) / area;
     let w = [edge(b, c), edge(c, a), edge(a, b)];
     // A pixel's distance from an edge, as a weight: within a pixel and a
     // half of an edge is too near.
@@ -2002,7 +2022,11 @@ fn a_compressed_depth_buffer_is_refused_by_name() {
     let scene = blend_scene(false);
     let zls = super::vdm_tests::pack(
         "ZLS Control",
-        &[("Z Store", 1), ("Z Store Compress", 1), ("Z Load Compress", 1)],
+        &[
+            ("Z Store", 1),
+            ("Z Store Compress", 1),
+            ("Z Load Compress", 1),
+        ],
     );
     scene.kwrite64(
         fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1 + layout::fragment::ZLS_CTRL,
@@ -2011,7 +2035,9 @@ fn a_compressed_depth_buffer_is_refused_by_name() {
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     let notes = run_job_to(&scene, &mut renderer, false);
     assert!(
-        notes.iter().any(|n| n.contains("a compressed depth buffer")),
+        notes
+            .iter()
+            .any(|n| n.contains("a compressed depth buffer")),
         "{notes:?}"
     );
     assert_eq!(read(&scene, LINEAR, 4), [0xee; 4], "nothing is written");

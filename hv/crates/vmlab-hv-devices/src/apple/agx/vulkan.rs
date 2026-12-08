@@ -57,10 +57,10 @@ use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 
 use super::background::{self, Background};
 use super::draw::{self, Plan, Topology, ZsPlan};
-use super::zs::{Compare, DepthFormat, StencilFace, StencilOp};
 use super::queue::{Job, RenderError, Renderer, pipe};
 use super::target::{self, Format, Target};
 use super::uat::{self, UserVm};
+use super::zs::{Compare, DepthFormat, StencilFace, StencilOp};
 use crate::GuestMemory;
 
 /// Which Vulkan device the renderer opens.
@@ -727,7 +727,12 @@ unsafe fn zs_load(
             out[..packed.len()].copy_from_slice(&packed);
         }
     }
-    if let Some(address) = z.buffers.stencil.and_then(|b| b.load).filter(|_| host.stencil) {
+    if let Some(address) = z
+        .buffers
+        .stencil
+        .and_then(|b| b.load)
+        .filter(|_| host.stencil)
+    {
         let (image, span) = zs_span(users, slot, z, true, address)?;
         image.load(&span, &mut out[host.stencil_at..]);
     }
@@ -769,7 +774,12 @@ unsafe fn zs_store(
             .write(slot, address, &span)
             .map_err(|f| format!("the write-back of the depth buffer at {address:#x}: {f}"))?;
     }
-    if let Some(address) = z.buffers.stencil.and_then(|b| b.store).filter(|_| host.stencil) {
+    if let Some(address) = z
+        .buffers
+        .stencil
+        .and_then(|b| b.store)
+        .filter(|_| host.stencil)
+    {
         let (image, mut span) = zs_span(users, slot, z, true, address)?;
         image.store(&values[host.stencil_at..], &mut span);
         users
@@ -2300,15 +2310,13 @@ impl Gpu {
                     let stencil_info;
                     if let Some((z, host, _)) = &zs {
                         if host.depth {
-                            depth_info = zs_attachment(
-                                z.buffers.depth.is_some_and(|b| b.load.is_some()),
-                            );
+                            depth_info =
+                                zs_attachment(z.buffers.depth.is_some_and(|b| b.load.is_some()));
                             info = info.depth_attachment(&depth_info);
                         }
                         if host.stencil {
-                            stencil_info = zs_attachment(
-                                z.buffers.stencil.is_some_and(|b| b.load.is_some()),
-                            );
+                            stencil_info =
+                                zs_attachment(z.buffers.stencil.is_some_and(|b| b.load.is_some()));
                             info = info.stencil_attachment(&stencil_info);
                         }
                     }
@@ -2994,18 +3002,12 @@ impl Gpu {
                     },
                 );
             }
-            let issue = |count: u32, instances: u32, first: u32, instance: u32| {
-                match &draw.indices {
-                    Some(_) => d.cmd_draw_indexed(
-                        cb,
-                        count,
-                        instances,
-                        first,
-                        draw.start as i32,
-                        instance,
-                    ),
-                    None => d.cmd_draw(cb, count, instances, draw.start + first, instance),
+            let issue = |count: u32, instances: u32, first: u32, instance: u32| match &draw.indices
+            {
+                Some(_) => {
+                    d.cmd_draw_indexed(cb, count, instances, first, draw.start as i32, instance)
                 }
+                None => d.cmd_draw(cb, count, instances, draw.start + first, instance),
             };
             let each = draw::primitive_vertices(draw.topology).filter(|_| split);
             match each {
