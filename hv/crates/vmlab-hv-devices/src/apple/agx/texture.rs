@@ -46,14 +46,14 @@ pub enum Dimension {
 /// values).
 pub fn element(channels: u64) -> Option<Element> {
     Some(match channels {
-        0x00 => Element::pixel(1),                                // R8
+        0x00 => Element::pixel(1),                                    // R8
         0x09 | 0x0a | 0x0b | 0x0c | 0x0d | 0x0e => Element::pixel(2), // R16, R8G8, the 16-bit packed
         0x21 | 0x23 | 0x25 | 0x26 | 0x27 | 0x28 => Element::pixel(4), // R32 .. R8G8B8A8
-        0x31 | 0x32 => Element::pixel(8),                         // R32G32, R16G16B16A16
-        0x36 => Element::pixel(12),                               // R32G32B32 (emulated)
-        0x38 => Element::pixel(16),                               // R32G32B32A32
-        0x58 | 0x5a | 0x5b => Element::block(8, 4, 4),            // ETC2 RGB8, RGB8A1, EAC R11
-        0x59 | 0x5c => Element::block(16, 4, 4),                  // ETC2 RGBA8, EAC RG11
+        0x31 | 0x32 => Element::pixel(8),                             // R32G32, R16G16B16A16
+        0x36 => Element::pixel(12),                                   // R32G32B32 (emulated)
+        0x38 => Element::pixel(16),                                   // R32G32B32A32
+        0x58 | 0x5a | 0x5b => Element::block(8, 4, 4),                // ETC2 RGB8, RGB8A1, EAC R11
+        0x59 | 0x5c => Element::block(16, 4, 4),                      // ETC2 RGBA8, EAC RG11
         0x60..=0x6d => {
             const ASTC: [(u32, u32); 14] = [
                 (4, 4),
@@ -139,8 +139,8 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         l => return Err(name(format!("layout {l} (Interchange)"))),
     };
     let channels = s.get("Channels");
-    let element =
-        element(channels).ok_or_else(|| name(format!("channels {channels:#x}, not sampled by Mesa")))?;
+    let element = element(channels)
+        .ok_or_else(|| name(format!("channels {channels:#x}, not sampled by Mesa")))?;
     if s.get("Samples") != 0 {
         return Err(name("a sample count".into()));
     }
@@ -186,7 +186,9 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         shape.linear_stride = ((raw << 4) + 16) as u32;
         if extended {
             if !matches!(dimension, Dimension::D1Array | Dimension::D2Array) {
-                return Err(name("a linear image with an extended word that is not an array".into()));
+                return Err(name(
+                    "a linear image with an extended word that is not an array".into(),
+                ));
             }
             shape.layers = s.get("Depth (linear)") as u32;
             shape.linear_layer_stride = s.get("Layer stride (linear)") + 0x80;
@@ -353,7 +355,9 @@ pub fn decode_sampler(bytes: &[u8]) -> Result<Sampler, String> {
         1 => Ok(Wrap::Repeat),
         2 => Ok(Wrap::MirroredRepeat),
         3 => Ok(Wrap::ClampToBorder),
-        4 => Err(format!("a sampler whose {f} is GL's clamp, which Mesa lowers")),
+        4 => Err(format!(
+            "a sampler whose {f} is GL's clamp, which Mesa lowers"
+        )),
         _ => Ok(Wrap::MirroredClampToEdge),
     };
     Ok(Sampler {

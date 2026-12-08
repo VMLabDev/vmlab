@@ -104,7 +104,10 @@ fn both_ways(shape: Shape) -> Miptree {
     let mut owner = vec![false; guest.len()];
     for (n, &at) in offsets.iter().enumerate() {
         let at = at as usize;
-        assert!(at + bytes <= guest.len(), "{shape:?}: element {n} at {at:#x}");
+        assert!(
+            at + bytes <= guest.len(),
+            "{shape:?}: element {n} at {at:#x}"
+        );
         assert_eq!(
             &guest[at..at + bytes],
             &host[n * bytes..(n + 1) * bytes],
@@ -138,7 +141,7 @@ fn linear_one_image() {
 
 #[test]
 fn linear_array() {
-    let mut s = shape(Tiling::Linear, Element::pixel(2), 33, 7, );
+    let mut s = shape(Tiling::Linear, Element::pixel(2), 33, 7);
     s.linear_stride = 80;
     s.layers = 3;
     let t = both_ways(s);
@@ -290,10 +293,7 @@ fn twiddled_by_hand() {
     let offsets: Vec<u64> = t.levels.iter().map(|l| l.offset).collect();
     // 128x64, 64x32, 32x16, 16x8, 8x4, 4x2, 2x1 of 4 bytes, each rounded
     // to a cache line.
-    assert_eq!(
-        offsets,
-        [0, 0x8000, 0xa000, 0xa800, 0xaa00, 0xaa80, 0xab00]
-    );
+    assert_eq!(offsets, [0, 0x8000, 0xa000, 0xa800, 0xaa00, 0xaa80, 0xab00]);
     assert_eq!(t.layer_stride, 0xc000);
 }
 
@@ -413,7 +413,10 @@ fn texture_round_trips() {
     l.layers = 4;
     l.linear_layer_stride = 0x280;
     let t = texture(l, Dimension::D2Array);
-    let t = Texture { channels: 0x0a, ..t };
+    let t = Texture {
+        channels: 0x0a,
+        ..t
+    };
     assert_eq!(decode_texture(&encode_texture(&t)).unwrap(), t);
 
     let mut c = shape(Tiling::Twiddled, RGBA8, 64, 64);
@@ -498,11 +501,20 @@ fn texture_refusals() {
     c.dimension = Dimension::Cube;
     c.shape.layers = 6;
     c.shape.height = 32;
-    assert!(decode_texture(&encode_texture(&c)).unwrap_err().contains("cube"));
+    assert!(
+        decode_texture(&encode_texture(&c))
+            .unwrap_err()
+            .contains("cube")
+    );
     // A view past the image's levels.
     let mut v = base;
     v.last_level = 1;
-    assert!(decode_texture(&encode_texture(&v)).unwrap().miptree().is_err());
+    assert!(
+        decode_texture(&encode_texture(&v))
+            .unwrap()
+            .miptree()
+            .is_err()
+    );
     // Compressed with no extended word.
     let mut b = good.clone();
     super::cmdbuf::set_bits(&mut b, 103, 1, 1);
@@ -522,7 +534,10 @@ fn elements_of_every_channels_value() {
                 }
                 if let Some(dims) = name.strip_prefix("ASTC ") {
                     let (w, h) = dims.split_once('x').unwrap();
-                    assert_eq!((e.width, e.height), (w.parse().unwrap(), h.parse().unwrap()));
+                    assert_eq!(
+                        (e.width, e.height),
+                        (w.parse().unwrap(), h.parse().unwrap())
+                    );
                     assert_eq!(e.bytes, 16);
                 }
             }
@@ -581,7 +596,10 @@ fn sampler_modes() {
     assert_eq!((s.min_lod, s.max_lod), (1.0, 10.0));
     assert_eq!(s.max_anisotropy, 16);
     assert_eq!(s.mip, MipFilter::Linear);
-    assert_eq!(s.wrap, [Wrap::Repeat, Wrap::MirroredRepeat, Wrap::ClampToBorder]);
+    assert_eq!(
+        s.wrap,
+        [Wrap::Repeat, Wrap::MirroredRepeat, Wrap::ClampToBorder]
+    );
     assert_eq!(s.compare, Some(2));
     assert_eq!(s.border, Border::Custom);
     assert!(s.seamful_cubes);
