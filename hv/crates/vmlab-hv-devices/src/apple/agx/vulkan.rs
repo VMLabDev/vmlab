@@ -2338,15 +2338,15 @@ impl Gpu {
                 cull |= vk::CullModeFlags::BACK;
             }
             d.cmd_set_cull_mode(cb, cull);
-            // GL's counter-clockwise, in framebuffer rows counted from the
-            // start of memory, is a negative area by the host's rule, which
-            // the host calls clockwise (`draw.rs`).
+            // `Front face CCW` is the host's counter-clockwise: the viewport
+            // gives the host the guest's framebuffer coordinates, and the
+            // guest's Mesa culls by it so (`draw.rs`, the seam of GZ7c).
             d.cmd_set_front_face(
                 cb,
                 if draw.cull.front_ccw {
-                    vk::FrontFace::CLOCKWISE
-                } else {
                     vk::FrontFace::COUNTER_CLOCKWISE
+                } else {
+                    vk::FrontFace::CLOCKWISE
                 },
             );
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, p.layout, 0, sets, &[]);

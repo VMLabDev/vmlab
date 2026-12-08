@@ -27,9 +27,10 @@
 //!   bias/Scissor` names when `Scissor enable` is set, its maximum one past
 //!   the last pixel ([`zs::read_scissor`]), else the framebuffer;
 //! - culling (`Cull`): `Front face CCW` is GL's `front_ccw` as Mesa's GL
-//!   driver writes it (`agx_state.c`), the winding in framebuffer
-//!   coordinates with rows counted from the start of memory, where GL's
-//!   counter-clockwise has the negative area of the host's rule;
+//!   driver writes it (`agx_state.c`), and it is the host's
+//!   `COUNTER_CLOCKWISE` under the viewport above, which gives the host the
+//!   guest's framebuffer coordinates: the seam of GZ7c culls a clockwise
+//!   triangle of GL's and draws a counter-clockwise one so;
 //!   `Rasterizer discard` draws nothing;
 //! - the index buffer of an indexed draw, read from guest memory and given to
 //!   the host as 16- or 32-bit indices, a primitive restart only for a strip
