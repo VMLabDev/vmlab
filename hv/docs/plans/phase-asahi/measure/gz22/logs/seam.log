@@ -1,0 +1,38 @@
+running 1 test
+test a_vulkan_triangle_on_mesa_honeykrisp_is_drawn_and_deqp_vk_creates_a_shader ... == gs3-vk ==
+
+[    3.468107] random: crng init done
+gs3-vk: device Apple M1 (G13G B1), API 1.4.363
+gs3-vk: driver Honeykrisp (id 26), Mesa 26.3.1 (git-fec8830e9c)
+gs3-vk: the device is created
+gs3-vk: linear: offset 0, row pitch 512
+gs3-vk: the frame is done
+gs3-vk: linear: 0 of 11 points are wrong, 1680 pixels are the triangle's colour
+gs3-vk: linear: the triangle is drawn
+gs3-vk: done
+gs3-vk exit 0
+
+== deqp-vk ==
+
+[    4.860299] EXT4-fs (nvme0n1): Supports (experimental) DIO atomic writes awu_min: 4096, awu_max: 4096
+[    4.887488] EXT4-fs (nvme0n1): mounted filesystem 6041aee5-63f1-4190-bd51-53915a0c6243 ro without journal. Quota mode: disabled.
+Writing test log into /tmp/gz22.qpa
+dEQP Core opengl-cts-4.6.8.1-0-g067e8832315e79817ede1c4863804e440f5d1c80 (0x067e8832) starting..
+  target implementation = 'Vulkan Headless'
+ERROR: Waiver file '' could not be opened. No tests will be waived.
+
+Test case 'dEQP-VK.api.smoke.create_shader'..
+  Pass (Creating shader module succeeded)
+
+DONE!
+
+Test run totals:
+  Passed:        1/1 (100.0%)
+  Failed:        0/1 (0.0%)
+  Not supported: 0/1 (0.0%)
+  Warnings:      0/1 (0.0%)
+  Waived:        0/1 (0.0%)
+deqp-vk exit 0
+
+== vmlab-hv's GPU lines ==
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out; finished in 8.70s

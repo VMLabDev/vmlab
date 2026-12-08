@@ -43,7 +43,7 @@ pub(super) fn u64_type() -> Type {
 }
 
 impl Tx<'_> {
-    fn ext(&mut self, inst: u32, args: &[Id]) -> Id {
+    pub(super) fn ext(&mut self, inst: u32, args: &[Id]) -> Id {
         let glsl = self.m.glsl();
         let mut operands = vec![glsl, inst];
         operands.extend_from_slice(args);
@@ -552,6 +552,45 @@ impl Tx<'_> {
             }
         };
         self.write(&d, 0, r).ok_or_else(|| "dest".into())
+    }
+
+    /// The screen-space derivative of a float in x (`dfdx`) or in y.
+    fn derivative(&mut self, x: bool, v: Id) -> Id {
+        let opcode = if x { op::DPDX } else { op::DPDY };
+        self.m.emit(opcode, &Type::Float, &[v])
+    }
+
+    /// What `ins` needs of its quad, computed ahead of the selection on the
+    /// execution flag that runs it (GR3): the derivative of `dfdx` and
+    /// `dfdy`, or the gradients of the coordinate of a sample at an
+    /// implicit level.
+    pub(super) fn hoist(&mut self, ins: &Instr) -> Result<Hoisted, String> {
+        if self.stage != Stage::Fragment {
+            return Err("a derivative outside a fragment program".into());
+        }
+        if ins.op == Op::Smpf {
+            let (dx, dy) = self.coordinate_gradients(ins)?;
+            return Ok(Hoisted::Grad(dx, dy));
+        }
+        let v = self.read_float(&ins.srcs[0]).ok_or("source")?;
+        Ok(Hoisted::Value(self.derivative(ins.op == Op::Dfdx, v)))
+    }
+
+    /// `dfdx` and `dfdy`: `OpDPdx` and `OpDPdy` of the source. In a
+    /// structured part the derivative was taken ahead of the selection
+    /// ([`Tx::hoist`]), and only the write runs under the flag.
+    pub(super) fn dfdx(&mut self, ins: &Instr) -> Result<(), String> {
+        let v = match self.hoisted.take() {
+            Some(Hoisted::Value(v)) => v,
+            Some(Hoisted::Grad(..)) => return Err("gradients for a derivative".into()),
+            None => match self.hoist(ins)? {
+                Hoisted::Value(v) => v,
+                Hoisted::Grad(..) => return Err("gradients for a derivative".into()),
+            },
+        };
+        let sat = ins.modifier("sat") == Some(1);
+        self.write_float(&ins.dests[0], v, sat)
+            .ok_or_else(|| "dest".into())
     }
 
     /// The float operations.

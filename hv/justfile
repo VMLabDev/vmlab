@@ -521,6 +521,21 @@ asahi-gz14c dir='target/asahi-gz3':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ3_LINUX="$gpu" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 a_gles_compute_shader_on_mesa_asahi
 
+# Run the seam of asahi GZ22: Mesa for aarch64 with its Vulkan driver and gs3-vk, and deqp-vk's image, from the cache cache (scripts/asahi-gs3.sh), the fork kernel of the stage gz22 in dir; gs3-vk creates the device on Mesa's Vulkan driver, clears, draws one triangle and reads it back, and dEQP-VK.api.smoke.create_shader passes from the image on the ANS2, on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129)
+[group('test')]
+asahi-gz22 dir='target/asahi-gz22' cache='../.ci-cache/asahi-gs3':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	gs3=$(scripts/asahi-gs3.sh "{{cache}}")
+	[ -n "$gs3" ] && [ -x "$gs3/mesa/root/bin/gs3-vk" ] && [ -s "$gs3/deqp/deqp-vk.img" ] || exit 1
+	gpu=$(scripts/asahi-linux.sh "{{dir}}/linux-gz22" "$src/build/m1n1.macho" gz22 "$gs3/mesa/root")
+	[ -n "$gpu" ] && [ -s "$gpu" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" VMLAB_HV_TEST_APPLE_GZ22_DEQP="$gs3/deqp/deqp-vk.img" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 a_vulkan_triangle_on_mesa_honeykrisp
+
 # Run the proof of asahi Z24: m1n1 v1.9.9 and the Asahi fork of Linux at asahi-7.3.4-2 with the fork's tree that keeps the DCP, built from their pinned sources in dir (P7); m1n1 writes the display memory of the ADT into /reserved-memory and apple,firmware-compat 13.5.0, Linux finds disp0_dart locked, binds apple-dcp and boots its RTKit
 [group('test')]
 asahi-z24 dir='target/asahi-z24':

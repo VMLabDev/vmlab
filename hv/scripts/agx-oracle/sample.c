@@ -238,6 +238,10 @@ static const struct program programs[] = {
    {"txf_3d", F32},
    {"txf_ms", F32},
    {"txf_uint", PIPE_FORMAT_R32G32B32A32_UINT},
+   /* an implicit level in control flow (GZ9d, GR3) */
+   {"tex_in_branch", F32},
+   {"bias_in_branch", F32},
+   {"tex_in_loop", F32},
    {NULL},
 };
 
@@ -389,6 +393,39 @@ build(nir_builder *b, const char *name)
       r = tex(b, (struct tex){nir_texop_txf, D2, .type = nir_type_uint32,
                               .coord = ixy, .lod = nir_imm_int(b, 0)});
       out = nir_type_uint32;
+   } else if (!strcmp(name, "tex_in_branch") ||
+              !strcmp(name, "bias_in_branch")) {
+      /* if (VAR0.x < u0) texture(xy) (with the bias u1), else (u2, u2,
+       * u2, u2) */
+      nir_push_if(b, nir_flt(b, nir_channel(b, v, 0), u0));
+      nir_def *t =
+         name[0] == 't'
+            ? tex(b, (struct tex){nir_texop_tex, D2, .coord = xy})
+            : tex(b, (struct tex){nir_texop_txb, D2, .coord = xy, .bias = u1});
+      nir_push_else(b, NULL);
+      nir_def *e = nir_vec4(b, u2, u2, u2, u2);
+      nir_pop_if(b, NULL);
+      r = nir_if_phi(b, t, e);
+   } else if (!strcmp(name, "tex_in_loop")) {
+      /* for (i = 0; i < u3; ++i) r += texture(xy * (i + 1)) */
+      nir_variable *i =
+         nir_local_variable_create(b->impl, glsl_int_type(), "i");
+      nir_variable *a =
+         nir_local_variable_create(b->impl, glsl_vec4_type(), "a");
+      nir_store_var(b, i, nir_imm_int(b, 0), 1);
+      nir_store_var(b, a, nir_imm_vec4(b, 0, 0, 0, 0), 0xf);
+      nir_loop *loop = nir_push_loop(b);
+      {
+         nir_def *n = nir_load_var(b, i);
+         nir_break_if(b, nir_ige(b, n, u3));
+         nir_def *k = nir_i2f32(b, nir_iadd_imm(b, n, 1));
+         nir_def *t = tex(b, (struct tex){nir_texop_tex, D2,
+                                          .coord = nir_fmul(b, xy, k)});
+         nir_store_var(b, a, nir_fadd(b, nir_load_var(b, a), t), 0xf);
+         nir_store_var(b, i, nir_iadd_imm(b, n, 1), 1);
+      }
+      nir_pop_loop(b, loop);
+      r = nir_load_var(b, a);
    } else {
       fprintf(stderr, "no program %s\n", name);
       exit(2);

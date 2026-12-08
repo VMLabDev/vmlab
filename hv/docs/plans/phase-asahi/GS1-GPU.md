@@ -1712,7 +1712,8 @@ subgroup instructions (GD13).
   makes both drivers' query tests pass, and marks it D6.
 - **GU18.** The size of `deqp-vk` with its data for aarch64, and the time
   of a test case in the guest, by group. GZ22 for the size, GZ28 for the
-  time.
+  time. The size is answered by `GZ22-REPORT.md`: 90 MB of files, an image
+  of 128 MiB.
 - **GU19.** Which OpenGL and GLES versions zink states on the Vulkan driver
   in the guest, and whether a surfaceless EGL context of zink draws without
   a swapchain (GX17). GZ30.
@@ -1721,7 +1722,7 @@ subgroup instructions (GD13).
   network in the guest. GZ29.
 - **GU21.** Whether the first seam program of GZ22 (a clear and a triangle
   through Vulkan) makes the driver write anything that GZ7 and GZ9 refuse.
-  GZ22 finds it by running, and names each refusal.
+  GZ22 finds it by running, and names each refusal. Answered by `GZ22-REPORT.md`: the model refused nothing.
 
 GZ21 measured GU14, GU15 for the Vulkan tests, and GU16
 (`GZ21-REPORT.md`). GU14: the driver starts on the test device and prints
