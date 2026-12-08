@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """Cut the output of vk_sample.c under AGX_MESA_DEBUG=shaders into the
-corpus of asahi GZ23 (tests/corpus/vk_sample.jsonl).
+corpus of asahi GZ23 (tests/corpus/vk_sample.jsonl), or with `compute`
+the output of vk_kernel.c into the kernel corpus of #1843
+(tests/corpus/vk_kernel.jsonl).
 
-    vk_split.py <output> <glsl-dir> <corpus.jsonl>
+    vk_split.py <output> <glsl-dir> <corpus.jsonl> [compute]
+
+In the compute form a program is a compute shader, its GLSL is
+`<name>.comp` (none for the driver's own kernels, `copy_*`), and its line
+also holds the local size that the NIR names (`workgroup_size`). A second
+compute shader under one name is named `<name>.<n>`.
 
 For each `=== <name>` the fragment shader that Mesa's compiler printed
 after it: its functions (`decl_function`, the preamble's name holds
@@ -18,20 +25,25 @@ import sys
 LINE = re.compile(r"^ *([0-9a-f]+): ((?:[0-9a-f]{2}){2,}) +(\S.*)$")
 SHADER = re.compile(r"^shader: MESA_SHADER_(\w+)")
 FUNC = re.compile(r"^decl_function (\S+)")
+WORKGROUP = re.compile(r"^workgroup[-_]size: (\d+), (\d+), (\d+)")
 NAME = re.compile(r"^=== (\S+)")
 
 
-def main(output, glsl_dir, corpus):
+def main(output, glsl_dir, corpus, mode="fragment"):
+    compute = mode == "compute"
+    want = "COMPUTE" if compute else "FRAGMENT"
     programs = []
     name = stage = None
     funcs, parts, seg = [], [], None
+    local = None
+    count = {}
 
     def end_shader():
-        nonlocal funcs, parts, seg
+        nonlocal funcs, parts, seg, local
         if seg:
             parts.append(seg)
         seg = None
-        if name and stage == "FRAGMENT" and parts:
+        if name and stage == want and parts:
             cut = []
             for lines in parts:
                 out = []
@@ -45,17 +57,34 @@ def main(output, glsl_dir, corpus):
             main_ = [c for f, c in zip(names, cut) if "preamble" not in f]
             if len(main_) != 1 or len(pre) > 1:
                 sys.exit(f"{name}: {len(main_)} main parts and {len(pre)} preambles")
-            with open(f"{glsl_dir}/{name}.frag") as g:
-                glsl = g.read()
-            programs.append(
-                {
+            if compute:
+                n = count.get(name, 0)
+                count[name] = n + 1
+                path = f"{glsl_dir}/{name}.comp"
+                try:
+                    with open(path) as g:
+                        glsl = g.read()
+                except FileNotFoundError:
+                    glsl = None
+                entry = {
+                    "name": name if n == 0 else f"{name}.{n}",
+                    "glsl": glsl,
+                    "local": local,
+                    "preamble": pre[0] if pre else None,
+                    "main": main_[0],
+                }
+            else:
+                with open(f"{glsl_dir}/{name}.frag") as g:
+                    glsl = g.read()
+                entry = {
                     "name": name,
                     "glsl": glsl,
                     "preamble": pre[0] if pre else None,
                     "main": main_[0],
                 }
-            )
+            programs.append(entry)
         funcs, parts = [], []
+        local = None
 
     with open(output, errors="replace") as f:
         for raw in f:
@@ -69,6 +98,10 @@ def main(output, glsl_dir, corpus):
             if m:
                 end_shader()
                 stage = m.group(1)
+                continue
+            m = WORKGROUP.match(ln)
+            if m and seg is None and not parts:
+                local = [int(x) for x in m.groups()]
                 continue
             m = FUNC.match(ln)
             if m and seg is None and not parts:

@@ -1,0 +1,9 @@
+#version 450
+// textures 1 samplers 0
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 2) uniform texture2D t2;
+layout(set = 0, binding = 5) buffer O { vec4 o[]; };
+void main() {
+    uvec2 g = gl_GlobalInvocationID.xy;
+    o[g.y * 16u + g.x] = texelFetch(t2, ivec2(g.x, g.y + 1u), 0);
+}
