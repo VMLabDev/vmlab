@@ -5820,14 +5820,16 @@ lab "l" {
         for mode in ["virgl", "vulkan", "passthrough"] {
             let es = mac(&format!(r#"mode = "{mode}""#));
             assert!(
-                es.iter().any(|e| e.contains(&format!("gpu mode = \"{mode}\""))
-                    && e.contains("set mode = \"agx\"")),
+                es.iter()
+                    .any(|e| e.contains(&format!("gpu mode = \"{mode}\""))
+                        && e.contains("set mode = \"agx\"")),
                 "{mode}: {es:#?}"
             );
         }
         let es = mac(r#"mode = "agx" vram = 1GiB"#);
         assert!(
-            es.iter().any(|e| e.contains("`vram` is meaningless for gpu mode = \"agx\"")),
+            es.iter()
+                .any(|e| e.contains("`vram` is meaningless for gpu mode = \"agx\"")),
             "{es:#?}"
         );
         let es = hv_errs(

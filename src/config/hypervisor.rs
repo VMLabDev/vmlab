@@ -543,7 +543,11 @@ fn board_hardware_refusals(
 /// A board VM's `gpu {}`: the Apple M1 machine has its own GPU, `mode =
 /// "agx"` (phase asahi GS1, card GZ12), and takes no other mode; a Raspberry
 /// Pi's display is its firmware's framebuffer, with no GPU at all.
-fn board_gpu_refusal(board: super::model::Board, mode: GpuMode, refuse: &mut impl FnMut(&str, &str)) {
+fn board_gpu_refusal(
+    board: super::model::Board,
+    mode: GpuMode,
+    refuse: &mut impl FnMut(&str, &str),
+) {
     match (board.is_apple(), mode) {
         (true, GpuMode::Agx) => {}
         (true, _) => refuse(
