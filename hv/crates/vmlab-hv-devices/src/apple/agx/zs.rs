@@ -14,6 +14,13 @@
 //! - [`read_scissor`] and [`read_depth_bias`]: an entry of the job's
 //!   scissor and depth bias arrays (`isp_scissor_base`, `isp_dbias_base`),
 //!   which a draw names by index.
+//! - [`meta_tree`], [`check_plain`]: the metadata of a compressed buffer
+//!   (GZ9c). The model loads and stores a compressed buffer in the form of
+//!   GD6 (`GZ10-REPORT.md`, F3): its values in the buffer's GPU tiling, each
+//!   16 by 16 tile marked uncompressed, which is what a tile so marked
+//!   holds. A load accepts a tile whose metadata is that mode or zero, the
+//!   metadata of a fresh buffer, and refuses a tile in any other mode,
+//!   which only a GPU that compresses writes.
 //!
 //! The fields are those of Mesa's `genxml/cmdbuf.xml` through our table.
 //! How they are filled is Mesa's GL driver (`agx_pipe.c`, `agx_state.c`,
@@ -21,6 +28,7 @@
 //! state is GZ7's.
 
 use super::cmdbuf::{Unpacked, by_name};
+use super::miptree::{self, Element, Miptree, Shape};
 use super::queue::ZsWords;
 use super::vdm::{Part, PppState, Read};
 
@@ -248,6 +256,9 @@ pub struct Buffer {
     pub load_tiling: Tiling,
     pub store_tiling: Tiling,
     pub compressed: bool,
+    /// The metadata of a compressed buffer's load and store (GZ9c).
+    pub meta_load: Option<u64>,
+    pub meta_store: Option<u64>,
     /// The bytes from one layer to the next.
     pub layer_stride: u64,
 }
@@ -296,8 +307,8 @@ impl Buffers {
         };
         let buffer = |load_on: bool,
                       store_on: bool,
-                      load: u64,
-                      store: u64,
+                      (load, store): (u64, u64),
+                      (meta_load, meta_store): (u64, u64),
                       what: &str,
                       p: &str,
                       stride: u64|
@@ -310,21 +321,29 @@ impl Buffers {
                     "the {what} buffer is loaded or stored at address 0"
                 ));
             }
+            let compressed =
+                c.flag(&format!("{p} Load Compress")) || c.flag(&format!("{p} Store Compress"));
+            if compressed && ((load_on && meta_load == 0) || (store_on && meta_store == 0)) {
+                return Err(format!(
+                    "a compressed {what} buffer whose metadata is at address 0"
+                ));
+            }
             Ok(Some(Buffer {
                 load: load_on.then_some(load),
                 store: store_on.then_some(store),
                 load_tiling: tiling(c.get(&format!("{p} Load Tiling"))),
                 store_tiling: tiling(c.get(&format!("{p} Store Tiling"))),
-                compressed: c.flag(&format!("{p} Load Compress"))
-                    || c.flag(&format!("{p} Store Compress")),
+                compressed,
+                meta_load: (compressed && load_on).then_some(meta_load),
+                meta_store: (compressed && store_on).then_some(meta_store),
                 layer_stride: layer_stride(stride),
             }))
         };
         let depth = buffer(
             c.flag("Z Load"),
             c.flag("Z Store"),
-            w.z_load,
-            w.z_store,
+            (w.z_load, w.z_store),
+            (w.z_load_comp, w.z_store_comp),
             "depth",
             "Z",
             w.z_stride,
@@ -332,8 +351,8 @@ impl Buffers {
         let stencil = buffer(
             c.flag("S Load"),
             c.flag("S Store"),
-            w.s_load,
-            w.s_store,
+            (w.s_load, w.s_store),
+            (w.s_load_comp, w.s_store_comp),
             "stencil",
             "S",
             w.s_stride,
@@ -350,6 +369,59 @@ impl Buffers {
             clear_stencil: w.bg_vals as u8,
         })
     }
+}
+
+/// The layout of a compressed buffer of `bytes`-byte values over `width`
+/// by `height`, one layer of one level, GPU-tiled: its metadata is that of
+/// [`Miptree`] (`ail_initialize_compression`), whose first level the
+/// job's metadata address names.
+pub fn meta_tree(bytes: u32, width: u32, height: u32) -> Result<Miptree, String> {
+    Miptree::new(Shape {
+        tiling: miptree::Tiling::Gpu,
+        element: Element::pixel(bytes),
+        width,
+        height,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: true,
+    })
+}
+
+/// The bytes of `tree`'s metadata.
+pub fn meta_size(tree: &Miptree) -> usize {
+    tree.metadata.as_ref().map_or(0, |m| m.size as usize)
+}
+
+/// Whether the buffer whose metadata is `meta` holds its values plainly:
+/// every tile is marked uncompressed, or zero as a fresh buffer is. A tile
+/// in another mode is refused by name: the model does not decode a
+/// compressed tile (GD8).
+pub fn check_plain(tree: &Miptree, meta: &[u8], what: &str) -> Result<(), String> {
+    let Some(m) = &tree.metadata else {
+        return Ok(());
+    };
+    let plain = miptree::uncompressed_tile_word(tree.shape.element.bytes)
+        .ok_or_else(|| format!("a compressed {what} buffer of {}-byte values", tree.shape.element.bytes))?;
+    let &(_, w, h) = m.levels.first().ok_or("a compressed buffer with no metadata")?;
+    for y in 0..h {
+        for x in 0..w {
+            let at = tree.metadata_offset(0, 0, x, y).unwrap() as usize;
+            let word = meta
+                .get(at..at + 8)
+                .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+                .ok_or_else(|| format!("the {what} buffer's metadata is short"))?;
+            if word != 0 && word != plain {
+                return Err(format!(
+                    "a compressed {what} buffer whose tile ({x}, {y}) is in mode {word:#018x}, which the model does not decode"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -648,5 +720,60 @@ mod tests {
             let e = Buffers::of(&w).unwrap_err();
             assert!(e.contains("Z Format"), "{e}");
         }
+    }
+
+    #[test]
+    fn a_compressed_buffer_names_its_metadata_and_needs_it() {
+        let w = ZsWords {
+            zls_ctrl: zls(&[
+                ("Z Load", 1),
+                ("Z Store", 1),
+                ("Z Load Compress", 1),
+                ("Z Store Compress", 1),
+            ]),
+            z_load: 0x1000_0000,
+            z_store: 0x1000_0000,
+            z_load_comp: 0x1100_0000,
+            z_store_comp: 0x1100_0000,
+            ..ZsWords::default()
+        };
+        let z = Buffers::of(&w).unwrap().depth.unwrap();
+        assert!(z.compressed);
+        assert_eq!((z.meta_load, z.meta_store), (Some(0x1100_0000), Some(0x1100_0000)));
+        let none = ZsWords {
+            z_store_comp: 0,
+            ..w
+        };
+        let e = Buffers::of(&none).unwrap_err();
+        assert!(e.contains("metadata"), "{e}");
+        // An uncompressed buffer has no metadata whatever the words say.
+        let plain = ZsWords {
+            zls_ctrl: zls(&[("Z Store", 1)]),
+            ..w
+        };
+        let z = Buffers::of(&plain).unwrap().depth.unwrap();
+        assert_eq!((z.compressed, z.meta_store), (false, None));
+    }
+
+    #[test]
+    fn metadata_marked_uncompressed_or_zero_is_plain_and_another_mode_is_refused() {
+        let tree = meta_tree(4, 128, 64).unwrap();
+        let mut meta = vec![0u8; meta_size(&tree)];
+        // 8 by 4 tiles of 16 by 16, a cache line at least.
+        assert_eq!(meta.len(), 256);
+        check_plain(&tree, &meta, "depth").unwrap();
+        tree.mark_uncompressed(&mut meta);
+        assert!(meta.chunks(8).all(|w| w == 0x7f7f_7f7f_7f7f_7f7fu64.to_le_bytes()));
+        check_plain(&tree, &meta, "depth").unwrap();
+        let at = tree.metadata_offset(0, 0, 5, 2).unwrap() as usize;
+        meta[at] = 0x01;
+        let e = check_plain(&tree, &meta, "depth").unwrap_err();
+        assert!(e.contains("tile (5, 2)"), "{e}");
+        // A stencil buffer's values are a byte.
+        let s = meta_tree(1, 32, 32).unwrap();
+        let mut meta = vec![0u8; meta_size(&s)];
+        s.mark_uncompressed(&mut meta);
+        assert_eq!(&meta[..8], &0x1f1f_1f1f_1f1f_1f1fu64.to_le_bytes());
+        check_plain(&s, &meta, "stencil").unwrap();
     }
 }
