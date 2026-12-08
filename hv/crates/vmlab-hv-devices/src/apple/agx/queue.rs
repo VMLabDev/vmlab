@@ -149,6 +149,26 @@ pub mod layout {
         /// Within `JobParameters2`: `eot_usc`, the end-of-tile program's
         /// USC words, relative to `usc_exec_base_isp`.
         pub const EOT_USC: u64 = 0x04;
+        /// Within `JobParameters1` (GZ9): the scissor and depth bias arrays
+        /// (`isp_scissor_base`, `isp_dbias_base`, after
+        /// `ppp_multisamplectl` at 0x18), the depth/stencil load/store
+        /// control (`zls_ctrl`, after `aux_fb_info`, `isp_zls_pixels` and
+        /// `isp_oclqry_base`), and the depth and stencil buffers' load and
+        /// store addresses and their layer strides.
+        pub const SCISSOR_BASE: u64 = 0x20;
+        pub const DBIAS_BASE: u64 = 0x28;
+        pub const ZLS_CTRL: u64 = 0x58;
+        pub const Z_LOAD: u64 = 0x60;
+        pub const Z_STORE: u64 = 0x68;
+        pub const S_LOAD: u64 = 0x70;
+        pub const S_STORE: u64 = 0x78;
+        pub const Z_LOAD_STRIDE: u64 = 0x80;
+        pub const S_LOAD_STRIDE: u64 = 0x90;
+        /// Within `JobParameters2`: the background object's depth and its
+        /// values (`isp_bgobjdepth`, `isp_bgobjvals`): the clear depth and,
+        /// in the low byte, the clear stencil.
+        pub const BG_DEPTH: u64 = 0x30;
+        pub const BG_VALS: u64 = 0x34;
     }
     /// `RunCompute`.
     pub mod compute {
@@ -432,6 +452,29 @@ pub struct Fragment {
     /// The background program's USC words, relative to `usc_base`, with
     /// Mesa's flag bits (GZ6).
     pub bg_usc: u32,
+    /// The depth and stencil of the render pass (GZ9).
+    pub zs: ZsWords,
+}
+
+/// The words of a fragment job's parameters for its depth and stencil
+/// (GZ9), as the kernel copied them from the user's command; what they mean
+/// is [`super::zs::Buffers`] and [`super::zs::read_scissor`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ZsWords {
+    /// The scissor array: a VA of the context.
+    pub scissor_base: u64,
+    /// The depth bias array: a VA of the context.
+    pub dbias_base: u64,
+    /// The `ZLS Control` word.
+    pub zls_ctrl: u64,
+    pub z_load: u64,
+    pub z_store: u64,
+    pub s_load: u64,
+    pub s_store: u64,
+    pub z_stride: u64,
+    pub s_stride: u64,
+    pub bg_depth: u32,
+    pub bg_vals: u32,
 }
 
 /// Why a renderer did not run a job.
@@ -1199,6 +1242,19 @@ impl Engine<'_> {
                 usc_base: self.vm.read_u64(params1 + USC_EXEC_BASE)?,
                 eot_usc: self.vm.read_u32(params2 + EOT_USC)?,
                 bg_usc: self.vm.read_u32(params1 + BG_USC)?,
+                zs: ZsWords {
+                    scissor_base: self.vm.read_u64(params1 + SCISSOR_BASE)?,
+                    dbias_base: self.vm.read_u64(params1 + DBIAS_BASE)?,
+                    zls_ctrl: self.vm.read_u64(params1 + ZLS_CTRL)?,
+                    z_load: self.vm.read_u64(params1 + Z_LOAD)?,
+                    z_store: self.vm.read_u64(params1 + Z_STORE)?,
+                    s_load: self.vm.read_u64(params1 + S_LOAD)?,
+                    s_store: self.vm.read_u64(params1 + S_STORE)?,
+                    z_stride: self.vm.read_u64(params1 + Z_LOAD_STRIDE)?,
+                    s_stride: self.vm.read_u64(params1 + S_LOAD_STRIDE)?,
+                    bg_depth: self.vm.read_u32(params2 + BG_DEPTH)?,
+                    bg_vals: self.vm.read_u32(params2 + BG_VALS)?,
+                },
             })
         };
         read().map_err(fault("the fragment job's parameters", params1))

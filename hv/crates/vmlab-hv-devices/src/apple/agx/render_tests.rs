@@ -1161,6 +1161,7 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         usc_base: fuzzing::UVA,
         eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
         bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
+        zs: Default::default(),
     };
     let linear = Target {
         index: 0,
@@ -1261,6 +1262,7 @@ fn the_cache_of_translated_programs_has_a_limit() {
             usc_base: fuzzing::UVA,
             eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
             bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
+            zs: Default::default(),
         }),
     };
     let mut most = 0;

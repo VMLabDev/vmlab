@@ -1,0 +1,698 @@
+//! Slice 4 of GP-c less sampling (GZ9): the instructions of a fragment
+//! program that are the GPU's own.
+//!
+//! - `iter` and `iterproj` (GF15): a coefficient register names one
+//!   component of a varying through the bindings Mesa's compiler chose
+//!   ([`CfBinding`]). Each bound component is a scalar input of the module,
+//!   at the location of its slot ([`Interface::inputs`]), `Flat` for a flat
+//!   binding and `NoPerspective` for a linear one. `iterproj` divides by the
+//!   coefficient of `1/w`, which is what a perspective-correct input already
+//!   is, so it is the input; `iter` of a linear binding is the input too.
+//!   The z and w of the position are `FragCoord`'s. The centroid and the
+//!   sample of the interpolation are `InterpolateAtCentroid` and
+//!   `InterpolateAtSample`.
+//! - `ldcf`: the three plane coefficients `A`, `B`, `C` of a component,
+//!   with `A x + B y + C` its value at the pixel `(x, y)` of the tile. A flat
+//!   component is `(0, v, v)` (Mesa's lowering takes `C`, or `B` for the
+//!   first vertex of a fan). A smooth one is computed from the screen-space
+//!   derivatives of its linear form (the value times `1/w` for a
+//!   perspective binding), which are exact for a plane. Derivatives need
+//!   uniform control flow (GR3), so every `ldcf` of the program is computed
+//!   once at the start of the module, before any of its control flow, and
+//!   the instruction copies the result. This needs no
+//!   `VK_KHR_fragment_shader_barycentric` (GH4), which lavapipe lacks.
+//! - `ld_tile` (GH3): the tile is the colour output of the render target;
+//!   a program that reads a render target loads its output from the input
+//!   attachment of that target (`VK_KHR_dynamic_rendering_local_read`) at
+//!   the start, so a read after a store sees the store, as the tile does.
+//! - `sample_mask` (GH5): the samples killed so far are a private mask,
+//!   `TARGET & !LIVE` added by each instruction, and the module writes the
+//!   complement to `SampleMask`. Running the depth and stencil tests is the
+//!   host's, after the program.
+//! - `zs_emit` (GH5): `FragDepth`, and `FragStencilRefEXT` of
+//!   `VK_EXT_shader_stencil_export`.
+//! - `pixwait` and `pixrel` order the fragments of one pixel. The host's
+//!   rasterization order with local read gives that order, so they are
+//!   nothing.
+//!
+//! `st_var` and `no_var` are of the vertex stage, which is GZ7's.
+
+use std::collections::HashMap;
+
+use super::{Class, Stage, TranslateError, Tx, class_type, format_class, outside, vec4};
+use crate::isa::{Instr, Kind, Op, Operand};
+use crate::spirv::{Id, Type, num, op, u32_type};
+
+/// `VARYING_SLOT_POS` of Mesa's `gl_varying_slot`.
+pub const SLOT_POS: u32 = 0;
+
+/// One coefficient register binding of a fragment program, as Mesa's
+/// compiler reports it (`agx_cf_binding`): `count` components of `slot`
+/// from component `offset`, in coefficient registers from `cf_base`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CfBinding {
+    pub cf_base: u32,
+    pub slot: u32,
+    pub offset: u32,
+    pub count: u32,
+    pub smooth: bool,
+    pub perspective: bool,
+}
+
+/// A scalar input of a translated fragment program: component `component`
+/// of the varying `slot`, at `location`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Input {
+    pub slot: u32,
+    pub location: u32,
+    pub component: u32,
+    pub flat: bool,
+    pub noperspective: bool,
+}
+
+/// The state of slice 4 in one translation.
+#[derive(Default)]
+pub(super) struct FragState {
+    /// The input variable of each bound (slot, component).
+    inputs: HashMap<(u32, u32), Id>,
+    /// The coefficients of each `ldcf` register, computed at the start.
+    coefficients: HashMap<u32, [Id; 3]>,
+    /// The private mask of killed samples.
+    killed: Option<Id>,
+    sample_mask: Option<Id>,
+    frag_depth: Option<Id>,
+    stencil: Option<Id>,
+    /// The input attachment of each render target read by `ld_tile`.
+    subpasses: HashMap<u32, Id>,
+    pub(super) depth_replacing: bool,
+}
+
+/// Where an iterator interpolates.
+enum Where {
+    Center,
+    Centroid,
+    Sample(Id),
+}
+
+impl Tx<'_> {
+    fn binding(&self, cf: u32) -> Option<(CfBinding, u32)> {
+        self.bindings
+            .varyings
+            .iter()
+            .find(|b| cf >= b.cf_base && cf < b.cf_base + b.count)
+            .map(|b| (*b, cf - b.cf_base))
+    }
+
+    /// The location of a slot: its index among the slots of the bindings,
+    /// in the order of the slots.
+    fn location(&self, slot: u32) -> u32 {
+        let mut slots: Vec<u32> = self
+            .bindings
+            .varyings
+            .iter()
+            .map(|b| b.slot)
+            .filter(|s| *s != SLOT_POS)
+            .collect();
+        slots.sort_unstable();
+        slots.dedup();
+        slots.iter().position(|s| *s == slot).unwrap_or(0) as u32
+    }
+
+    fn input_var(&mut self, b: CfBinding, i: u32) -> Id {
+        let component = b.offset + i;
+        if let Some(v) = self.fs.inputs.get(&(b.slot, component)) {
+            return *v;
+        }
+        let var = self.m.variable(num::SC_INPUT, &Type::Float);
+        let location = self.location(b.slot);
+        self.m.decorate(var, num::DEC_LOCATION, &[location]);
+        if component != 0 {
+            self.m.decorate(var, num::DEC_COMPONENT, &[component]);
+        }
+        let flat = !b.smooth;
+        let noperspective = b.smooth && !b.perspective;
+        if flat {
+            self.m.decorate(var, num::DEC_FLAT, &[]);
+        } else if noperspective {
+            self.m.decorate(var, num::DEC_NO_PERSPECTIVE, &[]);
+        }
+        self.interface.push(var);
+        self.iface.inputs.push(Input {
+            slot: b.slot,
+            location,
+            component,
+            flat,
+            noperspective,
+        });
+        self.fs.inputs.insert((b.slot, component), var);
+        var
+    }
+
+    fn frag_coord_component(&mut self, c: u32) -> Id {
+        let v4 = Type::Vector(Box::new(Type::Float), 4);
+        let var = match self.frag_coord {
+            Some(v) => v,
+            None => {
+                let v = self.input(&v4, num::BUILTIN_FRAG_COORD);
+                self.frag_coord = Some(v);
+                v
+            }
+        };
+        let coord = self.m.emit(op::LOAD, &v4, &[var]);
+        self.m
+            .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[coord, c])
+    }
+
+    /// The value of coefficient register `cf` at `at`.
+    fn interpolate(&mut self, cf: u32, at: &Where, projected: bool) -> Result<Id, String> {
+        let (b, i) = self
+            .binding(cf)
+            .ok_or_else(|| format!("no binding for cf{cf}"))?;
+        if b.slot == SLOT_POS {
+            let c = b.offset + i;
+            if !(2..=3).contains(&c) || projected {
+                return Err(format!("component {c} of the position"));
+            }
+            if !matches!(at, Where::Center) {
+                return Err("the position away from the centre".into());
+            }
+            return Ok(self.frag_coord_component(c));
+        }
+        if !b.smooth {
+            return Err(format!("cf{cf} is flat: Mesa reads it with ldcf"));
+        }
+        if projected != b.perspective {
+            return Err(format!(
+                "cf{cf} is {} and the iterator {}",
+                if b.perspective {
+                    "perspective"
+                } else {
+                    "linear"
+                },
+                if projected {
+                    "projects"
+                } else {
+                    "does not project"
+                }
+            ));
+        }
+        let var = self.input_var(b, i);
+        Ok(match at {
+            Where::Center => self.m.emit(op::LOAD, &Type::Float, &[var]),
+            Where::Centroid => {
+                self.m.capability(num::CAP_INTERPOLATION_FUNCTION);
+                let glsl = self.m.glsl();
+                self.m.emit(
+                    op::EXT_INST,
+                    &Type::Float,
+                    &[glsl, num::GLSL_INTERPOLATE_AT_CENTROID, var],
+                )
+            }
+            Where::Sample(s) => {
+                self.m.capability(num::CAP_INTERPOLATION_FUNCTION);
+                let glsl = self.m.glsl();
+                self.m.emit(
+                    op::EXT_INST,
+                    &Type::Float,
+                    &[glsl, num::GLSL_INTERPOLATE_AT_SAMPLE, var, *s],
+                )
+            }
+        })
+    }
+
+    fn write_floats(&mut self, d: &Operand, values: &[Id]) -> Result<(), String> {
+        for (k, f) in values.iter().enumerate() {
+            let bits = if d.size == 16 {
+                let glsl = self.m.glsl();
+                let zero = self.m.constant_f32(0.0);
+                let v2 = Type::Vector(Box::new(Type::Float), 2);
+                let pair = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[*f, zero]);
+                self.m.emit(
+                    op::EXT_INST,
+                    &u32_type(),
+                    &[glsl, num::GLSL_PACK_HALF_2X16, pair],
+                )
+            } else {
+                self.m.emit(op::BITCAST, &u32_type(), &[*f])
+            };
+            self.write(d, k as u16, bits).ok_or("dest")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn iter(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage != Stage::Fragment {
+            return Err("an iterator outside a fragment program".into());
+        }
+        for flag in ["kill", "elide"] {
+            if ins.modifier(flag) != Some(0) {
+                return Err(format!("{flag}, which Mesa's compiler does not set"));
+            }
+        }
+        let projected = ins.op == Op::Iterproj;
+        let d = ins.dests[0];
+        let cf = ins.srcs[0];
+        let sample = if projected {
+            let j = ins.srcs[1];
+            match self.binding(j.value as u32) {
+                Some((b, i)) if b.slot == SLOT_POS && b.offset + i == 3 => {}
+                _ => return Err(format!("the projection by cf{}, not 1/w", j.value)),
+            }
+            ins.srcs[2]
+        } else {
+            ins.srcs[1]
+        };
+        if cf.kind != Kind::Cf {
+            return Err("a coefficient register named by a register".into());
+        }
+        let at = match ins.modifier("interpolation") {
+            Some(0) => Where::Center,
+            Some(2) => Where::Centroid,
+            _ => {
+                let s = match sample.kind {
+                    Kind::Imm => self.m.constant_i32(sample.value as i32),
+                    Kind::Reg => {
+                        let v = self.read(&sample, 0, false).ok_or("sample")?;
+                        let int = Type::Int {
+                            width: 32,
+                            signed: true,
+                        };
+                        self.m.emit(op::BITCAST, &int, &[v])
+                    }
+                    _ => return Err("a sample with no index".into()),
+                };
+                Where::Sample(s)
+            }
+        };
+        let mut values = Vec::new();
+        for k in 0..u32::from(d.count) {
+            values.push(self.interpolate(cf.value as u32 + k, &at, projected)?);
+        }
+        self.write_floats(&d, &values)
+    }
+
+    /// Compute the coefficients of every `ldcf` of `code` at the start of
+    /// the module (GR3).
+    pub(super) fn ldcf_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
+        for ins in code.iter().filter(|i| i.op == Op::Ldcf) {
+            let cf = ins.srcs[0];
+            if cf.kind != Kind::Cf {
+                return Err(outside(
+                    ins,
+                    "main",
+                    "a coefficient register named by a register",
+                ));
+            }
+            if ins.srcs[1].kind != Kind::None {
+                return Err(outside(ins, "main", "ldcf at a sample"));
+            }
+            let cf = cf.value as u32;
+            if self.fs.coefficients.contains_key(&cf) {
+                continue;
+            }
+            let set = self
+                .coefficients(cf)
+                .map_err(|why| outside(ins, "main", why))?;
+            let mut vars = [0; 3];
+            for (k, value) in set.into_iter().enumerate() {
+                let v = self.m.variable(num::SC_PRIVATE, &Type::Float);
+                self.m.emit_void(op::STORE, &[v, value]);
+                vars[k] = v;
+            }
+            self.fs.coefficients.insert(cf, vars);
+        }
+        Ok(())
+    }
+
+    fn coefficients(&mut self, cf: u32) -> Result<[Id; 3], String> {
+        let (b, i) = self
+            .binding(cf)
+            .ok_or_else(|| format!("no binding for cf{cf}"))?;
+        let linear = if b.slot == SLOT_POS {
+            let c = b.offset + i;
+            if c != 3 {
+                return Err(format!("ldcf of component {c} of the position"));
+            }
+            self.frag_coord_component(3)
+        } else {
+            let var = self.input_var(b, i);
+            let v = self.m.emit(op::LOAD, &Type::Float, &[var]);
+            if !b.smooth {
+                let zero = self.m.constant_f32(0.0);
+                return Ok([zero, v, v]);
+            }
+            if b.perspective {
+                let rhw = self.frag_coord_component(3);
+                self.m.emit(op::F_MUL, &Type::Float, &[v, rhw])
+            } else {
+                v
+            }
+        };
+        let a = self.m.emit(op::DPDX, &Type::Float, &[linear]);
+        let bb = self.m.emit(op::DPDY, &Type::Float, &[linear]);
+        // The pixel's centre within its tile of 32 by 32.
+        let tile = self.m.constant_f32(32.0);
+        let x = self.frag_coord_component(0);
+        let y = self.frag_coord_component(1);
+        let x = self.m.emit(op::F_MOD, &Type::Float, &[x, tile]);
+        let y = self.m.emit(op::F_MOD, &Type::Float, &[y, tile]);
+        let ax = self.m.emit(op::F_MUL, &Type::Float, &[a, x]);
+        let by = self.m.emit(op::F_MUL, &Type::Float, &[bb, y]);
+        let c = self.m.emit(op::F_SUB, &Type::Float, &[linear, ax]);
+        let c = self.m.emit(op::F_SUB, &Type::Float, &[c, by]);
+        Ok([a, bb, c])
+    }
+
+    pub(super) fn ldcf(&mut self, ins: &Instr) -> Result<(), String> {
+        let cf = ins.srcs[0].value as u32;
+        let vars = *self
+            .fs
+            .coefficients
+            .get(&cf)
+            .ok_or("an ldcf the prologue did not see")?;
+        let mut values = Vec::new();
+        for v in vars {
+            values.push(self.m.emit(op::LOAD, &Type::Float, &[v]));
+        }
+        self.write_floats(&ins.dests[0], &values)
+    }
+
+    /// Load the colour output of every render target that `code` reads
+    /// with `ld_tile` from its input attachment, at the start.
+    pub(super) fn tile_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
+        for ins in code.iter().filter(|i| i.op == Op::LdTile) {
+            let offset = ins.immediate("offset").unwrap_or(0) as u32;
+            let rt = self.render_target(offset).ok_or_else(|| {
+                outside(
+                    ins,
+                    "main",
+                    format!("no render target at tile offset {offset}"),
+                )
+            })?;
+            if self.fs.subpasses.contains_key(&rt) {
+                continue;
+            }
+            // The class of the tile is that of the render target's store,
+            // as the renderer makes its attachment: a float target whose
+            // tile is raw (`i16`, `i32`) is read in its stored class.
+            let class = code
+                .iter()
+                .find(|s| s.op == Op::StTile && s.immediate("offset") == Some(u64::from(offset)))
+                .map(|s| format_class(s.modifier("format").unwrap_or(0)))
+                .unwrap_or_else(|| format_class(ins.modifier("format").unwrap_or(0)));
+            let out = self
+                .output(rt, class)
+                .map_err(|w| outside(ins, "main", w))?;
+            let ms = self.bindings.samples > 1;
+            self.m.capability(num::CAP_INPUT_ATTACHMENT);
+            let ty = Type::Subpass {
+                sampled_type: Box::new(class_type(class)),
+                ms,
+            };
+            let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &ty);
+            let binding = super::INPUT_ATTACHMENT_BINDING + rt;
+            self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+            self.m.decorate(var, num::DEC_BINDING, &[binding]);
+            self.m.decorate(var, num::DEC_INPUT_ATTACHMENT_INDEX, &[rt]);
+            self.iface.attachments.push(super::Image {
+                slot: rt,
+                binding,
+                class,
+                ms,
+            });
+            let image = self.m.emit(op::LOAD, &ty, &[var]);
+            let int = Type::Int {
+                width: 32,
+                signed: true,
+            };
+            let zero = self.m.constant_i32(0);
+            let v2 = Type::Vector(Box::new(int.clone()), 2);
+            let origin = self.m.constant_composite(&v2, &[zero, zero]);
+            let value = if ms {
+                let s = self.sample_id_value();
+                self.m.emit(
+                    op::IMAGE_READ,
+                    &vec4(class),
+                    &[image, origin, num::IMAGE_OPERANDS_SAMPLE, s],
+                )
+            } else {
+                self.m.emit(op::IMAGE_READ, &vec4(class), &[image, origin])
+            };
+            self.m.emit_void(op::STORE, &[out, value]);
+            self.fs.subpasses.insert(rt, var);
+        }
+        Ok(())
+    }
+
+    pub(super) fn ld_tile(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage != Stage::Fragment {
+            return Err("ld_tile outside a fragment program".into());
+        }
+        let (dest, coord) = (ins.dests[0], ins.srcs[0]);
+        if coord.kind != Kind::Imm || coord.value != 0 {
+            return Err("only the invocation's own pixel".into());
+        }
+        let offset = ins.immediate("offset").unwrap_or(0) as u32;
+        let rt = self
+            .render_target(offset)
+            .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
+        let class = match self.outputs.get(&rt) {
+            Some((_, c)) => *c,
+            None => format_class(ins.modifier("format").unwrap_or(0)),
+        };
+        let out = self.output(rt, class)?;
+        let texel = self.m.emit(op::LOAD, &vec4(class), &[out]);
+        let mask = ins.modifier("mask").unwrap_or(0);
+        let mut element = 0;
+        for ch in 0..4u32 {
+            if mask & (1 << ch) == 0 {
+                continue;
+            }
+            let comp = self
+                .m
+                .emit(op::COMPOSITE_EXTRACT, &class_type(class), &[texel, ch]);
+            let bits = match (class, dest.size) {
+                (Class::Float, 16) => {
+                    let glsl = self.m.glsl();
+                    let zero = self.m.constant_f32(0.0);
+                    let v2f = Type::Vector(Box::new(Type::Float), 2);
+                    let pair = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2f, &[comp, zero]);
+                    self.m.emit(
+                        op::EXT_INST,
+                        &u32_type(),
+                        &[glsl, num::GLSL_PACK_HALF_2X16, pair],
+                    )
+                }
+                (Class::Uint, _) => comp,
+                _ => self.m.emit(op::BITCAST, &u32_type(), &[comp]),
+            };
+            self.write(&dest, element, bits).ok_or("dest")?;
+            element += 1;
+        }
+        Ok(())
+    }
+
+    /// A sample mask operand as a 32-bit value.
+    fn samples(&mut self, o: &Operand) -> Result<Id, String> {
+        match o.kind {
+            Kind::Imm => Ok(self.m.constant_u32(o.value as u32)),
+            Kind::Reg => self.read(o, 0, false).ok_or_else(|| "a mask".into()),
+            _ => Err("a mask".into()),
+        }
+    }
+
+    /// The outputs of `sample_mask` and `zs_emit`, made and given their
+    /// starting values at the start of the module, ahead of any control
+    /// flow: SPIR-V leaves a variable without a store undefined, and Vulkan
+    /// a declared built-in output that a path never writes.
+    ///
+    /// - A colour output that `st_tile` writes starts at 0 in every channel.
+    /// - The killed mask starts at 0, and `SampleMask` at every sample, so a
+    ///   path that kills nothing covers the pixel.
+    /// - `FragDepth` starts at `FragCoord.z`, the depth the rasteriser
+    ///   computed, which a `zs_emit` of some samples keeps for the others.
+    /// - `FragStencilRefEXT` starts at 0: the stencil reference of the draw
+    ///   is not the shader's to see, and a `zs_emit` of some samples writes
+    ///   0 for the others.
+    pub(super) fn output_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
+        // A colour output starts at 0, because `st_tile` loads it to keep
+        // the channels outside its mask. One `ld_tile` reads has its tile
+        // already (`tile_prologue`).
+        for ins in code.iter().filter(|i| i.op == Op::StTile) {
+            let offset = ins.immediate("offset").unwrap_or(0) as u32;
+            let Some(rt) = self.render_target(offset) else {
+                continue; // st_tile refuses it by name
+            };
+            if self.outputs.contains_key(&rt) {
+                continue;
+            }
+            let class = format_class(ins.modifier("format").unwrap_or(0));
+            let out = self
+                .output(rt, class)
+                .map_err(|w| outside(ins, "main", w))?;
+            let zero = match class {
+                Class::Float => self.m.constant_f32(0.0),
+                Class::Uint => self.m.constant_u32(0),
+                Class::Sint => self.m.constant_i32(0),
+            };
+            let zeros = self.m.constant_composite(&vec4(class), &[zero; 4]);
+            self.m.emit_void(op::STORE, &[out, zeros]);
+        }
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        if code.iter().any(|i| i.op == Op::SampleMask) && self.fs.killed.is_none() {
+            let killed = self.m.variable(num::SC_PRIVATE, &u32_type());
+            let zero = self.m.constant_u32(0);
+            self.m.emit_void(op::STORE, &[killed, zero]);
+            self.fs.killed = Some(killed);
+            let arr = Type::Array(Box::new(int.clone()), 1);
+            let out = self.m.variable(num::SC_OUTPUT, &arr);
+            self.m
+                .decorate(out, num::DEC_BUILTIN, &[num::BUILTIN_SAMPLE_MASK]);
+            self.interface.push(out);
+            self.iface.writes_sample_mask = true;
+            let all = self.m.constant_u32(u32::MAX);
+            let all = self.m.emit(op::BITCAST, &int, &[all]);
+            let ptr = self.m.emit(
+                op::ACCESS_CHAIN,
+                &Type::Pointer(num::SC_OUTPUT, Box::new(int.clone())),
+                &[out, zero],
+            );
+            self.m.emit_void(op::STORE, &[ptr, all]);
+            self.fs.sample_mask = Some(out);
+        }
+        for ins in code.iter().filter(|i| i.op == Op::ZsEmit) {
+            let (depth, stencil) = zs_parts(&ins.srcs[1])
+                .ok_or_else(|| outside(ins, "main", "neither depth nor stencil"))?;
+            if depth.is_some() && self.fs.frag_depth.is_none() {
+                let v = self.m.variable(num::SC_OUTPUT, &Type::Float);
+                self.m
+                    .decorate(v, num::DEC_BUILTIN, &[num::BUILTIN_FRAG_DEPTH]);
+                self.interface.push(v);
+                self.iface.writes_depth = true;
+                self.fs.depth_replacing = true;
+                let z = self.frag_coord_component(2);
+                self.m.emit_void(op::STORE, &[v, z]);
+                self.fs.frag_depth = Some(v);
+            }
+            if stencil.is_some() && self.fs.stencil.is_none() {
+                self.m.capability(num::CAP_STENCIL_EXPORT);
+                self.m.extension("SPV_EXT_shader_stencil_export");
+                let v = self.m.variable(num::SC_OUTPUT, &int);
+                self.m
+                    .decorate(v, num::DEC_BUILTIN, &[num::BUILTIN_FRAG_STENCIL_REF]);
+                self.interface.push(v);
+                self.iface.writes_stencil = true;
+                let zero = self.m.constant_u32(0);
+                let zero = self.m.emit(op::BITCAST, &int, &[zero]);
+                self.m.emit_void(op::STORE, &[v, zero]);
+                self.fs.stencil = Some(v);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn sample_mask(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage != Stage::Fragment {
+            return Err("sample_mask outside a fragment program".into());
+        }
+        let target = self.samples(&ins.srcs[0])?;
+        let live = self.samples(&ins.srcs[1])?;
+        let (killed, out) = self
+            .fs
+            .killed
+            .zip(self.fs.sample_mask)
+            .ok_or("a sample_mask the prologue did not see")?;
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        let not_live = self.m.emit(op::NOT, &u32_type(), &[live]);
+        let kill = self
+            .m
+            .emit(op::BITWISE_AND, &u32_type(), &[target, not_live]);
+        let old = self.m.emit(op::LOAD, &u32_type(), &[killed]);
+        let now = self.m.emit(op::BITWISE_OR, &u32_type(), &[old, kill]);
+        self.m.emit_void(op::STORE, &[killed, now]);
+        let keep = self.m.emit(op::NOT, &u32_type(), &[now]);
+        let keep = self.m.emit(op::BITCAST, &int, &[keep]);
+        let zero = self.m.constant_u32(0);
+        let ptr = self.m.emit(
+            op::ACCESS_CHAIN,
+            &Type::Pointer(num::SC_OUTPUT, Box::new(int)),
+            &[out, zero],
+        );
+        self.m.emit_void(op::STORE, &[ptr, keep]);
+        Ok(())
+    }
+
+    pub(super) fn zs_emit(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage != Stage::Fragment {
+            return Err("zs_emit outside a fragment program".into());
+        }
+        let (mask, zs) = (ins.srcs[0], ins.srcs[1]);
+        let (depth, stencil) = zs_parts(&zs).ok_or("neither depth nor stencil")?;
+        // A mask of some samples writes only for the invocation's sample.
+        let hit = match mask.kind {
+            Kind::Imm if mask.value & 0xff == 0xff => None,
+            _ => {
+                let m = self.samples(&mask)?;
+                let bit = self.sample_bit();
+                let zero = self.m.constant_u32(0);
+                let and = self.m.emit(op::BITWISE_AND, &u32_type(), &[bit, m]);
+                Some(self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[and, zero]))
+            }
+        };
+        if let Some(h) = depth {
+            let var = self
+                .fs
+                .frag_depth
+                .ok_or("a zs_emit the prologue did not see")?;
+            let reg = Operand {
+                kind: Kind::Reg,
+                value: i64::from(h),
+                size: 32,
+                ..ins.srcs[1]
+            };
+            let bits = self.read(&reg, 0, false).ok_or("depth")?;
+            let mut f = self.m.emit(op::BITCAST, &Type::Float, &[bits]);
+            if let Some(hit) = hit {
+                let old = self.m.emit(op::LOAD, &Type::Float, &[var]);
+                f = self.m.emit(op::SELECT, &Type::Float, &[hit, f, old]);
+            }
+            self.m.emit_void(op::STORE, &[var, f]);
+        }
+        if let Some(h) = stencil {
+            let int = Type::Int {
+                width: 32,
+                signed: true,
+            };
+            let var = self
+                .fs
+                .stencil
+                .ok_or("a zs_emit the prologue did not see")?;
+            let half = self.load_half(true, h);
+            let wide = self.m.emit(op::U_CONVERT, &u32_type(), &[half]);
+            let mut s = self.m.emit(op::BITCAST, &int, &[wide]);
+            if let Some(hit) = hit {
+                let old = self.m.emit(op::LOAD, &int, &[var]);
+                s = self.m.emit(op::SELECT, &int, &[hit, s, old]);
+            }
+            self.m.emit_void(op::STORE, &[var, s]);
+        }
+        Ok(())
+    }
+}
+
+/// The depth and stencil registers of a `zs_emit`'s source: 32 bits of
+/// depth, 16 of stencil, or both in three halves.
+fn zs_parts(zs: &Operand) -> Option<(Option<u16>, Option<u16>)> {
+    match (zs.kind, zs.size, zs.count) {
+        (Kind::Reg, 32, 1) => Some((Some(zs.value as u16), None)),
+        (Kind::Reg, 16, 1) => Some((None, Some(zs.value as u16))),
+        (Kind::Reg, 16, 3) => Some((Some(zs.value as u16), Some(zs.value as u16 + 2))),
+        _ => None,
+    }
+}

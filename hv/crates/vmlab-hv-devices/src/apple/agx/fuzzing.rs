@@ -577,6 +577,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 textures: vec![(0, vmlab_hv_agx::translate::Class::Float)],
                 tile: vec![(0, 0)],
                 samples: 1 + u32::from(data.first().copied().unwrap_or(0) & 3),
+                varyings: Vec::new(),
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
         }
@@ -630,6 +631,7 @@ pub fn shaders(data: &[u8]) -> bool {
         usc_base: UVA,
         eot_usc: (SHADER_PAGE - UVA + EOT_WORDS) as u32 | 4,
         bg_usc: (SHADER_PAGE - UVA + BG_WORDS) as u32 | 4,
+        zs: Default::default(),
     };
     let mut users = UserVm::new(scene.memory.clone(), TTBS);
     let eot = background::end_of_tile(&mut users, VM_SLOT, &fragment, &targets).is_ok();

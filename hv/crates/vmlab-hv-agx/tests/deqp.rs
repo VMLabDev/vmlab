@@ -137,3 +137,72 @@ fn the_conformance_shaders_decode_as_mesa_prints_them_up_to_later_slices() {
     );
     assert_eq!(corpus.len(), PARTS);
 }
+
+/// GR3: how often the conformance shaders need a derivative where the
+/// control flow may not be uniform. A derivative is needed by `dfdx`,
+/// `dfdy` and a sample at an implicit level (`smpf` with `auto_lod`, with
+/// or without a bias or a minimum). It is in a branch when an `if` has
+/// pushed and no `pop_exec` has taken it back, and in a loop when it lies
+/// between a backward `jmp_any` and its target.
+#[test]
+fn gr3_derivatives_in_control_flow_are_counted() {
+    use vmlab_hv_agx::isa::{Instr, Op};
+    let implicit = |i: &Instr| match i.op {
+        Op::Dfdx | Op::Dfdy => true,
+        Op::Smpf => matches!(i.modifier("lod_type"), Some(0 | 1 | 5 | 9 | 13)),
+        _ => false,
+    };
+    let (mut total, mut in_branch, mut in_loop, mut parts, mut parts_any) = (0, 0, 0, 0, 0);
+    let mut cases: BTreeSet<String> = BTreeSet::new();
+    for p in &corpus() {
+        let text = p["disasm"].as_str().unwrap();
+        let code: Vec<u8> = text.lines().flat_map(|l| parse(l).1).collect();
+        let decoded: Vec<Instr> = text
+            .lines()
+            .filter_map(|l| decode_one(&code, parse(l).0).ok())
+            .collect();
+        // The loops: the ranges a backward jump closes.
+        let loops: Vec<(usize, usize)> = decoded
+            .iter()
+            .filter(|i| i.op == Op::JmpAny)
+            .filter_map(|i| {
+                let target = i.offset as i64 + i.immediate("offset")? as u32 as i32 as i64;
+                (target < i.offset as i64).then_some((target as usize, i.offset))
+            })
+            .collect();
+        let mut depth = 0i64;
+        let mut here = 0;
+        for i in &decoded {
+            match i.op {
+                Op::IfIcmp | Op::IfFcmp => depth += i.immediate("nest").unwrap_or(0) as i64,
+                Op::PopExec => depth = (depth - i.immediate("nest").unwrap_or(0) as i64).max(0),
+                _ => {}
+            }
+            if implicit(i) {
+                total += 1;
+                here += 1;
+                let looped = loops.iter().any(|(a, b)| (*a..*b).contains(&i.offset));
+                if depth > 0 {
+                    in_branch += 1;
+                }
+                if looped {
+                    in_loop += 1;
+                }
+                if depth > 0 || looped {
+                    cases.insert(p["case"].as_str().unwrap().to_string());
+                }
+            }
+        }
+        parts += 1;
+        if here > 0 {
+            parts_any += 1;
+        }
+    }
+    println!(
+        "GR3: {total} instructions that need a derivative in {parts_any} of {parts} parts; {in_branch} in a branch, {in_loop} in a loop, in {} cases: {:?}",
+        cases.len(),
+        cases.iter().take(20).collect::<Vec<_>>()
+    );
+    // The counts of the run at the pins of `agx-deqp.sh`.
+    assert_eq!((total, in_branch, in_loop, cases.len()), (165, 8, 1, 8));
+}
