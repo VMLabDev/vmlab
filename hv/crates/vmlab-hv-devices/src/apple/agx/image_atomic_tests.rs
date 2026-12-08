@@ -440,7 +440,9 @@ fn image_atomics_land_where_their_glsl_puts_them_in_every_layout() {
                 lv.height,
                 lv.layers
             );
-            let mut mem = BTreeMap::new();
+            // The texture table: four images' pairs of descriptors, the
+            // unused ones zero, as the driver uploads null descriptors.
+            let mut mem: BTreeMap<u64, u32> = (0..8 * 6).map(|i| (HEAP + 4 * i, 0)).collect();
             let pbe = encode_pbe(&image);
             let at = HEAP + u64::from(2 * binding + 1) * 24;
             for (i, w) in pbe.chunks(4).enumerate() {
