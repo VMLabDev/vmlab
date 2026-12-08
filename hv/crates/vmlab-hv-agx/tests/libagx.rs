@@ -152,7 +152,10 @@ impl Gpu {
     }
     fn w32(&mut self, a: u64, v: u32) {
         assert!(a.is_multiple_of(4), "{a:#x}");
-        *self.0.get_mut(&a).unwrap_or_else(|| panic!("unmapped {a:#x}")) = v;
+        *self
+            .0
+            .get_mut(&a)
+            .unwrap_or_else(|| panic!("unmapped {a:#x}")) = v;
     }
     fn r64(&self, a: u64) -> u64 {
         u64::from(self.r32(a)) | u64::from(self.r32(a + 4)) << 32
@@ -222,7 +225,12 @@ impl Paged {
         Gpu(like
             .0
             .keys()
-            .map(|a| (*a, self.words[&(self.pages[&(a & !(PAGE - 1))] + (a & (PAGE - 1)))]))
+            .map(|a| {
+                (
+                    *a,
+                    self.words[&(self.pages[&(a & !(PAGE - 1))] + (a & (PAGE - 1)))],
+                )
+            })
             .collect())
     }
 }
@@ -327,12 +335,14 @@ fn launch(p: &Value, args: &[u8], global: [u32; 3], gpu: &Gpu) -> Gpu {
     paged.gpu(gpu)
 }
 
-
 /// The layouts of the structures of libpoly and libagx that the kernels
 /// reach through pointers (`tests/corpus/libagx_layout.json`, from
 /// `agx-oracle/libagx.c --layout`).
 fn layout() -> Value {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/libagx_layout.json");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/corpus/libagx_layout.json"
+    );
     serde_json::from_str(&std::fs::read_to_string(path).expect(path)).expect("the layouts")
 }
 
@@ -675,7 +685,9 @@ fn ref_prefix_sum_geom(p: &Value) -> usize {
     let mut gpu = Gpu::default();
     gpu.put(
         buf(1),
-        &(0..len * stride).map(|i| input(i) & 0xff).collect::<Vec<_>>(),
+        &(0..len * stride)
+            .map(|i| input(i) & 0xff)
+            .collect::<Vec<_>>(),
     );
     gpu.map(buf(0), g("sizeof"));
     gpu.w64(buf(0) + g("count_buffer"), buf(1));
@@ -770,7 +782,11 @@ fn ref_copy_query(p: &Value) -> usize {
     let mut changed = 0;
     let (n, first, reports) = (40u64, 3u64, 3u64);
     for (with_avail, with_oq, flags) in [
-        (true, false, QUERY_RESULT_64_BIT | QUERY_RESULT_WITH_AVAILABILITY_BIT),
+        (
+            true,
+            false,
+            QUERY_RESULT_64_BIT | QUERY_RESULT_WITH_AVAILABILITY_BIT,
+        ),
         (false, true, QUERY_RESULT_PARTIAL_BIT),
         (false, false, QUERY_RESULT_WITH_AVAILABILITY_BIT),
     ] {
@@ -794,7 +810,9 @@ fn ref_copy_query(p: &Value) -> usize {
             .flat_map(|v| [*v as u32, (v >> 32) as u32])
             .collect();
         gpu.put(buf(1), &words);
-        let oq: Vec<u16> = (0..queries).map(|q| ((q * 7 + 5) % queries) as u16).collect();
+        let oq: Vec<u16> = (0..queries)
+            .map(|q| ((q * 7 + 5) % queries) as u16)
+            .collect();
         if with_oq {
             let w: Vec<u32> = oq
                 .chunks(2)
@@ -813,10 +831,20 @@ fn ref_copy_query(p: &Value) -> usize {
             } else {
                 results[q as usize] != UNAVAILABLE
             };
-            let slot = if with_oq { u64::from(oq[q as usize]) } else { q };
+            let slot = if with_oq {
+                u64::from(oq[q as usize])
+            } else {
+                q
+            };
             if available || flags & QUERY_RESULT_PARTIAL_BIT != 0 {
                 for r in 0..reports {
-                    write_query(&mut want, dst, r, flags, results[(slot * reports + r) as usize]);
+                    write_query(
+                        &mut want,
+                        dst,
+                        r,
+                        flags,
+                        results[(slot * reports + r) as usize],
+                    );
                 }
             }
             if flags & QUERY_RESULT_WITH_AVAILABILITY_BIT != 0 {
@@ -851,10 +879,18 @@ fn ref_reset_query(p: &Value) -> usize {
         let queries = first + n + 8;
         let mut gpu = Gpu::default();
         if with_avail {
-            gpu.put(buf(0), &(0..queries).map(|q| input(q) | 2).collect::<Vec<_>>());
+            gpu.put(
+                buf(0),
+                &(0..queries).map(|q| input(q) | 2).collect::<Vec<_>>(),
+            );
         }
-        gpu.put(buf(1), &(0..2 * queries * reports).map(input).collect::<Vec<_>>());
-        let oq: Vec<u16> = (0..queries).map(|q| ((q * 5 + 3) % queries) as u16).collect();
+        gpu.put(
+            buf(1),
+            &(0..2 * queries * reports).map(input).collect::<Vec<_>>(),
+        );
+        let oq: Vec<u16> = (0..queries)
+            .map(|q| ((q * 5 + 3) % queries) as u16)
+            .collect();
         if with_oq {
             let w: Vec<u32> = oq
                 .chunks(2)
@@ -870,7 +906,11 @@ fn ref_reset_query(p: &Value) -> usize {
             } else if set == 0 {
                 value = UNAVAILABLE;
             }
-            let slot = if with_oq { u64::from(oq[q as usize]) } else { q };
+            let slot = if with_oq {
+                u64::from(oq[q as usize])
+            } else {
+                q
+            };
             for r in 0..reports {
                 want.w64(buf(1) + 8 * (slot * reports + r), value);
             }
@@ -919,7 +959,10 @@ fn ref_copy_query_gl(p: &Value) -> usize {
                     v = u64::from(v != 0);
                 }
                 match value_type {
-                    0 => want.w32(buf(1), (v as i64).clamp(i32::MIN.into(), i32::MAX.into()) as u32),
+                    0 => want.w32(
+                        buf(1),
+                        (v as i64).clamp(i32::MIN.into(), i32::MAX.into()) as u32,
+                    ),
                     1 => want.w32(buf(1), v.min(u32::MAX.into()) as u32),
                     _ => want.w64(buf(1), v),
                 }
@@ -1069,7 +1112,10 @@ fn put_heap(gpu: &mut Gpu, at: u64, base: u64, bottom: u32) {
 /// A structure of `bytes` at `at`, filled with generated words so that a
 /// write the reference does not make shows.
 fn put_filled(gpu: &mut Gpu, at: u64, bytes: u64, seed: u64) {
-    gpu.put(at, &(0..bytes / 4).map(|i| input(seed + i)).collect::<Vec<_>>());
+    gpu.put(
+        at,
+        &(0..bytes / 4).map(|i| input(seed + i)).collect::<Vec<_>>(),
+    );
 }
 
 /// `libagx_gs_setup_indirect`: the vertex and geometry parameters of an
