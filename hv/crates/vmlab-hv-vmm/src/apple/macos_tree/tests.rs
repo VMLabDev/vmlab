@@ -6,7 +6,9 @@ use std::path::Path;
 use vmlab_hv_firmware::apple::adt::{self, Foreign, Node};
 use vmlab_hv_proto::machine::MachineDescription;
 
-use super::testing::{ABSENT, BOARD_ID, PLACEHOLDER, UART0_PHANDLE, device, io, made_up_tree};
+use super::testing::{
+    ABSENT, BOARD_ID, PLACEHOLDER, SMC_REGS, UART0_PHANDLE, device, io, made_up_tree,
+};
 use super::*;
 use crate::apple::{CHIP_ID, FIRMWARE_VERSION, TARGET_TYPE, map};
 
@@ -24,6 +26,7 @@ fn inputs() -> Inputs {
     Inputs {
         ram_base: map::RAM,
         ram_size: RAM,
+        chip_id: CHIP_ID,
         unique_chip_id: ID,
         ethernet0: None,
         framebuffer: FRAMEBUFFER,
@@ -413,15 +416,15 @@ fn a_moved_usb_controller_pcie_host_or_smc_is_refused_by_name() {
         "{error}"
     );
 
-    // The SMC's SRAM elsewhere, and its mailbox without its last
+    // The SMC's ASC elsewhere, and its mailbox without its last
     // interrupt.
     let error = refused(&with_node(device_regs(
         "smc",
-        &[map::SMC, map::SMC_SRAM + 0x4000],
+        &[map::SMC + 0x4000, SMC_REGS[1], SMC_REGS[2]],
         &[400, 401, 402],
     )));
     assert!(
-        error.contains("/arm-io/smc reg 1 is not at 0x23fe00000"),
+        error.contains("/arm-io/smc reg 0 is not at 0x23e400000"),
         "{error}"
     );
     assert!(
@@ -430,12 +433,109 @@ fn a_moved_usb_controller_pcie_host_or_smc_is_refused_by_name() {
     );
 
     // The order of the mailbox's interrupts is not checked.
-    let reordered = with_node(device_regs(
-        "smc",
-        &[map::SMC, map::SMC_SRAM],
-        &[403, 402, 401, 400],
-    ));
+    let reordered = with_node(device_regs("smc", &SMC_REGS, &[403, 402, 401, 400]));
     assert!(check(&reordered.root, &map, &machine()).is_ok());
+}
+
+/// MC2, D2: the real tree's `smc` has three `reg` entries, the ASC first
+/// and the SRAM window of our map at none of them. V4 checks the ASC only,
+/// and the SRAM stays a region of our map.
+#[test]
+fn the_smc_is_checked_by_its_first_reg_and_not_by_the_sram() {
+    use super::testing::device_regs;
+    let map = crate::apple::model_map(&description(false));
+    let smc = map
+        .iter()
+        .find(|expect| expect.path == "/arm-io/smc")
+        .unwrap();
+    assert_eq!(smc.regs, [(0, map::SMC)]);
+
+    // The made-up tree's three-entry node agrees.
+    let tree = made_up_tree();
+    assert_eq!(reg(&tree.root, "/arm-io/smc").unwrap().len(), 3);
+    assert!(check(&tree.root, &map, &machine()).is_ok());
+
+    // A node that has the ASC alone agrees too, and one with the SRAM
+    // window as its second entry, as our own tree has it.
+    let irqs = [400, 401, 402, 403];
+    for regs in [&[map::SMC][..], &[map::SMC, map::SMC_SRAM][..]] {
+        let tree = with_node(device_regs("smc", regs, &irqs));
+        assert!(check(&tree.root, &map, &machine()).is_ok(), "{regs:x?}");
+    }
+}
+
+/// MC2, D1: a `chip-id` of zeros is what iBoot fills. The unfilled tree
+/// would be refused, the fills write the machine's chip there, and the
+/// filled tree is accepted. A chip that is not zero is kept by the fills
+/// and still refused: the check moved after the fill, it was not dropped.
+#[test]
+fn a_chip_id_of_zeros_is_filled_and_then_checked() {
+    let map = crate::apple::model_map(&description(false));
+    let mut zeros = made_up_tree();
+    zeros
+        .root
+        .at_mut("/chosen")
+        .unwrap()
+        .set("chip-id", vec![0; 4]);
+    let error = check(&zeros.root, &map, &machine()).unwrap_err();
+    assert!(error.contains("/chosen chip-id is not 0x8103"), "{error}");
+
+    let filled = fill(&zeros, &inputs()).unwrap();
+    assert_eq!(
+        property(&filled.tree, "/chosen", "chip-id"),
+        CHIP_ID.to_le_bytes()
+    );
+    assert!(
+        filled
+            .written
+            .iter()
+            .any(|(node, name, code)| node == "/chosen" && name == "chip-id" && *code == "V3d")
+    );
+    assert!(check(&filled.tree, &map, &machine()).is_ok());
+
+    // A chip of zeros in 8 bytes is filled in 8.
+    let mut wide = made_up_tree();
+    wide.root
+        .at_mut("/chosen")
+        .unwrap()
+        .set("chip-id", vec![0; 8]);
+    let filled = fill(&wide, &inputs()).unwrap();
+    assert_eq!(
+        property(&filled.tree, "/chosen", "chip-id"),
+        u64::from(CHIP_ID).to_le_bytes()
+    );
+
+    // Another chip stays, and the filled tree is refused.
+    let mut other = made_up_tree();
+    other
+        .root
+        .at_mut("/chosen")
+        .unwrap()
+        .set("chip-id", 0x8112u32.to_le_bytes().to_vec());
+    let filled = fill(&other, &inputs()).unwrap();
+    assert_eq!(
+        property(&filled.tree, "/chosen", "chip-id"),
+        0x8112u32.to_le_bytes()
+    );
+    let error = check(&filled.tree, &map, &machine()).unwrap_err();
+    assert!(error.contains("/chosen chip-id is not 0x8103"), "{error}");
+
+    // A tree without a chip gets none: the row is `IfPresent`.
+    let mut none = made_up_tree();
+    none.root
+        .at_mut("/chosen")
+        .unwrap()
+        .properties
+        .retain(|(name, _)| name != "chip-id");
+    let filled = fill(&none, &inputs()).unwrap();
+    assert!(
+        filled
+            .tree
+            .at("/chosen")
+            .unwrap()
+            .property("chip-id")
+            .is_none()
+    );
 }
 
 #[test]

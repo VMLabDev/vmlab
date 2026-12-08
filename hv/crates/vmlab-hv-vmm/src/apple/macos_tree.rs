@@ -2,8 +2,8 @@
 //! V5 and HM2, card MC4, `hv/docs/plans/phase-macos-m1/DESIGN.md`): the
 //! boot stage of a kernel collection hands the kernel the user's own tree
 //! file, read by `adt::decode_foreign`, with what iBoot fills in filled by
-//! vmlab-hv (V3), after the tree has been checked against the machine
-//! (V4). Each step is a pure function of its inputs (ADR-0003).
+//! vmlab-hv (V3), and the filled tree checked against the machine (V4).
+//! Each step is a pure function of its inputs (ADR-0003).
 //!
 //! **The fills (V3)** are the table [`FILLS`]: one row per property, with
 //! the class of V3 that it belongs to, the node, whether the row writes the
@@ -20,8 +20,10 @@
 //! leaves. The memory map of V3a is the layout's, and
 //! `kernel_collection::stage` writes it.
 //!
-//! **The check (V4)** compares `reg` and `interrupts` of every node of the
-//! user's tree whose device the machine has with the machine's map
+//! **The check (V4)** runs on the filled tree, so that a property that
+//! iBoot fills is checked as the fills leave it (MC2, D1). It compares
+//! `reg` and `interrupts` of every node of the user's tree whose device
+//! the machine has with the machine's map
 //! ([`Expect`], made by `apple::model_map` from the addresses of
 //! `asahi:W4`), and the tree's identity (`target-type`, `chip-id`) with the
 //! machine's. An address of a node is its `reg` translated through the
@@ -72,6 +74,10 @@ pub enum Source {
     FirmwareVersion,
     /// Kept as the user's tree has it: V4 checks it.
     Tree,
+    /// The machine's chip, where the tree's value is all zeros: iBoot
+    /// fills it, and the file of a restore image holds zeros there (MC2,
+    /// D1). A value that is not zero stays, and V4 checks it.
+    ChipId,
     /// The machine's identity in the lab (`asahi:V5`).
     UniqueChipId,
     /// The value of a production machine at full security (MU5). Never a
@@ -177,8 +183,8 @@ pub const FILLS: &[Fill] = &[
         Source::FirmwareVersion,
     ),
     // V3d: the chip and the board from the tree, the unique number from the
-    // machine (`asahi:V4`, T1).
-    row("V3d", "/chosen", "chip-id", IfPresent, Source::Tree),
+    // machine (`asahi:V4`, T1). A chip of zeros is unfilled: the machine's.
+    row("V3d", "/chosen", "chip-id", IfPresent, Source::ChipId),
     row("V3d", "/chosen", "board-id", IfPresent, Source::Tree),
     row(
         "V3d",
@@ -319,6 +325,8 @@ pub const FILLS: &[Fill] = &[
 pub struct Inputs {
     pub ram_base: u64,
     pub ram_size: u64,
+    /// The machine's chip, for a `chip-id` of zeros (V3d).
+    pub chip_id: u32,
     pub unique_chip_id: u64,
     /// The address of the machine's network function, if it has one.
     pub ethernet0: Option<[u8; 6]>,
@@ -437,6 +445,12 @@ fn value(
             seed
         }
         Source::FirmwareVersion => cstring(super::FIRMWARE_VERSION),
+        Source::ChipId => match existing {
+            Some(value) if value.iter().all(|byte| *byte == 0) => {
+                integer(existing, u64::from(inputs.chip_id), 4)
+            }
+            _ => return None,
+        },
         Source::UniqueChipId => integer(existing, inputs.unique_chip_id, 8),
         Source::Production(value) => integer(existing, value, 4),
         Source::CpuState => cstring(if Some(path) == boot {
@@ -773,6 +787,10 @@ pub mod testing {
     pub const PLACEHOLDER: u8 = 0xee;
     /// The board number of the made-up tree.
     pub const BOARD_ID: u32 = 0x5a;
+    /// The three `reg` entries of the made-up `smc`: the ASC first, as a
+    /// real tree has it (MC2, D2), and two made-up blocks after it, none
+    /// of them the SRAM window of our map.
+    pub const SMC_REGS: [u64; 3] = [map::SMC, 0x2_3e00_8000, 0x2_3e90_0000];
 
     /// The two ranges of `/arm-io`: child 0 is physical `0x2_0000_0000`
     /// for 256 MiB, and child `0x4000_0000` physical `0x2_1000_0000` to RAM.
@@ -894,7 +912,7 @@ pub mod testing {
         let smc_irqs: Vec<u32> = (0..4).map(|n| (map::SMC_IRQ + n) as u32).collect();
         let arm_io = arm_io
             .with(apcie(map::APCIE_CONFIG))
-            .with(device_regs("smc", &[map::SMC, map::SMC_SRAM], &smc_irqs))
+            .with(device_regs("smc", &SMC_REGS, &smc_irqs))
             .with(device("made-up0", ABSENT, &[]).bytes("calibration-blob", &placeholder(12)));
         let memory_map = Node::new("memory-map")
             .bytes("DeviceTree", &placeholder(16))
