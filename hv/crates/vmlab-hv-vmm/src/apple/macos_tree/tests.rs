@@ -219,9 +219,7 @@ fn the_panic_region_is_filled_where_the_tree_lacks_its_size() {
     // A restore image's tree: `/pram` with a `reg` of zeros, and `/chosen`
     // without `embedded-panic-log-size` (MS1).
     let mut tree = made_up_tree();
-    tree.root = tree
-        .root
-        .with(Node::new("pram").bytes("reg", &[0; 16]));
+    tree.root = tree.root.with(Node::new("pram").bytes("reg", &[0; 16]));
     assert!(
         tree.root
             .at("/chosen")
@@ -238,9 +236,9 @@ fn the_panic_region_is_filled_where_the_tree_lacks_its_size() {
     assert_eq!(size, (PANIC_REGION.1 as u32).to_le_bytes());
     assert_ne!(PANIC_REGION.1, 0);
     // The region: its base and size in the two cells each of the root.
-    let mut reg = PANIC_REGION.0.to_le_bytes().to_vec();
-    reg.extend(PANIC_REGION.1.to_le_bytes());
-    assert_eq!(property(out, "/pram", "reg"), reg.as_slice());
+    let mut region = PANIC_REGION.0.to_le_bytes().to_vec();
+    region.extend(PANIC_REGION.1.to_le_bytes());
+    assert_eq!(property(out, "/pram", "reg"), region.as_slice());
     for name in ["reg", "embedded-panic-log-size"] {
         assert!(
             filled

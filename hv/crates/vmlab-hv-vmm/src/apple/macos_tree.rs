@@ -447,7 +447,7 @@ fn boot_cpu(root: &Node) -> Option<String> {
 
 /// A `reg` of one entry, `base` and `size`, in two cells each: the cells
 /// of the root.
-fn reg((base, size): (u64, u64)) -> Vec<u8> {
+fn one_reg((base, size): (u64, u64)) -> Vec<u8> {
     let mut cells = Vec::new();
     cells.extend(cells64(base));
     cells.extend(cells64(size));
@@ -503,9 +503,9 @@ fn value(
             bytes.resize(existing.map_or(6, <[u8]>::len).max(6), 0);
             bytes
         }
-        Source::Framebuffer => reg(inputs.framebuffer),
+        Source::Framebuffer => one_reg(inputs.framebuffer),
         Source::ConsolePhandle => root.at("/arm-io/uart0")?.property("AAPL,phandle")?.to_vec(),
-        Source::PanicRegion => reg(inputs.panic_region),
+        Source::PanicRegion => one_reg(inputs.panic_region),
         Source::PanicLogSize => u32::try_from(inputs.panic_region.1)
             .ok()?
             .to_le_bytes()
