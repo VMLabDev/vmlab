@@ -335,6 +335,7 @@ DP1 may start it for its breakpoints (MQ11).
   | V3l | The display memory and the video record | `asahi:I10`, M2 | The boot stage's carveouts and the framebuffer of `asahi:N23`. |
   | V3m | The memory regions of the coprocessor firmware | T1 (*from memory*) | Reserved and empty. No Apple firmware runs (KX2). |
   | V3n | `/defaults` `serial-device` | M8 | By the transport of the console (H1), MU6. |
+  | V3o | The panic region: `/pram` `reg` and `/chosen` `embedded-panic-log-size` | T3 (`pexpert/arm/pe_init.c`: iBoot fills both; the size is a 32-bit integer, the most the kernel writes at the base of `reg`), MS1 | Ours: 64 KiB right below the framebuffer and outside `mem_size`, the size the region's own. Four of the kernel's pages hold the header, the panic string, the backtraces and the list of loaded extensions, and cost 64 KiB of RAM. A restore image's tree holds `reg` as zeros and lacks the size, so without the row a panic leaves no text (MS1, MD12). It turns no check off (ST5). |
 
 - **V4. The tree must agree with the model.** At boot the stage compares
   `reg` and the interrupts of every node whose device the model has with the
