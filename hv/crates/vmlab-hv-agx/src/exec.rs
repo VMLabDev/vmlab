@@ -1830,7 +1830,7 @@ fn run_parsed(
                             "a load at {at:?} of the image at binding {binding}, which the device does not have"
                         ))
                     })?;
-                    values.insert(w[1], texel_value(&types, w[0], texel));
+                    values.insert(w[1], texel_value(types, w[0], texel));
                     continue;
                 }
                 let plain = c.len() == 2 && q.offset.is_none();
