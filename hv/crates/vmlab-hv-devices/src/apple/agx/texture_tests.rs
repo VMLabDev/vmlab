@@ -1,0 +1,664 @@
+//! The layouts of GF16 and the texture and sampler descriptors (card GZ10).
+//!
+//! Each layout is converted twice: by `Miptree::to_guest` and `to_host`,
+//! and by a second walk written here the way Mesa's `ail_tile` walks a
+//! level (`layout/tiling.cc`, read for facts under D3): row by row, the
+//! Morton offset inside a tile advanced by the carry through the holes of
+//! a bit mask rather than computed from the coordinates. Every element is
+//! a distinct value, so a misplaced element, an overlap or a lost one
+//! shows. The level offsets and tiles are pinned by hand from the rules of
+//! `layout/layout.c`.
+
+use super::cmdbuf::by_name;
+use super::miptree::{
+    CACHELINE, Element, MAX_IMAGE_BYTES, Miptree, PAGE, Shape, Tiling, uncompressed_tile_word,
+};
+use super::texture::{
+    Border, Dimension, Filter, MipFilter, Texture, Wrap, decode_border, decode_sampler,
+    decode_texture, element, encode_texture,
+};
+
+fn shape(tiling: Tiling, element: Element, width: u32, height: u32) -> Shape {
+    Shape {
+        tiling,
+        element,
+        width,
+        height,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+    }
+}
+
+/// The host form with every element distinct: its index in the host form,
+/// spread over its bytes and offset by a seed so no element is all zero.
+fn pattern(tree: &Miptree) -> Vec<u8> {
+    let bytes = tree.shape.element.bytes as usize;
+    let mut out = vec![0u8; tree.host_size() as usize];
+    for (n, el) in out.chunks_exact_mut(bytes).enumerate() {
+        let v = (n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        for (i, b) in el.iter_mut().enumerate() {
+            *b = (v >> (8 * (i % 8))) as u8 ^ (i as u8);
+        }
+    }
+    out
+}
+
+/// The second conversion: the guest offset of every element of every
+/// level and layer in host order, by an incremental walk.
+fn second_walk(tree: &Miptree) -> Vec<u64> {
+    let mut out = Vec::new();
+    let bytes = u64::from(tree.shape.element.bytes);
+    for lv in &tree.levels {
+        for z in 0..lv.layers {
+            let base = u64::from(z) * tree.layer_stride + lv.offset;
+            if tree.shape.tiling == Tiling::Linear {
+                for y in 0..lv.height_el {
+                    for x in 0..lv.width_el {
+                        out.push(
+                            base + u64::from(y) * u64::from(tree.shape.linear_stride)
+                                + u64::from(x) * bytes,
+                        );
+                    }
+                }
+                continue;
+            }
+            let (tw, th) = lv.tile;
+            let area = u64::from(tw) * u64::from(th);
+            let per_row = u64::from(lv.stride_el.div_ceil(tw));
+            // The masks of the x bits (even) and the y bits (odd) inside a
+            // tile: 0x55.. cut to the bits a side of the tile needs.
+            let mask_x = 0x5555_5555u64 & (u64::from(tw) * u64::from(tw) - 1);
+            let mask_y = (0x5555_5555u64 & (u64::from(th) * u64::from(th) - 1)) << 1;
+            let mut y_off = 0u64;
+            for y in 0..lv.height_el {
+                let row_tile = u64::from(y / th) * per_row;
+                let mut x_off = 0u64;
+                for x in 0..lv.width_el {
+                    let tile = row_tile + u64::from(x / tw);
+                    out.push(base + (tile * area + y_off + x_off) * bytes);
+                    x_off = x_off.wrapping_sub(mask_x) & mask_x;
+                }
+                y_off = y_off.wrapping_sub(mask_y) & mask_y;
+            }
+        }
+    }
+    out
+}
+
+/// Both conversions of `shape`, and the checks of each: every element
+/// lands where the second walk puts it, inside the span, on no other; the
+/// padding keeps its bytes; and `to_host` gives back the pattern.
+fn both_ways(shape: Shape) -> Miptree {
+    let tree = Miptree::new(shape).unwrap_or_else(|e| panic!("{shape:?}: {e}"));
+    let bytes = tree.shape.element.bytes as usize;
+    let host = pattern(&tree);
+    let mut guest = vec![0xa5u8; tree.size as usize];
+    tree.to_guest(&host, &mut guest);
+    let offsets = second_walk(&tree);
+    assert_eq!(offsets.len() * bytes, host.len(), "{shape:?}");
+    let mut owner = vec![false; guest.len()];
+    for (n, &at) in offsets.iter().enumerate() {
+        let at = at as usize;
+        assert!(
+            at + bytes <= guest.len(),
+            "{shape:?}: element {n} at {at:#x}"
+        );
+        assert_eq!(
+            &guest[at..at + bytes],
+            &host[n * bytes..(n + 1) * bytes],
+            "{shape:?}: element {n} at {at:#x}"
+        );
+        for o in &mut owner[at..at + bytes] {
+            assert!(!*o, "{shape:?}: two elements on {at:#x}");
+            *o = true;
+        }
+    }
+    for (n, (&b, &o)) in guest.iter().zip(&owner).enumerate() {
+        if !o {
+            assert_eq!(b, 0xa5, "{shape:?}: padding at {n:#x} written");
+        }
+    }
+    assert_eq!(tree.to_host(&guest), host, "{shape:?}: back");
+    tree
+}
+
+const RGBA8: Element = Element::pixel(4);
+
+#[test]
+fn linear_one_image() {
+    let mut s = shape(Tiling::Linear, RGBA8, 100, 30);
+    s.linear_stride = 416;
+    let t = both_ways(s);
+    assert_eq!(t.levels.len(), 1);
+    assert_eq!(t.size, 416 * 29 + 400);
+    assert_eq!(t.offset(0, 0, 3, 2), 2 * 416 + 12);
+}
+
+#[test]
+fn linear_array() {
+    let mut s = shape(Tiling::Linear, Element::pixel(2), 33, 7);
+    s.linear_stride = 80;
+    s.layers = 3;
+    let t = both_ways(s);
+    // The default layer stride: the rows rounded up to a cache line.
+    assert_eq!(t.layer_stride, (80 * 7u64).next_multiple_of(CACHELINE));
+    s.linear_layer_stride = 0x400;
+    assert_eq!(both_ways(s).layer_stride, 0x400);
+}
+
+#[test]
+fn linear_refusals() {
+    let mut s = shape(Tiling::Linear, RGBA8, 100, 30);
+    s.linear_stride = 396;
+    assert!(Miptree::new(s).unwrap_err().contains("stride"));
+    s.linear_stride = 408; // not a multiple of 16
+    assert!(Miptree::new(s).is_err());
+    s.linear_stride = 416;
+    s.mipmapped = true;
+    assert!(Miptree::new(s).unwrap_err().contains("mipmaps"));
+    let mut b = shape(Tiling::Linear, Element::block(8, 4, 4), 16, 16);
+    b.linear_stride = 64;
+    assert!(Miptree::new(b).is_err());
+}
+
+#[test]
+fn gpu_tiled_mipmapped_levels_by_hand() {
+    // 256 by 256 of 4 bytes: tiles of 64 by 64 (one page), 4 by 4 tiles.
+    // Levels 0 to 2 are whole tiles (16, 4, 1); level 3 is 32 by 32, less
+    // than a tile, and starts the power-of-two tail.
+    let mut s = shape(Tiling::Gpu, RGBA8, 256, 256);
+    s.mipmapped = true;
+    let t = both_ways(s);
+    let offsets: Vec<u64> = t.levels.iter().map(|l| l.offset).collect();
+    assert_eq!(
+        offsets,
+        [
+            0, 0x40000, 0x50000, 0x54000, 0x55000, 0x55400, 0x55500, 0x55580, 0x55600
+        ]
+    );
+    let tiles: Vec<u32> = t.levels.iter().map(|l| l.tile.0).collect();
+    assert_eq!(tiles, [64, 64, 64, 32, 16, 8, 4, 2, 1]);
+    // One layer: not page-aligned unless the descriptor says so.
+    assert_eq!(t.layer_stride, 0x55680);
+    assert_eq!(t.size, 0x55680);
+    // Morton inside a tile, tiles in raster order.
+    assert_eq!(t.offset(0, 0, 1, 0), 4);
+    assert_eq!(t.offset(0, 0, 0, 1), 8);
+    assert_eq!(t.offset(0, 0, 2, 0), 16);
+    assert_eq!(t.offset(0, 0, 64, 0), 0x4000);
+    assert_eq!(t.offset(0, 0, 0, 64), 0x10000);
+}
+
+#[test]
+fn gpu_tiled_padded_levels_by_hand() {
+    // 200 by 72 of 4 bytes: 4 by 2 tiles of 64, level 0 whole tiles.
+    let mut s = shape(Tiling::Gpu, RGBA8, 200, 72);
+    s.mipmapped = true;
+    let t = both_ways(s);
+    assert_eq!(t.levels[0].offset, 0);
+    assert_eq!(t.levels[1].offset, 8 * 0x4000);
+    // Level 1 is 100 by 36, lower than a tile: the tail starts there, in
+    // squares of the next power of two of its smaller side.
+    assert_eq!(t.levels[1].tile, (64, 64));
+    // The tail's allocation: 256 by 128 halved once, 128 by 64.
+    assert_eq!(t.levels[2].offset, 8 * 0x4000 + 128 * 64 * 4);
+    // 3 by 3 tiles of 64 at level 0 (150 by 150): level 1 (75 by 75) is
+    // still one tile or more a side, padded on both sides.
+    let mut s = shape(Tiling::Gpu, RGBA8, 150, 150);
+    s.mipmapped = true;
+    let t = both_ways(s);
+    // Level 1: 9 >> 2 = 2, plus 3 >> 1 = 1 left, 1 bottom, 1 corner: 5.
+    assert_eq!(t.levels[1].offset, 9 * 0x4000);
+    assert_eq!(t.levels[2].offset, 14 * 0x4000);
+}
+
+#[test]
+fn gpu_tiled_small_image() {
+    // 40 by 20 of 1 byte: smaller than a tile of 128, so one square tile
+    // of the power of two of the smaller side, 32.
+    let t = both_ways(shape(Tiling::Gpu, Element::pixel(1), 40, 20));
+    assert_eq!(t.levels[0].tile, (32, 32));
+    assert_eq!(t.size, 64 * 32);
+}
+
+#[test]
+fn gpu_tiled_every_pixel_size() {
+    for bytes in [1, 2, 4, 8, 16] {
+        let mut s = shape(Tiling::Gpu, Element::pixel(bytes), 130, 70);
+        s.mipmapped = true;
+        both_ways(s);
+    }
+}
+
+#[test]
+fn gpu_tiled_array_cube_and_3d() {
+    let mut s = shape(Tiling::Gpu, RGBA8, 128, 128);
+    s.mipmapped = true;
+    s.layers = 6; // one cube
+    s.page_aligned_layers = true;
+    let t = both_ways(s);
+    assert!(t.layer_stride.is_multiple_of(PAGE));
+    assert_eq!(t.size, t.layer_stride * 6);
+    // 3D: the depth minifies, and counts toward the levels.
+    let mut s = shape(Tiling::Gpu, RGBA8, 16, 16);
+    s.mipmapped = true;
+    s.mipmapped_z = true;
+    s.layers = 64;
+    let t = both_ways(s);
+    assert_eq!(t.levels.len(), 7);
+    let layers: Vec<u32> = t.levels.iter().map(|l| l.layers).collect();
+    assert_eq!(layers, [64, 32, 16, 8, 4, 2, 1]);
+}
+
+#[test]
+fn gpu_tiled_block_compressed() {
+    // BC1, 8 bytes a 4 by 4 block: 300 by 200 pixels are 75 by 50 blocks,
+    // tiles of 64 by 32 blocks.
+    let mut s = shape(Tiling::Gpu, Element::block(8, 4, 4), 300, 200);
+    s.mipmapped = true;
+    let t = both_ways(s);
+    assert_eq!(t.levels[0].width_el, 75);
+    assert_eq!(t.levels[0].tile, (64, 32));
+    // Level 1 is 150 by 100 pixels, 38 by 25 blocks, lower than a tile:
+    // the tail, whose stride is the level's width.
+    assert_eq!(t.levels[1].width_el, 38);
+    assert_eq!(t.levels[1].stride_el, 38);
+    // ASTC 6x6 of 16 bytes, 70 by 140 blocks: 3 tiles of 32 across, an odd
+    // count, so level 1 (35 by 70 blocks, still whole tiles) has its
+    // stride padded by one block.
+    let mut s = shape(Tiling::Gpu, Element::block(16, 6, 6), 6 * 70, 6 * 140);
+    s.mipmapped = true;
+    let t = both_ways(s);
+    assert_eq!(t.levels[1].stride_el, t.levels[1].width_el + 1);
+}
+
+#[test]
+fn twiddled_by_hand() {
+    // 100 by 60 of 4 bytes: allocated as 128 by 64, tiles of 64, rows of
+    // tiles 128 elements wide, the layer at a page.
+    let t = both_ways(shape(Tiling::Twiddled, RGBA8, 100, 60));
+    assert_eq!(t.levels[0].tile, (64, 64));
+    assert_eq!(t.levels[0].stride_el, 128);
+    assert_eq!(t.layer_stride, 0x8000);
+    assert_eq!(t.offset(0, 0, 64, 0), 64 * 64 * 4);
+    let mut s = shape(Tiling::Twiddled, RGBA8, 100, 60);
+    s.mipmapped = true;
+    s.layers = 3;
+    let t = both_ways(s);
+    let offsets: Vec<u64> = t.levels.iter().map(|l| l.offset).collect();
+    // 128x64, 64x32, 32x16, 16x8, 8x4, 4x2, 2x1 of 4 bytes, each rounded
+    // to a cache line.
+    assert_eq!(offsets, [0, 0x8000, 0xa000, 0xa800, 0xaa00, 0xaa80, 0xab00]);
+    assert_eq!(t.layer_stride, 0xc000);
+}
+
+#[test]
+fn twiddled_every_form() {
+    for bytes in [1, 2, 8, 16] {
+        let mut s = shape(Tiling::Twiddled, Element::pixel(bytes), 37, 91);
+        s.mipmapped = true;
+        s.layers = 2;
+        both_ways(s);
+    }
+    let mut s = shape(Tiling::Twiddled, Element::block(16, 4, 4), 64, 40);
+    s.mipmapped = true;
+    s.layers = 12; // a cube array of two
+    both_ways(s);
+    let mut s = shape(Tiling::Twiddled, Element::pixel(2), 8, 8);
+    s.mipmapped = true;
+    s.mipmapped_z = true;
+    s.layers = 5;
+    both_ways(s);
+}
+
+#[test]
+fn compressed_metadata() {
+    // 64 by 40 of 4 bytes, compressed: the metadata of level 0 is 4 by 3
+    // tiles of 16, allocated as 4 by 4 (powers of two) of 8 bytes. Level 1
+    // (32 by 24, allocated 32 by 32) has 2 by 2; level 2 (16 by 16) has 1;
+    // level 3 is under 16 and has none.
+    let mut s = shape(Tiling::Twiddled, RGBA8, 64, 40);
+    s.mipmapped = true;
+    s.compressed = true;
+    s.layers = 2;
+    let t = both_ways(s);
+    let m = t.metadata.as_ref().unwrap();
+    assert_eq!(m.levels, [(0, 4, 3), (128, 2, 2), (256, 1, 1)]);
+    assert_eq!(m.layer_stride, 384);
+    assert_eq!(m.size, 768);
+    // Interleaved over the smaller side (3, rounded to 2 bits), then the
+    // larger side's rest: tile (3, 2) is x=0b11, y=0b10 -> 0b1101.
+    assert_eq!(t.metadata_offset(0, 0, 3, 2), Some(13 * 8));
+    assert_eq!(t.metadata_offset(0, 1, 0, 0), Some(384));
+    // A wide level: 128 by 16 is 8 by 1 tiles, no interleave, x linear.
+    let mut w = shape(Tiling::Twiddled, Element::pixel(1), 128, 16);
+    w.compressed = true;
+    let wt = Miptree::new(w).unwrap();
+    assert_eq!(wt.metadata_offset(0, 0, 5, 0), Some(5 * 8));
+    // Marked uncompressed: the mode of 4-byte pixels in every subtile of
+    // every tile, the rest of the buffer untouched.
+    let mut meta = vec![0u8; m.size as usize];
+    t.mark_uncompressed(&mut meta);
+    let word = uncompressed_tile_word(4).unwrap().to_le_bytes();
+    assert_eq!(word, [0x7f; 8]);
+    let mut marked = 0;
+    for chunk in meta.as_chunks::<8>().0 {
+        if *chunk == word {
+            marked += 1;
+        } else {
+            assert_eq!(*chunk, [0; 8]);
+        }
+    }
+    assert_eq!(marked, 2 * (12 + 4 + 1));
+}
+
+#[test]
+fn compressed_refusals() {
+    let mut s = shape(Tiling::Twiddled, RGBA8, 8, 64);
+    s.compressed = true;
+    assert!(Miptree::new(s).unwrap_err().contains("never compressed"));
+    let mut s = shape(Tiling::Twiddled, Element::block(8, 4, 4), 64, 64);
+    s.compressed = true;
+    assert!(Miptree::new(s).is_err());
+}
+
+#[test]
+fn bounds() {
+    // 16384 by 16384 of 16 bytes is 4 GiB: refused before allocation.
+    let s = shape(Tiling::Gpu, Element::pixel(16), 16384, 16384);
+    let e = Miptree::new(s).unwrap_err();
+    assert!(e.contains(&MAX_IMAGE_BYTES.to_string()), "{e}");
+    assert!(Miptree::new(shape(Tiling::Gpu, RGBA8, 16385, 1)).is_err());
+    assert!(Miptree::new(shape(Tiling::Gpu, RGBA8, 0, 1)).is_err());
+    assert!(Miptree::new(shape(Tiling::Gpu, Element::pixel(12), 64, 64)).is_err());
+}
+
+fn texture(shape: Shape, dimension: Dimension) -> Texture {
+    Texture {
+        dimension,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: 0x15_0000_0040,
+        acceleration: None,
+        shape,
+    }
+}
+
+#[test]
+fn texture_round_trips() {
+    let mut s = shape(Tiling::Gpu, RGBA8, 256, 128);
+    s.mipmapped = true;
+    s.page_aligned_layers = true;
+    s.layers = 12;
+    let mut t = texture(s, Dimension::CubeArray);
+    t.shape.width = 128;
+    t.last_level = 7;
+    t.swizzle = [2, 1, 0, 5];
+    t.srgb = true;
+    let back = decode_texture(&encode_texture(&t)).unwrap();
+    assert_eq!(back, t);
+    assert_eq!(back.miptree().unwrap().levels.len(), 8);
+
+    let mut l = shape(Tiling::Linear, Element::pixel(2), 33, 7);
+    l.linear_stride = 80;
+    l.layers = 4;
+    l.linear_layer_stride = 0x280;
+    let t = texture(l, Dimension::D2Array);
+    let t = Texture {
+        channels: 0x0a,
+        ..t
+    };
+    assert_eq!(decode_texture(&encode_texture(&t)).unwrap(), t);
+
+    let mut c = shape(Tiling::Twiddled, RGBA8, 64, 64);
+    c.compressed = true;
+    let mut t = texture(c, Dimension::D2);
+    t.acceleration = Some(0x15_0010_0000);
+    assert_eq!(decode_texture(&encode_texture(&t)).unwrap(), t);
+
+    let mut d = shape(Tiling::Gpu, Element::pixel(8), 32, 32);
+    d.mipmapped = true;
+    d.mipmapped_z = true;
+    d.layers = 9;
+    let t = Texture {
+        channels: 0x32,
+        kind: 4,
+        ..texture(d, Dimension::D3)
+    };
+    assert_eq!(decode_texture(&encode_texture(&t)).unwrap(), t);
+}
+
+#[test]
+fn texture_by_hand() {
+    // A 2D GPU-tiled RGBA8 unorm texture of 64 by 32, levels 0 to 2 of a
+    // mipmapped image at 0x1234_5670, written bit by bit from the genxml.
+    let mut raw = [0u8; 24];
+    let mut set = |start: u32, size: u32, v: u64| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    set(0, 4, 2); // 2D
+    set(4, 2, 2); // GPU
+    set(6, 7, 0x28); // R8G8B8A8
+    set(16, 3, 0);
+    set(19, 3, 1);
+    set(22, 3, 2);
+    set(25, 3, 3);
+    set(28, 14, 63);
+    set(42, 14, 31);
+    set(56, 4, 0);
+    set(60, 4, 2);
+    set(66, 36, 0x1234_5670 >> 4);
+    set(102, 1, 1); // mipmapped
+    set(110, 14, 0); // depth 1
+    let t = decode_texture(&raw).unwrap();
+    assert_eq!(t.dimension, Dimension::D2);
+    assert_eq!((t.shape.width, t.shape.height), (64, 32));
+    assert_eq!((t.first_level, t.last_level), (0, 2));
+    assert_eq!(t.address, 0x1234_5670);
+    assert_eq!(t.shape.tiling, Tiling::Gpu);
+    assert_eq!(t.shape.element, RGBA8);
+    assert!(t.shape.mipmapped);
+    assert_eq!(t.miptree().unwrap().levels.len(), 7);
+    // A linear 2D texture of 100 pixels: stride 400 written as (400-16)/16.
+    let mut raw = [0u8; 24];
+    let mut set = |start: u32, size: u32, v: u64| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    set(0, 4, 2);
+    set(6, 7, 0x28);
+    set(28, 14, 99);
+    set(42, 14, 9);
+    set(110, 16, (400 - 16) / 16);
+    let t = decode_texture(&raw).unwrap();
+    assert_eq!(t.shape.linear_stride, 400);
+    assert_eq!(t.miptree().unwrap().size, 400 * 10);
+}
+
+#[test]
+fn texture_refusals() {
+    let base = texture(shape(Tiling::Gpu, RGBA8, 64, 64), Dimension::D2);
+    let good = encode_texture(&base);
+    let with = |start: u32, size: u32, v: u64| {
+        let mut b = good.clone();
+        super::cmdbuf::set_bits(&mut b, start, size, v);
+        decode_texture(&b).unwrap_err()
+    };
+    assert!(with(0, 4, 4).contains("multisampled"));
+    assert!(with(4, 2, 3).contains("Interchange"));
+    assert!(with(6, 7, 0x50).contains("not sampled"));
+    assert!(with(6, 7, 0x01).contains("Channels"));
+    assert!(with(104, 2, 3).contains("sparse"));
+    assert!(with(106, 2, 1).contains("compression"));
+    assert!(with(64, 1, 1).contains("sample count"));
+    assert!(with(56, 4, 3).contains("levels"));
+    // A cube that is not square.
+    let mut c = base;
+    c.dimension = Dimension::Cube;
+    c.shape.layers = 6;
+    c.shape.height = 32;
+    assert!(
+        decode_texture(&encode_texture(&c))
+            .unwrap_err()
+            .contains("cube")
+    );
+    // A view past the image's levels.
+    let mut v = base;
+    v.last_level = 1;
+    assert!(
+        decode_texture(&encode_texture(&v))
+            .unwrap()
+            .miptree()
+            .is_err()
+    );
+    // Compressed with no extended word.
+    let mut b = good.clone();
+    super::cmdbuf::set_bits(&mut b, 103, 1, 1);
+    assert!(decode_texture(&b).unwrap_err().contains("extended"));
+}
+
+#[test]
+fn elements_of_every_channels_value() {
+    let channels = super::cmdbuf_table::CHANNELS.values;
+    let mut named = 0;
+    for (name, v) in channels {
+        match element(*v) {
+            Some(e) => {
+                named += 1;
+                if name.starts_with("BC") || name.starts_with("ETC") || name.starts_with("EAC") {
+                    assert_eq!((e.width, e.height), (4, 4), "{name}");
+                }
+                if let Some(dims) = name.strip_prefix("ASTC ") {
+                    let (w, h) = dims.split_once('x').unwrap();
+                    assert_eq!(
+                        (e.width, e.height),
+                        (w.parse().unwrap(), h.parse().unwrap())
+                    );
+                    assert_eq!(e.bytes, 16);
+                }
+            }
+            None => assert!(name.contains("422") || name.starts_with("PVRTC"), "{name}"),
+        }
+    }
+    assert_eq!(named, channels.len() - 4);
+}
+
+#[test]
+fn sampler_of_the_end_of_tile_program() {
+    // `agx_build_bg_eot`'s sampler: LOD 0 to infinity (the field's top),
+    // linear magnify, nearest minify, no mip filter, clamp to edge, pixel
+    // coordinates, compare Always but not enabled.
+    let raw = by_name("Sampler").pack(&[
+        ("Minimum LOD", 0),
+        ("Maximum LOD", 0x3ff),
+        ("Maximum anisotropy", 1),
+        ("Magnify", 1),
+        ("Minify", 0),
+        ("Mip filter", 0),
+        ("Pixel coordinates", 1),
+        ("Compare func", 6),
+    ]);
+    let s = decode_sampler(&raw).unwrap();
+    assert_eq!(s.magnify, Filter::Linear);
+    assert_eq!(s.minify, Filter::Nearest);
+    assert_eq!(s.mip, MipFilter::None);
+    assert_eq!(s.wrap, [Wrap::ClampToEdge; 3]);
+    assert!(s.pixel_coordinates);
+    assert_eq!(s.compare, None);
+    assert_eq!(s.min_lod, 0.0);
+    assert_eq!(s.max_lod, 1023.0 / 64.0);
+    assert_eq!(s.max_anisotropy, 1);
+    assert_eq!(s.border, Border::TransparentBlack);
+}
+
+#[test]
+fn sampler_modes() {
+    let raw = by_name("Sampler").pack(&[
+        ("Minimum LOD", 64),
+        ("Maximum LOD", 640),
+        ("Maximum anisotropy", 16),
+        ("Magnify", 1),
+        ("Minify", 1),
+        ("Mip filter", 2),
+        ("Wrap S", 1),
+        ("Wrap T", 2),
+        ("Wrap R", 3),
+        ("Compare func", 2),
+        ("Compare enable", 1),
+        ("Border colour", 3),
+        ("Seamful cube maps", 1),
+    ]);
+    let s = decode_sampler(&raw).unwrap();
+    assert_eq!((s.min_lod, s.max_lod), (1.0, 10.0));
+    assert_eq!(s.max_anisotropy, 16);
+    assert_eq!(s.mip, MipFilter::Linear);
+    assert_eq!(
+        s.wrap,
+        [Wrap::Repeat, Wrap::MirroredRepeat, Wrap::ClampToBorder]
+    );
+    assert_eq!(s.compare, Some(2));
+    assert_eq!(s.border, Border::Custom);
+    assert!(s.seamful_cubes);
+    let mut bicubic = raw.clone();
+    super::cmdbuf::set_bits(&mut bicubic, 23, 2, 2);
+    assert!(decode_sampler(&bicubic).unwrap_err().contains("bicubic"));
+    let mut clamp = raw.clone();
+    super::cmdbuf::set_bits(&mut clamp, 29, 3, 4);
+    assert!(decode_sampler(&clamp).unwrap_err().contains("clamp"));
+    let border = by_name("Border").pack(&[
+        ("Channel 0", 0x3f80_0000),
+        ("Channel 1", 0),
+        ("Channel 2", 0x3f00_0000),
+        ("Channel 3", 0x3f80_0000),
+    ]);
+    assert_eq!(
+        decode_border(&border).unwrap(),
+        [0x3f80_0000, 0, 0x3f00_0000, 0x3f80_0000]
+    );
+}
+
+/// The body of T14 over a seeded mutator of a mipmapped cube's descriptor
+/// followed by texel bytes: bit flips and bytes set in the descriptor,
+/// which reach every field, with no wall-clock limit.
+#[test]
+fn the_texture_readers_take_mutated_descriptors_without_a_panic() {
+    use super::texture_fuzzing;
+    let mut s = shape(Tiling::Gpu, RGBA8, 32, 32);
+    s.mipmapped = true;
+    s.layers = 6;
+    s.page_aligned_layers = true;
+    let mut t = texture(s, Dimension::Cube);
+    t.last_level = 5;
+    let mut image = encode_texture(&t);
+    image.extend((0..4096u32).map(|n| (n * 7) as u8));
+    assert_eq!(texture_fuzzing::one(&image), Some(t));
+    let mut state = 0x1754u64;
+    let mut step = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut accepted = 0;
+    for _ in 0..3000 {
+        let mut input = image.clone();
+        for _ in 0..(step() % 4) + 1 {
+            let pick = step();
+            let at = ((pick >> 8) % 24) as usize;
+            match step() % 3 {
+                0 => input[at] ^= 1 << (pick % 8),
+                1 => input[at] = (pick >> 32) as u8,
+                _ => input[at] = 0,
+            }
+        }
+        if texture_fuzzing::one(&input).is_some() {
+            accepted += 1;
+        }
+        texture_fuzzing::one(&input[..(step() as usize) % input.len()]);
+    }
+    assert!(accepted > 0);
+}
