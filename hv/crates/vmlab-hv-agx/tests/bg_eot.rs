@@ -236,6 +236,7 @@ fn check_result(t: &Translation, key: &Value, what: &str) {
                     fetch: &fetch,
                     read: &none,
                     inputs: &exec::no_inputs,
+                    sample: &exec::no_samples,
                 };
                 let fx = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
                 let out = fx
@@ -273,6 +274,7 @@ fn check_result(t: &Translation, key: &Value, what: &str) {
                 fetch: &none,
                 read: &read,
                 inputs: &exec::no_inputs,
+                sample: &exec::no_samples,
             };
             let fx = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
             let want: Vec<_> = (0..samples)

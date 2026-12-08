@@ -734,7 +734,8 @@ pub const DIM: EnumTable = &[
     (8, "2d_ms_array"),
 ];
 
-const LOD_TYPE: EnumTable = &[
+/// The level modes of `smpf` and `smpi`.
+pub const LOD_TYPE: EnumTable = &[
     (0, "auto_lod"),
     (1, "auto_lod_bias"),
     (2, "lod_min"),

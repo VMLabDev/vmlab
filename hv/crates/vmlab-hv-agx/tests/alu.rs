@@ -589,6 +589,7 @@ fn run(t: &Translation, u: [u32; 4], x: u32, y: u32) -> Result<[u32; 4], String>
         fetch: &none,
         read: &none,
         inputs: &exec::no_inputs,
+        sample: &exec::no_samples,
     };
     let fx = exec::run(&t.spirv, &env).map_err(|e| e.to_string())?;
     fx.outputs

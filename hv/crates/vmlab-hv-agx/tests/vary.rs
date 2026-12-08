@@ -557,6 +557,7 @@ fn the_slice_4_programs_decode_translate_and_compute_what_they_mean() {
                         fetch: &none,
                         read: &read,
                         inputs: &input,
+                        sample: &exec::no_samples,
                     };
                     match exec::run(&t.spirv, &env) {
                         Ok(e) => match check(name, &point, &e) {

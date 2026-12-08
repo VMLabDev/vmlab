@@ -1,0 +1,538 @@
+//! `smpf` and `smpi` with their modes (GS1 GP-c slice 4, GZ10c): a sample,
+//! a gather or a texel fetch of the texture a state slot names, through
+//! the sampler a sampler slot names, to SPIR-V image operations.
+//!
+//! The operands, as Mesa's AGX compiler at the pin of GW2 writes them
+//! (`agx_emit_tex`, `agx_nir_lower_texture.c`, read for facts under D3):
+//!
+//! - The coordinate is a register vector: two floats for 2D, three for 3D
+//!   and a cube, then for an array the layer as an integer in the low 16
+//!   bits of the next 32-bit element. A fetch takes integers, and for a
+//!   multisampled image the sample in the element after the coordinate
+//!   (with the layer in its high 16 bits for an array). Mesa lowers 1D to
+//!   2D, so `1d` and `1d_array` are refused.
+//! - The level operand follows the `lod_type`: none for `auto_lod`; one
+//!   16-bit float for `auto_lod_bias` (a bias) and `lod_min` (a level; an
+//!   integer for a fetch); two for `auto_lod_bias_min`, the bias and the
+//!   minimum level; for `lod_grad` the gradients as 32-bit floats, x then
+//!   y for each component of the coordinate in turn; `lod_grad_min` adds the
+//!   minimum level as a 16-bit float in the low half of the next word.
+//! - The compare/offset operand: a shadow sample's reference as a 32-bit
+//!   float, then the texel offset as 4-bit two's complement fields, x in
+//!   bits 0 to 3, y in 4 to 7, z in 8 to 11.
+//! - The result is the components of `mask`, in order, at the width of the
+//!   destination; a depth comparison that is not a gather gives one.
+//!
+//! The translation, by mode:
+//!
+//! - `auto_lod`, `auto_lod_bias`, `auto_lod_bias_min`: `OpImageSample-
+//!   ImplicitLod` with `Bias` and `MinLod`, fragment programs only.
+//! - `lod_min`, `lod_grad`, `lod_grad_min`: `OpImageSampleExplicitLod` with
+//!   `Lod`, or `Grad` and `MinLod`.
+//! - `shadow`: the `Dref` form of each, on an image declared as depth.
+//! - `gather_*`: `OpImageGather` of the component, `OpImageDrefGather`
+//!   with `shadow` (which takes no component).
+//! - An offset: `ConstOffset` when the register holds a constant the
+//!   translation knows, which is how Mesa writes it; a gather also takes a
+//!   computed one (`Offset`, `ImageGatherExtended`). Vulkan allows `Offset`
+//!   on gathers only, so any other computed offset is refused.
+//! - `smpi`: `OpImageFetch` with its level (or sample) and offset.
+//!
+//! Refused (GD8): a texture from the heap or a register, a sampler from a
+//! register, `query_lod` (a level query), sparse residency, `kill`, `rw`
+//! and `coherent`, an offset on a cube, and every operand form Mesa does
+//! not write.
+
+use super::{Class, Image, Stage, Tx, class_type, vec4};
+use crate::isa::{DIM, Instr, Kind, Op, Operand, enum_name};
+use crate::spirv::{Id, Type, num, op, u32_type};
+
+/// The binding of sampler state slot `ss`: `SAMPLER_BINDING + ss`.
+pub const SAMPLER_BINDING: u32 = 128;
+
+/// A sampler of the module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sampler {
+    pub slot: u32,
+    pub binding: u32,
+}
+
+/// The image a `dim` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shape {
+    dim: u32,
+    arrayed: bool,
+    ms: bool,
+    /// The components of the coordinate before the layer or sample.
+    comps: u16,
+}
+
+fn shape(dim: u32) -> Result<Shape, String> {
+    let s = |dim, arrayed, ms, comps| Shape {
+        dim,
+        arrayed,
+        ms,
+        comps,
+    };
+    Ok(match enum_name(DIM, dim) {
+        Some("2d") => s(num::DIM_2D, false, false, 2),
+        Some("2d_array") => s(num::DIM_2D, true, false, 2),
+        Some("2d_ms") => s(num::DIM_2D, false, true, 2),
+        Some("2d_ms_array") => s(num::DIM_2D, true, true, 2),
+        Some("3d") => s(num::DIM_3D, false, false, 3),
+        Some("cube") => s(num::DIM_CUBE, false, false, 3),
+        Some("cube_array") => s(num::DIM_CUBE, true, false, 3),
+        Some(d @ ("1d" | "1d_array")) => {
+            return Err(format!("dimension {d}, which Mesa lowers to 2D"));
+        }
+        _ => return Err(format!("dimension {dim}")),
+    })
+}
+
+fn int_type() -> Type {
+    Type::Int {
+        width: 32,
+        signed: true,
+    }
+}
+
+fn vector(t: Type, n: u16) -> Type {
+    if n == 1 {
+        t
+    } else {
+        Type::Vector(Box::new(t), u32::from(n))
+    }
+}
+
+/// The image operands of one instruction, in the order of their bits.
+#[derive(Default)]
+struct Operands {
+    mask: u32,
+    ids: Vec<(u32, Vec<Id>)>,
+}
+
+impl Operands {
+    fn add(&mut self, flag: u32, ids: &[Id]) {
+        self.mask |= flag;
+        self.ids.push((flag, ids.to_vec()));
+    }
+
+    fn words(mut self) -> Vec<u32> {
+        if self.mask == 0 {
+            return Vec::new();
+        }
+        self.ids.sort_by_key(|(f, _)| *f);
+        let mut w = vec![self.mask];
+        for (_, ids) in self.ids {
+            w.extend(ids);
+        }
+        w
+    }
+}
+
+impl Tx<'_> {
+    /// Half `k` of a register or uniform operand, as a 16-bit value.
+    fn half_of(&mut self, o: &Operand, k: u16) -> Result<Id, String> {
+        match o.kind {
+            Kind::Reg | Kind::Uniform => {
+                Ok(self.load_half(o.kind == Kind::Reg, o.value as u16 + k))
+            }
+            _ => Err("an operand not in registers".into()),
+        }
+    }
+
+    /// Half `k` of an operand as a 16-bit float, widened.
+    fn half_float(&mut self, o: &Operand, k: u16) -> Result<Id, String> {
+        let h = self.half_of(o, k)?;
+        let w = self.m.emit(op::U_CONVERT, &u32_type(), &[h]);
+        Ok(self.half_to_float(w))
+    }
+
+    /// Halves `k` and `k + 1` of an operand as one 32-bit word.
+    fn word_of(&mut self, o: &Operand, k: u16) -> Result<Id, String> {
+        let lo = self.half_of(o, k)?;
+        let hi = self.half_of(o, k + 1)?;
+        let lo = self.m.emit(op::U_CONVERT, &u32_type(), &[lo]);
+        let hi = self.m.emit(op::U_CONVERT, &u32_type(), &[hi]);
+        let sixteen = self.m.constant_u32(16);
+        let hi = self
+            .m
+            .emit(op::SHIFT_LEFT_LOGICAL, &u32_type(), &[hi, sixteen]);
+        Ok(self.m.emit(op::BITWISE_OR, &u32_type(), &[lo, hi]))
+    }
+
+    fn word_float(&mut self, o: &Operand, k: u16) -> Result<Id, String> {
+        let w = self.word_of(o, k)?;
+        Ok(self.m.emit(op::BITCAST, &Type::Float, &[w]))
+    }
+
+    /// The variable of texture slot `slot`, declared at its first use; a
+    /// later use must sample the same kind of image.
+    fn texture(&mut self, slot: u32, t: Type, class: Class, s: Shape) -> Result<Id, String> {
+        if let Some((id, known)) = self.textures.get(&slot) {
+            if *known != t {
+                return Err(format!("ts{slot} used as two kinds of image"));
+            }
+            return Ok(*id);
+        }
+        if s.dim == num::DIM_CUBE && s.arrayed {
+            self.m.capability(num::CAP_SAMPLED_CUBE_ARRAY);
+        }
+        let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &t);
+        let binding = super::TEXTURE_BINDING + slot;
+        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+        self.m.decorate(var, num::DEC_BINDING, &[binding]);
+        let depth = matches!(t, Type::Image { depth: true, .. });
+        self.textures.insert(slot, (var, t));
+        self.iface.textures.push(Image {
+            slot,
+            binding,
+            class,
+            ms: s.ms,
+            dim: s.dim,
+            arrayed: s.arrayed,
+            depth,
+        });
+        Ok(var)
+    }
+
+    fn sampler(&mut self, slot: u32) -> Id {
+        if let Some(id) = self.samplers.get(&slot) {
+            return *id;
+        }
+        let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &Type::Sampler);
+        let binding = SAMPLER_BINDING + slot;
+        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+        self.m.decorate(var, num::DEC_BINDING, &[binding]);
+        self.samplers.insert(slot, var);
+        self.iface.samplers.push(Sampler { slot, binding });
+        var
+    }
+
+    /// The texel offset of `n` components from the 16-bit value at half
+    /// `k` of `o`: a constant composite when the translation knows the
+    /// value, else computed (`None` as the constant).
+    fn offset(&mut self, o: &Operand, k: u16, n: u16) -> Result<(Option<Id>, Id), String> {
+        let half = o.value as u16 + k;
+        let field = |v: u32, c: u16| ((((v >> (4 * c)) & 0xf) as i32) << 28) >> 28;
+        if o.kind == Kind::Reg
+            && let Some(&v) = self.known.get(&half)
+        {
+            let parts: Vec<Id> = (0..n)
+                .map(|c| self.m.constant_i32(field(u32::from(v), c)))
+                .collect();
+            let id = if n == 1 {
+                parts[0]
+            } else {
+                self.m.constant_composite(&vector(int_type(), n), &parts)
+            };
+            return Ok((Some(id), id));
+        }
+        let h = self.half_of(o, k)?;
+        let v = self.m.emit(op::U_CONVERT, &u32_type(), &[h]);
+        let v = self.m.emit(op::BITCAST, &int_type(), &[v]);
+        let mut parts = Vec::new();
+        for c in 0..n {
+            let up = self.m.constant_i32(28 - 4 * i32::from(c));
+            let down = self.m.constant_i32(28);
+            let x = self.m.emit(op::SHIFT_LEFT_LOGICAL, &int_type(), &[v, up]);
+            parts.push(
+                self.m
+                    .emit(op::SHIFT_RIGHT_ARITHMETIC, &int_type(), &[x, down]),
+            );
+        }
+        let id = if n == 1 {
+            parts[0]
+        } else {
+            self.m
+                .emit(op::COMPOSITE_CONSTRUCT, &vector(int_type(), n), &parts)
+        };
+        Ok((None, id))
+    }
+
+    /// `smpf` and `smpi`.
+    pub(super) fn sample(&mut self, ins: &Instr) -> Result<(), String> {
+        let fetch = ins.op == Op::Smpi;
+        let dest = ins.dests[0];
+        let (heap, texture, sampler, coord, lod, zs) = (
+            ins.srcs[0],
+            ins.srcs[1],
+            ins.srcs[2],
+            ins.srcs[3],
+            ins.srcs[4],
+            ins.srcs[5],
+        );
+        if heap.kind != Kind::None {
+            return Err("a texture from the heap".into());
+        }
+        if texture.kind != Kind::Ts {
+            return Err("only a texture state slot".into());
+        }
+        if !fetch && sampler.kind != Kind::Ss {
+            return Err("only a sampler state slot".into());
+        }
+        for flag in ["query_lod", "sparse", "kill", "rw", "coherent"] {
+            if ins.modifier(flag) != Some(0) {
+                return Err(flag.to_string());
+            }
+        }
+        if coord.kind != Kind::Reg {
+            return Err("coordinates not in registers".into());
+        }
+        let s = shape(ins.modifier("dim").unwrap_or(0))?;
+        let shadow = ins.modifier("shadow") == Some(1);
+        let gather = ins.modifier("gather").unwrap_or(0);
+        let lod_type = enum_name(crate::isa::LOD_TYPE, ins.modifier("lod_type").unwrap_or(0))
+            .ok_or("lod type")?;
+        if s.ms && !fetch {
+            return Err("a sample of a multisampled image".into());
+        }
+        if fetch && (shadow || gather != 0) {
+            return Err("a fetch with a comparison or a gather".into());
+        }
+        if gather != 0 && lod_type != "auto_lod" {
+            return Err(format!("a gather at {lod_type}"));
+        }
+        let implicit = matches!(lod_type, "auto_lod" | "auto_lod_bias" | "auto_lod_bias_min");
+        if implicit && !fetch && self.stage != Stage::Fragment {
+            return Err("an implicit level outside a fragment program".into());
+        }
+        let slot = texture.value as u32;
+        let class = self
+            .bindings
+            .textures
+            .iter()
+            .find(|(ts, _)| *ts == slot)
+            .map(|(_, c)| *c)
+            .ok_or_else(|| format!("no binding for ts{slot}"))?;
+        if shadow && class != Class::Float {
+            return Err("a comparison on an integer texture".into());
+        }
+
+        // The compare and offset operand.
+        let (dref, offset_at) = match (zs.kind, zs.size, zs.count) {
+            (Kind::None, _, _) => (None, None),
+            (Kind::Reg, 32, 1) => (Some(self.word_float(&zs, 0)?), None),
+            (Kind::Reg, 16, 1) => (None, Some(0)),
+            (Kind::Reg, 16, 3) => (Some(self.word_float(&zs, 0)?), Some(2)),
+            _ => return Err("compare/offset operand".into()),
+        };
+        if shadow != dref.is_some() {
+            return Err("a comparison without its reference, or the reverse".into());
+        }
+        let mut ops = Operands::default();
+        if let Some(k) = offset_at {
+            if s.dim == num::DIM_CUBE {
+                return Err("an offset on a cube".into());
+            }
+            match self.offset(&zs, k, s.comps)? {
+                (Some(c), _) => ops.add(num::IMAGE_OPERANDS_CONST_OFFSET, &[c]),
+                (None, v) if gather != 0 => {
+                    self.m.capability(num::CAP_IMAGE_GATHER_EXTENDED);
+                    ops.add(num::IMAGE_OPERANDS_OFFSET, &[v]);
+                }
+                (None, _) => {
+                    return Err(
+                        "an offset that is not a constant, which Vulkan takes on a gather only"
+                            .into(),
+                    );
+                }
+            }
+        }
+
+        let image_t = Type::Image {
+            sampled_type: Box::new(class_type(class)),
+            dim: s.dim,
+            depth: shadow,
+            arrayed: s.arrayed,
+            ms: s.ms,
+            storage: false,
+        };
+        let var = self.texture(slot, image_t.clone(), class, s)?;
+        let image = self.m.emit(op::LOAD, &image_t, &[var]);
+
+        let texel = if fetch {
+            // Integer coordinates, then the layer or the sample.
+            let mut parts = Vec::new();
+            for i in 0..s.comps {
+                parts.push(self.read(&coord, i, false).ok_or("coordinate")?);
+            }
+            let extra = if s.arrayed || s.ms {
+                Some(self.read(&coord, s.comps, false).ok_or("coordinate")?)
+            } else {
+                None
+            };
+            let mask16 = self.m.constant_u32(0xffff);
+            let sixteen = self.m.constant_u32(16);
+            if let Some(e) = extra
+                && s.arrayed
+            {
+                let layer = if s.ms {
+                    self.m
+                        .emit(op::SHIFT_RIGHT_LOGICAL, &u32_type(), &[e, sixteen])
+                } else {
+                    self.m.emit(op::BITWISE_AND, &u32_type(), &[e, mask16])
+                };
+                parts.push(layer);
+            }
+            let n = parts.len() as u16;
+            let xy = self
+                .m
+                .emit(op::COMPOSITE_CONSTRUCT, &vector(u32_type(), n), &parts);
+            if s.ms {
+                let e = extra.ok_or("sample")?;
+                let sample = if s.arrayed {
+                    self.m.emit(op::BITWISE_AND, &u32_type(), &[e, mask16])
+                } else {
+                    e
+                };
+                ops.add(num::IMAGE_OPERANDS_SAMPLE, &[sample]);
+            } else {
+                let level = match (lod_type, lod.kind) {
+                    ("auto_lod", Kind::Imm) if lod.value == 0 => self.m.constant_u32(0),
+                    ("lod_min", Kind::Reg | Kind::Uniform) if lod.count == 1 => {
+                        let h = self.half_of(&lod, 0)?;
+                        self.m.emit(op::S_CONVERT, &u32_type(), &[h])
+                    }
+                    _ => return Err(format!("a fetch at {lod_type}")),
+                };
+                ops.add(num::IMAGE_OPERANDS_LOD, &[level]);
+            }
+            let mut words = vec![image, xy];
+            words.extend(ops.words());
+            self.m.emit(op::IMAGE_FETCH, &vec4(class), &words)
+        } else {
+            let sampler_var = self.sampler(sampler.value as u32);
+            let smp = self.m.emit(op::LOAD, &Type::Sampler, &[sampler_var]);
+            let si_t = Type::SampledImage(Box::new(image_t));
+            let si = self.m.emit(op::SAMPLED_IMAGE, &si_t, &[image, smp]);
+            // Float coordinates, then the layer as a float.
+            if coord.size != 32 {
+                return Err("16-bit coordinates of a sample".into());
+            }
+            let mut parts = Vec::new();
+            for i in 0..s.comps {
+                let w = self.read(&coord, i, false).ok_or("coordinate")?;
+                parts.push(self.m.emit(op::BITCAST, &Type::Float, &[w]));
+            }
+            if s.arrayed {
+                let w = self.read(&coord, s.comps, false).ok_or("layer")?;
+                let mask16 = self.m.constant_u32(0xffff);
+                let w = self.m.emit(op::BITWISE_AND, &u32_type(), &[w, mask16]);
+                parts.push(self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[w]));
+            }
+            let n = parts.len() as u16;
+            let xy = self
+                .m
+                .emit(op::COMPOSITE_CONSTRUCT, &vector(Type::Float, n), &parts);
+            let regs = matches!(lod.kind, Kind::Reg | Kind::Uniform);
+            match lod_type {
+                "auto_lod" if lod.kind == Kind::Imm && lod.value == 0 => {}
+                "auto_lod_bias" | "lod_min" if regs => {
+                    let f = self.half_float(&lod, 0)?;
+                    let flag = if lod_type == "lod_min" {
+                        num::IMAGE_OPERANDS_LOD
+                    } else {
+                        num::IMAGE_OPERANDS_BIAS
+                    };
+                    ops.add(flag, &[f]);
+                }
+                "auto_lod_bias_min" if regs => {
+                    let bias = self.half_float(&lod, 0)?;
+                    let min = self.half_float(&lod, 1)?;
+                    self.m.capability(num::CAP_MIN_LOD);
+                    ops.add(num::IMAGE_OPERANDS_BIAS, &[bias]);
+                    ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[min]);
+                }
+                "lod_grad" | "lod_grad_min" if lod.kind == Kind::Reg => {
+                    let (mut dx, mut dy) = (Vec::new(), Vec::new());
+                    for c in 0..s.comps {
+                        dx.push(self.word_float(&lod, 4 * c)?);
+                        dy.push(self.word_float(&lod, 4 * c + 2)?);
+                    }
+                    let t = vector(Type::Float, s.comps);
+                    let dx = self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &dx);
+                    let dy = self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &dy);
+                    ops.add(num::IMAGE_OPERANDS_GRAD, &[dx, dy]);
+                    if lod_type == "lod_grad_min" {
+                        let min = self.half_float(&lod, 4 * s.comps)?;
+                        self.m.capability(num::CAP_MIN_LOD);
+                        ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[min]);
+                    }
+                }
+                _ => return Err(format!("the level operand of {lod_type}")),
+            }
+            let mut words = vec![si, xy];
+            let (opcode, result) = if gather != 0 {
+                if shadow {
+                    words.push(dref.ok_or("reference")?);
+                    (op::IMAGE_DREF_GATHER, vec4(class))
+                } else {
+                    // gather_r, _g, _b and _a are 1, 3, 5 and 7.
+                    words.push(self.m.constant_u32(gather >> 1));
+                    (op::IMAGE_GATHER, vec4(class))
+                }
+            } else if shadow {
+                words.push(dref.ok_or("reference")?);
+                let opcode = if implicit {
+                    op::IMAGE_SAMPLE_DREF_IMPLICIT_LOD
+                } else {
+                    op::IMAGE_SAMPLE_DREF_EXPLICIT_LOD
+                };
+                (opcode, Type::Float)
+            } else if implicit {
+                (op::IMAGE_SAMPLE_IMPLICIT_LOD, vec4(class))
+            } else {
+                (op::IMAGE_SAMPLE_EXPLICIT_LOD, vec4(class))
+            };
+            words.extend(ops.words());
+            let r = self.m.emit(opcode, &result, &words);
+            if result == Type::Float {
+                // One component: put it where a vector's first would be.
+                let zero = self.m.constant_f32(0.0);
+                self.m.emit(
+                    op::COMPOSITE_CONSTRUCT,
+                    &vec4(Class::Float),
+                    &[r, zero, zero, zero],
+                )
+            } else {
+                r
+            }
+        };
+
+        let mask = ins.modifier("mask").unwrap_or(0);
+        if shadow && gather == 0 && mask != 1 {
+            return Err("a comparison that writes more than one component".into());
+        }
+        if dest.kind != Kind::Reg {
+            return Err("a destination not in registers".into());
+        }
+        let mut element = 0;
+        for ch in 0..4u32 {
+            if mask & (1 << ch) == 0 {
+                continue;
+            }
+            let comp = self
+                .m
+                .emit(op::COMPOSITE_EXTRACT, &class_type(class), &[texel, ch]);
+            let bits = match (class, dest.size) {
+                (Class::Float, 16) => {
+                    let glsl = self.m.glsl();
+                    let zero = self.m.constant_f32(0.0);
+                    let v2f = Type::Vector(Box::new(Type::Float), 2);
+                    let pair = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2f, &[comp, zero]);
+                    self.m.emit(
+                        op::EXT_INST,
+                        &u32_type(),
+                        &[glsl, num::GLSL_PACK_HALF_2X16, pair],
+                    )
+                }
+                (Class::Uint, _) => comp,
+                _ => self.m.emit(op::BITCAST, &u32_type(), &[comp]),
+            };
+            self.write(&dest, element, bits).ok_or("dest")?;
+            element += 1;
+        }
+        Ok(())
+    }
+}
