@@ -1042,11 +1042,6 @@ pub enum Op {
     Smpi,
     Imgwblk,
     Imgw,
-    ImageBarrier1,
-    ImageBarrier2,
-    ImageBarrier3,
-    ImageBarrier4,
-    FlushMemoryToTexture,
     PixWait,
     PixRel,
     NoVar,
@@ -1196,11 +1191,6 @@ impl Op {
             Op::Smpi => "smpi",
             Op::Imgwblk => "imgwblk",
             Op::Imgw => "imgw",
-            Op::ImageBarrier1 => "image_barrier_1",
-            Op::ImageBarrier2 => "image_barrier_2",
-            Op::ImageBarrier3 => "image_barrier_3",
-            Op::ImageBarrier4 => "image_barrier_4",
-            Op::FlushMemoryToTexture => "flush_memory_to_texture",
             Op::PixWait => "pixwait",
             Op::PixRel => "pixrel",
             Op::NoVar => "no_var",
@@ -1791,8 +1781,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
     );
     // GZ16: the image write of a kernel, whose format is the PBE
-    // descriptor's, and the memory barriers of the group that Mesa writes
-    // around images (GX13: no host code).
+    // descriptor's. The barriers Mesa writes around images are in
+    // `MEMORY_BARRIERS`.
     t.push(
         Spec::new(Op::Imgw, "imgw", (6, 8))
             .exact("0:7", "11110001")
@@ -1807,24 +1797,6 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .enumerated("coherency", COHERENCY, "44:45")
             .done(),
     );
-    for (op, name, byte) in [
-        (Op::ImageBarrier1, "image_barrier_1", "10101010"),
-        (Op::ImageBarrier2, "image_barrier_2", "10101110"),
-        (Op::ImageBarrier3, "image_barrier_3", "10101001"),
-        (Op::ImageBarrier4, "image_barrier_4", "10101101"),
-        (
-            Op::FlushMemoryToTexture,
-            "flush_memory_to_texture",
-            "01000000",
-        ),
-    ] {
-        t.push(
-            Spec::new(op, name, (2, 2))
-                .exact("0:7", "11110101")
-                .exact("8:15", byte)
-                .done(),
-        );
-    }
     // Slice 4 less sampling (GZ9): the pixel's wait and release, varyings
     // out and in, the tile read, the sample mask and the depth/stencil
     // emit.

@@ -850,13 +850,9 @@ impl<'a> Tx<'a> {
             Op::Lstore => self.lstore(ins).map_err(|w| bad(&w))?,
             Op::Barrier => self.barrier().map_err(|w| bad(&w))?,
             // GX13: the memory barriers order caches the host does not
-            // have; `flush_memory_to_texture` is GD14's mark (GZ16).
+            // have. `flush_memory_to_texture` is GD14's mark (GZ16), refused
+            // below.
             Op::MemoryBarrier
-            | Op::ImageBarrier1
-            | Op::ImageBarrier2
-            | Op::ImageBarrier3
-            | Op::ImageBarrier4
-            | Op::FlushMemoryToTexture
             | Op::MemoryBarrier2
             | Op::MemoryBarrier3
             | Op::UnknownBarrier1
@@ -893,7 +889,11 @@ impl<'a> Tx<'a> {
             Op::Imgw => self.imgw(ins).map_err(|w| bad(&w))?,
             // GX13: a dispatch ends before the next begins, and a kernel
             // loads an image it writes through the binding it writes.
-            Op::ImageBarrier1 | Op::ImageBarrier2 | Op::ImageBarrier3 | Op::ImageBarrier4 => {}
+            Op::ImageBarrier1 | Op::ImageBarrier2 | Op::ImageBarrier3 | Op::ImageBarrier4 => {
+                if self.stage != Stage::Kernel {
+                    return Err(bad("a memory barrier outside a kernel"));
+                }
+            }
             Op::FlushMemoryToTexture => {
                 return Err(bad(
                     "the mark of an image atomic, whose kernel GD14 runs by address, which is not built",
