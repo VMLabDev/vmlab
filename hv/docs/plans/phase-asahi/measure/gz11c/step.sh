@@ -2,6 +2,7 @@
 # GZ11c: give the running test one step and wait for its answer.
 #   step.sh <n> sh '<script>' | step.sh <n> shot | step.sh <n> quit
 set -eu
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
 c=/home/vmlab/src/stc/b1822/cmd
 n=$1 kind=$2
 case "$kind" in
