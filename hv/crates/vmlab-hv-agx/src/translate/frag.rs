@@ -506,7 +506,7 @@ impl Tx<'_> {
     }
 
     /// A sample mask operand as a 32-bit value.
-    fn samples(&mut self, o: &Operand) -> Result<Id, String> {
+    pub(super) fn samples(&mut self, o: &Operand) -> Result<Id, String> {
         match o.kind {
             Kind::Imm => Ok(self.m.constant_u32(o.value as u32)),
             Kind::Reg => self.read(o, 0, false).ok_or_else(|| "a mask".into()),

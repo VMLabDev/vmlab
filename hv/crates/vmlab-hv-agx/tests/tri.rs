@@ -49,7 +49,7 @@ use vmlab_hv_agx::translate::{
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
-const PROGRAMS: usize = 9;
+const PROGRAMS: usize = 10;
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -345,7 +345,7 @@ fn fragment_bindings(p: &Value) -> Bindings {
         .unwrap_or_default();
     Bindings {
         tile: vec![(num(p, "tib_offset") as u32, 0)],
-        samples: 1,
+        samples: p["samples"].as_u64().unwrap_or(1) as u32,
         varyings,
         ..Bindings::default()
     }
@@ -463,11 +463,81 @@ fn check_blend(p: &Value, t: &Translation) -> Vec<String> {
     }
 }
 
+/// The varying of the program shaded per sample at sample `s`, and the
+/// tile's sample `s` under it.
+fn smooth_at(c: usize, s: u32) -> f32 {
+    SMOOTH[c] + 0.03125 * s as f32
+}
+
+fn under_at(c: usize, s: u32) -> f32 {
+    UNDER[c] * (1.0 - 0.125 * s as f32)
+}
+
+/// E of the blended program shaded per sample at four samples (GZ9d): the
+/// fast link's loop runs the shader and the epilog once for each sample,
+/// `r1l` the bit of the sample, the varying read at the sample its first
+/// set bit names and the tile read and written for the samples of the bit
+/// only. The host runs one invocation for each sample (the module reads
+/// `SampleId`), every iteration of the loop runs in each, and only the
+/// iteration of the invocation's own sample writes the tile: so each
+/// sample's colour is its varying over its own tile sample.
+fn check_per_sample(p: &Value, t: &Translation) -> Vec<String> {
+    let name = p["name"].as_str().unwrap();
+    let i = &t.interface;
+    if i.attachments.len() != 1 || !i.attachments[0].ms {
+        return vec![format!("{name}: input attachments {:?}", i.attachments)];
+    }
+    let mut failures = Vec::new();
+    for s in 0..4u32 {
+        let inputs = |at: &exec::InputAt| match at.at {
+            exec::At::Sample(k) => smooth_at(at.component as usize, k as u32),
+            _ => f32::NAN,
+        };
+        let read = |_: u32, _: u32, _: u32, k: u32| [0, 1, 2, 3].map(|c| under_at(c, k).to_bits());
+        let uniforms = vec![0u32; num(p, "uniforms") as usize];
+        let env = Env {
+            frag_coord: [3.5, 7.5, 0.25, 1.0],
+            sample_id: s as i32,
+            invocation: [0; 3],
+            uniforms: &uniforms,
+            fetch: &none,
+            read: &read,
+            inputs: &inputs,
+            vertex: [0; 2],
+            push: &[],
+            memory: &exec::no_memory,
+            sample: &exec::no_samples,
+        };
+        let a = smooth_at(3, s);
+        let want: Vec<f32> = (0..4)
+            .map(|c| smooth_at(c, s) * a + under_at(c, s) * (1.0 - a))
+            .collect();
+        match exec::run(&t.spirv, &env) {
+            Err(e) => failures.push(format!("{name} sample {s}: {e}")),
+            Ok(fx) => match fx.outputs.get(&0) {
+                Some(got)
+                    if got
+                        .iter()
+                        .zip(&want)
+                        .all(|(g, w)| (f32::from_bits(*g) - w).abs() < 1e-6) => {}
+                got => failures.push(format!(
+                    "{name} sample {s}: colour {:?}, not {want:?}",
+                    got.map(|g| g.map(f32::from_bits))
+                )),
+            },
+        }
+    }
+    failures
+}
+
 /// E of a fragment shader.
 fn check_fragment(p: &Value, t: &Translation) -> Vec<String> {
     let name = p["name"].as_str().unwrap();
     if name == "smooth_blend" {
         return check_blend(p, t);
+    }
+    if name == "sample_blend" {
+        return check_per_sample(p, t);
     }
     let colour = if name == "constant" {
         [0.25f32, 0.5, 0.75, 1.0]
@@ -593,6 +663,9 @@ fn the_shaders_of_a_one_colour_triangle_translate_and_compute_their_meaning() {
         Op::StTile,
         Op::Iterproj,
         Op::LdTile,
+        Op::WhileIcmp,
+        Op::JmpAny,
+        Op::Ffs,
     ] {
         assert!(
             reached.get(op.name()).copied().unwrap_or(0) > 0,
