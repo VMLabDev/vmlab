@@ -1,0 +1,620 @@
+//! Slice 3 of GP-c: the integer, bit, conversion and float operations.
+//!
+//! The semantics are those of the applegpu documentation (Dougall Johnson,
+//! `docs.html`) and of the forms Mesa's compiler writes (`agx_compile.c`,
+//! `agx_lower_pseudo.c` at the pin of GW2), read for facts under D3:
+//!
+//! - `iadd`, `isub`, `imadd`, `imsub` and `imul`: a 16-bit or 32-bit source
+//!   is sign-extended when it has `sx`, else zero-extended, the added source
+//!   is negated and shifted left by `lsl n`, and `sat` clamps the result to
+//!   the destination's width, signed when a source is signed. A 64-bit
+//!   destination takes the whole product.
+//! - The conversions: the low 8, 16 or 32 bits of an integer to a float,
+//!   rounded to nearest; a float to an integer rounded toward zero (`rtz`)
+//!   or to nearest even (`rte`), saturated to the destination type, and a
+//!   NaN to 0 (GR2: the chip's own choice for a NaN is not known).
+//! - `shl`, `shr`, `bfi`, `bfeil`, `extr`, `shlhi`, `shrhi`, `asr` and
+//!   `asrh`: shifts by the low 7 bits of the shift, with the field mask of
+//!   `bitmask` (0 is all 32 bits); `shl` and `shr` are `bfi` and `bfeil` of
+//!   a zero base.
+//! - The bit operations by their truth table, `bitrev`, `popcnt`, and
+//!   `ffs`, which is the index of the highest set bit (-1 for none).
+//! - The float operations: a 16-bit source is a half, `abs` then `neg`
+//!   apply to a source, `sat` clamps the result to [0, 1] (a NaN to 0), and
+//!   a 16-bit destination is the half of the result, rounded to nearest
+//!   even. `sinr` and `sinc` are the two halves of a sine of a quadrant
+//!   angle in [0, 4): their product is the sine (Mesa's `fsin_agx`); the
+//!   split between them here is ours, as the chip's is not known (GR2).
+//!   `rsqrts` is the reciprocal square root that makes `x * rsqrts(x)` the
+//!   square root, 0 at 0 and infinite at infinity (Mesa's `fsqrt`).
+//!
+//! The exact rounding of the chip's functions (`rcp`, `rsqrt`, `exp2`,
+//! `log2` and the sine) is not known to any source (GR2): the host's is
+//! used.
+
+use super::*;
+use crate::isa::{FCOND, ROUND, minifloat};
+
+fn u64_type() -> Type {
+    Type::Int {
+        width: 64,
+        signed: false,
+    }
+}
+
+impl Tx<'_> {
+    fn ext(&mut self, inst: u32, args: &[Id]) -> Id {
+        let glsl = self.m.glsl();
+        let mut operands = vec![glsl, inst];
+        operands.extend_from_slice(args);
+        self.m.emit(op::EXT_INST, &Type::Float, &operands)
+    }
+
+    fn half_to_float(&mut self, bits: Id) -> Id {
+        let glsl = self.m.glsl();
+        let v2 = Type::Vector(Box::new(Type::Float), 2);
+        let pair = self
+            .m
+            .emit(op::EXT_INST, &v2, &[glsl, num::GLSL_UNPACK_HALF_2X16, bits]);
+        self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, 0])
+    }
+
+    fn float_to_half(&mut self, f: Id) -> Id {
+        let glsl = self.m.glsl();
+        let zero = self.m.constant_f32(0.0);
+        let v2 = Type::Vector(Box::new(Type::Float), 2);
+        let pair = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[f, zero]);
+        self.m.emit(
+            op::EXT_INST,
+            &u32_type(),
+            &[glsl, num::GLSL_PACK_HALF_2X16, pair],
+        )
+    }
+
+    /// A float source as a 32-bit float: a half widened, a minifloat
+    /// immediate, then `abs` and `neg`.
+    pub(super) fn read_float(&mut self, o: &Operand) -> Option<Id> {
+        let f = match o.kind {
+            Kind::Fimm => self.m.constant_f32(minifloat(o.value as u8)),
+            Kind::Reg | Kind::Uniform => {
+                let bits = self.read(o, 0, false)?;
+                match o.size {
+                    16 => self.half_to_float(bits),
+                    32 => self.m.emit(op::BITCAST, &Type::Float, &[bits]),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        let f = if o.abs {
+            self.ext(num::GLSL_FABS, &[f])
+        } else {
+            f
+        };
+        Some(if o.neg {
+            self.m.emit(op::F_NEGATE, &Type::Float, &[f])
+        } else {
+            f
+        })
+    }
+
+    /// Write a float result: clamped to [0, 1] by `sat`, a half into a
+    /// 16-bit destination.
+    fn write_float(&mut self, d: &Operand, f: Id, sat: bool) -> Option<()> {
+        let f = if sat {
+            let zero = self.m.constant_f32(0.0);
+            let one = self.m.constant_f32(1.0);
+            let above = self
+                .m
+                .emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[f, zero]);
+            let below = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[f, one]);
+            let low = self.m.emit(op::SELECT, &Type::Float, &[below, f, one]);
+            self.m.emit(op::SELECT, &Type::Float, &[above, low, zero])
+        } else {
+            f
+        };
+        let bits = if d.size == 16 {
+            self.float_to_half(f)
+        } else {
+            self.m.emit(op::BITCAST, &u32_type(), &[f])
+        };
+        self.write(d, 0, bits)
+    }
+
+    /// A float condition on two floats; the `n` forms are negations.
+    pub(super) fn fcmp(&mut self, cond: u32, a: Id, b: Id) -> Result<Id, String> {
+        let name = enum_name(FCOND, cond).ok_or("condition")?;
+        let (negate, base) = match name.strip_prefix("fn") {
+            Some(rest) => (true, rest),
+            None => (false, &name[1..]),
+        };
+        let c = match base {
+            "eq" => self.m.emit(op::F_ORD_EQUAL, &Type::Bool, &[a, b]),
+            "lt" => self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[a, b]),
+            "gt" => self.m.emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[a, b]),
+            "gte" => self
+                .m
+                .emit(op::F_ORD_GREATER_THAN_EQUAL, &Type::Bool, &[a, b]),
+            "lte" => self.m.emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[a, b]),
+            "ltn" | "gtn" => {
+                // The condition of a minimum or a maximum: true where the
+                // second source is a NaN, so the first is chosen.
+                let opcode = if base == "ltn" {
+                    op::F_ORD_LESS_THAN
+                } else {
+                    op::F_ORD_GREATER_THAN
+                };
+                let nan = self.m.emit(op::IS_NAN, &Type::Bool, &[b]);
+                let c = self.m.emit(opcode, &Type::Bool, &[a, b]);
+                self.m.emit(op::LOGICAL_OR, &Type::Bool, &[nan, c])
+            }
+            _ => return Err(format!("condition {name}")),
+        };
+        Ok(if negate {
+            self.m.emit(op::LOGICAL_NOT, &Type::Bool, &[c])
+        } else {
+            c
+        })
+    }
+
+    /// An integer source as 64 bits: a 64-bit register pair, or a 16-bit
+    /// or 32-bit value extended by its `sx`.
+    fn read_wide(&mut self, o: &Operand) -> Option<Id> {
+        let w = u64_type();
+        if o.size == 64 && matches!(o.kind, Kind::Reg | Kind::Uniform) {
+            let mut low = *o;
+            low.size = 32;
+            let mut high = low;
+            high.value += 2;
+            let lo = self.read(&low, 0, false)?;
+            let hi = self.read(&high, 0, false)?;
+            let lo = self.m.emit(op::U_CONVERT, &w, &[lo]);
+            let hi = self.m.emit(op::U_CONVERT, &w, &[hi]);
+            let k = self.m.constant_u64(32);
+            let hi = self.m.emit(op::SHIFT_LEFT_LOGICAL, &w, &[hi, k]);
+            return Some(self.m.emit(op::BITWISE_OR, &w, &[lo, hi]));
+        }
+        let v = self.read(o, 0, o.sx)?;
+        let opcode = if o.sx { op::S_CONVERT } else { op::U_CONVERT };
+        Some(self.m.emit(opcode, &w, &[v]))
+    }
+
+    /// Write 64 bits into a 64-bit destination: four halves.
+    pub(super) fn write64(&mut self, d: &Operand, v: Id) -> Option<()> {
+        let w = u64_type();
+        let lo = self.m.emit(op::U_CONVERT, &u32_type(), &[v]);
+        let k = self.m.constant_u64(32);
+        let hi = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[v, k]);
+        let hi = self.m.emit(op::U_CONVERT, &u32_type(), &[hi]);
+        let mut half = *d;
+        half.size = 32;
+        self.write(&half, 0, lo)?;
+        half.value += 2;
+        self.write(&half, 0, hi)
+    }
+
+    /// `iadd`, `isub`, `imul`, `imadd` and `imsub`.
+    pub(super) fn imad(&mut self, ins: &Instr) -> Result<(), String> {
+        let d = ins.dests[0];
+        let (a, b, c) = match ins.op {
+            Op::Iadd | Op::Isub => (ins.srcs[0], None, Some(ins.srcs[1])),
+            Op::Imul => (ins.srcs[0], Some(ins.srcs[1]), None),
+            _ => (ins.srcs[0], Some(ins.srcs[1]), Some(ins.srcs[2])),
+        };
+        let negate = matches!(ins.op, Op::Isub | Op::Imsub);
+        let shift = ins.modifier("shift").unwrap_or(0);
+        let sat = ins.modifier("sat") == Some(1);
+        let sources: Vec<Operand> = [Some(a), b, c].into_iter().flatten().collect();
+        let wide = d.size == 64 || sat || sources.iter().any(|s| s.size == 64);
+        if !wide {
+            let u = u32_type();
+            let mut r = self.read(&a, 0, a.sx).ok_or("first source")?;
+            if let Some(b) = b {
+                let vb = self.read(&b, 0, b.sx).ok_or("second source")?;
+                r = self.m.emit(op::I_MUL, &u, &[r, vb]);
+            }
+            if let Some(c) = c {
+                let mut vc = self.read(&c, 0, c.sx).ok_or("added source")?;
+                if negate {
+                    let zero = self.m.constant_u32(0);
+                    vc = self.m.emit(op::I_SUB, &u, &[zero, vc]);
+                }
+                if shift != 0 {
+                    let k = self.m.constant_u32(shift);
+                    vc = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[vc, k]);
+                }
+                r = self.m.emit(op::I_ADD, &u, &[r, vc]);
+            }
+            return self.write(&d, 0, r).ok_or_else(|| "dest".into());
+        }
+        let w = u64_type();
+        self.m.capability(num::CAP_INT64);
+        let mut r = self.read_wide(&a).ok_or("first source")?;
+        if let Some(b) = b {
+            let vb = self.read_wide(&b).ok_or("second source")?;
+            r = self.m.emit(op::I_MUL, &w, &[r, vb]);
+        }
+        if let Some(c) = c {
+            let mut vc = self.read_wide(&c).ok_or("added source")?;
+            if negate {
+                vc = self.m.emit(op::S_NEGATE, &w, &[vc]);
+            }
+            if shift != 0 {
+                let k = self.m.constant_u64(u64::from(shift));
+                vc = self.m.emit(op::SHIFT_LEFT_LOGICAL, &w, &[vc, k]);
+            }
+            r = self.m.emit(op::I_ADD, &w, &[r, vc]);
+        }
+        if sat && shift == 0 && d.size <= 32 && sources.iter().all(|s| s.size <= 32) {
+            let bits = u32::from(d.size);
+            let signed = sources.iter().any(|s| s.sx);
+            if signed {
+                let lo = self.m.constant_u64((-(1i64 << (bits - 1))) as u64);
+                let hi = self.m.constant_u64((1u64 << (bits - 1)) - 1);
+                let under = self.m.emit(op::S_LESS_THAN, &Type::Bool, &[r, lo]);
+                let over = self.m.emit(op::S_GREATER_THAN, &Type::Bool, &[r, hi]);
+                let r1 = self.m.emit(op::SELECT, &w, &[over, hi, r]);
+                r = self.m.emit(op::SELECT, &w, &[under, lo, r1]);
+            } else {
+                // Unsigned: the sum of extended sources is below 2^63, so a
+                // negative 64-bit value is a difference below zero.
+                let zero = self.m.constant_u64(0);
+                let max = self.m.constant_u64((1u64 << bits) - 1);
+                let under = self.m.emit(op::S_LESS_THAN, &Type::Bool, &[r, zero]);
+                let over = self.m.emit(op::U_GREATER_THAN, &Type::Bool, &[r, max]);
+                let r1 = self.m.emit(op::SELECT, &w, &[over, max, r]);
+                r = self.m.emit(op::SELECT, &w, &[under, zero, r1]);
+            }
+        }
+        if d.size == 64 {
+            self.write64(&d, r).ok_or_else(|| "dest".into())
+        } else {
+            let r = self.m.emit(op::U_CONVERT, &u32_type(), &[r]);
+            self.write(&d, 0, r).ok_or_else(|| "dest".into())
+        }
+    }
+
+    /// The conversions between integers and floats.
+    pub(super) fn convert(&mut self, ins: &Instr) -> Result<(), String> {
+        let (d, s) = (ins.dests[0], ins.srcs[0]);
+        let u = u32_type();
+        let round = enum_name(ROUND, ins.modifier("round").unwrap_or(0)).ok_or("round")?;
+        let to_float = matches!(
+            ins.op,
+            Op::U8ToF | Op::S8ToF | Op::U16ToF | Op::S16ToF | Op::U32ToF | Op::S32ToF
+        );
+        if to_float {
+            let v = self.read(&s, 0, false).ok_or("source")?;
+            let (width, signed) = match ins.op {
+                Op::U8ToF => (8, false),
+                Op::S8ToF => (8, true),
+                Op::U16ToF => (16, false),
+                Op::S16ToF => (16, true),
+                Op::U32ToF => (32, false),
+                _ => (32, true),
+            };
+            // Only a 32-bit integer can be inexact in a float; Mesa rounds
+            // those to nearest.
+            if round == "rtz" && (width == 32 || d.size == 16) {
+                return Err("an inexact conversion rounded toward zero".into());
+            }
+            let v = if width < 32 {
+                let k = self.m.constant_u32(32 - width);
+                let up = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[v, k]);
+                let opcode = if signed {
+                    op::SHIFT_RIGHT_ARITHMETIC
+                } else {
+                    op::SHIFT_RIGHT_LOGICAL
+                };
+                self.m.emit(opcode, &u, &[up, k])
+            } else {
+                v
+            };
+            let opcode = if signed {
+                op::CONVERT_S_TO_F
+            } else {
+                op::CONVERT_U_TO_F
+            };
+            let f = self.m.emit(opcode, &Type::Float, &[v]);
+            return self.write_float(&d, f, false).ok_or_else(|| "dest".into());
+        }
+        if !matches!(s.kind, Kind::Reg | Kind::Uniform) {
+            return Err("an immediate float".into());
+        }
+        let bits = self.read(&s, 0, false).ok_or("source")?;
+        let f = match s.size {
+            16 => self.half_to_float(bits),
+            _ => self.m.emit(op::BITCAST, &Type::Float, &[bits]),
+        };
+        let f = if round == "rte" {
+            self.ext(num::GLSL_ROUND_EVEN, &[f])
+        } else {
+            self.ext(num::GLSL_TRUNC, &[f])
+        };
+        let (width, signed) = match ins.op {
+            Op::FToU16 => (16u32, false),
+            Op::FToS16 => (16, true),
+            Op::FToU32 => (32, false),
+            _ => (32, true),
+        };
+        // Saturate: below the range the least value, at or above its top
+        // the greatest, a NaN 0.
+        let (lo_f, top_f, lo, hi) = if signed {
+            let half = 2f64.powi(width as i32 - 1);
+            (
+                -half as f32,
+                half as f32,
+                (-(half as i64)) as u32,
+                (half as i64 - 1) as u32,
+            )
+        } else {
+            (0.0, 2f64.powi(width as i32) as f32, 0, ((1u64 << width) - 1) as u32)
+        };
+        let lo_c = self.m.constant_f32(lo_f);
+        let top_c = self.m.constant_f32(top_f);
+        let lo_i = self.m.constant_u32(lo);
+        let hi_i = self.m.constant_u32(hi);
+        let zero = self.m.constant_u32(0);
+        let opcode = if signed {
+            op::CONVERT_F_TO_S
+        } else {
+            op::CONVERT_F_TO_U
+        };
+        let ty = if signed {
+            Type::Int {
+                width: 32,
+                signed: true,
+            }
+        } else {
+            u.clone()
+        };
+        let conv = self.m.emit(opcode, &ty, &[f]);
+        let conv = if signed {
+            self.m.emit(op::BITCAST, &u, &[conv])
+        } else {
+            conv
+        };
+        let under = self
+            .m
+            .emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[f, lo_c]);
+        let over = self
+            .m
+            .emit(op::F_ORD_GREATER_THAN_EQUAL, &Type::Bool, &[f, top_c]);
+        let nan = self.m.emit(op::IS_NAN, &Type::Bool, &[f]);
+        let r = self.m.emit(op::SELECT, &u, &[over, hi_i, conv]);
+        let r = self.m.emit(op::SELECT, &u, &[under, lo_i, r]);
+        let r = self.m.emit(op::SELECT, &u, &[nan, zero, r]);
+        self.write(&d, 0, r).ok_or_else(|| "dest".into())
+    }
+
+    /// The shifts and bit field operations.
+    pub(super) fn bitfield(&mut self, ins: &Instr) -> Result<(), String> {
+        let d = ins.dests[0];
+        let w = u64_type();
+        self.m.capability(num::CAP_INT64);
+        let (base, value, amount) = match ins.op {
+            Op::Shl | Op::Shr => (None, ins.srcs[0], ins.srcs[1]),
+            Op::Asr | Op::Asrh => {
+                let third = ins.srcs[2];
+                if third.kind != Kind::Imm
+                    || third.value != 0
+                    || ins.immediate("bitmask") != Some(0)
+                {
+                    return Err("asr with a third source or a mask".into());
+                }
+                (None, ins.srcs[0], ins.srcs[1])
+            }
+            _ => (Some(ins.srcs[0]), ins.srcs[1], ins.srcs[2]),
+        };
+        let m = ins.immediate("bitmask").unwrap_or(0) as u32;
+        let mask_v = if m == 0 { 0xffff_ffff } else { (1u64 << m) - 1 };
+        let mask = self.m.constant_u64(mask_v);
+        let k7f = self.m.constant_u32(0x7f);
+        let s = self.read(&amount, 0, false).ok_or("shift")?;
+        let s = self.m.emit(op::BITWISE_AND, &u32_type(), &[s, k7f]);
+        let s = self.m.emit(op::U_CONVERT, &w, &[s]);
+        let zero = self.m.constant_u64(0);
+        let k32 = self.m.constant_u64(32);
+        let k63 = self.m.constant_u64(63);
+        let k64 = self.m.constant_u64(64);
+        let a = match base {
+            Some(o) => {
+                let v = self.read(&o, 0, false).ok_or("base")?;
+                self.m.emit(op::U_CONVERT, &w, &[v])
+            }
+            None => zero,
+        };
+        let r = if matches!(ins.op, Op::Asr | Op::Asrh) {
+            let v = self.read(&value, 0, true).ok_or("value")?;
+            let mut sa = self.m.emit(op::S_CONVERT, &w, &[v]);
+            if ins.op == Op::Asrh {
+                sa = self.m.emit(op::SHIFT_LEFT_LOGICAL, &w, &[sa, k32]);
+            }
+            let big = self.m.emit(op::U_GREATER_THAN, &Type::Bool, &[s, k63]);
+            let sm = self.m.emit(op::SELECT, &w, &[big, k63, s]);
+            self.m.emit(op::SHIFT_RIGHT_ARITHMETIC, &w, &[sa, sm])
+        } else {
+            let v = self.read(&value, 0, false).ok_or("value")?;
+            let b = self.m.emit(op::U_CONVERT, &w, &[v]);
+            // Shifts of 64 or more give 0.
+            let shl = |t: &mut Self, x: Id, by: Id| {
+                let big = t.m.emit(op::U_GREATER_THAN_EQUAL, &Type::Bool, &[by, k64]);
+                let r = t.m.emit(op::SHIFT_LEFT_LOGICAL, &w, &[x, by]);
+                t.m.emit(op::SELECT, &w, &[big, zero, r])
+            };
+            let shr = |t: &mut Self, x: Id, by: Id| {
+                let big = t.m.emit(op::U_GREATER_THAN_EQUAL, &Type::Bool, &[by, k64]);
+                let r = t.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[x, by]);
+                t.m.emit(op::SELECT, &w, &[big, zero, r])
+            };
+            let keep = |t: &mut Self, a: Id, field: Id, value: Id| {
+                let not = t.m.emit(op::NOT, &w, &[field]);
+                let a = t.m.emit(op::BITWISE_AND, &w, &[a, not]);
+                let v = t.m.emit(op::BITWISE_AND, &w, &[value, field]);
+                t.m.emit(op::BITWISE_OR, &w, &[a, v])
+            };
+            match ins.op {
+                Op::Shl | Op::Bfi => {
+                    let field = shl(self, mask, s);
+                    let bm = self.m.emit(op::BITWISE_AND, &w, &[b, mask]);
+                    let moved = shl(self, bm, s);
+                    keep(self, a, field, moved)
+                }
+                Op::Shr | Op::Bfeil => {
+                    let moved = shr(self, b, s);
+                    keep(self, a, mask, moved)
+                }
+                Op::Extr => {
+                    let hi = self.m.emit(op::SHIFT_LEFT_LOGICAL, &w, &[b, k32]);
+                    let pair = self.m.emit(op::BITWISE_OR, &w, &[hi, a]);
+                    let moved = shr(self, pair, s);
+                    self.m.emit(op::BITWISE_AND, &w, &[moved, mask])
+                }
+                Op::Shlhi => {
+                    let ge = self
+                        .m
+                        .emit(op::U_GREATER_THAN_EQUAL, &Type::Bool, &[s, k32]);
+                    let over = self.m.emit(op::I_SUB, &w, &[s, k32]);
+                    let over = self.m.emit(op::SELECT, &w, &[ge, over, zero]);
+                    let under = self.m.emit(op::I_SUB, &w, &[k32, s]);
+                    let under = self.m.emit(op::SELECT, &w, &[ge, zero, under]);
+                    let left = shl(self, b, over);
+                    let right = shr(self, b, under);
+                    let moved = self.m.emit(op::SELECT, &w, &[ge, left, right]);
+                    let field = shl(self, mask, over);
+                    keep(self, a, field, moved)
+                }
+                _ => {
+                    // shrhi
+                    let lt = self.m.emit(op::U_LESS_THAN, &Type::Bool, &[s, k32]);
+                    let capped = self.m.emit(op::SELECT, &w, &[lt, s, k32]);
+                    let high_mask = self.m.emit(op::SHIFT_LEFT_LOGICAL, &w, &[mask, k32]);
+                    let field = shr(self, high_mask, capped);
+                    let high = self.m.emit(op::SHIFT_LEFT_LOGICAL, &w, &[b, k32]);
+                    let moved = shr(self, high, s);
+                    keep(self, a, field, moved)
+                }
+            }
+        };
+        let r = self.m.emit(op::U_CONVERT, &u32_type(), &[r]);
+        self.write(&d, 0, r).ok_or_else(|| "dest".into())
+    }
+
+    /// The two-source bit operations by their truth table.
+    pub(super) fn bitop(&mut self, ins: &Instr) -> Result<(), String> {
+        let d = ins.dests[0];
+        let u = u32_type();
+        // The truth table bits: tt0 for neither, tt1 for a alone, tt2 for
+        // b alone, tt3 for both.
+        let tt: u32 = match ins.op {
+            Op::Zero => 0b0000,
+            Op::And => 0b1000,
+            Op::Andn1 => 0b0100,
+            Op::Andn2 => 0b0010,
+            Op::Xor => 0b0110,
+            Op::Or => 0b1110,
+            Op::Nor => 0b0001,
+            Op::Xnor => 0b1001,
+            Op::Orn1 => 0b1101,
+            Op::Orn2 => 0b1011,
+            Op::Nand => 0b0111,
+            _ => 0b1111,
+        };
+        let a = self.read(&ins.srcs[0], 0, false).ok_or("first source")?;
+        let b = self.read(&ins.srcs[1], 0, false).ok_or("second source")?;
+        let na = self.m.emit(op::NOT, &u, &[a]);
+        let nb = self.m.emit(op::NOT, &u, &[b]);
+        let mut r = self.m.constant_u32(0);
+        for (bit, (x, y)) in [(na, nb), (a, nb), (na, b), (a, b)].into_iter().enumerate() {
+            if tt & (1 << bit) != 0 {
+                let term = self.m.emit(op::BITWISE_AND, &u, &[x, y]);
+                r = self.m.emit(op::BITWISE_OR, &u, &[r, term]);
+            }
+        }
+        self.write(&d, 0, r).ok_or_else(|| "dest".into())
+    }
+
+    /// `bitrev`, `popcnt` and `ffs` of a zero-extended source.
+    pub(super) fn unary(&mut self, ins: &Instr) -> Result<(), String> {
+        let d = ins.dests[0];
+        let u = u32_type();
+        let a = self.read(&ins.srcs[0], 0, false).ok_or("source")?;
+        let r = match ins.op {
+            Op::Bitrev => self.m.emit(op::BIT_REVERSE, &u, &[a]),
+            Op::Popcnt => self.m.emit(op::BIT_COUNT, &u, &[a]),
+            _ => {
+                let glsl = self.m.glsl();
+                self.m
+                    .emit(op::EXT_INST, &u, &[glsl, num::GLSL_FIND_U_MSB, a])
+            }
+        };
+        self.write(&d, 0, r).ok_or_else(|| "dest".into())
+    }
+
+    /// The float operations.
+    pub(super) fn float(&mut self, ins: &Instr) -> Result<(), String> {
+        let d = ins.dests[0];
+        let sat = ins.modifier("sat") == Some(1);
+        let f = Type::Float;
+        let mut src = Vec::new();
+        for (n, s) in ins.srcs.iter().enumerate() {
+            src.push(self.read_float(s).ok_or(format!("source {n}"))?);
+        }
+        let r = match ins.op {
+            Op::Fadd | Op::Hadd => self.m.emit(op::F_ADD, &f, &[src[0], src[1]]),
+            Op::Fmul | Op::Hmul => self.m.emit(op::F_MUL, &f, &[src[0], src[1]]),
+            Op::Ffma | Op::Hfma => self.ext(num::GLSL_FMA, &[src[0], src[1], src[2]]),
+            Op::Floor => self.ext(num::GLSL_FLOOR, &[src[0]]),
+            Op::Ceil => self.ext(num::GLSL_CEIL, &[src[0]]),
+            Op::Trunc => self.ext(num::GLSL_TRUNC, &[src[0]]),
+            Op::Rint => self.ext(num::GLSL_ROUND_EVEN, &[src[0]]),
+            Op::Log2 => self.ext(num::GLSL_LOG2, &[src[0]]),
+            Op::Exp2 => self.ext(num::GLSL_EXP2, &[src[0]]),
+            Op::Rsqrt => self.ext(num::GLSL_INVERSE_SQRT, &[src[0]]),
+            Op::Rcp => {
+                let one = self.m.constant_f32(1.0);
+                self.m.emit(op::F_DIV, &f, &[one, src[0]])
+            }
+            Op::Rsqrts => {
+                let x = src[0];
+                let zero = self.m.constant_f32(0.0);
+                let inf = self.m.constant_f32(f32::INFINITY);
+                let is_zero = self.m.emit(op::F_ORD_EQUAL, &Type::Bool, &[x, zero]);
+                let is_inf = self.m.emit(op::F_ORD_EQUAL, &Type::Bool, &[x, inf]);
+                let r = self.ext(num::GLSL_INVERSE_SQRT, &[x]);
+                let r = self.m.emit(op::SELECT, &f, &[is_inf, inf, r]);
+                self.m.emit(op::SELECT, &f, &[is_zero, zero, r])
+            }
+            Op::Sinr => {
+                // The quadrant angle q in [0, 4) folded to y in [-1, 1]
+                // with sin(y quadrants) = sin(q quadrants).
+                let q = src[0];
+                let one = self.m.constant_f32(1.0);
+                let two = self.m.constant_f32(2.0);
+                let three = self.m.constant_f32(3.0);
+                let four = self.m.constant_f32(4.0);
+                let first = self.m.emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[q, one]);
+                let middle = self
+                    .m
+                    .emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[q, three]);
+                let back = self.m.emit(op::F_SUB, &f, &[two, q]);
+                let last = self.m.emit(op::F_SUB, &f, &[q, four]);
+                let r = self.m.emit(op::SELECT, &f, &[middle, back, last]);
+                self.m.emit(op::SELECT, &f, &[first, q, r])
+            }
+            Op::Sinc => {
+                // sin(y quadrants) / y, pi/2 at 0.
+                let y = src[0];
+                let quarter = self.m.constant_f32(std::f32::consts::FRAC_PI_2);
+                let zero = self.m.constant_f32(0.0);
+                let angle = self.m.emit(op::F_MUL, &f, &[y, quarter]);
+                let s = self.ext(num::GLSL_SIN, &[angle]);
+                let div = self.m.emit(op::F_DIV, &f, &[s, y]);
+                let at_zero = self.m.emit(op::F_ORD_EQUAL, &Type::Bool, &[y, zero]);
+                self.m.emit(op::SELECT, &f, &[at_zero, quarter, div])
+            }
+            _ => return Err("not a float operation of slice 3".into()),
+        };
+        self.write_float(&d, r, sat).ok_or_else(|| "dest".into())
+    }
+}

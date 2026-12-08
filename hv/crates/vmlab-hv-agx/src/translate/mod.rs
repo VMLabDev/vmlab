@@ -31,9 +31,21 @@
 //!   of one invocation per pixel.
 //! - `wait` has no meaning in SPIR-V, where a fetch completes in order.
 //!
+//! GZ8 adds slices 2 and 3 for the programs of Mesa's GL driver:
+//!
+//! - [`alu`]: the integer, bit, conversion and float operations of slice 3,
+//!   in both widths, with half floats, the float source modifiers and
+//!   saturation;
+//! - [`flow`]: the control flow of slice 2, the nesting counter `r0l` and
+//!   the execution flag it gives, a loop for a backward `jmp_any`, so that
+//!   the SPIR-V is structured.
+//!
 //! Everything else, and every operand form these instructions take that
-//! the background and end-of-tile programs do not use, is refused with the
-//! offset and the reason (GD8).
+//! Mesa's compiler does not write, is refused with the offset and the reason
+//! (GD8).
+
+mod alu;
+mod flow;
 
 use std::collections::HashMap;
 
@@ -145,14 +157,15 @@ pub fn translate(
         }
     }
     let mut t = Tx::new(stage, bindings, uniform_halves);
+    if flow::has_control_flow(program) {
+        // The flag of the thread's execution, which the control flow
+        // instructions compute from `r0l`.
+        t.exec = Some(t.m.variable(num::SC_PRIVATE, &Type::Bool));
+    }
     if let Some(pre) = &program.preamble {
-        for ins in pre {
-            t.instr(ins, "preamble")?;
-        }
+        t.part(pre, "preamble")?;
     }
-    for ins in &program.main {
-        t.instr(ins, "main")?;
-    }
+    t.part(&program.main, "main")?;
     Ok(t.finish())
 }
 
@@ -172,6 +185,8 @@ struct Tx<'a> {
     images: HashMap<u32, (Id, Class, bool)>,
     /// Register halves whose value the translation knows.
     known: HashMap<u16, u16>,
+    /// The execution flag of a program with control flow.
+    exec: Option<Id>,
     iface: Interface,
 }
 
@@ -245,6 +260,7 @@ impl<'a> Tx<'a> {
             tiles: HashMap::new(),
             images: HashMap::new(),
             known: HashMap::new(),
+            exec: None,
             iface: Interface {
                 uniform_halves,
                 ..Interface::default()
@@ -337,6 +353,9 @@ impl<'a> Tx<'a> {
             _ => return None,
         };
         let base = o.value as u16 + i * u16::from(o.size / 16);
+        if o.size == 64 {
+            return self.write64(o, value);
+        }
         let lo = self.m.emit(op::U_CONVERT, &u16_type(), &[value]);
         match o.size {
             16 => self.store_half(reg, base, lo),
@@ -497,6 +516,17 @@ impl<'a> Tx<'a> {
             .map(|(_, rt)| *rt)
     }
 
+    /// Translate one part, straight or, with control flow, structured.
+    fn part(&mut self, code: &[Instr], part: &'static str) -> Result<(), TranslateError> {
+        if self.exec.is_some() {
+            return self.structured(code, part);
+        }
+        for ins in code {
+            self.instr(ins, part)?;
+        }
+        Ok(())
+    }
+
     fn instr(&mut self, ins: &Instr, part: &'static str) -> Result<(), TranslateError> {
         let bad = |why: &str| outside(ins, part, why);
         match ins.op {
@@ -543,20 +573,91 @@ impl<'a> Tx<'a> {
                     self.store_half(false, u, v);
                 }
             }
-            Op::Icsel => self.csel(ins).map_err(|w| bad(&w))?,
+            Op::Icsel | Op::Fcsel => self.csel(ins).map_err(|w| bad(&w))?,
+            Op::Iadd | Op::Isub | Op::Imul | Op::Imadd | Op::Imsub => {
+                self.imad(ins).map_err(|w| bad(&w))?
+            }
+            Op::U8ToF
+            | Op::S8ToF
+            | Op::FToU16
+            | Op::FToS16
+            | Op::U16ToF
+            | Op::S16ToF
+            | Op::FToU32
+            | Op::FToS32
+            | Op::U32ToF
+            | Op::S32ToF => self.convert(ins).map_err(|w| bad(&w))?,
+            Op::Shl
+            | Op::Shr
+            | Op::Bfi
+            | Op::Bfeil
+            | Op::Extr
+            | Op::Shlhi
+            | Op::Shrhi
+            | Op::Asr
+            | Op::Asrh => self.bitfield(ins).map_err(|w| bad(&w))?,
+            Op::Ffma
+            | Op::Hfma
+            | Op::Fadd
+            | Op::Fmul
+            | Op::Hadd
+            | Op::Hmul
+            | Op::Floor
+            | Op::Rsqrts
+            | Op::Rcp
+            | Op::Rsqrt
+            | Op::Sinr
+            | Op::Sinc
+            | Op::Log2
+            | Op::Exp2
+            | Op::Ceil
+            | Op::Trunc
+            | Op::Rint => self.float(ins).map_err(|w| bad(&w))?,
+            Op::Zero
+            | Op::And
+            | Op::Andn1
+            | Op::Andn2
+            | Op::Xor
+            | Op::Or
+            | Op::Nor
+            | Op::Xnor
+            | Op::Orn1
+            | Op::Orn2
+            | Op::Nand
+            | Op::One => self.bitop(ins).map_err(|w| bad(&w))?,
+            Op::Bitrev | Op::Popcnt | Op::Ffs => self.unary(ins).map_err(|w| bad(&w))?,
+            Op::Intl => return Err(bad("the bit interleave has no source of its meaning")),
+            Op::Dfdx | Op::Dfdy => {
+                return Err(bad("derivatives need the threads of a quad (GZ9)"));
+            }
+            Op::JmpIncomplete | Op::Ret | Op::CallReg | Op::Call => {
+                return Err(bad("calls and returns are outside the form of slice 2 (GX6)"));
+            }
+            Op::PopExec
+            | Op::IfIcmp
+            | Op::ElseIcmp
+            | Op::WhileIcmp
+            | Op::UpdateExec
+            | Op::IfFcmp
+            | Op::ElseFcmp
+            | Op::WhileFcmp
+            | Op::JmpAny
+            | Op::JmpNone => return Err(bad("control flow outside a structured part")),
             Op::StTile => self.st_tile(ins).map_err(|w| bad(&w))?,
             Op::Smpi => self.smpi(ins).map_err(|w| bad(&w))?,
             Op::Imgwblk => self.imgwblk(ins).map_err(|w| bad(&w))?,
-            Op::NotA | Op::MovA | Op::Smpf => {
-                return Err(bad("not used by the background and end-of-tile programs"));
+            Op::NotA | Op::MovA => {
+                return Err(bad("an undefined truth table"));
             }
+            Op::Smpf => return Err(bad("sampling is GZ10")),
         }
         Ok(())
     }
 
-    fn csel(&mut self, ins: &Instr) -> Result<(), String> {
-        let cond = enum_name(crate::isa::ICOND, ins.modifier("condition").unwrap_or(0))
-            .ok_or("condition")?;
+    /// An integer condition of `csel` or of a control flow instruction on
+    /// two sources; a 16-bit source is sign-extended for a signed one.
+    fn icmp(&mut self, cond: u32, a: &Operand, b: &Operand) -> Result<Id, String> {
+        let cond = enum_name(crate::isa::ICOND, cond).ok_or("condition")?;
         let signed = matches!(cond, "seq" | "slt" | "sgt" | "nseq" | "sgte" | "slte");
         let opcode = match cond {
             "ieq" | "seq" => op::I_EQUAL,
@@ -570,12 +671,23 @@ impl<'a> Tx<'a> {
             "sgte" => op::S_GREATER_THAN_EQUAL,
             _ => op::S_LESS_THAN_EQUAL,
         };
+        let a = self.read(a, 0, signed).ok_or("first source")?;
+        let b = self.read(b, 0, signed).ok_or("second source")?;
+        Ok(self.m.emit(opcode, &Type::Bool, &[a, b]))
+    }
+
+    fn csel(&mut self, ins: &Instr) -> Result<(), String> {
+        let cond = ins.modifier("condition").unwrap_or(0);
+        let c = if ins.op == Op::Fcsel {
+            let a = self.read_float(&ins.srcs[0]).ok_or("first source")?;
+            let b = self.read_float(&ins.srcs[1]).ok_or("second source")?;
+            self.fcmp(cond, a, b)?
+        } else {
+            self.icmp(cond, &ins.srcs[0], &ins.srcs[1])?
+        };
         let d = ins.dests[0];
-        let a = self.read(&ins.srcs[0], 0, signed).ok_or("first source")?;
-        let b = self.read(&ins.srcs[1], 0, signed).ok_or("second source")?;
         let x = self.read(&ins.srcs[2], 0, false).ok_or("third source")?;
         let y = self.read(&ins.srcs[3], 0, false).ok_or("fourth source")?;
-        let c = self.m.emit(opcode, &Type::Bool, &[a, b]);
         let r = self.m.emit(op::SELECT, &u32_type(), &[c, x, y]);
         self.write(&d, 0, r).ok_or("dest")?;
         Ok(())
