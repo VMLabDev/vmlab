@@ -148,6 +148,8 @@ refuse_sysvals(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    if (strncmp(info->name, "load_", 5) == 0 &&
        (strstr(info->name, "_agx") || strstr(info->name, "_poly")) &&
        intr->intrinsic != nir_intrinsic_load_exported_agx &&
+       /* the tile read of a blending epilog: ld_tile, the chip's own */
+       intr->intrinsic != nir_intrinsic_load_local_pixel_agx &&
        intr->intrinsic != nir_intrinsic_load_preamble) {
       fprintf(stderr, "a system value the oracle does not lower: %s\n",
               info->name);
