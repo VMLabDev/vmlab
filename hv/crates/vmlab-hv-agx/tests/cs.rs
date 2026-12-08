@@ -290,7 +290,7 @@ fn kernels_compute_what_their_glsl_computes() {
         let local = [local[0], local[1], local[2]];
         let global = global(glsl);
         let groups = [0, 1, 2].map(|c| global[c].div_ceil(local[c]));
-        if (0..3).any(|c| global[c] % local[c] != 0) {
+        if (0..3).any(|c| !global[c].is_multiple_of(local[c])) {
             ragged += 1;
         }
 
