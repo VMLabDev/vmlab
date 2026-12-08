@@ -1,33 +1,46 @@
 //! The second corpus of GZ8 (`hv/docs/plans/phase-asahi/GS1-GPU.md`, GU6):
 //! the programs Mesa's GL driver for the AGX writes for the shader groups of
 //! the GLES 2 conformance suite, `dEQP-GLES2.functional.shaders.*`, made by
-//! `hv/scripts/agx-deqp.sh` and kept in `tests/corpus/deqp.jsonl`.
+//! `hv/scripts/agx-deqp.sh` and kept, one distinct part of a program a line,
+//! in `tests/corpus/deqp.jsonl.gz`.
 //!
-//! These programs are whole shaders: they read vertex attributes and
-//! varyings, write varyings and sample textures, which are the instructions
-//! of slices 4 and 5 of GP-c (GZ7, GZ9, GZ10). So the harness here is D and
-//! the count: every instruction of the table prints as Mesa printed it, an
-//! instruction the table refuses is one of a later slice (never one of the
-//! arithmetic or the control flow of slices 2 and 3), and the instructions
-//! reached are counted. A fragment program whose every instruction is in
-//! the table must translate, and its module must pass `spirv-val` where the
-//! tool is installed.
+//! These are whole shaders: they read vertex attributes and varyings, write
+//! varyings, sample textures and spill to the stack, which are instructions
+//! of slices 4 and 5 of GP-c (GZ7, GZ9, GZ10), and a fragment main part
+//! falls through to the epilog that Mesa's GL driver links at draw time. So
+//! the harness here is D and the count, not T: every instruction the table
+//! decodes prints as Mesa printed it, address and bytes included; an
+//! instruction the table refuses is one of a later slice, never one of the
+//! arithmetic or the control flow of slices 2 and 3; and the instructions
+//! reached are counted by Mesa's mnemonic (GU6).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Command;
+use std::io::Read;
 
 use serde_json::Value;
 use vmlab_hv_agx::isa::decode_one;
-use vmlab_hv_agx::program::decode_program;
-use vmlab_hv_agx::translate::{Bindings, Stage, translate};
 
-/// The distinct programs of the run at the pins of `agx-deqp.sh`.
-const PROGRAMS: usize = 0;
+/// The distinct parts of the run at the pins of `agx-deqp.sh`: Mesa
+/// mesa-26.3.1 and VK-GL-CTS opengl-es-cts-3.2.14.1.
+const PARTS: usize = 5038;
 
-/// Mesa's mnemonics of the instructions of later slices: inputs and outputs
-/// (slice 4), memory and sampling (slices 4 and 5), and the derivatives,
-/// which need the threads of a quad (GZ9).
-const LATER: &[&str] = &[];
+/// Mesa's mnemonics of the instructions of later slices that the run
+/// reaches: varyings in and out (slice 4: `iter`, `st_var`), sampling
+/// (slice 4: `smpf`), discard and the wait for the pixel's earlier
+/// fragments (slice 4: `sample_mask`, `pixwait`, GZ9), memory through the
+/// address table (slice 5: `load`) and the spill stack (slice 5:
+/// `stack_adjust`, `stack_load`, `stack_store`).
+const LATER: &[&str] = &[
+    "iter",
+    "st_var",
+    "smpf",
+    "sample_mask",
+    "pixwait",
+    "load",
+    "stack_adjust",
+    "stack_load",
+    "stack_store",
+];
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -50,10 +63,13 @@ fn parse(line: &str) -> (usize, Vec<u8>, String) {
 }
 
 fn corpus() -> Vec<Value> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/deqp.jsonl");
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
-        .lines()
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/deqp.jsonl.gz");
+    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(file)
+        .read_to_string(&mut text)
+        .unwrap_or_else(|e| panic!("{path}: {e}"));
+    text.lines()
         .map(|l| serde_json::from_str(l).expect("a JSON line"))
         .collect()
 }
@@ -61,100 +77,49 @@ fn corpus() -> Vec<Value> {
 #[test]
 fn the_conformance_shaders_decode_as_mesa_prints_them_up_to_later_slices() {
     let corpus = corpus();
-    let validator = Command::new("spirv-val").arg("--version").output().is_ok();
-    let dir = std::env::temp_dir().join(format!("vmlab-hv-agx-deqp-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
     let mut reached: BTreeMap<String, usize> = BTreeMap::new();
     let mut decoded: BTreeSet<String> = BTreeSet::new();
     let mut refused: BTreeMap<String, usize> = BTreeMap::new();
-    let (mut lines, mut matched, mut whole, mut translated, mut cases) = (0, 0, 0, 0, 0);
+    let (mut lines, mut matched, mut shaders, mut whole) = (0, 0, 0, 0);
     let mut failures = Vec::new();
     for p in &corpus {
         let case = p["case"].as_str().unwrap();
-        cases += p["cases"].as_u64().unwrap();
-        let mut parts: Vec<(bool, Vec<u8>)> = Vec::new();
+        shaders += p["shaders"].as_u64().unwrap();
+        let text = p["disasm"].as_str().unwrap();
+        let code: Vec<u8> = text.lines().flat_map(|l| parse(l).1).collect();
         let mut complete = true;
-        for part in p["parts"].as_array().unwrap() {
-            let text = part["disasm"].as_str().unwrap();
-            let code: Vec<u8> = text.lines().flat_map(|l| parse(l).1).collect();
-            for line in text.lines() {
-                let (off, _, mnemonic) = parse(line);
-                lines += 1;
-                *reached.entry(mnemonic.clone()).or_default() += 1;
-                match decode_one(&code, off) {
-                    Ok(i) => {
-                        let ours = i.disasm(off);
-                        if ours.trim_end() == line.trim_end() {
-                            matched += 1;
-                            decoded.insert(mnemonic);
-                        } else {
-                            failures.push(format!("{case}: ours  {ours}\n  Mesa's {line}"));
-                        }
-                    }
-                    Err(e) => {
-                        complete = false;
-                        if !LATER.contains(&mnemonic.as_str()) {
-                            failures.push(format!("{case}: refused {line}: {e}"));
-                        }
-                        *refused.entry(mnemonic).or_default() += 1;
+        for line in text.lines() {
+            let (off, _, mnemonic) = parse(line);
+            lines += 1;
+            *reached.entry(mnemonic.clone()).or_default() += 1;
+            match decode_one(&code, off) {
+                Ok(i) => {
+                    let ours = i.disasm(off);
+                    if ours.trim_end() == line.trim_end() {
+                        matched += 1;
+                        decoded.insert(mnemonic);
+                    } else {
+                        failures.push(format!("{case}: ours  {ours}\n  Mesa's {line}"));
                     }
                 }
-            }
-            parts.push((part["preamble"].as_bool().unwrap(), code));
-        }
-        if !complete || p["stage"] != "FRAGMENT" {
-            continue;
-        }
-        whole += 1;
-        // A whole program in the table: its parts as one binary, the
-        // preamble after the main program at 128 bytes, as Mesa places it.
-        let main = parts.iter().find(|(pre, _)| !pre).map(|(_, c)| c.clone());
-        let pre = parts.iter().find(|(pre, _)| *pre).map(|(_, c)| c.clone());
-        let Some(mut code) = main else { continue };
-        let pre_off = pre.map(|c| {
-            let at = code.len().next_multiple_of(128);
-            code.resize(at, 0);
-            code.extend(c);
-            at
-        });
-        let result = decode_program(&code, pre_off, 0)
-            .map_err(|e| e.to_string())
-            .and_then(|program| {
-                let bindings = Bindings {
-                    textures: vec![],
-                    tile: vec![(0, 0)],
-                    samples: 1,
-                };
-                translate(&program, Stage::Fragment, &bindings).map_err(|e| e.to_string())
-            });
-        match result {
-            Ok(t) => {
-                translated += 1;
-                if validator {
-                    let path = dir.join(format!("m{translated}.spv"));
-                    let bytes: Vec<u8> = t.spirv.iter().flat_map(|w| w.to_le_bytes()).collect();
-                    std::fs::write(&path, bytes).unwrap();
-                    let out = Command::new("spirv-val")
-                        .args(["--target-env", "vulkan1.0"])
-                        .arg(&path)
-                        .output()
-                        .unwrap();
-                    if !out.status.success() {
-                        failures.push(format!(
-                            "{case}: spirv-val: {}",
-                            String::from_utf8_lossy(&out.stderr)
-                        ));
+                Err(e) => {
+                    complete = false;
+                    if !LATER.contains(&mnemonic.as_str()) {
+                        failures.push(format!("{case}: refused {line}: {e}"));
                     }
+                    *refused.entry(mnemonic).or_default() += 1;
                 }
             }
-            Err(e) => failures.push(format!("{case}: translate: {e}")),
+        }
+        if complete {
+            whole += 1;
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     println!(
-        "GZ8 dEQP corpus: {} distinct programs of {cases} compiled shaders, {lines} instructions, {matched} decoded and matched to Mesa's line",
+        "GZ8 dEQP corpus: {} distinct parts of programs ({shaders} as compiled), {lines} instructions, {matched} decoded and matched to Mesa's line",
         corpus.len()
     );
+    println!("parts wholly in the table: {whole}");
     println!(
         "GU6: {} distinct instructions (by Mesa's mnemonic) reached: {reached:?}",
         reached.len()
@@ -164,13 +129,11 @@ fn the_conformance_shaders_decode_as_mesa_prints_them_up_to_later_slices() {
         decoded.len()
     );
     println!("refused, of later slices: {refused:?}");
-    println!("fragment programs wholly in the table: {whole}, translated: {translated}");
     let shown: Vec<&String> = failures.iter().take(40).collect();
     assert!(
         failures.is_empty(),
         "{} failures:\n{shown:#?}",
         failures.len()
     );
-    assert_eq!(corpus.len(), PROGRAMS);
+    assert_eq!(corpus.len(), PARTS);
 }
-

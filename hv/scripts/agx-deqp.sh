@@ -3,7 +3,7 @@
 # programs that Mesa's GL driver for the AGX writes for the shader groups of
 # the GLES 2 conformance suite, dEQP-GLES2.functional.shaders.*.
 #
-#   hv/scripts/agx-deqp.sh <work-dir> [<corpus-out>]
+#   hv/scripts/agx-deqp.sh <work-dir> [<corpus-out.jsonl.gz>]
 #
 # <work-dir> is that of hv/scripts/agx-oracle.sh: its Mesa clone at the pin
 # of GW2 is used again. Everything runs in an archlinux container (docker):
@@ -14,7 +14,9 @@
 # writes in its own disassembly syntax, bytes included. The container is
 # given no device of the host, so no GPU is opened. The drm-shim executes no
 # draw, so the pass rate of this run means nothing and is not kept: only
-# the programs are (agx-oracle/deqp.py). Nothing of Mesa or of the CTS enters
+# the programs are (agx-oracle/deqp.py). Mesa's asahi drm-shim stubs the
+# syncobj ioctls, so agx-oracle/fence-shim.c, ours, is preloaded to give the
+# GL driver a signalled sync file for each fence. Nothing of Mesa or of the CTS enters
 # the repo but the corpus, the output of Mesa's compiler as a running
 # program.
 set -eu
@@ -28,7 +30,7 @@ IMAGE=${AGX_ORACLE_IMAGE:-archlinux:latest}
 work=${1:-}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-out=${2:-$repo/hv/crates/vmlab-hv-agx/tests/corpus/deqp.jsonl}
+out=${2:-$repo/hv/crates/vmlab-hv-agx/tests/corpus/deqp.jsonl.gz}
 
 if [ -z "$work" ] || [ "$work" = "/" ]; then
 	echo "usage: $0 <work-dir> [<corpus-out>]" >&2
@@ -38,6 +40,7 @@ mkdir -p "$work"
 work=$(cd "$work" && pwd)
 [ -n "$work" ] && [ -d "$work" ] || exit 1
 [ -n "$here" ] && [ -d "$here" ] || exit 1
+cp "$here/agx-oracle/fence-shim.c" "$work/fence-shim.c"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -83,12 +86,14 @@ if [ ! -x /w/cts-build/modules/gles2/deqp-gles2 ]; then
 	cmake -S /w/cts -B /w/cts-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 		-DDEQP_TARGET=surfaceless -DCMAKE_PREFIX_PATH=/w/inst \
 		-DCMAKE_C_FLAGS=-I/w/inst/include -DCMAKE_CXX_FLAGS=-I/w/inst/include \
+		-DCMAKE_EXE_LINKER_FLAGS=-L/w/inst/lib \
 		>/w/cts-cmake.log 2>&1
 	ninja -C /w/cts-build deqp-gles2 >/w/cts-ninja.log 2>&1
 fi
+cc -shared -fPIC -O2 -o /w/fence-shim.so /w/fence-shim.c
 cd /w/cts-build/modules/gles2
 env EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=/w/inst/lib \
-	LD_PRELOAD=/w/build-gl/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
+	LD_PRELOAD="/w/fence-shim.so /w/build-gl/src/asahi/drm-shim/libasahi_noop_drm_shim.so" \
 	MESA_LOADER_DRIVER_OVERRIDE=asahi AGX_MESA_DEBUG=shaders \
 	./deqp-gles2 "--deqp-case=dEQP-GLES2.functional.shaders.*" \
 	--deqp-surface-type=pbuffer --deqp-surface-width=64 \
@@ -100,5 +105,6 @@ if [ -z "$out" ] || [ "$out" = "/" ]; then
 	exit 2
 fi
 mkdir -p "$(dirname "$out")"
-python3 "$here/agx-oracle/deqp.py" "$work/deqp.out" "$out"
+python3 "$here/agx-oracle/deqp.py" "$work/deqp.out" "$work/deqp.jsonl"
+gzip -n -9 -c "$work/deqp.jsonl" >"$out"
 echo "corpus: $out"
