@@ -5743,7 +5743,7 @@ fn the_deqp_gles2_shader_cases_run_on_mesa_asahi_in_the_guest() {
         }
     }
     assert!(
-        results.iter().any(|line| *line == "@D gz8b done"),
+        results.contains(&"@D gz8b done"),
         "the runner did not end\n{run}\n{}",
         machine.diagnostics()
     );
@@ -5775,10 +5775,10 @@ fn gz8b_counts(results: &[&str]) -> std::collections::BTreeMap<String, u64> {
             *sum.entry("cases".to_string()).or_default() += total;
         }
         for word in words {
-            if let Some((kind, count)) = word.split_once('=') {
-                if let Ok(count) = count.parse::<u64>() {
-                    *sum.entry(kind.to_string()).or_default() += count;
-                }
+            if let Some((kind, count)) = word.split_once('=')
+                && let Ok(count) = count.parse::<u64>()
+            {
+                *sum.entry(kind.to_string()).or_default() += count;
             }
         }
     }
