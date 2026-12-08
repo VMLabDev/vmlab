@@ -404,9 +404,16 @@ pub fn check_plain(tree: &Miptree, meta: &[u8], what: &str) -> Result<(), String
     let Some(m) = &tree.metadata else {
         return Ok(());
     };
-    let plain = miptree::uncompressed_tile_word(tree.shape.element.bytes)
-        .ok_or_else(|| format!("a compressed {what} buffer of {}-byte values", tree.shape.element.bytes))?;
-    let &(_, w, h) = m.levels.first().ok_or("a compressed buffer with no metadata")?;
+    let plain = miptree::uncompressed_tile_word(tree.shape.element.bytes).ok_or_else(|| {
+        format!(
+            "a compressed {what} buffer of {}-byte values",
+            tree.shape.element.bytes
+        )
+    })?;
+    let &(_, w, h) = m
+        .levels
+        .first()
+        .ok_or("a compressed buffer with no metadata")?;
     for y in 0..h {
         for x in 0..w {
             let at = tree.metadata_offset(0, 0, x, y).unwrap() as usize;
@@ -739,7 +746,10 @@ mod tests {
         };
         let z = Buffers::of(&w).unwrap().depth.unwrap();
         assert!(z.compressed);
-        assert_eq!((z.meta_load, z.meta_store), (Some(0x1100_0000), Some(0x1100_0000)));
+        assert_eq!(
+            (z.meta_load, z.meta_store),
+            (Some(0x1100_0000), Some(0x1100_0000))
+        );
         let none = ZsWords {
             z_store_comp: 0,
             ..w
@@ -763,7 +773,10 @@ mod tests {
         assert_eq!(meta.len(), 256);
         check_plain(&tree, &meta, "depth").unwrap();
         tree.mark_uncompressed(&mut meta);
-        assert!(meta.chunks(8).all(|w| w == 0x7f7f_7f7f_7f7f_7f7fu64.to_le_bytes()));
+        assert!(
+            meta.chunks(8)
+                .all(|w| w == 0x7f7f_7f7f_7f7f_7f7fu64.to_le_bytes())
+        );
         check_plain(&tree, &meta, "depth").unwrap();
         let at = tree.metadata_offset(0, 0, 5, 2).unwrap() as usize;
         meta[at] = 0x01;

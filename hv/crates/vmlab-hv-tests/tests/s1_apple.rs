@@ -5492,7 +5492,8 @@ fn a_gl_textured_quad_and_cube_on_mesa_asahi_are_drawn_and_a_changed_texture_sho
     vmlab_ci_no_host_assets,
     ignore = "requires m1n1, the fork kernel of GZ2 and Mesa for aarch64 built from their pinned sources (just asahi-gz9c)"
 )]
-fn blended_depth_tested_triangles_on_mesa_asahi_match_with_a_stored_depth_flat_varyings_and_a_bias() {
+fn blended_depth_tested_triangles_on_mesa_asahi_match_with_a_stored_depth_flat_varyings_and_a_bias()
+{
     let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ3_LINUX") else {
         eprintln!(
             "skipping the blending and depth of apple GZ9c: set VMLAB_HV_TEST_APPLE_GZ3_LINUX (just asahi-gz9c)"

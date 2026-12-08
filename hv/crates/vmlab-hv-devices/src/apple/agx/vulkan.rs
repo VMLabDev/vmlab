@@ -1094,8 +1094,16 @@ fn zs_without_draws(users: &mut UserVm, slot: u32, z: &ZsPlan) -> Result<(), Str
     log::info!(
         "apple/agx: a job with no draws stores its {}{}{} buffer of {} by {}",
         if stores(z.buffers.depth) { "depth" } else { "" },
-        if stores(z.buffers.depth) && stores(z.buffers.stencil) { " and " } else { "" },
-        if stores(z.buffers.stencil) { "stencil" } else { "" },
+        if stores(z.buffers.depth) && stores(z.buffers.stencil) {
+            " and "
+        } else {
+            ""
+        },
+        if stores(z.buffers.stencil) {
+            "stencil"
+        } else {
+            ""
+        },
         z.width,
         z.height
     );
@@ -1924,8 +1932,9 @@ impl Gpu {
             let viewport = vk::PipelineViewportStateCreateInfo::default()
                 .viewport_count(1)
                 .scissor_count(1);
-            let mut provoking = vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT::default()
-                .provoking_vertex_mode(vk::ProvokingVertexModeEXT::LAST_VERTEX);
+            let mut provoking =
+                vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT::default()
+                    .provoking_vertex_mode(vk::ProvokingVertexModeEXT::LAST_VERTEX);
             let mut raster = vk::PipelineRasterizationStateCreateInfo::default()
                 .polygon_mode(vk::PolygonMode::FILL)
                 .cull_mode(vk::CullModeFlags::NONE)
