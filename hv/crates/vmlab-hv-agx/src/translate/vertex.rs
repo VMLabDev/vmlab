@@ -350,6 +350,12 @@ impl Tx<'_> {
                 Type::Block(Box::new(Type::Array(Box::new(u64_type()), words))),
                 super::KERNEL_PUSH_BYTES,
             )
+        } else if self.takes_computed_push() {
+            // GZ24: the table's keys and the probe's buffer after them.
+            (
+                Type::Block(Box::new(Type::Vector(Box::new(u64_type()), 4))),
+                super::computed::COMPUTED_PUSH_BYTES,
+            )
         } else {
             (
                 Type::Block(Box::new(Type::Vector(Box::new(u64_type()), 2))),
@@ -376,7 +382,7 @@ impl Tx<'_> {
     }
 
     /// A load of `t` at the device address `address`.
-    fn device_load(&mut self, address: Id, t: &Type, align: u32) -> Id {
+    pub(super) fn device_load(&mut self, address: Id, t: &Type, align: u32) -> Id {
         let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(t.clone()));
         let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[address]);
         self.m

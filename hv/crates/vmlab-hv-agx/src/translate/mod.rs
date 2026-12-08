@@ -57,6 +57,7 @@ mod bindless;
 mod flow;
 mod frag;
 mod image;
+mod computed;
 mod kernel;
 mod memory;
 mod sample;
@@ -66,6 +67,12 @@ mod vertex;
 pub use bindless::{
     Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, MAX_HEAP_SAMPLERS,
     MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors,
+};
+pub use bindless::computed_samples;
+pub use computed::{
+    COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
+    PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, PROBE_TRIES, PUSH_LOOKUP, PUSH_PROBE,
+    TABLE_BINDING, probe_slot, table_entries,
 };
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{KERNEL_PUSH_BYTES, PUSH_GLOBAL};
@@ -174,7 +181,10 @@ pub struct Bindings {
     pub image_loads: Vec<(u32, u32)>,
     /// The bytes of local memory of a kernel's thread group, from its
     /// `USC Shared` word (GF22, GZ15).
-    pub local_bytes: u32,
+    pub local_bytes: u32,    /// How a texture at an offset the thread computes is taken (rungs 2
+    /// and 3 of GD18, GZ24): refused, the probe form, or the real draw
+    /// with its table.
+    pub computed: Computed,
 }
 
 /// A colour output of a fragment program.
@@ -223,6 +233,13 @@ pub struct Interface {
     /// The size of the array of the sampler heap at [`HEAP_BINDING`] the
     /// module declares; 0 when it declares none.
     pub heap_samplers: u32,
+    /// The size of the array of the table of computed textures at
+    /// [`TABLE_BINDING`] (GZ24); 0 when the module declares none.
+    pub table_images: u32,
+    /// The module has samples at a computed offset: its push constants
+    /// are [`COMPUTED_PUSH_BYTES`], with the table's keys and the probe's
+    /// buffer, and a draw of it runs the probe first (GZ24).
+    pub computed: bool,
     pub writes_sample_mask: bool,
     pub writes_depth: bool,
     pub writes_stencil: bool,
@@ -297,6 +314,28 @@ pub fn translate(
     }
     let found = bindless::find(program)?;
     let mut t = Tx::new(stage, bindings, uniform_halves);
+    if !found.computed.is_empty() {
+        let offset = *found.computed.keys().min().expect("not empty");
+        let refuse = |why: String| TranslateError {
+            part: "main",
+            offset,
+            op: "smpf",
+            why,
+        };
+        if bindings.computed == Computed::Refused {
+            return Err(refuse(
+                "a texture at an offset the thread computes, and the draw ran no probe (rung 2 of GD18, GZ24)"
+                    .into(),
+            ));
+        }
+        if !matches!(stage, Stage::Fragment | Stage::Vertex) {
+            return Err(refuse(
+                "a texture at an offset the thread computes outside a draw, which has no probe"
+                    .into(),
+            ));
+        }
+    }
+    t.iface.computed = !found.computed.is_empty();
     t.iface.descriptors = found.descriptors.clone();
     t.memory = found.memory.clone();
     t.found = found;
@@ -365,6 +404,9 @@ struct Tx<'a> {
     samplers: HashMap<u32, Id>,
     /// The array of the sampler heap, when a sample takes one (GZ23).
     heap: Option<Id>,
+    /// The array of the table of computed textures and its image type
+    /// (GZ24).
+    table: Option<(Id, Type)>,
     /// The slot of each sample in the memory form, by its part (whether
     /// the preamble) and offset (GZ23).
     memory: HashMap<(bool, usize), u32>,
@@ -497,6 +539,7 @@ impl<'a> Tx<'a> {
             textures: HashMap::new(),
             samplers: HashMap::new(),
             heap: None,
+            table: None,
             memory: HashMap::new(),
             in_preamble: false,
             current: 0,
@@ -799,6 +842,18 @@ impl<'a> Tx<'a> {
                 self.m.emit_void(op::STORE, &[exec, f]);
             }
             Op::Stop | Op::Trap | Op::Wait => {}
+            // The probe form of a program (GZ24, GD18 rung 2) leaves out
+            // every store, atomic, tile write and image write; an atomic's
+            // old value reads 0.
+            Op::Store | Op::StTile | Op::Imgw | Op::Imgwblk
+                if self.bindings.computed == Computed::Probe => {}
+            Op::Atomic | Op::Latomic if self.bindings.computed == Computed::Probe => {
+                let d = ins.dests[0];
+                if d.kind != Kind::None {
+                    let zero = self.m.constant_u32(0);
+                    self.write(&d, 0, zero).ok_or_else(|| bad("dest"))?;
+                }
+            }
             // The renderer fills the slot from the descriptor that
             // `bindless::find` names (GZ23); the module has nothing to do.
             Op::TexStateStore | Op::SamplerStateStore => {
