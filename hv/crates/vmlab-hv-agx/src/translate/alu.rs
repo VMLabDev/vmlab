@@ -545,7 +545,7 @@ impl Tx<'_> {
     pub(super) fn interleave(&mut self, ins: &Instr) -> Result<(), String> {
         let d = ins.dests[0];
         let u = u32_type();
-        let mut spread = |t: &mut Self, v: Id| {
+        let spread = |t: &mut Self, v: Id| {
             let mask = t.m.constant_u32(0xffff);
             let mut v = t.m.emit(op::BITWISE_AND, &u, &[v, mask]);
             for (shift, mask) in [

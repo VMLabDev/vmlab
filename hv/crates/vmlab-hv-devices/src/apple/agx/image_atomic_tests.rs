@@ -130,7 +130,7 @@ fn atomic_image(glsl: &str) -> (u32, Dimension, Class) {
         .to_digit(10)
         .unwrap();
     let ty = line.split_whitespace().rev().nth(1).unwrap();
-    let dimension = match ty.trim_start_matches(['u', 'i']) {
+    let dimension = match &ty[1..] {
         "image2D" => Dimension::D2,
         "image2DArray" => Dimension::D2Array,
         "image3D" => Dimension::D3,
