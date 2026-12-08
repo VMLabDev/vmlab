@@ -371,11 +371,7 @@ impl Tx<'_> {
             return Err("coherent".into());
         }
         if image_load
-            && let Some(&(_, image)) = self
-                .bindings
-                .image_loads
-                .iter()
-                .find(|(ts, _)| *ts == slot)
+            && let Some(&(_, image)) = self.bindings.image_loads.iter().find(|(ts, _)| *ts == slot)
         {
             return self.image_read(ins, image);
         }
