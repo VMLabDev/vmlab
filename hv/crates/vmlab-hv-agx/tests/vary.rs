@@ -7,7 +7,8 @@
 //! of GW2 with the fragment lowerings of the GL driver: varyings smooth,
 //! linear, flat, at the centroid, at a sample and at an offset, the z and w
 //! of the position, blending through a read of the tile, discards, and
-//! depth and stencil writes, one and four samples.
+//! depth and stencil writes, one and four samples, and `dfdx` and `dfdy`
+//! straight, in 16 bits, in a branch and in a loop (GZ9d).
 //!
 //! For each program: D, every instruction's line equals Mesa's; S, each
 //! part decodes and ends at its `stop`; T, it translates with the
@@ -35,7 +36,7 @@ use vmlab_hv_agx::translate::{
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
-const PROGRAMS: usize = 28;
+const PROGRAMS: usize = 32;
 /// `VARYING_SLOT_VAR0` and `VARYING_SLOT_VAR1`.
 const VAR0: u32 = 32;
 const VAR1: u32 = 33;
@@ -442,9 +443,75 @@ fn reference(name: &str, p: &Point) -> Option<Want> {
             }
             w
         }
+        // A derivative is the neighbour's value less the pixel's, as the
+        // executor takes it: computed here in the same order, so exact.
+        "dfdx" => {
+            let x = |dx, dy| p.var_at(smooth(VAR0, 0), dx, dy);
+            let y = |dx, dy| p.var_at(smooth(VAR0, 1), dx, dy);
+            let z = |dx, dy| p.var_at(smooth(VAR0, 2), dx, dy);
+            let w = |dx, dy| p.var_at(smooth(VAR0, 3), dx, dy);
+            Want::colour(
+                [
+                    x(1.0, 0.0) - x(0.0, 0.0),
+                    y(0.0, 1.0) - y(0.0, 0.0),
+                    z(1.0, 0.0) * z(1.0, 0.0) - z(0.0, 0.0) * z(0.0, 0.0),
+                    w(0.0, 1.0) * x(0.0, 1.0) - w(0.0, 0.0) * x(0.0, 0.0),
+                ],
+                1e-6,
+            )
+        }
+        "dfdx_half" => {
+            let h = |c, dx, dy| f16_round(p.var_at(smooth(VAR0, c), dx, dy));
+            Want::colour(
+                [
+                    f16_round(h(0, 1.0, 0.0) - h(0, 0.0, 0.0)),
+                    f16_round(h(1, 0.0, 1.0) - h(1, 0.0, 0.0)),
+                    0.0,
+                    0.0,
+                ],
+                1e-3,
+            )
+        }
+        "dfdx_in_branch" => {
+            let x = |dx, dy| p.var_at(smooth(VAR0, 0), dx, dy);
+            let y = |dx, dy| p.var_at(smooth(VAR0, 1), dx, dy);
+            let taken = |dx, dy| y(dx, dy) > p.u.u1;
+            // The quad must take the branch together for the derivative
+            // to be defined.
+            if taken(0.0, 0.0) != taken(1.0, 0.0) || taken(0.0, 0.0) != taken(0.0, 1.0) {
+                return None;
+            }
+            let v = v4(&with(At::Center, false));
+            if !taken(0.0, 0.0) {
+                let mut w = Want::colour(v, 1e-6);
+                w.killed = Some(false);
+                return Some(w);
+            }
+            let a = x(1.0, 0.0) * x(1.0, 0.0) - x(0.0, 0.0) * x(0.0, 0.0);
+            let b = x(0.0, 1.0) * y(0.0, 1.0) - x(0.0, 0.0) * y(0.0, 0.0);
+            let mut w = Want::colour([a, b, v[2], v[3]], 1e-6);
+            w.killed = Some(a < p.u.u0);
+            w
+        }
+        "dfdx_in_loop" => {
+            // u2 times, a signed count: a += dFdx(x * x * (i + 1)).
+            let x = |dx, dy| p.var_at(smooth(VAR0, 0), dx, dy);
+            let y = |dx, dy| p.var_at(smooth(VAR0, 1), dx, dy);
+            let mut a = 0.0f32;
+            for i in 0..(p.u.u2 as i32).max(0) {
+                let k = (i + 1) as f32;
+                a += x(1.0, 0.0) * x(1.0, 0.0) * k - x(0.0, 0.0) * x(0.0, 0.0) * k;
+            }
+            Want::colour([a, y(0.0, 1.0) - y(0.0, 0.0), 0.0, 0.0], 1e-6)
+        }
         other => panic!("no reference for {other}"),
     })
 }
+
+/// The executor takes a derivative by running the neighbour up to it, so a
+/// derivative in a loop of n iterations costs n^2 / 2 runs of the body: a
+/// run of `dfdx_in_loop` with more than this many iterations is not made.
+const LOOP_LIMIT: i32 = 64;
 
 fn close(got: f32, want: f32, tol: f32) -> bool {
     got == want || (got - want).abs() <= tol * want.abs().max(1.0)
@@ -500,7 +567,7 @@ fn the_slice_4_programs_decode_translate_and_compute_what_they_mean() {
     let dir = std::env::temp_dir().join(format!("vmlab-agx-vary-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut reached: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let (mut points, mut validated, mut undefined) = (0, 0, 0);
+    let (mut points, mut validated, mut undefined, mut long_loops) = (0, 0, 0, 0);
     let mut failures = Vec::new();
     for p in &corpus {
         let name = p["name"].as_str().unwrap();
@@ -536,6 +603,11 @@ fn the_slice_4_programs_decode_translate_and_compute_what_they_mean() {
         let samples: &[u32] = if ms { &[0, 2] } else { &[0] };
         for u in UNIFORMS {
             let words = u.words();
+            if name == "dfdx_in_loop" && u.u2 as i32 > LOOP_LIMIT {
+                undefined += PIXELS.len() * samples.len();
+                long_loops += PIXELS.len() * samples.len();
+                continue;
+            }
             for &(x, y) in &PIXELS {
                 for &sample in samples {
                     let point = Point {
@@ -581,8 +653,9 @@ fn the_slice_4_programs_decode_translate_and_compute_what_they_mean() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     println!(
-        "GZ9 slice 4 corpus: {} programs, {points} points checked, {undefined} undefined in GL and skipped, {validated} validated by spirv-val",
-        corpus.len()
+        "GZ9 slice 4 corpus: {} programs, {points} points checked, {undefined} skipped ({} undefined in GL, {long_loops} loops past the executor's limit), {validated} validated by spirv-val",
+        corpus.len(),
+        undefined - long_loops
     );
     println!("instructions reached: {reached:?}");
     let shown: Vec<&String> = failures.iter().take(30).collect();
@@ -598,6 +671,8 @@ fn the_slice_4_programs_decode_translate_and_compute_what_they_mean() {
         Op::LdTile,
         Op::SampleMask,
         Op::ZsEmit,
+        Op::Dfdx,
+        Op::Dfdy,
     ] {
         let n = reached.get(op.name()).copied().unwrap_or(0);
         assert!(n > 0, "the corpus reaches no {}", op.name());

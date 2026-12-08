@@ -26,7 +26,11 @@
 //! The translation, by mode:
 //!
 //! - `auto_lod`, `auto_lod_bias`, `auto_lod_bias_min`: `OpImageSample-
-//!   ImplicitLod` with `Bias` and `MinLod`, fragment programs only.
+//!   ImplicitLod` with `Bias` and `MinLod`, fragment programs only. In a
+//!   program with control flow the gradients of the coordinate are taken
+//!   ahead of the selection on the execution flag (GR3, [`super::flow`])
+//!   and the sample is `OpImageSampleExplicitLod` with `Grad`, a bias
+//!   scaling both by 2^bias, and `MinLod`.
 //! - `lod_min`, `lod_grad`, `lod_grad_min`: `OpImageSampleExplicitLod` with
 //!   `Lod`, or `Grad` and `MinLod`.
 //! - `shadow`: the `Dref` form of each, on an image declared as depth.
@@ -43,7 +47,7 @@
 //! and `coherent`, an offset on a cube, and every operand form Mesa does
 //! not write.
 
-use super::{Class, Image, Stage, Tx, class_type, vec4};
+use super::{Class, Hoisted, Image, Stage, Tx, class_type, vec4};
 use crate::isa::{DIM, Instr, Kind, Op, Operand, enum_name};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -250,6 +254,28 @@ impl Tx<'_> {
         Ok((None, id))
     }
 
+    /// The derivatives in x and in y of each component of the coordinate
+    /// of a sample (not its layer), which [`Tx::hoist`] takes ahead of the
+    /// selection on the execution flag (GR3).
+    pub(super) fn coordinate_gradients(
+        &mut self,
+        ins: &Instr,
+    ) -> Result<(Vec<Id>, Vec<Id>), String> {
+        let coord = ins.srcs[3];
+        if coord.kind != Kind::Reg || coord.size != 32 {
+            return Err("coordinates not in 32-bit registers".into());
+        }
+        let s = shape(ins.modifier("dim").unwrap_or(0))?;
+        let (mut dx, mut dy) = (Vec::new(), Vec::new());
+        for i in 0..s.comps {
+            let w = self.read(&coord, i, false).ok_or("coordinate")?;
+            let f = self.m.emit(op::BITCAST, &Type::Float, &[w]);
+            dx.push(self.m.emit(op::DPDX, &Type::Float, &[f]));
+            dy.push(self.m.emit(op::DPDY, &Type::Float, &[f]));
+        }
+        Ok((dx, dy))
+    }
+
     /// `smpf` and `smpi`.
     pub(super) fn sample(&mut self, ins: &Instr) -> Result<(), String> {
         let fetch = ins.op == Op::Smpi;
@@ -293,10 +319,18 @@ impl Tx<'_> {
         if gather != 0 && lod_type != "auto_lod" {
             return Err(format!("a gather at {lod_type}"));
         }
-        let implicit = matches!(lod_type, "auto_lod" | "auto_lod_bias" | "auto_lod_bias_min");
-        if implicit && !fetch && self.stage != Stage::Fragment {
+        let auto = matches!(lod_type, "auto_lod" | "auto_lod_bias" | "auto_lod_bias_min");
+        if auto && !fetch && self.stage != Stage::Fragment {
             return Err("an implicit level outside a fragment program".into());
         }
+        // In a structured part the gradients of the coordinate were taken
+        // where the whole quad runs, and the sample takes them (GR3).
+        let grads = match self.hoisted.take() {
+            Some(Hoisted::Grad(dx, dy)) if auto && !fetch && gather == 0 => Some((dx, dy)),
+            Some(_) => return Err("derivatives for an instruction that takes none".into()),
+            None => None,
+        };
+        let implicit = auto && grads.is_none();
         let slot = texture.value as u32;
         let class = self
             .bindings
@@ -426,6 +460,37 @@ impl Tx<'_> {
                 .m
                 .emit(op::COMPOSITE_CONSTRUCT, &vector(Type::Float, n), &parts);
             let regs = matches!(lod.kind, Kind::Reg | Kind::Uniform);
+            if let Some((dx, dy)) = grads {
+                // The implicit level at the gradients the quad gave: a
+                // bias b scales them by 2^b, which adds b to the level.
+                let scale = match lod_type {
+                    "auto_lod" if lod.kind == Kind::Imm && lod.value == 0 => None,
+                    "auto_lod_bias" | "auto_lod_bias_min" if regs => {
+                        let bias = self.half_float(&lod, 0)?;
+                        Some(self.ext(num::GLSL_EXP2, &[bias]))
+                    }
+                    _ => return Err(format!("the level operand of {lod_type}")),
+                };
+                let mut vec = |parts: Vec<Id>| {
+                    let parts: Vec<Id> = parts
+                        .into_iter()
+                        .map(|p| match scale {
+                            Some(k) => self.m.emit(op::F_MUL, &Type::Float, &[p, k]),
+                            None => p,
+                        })
+                        .collect();
+                    self.m
+                        .emit(op::COMPOSITE_CONSTRUCT, &vector(Type::Float, s.comps), &parts)
+                };
+                let dx = vec(dx);
+                let dy = vec(dy);
+                ops.add(num::IMAGE_OPERANDS_GRAD, &[dx, dy]);
+                if lod_type == "auto_lod_bias_min" {
+                    let min = self.half_float(&lod, 1)?;
+                    self.m.capability(num::CAP_MIN_LOD);
+                    ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[min]);
+                }
+            } else {
             match lod_type {
                 "auto_lod" if lod.kind == Kind::Imm && lod.value == 0 => {}
                 "auto_lod_bias" | "lod_min" if regs => {
@@ -461,6 +526,7 @@ impl Tx<'_> {
                     }
                 }
                 _ => return Err(format!("the level operand of {lod_type}")),
+            }
             }
             let mut words = vec![si, xy];
             let (opcode, result) = if gather != 0 {
