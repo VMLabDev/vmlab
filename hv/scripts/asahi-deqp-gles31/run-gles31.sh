@@ -1,0 +1,87 @@
+#!/bin/sh
+# The runner of asahi GZ15b in the guest (hv/scripts/asahi-deqp-gles31.sh
+# puts it at the root of the image): runs deqp-gles31 on the cases of the
+# must-pass list that each argument names and prints one line for each
+# case that did not pass and one line of counts for each argument:
+#
+#   @R <status> <case> <message>
+#   @C <argument> <cases> Pass=<n> Fail=<n> ...
+#
+# An argument that ends in `.` is a prefix and names every case under it
+# (`dEQP-GLES31.functional.compute.`); another argument is one case name.
+# A case that ends deqp-gles31 (a crash, an abort) is `Crash` with the
+# exit status, and deqp-gles31 is started again on the cases after it.
+# When a start reaches no case, the cases left are `NotRun`. An argument
+# that names no case prints `@E`. `--list <argument>...` prints the names
+# and runs nothing. BusyBox sh and awk: the initramfs has nothing else.
+# check-shell-paths: no-errexit a case that fails or crashes deqp-gles31 is a result, and the runner goes on
+img=${GZ15B_IMAGE:-/mnt}
+list=$img/caselists/gles31-main.txt
+names() {
+	case "$1" in
+	*.) awk -v p="$1" 'index($0, p) == 1' "$list" ;;
+	*) awk -v c="$1" '$0 == c' "$list" ;;
+	esac
+}
+if [ "${1:-}" = "--list" ]; then
+	shift
+	for arg in "$@"; do names "$arg"; done
+	exit 0
+fi
+# The kernel's messages stay off the console: the GPU driver prints a dozen
+# lines for each channel error, and the serial port carries the results.
+dmesg -n 1 2>/dev/null
+cd "$img/deqp-gles31" || exit 1
+export LD_LIBRARY_PATH=$img/deqp-gles31/lib:/lib:/usr/lib
+export EGL_PLATFORM=surfaceless MESA_SHADER_CACHE_DISABLE=true HOME=/tmp
+for arg in "$@"; do
+	names "$arg" >/tmp/gz15b-left.txt
+	[ -s /tmp/gz15b-left.txt ] || { echo "@E no case is named $arg"; continue; }
+	: >/tmp/gz15b-results.txt
+	while [ -s /tmp/gz15b-left.txt ]; do
+		./deqp-gles31 --deqp-caselist-file=/tmp/gz15b-left.txt \
+			--deqp-surface-type=pbuffer --deqp-surface-width=64 \
+			--deqp-surface-height=64 --deqp-log-filename=/tmp/gz15b.qpa \
+			--deqp-log-images=disable --deqp-log-shader-sources=disable \
+			--deqp-watchdog=disable >/tmp/gz15b.out 2>&1
+		status=$?
+		# One line a case: <status> <case> <message>. A case with no
+		# status line is the one that ended the program.
+		awk -v status="$status" '
+			/^Test case '\''/ {
+				if (name != "") print "Crash", name, "exit " status
+				name = $0; sub(/^Test case '\''/, "", name); sub(/'\''\.\.$/, "", name)
+				next
+			}
+			name != "" && /^  [A-Za-z]+ \(.*\)$/ {
+				line = $0; sub(/^  /, "", line)
+				kind = line; sub(/ .*/, "", kind)
+				msg = line; sub(/^[A-Za-z]+ \(/, "", msg); sub(/\)$/, "", msg)
+				print kind, name, msg
+				name = ""
+			}
+			END { if (name != "") print "Crash", name, "exit " status }
+		' /tmp/gz15b.out >/tmp/gz15b-run.txt
+		if [ ! -s /tmp/gz15b-run.txt ]; then
+			echo "@T deqp-gles31 reached no case (exit $status):"
+			tail -n 20 /tmp/gz15b.out | sed 's/^/@T /'
+			awk '{ print "NotRun", $0, "deqp-gles31 reached no case" }' /tmp/gz15b-left.txt >>/tmp/gz15b-results.txt
+			break
+		fi
+		cat /tmp/gz15b-run.txt >>/tmp/gz15b-results.txt
+		# The cases that have no line yet, in the order of the list.
+		awk 'NR == FNR { done[$2] = 1; next } !($0 in done)' \
+			/tmp/gz15b-run.txt /tmp/gz15b-left.txt >/tmp/gz15b-next.txt
+		mv /tmp/gz15b-next.txt /tmp/gz15b-left.txt
+	done
+	awk '$1 != "Pass" { print "@R", $0 }' /tmp/gz15b-results.txt
+	awk -v arg="$arg" '
+		{ count[$1]++; total++ }
+		END {
+			line = "@C " arg " " total
+			for (kind in count) line = line " " kind "=" count[kind]
+			print line
+		}
+	' /tmp/gz15b-results.txt
+done
+echo "@D gz15b done"
