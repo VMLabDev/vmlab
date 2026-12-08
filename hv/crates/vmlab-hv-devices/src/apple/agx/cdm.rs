@@ -1,0 +1,308 @@
+//! The walk of a compute job's CDM control stream (phase asahi GS2, card
+//! GZ14 of `hv/docs/plans/phase-asahi/GS1-GPU.md`, GP-e, GD9, GD10): the
+//! stream's blocks in order, each read with the table of `cmdbuf.rs`. Each
+//! launch is one host dispatch, and the result is a value, the list of
+//! launches, which the renderer runs one after the other.
+//!
+//! The blocks (GF21): a launch is two words (the register counts, the mode
+//! and the kernel's USC word list) and then its sizes by mode; a barrier
+//! ends the dispatch before it, which every dispatch does on the host
+//! anyway; a stream link jumps, or calls with a return; a stream return
+//! goes back to the block after the call; the terminate ends the stream.
+//!
+//! The three modes: `Direct` carries a global size in threads and a local
+//! size. `Indirect global` carries the address of three words and a local
+//! size; the three words are counts of thread groups, as in GL's indirect
+//! dispatch buffer (F1 of `GZ14-REPORT.md`). `Indirect local` carries the
+//! address of six words: a global size in threads and a local size. The
+//! words of an indirect launch are read by [`grid`] when the launch is run,
+//! after the dispatches before it have finished (GD10), not by the walk.
+//!
+//! Sources: GW2, Mesa at `mesa-26.3.1`: `genxml/cmdbuf.xml` (the blocks),
+//! `lib/decode.c` (`agxdecode_cdm`, `agxdecode_stateful`: the length of each
+//! block by mode, a link with a return pushed and a return popped),
+//! `libagx/libagx_dgc.h` (`agx_cdm_launch`, `agx_cdm_barrier`,
+//! `agx_grid_indirect`, `agx_grid_indirect_local`), `gallium/drivers/
+//! asahi/agx_state.c` (`agx_launch`, `agx_launch_grid`: the global size
+//! counted in threads, the grid table of an indirect launch is its group
+//! counts), `poly/geometry.h` (the six words of `Indirect local`). Read for
+//! facts under D3, nothing copied.
+//!
+//! What the M1 does not have or Mesa's GL driver does not write is refused
+//! by name (GD8): the word of G14X's multi-cluster GPUs, a barrier with its
+//! `Returns` bit, a return with no call. Every count has a limit and every
+//! address is read through the caller, which reads through the job's
+//! context of the UAT (GR8).
+
+use super::cmdbuf::{Unpacked, by_name};
+use super::vdm::{Read, ShaderCounts};
+
+/// The most blocks one stream may have, links followed.
+pub const MAX_BLOCKS: usize = 1 << 16;
+/// The most launches of one stream.
+pub const MAX_LAUNCHES: usize = 1 << 14;
+/// The deepest nesting of links with a return.
+pub const MAX_DEPTH: usize = 8;
+/// The most threads of one thread group (GH7: what the host must offer,
+/// and what Mesa's prefix sums launch).
+pub const MAX_LOCAL: u32 = 1024;
+/// The most thread groups on one axis of a dispatch: the Vulkan minimum of
+/// `maxComputeWorkGroupCount`.
+pub const MAX_GROUPS: u32 = 65535;
+
+/// The block types (`CDM Block Type`).
+pub mod block {
+    pub const LAUNCH: u32 = 0;
+    pub const STREAM_LINK: u32 = 1;
+    pub const STREAM_TERMINATE: u32 = 2;
+    pub const BARRIER: u32 = 3;
+    pub const STREAM_RETURN: u32 = 4;
+}
+
+/// The modes of a launch (`CDM Mode`).
+pub mod mode {
+    pub const DIRECT: u64 = 0;
+    pub const INDIRECT_GLOBAL: u64 = 1;
+    pub const INDIRECT_LOCAL: u64 = 2;
+}
+
+/// The sizes of a launch, by its mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    /// A global size in threads and a local size.
+    Direct { global: [u32; 3], local: [u32; 3] },
+    /// The address of three words of thread group counts, and a local size.
+    IndirectGlobal { va: u64, local: [u32; 3] },
+    /// The address of six words: a global size in threads, a local size.
+    IndirectLocal { va: u64 },
+}
+
+/// One launch of the stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Launch {
+    /// Where the launch is in the stream.
+    pub at: u64,
+    pub counts: ShaderCounts,
+    /// The kernel's USC word list, relative to the job's USC base
+    /// (`usc_exec_base_cp`).
+    pub pipeline: u64,
+    pub size: Size,
+}
+
+/// The grid a launch runs: the sizes of its mode, read and checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grid {
+    /// Threads on each axis. A thread past it does nothing (GD10).
+    pub global: [u32; 3],
+    /// Threads of a group on each axis.
+    pub local: [u32; 3],
+}
+
+impl Grid {
+    /// The thread groups on each axis: the global size divided by the
+    /// local size, rounded up (GD10).
+    pub fn groups(&self) -> [u32; 3] {
+        [0, 1, 2].map(|d| self.global[d].div_ceil(self.local[d]))
+    }
+
+    /// The threads of one group.
+    pub fn threads_per_group(&self) -> u32 {
+        self.local.iter().product()
+    }
+
+    /// No thread runs: the launch is no dispatch at all.
+    pub fn is_empty(&self) -> bool {
+        self.global.contains(&0)
+    }
+
+    /// Whether the guard of the global size has work: some group has
+    /// threads past the global size.
+    pub fn is_ragged(&self) -> bool {
+        (0..3).any(|d| !self.global[d].is_multiple_of(self.local[d]))
+    }
+}
+
+fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {
+    let mut buf = vec![0u8; len];
+    read(va, &mut buf).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+    Ok(buf)
+}
+
+/// Read and unpack the structure `name` at `va`.
+fn word(read: &mut Read, va: u64, name: &'static str) -> Result<Vec<u8>, String> {
+    let s = by_name(name);
+    let bytes = read_bytes(read, va, s.size, name)?;
+    s.unpack(&bytes).map_err(|e| format!("{e}, at {va:#x}"))?;
+    Ok(bytes)
+}
+
+fn xyz(s: &Unpacked) -> [u32; 3] {
+    [s.get("X") as u32, s.get("Y") as u32, s.get("Z") as u32]
+}
+
+/// Walk the stream at `va` to its terminate, and give its launches.
+pub fn walk(read: &mut Read, va: u64) -> Result<Vec<Launch>, String> {
+    let mut at = va;
+    let mut stack: Vec<u64> = Vec::new();
+    let mut launches = Vec::new();
+    for _ in 0..MAX_BLOCKS {
+        let head = read_bytes(read, at, 4, "a CDM block")?;
+        let kind = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) >> 29;
+        match kind {
+            block::LAUNCH => {
+                if launches.len() == MAX_LAUNCHES {
+                    return Err(format!("a CDM stream of more than {MAX_LAUNCHES} launches"));
+                }
+                let (launch, next) = launch(read, at)?;
+                launches.push(launch);
+                at = next;
+            }
+            block::BARRIER => {
+                let bytes = word(read, at, "CDM Barrier")?;
+                if by_name("CDM Barrier").unpack(&bytes)?.flag("Returns") {
+                    return Err(format!(
+                        "a CDM barrier at {at:#x} with its Returns bit, which Mesa does not write"
+                    ));
+                }
+                at += 4;
+            }
+            block::STREAM_LINK => {
+                let bytes = word(read, at, "CDM Stream Link")?;
+                let s = by_name("CDM Stream Link").unpack(&bytes)?;
+                let target = (s.get("Target hi") << 32) | s.get("Target lo");
+                if s.flag("With return") {
+                    if stack.len() == MAX_DEPTH {
+                        return Err(format!("CDM stream links nested deeper than {MAX_DEPTH}"));
+                    }
+                    stack.push(at + 8);
+                }
+                at = target;
+            }
+            block::STREAM_RETURN => {
+                word(read, at, "CDM Stream Return")?;
+                at = stack
+                    .pop()
+                    .ok_or_else(|| format!("a CDM stream return at {at:#x} with no call"))?;
+            }
+            block::STREAM_TERMINATE => {
+                word(read, at, "CDM Stream Terminate")?;
+                return Ok(launches);
+            }
+            _ => return Err(format!("a CDM block of type {kind} at {at:#x}")),
+        }
+    }
+    Err(format!("a CDM stream of more than {MAX_BLOCKS} blocks"))
+}
+
+/// A launch at `at`, and where the next block is.
+fn launch(read: &mut Read, at: u64) -> Result<(Launch, u64), String> {
+    let w0 = word(read, at, "CDM Launch Word 0")?;
+    let w0 = by_name("CDM Launch Word 0").unpack(&w0)?;
+    let w1 = word(read, at + 4, "CDM Launch Word 1")?;
+    let pipeline = by_name("CDM Launch Word 1").unpack(&w1)?.get("Pipeline");
+    let mut next = at + 8;
+    let local = |read: &mut Read, next: &mut u64| -> Result<[u32; 3], String> {
+        let w = word(read, *next, "CDM Local size")?;
+        *next += 12;
+        Ok(xyz(&by_name("CDM Local size").unpack(&w)?))
+    };
+    let indirect = |read: &mut Read, next: &mut u64| -> Result<u64, String> {
+        let w = word(read, *next, "CDM Indirect")?;
+        *next += 8;
+        let s = by_name("CDM Indirect").unpack(&w)?;
+        Ok((s.get("Address hi") << 32) | s.get("Address lo"))
+    };
+    let size = match w0.get("Mode") {
+        mode::DIRECT => {
+            let w = word(read, next, "CDM Global size")?;
+            next += 12;
+            let global = xyz(&by_name("CDM Global size").unpack(&w)?);
+            Size::Direct {
+                global,
+                local: local(read, &mut next)?,
+            }
+        }
+        mode::INDIRECT_GLOBAL => {
+            let va = indirect(read, &mut next)?;
+            Size::IndirectGlobal {
+                va,
+                local: local(read, &mut next)?,
+            }
+        }
+        // The table holds the mode to its three names.
+        _ => Size::IndirectLocal {
+            va: indirect(read, &mut next)?,
+        },
+    };
+    let launch = Launch {
+        at,
+        counts: ShaderCounts::read(&w0),
+        pipeline,
+        size,
+    };
+    // A direct launch is checked now; an indirect one when its words are
+    // read.
+    if let Size::Direct { global, local } = size {
+        check(global, local).map_err(|e| format!("the launch at {at:#x}: {e}"))?;
+    }
+    Ok((launch, next))
+}
+
+/// The grid of `launch`: a direct launch's sizes, an indirect launch's
+/// words read from guest memory now, both checked (GD10, GR8).
+pub fn grid(read: &mut Read, launch: &Launch) -> Result<Grid, String> {
+    let at = launch.at;
+    let words = |read: &mut Read, va: u64, n: usize| -> Result<Vec<u32>, String> {
+        let bytes = read_bytes(read, va, n * 4, "the words of an indirect launch")?;
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect())
+    };
+    let (global, local) = match launch.size {
+        Size::Direct { global, local } => (global, local),
+        Size::IndirectGlobal { va, local } => {
+            let groups = words(read, va, 3)?;
+            let mut global = [0u32; 3];
+            for d in 0..3 {
+                global[d] = groups[d].checked_mul(local[d]).ok_or_else(|| {
+                    format!(
+                        "the launch at {at:#x}: {} groups of {} threads on one axis",
+                        groups[d], local[d]
+                    )
+                })?;
+            }
+            (global, local)
+        }
+        Size::IndirectLocal { va } => {
+            let w = words(read, va, 6)?;
+            ([w[0], w[1], w[2]], [w[3], w[4], w[5]])
+        }
+    };
+    check(global, local).map_err(|e| format!("the launch at {at:#x}: {e}"))
+}
+
+/// The limits of a grid (GR8, GH7).
+fn check(global: [u32; 3], local: [u32; 3]) -> Result<Grid, String> {
+    if local.contains(&0) {
+        return Err(format!("a local size of {local:?}"));
+    }
+    let threads = local
+        .iter()
+        .fold(1u64, |n, &l| n.saturating_mul(u64::from(l)));
+    if threads > u64::from(MAX_LOCAL) {
+        return Err(format!(
+            "a thread group of {threads} threads, more than {MAX_LOCAL}"
+        ));
+    }
+    let grid = Grid { global, local };
+    if let Some(d) = (0..3).find(|&d| grid.groups()[d] > MAX_GROUPS) {
+        return Err(format!(
+            "{} thread groups on axis {d}, more than {MAX_GROUPS}",
+            grid.groups()[d]
+        ));
+    }
+    Ok(grid)
+}

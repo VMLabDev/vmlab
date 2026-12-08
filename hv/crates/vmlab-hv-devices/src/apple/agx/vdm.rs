@@ -184,7 +184,7 @@ pub struct ShaderCounts {
 }
 
 impl ShaderCounts {
-    fn read(word: &Unpacked) -> Self {
+    pub fn read(word: &Unpacked) -> Self {
         Self {
             uniforms: word.get("Uniform register count") as u32,
             textures: word.get("Texture state register count") as u32,
