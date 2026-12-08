@@ -1,0 +1,255 @@
+/*
+ * The compute corpus of GD16 for asahi GZ14b (hv/docs/plans/phase-asahi/
+ * GS1-GPU.md): compute kernels written in GLSL, compiled to SPIR-V by
+ * glslang, and that SPIR-V compiled by Mesa's own AGX compiler through
+ * spirv_to_nir. The harness of the translator (tests/cs.rs) runs both: the
+ * SPIR-V as it is, and the AGX code through the translator, and compares
+ * the memory the two leave.
+ *
+ * This file is ours. It links against the static libraries of a Mesa build
+ * at the pin of GW2 (mesa-26.3.1) and calls Mesa's functions; it copies none
+ * of Mesa's code. It runs under Mesa's asahi drm-shim, so no GPU and no
+ * device node of the host is opened.
+ *
+ *    cs <name> <file.comp> <file.spv> ...
+ *
+ * prints one line for each kernel: its name, the GLSL text, the SPIR-V
+ * words, the local size, and the AGX code with its offsets and Mesa's
+ * disassembly. A kernel Mesa does not take is reported on stderr and the
+ * corpus goes on (each is compiled in a child process).
+ */
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "asahi/compiler/agx_compile.h"
+#include "asahi/compiler/agx_nir.h"
+#include "asahi/isa/disasm.h"
+#include "compiler/glsl_types.h"
+#include "compiler/nir/nir.h"
+#include "compiler/nir/nir_builder.h"
+#include "compiler/spirv/nir_spirv.h"
+
+static void
+json_string(FILE *fp, const char *s, size_t n)
+{
+   fputc('"', fp);
+   for (size_t i = 0; i < n; ++i) {
+      char c = s[i];
+      if (c == '"' || c == '\\')
+         fprintf(fp, "\\%c", c);
+      else if (c == '\n')
+         fprintf(fp, "\\n");
+      else if (c == '\t')
+         fprintf(fp, "\\t");
+      else if ((unsigned char)c < 0x20)
+         fprintf(fp, "\\u%04x", c);
+      else
+         fputc(c, fp);
+   }
+   fputc('"', fp);
+}
+
+static void
+disasm(FILE *out, const char *label, const uint8_t *code, size_t len)
+{
+   char *text = NULL;
+   size_t size = 0;
+   FILE *fp = open_memstream(&text, &size);
+   bool errors = agx2_disassemble((uint8_t *)code, len, fp);
+   fclose(fp);
+   fprintf(out, "\"%s_errors\":%s,\"%s\":", label, errors ? "true" : "false",
+           label);
+   json_string(out, text ? text : "", text ? strlen(text) : 0);
+   free(text);
+}
+
+static char *
+slurp(const char *path, size_t *len)
+{
+   FILE *fp = fopen(path, "rb");
+   if (!fp) {
+      perror(path);
+      exit(1);
+   }
+   fseek(fp, 0, SEEK_END);
+   long n = ftell(fp);
+   fseek(fp, 0, SEEK_SET);
+   char *buf = malloc(n + 1);
+   if (fread(buf, 1, n, fp) != (size_t)n)
+      exit(1);
+   buf[n] = 0;
+   fclose(fp);
+   *len = n;
+   return buf;
+}
+
+/* A GL dispatch has no base group: the base ids that the Vulkan
+ * environment of spirv_to_nir asks for are zero.
+ */
+static bool
+zero_bases(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_base_global_invocation_id &&
+       intr->intrinsic != nir_intrinsic_load_base_workgroup_id)
+      return false;
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def_replace(&intr->def, nir_imm_zero(b, intr->def.num_components,
+                                            intr->def.bit_size));
+   return true;
+}
+
+/* The kernel through Mesa's passes in the order of its Vulkan driver's
+ * (hk_shader.c), for what a kernel without descriptors needs: buffers by
+ * address (buffer_reference), the system values of a compute shader, then
+ * Mesa's own preprocessing and the compiler.
+ */
+static void
+compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
+        const uint32_t *words, size_t nwords)
+{
+   struct spirv_to_nir_options spirv_options = {
+      .environment = NIR_SPIRV_VULKAN,
+      .phys_ssbo_addr_format = nir_address_format_64bit_global,
+      .ssbo_addr_format = nir_address_format_64bit_global_32bit_offset,
+      .ubo_addr_format = nir_address_format_64bit_global_32bit_offset,
+      .shared_addr_format = nir_address_format_32bit_offset,
+   };
+   nir_shader *s = spirv_to_nir(words, nwords, NULL, MESA_SHADER_COMPUTE,
+                                "main", &spirv_options, &agx_nir_options);
+   s->info.internal = false;
+
+   NIR_PASS(_, s, nir_lower_global_vars_to_local);
+   bool progress;
+   do {
+      progress = false;
+      NIR_PASS(progress, s, nir_lower_vars_to_ssa);
+      NIR_PASS(progress, s, nir_opt_copy_prop);
+      NIR_PASS(progress, s, nir_opt_dce);
+      NIR_PASS(progress, s, nir_opt_constant_folding);
+   } while (progress);
+   NIR_PASS(_, s, nir_lower_system_values);
+   NIR_PASS(_, s, nir_lower_compute_system_values, NULL);
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, zero_bases,
+            nir_metadata_control_flow, NULL);
+   nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+   NIR_PASS(_, s, nir_lower_explicit_io, nir_var_mem_global,
+            nir_address_format_64bit_global);
+   agx_preprocess_nir(s);
+
+   struct agx_shader_key key = {0};
+   struct agx_shader_part bin;
+   agx_compile_shader_nir(s, &key, &bin);
+   const uint8_t *code = bin.binary;
+   unsigned size = bin.info.binary_size;
+
+   fprintf(out, "{\"name\":\"%s\",\"local\":[%u,%u,%u],", name,
+           s->info.workgroup_size[0], s->info.workgroup_size[1],
+           s->info.workgroup_size[2]);
+   fprintf(out, "\"glsl\":");
+   json_string(out, glsl, glsl_len);
+   fprintf(out, ",\"spirv\":\"");
+   for (size_t i = 0; i < nwords; ++i)
+      fprintf(out, "%08x", words[i]);
+   fprintf(out, "\",");
+   fprintf(out,
+           "\"push_count\":%u,\"nr_gprs\":%u,\"has_preamble\":%s,"
+           "\"preamble_offset\":%u,\"main_offset\":%u,\"binary_size\":%u,"
+           "\"rodata_size\":%u,",
+           bin.info.push_count, bin.info.nr_gprs,
+           bin.info.has_preamble ? "true" : "false", bin.info.preamble_offset,
+           bin.info.main_offset, size, bin.info.rodata.size_16);
+   fprintf(out, "\"code\":\"");
+   for (unsigned i = 0; i < size; ++i)
+      fprintf(out, "%02x", code[i]);
+   fprintf(out, "\",");
+   if (bin.info.has_preamble) {
+      unsigned end = bin.info.preamble_offset > bin.info.main_offset
+                        ? size
+                        : bin.info.main_offset;
+      disasm(out, "preamble_disasm", code + bin.info.preamble_offset,
+             end - bin.info.preamble_offset);
+      fprintf(out, ",");
+   }
+   unsigned main_end = bin.info.has_preamble &&
+                             bin.info.preamble_offset > bin.info.main_offset
+                          ? bin.info.preamble_offset
+                          : size;
+   disasm(out, "main_disasm", code + bin.info.main_offset,
+          main_end - bin.info.main_offset);
+   fprintf(out, "}\n");
+   free(bin.binary);
+   ralloc_free(s);
+}
+
+static unsigned ok, refused;
+
+static void
+run(const char *name, const char *comp, const char *spv)
+{
+   size_t glsl_len, spv_len;
+   char *glsl = slurp(comp, &glsl_len);
+   char *spirv = slurp(spv, &spv_len);
+
+   fflush(stdout);
+   char *text = NULL;
+   size_t len = 0;
+   int fds[2];
+   if (pipe(fds))
+      exit(1);
+   pid_t pid = fork();
+   if (pid == 0) {
+      close(fds[0]);
+      FILE *fp = fdopen(fds[1], "w");
+      compile(fp, name, glsl, glsl_len, (const uint32_t *)spirv, spv_len / 4);
+      fclose(fp);
+      _exit(0);
+   }
+   close(fds[1]);
+   FILE *in = fdopen(fds[0], "r");
+   FILE *buf = open_memstream(&text, &len);
+   int ch;
+   while ((ch = fgetc(in)) != EOF)
+      fputc(ch, buf);
+   fclose(in);
+   fclose(buf);
+   int status = 0;
+   waitpid(pid, &status, 0);
+   if (WIFEXITED(status) && WEXITSTATUS(status) == 0 && len > 0) {
+      fputs(text, stdout);
+      ok++;
+   } else {
+      fprintf(stderr, "refused by Mesa's compiler: %s\n", name);
+      refused++;
+   }
+   free(text);
+   free(glsl);
+   free(spirv);
+}
+
+int
+main(int argc, char **argv)
+{
+   int fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+   if (fd < 0) {
+      perror("open (is the asahi drm-shim preloaded?)");
+      return 1;
+   }
+   close(fd);
+   glsl_type_singleton_init_or_ref();
+
+   if ((argc - 1) % 3 != 0) {
+      fprintf(stderr, "usage: %s (<name> <file.comp> <file.spv>)...\n",
+              argv[0]);
+      return 2;
+   }
+   for (int i = 1; i + 2 < argc; i += 3)
+      run(argv[i], argv[i + 1], argv[i + 2]);
+
+   fprintf(stderr, "kernels: %u, refused: %u\n", ok, refused);
+   return 0;
+}

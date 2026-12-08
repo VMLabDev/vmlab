@@ -1,0 +1,249 @@
+//! The kernel half of GP-c (GZ14b, `GZ14-REPORT.md` S2): GP-f steps 1 and
+//! 5 for a compute kernel without barriers, as Mesa's compiler writes it.
+//!
+//! - **The entry** is a `GLCompute` entry point with the kernel's local
+//!   size, which the CDM launch names (GF21) and the renderer makes a
+//!   pipeline of (GD10). One AGX thread is one host invocation.
+//! - **The special registers of GF23** that a kernel without subgroups
+//!   reads: `thread_in_grid` is `GlobalInvocationId`, `threadgroup_in_grid`
+//!   `WorkgroupId`, `thread_in_threadgroup` `LocalInvocationId`,
+//!   `thread_index_in_threadgroup` `LocalInvocationIndex`, and
+//!   `threads_per_threadgroup` the local size, a constant of the module.
+//!   Mesa's compiler reads these for the five compute system values of NIR
+//!   (`agx_compile.c`, `agx_load_compute_dimension`). The subgroup and
+//!   quad registers are GZ17's (GD13), and the rest have no meaning in a
+//!   kernel of the host: each is refused by name.
+//! - **The guard of the global size.** The CDM launch counts its global
+//!   size in threads, and the GPU runs no thread past it (GF21). The host
+//!   runs whole groups, so the module returns at its start in an
+//!   invocation whose `GlobalInvocationId` is past the global size on any
+//!   axis. The global size is in the push constants after the address
+//!   table's two addresses ([`PUSH_GLOBAL`]), so one pipeline serves every
+//!   launch of the kernel and local size (GD7). The return comes before the
+//!   preamble, which writes only uniform registers. A kernel with a barrier
+//!   needs every invocation of its group at the barrier, so GZ15 changes the
+//!   return into a flag.
+//! - **`store`** (slice 5, GF14, GD4): the address is formed as `load`
+//!   forms it, and each 32-bit component of the mask is written through
+//!   the address table of GD4. A store to an address that maps nothing, or
+//!   that is not a multiple of four, writes nothing: it is a selection
+//!   around the write, where a `load` reads the zero bytes with no branch.
+//!   Only `i32` is taken. An 8-bit or 16-bit store is a part of a word that
+//!   another invocation may write at the same time, which needs 8-bit and
+//!   16-bit access to device memory; it is refused by name.
+
+use super::{Stage, Tx, alu::u64_type};
+use crate::isa::{Instr, Kind, enum_name};
+use crate::spirv::{Id, Type, op, u32_type};
+
+/// The push constants of a kernel: the address table's two device
+/// addresses (as for a vertex program), then the global size of the launch
+/// in threads, one 64-bit word an axis.
+pub const PUSH_GLOBAL: u32 = 16;
+pub const KERNEL_PUSH_BYTES: u32 = 40;
+
+const BUILTIN_WORKGROUP_ID: u32 = 26;
+const BUILTIN_LOCAL_INVOCATION_ID: u32 = 27;
+const BUILTIN_LOCAL_INVOCATION_INDEX: u32 = 29;
+const SC_PHYSICAL_STORAGE_BUFFER: u32 = 5349;
+const MEMORY_ACCESS_ALIGNED: u32 = 2;
+const OP_CONVERT_U_TO_PTR: u16 = 120;
+
+/// The input variables of a kernel, made when first read.
+#[derive(Default)]
+pub(super) struct KernelState {
+    workgroup: Option<Id>,
+    local: Option<Id>,
+    index: Option<Id>,
+}
+
+/// What a special register of GF23 is in a kernel.
+enum Sr {
+    Grid(u32),
+    Group(u32),
+    Local(u32),
+    Index,
+    Size(u32),
+}
+
+fn kernel_sr(code: u32) -> Result<Sr, String> {
+    Ok(match code {
+        80..=82 => Sr::Grid(code - 80),
+        0..=2 => Sr::Group(code),
+        48..=50 => Sr::Local(code - 48),
+        51 => Sr::Index,
+        4..=6 => Sr::Size(code - 4),
+        52 | 53 | 56..=59 => {
+            return Err(format!(
+                "{} is a register of the subgroup, which is emulated in GZ17 (GD13)",
+                crate::isa::enum_name(crate::isa::SR, code).unwrap_or("?")
+            ));
+        }
+        other => {
+            return Err(format!(
+                "special register {} has no meaning in a kernel of the host",
+                crate::isa::enum_name(crate::isa::SR, other).unwrap_or("?")
+            ));
+        }
+    })
+}
+
+impl Tx<'_> {
+    /// A `uvec3` input built-in, made once.
+    fn uvec3_input(&mut self, which: u8, builtin: u32) -> Id {
+        let slot = match which {
+            0 => &mut self.ks.workgroup,
+            _ => &mut self.ks.local,
+        };
+        if let Some(v) = *slot {
+            return v;
+        }
+        let v3 = Type::Vector(Box::new(u32_type()), 3);
+        let v = self.input(&v3, builtin);
+        match which {
+            0 => self.ks.workgroup = Some(v),
+            _ => self.ks.local = Some(v),
+        }
+        v
+    }
+
+    fn uvec3_component(&mut self, var: Id, c: u32) -> Id {
+        let v3 = Type::Vector(Box::new(u32_type()), 3);
+        let v = self.m.emit(op::LOAD, &v3, &[var]);
+        self.m.emit(op::COMPOSITE_EXTRACT, &u32_type(), &[v, c])
+    }
+
+    /// The value of the special register `code` in a kernel.
+    pub(super) fn kernel_sr(&mut self, code: u32) -> Result<Id, String> {
+        Ok(match kernel_sr(code)? {
+            Sr::Grid(c) => self.pixel(c),
+            Sr::Group(c) => {
+                let var = self.uvec3_input(0, BUILTIN_WORKGROUP_ID);
+                self.uvec3_component(var, c)
+            }
+            Sr::Local(c) => {
+                let var = self.uvec3_input(1, BUILTIN_LOCAL_INVOCATION_ID);
+                self.uvec3_component(var, c)
+            }
+            Sr::Index => {
+                let var = match self.ks.index {
+                    Some(v) => v,
+                    None => {
+                        let v = self.input(&u32_type(), BUILTIN_LOCAL_INVOCATION_INDEX);
+                        self.ks.index = Some(v);
+                        v
+                    }
+                };
+                self.m.emit(op::LOAD, &u32_type(), &[var])
+            }
+            Sr::Size(c) => self.m.constant_u32(self.bindings.local_size[c as usize]),
+        })
+    }
+
+    /// The guard of the global size, at the start of a kernel: an
+    /// invocation past the global size on any axis returns.
+    pub(super) fn kernel_guard(&mut self) {
+        let w = u64_type();
+        let b = Type::Bool;
+        let mut inside = None;
+        for c in 0..3 {
+            let id = self.pixel(c);
+            let id = self.m.emit(op::U_CONVERT, &w, &[id]);
+            let size = self.push_word(PUSH_GLOBAL + 8 * c);
+            let lt = self.m.emit(op::U_LESS_THAN, &b, &[id, size]);
+            inside = Some(match inside {
+                None => lt,
+                Some(prev) => self.m.emit(op::LOGICAL_AND, &b, &[prev, lt]),
+            });
+        }
+        let inside = inside.expect("three axes");
+        let out = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[inside, merge, out]);
+        self.m.label(out);
+        self.m.emit_void(op::RETURN, &[]);
+        self.m.label(merge);
+    }
+
+    pub(super) fn store(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage != Stage::Kernel {
+            return Err("store outside a kernel".into());
+        }
+        let (value, base, index) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
+        let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
+        if format != Some("i32") {
+            return Err(format!(
+                "the format {}: only i32 is stored, a narrower store needs 8-bit and 16-bit access to device memory",
+                format.unwrap_or("?")
+            ));
+        }
+        if value.kind != Kind::Reg || value.size != 32 {
+            return Err("a 32-bit element from 16-bit registers".into());
+        }
+        if !matches!(base.kind, Kind::Reg | Kind::Uniform) || base.size != 64 {
+            return Err("the base is not a 64-bit register or uniform pair".into());
+        }
+        let w = u64_type();
+        let base = self.read_wide(&base).ok_or("base")?;
+        let index = match index.kind {
+            Kind::Imm => self.m.constant_u64(index.value),
+            Kind::Reg => {
+                let v = self.read(&index, 0, false).ok_or("index")?;
+                let extend = if index.sx {
+                    op::S_CONVERT
+                } else {
+                    op::U_CONVERT
+                };
+                self.m.emit(extend, &w, &[v])
+            }
+            _ => return Err("index".into()),
+        };
+        let shift = u64::from(ins.modifier("shift").unwrap_or(0));
+        let scale = self.m.constant_u64(4 << shift);
+        let offset = self.m.emit(op::I_MUL, &w, &[index, scale]);
+        let element = self.m.emit(op::I_ADD, &w, &[base, offset]);
+        let mask = ins.modifier("mask").unwrap_or(0);
+        let mut n: u16 = 0;
+        for c in 0..4u64 {
+            if mask & (1 << c) == 0 {
+                continue;
+            }
+            let k = self.m.constant_u64(c * 4);
+            let va = self.m.emit(op::I_ADD, &w, &[element, k]);
+            let v = self.read(&value, n, false).ok_or("value")?;
+            self.device_store(va, v);
+            n += 1;
+        }
+        if n != u16::from(value.count) {
+            return Err("the mask and the registers differ".into());
+        }
+        Ok(())
+    }
+
+    /// Write the 32-bit `value` at the GPU address `va` through the address
+    /// table, when it maps and is a multiple of four.
+    fn device_store(&mut self, va: Id, value: Id) {
+        let w = u64_type();
+        let b = Type::Bool;
+        let (at, present) = self.device_address(va);
+        let three = self.m.constant_u64(3);
+        let c0 = self.m.constant_u64(0);
+        let low = self.m.emit(op::BITWISE_AND, &w, &[va, three]);
+        let aligned = self.m.emit(op::I_EQUAL, &b, &[low, c0]);
+        let write = self.m.emit(op::LOGICAL_AND, &b, &[present, aligned]);
+        let then = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[write, then, merge]);
+        self.m.label(then);
+        let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u32_type()));
+        let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[at]);
+        self.m
+            .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_ALIGNED, 4]);
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
+    }
+}

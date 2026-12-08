@@ -141,6 +141,7 @@ fn bindings(p: &Value) -> Bindings {
         samples: 1,
         varyings,
         uvs_point_size: None,
+        local_size: [0; 3],
     }
 }
 

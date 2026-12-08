@@ -1,0 +1,326 @@
+//! The harness of GD16 for GZ14b (`hv/docs/plans/phase-asahi/GS1-GPU.md`,
+//! `GZ14-REPORT.md` S2): compute kernels without barriers, the kernel half
+//! of the translator (GP-f steps 1 and 5) against Mesa's compiler at the pin
+//! of GW2 as a running program.
+//!
+//! The corpus `tests/corpus/cs.jsonl` is made by `hv/scripts/agx-oracle.sh`
+//! (`agx-oracle/cs.c`): each kernel of `agx-oracle/cs/` is GLSL, compiled to
+//! SPIR-V by glslang, and that SPIR-V compiled by Mesa's AGX compiler. Each
+//! writes a function of its thread's place into a buffer at a fixed GPU
+//! address, at the thread's place in the global grid, and one reads a second
+//! buffer.
+//!
+//! For each kernel: D, every instruction's line in Mesa's syntax equals Mesa's
+//! disassembler's line; T, the AGX code translates as a kernel of its local
+//! size; E, the memory the two ways leave is the same word for word. The
+//! first way runs the SPIR-V of the GLSL on the executor, the threads inside
+//! the global size only, as the GPU runs a launch whose global size is not a
+//! whole number of groups (GF21), against a memory where the GPU address is
+//! the device address. The second way runs the translation over whole groups
+//! with the global size in its push constants, against a memory where each
+//! page of the buffers is somewhere else and found through the address table
+//! of GD4, and reads the buffers back by GPU address.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use serde_json::Value;
+use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
+use vmlab_hv_agx::isa::Instr;
+use vmlab_hv_agx::program::{Program, decode_program};
+use vmlab_hv_agx::translate::{
+    Bindings, KERNEL_PUSH_BYTES, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate,
+};
+
+/// The kernels of the corpus of mesa-26.3.1 (fec8830e).
+const KERNELS: usize = 14;
+/// The GPU addresses of the buffers the kernels write and read
+/// (`agx-oracle/cs/*.comp`, `OUT` and `IN`).
+const OUT: u64 = 0x10_0000_0000;
+const IN: u64 = 0x20_0000_0000;
+/// The pages of each buffer.
+const BUFFER_PAGES: u64 = 4;
+/// A word nothing wrote.
+const UNWRITTEN: u32 = 0xdead_beef;
+/// Where the translation's memory keeps the address table, the zero bytes
+/// and the pages.
+const TABLE: u64 = 0x1000_0000;
+const ZERO: u64 = 0x2000_0000;
+const PAGES: u64 = 0x4000_0000;
+
+fn lines() -> Vec<Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/cs.jsonl");
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a JSON line"))
+        .collect()
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn words(s: &str) -> Vec<u32> {
+    (0..s.len())
+        .step_by(8)
+        .map(|i| u32::from_str_radix(&s[i..i + 8], 16).unwrap())
+        .collect()
+}
+
+fn num(v: &Value, k: &str) -> u64 {
+    v[k].as_u64().unwrap_or_else(|| panic!("{k}"))
+}
+
+fn program_of(p: &Value) -> Program {
+    let code = hex(p["code"].as_str().unwrap());
+    let preamble = p["has_preamble"]
+        .as_bool()
+        .unwrap()
+        .then(|| num(p, "preamble_offset") as usize);
+    decode_program(&code, preamble, num(p, "main_offset") as usize)
+        .unwrap_or_else(|e| panic!("{}: {e}", p["name"]))
+}
+
+fn check_disasm(program: &[Instr], mesa: &str, what: &str) {
+    let ours: Vec<String> = program.iter().map(|i| i.disasm(i.offset)).collect();
+    let theirs: Vec<&str> = mesa.lines().collect();
+    assert_eq!(
+        ours.len(),
+        theirs.len(),
+        "{what}: ours\n{}\nMesa's\n{mesa}",
+        ours.join("\n")
+    );
+    for (o, t) in ours.iter().zip(&theirs) {
+        assert_eq!(o.trim_end(), t.trim_end(), "{what}");
+    }
+}
+
+/// The global size of a kernel, from the `// global: x y z` line of its GLSL.
+fn global(glsl: &str) -> [u32; 3] {
+    let line = glsl
+        .lines()
+        .find_map(|l| l.strip_prefix("// global: "))
+        .expect("a global line");
+    let v: Vec<u32> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    [v[0], v[1], v[2]]
+}
+
+/// What the kernels read from `IN`.
+fn input(i: u64) -> u32 {
+    (i as u32).wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995
+}
+
+/// The two buffers by GPU address: `OUT` unwritten, `IN` filled.
+fn buffers() -> BTreeMap<u64, u32> {
+    let mut m = BTreeMap::new();
+    for i in 0..BUFFER_PAGES * PAGE / 4 {
+        m.insert(OUT + 4 * i, UNWRITTEN);
+        m.insert(IN + 4 * i, input(i));
+    }
+    m
+}
+
+/// The memory of the first way: the GPU address is the device address.
+struct Flat(BTreeMap<u64, u32>);
+
+impl DeviceMemory for Flat {
+    fn read(&self, a: u64) -> Option<u32> {
+        self.0.get(&a).copied()
+    }
+    fn write(&mut self, a: u64, v: u32) -> bool {
+        match self.0.get_mut(&a) {
+            Some(w) => {
+                *w = v;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// The memory of the second way: the address table of GD4 at `TABLE`, the
+/// zero bytes at `ZERO`, and the pages of the buffers in the reverse of
+/// their order from `PAGES`.
+struct Paged {
+    table: Vec<u64>,
+    /// The device address of each page by its GPU address.
+    pages: HashMap<u64, u64>,
+    words: HashMap<u64, u32>,
+}
+
+impl Paged {
+    fn new(buffers: &BTreeMap<u64, u32>) -> Paged {
+        let mut table = vec![0u64; TABLE_TOP as usize];
+        let mut seconds: Vec<u64> = Vec::new();
+        let mut pages = HashMap::new();
+        let mut gpu_pages: Vec<u64> = buffers.keys().map(|a| a & !(PAGE - 1)).collect();
+        gpu_pages.dedup();
+        let n = gpu_pages.len() as u64;
+        for (k, va) in gpu_pages.iter().enumerate() {
+            let device = PAGES + (n - 1 - k as u64) * PAGE;
+            pages.insert(*va, device);
+            let top = (va >> 25) as usize & (TABLE_TOP as usize - 1);
+            if table[top] == 0 {
+                table[top] = TABLE + 8 * (TABLE_TOP + seconds.len() as u64 * TABLE_SECOND);
+                seconds.push(top as u64);
+            }
+            let s = seconds.iter().position(|t| *t == top as u64).unwrap();
+            let len = TABLE_TOP as usize + (s + 1) * TABLE_SECOND as usize;
+            if table.len() < len {
+                table.resize(len, 0);
+            }
+            let entry =
+                TABLE_TOP as usize + s * TABLE_SECOND as usize + ((va >> 14) & (TABLE_SECOND - 1)) as usize;
+            table[entry] = device;
+        }
+        let mut words = HashMap::new();
+        for (a, v) in buffers {
+            let device = pages[&(a & !(PAGE - 1))] + (a & (PAGE - 1));
+            words.insert(device, *v);
+        }
+        Paged {
+            table,
+            pages,
+            words,
+        }
+    }
+
+    /// The buffers read back by GPU address.
+    fn buffers(&self, like: &BTreeMap<u64, u32>) -> BTreeMap<u64, u32> {
+        like.keys()
+            .map(|a| {
+                let device = self.pages[&(a & !(PAGE - 1))] + (a & (PAGE - 1));
+                (*a, self.words[&device])
+            })
+            .collect()
+    }
+}
+
+impl DeviceMemory for Paged {
+    fn read(&self, a: u64) -> Option<u32> {
+        if (TABLE..TABLE + 8 * self.table.len() as u64).contains(&a) {
+            let e = self.table[((a - TABLE) / 8) as usize];
+            return Some(if a.is_multiple_of(8) {
+                e as u32
+            } else {
+                (e >> 32) as u32
+            });
+        }
+        if (ZERO..ZERO + 8).contains(&a) {
+            return Some(0);
+        }
+        self.words.get(&a).copied()
+    }
+    fn write(&mut self, a: u64, v: u32) -> bool {
+        match self.words.get_mut(&a) {
+            Some(w) => {
+                *w = v;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+fn push(global: [u32; 3]) -> Vec<u32> {
+    let mut p = vec![TABLE as u32, (TABLE >> 32) as u32, ZERO as u32, 0];
+    for g in global {
+        p.extend([g, 0]);
+    }
+    assert_eq!(p.len() * 4, KERNEL_PUSH_BYTES as usize);
+    p
+}
+
+#[test]
+fn kernels_compute_what_their_glsl_computes() {
+    let corpus = lines();
+    assert_eq!(corpus.len(), KERNELS, "the corpus of mesa-26.3.1");
+    let mut ragged = 0;
+    let mut table = Vec::new();
+    for p in &corpus {
+        let name = p["name"].as_str().unwrap();
+        let glsl = p["glsl"].as_str().unwrap();
+        let program = program_of(p);
+        if let Some(pre) = &program.preamble {
+            check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), name);
+        }
+        check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), name);
+
+        let local: Vec<u32> = p["local"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as u32)
+            .collect();
+        let local = [local[0], local[1], local[2]];
+        let global = global(glsl);
+        let groups = [0, 1, 2].map(|c| global[c].div_ceil(local[c]));
+        if (0..3).any(|c| global[c] % local[c] != 0) {
+            ragged += 1;
+        }
+
+        let reference = words(p["spirv"].as_str().unwrap());
+        let mut flat = Flat(buffers());
+        let ran = exec::dispatch(
+            &reference,
+            &Grid {
+                groups,
+                local,
+                limit: Some(global),
+            },
+            &[],
+            &[],
+            &mut flat,
+        )
+        .unwrap_or_else(|e| panic!("{name}: the SPIR-V of the GLSL: {e}"));
+        assert_eq!(ran, global.iter().map(|n| u64::from(*n)).product::<u64>());
+
+        let bindings = Bindings {
+            local_size: local,
+            ..Bindings::default()
+        };
+        let t = translate(&program, Stage::Kernel, &bindings)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(t.interface.push_bytes, KERNEL_PUSH_BYTES, "{name}");
+        let start = buffers();
+        let mut paged = Paged::new(&start);
+        let all = exec::dispatch(
+            &t.spirv,
+            &Grid {
+                groups,
+                local,
+                limit: None,
+            },
+            &[],
+            &push(global),
+            &mut paged,
+        )
+        .unwrap_or_else(|e| panic!("{name}: the translation: {e}"));
+        let threads: u64 = local.iter().map(|n| u64::from(*n)).product();
+        assert_eq!(all, threads * groups.iter().map(|n| u64::from(*n)).product::<u64>());
+
+        let theirs = &flat.0;
+        let ours = paged.buffers(&start);
+        let written = theirs
+            .range(OUT..IN)
+            .filter(|(_, v)| **v != UNWRITTEN)
+            .count();
+        assert!(written > 0, "{name}: the GLSL wrote nothing");
+        for (a, want) in theirs {
+            assert_eq!(
+                ours[a], *want,
+                "{name}: the word at {a:#x}: the translation {:#x}, the GLSL {want:#x}",
+                ours[a]
+            );
+        }
+        table.push(format!(
+            "{name}: local {local:?}, global {global:?}, {ran} of {all} invocations inside, {written} words"
+        ));
+    }
+    println!("{}", table.join("\n"));
+    assert!(ragged >= 8, "kernels with a ragged grid: {ragged}");
+}
