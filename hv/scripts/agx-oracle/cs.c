@@ -172,6 +172,11 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
    NIR_PASS(_, s, nir_lower_explicit_io, nir_var_mem_global,
             nir_address_format_64bit_global);
+   /* The texture and image lowering the GL driver runs ahead of Mesa's
+    * preprocessing (agx_state.c, agx_shader_initialize); a kernel without
+    * images is unchanged by it.
+    */
+   NIR_PASS(_, s, agx_nir_lower_texture);
    agx_preprocess_nir(s);
 
    struct agx_shader_key key = {0};
