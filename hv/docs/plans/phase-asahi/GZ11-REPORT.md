@@ -180,8 +180,7 @@ Findings:
   m1n1 fills in the GPU's reserved memory and the DCP's carveouts in one
   tree. The driver prints `Hwdata A first mismatch: 68`,
   `Hwdata B first mismatch: 4056` and `Globals match`: it compares its own
-  tables with the values m1n1 gives. It goes on and binds. It did so in
-  the gz stages too.
+  tables with the values m1n1 gives. It goes on and binds.
 - **F7. weston needs a seat.** The agent's commands have no logind
   session: weston stops at `fatal: your system should either provide the
   logind D-Bus API, or use seatd`. It runs as a `systemd-run` unit with
