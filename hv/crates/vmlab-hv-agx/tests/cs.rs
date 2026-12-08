@@ -42,10 +42,12 @@ use vmlab_hv_agx::translate::{
 /// The kernels of the corpus of mesa-26.3.1 (fec8830e).
 const KERNELS: usize = 48;
 /// The kernels Mesa's compiler writes with instructions of a later card,
-/// and the reason: an atomic whose result every thread uses becomes one
-/// atomic for the subgroup and a scan of it (`nir_opt_uniform_atomics`),
-/// the subgroup instructions of GZ17 (GD13).
-const LATER: &[(&str, &str)] = &[("latomic_ticket", "GZ17")];
+/// and the reason. GZ17 took the last one, `latomic_ticket`: an atomic whose
+/// result every thread uses becomes one atomic for the subgroup and a scan
+/// of it (`nir_opt_uniform_atomics`), the subgroup instructions of GD13.
+const LATER: &[(&str, &str)] = &[];
+/// The subgroup kernels of GZ17 (`agx-oracle/sg/`, `tests/corpus/sg.jsonl`).
+const SUBGROUP_KERNELS: usize = 17;
 /// The GPU addresses of the buffers the kernels write and read
 /// (`agx-oracle/cs/*.comp`, `OUT` and `IN`).
 const OUT: u64 = 0x10_0000_0000;
@@ -60,8 +62,10 @@ const TABLE: u64 = 0x1000_0000;
 const ZERO: u64 = 0x2000_0000;
 const PAGES: u64 = 0x4000_0000;
 
-fn lines() -> Vec<Value> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/cs.jsonl");
+fn lines(file: &str) -> Vec<Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus")
+        .join(file);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
         .lines()
@@ -275,16 +279,15 @@ fn push(global: [u32; 3]) -> Vec<u32> {
     p
 }
 
-#[test]
-fn kernels_compute_what_their_glsl_computes() {
-    let corpus = lines();
-    assert_eq!(corpus.len(), KERNELS, "the corpus of mesa-26.3.1");
+/// D, T, V and E for every kernel of `corpus`; gives the number of kernels
+/// with a ragged grid and the instructions of Mesa reached, by mnemonic.
+fn check_corpus(what: &str, corpus: &[Value]) -> (usize, BTreeMap<String, usize>) {
     let mut ragged = 0;
     let mut validated = 0;
     let mut table = Vec::new();
     let mut reached: BTreeMap<String, usize> = BTreeMap::new();
     let started = std::time::Instant::now();
-    for p in &corpus {
+    for p in corpus {
         let name = p["name"].as_str().unwrap();
         let glsl = p["glsl"].as_str().unwrap();
         for part in ["preamble_disasm", "main_disasm"] {
@@ -304,6 +307,7 @@ fn kernels_compute_what_their_glsl_computes() {
             ));
             continue;
         }
+        let begun = std::time::Instant::now();
         let program = program_of(p);
         if let Some(pre) = &program.preamble {
             check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), name);
@@ -386,12 +390,14 @@ fn kernels_compute_what_their_glsl_computes() {
             );
         }
         table.push(format!(
-            "{name}: local {local:?}, global {global:?}, {ran} of {all} invocations inside, {written} words"
+            "{name}: local {local:?}, global {global:?}, {ran} of {all} invocations inside, {written} words, {:.1} s",
+            begun.elapsed().as_secs_f64()
         ));
     }
     println!("{}", table.join("\n"));
     println!(
-        "compute corpus: {KERNELS} kernels, {} refused for a later card, {validated} validated by spirv-val, in {:.1} s",
+        "{what}: {} kernels, {} refused for a later card, {validated} validated by spirv-val, in {:.1} s",
+        corpus.len(),
         LATER.len(),
         started.elapsed().as_secs_f64()
     );
@@ -399,6 +405,14 @@ fn kernels_compute_what_their_glsl_computes() {
         "GU8: {} instructions of Mesa reached, by mnemonic: {reached:?}",
         reached.len()
     );
+    (ragged, reached)
+}
+
+#[test]
+fn kernels_compute_what_their_glsl_computes() {
+    let corpus = lines("cs.jsonl");
+    assert_eq!(corpus.len(), KERNELS, "the corpus of mesa-26.3.1");
+    let (ragged, reached) = check_corpus("compute corpus", &corpus);
     assert!(ragged >= 8, "kernels with a ragged grid: {ragged}");
     for m in [
         "atomic",
@@ -412,5 +426,44 @@ fn kernels_compute_what_their_glsl_computes() {
         "image_barrier_1",
     ] {
         assert!(reached.contains_key(m), "the corpus reaches no {m}");
+    }
+}
+
+/// GZ17's proof (GP-f step 3, GD13): each ballot, shuffle mode and
+/// subgroup operation on the generated inputs of `IN`, most under a mask
+/// of those inputs that turns threads off, several in a ragged launch whose
+/// last subgroup is short, one in a loop that threads leave at different
+/// iterations, and the prefix sums of a group of 1,024 threads. The
+/// reference is the GLSL's own SPIR-V on the executor, whose subgroup is
+/// GD13's.
+#[test]
+fn subgroup_kernels_compute_what_their_glsl_computes() {
+    let corpus = lines("sg.jsonl");
+    assert_eq!(corpus.len(), SUBGROUP_KERNELS, "the corpus of mesa-26.3.1");
+    let (ragged, reached) = check_corpus("subgroup corpus", &corpus);
+    assert!(ragged >= 4, "kernels with a ragged grid: {ragged}");
+    for m in ["ballot", "shuffle", "simd", "quad", "barrier"] {
+        assert!(reached.contains_key(m), "the corpus reaches no {m}");
+    }
+    let lines: Vec<String> = corpus
+        .iter()
+        .flat_map(|p| {
+            p["main_disasm"]
+                .as_str()
+                .unwrap_or("")
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for sr in [
+        "active_thread_index_in_simdgroup",
+        "total_active_threads_in_simdgroup",
+        "thread_index_in_simdgroup",
+    ] {
+        assert!(
+            lines.iter().any(|l| l.contains(sr)),
+            "the corpus reads no {sr}"
+        );
     }
 }

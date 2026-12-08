@@ -25,26 +25,25 @@ use vmlab_hv_agx::translate::{Bindings, Stage, translate};
 /// The distinct parts of the run at the pins of `agx-deqp.sh`: Mesa
 /// mesa-26.3.1 and VK-GL-CTS opengl-es-cts-3.2.14.1.
 const PARTS: usize = 107;
-/// The main parts of them that translate as kernels today.
-const TRANSLATED: usize = 64;
+/// The main parts of them that translate as kernels today: 64 after GZ15,
+/// 82 after GZ17, whose subgroup instructions Mesa writes for an atomic
+/// whose result every thread uses (`nir_opt_uniform_atomics`).
+const TRANSLATED: usize = 82;
 
 /// Mesa's mnemonics of the instructions of later cards that the run
-/// reaches: the subgroup instructions of GZ17 (GD13), which Mesa writes for
-/// an atomic whose result every thread uses (`nir_opt_uniform_atomics`).
-const LATER: &[(&str, &str)] = &[("ballot", "GZ17"), ("shuffle", "GZ17"), ("simd", "GZ17")];
+/// reaches: none since GZ17 took `ballot`, `shuffle` and `simd` (GD13).
+const LATER: &[(&str, &str)] = &[];
 
 /// The translation's refusals of a later card, by the refused instruction
 /// and a word of the reason: a sample in a kernel (GZ16); an image write,
 /// which this test binds no image for (GZ16, whose bindings the device
-/// makes from the descriptors); the loop of an image atomic, a backward
-/// `jmp_none` (GZ16's access by address); and a register of the subgroup
-/// (GZ17).
+/// makes from the descriptors); and the loop of an image atomic, a backward
+/// `jmp_none` (GZ16's access by address).
 const LATER_WHY: &[(&str, &str, &str)] = &[
     ("smpi", "", "GZ16"),
     ("smpf", "", "GZ16"),
     ("imgw", "no image binding", "GZ16"),
     ("jmp_none", "not forward", "GZ16"),
-    ("mfsr", "GZ17", "GZ17"),
 ];
 
 /// The mnemonics of a call or the stack (GU10).
