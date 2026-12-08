@@ -506,6 +506,7 @@ impl Tx<'_> {
     /// flow: SPIR-V leaves a variable without a store undefined, and Vulkan
     /// a declared built-in output that a path never writes.
     ///
+    /// - A colour output that `st_tile` writes starts at 0 in every channel.
     /// - The killed mask starts at 0, and `SampleMask` at every sample, so a
     ///   path that kills nothing covers the pixel.
     /// - `FragDepth` starts at `FragCoord.z`, the depth the rasteriser
@@ -514,6 +515,29 @@ impl Tx<'_> {
     ///   is not the shader's to see, and a `zs_emit` of some samples writes
     ///   0 for the others.
     pub(super) fn output_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
+        // A colour output starts at 0, because `st_tile` loads it to keep
+        // the channels outside its mask. One `ld_tile` reads has its tile
+        // already (`tile_prologue`).
+        for ins in code.iter().filter(|i| i.op == Op::StTile) {
+            let offset = ins.immediate("offset").unwrap_or(0) as u32;
+            let Some(rt) = self.render_target(offset) else {
+                continue; // st_tile refuses it by name
+            };
+            if self.outputs.contains_key(&rt) {
+                continue;
+            }
+            let class = format_class(ins.modifier("format").unwrap_or(0));
+            let out = self
+                .output(rt, class)
+                .map_err(|w| outside(ins, "main", w))?;
+            let zero = match class {
+                Class::Float => self.m.constant_f32(0.0),
+                Class::Uint => self.m.constant_u32(0),
+                Class::Sint => self.m.constant_i32(0),
+            };
+            let zeros = self.m.constant_composite(&vec4(class), &[zero; 4]);
+            self.m.emit_void(op::STORE, &[out, zeros]);
+        }
         let int = Type::Int {
             width: 32,
             signed: true,
