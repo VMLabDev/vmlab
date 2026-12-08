@@ -1,14 +1,14 @@
-//! Slice 2 of GP-c, for straight code: a shader binary as its parts, each a
-//! run of instructions that ends at `stop`.
+//! Slice 2 of GP-c: a shader binary as its parts, each a run of
+//! instructions that ends at `stop`.
 //!
-//! A part is straight code when no instruction of it changes the flow of
-//! control. The table of [`crate::isa`] holds no control flow instruction,
-//! so a part that decodes is straight, and a part with a jump, an `if` or a
-//! `pop_exec` fails to decode (GX6, GD8). In straight code every instruction
-//! runs for every thread, and `r0l`, the nesting counter of the control flow
-//! instructions (GF12), is an ordinary register: Mesa's compiler allocates
-//! it to values of programs that have no control flow, such as the pixel
-//! coordinate in the background programs of a load.
+//! A part may hold control flow (GZ8): its jumps stay inside it, and Mesa's
+//! compiler writes one `stop`, at the end, so the part still ends at the
+//! first `stop`. How the control flow is translated is
+//! [`crate::translate`]'s. In a part with no control flow instruction every
+//! instruction runs for every thread, and `r0l`, the nesting counter of the
+//! control flow instructions (GF12), is an ordinary register: Mesa's
+//! compiler allocates it to values of programs that have no control flow,
+//! such as the pixel coordinate in the background programs of a load.
 //!
 //! After the `stop` of a part, up to the next part or the end of the binary,
 //! the bytes are `trap` padding, then zero bytes where the next part is
@@ -166,13 +166,12 @@ mod tests {
     }
 
     #[test]
-    fn control_flow_is_outside_straight_code() {
+    fn control_flow_decodes_inside_a_part() {
         // jmp_any -634, then stop.
         let code = hex("00c086fdffff8800");
-        assert!(matches!(
-            decode_part(&code, "main"),
-            Err(ProgramError::Decode { .. })
-        ));
+        let part = decode_part(&code, "main").unwrap();
+        let ops: Vec<Op> = part.iter().map(|i| i.op).collect();
+        assert_eq!(ops, [Op::JmpAny, Op::Stop]);
     }
 
     #[test]

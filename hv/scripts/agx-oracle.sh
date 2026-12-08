@@ -5,6 +5,9 @@
 # Mesa's GL driver makes. The result is the corpus that the translator's
 # harness test reads (hv/crates/vmlab-hv-agx/tests/bg_eot.rs), one line for
 # each distinct program with the keys that make it (agx-oracle/group.py).
+# GZ8 adds the generated programs of arithmetic and control flow
+# (agx-oracle/alu.c), written beside it as alu.jsonl
+# (hv/crates/vmlab-hv-agx/tests/alu.rs).
 #
 #   hv/scripts/agx-oracle.sh <work-dir> [<corpus-out>]
 #
@@ -34,6 +37,7 @@ work=$(cd "$work" && pwd)
 [ -n "$work" ] && [ -d "$work" ] || exit 1
 [ -n "$here" ] && [ -d "$here" ] || exit 1
 cp "$here/agx-oracle/corpus.c" "$work/corpus.c"
+cp "$here/agx-oracle/alu.c" "$work/alu.c"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -93,8 +97,15 @@ cc -o /w/corpus /w/corpus.o -Wl,--start-group $libs -Wl,--end-group \
 	$(pkg-config --libs libdrm) -lstdc++ -lm -lpthread -lexpat -lz -ldl
 LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
 	/w/corpus >/w/bg_eot.jsonl 2>/w/corpus.log
+# The generated programs of GZ8: arithmetic and control flow.
+eval "cc $flags -I../mesa/src/asahi/libagx -c -o /w/alu.o /w/alu.c"
+cc -o /w/alu /w/alu.o -Wl,--start-group $libs -Wl,--end-group \
+	$(pkg-config --libs libdrm) -lstdc++ -lm -lpthread -lexpat -lz -ldl
+LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
+	/w/alu >/w/alu.jsonl 2>/w/alu.log
+/w/alu --encodings >/w/encodings.jsonl 2>>/w/alu.log
 '
-cat "$work/corpus.log"
+cat "$work/corpus.log" "$work/alu.log"
 if [ -z "$out" ] || [ "$out" = "/" ]; then
 	echo "refusing an empty corpus path" >&2
 	exit 2
@@ -102,3 +113,8 @@ fi
 mkdir -p "$(dirname "$out")"
 python3 "$here/agx-oracle/group.py" "$work/bg_eot.jsonl" "$out"
 echo "corpus: $out"
+corpus_dir=$(dirname "$out")
+[ -n "$corpus_dir" ] && [ -d "$corpus_dir" ] || exit 1
+cp "$work/alu.jsonl" "$corpus_dir/alu.jsonl"
+echo "corpus: $corpus_dir/alu.jsonl ($(wc -l <"$corpus_dir/alu.jsonl") programs)"
+cp "$work/encodings.jsonl" "$corpus_dir/encodings.jsonl"
