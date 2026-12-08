@@ -390,3 +390,45 @@ GXF", "Memory map", at their head of 2026-12-08), T2 (m1n1 v1.9.9:
 `osfmk/console/serial_protos.h`; nothing copied), T8 (the traces of the
 runs above). Nothing of them is copied here beyond names and the two
 lines of the kernel's output.
+
+## Addendum (card DQ2, #1765): the panic text in the panic region
+
+Q2 was answered yes (MD12). Row V3o of `DESIGN.md` now fills the panic
+region, and the kernel's panic at the MS1 stop is text in RAM.
+
+- **What the row fills.** By the published `pe_init.c` (T3) the kernel maps
+  its panic region at the base of `/pram` `reg` with the length of
+  `/chosen` `embedded-panic-log-size`, a 32-bit integer, and iBoot fills
+  both. The restore image's tree holds `/pram` `reg` as zeros, which the
+  report above did not say, and lacks the size. So the row fills both: the
+  region is 64 KiB right below the framebuffer, and `mem_size` now ends at
+  its base. The size is ours: four of the kernel's 16 KiB pages for the
+  header, the panic string, the backtraces and the list of loaded
+  extensions. No check is turned off (ST5), and `lock-regs` stays unfilled
+  (MD11).
+- **The run.** F5 on helios on 2026-12-08, as the account vmlab, at the
+  commit `8d67a4c7f` of the branch `card-1765`, in the checkout
+  `b1765/co`. The boot set was read from the image as in the runs above,
+  into `b1765/set`, mode 0400. The release build of vmlab-hv ran the
+  description of the final run above (8 vCPUs, 8 GiB, the four files,
+  `stop_at_unknown = true`, `-v serial=3`), without the disk. The fills
+  gave 47 template properties, 28 written by V3 (26 before the row), 3
+  pending and 42 zeroed. The machine started paused, the region read as
+  zeros, the machine ran for 3 seconds and was paused, and the region was
+  read through the debug port of vmlab-hv.
+- **What the region holds.** The kernel took the same debugger trap as
+  in the runs above. 538 bytes of the 64 KiB region are not zero. At offset
+  `0xa1` the panic text starts, 522 bytes up to its first zero byte. Its
+  first line is the panic reason:
+
+  ```
+  panic(cpu 0 caller <address>): lock-regs: cannot find required property 'aperture-count' @amcc_rorgn_ppl.c:185
+  ```
+
+  It agrees with the message that the report above read from the stack,
+  with the line number added. The caller's address is a slid kernel
+  address and is left out here. No other line of the region was read out.
+- **F5 step 2.** `git status --porcelain` was empty, and `just
+  ci::apple-assets` passed (37 tests), before the work and after it. No
+  `vmlab-hv` of the work folder runs. The extracted files and the scripts
+  stay on helios under `/home/vmlab/src/stc/b1765`.
