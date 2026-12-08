@@ -31,7 +31,7 @@ impl Write for Broken {
     }
 }
 
-fn uart() -> (Arc<Mutex<DockChannelUart>>, Interrupts, Sink) {
+fn port() -> (Arc<Mutex<DockChannelUart>>, Interrupts, Sink) {
     let sink = Sink::default();
     let uart = Arc::new(Mutex::new(DockChannelUart::new(SerialOut::new(Box::new(
         sink.clone(),
@@ -51,7 +51,7 @@ fn write(device: &mut dyn BusDevice, offset: u64, value: u32) {
 
 #[test]
 fn dk1_m1n1_polls_the_free_space_and_each_byte_leaves_at_once() {
-    let (uart, _, sink) = uart();
+    let (uart, _, sink) = port();
     let mut uart = uart.lock();
     for byte in b"made-up console bytes\r\n" {
         let free = read(&mut *uart, DATA_TX_FREE);
@@ -68,13 +68,13 @@ fn dk1_m1n1_polls_the_free_space_and_each_byte_leaves_at_once() {
 
 #[test]
 fn dk1_the_free_space_is_not_zero_under_the_published_default_mask() {
-    let (uart, _, _) = uart();
+    let (uart, _, _) = port();
     assert_ne!(read(&mut *uart.lock(), DATA_TX_FREE) & 0x1ff, 0);
 }
 
 #[test]
 fn dk1_the_wider_send_registers_send_their_bytes_low_byte_first() {
-    let (uart, _, sink) = uart();
+    let (uart, _, sink) = port();
     let mut uart = uart.lock();
     write(&mut *uart, DATA_TX16, u32::from_le_bytes(*b"ab\xff\xff"));
     write(&mut *uart, DATA_TX24, u32::from_le_bytes(*b"cde\xff"));
@@ -85,7 +85,7 @@ fn dk1_the_wider_send_registers_send_their_bytes_low_byte_first() {
 
 #[test]
 fn dk1_a_byte_write_of_the_send_register_sends_the_byte() {
-    let (uart, _, sink) = uart();
+    let (uart, _, sink) = port();
     uart.lock().write(DATA_TX8, b"x");
     uart.lock().write(DATA_TX8 + 1, b"y");
     assert_eq!(&*sink.0.lock(), b"xy", "any byte of a register is the register");
@@ -93,7 +93,7 @@ fn dk1_a_byte_write_of_the_send_register_sends_the_byte() {
 
 #[test]
 fn dk1_the_thresholds_and_the_drain_period_are_stored() {
-    let (uart, _, sink) = uart();
+    let (uart, _, sink) = port();
     let mut uart = uart.lock();
     for (offset, value) in [
         (TX_THRESHOLD, 0x11),
@@ -110,7 +110,7 @@ fn dk1_the_thresholds_and_the_drain_period_are_stored() {
 
 #[test]
 fn dk1_the_far_end_and_the_receive_side_read_zero() {
-    let (uart, _, sink) = uart();
+    let (uart, _, sink) = port();
     let mut uart = uart.lock();
     // The kernel's start reads the far end's receive register once.
     assert_eq!(read(&mut *uart, 0xc01c), 0);
@@ -125,7 +125,7 @@ fn dk1_the_far_end_and_the_receive_side_read_zero() {
 
 #[test]
 fn dk1_an_offset_with_no_register_reads_zero_and_ignores_a_write() {
-    let (uart, mut irq, sink) = uart();
+    let (uart, mut irq, sink) = port();
     {
         let mut uart = uart.lock();
         for offset in [0x000c, 0x4000, 0x4030, 0x7ffc] {
@@ -151,7 +151,7 @@ fn dk1_a_failed_host_stream_loses_the_byte_and_the_port_goes_on() {
 
 #[test]
 fn dk2_the_interrupt_block_keeps_its_masks_and_reads_no_flag() {
-    let (_, mut irq, _) = uart();
+    let (_, mut irq, _) = port();
     // The kernel's start clears the mask and the flags of both blocks.
     write(&mut irq, IRQ_MASK, 0);
     write(&mut irq, IRQ_FLAGS, 3);
@@ -193,13 +193,13 @@ fn registers(uart: &Arc<Mutex<DockChannelUart>>, irq: &mut Interrupts) -> Vec<u3
 
 #[test]
 fn dk3_a_snapshot_restores_every_stored_register() {
-    let (uart, mut irq, _) = uart();
+    let (uart, mut irq, _) = port();
     configure(&uart, &mut irq);
     let saved = uart.lock().save_state().unwrap();
     let expected = registers(&uart, &mut irq);
     assert_eq!(expected, [0x10, 0x20, 0x30, 0x1, 0, 0x2, 0x3]);
 
-    let (other, mut other_irq, sink) = uart();
+    let (other, mut other_irq, sink) = port();
     assert_eq!(other.lock().state_id(), "apple/dockchannel-uart");
     other.lock().restore_state(&saved).unwrap();
     assert_eq!(registers(&other, &mut other_irq), expected);
@@ -209,14 +209,14 @@ fn dk3_a_snapshot_restores_every_stored_register() {
 
 #[test]
 fn dk3_a_section_that_is_no_state_of_the_port_is_refused() {
-    let (uart, _, _) = uart();
+    let (uart, _, _) = port();
     let error = uart.lock().restore_state(b"{\"bogus\": 1}").unwrap_err();
     assert!(error.to_string().contains("apple/dockchannel-uart"), "{error}");
 }
 
 #[test]
 fn dk3_a_reset_clears_every_stored_register() {
-    let (uart, mut irq, _) = uart();
+    let (uart, mut irq, _) = port();
     configure(&uart, &mut irq);
     uart.lock().reset().unwrap();
     assert_eq!(registers(&uart, &mut irq), [0; 7]);
