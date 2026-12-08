@@ -672,7 +672,21 @@ fn every_generated_program_translates_and_computes_its_meaning() {
         check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), &what);
         let all: Vec<_> = program.preamble.iter().flatten().chain(&program.main).collect();
         instructions += all.len();
-        if all.iter().any(|i| matches!(i.op, Op::JmpAny | Op::PopExec)) {
+        if all.iter().any(|i| {
+            matches!(
+                i.op,
+                Op::PopExec
+                    | Op::IfIcmp
+                    | Op::IfFcmp
+                    | Op::ElseIcmp
+                    | Op::ElseFcmp
+                    | Op::WhileIcmp
+                    | Op::WhileFcmp
+                    | Op::UpdateExec
+                    | Op::JmpAny
+                    | Op::JmpNone
+            )
+        }) {
             flow += 1;
         }
         // T.
