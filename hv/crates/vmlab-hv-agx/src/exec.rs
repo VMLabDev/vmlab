@@ -9,6 +9,16 @@
 //!
 //! The comparison on a real Vulkan is the seam of GZ6 and needs GZ5's
 //! renderer.
+//!
+//! [`dispatch`] runs a compute module over a grid (GZ14b, GP-f step 5):
+//! every invocation of every group, one after another, against one device
+//! memory that the module's loads read and its stores write. That order is
+//! one the host may choose for a kernel without barriers, shared memory or
+//! atomics, where no invocation reads what another wrote (GX12). A kernel
+//! with a barrier needs the invocations of a group run to the barrier and
+//! on, which this executor does not do (GR14, GZ15).
+
+use std::cell::RefCell;
 
 use std::collections::{HashMap, HashSet};
 
@@ -79,6 +89,16 @@ const BUILTIN_INSTANCE_INDEX: u32 = 43;
 /// The push constant storage class and `OpConvertUToPtr`.
 const SC_PUSH_CONSTANT: u32 = 9;
 const OP_CONVERT_U_TO_PTR: u16 = 120;
+/// The compute built-ins of [`dispatch`] beyond `GlobalInvocationId`.
+const BUILTIN_NUM_WORKGROUPS: u32 = 24;
+const BUILTIN_WORKGROUP_ID: u32 = 26;
+const BUILTIN_LOCAL_INVOCATION_ID: u32 = 27;
+const BUILTIN_LOCAL_INVOCATION_INDEX: u32 = 29;
+/// What glslang writes for the compute programs of the harness of GD16.
+const OP_TYPE_RUNTIME_ARRAY: u16 = 29;
+const OP_U_DIV: u16 = 134;
+const OP_U_MOD: u16 = 137;
+const DEC_OFFSET: u32 = 35;
 
 /// The most instructions one run executes.
 pub const MAX_STEPS: u64 = 1 << 22;
@@ -313,6 +333,31 @@ fn f32_to_f16(f: f32) -> u16 {
     sign | (half + u32::from(round)) as u16
 }
 
+/// A binary integer operation on two scalars, or component by component
+/// on two vectors; the result keeps the first operand's width.
+fn zip_int(
+    a: &Val,
+    b: &Val,
+    f: &dyn Fn(u64, u64, u32) -> Result<u64, ExecError>,
+) -> Result<Val, ExecError> {
+    match (a, b) {
+        (Val::Composite(xs), Val::Composite(ys)) if xs.len() == ys.len() => Ok(Val::Composite(
+            xs.iter()
+                .zip(ys)
+                .map(|(x, y)| zip_int(x, y, f))
+                .collect::<Result<_, _>>()?,
+        )),
+        _ => {
+            let (a, width) = a.int()?;
+            let (b, _) = b.int()?;
+            Ok(Val::Int {
+                bits: f(a, b, width)? & mask(width),
+                width,
+            })
+        }
+    }
+}
+
 fn sext(bits: u64, width: u32) -> i64 {
     let shift = 64 - width;
     ((bits << shift) as i64) >> shift
@@ -423,9 +468,106 @@ fn texel_value(types: &HashMap<u32, Ty>, ty: u32, texel: [u32; 4]) -> Val {
     }
 }
 
+/// Device memory that a [`dispatch`] reads and writes: the 32-bit word at
+/// a 4-aligned device address.
+pub trait DeviceMemory {
+    /// The word, `None` where the device has no memory.
+    fn read(&self, address: u64) -> Option<u32>;
+    /// Write the word; `false` where the device has no memory.
+    fn write(&mut self, address: u64, value: u32) -> bool;
+}
+
+/// The grid of a [`dispatch`]: the number of groups and the local size on
+/// each axis. `limit` runs only the invocations whose global id is below it
+/// on every axis, as the GPU runs a launch whose global size is not a whole
+/// number of groups (GF21); `None` runs them all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grid {
+    pub groups: [u32; 3],
+    pub local: [u32; 3],
+    pub limit: Option<[u32; 3]>,
+}
+
+/// The most invocations one [`dispatch`] runs.
+pub const MAX_INVOCATIONS: u64 = 1 << 16;
+
+/// What one invocation of a dispatch knows beyond [`Env`].
+struct Compute<'a> {
+    workgroup: [u32; 3],
+    local: [u32; 3],
+    index: u32,
+    groups: [u32; 3],
+    store: &'a dyn Fn(u64, u32) -> bool,
+}
+
+/// Run the compute module `words` over `grid`, with its uniform words and
+/// push constants, against `memory`. Gives the number of invocations run.
+pub fn dispatch(
+    words: &[u32],
+    grid: &Grid,
+    uniforms: &[u32],
+    push: &[u32],
+    memory: &mut dyn DeviceMemory,
+) -> Result<u64, ExecError> {
+    let threads: u64 = grid.local.iter().map(|n| u64::from(*n)).product();
+    let groups: u64 = grid.groups.iter().map(|n| u64::from(*n)).product();
+    if threads.saturating_mul(groups) > MAX_INVOCATIONS {
+        return Err(ExecError(format!(
+            "a grid of {groups} groups of {threads} is more than {MAX_INVOCATIONS} invocations"
+        )));
+    }
+    let cell = RefCell::new(memory);
+    let read = |a: u64| cell.borrow().read(a);
+    let store = |a: u64, v: u32| cell.borrow_mut().write(a, v);
+    let mut ran = 0;
+    let [lx, ly, lz] = grid.local;
+    for gz in 0..grid.groups[2] {
+        for gy in 0..grid.groups[1] {
+            for gx in 0..grid.groups[0] {
+                for z in 0..lz {
+                    for y in 0..ly {
+                        for x in 0..lx {
+                            let gid = [gx * lx + x, gy * ly + y, gz * lz + z];
+                            if let Some(limit) = grid.limit
+                                && (0..3).any(|c| gid[c] >= limit[c])
+                            {
+                                continue;
+                            }
+                            let env = Env {
+                                frag_coord: [0.0; 4],
+                                sample_id: 0,
+                                invocation: gid,
+                                uniforms,
+                                fetch: &|_, _, _, _| [0; 4],
+                                read: &|_, _, _, _| [0; 4],
+                                inputs: &no_inputs,
+                                sample: &no_samples,
+                                vertex: [0; 2],
+                                push,
+                                memory: &read,
+                            };
+                            let c = Compute {
+                                workgroup: [gx, gy, gz],
+                                local: [x, y, z],
+                                index: (z * ly + y) * lx + x,
+                                groups: grid.groups,
+                                store: &store,
+                            };
+                            run_inner(words, &env, None, Some(&c))
+                                .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?;
+                            ran += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(ran)
+}
+
 /// Run the entry point of `words` once in `env`.
 pub fn run(words: &[u32], env: &Env) -> Result<Effects, ExecError> {
-    match run_inner(words, env, None)? {
+    match run_inner(words, env, None, None)? {
         Outcome::Done(e) => Ok(e),
         Outcome::Probe(_) => Err(ExecError("a probe with no target".into())),
     }
@@ -439,7 +581,12 @@ enum Outcome {
 /// Run the module; with `probe`, stop at the instruction of the body at
 /// that index and give the value of the id, and take every derivative met
 /// on the way as zero (the run of a neighbouring pixel for a derivative).
-fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Outcome, ExecError> {
+fn run_inner(
+    words: &[u32],
+    env: &Env,
+    probe: Option<(usize, u32)>,
+    compute: Option<&Compute>,
+) -> Result<Outcome, ExecError> {
     if words.len() < 5 || words[0] != 0x0723_0203 {
         return Err(ExecError("not a SPIR-V module".into()));
     }
@@ -461,6 +608,9 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
     let mut values: HashMap<u32, Val> = HashMap::new();
     let mut vars: HashMap<u32, (u32, u32)> = HashMap::new();
     let mut decorations: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
+    // The `Offset` of each member of a struct, for an access chain through
+    // a device address.
+    let mut offsets: HashMap<(u32, u32), u32> = HashMap::new();
     let mut body = Vec::new();
     let mut in_function = false;
     let mut subpass_types: Vec<u32> = Vec::new();
@@ -485,6 +635,9 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
             op::TYPE_ARRAY => {
                 let len = values.get(&w[2]).map(Val::bits32).unwrap_or(0);
                 types.insert(w[0], Ty::Array(w[1], len));
+            }
+            OP_TYPE_RUNTIME_ARRAY => {
+                types.insert(w[0], Ty::Array(w[1], 0));
             }
             op::TYPE_STRUCT => {
                 types.insert(w[0], Ty::Struct(w[1..].to_vec()));
@@ -541,6 +694,9 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                     .entry(w[0])
                     .or_default()
                     .push((w[1], w.get(2).copied().unwrap_or(0)));
+            }
+            op::MEMBER_DECORATE if w.get(2) == Some(&DEC_OFFSET) => {
+                offsets.insert((w[0], w[1]), w.get(3).copied().unwrap_or(0));
             }
             op::FUNCTION => in_function = true,
             op::FUNCTION_END => in_function = false,
@@ -616,6 +772,26 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                         })
                         .collect(),
                 ),
+                Some(
+                    b @ (BUILTIN_WORKGROUP_ID
+                    | BUILTIN_LOCAL_INVOCATION_ID
+                    | BUILTIN_LOCAL_INVOCATION_INDEX
+                    | BUILTIN_NUM_WORKGROUPS),
+                ) => {
+                    let c = compute.ok_or_else(|| {
+                        ExecError(format!("input built-in {b} outside a dispatch"))
+                    })?;
+                    let uint = |x: u32| Val::Int {
+                        bits: u64::from(x),
+                        width: 32,
+                    };
+                    match b {
+                        BUILTIN_WORKGROUP_ID => Val::Composite(c.workgroup.map(uint).to_vec()),
+                        BUILTIN_LOCAL_INVOCATION_ID => Val::Composite(c.local.map(uint).to_vec()),
+                        BUILTIN_NUM_WORKGROUPS => Val::Composite(c.groups.map(uint).to_vec()),
+                        _ => uint(c.index),
+                    }
+                }
                 Some(b) => return Err(ExecError(format!("input built-in {b}"))),
                 None => {
                     let location = decoration(id, num::DEC_LOCATION)
@@ -737,6 +913,9 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
         }
     };
 
+    // The pointer type of each value that is a device address, for an access
+    // chain through it.
+    let mut ptr_types: HashMap<u32, u32> = HashMap::new();
     let mut pc = 0;
     let mut steps = 0u64;
     while pc < body.len() {
@@ -758,7 +937,8 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                 let here = float(&get(&values, w[2])?)?;
                 let mut next = *env;
                 next.frag_coord[if ins.opcode == op::DPDX { 0 } else { 1 }] += 1.0;
-                let Outcome::Probe(there) = run_inner(words, &next, Some((pc - 1, w[2])))? else {
+                let Outcome::Probe(there) = run_inner(words, &next, Some((pc - 1, w[2])), compute)?
+                else {
                     return Err(ExecError("the neighbour's run ended early".into()));
                 };
                 Val::Float(float(&there)? - here)
@@ -779,23 +959,33 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                 pc = target(if c { w[1] } else { w[2] })?;
                 continue;
             }
-            op::I_ADD | op::I_SUB | op::I_MUL | op::BITWISE_XOR | op::SHIFT_RIGHT_ARITHMETIC => {
-                let (a, width) = get(&values, w[2])?.int()?;
-                let (b, _) = get(&values, w[3])?.int()?;
-                let r = match ins.opcode {
-                    op::I_ADD => a.wrapping_add(b),
-                    op::I_SUB => a.wrapping_sub(b),
-                    op::I_MUL => a.wrapping_mul(b),
-                    op::BITWISE_XOR => a ^ b,
-                    _ => {
-                        let sh = (b.min(u64::from(width - 1))) as u32;
-                        (sext(a, width) >> sh) as u64
-                    }
-                };
-                Val::Int {
-                    bits: r & mask(width),
-                    width,
-                }
+            op::I_ADD
+            | op::I_SUB
+            | op::I_MUL
+            | op::BITWISE_XOR
+            | op::SHIFT_RIGHT_ARITHMETIC
+            | OP_U_DIV
+            | OP_U_MOD => {
+                let opcode = ins.opcode;
+                zip_int(
+                    &get(&values, w[2])?,
+                    &get(&values, w[3])?,
+                    &|a, b, width| match opcode {
+                        op::I_ADD => Ok(a.wrapping_add(b)),
+                        op::I_SUB => Ok(a.wrapping_sub(b)),
+                        op::I_MUL => Ok(a.wrapping_mul(b)),
+                        op::BITWISE_XOR => Ok(a ^ b),
+                        OP_U_DIV | OP_U_MOD if b & mask(width) == 0 => {
+                            Err(ExecError("an unsigned division by zero".into()))
+                        }
+                        OP_U_DIV => Ok((a & mask(width)) / (b & mask(width))),
+                        OP_U_MOD => Ok((a & mask(width)) % (b & mask(width))),
+                        _ => {
+                            let sh = (b.min(u64::from(width - 1))) as u32;
+                            Ok((sext(a, width) >> sh) as u64)
+                        }
+                    },
+                )?
             }
             op::S_NEGATE => {
                 let (a, width) = get(&values, w[2])?.int()?;
@@ -873,6 +1063,51 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                 }
             }
             OP_CONVERT_U_TO_PTR => Val::Device(get(&values, w[2])?.int()?.0),
+            op::ACCESS_CHAIN if matches!(get(&values, w[2])?, Val::Device(_)) => {
+                let Val::Device(mut address) = get(&values, w[2])? else {
+                    unreachable!()
+                };
+                let mut t = match ptr_types.get(&w[2]).and_then(|p| types.get(p)) {
+                    Some(Ty::Pointer(p)) => *p,
+                    _ => {
+                        return Err(ExecError(
+                            "an access chain of an untyped device pointer".into(),
+                        ));
+                    }
+                };
+                for idx in &w[3..] {
+                    let (bits, width) = get(&values, *idx)?.int()?;
+                    let i = sext(bits, width);
+                    let (next, step) = match types.get(&t) {
+                        Some(Ty::Struct(m)) => {
+                            let member = *m
+                                .get(i as usize)
+                                .ok_or_else(|| ExecError("a member out of range".into()))?;
+                            let off = offsets.get(&(t, i as u32)).copied().ok_or_else(|| {
+                                ExecError("a device struct member with no offset".into())
+                            })?;
+                            address = address.wrapping_add(u64::from(off));
+                            (member, 0)
+                        }
+                        Some(Ty::Array(e, _)) => {
+                            let stride = decoration(t, num::DEC_ARRAY_STRIDE)
+                                .ok_or_else(|| ExecError("a device array with no stride".into()))?;
+                            (*e, i64::from(stride))
+                        }
+                        Some(Ty::Vector(e, _)) => {
+                            let size = match types.get(e) {
+                                Some(Ty::Int(w)) => i64::from(*w / 8),
+                                _ => 4,
+                            };
+                            (*e, size)
+                        }
+                        other => return Err(ExecError(format!("an access chain into {other:?}"))),
+                    };
+                    address = address.wrapping_add(i.wrapping_mul(step) as u64);
+                    t = next;
+                }
+                Val::Device(address)
+            }
             op::LOAD if matches!(get(&values, w[2])?, Val::Device(_)) => {
                 let Val::Device(address) = get(&values, w[2])? else {
                     unreachable!()
@@ -913,6 +1148,33 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                     v = v.parts()?.get(p).cloned().unwrap_or(Val::Undef);
                 }
                 v
+            }
+            op::STORE if matches!(get(&values, w[0])?, Val::Device(_)) => {
+                let Val::Device(address) = get(&values, w[0])? else {
+                    unreachable!()
+                };
+                let c = compute.ok_or_else(|| {
+                    ExecError("a store to device memory outside a dispatch".into())
+                })?;
+                let (bits, width) = get(&values, w[1])?.int()?;
+                if !address.is_multiple_of(u64::from(width / 8)) {
+                    return Err(ExecError(format!(
+                        "a {width}-bit write of device address {address:#x}, which is not aligned"
+                    )));
+                }
+                let words: &[(u64, u32)] = match width {
+                    32 => &[(address, bits as u32)],
+                    64 => &[(address, bits as u32), (address + 4, (bits >> 32) as u32)],
+                    _ => return Err(ExecError(format!("a {width}-bit device write"))),
+                };
+                for &(a, v) in words {
+                    if !(c.store)(a, v) {
+                        return Err(ExecError(format!(
+                            "a write of device address {a:#x}, where there is no memory"
+                        )));
+                    }
+                }
+                continue;
             }
             op::STORE => {
                 let Val::Ptr { var, path } = get(&values, w[0])? else {
@@ -982,6 +1244,11 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                     width,
                 }
             }
+            op::BITCAST if matches!(types.get(&w[0]), Some(Ty::Pointer(_))) => {
+                // A 64-bit device address as a pointer, as glslang writes
+                // the constructor of a buffer reference.
+                Val::Device(get(&values, w[2])?.int()?.0)
+            }
             op::BITCAST => {
                 let bits = get(&values, w[2])?.bits32();
                 match types.get(&w[0]) {
@@ -1013,18 +1280,15 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
                 }
             }
             op::SHIFT_LEFT_LOGICAL | op::SHIFT_RIGHT_LOGICAL | op::BITWISE_OR | op::BITWISE_AND => {
-                let (a, width) = get(&values, w[2])?.int()?;
-                let (b, _) = get(&values, w[3])?.int()?;
-                let r = match ins.opcode {
-                    op::SHIFT_LEFT_LOGICAL => a.checked_shl(b as u32).unwrap_or(0),
-                    op::SHIFT_RIGHT_LOGICAL => a.checked_shr(b as u32).unwrap_or(0),
-                    op::BITWISE_OR => a | b,
-                    _ => a & b,
-                };
-                Val::Int {
-                    bits: r & mask(width),
-                    width,
-                }
+                let opcode = ins.opcode;
+                zip_int(&get(&values, w[2])?, &get(&values, w[3])?, &|a, b, _| {
+                    Ok(match opcode {
+                        op::SHIFT_LEFT_LOGICAL => a.checked_shl(b as u32).unwrap_or(0),
+                        op::SHIFT_RIGHT_LOGICAL => a.checked_shr(b as u32).unwrap_or(0),
+                        op::BITWISE_OR => a | b,
+                        _ => a & b,
+                    })
+                })?
             }
             op::NOT => {
                 let (a, width) = get(&values, w[2])?.int()?;
@@ -1258,6 +1522,9 @@ fn run_inner(words: &[u32], env: &Env, probe: Option<(usize, u32)>) -> Result<Ou
             }
             n => return Err(ExecError(format!("opcode {n} is not taken"))),
         };
+        if matches!(v, Val::Device(_)) {
+            ptr_types.insert(w[1], w[0]);
+        }
         values.insert(w[1], v);
     }
 
