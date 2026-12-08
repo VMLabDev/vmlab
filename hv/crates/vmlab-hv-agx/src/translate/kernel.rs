@@ -28,9 +28,12 @@
 //!   the address table of GD4. A store to an address that maps nothing, or
 //!   that is not a multiple of four, writes nothing: it is a selection
 //!   around the write, where a `load` reads the zero bytes with no branch.
-//!   Only `i32` is taken. An 8-bit or 16-bit store is a part of a word that
-//!   another invocation may write at the same time, which needs 8-bit and
-//!   16-bit access to device memory; it is refused by name.
+//!   An `i8` or `i16` store (GZ17c) is a part of a word that another
+//!   invocation may write at the same time, so it is two atomics on its
+//!   word in device scope, as `lstore` writes local memory: an AND that
+//!   clears the element's bits and an OR that sets them. An element that
+//!   is not a multiple of its size writes nothing. A converting format is
+//!   refused by name.
 
 use super::{Stage, Tx, alu::u64_type};
 use crate::isa::{Instr, Kind, enum_name};
@@ -50,6 +53,9 @@ const SC_PHYSICAL_STORAGE_BUFFER: u32 = 5349;
 /// another thread's store is seen after a barrier.
 pub(super) const MEMORY_ACCESS_VOLATILE_ALIGNED: u32 = 1 | 2;
 const OP_CONVERT_U_TO_PTR: u16 = 120;
+const OP_ATOMIC_AND: u16 = 240;
+const OP_ATOMIC_OR: u16 = 241;
+const SCOPE_DEVICE: u32 = 1;
 
 /// The input variables of a kernel, made when first read.
 #[derive(Default)]
@@ -182,13 +188,18 @@ impl Tx<'_> {
         }
         let (value, base, index) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
-        if format != Some("i32") {
-            return Err(format!(
-                "the format {}: only i32 is stored, a narrower store needs 8-bit and 16-bit access to device memory",
-                format.unwrap_or("?")
-            ));
-        }
-        if value.kind != Kind::Reg || value.size != 32 {
+        let size: u64 = match format {
+            Some("i8") => 1,
+            Some("i16") => 2,
+            Some("i32") => 4,
+            other => {
+                return Err(format!(
+                    "the format {} converts, which only i8, i16 and i32 do not",
+                    other.unwrap_or("?")
+                ));
+            }
+        };
+        if value.kind != Kind::Reg || (value.size != 32 && size == 4) {
             return Err("a 32-bit element from 16-bit registers".into());
         }
         if !matches!(base.kind, Kind::Reg | Kind::Uniform) || base.size != 64 {
@@ -210,7 +221,7 @@ impl Tx<'_> {
             _ => return Err("index".into()),
         };
         let shift = u64::from(ins.modifier("shift").unwrap_or(0));
-        let scale = self.m.constant_u64(4 << shift);
+        let scale = self.m.constant_u64(size << shift);
         let offset = self.m.emit(op::I_MUL, &w, &[index, scale]);
         let element = self.m.emit(op::I_ADD, &w, &[base, offset]);
         let mask = ins.modifier("mask").unwrap_or(0);
@@ -219,10 +230,10 @@ impl Tx<'_> {
             if mask & (1 << c) == 0 {
                 continue;
             }
-            let k = self.m.constant_u64(c * 4);
+            let k = self.m.constant_u64(c * size);
             let va = self.m.emit(op::I_ADD, &w, &[element, k]);
             let v = self.read(&value, n, false).ok_or("value")?;
-            self.device_store(va, v);
+            self.device_store(va, v, size);
             n += 1;
         }
         if n != u16::from(value.count) {
@@ -231,15 +242,20 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// Write the 32-bit `value` at the GPU address `va` through the address
-    /// table, when it maps and is a multiple of four.
-    pub(super) fn device_store(&mut self, va: Id, value: Id) {
+    /// Write the low `size` bytes of `value` at the GPU address `va`
+    /// through the address table, when it maps and is a multiple of
+    /// `size`: a 32-bit store, or for one or two bytes an atomic AND and OR
+    /// on the word that holds them.
+    pub(super) fn device_store(&mut self, va: Id, value: Id, size: u64) {
         let w = u64_type();
+        let u = u32_type();
         let b = Type::Bool;
-        let (at, present) = self.device_address(va);
-        let three = self.m.constant_u64(3);
+        let not3 = self.m.constant_u64(!3);
+        let word = self.m.emit(op::BITWISE_AND, &w, &[va, not3]);
+        let (at, present) = self.device_address(word);
+        let misaligned = self.m.constant_u64(size - 1);
         let c0 = self.m.constant_u64(0);
-        let low = self.m.emit(op::BITWISE_AND, &w, &[va, three]);
+        let low = self.m.emit(op::BITWISE_AND, &w, &[va, misaligned]);
         let aligned = self.m.emit(op::I_EQUAL, &b, &[low, c0]);
         let write = self.m.emit(op::LOGICAL_AND, &b, &[present, aligned]);
         let write = match self.ks.active {
@@ -255,10 +271,27 @@ impl Tx<'_> {
         self.m
             .emit_void(op::BRANCH_CONDITIONAL, &[write, then, merge]);
         self.m.label(then);
-        let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u32_type()));
+        let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u.clone()));
         let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[at]);
-        self.m
-            .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
+        if size == 4 {
+            self.m
+                .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
+        } else {
+            let three = self.m.constant_u64(3);
+            let byte = self.m.emit(op::BITWISE_AND, &w, &[va, three]);
+            let byte = self.m.emit(op::U_CONVERT, &u, &[byte]);
+            let eight = self.m.constant_u32(8);
+            let shift = self.m.emit(op::I_MUL, &u, &[byte, eight]);
+            let mask = self.m.constant_u32(((1u64 << (8 * size)) - 1) as u32);
+            let bits = self.m.emit(op::BITWISE_AND, &u, &[value, mask]);
+            let bits = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[bits, shift]);
+            let hole = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[mask, shift]);
+            let keep = self.m.emit(op::NOT, &u, &[hole]);
+            let scope = self.m.constant_u32(SCOPE_DEVICE);
+            let relaxed = self.m.constant_u32(0);
+            self.m.emit(OP_ATOMIC_AND, &u, &[ptr, scope, relaxed, keep]);
+            self.m.emit(OP_ATOMIC_OR, &u, &[ptr, scope, relaxed, bits]);
+        }
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
     }
