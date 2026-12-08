@@ -97,7 +97,10 @@ fn a_state_store_of_the_preamble_names_its_descriptor() {
     );
     let t = translate(&p, Stage::Fragment, &bindings(&[0], 0)).unwrap();
     assert_eq!(t.interface.descriptors, d);
-    assert_eq!(t.interface.textures[0].binding, super::super::TEXTURE_BINDING);
+    assert_eq!(
+        t.interface.textures[0].binding,
+        super::super::TEXTURE_BINDING
+    );
     assert_eq!(t.interface.samplers[0].slot, 1);
     assert_eq!(t.interface.heap_samplers, 0);
 }

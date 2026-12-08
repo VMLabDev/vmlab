@@ -315,7 +315,12 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                     } else {
                         DescriptorKind::Sampler
                     };
-                    (kind, Some(ins.dests[0].value as u32), ins.srcs[0], ins.srcs[1])
+                    (
+                        kind,
+                        Some(ins.dests[0].value as u32),
+                        ins.srcs[0],
+                        ins.srcs[1],
+                    )
                 }
                 Op::Smpf | Op::Smpi if ins.srcs[0].kind == Kind::Uniform => {
                     (DescriptorKind::Texture, None, ins.srcs[0], ins.srcs[1])
@@ -362,9 +367,7 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
             };
             match slots.get(&(kind, slot)) {
                 Some(known) if *known != d => {
-                    return Err(bad(format!(
-                        "two descriptors for the {kind:?} slot {slot}"
-                    )));
+                    return Err(bad(format!("two descriptors for the {kind:?} slot {slot}")));
                 }
                 Some(_) => {}
                 None => {

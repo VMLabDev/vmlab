@@ -163,8 +163,8 @@ fn the_vulkan_drivers_sampling_programs_bind_by_descriptor_and_translate() {
             heap_samplers: 16,
             ..Bindings::default()
         };
-        let t = translate(&prog, Stage::Fragment, &bindings)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let t =
+            translate(&prog, Stage::Fragment, &bindings).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(t.interface.descriptors, found, "{name}");
         assert_eq!(t.interface.textures.len(), n_tex, "{name}");
         if t.interface.heap_samplers != 0 {
@@ -177,5 +177,8 @@ fn the_vulkan_drivers_sampling_programs_bind_by_descriptor_and_translate() {
     }
     // The border emulation reaches the heap in the programs that sample
     // with a sampler (F2 of GZ21); it is bound at its own binding.
-    assert!(heaps > 0, "no program indexes the sampler heap at {HEAP_BINDING}");
+    assert!(
+        heaps > 0,
+        "no program indexes the sampler heap at {HEAP_BINDING}"
+    );
 }

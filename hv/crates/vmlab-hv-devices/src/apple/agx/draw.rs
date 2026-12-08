@@ -794,10 +794,15 @@ fn shader(
     // GZ23: the descriptors the program takes from memory, at a base the
     // word list loads plus an offset the translation knows. A state store
     // runs after the word list, so its descriptor replaces a word's.
-    let in_memory = translate::descriptors(&program).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+    let in_memory =
+        translate::descriptors(&program).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     let mut memory_samplers: HashMap<u32, [u8; SAMPLER_SIZE]> = HashMap::new();
     if !in_memory.is_empty() {
-        let halves = in_memory.iter().map(|d| u32::from(d.base) + 4).max().unwrap_or(0);
+        let halves = in_memory
+            .iter()
+            .map(|d| u32::from(d.base) + 4)
+            .max()
+            .unwrap_or(0);
         let uniforms = background::uniforms(users, slot, &words, halves)?;
         for d in &in_memory {
             let at = usize::from(d.base) * 2;
@@ -1055,11 +1060,9 @@ pub fn heap(
         });
         out.push(made);
     }
-    let first = out
-        .iter()
-        .flatten()
-        .next()
-        .copied()
-        .ok_or_else(|| format!("the sampler heap at {va:#x} holds no sampler the model takes"))?;
+    let first =
+        out.iter().flatten().next().copied().ok_or_else(|| {
+            format!("the sampler heap at {va:#x} holds no sampler the model takes")
+        })?;
     Ok(out.into_iter().map(|s| s.unwrap_or(first)).collect())
 }
