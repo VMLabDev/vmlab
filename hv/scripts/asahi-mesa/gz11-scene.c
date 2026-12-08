@@ -329,6 +329,14 @@ static int reference(const char *path)
 	return 0;
 }
 
+/* An 8-bit channel in the framebuffer's field for it: m1n1 hands Linux
+ * x2r10g10b10 once it has set the mode through the DCP, x8r8g8b8 before. */
+static uint32_t channel(uint8_t value, const struct fb_bitfield *field)
+{
+	uint32_t max = (1u << field->length) - 1;
+	return ((value * max + 127) / 255) << field->offset;
+}
+
 /* The read-back into the middle of /dev/fb0, top row first. */
 static int to_framebuffer(const uint8_t *pixels)
 {
@@ -339,10 +347,12 @@ static int to_framebuffer(const uint8_t *pixels)
 	struct fb_fix_screeninfo fix;
 	if (ioctl(fb, FBIOGET_VSCREENINFO, &var) < 0 || ioctl(fb, FBIOGET_FSCREENINFO, &fix) < 0)
 		return fail("the framebuffer's geometry");
-	printf("gz11-scene: /dev/fb0 is %s, %u by %u, %u bits, stride %u, red at %u, green at %u, blue at %u\n",
-	       fix.id, var.xres, var.yres, var.bits_per_pixel, fix.line_length, var.red.offset,
-	       var.green.offset, var.blue.offset);
-	if (var.bits_per_pixel != 32 || var.xres < WIDTH || var.yres < HEIGHT)
+	printf("gz11-scene: /dev/fb0 is %s, %u by %u, %u bits, stride %u, red %u at %u, green %u at %u, blue %u at %u\n",
+	       fix.id, var.xres, var.yres, var.bits_per_pixel, fix.line_length, var.red.length,
+	       var.red.offset, var.green.length, var.green.offset, var.blue.length,
+	       var.blue.offset);
+	if (var.bits_per_pixel != 32 || var.xres < WIDTH || var.yres < HEIGHT ||
+	    var.red.length < 8 || var.green.length < 8 || var.blue.length < 8)
 		return fail("a framebuffer of 32 bits that the picture fits");
 	uint8_t *map = mmap(NULL, fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb, 0);
 	if (map == MAP_FAILED)
@@ -353,9 +363,9 @@ static int to_framebuffer(const uint8_t *pixels)
 		const uint8_t *src = &pixels[(HEIGHT - 1 - row) * WIDTH * 4];
 		uint32_t *dst = (uint32_t *)(map + (size_t)(y0 + row) * fix.line_length) + x0;
 		for (int x = 0; x < WIDTH; x++)
-			dst[x] = (uint32_t)src[4 * x] << var.red.offset |
-				 (uint32_t)src[4 * x + 1] << var.green.offset |
-				 (uint32_t)src[4 * x + 2] << var.blue.offset;
+			dst[x] = channel(src[4 * x], &var.red) |
+				 channel(src[4 * x + 1], &var.green) |
+				 channel(src[4 * x + 2], &var.blue);
 	}
 	msync(map, fix.smem_len, MS_SYNC);
 	printf("gz11-scene: the picture is at (%u, %u) of /dev/fb0, %d by %d, copied in %llu us\n",
