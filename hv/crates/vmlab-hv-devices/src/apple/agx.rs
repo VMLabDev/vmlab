@@ -689,6 +689,8 @@ mod render_tests;
 #[cfg(test)]
 mod sampling_tests;
 #[cfg(test)]
+mod target_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod texcache_tests;
