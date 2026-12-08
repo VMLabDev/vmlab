@@ -202,6 +202,9 @@ fn exact(v: f32, n: u32) -> Want {
 
 /// A float result of a function whose rounding no source gives.
 fn approx(v: f64, n: u32, rel: f64, abs: f64) -> Want {
+    // Past the largest finite value of the width the result is infinite.
+    let largest = if n == 16 { 65504.0 } else { f64::from(f32::MAX) };
+    let v = if v.abs() > largest { v.signum() * f64::INFINITY } else { v };
     let (rel, abs) = if n == 16 {
         (rel.max(2e-3), abs.max(2e-3))
     } else {
