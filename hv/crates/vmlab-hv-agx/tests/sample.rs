@@ -517,6 +517,9 @@ fn the_sampling_programs_decode_translate_and_ask_for_what_they_mean() {
                     read: &none,
                     inputs: &input,
                     sample: &sample,
+                    vertex: [0; 2],
+                    push: &[],
+                    memory: &exec::no_memory,
                 };
                 let want = reference(name, x, y, u);
                 match exec::run(&t.spirv, &env) {

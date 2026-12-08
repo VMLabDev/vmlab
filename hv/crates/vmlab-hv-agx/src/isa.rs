@@ -260,6 +260,8 @@ enum Enc {
     Cfperspective,
     Itersample,
     Discard,
+    Membase,
+    Memindex,
 }
 
 fn bit(v: u64, n: u32) -> u64 {
@@ -330,6 +332,8 @@ impl Enc {
             Enc::Cfperspective => "cfperspective",
             Enc::Itersample => "itersample",
             Enc::Discard => "discard",
+            Enc::Membase => "membase",
+            Enc::Memindex => "memindex",
         }
     }
 
@@ -586,6 +590,36 @@ impl Enc {
                     Operand::new(Kind::Imm, bits(v, 0, 7))
                 }
             }
+            // The 64-bit base address of a memory access: a register pair or
+            // a uniform pair, at an even half.
+            Enc::Membase => {
+                if bit(v, 0) != 0 {
+                    return None;
+                }
+                let kind = if bit(v, 8) == 0 {
+                    Kind::Reg
+                } else {
+                    Kind::Uniform
+                };
+                Operand::new(kind, bits(v, 1, 7) << 1).size(64)
+            }
+            // The index of a memory access: a 32-bit register, zero-extended
+            // (bit 17) or sign-extended (`.sx`), or a 16-bit immediate,
+            // sign-extended (bit 17 clear) or zero-extended.
+            Enc::Memindex => {
+                if bit(v, 16) == 0 {
+                    if bit(v, 0) != 0 || bits(v, 8, 15) != 0 {
+                        return None;
+                    }
+                    let mut op = Operand::new(Kind::Reg, bits(v, 1, 7) << 1).size(32);
+                    op.sx = bit(v, 17) == 0;
+                    op
+                } else if bit(v, 17) == 0 {
+                    Operand::new(Kind::Imm, bits(v, 0, 15) as u16 as i16 as i64 as u64)
+                } else {
+                    Operand::new(Kind::Imm, bits(v, 0, 15))
+                }
+            }
         })
     }
 }
@@ -681,6 +715,9 @@ pub const ROUND: EnumTable = &[(0, "rtz"), (1, "rte")];
 
 const GROUP: EnumTable = &[(0, "a"), (1, "b")];
 
+/// The cache coherency of a memory access; the default prints nothing.
+pub const COHERENCY: EnumTable = &[(0, ""), (1, "coherent1"), (2, "coherent2"), (3, "coherent")];
+
 /// Where an iterator interpolates.
 pub const INTERPOLATION: EnumTable = &[(0, ""), (1, "sample"), (2, "centroid"), (3, "sample")];
 
@@ -702,7 +739,7 @@ pub const FORMAT: EnumTable = &[
     (15, "rgb9e5_rtz"),
 ];
 
-const MASK: EnumTable = &[
+pub const MASK: EnumTable = &[
     (0, "none"),
     (1, "x"),
     (2, "y"),
@@ -938,6 +975,7 @@ pub enum Op {
     Iter,
     Iterproj,
     Ldcf,
+    Load,
 }
 
 impl Op {
@@ -1044,6 +1082,7 @@ impl Op {
             Op::Iter => "iter",
             Op::Iterproj => "iterproj",
             Op::Ldcf => "ldcf",
+            Op::Load => "load",
         }
     }
 
@@ -1686,6 +1725,21 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .dest(Dldcf, "8:14 56:57 30:31")
             .src(Cf, "16:21 58:59 23")
             .src(Itersample, "32:39 48:49")
+            .done(),
+        // GZ7b, slice 5: a load from a 64-bit address, as the VS prolog of
+        // Mesa's GL driver fetches a vertex attribute (GF13, GF14).
+        Spec::new(Op::Load, "load", (6, 8))
+            .exact("0:6", "0000101")
+            .exact("26 46", "11")
+            .dest(Memory, "10:15 40:41 49 52:55")
+            .src(Membase, "16:19 36:39 27")
+            .src(Memindex, "20:23 32:35 56:63 24 25")
+            .length(47)
+            .enumerated("shift", SHIFT, "42:43")
+            .enumerated("format", FORMAT, "7:9 48")
+            .enumerated("mask", MASK, "52:55")
+            .enumerated("coherency", COHERENCY, "44:45")
+            .enumerated("group", GROUP, "30")
             .done(),
     ]);
     t

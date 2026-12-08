@@ -1,0 +1,395 @@
+//! Tests of the vertex half (GZ7b): `load`, `st_var` and the pre-shader,
+//! on instructions as Mesa's compiler wrote them for the shaders of
+//! `tests/corpus/tri.jsonl`, and on edits of their bits.
+
+use super::*;
+use crate::exec::{self, Effects, Env};
+use crate::isa::{DecodeError, decode_one};
+use crate::program::from_parts;
+use crate::translate::{Bindings, Stage, translate};
+
+/// `load r8_r9_r10_r11, du0, r0, lsl 2, i32, xyzw, a`, the vertex fetch of
+/// the VS prolog for an attribute of four floats with a stride of 16.
+const LOAD4: [u8; 8] = [0x05, 0x41, 0x00, 0x0e, 0x00, 0xc8, 0xf2, 0x00];
+/// `st_var r8, 0` and `st_var r0, 4, last`.
+const ST_VAR_R8_0: [u8; 4] = [0x11, 0x20, 0x80, 0x80];
+const ST_VAR_R0_4_LAST: [u8; 4] = [0x91, 0x00, 0x84, 0x80];
+/// `ldimm r0, 1065353216` (1.0) and `stop`.
+const LDIMM_R0_ONE: [u8; 6] = [0x62, 0x01, 0x00, 0x00, 0x80, 0x3f];
+const STOP: [u8; 2] = [0x88, 0x00];
+
+fn set_bit(bytes: &mut [u8], bit: usize, on: bool) {
+    if on {
+        bytes[bit / 8] |= 1 << (bit % 8);
+    } else {
+        bytes[bit / 8] &= !(1 << (bit % 8));
+    }
+}
+
+/// Guest memory of one page at GPU address `va`, at device address
+/// `0x5000_0000`, and the address table of GD4 for it at `0x1000_0000`,
+/// with the zero bytes at `0x2000_0000`.
+struct Memory {
+    table: Vec<u64>,
+    page: Vec<u8>,
+}
+
+const TABLE: u64 = 0x1000_0000;
+const ZERO: u64 = 0x2000_0000;
+const DEVICE_PAGE: u64 = 0x5000_0000;
+
+impl Memory {
+    fn new(page_va: u64, fill: impl Fn(usize) -> u32) -> Memory {
+        let mut table = vec![0u64; TABLE_TOP as usize + TABLE_SECOND as usize];
+        table[(page_va >> 25) as usize] = TABLE + 8 * TABLE_TOP;
+        table[TABLE_TOP as usize + ((page_va >> 14) & (TABLE_SECOND - 1)) as usize] = DEVICE_PAGE;
+        let page = (0..PAGE as usize / 4)
+            .flat_map(|i| fill(i).to_le_bytes())
+            .collect();
+        Memory { table, page }
+    }
+
+    fn word(&self, a: u64) -> Option<u32> {
+        if (TABLE..TABLE + 8 * self.table.len() as u64).contains(&a) {
+            let e = self.table[((a - TABLE) / 8) as usize];
+            return Some(if a.is_multiple_of(8) {
+                e as u32
+            } else {
+                (e >> 32) as u32
+            });
+        }
+        if (ZERO..ZERO + 8).contains(&a) {
+            return Some(0);
+        }
+        if (DEVICE_PAGE..DEVICE_PAGE + PAGE).contains(&a) {
+            let o = (a - DEVICE_PAGE) as usize;
+            return Some(u32::from_le_bytes(self.page[o..o + 4].try_into().unwrap()));
+        }
+        None
+    }
+}
+
+fn none(_: u32, _: u32, _: u32, _: u32) -> [u32; 4] {
+    [0; 4]
+}
+
+fn run(spirv: &[u32], uniforms: &[u32], memory: &Memory, vertex: u32) -> Result<Effects, String> {
+    let push = [TABLE as u32, 0, ZERO as u32, 0];
+    let read = |a: u64| memory.word(a);
+    let env = Env {
+        frag_coord: [0.0; 4],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms,
+        fetch: &none,
+        read: &none,
+        inputs: &exec::no_inputs,
+        vertex: [vertex, 0],
+        push: &push,
+        memory: &read,
+        sample: &exec::no_samples,
+    };
+    exec::run(spirv, &env).map_err(|e| e.to_string())
+}
+
+fn bindings() -> Bindings {
+    Bindings {
+        uvs_point_size: Some(4),
+        ..Bindings::default()
+    }
+}
+
+/// `r0 = r5` (the vertex number), the load of `load`, then `st_var` of the
+/// four registers it loaded as the position.
+fn fetch_program(load: &[u8]) -> Vec<u8> {
+    let mut code = Vec::new();
+    // csel r0, u2, r5, 0, r5, ult: Mesa's clamp, with u2 the largest vertex.
+    code.extend([0x12, 0x01, 0x84, 0xa1, 0x24, 0x00, 0xa1, 0x24]);
+    code.extend(load);
+    code.extend([0x38, 0x00]); // wait a
+    for (reg, index) in [(8u8, 0u8), (9, 1), (10, 2), (11, 3)] {
+        // st_var rN, index: the register at bits 10:14, the index at 16:21.
+        code.extend([0x11, reg << 2, 0x80 | index, 0x80]);
+    }
+    code.extend(STOP);
+    code
+}
+
+/// Uniform words: du0 the base `va`, u2 the clamp 15.
+fn uniforms(va: u64) -> Vec<u32> {
+    vec![va as u32, (va >> 32) as u32, 15, 0]
+}
+
+const VA: u64 = 0x12_3456_c000;
+
+#[test]
+fn mesas_load_decodes_to_its_fields_and_its_line() {
+    let ins = decode_one(&LOAD4, 0).unwrap();
+    assert_eq!(ins.op, Op::Load);
+    assert_eq!(ins.len(), 8);
+    let d = ins.dests[0];
+    assert_eq!((d.kind, d.value, d.size, d.count), (Kind::Reg, 16, 32, 4));
+    let base = ins.srcs[0];
+    assert_eq!((base.kind, base.value, base.size), (Kind::Uniform, 0, 64));
+    let index = ins.srcs[1];
+    assert_eq!((index.kind, index.value, index.size), (Kind::Reg, 0, 32));
+    assert_eq!(ins.modifier("shift"), Some(2));
+    assert_eq!(ins.modifier("format"), Some(2));
+    assert_eq!(ins.modifier("mask"), Some(15));
+    assert_eq!(
+        ins.disasm(0x8),
+        "   8: 0541000e00c8f200       load     r8_r9_r10_r11, du0, r0, lsl 2, i32, xyzw, a"
+    );
+}
+
+#[test]
+fn a_sign_extended_register_index_reads_below_the_base() {
+    let mut bytes = LOAD4;
+    set_bit(&mut bytes, 25, false);
+    let ins = decode_one(&bytes, 0).unwrap();
+    assert!(ins.srcs[1].sx);
+    assert!(
+        ins.disasm(0)
+            .ends_with("load     r8_r9_r10_r11, du0, r0.sx, lsl 2, i32, xyzw, a")
+    );
+    // Vertex 0xffff_ffff, past no clamp: the index -1 is the element 16
+    // bytes below the base, which is 64 bytes into the page.
+    let memory = Memory::new(VA, |i| 0x4000 + i as u32);
+    let program = from_parts(&fetch_program(&bytes), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let base = VA + 64;
+    let words = [base as u32, (base >> 32) as u32, u32::MAX, 0];
+    let fx = run(&t.spirv, &words, &memory, u32::MAX).unwrap();
+    assert_eq!(fx.position, Some([0x400c, 0x400d, 0x400e, 0x400f]));
+    // The same index zero-extended is 64 GiB past the base: nothing maps.
+    let program = from_parts(&fetch_program(&LOAD4), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let fx = run(&t.spirv, &words, &memory, u32::MAX).unwrap();
+    assert_eq!(fx.position, Some([0; 4]));
+}
+
+#[test]
+fn a_memory_index_with_bits_the_encoding_does_not_take_is_refused() {
+    // Bit 20, the low bit of a register index, which names halves.
+    let mut bytes = LOAD4;
+    set_bit(&mut bytes, 20, true);
+    assert!(matches!(
+        decode_one(&bytes, 0),
+        Err(DecodeError::InvalidOperand {
+            encoding: "memindex",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn load_reads_each_vertex_through_the_address_table() {
+    let memory = Memory::new(VA, |i| 0x1000 + i as u32);
+    let program = from_parts(&fetch_program(&LOAD4), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    assert_eq!(t.interface.push_bytes, PUSH_BYTES);
+    for v in [0u32, 1, 5, 15] {
+        let fx = run(&t.spirv, &uniforms(VA), &memory, v).unwrap();
+        // Vertex v is four words at v * 16 bytes.
+        let want: [u32; 4] = std::array::from_fn(|c| 0x1000 + 4 * v + c as u32);
+        assert_eq!(fx.position, Some(want), "vertex {v}");
+    }
+    // Past the clamp, Mesa's prolog reads vertex 0.
+    let fx = run(&t.spirv, &uniforms(VA), &memory, 16).unwrap();
+    assert_eq!(fx.position, Some([0x1000, 0x1001, 0x1002, 0x1003]));
+}
+
+#[test]
+fn a_load_where_nothing_maps_reads_zero() {
+    let memory = Memory::new(VA, |_| 0xffff_ffff);
+    let program = from_parts(&fetch_program(&LOAD4), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    // The page after the mapped one, a VA in another 32 MiB, and a VA past
+    // 39 bits whose low bits name the mapped page.
+    for va in [VA + PAGE, VA + (1 << 25), VA | 1 << 39] {
+        let fx = run(&t.spirv, &uniforms(va), &memory, 0).unwrap();
+        assert_eq!(fx.position, Some([0; 4]), "{va:#x}");
+    }
+}
+
+#[test]
+fn a_load_across_a_page_boundary_reads_both_pages() {
+    // The element starts 8 bytes before the end of the page: two of its
+    // words are in the next page, which maps nothing here, and read 0.
+    let memory = Memory::new(VA, |i| 0x2000 + i as u32);
+    let program = from_parts(&fetch_program(&LOAD4), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let last = (PAGE / 4) as u32;
+    let fx = run(&t.spirv, &uniforms(VA + PAGE - 8), &memory, 0).unwrap();
+    assert_eq!(
+        fx.position,
+        Some([0x2000 + last - 2, 0x2000 + last - 1, 0, 0])
+    );
+}
+
+#[test]
+fn a_load_at_an_address_that_is_not_word_aligned_puts_the_words_together() {
+    let memory = Memory::new(VA, |i| (i as u32).wrapping_mul(0x0101_0101));
+    let program = from_parts(&fetch_program(&LOAD4), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let fx = run(&t.spirv, &uniforms(VA + 2), &memory, 0).unwrap();
+    let byte = |b: usize| ((b / 4) as u32).wrapping_mul(0x0101_0101).to_le_bytes()[b % 4];
+    let want: [u32; 4] =
+        std::array::from_fn(|c| u32::from_le_bytes(std::array::from_fn(|k| byte(2 + 4 * c + k))));
+    assert_eq!(fx.position, Some(want));
+}
+
+#[test]
+fn a_load_with_an_immediate_index_reads_that_element() {
+    // The index field as an immediate 3, zero-extended: bits 20 and 21 are
+    // the immediate's low bits, bit 24 the immediate case, bit 25 the
+    // zero extension.
+    let mut bytes = LOAD4;
+    set_bit(&mut bytes, 20, true);
+    set_bit(&mut bytes, 21, true);
+    set_bit(&mut bytes, 24, true);
+    let ins = decode_one(&bytes, 0).unwrap();
+    assert_eq!((ins.srcs[1].kind, ins.srcs[1].value), (Kind::Imm, 3));
+    assert!(
+        ins.disasm(0)
+            .ends_with("load     r8_r9_r10_r11, du0, 3, lsl 2, i32, xyzw, a")
+    );
+    let memory = Memory::new(VA, |i| 0x3000 + i as u32);
+    let program = from_parts(&fetch_program(&bytes), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let fx = run(&t.spirv, &uniforms(VA), &memory, 9).unwrap();
+    assert_eq!(fx.position, Some([0x300c, 0x300d, 0x300e, 0x300f]));
+}
+
+#[test]
+fn a_load_outside_a_vertex_program_is_refused() {
+    // A background (fragment) or end-of-tile (compute) program has no
+    // address table in its pipeline: Mesa's load there is refused by name.
+    let mut code = LOAD4.to_vec();
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    for stage in [Stage::Fragment, Stage::Compute] {
+        let e = translate(&program, stage, &bindings()).unwrap_err();
+        assert_eq!(e.op, "load", "{stage:?}");
+        assert!(e.why.contains("outside a vertex program"), "{stage:?}: {e}");
+    }
+    assert!(translate(&program, Stage::Vertex, &bindings()).is_ok());
+}
+
+#[test]
+fn a_load_of_a_format_that_converts_is_refused_by_name() {
+    // Format 4, u8norm: bit 9 of the format field "7:9 48".
+    let mut bytes = LOAD4;
+    set_bit(&mut bytes, 8, false);
+    set_bit(&mut bytes, 9, true);
+    let program = from_parts(&fetch_program(&bytes), None).unwrap();
+    let e = translate(&program, Stage::Vertex, &bindings()).unwrap_err();
+    assert_eq!(e.op, "load");
+    assert!(e.why.contains("u8norm"), "{e}");
+}
+
+#[test]
+fn st_var_writes_the_position_and_the_point_size() {
+    // r0 = 1.0, the position's w and the point size; x, y and z keep 0.
+    let mut code = Vec::new();
+    code.extend(LDIMM_R0_ONE);
+    code.extend([0x11, 0x00, 0x83, 0x80]); // st_var r0, 3
+    code.extend(ST_VAR_R0_4_LAST);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    assert_eq!(
+        program.main[2].disasm(0xa),
+        "   a: 91008480               st_var   r0, 4, last"
+    );
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    assert!(t.interface.writes_position && t.interface.writes_point_size);
+    assert_eq!(
+        t.interface.push_bytes, 0,
+        "no memory read, no push constants"
+    );
+    let memory = Memory::new(VA, |_| 0);
+    let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+    let one = 1.0f32.to_bits();
+    assert_eq!(fx.position, Some([0, 0, 0, one]));
+    assert_eq!(fx.point_size, Some(one));
+}
+
+#[test]
+fn st_var_of_a_user_varying_or_outside_a_vertex_program_is_refused() {
+    let mut code = Vec::new();
+    code.extend(ST_VAR_R0_4_LAST);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let no_point_size = Bindings::default();
+    let e = translate(&program, Stage::Vertex, &no_point_size).unwrap_err();
+    assert!(e.why.contains("user varying"), "{e}");
+    let mut code = Vec::new();
+    code.extend(ST_VAR_R8_0);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let e = translate(&program, Stage::Fragment, &bindings()).unwrap_err();
+    assert!(e.why.contains("outside a vertex program"), "{e}");
+}
+
+#[test]
+fn the_pre_shader_runs_ahead_of_the_main_program() {
+    // The pre-shader of Mesa's scaled vertex shader: u9 = u7 * u8. The main
+    // program writes u9 as the position's x.
+    let preamble = [
+        0x1a, 0x81, 0x8e, 0x01, 0x19, 0x00, // fmul r0, u7, u8
+        0xc5, 0x00, 0x20, 0x3d, 0x01, 0x80, 0x30, 0x00, // mov u9, r0
+        0x88, 0x00, // stop
+    ];
+    let main = [
+        0x7e, 0x15, 0x92, 0x09, 0x80, 0x00, // mov r5, u9
+        0x11, 0x14, 0x80, 0x80, // st_var r5, 0
+        0x88, 0x00,
+    ];
+    let program = from_parts(&main, Some(&preamble)).unwrap();
+    let pre = program.preamble.as_ref().unwrap();
+    assert_eq!(pre[1].op, Op::UniformStore);
+    assert_eq!(
+        program.main[1].disasm(6),
+        "   6: 11148080               st_var   r5, 0"
+    );
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    // u7 = 2.0 (word 7), u8 = 0.75 (word 8), and u9 (word 9) a value the
+    // pre-shader replaces.
+    let mut words = vec![0u32; 10];
+    words[7] = 2.0f32.to_bits();
+    words[8] = 0.75f32.to_bits();
+    words[9] = 99.0f32.to_bits();
+    let memory = Memory::new(VA, |_| 0);
+    let fx = run(&t.spirv, &words, &memory, 3).unwrap();
+    assert_eq!(fx.position.map(|p| f32::from_bits(p[0])), Some(1.5));
+}
+
+#[test]
+fn the_vertex_and_instance_numbers_are_r5_and_r6() {
+    // st_var r5, 0 and st_var r6, 1: the numbers as the bits of x and y.
+    let code = [
+        0x11, 0x14, 0x80, 0x80, // st_var r5, 0
+        0x11, 0x18, 0x81, 0x80, // st_var r6, 1
+        0x88, 0x00,
+    ];
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let memory = Memory::new(VA, |_| 0);
+    let push = [0u32; 4];
+    let read = |a: u64| memory.word(a);
+    let env = Env {
+        frag_coord: [0.0; 4],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &[0],
+        fetch: &none,
+        read: &none,
+        inputs: &exec::no_inputs,
+        vertex: [41, 7],
+        push: &push,
+        memory: &read,
+        sample: &exec::no_samples,
+    };
+    let fx = exec::run(&t.spirv, &env).unwrap();
+    assert_eq!(fx.position, Some([41, 7, 0, 0]));
+}

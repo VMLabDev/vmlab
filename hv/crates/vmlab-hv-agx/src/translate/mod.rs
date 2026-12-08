@@ -49,9 +49,14 @@ mod alu;
 mod flow;
 mod frag;
 mod sample;
+mod vertex;
 
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use sample::{SAMPLER_BINDING, Sampler};
+pub use vertex::{
+    INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP,
+    VERTEX_ID_HALF,
+};
 
 use std::collections::HashMap;
 
@@ -79,6 +84,9 @@ pub enum Stage {
     Fragment,
     /// An end-of-tile program: one invocation per pixel.
     Compute,
+    /// A vertex shader of the GL driver, its prolog and main part linked
+    /// (GZ7b): one invocation per vertex.
+    Vertex,
 }
 
 /// The component type of a texture, a tile or an output.
@@ -102,6 +110,9 @@ pub struct Bindings {
     pub samples: u32,
     /// The coefficient register bindings of a fragment program (GF15).
     pub varyings: Vec<CfBinding>,
+    /// The UVS index of the point size of a vertex program, when it writes
+    /// one: 4, after the position, in Mesa's layout (GZ7b).
+    pub uvs_point_size: Option<u32>,
 }
 
 /// A colour output of a fragment program.
@@ -145,6 +156,13 @@ pub struct Interface {
     pub writes_sample_mask: bool,
     pub writes_depth: bool,
     pub writes_stencil: bool,
+    /// A vertex program writes `Position`, and `PointSize`.
+    pub writes_position: bool,
+    pub writes_point_size: bool,
+    /// The bytes of push constants a module that reads guest memory takes:
+    /// the address table's device address and that of eight zero bytes
+    /// ([`PUSH_TABLE`], [`PUSH_ZERO`]); 0 for one that reads none.
+    pub push_bytes: u32,
 }
 
 /// A translated program.
@@ -195,6 +213,11 @@ pub fn translate(
         t.tile_prologue(&program.main)?;
         t.output_prologue(&program.main)?;
     }
+    if stage == Stage::Vertex {
+        // The vertex and instance numbers, and the outputs of `st_var`.
+        t.vertex_prologue();
+        t.vertex_output_prologue(&program.main);
+    }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
     }
@@ -224,6 +247,7 @@ struct Tx<'a> {
     exec: Option<Id>,
     iface: Interface,
     fs: frag::FragState,
+    vs: vertex::VertexState,
 }
 
 fn outside(ins: &Instr, part: &'static str, why: impl Into<String>) -> TranslateError {
@@ -299,6 +323,7 @@ impl<'a> Tx<'a> {
             known: HashMap::new(),
             exec: None,
             fs: frag::FragState::default(),
+            vs: vertex::VertexState::default(),
             iface: Interface {
                 uniform_halves,
                 ..Interface::default()
@@ -446,6 +471,8 @@ impl<'a> Tx<'a> {
                     .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[coord, c]);
                 self.m.emit(op::CONVERT_F_TO_U, &u32_type(), &[f])
             }
+            // A vertex program reads no special register (`Op::Mfsr`).
+            Stage::Vertex => self.m.constant_u32(0),
             Stage::Compute => {
                 let v3 = Type::Vector(Box::new(u32_type()), 3);
                 let var = match self.invocation {
@@ -578,6 +605,9 @@ impl<'a> Tx<'a> {
                 self.know(&d, value);
             }
             Op::Mfsr => {
+                if self.stage == Stage::Vertex {
+                    return Err(bad("a special register in a vertex program"));
+                }
                 let d = ins.dests[0];
                 let c = match ins.modifier("sr") {
                     Some(80) => 0,
@@ -683,9 +713,9 @@ impl<'a> Tx<'a> {
                 ));
             }
             Op::PixWait | Op::PixRel => {}
-            Op::NoVar | Op::StVar => {
-                return Err(bad("varyings out are of the vertex stage (GZ7)"));
-            }
+            Op::StVar => self.st_var(ins).map_err(|w| bad(&w))?,
+            Op::NoVar => return Err(bad("no_var: a vertex with no outputs")),
+            Op::Load => self.load(ins).map_err(|w| bad(&w))?,
             Op::Iter | Op::Iterproj => self.iter(ins).map_err(|w| bad(&w))?,
             Op::Ldcf => self.ldcf(ins).map_err(|w| bad(&w))?,
             Op::LdTile => self.ld_tile(ins).map_err(|w| bad(&w))?,
@@ -912,6 +942,7 @@ impl<'a> Tx<'a> {
                 num::MODEL_GL_COMPUTE,
                 vec![vec![num::MODE_LOCAL_SIZE, 1, 1, 1]],
             ),
+            Stage::Vertex => (num::MODEL_VERTEX, Vec::new()),
         };
         Translation {
             stage: self.stage,

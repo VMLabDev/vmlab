@@ -35,7 +35,7 @@
 use super::*;
 use crate::isa::{FCOND, ROUND, minifloat};
 
-fn u64_type() -> Type {
+pub(super) fn u64_type() -> Type {
     Type::Int {
         width: 64,
         signed: false,
@@ -157,7 +157,7 @@ impl Tx<'_> {
 
     /// An integer source as 64 bits: a 64-bit register pair, or a 16-bit
     /// or 32-bit value extended by its `sx`.
-    fn read_wide(&mut self, o: &Operand) -> Option<Id> {
+    pub(super) fn read_wide(&mut self, o: &Operand) -> Option<Id> {
         let w = u64_type();
         if o.size == 64 && matches!(o.kind, Kind::Reg | Kind::Uniform) {
             let mut low = *o;

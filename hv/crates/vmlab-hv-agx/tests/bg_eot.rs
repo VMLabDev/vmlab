@@ -237,6 +237,9 @@ fn check_result(t: &Translation, key: &Value, what: &str) {
                     read: &none,
                     inputs: &exec::no_inputs,
                     sample: &exec::no_samples,
+                    vertex: [0; 2],
+                    push: &[],
+                    memory: &exec::no_memory,
                 };
                 let fx = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
                 let out = fx
@@ -275,6 +278,9 @@ fn check_result(t: &Translation, key: &Value, what: &str) {
                 read: &read,
                 inputs: &exec::no_inputs,
                 sample: &exec::no_samples,
+                vertex: [0; 2],
+                push: &[],
+                memory: &exec::no_memory,
             };
             let fx = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
             let want: Vec<_> = (0..samples)
@@ -343,6 +349,7 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
                 tile: vec![(num(key, "tib_offset") as u32, 0)],
                 samples,
                 varyings: Vec::new(),
+                uvs_point_size: None,
             };
             let stage = if op == "store" {
                 Stage::Compute
@@ -423,6 +430,7 @@ fn the_result_check_catches_a_program_of_another_format() {
         tile: vec![(0, 0)],
         samples: 1,
         varyings: Vec::new(),
+        uvs_point_size: None,
     };
     let t = translate(&program, Stage::Fragment, &bindings).unwrap();
     let caught = std::panic::catch_unwind(|| check_result(&t, &narrow_key, "mutant"));

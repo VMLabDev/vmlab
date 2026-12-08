@@ -264,3 +264,46 @@ curl 'https://api.github.com/repos/torvalds/linux/contents/drivers/soc/apple'
 curl 'https://api.github.com/repos/u-boot/u-boot/contents/arch/arm/mach-apple'
 # The facts of DS5 by name: factory memory, entry 689.
 ```
+
+## Addendum of card #1774: DK1 to DK4 built, DU1, DU3 and DU6 measured
+
+Card #1774 built DK1 to DK4 by DO1 (`vmlab-hv-devices/src/apple/
+dockchannel.rs`, the machine in `vmlab-hv-vmm/src/apple.rs`). Its bytes go
+to a log of their own beside the serial log (`serial.dockchannel.log`
+beside `serial.log`), not to `com1`, because m1n1 also writes its console
+there and runs its proxy on `com1`. Our own tree names
+`/arm-io/dockchannel-uart` with both ranges, and V4's map checks both.
+
+Every fact below is *measured* on helios on 2026-12-08, as the account
+vmlab, by the checklist F5, on the branch `card-1774`, from the boot set of
+MS1 read again out of the restore image into `b1774/set`. Names and counts
+only (V6). The logs stay on helios under `/home/vmlab/src/stc/b1774`.
+
+- **m1n1 (S9, C2).** m1n1 v1.9.9 on our own tree prints `Initialized
+  dockchannel UART at 0x23d128000`, its banner and its device info on the
+  DockChannel, beside the same lines on `uart0`, and still reaches
+  `Running proxy...` on `com1` (the S1 test
+  `m1n1_prints_its_banner_and_runs_its_proxy_which_reads_and_writes_memory`
+  with `VMLAB_HV_TEST_APPLE_M1N1`, P4 not run).
+- **DU1. The node in the J274 tree** has nine properties: `name`,
+  `device_type`, `AAPL,phandle`, `reg`, `interrupts`, `interrupt-parent`,
+  `dock-wstat-mask`, `enable-sw-drain` and `max-aop-clk`. It has no child.
+  So the tree asks for the interrupt (DI4) and the software drain. V4
+  accepts the tree's two ranges at the addresses of DS6. DR6's constant
+  `0x1ff` is not 0 under the tree's `dock-wstat-mask` (checked as a yes or
+  no, the value not read out).
+- **DU3. The kernel follows the published start and then sends nothing.**
+  With the stop mode on and `-v serial=3`, and again with `debug=0x8` and
+  with `debug=0x14e` added, the kernel's first accesses are, in order: a
+  read of DR6, a read and a write of each of DR12, DR13 and the two words
+  of DR14, a write of DR3 and a read of DR11 at `0xc01c`. Then it writes no
+  byte (no DR4 or DR5 write, no second read of DR6) and stops on the panic
+  of MS1 (`lock-regs`, `aperture-count`), at the same place. It makes no
+  access outside DR1 to DR14, so no register was added and none is TR. It
+  does not touch DR1 either, though the node has `interrupts`.
+- **DU6. Where the output goes.** Not measurable at this stop: neither
+  port gets a byte before it (`serial.log` and `serial.dockchannel.log`
+  are empty). So the pass line of MS1 still has no line on a port, and
+  the version line stays where MS1 found it, in the log buffer in RAM.
+  The kernel's verbose output can show on the DockChannel only after the
+  boot passes `lock-regs` (MD11, the operator's Q1 of `MS1-REPORT.md`).
