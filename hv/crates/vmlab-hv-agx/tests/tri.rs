@@ -13,6 +13,11 @@
 //! pre-shader. The fragment shaders write a constant colour (Mesa's
 //! promoted constants) or a uniform one into RGBA8 or BGRA8.
 //!
+//! GZ9b adds a vertex shader that also writes a colour attribute to its one
+//! user varying, and a fragment shader that blends that varying, smoothly
+//! interpolated, over the tile with GL's `SRC_ALPHA`, `ONE_MINUS_SRC_ALPHA`;
+//! E checks the colour at its UVS place and the blend.
+//!
 //! For each program: D, every instruction's line of the linked code and of
 //! the pre-shader equals Mesa's; S, both decode, each ending at its `stop`;
 //! T, it translates; V, `spirv-val` accepts the module (Vulkan 1.2 for one
@@ -587,7 +592,7 @@ fn the_shaders_of_a_one_colour_triangle_translate_and_compute_their_meaning() {
         Op::StVar,
         Op::UniformStore,
         Op::StTile,
-        Op::Iter,
+        Op::Iterproj,
         Op::LdTile,
     ] {
         assert!(
