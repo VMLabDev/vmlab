@@ -1,0 +1,400 @@
+//! The texture and sampler descriptors that a USC word list names (phase
+//! asahi GS1, card GZ10 of `hv/docs/plans/phase-asahi/GS1-GPU.md`, GP-b
+//! step 5): each `Texture` descriptor read through the table of GF11 into
+//! the format and the miptree of `miptree.rs`, each `Sampler` into its
+//! filters, wraps, level-of-detail range, compare and border.
+//!
+//! Sources: GW2, Mesa at `mesa-26.3.1`: `genxml/cmdbuf.xml` (`Texture`,
+//! `Sampler`, `Border` and their enumerations), `gallium/drivers/asahi/
+//! agx_state.c` (`agx_pack_texture`: width and height are level 0's, the
+//! address is that of the view's first layer, a cube's depth counts cubes,
+//! a linear stride is written less 16 and a linear array's layer stride
+//! less 128 in the extended word, `Unk mipmapped` is the resource's having
+//! levels; `agx_create_sampler_state`), `agx_pipe.c` (`mipmapped`,
+//! `mipmapped_z` of a 3D image) and `layout/formats.c` (the channels of
+//! each format Mesa samples). Read for facts under D3, nothing copied.
+//!
+//! What Mesa's GL driver does not emit is refused by name (GD8):
+//! multisampled and sparse images, the `Interchange` layout, the channels
+//! that no format of Mesa's table names, and a `Compression` other than 0.
+
+use super::cmdbuf::by_name;
+use super::miptree::{Element, Miptree, Shape, Tiling};
+
+/// The bytes of a `Texture` descriptor.
+pub const TEXTURE_SIZE: usize = 24;
+/// The bytes of a `Sampler` descriptor.
+pub const SAMPLER_SIZE: usize = 8;
+/// The bytes of a custom border colour (`Border`).
+pub const BORDER_SIZE: usize = 16;
+
+/// The `Texture dimension` of a descriptor that Mesa's GL driver samples,
+/// multisampled ones aside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Dimension {
+    D1,
+    D1Array,
+    D2,
+    D2Array,
+    D3,
+    Cube,
+    CubeArray,
+}
+
+/// The element of each value of `Channels`, or `None` for one that Mesa's
+/// format table does not name for a sampled image (the 4:2:2 and PVRTC
+/// values).
+pub fn element(channels: u64) -> Option<Element> {
+    Some(match channels {
+        // R8
+        0x00 => Element::pixel(1),
+        // R16, R8G8, the 16-bit packed
+        0x09..=0x0e => Element::pixel(2),
+        // R32 .. R8G8B8A8
+        0x21 | 0x23 | 0x25 | 0x26 | 0x27 | 0x28 => Element::pixel(4),
+        // R32G32, R16G16B16A16
+        0x31 | 0x32 => Element::pixel(8),
+        // R32G32B32 (emulated)
+        0x36 => Element::pixel(12),
+        // R32G32B32A32
+        0x38 => Element::pixel(16),
+        // ETC2 RGB8, RGB8A1, EAC R11
+        0x58 | 0x5a | 0x5b => Element::block(8, 4, 4),
+        // ETC2 RGBA8, EAC RG11
+        0x59 | 0x5c => Element::block(16, 4, 4),
+        0x60..=0x6d => {
+            const ASTC: [(u32, u32); 14] = [
+                (4, 4),
+                (5, 4),
+                (5, 5),
+                (6, 5),
+                (6, 6),
+                (8, 5),
+                (8, 6),
+                (8, 8),
+                (10, 5),
+                (10, 6),
+                (10, 8),
+                (10, 10),
+                (12, 10),
+                (12, 12),
+            ];
+            let (w, h) = ASTC[(channels - 0x60) as usize];
+            Element::block(16, w, h)
+        }
+        // BC1, BC4
+        0x74 | 0x77 => Element::block(8, 4, 4),
+        0x75 | 0x76 | 0x78..=0x7b => Element::block(16, 4, 4),
+        _ => return None,
+    })
+}
+
+/// A texture descriptor, decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Texture {
+    pub dimension: Dimension,
+    /// The raw `Channels` and `Type`: the host format is chosen from them
+    /// with the swizzle and sRGB by the renderer.
+    pub channels: u64,
+    pub kind: u64,
+    /// The `Channel` of each of R, G, B and A: 0 to 3 a component, 4 one,
+    /// 5 zero.
+    pub swizzle: [u8; 4],
+    pub srgb: bool,
+    /// The view's levels.
+    pub first_level: u32,
+    pub last_level: u32,
+    /// A VA of the context: the view's first layer.
+    pub address: u64,
+    /// The VA of a compressed image's metadata, at the view's first layer.
+    pub acceleration: Option<u64>,
+    /// The layout of the image from the view's first layer.
+    pub shape: Shape,
+}
+
+impl Texture {
+    pub fn miptree(&self) -> Result<Miptree, String> {
+        let tree = Miptree::new(self.shape)?;
+        if self.last_level as usize >= tree.levels.len() {
+            return Err(format!(
+                "a view of levels {} to {} of an image of {}",
+                self.first_level,
+                self.last_level,
+                tree.levels.len()
+            ));
+        }
+        Ok(tree)
+    }
+}
+
+/// Decode a `Texture` descriptor.
+pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
+    let s = by_name("Texture").unpack(bytes)?;
+    let name = |what: String| format!("a texture: {what}");
+    let dimension = match s.get("Dimension") {
+        0 => Dimension::D1,
+        1 => Dimension::D1Array,
+        2 => Dimension::D2,
+        3 => Dimension::D2Array,
+        5 => Dimension::D3,
+        6 => Dimension::Cube,
+        7 => Dimension::CubeArray,
+        d => return Err(name(format!("dimension {d}, multisampled"))),
+    };
+    let tiling = match s.get("Layout") {
+        0 => Tiling::Linear,
+        1 => Tiling::Twiddled,
+        2 => Tiling::Gpu,
+        l => return Err(name(format!("layout {l} (Interchange)"))),
+    };
+    let channels = s.get("Channels");
+    let element = element(channels)
+        .ok_or_else(|| name(format!("channels {channels:#x}, not sampled by Mesa")))?;
+    if s.get("Samples") != 0 {
+        return Err(name("a sample count".into()));
+    }
+    if s.get("Mode") != 0 {
+        return Err(name(format!("image mode {} (sparse)", s.get("Mode"))));
+    }
+    if s.get("Compression") != 0 {
+        return Err(name(format!("compression {:#x}", s.get("Compression"))));
+    }
+    let swizzle = ["Swizzle R", "Swizzle G", "Swizzle B", "Swizzle A"].map(|f| s.get(f) as u8);
+    let width = s.get("Width") as u32;
+    let height = s.get("Height") as u32;
+    let first_level = s.get("First level") as u32;
+    let last_level = s.get("Last level") as u32;
+    if first_level > last_level {
+        return Err(name(format!("levels {first_level} to {last_level}")));
+    }
+    let compressed = s.flag("Compressed");
+    let extended = s.flag("Extended");
+    if compressed && !extended {
+        return Err(name("compressed with no extended word".into()));
+    }
+    let mut shape = Shape {
+        tiling,
+        element,
+        width,
+        height,
+        layers: 1,
+        mipmapped: s.flag("Unk mipmapped"),
+        mipmapped_z: dimension == Dimension::D3,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed,
+    };
+    if tiling == Tiling::Linear {
+        // The stride shares bits 126 and 127 with the two flags of a
+        // non-linear image: Mesa's strides fit in the 16 bits below them.
+        if s.flag("Page-aligned layers") {
+            return Err(name("linear with page-aligned layers".into()));
+        }
+        let raw = super::cmdbuf::bits(bytes, 110, 16);
+        shape.linear_stride = ((raw << 4) + 16) as u32;
+        if extended {
+            if !matches!(dimension, Dimension::D1Array | Dimension::D2Array) {
+                return Err(name(
+                    "a linear image with an extended word that is not an array".into(),
+                ));
+            }
+            shape.layers = s.get("Depth (linear)") as u32;
+            shape.linear_layer_stride = s.get("Layer stride (linear)") + 0x80;
+        }
+        if shape.mipmapped {
+            return Err(name("a linear image with mipmaps".into()));
+        }
+    } else {
+        let depth = s.get("Depth") as u32;
+        shape.page_aligned_layers = s.flag("Page-aligned layers");
+        shape.layers = match dimension {
+            Dimension::Cube | Dimension::CubeArray => depth * 6,
+            Dimension::D1 | Dimension::D2 if depth != 1 => {
+                return Err(name(format!("a single image of depth {depth}")));
+            }
+            _ => depth,
+        };
+    }
+    if matches!(dimension, Dimension::Cube | Dimension::CubeArray) && width != height {
+        return Err(name(format!("a cube of {width} by {height}")));
+    }
+    let acceleration = compressed.then(|| s.get("Acceleration buffer"));
+    Ok(Texture {
+        dimension,
+        channels,
+        kind: s.get("Type"),
+        swizzle,
+        srgb: s.flag("sRGB"),
+        first_level,
+        last_level,
+        address: s.get("Address"),
+        acceleration,
+        shape,
+    })
+}
+
+/// A texture descriptor of the forms [`decode_texture`] takes, for the
+/// tests and the scenes that stand in for Mesa.
+pub fn encode_texture(t: &Texture) -> Vec<u8> {
+    let dim = match t.dimension {
+        Dimension::D1 => 0,
+        Dimension::D1Array => 1,
+        Dimension::D2 => 2,
+        Dimension::D2Array => 3,
+        Dimension::D3 => 5,
+        Dimension::Cube => 6,
+        Dimension::CubeArray => 7,
+    };
+    let sh = &t.shape;
+    let tiling = match sh.tiling {
+        Tiling::Linear => 0,
+        Tiling::Twiddled => 1,
+        Tiling::Gpu => 2,
+    };
+    let mut fields: Vec<(&str, u64)> = vec![
+        ("Dimension", dim),
+        ("Layout", tiling),
+        ("Channels", t.channels),
+        ("Type", t.kind),
+        ("Swizzle R", u64::from(t.swizzle[0])),
+        ("Swizzle G", u64::from(t.swizzle[1])),
+        ("Swizzle B", u64::from(t.swizzle[2])),
+        ("Swizzle A", u64::from(t.swizzle[3])),
+        ("Width", u64::from(sh.width)),
+        ("Height", u64::from(sh.height)),
+        ("First level", u64::from(t.first_level)),
+        ("Last level", u64::from(t.last_level)),
+        ("Address", t.address),
+        ("Unk mipmapped", u64::from(sh.mipmapped)),
+        ("sRGB", u64::from(t.srgb)),
+    ];
+    let cube = matches!(t.dimension, Dimension::Cube | Dimension::CubeArray);
+    if sh.tiling == Tiling::Linear {
+        if sh.layers > 1 || sh.linear_layer_stride != 0 {
+            fields.push(("Extended", 1));
+            fields.push(("Depth (linear)", u64::from(sh.layers)));
+            fields.push(("Layer stride (linear)", sh.linear_layer_stride - 0x80));
+        }
+    } else {
+        fields.push((
+            "Depth",
+            u64::from(if cube { sh.layers / 6 } else { sh.layers }),
+        ));
+        fields.push(("Page-aligned layers", u64::from(sh.page_aligned_layers)));
+    }
+    if let Some(a) = t.acceleration {
+        fields.push(("Compressed", 1));
+        fields.push(("Extended", 1));
+        fields.push(("Acceleration buffer", a));
+    }
+    let mut out = by_name("Texture").pack(&fields);
+    if sh.tiling == Tiling::Linear {
+        super::cmdbuf::set_bits(&mut out, 110, 16, u64::from((sh.linear_stride - 16) >> 4));
+    }
+    out
+}
+
+/// `Filter`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Filter {
+    Nearest,
+    Linear,
+}
+
+/// `Mip filter`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MipFilter {
+    None,
+    Nearest,
+    Linear,
+}
+
+/// `Wrap`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Wrap {
+    ClampToEdge,
+    Repeat,
+    MirroredRepeat,
+    ClampToBorder,
+    /// GL's `GL_CLAMP`, which Mesa's GL driver lowers in the shader and does
+    /// not emit.
+    ClampGl,
+    MirroredClampToEdge,
+}
+
+/// `Border colour`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Border {
+    TransparentBlack,
+    OpaqueBlack,
+    OpaqueWhite,
+    /// The four 32-bit words of a `Border` that follows the sampler.
+    Custom,
+}
+
+/// A sampler descriptor, decoded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sampler {
+    pub min_lod: f32,
+    pub max_lod: f32,
+    pub max_anisotropy: u32,
+    pub magnify: Filter,
+    pub minify: Filter,
+    pub mip: MipFilter,
+    pub wrap: [Wrap; 3],
+    /// Unnormalised coordinates.
+    pub pixel_coordinates: bool,
+    /// The compare function's raw `Compare func`, when compare is enabled.
+    pub compare: Option<u64>,
+    pub border: Border,
+    pub seamful_cubes: bool,
+}
+
+/// Decode a `Sampler` descriptor.
+pub fn decode_sampler(bytes: &[u8]) -> Result<Sampler, String> {
+    let s = by_name("Sampler").unpack(bytes)?;
+    let filter = |f: &str| match s.get(f) {
+        0 => Ok(Filter::Nearest),
+        1 => Ok(Filter::Linear),
+        v => Err(format!("a sampler whose {f} is {v} (bicubic)")),
+    };
+    let wrap = |f: &str| match s.get(f) {
+        0 => Ok(Wrap::ClampToEdge),
+        1 => Ok(Wrap::Repeat),
+        2 => Ok(Wrap::MirroredRepeat),
+        3 => Ok(Wrap::ClampToBorder),
+        4 => Err(format!(
+            "a sampler whose {f} is GL's clamp, which Mesa lowers"
+        )),
+        _ => Ok(Wrap::MirroredClampToEdge),
+    };
+    Ok(Sampler {
+        min_lod: s.float("Minimum LOD"),
+        max_lod: s.float("Maximum LOD"),
+        max_anisotropy: s.get("Maximum anisotropy") as u32,
+        magnify: filter("Magnify")?,
+        minify: filter("Minify")?,
+        mip: match s.get("Mip filter") {
+            0 => MipFilter::None,
+            1 => MipFilter::Nearest,
+            _ => MipFilter::Linear,
+        },
+        wrap: [wrap("Wrap S")?, wrap("Wrap T")?, wrap("Wrap R")?],
+        pixel_coordinates: s.flag("Pixel coordinates"),
+        compare: s.flag("Compare enable").then(|| s.get("Compare func")),
+        border: match s.get("Border colour") {
+            0 => Border::TransparentBlack,
+            1 => Border::OpaqueBlack,
+            2 => Border::OpaqueWhite,
+            _ => Border::Custom,
+        },
+        seamful_cubes: s.flag("Seamful cube maps"),
+    })
+}
+
+/// The four words of a custom border colour, as the format's channels.
+pub fn decode_border(bytes: &[u8]) -> Result<[u32; 4], String> {
+    let s = by_name("Border").unpack(bytes)?;
+    Ok(["Channel 0", "Channel 1", "Channel 2", "Channel 3"].map(|f| s.get(f) as u32))
+}

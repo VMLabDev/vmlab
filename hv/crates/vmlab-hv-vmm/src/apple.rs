@@ -163,6 +163,7 @@ pub mod macos_tree;
 pub mod pcie;
 pub mod pmu;
 mod rows;
+pub mod trace_rows;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
