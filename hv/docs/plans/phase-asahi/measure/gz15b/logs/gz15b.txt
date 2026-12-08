@@ -1,0 +1,387 @@
+@C dEQP-GLES31.functional.compute.basic.empty 1 Pass=1
+@H dEQP-GLES31.functional.compute.basic.empty {"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796744224715275122,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.empty {"level":"INFO","message":"apple/agx@206400000: the first compute job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744224715313314,"vcpu":0}
+@C dEQP-GLES31.functional.compute.basic.ubo_to_ssbo_single_invocation 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ubo_to_ssbo_single_group 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ubo_to_ssbo_multiple_invocations 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ubo_to_ssbo_multiple_groups 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.copy_ssbo_single_invocation 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.copy_ssbo_multiple_invocations 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.copy_ssbo_multiple_groups 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ssbo_rw_single_invocation 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ssbo_rw_multiple_groups 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ssbo_unsized_arr_single_invocation 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ssbo_unsized_arr_multiple_groups 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.write_multiple_arr_single_invocation 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.write_multiple_arr_multiple_groups 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.write_multiple_unsized_arr_single_invocation 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.write_multiple_unsized_arr_multiple_groups 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ssbo_local_barrier_single_invocation 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ssbo_local_barrier_single_group 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ssbo_local_barrier_multiple_groups 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ssbo_cmd_barrier_single 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.ssbo_cmd_barrier_multiple 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.shared_var_single_invocation 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.shared_var_single_group 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.shared_var_multiple_invocations 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.shared_var_multiple_groups 1 Pass=1
+@C dEQP-GLES31.functional.compute.basic.shared_atomic_op_single_invocation 1 Pass=1
+@R Fail dEQP-GLES31.functional.compute.basic.shared_atomic_op_single_group Comparison failed for Output.values[0]
+@C dEQP-GLES31.functional.compute.basic.shared_atomic_op_single_group 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.shared_atomic_op_single_group {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x62: no instruction of the table matches 320d","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744242141116377,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.shared_atomic_op_single_group {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 26, value 0x1a000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744242141128400,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.shared_atomic_op_single_group {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744242143920252,"vcpu":3}
+@C dEQP-GLES31.functional.compute.basic.shared_atomic_op_multiple_invocations 1 Pass=1
+@R Fail dEQP-GLES31.functional.compute.basic.shared_atomic_op_multiple_groups Comparison failed for Output.values[0]
+@C dEQP-GLES31.functional.compute.basic.shared_atomic_op_multiple_groups 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.shared_atomic_op_multiple_groups {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 28, value 0x1c000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744243192348000,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.shared_atomic_op_multiple_groups {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744243193099494,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_small Comparison failed for Output.values[0]
+@C dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_small 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_small {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffdf0000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744243732348945,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_small {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 29, value 0x1d000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744243732361279,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_small {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744243733017734,"vcpu":3}
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_small {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffd20000: slot 0: a loaded image: compressed","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744243761723580,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_small {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 29, value 0x1d000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744243761743698,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_small {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744243762528124,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_large Comparison failed for Output.values[0]
+@C dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_large 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_large {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffbf8000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744244447819629,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_large {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 30, value 0x1e000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744244447833896,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_large {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744244448635353,"vcpu":3}
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_large {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffa2c000: slot 0: a loaded image: compressed","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744244476103622,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_large {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 30, value 0x1e000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744244476115394,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_image_to_ssbo_large {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744244476626626,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.basic.copy_ssbo_to_image_small Comparison failed for pixel 0
+@C dEQP-GLES31.functional.compute.basic.copy_ssbo_to_image_small 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.copy_ssbo_to_image_small {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffeec024 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744245189649544,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_ssbo_to_image_small {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 31, value 0x1f000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744245189666686,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_ssbo_to_image_small {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744245190597548,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.basic.copy_ssbo_to_image_large Comparison failed for pixel 0
+@C dEQP-GLES31.functional.compute.basic.copy_ssbo_to_image_large 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.copy_ssbo_to_image_large {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffbf8024 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744245760449344,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_ssbo_to_image_large {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 32, value 0x20000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744245760460806,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.copy_ssbo_to_image_large {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744245761276330,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.basic.image_atomic_op_local_size_1 Comparison failed for pixel 0
+@C dEQP-GLES31.functional.compute.basic.image_atomic_op_local_size_1 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.image_atomic_op_local_size_1 {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffeec000: main offset 0x7c: intl: the bit interleave has no source of its meaning","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744246386626501,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.image_atomic_op_local_size_1 {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 33, value 0x21000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744246386638123,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.image_atomic_op_local_size_1 {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744246387434612,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.basic.image_atomic_op_local_size_8 Comparison failed for pixel 0
+@C dEQP-GLES31.functional.compute.basic.image_atomic_op_local_size_8 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.image_atomic_op_local_size_8 {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffed0000: the main at 0x11fffb4080: main: offset 0x98: no instruction of the table matches 6f85","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744247020171109,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.image_atomic_op_local_size_8 {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 34, value 0x22000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744247020183122,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.image_atomic_op_local_size_8 {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744247020924006,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.basic.image_barrier_single Comparison failed
+@C dEQP-GLES31.functional.compute.basic.image_barrier_single 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.image_barrier_single {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffd2c000: main offset 0x8: smpi: a load of a written image at a level not known to be 0","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744248497763074,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.image_barrier_single {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 35, value 0x23000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744248497775127,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.image_barrier_single {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744248498219242,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.basic.image_barrier_multiple Comparison failed
+@C dEQP-GLES31.functional.compute.basic.image_barrier_multiple 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.image_barrier_multiple {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffd20000: main offset 0x8: smpi: a load of a written image at a level not known to be 0","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744249172533614,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.image_barrier_multiple {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 36, value 0x24000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744249172546699,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.image_barrier_multiple {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744249173086975,"vcpu":3}
+@C dEQP-GLES31.functional.compute.basic.atomic_counter_single_invocation 1 Pass=1
+@R Fail dEQP-GLES31.functional.compute.basic.atomic_counter_single_group Invalid atomic counter value
+@C dEQP-GLES31.functional.compute.basic.atomic_counter_single_group 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.atomic_counter_single_group {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffef8000: the main at 0x11fffb4080: main: offset 0x6e: no instruction of the table matches 3211","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744250317936780,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.atomic_counter_single_group {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 38, value 0x26000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744250317949725,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.atomic_counter_single_group {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744250318441189,"vcpu":3}
+@C dEQP-GLES31.functional.compute.basic.atomic_counter_multiple_invocations 1 Pass=1
+@R Fail dEQP-GLES31.functional.compute.basic.atomic_counter_multiple_groups Invalid atomic counter value
+@C dEQP-GLES31.functional.compute.basic.atomic_counter_multiple_groups 1 Fail=1
+@H dEQP-GLES31.functional.compute.basic.atomic_counter_multiple_groups {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffef8000: the main at 0x11fffb4080: main: offset 0x70: no instruction of the table matches b215","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744251400125365,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.atomic_counter_multiple_groups {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 40, value 0x28000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796744251400138500,"vcpu":0}
+@H dEQP-GLES31.functional.compute.basic.atomic_counter_multiple_groups {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744251400912275,"vcpu":3}
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.float_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.float_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.float_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.vec2_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.vec2_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.vec2_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.vec3_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.vec3_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.vec3_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.vec4_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.vec4_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.vec4_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat2_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat2_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat2_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat2x3_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat2x3_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat2x3_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat2x4_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat2x4_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat2x4_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat3x2_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat3x2_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat3x2_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat3_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat3_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat3_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat3x4_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat3x4_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat3x4_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat4x2_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat4x2_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat4x2_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat4x3_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat4x3_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat4x3_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat4_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat4_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.mat4_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.int_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.int_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.int_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.ivec2_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.ivec2_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.ivec2_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.ivec3_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.ivec3_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.ivec3_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.ivec4_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.ivec4_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.ivec4_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uint_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uint_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uint_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uvec2_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uvec2_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uvec2_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uvec3_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uvec3_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uvec3_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uvec4_lowp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uvec4_mediump 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.uvec4_highp 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.bool 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.bvec2 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.bvec3 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.basic_type.bvec4 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.float_1_1_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.float_64_1_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.float_1_64_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.float_1_1_64 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.float_128_1_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.float_1_128_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.float_13_2_4 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.vec4_1_1_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.vec4_64_1_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.vec4_1_64_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.vec4_1_1_64 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.vec4_128_1_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.vec4_1_128_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.vec4_13_2_4 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.mat4_1_1_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.mat4_64_1_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.mat4_1_64_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.mat4_1_1_64 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.mat4_128_1_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.mat4_1_128_1 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.work_group_size.mat4_13_2_4 1 Pass=1
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_uint {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2ffff00000: the main at 0x11fffb4080: main: offset 0x56: no instruction of the table matches ef95","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744297904548190,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 1, value 0x1000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744297904558760,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744297905773546,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 2, value 0x2000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744298524816289,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.lowp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744298525677850,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 3, value 0x3000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744299039375428,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744299040083359,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 4, value 0x4000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744299518927173,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.mediump_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744299519596983,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 5, value 0x5000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744300037227080,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744300037962804,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 6, value 0x6000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744300628696296,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.add.highp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744300629382758,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 7, value 0x7000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744301117953732,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744301118668016,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 8, value 0x8000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744301626852061,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.lowp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744301627567537,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 9, value 0x9000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744302132319013,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744302133000616,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 10, value 0xa000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744302688395753,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.mediump_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744302689154260,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 11, value 0xb000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744303295929563,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744303296787217,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 12, value 0xc000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744303914983407,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.min.highp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744303915739189,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 13, value 0xd000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744304505482999,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744304506306028,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 14, value 0xe000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744305067412661,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.lowp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744305068094143,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 15, value 0xf000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744305571601879,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744305572267401,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 16, value 0x10000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744306045103542,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.mediump_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744306045844456,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 17, value 0x11000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744306572103096,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744306572791061,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 18, value 0x12000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744307088336565,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.max.highp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744307089030270,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 19, value 0x13000300)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744307689475093,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744307690175591,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 20, value 0x14000300)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744308139522078,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.lowp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744308140146012,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 21, value 0x15000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744308691967676,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744308692695075,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 22, value 0x16000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744309154880979,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.mediump_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744309155585764,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 23, value 0x17000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744309649907047,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744309650536852,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 24, value 0x18000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744310138800729,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.and.highp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744310139480488,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 25, value 0x19000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744310647463985,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744310648138394,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 26, value 0x1a000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744311132331231,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.lowp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744311132999789,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 27, value 0x1b000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744311629127811,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744311629786801,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 28, value 0x1c000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744312151529785,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.mediump_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744312152190208,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 29, value 0x1d000300)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744312654153268,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744312654861660,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 30, value 0x1e000300)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744313172659843,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.or.highp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744313173326848,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 31, value 0x1f000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744313626981320,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744313627608290,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 32, value 0x20000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744314134200179,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.lowp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744314134816608,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 33, value 0x21000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744314635135696,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744314635539586,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 34, value 0x22000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744315129225162,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.mediump_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744315129925390,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_uint Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_uint 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_uint {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 35, value 0x23000300)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744315655888604,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_uint {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744315656575255,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_int Comparison failed
+@C dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_int 1 Fail=1
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_int {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 36, value 0x24000300)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744316138199610,"vcpu":1}
+@H dEQP-GLES31.functional.compute.shared_var.atomic.xor.highp_int {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744316138907733,"vcpu":3}
+@C dEQP-GLES31.functional.compute.shared_var.atomic.exchange.lowp_uint 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.atomic.exchange.lowp_int 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.atomic.exchange.mediump_uint 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.atomic.exchange.mediump_int 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.atomic.exchange.highp_uint 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.atomic.exchange.highp_int 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.atomic.compswap.lowp_uint 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.atomic.compswap.lowp_int 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.atomic.compswap.mediump_uint 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.atomic.compswap.mediump_int 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.atomic.compswap.highp_uint 1 Pass=1
+@C dEQP-GLES31.functional.compute.shared_var.atomic.compswap.highp_int 1 Pass=1
+@C dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.single_invocation 1 Pass=1
+@C dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multiple_groups 1 Pass=1
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multiple_groups_multiple_invocations Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multiple_groups_multiple_invocations 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multiple_groups_multiple_invocations {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffef8000: main offset 0x2c: mfsr: total_active_threads_in_simdgroup is a register of the subgroup, which is emulated in GZ17 (GD13)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744323801782065,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multiple_groups_multiple_invocations {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 51, value 0x33000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744323801796342,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multiple_groups_multiple_invocations {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744323802513772,"vcpu":3}
+@C dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.small_offset 1 Pass=1
+@C dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.large_offset 1 Pass=1
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.large_offset_multiple_invocations Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.large_offset_multiple_invocations 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.large_offset_multiple_invocations {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffcfc000: main offset 0x2c: mfsr: total_active_threads_in_simdgroup is a register of the subgroup, which is emulated in GZ17 (GD13)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744325312366599,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.large_offset_multiple_invocations {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 54, value 0x36000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744325312378492,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.large_offset_multiple_invocations {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744325313055165,"vcpu":3}
+@C dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.empty_command 1 Pass=1
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 56, value 0x38000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744326244908668,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744326245732678,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch_reuse_command Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch_reuse_command 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch_reuse_command {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 57, value 0x39000200)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744326749847797,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.upload_buffer.multi_dispatch_reuse_command {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744326750502438,"vcpu":3}
+@C dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.single_invocation 1 Pass=1
+@C dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multiple_groups 1 Pass=1
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multiple_groups_multiple_invocations Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multiple_groups_multiple_invocations 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multiple_groups_multiple_invocations {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffe30000: main offset 0x2c: mfsr: total_active_threads_in_simdgroup is a register of the subgroup, which is emulated in GZ17 (GD13)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744328403696066,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multiple_groups_multiple_invocations {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 60, value 0x3c000300)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744328403709081,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multiple_groups_multiple_invocations {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744328404257693,"vcpu":3}
+@C dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.small_offset 1 Pass=1
+@C dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.large_offset 1 Pass=1
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.large_offset_multiple_invocations Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.large_offset_multiple_invocations 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.large_offset_multiple_invocations {"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffc34000: main offset 0x2c: mfsr: total_active_threads_in_simdgroup is a register of the subgroup, which is emulated in GZ17 (GD13)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744329917563346,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.large_offset_multiple_invocations {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 63, value 0x3f000300)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744329917574737,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.large_offset_multiple_invocations {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744329917982845,"vcpu":3}
+@C dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.empty_command 1 Pass=1
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 65, value 0x41000300)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744330870250916,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744330870876894,"vcpu":3}
+@R Fail dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch_reuse_command Invalid values in result buffer
+@C dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch_reuse_command 1 Fail=1
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch_reuse_command {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 66, value 0x42000300)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796744331410805031,"vcpu":1}
+@H dEQP-GLES31.functional.compute.indirect_dispatch.gen_in_compute.multi_dispatch_reuse_command {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057f80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-3","unix_ns":1796744331411237915,"vcpu":3}
