@@ -347,11 +347,11 @@ fn compressed_metadata() {
     let word = uncompressed_tile_word(4).unwrap().to_le_bytes();
     assert_eq!(word, [0x7f; 8]);
     let mut marked = 0;
-    for chunk in meta.chunks_exact(8) {
-        if chunk == word {
+    for chunk in meta.as_chunks::<8>().0 {
+        if *chunk == word {
             marked += 1;
         } else {
-            assert_eq!(chunk, [0; 8]);
+            assert_eq!(*chunk, [0; 8]);
         }
     }
     assert_eq!(marked, 2 * (12 + 4 + 1));

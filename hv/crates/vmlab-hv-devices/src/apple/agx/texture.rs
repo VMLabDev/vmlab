@@ -46,14 +46,22 @@ pub enum Dimension {
 /// values).
 pub fn element(channels: u64) -> Option<Element> {
     Some(match channels {
-        0x00 => Element::pixel(1),                                    // R8
-        0x09..=0x0e => Element::pixel(2), // R16, R8G8, the 16-bit packed
-        0x21 | 0x23 | 0x25 | 0x26 | 0x27 | 0x28 => Element::pixel(4), // R32 .. R8G8B8A8
-        0x31 | 0x32 => Element::pixel(8),                             // R32G32, R16G16B16A16
-        0x36 => Element::pixel(12),                                   // R32G32B32 (emulated)
-        0x38 => Element::pixel(16),                                   // R32G32B32A32
-        0x58 | 0x5a | 0x5b => Element::block(8, 4, 4),                // ETC2 RGB8, RGB8A1, EAC R11
-        0x59 | 0x5c => Element::block(16, 4, 4),                      // ETC2 RGBA8, EAC RG11
+        // R8
+        0x00 => Element::pixel(1),
+        // R16, R8G8, the 16-bit packed
+        0x09..=0x0e => Element::pixel(2),
+        // R32 .. R8G8B8A8
+        0x21 | 0x23 | 0x25 | 0x26 | 0x27 | 0x28 => Element::pixel(4),
+        // R32G32, R16G16B16A16
+        0x31 | 0x32 => Element::pixel(8),
+        // R32G32B32 (emulated)
+        0x36 => Element::pixel(12),
+        // R32G32B32A32
+        0x38 => Element::pixel(16),
+        // ETC2 RGB8, RGB8A1, EAC R11
+        0x58 | 0x5a | 0x5b => Element::block(8, 4, 4),
+        // ETC2 RGBA8, EAC RG11
+        0x59 | 0x5c => Element::block(16, 4, 4),
         0x60..=0x6d => {
             const ASTC: [(u32, u32); 14] = [
                 (4, 4),
@@ -74,7 +82,8 @@ pub fn element(channels: u64) -> Option<Element> {
             let (w, h) = ASTC[(channels - 0x60) as usize];
             Element::block(16, w, h)
         }
-        0x74 | 0x77 => Element::block(8, 4, 4), // BC1, BC4
+        // BC1, BC4
+        0x74 | 0x77 => Element::block(8, 4, 4),
         0x75 | 0x76 | 0x78..=0x7b => Element::block(16, 4, 4),
         _ => return None,
     })
