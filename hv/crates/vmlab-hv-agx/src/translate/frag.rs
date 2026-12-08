@@ -35,7 +35,7 @@
 //!   rasterization order with local read gives that order, so they are
 //!   nothing.
 //!
-//! `st_var` and `no_var` are of the vertex stage, which is GZ7's.
+//! `st_var` is of the vertex stage ([`super::vertex`], GZ7b).
 
 use std::collections::HashMap;
 
