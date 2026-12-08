@@ -309,7 +309,10 @@ impl WrittenImage {
 
 /// A PBE descriptor of the forms [`decode_pbe`] takes, for the tests: the
 /// fields Mesa's `agx_batch_upload_pbe` writes for an image of `shape`
-/// viewed at `level`.
+/// viewed at `level`. A non-linear image's descriptor, which is not
+/// extended, carries the sideband the driver writes for image atomics
+/// (GZ16b): the level's offset, its tile and the layer stride, which
+/// `libagx_image_texel_address` reads to compute a texel's address.
 pub fn encode_pbe(image: &WrittenImage) -> Vec<u8> {
     let sh = &image.shape;
     let dim = match image.dimension {
@@ -350,6 +353,14 @@ pub fn encode_pbe(image: &WrittenImage) -> Vec<u8> {
         fields.push(("Levels", levels));
         fields.push(("Layers", u64::from(sh.layers)));
         fields.push(("Page-aligned layers", u64::from(sh.page_aligned_layers)));
+        if let Ok(tree) = Miptree::new(*sh)
+            && let Some(lv) = tree.levels.get(image.level as usize)
+        {
+            fields.push(("Level offset (sw)", lv.offset));
+            fields.push(("Tile width (sw)", u64::from(lv.tile.0)));
+            fields.push(("Tile height (sw)", u64::from(lv.tile.1)));
+            fields.push(("Layer stride (sw)", tree.layer_stride));
+        }
     }
     by_name("PBE").pack(&fields)
 }

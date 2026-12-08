@@ -296,6 +296,12 @@ pub fn translate(
     t.iface.descriptors = found.descriptors.clone();
     t.memory = found.memory.clone();
     t.found = found;
+    t.by_address = program
+        .preamble
+        .iter()
+        .flatten()
+        .chain(&program.main)
+        .any(|ins| ins.op == Op::FlushMemoryToTexture);
     if flow::has_control_flow(program) {
         // The flag of the thread's execution, which the control flow
         // instructions compute from `r0l`.
@@ -370,6 +376,10 @@ struct Tx<'a> {
     /// The storage image of each PBE slot a kernel writes or loads, and
     /// its type (GZ16).
     storage: HashMap<u32, (Id, Type)>,
+    /// The kernel holds `flush_memory_to_texture`, the mark of an image
+    /// atomic (GF25): its images are bytes of guest memory, which the
+    /// atomics reach by address (GD14, GZ16b).
+    by_address: bool,
     /// Register halves whose value the translation knows.
     known: HashMap<u16, u16>,
     /// The execution flag of a program with control flow.
@@ -487,6 +497,7 @@ impl<'a> Tx<'a> {
             tiles: HashMap::new(),
             images: HashMap::new(),
             storage: HashMap::new(),
+            by_address: false,
             known: HashMap::new(),
             exec: None,
             hoisted: None,
@@ -953,10 +964,13 @@ impl<'a> Tx<'a> {
                     return Err(bad("a memory barrier outside a kernel"));
                 }
             }
+            // GX13, GD14: the mark of an image atomic, which wrote guest
+            // memory by address; a later image access of the same kernel
+            // reads guest memory too (`image.rs`), so nothing is flushed.
             Op::FlushMemoryToTexture => {
-                return Err(bad(
-                    "the mark of an image atomic, whose kernel GD14 runs by address, which is not built",
-                ));
+                if self.stage != Stage::Kernel {
+                    return Err(bad("a memory barrier outside a kernel"));
+                }
             }
             Op::NotA | Op::MovA => {
                 return Err(bad("an undefined truth table"));
