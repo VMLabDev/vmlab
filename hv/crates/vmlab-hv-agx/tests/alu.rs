@@ -780,7 +780,7 @@ fn every_generated_program_translates_and_computes_its_meaning() {
 
 #[test]
 fn every_swept_encoding_the_table_decodes_prints_as_mesa_prints_it() {
-    let table: BTreeSet<&str> = Op::all().map(|o| display(o)).collect();
+    let table: BTreeSet<&str> = Op::all().map(display).collect();
     let (mut matched, mut hints) = (0, 0);
     let mut outside: BTreeMap<String, usize> = BTreeMap::new();
     let mut failures = Vec::new();
