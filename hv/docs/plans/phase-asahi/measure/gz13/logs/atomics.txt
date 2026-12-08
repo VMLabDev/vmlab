@@ -1,0 +1,11 @@
+      1 OpAtomicAnd
+      1 OpAtomicCompareExchange
+      1 OpAtomicExchange
+      4 OpAtomicIAdd
+      1 OpAtomicISub
+      1 OpAtomicOr
+      1 OpAtomicSMax
+      1 OpAtomicSMin
+      1 OpAtomicUMax
+      1 OpAtomicUMin
+      1 OpAtomicXor

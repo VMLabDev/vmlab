@@ -1,0 +1,11 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+// GZ13 (GS1-GPU.md, GU9): the grid of prefix.comp with no barrier and no
+// shared memory, for the cost of a dispatch alone.
+layout(local_size_x = 1024) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+layout(push_constant) uniform P { Words src; Words dst; Words aux; uint count; uint mode; } p;
+void main() {
+    uint gi = gl_GlobalInvocationID.x;
+    if (gi < p.count) p.dst.w[gi] = p.src.w[gi] + 1;
+}

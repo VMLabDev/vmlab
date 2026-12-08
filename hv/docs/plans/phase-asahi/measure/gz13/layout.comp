@@ -1,0 +1,96 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+// GZ13 (GS1-GPU.md, GH9, GD11): local memory of BYTES (65,536, or 32,768
+// from run.sh) that the same kernel reads and writes in 8, 16 and 32 bits. With MEM_WG it is work
+// group memory with VK_KHR_workgroup_memory_explicit_layout: three blocks
+// that alias. Without MEM_WG it is a slice of 65,536 bytes for each work
+// group in a buffer, reached by a device address (aux), the other way of
+// GD11. QUAL is `coherent` or nothing: the qualifier of the blocks that are
+// reached by address. dst gets a mask of the steps that a thread saw wrong:
+//   1  bytes written by four threads, read as a word
+//   2  the same bytes read as 16 bits
+//   4  16-bit values written by two threads, read as bytes
+//   8  the same read as a word
+//  16  an atomic add on the word, read as bytes
+layout(local_size_x = 1024) in;
+#ifndef BYTES
+#define BYTES 65536
+#endif
+#ifndef QUAL
+#define QUAL
+#endif
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) QUAL buffer Local { uint w[]; };
+#ifdef MEM_WG
+#extension GL_EXT_shared_memory_block : require
+shared B8 { uint8_t b[BYTES]; } m8;
+shared B16 { uint16_t h[BYTES / 2]; } m16;
+shared B32 { uint w[BYTES / 4]; } m32;
+#define B(j) m8.b[j]
+#define H(j) m16.h[j]
+#define W(j) m32.w[j]
+#define SYNC() barrier()
+layout(push_constant) uniform P { Words src; Words dst; Words aux; uint count; uint mode; } p;
+#else
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(buffer_reference, scalar, buffer_reference_align = 1) QUAL buffer Bytes { uint8_t b[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 2) QUAL buffer Halves { uint16_t h[]; };
+layout(push_constant) uniform P { Words src; Words dst; Words aux; uint count; uint mode; } p;
+#define B(j) Bytes(p.aux).b[gl_WorkGroupID.x * 65536 + (j)]
+#define H(j) Halves(p.aux).h[gl_WorkGroupID.x * 32768 + (j)]
+#define W(j) Local(p.aux).w[gl_WorkGroupID.x * 16384 + (j)]
+#define SYNC() { memoryBarrierBuffer(); barrier(); }
+#endif
+uint b8(uint grp, uint j) { return ((j * 0x9e3779b9u) >> 13 ^ grp * 29u) & 0xffu; }
+uint h16(uint grp, uint j) { return ((j * 0x85ebca6bu) >> 11 ^ grp * 131u) & 0xffffu; }
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    uint grp = gl_WorkGroupID.x;
+    uint bad = 0;
+    // Step 1 and 2: thread t writes the bytes t, t + 1024, ... so the four
+    // bytes of a word come from four threads.
+    for (uint k = 0; k < BYTES / 1024; k++) {
+        uint j = k * 1024 + tid;
+        B(j) = uint8_t(b8(grp, j));
+    }
+    SYNC();
+    for (uint k = 0; k < BYTES / 1024; k++) {
+        uint j = (k * 1024 + tid * 5 + 257) & (BYTES - 1);
+        uint q = j >> 2;
+        uint want = b8(grp, q * 4) | b8(grp, q * 4 + 1) << 8 | b8(grp, q * 4 + 2) << 16 | b8(grp, q * 4 + 3) << 24;
+        if (W(q) != want) bad |= 1;
+        uint r = j >> 1;
+        if (uint(H(r)) != (b8(grp, r * 2) | b8(grp, r * 2 + 1) << 8)) bad |= 2;
+    }
+    SYNC();
+    // Step 4 and 8: the same in 16 bits.
+    for (uint k = 0; k < BYTES / 2048; k++) {
+        uint j = k * 1024 + tid;
+        H(j) = uint16_t(h16(grp, j));
+    }
+    SYNC();
+    for (uint k = 0; k < BYTES / 2048; k++) {
+        uint j = (k * 1024 + tid * 3 + 129) & (BYTES / 2 - 1);
+        uint v = h16(grp, j);
+        uint seen = uint(B(j * 2)) | uint(B(j * 2 + 1)) << 8;
+        if (seen != v) {
+            // The first wrong value that the thread saw, and where.
+            if ((bad & 4) == 0) p.dst.w[8192 + grp * 1024 + tid] = seen | j << 16;
+            bad |= 4;
+        }
+        uint q = j >> 1;
+        if (W(q) != (h16(grp, q * 2) | h16(grp, q * 2 + 1) << 16)) bad |= 8;
+    }
+    SYNC();
+    // Step 16: latomic of GD12 on the same memory.
+    if (tid == 0) W(5) = 0;
+    SYNC();
+    atomicAdd(W(5), 1u);
+    SYNC();
+    if (W(5) != 1024u || uint(B(20)) != 0u || uint(B(21)) != 4u || uint(H(11)) != 0u) bad |= 16;
+    p.dst.w[grp * 1024 + tid] = bad;
+}

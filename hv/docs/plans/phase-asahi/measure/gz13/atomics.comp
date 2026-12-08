@@ -1,0 +1,68 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+// GZ13 (GS1-GPU.md, GH8, GD12): the eleven atomic operations of GF24 on a
+// 32-bit word. Without MEM_WG the words are reached by a device address
+// and every thread of the grid works on the same 16 words (aux). With
+// MEM_WG they are work group memory, and thread 0 of each group copies the
+// 16 words to dst after a barrier. GLSL has no atomic subtraction: run.sh
+// changes the one OpAtomicIAdd whose operand is 7 into OpAtomicISub.
+//
+//  0 add 1          1 add index        2 sub 7           3 umin
+//  4 umax           5 smin             6 smax            7 and
+//  8 or             9 xor             10 exchange       11 sum of the old
+// 12 compare and exchange as an increment              13 its give-ups
+layout(local_size_x = 1024) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer IWords { int w[]; };
+layout(push_constant) uniform P { Words src; Words dst; IWords aux; uint count; uint mode; } p;
+#ifdef MEM_WG
+shared uint us[16];
+shared int is[16];
+#define U(k) us[k]
+#define I(k) is[k]
+#else
+#define U(k) Words(p.aux).w[k]
+#define I(k) p.aux.w[k]
+#endif
+uint hash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; return x ^ (x >> 16); }
+void main() {
+#ifdef MEM_WG
+    uint i = gl_LocalInvocationIndex;
+    uint n = 1024;
+    if (i == 0) {
+        for (uint k = 0; k < 16; k++) { us[k] = 0; is[k] = 0; }
+        us[2] = 0x80000000u; us[3] = 0xffffffffu; us[7] = 0xffffffffu; us[10] = 0x1234u;
+    }
+    barrier();
+#else
+    uint i = gl_GlobalInvocationID.x;
+    uint n = p.count;
+#endif
+    atomicAdd(U(0), 1u);
+    atomicAdd(U(1), i);
+    atomicAdd(U(2), 7u);
+    atomicMin(U(3), hash(i) | 0x100u);
+    atomicMax(U(4), hash(i) >> 1);
+    atomicMin(I(5), int(i) - int(n / 2) - 3);
+    atomicMax(I(6), int(i) - int(n / 2) - 3);
+    atomicAnd(U(7), ~(1u << (hash(i) & 15u)));
+    atomicOr(U(8), 1u << (hash(i) & 15u));
+    atomicXor(U(9), hash(i));
+    uint old = atomicExchange(U(10), i + 1);
+    atomicAdd(U(11), old);
+    uint expect = 0;
+    uint tries = 0;
+    for (; tries < 1048576u; tries++) {
+        uint seen = atomicCompSwap(U(12), expect, expect + 1);
+        if (seen == expect) break;
+        expect = seen;
+    }
+    if (tries == 1048576u) atomicAdd(U(13), 1u);
+#ifdef MEM_WG
+    barrier();
+    if (i == 0) {
+        uint grp = gl_WorkGroupID.x;
+        for (uint k = 0; k < 16; k++) p.dst.w[grp * 16 + k] = (k == 5 || k == 6) ? uint(is[k]) : us[k];
+    }
+#endif
+}
