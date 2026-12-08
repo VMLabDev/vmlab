@@ -61,6 +61,7 @@ mod kernel;
 mod memory;
 mod sample;
 mod subgroup;
+mod texel;
 mod vertex;
 
 pub use bindless::{
@@ -72,6 +73,10 @@ pub use kernel::{KERNEL_PUSH_BYTES, PUSH_GLOBAL};
 pub use memory::DEVICE_SEQUENCE;
 pub use sample::{SAMPLER_BINDING, Sampler};
 pub use subgroup::exchange_bytes;
+pub use texel::{
+    AddressImage, Channel, ChannelKind, Encoding, SWIZZLE_ONE, SWIZZLE_ZERO, TexelFormat,
+    TexelLayout, TexelTiling,
+};
 pub use vertex::{
     INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP, UVS_LIMIT,
     VERTEX_ID_HALF, uvs_place,
@@ -175,6 +180,12 @@ pub struct Bindings {
     /// The bytes of local memory of a kernel's thread group, from its
     /// `USC Shared` word (GF22, GZ15).
     pub local_bytes: u32,
+    /// The images a kernel reaches by address through a texture state slot
+    /// (GZ16c, `texel.rs`): an `imgw` or an `rw` load of such a slot reads
+    /// and writes the texel in guest memory, converted in the shader. In a
+    /// kernel with `flush_memory_to_texture` every image through a state
+    /// slot must be one.
+    pub address_images: Vec<AddressImage>,
 }
 
 /// A colour output of a fragment program.

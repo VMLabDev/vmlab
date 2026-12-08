@@ -39,8 +39,12 @@
 //! `flush_memory_to_texture` (GF25), all of which translate as memory and
 //! arithmetic do. In such a kernel a store or a load through a state slot
 //! is refused by name: its storage image would be a host copy, which the
-//! atomics in guest memory do not see (GD14). Loading and storing those
-//! texels by address is GZ16c.
+//! atomics in guest memory do not see (GD14).
+//!
+//! GZ16c: a slot the device names in `Bindings::address_images` is loaded
+//! and stored by address instead (`texel.rs`), which is how such a kernel's
+//! images and an image of a format with no host storage image are reached.
+//! In a kernel with an image atomic, any other slot is still refused.
 
 use super::sample::{Shape, shape};
 use super::{Class, Image, TEXTURE_BINDING, Tx, class_type, descriptor_set, vec4};
@@ -131,7 +135,7 @@ impl Tx<'_> {
     /// The refusal of a storage image in a kernel whose images are guest
     /// memory (GD14): a host copy would not see the kernel's atomics, and
     /// the atomics would not see the copy.
-    fn copy_in_by_address(&self) -> Result<(), String> {
+    pub(super) fn copy_in_by_address(&self) -> Result<(), String> {
         if self.by_address {
             return Err(
                 "an image load or store in a kernel with an image atomic, which GD14 runs by address (GZ16c)"
@@ -146,7 +150,6 @@ impl Tx<'_> {
         if self.stage != super::Stage::Kernel {
             return Err("imgw outside a kernel".into());
         }
-        self.copy_in_by_address()?;
         let (value, heap, texture, coord, lod) = (
             ins.srcs[0],
             ins.srcs[1],
@@ -171,6 +174,11 @@ impl Tx<'_> {
         }
         let s = Self::storage_shape(ins.modifier("dim").unwrap_or(u32::MAX))?;
         let slot = texture.value as u32;
+        // GZ16c: the texel in guest memory, converted in the shader.
+        if let Some(img) = self.address_image(slot) {
+            return self.imgw_by_address(&img, &value, &coord, s);
+        }
+        self.copy_in_by_address()?;
         let class = self.image_class(slot)?;
         let (var, t) = self.storage_image(slot, class, s)?;
         let xy = self.image_coord(&coord, s)?;
@@ -201,7 +209,30 @@ impl Tx<'_> {
     /// image of PBE slot `image` (GD14).
     pub(super) fn image_read(&mut self, ins: &Instr, image: u32) -> Result<(), String> {
         self.copy_in_by_address()?;
-        let (coord, lod, zs) = (ins.srcs[3], ins.srcs[4], ins.srcs[5]);
+        let s = self.image_load_shape(ins)?;
+        let class = self.image_class(image)?;
+        let (var, t) = self.storage_image(image, class, s)?;
+        let xy = self.image_coord(&ins.srcs[3], s)?;
+        let img = self.m.emit(op::LOAD, &t, &[var]);
+        let texel = self.m.emit(op::IMAGE_READ, &vec4(class), &[img, xy]);
+        let mask = ins.modifier("mask").unwrap_or(0);
+        self.put_texel(&ins.dests[0], mask, class, texel)
+    }
+
+    /// The `smpi` load (`rw`) of the image by address of texture slot
+    /// `slot` (GZ16c): the texel in guest memory, converted in the shader.
+    pub(super) fn image_read_address(&mut self, ins: &Instr, slot: u32) -> Result<(), String> {
+        let img = self
+            .address_image(slot)
+            .ok_or_else(|| format!("no image by address for ts{slot}"))?;
+        let s = self.image_load_shape(ins)?;
+        self.image_read_by_address(ins, &img, &ins.srcs[3], s)
+    }
+
+    /// The shape of an image load, and the refusal of what a load of an
+    /// image does not take.
+    fn image_load_shape(&self, ins: &Instr) -> Result<Shape, String> {
+        let (lod, zs) = (ins.srcs[4], ins.srcs[5]);
         if zs.kind != Kind::None {
             return Err("a load of a written image with an offset".into());
         }
@@ -224,13 +255,6 @@ impl Tx<'_> {
         if !zero {
             return Err("a load of a written image at a level not known to be 0".into());
         }
-        let s = Self::storage_shape(ins.modifier("dim").unwrap_or(u32::MAX))?;
-        let class = self.image_class(image)?;
-        let (var, t) = self.storage_image(image, class, s)?;
-        let xy = self.image_coord(&coord, s)?;
-        let img = self.m.emit(op::LOAD, &t, &[var]);
-        let texel = self.m.emit(op::IMAGE_READ, &vec4(class), &[img, xy]);
-        let mask = ins.modifier("mask").unwrap_or(0);
-        self.put_texel(&ins.dests[0], mask, class, texel)
+        Self::storage_shape(ins.modifier("dim").unwrap_or(u32::MAX))
     }
 }

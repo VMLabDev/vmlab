@@ -1,0 +1,1135 @@
+//! Images by address in a kernel (GS2 GP-g, card GZ16c of
+//! `hv/docs/plans/phase-asahi/GS1-GPU.md`, GD14, GH10).
+//!
+//! An `imgw` or an `smpi` load (`rw`) through a texture state slot that the
+//! device names in [`super::Bindings::address_images`] reads and writes the
+//! texel's bytes in guest memory, through the address table of GD4, with
+//! the conversion of the format done in the shader. The device names a
+//! slot so in two cases:
+//!
+//! - the kernel holds an image atomic (`flush_memory_to_texture`, GZ16b):
+//!   its atomics reach the image's bytes by address, so a host copy would
+//!   not see them, and they would not see a store into a host copy;
+//! - the image's format has no host storage image (GH10): sRGB, the packed
+//!   16-bit formats, E5B9G9R9 where the host does not bind it.
+//!
+//! **The texel's place** is [`TexelLayout::offset`], the arithmetic of the
+//! model's `Miptree::offset` for one level of one image, with the terms the
+//! device reads from the descriptor written into the module as constants:
+//! the level's address, the layer stride, the bytes of an element, and the
+//! linear row stride or the tile and the tiles of a row. A translation is
+//! made for each launch (`compute::translate`), so the terms of the
+//! descriptor the launch names are known when it is made. A coordinate past
+//! the level's width, height or layers stores nothing and loads zero.
+//!
+//! **The format** is a [`TexelFormat`]: channels at bit offsets from the
+//! texel's first byte, each unorm, snorm, uint, sint or float, or one of the
+//! two packed float formats (R11G11B10 and the shared exponent of
+//! E5B9G9R9), with sRGB on the colour channels of an 8-bit unorm format,
+//! the memory channel each component of a store goes to, and the channel
+//! or constant each component of a load reads. [`TexelFormat::encode`] and
+//! [`TexelFormat::decode`] are the same conversions in Rust, operation for
+//! operation, so a test can say what a texel holds. The conversions are
+//! those of the Vulkan specification (the conversion of a float to a
+//! normalised integer rounds to the nearest even, sRGB is the curve of its
+//! chapter on colour spaces), and of `EXT_packed_float` and
+//! `EXT_texture_shared_exponent` for the two packed formats.
+//!
+//! A texel of fewer than four bytes shares its word with others: its store
+//! is an atomic AND that clears its bits and an atomic OR that sets them,
+//! as GZ15 stores a byte of local memory.
+
+use super::sample::Shape;
+use super::{Class, Tx, alu::u64_type, class_type, vec4};
+use crate::exec::{f16_to_f32, f32_to_f16};
+use crate::isa::{Instr, Kind, Operand};
+use crate::spirv::{Id, Type, num, op, u32_type};
+
+const SC_PHYSICAL_STORAGE_BUFFER: u32 = 5349;
+const OP_CONVERT_U_TO_PTR: u16 = 120;
+const OP_ATOMIC_AND: u16 = 240;
+const OP_ATOMIC_OR: u16 = 241;
+const SCOPE_DEVICE: u32 = 1;
+
+/// A load swizzle that reads the constant one (the descriptor's encoding).
+pub const SWIZZLE_ONE: u8 = 4;
+/// A load swizzle that reads zero.
+pub const SWIZZLE_ZERO: u8 = 5;
+
+/// How a channel holds its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelKind {
+    Unorm,
+    Snorm,
+    Uint,
+    Sint,
+    Float,
+}
+
+/// One channel of a texel: its kind, its bits, and its first bit from the
+/// texel's first byte, little-endian.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Channel {
+    pub kind: ChannelKind,
+    pub bits: u32,
+    pub shift: u32,
+}
+
+/// How a texel's channels are packed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Encoding {
+    /// Memory channels 0 to 3, each at its own bits.
+    Channels([Option<Channel>; 4]),
+    /// Three unsigned floats of 11, 11 and 10 bits, R in the low bits.
+    Rg11B10F,
+    /// Three 9-bit mantissas and a shared 5-bit exponent, R in the low bits.
+    Rgb9E5,
+}
+
+/// The format of a texel by address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TexelFormat {
+    /// The bytes of a texel: 1, 2, 4, 8 or 16.
+    pub bytes: u32,
+    pub encoding: Encoding,
+    /// The colour channels (0 to 2) of an 8-bit unorm format are sRGB.
+    pub srgb: bool,
+    /// The memory channel each component of a store goes to; one past the
+    /// format's channels is dropped.
+    pub store_swizzle: [u8; 4],
+    /// What each component of a load reads: a memory channel (0 to 3),
+    /// [`SWIZZLE_ONE`] or [`SWIZZLE_ZERO`]. A channel the format lacks
+    /// reads zero, and one for the fourth.
+    pub load_swizzle: [u8; 4],
+}
+
+/// The tiling of one level, as `Miptree::offset` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TexelTiling {
+    /// Rows of `stride` bytes.
+    Linear { stride: u32 },
+    /// Tiles of `tile.0` by `tile.1` elements, both powers of two, in rows
+    /// of `across` tiles; Morton order inside a tile.
+    Tiled { tile: (u32, u32), across: u32 },
+}
+
+/// Where the texels of one level of an image are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TexelLayout {
+    /// The GPU address of the level's first layer.
+    pub base: u64,
+    pub layer_stride: u64,
+    /// The bytes of an element (the texel).
+    pub bytes: u32,
+    /// The level in texels, and its layers (a 3D level's slices).
+    pub width: u32,
+    pub height: u32,
+    pub layers: u32,
+    pub tiling: TexelTiling,
+}
+
+/// An image a kernel reaches by address through a texture state slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AddressImage {
+    pub slot: u32,
+    pub format: TexelFormat,
+    pub layout: TexelLayout,
+}
+
+/// The bits of `v` spread to the even bit positions (`Miptree`'s).
+fn spread(v: u32) -> u64 {
+    let mut out = 0u64;
+    for bit in 0..16 {
+        out |= u64::from((v >> bit) & 1) << (2 * bit);
+    }
+    out
+}
+
+impl TexelLayout {
+    /// The offset of texel (`x`, `y`) of `layer` from [`TexelLayout::base`]:
+    /// what the module computes.
+    pub fn offset(&self, x: u32, y: u32, layer: u32) -> u64 {
+        let bytes = u64::from(self.bytes);
+        let base = u64::from(layer) * self.layer_stride;
+        match self.tiling {
+            TexelTiling::Linear { stride } => {
+                base + u64::from(y) * u64::from(stride) + u64::from(x) * bytes
+            }
+            TexelTiling::Tiled {
+                tile: (tw, th),
+                across,
+            } => {
+                let index = u64::from(y / th) * u64::from(across) + u64::from(x / tw);
+                let inside = spread(x % tw) | spread(y % th) << 1;
+                base + (index * u64::from(tw * th) + inside) * bytes
+            }
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if !matches!(self.bytes, 1 | 2 | 4 | 8 | 16) {
+            return Err(format!("a texel of {} bytes", self.bytes));
+        }
+        if let TexelTiling::Tiled { tile: (tw, th), .. } = self.tiling
+            && (!tw.is_power_of_two() || !th.is_power_of_two() || tw > 1 << 15 || th > 1 << 15)
+        {
+            return Err(format!("a tile of {tw} by {th}, not powers of two"));
+        }
+        Ok(())
+    }
+}
+
+fn mask(bits: u32) -> u32 {
+    if bits >= 32 {
+        u32::MAX
+    } else {
+        (1 << bits) - 1
+    }
+}
+
+/// The largest value of an unsigned normalised channel of `bits`, and of a
+/// signed one.
+fn unorm_max(bits: u32) -> f32 {
+    mask(bits) as f32
+}
+
+fn snorm_max(bits: u32) -> f32 {
+    mask(bits - 1) as f32
+}
+
+/// The largest finite values of the 11-bit and 10-bit unsigned floats, and
+/// of the shared exponent format.
+fn ufloat_max(k: u32) -> f32 {
+    if k == 4 { 65024.0 } else { 64512.0 }
+}
+const RGB9E5_MAX: f32 = 65408.0;
+const SRGB_LINEAR_TOP: f32 = 0.003_130_8;
+const SRGB_ENCODED_TOP: f32 = 0.040_45;
+
+/// The Rust model of each conversion: the same operations as the module.
+mod model {
+    use super::*;
+
+    pub fn clamp01(f: f32) -> f32 {
+        let x = if f > 0.0 { f } else { 0.0 };
+        if x < 1.0 { x } else { 1.0 }
+    }
+
+    pub fn unorm(f: f32, bits: u32) -> u32 {
+        (clamp01(f) * unorm_max(bits)).round_ties_even() as u32
+    }
+
+    pub fn snorm(f: f32, bits: u32) -> u32 {
+        let x = if f > -1.0 { f } else { -1.0 };
+        let x = if x < 1.0 { x } else { 1.0 };
+        let x = if f.is_nan() { 0.0 } else { x };
+        ((x * snorm_max(bits)).round_ties_even() as i32 as u32) & mask(bits)
+    }
+
+    pub fn srgb(f: f32) -> f32 {
+        let c = clamp01(f);
+        let lo = c * 12.92;
+        let hi = (c.log2() * (1.0 / 2.4)).exp2() * 1.055 - 0.055;
+        if c <= SRGB_LINEAR_TOP { lo } else { hi }
+    }
+
+    pub fn linear(c: f32) -> f32 {
+        let lo = c * (1.0 / 12.92);
+        let hi = (((c + 0.055) * (1.0 / 1.055)).log2() * 2.4).exp2();
+        if c <= SRGB_ENCODED_TOP { lo } else { hi }
+    }
+
+    /// The 11-bit unsigned float for `k` 4 and the 10-bit one for `k` 5:
+    /// the half float less its sign and its `k` low mantissa bits, rounded
+    /// to the nearest even.
+    pub fn ufloat(f: f32, k: u32) -> u32 {
+        let x = if f > 0.0 { f } else { 0.0 };
+        let x = if x < ufloat_max(k) { x } else { ufloat_max(k) };
+        let h = u32::from(f32_to_f16(x));
+        let v = (h + (1 << (k - 1)) - 1 + ((h >> k) & 1)) >> k;
+        let inf = 0x1f << (10 - k);
+        if f.is_nan() {
+            inf | 1
+        } else if f.is_infinite() && f > 0.0 {
+            inf
+        } else {
+            v
+        }
+    }
+
+    pub fn ufloat_back(v: u32, k: u32) -> f32 {
+        f16_to_f32((v << k) as u16)
+    }
+
+    /// 2 to the power `e`, for `e` from -126 to 127.
+    pub fn pow2(e: i32) -> f32 {
+        f32::from_bits(((e + 127) as u32) << 23)
+    }
+
+    pub fn rgb9e5(c: [f32; 3]) -> u32 {
+        let c = c.map(|f| {
+            let x = if f > 0.0 { f } else { 0.0 };
+            if x < RGB9E5_MAX { x } else { RGB9E5_MAX }
+        });
+        let m = if c[1] > c[2] { c[1] } else { c[2] };
+        let m = if c[0] > m { c[0] } else { m };
+        let e = ((m.to_bits() >> 23) & 0xff) as i32 - 127;
+        let e = if e > -16 { e } else { -16 };
+        let es = e + 16;
+        let maxm = (m * pow2(24 - es) + 0.5).floor() as u32;
+        let es = if maxm == 512 { es + 1 } else { es };
+        let scale = pow2(24 - es);
+        let [r, g, b] = c.map(|x| (x * scale + 0.5).floor() as u32);
+        r | g << 9 | b << 18 | (es as u32) << 27
+    }
+
+    pub fn rgb9e5_back(w: u32) -> [f32; 3] {
+        let scale = pow2((w >> 27) as i32 - 24);
+        [0, 9, 18].map(|s| ((w >> s) & 0x1ff) as f32 * scale)
+    }
+}
+
+impl TexelFormat {
+    /// The class of the values the shader holds.
+    pub fn class(&self) -> Class {
+        match self.encoding {
+            Encoding::Channels(c) => match c.iter().flatten().next().map(|c| c.kind) {
+                Some(ChannelKind::Uint) => Class::Uint,
+                Some(ChannelKind::Sint) => Class::Sint,
+                _ => Class::Float,
+            },
+            _ => Class::Float,
+        }
+    }
+
+    /// Whether the module can convert the format, or why not.
+    pub fn check(&self) -> Result<(), String> {
+        if !matches!(self.bytes, 1 | 2 | 4 | 8 | 16) {
+            return Err(format!("a texel of {} bytes", self.bytes));
+        }
+        match self.encoding {
+            Encoding::Channels(chans) => {
+                let class = self.class();
+                if chans.iter().all(Option::is_none) {
+                    return Err("a format of no channel".into());
+                }
+                for c in chans.iter().flatten() {
+                    let fits = c.bits >= 1
+                        && c.bits <= 32
+                        && (c.shift % 32) + c.bits <= 32
+                        && c.shift + c.bits <= 8 * self.bytes;
+                    if !fits {
+                        return Err(format!(
+                            "a channel of {} bits at bit {} of a {}-byte texel",
+                            c.bits, c.shift, self.bytes
+                        ));
+                    }
+                    if c.kind == ChannelKind::Float && !matches!(c.bits, 16 | 32) {
+                        return Err(format!("a float channel of {} bits", c.bits));
+                    }
+                    let same = match c.kind {
+                        ChannelKind::Uint => class == Class::Uint,
+                        ChannelKind::Sint => class == Class::Sint,
+                        _ => class == Class::Float,
+                    };
+                    if !same {
+                        return Err("channels of two classes".into());
+                    }
+                }
+                if self.srgb
+                    && chans
+                        .iter()
+                        .take(3)
+                        .flatten()
+                        .any(|c| c.kind != ChannelKind::Unorm || c.bits != 8)
+                {
+                    return Err("sRGB on channels that are not 8-bit unorm".into());
+                }
+            }
+            Encoding::Rg11B10F | Encoding::Rgb9E5 => {
+                if self.bytes != 4 || self.srgb {
+                    return Err("a packed float format of other than four bytes, or sRGB".into());
+                }
+            }
+        }
+        if self.load_swizzle.iter().any(|s| *s > SWIZZLE_ZERO) {
+            return Err(format!("a load swizzle {:?}", self.load_swizzle));
+        }
+        Ok(())
+    }
+
+    /// The channels the format has, as memory channels 0 to 3.
+    fn channels(&self) -> [Option<Channel>; 4] {
+        let f = |bits, shift| {
+            Some(Channel {
+                kind: ChannelKind::Float,
+                bits,
+                shift,
+            })
+        };
+        match self.encoding {
+            Encoding::Channels(c) => c,
+            // Placeholders: the packed formats convert as a whole.
+            Encoding::Rg11B10F => [f(11, 0), f(11, 11), f(10, 22), None],
+            Encoding::Rgb9E5 => [f(9, 0), f(9, 9), f(9, 18), None],
+        }
+    }
+
+    /// The component of a store each memory channel takes.
+    fn sources(&self) -> [Option<usize>; 4] {
+        let mut out = [None; 4];
+        for (c, m) in self.store_swizzle.iter().enumerate() {
+            if let Some(o) = out.get_mut(usize::from(*m)) {
+                *o = Some(c);
+            }
+        }
+        out
+    }
+
+    /// The words of the texel a store of the components `comps` (as the
+    /// shader's registers hold them, floats as their bits) writes: the
+    /// texel's bytes from the low ones of the first word.
+    pub fn encode(&self, comps: [u32; 4]) -> [u32; 4] {
+        let src = self.sources();
+        let value = |m: usize| src[m].map_or(0, |c| comps[c]);
+        let fl = |m: usize| f32::from_bits(value(m));
+        let mut words = [0u32; 4];
+        match self.encoding {
+            Encoding::Rg11B10F => {
+                words[0] = model::ufloat(fl(0), 4)
+                    | model::ufloat(fl(1), 4) << 11
+                    | model::ufloat(fl(2), 5) << 22;
+            }
+            Encoding::Rgb9E5 => words[0] = model::rgb9e5([fl(0), fl(1), fl(2)]),
+            Encoding::Channels(chans) => {
+                for (m, c) in chans.iter().enumerate() {
+                    let Some(c) = c else { continue };
+                    let bits = match c.kind {
+                        ChannelKind::Uint | ChannelKind::Sint => value(m),
+                        ChannelKind::Float if c.bits == 32 => value(m),
+                        ChannelKind::Float => u32::from(f32_to_f16(fl(m))),
+                        ChannelKind::Snorm => model::snorm(fl(m), c.bits),
+                        ChannelKind::Unorm if self.srgb && m < 3 => {
+                            model::unorm(model::srgb(fl(m)), c.bits)
+                        }
+                        ChannelKind::Unorm => model::unorm(fl(m), c.bits),
+                    } & mask(c.bits);
+                    words[(c.shift / 32) as usize] |= bits << (c.shift % 32);
+                }
+            }
+        }
+        words
+    }
+
+    /// The components a load of the texel `words` gives, as the shader's
+    /// registers hold them.
+    pub fn decode(&self, words: [u32; 4]) -> [u32; 4] {
+        let chans = self.channels();
+        let mut mem = [None; 4];
+        match self.encoding {
+            Encoding::Rg11B10F => {
+                let w = words[0];
+                mem[0] = Some(model::ufloat_back(w & 0x7ff, 4).to_bits());
+                mem[1] = Some(model::ufloat_back((w >> 11) & 0x7ff, 4).to_bits());
+                mem[2] = Some(model::ufloat_back(w >> 22, 5).to_bits());
+            }
+            Encoding::Rgb9E5 => {
+                let c = model::rgb9e5_back(words[0]);
+                for (m, c) in mem.iter_mut().zip(c) {
+                    *m = Some(c.to_bits());
+                }
+            }
+            Encoding::Channels(_) => {
+                for (m, c) in chans.iter().enumerate() {
+                    let Some(c) = c else { continue };
+                    let raw = (words[(c.shift / 32) as usize] >> (c.shift % 32)) & mask(c.bits);
+                    mem[m] = Some(match c.kind {
+                        ChannelKind::Uint => raw,
+                        ChannelKind::Float if c.bits == 32 => raw,
+                        ChannelKind::Float => f16_to_f32(raw as u16).to_bits(),
+                        ChannelKind::Sint => (((raw << (32 - c.bits)) as i32) >> (32 - c.bits)) as u32,
+                        ChannelKind::Snorm => {
+                            let s = ((raw << (32 - c.bits)) as i32) >> (32 - c.bits);
+                            let x = s as f32 / snorm_max(c.bits);
+                            (if x > -1.0 { x } else { -1.0 }).to_bits()
+                        }
+                        ChannelKind::Unorm => {
+                            let x = raw as f32 / unorm_max(c.bits);
+                            let x = if self.srgb && m < 3 { model::linear(x) } else { x };
+                            x.to_bits()
+                        }
+                    });
+                }
+            }
+        }
+        let one = if self.class() == Class::Float {
+            1.0f32.to_bits()
+        } else {
+            1
+        };
+        self.load_swizzle.map(|s| match s {
+            SWIZZLE_ONE => one,
+            0..=3 => mem[usize::from(s)].unwrap_or(if s == 3 { one } else { 0 }),
+            _ => 0,
+        })
+    }
+}
+
+/// The refusal of an image by address in a module of another stage.
+fn kernel_only(t: &Tx<'_>) -> Result<(), String> {
+    if t.stage != super::Stage::Kernel {
+        return Err("an image by address outside a kernel".into());
+    }
+    Ok(())
+}
+
+impl Tx<'_> {
+    /// The image by address of state slot `slot`, if the device names one.
+    pub(super) fn address_image(&self, slot: u32) -> Option<AddressImage> {
+        self.bindings
+            .address_images
+            .iter()
+            .find(|a| a.slot == slot)
+            .copied()
+    }
+
+    fn f(&mut self, v: f32) -> Id {
+        self.m.constant_f32(v)
+    }
+
+    fn u(&mut self, v: u32) -> Id {
+        self.m.constant_u32(v)
+    }
+
+    fn fop(&mut self, opcode: u16, a: Id, b: Id) -> Id {
+        self.m.emit(opcode, &Type::Float, &[a, b])
+    }
+
+    fn uop(&mut self, opcode: u16, a: Id, b: Id) -> Id {
+        self.m.emit(opcode, &u32_type(), &[a, b])
+    }
+
+    fn glsl1(&mut self, inst: u32, a: Id) -> Id {
+        let glsl = self.m.glsl();
+        self.m.emit(op::EXT_INST, &Type::Float, &[glsl, inst, a])
+    }
+
+    fn sel(&mut self, t: &Type, cond: Id, a: Id, b: Id) -> Id {
+        self.m.emit(op::SELECT, t, &[cond, a, b])
+    }
+
+    /// `if a > b { a } else { b }` and `if a < b { a } else { b }` for
+    /// floats, as the model writes them (a NaN `a` gives `b`).
+    fn fmax_to(&mut self, a: Id, b: Id) -> Id {
+        let gt = self.m.emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[a, b]);
+        self.sel(&Type::Float, gt, a, b)
+    }
+
+    fn fmin_to(&mut self, a: Id, b: Id) -> Id {
+        let lt = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[a, b]);
+        self.sel(&Type::Float, lt, a, b)
+    }
+
+    fn clamp01(&mut self, f: Id) -> Id {
+        let zero = self.f(0.0);
+        let one = self.f(1.0);
+        let x = self.fmax_to(f, zero);
+        self.fmin_to(x, one)
+    }
+
+    fn unorm(&mut self, f: Id, bits: u32) -> Id {
+        let c = self.clamp01(f);
+        let max = self.f(unorm_max(bits));
+        let x = self.fop(op::F_MUL, c, max);
+        let x = self.glsl1(num::GLSL_ROUND_EVEN, x);
+        self.m.emit(op::CONVERT_F_TO_U, &u32_type(), &[x])
+    }
+
+    fn snorm(&mut self, f: Id, bits: u32) -> Id {
+        let neg = self.f(-1.0);
+        let one = self.f(1.0);
+        let zero = self.f(0.0);
+        let x = self.fmax_to(f, neg);
+        let x = self.fmin_to(x, one);
+        let nan = self.m.emit(op::IS_NAN, &Type::Bool, &[f]);
+        let x = self.sel(&Type::Float, nan, zero, x);
+        let max = self.f(snorm_max(bits));
+        let x = self.fop(op::F_MUL, x, max);
+        let x = self.glsl1(num::GLSL_ROUND_EVEN, x);
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        let s = self.m.emit(op::CONVERT_F_TO_S, &int, &[x]);
+        let s = self.m.emit(op::BITCAST, &u32_type(), &[s]);
+        let m = self.u(mask(bits));
+        self.uop(op::BITWISE_AND, s, m)
+    }
+
+    fn srgb(&mut self, f: Id) -> Id {
+        let c = self.clamp01(f);
+        let k = self.f(12.92);
+        let lo = self.fop(op::F_MUL, c, k);
+        let l = self.glsl1(num::GLSL_LOG2, c);
+        let inv = self.f(1.0 / 2.4);
+        let l = self.fop(op::F_MUL, l, inv);
+        let p = self.glsl1(num::GLSL_EXP2, l);
+        let a = self.f(1.055);
+        let p = self.fop(op::F_MUL, p, a);
+        let b = self.f(0.055);
+        let hi = self.fop(op::F_SUB, p, b);
+        let top = self.f(SRGB_LINEAR_TOP);
+        let low = self.m.emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[c, top]);
+        self.sel(&Type::Float, low, lo, hi)
+    }
+
+    fn linear(&mut self, c: Id) -> Id {
+        let k = self.f(1.0 / 12.92);
+        let lo = self.fop(op::F_MUL, c, k);
+        let a = self.f(0.055);
+        let x = self.fop(op::F_ADD, c, a);
+        let b = self.f(1.0 / 1.055);
+        let x = self.fop(op::F_MUL, x, b);
+        let l = self.glsl1(num::GLSL_LOG2, x);
+        let g = self.f(2.4);
+        let l = self.fop(op::F_MUL, l, g);
+        let hi = self.glsl1(num::GLSL_EXP2, l);
+        let top = self.f(SRGB_ENCODED_TOP);
+        let low = self.m.emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[c, top]);
+        self.sel(&Type::Float, low, lo, hi)
+    }
+
+    /// The half float of `f`, in the low 16 bits.
+    fn half(&mut self, f: Id) -> Id {
+        let zero = self.f(0.0);
+        let v2 = Type::Vector(Box::new(Type::Float), 2);
+        let pair = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[f, zero]);
+        let glsl = self.m.glsl();
+        self.m
+            .emit(op::EXT_INST, &u32_type(), &[glsl, num::GLSL_PACK_HALF_2X16, pair])
+    }
+
+    /// The float of the half float in the low 16 bits of `h`.
+    fn unhalf(&mut self, h: Id) -> Id {
+        let glsl = self.m.glsl();
+        let v2 = Type::Vector(Box::new(Type::Float), 2);
+        let pair = self
+            .m
+            .emit(op::EXT_INST, &v2, &[glsl, num::GLSL_UNPACK_HALF_2X16, h]);
+        self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, 0])
+    }
+
+    fn ufloat(&mut self, f: Id, k: u32) -> Id {
+        let zero = self.f(0.0);
+        let x = self.fmax_to(f, zero);
+        let max = self.f(ufloat_max(k));
+        let x = self.fmin_to(x, max);
+        let h = self.half(x);
+        let kk = self.u(k);
+        let bias = self.u((1 << (k - 1)) - 1);
+        let one = self.u(1);
+        let odd = self.uop(op::SHIFT_RIGHT_LOGICAL, h, kk);
+        let odd = self.uop(op::BITWISE_AND, odd, one);
+        let v = self.uop(op::I_ADD, h, bias);
+        let v = self.uop(op::I_ADD, v, odd);
+        let v = self.uop(op::SHIFT_RIGHT_LOGICAL, v, kk);
+        let inf = self.u(0x1f << (10 - k));
+        let nan_v = self.u((0x1f << (10 - k)) | 1);
+        let is_inf = self.m.emit(op::IS_INF, &Type::Bool, &[f]);
+        let pos = self.m.emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[f, zero]);
+        let pos_inf = self.m.emit(op::LOGICAL_AND, &Type::Bool, &[is_inf, pos]);
+        let v = self.sel(&u32_type(), pos_inf, inf, v);
+        let nan = self.m.emit(op::IS_NAN, &Type::Bool, &[f]);
+        self.sel(&u32_type(), nan, nan_v, v)
+    }
+
+    fn ufloat_back(&mut self, v: Id, k: u32) -> Id {
+        let kk = self.u(k);
+        let h = self.uop(op::SHIFT_LEFT_LOGICAL, v, kk);
+        self.unhalf(h)
+    }
+
+    /// 2 to the power `e`, a signed integer from -126 to 127 as u32 bits.
+    fn pow2(&mut self, e: Id) -> Id {
+        let bias = self.u(127);
+        let x = self.uop(op::I_ADD, e, bias);
+        let s = self.u(23);
+        let x = self.uop(op::SHIFT_LEFT_LOGICAL, x, s);
+        self.m.emit(op::BITCAST, &Type::Float, &[x])
+    }
+
+    fn rgb9e5(&mut self, c: [Id; 3]) -> Id {
+        let u = u32_type();
+        let zero = self.f(0.0);
+        let top = self.f(RGB9E5_MAX);
+        let c = c.map(|f| {
+            let x = self.fmax_to(f, zero);
+            self.fmin_to(x, top)
+        });
+        let m = self.fmax_to(c[1], c[2]);
+        let m = self.fmax_to(c[0], m);
+        let mb = self.m.emit(op::BITCAST, &u, &[m]);
+        let s23 = self.u(23);
+        let ff = self.u(0xff);
+        let e = self.uop(op::SHIFT_RIGHT_LOGICAL, mb, s23);
+        let e = self.uop(op::BITWISE_AND, e, ff);
+        let k127 = self.u(127);
+        let e = self.uop(op::I_SUB, e, k127);
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        let floor_e = self.m.constant_i32(-16);
+        let floor_e = self.m.emit(op::BITCAST, &u, &[floor_e]);
+        let ei = self.m.emit(op::BITCAST, &int, &[e]);
+        let fi = self.m.emit(op::BITCAST, &int, &[floor_e]);
+        let gt = self.m.emit(op::S_GREATER_THAN, &Type::Bool, &[ei, fi]);
+        let e = self.sel(&u, gt, e, floor_e);
+        let k16 = self.u(16);
+        let es = self.uop(op::I_ADD, e, k16);
+        let k24 = self.u(24);
+        let half = self.f(0.5);
+        let scale_of = |t: &mut Self, es: Id| {
+            let d = t.uop(op::I_SUB, k24, es);
+            t.pow2(d)
+        };
+        let scale = scale_of(self, es);
+        let x = self.fop(op::F_MUL, m, scale);
+        let x = self.fop(op::F_ADD, x, half);
+        let x = self.glsl1(num::GLSL_FLOOR, x);
+        let maxm = self.m.emit(op::CONVERT_F_TO_U, &u, &[x]);
+        let k512 = self.u(512);
+        let full = self.m.emit(op::I_EQUAL, &Type::Bool, &[maxm, k512]);
+        let one = self.u(1);
+        let bumped = self.uop(op::I_ADD, es, one);
+        let es = self.sel(&u, full, bumped, es);
+        let scale = scale_of(self, es);
+        let mut out = None;
+        for (i, x) in c.into_iter().enumerate() {
+            let x = self.fop(op::F_MUL, x, scale);
+            let x = self.fop(op::F_ADD, x, half);
+            let x = self.glsl1(num::GLSL_FLOOR, x);
+            let v = self.m.emit(op::CONVERT_F_TO_U, &u, &[x]);
+            let sh = self.u(9 * i as u32);
+            let v = self.uop(op::SHIFT_LEFT_LOGICAL, v, sh);
+            out = Some(match out {
+                None => v,
+                Some(o) => self.uop(op::BITWISE_OR, o, v),
+            });
+        }
+        let s27 = self.u(27);
+        let e = self.uop(op::SHIFT_LEFT_LOGICAL, es, s27);
+        self.uop(op::BITWISE_OR, out.expect("three channels"), e)
+    }
+
+    fn rgb9e5_back(&mut self, w: Id) -> [Id; 3] {
+        let s27 = self.u(27);
+        let es = self.uop(op::SHIFT_RIGHT_LOGICAL, w, s27);
+        let k24 = self.u(24);
+        let d = self.uop(op::I_SUB, es, k24);
+        let scale = self.pow2(d);
+        let m9 = self.u(0x1ff);
+        [0u32, 9, 18].map(|s| {
+            let sh = self.u(s);
+            let v = self.uop(op::SHIFT_RIGHT_LOGICAL, w, sh);
+            let v = self.uop(op::BITWISE_AND, v, m9);
+            let v = self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[v]);
+            self.fop(op::F_MUL, v, scale)
+        })
+    }
+
+    /// The words of a texel of `format` from the components `comps` (u32
+    /// bits as the registers hold them): [`TexelFormat::encode`].
+    fn encode_texel(&mut self, format: &TexelFormat, comps: [Id; 4]) -> Vec<Id> {
+        let u = u32_type();
+        let src = format.sources();
+        let zero = self.u(0);
+        let value = |m: usize| src[m].map_or(zero, |c| comps[c]);
+        let fl = |t: &mut Self, m: usize| {
+            let v = value(m);
+            t.m.emit(op::BITCAST, &Type::Float, &[v])
+        };
+        let n = format.bytes.div_ceil(4) as usize;
+        let mut words: Vec<Option<Id>> = vec![None; n];
+        match format.encoding {
+            Encoding::Rg11B10F => {
+                let (r, g, b) = (fl(self, 0), fl(self, 1), fl(self, 2));
+                let r = self.ufloat(r, 4);
+                let g = self.ufloat(g, 4);
+                let b = self.ufloat(b, 5);
+                let s11 = self.u(11);
+                let s22 = self.u(22);
+                let g = self.uop(op::SHIFT_LEFT_LOGICAL, g, s11);
+                let b = self.uop(op::SHIFT_LEFT_LOGICAL, b, s22);
+                let w = self.uop(op::BITWISE_OR, r, g);
+                words[0] = Some(self.uop(op::BITWISE_OR, w, b));
+            }
+            Encoding::Rgb9E5 => {
+                let c = [fl(self, 0), fl(self, 1), fl(self, 2)];
+                words[0] = Some(self.rgb9e5(c));
+            }
+            Encoding::Channels(chans) => {
+                for (m, c) in chans.iter().enumerate() {
+                    let Some(c) = c else { continue };
+                    let bits = match c.kind {
+                        ChannelKind::Uint | ChannelKind::Sint => value(m),
+                        ChannelKind::Float if c.bits == 32 => value(m),
+                        ChannelKind::Float => {
+                            let f = fl(self, m);
+                            self.half(f)
+                        }
+                        ChannelKind::Snorm => {
+                            let f = fl(self, m);
+                            self.snorm(f, c.bits)
+                        }
+                        ChannelKind::Unorm => {
+                            let f = fl(self, m);
+                            let f = if format.srgb && m < 3 { self.srgb(f) } else { f };
+                            self.unorm(f, c.bits)
+                        }
+                    };
+                    let k = self.u(mask(c.bits));
+                    let bits = self.uop(op::BITWISE_AND, bits, k);
+                    let sh = self.u(c.shift % 32);
+                    let bits = self.uop(op::SHIFT_LEFT_LOGICAL, bits, sh);
+                    let w = &mut words[(c.shift / 32) as usize];
+                    *w = Some(match *w {
+                        None => bits,
+                        Some(o) => self.m.emit(op::BITWISE_OR, &u, &[o, bits]),
+                    });
+                }
+            }
+        }
+        words.into_iter().map(|w| w.unwrap_or(zero)).collect()
+    }
+
+    /// The components a load of the texel `words` gives: [`TexelFormat::decode`].
+    fn decode_texel(&mut self, format: &TexelFormat, words: &[Id]) -> [Id; 4] {
+        let mut mem: [Option<Id>; 4] = [None; 4];
+        let bits_of = |t: &mut Self, f: Id| t.m.emit(op::BITCAST, &u32_type(), &[f]);
+        match format.encoding {
+            Encoding::Rg11B10F => {
+                let w = words[0];
+                let m11 = self.u(0x7ff);
+                let s11 = self.u(11);
+                let s22 = self.u(22);
+                let r = self.uop(op::BITWISE_AND, w, m11);
+                let g = self.uop(op::SHIFT_RIGHT_LOGICAL, w, s11);
+                let g = self.uop(op::BITWISE_AND, g, m11);
+                let b = self.uop(op::SHIFT_RIGHT_LOGICAL, w, s22);
+                let r = self.ufloat_back(r, 4);
+                let g = self.ufloat_back(g, 4);
+                let b = self.ufloat_back(b, 5);
+                mem[0] = Some(bits_of(self, r));
+                mem[1] = Some(bits_of(self, g));
+                mem[2] = Some(bits_of(self, b));
+            }
+            Encoding::Rgb9E5 => {
+                let c = self.rgb9e5_back(words[0]);
+                for (m, c) in mem.iter_mut().zip(c) {
+                    *m = Some(bits_of(self, c));
+                }
+            }
+            Encoding::Channels(chans) => {
+                for (m, c) in chans.iter().enumerate() {
+                    let Some(c) = c else { continue };
+                    let w = words[(c.shift / 32) as usize];
+                    let sh = self.u(c.shift % 32);
+                    let k = self.u(mask(c.bits));
+                    let raw = self.uop(op::SHIFT_RIGHT_LOGICAL, w, sh);
+                    let raw = self.uop(op::BITWISE_AND, raw, k);
+                    let signed = |t: &mut Self| {
+                        let up = t.u(32 - c.bits);
+                        let x = t.uop(op::SHIFT_LEFT_LOGICAL, raw, up);
+                        t.uop(op::SHIFT_RIGHT_ARITHMETIC, x, up)
+                    };
+                    mem[m] = Some(match c.kind {
+                        ChannelKind::Uint => raw,
+                        ChannelKind::Float if c.bits == 32 => raw,
+                        ChannelKind::Float => {
+                            let f = self.unhalf(raw);
+                            bits_of(self, f)
+                        }
+                        ChannelKind::Sint => signed(self),
+                        ChannelKind::Snorm => {
+                            let s = signed(self);
+                            let int = Type::Int {
+                                width: 32,
+                                signed: true,
+                            };
+                            let s = self.m.emit(op::BITCAST, &int, &[s]);
+                            let x = self.m.emit(op::CONVERT_S_TO_F, &Type::Float, &[s]);
+                            let max = self.f(snorm_max(c.bits));
+                            let x = self.fop(op::F_DIV, x, max);
+                            let neg = self.f(-1.0);
+                            let x = self.fmax_to(x, neg);
+                            bits_of(self, x)
+                        }
+                        ChannelKind::Unorm => {
+                            let x = self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[raw]);
+                            let max = self.f(unorm_max(c.bits));
+                            let x = self.fop(op::F_DIV, x, max);
+                            let x = if format.srgb && m < 3 { self.linear(x) } else { x };
+                            bits_of(self, x)
+                        }
+                    });
+                }
+            }
+        }
+        let one = if format.class() == Class::Float {
+            self.u(1.0f32.to_bits())
+        } else {
+            self.u(1)
+        };
+        let zero = self.u(0);
+        format.load_swizzle.map(|s| match s {
+            SWIZZLE_ONE => one,
+            0..=3 => mem[usize::from(s)].unwrap_or(if s == 3 { one } else { zero }),
+            _ => zero,
+        })
+    }
+
+    /// The GPU address of the texel of `img` that the coordinate `coord`
+    /// of shape `s` names, and whether it is inside the level.
+    fn texel_place(
+        &mut self,
+        img: &AddressImage,
+        coord: &Operand,
+        s: Shape,
+    ) -> Result<(Id, Id), String> {
+        if coord.kind != Kind::Reg || coord.size != 32 {
+            return Err("coordinates not in 32-bit registers".into());
+        }
+        let l = img.layout;
+        l.check()?;
+        let u = u32_type();
+        let w = u64_type();
+        let b = Type::Bool;
+        let x = self.read(coord, 0, false).ok_or("coordinate")?;
+        let y = self.read(coord, 1, false).ok_or("coordinate")?;
+        let layer = if s.arrayed {
+            let v = self.read(coord, s.comps, false).ok_or("layer")?;
+            let m16 = self.u(0xffff);
+            self.uop(op::BITWISE_AND, v, m16)
+        } else if s.comps == 3 {
+            self.read(coord, 2, false).ok_or("z")?
+        } else {
+            self.u(0)
+        };
+        let mut inside = None;
+        for (v, n) in [(x, l.width), (y, l.height), (layer, l.layers)] {
+            let n = self.u(n);
+            let lt = self.m.emit(op::U_LESS_THAN, &b, &[v, n]);
+            inside = Some(match inside {
+                None => lt,
+                Some(p) => self.m.emit(op::LOGICAL_AND, &b, &[p, lt]),
+            });
+        }
+        let inside = inside.expect("three axes");
+        // Outside the level the coordinates are 0, so the arithmetic stays
+        // inside the image.
+        let zero = self.u(0);
+        let x = self.sel(&u, inside, x, zero);
+        let y = self.sel(&u, inside, y, zero);
+        let layer = self.sel(&u, inside, layer, zero);
+        let bytes = self.u(l.bytes);
+        let within = match l.tiling {
+            TexelTiling::Linear { stride } => {
+                let st = self.u(stride);
+                let row = self.uop(op::I_MUL, y, st);
+                let col = self.uop(op::I_MUL, x, bytes);
+                self.uop(op::I_ADD, row, col)
+            }
+            TexelTiling::Tiled {
+                tile: (tw, th),
+                across,
+            } => {
+                let lw = self.u(tw.trailing_zeros());
+                let lh = self.u(th.trailing_zeros());
+                let tx = self.uop(op::SHIFT_RIGHT_LOGICAL, x, lw);
+                let ty = self.uop(op::SHIFT_RIGHT_LOGICAL, y, lh);
+                let ac = self.u(across);
+                let index = self.uop(op::I_MUL, ty, ac);
+                let index = self.uop(op::I_ADD, index, tx);
+                let area = self.u((tw * th).trailing_zeros());
+                let index = self.uop(op::SHIFT_LEFT_LOGICAL, index, area);
+                let mw = self.u(tw - 1);
+                let mh = self.u(th - 1);
+                let ix = self.uop(op::BITWISE_AND, x, mw);
+                let iy = self.uop(op::BITWISE_AND, y, mh);
+                let ix = self.spread(ix);
+                let iy = self.spread(iy);
+                let one = self.u(1);
+                let iy = self.uop(op::SHIFT_LEFT_LOGICAL, iy, one);
+                let morton = self.uop(op::BITWISE_OR, ix, iy);
+                let el = self.uop(op::I_ADD, index, morton);
+                self.uop(op::I_MUL, el, bytes)
+            }
+        };
+        let within = self.m.emit(op::U_CONVERT, &w, &[within]);
+        let layer = self.m.emit(op::U_CONVERT, &w, &[layer]);
+        let ls = self.m.constant_u64(l.layer_stride);
+        let layer_off = self.m.emit(op::I_MUL, &w, &[layer, ls]);
+        let base = self.m.constant_u64(l.base);
+        let va = self.m.emit(op::I_ADD, &w, &[base, layer_off]);
+        let va = self.m.emit(op::I_ADD, &w, &[va, within]);
+        Ok((va, inside))
+    }
+
+    /// The bits of the 16-bit `v` spread to the even positions.
+    fn spread(&mut self, v: Id) -> Id {
+        let mut v = v;
+        for (s, m) in [
+            (8, 0x00ff_00ffu32),
+            (4, 0x0f0f_0f0f),
+            (2, 0x3333_3333),
+            (1, 0x5555_5555),
+        ] {
+            let sh = self.u(s);
+            let k = self.u(m);
+            let up = self.uop(op::SHIFT_LEFT_LOGICAL, v, sh);
+            let o = self.uop(op::BITWISE_OR, v, up);
+            v = self.uop(op::BITWISE_AND, o, k);
+        }
+        v
+    }
+
+    /// `imgw` into the image by address `img`.
+    pub(super) fn imgw_by_address(
+        &mut self,
+        img: &AddressImage,
+        value: &Operand,
+        coord: &Operand,
+        s: Shape,
+    ) -> Result<(), String> {
+        kernel_only(self)?;
+        img.format.check()?;
+        let class = img.format.class();
+        let mut comps = [0; 4];
+        for (i, c) in comps.iter_mut().enumerate() {
+            let bits = self
+                .read(value, i as u16, class == Class::Sint)
+                .ok_or("value")?;
+            *c = if class == Class::Float && value.size == 16 {
+                let f = self.unhalf(bits);
+                self.m.emit(op::BITCAST, &u32_type(), &[f])
+            } else {
+                bits
+            };
+        }
+        let (va, inside) = self.texel_place(img, coord, s)?;
+        let words = self.encode_texel(&img.format, comps);
+        let cond = self.and_active_flag(inside);
+        let w = u64_type();
+        let then = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[cond, then, merge]);
+        self.m.label(then);
+        if img.format.bytes >= 4 {
+            for (i, word) in words.into_iter().enumerate() {
+                let k = self.m.constant_u64(4 * i as u64);
+                let at = self.m.emit(op::I_ADD, &w, &[va, k]);
+                self.device_store(at, word);
+            }
+        } else {
+            self.device_merge(va, words[0], img.format.bytes);
+        }
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
+        Ok(())
+    }
+
+    /// `cond`, and the flag of the guard of the global size where the
+    /// kernel keeps one (GZ15).
+    fn and_active_flag(&mut self, cond: Id) -> Id {
+        match self.ks.active {
+            Some(var) => {
+                let a = self.m.emit(op::LOAD, &Type::Bool, &[var]);
+                self.m.emit(op::LOGICAL_AND, &Type::Bool, &[cond, a])
+            }
+            None => cond,
+        }
+    }
+
+    /// Put the `bytes` (1 or 2) low bytes of `value` at the GPU address
+    /// `va`, inside its word, when the word maps: an atomic AND that clears
+    /// them and an atomic OR that sets them.
+    fn device_merge(&mut self, va: Id, value: Id, bytes: u32) {
+        let w = u64_type();
+        let u = u32_type();
+        let not3 = self.m.constant_u64(!3);
+        let three = self.m.constant_u64(3);
+        let aligned = self.m.emit(op::BITWISE_AND, &w, &[va, not3]);
+        let low = self.m.emit(op::BITWISE_AND, &w, &[va, three]);
+        let low = self.m.emit(op::U_CONVERT, &u, &[low]);
+        let eight = self.u(8);
+        let sh = self.uop(op::I_MUL, low, eight);
+        let m = self.u(mask(8 * bytes));
+        let field = self.uop(op::SHIFT_LEFT_LOGICAL, m, sh);
+        let clear = self.m.emit(op::NOT, &u, &[field]);
+        let v = self.uop(op::BITWISE_AND, value, m);
+        let v = self.uop(op::SHIFT_LEFT_LOGICAL, v, sh);
+        let (at, present) = self.device_address(aligned);
+        let then = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[present, then, merge]);
+        self.m.label(then);
+        let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u.clone()));
+        let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
+        let scope = self.u(SCOPE_DEVICE);
+        let relaxed = self.u(0);
+        self.m
+            .emit(OP_ATOMIC_AND, &u, &[ptr, scope, relaxed, clear]);
+        self.m.emit(OP_ATOMIC_OR, &u, &[ptr, scope, relaxed, v]);
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
+    }
+
+    /// The `smpi` load (`rw`) of the image by address `img` into the
+    /// destination of `ins`: the shape is checked by the caller.
+    pub(super) fn image_read_by_address(
+        &mut self,
+        ins: &Instr,
+        img: &AddressImage,
+        coord: &Operand,
+        s: Shape,
+    ) -> Result<(), String> {
+        kernel_only(self)?;
+        img.format.check()?;
+        let class = img.format.class();
+        let (va, inside) = self.texel_place(img, coord, s)?;
+        let w = u64_type();
+        let words: Vec<Id> = if img.format.bytes >= 4 {
+            (0..img.format.bytes / 4)
+                .map(|i| {
+                    let k = self.m.constant_u64(4 * u64::from(i));
+                    let at = self.m.emit(op::I_ADD, &w, &[va, k]);
+                    self.device_word(at)
+                })
+                .collect()
+        } else {
+            vec![self.read_bytes(va, u64::from(img.format.bytes))]
+        };
+        let comps = self.decode_texel(&img.format, &words);
+        let zero = self.u(0);
+        let mut parts = Vec::new();
+        for c in comps {
+            let v = self.sel(&u32_type(), inside, c, zero);
+            parts.push(match class {
+                Class::Uint => v,
+                _ => self.m.emit(op::BITCAST, &class_type(class), &[v]),
+            });
+        }
+        let texel = self.m.emit(op::COMPOSITE_CONSTRUCT, &vec4(class), &parts);
+        let mask = ins.modifier("mask").unwrap_or(0);
+        self.put_texel(&ins.dests[0], mask, class, texel)
+    }
+}
+
+#[cfg(test)]
+#[path = "texel_tests.rs"]
+mod tests;
