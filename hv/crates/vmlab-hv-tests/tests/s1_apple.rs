@@ -6105,8 +6105,7 @@ fn the_deqp_vk_baseline_of_gz23_gives_every_case_a_result() {
     ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (hv/docs/plans/phase-asahi/measure/gz24/seam.sh)"
 )]
 fn a_pick_of_64_textures_by_descriptor_indexing_on_mesa_honeykrisp_is_read_back() {
-    let Some((_dir, mut machine, mut serial)) = gs3_machine("the picked quad of apple GZ24")
-    else {
+    let Some((_dir, mut machine, mut serial)) = gs3_machine("the picked quad of apple GZ24") else {
         return;
     };
     let mut n = 0;
