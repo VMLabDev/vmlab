@@ -2786,6 +2786,15 @@ impl Gpu {
                         self.name
                     ))
                 }
+                Some(plan)
+                    if !self.features.vertex_stores
+                        && plan.draws.iter().any(|d| plan.shaders[d.vs].stores) =>
+                {
+                    Err(format!(
+                        "a vertex shader that stores to memory (transform feedback), which needs vertexPipelineStoresAndAtomics, which {} lacks (GZ18b)",
+                        self.name
+                    ))
+                }
                 Some(plan) => self.draw_buffers(
                     users,
                     slot,
