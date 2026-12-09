@@ -6393,7 +6393,9 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
 /// kept with the case that made it. It holds only that every case gave a
 /// result (a crash of `deqp-vk` gives none), and appends `@R <case>
 /// <result>` and `@H <case> <line of vmlab-hv>` for each case to
-/// `VMLAB_HV_TEST_APPLE_<row>_OUT` when it is set. `what` names the run
+/// `VMLAB_HV_TEST_APPLE_<row>_OUT` when it is set. With
+/// `VMLAB_HV_TEST_APPLE_<row>_PRINT` set it prints the output of each case
+/// and the end of its log (the `.qpa` file). `what` names the run
 /// when the inputs of [`gs3_machine`] are not set.
 fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     assert!(
@@ -6409,6 +6411,8 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     };
     let from = number(&format!("VMLAB_HV_TEST_APPLE_{row}_FROM")).unwrap_or(0);
     let take = number(&format!("VMLAB_HV_TEST_APPLE_{row}_COUNT")).unwrap_or(usize::MAX);
+    let print = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_PRINT"))
+        .is_some_and(|v| !v.is_empty());
     let Some((_dir, mut machine, mut serial)) = gs3_machine(what) else {
         return;
     };
@@ -6462,6 +6466,15 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
             &mut n,
             &format!("{deqp} --deqp-case={name}; echo deqp-vk exit $?; cd /"),
         );
+        if print {
+            let log = shell(
+                &mut machine,
+                &mut serial,
+                &mut n,
+                "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 80",
+            );
+            eprintln!("== {name} ==\n{out}\n{log}");
+        }
         let result = deqp_results(&out)
             .into_iter()
             .find(|(case, _)| case == *name)

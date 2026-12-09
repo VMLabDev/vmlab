@@ -12,8 +12,9 @@
 #                                  for n cases
 #
 # The baseline appends its `@R` and `@H` lines to
-# $GZ25B_DIR/results/occlusion_query.txt. Run as vmlab from the checkout of
-# the branch. The output of each run goes to
+# $GZ25B_DIR/results/occlusion_query.txt (GZ25B_OUT names another file),
+# and with GZ25B_PRINT set prints each case and its log. Run as vmlab from
+# the checkout of the branch. The output of each run goes to
 # $GZ25B_DIR/results/<test>-<time>.log.
 # check-shell-paths: no-errexit the exit status of each run is reported, not acted on
 set -u
@@ -32,13 +33,17 @@ export CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8
 cargo build -q --release -p vmlab-hv || exit 1
 cargo test -q --release -p vmlab-hv-tests --test s1_apple --no-run || exit 1
 [ "${1:-}" = build ] && exit 0
+# GZ25B_LOG is vmlab-hv's log filter of the runs (the tests' default when
+# unset).
+[ -n "${GZ25B_LOG:-}" ] && export VMLAB_HV_LOG=$GZ25B_LOG
 for t in ${1:-occlusion_queries_and_draws_that_kernels_write gles3_occlusion_queries the_deqp_vk_occlusion_query_cases_of_gz25b}; do
 	log=$b/results/$t-$(date +%Y%m%d-%H%M%S).log
 	start=$(date +%s)
 	VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 		VMLAB_HV_TEST_APPLE_GZ22_DEQP="$gs3/deqp/deqp-vk.img" \
 		VMLAB_HV_TEST_APPLE_GZ25B_FROM="${2:-}" VMLAB_HV_TEST_APPLE_GZ25B_COUNT="${3:-}" \
-		VMLAB_HV_TEST_APPLE_GZ25B_OUT="$b/results/occlusion_query.txt" \
+		VMLAB_HV_TEST_APPLE_GZ25B_OUT="${GZ25B_OUT:-$b/results/occlusion_query.txt}" \
+		VMLAB_HV_TEST_APPLE_GZ25B_PRINT="${GZ25B_PRINT:-}" \
 		VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
 		flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 \
 		cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 "$t" \
