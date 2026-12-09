@@ -16,7 +16,8 @@
  * - atomic: a 32 by 32 R32UI image, which glTexSubImage2D sets to
  *   0x10000 + x + 32y. A grid of 64 by 64 threads adds gx + 64gy + 1 to the
  *   texel (gx / 2, gy / 2) by imageAtomicAdd, four threads a texel, so each
- *   texel grows by 8x + 512y + 134 in each round. The frame draws each
+ *   texel grows by 8x + 512y + 134 in each round. GLES 3.1 has image
+ *   atomics through OES_shader_image_atomic, which Mesa's driver exposes. The frame draws each
  *   texel over 2 by 2 pixels, its four bytes as the pixel's four channels.
  *
  * Mesa makes an image store an imgw and an image atomic a store by address
@@ -62,6 +63,7 @@ static const char *store_source =
 
 static const char *atomic_source =
 	"#version 310 es\n"
+	"#extension GL_OES_shader_image_atomic : require\n"
 	"layout(local_size_x = 8, local_size_y = 8) in;\n"
 	"layout(r32ui, binding = 0) coherent uniform highp uimage2D img;\n"
 	"void main() {\n"
