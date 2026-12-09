@@ -23,7 +23,7 @@
 //! Every value here comes from guest bytes, with bounds (GR8), and a form
 //! the translation does not take is refused by name (GD8).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use vmlab_hv_agx::isa::{self, Kind, Op};
 use vmlab_hv_agx::program::{Program, decode_run};
@@ -59,6 +59,38 @@ pub struct Background {
     /// Each texture the program samples: its binding and the render
     /// target it is a copy of.
     pub textures: Vec<(u32, u32)>,
+    /// The outputs and textures of attachments that the render pass does
+    /// not store (F3 of `GZ26b-REPORT.md`): render target numbers that no
+    /// target of the job has, so the host gives them no attachment and
+    /// discards what the program writes there. A texture of one is bound
+    /// to an image of no contents, of the class in the second field.
+    pub discarded: Vec<(u32, Class)>,
+}
+
+/// The tile offsets the background program writes with `st_tile` that the
+/// job's tile map does not name (F3 of `GZ26b-REPORT.md`): the attachments
+/// of a clear or load op that the render pass does not store, each with
+/// the class of its store's format.
+fn unmapped_writes(program: &Program, tile: &Tilebuffer) -> Vec<(u32, Class)> {
+    let mut out: Vec<(u32, Class)> = Vec::new();
+    for ins in program
+        .preamble
+        .iter()
+        .flatten()
+        .chain(program.main.iter())
+        .filter(|i| i.op == Op::StTile)
+    {
+        let offset = ins.immediate("offset").unwrap_or(0) as u32;
+        if tile.offsets.iter().any(|(o, _)| *o == offset) || out.iter().any(|(o, _)| *o == offset) {
+            continue;
+        }
+        let class = match isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0)) {
+            Some("i8" | "i16" | "i32") => Class::Uint,
+            _ => Class::Float,
+        };
+        out.push((offset, class));
+    }
+    out
 }
 
 /// Read a list or code from the job's context: to the end of its page
@@ -178,12 +210,41 @@ pub fn background(
     )?;
     let program = program(users, slot, fragment.usc_base, &list, what)?;
     let target_of = |rt: u32| targets.iter().find(|t| t.index == rt);
+    // F3: each write of an attachment that is not stored goes to a render
+    // target number that no target has, where the host has no attachment.
+    let unmapped = unmapped_writes(&program, tile);
+    let mut free = (0..target::MAX_TARGETS)
+        .filter(|rt| target_of(*rt).is_none() && tile.offsets.iter().all(|(_, r)| r != rt));
+    let mut map = tile.offsets.clone();
+    let mut discarded: Vec<(u32, Class)> = Vec::new();
+    for (offset, class) in &unmapped {
+        let rt = free.next().ok_or_else(|| {
+            format!(
+                "{what}: it writes tile offset {offset}, which no stored attachment has, and every render target number is a stored attachment"
+            )
+        })?;
+        map.push((*offset, rt));
+        discarded.push((rt, *class));
+    }
+    // The load of an attachment that is not stored samples the class of
+    // the writes that are discarded, which must be one.
+    let discarded_class = match unmapped.first() {
+        Some((_, c)) if unmapped.iter().all(|(_, d)| d == c) => Some(*c),
+        _ => None,
+    };
     let mut textures = Vec::new();
     for word in &list.textures {
         for ts in word.start..word.start + word.count {
             let rt = ts / 2;
             match target_of(rt) {
                 Some(t) if ts % 2 == 0 => textures.push((ts, class(t.format))),
+                None if ts % 2 == 0 && rt < target::MAX_TARGETS && discarded_class.is_some() => {
+                    let class = discarded_class.unwrap();
+                    textures.push((ts, class));
+                    if !discarded.iter().any(|(r, _)| *r == rt) {
+                        discarded.push((rt, class));
+                    }
+                }
                 _ => {
                     return Err(format!(
                         "{what}: texture slot {ts} is not the load of a stored render target"
@@ -194,7 +255,7 @@ pub fn background(
     }
     let bindings = Bindings {
         textures,
-        tile: tile.offsets.clone(),
+        tile: map,
         samples: tile.samples,
         varyings: Vec::new(),
         uvs_point_size: None,
@@ -211,6 +272,9 @@ pub fn background(
         .map_err(|e| format!("{what}: {e}"))?;
     let outputs = t.interface.outputs.iter().map(|o| o.rt).collect();
     for o in &t.interface.outputs {
+        if discarded.iter().any(|(rt, _)| *rt == o.rt) {
+            continue;
+        }
         let format = target_of(o.rt).map(|t| t.format);
         if format.map(class) != Some(o.class) {
             return Err(format!(
@@ -237,6 +301,7 @@ pub fn background(
         uniforms,
         outputs,
         textures,
+        discarded,
     })
 }
 
@@ -300,15 +365,27 @@ pub fn end_of_tile(
 /// before the store (the corpus of `tests/bg_eot.rs`): an offset that is
 /// not such a constant is refused by name, as is a store through anything
 /// but a texture state slot or of a dimension other than `2d` and `2d_ms`.
+///
+/// The preamble runs once and the main program once per tile, and the
+/// main program does not start with the preamble's registers (reviewer
+/// note F1 of #1845): each part has its own map, and a main-program store
+/// whose offset register only the preamble set is refused by name.
 pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
-    let mut known: HashMap<u16, u16> = HashMap::new();
     let mut out = Vec::new();
+    let mut preamble_set: HashSet<u16> = HashSet::new();
     let parts = program
         .preamble
         .iter()
-        .chain(std::iter::once(&program.main));
-    for code in parts {
+        .map(|code| (code, true))
+        .chain(std::iter::once((&program.main, false)));
+    for (code, in_preamble) in parts {
+        let mut known: HashMap<u16, u16> = HashMap::new();
         for ins in code {
+            if in_preamble {
+                for d in ins.dests.iter().filter(|d| d.kind == Kind::Reg) {
+                    preamble_set.extend(d.halves());
+                }
+            }
             match ins.op {
                 Op::Ldimm16 | Op::Ldimm32 | Op::Mov
                     if ins.dests.first().is_some_and(|d| d.kind == Kind::Reg) =>
@@ -338,6 +415,11 @@ pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
                         ));
                     }
                     let Some(&value) = known.get(&(offset.value as u16)) else {
+                        if !in_preamble && preamble_set.contains(&(offset.value as u16)) {
+                            return Err(format!(
+                                "the imgwblk at +{at:#x} of the main program: a tile offset register set only in the preamble, whose registers the main program does not keep"
+                            ));
+                        }
                         return Err(format!(
                             "the imgwblk at +{at:#x}: a tile offset that is not a constant loaded before it"
                         ));
