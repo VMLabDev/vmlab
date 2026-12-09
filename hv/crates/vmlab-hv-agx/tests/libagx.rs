@@ -43,8 +43,10 @@ const REFUSED: &[(&str, &str)] = &[
     // The helper of GX6: its doorbells and stack maps are not decoded.
     ("helper", "no instruction of the table matches"),
 ];
-/// The variants that translate.
-const TRANSLATED: usize = 43;
+/// The variants that translate: 58 since a kernel stores 8-bit elements
+/// (#1843), which took the 15 variants of `copy_uchar`,
+/// `draw_robust_index` and `unroll_restart`.
+const TRANSLATED: usize = 58;
 /// A word nothing wrote.
 const UNWRITTEN: u32 = 0xdead_beef;
 /// Where the translation's memory keeps the address table, the zero bytes
