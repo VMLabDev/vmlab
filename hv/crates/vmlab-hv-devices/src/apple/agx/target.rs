@@ -301,6 +301,25 @@ pub fn default_sample_locations(samples: u32) -> Option<u64> {
     }
 }
 
+/// The samples of a job that stores no render target (R1 of
+/// `GZ25b-REPORT.md`), whose count no PBE gives: those of its sample
+/// locations, the defaults of one count, or one for 0, which the Vulkan
+/// driver leaves in a render pass of no draw. Other locations are refused
+/// by name, as [`sample_locations`] refuses them.
+pub fn samples_of_locations(ctrl: u64) -> Result<u32, String> {
+    if ctrl == 0 {
+        return Ok(1);
+    }
+    [1, 2, 4]
+        .into_iter()
+        .find(|n| default_sample_locations(*n) == Some(ctrl))
+        .ok_or_else(|| {
+            format!(
+                "sample locations {ctrl:#x} in a job that stores no render target: the renderer draws only the standard locations of 1, 2 or 4 samples, with no VK_EXT_sample_locations on the host (GH16, GX18)"
+            )
+        })
+}
+
 /// Whether the host draws the job's sample locations (GZ26b): the
 /// defaults of its samples, which are the host's standard locations, or 0,
 /// which the Vulkan driver leaves in a render pass of no draw. Locations

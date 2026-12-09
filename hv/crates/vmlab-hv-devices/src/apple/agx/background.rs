@@ -76,7 +76,7 @@ pub struct Background {
 /// job's tile map does not name (F3 of `GZ26b-REPORT.md`): the attachments
 /// of a clear or load op that the render pass does not store, each with
 /// the class of its store's format.
-fn unmapped_writes(program: &Program, tile: &Tilebuffer) -> Vec<(u32, Class)> {
+pub fn unmapped_writes(program: &Program, tile: &Tilebuffer) -> Vec<(u32, Class)> {
     let mut out: Vec<(u32, Class)> = Vec::new();
     for ins in program
         .preamble
@@ -96,6 +96,35 @@ fn unmapped_writes(program: &Program, tile: &Tilebuffer) -> Vec<(u32, Class)> {
         out.push((offset, class));
     }
     out
+}
+
+/// F3 of `GZ26b-REPORT.md`, and R1 of `GZ25b-REPORT.md` for a draw's
+/// fragment shader: the tile map of a program that writes the tile offsets
+/// of `unmapped` ([`unmapped_writes`]), which no stored attachment has.
+/// Each goes to a render target number that no target of the job has and
+/// the tile map does not name, where the host has no attachment, so the
+/// write is discarded; the second list holds those numbers with the class
+/// of their writes.
+pub fn discard_map(
+    unmapped: &[(u32, Class)],
+    targets: &[Target],
+    tile: &Tilebuffer,
+) -> Result<(Vec<(u32, u32)>, Vec<(u32, Class)>), String> {
+    let mut free = (0..target::MAX_TARGETS).filter(|rt| {
+        targets.iter().all(|t| t.index != *rt) && tile.offsets.iter().all(|(_, r)| r != rt)
+    });
+    let mut map = tile.offsets.clone();
+    let mut discarded: Vec<(u32, Class)> = Vec::new();
+    for (offset, class) in unmapped {
+        let rt = free.next().ok_or_else(|| {
+            format!(
+                "it writes tile offset {offset}, which no stored attachment has, and every render target number is a stored attachment"
+            )
+        })?;
+        map.push((*offset, rt));
+        discarded.push((rt, *class));
+    }
+    Ok((map, discarded))
 }
 
 impl Background {
@@ -234,22 +263,9 @@ pub fn background(
     )?;
     let program = program(users, slot, fragment.usc_base, &list, what)?;
     let target_of = |rt: u32| targets.iter().find(|t| t.index == rt);
-    // F3: each write of an attachment that is not stored goes to a render
-    // target number that no target has, where the host has no attachment.
     let unmapped = unmapped_writes(&program, tile);
-    let mut free = (0..target::MAX_TARGETS)
-        .filter(|rt| target_of(*rt).is_none() && tile.offsets.iter().all(|(_, r)| r != rt));
-    let mut map = tile.offsets.clone();
-    let mut discarded: Vec<(u32, Class)> = Vec::new();
-    for (offset, class) in &unmapped {
-        let rt = free.next().ok_or_else(|| {
-            format!(
-                "{what}: it writes tile offset {offset}, which no stored attachment has, and every render target number is a stored attachment"
-            )
-        })?;
-        map.push((*offset, rt));
-        discarded.push((rt, *class));
-    }
+    let (map, mut discarded) =
+        discard_map(&unmapped, targets, tile).map_err(|why| format!("{what}: {why}"))?;
     // The load of an attachment that is not stored samples the class of
     // the writes that are discarded, which must be one.
     let discarded_class = match unmapped.first() {

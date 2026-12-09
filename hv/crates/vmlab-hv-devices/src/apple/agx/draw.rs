@@ -1375,6 +1375,20 @@ fn build(
             class: table_class(descriptors).map_err(|e| format!("{what} at {va:#x}: {e}"))?,
         },
     };
+    // R1 of GZ25b: a fragment shader's write of a tile offset that no
+    // stored attachment has goes to a render target number with no host
+    // attachment, where it is discarded, as the background program's
+    // (F3 of GZ26b): the attachment of a pass that stores none, or not
+    // that one.
+    let (tile_map, discarded) = match link {
+        Link::Fragment { .. } => background::discard_map(
+            &background::unmapped_writes(&program, tile),
+            targets,
+            tile,
+        )
+        .map_err(|why| format!("{what} at {va:#x}: {why}"))?,
+        Link::Vertex { .. } => (tile.offsets.clone(), Vec::new()),
+    };
     let mut bindings = match link {
         Link::Vertex {
             point_size,
@@ -1389,7 +1403,7 @@ fn build(
             ..Bindings::default()
         },
         Link::Fragment { .. } => Bindings {
-            tile: tile.offsets.clone(),
+            tile: tile_map,
             samples: tile.samples,
             varyings: cf.0.clone(),
             uvs_varyings: true,
@@ -1451,7 +1465,7 @@ fn build(
                     ));
                 }
             }
-            for o in &i.outputs {
+            for o in i.outputs.iter().filter(|o| discarded.iter().all(|(rt, _)| *rt != o.rt)) {
                 let format = targets.iter().find(|t| t.index == o.rt).map(|t| t.format);
                 if format.map(background::class) != Some(o.class) {
                     return Err(format!(

@@ -4076,6 +4076,70 @@ fn an_occlusion_query_counts_the_samples_of_a_half_covered_quad_exactly() {
     assert!(near(pixel_at(&scene, 90, 10), COLOUR));
 }
 
+/// Where the end-of-tile program of [`a_job_that_stores_no_render_target_runs_its_draws_and_counts_their_samples`]
+/// is: a `stop` alone.
+const EMPTY_EOT_CODE: u64 = USC_PAGE + 0x2700;
+
+/// R1 of GZ25b on the host: the render pass of dEQP's occlusion cases,
+/// whose colour attachment has `storeOp` DONT_CARE, so that its end-of-tile
+/// program stores no render target and names no PBE. The job still runs
+/// its draws: the counting query of the quad on the left half of the frame
+/// adds its 3,500 samples, the one of the triangle outside the frame adds
+/// none, and the background program's clear and the draws' colour, which
+/// go to a render target number with no host attachment, write no byte of
+/// the target's memory.
+#[test]
+fn a_job_that_stores_no_render_target_runs_its_draws_and_counts_their_samples() {
+    use super::vdm_tests::Stream;
+    let vertices = [
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [2.0, 2.0],
+        [3.0, 2.0],
+        [2.0, 3.0],
+    ];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    // The end-of-tile program of a pass that stores nothing: no Texture
+    // word, and a `stop`.
+    write(EMPTY_EOT_CODE, &[0x88, 0x00]);
+    write(EOT_WORDS, &program_words(&[], EMPTY_EOT_CODE, 0, None));
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
+    write(QUERIES, &[0u8; 16]);
+    let mut s = Stream::new();
+    s.push(&read(&scene, STREAM, 36));
+    let records = RECORDS + 0x100;
+    s.ppp(query_record(&scene, records, 2, 0)).draw(6, 6, 0);
+    s.ppp(query_record(&scene, records + 0x20, 2, 1))
+        .draw(6, 3, 6);
+    s.terminate();
+    write(STREAM, &s.words);
+    let before = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.timing().unwrap().draws, 2);
+    assert_eq!(query_slot(&scene, 0), u64::from(WIDTH / 2 * HEIGHT));
+    assert_eq!(query_slot(&scene, 1), 0);
+    assert!(
+        read(&scene, LINEAR, (STRIDE * HEIGHT) as usize) == before,
+        "the target's memory is not written"
+    );
+}
+
 /// A visibility mode in a job that names no result buffer is refused by
 /// name, before the device opens, and nothing is written (GD8).
 #[test]
