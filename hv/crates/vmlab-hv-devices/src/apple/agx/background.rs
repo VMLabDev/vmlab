@@ -347,7 +347,10 @@ pub fn background(
     }
     let uniforms = uniforms(users, slot, &list, t.interface.uniform_halves)?;
     if push {
-        log::debug!("apple/agx: {what}: the uniforms: {}", super::draw::hex(&uniforms));
+        log::debug!(
+            "apple/agx: {what}: the uniforms: {}",
+            super::draw::hex(&uniforms)
+        );
     }
     let textures = t
         .interface

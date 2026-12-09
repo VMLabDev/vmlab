@@ -1511,7 +1511,10 @@ fn build(
     }
     let mut uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
     if i.stores {
-        log::debug!("apple/agx: {what} at {va:#x}: the uniforms: {}", hex(&uniforms));
+        log::debug!(
+            "apple/agx: {what} at {va:#x}: the uniforms: {}",
+            hex(&uniforms)
+        );
     }
     append_residency(users, slot, &mut uniforms, &i.residency, &textures)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
@@ -1577,7 +1580,10 @@ pub fn heap_pbes(
     if log::log_enabled!(log::Level::Debug) {
         // GZ26b3: the whole table the descriptors are in, from its base,
         // for whoever asks the log.
-        let end = heap.iter().map(|h| h.offset as usize + image::PBE_SIZE).max();
+        let end = heap
+            .iter()
+            .map(|h| h.offset as usize + image::PBE_SIZE)
+            .max();
         for h in heap.iter().filter(|h| h.offset == heap[0].offset) {
             let at = usize::from(h.base) * 2;
             let base = u64::from_le_bytes(table[at..at + 8].try_into().expect("8 bytes"));
@@ -1636,6 +1642,24 @@ pub fn spilled_images(
     program: &vmlab_hv_agx::program::Program,
     what: &str,
 ) -> Result<Vec<translate::AddressImage>, String> {
+    // A load of a spilled target (blending, Mesa's `load_memory`) samples
+    // its texture descriptor, the one before its PBE descriptor: the host
+    // would sample a copy from before the render pass's stores, so it is
+    // refused by name.
+    let heap = translate::heap_images(program).map_err(|e| format!("{what}: {e}"))?;
+    let samples = translate::descriptors(program).map_err(|e| format!("{what}: {e}"))?;
+    if let Some(d) = samples.iter().find(|d| {
+        d.kind == translate::DescriptorKind::Texture
+            && heap
+                .iter()
+                .any(|h| h.base == d.base && d.offset + image::PBE_SIZE as u32 == h.offset)
+    }) {
+        return Err(format!(
+            "{what}: it loads the spilled render target of the texture descriptor at u{}+{:#x} (blending into a spilled target), which GZ26b3 does not draw",
+            d.base / 2,
+            d.offset
+        ));
+    }
     heap_pbes(users, slot, words, program, what)?
         .into_iter()
         .map(|(ts, image)| {

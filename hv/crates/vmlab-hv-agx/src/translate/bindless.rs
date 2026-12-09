@@ -374,19 +374,19 @@ fn constant_in_reach(
     if o.kind != Kind::Reg || o.abs || o.neg || o.sx {
         return None;
     }
-    if part
-        .iter()
-        .any(|i| matches!(i.op, Op::JmpAny | Op::JmpNone | Op::WhileIcmp | Op::WhileFcmp))
-    {
+    if part.iter().any(|i| {
+        matches!(
+            i.op,
+            Op::JmpAny | Op::JmpNone | Op::WhileIcmp | Op::WhileFcmp
+        )
+    }) {
         return None;
     }
     let want = halves_of(o, preamble);
     // The last write of the register before the read.
-    let w = (0..at).rev().find(|&k| {
-        writes(&part[k], preamble)
-            .iter()
-            .any(|h| want.contains(h))
-    })?;
+    let w = (0..at)
+        .rev()
+        .find(|&k| writes(&part[k], preamble).iter().any(|h| want.contains(h)))?;
     let ins = &part[w];
     if is_flow(ins.op) {
         return None;
@@ -458,7 +458,9 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 {
                     trace
                         .value(&ins.srcs[2], preamble, here)
-                        .or_else(|| constant_in_reach(&trace, part, at, here, preamble, &ins.srcs[2]))
+                        .or_else(|| {
+                            constant_in_reach(&trace, part, at, here, preamble, &ins.srcs[2])
+                        })
                         .and_then(|v| u32::try_from(v).ok())
                 } else {
                     None

@@ -1236,7 +1236,9 @@ impl<'a> Tx<'a> {
             // guest memory by address, as its loads would.
             Op::ImageBarrier1 | Op::ImageBarrier2 | Op::ImageBarrier3 | Op::ImageBarrier4 => {
                 if !matches!(self.stage, Stage::Kernel | Stage::Fragment) {
-                    return Err(bad("an image barrier outside a kernel or a fragment program"));
+                    return Err(bad(
+                        "an image barrier outside a kernel or a fragment program",
+                    ));
                 }
             }
             // GX13, GD14: the mark of an image atomic, which wrote guest

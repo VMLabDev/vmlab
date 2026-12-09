@@ -3809,8 +3809,8 @@ impl Gpu {
                     );
                 };
                 let bg_stores = bg.is_some_and(|(b, _)| b.push);
-                let draw_stores =
-                    draws.is_some_and(|(plan, _)| plan.draws.iter().any(|d| plan.shaders[d.fs].stores));
+                let draw_stores = draws
+                    .is_some_and(|(plan, _)| plan.draws.iter().any(|d| plan.shaders[d.fs].stores));
                 if let Some((plan, buffers)) = draws {
                     d.cmd_end_rendering(cb);
                     if bg_stores {

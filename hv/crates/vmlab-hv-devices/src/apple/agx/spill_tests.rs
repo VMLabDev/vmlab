@@ -34,8 +34,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 use vmlab_hv_agx::exec::{self, Env};
 use vmlab_hv_agx::translate::{
-    Bindings, Class, HEAP_IMAGE_SLOT, PAGE, PUSH_BYTES, Stage, TABLE_SECOND, TABLE_TOP, TexelTiling,
-    heap_images, translate,
+    Bindings, Class, HEAP_IMAGE_SLOT, PAGE, PUSH_BYTES, Stage, TABLE_SECOND, TABLE_TOP,
+    TexelTiling, heap_images, translate,
 };
 
 use super::image::{PBE_SIZE, decode_pbe};
@@ -92,10 +92,7 @@ impl Memory {
             let next = TABLE + 8 * TABLE_TOP + 8 * TABLE_SECOND * seconds.len() as u64;
             let second = *seconds.entry(chunk).or_insert(next);
             table.insert(TABLE + 8 * chunk, second);
-            table.insert(
-                second + 8 * ((va >> 14) & (TABLE_SECOND - 1)),
-                DEVICE + va,
-            );
+            table.insert(second + 8 * ((va >> 14) & (TABLE_SECOND - 1)), DEVICE + va);
         }
         Memory {
             pages,
@@ -175,10 +172,7 @@ fn mesas_spilled_render_targets_are_written_by_address_as_the_frame_wants() {
             ..Bindings::default()
         };
         let e = translate(&program, Stage::Fragment, &bindings).expect_err("no image by address");
-        assert!(
-            e.to_string().contains("no image by address"),
-            "{name}: {e}"
-        );
+        assert!(e.to_string().contains("no image by address"), "{name}: {e}");
 
         // The device's part: each PBE descriptor decoded into an image by
         // address, as `draw::spilled_images` does.
@@ -191,7 +185,8 @@ fn mesas_spilled_render_targets_are_written_by_address_as_the_frame_wants() {
         }
         for h in &heap {
             let at = h.offset as usize;
-            let image = decode_pbe(&table[at..at + PBE_SIZE]).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let image =
+                decode_pbe(&table[at..at + PBE_SIZE]).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(image.dimension, Dimension::D2Array, "{name}: an EMRT PBE");
             let a = image
                 .address_image(h.slot, [0, 1, 2, 3])
@@ -227,7 +222,12 @@ fn mesas_spilled_render_targets_are_written_by_address_as_the_frame_wants() {
         // as outputs.
         let uniforms: Vec<u32> = {
             let mut b = bytes(p["uniforms"].as_str().unwrap());
-            b.resize((i.uniform_halves as usize * 2).next_multiple_of(4).max(b.len()), 0);
+            b.resize(
+                (i.uniform_halves as usize * 2)
+                    .next_multiple_of(4)
+                    .max(b.len()),
+                0,
+            );
             b.chunks(4)
                 .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
                 .collect()
@@ -235,8 +235,15 @@ fn mesas_spilled_render_targets_are_written_by_address_as_the_frame_wants() {
         let memory = Memory::new(pages);
         memory.put(table_va, &table);
         let push = [TABLE as u32, 0, ZERO as u32, 0];
-        let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("{name}: no image access") };
-        for (x, y) in [(0, 0), (50, 49), (17, 3), (WIDTH - 1, HEIGHT - 1), (WIDTH, 3)] {
+        let none =
+            |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("{name}: no image access") };
+        for (x, y) in [
+            (0, 0),
+            (50, 49),
+            (17, 3),
+            (WIDTH - 1, HEIGHT - 1),
+            (WIDTH, 3),
+        ] {
             let what = format!("{name} at ({x}, {y})");
             let written: RefCell<Vec<u64>> = RefCell::default();
             let read = |a: u64| memory.word(a);
@@ -261,10 +268,13 @@ fn mesas_spilled_render_targets_are_written_by_address_as_the_frame_wants() {
                 push: &push,
                 memory: &read,
             };
-            let fx = exec::run_device(&t.spirv, &env, &store)
-                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            let fx =
+                exec::run_device(&t.spirv, &env, &store).unwrap_or_else(|e| panic!("{what}: {e}"));
             for n in 0..IN_TILE {
-                let out = fx.outputs.get(&n).unwrap_or_else(|| panic!("{what}: no rt {n}"));
+                let out = fx
+                    .outputs
+                    .get(&n)
+                    .unwrap_or_else(|| panic!("{what}: no rt {n}"));
                 assert_eq!(
                     out.map(f32::from_bits),
                     colour(n, clear),
