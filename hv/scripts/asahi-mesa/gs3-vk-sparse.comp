@@ -1,0 +1,11 @@
+#version 450
+// The compute shader of `gs3-vk sparse` (asahi GZ27c, ours): each thread
+// writes one word of the sparse buffer, a hash of its index and the
+// round's salt, a push constant.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Words { uint v[]; } words;
+layout(push_constant) uniform Salt { uint salt; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    words.v[i] = i * 2654435761u + pc.salt;
+}

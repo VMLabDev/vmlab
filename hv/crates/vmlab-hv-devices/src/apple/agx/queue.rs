@@ -1077,7 +1077,7 @@ impl Engine<'_> {
         if !handoff.try_lock() {
             return Step::Blocked;
         }
-        let result = match self.users.bind(vm_slot) {
+        let result = match self.users.begin_job(vm_slot) {
             Ok(()) => {
                 handoff.set_current_slot(vm_slot);
                 self.microsequence(pipe_type, command, retire, micro, &ops)
