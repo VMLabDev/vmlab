@@ -462,7 +462,11 @@ fn draw_push(budget: u64) -> Vec<u32> {
 /// Run a draw's module once, and the words it stored, under no limit of
 /// the render's steps.
 fn run_draw(spirv: &[u32], push: &[u32]) -> Vec<(u64, u32)> {
-    run_draw_on(spirv, push, &std::cell::RefCell::new(status_buffer(u32::MAX)))
+    run_draw_on(
+        spirv,
+        push,
+        &std::cell::RefCell::new(status_buffer(u32::MAX)),
+    )
 }
 
 /// The words of a draw's status buffer (#1908): the status word, the
@@ -632,7 +636,11 @@ fn overdraw_of_a_looping_fragment_shader_stops_at_the_steps_of_the_render() {
     let status = std::cell::RefCell::new(status_buffer(10));
     let push = draw_push(u64::MAX);
     for n in 1..=3 {
-        assert_eq!(run_draw_on(&t.spirv, &push, &status), Vec::new(), "invocation {n}");
+        assert_eq!(
+            run_draw_on(&t.spirv, &push, &status),
+            Vec::new(),
+            "invocation {n}"
+        );
         assert_eq!(status.borrow()[1], n * chunks);
     }
     assert_eq!(

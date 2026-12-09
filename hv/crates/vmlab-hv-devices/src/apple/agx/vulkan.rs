@@ -4927,7 +4927,8 @@ impl Gpu {
                 let limit = super::cdm::render_chunk_limit(self.render_steps);
                 std::ptr::copy_nonoverlapping(
                     limit.to_le_bytes().as_ptr(),
-                    word.map.add(vmlab_hv_agx::translate::DRAW_STATUS_LIMIT as usize),
+                    word.map
+                        .add(vmlab_hv_agx::translate::DRAW_STATUS_LIMIT as usize),
                     4,
                 );
                 out.steps_status = Some(word.map);

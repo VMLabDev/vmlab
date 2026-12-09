@@ -2354,12 +2354,7 @@ fn looping_triangle_scene() -> Scene {
 /// budget, which counts each pixel once a draw, does not see.
 fn looping_layers_scene(layers: usize) -> Scene {
     let vertices: Vec<[f32; 2]> = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]].repeat(layers);
-    let scene = triangle_scene_drawn(
-        &vertices,
-        false,
-        [0, 0, WIDTH.into(), HEIGHT.into()],
-        true,
-    );
+    let scene = triangle_scene_drawn(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()], true);
     let (code, _) = tri_program("uniform");
     let mut looped = LOOP_101.concat();
     looped.extend(code);
@@ -2385,7 +2380,10 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     }
     let started = std::time::Instant::now();
     let notes = run_job(&scene, &mut renderer);
-    eprintln!("the looping draw's job took {:?} on the host", started.elapsed());
+    eprintln!(
+        "the looping draw's job took {:?} on the host",
+        started.elapsed()
+    );
     assert!(notes.is_empty(), "{notes:?}");
     let (x, y) = (
         ((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32,

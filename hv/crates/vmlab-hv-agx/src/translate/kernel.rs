@@ -319,9 +319,7 @@ impl Tx<'_> {
         let u = u32_type();
         let b = Type::Bool;
         let shift = self.m.constant_u64(u64::from(RENDER_CHUNK_SHIFT));
-        let from = self
-            .m
-            .emit(op::SHIFT_RIGHT_LOGICAL, &w, &[before, shift]);
+        let from = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[before, shift]);
         let to = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[taken, shift]);
         let crossed = self.m.emit(op::I_NOT_EQUAL, &b, &[from, to]);
         let status = self.push_word(status_at);
