@@ -1393,6 +1393,12 @@ fn build(
             samples: tile.samples,
             varyings: cf.0.clone(),
             uvs_varyings: true,
+            // GZ26b3: Mesa's epilog stores a 32-bit float target's words.
+            float_targets: targets
+                .iter()
+                .filter(|t| background::class(t.format) == Class::Float)
+                .map(|t| t.index)
+                .collect(),
             textures: found.classes.clone(),
             heap_samplers,
             ..Bindings::default()

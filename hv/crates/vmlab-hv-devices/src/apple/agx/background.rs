@@ -282,6 +282,12 @@ pub fn background(
         uvs_layer: None,
         uvs_outputs: 0,
         uvs_varyings: false,
+        // GZ26b3: a clear of a 32-bit float target copies the words.
+        float_targets: targets
+            .iter()
+            .filter(|t| class(t.format) == Class::Float)
+            .map(|t| t.index)
+            .collect(),
         local_size: [0; 3],
         heap_samplers: 0,
         bound_samplers: 0,
@@ -385,6 +391,7 @@ pub fn end_of_tile(
         uvs_layer: None,
         uvs_outputs: 0,
         uvs_varyings: false,
+        float_targets: Vec::new(),
         heap_samplers: 0,
         bound_samplers: 0,
         local_size: [0; 3],

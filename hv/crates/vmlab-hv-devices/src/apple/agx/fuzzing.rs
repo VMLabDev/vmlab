@@ -591,6 +591,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 uvs_layer: None,
                 uvs_outputs: 5,
                 uvs_varyings: false,
+                float_targets: Vec::new(),
                 local_size: [8, 4, 1],
                 heap_samplers: 0,
                 bound_samplers: 0,

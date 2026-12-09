@@ -166,6 +166,12 @@ pub struct Bindings {
     pub tile: Vec<(u32, u32)>,
     /// The samples per pixel of the tile and its images.
     pub samples: u32,
+    /// The render targets whose format holds floats (GZ26b3): a `st_tile`
+    /// of format `i32` into one writes the bits of 32-bit floats, as Mesa
+    /// stores a format whose tilebuffer form is `r32_uint` (a clear of
+    /// `r32g32b32a32_float` copies the clear colour's words), so the
+    /// output is the target's float class with those bits.
+    pub float_targets: Vec<u32>,
     /// The coefficient register bindings of a fragment program (GF15).
     pub varyings: Vec<CfBinding>,
     /// The `slot` of a binding of [`Bindings::varyings`] is a UVS index,
@@ -1307,7 +1313,13 @@ impl<'a> Tx<'a> {
         let rt = self
             .render_target(offset)
             .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
-        let class = format_class(ins.modifier("format").unwrap_or(0));
+        let format = ins.modifier("format").unwrap_or(0);
+        let mut class = format_class(format);
+        if enum_name(crate::isa::FORMAT, format) == Some("i32")
+            && self.bindings.float_targets.contains(&rt)
+        {
+            class = Class::Float;
+        }
         let out_ty = vec4(class);
         let var = self.output(rt, class)?;
         let mask = ins.modifier("mask").unwrap_or(0);
