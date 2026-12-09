@@ -30,7 +30,9 @@
 # ours: an array of samplers indexed by a uniform). Card GZ16d adds its image program
 # (asahi-mesa/gz16-img.c, ours), linked against Mesa's EGL and GLES. Card
 # GZ18b adds its GLES 3.0 transform feedback program (asahi-mesa/gz18-xfb.c,
-# ours), linked against Mesa's EGL and GLES and libm.
+# ours), linked against Mesa's EGL and GLES and libm. Card GZ19 adds its
+# GLES 3.2 geometry shader and tessellation program (asahi-mesa/gz19-gst.c,
+# ours), linked against Mesa's EGL and GLES.
 #
 #   hv/scripts/asahi-mesa.sh <work-dir>
 #
@@ -66,6 +68,7 @@ cp "$here/asahi-mesa/gz24-pick.c" "$work/gz24-pick.c"
 cp "$here/asahi-mesa/gz9-blend.c" "$work/gz9-blend.c"
 cp "$here/asahi-mesa/gz14-cs.c" "$work/gz14-cs.c"
 cp "$here/asahi-mesa/gz18-xfb.c" "$work/gz18-xfb.c"
+cp "$here/asahi-mesa/gz19-gst.c" "$work/gz19-gst.c"
 cp "$here/asahi-mesa/gz16-img.c" "$work/gz16-img.c"
 cp "$here/asahi-mesa/gz11-scene.c" "$work/gz11-scene.c"
 cp "$here/asahi-mesa/gs3-vk.c" "$work/gs3-vk.c"
@@ -185,6 +188,9 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz14-cs /w/gz14-cs.c \
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz18-xfb /w/gz18-xfb.c \
 	-I/w/install/usr/include -L/w/install/usr/lib -lEGL -lGLESv2 -lm \
 	-Wl,-rpath-link,/w/install/usr/lib
+aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz19-gst /w/gz19-gst.c \
+	-I/w/install/usr/include -L/w/install/usr/lib -lEGL -lGLESv2 \
+	-Wl,-rpath-link,/w/install/usr/lib
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz16-img /w/gz16-img.c \
 	-I/w/install/usr/include -L/w/install/usr/lib -lEGL -lGLESv2 \
 	-Wl,-rpath-link,/w/install/usr/lib
@@ -206,7 +212,7 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gs3-vk /w/gs3-vk.c \
 # DT_NEEDED entries, from the arm64 libraries of the distribution.
 python3 - <<"PY"
 import os, shutil, subprocess
-roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz24-pick", "/w/root/bin/gz9-blend", "/w/root/bin/gz14-cs", "/w/root/bin/gz18-xfb", "/w/root/bin/gz16-img", "/w/root/bin/gz11-scene", "/w/root/bin/gs3-vk"]
+roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz24-pick", "/w/root/bin/gz9-blend", "/w/root/bin/gz14-cs", "/w/root/bin/gz18-xfb", "/w/root/bin/gz19-gst", "/w/root/bin/gz16-img", "/w/root/bin/gz11-scene", "/w/root/bin/gs3-vk"]
 for d, _, files in os.walk("/w/root/usr/lib"):
     roots += [os.path.join(d, f) for f in files if ".so" in f and not os.path.islink(os.path.join(d, f))]
 search = ["/w/root/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/lib"]
