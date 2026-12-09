@@ -353,6 +353,46 @@ impl Trace {
     }
 }
 
+/// The value of the register `o` that the instruction at index `at` of
+/// `part` (position `here`) reads, when its last write is a `mov` of an
+/// operand the trace knows and no control flow instruction stands between
+/// that write and the read (GZ26b3): every thread that runs the read ran
+/// the `mov` just before it. Mesa's spilled render targets take the offset
+/// of their PBE descriptor so, a `mov` of a uniform register the preamble
+/// filled, inside the `if` of the store's bounds check.
+fn moved_in_block(
+    trace: &Trace,
+    part: &[Instr],
+    at: usize,
+    here: usize,
+    preamble: bool,
+    o: &Operand,
+) -> Option<u64> {
+    if o.kind != Kind::Reg || o.abs || o.neg || o.sx {
+        return None;
+    }
+    let want = halves_of(o, preamble);
+    for back in 1..=at {
+        let ins = &part[at - back];
+        if is_flow(ins.op) {
+            return None;
+        }
+        let written = writes(ins, preamble);
+        if !written.iter().any(|h| want.contains(h)) {
+            continue;
+        }
+        let (d, s) = (ins.dests.first()?, ins.srcs.first()?);
+        if ins.op != Op::Mov || halves_of(d, preamble) != want {
+            return None;
+        }
+        if s.kind != Kind::Imm && s.halves().count() != d.halves().count() {
+            return None;
+        }
+        return trace.value(s, preamble, here - back);
+    }
+    None
+}
+
 pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
     let pre: &[Instr] = program.preamble.as_deref().unwrap_or(&[]);
     let parts: [(bool, &[Instr]); 2] = [(true, pre), (false, &program.main)];
@@ -364,7 +404,7 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
     let mut pos = 0;
     for (preamble, part) in parts {
         let name = if preamble { "preamble" } else { "main" };
-        for ins in part {
+        for (at, ins) in part.iter().enumerate() {
             let here = pos;
             pos += 1;
             found.positions.insert((preamble, ins.offset), here);
@@ -384,6 +424,7 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 {
                     trace
                         .value(&ins.srcs[2], preamble, here)
+                        .or_else(|| moved_in_block(&trace, part, at, here, preamble, &ins.srcs[2]))
                         .and_then(|v| u32::try_from(v).ok())
                 } else {
                     None

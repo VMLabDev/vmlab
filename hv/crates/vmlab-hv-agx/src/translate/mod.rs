@@ -1225,17 +1225,24 @@ impl<'a> Tx<'a> {
             Op::Imgw => self.imgw(ins).map_err(|w| bad(&w))?,
             // GX13: a dispatch ends before the next begins, and a kernel
             // loads an image it writes through the binding it writes.
+            // GZ26b3: a fragment program orders its stores of a spilled
+            // render target so (`agx_nir_lower_tilebuffer.c`), which reach
+            // guest memory by address, as its loads would.
             Op::ImageBarrier1 | Op::ImageBarrier2 | Op::ImageBarrier3 | Op::ImageBarrier4 => {
-                if self.stage != Stage::Kernel {
-                    return Err(bad("a memory barrier outside a kernel"));
+                if !matches!(self.stage, Stage::Kernel | Stage::Fragment) {
+                    return Err(bad("an image barrier outside a kernel or a fragment program"));
                 }
             }
             // GX13, GD14: the mark of an image atomic, which wrote guest
             // memory by address; a later image access of the same kernel
             // reads guest memory too (`image.rs`), so nothing is flushed.
+            // GZ26b3: a fragment program ends its stores of a spilled
+            // render target with it (`fence_pbe_to_tex_pixel_agx`).
             Op::FlushMemoryToTexture => {
-                if self.stage != Stage::Kernel {
-                    return Err(bad("a memory barrier outside a kernel"));
+                if !matches!(self.stage, Stage::Kernel | Stage::Fragment) {
+                    return Err(bad(
+                        "flush_memory_to_texture outside a kernel or a fragment program",
+                    ));
                 }
             }
             Op::NotA | Op::MovA => {
