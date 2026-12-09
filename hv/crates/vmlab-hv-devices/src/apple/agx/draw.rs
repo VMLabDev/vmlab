@@ -76,8 +76,9 @@
 //!   (`VK_KHR_dynamic_rendering_local_read`); the host gives no order to the
 //!   fragments of one draw that read and write the same pixel, so such a
 //!   draw of a list is issued one primitive at a time, with a barrier by
-//!   region between them ([`MAX_SPLIT_PRIMITIVES`] at most a job), and a
-//!   strip or a fan is refused by name.
+//!   region between them ([`MAX_SPLIT_PRIMITIVES`] at most a job); a
+//!   strip or a fan is drawn as the list of its primitives ([`as_list`],
+//!   GZ11e L9).
 //!
 //! GZ9c adds the forms Mesa's GL driver gives that the host tests of GZ9b
 //! did not:
@@ -605,16 +606,34 @@ pub fn plan(
         ));
     }
     let mut split = 0u64;
-    for (n, d) in plan.draws.iter().enumerate() {
-        if !plan.reads_tile(d) {
+    for n in 0..plan.draws.len() {
+        if !plan.reads_tile(&plan.draws[n]) {
             continue;
         }
-        let Some(each) = primitive_vertices(d.topology) else {
-            return Err(format!(
-                "draw {n}: a {:?} whose fragment shader reads the tile, which the host orders only one primitive at a time, in a list",
-                d.topology
-            ));
-        };
+        let d = &mut plan.draws[n];
+        if primitive_vertices(d.topology).is_none() {
+            // GZ11e L9: the host orders one primitive at a time only in a
+            // list, so a strip or a fan is drawn as the list of its
+            // primitives, bounded before it is made.
+            let budget = (MAX_SPLIT_PRIMITIVES - split) / u64::from(d.instances.max(1));
+            let (topology, list) = as_list(
+                d.topology,
+                d.count,
+                d.indices.as_ref(),
+                d.provoking_last,
+                budget,
+            )
+            .map_err(|why| format!("draw {n}: {why}"))?;
+            if list.count == 0 {
+                d.count = 0;
+                continue;
+            }
+            d.topology = topology;
+            d.count = list.count;
+            d.indices = Some(list.data);
+        }
+        let d = &plan.draws[n];
+        let each = primitive_vertices(d.topology).expect("a list");
         split += u64::from(d.count / each) * u64::from(d.instances);
         if split > MAX_SPLIT_PRIMITIVES {
             return Err(format!(
@@ -1056,6 +1075,122 @@ pub fn index_data(
         },
         count: n as u32,
     })
+}
+
+/// The list a strip or a fan is drawn as when its fragment shader reads the
+/// tile (GZ11e L9, F12 of `GZ11-REPORT.md`): the host orders the
+/// fragments of one primitive after those of the one before only when each
+/// is a draw of its own, which needs a list. Each primitive keeps its
+/// vertices, its winding and its provoking vertex as the host's strip or
+/// fan gives them (the Vulkan specification's "Primitive Topologies" and
+/// `VK_EXT_provoking_vertex`):
+///
+/// - a line strip's segment `i` is `(i, i + 1)`;
+/// - a triangle strip's triangle `i` is `(i, i + 1, i + 2)` when `i` is
+///   even; when it is odd the host's order is `(i, i + 2, i + 1)`, whose
+///   first vertex is `i`, and with the last vertex provoking it is the
+///   rotation `(i + 1, i, i + 2)`, whose last vertex is `i + 2`, the same
+///   winding;
+/// - a fan's triangle `i` is `(i + 1, i + 2, 0)`, or with the last vertex
+///   provoking the rotation `(0, i + 1, i + 2)`.
+///
+/// A restart (the all-ones index of `indices`) ends a strip or a fan, and
+/// the next one starts at its own first vertex. A direct draw's vertices
+/// are the indices `0` to `count - 1`, which the host adds to the draw's
+/// first vertex as it adds them to an indexed draw's base vertex. The list
+/// keeps the width of the indices, 32 bits for a direct draw, and has no
+/// restart. More than `budget` primitives are refused before the list is
+/// made (GR8). Gives the list's topology and its indices.
+pub fn as_list(
+    topology: Topology,
+    count: u32,
+    indices: Option<&IndexData>,
+    provoking_last: bool,
+    budget: u64,
+) -> Result<(Topology, HostIndices), String> {
+    let (list, per) = match topology {
+        Topology::LineStrip => (Topology::Lines, 2usize),
+        Topology::TriangleStrip | Topology::TriangleFan => (Topology::Triangles, 3),
+        other => return Err(format!("a {other:?} is already a list")),
+    };
+    let values: Vec<u32> = match indices {
+        Some(i) if i.wide => i
+            .bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect(),
+        Some(i) => i
+            .bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u32::from(u16::from_le_bytes(*c)))
+            .collect(),
+        None => Vec::new(),
+    };
+    let restart = indices
+        .filter(|i| i.restart)
+        .map(|i| if i.wide { u32::MAX } else { 0xffff });
+    let direct: Vec<u32>;
+    let all: &[u32] = if indices.is_some() {
+        &values
+    } else {
+        // Bounded before the vertices are named: a direct draw of more
+        // vertices than the budget's primitives allow is refused here.
+        if u64::from(count).saturating_sub(per as u64 - 1) > budget {
+            return Err(format!(
+                "a {topology:?} of {count} vertices whose fragment shader reads the tile: more than the {MAX_SPLIT_PRIMITIVES} primitives one job issues one at a time"
+            ));
+        }
+        direct = (0..count).collect();
+        &direct
+    };
+    let runs = || all.split(move |v| Some(*v) == restart);
+    let primitives: u64 = runs().map(|r| r.len().saturating_sub(per - 1) as u64).sum();
+    if primitives > budget {
+        return Err(format!(
+            "a {topology:?} of {primitives} primitives whose fragment shader reads the tile: more than the {MAX_SPLIT_PRIMITIVES} primitives one job issues one at a time"
+        ));
+    }
+    let mut out: Vec<u32> = Vec::with_capacity(primitives as usize * per);
+    for run in runs() {
+        for i in 0..run.len().saturating_sub(per - 1) {
+            match topology {
+                Topology::LineStrip => out.extend([run[i], run[i + 1]]),
+                Topology::TriangleStrip => {
+                    let (a, b, c) = (run[i], run[i + 1], run[i + 2]);
+                    out.extend(match (i % 2 == 0, provoking_last) {
+                        (true, _) => [a, b, c],
+                        (false, true) => [b, a, c],
+                        (false, false) => [a, c, b],
+                    });
+                }
+                _ => {
+                    let (h, b, c) = (run[0], run[i + 1], run[i + 2]);
+                    out.extend(if provoking_last { [h, b, c] } else { [b, c, h] });
+                }
+            }
+        }
+    }
+    let wide = indices.is_none_or(|i| i.wide);
+    let bytes = if wide {
+        out.iter().flat_map(|v| v.to_le_bytes()).collect()
+    } else {
+        out.iter().flat_map(|v| (*v as u16).to_le_bytes()).collect()
+    };
+    Ok((
+        list,
+        HostIndices {
+            count: out.len() as u32,
+            data: IndexData {
+                bytes,
+                wide,
+                restart: false,
+            },
+        },
+    ))
 }
 
 /// The depth bias of a draw that enables it (GZ9c): the entry of the job's
