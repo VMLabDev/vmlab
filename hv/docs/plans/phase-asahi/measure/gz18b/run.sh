@@ -29,8 +29,11 @@ export CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8
 cargo build -q --release -p vmlab-hv || exit 1
 echo "assets: $gpu $deqp"
 [ "${1:-}" = assets ] && exit 0
+# The seam logs the GPU model at debug level: the parts of each job (GU12).
+hvlog=${VMLAB_HV_LOG:-warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,vmlab_hv_devices::apple::agx=info}
 if [ "${1:-}" = xfb ]; then
 	test=a_gles_transform_feedback_on_mesa_asahi
+	hvlog=warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,vmlab_hv_devices::apple::agx=debug
 	set --
 else
 	test=the_deqp_gles3_transform_feedback_cases
@@ -43,7 +46,7 @@ VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 	VMLAB_HV_TEST_APPLE_GZ18B_DEQP="$deqp" \
 	VMLAB_HV_TEST_APPLE_GZ18B_CASES="${*:-}" \
 	VMLAB_HV_TEST_APPLE_GZ18B_OUT="${GZ18B_OUT:-$b/results/gz18b.txt}" \
-	VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
+	VMLAB_HV_LOG="$hvlog" VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
 	flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 \
 	cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 \
 	"$test" >"$log" 2>&1
