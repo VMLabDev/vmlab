@@ -1196,6 +1196,19 @@ fn build(
     bindings.computed = computed;
     let t = translate::translate(&program, stage, &bindings)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+    if t.interface.stores && log::log_enabled!(log::Level::Debug) {
+        // GZ18b: a vertex shader that stores is the rasterization shader
+        // of a geometry shader; its program, for whoever asks the log.
+        let mut lines = Vec::new();
+        for (part, code) in [("preamble", program.preamble.as_deref()), ("main", Some(&program.main[..]))] {
+            let mut at = 0;
+            for ins in code.unwrap_or_default() {
+                lines.push(format!("{part} {}", ins.disasm(at)));
+                at += ins.len();
+            }
+        }
+        log::debug!("apple/agx: {what} at {va:#x} stores:\n{}", lines.join("\n"));
+    }
     let i = &t.interface;
     match stage {
         Stage::Vertex => {
