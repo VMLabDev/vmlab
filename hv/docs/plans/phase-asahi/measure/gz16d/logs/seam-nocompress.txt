@@ -1,0 +1,25 @@
+test a_compute_shader_writes_an_image_on_mesa_asahi_and_the_next_frame_draws_it ... == gz16-img ==
+gz16-img: GL_RENDERER Apple M1 (G13G B1)
+gz16-img: store 1: 0 of 4096 pixels are wrong
+gz16-img: store 2: 0 of 4096 pixels are wrong
+gz16-img: atomic 1: 0 of 4096 pixels are wrong
+gz16-img: atomic 2: 0 of 4096 pixels are wrong
+gz16-img: done
+gz16-img exit 0
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796784347678177268,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796784349672112971,"vcpu":5}
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796784349673611029,"vcpu":5}
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796784349732849662,"vcpu":5}
+{"level":"INFO","message":"apple/agx@206400000: Initialize","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796784349732874248,"vcpu":5}
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796784352499592679,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the first compute job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796784352983361225,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796784352991235908,"vcpu":4}
+{"level":"INFO","message":"apple/agx@206400000: the first fragment job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796784352991244955,"vcpu":4}
+gz16-img: GL_RENDERER Apple M1 (G13G B1)
+gz16-img: store 1: 0 of 4096 pixels are wrong
+gz16-img: store 2: 0 of 4096 pixels are wrong
+gz16-img: atomic 1: 0 of 4096 pixels are wrong
+gz16-img: atomic 2: 0 of 4096 pixels are wrong
+gz16-img: done
+gz16-img exit 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 48 filtered out; finished in 7.88s
