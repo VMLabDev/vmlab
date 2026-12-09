@@ -23,7 +23,7 @@
 //! Every value here comes from guest bytes, with bounds (GR8), and a form
 //! the translation does not take is refused by name (GD8).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use vmlab_hv_agx::isa::{self, Kind, Op};
 use vmlab_hv_agx::program::{Program, decode_run};
@@ -300,15 +300,27 @@ pub fn end_of_tile(
 /// before the store (the corpus of `tests/bg_eot.rs`): an offset that is
 /// not such a constant is refused by name, as is a store through anything
 /// but a texture state slot or of a dimension other than `2d` and `2d_ms`.
+///
+/// The preamble runs once and the main program once per tile, and the
+/// main program does not start with the preamble's registers (reviewer
+/// note F1 of #1845): each part has its own map, and a main-program store
+/// whose offset register only the preamble set is refused by name.
 pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
-    let mut known: HashMap<u16, u16> = HashMap::new();
     let mut out = Vec::new();
+    let mut preamble_set: HashSet<u16> = HashSet::new();
     let parts = program
         .preamble
         .iter()
-        .chain(std::iter::once(&program.main));
-    for code in parts {
+        .map(|code| (code, true))
+        .chain(std::iter::once((&program.main, false)));
+    for (code, in_preamble) in parts {
+        let mut known: HashMap<u16, u16> = HashMap::new();
         for ins in code {
+            if in_preamble {
+                for d in ins.dests.iter().filter(|d| d.kind == Kind::Reg) {
+                    preamble_set.extend(d.halves());
+                }
+            }
             match ins.op {
                 Op::Ldimm16 | Op::Ldimm32 | Op::Mov
                     if ins.dests.first().is_some_and(|d| d.kind == Kind::Reg) =>
@@ -338,6 +350,11 @@ pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
                         ));
                     }
                     let Some(&value) = known.get(&(offset.value as u16)) else {
+                        if !in_preamble && preamble_set.contains(&(offset.value as u16)) {
+                            return Err(format!(
+                                "the imgwblk at +{at:#x} of the main program: a tile offset register set only in the preamble, whose registers the main program does not keep"
+                            ));
+                        }
                         return Err(format!(
                             "the imgwblk at +{at:#x}: a tile offset that is not a constant loaded before it"
                         ));

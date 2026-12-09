@@ -74,6 +74,25 @@ fn the_stores_of_an_end_of_tile_program_are_its_offsets_and_formats() {
     assert!(why.contains("not a constant"), "{why}");
 }
 
+/// Reviewer note F1 of #1845: the main program does not start with the
+/// preamble's registers, so a main-program store whose offset register
+/// only the preamble loaded is refused by name, and the same store with
+/// its own `ldimm` in the main program is taken.
+#[test]
+fn a_main_program_store_of_an_offset_the_preamble_set_is_refused() {
+    let with_preamble = |main: String| Program {
+        preamble: Some(decode_run(&hex(&format!("{}8800", ldimm(8))), "preamble").unwrap()),
+        main: decode_run(&hex(&main), "main").unwrap(),
+    };
+    let why = background::tile_stores(&with_preamble(format!("{}8800", imgwblk(0, 0x09))))
+        .unwrap_err();
+    assert!(why.contains("set only in the preamble"), "{why}");
+    let stores =
+        background::tile_stores(&with_preamble(format!("{}{}8800", ldimm(4), imgwblk(0, 0x09))))
+            .unwrap();
+    assert_eq!(stores, [store(4, 0, "i32")]);
+}
+
 /// F5: an attachment that the render pass does not store keeps its place
 /// in the tilebuffer, so the offsets are the stores', not a layout of the
 /// stored targets alone.
