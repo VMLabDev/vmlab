@@ -661,6 +661,15 @@ impl VulkanRenderer {
             &textures,
             Pass::Real,
         );
+        // GZ26b4: the stores of a spilled render target reach guest RAM
+        // behind the watch of the texture cache, as a kernel's do (GD14).
+        let stores = bg.as_ref().is_some_and(|b| b.push)
+            || plan
+                .as_ref()
+                .is_some_and(|p| p.draws.iter().any(|d| p.shaders[d.fs].stores));
+        if stores && let Ok(context) = users.ttb0(job.vm_slot) {
+            self.cache.suspect(context);
+        }
         let gpu = self.gpu.as_ref().unwrap();
         let timing = Timing {
             draws: plan.as_ref().map_or(0, |p| p.draws.len()),
@@ -894,6 +903,47 @@ pub fn ranges(
         at += take;
     }
     Ok(out)
+}
+
+/// Write back each byte of the copies of `table` that differs from
+/// `before`, the copies as they were at the last write-back (GD4's
+/// fallback), and remember them as they are now. The other bytes of a page
+/// are left as guest RAM holds them.
+///
+/// # Safety
+///
+/// The copies' mapping holds a page for each copied page, and no command
+/// that writes them is pending.
+unsafe fn write_back_copies(users: &UserVm, table: &Table, before: &mut [u8]) -> VkResult<()> {
+    use vm_memory::{Bytes, GuestAddress};
+    let Some(copies) = &table.copies else {
+        return Ok(());
+    };
+    let page = uat::PAGE as usize;
+    for (n, (va, pa)) in table.copied.iter().enumerate() {
+        // SAFETY: the function's contract.
+        let now = unsafe { std::slice::from_raw_parts(copies.map.add(n * page), page) };
+        let before = &mut before[n * page..(n + 1) * page];
+        if now == before {
+            continue;
+        }
+        let mut ram = vec![0u8; page];
+        users
+            .memory()
+            .read_slice(&mut ram, GuestAddress(*pa))
+            .map_err(|e| format!("the page at {va:#x}: {e}"))?;
+        for ((r, n), b) in ram.iter_mut().zip(now).zip(before.iter()) {
+            if n != b {
+                *r = *n;
+            }
+        }
+        users
+            .memory()
+            .write_slice(&ram, GuestAddress(*pa))
+            .map_err(|e| format!("the write-back of the page at {va:#x}: {e}"))?;
+        before.copy_from_slice(now);
+    }
+    Ok(())
 }
 
 /// One buffer over an imported region: at most `maxBufferSize`, so a
@@ -2956,17 +3006,27 @@ impl Gpu {
                     }
                 }
                 // GZ26b3: a background program that clears a spilled
-                // render target writes its image through the table.
-                Program::Guest if bg.is_some_and(|b| b.push) => {
-                    if !self.features.fragment_stores {
+                // render target writes its image through the table, and the
+                // draws' shaders that read guest memory read it through the
+                // same table. GZ26b4: each page of the context that is not
+                // imported is copied (GD4's fallback, as a compute job's
+                // are), once for the whole job, so that a draw reads its
+                // vertices and sees the clear and the stores before it, and
+                // what the stores change is written back after the job.
+                Program::Guest
+                    if bg.is_some_and(|b| b.push)
+                        || plan.is_some_and(|p| !p.draws.is_empty() && p.needs_table()) =>
+                {
+                    if bg.is_some_and(|b| b.push) && !self.features.fragment_stores {
                         self.free(&staging);
                         return Err(format!(
                             "a background program that clears a spilled render target by address, which needs fragmentStoresAndAtomics, which {} lacks (GZ26b3)",
                             self.name
                         ));
                     }
-                    let made = self.table(users, slot, |_| false, 0).and_then(|mut t| {
-                        match self.host_buffer(16) {
+                    let made = self
+                        .table(users, slot, |_| true, kernels::MAX_COPY_PAGES)
+                        .and_then(|mut t| match self.host_buffer(16) {
                             Ok(zero) => {
                                 std::ptr::write_bytes(zero.map, 0, 16);
                                 t.zero = Some(zero);
@@ -2976,8 +3036,7 @@ impl Gpu {
                                 self.free_table(&t);
                                 Err(why)
                             }
-                        }
-                    });
+                        });
                     match made {
                         Ok(tables) => Some(tables),
                         Err(why) => {
@@ -2987,6 +3046,17 @@ impl Gpu {
                     }
                 }
                 Program::Preserve | Program::Guest => None,
+            };
+            // GZ26b4: the copies as they were made, against which the
+            // write-back finds what the job's stores changed.
+            let mut before = match tables
+                .as_ref()
+                .and_then(|t| t.copies.as_ref().map(|c| (t, c)))
+            {
+                Some((t, c)) => {
+                    std::slice::from_raw_parts(c.map, t.copied.len() * uat::PAGE as usize).to_vec()
+                }
+                None => Vec::new(),
             };
             let uniforms = match bg {
                 Some(bg) => match self.host_buffer(bg.uniforms.len() as u64) {
@@ -3144,10 +3214,21 @@ impl Gpu {
                         self.name
                     ))
                 }
+                Some(plan)
+                    if plan.draws.iter().any(|d| {
+                        plan.shaders[d.fs].stores && d.occlusion.is_some()
+                    }) =>
+                {
+                    Err(
+                        "an occlusion query of a draw that writes a spilled render target by address, which the renderer draws a primitive at a time in renderings of their own (GZ26b4)"
+                            .to_string(),
+                    )
+                }
                 Some(plan) => self.draw_buffers(
-                    users,
-                    slot,
                     plan,
+                    tables.as_ref().map(|t| {
+                        (t.table.address, t.zero.as_ref().map_or(0, |z| z.address))
+                    }),
                     textures,
                     probe,
                     thread_steps,
@@ -3175,7 +3256,14 @@ impl Gpu {
                     samples,
                     layers,
                     program,
-                    tables.as_ref().map(|t| {
+                    // The background program's push constants: the
+                    // test shader's, or a clear of a spilled target's.
+                    tables
+                        .as_ref()
+                        .filter(|_| {
+                            matches!(program, Program::Test { .. }) || bg.is_some_and(|b| b.push)
+                        })
+                        .map(|t| {
                         (
                             t.table.address,
                             match program {
@@ -3260,6 +3348,13 @@ impl Gpu {
                 self.device.destroy_image(image, None);
                 self.device.free_memory(memory, None);
             }
+            // GZ26b4: what the stores by address changed in the copies of
+            // pages that are not imported (GD4's fallback), back in guest
+            // RAM; a probe writes nothing back.
+            let result = match &tables {
+                Some(t) if !probe => result.and_then(|()| write_back_copies(users, t, &mut before)),
+                _ => result,
+            };
             if let Some(tables) = &tables {
                 self.free_table(tables);
             }
@@ -4290,9 +4385,46 @@ impl Gpu {
                         }
                     }
                     d.cmd_begin_rendering(cb, &info);
+                    // GZ26b4: the order of the stores by address of a
+                    // spilled render target, which Mesa keeps with the
+                    // pixel interlock: the host orders the fragment shader
+                    // writes of a draw after the rendering's earlier draws
+                    // only, so a draw that stores is drawn a primitive at a
+                    // time, and between two primitives that store the
+                    // rendering ends, a barrier makes the first one's stores
+                    // and attachment writes visible, and a rendering that
+                    // loads every attachment begins.
+                    let mut again = info;
+                    let depth_again;
+                    let stencil_again;
+                    if let Some((_, host, _)) = &zs {
+                        if host.depth {
+                            depth_again = zs_attachment(true);
+                            again = again.depth_attachment(&depth_again);
+                        }
+                        if host.stencil {
+                            stencil_again = zs_attachment(true);
+                            again = again.stencil_attachment(&stencil_again);
+                        }
+                    }
+                    let stored = std::cell::Cell::new(false);
+                    let restart = || {
+                        if stored.replace(true) {
+                            d.cmd_end_rendering(cb);
+                            self.store_barrier(cb);
+                            d.cmd_begin_rendering(cb, &again);
+                        }
+                    };
+                    let tile = || self.tile_barrier(cb);
                     for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
                         let push = plan.push_bytes(draw);
-                        let split = plan.reads_tile(draw);
+                        let split: Option<&dyn Fn()> = if plan.shaders[draw.fs].stores {
+                            Some(&restart)
+                        } else if plan.reads_tile(draw) {
+                            Some(&tile)
+                        } else {
+                            None
+                        };
                         let query = query_of.get(n).copied().flatten();
                         if let (Some(q), Some(o)) = (query, draw.occlusion) {
                             let flags = if o.counting {
@@ -4853,9 +4985,8 @@ impl Gpu {
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_buffers(
         &self,
-        users: &UserVm,
-        slot: u32,
         plan: &Plan,
+        table: Option<(u64, u64)>,
         textures: &Textures,
         probe: bool,
         thread_steps: u64,
@@ -4904,14 +5035,10 @@ impl Gpu {
                 extra.push(indices);
             }
             if plan.needs_table() {
-                let table = self.table(users, slot, |_| false, 0)?;
-                out.push[..8].copy_from_slice(&table.table.address.to_le_bytes());
-                extra.push(table.table);
-                extra.extend(table.copies);
-                let zero = self.host_buffer(16)?;
-                std::ptr::write_bytes(zero.map, 0, 16);
-                out.push[8..].copy_from_slice(&zero.address.to_le_bytes());
-                extra.push(zero);
+                let (table, zero) =
+                    table.ok_or("the draws read guest memory and the job has no address table")?;
+                out.push[..8].copy_from_slice(&table.to_le_bytes());
+                out.push[8..].copy_from_slice(&zero.to_le_bytes());
             }
             // GZ24: each draw's push constants, with the buffers of a draw
             // with a computed texture: a probe's set, or a real draw's
@@ -5300,7 +5427,7 @@ impl Gpu {
         buffers: &DrawBuffers,
         n: usize,
         push: u32,
-        split: bool,
+        split: Option<&dyn Fn()>,
     ) {
         let d = &self.device;
         let v = draw.viewport;
@@ -5423,18 +5550,55 @@ impl Gpu {
                 }
                 None => d.cmd_draw(cb, count, instances, draw.start + first, instance),
             };
-            let each = draw::primitive_vertices(draw.topology).filter(|_| split);
+            let each = split.zip(draw::primitive_vertices(draw.topology));
             match each {
                 None => issue(draw.count, draw.instances, 0, 0),
-                Some(each) => {
+                Some((before, each)) => {
                     for instance in 0..draw.instances {
                         for primitive in 0..draw.count / each {
-                            self.tile_barrier(cb);
+                            before();
                             issue(each, 1, primitive * each, instance);
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// The barrier between two renderings of the draws when the first
+    /// stores a spilled render target by address (GZ26b4): its stores and
+    /// its attachment writes before the second's reads and writes of both.
+    unsafe fn store_barrier(&self, cb: vk::CommandBuffer) {
+        let fragment = vk::PipelineStageFlags::FRAGMENT_SHADER
+            | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS
+            | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+        // SAFETY: the function's contract: a command buffer of this device
+        // recording outside a rendering.
+        unsafe {
+            self.device.cmd_pipeline_barrier(
+                cb,
+                fragment,
+                fragment,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(
+                        vk::AccessFlags::SHADER_WRITE
+                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                    )
+                    .dst_access_mask(
+                        vk::AccessFlags::SHADER_READ
+                            | vk::AccessFlags::SHADER_WRITE
+                            | vk::AccessFlags::COLOR_ATTACHMENT_READ
+                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                            | vk::AccessFlags::INPUT_ATTACHMENT_READ
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                    )],
+                &[],
+                &[],
+            );
         }
     }
 

@@ -100,7 +100,7 @@ pub use vertex::{
     VERTEX_ID_HALF, uvs_place,
 };
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::isa::{Instr, Kind, Op, Operand, enum_name};
 use crate::program::Program;
@@ -329,6 +329,13 @@ pub struct Interface {
     /// the uniform buffer from `word`, after the uniform registers, which
     /// the renderer fills; the buffer is that much longer.
     pub residency: Vec<ResidencyBlock>,
+    /// The uniform halves that an image load takes as its level (#1890):
+    /// Mesa's compiler can put the level 0 of a load of a storage image in
+    /// a uniform half that the word list fills and that the program does
+    /// not write. The translation reads the image at its one level, so the
+    /// renderer checks that each of these halves holds 0, and refuses the
+    /// launch by name when one does not.
+    pub zero_levels: Vec<u16>,
     pub writes_sample_mask: bool,
     pub writes_depth: bool,
     pub writes_stencil: bool,
@@ -412,6 +419,15 @@ pub fn translate(
     let found = bindless::find(program)?;
     let sparse = residency_slots(program, &found)?;
     let mut t = Tx::new(stage, bindings, uniform_halves, &sparse);
+    t.written_uniforms = program
+        .preamble
+        .iter()
+        .flatten()
+        .chain(&program.main)
+        .flat_map(|ins| ins.dests.iter())
+        .filter(|o| o.kind == Kind::Uniform)
+        .flat_map(|o| o.halves())
+        .collect();
     if !found.computed.is_empty() {
         let offset = *found.computed.keys().min().expect("not empty");
         let refuse = |why: String| TranslateError {
@@ -594,6 +610,8 @@ struct Tx<'a> {
     part_end: Option<usize>,
     /// Register halves whose value the translation knows.
     known: HashMap<u16, u16>,
+    /// The uniform halves an instruction of the program writes.
+    written_uniforms: HashSet<u16>,
     /// The execution flag of a program with control flow.
     exec: Option<Id>,
     /// The loops around the instruction being translated (#1882).
@@ -734,6 +752,7 @@ impl<'a> Tx<'a> {
             by_address: false,
             part_end: None,
             known: HashMap::new(),
+            written_uniforms: HashSet::new(),
             exec: None,
             loops: 0,
             draw_steps: false,
@@ -1119,6 +1138,12 @@ impl<'a> Tx<'a> {
                             // layered render pass read
                             // (`load_layer_id`).
                             Some(2) => self.layer_id(),
+                            // GZ26b4: the coverage of a program that writes
+                            // a multisampled spilled render target by
+                            // address (`internal_coverage_mask`). An
+                            // invocation runs for one sample here, so its
+                            // coverage is that sample's bit.
+                            Some(60) if self.stage == Stage::Fragment => self.sample_bit(),
                             _ => {
                                 return Err(bad(
                                     "only thread_in_grid_x and _y and threadgroup_in_grid_z",

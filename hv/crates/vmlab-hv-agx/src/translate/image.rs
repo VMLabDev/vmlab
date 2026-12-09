@@ -276,7 +276,7 @@ impl Tx<'_> {
 
     /// The shape of an image load, and the refusal of what a load of an
     /// image does not take.
-    fn image_load_shape(&self, ins: &Instr) -> Result<Shape, String> {
+    fn image_load_shape(&mut self, ins: &Instr) -> Result<Shape, String> {
         let (lod, zs) = (ins.srcs[4], ins.srcs[5]);
         if zs.kind != Kind::None {
             return Err("a load of a written image with an offset".into());
@@ -287,13 +287,29 @@ impl Tx<'_> {
             }
         }
         // The level: 0, as an immediate or a register the translation
-        // knows, which is how Mesa writes an image load's.
+        // knows, which is how Mesa writes an image load's. Mesa's compiler
+        // also puts that 0 in a uniform half the word list fills and no
+        // instruction writes (#1890: dEQP's sparse image kernel on the
+        // Vulkan driver): the renderer reads it before the module runs and
+        // refuses any other value ([`Interface::zero_levels`]).
         let lod_type =
             crate::isa::enum_name(crate::isa::LOD_TYPE, ins.modifier("lod_type").unwrap_or(0));
         let zero = match (lod_type, lod.kind) {
             (Some("auto_lod"), Kind::Imm) => lod.value == 0,
             (Some("lod_min"), Kind::Reg) if lod.count == 1 => {
                 self.known.get(&(lod.value as u16)) == Some(&0)
+                    || self.found.levels.get(&(self.in_preamble, ins.offset)) == Some(&0)
+            }
+            (Some("lod_min"), Kind::Uniform)
+                if lod.count == 1
+                    && lod.size == 16
+                    && !self.written_uniforms.contains(&(lod.value as u16)) =>
+            {
+                let half = lod.value as u16;
+                if !self.iface.zero_levels.contains(&half) {
+                    self.iface.zero_levels.push(half);
+                }
+                true
             }
             _ => false,
         };

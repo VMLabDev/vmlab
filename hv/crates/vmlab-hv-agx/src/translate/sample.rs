@@ -399,6 +399,13 @@ impl Tx<'_> {
         // a kernel. One of an image the kernel writes reads its storage
         // binding (GD14).
         let image_load = ins.modifier("rw") == Some(1);
+        // GZ26b4: a fragment program loads a spilled render target, which
+        // it blends into, by a fetch of the texture descriptor of the
+        // table of `hk_usc_upload_spilled_rt_descs`: the device names an
+        // image by address for its slot, which the draws before it wrote.
+        if fetch && self.stage == Stage::Fragment && self.address_image(slot).is_some() {
+            return self.image_read_address(ins, slot);
+        }
         if image_load && !(fetch && self.stage == Stage::Kernel) {
             return Err("rw outside a fetch of a kernel".into());
         }

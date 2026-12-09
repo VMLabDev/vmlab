@@ -228,29 +228,21 @@ fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>) {
     (written, loaded)
 }
 
-/// The descriptor bytes of state slot `ts` that the kernel's USC words
-/// name.
+/// The descriptor bytes of state slot `ts`: those a state store of the
+/// preamble copies there (GZ23), else those of the USC word that names it.
+/// Mesa's Vulkan driver binds no texture word, and its preamble copies the
+/// descriptor of each storage image it loads into a slot (#1890, G6 of
+/// GZ27e), so both are read once by [`draw::slot_descriptors`].
 fn descriptor(
-    job: &Job,
-    users: &mut UserVm,
-    kernel: &Kernel,
+    slots: &draw::SlotDescriptors,
     ts: u32,
     what: &str,
 ) -> Result<[u8; TEXTURE_SIZE], String> {
-    let word = kernel
-        .list
+    slots
         .textures
-        .iter()
-        .find(|w| ts >= w.start && ts < w.start + w.count)
-        .ok_or_else(|| format!("{what}: no texture word names state slot {ts}"))?;
-    let at = word
-        .buffer
-        .wrapping_add(u64::from(ts - word.start) * TEXTURE_SIZE as u64);
-    let mut bytes = [0u8; TEXTURE_SIZE];
-    users
-        .read(job.vm_slot, at, &mut bytes)
-        .map_err(|f| format!("{what}: the descriptor of state slot {ts} at {at:#x}: {f}"))?;
-    Ok(bytes)
+        .get(&ts)
+        .copied()
+        .ok_or_else(|| format!("{what}: no texture word and no state store names state slot {ts}"))
 }
 
 /// The dispatch of `kernel`: its program translated as a kernel of its
@@ -323,13 +315,20 @@ fn translate_kernel(
     // the swizzle of a load.
     let mut found = Vec::new();
     for &ts in &written {
-        let bytes = descriptor(job, users, kernel, ts, &what)?;
+        let bytes = descriptor(&slots, ts, &what)?;
         let image = image::decode_pbe(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         found.push((ts, image, true, [0, 1, 2, 3]));
     }
     for &ts in &loaded {
-        let bytes = descriptor(job, users, kernel, ts, &what)?;
+        let bytes = descriptor(&slots, ts, &what)?;
         let t = texture::decode_texture(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+        if t.sparse {
+            // #1890: a sparse image that the kernel loads is a fetch of a
+            // sampled texture, read through its page table with its
+            // residency codes as a draw's is (GZ27b). The kernel writes no
+            // image of it: a PBE descriptor in sparse mode is refused.
+            continue;
+        }
         let image =
             WrittenImage::from_texture(&t).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         found.push((ts, image, false, t.swizzle));
@@ -413,13 +412,18 @@ fn translate_kernel(
         job.sampler_heap,
         &what,
     )?;
-    if let Some(t) = sampled.textures.iter().find(|t| t.texture.sparse) {
-        return Err(format!(
-            "{what} samples the sparse texture at {:#x}, which a kernel does not yet",
-            t.texture.address
-        ));
-    }
-    let uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
+    let mut uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
+    background::zero_levels(&uniforms, &i.zero_levels).map_err(|e| format!("{what}: {e}"))?;
+    // GZ27b, #1890: the residency block of each texture the kernel samples
+    // in the sparse form, after its uniforms, as a draw's.
+    draw::append_residency(
+        users,
+        job.vm_slot,
+        &mut uniforms,
+        &i.residency,
+        &sampled.textures,
+    )
+    .map_err(|e| format!("{what}: {e}"))?;
     let stores = writes_by_address || all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic));
     // GZ18c: the block of an imageblock is work group memory of the host,
     // a texel of 16 bytes a thread, counted against the device's limit.

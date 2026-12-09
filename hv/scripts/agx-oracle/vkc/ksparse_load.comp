@@ -1,0 +1,14 @@
+#version 450
+#extension GL_ARB_sparse_texture2 : require
+// textures 0 samplers 0
+// #1890: the sparse load of a storage image with its residency code, the
+// form of dEQP's image_sparse_residency kernel (sparseImageLoadARB).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 7, r32ui) uniform readonly uimage2D src;
+layout(set = 0, binding = 8, r32ui) uniform writeonly uimage2D dst;
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    uvec4 t;
+    int code = sparseImageLoadARB(src, g, t);
+    imageStore(dst, g, uvec4(sparseTexelsResidentARB(code) ? t.x : 0xffffffffu));
+}

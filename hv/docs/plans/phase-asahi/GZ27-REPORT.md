@@ -737,8 +737,165 @@ refusal: its results for these four cases do not hold after GZ27e.
   with the submission times traced, under the lock.
 - G6, F2 and F5 as GZ27e left them.
 
+## GZ27g: the state slots of a kernel's images, and F2 and F5 (card #1890)
 
-## GZ27g: the steps of a render counted once, and the RADV check (card #1908)
+Measured on helios on 2026-12-10 in `/home/vmlab/src/stc/b1890`, the
+assets of `measure/gz27c/run.sh` built again there, at `cf12518ee`:
+lavapipe in a throwaway `archlinux:latest` container (MD15), then RADV
+`renderD129` under `flock win3d-gpu-AMD1.lock`, each run shorter than
+3 minutes. Mesa `mesa-26.3.1` (`fec8830e`) was read for facts under D3
+(`hk_image_view.c`, `hk_queue.c`, `hk_buffer.c`, `hk_descriptor_set.c`,
+`hk_cmd_meta.c`, `src/asahi/ci/asahi-agx2-fails.txt`), and the CTS at
+`067e883` (`vktSparseResourcesImageSparseResidency.cpp`,
+`vktSparseResourcesBufferSparseResidency.cpp`). Nothing of either was
+copied. No Apple file is in the repo or in CI (C2). The codes are `H1` to
+`H5`. The output is in `measure/gz27c/logs/gz27g-*`.
+The card's commits name this part GZ27f. #1889 merged its own GZ27f
+first, so this part is GZ27g here. Its measurements are from before
+#1889: G12 and G13 of GZ27f change the budget of a kernel's steps and the
+first part of a launch, so H5 holds at `cf12518ee` and was not run again
+after them.
+
+**The `image_sparse_residency.2d` baseline passes: 102 Pass, 87
+NotSupported, 0 Fail on RADV**, against 0 Pass and 102 Fail in GZ27e. No
+device was lost, and vmlab-hv logged no refusal.
+
+### What this part built
+
+- **A kernel's images from the state stores of its preamble**
+  (`compute.rs`, `descriptor`). The descriptor of the slot that an `imgw`
+  writes or an `smpi ... rw` loads is now read where
+  `draw::slot_descriptors` finds it: a state store of the preamble, else a
+  USC texture word. A slot that neither names is refused by name ("no
+  texture word and no state store names state slot N").
+- **The level of an image load in a uniform** (`translate/image.rs`,
+  `Interface::zero_levels`; `background::zero_levels`). The translator
+  takes the level of an image load from a uniform half that no
+  instruction writes, and lists the half. The renderer reads the uniforms
+  before the module runs and refuses any level but 0 by name, in a kernel
+  and in a draw.
+- **A kernel samples a texture in sparse mode** (`vulkan_kernels.rs`,
+  `texture`; `compute.rs`). The host copy is assembled from the page table
+  as a draw's is (GZ27): each enabled page by its own address, every other
+  page zero. The residency block of each texture sampled in the sparse
+  form follows the uniforms (`draw::append_residency`, GZ27b). The refusal
+  "samples the sparse texture ..., which a kernel does not yet" is gone. A
+  sparse image that a kernel loads by `smpi ... rw` is such a fetch, not a
+  storage image. The kernel writes no image of it, because a PBE
+  descriptor in sparse mode stays refused.
+- **Two storage kernels in the Vulkan kernel corpus**
+  (`hv/scripts/agx-oracle/vk_kernel.c`, `vkc/kload_image.comp`,
+  `vkc/ksparse_load.comp`, `tests/corpus/vk_kernel.jsonl`). The oracle's
+  set layout gains two storage images after the others, and the device
+  turns on sparse residency where it has it (the drm-shim does). The eight
+  programs that were in the corpus came out byte for byte the same.
+- Tests: `a_kernel_loads_and_stores_the_storage_images_its_state_stores_name`
+  (`cdm_tests.rs`) runs both corpus kernels as launches: the loaded image
+  at slot 0 and the stored one at slot 1, the level in `u6l` checked, the
+  sparse load a sampled texture with its residency block, and a slot that
+  nobody names refused. `kernels_that_sample_bind_by_descriptor_and_translate`
+  (`vk_kernel.rs`) checks the disassembly and the two state stores of each.
+
+### Findings
+
+- **H1. The cause of G6.** Mesa's Vulkan driver binds no USC texture word
+  for a storage image. Its preamble copies the descriptor from the set
+  into a state slot (`load ts0, du2, 8512` and `load ts1, du2, 8584` in
+  `kload_image`), as it does for a sampled texture (GZ23). The renderer
+  read the slots of `imgw` and `smpi ... rw` from the texture words only.
+  The kernel of the refusal was not dumped. dEQP's kernel of this test
+  stores into the sparse image at binding 0, which is slot 0 by the form
+  above.
+- **H2. What stood behind G6.** In this test, the driver's read-back
+  kernel (`vkCmdCopyImageToBuffer`, `hk_cmd_meta.c`) samples the sparse
+  image, which a kernel did not do before. For a kernel that loads a
+  storage image (`kload_image` of the oracle) the level of the load is
+  `u6l`, which the word list fills with 0. Both
+  are taken now (the level of a load in a uniform, and a kernel that
+  samples a texture in sparse mode, above).
+- **H3. A store into a sparse image needs nothing sparse.** Mesa's PBE
+  descriptor of a sparse image names the image's own address and never
+  the sparse mode (`pack_pbe` in `hk_image_view.c`). Only the texture
+  descriptor names the page table (`AGX_IMAGE_MODE_SPARSE`). The GPU page
+  tables map each unbound range to the shared scratch page, readable and
+  writable (`hk_queue.c`). So the kernel's store goes through the UAT as
+  any other store, and the read-back reads the page table, where an
+  unbound page reads as zero. That is what `residencyNonResidentStrict`
+  asks for.
+- **H4 (F2). Mesa fails the five `strict_copy_dest` cases on the
+  hardware too.** Its CI list `asahi-agx2-fails.txt` names all five, and
+  `read_write.sparse_residency_non_resident_strict` (F4). It names no
+  `image_sparse_residency.2d` case. The facts give the cause. An unbound
+  range is mapped twice: the RW address to the scratch page, whose bytes
+  are `0xCA`, and its read-only shadow (`addr + sparse_ro_offset`) to the
+  zero page. A copy reads its source through the shadow
+  (`hk_buffer_address_ro`), so a copy from a sparse buffer reads zero.
+  But a storage buffer descriptor holds the RW address
+  (`hk_descriptor_set.c` asks for the shadow only for a uniform buffer).
+  So the verification shader of `strict_copy_dest` reads the scratch page
+  that the copy wrote, which is not zero. The model does what the mappings
+  say. F2 needs no change in the model.
+- **H5 (F5). No job runs past the 2 s timeout now.** `buffer.ssbo` on
+  RADV, one run of 83 s: no `Timeout` halt and no device lost. Of the
+  five cases of F5, `copy_src_alloc_none_16777216` passes. The other four
+  (`sparse_residency.buffer_size_2_24`, `copy_src_alloc_partial_16777216`,
+  `strict_copy_src_alloc_none_16777216` and
+  `strict_copy_src_alloc_partial_16777216`) are refused by name at the step
+  budget of GZ27e (G7). GZ27c passed three of them in jobs of more than
+  2 s, which lost the device in F3.
+
+### The `image_sparse_residency.2d` baseline
+
+All 189 cases in one run of 173 s on RADV `renderD129` at `cf12518ee`
+(`gz27g-radv-image-2d.txt`). Lavapipe at the same commit gives the same
+counts in 150 s (`gz27g-lavapipe-image-2d.txt`).
+
+| Result | Cases | Formats |
+| --- | --- | --- |
+| Pass | 102 | the 34 formats that failed in GZ27e, each at 1024x128, 11x137 and 512x256 |
+| NotSupported | 87 | the same 87 cases as GZ27e, with the same messages |
+| Fail | 0 | |
+
+### The `buffer.ssbo` baseline
+
+All 69 cases in one run of 83 s on RADV at `cf12518ee`
+(`gz27g-radv-buffer-ssbo.txt`).
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| device_group_sparse_binding_aliased | 6 | 0 | 0 | 6 |
+| device_group_sparse_residency | 6 | 0 | 0 | 6 |
+| read_write | 1 | 0 | 1 | 0 |
+| sparse_binding_aliased | 6 | 6 | 0 | 0 |
+| sparse_residency | 50 | 41 | 9 | 0 |
+| **all** | 69 | 47 | 10 | 12 |
+
+The ten failures are F4 (one), the five `strict_copy_dest` cases (H4) and
+the four refusals of H5. Against GZ27c's 49 passes,
+`copy_src_alloc_partial_65536` now passes (F3 is gone), and three of the
+16 MiB cases fail by name instead of passing after a job of more than 2 s.
+
+### What is left
+
+- H5 and G7: the four 16 MiB `copy_src` cases need a thread whose loop
+  goes on in the next submission, its registers kept in memory, so that
+  each submission stays under `SUBMISSION_BOUND_NS`.
+- F4: a store from a fragment shader. Mesa's CI also fails that case on
+  the hardware.
+- G8 as GZ27f left it.
+
+### Recipe
+
+As in GZ27c, with `GZ27C_DIR` naming the work folder:
+
+```sh
+GZ27C_DIR=/home/vmlab/src/stc/b1890 hv/docs/plans/phase-asahi/measure/gz27c/run.sh lavapipe sparse_resources.image_sparse_residency.2d
+GZ27C_DIR=/home/vmlab/src/stc/b1890 hv/docs/plans/phase-asahi/measure/gz27c/run.sh baseline sparse_resources.image_sparse_residency.2d
+GZ27C_DIR=/home/vmlab/src/stc/b1890 hv/docs/plans/phase-asahi/measure/gz27c/run.sh baseline sparse_resources.buffer.ssbo
+hv/scripts/agx-vk-kernel-oracle.sh <work> hv/crates/vmlab-hv-agx/tests/corpus/vk_kernel.jsonl
+```
+
+## GZ27h: the steps of a render counted once, and the RADV check (card #1908)
 
 Measured on helios on 2026-12-10 in `/home/vmlab/src/stc/b1908`, the
 assets of `measure/gz27c/run.sh` copied from #1890's folder and checked
@@ -748,7 +905,7 @@ once, on RADV `renderD129` (`vulkan-radeon 3:26.2.6-1`) under `flock
 win3d-gpu-AMD1.lock`, held for 43 s after a wait of 29 min. Mesa and the
 CTS were not read for this part. No Apple file is in the repo or in CI
 (C2). The codes go on from G13. The output is in
-`measure/gz27c/logs/gz27g-*`.
+`measure/gz27c/logs/gz27h-*`.
 
 **No device was lost.** The longest submission on RADV took 612 ms,
 against amdgpu's `lockup_timeout` of 2,000 ms.
@@ -838,13 +995,13 @@ then sizes the next budget.
   vmlab-hv-agx --lib -- draw`, 7 passed, 0 failed, with `spirv-val`
   installed.
 - **The `apple::agx` tests on lavapipe** at `ed773262e`: 330 passed, 0
-  failed (`gz27g-lavapipe-agx-tests.txt`). The looping draw's jobs took
+  failed (`gz27h-lavapipe-agx-tests.txt`). The looping draw's jobs took
   30.7 ms and 2.9 ms (refused). The overdraw test's jobs took 10.5 ms (one
   layer) and 13.8 ms (sixteen layers, refused). These are whole jobs, so
   each render submission in them is shorter.
 - **`buffer.ssbo` cases 25 to 49 on lavapipe** at `ba3c51d1c`, one run,
   vmlab-hv at `warn,vmlab_hv_devices::apple::agx=debug`
-  (`gz27g-lavapipe-cases-25-49.txt`): 53 submissions. The first of the run,
+  (`gz27h-lavapipe-cases-25-49.txt`): 53 submissions. The first of the run,
   in case 25, took 172 ms for 256 passes. It holds the device's start-up,
   as in GZ27e (196 ms). Every other submission took at most 22.5 ms. The
   four 16 MiB `copy_src` cases of N2 are refused by name, as in GZ27e, at
@@ -853,7 +1010,7 @@ then sizes the next budget.
   This run counts the start-up submission as start-up, as GZ27e did; the
   check went ahead on that reading.
 - **RADV `renderD129`**, one check under the lock
-  (`gz27g-radv-cases-26-27-48-49.txt`), with no `radv/amdgpu` line and no
+  (`gz27h-radv-cases-26-27-48-49.txt`), with no `radv/amdgpu` line and no
   lost device:
 
   | Case or test | Longest submission or job | Result |
@@ -879,4 +1036,4 @@ then sizes the next budget.
 - vmlab-hv's trace of a render's host time (`a render of N draws took ...`)
   is in place. No dEQP case of this run draws, so only the test jobs of
   the render tests measured renders.
-- G6, F2 and F5 as GZ27e left them.
+- G6, F2 and F5 as GZ27g left them.

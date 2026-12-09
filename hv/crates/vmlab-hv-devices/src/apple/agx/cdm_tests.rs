@@ -1724,6 +1724,188 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
     );
 }
 
+/// G6 of GZ27e (#1890): a kernel of Mesa's Vulkan driver that loads a
+/// storage image and stores into another (`kload_image` of
+/// `vmlab-hv-agx/tests/corpus/vk_kernel.jsonl`) binds no texture word. Its
+/// preamble copies the texture descriptor of the loaded image into state
+/// slot 0 and the PBE descriptor of the stored one into slot 1, from the
+/// set at the address its uniforms name, and the main part's `smpi ... rw`
+/// and `imgw` name those slots. Both descriptors are read where the state
+/// stores read them: the loaded image is bound at slot 0, not written, and
+/// the stored one at slot 1. The load's level is a uniform half the word
+/// list fills, checked to be 0 when the launch runs. The sparse form of
+/// the load (`ksparse_load`, dEQP's `sparseImageLoadARB`) finds its
+/// descriptor the same way, and of a sparse image it is a fetch of a
+/// sampled texture in sparse mode with its residency block (GZ27b). A
+/// slot that neither a word nor a state store names is still refused by
+/// name.
+#[test]
+fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Shape, Tiling};
+    use super::queue::{Job, pipe};
+    use super::target::{encode_uniform_word, usc};
+    use super::texture::{Dimension, Texture, encode_texture};
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = words + 0x100;
+    let set = fuzzing::UVA + 4 * PAGE;
+    let src = fuzzing::UVA + 5 * PAGE;
+    let dst = fuzzing::UVA + 6 * PAGE;
+    let root = fuzzing::UVA + 7 * PAGE;
+    let uniforms = root + 0x100;
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+
+    // Two r32ui images of 16 by 16: the loaded one's texture descriptor at
+    // 8512 of the set, the stored one's PBE descriptor at 8584, where the
+    // preamble's state stores read them.
+    let shape = Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(4),
+        width: 16,
+        height: 16,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    };
+    let texture = |sparse| Texture {
+        dimension: Dimension::D2,
+        channels: 0x21,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: src,
+        acceleration: None,
+        sparse,
+        shape,
+    };
+    let pbe = encode_pbe(&WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x21,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: dst,
+        shape,
+    });
+    write(set + 8512, &encode_texture(&texture(false)));
+    write(set + 8584, &pbe);
+    // u0 and u1 the root table, u2 and u3 the set, u6 and u7 what the
+    // driver pushes after the two the preamble writes.
+    let mut pushed = [root.to_le_bytes(), set.to_le_bytes()].concat();
+    pushed.extend_from_slice(&[0u8; 12]);
+    pushed.extend_from_slice(&u32::MAX.to_le_bytes());
+    write(uniforms, &pushed);
+    write(root, &[0u8; 32]);
+
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([16, 16, 1], [8, 8, 1]).barrier().terminate();
+    s.words[a + 4..a + 8].copy_from_slice(&pack(
+        "CDM Launch Word 1",
+        &[("Pipeline", words - fuzzing::UVA)],
+    ));
+    write(stream, &s.words);
+    let kernel = |name: &str| {
+        let (main, preamble) = vk_kernel_program(name);
+        let preamble_code = code + 0x400;
+        let mut list = vec![usc::SHADER, 0];
+        list.extend_from_slice(&((code - fuzzing::UVA) as u32).to_le_bytes());
+        list.extend_from_slice(&encode_uniform_word(0, 16, uniforms));
+        list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0]);
+        list.extend_from_slice(&[usc::PRESHADER, 0, 0, 0]);
+        list.extend_from_slice(&((preamble_code - fuzzing::UVA) as u32).to_le_bytes());
+        write(words, &list);
+        write(code, &main);
+        write(preamble_code, &preamble);
+    };
+
+    kernel("kload_image");
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r).unwrap();
+    let d = &r.dispatches[0];
+    let mut got: Vec<(u32, bool, u64)> = d
+        .images
+        .iter()
+        .map(|u| (u.slot, u.written, u.image.address))
+        .collect();
+    got.sort();
+    assert_eq!(got, [(0, false, src), (1, true, dst)]);
+    assert!(!d.by_address);
+
+    // The load's level is u6l, which the word list fills with 0 and no
+    // instruction writes: another value there is refused by name.
+    write(uniforms + 24, &1u32.to_le_bytes());
+    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    assert!(err.contains("at level 1, from u6l, not 0"), "{err}");
+    write(uniforms + 24, &0u32.to_le_bytes());
+
+    // The sparse load reads the same slot. A sparse image there, whose
+    // page table at its address enables no page, is a fetch of a sampled
+    // texture in sparse mode, not a storage image: the stored image alone
+    // is bound as one, and the texture's residency block follows the
+    // uniforms.
+    kernel("ksparse_load");
+    write(set + 8512, &encode_texture(&texture(true)));
+    write(src, &[0u8; 2048]);
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r).unwrap();
+    let d = &r.dispatches[0];
+    let got: Vec<(u32, bool, u64)> = d
+        .images
+        .iter()
+        .map(|u| (u.slot, u.written, u.image.address))
+        .collect();
+    assert_eq!(got, [(1, true, dst)]);
+    let t = &d.sampled.textures;
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert!(t[0].texture.sparse && t[0].texture.address == src);
+    assert!(d.uniforms.len() > 32, "{}", d.uniforms.len());
+
+    // With no state store and no word, the slots are named by nobody:
+    // the main part alone, its preamble a `stop`.
+    write(code + 0x400, &[0x88, 0x00]);
+    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    assert!(
+        err.contains("no texture word and no state store names state slot"),
+        "{err}"
+    );
+}
+
 /// GZ19: a kernel's code is read past the first 0x1000 bytes and past the
 /// end of its page, a page more each time its `stop` is not found yet, as
 /// the tessellator kernels of libagx are longer than 0x1000 bytes. Code

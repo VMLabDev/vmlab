@@ -89,7 +89,7 @@ pub(super) fn has_loop(program: &Program) -> bool {
         .any(|i| i.op == Op::JmpAny && jump_target(i) < i.offset as i64)
 }
 
-fn jump_target(ins: &Instr) -> i64 {
+pub(super) fn jump_target(ins: &Instr) -> i64 {
     ins.offset as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32)
 }
 
