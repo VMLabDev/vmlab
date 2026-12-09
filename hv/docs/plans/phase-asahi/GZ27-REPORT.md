@@ -85,3 +85,42 @@ resident; an unbind gives zero again.
   copy kernel fails on R1 and R2 until GZ26 and the rest of GZ16 land.
   Sparse binding of a buffer needs no model code beyond GP-a step 5 (GD20),
   and this seam is where that is shown.
+
+## GZ27b: the sparse forms (card #1839)
+
+- **The translator** (`vmlab-hv-agx`, `translate/residency.rs`,
+  `sample.rs`). `smpf` and `smpi` with `sparse` take a mask of `xyzw` and
+  write the residency code in the register element after the four
+  components, 0 resident and 1 not. The code comes from a **residency
+  block** of 1,024 words for each texture slot sampled in the sparse form,
+  placed in the uniform buffer after the uniform registers
+  (`Interface::residency`): a header with the view's levels and layers and,
+  for each level, its first code, its tiles, its tile and its size in
+  texels, then the codes one bit each. GD20 named a small host image; an
+  image cannot carry each level's tile size, which the lookup needs, and
+  the uniform buffer needs no descriptor of its own. The lookup takes the
+  level nearest the sample's level of detail (the explicit level, or the
+  one its gradients give at level 0's size with the bias and the minimum,
+  level 0 for a gather), the texel that holds the coordinate and the layer,
+  each clamped to the view. It does not follow the sampler's filter, bias
+  or level clamp. Refused by name: the sparse form on a cube, a 3D or
+  multisampled image, a computed texture, a comparison, a mask other than
+  `xyzw`, and more than eight sparse slots (GR8). A load of a written image
+  in the sparse form stays refused (`image.rs`).
+- **The renderer** (`draw.rs`, `append_residency`). Each block is the
+  sparse page table read at plan time, `Pages::residency`, and
+  `Residency::block` for the view's levels; a texture that is not sparse
+  gets a zero block, every code resident. Kernels sample no texture yet, so
+  only draws take blocks.
+- **The write-back page by page** (`uat.rs`, `UserVm::write_bound`). Each
+  page of an attachment is written through its own translation, and a page
+  that no table maps is dropped (GD20). Mesa binds an unbound range to
+  scratch pages, so the drop matters for a guest that leaves it unmapped.
+- **The corpus and the E check.** `SHADERS=vk-sparse
+  hv/scripts/agx-vk-oracle.sh` made `tests/corpus/vk_sparse.jsonl` from
+  `agx-oracle/vk-sparse/sparse.frag` (`sparseTextureLodARB` and
+  `sparseTexelFetchARB`, `shaderResourceResidency` on). The driver's border
+  emulation mixes the twin's code as it mixes a component.
+  `the_sparse_forms_give_the_residency_of_the_tile_they_read` in
+  `tests/vk_sample.rs` checks D, T, V and E: 24 points over the three sets
+  of GZ23, with a sparse and a non-sparse block, 6 codes not resident.
