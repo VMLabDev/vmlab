@@ -284,6 +284,7 @@ fn push(global: [u32; 3]) -> Vec<u32> {
 fn check_corpus(what: &str, corpus: &[Value]) -> (usize, BTreeMap<String, usize>) {
     let mut ragged = 0;
     let mut validated = 0;
+    let mut ordered = 0;
     let mut table = Vec::new();
     let mut reached: BTreeMap<String, usize> = BTreeMap::new();
     let started = std::time::Instant::now();
@@ -351,6 +352,7 @@ fn check_corpus(what: &str, corpus: &[Value]) -> (usize, BTreeMap<String, usize>
         let t =
             translate(&program, Stage::Kernel, &bindings).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(t.interface.push_bytes, KERNEL_PUSH_BYTES, "{name}");
+        ordered += t.interface.order_barriers;
         if let Some(v) = spirv_val(&t.spirv, name) {
             v.unwrap_or_else(|e| panic!("{name}: spirv-val: {e}"));
             validated += 1;
@@ -390,13 +392,14 @@ fn check_corpus(what: &str, corpus: &[Value]) -> (usize, BTreeMap<String, usize>
             );
         }
         table.push(format!(
-            "{name}: local {local:?}, global {global:?}, {ran} of {all} invocations inside, {written} words, {:.1} s",
+            "{name}: local {local:?}, global {global:?}, {ran} of {all} invocations inside, {written} words, {} barriers of GD25, {:.1} s",
+            t.interface.order_barriers,
             begun.elapsed().as_secs_f64()
         ));
     }
     println!("{}", table.join("\n"));
     println!(
-        "{what}: {} kernels, {} refused for a later card, {validated} validated by spirv-val, in {:.1} s",
+        "{what}: {} kernels, {} refused for a later card, {validated} validated by spirv-val, {ordered} barriers of GD25, in {:.1} s",
         corpus.len(),
         LATER.len(),
         started.elapsed().as_secs_f64()
