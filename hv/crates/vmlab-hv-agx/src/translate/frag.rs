@@ -408,7 +408,7 @@ impl Tx<'_> {
             let class = code
                 .iter()
                 .find(|s| s.op == Op::StTile && s.immediate("offset") == Some(u64::from(offset)))
-                .map(|s| format_class(s.modifier("format").unwrap_or(0)))
+                .map(|s| self.store_class(s.modifier("format").unwrap_or(0), rt))
                 .unwrap_or_else(|| format_class(ins.modifier("format").unwrap_or(0)));
             let out = self
                 .output(rt, class)
@@ -539,7 +539,7 @@ impl Tx<'_> {
             if self.outputs.contains_key(&rt) {
                 continue;
             }
-            let class = format_class(ins.modifier("format").unwrap_or(0));
+            let class = self.store_class(ins.modifier("format").unwrap_or(0), rt);
             let out = self
                 .output(rt, class)
                 .map_err(|w| outside(ins, "main", w))?;
