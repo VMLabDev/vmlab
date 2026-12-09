@@ -32,7 +32,7 @@ if [ "$what" = lavapipe ]; then
 	mkdir -p "$w"
 	CARGO_TARGET_DIR=$b/target-lvp PKG_CONFIG_PATH=$virgl/lib/pkgconfig CARGO_BUILD_JOBS=8 \
 		RUSTFLAGS="--cfg vmlab_ci_no_kvm --cfg vmlab_ci_no_host_assets" \
-		cargo test --manifest-path hv/Cargo.toml -p vmlab-hv-devices --lib --no-run \
+		cargo test -p vmlab-hv-devices --lib --no-run \
 		--message-format=json >"$w/build.json" || exit 1
 	bin=$(python3 -c '
 import json, sys
