@@ -2962,12 +2962,14 @@ const PICK_HANDLE: u16 = 31;
 
 /// A program of the Vulkan driver's sampling corpus
 /// (`vmlab-hv-agx/tests/corpus/vk_sample.jsonl`): its code, the main part
-/// at 0x100 with the harness's epilog behind it (`pixwait`, `st_tile
-/// r4_r5_r6_r7`, `stop`: the driver links its epilog there), and the
-/// preamble at 0.
+/// at 0x100 with an epilog behind it, and the preamble at 0. The epilog is
+/// the one Mesa links for an RGBA8 unorm target, as in the triangle
+/// corpus: `pixwait 12, 0`, `st_tile r4_r5_r6_r7, 0, 255, 0, u8norm, xyzw`
+/// (the driver's programs leave render target 0 in `r4` to `r7`) and
+/// `stop`.
 fn vk_program(name: &str) -> Vec<u8> {
     const EPILOG: [u8; 14] = [
-        0x48, 0x0c, 0x00, 0x00, 0x09, 0x11, 0x00, 0x02, 0xf0, 0xfc, 0x00, 0x03, 0x88, 0x00,
+        0x48, 0x0c, 0x00, 0x00, 0x09, 0x11, 0x00, 0x04, 0xf0, 0xfc, 0x00, 0x03, 0x88, 0x00,
     ];
     let text = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
