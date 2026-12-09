@@ -514,6 +514,16 @@ impl Module {
         id
     }
 
+    /// A global variable of `storage` class holding a `t`, starting at the
+    /// constant `init` in each invocation (a `Private` variable's
+    /// initializer).
+    pub fn variable_init(&mut self, storage: u32, t: &Type, init: Id) -> Id {
+        let ptr = self.ty(&Type::Pointer(storage, Box::new(t.clone())));
+        let id = self.id();
+        inst(&mut self.globals, op::VARIABLE, &[ptr, id, storage, init]);
+        id
+    }
+
     /// An instruction of the function body with a result of type `t`.
     pub fn emit(&mut self, opcode: u16, t: &Type, operands: &[u32]) -> Id {
         let ty = self.ty(t);

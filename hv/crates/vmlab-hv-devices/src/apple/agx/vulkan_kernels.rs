@@ -5,14 +5,24 @@
 //! - **A pipeline per translated kernel and local size**, cached by its
 //!   SPIR-V, which holds the local size (GD7). Its layout is the uniform
 //!   buffer of the kernel's USC words at set 0 and the push constants of a
-//!   kernel: the address table, eight zero bytes and the global size
+//!   kernel: the address table, eight zero bytes, the global size, the
+//!   budget of a thread's steps and the status word
 //!   (`translate::KERNEL_PUSH_BYTES`). At [`MAX_KERNEL_PIPELINES`] the cache
 //!   is dropped, after the dispatches recorded so far have finished.
 //! - **One dispatch per launch** (GD10): the host's group count is the
 //!   global size divided by the local size, rounded up, and the guard of the
 //!   global size in the kernel stops the threads past it. Dispatches are
 //!   recorded into one command buffer with a barrier between each two, so a
-//!   launch sees the stores of the launches before it (GD9).
+//!   launch sees the stores of the launches before it (GD9). A launch of
+//!   more than `cdm::FIRST_PART_GROUPS` groups runs in parts, each its own
+//!   submission from its first group (`vkCmdDispatchBase`), sized by the
+//!   host time of the part before it to `cdm::PART_TARGET_NS` (#1882): one
+//!   submission that runs past amdgpu's `lockup_timeout` of 2 s resets the
+//!   queue, and the device is lost at the next. A loop of one thread is not
+//!   split: each thread has a budget of steps a submission
+//!   (`translate::PUSH_BUDGET`), sized by `cdm::next_budget` from the rate
+//!   of the submissions before, and a thread past it sets a status word,
+//!   by which the job is refused by name after its submission.
 //! - **A wait** submits the command buffer and waits for its fence, with no
 //!   limit of time, as a fragment job does. [`compute::run`] waits before an
 //!   indirect launch, whose words it then reads from guest memory, and after
@@ -54,6 +64,7 @@ use ash::vk;
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_hv_agx::translate::{HEAP_BINDING, KERNEL_PUSH_BYTES, TEXTURE_BINDING, UNIFORM_BINDING};
 
+use super::super::cdm;
 use super::super::compute::{self, Dispatch, ImageUse};
 use super::super::draw::TextureUse;
 use super::super::image::WrittenImage;
@@ -106,6 +117,12 @@ pub(super) struct Dispatches<'a> {
     /// changed.
     before: Vec<u8>,
     zero: Option<Allocation>,
+    /// The word a thread past its budget of steps sets (#1882,
+    /// `translate::PUSH_STATUS`), made with the zero bytes.
+    status: Option<Allocation>,
+    /// The addresses of the launches recorded since the last submission,
+    /// which a refusal names.
+    launches: Vec<u64>,
     /// The command buffer being recorded, and how many dispatches it holds.
     cb: vk::CommandBuffer,
     recorded: usize,
@@ -139,6 +156,8 @@ impl<'a> Dispatches<'a> {
             table: None,
             before: Vec::new(),
             zero: None,
+            status: None,
+            launches: Vec::new(),
             cb: vk::CommandBuffer::null(),
             recorded: 0,
             held: Vec::new(),
@@ -164,6 +183,9 @@ impl<'a> Dispatches<'a> {
             }
             if let Some(zero) = self.zero.take() {
                 self.gpu.free(&zero);
+            }
+            if let Some(status) = self.status.take() {
+                self.gpu.free(&status);
             }
             for (_, h) in self.images.drain() {
                 self.gpu.device.destroy_image_view(h.view, None);
@@ -201,6 +223,7 @@ impl<'a> Dispatches<'a> {
             }
             self.texture_bytes = 0;
             self.recorded = 0;
+            self.launches.clear();
         }
     }
 
@@ -221,6 +244,11 @@ impl<'a> Dispatches<'a> {
                 let zero = self.gpu.host_buffer(16)?;
                 std::ptr::write_bytes(zero.map, 0, 16);
                 self.zero = Some(zero);
+            }
+            if self.status.is_none() {
+                let status = self.gpu.host_buffer(16)?;
+                std::ptr::write_bytes(status.map, 0, 16);
+                self.status = Some(status);
             }
             Ok((
                 self.table.as_ref().unwrap().table.address,
@@ -945,27 +973,81 @@ impl<'a> Dispatches<'a> {
                 );
             }
             d.update_descriptor_sets(&writes, &[]);
-            let cb = self.begin()?;
-            let d = &self.gpu.device;
-            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, k.pipeline);
-            d.cmd_bind_descriptor_sets(
-                cb,
-                vk::PipelineBindPoint::COMPUTE,
-                k.layout,
-                0,
-                &[set],
-                &[],
-            );
             let mut push = [0u8; KERNEL_PUSH_BYTES as usize];
             push[..8].copy_from_slice(&table.to_le_bytes());
             push[8..16].copy_from_slice(&zero.to_le_bytes());
-            push[16..].copy_from_slice(&dispatch.global_words());
-            d.cmd_push_constants(cb, k.layout, vk::ShaderStageFlags::COMPUTE, 0, &push);
-            let [x, y, z] = dispatch.grid.groups();
-            d.cmd_dispatch(cb, x, y, z);
-            self.recorded += 1;
-            Ok(())
+            push[16..40].copy_from_slice(&dispatch.global_words());
+            // #1882: the budget of steps of each thread, and the word that
+            // a thread past it sets.
+            push[40..48].copy_from_slice(&self.gpu.step_budget.to_le_bytes());
+            let status = self.status.as_ref().expect("made with the tables").address;
+            push[48..56].copy_from_slice(&status.to_le_bytes());
+            let groups = dispatch.grid.groups();
+            let total = dispatch.grid.group_count();
+            log::debug!(
+                "apple/agx: the launch at {:#x}: {} SPIR-V words, global {:?}, local {:?}, {total} thread groups",
+                dispatch.at,
+                dispatch.spirv.len(),
+                dispatch.grid.global,
+                dispatch.grid.local,
+            );
+            // #1882: a launch of many groups runs as several submissions,
+            // each sized to stay far below the host's limit of a
+            // submission's time; the groups of one launch are independent,
+            // and a part's `WorkgroupId` counts from its base.
+            let mut start = 0;
+            let mut max = if total > cdm::FIRST_PART_GROUPS {
+                cdm::FIRST_PART_GROUPS
+            } else {
+                total
+            };
+            loop {
+                let part = cdm::part(groups, start, max);
+                let cb = self.begin()?;
+                let d = &self.gpu.device;
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, k.pipeline);
+                d.cmd_bind_descriptor_sets(
+                    cb,
+                    vk::PipelineBindPoint::COMPUTE,
+                    k.layout,
+                    0,
+                    &[set],
+                    &[],
+                );
+                d.cmd_push_constants(cb, k.layout, vk::ShaderStageFlags::COMPUTE, 0, &push);
+                let [bx, by, bz] = part.base;
+                let [cx, cy, cz] = part.count;
+                d.cmd_dispatch_base(cb, bx, by, bz, cx, cy, cz);
+                self.recorded += 1;
+                self.launches.push(dispatch.at);
+                start += part.groups();
+                if start >= total {
+                    return Ok(());
+                }
+                let took = self.submit_part()?;
+                max = cdm::next_part(part.groups(), took);
+            }
         }
+    }
+
+    /// Run a part of a split launch and what was recorded before it, and
+    /// wait (#1882): only the command buffer is freed, the descriptor sets,
+    /// uniforms, images and samplers stay for the next part. The host time
+    /// of the submission in nanoseconds.
+    unsafe fn submit_part(&mut self) -> VkResult<u64> {
+        let started = std::time::Instant::now();
+        // SAFETY: the function's contract: a command buffer of this device
+        // in the recording state, freed once its submission is waited for.
+        unsafe {
+            let waited = self.submit_and_wait();
+            self.gpu
+                .device
+                .free_command_buffers(self.gpu.pool, &[self.cb]);
+            self.cb = vk::CommandBuffer::null();
+            self.recorded = 0;
+            waited?;
+        }
+        Ok(u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX))
     }
 
     /// Submit the command buffer and wait for it.
@@ -989,6 +1071,7 @@ impl<'a> Dispatches<'a> {
             d.end_command_buffer(cb)
                 .map_err(vkerr("vkEndCommandBuffer"))?;
             let buffers = [cb];
+            let started = std::time::Instant::now();
             d.queue_submit(
                 self.gpu.queue,
                 &[vk::SubmitInfo::default().command_buffers(&buffers)],
@@ -998,10 +1081,54 @@ impl<'a> Dispatches<'a> {
             // A job is done when the call returns (queue.rs): wait for the
             // device, with no limit of time.
             let waited = d.wait_for_fences(&[self.gpu.fence], true, u64::MAX);
+            let took = started.elapsed();
+            log::debug!(
+                "apple/agx: a submission of {} dispatches took {} us on the host",
+                self.recorded,
+                took.as_micros()
+            );
             d.reset_fences(&[self.gpu.fence])
                 .map_err(vkerr("vkResetFences"))?;
-            waited.map_err(vkerr("vkWaitForFences"))
+            waited.map_err(vkerr("vkWaitForFences"))?;
+            let launches = std::mem::take(&mut self.launches);
+            self.steps_checked(
+                &launches,
+                u64::try_from(took.as_nanos()).unwrap_or(u64::MAX),
+            )
         }
+    }
+
+    /// After a submission of `launches` that took `took_ns` on the host
+    /// (#1882): the budget of steps for the next, from this one's rate,
+    /// and the refusal of the job when a thread ran past its budget.
+    unsafe fn steps_checked(&mut self, launches: &[u64], took_ns: u64) -> VkResult<()> {
+        let Some(status) = &self.status else {
+            return Ok(());
+        };
+        // SAFETY: the function's contract: the submission that wrote the
+        // host-coherent word has been waited for.
+        let over = unsafe {
+            let word = std::ptr::read_volatile(status.map.cast::<u32>());
+            std::ptr::write_volatile(status.map.cast::<u32>(), 0);
+            word != 0
+        };
+        let budget = self.gpu.step_budget;
+        self.gpu.step_budget = cdm::next_budget(budget, took_ns, over);
+        if self.gpu.step_budget != budget {
+            log::debug!(
+                "apple/agx: the budget of a thread is now {} steps, after a submission of {} us",
+                self.gpu.step_budget,
+                took_ns / 1000
+            );
+        }
+        if !over {
+            return Ok(());
+        }
+        let at: Vec<String> = launches.iter().map(|a| format!("{a:#x}")).collect();
+        Err(format!(
+            "a thread of the launch at {} ran past its {budget} steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission",
+            at.join(", ")
+        ))
     }
 }
 
@@ -1156,7 +1283,9 @@ impl Gpu {
                     .stage(vk::ShaderStageFlags::COMPUTE)
                     .module(k.module)
                     .name(c"main");
+                // #1882: a launch split into parts names its first group.
                 let info = vk::ComputePipelineCreateInfo::default()
+                    .flags(vk::PipelineCreateFlags::DISPATCH_BASE)
                     .stage(stage)
                     .layout(k.layout);
                 k.pipeline = self

@@ -5864,7 +5864,9 @@ fn a_vulkan_triangle_on_mesa_honeykrisp_is_drawn_and_deqp_vk_creates_a_shader() 
 /// image of the Vulkan tests (`VMLAB_HV_TEST_APPLE_GZ22_DEQP`) as the
 /// ANS2's disk, at its shell, on the render node
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
-/// `renderD128`). `None` when either input is not set.
+/// `renderD128`); `software` there is the software Vulkan of the
+/// description's `render_device`, lavapipe in a container (MD15, card
+/// #1882). `None` when either input is not set.
 fn gs3_machine(what: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
     let (Some(boot), Some(deqp)) = (
         input("VMLAB_HV_TEST_APPLE_GZ22_LINUX"),
@@ -5902,11 +5904,16 @@ fn gz22_machine(
         {"id": "vmlab-ans", "path": disk, "format": "raw", "read_only": true,
          "vmstate": false, "bus": "apple_nvme"}
     ]);
-    let extra = serde_json::json!({
-        "display": {"device": "apple-boot-fb", "gpu": "agx",
-                    "render_node": node,
-                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    let mut display = serde_json::json!({
+        "device": "apple-boot-fb", "gpu": "agx",
+        "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
     });
+    if node == "software" {
+        display["render_device"] = "software".into();
+    } else {
+        display["render_node"] = node.into();
+    }
+    let extra = serde_json::json!({ "display": display });
     let mut machine = Running::start_with_extra(
         dir.path(),
         boot,
@@ -6514,11 +6521,13 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         from + names.len(),
         all.len()
     );
+    // #1882: the host driver's own lines too (RADV prints why it lost a
+    // device on the process's stderr).
     let gpu_lines = |machine: &Running| -> Vec<String> {
         std::fs::read_to_string(&machine.hv_log)
             .unwrap_or_default()
             .lines()
-            .filter(|line| line.contains("agx"))
+            .filter(|line| line.contains("agx") || line.contains("amdgpu") || line.contains("radv"))
             .map(String::from)
             .collect()
     };
