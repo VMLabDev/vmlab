@@ -38,6 +38,9 @@
 # ours), linked against Mesa's EGL and GLES. Card GZ25b adds its
 # GLES 3.0 occlusion query program (asahi-mesa/gz25-oq.c, ours), linked
 # against Mesa's EGL and GLES, and the occlusion frames of `gs3-vk oq`.
+# Card GZ20 adds the proof scene of GS2, gz20-scene: gz11-scene.c built with
+# -DGZ20 (a compute shader, transform feedback and tessellation in an
+# OpenGL ES 3.2 context), linked as gz11-scene is.
 #
 #   hv/scripts/asahi-mesa.sh <work-dir>
 #
@@ -209,6 +212,9 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz16-img /w/gz16-img.c \
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz11-scene /w/gz11-scene.c \
 	-I/w/install/usr/include -I/w/mesa/include -L/w/install/usr/lib -lEGL -lGLESv2 -lgbm \
 	-Wl,-rpath-link,/w/install/usr/lib
+aarch64-linux-gnu-gcc -O2 -Wall -Werror -DGZ20 -o /w/root/bin/gz20-scene /w/gz11-scene.c \
+	-I/w/install/usr/include -I/w/mesa/include -L/w/install/usr/lib -lEGL -lGLESv2 -lgbm \
+	-Wl,-rpath-link,/w/install/usr/lib
 # The Vulkan program: its shaders as SPIR-V words in C arrays, the headers
 # of the tree of Mesa, and the loader of the distribution.
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_vert -o /w/gs3-vk.vert.h /w/gs3-vk.vert >/dev/null
@@ -227,7 +233,7 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gs3-vk /w/gs3-vk.c \
 # DT_NEEDED entries, from the arm64 libraries of the distribution.
 python3 - <<"PY"
 import os, shutil, subprocess
-roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz24-pick", "/w/root/bin/gz9-blend", "/w/root/bin/gz14-cs", "/w/root/bin/gz18-xfb", "/w/root/bin/gz19-gst", "/w/root/bin/gz25-oq", "/w/root/bin/gz16-img", "/w/root/bin/gz11-scene", "/w/root/bin/gs3-vk"]
+roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz24-pick", "/w/root/bin/gz9-blend", "/w/root/bin/gz14-cs", "/w/root/bin/gz18-xfb", "/w/root/bin/gz19-gst", "/w/root/bin/gz25-oq", "/w/root/bin/gz16-img", "/w/root/bin/gz11-scene", "/w/root/bin/gz20-scene", "/w/root/bin/gs3-vk"]
 for d, _, files in os.walk("/w/root/usr/lib"):
     roots += [os.path.join(d, f) for f in files if ".so" in f and not os.path.islink(os.path.join(d, f))]
 search = ["/w/root/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/lib"]
