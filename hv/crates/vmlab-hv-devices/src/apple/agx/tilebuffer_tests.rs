@@ -22,6 +22,7 @@ fn store(offset: u32, slot: u32, format: &'static str) -> TileStore {
         slot,
         format,
         ms: false,
+        layered: false,
     }
 }
 
@@ -110,7 +111,8 @@ fn the_offsets_are_the_stores_when_an_attachment_is_not_stored() {
         tile,
         Tilebuffer {
             offsets: vec![(8, 1)],
-            samples: 1
+            samples: 1,
+            layered: false,
         }
     );
     // Eight stored attachments, each where its store says.

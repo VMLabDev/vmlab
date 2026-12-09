@@ -248,6 +248,8 @@ pub fn no_samples(_: &Sample) -> [u32; 4] {
 pub struct Env<'a> {
     pub frag_coord: [f32; 4],
     pub sample_id: i32,
+    /// The invocation numbers of a compute invocation; the third is the
+    /// `Layer` of a fragment one (GZ26b2b).
     pub invocation: [u32; 3],
     /// The words of the uniform buffer.
     pub uniforms: &'a [u32],
@@ -299,6 +301,8 @@ pub struct Effects {
     /// The scalar outputs a vertex invocation wrote (its user varyings,
     /// GZ9b) by location and component, as bits.
     pub varyings: HashMap<(u32, u32), u32>,
+    /// The `Layer` a vertex invocation wrote (GZ26b2b).
+    pub layer: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -849,6 +853,8 @@ struct Parsed<'w> {
     types: HashMap<u32, Ty>,
     values: HashMap<u32, Val>,
     vars: HashMap<u32, (u32, u32)>,
+    /// The constant a variable starts at, where its declaration names one.
+    inits: HashMap<u32, u32>,
     decorations: HashMap<u32, Vec<(u32, u32)>>,
     offsets: HashMap<(u32, u32), u32>,
     body: Vec<Ins<'w>>,
@@ -907,6 +913,7 @@ fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
     let mut types: HashMap<u32, Ty> = HashMap::new();
     let mut values: HashMap<u32, Val> = HashMap::new();
     let mut vars: HashMap<u32, (u32, u32)> = HashMap::new();
+    let mut inits: HashMap<u32, u32> = HashMap::new();
     let mut decorations: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
     // The `Offset` of each member of a struct, for an access chain through
     // a device address.
@@ -988,6 +995,9 @@ fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
                     _ => return Err(ExecError("variable without a pointer type".into())),
                 };
                 vars.insert(w[1], (w[2], pointee));
+                if let Some(&init) = w.get(3) {
+                    inits.insert(w[1], init);
+                }
             }
             op::DECORATE => {
                 decorations
@@ -1014,6 +1024,7 @@ fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
         types,
         values,
         vars,
+        inits,
         decorations,
         offsets,
         body,
@@ -1041,6 +1052,7 @@ fn run_parsed(
     };
     let types = &parsed.types;
     let vars = &parsed.vars;
+    let inits = &parsed.inits;
     let decorations = &parsed.decorations;
     let offsets = &parsed.offsets;
     let subpass_types = &parsed.subpass_types;
@@ -1079,7 +1091,9 @@ fn run_parsed(
     // mistake, which a driver would not report.
     let mut unwritten: HashSet<u32> = vars
         .iter()
-        .filter(|(_, (sc, _))| matches!(*sc, num::SC_PRIVATE | num::SC_OUTPUT))
+        .filter(|(id, (sc, _))| {
+            matches!(*sc, num::SC_PRIVATE | num::SC_OUTPUT) && !inits.contains_key(id)
+        })
         .map(|(id, _)| *id)
         .collect();
     let mut outputs: Vec<(u32, u32)> = Vec::new();
@@ -1103,6 +1117,12 @@ fn run_parsed(
                 }
                 Some(num::BUILTIN_SAMPLE_ID) => Val::Int {
                     bits: env.sample_id as u32 as u64,
+                    width: 32,
+                },
+                // GZ26b2b: the layer of a fragment invocation is the third
+                // of its invocation numbers.
+                Some(num::BUILTIN_LAYER) => Val::Int {
+                    bits: u64::from(env.invocation[2]),
                     width: 32,
                 },
                 Some(BUILTIN_VERTEX_INDEX) => Val::Int {
@@ -1253,6 +1273,11 @@ fn run_parsed(
                 continue;
             }
             _ if resuming => continue,
+            // #1882: a variable with an initializer starts at it.
+            _ if inits.contains_key(&id) => values
+                .get(&inits[&id])
+                .cloned()
+                .ok_or_else(|| ExecError(format!("the initializer of variable {id}")))?,
             _ => zero(types, pointee),
         };
         memory.insert(id, v);
@@ -2247,6 +2272,7 @@ fn run_parsed(
                     Some([p[0].bits32(), p[1].bits32(), p[2].bits32(), p[3].bits32()]);
             }
             BUILTIN_POINT_SIZE => effects.point_size = Some(v.bits32()),
+            num::BUILTIN_LAYER => effects.layer = Some(v.bits32()),
             b => return Err(ExecError(format!("output built-in {b}"))),
         }
     }

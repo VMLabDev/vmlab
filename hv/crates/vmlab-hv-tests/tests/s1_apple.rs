@@ -5864,7 +5864,9 @@ fn a_vulkan_triangle_on_mesa_honeykrisp_is_drawn_and_deqp_vk_creates_a_shader() 
 /// image of the Vulkan tests (`VMLAB_HV_TEST_APPLE_GZ22_DEQP`) as the
 /// ANS2's disk, at its shell, on the render node
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
-/// `renderD128`). `None` when either input is not set.
+/// `renderD128`); `software` there is the software Vulkan of the
+/// description's `render_device`, lavapipe in a container (MD15, card
+/// #1882). `None` when either input is not set.
 fn gs3_machine(what: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
     let (Some(boot), Some(deqp)) = (
         input("VMLAB_HV_TEST_APPLE_GZ22_LINUX"),
@@ -5902,11 +5904,16 @@ fn gz22_machine(
         {"id": "vmlab-ans", "path": disk, "format": "raw", "read_only": true,
          "vmstate": false, "bus": "apple_nvme"}
     ]);
-    let extra = serde_json::json!({
-        "display": {"device": "apple-boot-fb", "gpu": "agx",
-                    "render_node": node,
-                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    let mut display = serde_json::json!({
+        "device": "apple-boot-fb", "gpu": "agx",
+        "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
     });
+    if node == "software" {
+        display["render_device"] = "software".into();
+    } else {
+        display["render_node"] = node.into();
+    }
+    let extra = serde_json::json!({ "display": display });
     let mut machine = Running::start_with_extra(
         dir.path(),
         boot,
@@ -6361,6 +6368,76 @@ fn a_sparse_image_and_a_sparse_buffer_on_mesa_honeykrisp_follow_their_binds() {
     machine.quit();
 }
 
+/// GZ26b2b (GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`), the seam of
+/// layered render passes and of eight colour attachments: on the machine
+/// of [`gs3_machine`], `gs3-vk layers` renders one render pass of three
+/// layers into an RGBA8 image of three layers in optimal tiling, each
+/// layer cleared and given the triangle by the instance of its index
+/// (`gl_Layer`) in a colour of that layer, and reads every layer back
+/// through VK_EXT_host_image_copy. `gs3-vk eight` renders one triangle
+/// into eight linear RGBA8 attachments, each with a clear colour and a
+/// triangle colour of its own. The layers of the render reach the model
+/// through the vertex job's tiling parameters, the layered background and
+/// end-of-tile programs and the layer word of the vertex program; the
+/// host renders them in one layered rendering of a 2D-array view.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (measure/gz26b2b/run.sh)"
+)]
+fn a_layered_image_and_eight_attachments_on_mesa_honeykrisp_are_rendered() {
+    let Some((_dir, mut machine, mut serial)) =
+        gs3_machine("the layered and eight-attachment frames of apple GZ26b2b")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let env = "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp";
+    for (mode, lines) in [
+        (
+            "layers",
+            &[
+                "gs3-vk: layers: shaderOutputLayer 1, hostImageCopy 1",
+                "gs3-vk: layers: the frame of 3 layers is done",
+                "gs3-vk: layers: 0 of 33 points are wrong",
+                "gs3-vk: layers: each layer is cleared and has its triangle",
+            ][..],
+        ),
+        (
+            "eight",
+            &[
+                "gs3-vk: eight: the frame of 8 attachments is done",
+                "gs3-vk: eight: 0 of 88 points are wrong",
+                "gs3-vk: eight: each attachment is cleared and has its triangle",
+            ][..],
+        ),
+    ] {
+        let run = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            &format!("{env} /bin/gs3-vk {mode}; echo gs3-vk exit $?"),
+        );
+        eprintln!("== gs3-vk {mode} ==\n{run}");
+        for line in ["gs3-vk: driver Honeykrisp", "gs3-vk: the device is created"]
+            .iter()
+            .chain(lines)
+            .chain(&["gs3-vk: done", "gs3-vk exit 0"])
+        {
+            assert!(
+                run.contains(line),
+                "gs3-vk {mode} lacks {line:?}\n{run}\n{}",
+                machine.diagnostics()
+            );
+        }
+    }
+    print_agx_lines(&machine);
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
 /// The dEQP baselines of GZ27c: the cases of one case list of the image
 /// of [`gs3_machine`], `VMLAB_HV_TEST_APPLE_GZ27C_LIST` (else
 /// `sparse_resources.image_sparse_residency.2d`; the other is
@@ -6429,11 +6506,13 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
         from + names.len(),
         all.len()
     );
+    // #1882: the host driver's own lines too (RADV prints why it lost a
+    // device on the process's stderr).
     let gpu_lines = |machine: &Running| -> Vec<String> {
         std::fs::read_to_string(&machine.hv_log)
             .unwrap_or_default()
             .lines()
-            .filter(|line| line.contains("agx"))
+            .filter(|line| line.contains("agx") || line.contains("amdgpu") || line.contains("radv"))
             .map(String::from)
             .collect()
     };

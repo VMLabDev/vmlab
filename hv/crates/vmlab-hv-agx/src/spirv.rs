@@ -151,6 +151,8 @@ pub mod num {
     pub const DEC_DESCRIPTOR_SET: u32 = 34;
     pub const DEC_OFFSET: u32 = 35;
     pub const BUILTIN_FRAG_COORD: u32 = 15;
+    pub const BUILTIN_LAYER: u32 = 9;
+    pub const CAP_SHADER_VIEWPORT_INDEX_LAYER: u32 = 5254;
     pub const BUILTIN_SAMPLE_ID: u32 = 18;
     pub const BUILTIN_SAMPLE_MASK: u32 = 20;
     pub const BUILTIN_FRAG_DEPTH: u32 = 22;
@@ -509,6 +511,16 @@ impl Module {
         let ptr = self.ty(&Type::Pointer(storage, Box::new(t.clone())));
         let id = self.id();
         inst(&mut self.globals, op::VARIABLE, &[ptr, id, storage]);
+        id
+    }
+
+    /// A global variable of `storage` class holding a `t`, starting at the
+    /// constant `init` in each invocation (a `Private` variable's
+    /// initializer).
+    pub fn variable_init(&mut self, storage: u32, t: &Type, init: Id) -> Id {
+        let ptr = self.ty(&Type::Pointer(storage, Box::new(t.clone())));
+        let id = self.id();
+        inst(&mut self.globals, op::VARIABLE, &[ptr, id, storage, init]);
         id
     }
 

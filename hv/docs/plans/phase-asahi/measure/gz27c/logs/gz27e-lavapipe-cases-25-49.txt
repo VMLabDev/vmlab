@@ -1,0 +1,120 @@
+# buffer.ssbo cases 25-49 on lavapipe at 14cddf4e0 (#1882), one run: sum.py of the results
+R copy_src_alloc_none_1024 Pass (Passed)
+non_resident_buffer_copy_src_alloc_none_1024 apple/agx: the launch at 0x2ffff48400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_copy_src_alloc_none_1024 apple/agx: the launch at 0x2ffff24000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+non_resident_buffer_copy_src_alloc_none_1024 apple/agx: a submission of 2 dispatches took 195596 us on the host
+R copy_src_alloc_none_16777216 Pass (Passed)
+non_resident_buffer_copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf54400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+non_resident_buffer_copy_src_alloc_none_16777216 apple/agx: a submission of 2 dispatches took 12025 us on the host
+non_resident_buffer_copy_src_alloc_none_16777216 apple/agx@206400000: the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 33554432 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the 
+non_resident_buffer_copy_src_alloc_none_16777216 apple/agx@206400000: a channel error on pipe 2 (slot 1, value 0x1000100): the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 33554432 steps of one submission (#1882): a lo
+R copy_src_alloc_none_65536 Pass (Passed)
+non_resident_buffer_copy_src_alloc_none_65536 apple/agx: the launch at 0x2ffff24400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_copy_src_alloc_none_65536 apple/agx: the launch at 0x2ffff00000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+non_resident_buffer_copy_src_alloc_none_65536 apple/agx: a submission of 2 dispatches took 647 us on the host
+R copy_src_alloc_partial_1024 Pass (Passed)
+non_resident_buffer_copy_src_alloc_partial_1024 apple/agx: the launch at 0x2ffff40400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_copy_src_alloc_partial_1024 apple/agx: the launch at 0x2ffff1c000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+non_resident_buffer_copy_src_alloc_partial_1024 apple/agx: a submission of 2 dispatches took 225 us on the host
+R copy_src_alloc_partial_16777216 Fail (Failed)
+non_resident_buffer_copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf54400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+non_resident_buffer_copy_src_alloc_partial_16777216 apple/agx: a submission of 2 dispatches took 12732 us on the host
+non_resident_buffer_copy_src_alloc_partial_16777216 apple/agx@206400000: the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 33554432 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the 
+non_resident_buffer_copy_src_alloc_partial_16777216 apple/agx@206400000: a channel error on pipe 2 (slot 4, value 0x4000100): the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 33554432 steps of one submission (#1882): a lo
+R copy_src_alloc_partial_65536 Pass (Passed)
+non_resident_buffer_copy_src_alloc_partial_65536 apple/agx: the launch at 0x2ffff14400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_copy_src_alloc_partial_65536 apple/agx: the launch at 0x2fffef0000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+non_resident_buffer_copy_src_alloc_partial_65536 apple/agx: a submission of 2 dispatches took 650 us on the host
+R fill_alloc_none_1024 Pass (Passed)
+non_resident_buffer_fill_alloc_none_1024 apple/agx: the launch at 0x2ffff48000: 2197 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+non_resident_buffer_fill_alloc_none_1024 apple/agx: the launch at 0x2ffff24000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+non_resident_buffer_fill_alloc_none_1024 apple/agx: a submission of 2 dispatches took 9024 us on the host
+R fill_alloc_none_16777216 Pass (Passed)
+non_resident_buffer_fill_alloc_none_16777216 apple/agx: the launch at 0x2ffcf54000: 2197 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+non_resident_buffer_fill_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 161 us on the host
+non_resident_buffer_fill_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 290 us on the host
+non_resident_buffer_fill_alloc_none_16777216 apple/agx: the launch at 0x2ffcf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+non_resident_buffer_fill_alloc_none_16777216 apple/agx: a submission of 2 dispatches took 1509 us on the host
+non_resident_buffer_fill_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 669 us on the host
+non_resident_buffer_fill_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 1247 us on the host
+R fill_alloc_none_65536 Pass (Passed)
+non_resident_buffer_fill_alloc_none_65536 apple/agx: the launch at 0x2ffff24000: 2197 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+non_resident_buffer_fill_alloc_none_65536 apple/agx: the launch at 0x2ffff00000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+non_resident_buffer_fill_alloc_none_65536 apple/agx: a submission of 2 dispatches took 221 us on the host
+R fill_alloc_partial_1024 Pass (Passed)
+non_resident_buffer_fill_alloc_partial_1024 apple/agx: the launch at 0x2ffff40000: 2197 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+non_resident_buffer_fill_alloc_partial_1024 apple/agx: the launch at 0x2ffff1c000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+non_resident_buffer_fill_alloc_partial_1024 apple/agx: a submission of 2 dispatches took 157 us on the host
+R fill_alloc_partial_16777216 Pass (Passed)
+non_resident_buffer_fill_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf54000: 2197 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+non_resident_buffer_fill_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 147 us on the host
+non_resident_buffer_fill_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 265 us on the host
+non_resident_buffer_fill_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+non_resident_buffer_fill_alloc_partial_16777216 apple/agx: a submission of 2 dispatches took 834 us on the host
+non_resident_buffer_fill_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 696 us on the host
+non_resident_buffer_fill_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 1838 us on the host
+R fill_alloc_partial_65536 Pass (Passed)
+non_resident_buffer_fill_alloc_partial_65536 apple/agx: the launch at 0x2ffff14000: 2197 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+non_resident_buffer_fill_alloc_partial_65536 apple/agx: the launch at 0x2fffef0000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+non_resident_buffer_fill_alloc_partial_65536 apple/agx: a submission of 2 dispatches took 207 us on the host
+R multi_copy Pass (Passed)
+non_resident_buffer_multi_copy apple/agx: the launch at 0x2ffff24000: 1504 SPIR-V words, global [4, 1, 1], local [16, 1, 1], 1 thread groups
+non_resident_buffer_multi_copy apple/agx: the launch at 0x2ffff24024: 1504 SPIR-V words, global [4, 1, 1], local [16, 1, 1], 1 thread groups
+non_resident_buffer_multi_copy apple/agx: the launch at 0x2ffff24048: 1504 SPIR-V words, global [4, 1, 1], local [16, 1, 1], 1 thread groups
+non_resident_buffer_multi_copy apple/agx: a submission of 3 dispatches took 16572 us on the host
+R strict_copy_dest_alloc_none_1024 Fail (Failed)
+non_resident_buffer_strict_copy_dest_alloc_none_1024 apple/agx: the launch at 0x2ffff48000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+non_resident_buffer_strict_copy_dest_alloc_none_1024 apple/agx: the launch at 0x2ffff24000: 8452 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_dest_alloc_none_1024 apple/agx: a submission of 2 dispatches took 20085 us on the host
+R strict_copy_dest_alloc_none_16777216 Fail (Failed)
+non_resident_buffer_strict_copy_dest_alloc_none_16777216 apple/agx: the launch at 0x2ffcf54000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+non_resident_buffer_strict_copy_dest_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 223 us on the host
+non_resident_buffer_strict_copy_dest_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 712 us on the host
+non_resident_buffer_strict_copy_dest_alloc_none_16777216 apple/agx: the launch at 0x2ffcf30000: 8452 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_dest_alloc_none_16777216 apple/agx: a submission of 2 dispatches took 1995 us on the host
+R strict_copy_dest_alloc_none_65536 Fail (Failed)
+non_resident_buffer_strict_copy_dest_alloc_none_65536 apple/agx: the launch at 0x2ffff24000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+non_resident_buffer_strict_copy_dest_alloc_none_65536 apple/agx: the launch at 0x2ffff00000: 8452 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_dest_alloc_none_65536 apple/agx: a submission of 2 dispatches took 251 us on the host
+R strict_copy_dest_alloc_partial_1024 Pass (Passed)
+non_resident_buffer_strict_copy_dest_alloc_partial_1024 apple/agx: the launch at 0x2ffff40000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+non_resident_buffer_strict_copy_dest_alloc_partial_1024 apple/agx: the launch at 0x2ffff1c000: 11649 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_dest_alloc_partial_1024 apple/agx: a submission of 2 dispatches took 28092 us on the host
+R strict_copy_dest_alloc_partial_16777216 Fail (Failed)
+non_resident_buffer_strict_copy_dest_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf54000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+non_resident_buffer_strict_copy_dest_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 296 us on the host
+non_resident_buffer_strict_copy_dest_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 584 us on the host
+non_resident_buffer_strict_copy_dest_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf30000: 11649 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_dest_alloc_partial_16777216 apple/agx: a submission of 2 dispatches took 1932 us on the host
+R strict_copy_dest_alloc_partial_65536 Fail (Failed)
+non_resident_buffer_strict_copy_dest_alloc_partial_65536 apple/agx: the launch at 0x2ffff14000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+non_resident_buffer_strict_copy_dest_alloc_partial_65536 apple/agx: the launch at 0x2fffef0000: 11649 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_dest_alloc_partial_65536 apple/agx: a submission of 2 dispatches took 164 us on the host
+R strict_copy_src_alloc_none_1024 Pass (Passed)
+non_resident_buffer_strict_copy_src_alloc_none_1024 apple/agx: the launch at 0x2ffff48400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_src_alloc_none_1024 apple/agx: the launch at 0x2ffff24000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+non_resident_buffer_strict_copy_src_alloc_none_1024 apple/agx: a submission of 2 dispatches took 175 us on the host
+R strict_copy_src_alloc_none_16777216 Fail (Failed)
+non_resident_buffer_strict_copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf54400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+non_resident_buffer_strict_copy_src_alloc_none_16777216 apple/agx: a submission of 2 dispatches took 11508 us on the host
+non_resident_buffer_strict_copy_src_alloc_none_16777216 apple/agx@206400000: a channel error on pipe 2 (slot 20, value 0x14000100): the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 33554432 steps of one submission (#1882): a 
+R strict_copy_src_alloc_none_65536 Pass (Passed)
+non_resident_buffer_strict_copy_src_alloc_none_65536 apple/agx: the launch at 0x2ffff24400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_src_alloc_none_65536 apple/agx: the launch at 0x2ffff00000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+non_resident_buffer_strict_copy_src_alloc_none_65536 apple/agx: a submission of 2 dispatches took 594 us on the host
+R strict_copy_src_alloc_partial_1024 Pass (Passed)
+non_resident_buffer_strict_copy_src_alloc_partial_1024 apple/agx: the launch at 0x2ffff40400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_src_alloc_partial_1024 apple/agx: the launch at 0x2ffff1c000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+non_resident_buffer_strict_copy_src_alloc_partial_1024 apple/agx: a submission of 2 dispatches took 162 us on the host
+R strict_copy_src_alloc_partial_16777216 Fail (Failed)
+non_resident_buffer_strict_copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf54400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+non_resident_buffer_strict_copy_src_alloc_partial_16777216 apple/agx: a submission of 2 dispatches took 11509 us on the host
+non_resident_buffer_strict_copy_src_alloc_partial_16777216 apple/agx@206400000: a channel error on pipe 2 (slot 23, value 0x17000100): the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 33554432 steps of one submission (#1882): a 
+R strict_copy_src_alloc_partial_65536 Pass (Passed)
+non_resident_buffer_strict_copy_src_alloc_partial_65536 apple/agx: the launch at 0x2ffff14400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+non_resident_buffer_strict_copy_src_alloc_partial_65536 apple/agx: the launch at 0x2fffef0000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+non_resident_buffer_strict_copy_src_alloc_partial_65536 apple/agx: a submission of 2 dispatches took 581 us on the host

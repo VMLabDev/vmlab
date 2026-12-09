@@ -472,11 +472,12 @@ fn the_tilebuffer_layout_of_eight_attachments_is_mesas() {
     assert!(why.starts_with("render target 4 does not fit"), "{why}");
 }
 
-/// What the renderer cannot draw yet is refused by name: a layered or a
-/// multisampled attachment needs host images of its layers or samples
-/// (GZ26b), and a format with no host colour attachment is named.
+/// What the renderer cannot draw yet is refused by name: a multisampled
+/// attachment needs host images of its samples (GZ26b2c), and a format
+/// with no host colour attachment is named. A layered attachment is drawn
+/// (GZ26b2b).
 #[test]
-fn a_layered_or_multisampled_attachment_and_a_format_without_a_host_one_are_refused() {
+fn a_multisampled_attachment_and_a_format_without_a_host_one_are_refused() {
     let layered = gpu(
         Format::Rgba8Unorm,
         16,
@@ -486,11 +487,8 @@ fn a_layered_or_multisampled_attachment_and_a_format_without_a_host_one_are_refu
             ..View::PLAIN
         },
     );
-    let why = layered.drawable().unwrap_err();
-    assert!(
-        why.contains("2 layers, a layered render pass") && why.contains("GZ26b"),
-        "{why}"
-    );
+    // GZ26b2b: a layered target is a host image of its layers.
+    assert_eq!(layered.drawable(), Ok(()));
     let msaa = gpu(
         Format::Rgba8Unorm,
         16,

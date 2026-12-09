@@ -78,6 +78,7 @@ pub const PAGE: u64 = 1 << 14;
 /// `Position` and `PointSize` of SPIR-V.
 const BUILTIN_POSITION: u32 = 0;
 const BUILTIN_POINT_SIZE: u32 = 1;
+const BUILTIN_LAYER: u32 = num::BUILTIN_LAYER;
 const BUILTIN_VERTEX_INDEX: u32 = 42;
 const BUILTIN_INSTANCE_INDEX: u32 = 43;
 const SC_PUSH_CONSTANT: u32 = 9;
@@ -101,6 +102,8 @@ pub fn uvs_place(index: u32) -> (u32, u32) {
 pub(super) struct VertexState {
     position: Option<Id>,
     point_size: Option<Id>,
+    /// `Layer`, from the low half of the layer and viewport word (GZ26b2b).
+    layer: Option<Id>,
     push: Option<Id>,
     /// The output of each user varying, by UVS index.
     varyings: std::collections::BTreeMap<u32, Id>,
@@ -144,6 +147,7 @@ impl Tx<'_> {
     pub(super) fn vertex_output_prologue(&mut self, code: &[Instr]) {
         let mut position = false;
         let mut point_size = false;
+        let mut layer = false;
         let mut user = std::collections::BTreeSet::new();
         for ins in code.iter().filter(|i| i.op == Op::StVar) {
             let index = ins.srcs[1];
@@ -152,8 +156,11 @@ impl Tx<'_> {
                 // draw's UVS, so each has its output.
                 position = true;
                 point_size |= self.bindings.uvs_point_size.is_some();
+                layer |= self.bindings.uvs_layer.is_some();
                 for at in 4..self.bindings.uvs_outputs.min(UVS_LIMIT) {
-                    if Some(at) != self.bindings.uvs_point_size {
+                    if Some(at) != self.bindings.uvs_point_size
+                        && Some(at) != self.bindings.uvs_layer
+                    {
                         user.insert(at);
                     }
                 }
@@ -163,6 +170,8 @@ impl Tx<'_> {
             position |= at < 4;
             if Some(at) == self.bindings.uvs_point_size {
                 point_size = true;
+            } else if Some(at) == self.bindings.uvs_layer {
+                layer = true;
             } else if (4..UVS_LIMIT).contains(&at) {
                 user.insert(at);
             }
@@ -196,6 +205,19 @@ impl Tx<'_> {
             self.vs.point_size = Some(v);
             self.iface.writes_point_size = true;
         }
+        if layer {
+            let int = Type::Int {
+                width: 32,
+                signed: true,
+            };
+            self.layer_capability();
+            let v = self.builtin_output(&int, BUILTIN_LAYER);
+            let zero = self.m.constant_u32(0);
+            let zero = self.m.emit(op::BITCAST, &int, &[zero]);
+            self.m.emit_void(op::STORE, &[v, zero]);
+            self.vs.layer = Some(v);
+            self.iface.layer = true;
+        }
     }
 
     pub(super) fn st_var(&mut self, ins: &Instr) -> Result<(), String> {
@@ -223,6 +245,22 @@ impl Tx<'_> {
         if Some(index) == self.bindings.uvs_point_size {
             let var = self.vs.point_size.ok_or("no point size output")?;
             self.m.emit_void(op::STORE, &[var, f]);
+            return Ok(());
+        }
+        // GZ26b2b: the layer is the low half of the word, and the viewport
+        // the high half, which the host's one viewport does not take: the
+        // renderer refuses more than one viewport, so a guest index other
+        // than 0 names none of the guest's own.
+        if Some(index) == self.bindings.uvs_layer {
+            let var = self.vs.layer.ok_or("no layer output")?;
+            let mask = self.m.constant_u32(0xffff);
+            let low = self.m.emit(op::BITWISE_AND, &u32_type(), &[bits, mask]);
+            let int = Type::Int {
+                width: 32,
+                signed: true,
+            };
+            let low = self.m.emit(op::BITCAST, &int, &[low]);
+            self.m.emit_void(op::STORE, &[var, low]);
             return Ok(());
         }
         match self.vs.varyings.get(&index) {
@@ -274,6 +312,21 @@ impl Tx<'_> {
             let hit = self.m.emit(op::I_EQUAL, &b, &[at, kc]);
             let old = self.m.emit(op::LOAD, &Type::Float, &[var]);
             let new = self.m.emit(op::SELECT, &Type::Float, &[hit, f, old]);
+            self.m.emit_void(op::STORE, &[var, new]);
+        }
+        // GZ26b2b: the layer word's index writes the layer from its low half.
+        if let (Some(k), Some(var)) = (self.bindings.uvs_layer, self.vs.layer) {
+            let int = Type::Int {
+                width: 32,
+                signed: true,
+            };
+            let mask = self.m.constant_u32(0xffff);
+            let low = self.m.emit(op::BITWISE_AND, &u32_type(), &[bits, mask]);
+            let low = self.m.emit(op::BITCAST, &int, &[low]);
+            let kc = self.m.constant_u32(k);
+            let hit = self.m.emit(op::I_EQUAL, &b, &[at, kc]);
+            let old = self.m.emit(op::LOAD, &int, &[var]);
+            let new = self.m.emit(op::SELECT, &int, &[hit, low, old]);
             self.m.emit_void(op::STORE, &[var, new]);
         }
         Ok(())
@@ -464,7 +517,54 @@ impl Tx<'_> {
     /// The device address of the GPU address `va` through the address
     /// table, and whether it maps; the address of the zero bytes where it
     /// does not.
+    ///
+    /// #1882: inside a loop each access keeps the page it found last, in
+    /// two `Private` variables of its own, and walks the table again only
+    /// for another page. A thread that walks a buffer, such as the copy of
+    /// dEQP's `commonPrograms`, then reads the two levels of the table once
+    /// a page and not at every word. The table does not change during a
+    /// submission, and a page that does not map is kept as 0, which no
+    /// page of the table is.
     pub(super) fn device_address(&mut self, va: Id) -> (Id, Id) {
+        if self.loops == 0 {
+            return self.table_walk(va);
+        }
+        let w = u64_type();
+        let b = Type::Bool;
+        let never = self.m.constant_u64(u64::MAX);
+        let c0 = self.m.constant_u64(0);
+        let key = self.m.variable_init(num::SC_PRIVATE, &w, never);
+        let kept = self.m.variable_init(num::SC_PRIVATE, &w, c0);
+        let k14 = self.m.constant_u64(14);
+        let number = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k14]);
+        let last = self.m.emit(op::LOAD, &w, &[key]);
+        let hit = self.m.emit(op::I_EQUAL, &b, &[number, last]);
+        let walk = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[hit, merge, walk]);
+        self.m.label(walk);
+        let start = self.m.constant_u64(!(PAGE - 1));
+        let start = self.m.emit(op::BITWISE_AND, &w, &[va, start]);
+        let (found, present) = self.table_walk(start);
+        let found = self.m.emit(op::SELECT, &w, &[present, found, c0]);
+        self.m.emit_void(op::STORE, &[kept, found]);
+        self.m.emit_void(op::STORE, &[key, number]);
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
+        let page = self.m.emit(op::LOAD, &w, &[kept]);
+        let present = self.m.emit(op::I_NOT_EQUAL, &b, &[page, c0]);
+        let in_page = self.m.constant_u64(PAGE - 1);
+        let off = self.m.emit(op::BITWISE_AND, &w, &[va, in_page]);
+        let at = self.m.emit(op::I_ADD, &w, &[page, off]);
+        let zero_page = self.push_word(PUSH_ZERO);
+        let at = self.m.emit(op::SELECT, &w, &[present, at, zero_page]);
+        (at, present)
+    }
+
+    /// [`Tx::device_address`] by the two levels of the table.
+    fn table_walk(&mut self, va: Id) -> (Id, Id) {
         let w = u64_type();
         let b = Type::Bool;
         let table = self.push_word(PUSH_TABLE);
