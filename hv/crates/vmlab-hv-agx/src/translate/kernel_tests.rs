@@ -311,11 +311,15 @@ fn a_store_outside_a_kernel_a_vertex_or_a_fragment_shader_is_refused() {
     let e = translate(&program, Stage::Compute, &bindings([8, 1, 1])).unwrap_err();
     assert_eq!(e.op, "store");
     assert!(
-        e.why.contains("outside a kernel, a vertex or a fragment shader"),
+        e.why
+            .contains("outside a kernel, a vertex or a fragment shader"),
         "{e}"
     );
     let t = translate(&program, Stage::Fragment, &bindings([8, 1, 1])).unwrap();
-    assert!(t.interface.stores, "a fragment shader's stores are a draw's");
+    assert!(
+        t.interface.stores,
+        "a fragment shader's stores are a draw's"
+    );
     let t = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap();
     assert!(!t.interface.stores, "a kernel's stores are not a draw's");
 }
