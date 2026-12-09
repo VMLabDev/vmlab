@@ -1909,7 +1909,10 @@ fn ref_decompress(p: &Value) -> usize {
     let name = label(p);
     assert_eq!(decompress_samples(p), 1, "{name}: one sample");
     let t = translate_of(p).unwrap_or_else(|e| panic!("{name}: {e}"));
-    assert_eq!(t.interface.order_barriers, 1, "{name}: the barriers of GD25");
+    assert_eq!(
+        t.interface.order_barriers, 1,
+        "{name}: the barriers of GD25"
+    );
     let (tiles, gpu, want, paged) = decompress_run(p);
     assert_eq!(paged.stores, 256 * tiles.len(), "{name}: the texel stores");
     let mut texels = BTreeSet::new();

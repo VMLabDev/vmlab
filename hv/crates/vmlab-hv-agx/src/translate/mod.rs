@@ -416,9 +416,7 @@ pub fn translate(
         // the kernel has a barrier (GZ15), an exchange (GZ17, GD13) or a
         // barrier of GD25 (GZ17d).
         t.kernel_guard(
-            memory::has_barrier(program)
-                || subgroup::has_exchange(program)
-                || !t.order.is_empty(),
+            memory::has_barrier(program) || subgroup::has_exchange(program) || !t.order.is_empty(),
         );
     }
     if let Some(pre) = &program.preamble {

@@ -77,7 +77,11 @@ fn only_a_group_of_two_to_thirty_two_threads_takes_the_order() {
         ..bindings(32)
     };
     assert!(order(&p, Stage::Kernel, &probe).unwrap().is_empty());
-    assert!(order(&p, Stage::Fragment, &bindings(32)).unwrap().is_empty());
+    assert!(
+        order(&p, Stage::Fragment, &bindings(32))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
