@@ -3124,7 +3124,7 @@ impl Gpu {
             );
             // GZ26b2c: what a multisampled render pass does not take.
             let checked = checked
-                .and_then(|()| self.multisampled(targets, samples, layers, program, zs.is_some()));
+                .and_then(|()| self.multisampled(targets, samples, program, zs.is_some()));
             let layered = layers > 1
                 || plan.is_some_and(|p| {
                     p.draws
@@ -3657,8 +3657,8 @@ impl Gpu {
                         raw,
                         target.width * samples,
                         target.height,
-                        1,
-                        false,
+                        target.view.layers,
+                        target.view.layers > 1,
                         vk::ImageUsageFlags::COLOR_ATTACHMENT
                             | vk::ImageUsageFlags::SAMPLED
                             | vk::ImageUsageFlags::TRANSFER_SRC
@@ -3679,21 +3679,31 @@ impl Gpu {
                 let mut passes: Vec<(usize, usize, bool)> =
                     filled.map(|(image, at)| (image, at, false)).collect();
                 passes.extend((0..n).map(|i| (i, i, true)));
+                // GZ26b2d: a pass for each layer of a layered target, through
+                // a view of that layer of both images.
                 for (image, at, back) in passes {
                     let raw = raw_format(targets[at].format.bytes()).expect("checked above");
-                    let view = self
-                        .device
-                        .create_image_view(
-                            &vk::ImageViewCreateInfo::default()
-                                .image(images[image].0)
-                                .view_type(vk::ImageViewType::TYPE_2D)
-                                .format(raw)
-                                .subresource_range(Self::RANGE),
-                            None,
-                        )
-                        .map_err(vkerr("vkCreateImageView of a raw view"))?;
-                    images.push((vk::Image::null(), view, vk::DeviceMemory::null()));
-                    ms_sets.push((images.len() - 1, image, at, back));
+                    for layer in 0..targets[at].view.layers {
+                        for of in [images[image].0, images[wide_at + at].0] {
+                            let view = self
+                                .device
+                                .create_image_view(
+                                    &vk::ImageViewCreateInfo::default()
+                                        .image(of)
+                                        .view_type(vk::ImageViewType::TYPE_2D)
+                                        .format(raw)
+                                        .subresource_range(vk::ImageSubresourceRange {
+                                            base_array_layer: layer,
+                                            layer_count: 1,
+                                            ..Self::RANGE
+                                        }),
+                                    None,
+                                )
+                                .map_err(vkerr("vkCreateImageView of a raw view"))?;
+                            images.push((vk::Image::null(), view, vk::DeviceMemory::null()));
+                        }
+                        ms_sets.push((images.len() - 2, images.len() - 1, at, back));
+                    }
                 }
             }
             let raw_at = wide_at + if ms { n } else { 0 };
@@ -3929,7 +3939,7 @@ impl Gpu {
             // and its set: an upload reads the target's one-sample image
             // and writes the raw view, a read-back the other way.
             let mut ms_passes = Vec::with_capacity(ms_sets.len());
-            for &(raw_view, _, at, back) in &ms_sets {
+            for &(raw_view, wide_view, at, back) in &ms_sets {
                 let target = &targets[at];
                 let raw = raw_format(target.format.bytes()).expect("checked above");
                 let pipeline = self.ms_pipeline(raw, samples, back)?;
@@ -3942,7 +3952,7 @@ impl Gpu {
                             .set_layouts(&layouts),
                     )
                     .map_err(vkerr("vkAllocateDescriptorSets"))?[0];
-                let wide = images[wide_at + at].1;
+                let wide = images[wide_view].1;
                 let (read, write, width) = if back {
                     (images[raw_view].1, wide, target.width * samples)
                 } else {
@@ -5845,7 +5855,6 @@ impl Gpu {
         &self,
         targets: &[Target],
         samples: u32,
-        layers: u32,
         program: Program,
         zs: bool,
     ) -> Result<(), String> {
@@ -5866,12 +5875,6 @@ impl Gpu {
                 "a render pass of {samples} samples, which {name} does not give every colour framebuffer ({:?}) (GZ26b2c)",
                 self.features.ms_counts
             ));
-        }
-        if layers > 1 || targets.iter().any(|t| t.view.layers > 1) {
-            return Err(
-                "a multisampled render target of layers, which the renderer does not draw yet (GZ26b2c)"
-                    .into(),
-            );
         }
         if zs {
             return Err(

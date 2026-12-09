@@ -412,10 +412,10 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
     assert_eq!(formats.len(), FORMATS);
 }
 
-/// The counts of the layered corpus (GZ26b2b): `corpus.c --layered`, one
-/// sample, every format of the corpus.
-const LAYERED_KEYS: usize = 267;
-const LAYERED_PROGRAMS: usize = 84;
+/// The counts of the layered corpus (GZ26b2b): `corpus.c --layered`, of 1,
+/// 2 and 4 samples (GZ26b2d), every format of the corpus.
+const LAYERED_KEYS: usize = 801;
+const LAYERED_PROGRAMS: usize = 168;
 
 /// The layer a layered program of the harness runs at.
 const LAYER: u32 = 2;
@@ -424,9 +424,12 @@ const LAYER: u32 = 2;
 /// clear of one layer; a load fetches the texel of the invocation's layer
 /// from a 2D array, the layer the third invocation number of a fragment
 /// invocation (`Layer`); a store writes the tile into a 2D array image.
+/// GZ26b2d: of more than one sample, a load fetches the invocation's
+/// sample of the multisampled 2D array, and a store writes every sample.
 fn check_layered(t: &Translation, key: &Value, what: &str) {
     let format = key["format"].as_str().unwrap();
     let op = key["op"].as_str().unwrap();
+    let samples = num(key, "samples") as u32;
     let k = kind(format);
     let widths = channels(format);
     let (x, y) = (3u32, 5u32);
@@ -440,35 +443,46 @@ fn check_layered(t: &Translation, key: &Value, what: &str) {
                 t.interface.textures.iter().all(|i| i.arrayed),
                 "{what}: the load samples a 2D array"
             );
+            assert!(
+                t.interface.textures.iter().all(|i| i.ms == (samples > 1)),
+                "{what}: the load samples a multisampled image exactly of samples"
+            );
             let uniforms = vec![0u32; t.interface.uniform_halves.div_ceil(2).max(1) as usize];
-            let sample = |q: &exec::Sample| -> [u32; 4] {
-                assert_eq!(q.image, TEXTURE_BINDING, "{what}: the texture of rt 0");
-                assert!(q.arrayed, "{what}: a fetch of a 2D array");
-                assert_eq!(q.texel, [x as i32, y as i32, LAYER as i32], "{what}");
-                texel(k, x, y, LAYER)
-            };
-            let env = Env {
-                frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
-                sample_id: 0,
-                invocation: [0, 0, LAYER],
-                uniforms: &uniforms,
-                fetch: &none,
-                read: &none,
-                inputs: &exec::no_inputs,
-                sample: &sample,
-                vertex: [0; 2],
-                push: &[],
-                memory: &exec::no_memory,
-            };
-            let fx = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
-            let out = fx
-                .outputs
-                .get(&0)
-                .unwrap_or_else(|| panic!("{what}: no output for rt 0"));
-            let source = texel(k, x, y, LAYER);
-            for (c, w) in widths.iter().enumerate() {
-                let (want, mask) = expect(k, *w, source[c]);
-                assert_eq!(out[c] & mask, want, "{what} channel {c}");
+            // The texel of a sample: of the layer, and of the sample.
+            let of = |s: u32| texel(k, x, y, LAYER + 4 * s);
+            for s in 0..samples {
+                let sample = |q: &exec::Sample| -> [u32; 4] {
+                    assert_eq!(q.image, TEXTURE_BINDING, "{what}: the texture of rt 0");
+                    assert!(q.arrayed, "{what}: a fetch of a 2D array");
+                    assert_eq!(q.texel, [x as i32, y as i32, LAYER as i32], "{what}");
+                    if samples > 1 {
+                        assert_eq!(q.sample, Some(s), "{what}: the invocation's sample");
+                    }
+                    of(q.sample.unwrap_or(0))
+                };
+                let env = Env {
+                    frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+                    sample_id: s as i32,
+                    invocation: [0, 0, LAYER],
+                    uniforms: &uniforms,
+                    fetch: &none,
+                    read: &none,
+                    inputs: &exec::no_inputs,
+                    sample: &sample,
+                    vertex: [0; 2],
+                    push: &[],
+                    memory: &exec::no_memory,
+                };
+                let fx = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let out = fx
+                    .outputs
+                    .get(&0)
+                    .unwrap_or_else(|| panic!("{what}: no output for rt 0"));
+                let source = of(s);
+                for (c, w) in widths.iter().enumerate() {
+                    let (want, mask) = expect(k, *w, source[c]);
+                    assert_eq!(out[c] & mask, want, "{what} sample {s} channel {c}");
+                }
             }
         }
         "store" => {
@@ -499,11 +513,10 @@ fn check_layered(t: &Translation, key: &Value, what: &str) {
                 memory: &exec::no_memory,
             };
             let fx = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
-            assert_eq!(
-                fx.writes,
-                [(TEXTURE_BINDING, x, y, 0, tile(x, y, 0))],
-                "{what}"
-            );
+            let want: Vec<_> = (0..samples)
+                .map(|s| (TEXTURE_BINDING, x, y, s, tile(x, y, s)))
+                .collect();
+            assert_eq!(fx.writes, want, "{what}");
         }
         _ => panic!("{what}: operation {op}"),
     }
@@ -551,7 +564,8 @@ fn every_layered_background_and_end_of_tile_program_translates_and_computes_its_
             assert_eq!(key["layered"], true, "{name}");
             let format = key["format"].as_str().unwrap();
             let op = key["op"].as_str().unwrap();
-            let what = format!("{format} {op} layered");
+            let samples = num(key, "samples") as u32;
+            let what = format!("{format} {op} layered x{samples}");
             let class = match kind(format) {
                 Kind::Uint => Class::Uint,
                 Kind::Sint => Class::Sint,
@@ -560,7 +574,7 @@ fn every_layered_background_and_end_of_tile_program_translates_and_computes_its_
             let bindings = Bindings {
                 textures: vec![(0, class)],
                 tile: vec![(num(key, "tib_offset") as u32, 0)],
-                samples: 1,
+                samples,
                 ..Bindings::default()
             };
             let stage = if op == "store" {

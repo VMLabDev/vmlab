@@ -1040,11 +1040,20 @@ fn ms_corpus_program(format: &str, op: &str, samples: u32) -> (Vec<u8>, usize, O
 
 /// The same from the programs of a layered render pass (GZ26b2b).
 fn layered_corpus_program(format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
+    layered_ms_corpus_program(format, op, 1)
+}
+
+/// The same of `samples` samples (GZ26b2d).
+fn layered_ms_corpus_program(
+    format: &str,
+    op: &str,
+    samples: u32,
+) -> (Vec<u8>, usize, Option<usize>) {
     let text = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../vmlab-hv-agx/tests/corpus/bg_eot_layered.jsonl"
     ));
-    corpus_program_of(text, format, op, 1)
+    corpus_program_of(text, format, op, samples)
 }
 
 fn corpus_program_of(
@@ -1942,6 +1951,98 @@ fn a_multisampled_render_pass_clears_and_loads_every_sample() {
         assert!(notes.is_empty(), "x{samples}: {notes:?}");
         let (pixels, after) = layered_pixels(&scene, &image);
         assert_eq!(pixels.concat(), packed, "x{samples}: every sample kept");
+        assert_eq!(after, span, "x{samples}: no byte of the span changed");
+    }
+}
+
+/// The layered multisampled render target of GZ26b2d: [`layered_target`]
+/// of 3 layers, of `samples` samples.
+fn layered_ms_target(samples: u32) -> Target {
+    let mut t = layered_target(3);
+    t.view.samples = samples;
+    t
+}
+
+/// The scene of a layered multisampled render pass (GZ26b2d): render
+/// target 0 is [`layered_ms_target`], rendered in its 3 layers, and the
+/// background program of `op` and the end-of-tile program's store are
+/// Mesa's for a layered render pass of `samples` samples.
+fn layered_ms_scene(op: &str, samples: u32) -> Scene {
+    let scene = layered_scene(op, 3, 3, false);
+    let write = |va: u64, bytes: &[u8]| write_pages(&scene, va, bytes);
+    write(PBE0, &target::encode_target_pbe(&layered_ms_target(samples)));
+    let (code, main, preamble) = layered_ms_corpus_program("r8g8b8a8_unorm", op, samples);
+    write(BG_CODE, &code);
+    let before = match op {
+        "clear" => vec![target::encode_uniform_word(4, 8, CLEAR)],
+        _ => vec![target::encode_texture_word(0, 1, USC_PAGE + 0x700)],
+    };
+    write(BG_WORDS, &program_words(&before, BG_CODE, main, preamble));
+    let (code, main, preamble) = layered_ms_corpus_program("r8g8b8a8_unorm", "store", samples);
+    write(EOT_CODE, &code);
+    let pbe_word = target::encode_texture_word(0, 1, PBE0);
+    write(
+        EOT_WORDS,
+        &program_words(&[pbe_word], EOT_CODE, main, preamble),
+    );
+    scene
+}
+
+/// GZ26b2d on the host: a layered multisampled target is uploaded and read
+/// back layer by layer and sample by sample, through a view of each layer
+/// of the host image of its samples and of the one-sample image of its
+/// packed form. Mesa's clear of a layered render pass of 2 and of 4 samples
+/// writes every sample of every pixel of every layer; its load fetches each
+/// sample of the layer of the tile, so a pattern of distinct samples and
+/// layers comes back unchanged, byte for byte.
+#[test]
+fn a_layered_multisampled_render_pass_clears_and_loads_every_sample_of_every_layer() {
+    let [r, g, b, a] = COLOUR.map(|c| (c * 255.0).round() as u8);
+    for samples in [2u32, 4] {
+        let image = layered_ms_target(samples);
+        let scene = layered_ms_scene("clear", samples);
+        let Some(notes) = run_ms(&scene, samples) else {
+            continue;
+        };
+        assert!(notes.is_empty(), "x{samples}: {notes:?}");
+        let (pixels, _) = layered_pixels(&scene, &image);
+        assert_eq!(pixels.len(), (32 * 32 * 3 * samples) as usize);
+        for (n, got) in pixels.iter().enumerate() {
+            for (c, want) in [r, g, b, a].iter().enumerate() {
+                assert!(
+                    got[c].abs_diff(*want) <= 1,
+                    "x{samples}: sample {} of pixel {} of the layers: {got:?}",
+                    n as u32 % samples,
+                    n as u32 / samples
+                );
+            }
+        }
+        let scene = layered_ms_scene("load", samples);
+        let mut span = read(&scene, image.address, image.span());
+        let mut packed = Vec::with_capacity(image.packed_size());
+        for z in 0..3 {
+            for y in 0..image.height {
+                for x in 0..image.width {
+                    for s in 0..samples {
+                        let mut p = sample_pattern(x, y, s);
+                        p[3] = layer_pattern(x, y, z)[2];
+                        packed.extend(p);
+                    }
+                }
+            }
+        }
+        image.store(&packed, &mut span);
+        write_pages(&scene, image.address, &span);
+        let Some(notes) = run_ms(&scene, samples) else {
+            continue;
+        };
+        assert!(notes.is_empty(), "x{samples}: {notes:?}");
+        let (pixels, after) = layered_pixels(&scene, &image);
+        assert_eq!(
+            pixels.concat(),
+            packed,
+            "x{samples}: every sample of every layer kept"
+        );
         assert_eq!(after, span, "x{samples}: no byte of the span changed");
     }
 }
@@ -4817,7 +4918,7 @@ fn a_draw_fetches_every_sample_of_a_multisampled_texture() {
             if open(&mut renderer).is_none() {
                 return;
             }
-            let notes = run_job(&scene, &mut renderer);
+            let (notes, _) = run_kicks(&scene, &mut renderer, None);
             if notes
                 .iter()
                 .any(|n| n.contains(&format!("of {samples} samples, which")))
