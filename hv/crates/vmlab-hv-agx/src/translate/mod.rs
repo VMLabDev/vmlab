@@ -1143,11 +1143,22 @@ impl<'a> Tx<'a> {
                             // address (`internal_coverage_mask`). An
                             // invocation runs for one sample here, so its
                             // coverage is that sample's bit.
-                            Some(60) if self.stage == Stage::Fragment => self.sample_bit(),
-                            _ => {
-                                return Err(bad(
-                                    "only thread_in_grid_x and _y and threadgroup_in_grid_z",
-                                ));
+                            // GZ26b2d: `input_sample_mask`, the samples the
+                            // invocation covers, which Mesa's read of a
+                            // multisampled input attachment walks: its own
+                            // sample's bit, for the same reason.
+                            Some(60 | 124) if self.stage == Stage::Fragment => self.sample_bit(),
+                            // GZ26b2d: the samples of the tile, a constant
+                            // of the render pass.
+                            Some(14) => self
+                                .m
+                                .constant_u32(self.bindings.samples.max(1).trailing_zeros()),
+                            sr => {
+                                return Err(bad(&format!(
+                                    "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask and input_sample_mask",
+                                    sr.and_then(|v| enum_name(crate::isa::SR, v))
+                                        .map_or_else(|| format!("{sr:?}"), str::to_string)
+                                )));
                             }
                         }
                     };
