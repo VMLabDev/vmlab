@@ -2926,9 +2926,9 @@ impl Gpu {
                 None => {
                     let va = plan.occlusion_base + 8 * u64::from(o.index);
                     let mut bytes = [0u8; 8];
-                    users.read(slot, va, &mut bytes).map_err(|f| {
-                        format!("occlusion query {} at {va:#x}: {f}", o.index)
-                    })?;
+                    users
+                        .read(slot, va, &mut bytes)
+                        .map_err(|f| format!("occlusion query {} at {va:#x}: {f}", o.index))?;
                     slots.push((o.index, u64::from_le_bytes(bytes)));
                     slots.len() - 1
                 }

@@ -1340,7 +1340,6 @@ fn the_cache_of_translated_programs_has_a_limit() {
             sampler_count: 0,
             multisamplectl: 0,
             oclqry_base: 0,
-        oclqry_base: 0,
         }),
         sampler_heap: 0,
         sampler_count: 0,
@@ -3012,9 +3011,12 @@ fn an_occlusion_query_counts_the_samples_of_a_half_covered_quad_exactly() {
     s.push(&read(&scene, STREAM, 36));
     let records = RECORDS + 0x100;
     s.ppp(query_record(&scene, records, 2, 0)).draw(6, 6, 0);
-    s.ppp(query_record(&scene, records + 0x20, 3, 1)).draw(6, 6, 0);
-    s.ppp(query_record(&scene, records + 0x40, 0, 0)).draw(6, 6, 0);
-    s.ppp(query_record(&scene, records + 0x60, 2, 2)).draw(6, 3, 6);
+    s.ppp(query_record(&scene, records + 0x20, 3, 1))
+        .draw(6, 6, 0);
+    s.ppp(query_record(&scene, records + 0x40, 0, 0))
+        .draw(6, 6, 0);
+    s.ppp(query_record(&scene, records + 0x60, 2, 2))
+        .draw(6, 3, 6);
     s.terminate();
     scene
         .memory
@@ -3172,7 +3174,10 @@ fn a_draw_that_a_kernel_writes_is_read_after_the_kernel_and_never_kept_by_its_ad
             ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
         )
     };
-    let (left, right) = ([at(-0.5, -0.3), at(-0.5, 0.2)], [at(0.5, -0.3), at(0.5, 0.2)]);
+    let (left, right) = (
+        [at(-0.5, -0.3), at(-0.5, 0.2)],
+        [at(0.5, -0.3), at(0.5, 0.2)],
+    );
     for (x, y) in right {
         let got = pixel_at(&scene, x, y);
         assert!(near(got, TRI_COLOUR), "right at ({x}, {y}): {got:?}");
@@ -3182,7 +3187,10 @@ fn a_draw_that_a_kernel_writes_is_read_after_the_kernel_and_never_kept_by_its_ad
         assert!(near(got, COLOUR), "left at ({x}, {y}): {got:?}");
     }
     assert_eq!(renderer.timing().unwrap().draws, 1);
-    let draw: Vec<u8> = [3u32, 1, 0, 0].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let draw: Vec<u8> = [3u32, 1, 0, 0]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
     scene
         .memory
         .write_slice(&draw, GuestAddress(out_phys(words)))
