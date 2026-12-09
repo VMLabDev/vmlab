@@ -399,6 +399,28 @@ fn st_var_with_its_index_in_a_register_writes_the_output_of_that_index() {
     assert!(e.why.contains("no UVS size"), "{e}");
 }
 
+#[test]
+fn an_unsigned_saturating_subtraction_stops_at_zero() {
+    // GZ18b: `isub $r5, ^r5, u37, sat` of the rasterization shader of
+    // Mesa's geometry shader (its `sub_sat(id, n - 1)`), then st_var r5, 0.
+    let code = [
+        0xce, 0x15, 0xca, 0xaa, 0x18, 0x01, 0x00, 0x00, // isub $r5, ^r5, u37, sat
+        0x11, 0x14, 0x80, 0x80, // st_var r5, 0
+        0x88, 0x00,
+    ];
+    let program = from_parts(&code, None).unwrap();
+    let line = decode_one(&code, 0).unwrap().disasm(0);
+    assert!(line.contains("isub") && line.contains("sat"), "{line}");
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let mut uniforms = vec![0u32; 38];
+    uniforms[37] = 2;
+    let memory = Memory::new(VA, |_| 0);
+    for (vertex, want) in [(0u32, 0u32), (1, 0), (2, 0), (3, 1), (7, 5)] {
+        let fx = run(&t.spirv, &uniforms, &memory, vertex).unwrap();
+        assert_eq!(fx.position.map(|p| p[0]), Some(want), "vertex {vertex}: {line}");
+    }
+}
+
 fn bindings_without_size() -> Bindings {
     Bindings {
         uvs_point_size: Some(6),
