@@ -1,0 +1,100 @@
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_10 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_12 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_16 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_17 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_20 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_24 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_10 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_12 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_16 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_17 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_20 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_24 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict Fail (Some buffer values were incorrect)
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796792723325573629,"vcpu":0}
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"INFO","message":"apple/agx@206400000: the first compute job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796792723542594883,"vcpu":0}
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"WARN","message":"apple/agx@206400000: the renderer: draw 0: the fragment shader at 0x11fff982c0: main offset 0x130: store: store outside a kernel","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796792723809230395,"vcpu":4}
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 1 (slot 2, value 0x2000100): the renderer: draw 0: the fragment shader at 0x11fff982c0: main offset 0x130: store: store outside a kernel","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796792723809242127,"vcpu":4}
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796792723809245283,"vcpu":4}
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 1 at 0xffffffa00005dc80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-2","unix_ns":1796792723821392821,"vcpu":2}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_10 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_12 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_16 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_17 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_20 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_24 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_10 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_12 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_16 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_17 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_20 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 {"level":"WARN","message":"apple/agx@206400000: a job of pipe 2 at 0xffffffa600000000 took 2049285993 ns on the host","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796792736246247162,"vcpu":5}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 {"level":"INFO","message":"apple/agx@206400000: the firmware halts on a job of pipe 2 with Timeout (slot 14, value 0xe000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796792736246267781,"vcpu":5}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 {"level":"INFO","message":"apple/agx@206400000: the firmware resumes after Timeout: slot 14 retires","target":"vmlab_hv_devices::apple::agx","thread":"machine-events","unix_ns":1796792736249474615,"vcpu":null}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 {"level":"WARN","message":"apple/agx@206400000: a job of pipe 2 at 0xffffffa600000000 took 2036014112 ns on the host","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796792740158178073,"vcpu":5}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 {"level":"INFO","message":"apple/agx@206400000: the firmware halts on a job of pipe 2 with Timeout (slot 16, value 0x10000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796792740158195025,"vcpu":5}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 {"level":"INFO","message":"apple/agx@206400000: the firmware resumes after Timeout: slot 16 retires","target":"vmlab_hv_devices::apple::agx","thread":"machine-events","unix_ns":1796792740160354438,"vcpu":null}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_65536 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_65536 {"level":"WARN","message":"apple/agx: the host lost the Vulkan device: vkQueueSubmit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>; the next job opens it again","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-5","unix_ns":1796792740901045394,"vcpu":5}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_65536 {"level":"WARN","message":"apple/agx@206400000: a job of pipe 2 at 0xffffffa600000000 after 6913569 ns on the host: the host lost the device: vkQueueSubmit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796792740907348044,"vcpu":5}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_65536 {"level":"INFO","message":"apple/agx@206400000: the firmware halts on a job of pipe 2 with Timeout (slot 17, value 0x11000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796792740907360106,"vcpu":5}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_65536 {"level":"INFO","message":"apple/agx@206400000: the firmware resumes after Timeout: slot 17 retires","target":"vmlab_hv_devices::apple::agx","thread":"machine-events","unix_ns":1796792740909478502,"vcpu":null}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_1024 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_1024 {"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-5","unix_ns":1796792741695295992,"vcpu":5}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 {"level":"WARN","message":"apple/agx@206400000: a job of pipe 2 at 0xffffffa600000000 took 2048995953 ns on the host","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796792745068652374,"vcpu":6}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 {"level":"INFO","message":"apple/agx@206400000: the firmware halts on a job of pipe 2 with Timeout (slot 19, value 0x13000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796792745068668965,"vcpu":6}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 {"level":"INFO","message":"apple/agx@206400000: the firmware resumes after Timeout: slot 19 retires","target":"vmlab_hv_devices::apple::agx","thread":"machine-events","unix_ns":1796792745070826364,"vcpu":null}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_multi_copy Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_1024 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_16777216 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_65536 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_16777216 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_65536 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 {"level":"WARN","message":"apple/agx@206400000: a job of pipe 2 at 0xffffffa600000000 took 2048321637 ns on the host","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796792761593055602,"vcpu":7}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 {"level":"INFO","message":"apple/agx@206400000: the firmware halts on a job of pipe 2 with Timeout (slot 35, value 0x23000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796792761593070029,"vcpu":7}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 {"level":"INFO","message":"apple/agx@206400000: the firmware resumes after Timeout: slot 35 retires","target":"vmlab_hv_devices::apple::agx","thread":"machine-events","unix_ns":1796792761595210667,"vcpu":null}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 Fail (Failed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 {"level":"WARN","message":"apple/agx@206400000: a job of pipe 2 at 0xffffffa600000000 took 2018847199 ns on the host","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796792766141986086,"vcpu":7}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 {"level":"INFO","message":"apple/agx@206400000: the firmware halts on a job of pipe 2 with Timeout (slot 38, value 0x26000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796792766142002066,"vcpu":7}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 {"level":"INFO","message":"apple/agx@206400000: the firmware resumes after Timeout: slot 38 retires","target":"vmlab_hv_devices::apple::agx","thread":"machine-events","unix_ns":1796792766144149066,"vcpu":null}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_65536 Fail (Failed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_65536 {"level":"WARN","message":"apple/agx: the host lost the Vulkan device: vkQueueSubmit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>; the next job opens it again","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-7","unix_ns":1796792766919900522,"vcpu":7}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_65536 {"level":"WARN","message":"apple/agx@206400000: a job of pipe 2 at 0xffffffa600000000 after 7141248 ns on the host: the host lost the device: vkQueueSubmit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796792766926458131,"vcpu":7}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_65536 {"level":"INFO","message":"apple/agx@206400000: the firmware halts on a job of pipe 2 with Timeout (slot 39, value 0x27000100)","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796792766926474131,"vcpu":7}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_65536 {"level":"INFO","message":"apple/agx@206400000: the firmware resumes after Timeout: slot 39 retires","target":"vmlab_hv_devices::apple::agx","thread":"machine-events","unix_ns":1796792766928711762,"vcpu":null}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_1024 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_1024 {"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-7","unix_ns":1796792767704644689,"vcpu":7}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_multi_copy Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_65536 Pass (Passed)
