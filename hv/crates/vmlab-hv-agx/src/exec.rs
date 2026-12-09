@@ -534,6 +534,18 @@ pub trait DeviceMemory {
         let _ = (binding, coord, texel);
         false
     }
+    /// Write sample `sample` of the texel of a multisampled storage image
+    /// (GZ16e); the default writes sample 0 as [`Self::write_texel`] and
+    /// has no other.
+    fn write_sample(
+        &mut self,
+        binding: u32,
+        coord: [u32; 3],
+        sample: u32,
+        texel: [u32; 4],
+    ) -> bool {
+        sample == 0 && self.write_texel(binding, coord, texel)
+    }
 }
 
 /// The grid of a [`dispatch`]: the number of groups and the local size on
@@ -559,7 +571,9 @@ struct Compute<'a> {
     store: &'a dyn Fn(u64, u32) -> bool,
     /// The texels of the device's images (GZ16).
     texel: &'a dyn Fn(u32, [u32; 3]) -> Option<[u32; 4]>,
-    write_texel: &'a dyn Fn(u32, [u32; 3], [u32; 4]) -> bool,
+    /// The writes of the device's images: binding, coordinate, sample
+    /// (GZ16e) and texel.
+    write_texel: &'a dyn Fn(u32, [u32; 3], u32, [u32; 4]) -> bool,
     /// The work group memory of the invocation's group, by variable (GZ15).
     shared: &'a RefCell<HashMap<u32, Val>>,
     /// The invocations of the group (GZ17).
@@ -593,7 +607,8 @@ pub fn dispatch(
     let read = |a: u64| cell.borrow().read(a);
     let store = |a: u64, v: u32| cell.borrow_mut().write(a, v);
     let texel = |b: u32, c: [u32; 3]| cell.borrow().texel(b, c);
-    let write_texel = |b: u32, c: [u32; 3], t: [u32; 4]| cell.borrow_mut().write_texel(b, c, t);
+    let write_texel =
+        |b: u32, c: [u32; 3], s: u32, t: [u32; 4]| cell.borrow_mut().write_sample(b, c, s, t);
     let plain = |b: u32, x: u32, y: u32, _: u32| texel(b, [x, y, 0]).unwrap_or([0; 4]);
     let mut ran = 0;
     let [lx, ly, lz] = grid.local;
@@ -1761,7 +1776,7 @@ fn run_parsed(
                         })?;
                         let old = u64::from(texel[0]);
                         texel[0] = apply(old) as u32;
-                        if !(c.write_texel)(binding, at, texel) {
+                        if !(c.write_texel)(binding, at, 0, texel) {
                             return Err(ExecError(format!(
                                 "an atomic at {at:?} of the image at binding {binding}, which the device does not have"
                             )));
@@ -2147,7 +2162,7 @@ fn run_parsed(
                 if let Some(k) = compute {
                     let at = [0, 1, 2].map(|i| c.get(i).map_or(0, Val::bits32));
                     let bits = [t[0].bits32(), t[1].bits32(), t[2].bits32(), t[3].bits32()];
-                    if !(k.write_texel)(binding, at, bits) {
+                    if !(k.write_texel)(binding, at, sample, bits) {
                         return Err(ExecError(format!(
                             "a store at {at:?} of the image at binding {binding}, which the device does not have"
                         )));

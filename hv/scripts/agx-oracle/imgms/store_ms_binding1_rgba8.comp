@@ -1,0 +1,14 @@
+#version 450
+// GZ16e: a store into a multisampled image of binding 1, past a second
+// image that the kernel stores into without samples.
+// global: 16 8 4
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(r32ui, binding = 0) writeonly uniform uimage2D flat_img;
+layout(rgba8, binding = 1) writeonly uniform image2DMS img;
+void main() {
+    uvec3 g = gl_GlobalInvocationID;
+    ivec2 p = ivec2(int(g.x), int(g.y));
+    imageStore(img, p, int(g.z), vec4(float(g.z) / 3.0, float(g.x) / 15.0, 0.5, float(g.y) / 7.0));
+    if (g.z == 0u)
+        imageStore(flat_img, p, uvec4(g.x + 16u * g.y, 0u, 0u, 0u));
+}

@@ -99,6 +99,7 @@ fn layouts(bytes: u32) -> Vec<(String, Shape, u32)> {
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
+        samples: 1,
     };
     let mut linear = s(Tiling::Linear, 24, 9);
     linear.linear_stride = (24 * bytes).next_multiple_of(16) + 32;

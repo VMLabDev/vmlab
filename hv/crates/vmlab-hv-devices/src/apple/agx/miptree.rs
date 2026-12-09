@@ -25,6 +25,14 @@
 //! marked uncompressed holds its texels in the image's non-linear layout).
 //! Read for facts under D3, nothing copied.
 //!
+//! GZ16e: a multisampled image is laid out as an image of pixels whose
+//! element is all the pixel's samples side by side, sample 0 first
+//! (`layout.c`, `ail_get_block_size_B`, and `libagx/texture.cl`,
+//! `libagx_image_texel_address`: the pixel's index shifted by the log2 of
+//! the samples, plus the sample). Mesa lays out no linear, block-compressed
+//! or multisampled-and-compressed image of samples here (the last only for
+//! a render target, whose metadata `target.rs` lays out in samples).
+//!
 //! Everything here is a value computed from a descriptor's numbers, with
 //! bounds (GR8): an image past [`MAX_IMAGE_BYTES`] in guest RAM or on the
 //! host is refused by name, before anything is allocated.
@@ -113,6 +121,16 @@ pub struct Shape {
     pub page_aligned_layers: bool,
     /// Lossless compression (the descriptor's `Compressed`).
     pub compressed: bool,
+    /// The samples of a pixel: 1, 2 or 4 (GZ16e). The element is one
+    /// sample's; a pixel's samples are side by side.
+    pub samples: u32,
+}
+
+impl Shape {
+    /// The bytes of one pixel's element: every sample of it.
+    pub fn pixel_bytes(&self) -> u32 {
+        self.element.bytes * self.samples
+    }
 }
 
 /// One level of a miptree.
@@ -206,6 +224,18 @@ impl Miptree {
     /// The layout of `shape`, or the reason it is refused.
     pub fn new(shape: Shape) -> Result<Miptree, String> {
         let e = shape.element;
+        match shape.samples {
+            1 => {}
+            2 | 4 => {
+                if shape.tiling == Tiling::Linear || e.is_block() || shape.compressed {
+                    return Err(format!(
+                        "an image of {} samples that is linear, of a block format or compressed",
+                        shape.samples
+                    ));
+                }
+            }
+            n => return Err(format!("an image of {n} samples")),
+        }
         if shape.width == 0 || shape.height == 0 || shape.layers == 0 {
             return Err(format!(
                 "an image of {} by {} with {} layers",
@@ -322,8 +352,9 @@ impl Miptree {
     /// offsets, tiles and strides, and the end of the last level.
     fn gpu_levels(shape: Shape, count: u32) -> Result<(Vec<Level>, u64), String> {
         let e = shape.element;
-        let tile = page_tile(e.bytes)
-            .ok_or_else(|| format!("a GPU-tiled image of {}-byte elements", e.bytes))?;
+        let pb = shape.pixel_bytes();
+        let tile =
+            page_tile(pb).ok_or_else(|| format!("a GPU-tiled image of {pb}-byte elements"))?;
         let block = e.is_block();
         let (_, _, w_el, h_el, _) = Self::level_dims(shape, 0);
         let stx = w_el.div_ceil(tile.0);
@@ -369,7 +400,7 @@ impl Miptree {
                 tile,
                 stride_el,
             });
-            let bytes = tiles * u64::from(tile.0 * tile.1) * u64::from(e.bytes);
+            let bytes = tiles * u64::from(tile.0 * tile.1) * u64::from(pb);
             offset = align(offset + bytes, CACHELINE);
         }
         let (mut potw, mut poth) = if block {
@@ -401,7 +432,7 @@ impl Miptree {
                 tile: (side, side),
                 stride_el: lw,
             });
-            offset = align(offset + size_el * u64::from(e.bytes), CACHELINE);
+            offset = align(offset + size_el * u64::from(pb), CACHELINE);
             potw = minify(potw, 1);
             poth = minify(poth, 1);
         }
@@ -411,8 +442,9 @@ impl Miptree {
     /// The levels of a twiddled image (`ail_initialize_twiddled`).
     fn twiddled_levels(shape: Shape, count: u32) -> Result<(Vec<Level>, u64), String> {
         let e = shape.element;
-        if !e.bytes.is_power_of_two() || e.bytes > 16 {
-            return Err(format!("a twiddled image of {}-byte elements", e.bytes));
+        let pb = shape.pixel_bytes();
+        if !pb.is_power_of_two() || pb > 16 {
+            return Err(format!("a twiddled image of {pb}-byte elements"));
         }
         let (_, _, w_el, h_el, _) = Self::level_dims(shape, 0);
         let mut levels = Vec::with_capacity(count as usize);
@@ -440,7 +472,7 @@ impl Miptree {
                 tile: (side, side),
                 stride_el: logical_w,
             });
-            let bytes = u64::from(alloc_w) * u64::from(alloc_h) * u64::from(e.bytes);
+            let bytes = u64::from(alloc_w) * u64::from(alloc_h) * u64::from(pb);
             offset = align(offset + bytes, CACHELINE);
         }
         Ok((levels, offset))
@@ -491,11 +523,11 @@ impl Miptree {
     }
 
     /// The offset in guest memory of element (`x`, `y`) of layer `layer` of
-    /// level `level`, from the image's address. The caller keeps the
-    /// coordinates inside the level.
+    /// level `level`, from the image's address: of a multisampled image, its
+    /// sample 0. The caller keeps the coordinates inside the level.
     pub fn offset(&self, level: u32, layer: u32, x: u32, y: u32) -> u64 {
         let lv = &self.levels[level as usize];
-        let bytes = u64::from(self.shape.element.bytes);
+        let bytes = u64::from(self.shape.pixel_bytes());
         let base = u64::from(layer) * self.layer_stride + lv.offset;
         match self.shape.tiling {
             Tiling::Linear => {
@@ -511,6 +543,13 @@ impl Miptree {
         }
     }
 
+    /// The offset in guest memory of sample `sample` of pixel (`x`, `y`)
+    /// of layer `layer` of level `level` (GZ16e): the samples of a pixel
+    /// follow one another. The caller keeps the sample below the image's.
+    pub fn sample_offset(&self, level: u32, layer: u32, x: u32, y: u32, sample: u32) -> u64 {
+        self.offset(level, layer, x, y) + u64::from(sample) * u64::from(self.shape.element.bytes)
+    }
+
     /// The offset of level `level`'s first layer in the host form.
     pub fn host_offset(&self, level: u32) -> u64 {
         self.levels[..level as usize]
@@ -523,7 +562,7 @@ impl Miptree {
         u64::from(l.width_el)
             * u64::from(l.height_el)
             * u64::from(l.layers)
-            * u64::from(self.shape.element.bytes)
+            * u64::from(self.shape.pixel_bytes())
     }
 
     /// The bytes of the host form, every level and layer.
@@ -533,7 +572,7 @@ impl Miptree {
 
     /// Walk every element: its offset in the host form and in guest memory.
     fn each(&self, mut f: impl FnMut(usize, usize)) {
-        let bytes = self.shape.element.bytes as usize;
+        let bytes = self.shape.pixel_bytes() as usize;
         let mut host = 0usize;
         for (l, lv) in self.levels.iter().enumerate() {
             for z in 0..lv.layers {
@@ -572,7 +611,7 @@ impl Miptree {
     /// The bytes [`Miptree::each`] moves at once: a row of a linear image,
     /// else an element.
     fn run(&self) -> usize {
-        let bytes = self.shape.element.bytes as usize;
+        let bytes = self.shape.pixel_bytes() as usize;
         match self.shape.tiling {
             Tiling::Linear => self.levels[0].width_el as usize * bytes,
             _ => bytes,

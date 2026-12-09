@@ -192,6 +192,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed,
+        samples: 1,
     };
     if tiling == Tiling::Linear {
         // The stride shares bits 126 and 127 with the two flags of a
