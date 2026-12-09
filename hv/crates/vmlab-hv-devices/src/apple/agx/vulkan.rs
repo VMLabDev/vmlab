@@ -508,16 +508,28 @@ impl VulkanRenderer {
             ));
         }
         let mut targets = targets(job, users)?;
-        if targets.is_empty() {
+        let program = self.program;
+        // R1 of GZ25b: a job that stores no render target (attachments of
+        // `storeOp` DONT_CARE, or none) still runs the draws of its stream,
+        // whose depth tests and occlusion queries count; with no stream it
+        // has nothing to do.
+        if targets.is_empty() && (program != Program::Guest || stream.is_none()) {
             return Ok(());
         }
-        target::sample_locations(fragment.multisamplectl, target::job_samples(&targets)?)?;
-        let program = self.program;
+        // The samples of the render pass: its targets', or with none those
+        // of its sample locations.
+        let samples = if targets.is_empty() {
+            target::samples_of_locations(fragment.multisamplectl)?
+        } else {
+            target::job_samples(&targets)?
+        };
+        target::sample_locations(fragment.multisamplectl, samples)?;
         // GZ26b: where each target is in the tile, and whether it is sRGB,
         // are the end-of-tile program's stores (F4, F5 of GZ26).
         let tile = match program {
             Program::Guest => {
-                let tile = background::tilebuffer(users, job.vm_slot, &fragment, &mut targets)?;
+                let mut tile = background::tilebuffer(users, job.vm_slot, &fragment, &mut targets)?;
+                tile.samples = samples;
                 for t in &targets {
                     host_format(t.format).ok_or_else(|| {
                         format!(
@@ -586,6 +598,11 @@ impl VulkanRenderer {
         {
             zs_without_draws(users, job.vm_slot, &z)?;
         }
+        // R1 of GZ25b: with no draw, a job that stores no target writes
+        // nothing more.
+        if targets.is_empty() && plan.as_ref().is_none_or(|p| p.draws.is_empty()) {
+            return Ok(());
+        }
         let translated = started.elapsed();
         // GZ10d: the host form of each texture the draws sample, from the
         // cache or converted from guest RAM.
@@ -614,6 +631,7 @@ impl VulkanRenderer {
                 job.vm_slot,
                 &targets,
                 extent,
+                samples,
                 layers,
                 program,
                 None,
@@ -635,6 +653,7 @@ impl VulkanRenderer {
             job.vm_slot,
             &targets,
             extent,
+            samples,
             layers,
             program,
             bg.as_ref(),
@@ -2830,7 +2849,9 @@ impl Gpu {
     }
 
     /// The render pass of one fragment job (GD3) with its stored
-    /// attachments, and their write-back to guest RAM (GD6).
+    /// attachments, and their write-back to guest RAM (GD6). `samples` is
+    /// the job's samples: its targets', or those of its sample locations
+    /// when it stores none (R1 of GZ25b).
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -2838,6 +2859,7 @@ impl Gpu {
         slot: u32,
         targets: &[Target],
         extent: (u32, u32),
+        samples: u32,
         layers: u32,
         program: Program,
         bg: Option<&Background>,
@@ -2904,7 +2926,9 @@ impl Gpu {
         // is waited for before any of its objects is destroyed or its
         // staging memory read.
         unsafe {
-            let staging = self.host_buffer(staging_size as u64)?;
+            // A job that stores no target has no staging bytes: Vulkan
+            // makes no buffer of none.
+            let staging = self.host_buffer(staging_size.max(16) as u64)?;
             for (((target, span), at), meta) in targets.iter().zip(&spans).zip(&offsets).zip(&metas)
             {
                 let packed =
@@ -3013,8 +3037,8 @@ impl Gpu {
                 self.features.input_attachments,
             );
             // GZ26b2c: what a multisampled render pass does not take.
-            let checked =
-                checked.and_then(|()| self.multisampled(targets, layers, program, zs.is_some()));
+            let checked = checked
+                .and_then(|()| self.multisampled(targets, samples, layers, program, zs.is_some()));
             let layered = layers > 1
                 || plan.is_some_and(|p| {
                     p.draws
@@ -3148,6 +3172,7 @@ impl Gpu {
                     &offsets,
                     &staging,
                     extent,
+                    samples,
                     layers,
                     program,
                     tables.as_ref().map(|t| {
@@ -3403,6 +3428,7 @@ impl Gpu {
         offsets: &[usize],
         staging: &Allocation,
         extent: (u32, u32),
+        samples: u32,
         layers: u32,
         program: Program,
         table: Option<(u64, u64)>,
@@ -3418,8 +3444,8 @@ impl Gpu {
         unsafe {
             let n = targets.len();
             // GZ26b2c: the samples of the render pass, one count for every
-            // target (`target::job_samples`).
-            let samples = targets.first().map_or(1, |t| t.view.samples);
+            // target (`target::job_samples`), or with no target those of
+            // its sample locations.
             let ms = samples > 1;
             // GZ9b: a fragment shader that reads the tile reads the colour
             // attachments as input attachments, in the layout of local read.
@@ -5489,11 +5515,11 @@ impl Gpu {
     fn multisampled(
         &self,
         targets: &[Target],
+        samples: u32,
         layers: u32,
         program: Program,
         zs: bool,
     ) -> Result<(), String> {
-        let samples = target::job_samples(targets)?;
         if samples <= 1 {
             return Ok(());
         }

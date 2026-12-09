@@ -1,0 +1,61 @@
+   Compiling vmlab-hv-vmm v0.1.0 (/home/vmlab/src/stc/b1900/src/hv/crates/vmlab-hv-vmm)
+   Compiling vmlab-hv-tests v0.1.0 (/home/vmlab/src/stc/b1900/src/hv/crates/vmlab-hv-tests)
+    Finished `release` profile [optimized] target(s) in 10.97s
+     Running tests/s1_apple.rs (/home/vmlab/src/stc/b1900/target/release/deps/s1_apple-603803d2253eb3a4)
+
+running 1 test
+test occlusion_queries_and_draws_that_kernels_write_on_mesa_honeykrisp_are_exact ... == gs3-vk oq ==
+
+[    3.379084] random: crng init done
+gs3-vk: device Apple M1 (G13G B1), API 1.4.363
+gs3-vk: driver Honeykrisp (id 26), Mesa 26.3.1 (git-fec8830e9c)
+gs3-vk: oq: occlusionQueryPrecise 1, multiDrawIndirect 1, drawIndirectCount 1
+gs3-vk: oq: the first device is created
+gs3-vk: oq: query: query 0: 3500 samples read, 3500 copied, want 3500
+gs3-vk: oq: query: query 1: 0 samples read, 0 copied, want 0
+gs3-vk: oq: query: query 2: 1 samples read, 1 copied, want nonzero, the precise count is 3500
+gs3-vk: oq: query: 0 of 7000 pixels are wrong, 3500 drawn
+gs3-vk: oq: query: the count and the picture are exact
+gs3-vk: oq: count: query 0: 5250 samples read, 5250 copied, want 5250
+gs3-vk: oq: count: 0 of 7000 pixels are wrong, 5250 drawn
+gs3-vk: oq: count: the count and the picture are exact
+gs3-vk: oq: robustBufferAccess 1, VK_EXT_robustness2 1, robustBufferAccess2 1
+gs3-vk: oq: the robust device is created
+gs3-vk: oq: robust: an index buffer of 24 bytes in 4096 bytes of memory, the 12 indices of the right half past its end
+gs3-vk: oq: robust: query 0: 3500 samples read, 3500 copied, want 3500
+gs3-vk: oq: robust: 0 of 7000 pixels are wrong, 3500 drawn
+gs3-vk: oq: robust: the count and the picture are exact
+gs3-vk: oq: the three occlusion frames are exact
+gs3-vk: done
+gs3-vk exit 0
+
+== vmlab-hv's GPU lines ==
+== serial ==
+Initialized dockchannel UART at 0x23d128000
+Initializing
+Device info:
+  Model: Macmini9,1
+  Target: J274
+  Board-ID: 0x22
+  Chip-ID: 0x8103
+
+CPU init (MIDR: 0x611f0221 smp_id:0x0)...
+  CPU part: 0x22 rev: 0x11
+  CPU: M1 Icestorm
+
+boot_args at 0x804bb0000
+  revision:     2
+  version:      2
+  virt_base:    0xfffffe0006804000
+  phys_base:    0x800000000
+  mem_size:     0x1ffccc000
+  top_of_kdata: 0x804bb4000
+  video:
+    base:       0x9ffd00000
+    display:    0x0
+    stride:     0x1000
+    width:      1024
+    height:     768
+    depth:      32bpp
+    density:    0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 64 filtered out; finished in 8.06s
