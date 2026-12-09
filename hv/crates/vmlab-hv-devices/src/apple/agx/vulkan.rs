@@ -366,6 +366,15 @@ impl VulkanRenderer {
         self.gpu.as_ref().map(|gpu| gpu.draws.len())
     }
 
+    /// Set the budget of a render's steps (#1889), once the device is
+    /// open: for a test of the refusal.
+    #[cfg(test)]
+    pub fn set_render_steps(&mut self, steps: u64) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.render_steps = steps;
+        }
+    }
+
     /// Open the device now; the error says why it does not.
     pub fn open(&mut self) -> Result<&Gpu, String> {
         if let Some(why) = &self.failed {

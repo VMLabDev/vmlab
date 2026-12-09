@@ -2143,6 +2143,72 @@ fn a_triangle_of_the_vertex_jobs_stream_is_drawn_between_the_clear_and_the_store
     assert_eq!(renderer.cached_draws(), Some(1));
 }
 
+/// The loop of dEQP-GLES2's `for_constant_iterations.101_iterations_fragment`
+/// as Mesa's compiler wrote it (the same bytes as `LOOP_101` of
+/// `vmlab-hv-agx`'s `translate/kernel_tests.rs`): 101 passes of 9 steps,
+/// over registers `r1` to `r5`, which leave `r2` to `r5` at zero.
+const LOOP_101: [&[u8]; 12] = [
+    &[0x62, 0x05, 0x00, 0x00, 0x00, 0x00],
+    &[0x0e, 0x05, 0x42, 0x16, 0x00, 0x00, 0x00, 0x00],
+    &[0x52, 0xac, 0x42, 0x52, 0x02, 0x01],
+    &[0xfe, 0x08, 0x44, 0x88, 0x48, 0x00],
+    &[0xfe, 0x10, 0x84, 0x88, 0x44, 0x00],
+    &[0x7e, 0x08, 0x44, 0x88, 0x48, 0x00],
+    &[0x2e, 0x11, 0x48, 0x86, 0x24, 0x10, 0x00, 0x00],
+    &[0xfe, 0x12, 0x49, 0xa8, 0x48, 0x00],
+    &[0xfe, 0x14, 0x89, 0xa8, 0x44, 0x00],
+    &[0x7e, 0x12, 0x49, 0xa8, 0x44, 0x00],
+    &[0x00, 0xc0, 0xc6, 0xff, 0xff, 0xff],
+    &[0x52, 0x0e, 0x00, 0x00, 0x00, 0x00],
+];
+
+/// The triangle scene with [`LOOP_101`] ahead of Mesa's fragment shader of
+/// the uniform colour, which then writes its colour as before.
+fn looping_triangle_scene() -> Scene {
+    let vertices = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let (code, _) = tri_program("uniform");
+    let mut looped = LOOP_101.concat();
+    looped.extend(code);
+    scene
+        .memory
+        .write_slice(&looped, GuestAddress(more_phys(FS_CODE)))
+        .unwrap();
+    scene
+}
+
+/// #1889 on a device: a draw's fragment shader with a loop counts its
+/// steps against the budget of the render. Under the first budget each of
+/// the 7,000 pixels has far more than the loop's 909 steps, and the
+/// triangle is drawn in its colour. Under a budget of 500 steps a pixel
+/// the loop's thread stops, sets the status word, and the job is refused
+/// by name.
+#[test]
+fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
+    let scene = looping_triangle_scene();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (x, y) = (
+        ((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32,
+        ((-0.3f32 + 1.0) / 2.0 * HEIGHT as f32) as u32,
+    );
+    let got = pixel_at(&scene, x, y);
+    assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
+    renderer.set_render_steps(u64::from(WIDTH * HEIGHT) * 500);
+    let scene = looping_triangle_scene();
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("a thread of draw 0 ran past its 500 steps of one submission (#1889)")),
+        "{notes:?}"
+    );
+}
+
 /// The scissor that the draw names clips it: the left half of the
 /// framebuffer only.
 #[test]
