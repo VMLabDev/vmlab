@@ -656,8 +656,8 @@ device was lost, and vmlab-hv logged no refusal.
 - **H2. What stood behind G6.** In this test, the driver's read-back
   kernel (`vkCmdCopyImageToBuffer`, `hk_cmd_meta.c`) samples the sparse
   image, which a kernel did not do before. For a kernel that loads a
-  storage image (`kload_image`, and dEQP's `shader_intrinsics` cases)
-  the level of the load is `u6l`, which the word list fills with 0. Both
+  storage image (`kload_image` of the oracle) the level of the load is
+  `u6l`, which the word list fills with 0. Both
   are taken now (the level of a load in a uniform, and a kernel that
   samples a texture in sparse mode, above).
 - **H3. A store into a sparse image needs nothing sparse.** Mesa's PBE
