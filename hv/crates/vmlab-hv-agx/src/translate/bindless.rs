@@ -354,13 +354,16 @@ impl Trace {
 }
 
 /// The value of the register `o` that the instruction at index `at` of
-/// `part` (position `here`) reads, when its last write is a `mov` of an
-/// operand the trace knows and no control flow instruction stands between
-/// that write and the read (GZ26b3): every thread that runs the read ran
-/// the `mov` just before it. Mesa's spilled render targets take the offset
-/// of their PBE descriptor so, a `mov` of a uniform register the preamble
-/// filled, inside the `if` of the store's bounds check.
-fn moved_in_block(
+/// `part` (position `here`) reads, when its last write in the order of the
+/// code is a constant one (`ldimm`, or a `mov` of an operand the trace
+/// knows) that every thread running the read has run (GZ26b3): the part
+/// has no loop, and between the write and the read the control flow only
+/// opens blocks (`if`) and closes no more than it opened, with no `else`
+/// of the write's own block. Mesa's spilled render targets take the offset
+/// of their PBE descriptor so, from an `ldimm` or a `mov` of a uniform the
+/// preamble filled, before or inside the `if` of the store's bounds check
+/// and after the stores of earlier targets.
+fn constant_in_reach(
     trace: &Trace,
     part: &[Instr],
     at: usize,
@@ -371,26 +374,57 @@ fn moved_in_block(
     if o.kind != Kind::Reg || o.abs || o.neg || o.sx {
         return None;
     }
-    let want = halves_of(o, preamble);
-    for back in 1..=at {
-        let ins = &part[at - back];
-        if is_flow(ins.op) {
-            return None;
-        }
-        let written = writes(ins, preamble);
-        if !written.iter().any(|h| want.contains(h)) {
-            continue;
-        }
-        let (d, s) = (ins.dests.first()?, ins.srcs.first()?);
-        if ins.op != Op::Mov || halves_of(d, preamble) != want {
-            return None;
-        }
-        if s.kind != Kind::Imm && s.halves().count() != d.halves().count() {
-            return None;
-        }
-        return trace.value(s, preamble, here - back);
+    if part
+        .iter()
+        .any(|i| matches!(i.op, Op::JmpAny | Op::JmpNone | Op::WhileIcmp | Op::WhileFcmp))
+    {
+        return None;
     }
-    None
+    let want = halves_of(o, preamble);
+    // The last write of the register before the read.
+    let w = (0..at).rev().find(|&k| {
+        writes(&part[k], preamble)
+            .iter()
+            .any(|h| want.contains(h))
+    })?;
+    let ins = &part[w];
+    if is_flow(ins.op) {
+        return None;
+    }
+    // From the write to the read the levels the control flow opens (an
+    // `if`'s `nest`) are never fewer than it closes (a `pop_exec`'s), and
+    // no `else` turns the write's own level.
+    let mut open: i64 = 0;
+    for between in &part[w + 1..at] {
+        let nest = i64::try_from(between.immediate("nest").unwrap_or(0)).unwrap_or(0);
+        match between.op {
+            Op::IfIcmp | Op::IfFcmp | Op::PopExec if nest == 0 => return None,
+            Op::IfIcmp | Op::IfFcmp => open += nest,
+            Op::PopExec => open -= nest,
+            Op::ElseIcmp | Op::ElseFcmp if open == 0 => return None,
+            Op::UpdateExec => return None,
+            _ => {}
+        }
+        if open < 0 {
+            return None;
+        }
+    }
+    let (d, s) = (ins.dests.first()?, ins.srcs.first());
+    if halves_of(d, preamble) != want {
+        return None;
+    }
+    let back = at - w;
+    match ins.op {
+        Op::Ldimm16 | Op::Ldimm32 => ins.immediate("imm"),
+        Op::Mov => {
+            let s = s?;
+            if s.kind != Kind::Imm && s.halves().count() != d.halves().count() {
+                return None;
+            }
+            trace.value(s, preamble, here - back)
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
@@ -424,7 +458,7 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 {
                     trace
                         .value(&ins.srcs[2], preamble, here)
-                        .or_else(|| moved_in_block(&trace, part, at, here, preamble, &ins.srcs[2]))
+                        .or_else(|| constant_in_reach(&trace, part, at, here, preamble, &ins.srcs[2]))
                         .and_then(|v| u32::try_from(v).ok())
                 } else {
                     None
