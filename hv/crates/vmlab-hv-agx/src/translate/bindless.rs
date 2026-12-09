@@ -516,7 +516,16 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                     base.value >> 1
                 )));
             }
-            let offset = match trace.value(&offset, preamble, here) {
+            // F1 of GZ26b3 for a sample too (GZ26b4): the offset of the
+            // texture descriptor of a spilled render target that a blend
+            // loads is an `ldimm` after the control flow of the stores
+            // before it.
+            let known = trace.value(&offset, preamble, here).or_else(|| {
+                (slot.is_none())
+                    .then(|| constant_in_reach(&trace, part, at, here, preamble, &offset))
+                    .flatten()
+            });
+            let offset = match known {
                 Some(v) => v,
                 // A texture sampled at an offset that the thread computes
                 // is rung 2 (GZ24, [`super::computed`]): the main part
