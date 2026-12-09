@@ -2181,24 +2181,41 @@ static int oq_frame(VkPhysicalDevice physical, VkDevice device, uint32_t qf, enu
 		   no_results, &results, &results_memory))
 		return 1;
 	/* The index buffer of the robust frame is the six indices of the left
-	 * half and no more, and the draw reads 18: twelve past its end. Its
-	 * memory past the end holds the indices of the two right quarters, so
-	 * an index read there, and not zero, draws the right half. */
+	 * half and no more, at the start of a page of its own memory, and the
+	 * draw reads 18: twelve past its end. The memory past the end holds
+	 * the indices of the two right quarters, so an index read there, and
+	 * not zero, draws the right half. */
 	VkDeviceSize ibo_size = kind == OQ_ROBUST ? 6 * sizeof(uint32_t) : sizeof(indices);
-	if (buffer(physical, device, ibo_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices, &ibo,
-		   &ibo_memory))
-		return 1;
-	VkDeviceSize past = 0;
-	if (kind == OQ_ROBUST) {
+	if (kind != OQ_ROBUST) {
+		if (buffer(physical, device, ibo_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices,
+			   &ibo, &ibo_memory))
+			return 1;
+	} else {
+		VkBufferCreateInfo ibo_info = {
+			.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+			.size = ibo_size,
+			.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+		};
+		TRY(vkCreateBuffer(device, &ibo_info, NULL, &ibo), "vkCreateBuffer (oq index)");
 		vkGetBufferMemoryRequirements(device, ibo, &req);
+		type = memory_type(&memory, req.memoryTypeBits,
+				   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+					   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+		if (type < 0) {
+			printf("gs3-vk: oq: no host-visible memory for the index buffer\n");
+			return 1;
+		}
+		alloc.allocationSize = req.size > 4096 ? req.size : 4096;
+		alloc.memoryTypeIndex = (uint32_t)type;
+		TRY(vkAllocateMemory(device, &alloc, NULL, &ibo_memory), "vkAllocateMemory (oq index)");
+		TRY(vkBindBufferMemory(device, ibo, ibo_memory, 0), "vkBindBufferMemory (oq index)");
 		uint32_t *words;
 		TRY(vkMapMemory(device, ibo_memory, 0, VK_WHOLE_SIZE, 0, (void **)&words),
-		    "vkMapMemory (oq)");
-		for (VkDeviceSize i = 6; i < 18 && (i + 1) * sizeof(uint32_t) <= req.size; i++, past++)
-			words[i] = indices[i];
+		    "vkMapMemory (oq index)");
+		memcpy(words, indices, 18 * sizeof(uint32_t));
 		vkUnmapMemory(device, ibo_memory);
-		printf("gs3-vk: oq: robust: an index buffer of 24 bytes in %llu bytes of memory, %llu indices of the right half past its end\n",
-		       (unsigned long long)req.size, (unsigned long long)past);
+		printf("gs3-vk: oq: robust: an index buffer of %llu bytes in %llu bytes of memory, the 12 indices of the right half past its end\n",
+		       (unsigned long long)ibo_size, (unsigned long long)alloc.allocationSize);
 	}
 
 	/* The pipeline: gs3-vk's shaders, one colour from a push constant. */

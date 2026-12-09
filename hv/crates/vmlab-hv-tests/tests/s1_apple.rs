@@ -6553,6 +6553,7 @@ fn occlusion_queries_and_draws_that_kernels_write_on_mesa_honeykrisp_are_exact()
         "gs3-vk: oq: count: 0 of 7000 pixels are wrong",
         "gs3-vk: oq: count: the count and the picture are exact",
         "gs3-vk: oq: the robust device is created",
+        "gs3-vk: oq: robust: an index buffer of 24 bytes in 4096 bytes of memory, the 12 indices of the right half past its end",
         "gs3-vk: oq: robust: query 0: 3500 samples read, 3500 copied",
         "gs3-vk: oq: robust: 0 of 7000 pixels are wrong",
         "gs3-vk: oq: robust: the count and the picture are exact",
@@ -6579,7 +6580,10 @@ fn occlusion_queries_and_draws_that_kernels_write_on_mesa_honeykrisp_are_exact()
 /// counting target) around a quad over the left half, a quad outside the
 /// frame, and draws in two framebuffers, so one query spans two fragment
 /// jobs, each read back true or false as its draws mean, and every pixel
-/// of both framebuffers checked. The render node is
+/// of both framebuffers checked. The renderbuffers are not compressed
+/// (`nocompress`, as `gz18-xfb` runs): the read-back of a compressed one
+/// runs the driver's decompress kernel, which the model does not yet run
+/// (GZ17c's P4). The render node is
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
 /// `renderD128`).
 #[test]
@@ -6633,8 +6637,8 @@ fn gles3_occlusion_queries_on_mesa_asahi_are_read_back() {
         &mut machine,
         &mut serial,
         &mut n,
-        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp /bin/gz25-oq; \
-         echo gz25-oq exit $?",
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
+         ASAHI_MESA_DEBUG=nocompress /bin/gz25-oq; echo gz25-oq exit $?",
     );
     eprintln!("== gz25-oq ==\n{run}");
     print_agx_lines(&machine);
