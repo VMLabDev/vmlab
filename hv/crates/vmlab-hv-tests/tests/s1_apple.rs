@@ -6627,9 +6627,7 @@ fn a_compute_shader_writes_an_image_on_mesa_asahi_and_the_next_frame_draws_it() 
     let mut n = 0;
     let debug = std::env::var("VMLAB_HV_TEST_APPLE_GZ16D_DEBUG").unwrap_or_default();
     assert!(
-        debug
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == ','),
+        debug.chars().all(|c| c.is_ascii_alphanumeric() || c == ','),
         "VMLAB_HV_TEST_APPLE_GZ16D_DEBUG holds Mesa's debug words: {debug:?}"
     );
     let run = shell(
