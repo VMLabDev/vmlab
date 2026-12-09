@@ -158,7 +158,8 @@ impl Tx<'_> {
                 point_size |= self.bindings.uvs_point_size.is_some();
                 layer |= self.bindings.uvs_layer.is_some();
                 for at in 4..self.bindings.uvs_outputs.min(UVS_LIMIT) {
-                    if Some(at) != self.bindings.uvs_point_size && Some(at) != self.bindings.uvs_layer
+                    if Some(at) != self.bindings.uvs_point_size
+                        && Some(at) != self.bindings.uvs_layer
                     {
                         user.insert(at);
                     }
