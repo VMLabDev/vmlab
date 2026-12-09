@@ -1197,11 +1197,14 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_decode() {
         assert!(t.meta_bytes() > 0);
         let mut meta = vec![0u8; t.meta_bytes()];
         t.mark_meta(&mut meta);
+        // One word for each 16 by 16 tile of the level, marked
+        // uncompressed.
         let plain = super::miptree::uncompressed_tile_word(4).unwrap();
-        assert!(
-            meta.chunks_exact(8)
-                .all(|w| u64::from_le_bytes(w.try_into().unwrap()) == plain)
-        );
+        let marked = meta
+            .chunks_exact(8)
+            .filter(|w| u64::from_le_bytes((*w).try_into().unwrap()) == plain)
+            .count();
+        assert_eq!(marked, (WIDTH.div_ceil(16) * HEIGHT.div_ceil(16)) as usize);
     }
     // Compressed with no acceleration buffer stays refused by name.
     let mut bare = gl_window_pbe(values::R8G8B8A8, BGRA, None);
@@ -1276,12 +1279,10 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_are_written_back() {
             }
         }
         if meta.is_some() {
-            let plain = super::miptree::uncompressed_tile_word(4).unwrap();
-            let written = read(&scene, GL_META, t.meta_bytes());
+            let mut marked = vec![0u8; t.meta_bytes()];
+            t.mark_meta(&mut marked);
             assert!(
-                written
-                    .chunks_exact(8)
-                    .all(|w| u64::from_le_bytes(w.try_into().unwrap()) == plain),
+                read(&scene, GL_META, t.meta_bytes()) == marked,
                 "{format}: the metadata is not marked uncompressed"
             );
         }
