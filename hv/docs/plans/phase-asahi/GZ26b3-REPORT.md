@@ -214,13 +214,31 @@ of the seams show in their disassembly. Nothing of Mesa is copied.
   translation is refused. With them, at four pixels, every target is
   clear plus triangle, and only the words of the spilled pixels are
   written.
-- Multisampled: MS_RESULT
+- Multisampled, the seam:
+  `eight_multisampled_rgba32f_attachments_on_mesa_honeykrisp_spill_every_sample`
+  (`run.sh debug samples32`) on lavapipe at 065c0427b:
+  `gs3-vk: samples32: 0 of 88 points are wrong`, each of the 4 samples of
+  each point checked. Attachment 0 is in the tilebuffer, and 1 to 7 are
+  spilled.
+- Multisampled, the harness: `spill_tests.rs`,
+  `mesas_multisampled_spilled_render_targets_are_written_a_sample_at_a_time`,
+  on the corpus `vk_spill_ms.jsonl` (the background program and the
+  fragment program of that seam). The PBE offsets are traced inside the
+  sample loop to `u0 + (2 * rt + 1) * 24` for rt 1 to 7. Without images
+  by address the translation is refused. With them, at four pixels and for
+  each sample, each run writes that sample of each spilled target, 16
+  bytes at its place in the tiling, and no other byte.
 - `cargo test -q -p vmlab-hv-devices --lib apple::agx` on lavapipe in
-  the container: UNIT_RESULT
+  the container (`run.sh lavapipe`) at 2d1508ec7: 323 passed, 0 failed.
 
 ### What is left after GZ26b4
 
-LEFT_RESULT
+- Mesa runs a kernel on the multisampled images of `samples32` that
+  samples a texture of dimension 8 (2D multisampled). The renderer refuses
+  it by name (`a texture: dimension 8, multisampled`) and the queue moves
+  on. The seam passes without it. This card did not establish what the
+  kernel does. A multisampled texture in a kernel is left for a later
+  card.
 - The RADV check under `win3d-gpu-AMD1.lock` was optional and was not
   run. Every proof above is on lavapipe.
 
