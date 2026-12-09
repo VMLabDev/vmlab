@@ -2641,12 +2641,22 @@ impl Gpu {
             {
                 let packed = std::slice::from_raw_parts(staging.map.add(*at), target.packed_size());
                 target.store(packed, span);
-                if let Err(f) = users.write(slot, target.address, span) {
-                    out = Err(format!(
-                        "the write-back of render target {} at {:#x}: {f}",
-                        target.index, target.address
-                    ));
-                    break;
+                // Page by page (GZ27b, GD20): a page of a sparse
+                // attachment that no table maps is dropped.
+                match users.write_bound(slot, target.address, span) {
+                    Ok(0) => {}
+                    Ok(dropped) => log::debug!(
+                        "apple/agx: the write-back of render target {} at {:#x} dropped {dropped} bytes on pages that are not mapped",
+                        target.index,
+                        target.address
+                    ),
+                    Err(f) => {
+                        out = Err(format!(
+                            "the write-back of render target {} at {:#x}: {f}",
+                            target.index, target.address
+                        ));
+                        break;
+                    }
                 }
                 if let Some((address, meta)) = &mut metas[target_n] {
                     target.mark_meta(meta);
