@@ -127,6 +127,14 @@ main(int argc, char **argv)
       .pNext = &f12,
       .dynamicRendering = VK_TRUE,
    };
+   /* GZ27b: the residency codes of the sparse corpus (vk-sparse/), where
+    * the driver states the feature; the other programs do not use it. */
+   VkPhysicalDeviceFeatures have;
+   vkGetPhysicalDeviceFeatures(phys, &have);
+   VkPhysicalDeviceFeatures core = {
+      .shaderResourceResidency = have.shaderResourceResidency,
+   };
+   fprintf(stderr, "shaderResourceResidency %u\n", have.shaderResourceResidency);
    const char *extensions[] = {VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME};
    VkDeviceCreateInfo dci = {
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
@@ -135,6 +143,7 @@ main(int argc, char **argv)
       .pQueueCreateInfos = &q,
       .enabledExtensionCount = 1,
       .ppEnabledExtensionNames = extensions,
+      .pEnabledFeatures = &core,
    };
    VkDevice dev;
    CHECK(vkCreateDevice(phys, &dci, NULL, &dev));

@@ -287,3 +287,45 @@ impl Residency {
         self.codes[i as usize]
     }
 }
+
+impl Residency {
+    /// The residency block of the translator (GZ27b,
+    /// `vmlab_hv_agx::translate::residency_block`) for a view of levels
+    /// `first` to `last` of `tree`: those levels' codes, each level's
+    /// tiles, tile and size in texels. Refused: a view past the levels,
+    /// levels of unequal layers (a 3D image, which has no sparse
+    /// residency), and what the block refuses (GR8).
+    pub fn block(&self, tree: &Miptree, first: u32, last: u32) -> Result<Vec<u32>, String> {
+        let (first, last) = (first as usize, last as usize);
+        if first > last || last >= self.levels.len() || last >= tree.levels.len() {
+            return Err(format!(
+                "the residency of levels {first} to {last} of an image of {}",
+                self.levels.len()
+            ));
+        }
+        let el = tree.shape.element;
+        let layers = self.levels[first].layers;
+        let mut levels = Vec::with_capacity(last - first + 1);
+        let mut codes = Vec::new();
+        for l in first..=last {
+            let r = self.levels[l];
+            let lv = tree.levels[l];
+            if r.layers != layers {
+                return Err(format!(
+                    "the residency of levels of {} and {} layers",
+                    layers, r.layers
+                ));
+            }
+            levels.push(vmlab_hv_agx::translate::ResidencyLevel {
+                across: r.across,
+                down: r.down,
+                tile: (r.tile.0 * el.width, r.tile.1 * el.height),
+                size: (lv.width, lv.height),
+            });
+            let n = u64::from(r.across) * u64::from(r.down) * u64::from(r.layers);
+            let start = r.offset as usize;
+            codes.extend_from_slice(&self.codes[start..start + n as usize]);
+        }
+        vmlab_hv_agx::translate::residency_block(&levels, layers, &codes)
+    }
+}

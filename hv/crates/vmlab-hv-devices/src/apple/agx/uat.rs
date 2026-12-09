@@ -308,6 +308,32 @@ impl UserVm {
         Ok(())
     }
 
+    /// Write `buf` at `va` of context `slot` page by page, each page
+    /// through its own translation, and drop each page that no table maps
+    /// (GZ27b, GD20: a write to a page that is not bound is dropped): the
+    /// write-back of an attachment, which may be a sparse image whose
+    /// unbound pages the driver left unmapped. Gives the bytes dropped; any
+    /// other fault ends the write.
+    pub fn write_bound(&mut self, slot: u32, va: u64, buf: &[u8]) -> Result<u64, Fault> {
+        let mut done = 0usize;
+        let mut dropped = 0u64;
+        while done < buf.len() {
+            let at = va.checked_add(done as u64).ok_or(Fault::NotUser)?;
+            let room = (PAGE - (at & (PAGE - 1))) as usize;
+            let take = room.min(buf.len() - done);
+            match self.translate(slot, at) {
+                Ok(phys) => self
+                    .memory
+                    .write_slice(&buf[done..done + take], GuestAddress(phys))
+                    .map_err(|_| Fault::NotRam(phys))?,
+                Err(Fault::NotMapped(_)) => dropped += take as u64,
+                Err(f) => return Err(f),
+            }
+            done += take;
+        }
+        Ok(dropped)
+    }
+
     /// Every page of context `slot` that maps to RAM, as a VA and a
     /// physical address, in the order of the VAs, read from the tables and
     /// not from the cache: the walk behind GD4's address table. A table
