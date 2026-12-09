@@ -1,0 +1,30 @@
+apple/agx@206400000: the power domain is off: the GPU keeps nothing
+apple/agx@206400000: the power domain is on
+apple/agx@206400000: the firmware is in the handoff
+apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80
+apple/agx@206400000: Initialize
+apple/agx: RAM at 0x800000000, 0x200000000 bytes: Udmabuf
+apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+apple/agx: a compute job of 1 launch(es): translation 257 us, dispatch and wait 317016 us
+apple/agx@206400000: the first compute job is done
+apple/agx: a draw of 6 indices of 4 bytes at 0x2ffff5c000 (restart false, index None), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, 02, 00, 00, 00, 01, 00, 00, 00, 03, 00, 00, 00]
+apple/agx: a draw of 6 indices of 4 bytes at 0x2ffff5c048 (restart false, index None), 1 instance(s): [0c, 00, 00, 00, 0d, 00, 00, 00, 0e, 00, 00, 00, 0e, 00, 00, 00, 0d, 00, 00, 00, 0f, 00, 00, 00]
+apple/agx: a draw of 6 indices of 4 bytes at 0x2ffff5c000 (restart false, index None), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, 02, 00, 00, 00, 01, 00, 00, 00, 03, 00, 00, 00]
+apple/agx: a frame of 3 draw(s): translation 256 us, conversion 2 us, probe 0 us, render pass 851 us, write-back 132 us
+apple/agx@206400000: the first vertex job is done
+apple/agx@206400000: the first fragment job is done
+apple/agx: a compute job of 2 launch(es): translation 276 us, dispatch and wait 479 us
+apple/agx: a compute job of 2 launch(es): translation 332 us, dispatch and wait 1371 us
+apple/agx: an indirect draw from 0x2ffff1c018: count 6, instances 1, words [6, 1, 0, 0, 0], indices Some((206157824000, 96, 4, false))
+apple/agx: an indirect draw from 0x2ffff1c02c: count 6, instances 1, words [6, 1, 6, 0, 0], indices Some((206157824024, 72, 4, false))
+apple/agx: an indirect draw from 0x2ffff1c040: count 0, instances 0, words [0, 0, 0, 0, 0], indices Some((206157824000, 96, 4, false))
+apple/agx: an indirect draw from 0x2ffff1c054: count 0, instances 0, words [0, 0, 0, 0, 0], indices Some((206157824000, 96, 4, false))
+apple/agx: a draw of 6 indices of 4 bytes at 0x2ffff6c000 (restart false, index None), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, 02, 00, 00, 00, 01, 00, 00, 00, 03, 00, 00, 00]
+apple/agx: a draw of 6 indices of 4 bytes at 0x2ffff6c018 (restart false, index None), 1 instance(s): [04, 00, 00, 00, 05, 00, 00, 00, 06, 00, 00, 00, 06, 00, 00, 00, 05, 00, 00, 00, 07, 00, 00, 00]
+apple/agx: a frame of 2 draw(s): translation 228 us, conversion 2 us, probe 0 us, render pass 613 us, write-back 139 us
+apple/agx: a compute job of 2 launch(es): translation 233 us, dispatch and wait 251 us
+apple/agx@206400000: DestroyContext None
+apple/agx: a compute job of 2 launch(es): translation 816 us, dispatch and wait 1083 us
+apple/agx: a draw of 18 indices of 4 bytes at 0x2ff7f08000 (restart false, index None), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, 02, 00, 00, 00, 01, 00, 00, 00, 03, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 
+apple/agx: a frame of 1 draw(s): translation 200 us, conversion 2 us, probe 0 us, render pass 645 us, write-back 133 us
+apple/agx: a compute job of 2 launch(es): translation 271 us, dispatch and wait 400 us

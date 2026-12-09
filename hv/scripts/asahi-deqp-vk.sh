@@ -95,7 +95,8 @@ for name in $(aarch64-linux-gnu-readelf -d /w/root/deqp-vk/deqp-vk | sed -n "s/.
 	cp "$(realpath "$src")" "/w/root/deqp-vk/lib/$name"
 done
 # The case lists of GZ28, by group, from the must-pass list vk-default, and
-# that of descriptor_indexing for the baseline of GZ24.
+# those of descriptor_indexing for the baseline of GZ24 and of
+# query_pool.occlusion_query for that of GZ25b.
 mustpass=/w/cts/external/vulkancts/mustpass/main/vk-default
 for group in api.smoke \
 	draw.dynamic_rendering.primary_cmd_buff.basic_draw \
@@ -103,7 +104,7 @@ for group in api.smoke \
 	draw.dynamic_rendering.primary_cmd_buff.indirect_draw \
 	compute.pipeline.basic glsl texture query_pool geometry tessellation \
 	sparse_resources.image_sparse_residency.2d sparse_resources.buffer.ssbo \
-	descriptor_indexing; do
+	descriptor_indexing query_pool.occlusion_query; do
 	cat "$mustpass"/*.txt | grep -F "dEQP-VK.$group." >"/w/root/caselists/$group.txt" || true
 	[ -s "/w/root/caselists/$group.txt" ] || { echo "no cases of $group" >&2; exit 1; }
 done
