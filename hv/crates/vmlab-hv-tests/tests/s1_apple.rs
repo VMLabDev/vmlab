@@ -6102,7 +6102,9 @@ fn the_deqp_vk_baseline_of_gz23_gives_every_case_a_result() {
 /// `deqp-gles31` included. The results are the baseline, not a bar: the
 /// test asserts that the run reached every case, and appends each case
 /// that did not pass, the `@H` lines and the counts to
-/// `VMLAB_HV_TEST_APPLE_GZ15B_OUT` when it is set. The render node is
+/// `VMLAB_HV_TEST_APPLE_GZ15B_OUT` when it is set. The guest's
+/// `ASAHI_MESA_DEBUG` is `VMLAB_HV_TEST_APPLE_GZ15B_DEBUG` when it is set
+/// (GZ16d's second baseline: `nocompress`). The render node is
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
 /// `renderD128`).
 #[test]
@@ -6131,6 +6133,16 @@ fn the_deqp_gles31_cases_run_on_mesa_asahi_in_the_guest() {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-')),
         "VMLAB_HV_TEST_APPLE_GZ15B_CASES holds case names and prefixes: {cases:?}"
     );
+    let debug = std::env::var("VMLAB_HV_TEST_APPLE_GZ15B_DEBUG").unwrap_or_default();
+    assert!(
+        debug.chars().all(|c| c.is_ascii_alphanumeric() || c == ','),
+        "VMLAB_HV_TEST_APPLE_GZ15B_DEBUG holds Mesa's debug words: {debug:?}"
+    );
+    let debug = if debug.is_empty() {
+        debug
+    } else {
+        format!("ASAHI_MESA_DEBUG={debug} ")
+    };
     let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
         .unwrap_or_else(|_| "/dev/dri/renderD129".into());
     assert_ne!(
@@ -6207,7 +6219,7 @@ fn the_deqp_gles31_cases_run_on_mesa_asahi_in_the_guest() {
             &mut machine,
             &mut serial,
             &mut n,
-            &format!("sh /mnt/run-gles31.sh {name}"),
+            &format!("{debug}sh /mnt/run-gles31.sh {name}"),
         );
         let lines: Vec<String> = run
             .lines()
