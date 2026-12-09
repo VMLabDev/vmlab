@@ -1091,7 +1091,10 @@ impl<'a> Dispatches<'a> {
                 .map_err(vkerr("vkResetFences"))?;
             waited.map_err(vkerr("vkWaitForFences"))?;
             let launches = std::mem::take(&mut self.launches);
-            self.steps_checked(&launches, u64::try_from(took.as_nanos()).unwrap_or(u64::MAX))
+            self.steps_checked(
+                &launches,
+                u64::try_from(took.as_nanos()).unwrap_or(u64::MAX),
+            )
         }
     }
 
