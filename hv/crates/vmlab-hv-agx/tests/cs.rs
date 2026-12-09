@@ -275,6 +275,8 @@ fn push(global: [u32; 3]) -> Vec<u32> {
     for g in global {
         p.extend([g, 0]);
     }
+    // No bound of the steps of a thread, and no status word (#1882).
+    p.extend([u32::MAX, u32::MAX, 0, 0]);
     assert_eq!(p.len() * 4, KERNEL_PUSH_BYTES as usize);
     p
 }
@@ -429,6 +431,75 @@ fn kernels_compute_what_their_glsl_computes() {
         "image_barrier_1",
     ] {
         assert!(reached.contains_key(m), "the corpus reaches no {m}");
+    }
+}
+
+/// #1882: the bound of a thread's steps. dEQP's copy of
+/// `non_resident_buffer_copy_src_alloc_none_16777216` (`commonPrograms` in
+/// `vktSparseResourcesBufferSparseResidency.cpp`) is one thread in a loop
+/// of 4,194,304 passes, one launch of one group that no split into parts
+/// bounds, and it held the host's queue past amdgpu's 2 s. The corpus's
+/// `loop` kernel stands for it: each thread of place x passes through its
+/// loop `x & 15` times, at least once. Under a budget of no step every
+/// thread leaves its loop at the end of its first pass and then writes
+/// nothing, and a thread sets the status word; under a budget no thread
+/// reaches, the kernel computes what its GLSL computes and sets nothing.
+#[test]
+fn the_one_thread_loop_of_non_resident_buffer_copy_src_stops_at_its_budget_of_steps() {
+    const STATUS: u64 = 0x3000_0000;
+    let corpus = lines("cs.jsonl");
+    let p = corpus.iter().find(|p| p["name"] == "loop").unwrap();
+    let program = program_of(p);
+    let local = [16, 1, 1];
+    let global = global(p["glsl"].as_str().unwrap());
+    let groups = [0, 1, 2].map(|c| global[c].div_ceil(local[c]));
+    let bindings = Bindings {
+        local_size: local,
+        ..Bindings::default()
+    };
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let mut flat = Flat(buffers());
+    let grid = Grid {
+        groups,
+        local,
+        limit: Some(global),
+    };
+    exec::dispatch(
+        &words(p["spirv"].as_str().unwrap()),
+        &grid,
+        &[],
+        &[],
+        &mut flat,
+    )
+    .unwrap();
+    for (budget, stops) in [(0u64, true), (u64::MAX, false)] {
+        let start = buffers();
+        let mut paged = Paged::new(&start);
+        paged.words.insert(STATUS, 0);
+        let mut constants = push(global);
+        constants[10..14].copy_from_slice(&[
+            budget as u32,
+            (budget >> 32) as u32,
+            STATUS as u32,
+            (STATUS >> 32) as u32,
+        ]);
+        let grid = Grid {
+            groups,
+            local,
+            limit: None,
+        };
+        exec::dispatch(&t.spirv, &grid, &[], &constants, &mut paged).unwrap();
+        let ours = paged.buffers(&start);
+        assert_eq!(paged.words[&STATUS], u32::from(stops), "budget {budget}");
+        for x in 0..u64::from(global[0]) {
+            let a = OUT + 4 * x;
+            let want = flat.0[&a];
+            if stops {
+                assert_eq!(ours[&a], UNWRITTEN, "budget {budget}: thread {x}");
+            } else {
+                assert_eq!(ours[&a], want, "budget {budget}: thread {x}");
+            }
+        }
     }
 }
 

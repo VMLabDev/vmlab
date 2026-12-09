@@ -188,6 +188,182 @@ fn one_dispatch() -> Stream {
     s
 }
 
+/// The parts of a dispatch of `groups` from group 0, each at most as
+/// large as `sizes` gives after the part before it; and that they cover
+/// every group once, in order.
+fn parts(groups: [u32; 3], mut sizes: impl FnMut(&cdm::Part) -> u64, first: u64) -> Vec<cdm::Part> {
+    let total: u64 = groups.iter().map(|&g| u64::from(g)).product();
+    let mut out = Vec::new();
+    let (mut start, mut max) = (0, first);
+    let mut seen = vec![false; total as usize];
+    while start < total {
+        let part = cdm::part(groups, start, max);
+        assert!(
+            part.groups() >= 1 && part.groups() <= max.max(1),
+            "{part:?} of {max}"
+        );
+        for z in 0..part.count[2] {
+            for y in 0..part.count[1] {
+                for x in 0..part.count[0] {
+                    let (x, y, z) = (part.base[0] + x, part.base[1] + y, part.base[2] + z);
+                    assert!(x < groups[0] && y < groups[1] && z < groups[2], "{part:?}");
+                    let n = u64::from(x)
+                        + u64::from(groups[0])
+                            * (u64::from(y) + u64::from(groups[1]) * u64::from(z));
+                    assert!(
+                        n >= start && n < start + part.groups(),
+                        "{part:?} from {start}"
+                    );
+                    assert!(!seen[n as usize], "group {n} twice");
+                    seen[n as usize] = true;
+                }
+            }
+        }
+        start += part.groups();
+        max = sizes(&part);
+        out.push(part);
+    }
+    assert!(seen.iter().all(|s| *s));
+    out
+}
+
+/// F3 of `GZ27-REPORT.md` (#1882): dEQP's
+/// `non_resident_buffer_copy_src_alloc_none_16777216` copies 16 MiB with
+/// one launch of 1,048,576 threads in groups of 32, which ran 2.04 s as one
+/// submission on RADV, past amdgpu's `lockup_timeout` of 2 s, and the next
+/// case (`..._alloc_none_65536`) lost the device at its first submission.
+/// Split, its 32,768 groups are 1,024 first; at the rate RADV gave (2 s
+/// for the whole launch) each later part is sized to 250 ms, 4,015 groups,
+/// and no part takes more than an eighth of the limit.
+#[test]
+fn the_16_mib_copy_of_non_resident_buffer_copy_src_runs_in_parts_below_the_host_limit() {
+    let grid = Grid {
+        global: [1 << 20, 1, 1],
+        local: [32, 1, 1],
+    };
+    assert_eq!(grid.group_count(), 32_768);
+    // RADV's rate: 2.04 s for 32,768 groups.
+    let ns_per_group = 2_040_000_000 / 32_768;
+    let got = parts(
+        grid.groups(),
+        |p| cdm::next_part(p.groups(), p.groups() * ns_per_group),
+        cdm::FIRST_PART_GROUPS,
+    );
+    assert_eq!(got[0].count, [1024, 1, 1]);
+    for p in &got {
+        assert!(p.groups() * ns_per_group <= cdm::PART_TARGET_NS, "{p:?}");
+    }
+    assert_eq!(got[1].base, [1024, 0, 0]);
+    assert_eq!(got[1].count, [4015, 1, 1]);
+    assert_eq!(got.len(), 9, "{got:?}");
+    // The 64 KiB case's launch, 128 groups, stays one dispatch.
+    let small = Grid {
+        global: [4096, 1, 1],
+        local: [32, 1, 1],
+    };
+    assert_eq!(
+        cdm::part(small.groups(), 0, small.group_count()),
+        cdm::Part {
+            base: [0; 3],
+            count: [128, 1, 1]
+        }
+    );
+}
+
+/// A part takes whole planes when it starts a plane and one fits, whole
+/// rows when it starts a row and one fits, else a run of one row; the
+/// parts of any grid cover each group once, in order.
+#[test]
+fn the_parts_of_a_grid_are_planes_rows_or_runs_and_cover_it_once() {
+    assert_eq!(
+        cdm::part([10, 4, 6], 0, 100),
+        cdm::Part {
+            base: [0, 0, 0],
+            count: [10, 4, 2]
+        }
+    );
+    assert_eq!(
+        cdm::part([10, 4, 6], 80, 25),
+        cdm::Part {
+            base: [0, 0, 2],
+            count: [10, 2, 1]
+        }
+    );
+    assert_eq!(
+        cdm::part([10, 4, 6], 83, 25),
+        cdm::Part {
+            base: [3, 0, 2],
+            count: [7, 1, 1]
+        }
+    );
+    assert_eq!(
+        cdm::part([10, 4, 6], 30, 25),
+        cdm::Part {
+            base: [0, 3, 0],
+            count: [10, 1, 1]
+        }
+    );
+    assert_eq!(
+        cdm::part([10, 4, 6], 0, 7),
+        cdm::Part {
+            base: [0, 0, 0],
+            count: [7, 1, 1]
+        }
+    );
+    for groups in [[1, 1, 1], [7, 1, 1], [10, 4, 6], [3, 65535, 1], [5, 3, 9]] {
+        for size in [1, 2, 5, 9, 31, 1000] {
+            parts(groups, |_| size, size);
+        }
+        // Sizes that change from part to part, as the host's rate does.
+        let mut n = 0;
+        parts(
+            groups,
+            |p| {
+                n += 1;
+                (p.groups() * 3 + n) % 17 + 1
+            },
+            4,
+        );
+    }
+}
+
+/// The next part holds what the target time holds at the rate of the last
+/// part, at most eight times it and at least one group.
+#[test]
+fn the_next_part_follows_the_rate_of_the_last() {
+    let target = cdm::PART_TARGET_NS;
+    // 1,024 groups in an eighth of the target: eight times as many.
+    assert_eq!(cdm::next_part(1024, target / 8), 8192);
+    // 1,024 groups in a millisecond: capped at eight times.
+    assert_eq!(cdm::next_part(1024, 1_000_000), 8192);
+    // In twice the target: half as many.
+    assert_eq!(cdm::next_part(1024, 2 * target), 512);
+    // One group past any target: still one.
+    assert_eq!(cdm::next_part(1, 100 * target), 1);
+    // No time measured: the cap.
+    assert_eq!(cdm::next_part(3, 0), 24);
+}
+
+/// #1882: the budget of a thread's steps follows the rate of the last
+/// submission in which a thread ran out of it, so that the loop of one
+/// thread of `non_resident_buffer_copy_src_alloc_none_16777216` is held to
+/// the bound, far below amdgpu's 2 s, and never grows past the most.
+#[test]
+fn the_budget_of_a_thread_in_non_resident_buffer_copy_src_follows_the_rate_of_a_refusal() {
+    let bound = cdm::SUBMISSION_BOUND_NS;
+    let most = cdm::MAX_THREAD_STEPS;
+    // No thread past its budget: as it is, however long it took.
+    assert_eq!(cdm::next_budget(most, 10 * bound, false), most);
+    assert_eq!(cdm::next_budget(most / 2, 1, false), most / 2);
+    // A refusal that took four times the bound: a quarter.
+    assert_eq!(cdm::next_budget(most, 4 * bound, true), most / 4);
+    // A refusal in half the bound grows twice, and never past the most.
+    assert_eq!(cdm::next_budget(most / 4, bound / 2, true), most / 2);
+    assert_eq!(cdm::next_budget(most, 1, true), most);
+    // Never below one step.
+    assert_eq!(cdm::next_budget(1, u64::MAX, true), 1);
+}
+
 #[test]
 fn the_block_types_and_modes_are_the_genxml_values() {
     let blocks = by_name("CDM Launch Word 0").field("Block Type");
@@ -1404,4 +1580,71 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
         err.contains("the kernel of the launch at") && err.contains("texture 0"),
         "{err}"
     );
+}
+
+/// GZ19: a kernel's code is read past the first 0x1000 bytes and past the
+/// end of its page, a page more each time its `stop` is not found yet, as
+/// the tessellator kernels of libagx are longer than 0x1000 bytes. Code
+/// that has no `stop` within [`MAX_CODE`](super::background::MAX_CODE)
+/// fails by name.
+#[test]
+fn a_kernel_longer_than_a_page_is_read_to_its_stop_across_pages() {
+    use super::background;
+    use super::fuzzing::{self, Scene};
+    use super::target::usc;
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_agx::isa::Op;
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = fuzzing::UVA + 4 * PAGE + 0x100;
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((code - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(words, &list);
+    // 3,000 moves of 6 bytes, 0x4650 bytes: to the next page, then `stop`.
+    let moves = 3000;
+    let mut program = Vec::new();
+    for _ in 0..moves {
+        program.extend_from_slice(&[0x7e, 0x01, 0x84, 0x09, 0x80, 0x00]);
+    }
+    program.extend_from_slice(&[0x88, 0x00]);
+    write(code, &program);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let words_list = background::usc(&mut users, fuzzing::VM_SLOT, words, "the kernel").unwrap();
+    let read = background::program(
+        &mut users,
+        fuzzing::VM_SLOT,
+        fuzzing::UVA,
+        &words_list,
+        "the kernel",
+    )
+    .unwrap();
+    assert_eq!(read.main.len(), moves + 1);
+    assert_eq!(read.main.last().unwrap().op, Op::Stop);
+    assert!(read.main[..moves].iter().all(|i| i.op == Op::Mov));
+
+    // The same moves with no `stop`, to the end of the mapping: refused.
+    let mut endless = Vec::new();
+    while endless.len() + 6 <= (3 * PAGE - 0x100) as usize {
+        endless.extend_from_slice(&[0x7e, 0x01, 0x84, 0x09, 0x80, 0x00]);
+    }
+    write(code, &endless);
+    let e = background::program(
+        &mut users,
+        fuzzing::VM_SLOT,
+        fuzzing::UVA,
+        &words_list,
+        "the kernel",
+    )
+    .unwrap_err();
+    assert!(e.starts_with("the kernel: the main at"), "{e}");
 }

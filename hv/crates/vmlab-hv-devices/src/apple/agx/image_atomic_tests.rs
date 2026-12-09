@@ -477,6 +477,8 @@ pub(super) fn push(global: [u32; 3]) -> Vec<u32> {
     for g in global {
         p.extend([g, 0]);
     }
+    // No bound of the steps of a thread, and no status word (#1882).
+    p.extend([u32::MAX, u32::MAX, 0, 0]);
     assert_eq!(p.len() * 4, KERNEL_PUSH_BYTES as usize);
     p
 }

@@ -34,6 +34,16 @@
 //!   clears the element's bits and an OR that sets them. An element that
 //!   is not a multiple of its size writes nothing. A converting format is
 //!   refused by name.
+//! - **The budget of a thread's steps** (#1882). A launch of one thread
+//!   that loops, such as dEQP's `commonPrograms` copy, cannot be split into
+//!   parts, and one that held the host's queue past amdgpu's 2 s lost the
+//!   device. At the end of each pass through a loop a thread adds the
+//!   pass's steps (`flow::steps`) to its count; past the budget in the push
+//!   constants ([`PUSH_BUDGET`]) it becomes inactive for the rest of the
+//!   program, so it leaves every loop and writes nothing more, and it sets
+//!   the status word at [`PUSH_STATUS`], by which the renderer refuses the
+//!   job by name. Inside a loop, each access keeps the page it found last
+//!   (`vertex.rs`, `device_address`).
 
 use super::{Stage, Tx, alu::u64_type};
 use crate::isa::{Instr, Kind, enum_name};
@@ -43,7 +53,18 @@ use crate::spirv::{Id, Type, op, u32_type};
 /// addresses (as for a vertex program), then the global size of the launch
 /// in threads, one 64-bit word an axis.
 pub const PUSH_GLOBAL: u32 = 16;
-pub const KERNEL_PUSH_BYTES: u32 = 40;
+/// #1882: after the global size, the steps a thread may take in one
+/// submission, then the device address of the word a thread that takes
+/// more sets to 1 ([`OVERRUN`]); a status address of 0 has nothing set.
+pub const PUSH_BUDGET: u32 = 40;
+pub const PUSH_STATUS: u32 = 48;
+pub const KERNEL_PUSH_BYTES: u32 = 56;
+
+/// The `r0l` of a thread that took more steps than its budget: so many
+/// pops from active that no `pop_exec`, `else` or `while` of one pass
+/// through a loop makes it active again, and it is set again at the end of
+/// each pass (#1882).
+const OVERRUN_R0L: u16 = 0x4000;
 
 const BUILTIN_WORKGROUP_ID: u32 = 26;
 const BUILTIN_LOCAL_INVOCATION_ID: u32 = 27;
@@ -72,6 +93,8 @@ pub(super) struct KernelState {
     /// The work group array of each block of an imageblock, by tile
     /// offset, and the class of its texels (GZ18c, `block.rs`).
     pub(super) blocks: std::collections::BTreeMap<u32, (Id, super::Class)>,
+    /// The steps the thread has taken in its loops (#1882).
+    steps: Option<Id>,
 }
 
 /// What a special register of GF23 is in a kernel.
@@ -182,6 +205,62 @@ impl Tx<'_> {
             .emit_void(op::BRANCH_CONDITIONAL, &[inside, merge, out]);
         self.m.label(out);
         self.m.emit_void(op::RETURN, &[]);
+        self.m.label(merge);
+    }
+
+    /// The end of a pass through a loop of `weight` steps (#1882): the
+    /// thread adds them to its count, and a thread whose count passes the
+    /// budget of the submission ([`PUSH_BUDGET`]) leaves every loop and
+    /// writes nothing more, as an inactive thread, and sets the status word
+    /// ([`PUSH_STATUS`]), by which the host refuses the job. So no thread
+    /// of a submission runs more than its budget of steps, whatever its
+    /// loops count, and the host's time of the submission is bounded.
+    pub(super) fn count_steps(&mut self, weight: u64) {
+        let w = u64_type();
+        let b = Type::Bool;
+        let var = match self.ks.steps {
+            Some(v) => v,
+            None => {
+                let c0 = self.m.constant_u64(0);
+                let v = self.m.variable_init(crate::spirv::num::SC_PRIVATE, &w, c0);
+                self.ks.steps = Some(v);
+                v
+            }
+        };
+        let taken = self.m.emit(op::LOAD, &w, &[var]);
+        let k = self.m.constant_u64(weight);
+        let taken = self.m.emit(op::I_ADD, &w, &[taken, k]);
+        self.m.emit_void(op::STORE, &[var, taken]);
+        let budget = self.push_word(PUSH_BUDGET);
+        let over = self.m.emit(op::U_GREATER_THAN, &b, &[taken, budget]);
+        let then = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[over, then, merge]);
+        self.m.label(then);
+        let r0l = self.m.constant_u16(OVERRUN_R0L);
+        self.store_half(true, 0, r0l);
+        let exec = self.exec.expect("a loop has the flag");
+        let off = self.m.constant_bool(false);
+        self.m.emit_void(op::STORE, &[exec, off]);
+        let status = self.push_word(PUSH_STATUS);
+        let c0 = self.m.constant_u64(0);
+        let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);
+        let write = self.m.id();
+        let written = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[written, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[named, write, written]);
+        self.m.label(write);
+        let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u32_type()));
+        let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[status]);
+        let one = self.m.constant_u32(1);
+        self.m
+            .emit_void(op::STORE, &[ptr, one, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
+        self.m.emit_void(op::BRANCH, &[written]);
+        self.m.label(written);
+        self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
     }
 

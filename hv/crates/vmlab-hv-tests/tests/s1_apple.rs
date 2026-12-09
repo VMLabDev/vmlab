@@ -5864,7 +5864,9 @@ fn a_vulkan_triangle_on_mesa_honeykrisp_is_drawn_and_deqp_vk_creates_a_shader() 
 /// image of the Vulkan tests (`VMLAB_HV_TEST_APPLE_GZ22_DEQP`) as the
 /// ANS2's disk, at its shell, on the render node
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
-/// `renderD128`). `None` when either input is not set.
+/// `renderD128`); `software` there is the software Vulkan of the
+/// description's `render_device`, lavapipe in a container (MD15, card
+/// #1882). `None` when either input is not set.
 fn gs3_machine(what: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
     let (Some(boot), Some(deqp)) = (
         input("VMLAB_HV_TEST_APPLE_GZ22_LINUX"),
@@ -5902,11 +5904,16 @@ fn gz22_machine(
         {"id": "vmlab-ans", "path": disk, "format": "raw", "read_only": true,
          "vmstate": false, "bus": "apple_nvme"}
     ]);
-    let extra = serde_json::json!({
-        "display": {"device": "apple-boot-fb", "gpu": "agx",
-                    "render_node": node,
-                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    let mut display = serde_json::json!({
+        "device": "apple-boot-fb", "gpu": "agx",
+        "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
     });
+    if node == "software" {
+        display["render_device"] = "software".into();
+    } else {
+        display["render_node"] = node.into();
+    }
+    let extra = serde_json::json!({ "display": display });
     let mut machine = Running::start_with_extra(
         dir.path(),
         boot,
@@ -6499,11 +6506,13 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
         from + names.len(),
         all.len()
     );
+    // #1882: the host driver's own lines too (RADV prints why it lost a
+    // device on the process's stderr).
     let gpu_lines = |machine: &Running| -> Vec<String> {
         std::fs::read_to_string(&machine.hv_log)
             .unwrap_or_default()
             .lines()
-            .filter(|line| line.contains("agx"))
+            .filter(|line| line.contains("agx") || line.contains("amdgpu") || line.contains("radv"))
             .map(String::from)
             .collect()
     };
@@ -6730,13 +6739,207 @@ fn the_deqp_gles3_transform_feedback_cases_run_on_mesa_asahi_in_the_guest() {
     );
 }
 
+/// The picture of one scene of `gz19-gst` from its rows of hex RGB (`gz19-gst:
+/// <scene> row <y> <hex>`, the top row first), as 64 by 64 pixels of four
+/// bytes in the order [`rgb_at`] reads (BGRA), or `None` while a row is
+/// missing or of another length.
+fn gz19_picture(run: &str, scene: &str) -> Option<Vec<u8>> {
+    const SIZE: usize = 64;
+    let mut pixels = vec![0u8; SIZE * SIZE * 4];
+    let mut rows = 0;
+    let prefix = format!("gz19-gst: {scene} row ");
+    for line in run.lines().map(str::trim) {
+        let Some(rest) = line.strip_prefix(&prefix) else {
+            continue;
+        };
+        let (y, hex) = rest.split_once(' ')?;
+        let y: usize = y.parse().ok()?;
+        if y >= SIZE || hex.len() != SIZE * 6 {
+            return None;
+        }
+        for x in 0..SIZE {
+            let byte = |c: usize| u8::from_str_radix(&hex[x * 6 + c * 2..x * 6 + c * 2 + 2], 16);
+            let (r, g, b) = (byte(0).ok()?, byte(1).ok()?, byte(2).ok()?);
+            pixels[(y * SIZE + x) * 4..(y * SIZE + x) * 4 + 4].copy_from_slice(&[b, g, r, 255]);
+        }
+        rows += 1;
+    }
+    (rows == SIZE).then_some(pixels)
+}
+
+#[test]
+fn the_rows_of_a_gz19_picture_are_read_top_row_first_in_the_order_of_rgb_at() {
+    let mut run = String::from("gz19-gst: GL_RENDERER x\n");
+    for y in 0..64 {
+        let pixel = if y == 3 { "0a1b2c" } else { "000000" };
+        run.push_str(&format!(
+            "gz19-gst: gs row {y} {}{}\n",
+            pixel,
+            "000000".repeat(63)
+        ));
+    }
+    let pixels = gz19_picture(&run, "gs").unwrap();
+    assert_eq!(rgb_at(&pixels, 64, 0, 3), [0x0a, 0x1b, 0x2c]);
+    assert_eq!(rgb_at(&pixels, 64, 1, 3), [0, 0, 0]);
+    assert!(gz19_picture(&run, "tess").is_none());
+    let short = run.replacen("gz19-gst: gs row 5 ", "gz19-gst: gs row 5 00", 1);
+    assert!(gz19_picture(&short, "gs").is_none());
+}
+
+/// GZ19 (row GZ19 of `hv/docs/plans/phase-asahi/GS1-GPU.md`, GP-h step 3),
+/// the seam of geometry shaders and tessellation: on the machine of
+/// [`gz22_machine`] with the stage gz22's kernel
+/// (`VMLAB_HV_TEST_APPLE_GZ22_LINUX`) and the image of the GLES 3.1 tests
+/// (`VMLAB_HV_TEST_APPLE_GZ19_DEQP`) as its disk, `gz19-gst` draws with
+/// Mesa's `asahi` six points that a geometry shader turns into quads, and
+/// one patch tessellated at fixed levels into a half ring, three frames
+/// each. Every frame of a scene reads back the same as its first, and the
+/// last picture of each matches the picture that the same program renders
+/// on the host's llvmpipe (`VMLAB_HV_TEST_APPLE_GZ19_REFERENCE`, the folder
+/// of `hv/scripts/asahi-gz19-reference.sh`) within the tolerance of GX5, as
+/// GZ11 compares: every pixel but the outer row and column within
+/// [`GZ11_CHANNEL`] of the reference in each channel, but those on an edge
+/// of the reference, which are at most 2 % of the picture. Mesa's GL driver
+/// draws both through chains of compute launches in the render batch and an
+/// indirect indexed draw from its heap (GF27, GF29). The program prints the
+/// time of each frame (GU12) and the test prints vmlab-hv's GPU lines.
+/// `ASAHI_MESA_DEBUG=nocompress` as GZ18b runs. With
+/// `VMLAB_HV_TEST_APPLE_GZ19_PICTURES` the guest's pictures are written
+/// into that folder as PPMs.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64, deqp-gles31 and the reference pictures built from their pinned sources (just asahi-gz19)"
+)]
+fn a_geometry_shader_and_a_tessellated_patch_on_mesa_asahi_match_the_pictures_of_llvmpipe() {
+    let (Some(boot), Some(deqp), Some(reference)) = (
+        input("VMLAB_HV_TEST_APPLE_GZ22_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_GZ19_DEQP"),
+        input("VMLAB_HV_TEST_APPLE_GZ19_REFERENCE"),
+    ) else {
+        eprintln!(
+            "skipping the geometry shader and tessellation of apple GZ19: set \
+             VMLAB_HV_TEST_APPLE_GZ22_LINUX, VMLAB_HV_TEST_APPLE_GZ19_DEQP and \
+             VMLAB_HV_TEST_APPLE_GZ19_REFERENCE (just asahi-gz19)"
+        );
+        return;
+    };
+    let (_dir, mut machine, mut serial) = gz22_machine(&boot, &deqp, "hv-s1-apple-gz19-");
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
+         ASAHI_MESA_DEBUG=nocompress /bin/gz19-gst; echo gz19-gst exit $?",
+    );
+    let timing: Vec<&str> = run.lines().filter(|line| !line.contains(" row ")).collect();
+    eprintln!("== gz19-gst ==\n{}", timing.join("\n"));
+    print_agx_lines(&machine);
+    let pictures = std::env::var_os("VMLAB_HV_TEST_APPLE_GZ19_PICTURES").map(PathBuf::from);
+    let mut failures = Vec::new();
+    for scene in ["gs", "tess"] {
+        let Some(pixels) = gz19_picture(&run, scene) else {
+            failures.push(format!("{scene}: the program printed no whole picture"));
+            continue;
+        };
+        if let Some(dir) = &pictures {
+            let mut ppm = b"P6\n64 64\n255\n".to_vec();
+            for p in pixels.chunks(4) {
+                ppm.extend_from_slice(&[p[2], p[1], p[0]]);
+            }
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(format!("{scene}.ppm")), ppm).unwrap();
+        }
+        let (rw, rh, rpixels) = read_ppm(&reference.join(format!("{scene}.ppm")));
+        assert_eq!((rw, rh), (64, 64), "the reference of {scene}");
+        let (compared, edges, off) = gz11_compare((64, 64, &pixels), (0, 0), (rw, rh, &rpixels));
+        eprintln!(
+            "GZ19 {scene}: {compared} pixels compared, {edges} off the reference on its edges, {} elsewhere",
+            off.len()
+        );
+        if !off.is_empty() || edges * 50 > compared {
+            failures.push(format!(
+                "{scene}: {edges} of {compared} off on an edge, off elsewhere: {:?}",
+                &off[..off.len().min(16)]
+            ));
+        }
+    }
+    let mut want = vec![
+        "gz19-gst: GL_RENDERER Apple M1".to_string(),
+        "gz19-gst: every frame of each scene is the same and drawn".to_string(),
+        "gz19-gst: done".to_string(),
+        "gz19-gst exit 0".to_string(),
+    ];
+    for scene in ["gs", "tess"] {
+        for frame in 1..=3 {
+            want.push(format!("gz19-gst: {scene} frame {frame}: "));
+        }
+    }
+    for line in &want {
+        if !run.contains(line.as_str()) {
+            failures.push(format!("the program lacks {line:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{failures:#?}\n{}\n{}",
+        timing.join("\n"),
+        machine.diagnostics()
+    );
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The dEQP baselines of GZ19: `dEQP-GLES31.functional.geometry_shading.`
+/// and `dEQP-GLES31.functional.tessellation.` of the must-pass list
+/// `gles31-main` (or the cases that `VMLAB_HV_TEST_APPLE_GZ19_CASES`
+/// names), run by the runner of the image of
+/// `hv/scripts/asahi-deqp-gles31.sh` (`VMLAB_HV_TEST_APPLE_GZ19_DEQP`) in
+/// the machine of [`gz22_machine`], as GZ15b runs its group. The results
+/// are the baseline, not a bar: the test asserts that every case got a
+/// result, and appends the results to `VMLAB_HV_TEST_APPLE_GZ19_OUT` when it
+/// is set. The guest's `ASAHI_MESA_DEBUG` is
+/// `VMLAB_HV_TEST_APPLE_GZ19_DEBUG` when it is set (`nocompress`, as
+/// `gz19-gst` runs).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-gles31 built from their pinned sources (just asahi-gz19)"
+)]
+fn the_deqp_gles31_geometry_and_tessellation_cases_run_on_mesa_asahi_in_the_guest() {
+    let (Some(boot), Some(deqp)) = (
+        input("VMLAB_HV_TEST_APPLE_GZ22_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_GZ19_DEQP"),
+    ) else {
+        eprintln!(
+            "skipping the dEQP geometry and tessellation baselines of apple GZ19: set \
+             VMLAB_HV_TEST_APPLE_GZ22_LINUX and VMLAB_HV_TEST_APPLE_GZ19_DEQP (just asahi-gz19)"
+        );
+        return;
+    };
+    gles_deqp_baseline(
+        &boot,
+        &deqp,
+        "VMLAB_HV_TEST_APPLE_GZ19_CASES",
+        "dEQP-GLES31.functional.geometry_shading. dEQP-GLES31.functional.tessellation.",
+        "VMLAB_HV_TEST_APPLE_GZ19_OUT",
+        "VMLAB_HV_TEST_APPLE_GZ19_DEBUG",
+        "hv-s1-apple-gz19-",
+    );
+}
+
 /// The dEQP baseline of a GLES image of `hv/scripts/asahi-deqp-gles31.sh`
 /// on the machine of [`gz22_machine`]: the image `deqp` mounted, its runner
 /// run on every case that the variable `cases_env` names (case names or
 /// prefixes ending in `.`, separated by spaces; else `default_cases`), one
 /// case a start of the program, each line vmlab-hv logs about the GPU kept
 /// with the case that made it (`@H <case> <line>`), the guest's
-/// `ASAHI_MESA_DEBUG` the words of the variable `debug_env` when it is set.
+/// `ASAHI_MESA_DEBUG` the words of the variable `debug_env` when it is set,
+/// and dEQP's EGL config `VMLAB_HV_TEST_APPLE_DEQP_CONFIG` and the size of
+/// its pbuffer `VMLAB_HV_TEST_APPLE_DEQP_SIZE` when those are set.
 /// Asserts that every case got a result, and appends the results to the
 /// file that `out_env` names when it is set.
 fn gles_deqp_baseline(
@@ -6763,11 +6966,31 @@ fn gles_deqp_baseline(
         debug.chars().all(|c| c.is_ascii_alphanumeric() || c == ','),
         "{debug_env} holds Mesa's debug words: {debug:?}"
     );
-    let debug = if debug.is_empty() {
+    let mut debug = if debug.is_empty() {
         debug
     } else {
         format!("ASAHI_MESA_DEBUG={debug} ")
     };
+    // GZ19: the EGL config of dEQP's pbuffer, `rgba8888d24s8ms0` as the
+    // must-pass lists run, else dEQP's default.
+    let config = std::env::var("VMLAB_HV_TEST_APPLE_DEQP_CONFIG").unwrap_or_default();
+    assert!(
+        config.chars().all(|c| c.is_ascii_alphanumeric()),
+        "VMLAB_HV_TEST_APPLE_DEQP_CONFIG names an EGL config of dEQP: {config:?}"
+    );
+    if !config.is_empty() {
+        debug.push_str(&format!("GZ15B_CONFIG={config} "));
+    }
+    // And the size of the pbuffer: 256 as the GLES 3.1 must-pass lists
+    // run, else the runner's 64.
+    let size = std::env::var("VMLAB_HV_TEST_APPLE_DEQP_SIZE").unwrap_or_default();
+    assert!(
+        size.chars().all(|c| c.is_ascii_digit()),
+        "VMLAB_HV_TEST_APPLE_DEQP_SIZE is a number of pixels: {size:?}"
+    );
+    if !size.is_empty() {
+        debug.push_str(&format!("GZ15B_SIZE={size} "));
+    }
     let (_dir, mut machine, mut serial) = gz22_machine(boot, deqp, prefix);
     let mut n = 0;
     let listed = shell(

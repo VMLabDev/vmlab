@@ -170,6 +170,30 @@ fn build<'p>(
     out
 }
 
+/// The steps of a load, store, atomic or sample in a pass through a loop
+/// (#1882): such an access reads the address table and memory, where any
+/// other instruction counts one.
+pub const MEMORY_STEPS: u64 = 32;
+
+/// The steps one pass through a loop's body counts (#1882): its
+/// instructions outside the loops it holds, at least one; each loop inside
+/// counts its own passes.
+pub(super) fn steps(body: &[Node]) -> u64 {
+    let weight = |i: &Instr| match i.op {
+        Op::Load | Op::Store | Op::Atomic | Op::Smpf | Op::Smpi => MEMORY_STEPS,
+        _ => 1,
+    };
+    let n: u64 = body
+        .iter()
+        .map(|n| match n {
+            Node::Run(run) => run.iter().map(|&i| weight(i)).sum(),
+            Node::Flow(_) => 1,
+            Node::Loop(_) => 0,
+        })
+        .sum();
+    n.max(1)
+}
+
 /// Whether a tree holds, at any depth, an exchange of GD13 or a thread
 /// group barrier.
 fn holds_exchange(nodes: &[Node]) -> bool {
@@ -268,7 +292,15 @@ impl Tx<'_> {
                     self.m.emit_void(op::LOOP_MERGE, &[merge, latch, 0]);
                     self.m.emit_void(op::BRANCH, &[start]);
                     self.m.label(start);
-                    self.nodes(body, part)?;
+                    self.loops += 1;
+                    let body_done = self.nodes(body, part);
+                    self.loops -= 1;
+                    body_done?;
+                    // #1882: a kernel's thread counts its steps against the
+                    // bound of a submission.
+                    if self.stage == Stage::Kernel {
+                        self.count_steps(steps(body));
+                    }
                     self.m.emit_void(op::BRANCH, &[latch]);
                     self.m.label(latch);
                     // GR10: a loop around an exchange or a barrier repeats

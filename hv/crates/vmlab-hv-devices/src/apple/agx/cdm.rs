@@ -120,6 +120,106 @@ impl Grid {
     pub fn is_ragged(&self) -> bool {
         (0..3).any(|d| !self.global[d].is_multiple_of(self.local[d]))
     }
+
+    /// The thread groups of the whole grid.
+    pub fn group_count(&self) -> u64 {
+        self.groups().iter().map(|&g| u64::from(g)).product()
+    }
+}
+
+/// A launch of more thread groups than this runs as several submissions
+/// of the host (#1882): this many groups first, then as many as
+/// [`next_part`] gives.
+pub const FIRST_PART_GROUPS: u64 = 1024;
+
+/// The host time one submission of a split launch aims at: an eighth of
+/// the 2 s after which amdgpu, at its default `lockup_timeout`, resets the
+/// queue and loses the device of the submission after it (#1882, B4 of
+/// `GZ8-REPORT.md`, F3 of `GZ27-REPORT.md`).
+pub const PART_TARGET_NS: u64 = 250_000_000;
+
+/// One part of a split launch: the first thread group and the groups on
+/// each axis, as `vkCmdDispatchBase` takes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub base: [u32; 3],
+    pub count: [u32; 3],
+}
+
+impl Part {
+    /// The thread groups of the part.
+    pub fn groups(&self) -> u64 {
+        self.count.iter().map(|&c| u64::from(c)).product()
+    }
+}
+
+/// The part of a dispatch of `groups` thread groups that starts at group
+/// `start` (counted with x fastest, then y, then z) and holds at most
+/// `max` groups, at least one: whole planes of z when the part starts a
+/// plane and one fits, else whole rows of y when it starts a row and one
+/// fits, else a run of one row. The parts from 0, each starting where
+/// the one before ended, cover every group once.
+pub fn part(groups: [u32; 3], start: u64, max: u64) -> Part {
+    let [x, y, z] = groups.map(u64::from);
+    let max = max.max(1);
+    let (sx, sy, sz) = (start % x, start / x % y, start / (x * y));
+    let to_u32 = |v: u64| u32::try_from(v).expect("a count of the grid");
+    let (base, count) = if sx == 0 && sy == 0 && x * y <= max {
+        let planes = (max / (x * y)).min(z - sz);
+        ([0, 0, sz], [x, y, planes])
+    } else if sx == 0 && x <= max {
+        let rows = (max / x).min(y - sy);
+        ([0, sy, sz], [x, rows, 1])
+    } else {
+        ([sx, sy, sz], [max.min(x - sx), 1, 1])
+    };
+    Part {
+        base: base.map(to_u32),
+        count: count.map(to_u32),
+    }
+}
+
+/// The most groups of the next part of a split launch, after a part of
+/// `groups` groups whose submission took `took_ns` on the host: as many
+/// as [`PART_TARGET_NS`] holds at that rate, at least one and at most
+/// eight times `groups`, so that one fast part does not size a part that
+/// runs far past the target.
+pub fn next_part(groups: u64, took_ns: u64) -> u64 {
+    let rate = u128::from(groups) * u128::from(PART_TARGET_NS) / u128::from(took_ns.max(1));
+    (rate.min(u128::from(groups) * 8) as u64).max(1)
+}
+
+/// The most steps a thread of a kernel may take in one submission, and
+/// its budget at the first (#1882, `translate::PUSH_BUDGET`): a pass
+/// through a loop counts its instructions, and a load, store, atomic or
+/// sample among them
+/// [`translate::MEMORY_STEPS`](vmlab_hv_agx::translate::MEMORY_STEPS). A
+/// launch of one thread that loops cannot be split into parts; this bounds
+/// it. An access that walks the address table took about 300 ns on RADV
+/// (G2 of `GZ27-REPORT.md`, 570 ns a pass of a load and a store), about
+/// 9 ns a step, so a thread whose every step is such an access stops after
+/// about 300 ms there; dEQP's copy of 16 MiB needs about 300 million steps
+/// and is refused.
+pub const MAX_THREAD_STEPS: u64 = 1 << 25;
+
+/// The host time a submission in which a thread ran out of its steps is
+/// held to (#1882): a twentieth of amdgpu's `lockup_timeout` of 2 s.
+pub const SUBMISSION_BOUND_NS: u64 = 100_000_000;
+
+/// The budget of a thread for the next submission, after one under
+/// `budget` that took `took_ns` on the host and in which a thread ran out
+/// of steps or not (`refused`), from the rate of that submission
+/// (#1882): a refused submission's thread ran for its whole budget, so
+/// the next budget is what [`SUBMISSION_BOUND_NS`] holds at that rate, at
+/// most [`MAX_THREAD_STEPS`] and at least one step. A submission with no
+/// thread past its budget says nothing of the rate of a loop and leaves
+/// the budget as it is.
+pub fn next_budget(budget: u64, took_ns: u64, refused: bool) -> u64 {
+    if !refused {
+        return budget;
+    }
+    let sized = u128::from(budget) * u128::from(SUBMISSION_BOUND_NS) / u128::from(took_ns.max(1));
+    (sized.min(u128::from(MAX_THREAD_STEPS)) as u64).max(1)
 }
 
 fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {
