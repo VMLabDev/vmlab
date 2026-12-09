@@ -3,7 +3,7 @@ slug: phase-asahi-gz8-translator
 kind: verification
 created: 2026-12-08
 card: 1743
-updated: 2026-12-09 (card 1761, GZ8b: the dEQP GLES 2 baseline in the guest)
+updated: 2026-12-09 (card 1833, GZ8c: the run of Mesa as it ships, B3 and B4)
 ---
 
 # GZ8 of GS1: the translator's arithmetic and control flow
@@ -335,3 +335,175 @@ pass while B1 holds.
 - The baseline means more after GZ16 (B1) and the compressed form of GD6
   (B2): then the draws reach the translator's own refusals in the table
   above.
+
+## GZ8c: the run of Mesa as it ships, B3 and B4 (card 1833)
+
+Measured on helios on 2026-12-09 at the commits of the branch
+`card-1833`: the run at `e5eeeec0d` (`next` at `bffc12100` and the
+measure script below), on RADV `renderD129` under C2 (`flock
+win3d-gpu-AMD1.lock`, `timeout 1800` a run, RADV's ICD alone). The assets
+of `just asahi-gz8b` were built again from their pins in `b1833/assets`,
+as those of card 1761 were gone. No Apple file is in the repo or in CI
+(C2), and nothing of Mesa or of the kernel was copied (D3). `renderD129`
+is the integrated GPU of the host's Ryzen 9 9950X (RADV
+`RAPHAEL_MENDOCINO`, as vmlab-hv logs it). The codes `B6` and `B7` are
+new and belong to this section.
+
+### What the card changed
+
+- **B4's fix** (`queue.rs`, `vulkan.rs`): a Vulkan call of the renderer
+  that returns `VK_ERROR_DEVICE_LOST` is `RenderError::Lost`, not a
+  refusal. The job ends as a job past `JOB_TIMEOUT_NS` does, with
+  `Timeout` (the halt, the pending stamp and the retire after `resume`),
+  and the renderer drops the lost device, so the next job opens a new one.
+  Before, the device stayed lost and every later job of the machine was
+  refused with `vkQueueSubmit: The logical device has been lost`
+  (*inferred*: a lost device fails every later submission). Tests:
+  `a_job_whose_host_device_is_lost_gives_timeout_and_retires_after_resume`
+  and `a_vulkan_call_that_returns_device_lost_is_told_from_a_refusal`.
+  That a new device opens after a real loss is not tested: no run lost
+  the device again.
+- **The measure script** (`measure/gz8b/run.sh`) takes its work directory
+  from `GZ8B_WORK` (else `b1833`) and keeps what B3 lost: the test's
+  temporary directory is under `<work>/tmp`, a loop hard-links every file
+  of it into `<work>/keep/` while the run goes, and the core of a crash
+  goes to systemd-coredump (`ulimit -c unlimited`).
+
+### The baseline of Mesa as it ships
+
+The 10,101 cases on a pbuffer of 256 by 256 in `rgba8888d24s8ms0` with
+Mesa's default, compression on (`ASAHI_MESA_DEBUG` empty), in 21 boots:
+files 0 to 19 four a run, files 20 to 50 two a run, each run under the
+lock and at most 1,570 s of it. The first two columns of counts are this
+run; the others are those of GZ8b above.
+
+| Group | Cases | Pass | Fail | Pass, nocompress 256 | Pass, 64 RGB565 |
+|---|---|---|---|---|---|
+| preprocessor | 516 | 256 | 260 | 256 | 256 |
+| constants | 79 | 9 | 70 | 9 | 9 |
+| linkage | 49 | 5 | 44 | 5 | 5 |
+| conversions | 524 | 54 | 470 | 54 | 54 |
+| conditionals | 41 | 20 | 21 | 20 | 20 |
+| declarations | 6 | 6 | 0 | 6 | 6 |
+| swizzles | 648 | 0 | 648 | 0 | 0 |
+| functions | 256 | 83 | 173 | 83 | 83 |
+| keywords | 95 | 95 | 0 | 95 | 95 |
+| reserved_operators | 24 | 24 | 0 | 24 | 24 |
+| qualification_order | 34 | 23 | 11 | 23 | 23 |
+| scoping | 76 | 44 | 32 | 44 | 44 |
+| invalid_implicit_conversions | 256 | 256 | 0 | 256 | 256 |
+| misc | 2 | 0 | 2 | 0 | 0 |
+| indexing | 568 | 0 | 568 | 0 | 0 |
+| loops | 625 | 0 | 625 | 0 | 0 |
+| operator | 2,949 | 6 | 2,943 | 6 | 0 |
+| matrix | 738 | 0 | 738 | 0 | 0 |
+| return | 38 | 0 | 38 | 0 | 0 |
+| discard | 25 | 0 | 25 | 0 | 0 |
+| struct | 102 | 0 | 102 | 0 | 0 |
+| builtin_variable | 22 | 0 | 22 | 0 | 0 |
+| texture_functions | 17 | 1 | 16 | 1 | 1 |
+| invariance | 36 | 0 | 36 | 36 | 0 (36 NotSupported) |
+| fragdata | 7 | 4 | 3 | 4 | 4 |
+| algorithm | 4 | 0 | 4 | 0 | 0 |
+| constant_expressions | 462 | 0 | 462 | 0 | 0 |
+| function | 4 | 0 | 4 | 0 | 0 |
+| random | 1,898 | 38 | 1,860 | 75 | 90 |
+| **all** | 10,101 | 924 | 9,177 | 997 | 970 |
+
+No case crashed deqp-gles2 and none was `NotSupported`. The failures by
+message are in `measure/gz8b/table-default-256.md`, every case that did
+not pass in `results-default-256.txt.gz`, vmlab-hv's lines (each distinct
+text with its count, addresses as `0x_`) in `refusals-default-256.txt`,
+the runs in `runs-default-256.log`.
+
+**What it shows.** The run of the driver as it ships is the run of 64 by
+64 in its causes: every render job is refused by B2 ("render target 0:
+compressed true, image mode 0: not written back (GD6)", once a boot), and
+every read-back fails (20,227 channel errors for 9,177 failures). The
+read-back's refusal has a new text since GZ8b: GZ16 on `next` binds a
+kernel's textures, and the blit now stops at "the kernel of the launch at
+... samples the texture of state slot 0, which a kernel does not yet"
+(75 distinct lines), so B1 holds under another name. The 924 passes are
+the cases that need no read-back and the six
+`operator.float_compare.equal.*_vec4_*` cases of B5. Two groups moved
+against the runs of GZ8b, and both are B5's kind, passes and failures of
+an untouched buffer, not of a draw: `random` passes 38 here, 75 and 90
+there, and the 36 `invariance` cases fail with "Detected variance between
+two invariant values", where both renders were the same untouched buffer
+before (*inferred*: the staging buffer of the read-back now differs
+between the two reads; not looked at further). So the baseline of the
+translator itself is still 0 drawing cases.
+
+### B3: not found
+
+B3 was a fatal signal, not a panic: the name of its report,
+`crash-1796757296809.json`, is the one `diagnostics/signal.rs` prepares
+when vmlab-hv starts (2026-12-09 05:14:56 AEST, 476 s before the crash),
+where a panic names its report at its own time. Which signal (SIGSEGV,
+SIGBUS, SIGILL, SIGFPE or SIGABRT) and where is not known: the report
+went with the test's directory, and the journal that the account vmlab
+can read (`coredumpctl`) starts at 06:47 that day.
+
+Tried: the run of B3, files 37, 38 and 39 in one boot with
+`ASAHI_MESA_DEBUG=nocompress`, seven times with the measure script above
+keeping the report and the core: four times at `e5eeeec0d` (`next`) and
+three times at `3f0d600a8`, the commit of the B3 run, built in
+`b1833/w3f`. All seven ran through (exit 0, 529 s to 1,084 s), with no
+report and no core. B3 is not found; the measure script keeps its report
+and core the next time it happens.
+
+### B4: ours, fixed so that it no longer ends the GPU
+
+- The host's limit: amdgpu on helios (kernel `7.3.1-1-cachyos`) has
+  `lockup_timeout` at its default, which `modinfo -p amdgpu` gives as
+  2,000 ms. B4's fragment job took 2.08 s on the host, and the next
+  `vkQueueSubmit` returned `VK_ERROR_DEVICE_LOST`.
+- The kernel log of helios is closed to the account vmlab
+  (`dmesg_restrict` 1, not in `adm`), so an amdgpu line around 05:50:47
+  could not be read. What vmlab can read: `AMDGPU_INFO_VRAM_LOST_COUNTER`
+  of `renderD129` is 0 (`measure/gz8b/vramlost.py`, libdrm's
+  `amdgpu_query_info`); the last GPUVM fault (`AMDGPU_INFO_GPUVM_FAULT`)
+  is not served by this kernel for this GPU (`-EOPNOTSUPP`).
+- So the device was lost by our own job: amdgpu fails a submission with
+  `-ECANCELED`, which RADV gives as `VK_ERROR_DEVICE_LOST`, when the
+  context is guilty of a timeout or when VRAM was lost since the context
+  was made (`amdgpu_cs.c`, *from memory*). VRAM was not lost (*caveat*:
+  the counter does not move on a reset that keeps VRAM, so this rests on
+  the context being guilty, which is the only other way to the error).
+  Our job ran past the host's 2 s, the kernel stopped it and marked our
+  context guilty (*inferred* from the above): the device lost came from
+  the model's work, not from another user of the GPU.
+- Which draw ran that long is not known: the run's logs were in card
+  1761's directory, which is gone, and B4 was not run again because a
+  second device lost is a stop of this card. The 256 run above did not
+  lose the device: with B2, no render job draws on the host GPU.
+- The fix is above: a job under which the host lost the device ends in
+  `Timeout`, which is what the firmware gives a job that runs too long,
+  and the next job opens the device again. That a guest program can run
+  for longer than the host allows stays: an endless loop of a guest
+  shader is endless on the host too.
+
+### Findings
+
+- **B6. A boot hung in m1n1.** The boot of the first run of files 44 and
+  45 stopped in m1n1 before Linux: "CPU 1 is not alive, disabling...",
+  "CPU 2 is not alive", "DT CPU 3 MPIDR mismatch: 0x3 != 0x2", "Failed
+  to prepare FDT!", "No valid payload found", "Running proxy..."
+  (`measure/gz8b/b6-boot-hang.log`). vmlab-hv went on running its one
+  CPU, and the test held the lock until its `timeout 1800`. The same files
+  ran through in the next boot (215 s). The secondary CPUs of the M1
+  machine did not come up once in 30 boots of this card; the cause is
+  not looked at here.
+- **B7. Runs of four files reach the limit.** Files 12 to 15 took 1,570 s
+  of the 1,800 a run may hold the lock, so the rest of the run took two
+  files a run (`run.sh 20 50 2`, at most 718 s a run).
+
+### What is left
+
+- B3, if it comes again: `measure/gz8b/run.sh` keeps the report in
+  `<work>/keep/` and the core in `coredumpctl`.
+- Which job of B4 ran past 2 s: a run that logs the job and its draws
+  before it is submitted would name it, at the cost of one more device
+  lost.
+- The baseline means more after the read-back's kernels sample textures
+  (B1) and the compressed form of GD6 (B2).

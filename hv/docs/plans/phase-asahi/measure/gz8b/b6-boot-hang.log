@@ -1,0 +1,161 @@
+Initialized dockchannel UART at 0x23d128000
+Device info:
+  Model: Macmini9,1
+  Target: J274
+  Board-ID: 0x22
+  Chip-ID: 0x8103
+
+CPU init (MIDR: 0x611f0221 smp_id:0x0)...
+  CPU part: 0x22 rev: 0x11
+  CPU: M1 Icestorm
+
+boot_args at 0x804bb0000
+  revision:     2
+  version:      2
+  virt_base:    0xfffffe0006804000
+  phys_base:    0x800000000
+  mem_size:     0x1ffccc000
+  top_of_kdata: 0x804bb4000
+  video:
+    base:       0x9ffd00000
+    display:    0x0
+    stride:     0x1000
+    width:      1024
+    height:     768
+    depth:      32bpp
+    density:    0
+  machine_type: 0
+  devtree:      0xfffffe0006c04000
+  devtree_size: 0x3044
+  cmdline:      
+  boot_flags:   0x0
+  mem_size_act: 0x200000000
+
+
+
+m1n1 v1.9.9
+Copyright The Asahi Linux Contributors
+Licensed under the MIT license
+
+Running in EL2
+
+OS FW version: 13.5 (iBoot-8422.141.2)
+System FW version: 13.5 (iBoot-8422.141.2)
+Heap base: 0x804bb4000
+MCC: MCC node not found!
+MMU: Initializing...
+MMU: RAM base: 0x800000000
+MMU: Top of normal RAM: 0x9ffccc000
+MMU: defaults node not found!
+MMU: SCTLR_EL1: c50838 -> 30901085
+MMU: running with MMU and caches enabled!
+AIC: Version 1 @ 0x23b100000
+Primary WDT register @ 0x23d2b0000
+Primary WDT disabled
+pmgr: Cleaning up device states...
+pmgr: initialized, 12 devices on 1 dies found.
+/product node not found!
+display: Display is external
+display: External display found, reconfiguring
+dart: dart /arm-io/dart-dcp at 0x23130c000 is a t8020
+dart: dart /arm-io/dart-disp0 at 0x231304000 is a t8020
+rtkit(dcp): booting with version 12
+display: waited 0 ms for display status
+display: connected:1 timing_cnt:3 color_cnt:1
+display: timing mode: valid=1 1024x768 60.00 Hz
+display: color mode: valid=1 colorimetry=1 eotf=1 encoding=1 bpp=24
+display: swapped! (swap_id=0)
+display: Modeset took 257 ms
+display: Sleeping DCP (external)
+fb init: 1024x768 (30) [s=1024] @0x9ffd00000
+fb console: max rows 44, max cols 48
+fb: display logo
+asc: Error getting ASC node /arm-io/sep
+Initialization complete.
+Checking for payloads...
+Devicetree compatible value: apple,j274
+Found a devicetree for apple,j274 at 0x800bb0000
+Found a gzip compressed payload at 0x800bc0a73
+Uncompressing... 3312482 bytes uncompressed to 8548360 bytes
+Found a kernel at 0x805000000
+Found a gzip compressed payload at 0x800ee95d5
+Uncompressing... 12009341 bytes uncompressed to 45442048 bytes
+Found a cpio initramfs at 0x805a00000
+Found a variable at 0x801a5d552: chosen.bootargs=earlycon console=ttySAC0,115200 rdinit=/init
+No more payloads at 0x801a5d58f
+cpufreq: Initializing clusters
+Starting secondary CPUs...
+Starting CPU 1 (0:0:1)... Failed!
+Starting CPU 2 (0:0:2)... Failed!
+Starting CPU 3 (0:0:3)... *
+  Stack base: 0x800958000
+*  MPIDR: 0x80000001
+*  CPU part: 0x22 rev: 0x11
+*  CPU: M1 Icestorm
+*  MPIDR: 0xse: (nil)
+*  MPIDR: 0xse: (nil)
+*  CPU part: 0x22 rev: 0x11
+*  CPU: M1 Icestorm
+*  Running in EL2
+
+*  Index: 3 (table: 0x8008902d8)
+
+  Started.
+Starting CPU 4 (0:1:0)... *
+  Stack base: 0x800968000
+*  MPIDR: 0x80010100
+*  CPU part: 0x23 rev: 0x11
+*  CPU: M1 Firestorm
+*  Running in EL2
+
+*  Index: 4 (table: 0x800890318)
+
+  Started.
+Starting CPU 5 (0:1:1)... *
+  Stack base: 0x800978000
+*  MPIDR: 0x80010101
+*  CPU part: 0x23 rev: 0x11
+*  CPU: M1 Firestorm
+*  Running in EL2
+
+*  Index: 5 (table: 0x800890358)
+
+  Started.
+Starting CPU 6 (0:1:2)... *
+  Stack base: 0x800988000
+*  MPIDR: 0x80010102
+*  CPU part: 0x23 rev: 0x11
+*  CPU: M1 Firestorm
+*  Running in EL2
+
+*  Index: 6 (table: 0x800890398)
+
+  Started.
+Starting CPU 7 (0:1:3)... *
+  Stack base: 0x800998000
+*  MPIDR: 0x80010103
+*  CPU part: 0x23 rev: 0x11
+*  CPU: M1 Firestorm
+*  Running in EL2
+
+*  Index: 7 (table: 0x8008903d8)
+
+  Started.
+
+CPU vulnerability status:
+  gofetch: Vulnerable
+
+FDT: bootargs = 'earlycon console=ttySAC0,115200 rdinit=/init'
+FDT: initrd at 0x805a00000 size 0x2b56400
+FDT: /product node not found
+FDT: framebuffer@9ffd00000 base 0x9ffd00000 size 0x300000
+asc: Error getting ASC node /arm-io/sep
+SEP: couldn't get enough random bytes for KASLR seed
+ADT: no random-seed available!
+FDT: reporting device serial number: VMDCE05BA77E
+FDT: CPU 1 is not alive, disabling...
+FDT: CPU 2 is not alive, disabling...
+FDT: DT CPU 3 MPIDR mismatch: 0x3 != 0x2
+Failed to prepare FDT!
+No valid payload found
+Running proxy...
