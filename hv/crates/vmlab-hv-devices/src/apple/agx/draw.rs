@@ -1381,12 +1381,10 @@ fn build(
     // (F3 of GZ26b): the attachment of a pass that stores none, or not
     // that one.
     let (tile_map, discarded) = match link {
-        Link::Fragment { .. } => background::discard_map(
-            &background::unmapped_writes(&program, tile),
-            targets,
-            tile,
-        )
-        .map_err(|why| format!("{what} at {va:#x}: {why}"))?,
+        Link::Fragment { .. } => {
+            background::discard_map(&background::unmapped_writes(&program, tile), targets, tile)
+                .map_err(|why| format!("{what} at {va:#x}: {why}"))?
+        }
         Link::Vertex { .. } => (tile.offsets.clone(), Vec::new()),
     };
     let mut bindings = match link {
@@ -1465,7 +1463,11 @@ fn build(
                     ));
                 }
             }
-            for o in i.outputs.iter().filter(|o| discarded.iter().all(|(rt, _)| *rt != o.rt)) {
+            for o in i
+                .outputs
+                .iter()
+                .filter(|o| discarded.iter().all(|(rt, _)| *rt != o.rt))
+            {
                 let format = targets.iter().find(|t| t.index == o.rt).map(|t| t.format);
                 if format.map(background::class) != Some(o.class) {
                     return Err(format!(

@@ -518,8 +518,7 @@ impl VulkanRenderer {
         // are the end-of-tile program's stores (F4, F5 of GZ26).
         let tile = match program {
             Program::Guest => {
-                let mut tile =
-                    background::tilebuffer(users, job.vm_slot, &fragment, &mut targets)?;
+                let mut tile = background::tilebuffer(users, job.vm_slot, &fragment, &mut targets)?;
                 tile.samples = samples;
                 for t in &targets {
                     host_format(t.format).ok_or_else(|| {
@@ -3006,8 +3005,8 @@ impl Gpu {
                 self.features.input_attachments,
             );
             // GZ26b2c: what a multisampled render pass does not take.
-            let checked =
-                checked.and_then(|()| self.multisampled(targets, samples, layers, program, zs.is_some()));
+            let checked = checked
+                .and_then(|()| self.multisampled(targets, samples, layers, program, zs.is_some()));
             let layered = layers > 1
                 || plan.is_some_and(|p| {
                     p.draws
