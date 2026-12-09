@@ -1,0 +1,263 @@
+//! The renderer's half of the textures at a computed offset (card GZ24b,
+//! rungs 2 and 3 of GD18): the probe's set read back (`probe_set.rs`) and
+//! its fuzz body, the class of a draw's table and the blank image of an
+//! empty one, and the probe's plan with the push constants of its draws
+//! (`draw.rs`, `sampling.rs`).
+
+use ash::vk;
+use vmlab_hv_agx::translate::{
+    COMPUTED_PUSH_BYTES, Class, EMPTY_KEY, Image, MAX_TABLE_IMAGES, MEMORY_SLOT, PROBE_BYTES,
+    PROBE_LOST, PROBE_SLOTS, PROBE_SLOTS_AT, PUSH_BYTES, Stage, TABLE_BINDING, probe_slot,
+};
+
+use super::draw::{self, Cull, Draw, Plan, Shader, Topology, Viewport};
+use super::probe_set::{read_set, table_keys};
+use super::probe_set_fuzzing;
+use super::sampling::{self, BLANK_TEXEL, Chan};
+use super::texture::TEXTURE_SIZE;
+use super::zs;
+
+/// A probe's buffer with `keys` in their first slots, as the probe puts
+/// them (each from `probe_slot`, the next free one after), and `lost`.
+fn buffer(keys: &[u64], lost: u32) -> Vec<u8> {
+    let mut b = vec![0u8; PROBE_BYTES as usize];
+    b[PROBE_LOST as usize..PROBE_LOST as usize + 4].copy_from_slice(&lost.to_le_bytes());
+    let mut used = vec![false; PROBE_SLOTS as usize];
+    for k in keys {
+        let mut s = probe_slot(*k) as usize;
+        while used[s] {
+            s = (s + 1) % PROBE_SLOTS as usize;
+        }
+        used[s] = true;
+        let at = PROBE_SLOTS_AT as usize + 8 * s;
+        b[at..at + 8].copy_from_slice(&k.to_le_bytes());
+    }
+    b
+}
+
+#[test]
+fn the_set_reads_back_as_its_keys_sorted_once_and_its_lost_count() {
+    let keys = [0x1_0000_1040, 0x1_0000_1000, 0x1_0000_10c0, 0x1_0000_1080];
+    let (got, lost) = read_set(&buffer(&keys, 3)).unwrap();
+    assert_eq!(
+        got,
+        vec![0x1_0000_1000, 0x1_0000_1040, 0x1_0000_1080, 0x1_0000_10c0]
+    );
+    assert_eq!(lost, 3);
+    // An empty set is no key; a slot of the padding key is none either.
+    assert_eq!(read_set(&buffer(&[], 0)).unwrap(), (Vec::new(), 0));
+    assert_eq!(
+        read_set(&buffer(&[EMPTY_KEY, 0x40], 0)).unwrap(),
+        (vec![0x40], 0)
+    );
+    // The guest wrote a key twice (a slot it should not reach): once.
+    assert_eq!(table_keys(&[8, 0, 8, 16]).unwrap(), vec![8, 16]);
+}
+
+#[test]
+fn a_set_of_the_wrong_size_or_past_the_table_is_refused_by_name() {
+    let e = read_set(&[0u8; 16]).unwrap_err();
+    assert!(e.contains("a probe's buffer of 16 bytes"), "{e}");
+    let many: Vec<u64> = (1..=u64::from(MAX_TABLE_IMAGES) + 1)
+        .map(|k| 64 * k)
+        .collect();
+    let e = read_set(&buffer(&many, 0)).unwrap_err();
+    assert!(e.contains("past the 4096 one table holds"), "{e}");
+    let most = &many[..MAX_TABLE_IMAGES as usize];
+    assert_eq!(table_keys(most).unwrap().len(), MAX_TABLE_IMAGES as usize);
+}
+
+/// The body of the fuzz target over a seeded mutator of a set of 48 keys:
+/// bit flips, bytes set and bytes cleared anywhere in the buffer, with no
+/// wall-clock limit.
+#[test]
+fn the_reader_of_the_set_takes_mutated_buffers_without_a_panic() {
+    let keys: Vec<u64> = (0..48).map(|i| 0x2_0000_0000 + 64 * i).collect();
+    let image = buffer(&keys, 0);
+    assert_eq!(probe_set_fuzzing::one(&image), Some(keys));
+    let mut state = 0x24b0u64;
+    let mut step = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut accepted = 0;
+    for _ in 0..2000 {
+        let mut input = image.clone();
+        for _ in 0..(step() % 8) + 1 {
+            let pick = step();
+            let at = ((pick >> 8) % image.len() as u64) as usize;
+            match step() % 3 {
+                0 => input[at] ^= 1 << (pick % 8),
+                1 => input[at] = (pick >> 32) as u8,
+                _ => input[at] = 0,
+            }
+        }
+        if probe_set_fuzzing::one(&input).is_some() {
+            accepted += 1;
+        }
+        probe_set_fuzzing::one(&input[..(step() as usize) % input.len()]);
+    }
+    assert!(accepted > 0);
+    // Every slot a distinct key: more than a table holds, refused.
+    let all: Vec<u8> = (1..=PROBE_BYTES / 8)
+        .flat_map(|k| (k * 64).to_le_bytes())
+        .collect();
+    assert_eq!(probe_set_fuzzing::one(&all), None);
+}
+
+/// A texture descriptor of `kind` (bits 13 to 15, the class's).
+fn descriptor(kind: u8) -> [u8; TEXTURE_SIZE] {
+    let mut d = [0u8; TEXTURE_SIZE];
+    d[1] = kind << 5;
+    d
+}
+
+#[test]
+fn a_table_is_of_one_class_or_refused_by_name() {
+    assert_eq!(draw::table_class(&[]).unwrap(), Class::Float);
+    assert_eq!(
+        draw::table_class(&[descriptor(2), descriptor(2)]).unwrap(),
+        Class::Uint
+    );
+    assert_eq!(draw::table_class(&[descriptor(0)]).unwrap(), Class::Float);
+    let e = draw::table_class(&[descriptor(0), descriptor(3)]).unwrap_err();
+    assert!(e.contains("two classes, Float and Sint"), "{e}");
+}
+
+fn table_image(dim: u32, arrayed: bool, class: Class) -> Image {
+    Image {
+        slot: MEMORY_SLOT,
+        binding: TABLE_BINDING,
+        class,
+        ms: false,
+        dim,
+        arrayed,
+        depth: false,
+    }
+}
+
+#[test]
+fn the_blank_image_of_an_empty_table_is_one_zero_texel_of_the_tables_type() {
+    let b = sampling::blank_image(&table_image(1, false, Class::Float)).unwrap();
+    assert_eq!(b.format.format, vk::Format::R8G8B8A8_UNORM);
+    assert_eq!(b.format.class(), Class::Float);
+    assert_eq!(
+        (b.view_type, b.extent, b.layers),
+        (vk::ImageViewType::TYPE_2D, (1, 1, 1), 1)
+    );
+    let (bytes, copies) = sampling::blank_upload(&b);
+    assert_eq!(bytes, vec![0u8; BLANK_TEXEL as usize]);
+    assert_eq!(copies.len(), 1);
+    let cube = sampling::blank_image(&table_image(3, true, Class::Uint)).unwrap();
+    assert_eq!(cube.format.chans[0], Chan::Uint(8));
+    assert_eq!(
+        (cube.view_type, cube.layers),
+        (vk::ImageViewType::CUBE_ARRAY, 6)
+    );
+    assert!(cube.flags.contains(vk::ImageCreateFlags::CUBE_COMPATIBLE));
+    assert_eq!(
+        sampling::blank_upload(&cube).0.len(),
+        6 * BLANK_TEXEL as usize
+    );
+    let three = sampling::blank_image(&table_image(2, false, Class::Sint)).unwrap();
+    assert_eq!(three.image_type, vk::ImageType::TYPE_3D);
+    let ms = Image {
+        ms: true,
+        ..table_image(1, false, Class::Float)
+    };
+    assert!(
+        sampling::blank_image(&ms)
+            .unwrap_err()
+            .contains("multisampled")
+    );
+}
+
+fn shader(push: bool, computed: bool) -> Shader {
+    Shader {
+        spirv: vec![u32::from(computed)],
+        uniforms: Vec::new(),
+        textures: Vec::new(),
+        samplers: Vec::new(),
+        heap: Vec::new(),
+        push,
+        attachments: Vec::new(),
+        varyings: Vec::new(),
+        flat_last: false,
+        computed_push: computed,
+        probe: None,
+        table: Vec::new(),
+        table_blank: None,
+    }
+}
+
+fn a_draw(vs: usize, fs: usize) -> Draw {
+    Draw {
+        vs,
+        fs,
+        topology: Topology::Triangles,
+        cull: Cull {
+            front: false,
+            back: false,
+            front_ccw: false,
+        },
+        count: 3,
+        instances: 1,
+        start: 0,
+        indices: None,
+        viewport: Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        },
+        scissor: (0, 0, 1, 1),
+        zs: zs::State {
+            depth_compare: zs::Compare::Always,
+            depth_write: false,
+            stencil: None,
+            scissor: false,
+            depth_bias: false,
+        },
+        depth_bias: None,
+        provoking_last: false,
+        keys: Vec::new(),
+    }
+}
+
+#[test]
+fn the_probes_plan_holds_the_draws_with_a_computed_texture_and_their_push_constants() {
+    let mut plan = Plan {
+        shaders: vec![
+            shader(false, false),
+            shader(true, false),
+            shader(true, true),
+        ],
+        draws: vec![a_draw(0, 0), a_draw(0, 2), a_draw(1, 1), a_draw(1, 2)],
+        zs: None,
+    };
+    assert_eq!(
+        plan.draws
+            .iter()
+            .map(|d| plan.push_bytes(d))
+            .collect::<Vec<_>>(),
+        vec![0, COMPUTED_PUSH_BYTES, PUSH_BYTES, COMPUTED_PUSH_BYTES]
+    );
+    // No shader in the probe form: no probe.
+    assert!(plan.probe_plan().is_none());
+    // The probe form, as `build` gives a program with a computed sample.
+    plan.shaders[2].probe = Some(draw::Source::fragment(0x100));
+    assert_eq!(plan.shaders[2].probe.unwrap().stage(), Stage::Fragment);
+    let (probe, at) = plan.probe_plan().expect("a probe");
+    assert_eq!(at, vec![1, 3]);
+    assert_eq!(probe.draws.len(), 2);
+    assert_eq!((probe.draws[0].vs, probe.draws[0].fs), (0, 2));
+    assert_eq!(probe.shaders.len(), plan.shaders.len());
+    assert_eq!(plan.shaders[2].table_images(), 0);
+    plan.shaders[2].table_blank =
+        Some(sampling::blank_image(&table_image(1, false, Class::Float)).unwrap());
+    assert_eq!(plan.shaders[2].table_images(), 1);
+}
