@@ -517,7 +517,54 @@ impl Tx<'_> {
     /// The device address of the GPU address `va` through the address
     /// table, and whether it maps; the address of the zero bytes where it
     /// does not.
+    ///
+    /// #1882: inside a loop each access keeps the page it found last, in
+    /// two `Private` variables of its own, and walks the table again only
+    /// for another page. A thread that walks a buffer, such as the copy of
+    /// dEQP's `commonPrograms`, then reads the two levels of the table once
+    /// a page and not at every word. The table does not change during a
+    /// submission, and a page that does not map is kept as 0, which no
+    /// page of the table is.
     pub(super) fn device_address(&mut self, va: Id) -> (Id, Id) {
+        if self.loops == 0 {
+            return self.table_walk(va);
+        }
+        let w = u64_type();
+        let b = Type::Bool;
+        let never = self.m.constant_u64(u64::MAX);
+        let c0 = self.m.constant_u64(0);
+        let key = self.m.variable_init(num::SC_PRIVATE, &w, never);
+        let kept = self.m.variable_init(num::SC_PRIVATE, &w, c0);
+        let k14 = self.m.constant_u64(14);
+        let number = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k14]);
+        let last = self.m.emit(op::LOAD, &w, &[key]);
+        let hit = self.m.emit(op::I_EQUAL, &b, &[number, last]);
+        let walk = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[hit, merge, walk]);
+        self.m.label(walk);
+        let start = self.m.constant_u64(!(PAGE - 1));
+        let start = self.m.emit(op::BITWISE_AND, &w, &[va, start]);
+        let (found, present) = self.table_walk(start);
+        let found = self.m.emit(op::SELECT, &w, &[present, found, c0]);
+        self.m.emit_void(op::STORE, &[kept, found]);
+        self.m.emit_void(op::STORE, &[key, number]);
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
+        let page = self.m.emit(op::LOAD, &w, &[kept]);
+        let present = self.m.emit(op::I_NOT_EQUAL, &b, &[page, c0]);
+        let in_page = self.m.constant_u64(PAGE - 1);
+        let off = self.m.emit(op::BITWISE_AND, &w, &[va, in_page]);
+        let at = self.m.emit(op::I_ADD, &w, &[page, off]);
+        let zero_page = self.push_word(PUSH_ZERO);
+        let at = self.m.emit(op::SELECT, &w, &[present, at, zero_page]);
+        (at, present)
+    }
+
+    /// [`Tx::device_address`] by the two levels of the table.
+    fn table_walk(&mut self, va: Id) -> (Id, Id) {
         let w = u64_type();
         let b = Type::Bool;
         let table = self.push_word(PUSH_TABLE);

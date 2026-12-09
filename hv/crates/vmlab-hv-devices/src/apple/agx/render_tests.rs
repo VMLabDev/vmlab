@@ -2996,6 +2996,41 @@ fn a_ragged_launch_stores_nothing_past_its_global_size() {
     }
 }
 
+/// #1882 on a device: a launch of more thread groups than
+/// `cdm::FIRST_PART_GROUPS` runs as several submissions, each part from its
+/// own first group. Mesa's `linear` (`OUT[i] = 3i + 7`) over 8,000 threads
+/// in groups of 4 is 2,000 groups: every place is written once, by the
+/// group that holds it, and no place past the global size.
+#[test]
+fn a_launch_of_many_groups_runs_in_parts_that_each_start_at_their_own_group() {
+    use super::cdm_tests::Stream;
+    let (scene, lists) = compute_scene(memfd_memory(), &["linear"]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    const THREADS: u32 = 8000;
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([THREADS, 1, 1], [4, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    assert!(u64::from(THREADS / 4) > super::cdm::FIRST_PART_GROUPS);
+    renderer.run(&compute_job(), &mut users).unwrap();
+    let words = (OUT_PAGES * uat::PAGE / 4) as usize;
+    let got = out_words(&scene, words);
+    for (i, g) in got.iter().enumerate() {
+        let want = if i < THREADS as usize {
+            3 * i as u32 + 7
+        } else {
+            UNWRITTEN
+        };
+        assert_eq!(*g, want, "OUT[{i}]");
+    }
+}
+
 /// The cache of kernel pipelines has a limit (GR8, GD7): one kernel of as
 /// many local sizes is as many pipelines, and past the limit the cache is
 /// dropped and the job still runs.

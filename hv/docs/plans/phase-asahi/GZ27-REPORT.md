@@ -327,3 +327,264 @@ python3 hv/docs/plans/phase-asahi/measure/gz27c/table.py <b1840>/results/<list>.
 ```
 
 or `just asahi-gz27c [list=...]` from `hv/`.
+
+## GZ27d: F3 traced, and the device lost again (card #1882)
+
+Measured on helios on 2026-12-09 in the work folder
+`/home/vmlab/src/stc/b1882`, the assets of `measure/gz27c/run.sh` built
+again there (the folder of #1840 was gone). Lavapipe ran in a throwaway
+`archlinux:latest` container (MD15: `vulkan-swrast 1:26.3.1-3`, Mesa
+26.3.1). The GPU ran once, on RADV `renderD129` under `flock
+win3d-gpu-AMD1.lock`. Mesa `mesa-26.3.1` was read for facts under D3
+(`hk_cmd_meta.c`, `hk_cmd_dispatch.c`); nothing of it was copied. No Apple
+file is in the repo or in CI (C2). Codes `G1` to `G4` belong to this
+section. The raw output is in `measure/gz27c/logs/gz27d-*`.
+
+**The device was lost again on the GPU check.** The cause of F3 is
+narrowed, and part of it is fixed, but the part that remains still runs
+past the host's limit. By the card's rule nothing more ran on the GPU, so
+the `image_sparse_residency.2d` baseline is not run.
+
+### What this part built
+
+- **`run.sh lavapipe <list> [from n]`** (`measure/gz27c/run.sh`): the
+  baseline test in the container on lavapipe, through `render_device =
+  "software"` in `gs3_machine` (`s1_apple.rs`), with no host GPU and no
+  lock. `GZ27C_VALIDATE=1` adds the Khronos validation layer with
+  GPU-assisted checks, and `GZ27C_LOG` sets vmlab-hv's log filter on
+  either side. The baseline test now also keeps vmlab-hv's lines that name
+  `amdgpu` or `radv`, so it keeps RADV's own reason for a lost device.
+- **A trace at debug level** (`vulkan_kernels.rs`): each launch with its
+  SPIR-V size, grid and thread groups, and each submission with its host
+  time.
+- **A launch of many groups runs in parts** (`cdm.rs`: `part`,
+  `next_part`, `FIRST_PART_GROUPS`, `PART_TARGET_NS`; `vulkan_kernels.rs`).
+  A launch of more than 1,024 groups is split into boxes of whole planes,
+  whole rows or runs of a row. Each box is recorded with
+  `vkCmdDispatchBase` and runs as a submission of its own. The first part
+  has 1,024 groups. Each later part has as many groups as 250 ms holds at
+  the rate of the part before it, at most eight times that part. Kernel
+  pipelines are made with `DISPATCH_BASE`. Tests:
+  `the_16_mib_copy_of_non_resident_buffer_copy_src_runs_in_parts_below_the_host_limit`,
+  `the_parts_of_a_grid_are_planes_rows_or_runs_and_cover_it_once` and
+  `the_next_part_follows_the_rate_of_the_last` (`cdm_tests.rs`), and on a
+  device
+  `a_launch_of_many_groups_runs_in_parts_that_each_start_at_their_own_group`
+  (`render_tests.rs`).
+
+### The trace on lavapipe
+
+- `buffer.ssbo` cases 25 to 30 (the six `copy_src` cases) at `2a37618fc`:
+  all pass, and vmlab-hv reports no complaint.
+- The same cases at `8b7e1bdcd` with validation and GPU-assisted checks
+  (`gz27d-lavapipe-validation.txt`): no address outside a buffer, no
+  missing binding and no hang. The layer reports two other things: the
+  8 GiB import of guest RAM exceeds lavapipe's `maxMemoryAllocationSize`
+  of 2 GiB, and the translator declares `Int16` while the device does not
+  enable `shaderInt16`. Neither of these can stop a queue.
+- Cases 26 and 27 at `be1da7f9a` with the trace: the copy of the 16 MiB
+  case is Mesa's `libagx_copy_uint4`, `agx_1d(size / 16)`
+  (`hk_cmd_copy`). That is one launch, global `[1048576, 1, 1]`, local
+  `[32, 1, 1]`, 32,768 groups. A one-thread launch (global `[1, 1, 1]`,
+  7,167 SPIR-V words) is recorded before it in the same job.
+- Cases 25 to 49 at `203885598`, with the parts: all 25 give a result. 20
+  pass and the five `strict_copy_dest` cases fail (F2). In the 16 MiB
+  `copy_src` cases the copy runs in parts of 1,024, 8,192 and 23,552
+  groups. The submission that holds the one-thread launch and the first
+  part takes 79 ms. The 8,192-group part takes 0.2 ms to 0.3 ms
+  (`gz27d-lavapipe-buffer-ssbo.txt`).
+- The `apple::agx` unit tests on lavapipe at `203885598`: 306 passed, 0
+  failed.
+
+### The check on RADV
+
+At `203885598`, cases 26 and 27 (`copy_src_alloc_none_16777216`, then
+`copy_src_alloc_none_65536`), one machine, one run under the lock
+(`gz27d-radv-cases-26-27.txt`):
+
+```
+apple/agx: the launch at 0x2ffcf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+apple/agx: a submission of 2 dispatches took 2402182 us on the host
+radv/amdgpu: The CS has been cancelled because the context is lost. This context is guilty of a hard recovery.
+apple/agx: the host lost the Vulkan device: vkQueueSubmit: ...; the next job opens it again
+```
+
+Both cases still pass. The device was lost in the 16 MiB case itself, at
+the submission of the second part. The renderer opened a new device for
+the 64 KiB case, whose first submission (the one-thread launch and 128
+groups) took 388 ms.
+
+### Findings
+
+- **G1. The cause of F3: one submission runs longer than amdgpu allows.**
+  amdgpu on helios resets a queue after a `lockup_timeout` of 2,000 ms
+  (GZ8c's B4). The context of that submission is then guilty, and RADV
+  fails the next submission with `VK_ERROR_DEVICE_LOST`. RADV says so in
+  the words above. In #1840's run, the job before each loss took 2.04 s
+  and 2.02 s on the host. The model sends no address outside its buffers
+  and no endless loop (lavapipe, GPU-assisted validation). F3 is time
+  alone.
+- **G2. The long part is the one-thread launch, not the copy.** On RADV
+  the submission that holds the one-thread launch and only 1,024 of the
+  copy's groups took 2.40 s, more than the whole job of #1840 (2.04 s).
+  On lavapipe the same submission took 79 ms in the 16 MiB case and under
+  0.6 ms in the 64 KiB case, while 8,192 groups of the copy took 0.3 ms.
+  So the one thread's work grows with the size of the buffer: one thread
+  walks it. Every memory access of a translated kernel reads two levels of
+  the address table before it reads the word (GD4), one after the other.
+  A single thread therefore waits on three dependent reads of system
+  memory per word on the iGPU. Which program this launch is (Mesa's or
+  dEQP's) is not known. The parts of G3 cannot split it: it is one group.
+- **G3. The split of a launch into parts holds, and does not fix F3.** It
+  bounds the host time of a launch of many groups, which a large guest
+  copy, fill or clear is. It is kept, with its tests. A launch of few
+  groups that runs long, such as G2's, still reaches the host as one
+  submission.
+- **G4. What the host can still be given.** Any guest kernel whose groups
+  run longer than 2 s in total on the host loses the device. GZ8c already
+  noted this for an endless loop. G2 shows that a finite loop of one
+  thread can do it too.
+
+### What is left
+
+- G2: name the one-thread launch (its program, which the trace can dump)
+  and make one thread's accesses cheaper on the host. For example, the
+  translated kernel could keep the device address of the last page it
+  translated and skip the table when the next access is in the same page.
+  Then run cases 26 and 27, and 48 and 49, once on `renderD129`.
+- The `image_sparse_residency.2d` baseline (189 cases), after G2. Run it
+  with `run.sh baseline sparse_resources.image_sparse_residency.2d [from
+  count]`, in runs of at most 30 minutes. `run.sh lavapipe` with the same
+  arguments runs it on lavapipe with no lock.
+- F2 and F5 as #1840 left them.
+
+## GZ27e: the loop of one thread bounded, and the `image_sparse_residency.2d` baseline (card #1882, round 2)
+
+Measured on helios on 2026-12-09 in `/home/vmlab/src/stc/b1882`, at
+`14cddf4e0`, in the same way as GZ27d: lavapipe in a throwaway
+`archlinux:latest` container (MD15), then RADV `renderD129` under `flock
+win3d-gpu-AMD1.lock`, every run shorter than 2 minutes. The CTS source of
+the image (`067e883`) was read for facts, nothing of it copied. No Apple
+file is in the repo or in CI (C2). The codes go on from G4. The output is
+in `measure/gz27c/logs/gz27e-*`.
+
+**No device was lost.** The four cases that lost or nearly lost the device
+ran once on RADV with no `radv/amdgpu` line. The longest submission took
+513 ms, against 2.40 s before.
+
+### G5. The one-thread launch is dEQP's
+
+The launch of G2 (global `[1, 1, 1]`, local `[1, 1, 1]`) is the program of
+`commonPrograms` in `vktSparseResourcesBufferSparseResidency.cpp`, which
+`BufferSparseResidencyNonResidentCase::initPrograms` takes for every
+`copy_src` case. The program is `for (int i = 0; i < bufferSize / 4; ++i)
+sb_out.result[i] = sb_in.data[i];`. It copies the input buffer into the
+sparse buffer with one invocation (`vkCmdDispatch(1, 1, 1)`). At 16 MiB it
+makes 4,194,304 passes, each a load and a store through the address table.
+None of Mesa's own one-thread launches (`agx_1d(1)` in `hk_cmd_*.c`) loops
+over a buffer.
+
+### What this part built
+
+- **Each access in a loop keeps its page** (`vertex.rs`,
+  `device_address`). Inside a loop, each load, store, atomic and sample
+  keeps the 16K page that it found last, in two `Private` variables of its
+  own (`Module::variable_init`), and reads the two levels of the table
+  again only when it reaches another page. A page that does not map is kept
+  as 0. dEQP's copy then walks the table once a page per buffer. The table
+  does not change within a submission. A store and a load in the same pass
+  have a variable each, so they do not evict each other. The executor reads
+  a variable's initializer (`exec.rs`).
+- **A budget of steps for each thread** (`kernel.rs`, `count_steps`;
+  `flow.rs`, `steps`). At the end of each pass through a loop, a thread of
+  a kernel adds the pass's steps to its count: one for each instruction,
+  and `MEMORY_STEPS` (32) for each load, store, atomic or sample. The
+  count includes the loops it holds, and each of those loops counts its
+  own passes. When the count passes the budget in the push constants
+  (`PUSH_BUDGET`, `KERNEL_PUSH_BYTES` now 56), the thread sets `r0l` to
+  `0x4000` and clears its flag. It then leaves every loop and writes
+  nothing more. It also sets the word at `PUSH_STATUS`, which no thread
+  writes when the address is 0.
+- **The refusal by name, and the budget from the rate**
+  (`vulkan_kernels.rs`, `steps_checked`; `cdm.rs`, `next_budget`). After
+  each submission the renderer reads the status word. When it is set, the
+  renderer refuses the job: "a thread of the launch at ... ran past its N
+  steps of one submission (#1882)". The guest sees a channel error. The
+  budget starts at `MAX_THREAD_STEPS` (2^25 steps). After a refusal it is
+  set to what `SUBMISSION_BOUND_NS` (100 ms) holds at the rate of that
+  submission, never above the maximum. A submission without a refusal leaves
+  the budget unchanged.
+- Tests:
+  `the_one_thread_loop_of_non_resident_buffer_copy_src_stops_at_its_budget_of_steps`
+  (`vmlab-hv-agx/tests/cs.rs`) runs the corpus's `loop` kernel on the
+  executor. With no step allowed, every thread stops at the end of its
+  first pass, writes nothing and sets the status word. With an unbounded
+  budget it computes what its GLSL computes.
+  `the_budget_of_a_thread_in_non_resident_buffer_copy_src_follows_the_rate_of_a_refusal`
+  (`cdm_tests.rs`) checks the rate. Every kernel of the `cs` and `sg`
+  corpora now runs with a page kept in its loops and passes `spirv-val`.
+
+### Measurements
+
+- **The check of the translator on helios at `d5ff48956`:** `cargo test -p
+  vmlab-hv-agx --lib --test cs`, 83 and 3 passed, 0 failed. The `apple::agx`
+  tests on lavapipe at `1e3ddc030`: 307 passed, 0 failed.
+- **Lavapipe at `1e3ddc030`, where the budget could still grow:** a fast
+  refusal grew the budget eight times, to 536,870,912 steps. At that budget
+  the whole 16 MiB loop ran in 106 ms (case 45) and 110 ms (case 48), past
+  the leader's 100 ms gate. A pass takes about 26 ns and 73 steps there.
+  This is why the budget now has a fixed maximum.
+- **Lavapipe at `14cddf4e0`, cases 25 to 49 in one run**
+  (`gz27e-lavapipe-cases-25-49.txt`): every submission of cases 26, 27,
+  48 and 49 is under 100 ms: 12.0 ms, 0.65 ms, 11.5 ms and 0.58 ms. The
+  thread of each 16 MiB `copy_src` case (26, 29, 45, 48) is refused at
+  33,554,432 steps. The first submission of the run, in case 25, took
+  196 ms for 256 passes. That is the cost of a first submission on lavapipe:
+  case 26 took 217 ms when it was first. Result: 17 Pass and 8 Fail, which
+  are the five `strict_copy_dest` failures of F2 and three refusals.
+  Case 26 still passes, because its sparse buffer has nothing resident.
+- **RADV `renderD129` at `14cddf4e0`, one run of cases 26 and 27 and one
+  of 48 and 49** (`gz27e-radv-cases-26-27-48-49.txt`): no device lost.
+  26: refused, 467 ms, Pass. 27: 6.5 ms, Pass. 48: refused, 513 ms, Fail.
+  49: 6.5 ms, Pass. Each refused submission was the first on its device,
+  and earlier first submissions there took 388 ms for 16,384 passes (GZ27d).
+  So most of the 467 ms is not the loop. The budget fell to about 7 million
+  steps after each refusal.
+
+### The `image_sparse_residency.2d` baseline
+
+All 189 cases ran on RADV `renderD129` at `14cddf4e0`, in four runs of 1
+to 93 s (cases 0, 1 to 60, 61 to 100 and 101 to 188). No device was lost
+(`gz27e-image-2d.txt`). The case is the format and then the size.
+
+| Result | Cases | Formats |
+| --- | --- | --- |
+| NotSupported | 87 | 56 of the 24 multiplane formats ("does not support sparse operations": 4:2:0 and 4:2:2 at two sizes, 4:4:4 at three), 28 of the eight packed 4:2:2 formats (two sizes each), `r10x6g10x6b10x6a10x6_unorm_4pack16`, `r12x4g12x4b12x4a12x4_unorm_4pack16`, `r64i` and `r64ui` (three sizes each, "no storage images"), and 3 of `a8_unorm` ("no writes without a format") |
+| Fail | 102 | `r8`, `rg8` and `rgba8` in `unorm`, `snorm`, `ui` and `i`, the same at 16 bits, `r32`, `rg32` and `rgba32` in `ui` and `i`, `r10x6_unorm_pack16`, `r10x6g10x6_unorm_2pack16`, `r12x4_unorm_pack16`, `r12x4g12x4_unorm_2pack16`: 34 formats, at each of 1024x128, 11x137 and 512x256 |
+| Pass | 0 | |
+
+- **G6. Every Fail is one refusal.** In each failing case the renderer
+  refuses a compute job with "the kernel of the launch at ...: no texture
+  word names state slot 0": the kernel reads texture state slot 0, and no
+  texture word of its launch names that slot, which the model refuses by
+  name (GD8). Which program the kernel is (Mesa's or dEQP's) was not
+  traced. It is for a later card.
+- **G7. The 16 MiB `copy_src` cases are refused, not run.** Four
+  `buffer.ssbo` cases need about 300 million steps from one thread, and
+  the maximum budget is 2^25. Three of them now fail by name on lavapipe,
+  and the fourth passes only because its buffer is empty. Allowing them
+  would mean a submission of about a second on RADV, which the leader's
+  bound excludes.
+- **G8. What remains possible.** A thread now runs at most 2^25 steps in
+  one submission. A step that walks the table cold costs about 9 ns on
+  RADV (G2), so one such thread stops within about 300 ms. A launch of
+  many threads that each loop up to their budget is split into parts by
+  groups (G3), but the first part of 1,024 groups is sized before any rate
+  is known. Fragment and vertex shaders count no steps.
+
+### What is left
+
+- G6: the texture state slot of the kernel of the sparse image check.
+- F2 and F5 as #1840 left them.
+- G8: a bound on the steps of fragment and vertex shaders, and a first
+  part sized from the budget.

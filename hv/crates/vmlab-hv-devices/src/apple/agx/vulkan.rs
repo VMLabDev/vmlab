@@ -1269,6 +1269,9 @@ pub struct Gpu {
     features: Features,
     /// The time of the last job's write-back to guest RAM (GU3).
     write_back_ns: u64,
+    /// The steps a thread of a kernel may take in one submission, from the
+    /// rate of the submissions before (#1882, `cdm::next_budget`).
+    step_budget: u64,
     /// The RAM the import maps: kept until the device is gone.
     _memory: GuestMemory,
 }
@@ -1797,6 +1800,7 @@ impl Gpu {
                 local_read,
                 features,
                 write_back_ns: 0,
+                step_budget: super::cdm::MAX_THREAD_STEPS,
                 _memory: memory.clone(),
             };
             // From here Drop destroys what was made, the instance included.
