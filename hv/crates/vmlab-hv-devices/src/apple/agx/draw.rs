@@ -199,6 +199,10 @@ pub struct Shader {
     /// constants are [`translate::COMPUTED_PUSH_BYTES`], with the table's
     /// keys and the probe's buffer.
     pub computed_push: bool,
+    /// A vertex shader that stores to guest memory (GZ18b): the
+    /// rasterization shader of Mesa's geometry shader, which writes the
+    /// transform feedback. Its draw needs `vertexPipelineStoresAndAtomics`.
+    pub stores: bool,
     /// The probe form of such a program, and where its real form is read
     /// from once the probe has run.
     pub probe: Option<Source>,
@@ -852,7 +856,11 @@ fn one(
         tile,
         Stage::Vertex,
         vs_list,
-        Link::Vertex { point_size, layer },
+        Link::Vertex {
+            point_size,
+            layer,
+            outputs,
+        },
         vs_extended,
         shaders,
         known,
@@ -906,6 +914,18 @@ fn one(
                 .read(slot, i.va, &mut raw)
                 .map_err(|f| format!("the index buffer at {:#x}: {f}", i.va))?;
             let data = index_data(topology, i, d.vertex.restart_index, &raw)?;
+            // GZ18b: the indices a geometry kernel wrote, for whoever asks
+            // the log for them.
+            log::debug!(
+                "apple/agx: a draw of {} indices of {} bytes at {:#x} (restart {}, index {:?}), {} instance(s): {:02x?}",
+                d.count,
+                i.size,
+                i.va,
+                i.restart,
+                d.vertex.restart_index,
+                d.instances,
+                &raw[..raw.len().min(64)]
+            );
             count = data.count;
             if count == 0 {
                 return Ok(None);
@@ -913,6 +933,14 @@ fn one(
             Some(data.data)
         }
     };
+    if d.indices.is_none() {
+        log::debug!(
+            "apple/agx: a draw of {} vertices from {}, {} instance(s)",
+            d.count,
+            d.start,
+            d.instances
+        );
+    }
     Ok(Some(Draw {
         vs,
         fs,
@@ -1065,10 +1093,13 @@ fn depth_bias(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
     /// A vertex shader: the UVS indices of its point size and of its layer
-    /// and viewport word, where it writes them.
+    /// and viewport word, where it writes them, and `outputs`, the size of
+    /// the UVS in the VDM state, the indices a `st_var` whose index is a
+    /// register may write (GZ18b).
     Vertex {
         point_size: Option<u32>,
         layer: Option<u32>,
+        outputs: u32,
     },
     Fragment {
         cf_bindings: u64,
@@ -1112,8 +1143,14 @@ fn shader(
         stage == Stage::Vertex,
         list,
         match link {
-            Link::Vertex { point_size, layer } => {
-                point_size.map_or(0xffff, u64::from) | layer.map_or(0xffff, u64::from) << 16
+            Link::Vertex {
+                point_size,
+                layer,
+                outputs,
+            } => {
+                u64::from(outputs) << 32
+                    | layer.map_or(0xffff, u64::from) << 16
+                    | point_size.map_or(0xffff, u64::from)
             }
             Link::Fragment { cf_bindings, count } => cf_bindings << 8 | u64::from(count),
         },
@@ -1190,9 +1227,14 @@ fn build(
         },
     };
     let mut bindings = match link {
-        Link::Vertex { point_size, layer } => Bindings {
+        Link::Vertex {
+            point_size,
+            layer,
+            outputs,
+        } => Bindings {
             uvs_point_size: point_size,
             uvs_layer: layer,
+            uvs_outputs: outputs,
             textures: found.classes.clone(),
             heap_samplers,
             ..Bindings::default()
@@ -1210,6 +1252,27 @@ fn build(
     bindings.computed = computed;
     let t = translate::translate(&program, stage, &bindings)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+    if t.interface.stores && log::log_enabled!(log::Level::Debug) {
+        // GZ18b: a vertex shader that stores is the rasterization shader
+        // of a geometry shader; its program, for whoever asks the log.
+        let mut lines = Vec::new();
+        for (part, code) in [
+            ("preamble", program.preamble.as_deref()),
+            ("main", Some(&program.main[..])),
+        ] {
+            let mut at = 0;
+            for ins in code.unwrap_or_default() {
+                lines.push(format!("{part} {}", ins.disasm(at)));
+                at += ins.len();
+            }
+        }
+        for (n, chunk) in lines.chunks(24).enumerate() {
+            log::debug!(
+                "apple/agx: {what} at {va:#x} stores ({n}):\n{}",
+                chunk.join("\n")
+            );
+        }
+    }
     let i = &t.interface;
     match stage {
         Stage::Vertex => {
@@ -1316,6 +1379,7 @@ fn build(
         samplers,
         heap,
         computed_push: i.computed,
+        stores: i.stores,
         probe: (computed == Computed::Probe).then_some(source),
         table: table_uses,
         table_blank,

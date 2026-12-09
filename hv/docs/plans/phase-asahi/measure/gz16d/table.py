@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """GZ16d: the tables of the dEQP image load and store baseline.
 
-    table.py <results.txt>
+    table.py <results.txt> [<prefix>]
 
 <results.txt> is what measure/gz15b/run.sh appends (`@R`, `@C` and `@H`
-lines). vmlab-hv logs a refusal of the renderer as a warning once per
+lines). <prefix> is the group of the cases, else
+dEQP-GLES31.functional.image_load_store. (GZ18b gives
+dEQP-GLES3.functional.transform_feedback.). vmlab-hv logs a refusal of the renderer as a warning once per
 process (F9 of GZ15b), but each failed job also logs `a channel error on
 pipe N (slot S, value V): <refusal>`, whose value differs from job to job,
 so every case names its refusals without a machine of its own. Prints, as
@@ -39,7 +41,9 @@ def refusal(line):
     return re.sub(r"0x[0-9a-f]+", "X", text).replace("the renderer: ", "")
 
 
-def main(path):
+def main(path, prefix=None):
+    global PREFIX
+    PREFIX = prefix or PREFIX
     counts = collections.defaultdict(collections.Counter)
     failed = {}
     first = {}

@@ -4,7 +4,10 @@
 //! - **The vertex and instance numbers.** The chip starts a vertex shader
 //!   with the vertex number in `r5` and the instance number in `r6` (GF13,
 //!   `agx_abi.h`). The module stores `VertexIndex` and `InstanceIndex` there
-//!   before the preamble runs. Vulkan's `VertexIndex` counts from the draw's
+//!   after the preamble and before the main program: the chip runs the
+//!   preamble once for the draw with registers of its own, and Mesa's
+//!   preambles use `r5` and `r6` as temporaries (GZ18b), which must not
+//!   reach the main program's numbers. Vulkan's `VertexIndex` counts from the draw's
 //!   first vertex, as the vertex number of a GL draw does. `InstanceIndex`
 //!   counts from the first instance, so the renderer draws with a first
 //!   instance of 0 and gives the base instance in the uniforms, where the
@@ -149,6 +152,17 @@ impl Tx<'_> {
         for ins in code.iter().filter(|i| i.op == Op::StVar) {
             let index = ins.srcs[1];
             if index.kind != Kind::Imm {
+                // GZ18b: an index in a register may be any index of the
+                // draw's UVS, so each has its output.
+                position = true;
+                point_size |= self.bindings.uvs_point_size.is_some();
+                layer |= self.bindings.uvs_layer.is_some();
+                for at in 4..self.bindings.uvs_outputs.min(UVS_LIMIT) {
+                    if Some(at) != self.bindings.uvs_point_size && Some(at) != self.bindings.uvs_layer
+                    {
+                        user.insert(at);
+                    }
+                }
                 continue;
             }
             let at = index.value as u32;
@@ -210,13 +224,13 @@ impl Tx<'_> {
             return Err("st_var outside a vertex program".into());
         }
         let (value, index) = (ins.srcs[0], ins.srcs[1]);
-        if index.kind != Kind::Imm {
-            return Err("an index of the UVS in a register".into());
-        }
-        let index = index.value as u32;
         if value.size != 32 {
             return Err("a 16-bit value".into());
         }
+        if index.kind != Kind::Imm {
+            return self.st_var_dynamic(&value, &index);
+        }
+        let index = index.value as u32;
         let bits = self.read(&value, 0, false).ok_or("value")?;
         let f = self.m.emit(op::BITCAST, &Type::Float, &[bits]);
         if index < 4 {
@@ -257,6 +271,64 @@ impl Tx<'_> {
                 "UVS index {index}, past the {UVS_LIMIT} the host's locations hold"
             )),
         }
+    }
+
+    /// `st_var` with its UVS index in a register (GZ18b): the GL driver
+    /// loads the index of a user varying from its system values when the
+    /// shader is not linked with its fragment shader, as the rasterization
+    /// shader of a geometry shader is (`load_uvs_index_agx`). Every output
+    /// of the draw's UVS ([`super::Bindings::uvs_outputs`]) takes the value
+    /// when the index is its own and keeps what it holds otherwise; an
+    /// index past them writes nothing.
+    fn st_var_dynamic(&mut self, value: &Operand, index: &Operand) -> Result<(), String> {
+        if self.bindings.uvs_outputs == 0 {
+            return Err("an index of the UVS in a register, and no UVS size for the draw".into());
+        }
+        if !matches!(index.kind, Kind::Reg | Kind::Uniform) {
+            return Err("an index of the UVS that is neither an immediate nor a register".into());
+        }
+        let bits = self.read(value, 0, false).ok_or("value")?;
+        let f = self.m.emit(op::BITCAST, &Type::Float, &[bits]);
+        let at = self.read(index, 0, false).ok_or("index")?;
+        let b = Type::Bool;
+        let v4 = Type::Vector(Box::new(Type::Float), 4);
+        let position = self.vs.position.ok_or("no position output")?;
+        for c in 0..4u32 {
+            let k = self.m.constant_u32(c);
+            let hit = self.m.emit(op::I_EQUAL, &b, &[at, k]);
+            let old = self.m.emit(op::LOAD, &v4, &[position]);
+            let was = self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[old, c]);
+            let now = self.m.emit(op::SELECT, &Type::Float, &[hit, f, was]);
+            let new = self.m.emit(op::COMPOSITE_INSERT, &v4, &[now, old, c]);
+            self.m.emit_void(op::STORE, &[position, new]);
+        }
+        let mut scalars: Vec<(u32, Id)> = self.vs.varyings.iter().map(|(k, v)| (*k, *v)).collect();
+        if let (Some(k), Some(v)) = (self.bindings.uvs_point_size, self.vs.point_size) {
+            scalars.push((k, v));
+        }
+        for (k, var) in scalars {
+            let kc = self.m.constant_u32(k);
+            let hit = self.m.emit(op::I_EQUAL, &b, &[at, kc]);
+            let old = self.m.emit(op::LOAD, &Type::Float, &[var]);
+            let new = self.m.emit(op::SELECT, &Type::Float, &[hit, f, old]);
+            self.m.emit_void(op::STORE, &[var, new]);
+        }
+        // GZ26b2b: the layer word's index writes the layer from its low half.
+        if let (Some(k), Some(var)) = (self.bindings.uvs_layer, self.vs.layer) {
+            let int = Type::Int {
+                width: 32,
+                signed: true,
+            };
+            let mask = self.m.constant_u32(0xffff);
+            let low = self.m.emit(op::BITWISE_AND, &u32_type(), &[bits, mask]);
+            let low = self.m.emit(op::BITCAST, &int, &[low]);
+            let kc = self.m.constant_u32(k);
+            let hit = self.m.emit(op::I_EQUAL, &b, &[at, kc]);
+            let old = self.m.emit(op::LOAD, &int, &[var]);
+            let new = self.m.emit(op::SELECT, &int, &[hit, low, old]);
+            self.m.emit_void(op::STORE, &[var, new]);
+        }
+        Ok(())
     }
 
     fn builtin_output(&mut self, t: &Type, builtin: u32) -> Id {

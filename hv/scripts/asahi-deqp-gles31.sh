@@ -26,6 +26,14 @@
 # runs in a Debian container (docker) with the arm64 cross compiler, as
 # asahi-mesa.sh's build does; the container is given no device of the
 # host. Nothing of the tests enters the repo.
+#
+#   hv/scripts/asahi-deqp-gles31.sh <work-dir> gles3
+#
+# (card GZ18b) builds `deqp-gles3` of the same pin the same way instead:
+# /deqp-gles3/deqp-gles3 with its data /deqp-gles3/gles3, the must-pass
+# list `gles3-main` as /caselists/gles3-main.txt, the groups of
+# dEQP-GLES3.functional and the same runner, in deqp-gles3.img. Give each
+# module a work folder of its own.
 set -euo pipefail
 
 CTS_TAG=opengl-es-cts-3.2.14.1
@@ -33,6 +41,12 @@ CTS_COMMIT=067e8832
 IMAGE=${ASAHI_MESA_IMAGE:-debian:trixie}
 
 work=${1:-}
+module=${2:-gles31}
+case "$module" in
+gles31) need=compute ;;
+gles3) need=transform_feedback ;;
+*) echo "usage: $0 <work-dir> [gles31|gles3]" >&2; exit 2 ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 if [ -z "$work" ] || [ "$work" = "/" ]; then
 	echo "usage: $0 <work-dir>" >&2
@@ -46,7 +60,7 @@ cp "$here/asahi-deqp-gles31/run-gles31.sh" "$work/run-gles31.sh"
 
 docker run --rm --network host \
 	-e CTS_TAG="$CTS_TAG" -e CTS_COMMIT="$CTS_COMMIT" \
-	-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+	-e M="$module" -e NEED="$need" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
 	-v "$work:/w" "$IMAGE" bash -euc '
 trap "chown -R \"\$HOST_UID:\$HOST_GID\" /w" EXIT
 export DEBIAN_FRONTEND=noninteractive
@@ -87,16 +101,16 @@ if [ ! -f /w/cts-build/build.ninja ] || ! grep -q "^DEQP_TARGET:.*=surfaceless$"
 		-DDEQP_TARGET=surfaceless \
 		>/w/cts-cmake.log 2>&1
 fi
-ninja -C /w/cts-build -j 8 deqp-gles31 >/w/cts-ninja.log 2>&1
-out=/w/cts-build/modules/gles31
+ninja -C /w/cts-build -j 8 deqp-$M >/w/cts-ninja.log 2>&1
+out=/w/cts-build/modules/$M
 rm -rf /w/root
-mkdir -p /w/root/deqp-gles31/lib /w/root/caselists
-cp "$out/deqp-gles31" /w/root/deqp-gles31/deqp-gles31
-aarch64-linux-gnu-strip --strip-unneeded /w/root/deqp-gles31/deqp-gles31
-cp -a "$out/gles31" /w/root/deqp-gles31/gles31
+mkdir -p /w/root/deqp-$M/lib /w/root/caselists
+cp "$out/deqp-$M" /w/root/deqp-$M/deqp-$M
+aarch64-linux-gnu-strip --strip-unneeded /w/root/deqp-$M/deqp-$M
+cp -a "$out/$M" /w/root/deqp-$M/$M
 # The libraries of the program that are neither glibc nor GL, from the
 # distribution. The guest gives Mesa for libEGL.so.1 and libGLESv2.so.2.
-for name in $(aarch64-linux-gnu-readelf -d /w/root/deqp-gles31/deqp-gles31 | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p"); do
+for name in $(aarch64-linux-gnu-readelf -d /w/root/deqp-$M/deqp-$M | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p"); do
 	case "$name" in
 	libc.so.* | libm.so.* | libdl.so.* | libpthread.so.* | librt.so.* | ld-linux-*) continue ;;
 	libEGL.so.* | libGLESv2.so.* | libGLESv3.so.*) continue ;;
@@ -105,25 +119,26 @@ for name in $(aarch64-linux-gnu-readelf -d /w/root/deqp-gles31/deqp-gles31 | sed
 	for d in /usr/aarch64-linux-gnu/lib $lib /lib/aarch64-linux-gnu; do
 		if [ -e "$d/$name" ]; then src="$d/$name"; break; fi
 	done
-	[ -n "$src" ] || { echo "no $name for deqp-gles31" >&2; exit 1; }
-	cp "$(realpath "$src")" "/w/root/deqp-gles31/lib/$name"
+	[ -n "$src" ] || { echo "no $name for deqp-$M" >&2; exit 1; }
+	cp "$(realpath "$src")" "/w/root/deqp-$M/lib/$name"
 done
 # Every case of the must-pass list, and the case count of each group.
-mustpass=/w/cts/external/openglcts/data/gl_cts/data/mustpass/gles/aosp_mustpass/main/gles31-main.txt
-grep "^dEQP-GLES31\.functional\." "$mustpass" >/w/root/caselists/gles31-main.txt
-[ -s /w/root/caselists/gles31-main.txt ] || { echo "no cases in $mustpass" >&2; exit 1; }
-grep -q "^dEQP-GLES31\.functional\.compute\." /w/root/caselists/gles31-main.txt ||
-	{ echo "no compute cases in $mustpass" >&2; exit 1; }
-cut -d. -f3 /w/root/caselists/gles31-main.txt | sort | uniq -c |
+mustpass=/w/cts/external/openglcts/data/gl_cts/data/mustpass/gles/aosp_mustpass/main/$M-main.txt
+group=$(echo "$M" | tr a-z A-Z)
+grep "^dEQP-$group\.functional\." "$mustpass" >/w/root/caselists/$M-main.txt
+[ -s /w/root/caselists/$M-main.txt ] || { echo "no cases in $mustpass" >&2; exit 1; }
+grep -q "^dEQP-$group\.functional\.$NEED\." /w/root/caselists/$M-main.txt ||
+	{ echo "no $NEED cases in $mustpass" >&2; exit 1; }
+cut -d. -f3 /w/root/caselists/$M-main.txt | sort | uniq -c |
 	awk "{ print \$2, \$1 }" >/w/root/caselists/groups.txt
 cp /w/run-gles31.sh /w/root/run-gles31.sh
 chmod 755 /w/root/run-gles31.sh
 # The image: ext4 in blocks of 4096 bytes, the logical block of the ANS2
 # (card Z11), with a quarter more room than the files take.
 kib=$(du -sk /w/root | cut -f1)
-rm -f /w/deqp-gles31.img
-mke2fs -q -F -t ext4 -b 4096 -L deqp-gles31 -E root_owner=0:0 -d /w/root \
-	/w/deqp-gles31.img "$((kib + kib / 4 + 16384))k"
-du -sh /w/root/deqp-gles31/deqp-gles31 /w/root/deqp-gles31/gles31 /w/root/deqp-gles31/lib /w/root/caselists /w/deqp-gles31.img >/w/sizes.txt
+rm -f /w/deqp-$M.img
+mke2fs -q -F -t ext4 -b 4096 -L deqp-$M -E root_owner=0:0 -d /w/root \
+	/w/deqp-$M.img "$((kib + kib / 4 + 16384))k"
+du -sh /w/root/deqp-$M/deqp-$M /w/root/deqp-$M/$M /w/root/deqp-$M/lib /w/root/caselists /w/deqp-$M.img >/w/sizes.txt
 '
-echo "$work/deqp-gles31.img"
+echo "$work/deqp-$module.img"
