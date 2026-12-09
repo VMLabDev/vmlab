@@ -6537,6 +6537,116 @@ fn a_layered_image_and_eight_attachments_on_mesa_honeykrisp_are_rendered() {
     machine.quit();
 }
 
+/// GZ26b2c (GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`), the seam of
+/// samples on the host: on the machine of [`gs3_machine`], `gs3-vk
+/// samples` clears an RGBA8 image of 4 samples and draws the triangle in
+/// one render pass, then loads it in a second that draws a second
+/// triangle, and the CPU reads every sample from the image's memory in the
+/// GPU-tiled layout. Every sample of every pixel is the triangles' cover
+/// of its standard location, and pixels on the edges hold both colours.
+/// The host draws both render passes into a host image of 4 samples,
+/// uploaded and read back sample by sample, and the second pass's
+/// background program loads the multisampled target.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (measure/gz26b2c/run.sh)"
+)]
+fn a_multisampled_image_on_mesa_honeykrisp_is_read_back_sample_by_sample() {
+    let Some((_dir, mut machine, mut serial)) =
+        gs3_machine("the multisampled frame of apple GZ26b2c")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let env = "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp";
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("{env} /bin/gs3-vk samples; echo gs3-vk exit $?"),
+    );
+    eprintln!("== gs3-vk samples ==\n{run}");
+    for line in [
+        "gs3-vk: driver Honeykrisp",
+        "gs3-vk: the device is created",
+        "gs3-vk: samples: the frame of 4 samples is done",
+        "gs3-vk: samples: 0 of 16384 samples are wrong",
+        "gs3-vk: samples: every sample is read back as its location's cover",
+        "gs3-vk: done",
+        "gs3-vk exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "gs3-vk samples lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    print_agx_lines(&machine);
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// GZ26b3 (GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`), the seam of
+/// spilled attachments: on the machine of [`gs3_machine`], `gs3-vk
+/// eight32` renders one triangle into eight linear RGBA32F attachments,
+/// each with a clear colour and a triangle colour of its own, and checks
+/// the floats of each point exactly. Eight RGBA32F targets are 128 bytes
+/// a pixel, past the 64 of a sample, so Mesa's driver keeps the first four
+/// in the tilebuffer and spills the last four: its background program
+/// clears them and its fragment program writes them as images, through
+/// the descriptors of `hk_usc_upload_spilled_rt_descs`, which the model
+/// reaches by address. `VMLAB_HV_TEST_APPLE_GZ26B3_MESA_DEBUG` set runs
+/// the guest program with `AGX_MESA_DEBUG=shaders`, which prints every
+/// program Mesa's compiler writes.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (measure/gz26b3/run.sh)"
+)]
+fn eight_rgba32f_attachments_on_mesa_honeykrisp_spill_and_are_rendered() {
+    let Some((_dir, mut machine, mut serial)) =
+        gs3_machine("the frame of eight RGBA32F attachments of apple GZ26b3")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let debug = std::env::var_os("VMLAB_HV_TEST_APPLE_GZ26B3_MESA_DEBUG").is_some();
+    let env = format!(
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp{}",
+        if debug { " AGX_MESA_DEBUG=shaders" } else { "" }
+    );
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("{env} /bin/gs3-vk eight32; echo gs3-vk exit $?"),
+    );
+    eprintln!("== gs3-vk eight32 ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gs3-vk: driver Honeykrisp",
+        "gs3-vk: the device is created",
+        "gs3-vk: eight32: the frame of 8 attachments is done",
+        "gs3-vk: eight32: 0 of 88 points are wrong",
+        "gs3-vk: eight32: each attachment is cleared and has its triangle",
+        "gs3-vk: done",
+        "gs3-vk exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "gs3-vk eight32 lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
 /// The dEQP baselines of GZ27c: the cases of one case list of the image
 /// of [`gs3_machine`], `VMLAB_HV_TEST_APPLE_GZ27C_LIST` (else
 /// `sparse_resources.image_sparse_residency.2d`; the other is

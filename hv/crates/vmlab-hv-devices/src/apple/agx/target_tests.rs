@@ -472,48 +472,11 @@ fn the_tilebuffer_layout_of_eight_attachments_is_mesas() {
     assert!(why.starts_with("render target 4 does not fit"), "{why}");
 }
 
-/// What the renderer cannot draw yet is refused by name: a multisampled
-/// attachment needs host images of its samples (GZ26b2c), and a format
-/// with no host colour attachment is named. A layered attachment is drawn
-/// (GZ26b2b).
+/// The formats with no host colour attachment, which the renderer refuses
+/// by name. A layered attachment is a host image of its layers (GZ26b2b)
+/// and a multisampled one a host image of its samples (GZ26b2c).
 #[test]
-fn a_multisampled_attachment_and_a_format_without_a_host_one_are_refused() {
-    let layered = gpu(
-        Format::Rgba8Unorm,
-        16,
-        16,
-        View {
-            layers: 2,
-            ..View::PLAIN
-        },
-    );
-    // GZ26b2b: a layered target is a host image of its layers.
-    assert_eq!(layered.drawable(), Ok(()));
-    let msaa = gpu(
-        Format::Rgba8Unorm,
-        16,
-        16,
-        View {
-            samples: 4,
-            ..View::PLAIN
-        },
-    );
-    let why = msaa.drawable().unwrap_err();
-    assert!(
-        why.contains("4 samples, a multisampled render pass"),
-        "{why}"
-    );
-    let compressed = gpu(
-        Format::Rgba8Unorm,
-        16,
-        16,
-        View {
-            meta: Some(0x1000),
-            level: 0,
-            ..View::PLAIN
-        },
-    );
-    assert_eq!(compressed.drawable(), Ok(()));
+fn the_formats_without_a_host_colour_attachment_are_named() {
     let without: Vec<Format> = Format::all()
         .into_iter()
         .filter(|f| vulkan::host_format(*f).is_none())

@@ -65,6 +65,25 @@
  * to a colour of its own and given the triangle in a colour of its own by
  * one fragment shader of eight outputs. The CPU checks the points of each.
  *
+ * `gs3-vk samples` (asahi GZ26b2c) renders into an RGBA8 image of 4
+ * samples of 64 by 64 in optimal tiling, bound to memory the CPU sees: one
+ * render pass clears it and draws the triangle with 4 samples a pixel, and
+ * a second render pass loads it and draws a second triangle in a colour of
+ * its own. Vulkan reads no multisampled image back to the host, so the CPU
+ * reads the image's memory in the layout of the AGX (D3, facts of Mesa's
+ * `ail`): GPU-tiled, a pixel one element of its 4 samples side by side,
+ * 16 bytes, in tiles of 32 by 32 pixels in raster order with the bits of
+ * x and y in turn inside. Every sample of every pixel is checked against
+ * the two triangles' cover of the standard location of that sample: the
+ * second triangle's colour where it covers it, else the first's, else the
+ * clear colour; pixels on the edges hold both.
+ *
+ * `gs3-vk eight32` (asahi GZ26b3) is the same frame into eight RGBA32F
+ * images: 128 bytes a pixel, past the 64 of a sample of the tilebuffer, so
+ * Mesa's driver spills the last four attachments to memory, which its
+ * fragment and background programs write as images. The CPU checks the
+ * floats of each point exactly.
+ *
  * `gs3-vk oq` (asahi GZ25b, GP-k) takes the occlusion queries and the
  * draws that the driver's kernels write, in an image of 100 by 70. On a
  * device with occlusionQueryPrecise, multiDrawIndirect and
@@ -94,6 +113,8 @@
 #include "gs3-vk-layer.frag.h"
 #include "gs3-vk-layer.vert.h"
 #include "gs3-vk-pick.frag.h"
+#include "gs3-vk-samples-tri.frag.h"
+#include "gs3-vk-samples-two.frag.h"
 #include "gs3-vk-pattern.frag.h"
 #include "gs3-vk-sparse.comp.h"
 #include "gs3-vk-sparse.frag.h"
@@ -173,8 +194,10 @@ static int textured(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u
 		    int pick);
 static int sparse_frames(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 static int layered_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
-static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
+static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf,
+		       int wide);
 static int oq_frames(VkPhysicalDevice physical, uint32_t qf);
+static int samples_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 
 int main(int argc, char **argv)
 {
@@ -183,8 +206,10 @@ int main(int argc, char **argv)
 	const char *what = pick ? "pick" : "tex";
 	int sparse = argc > 1 && strcmp(argv[1], "sparse") == 0;
 	int layers = argc > 1 && strcmp(argv[1], "layers") == 0;
-	int eight = argc > 1 && strcmp(argv[1], "eight") == 0;
+	int eight32 = argc > 1 && strcmp(argv[1], "eight32") == 0;
+	int eight = eight32 || (argc > 1 && strcmp(argv[1], "eight") == 0);
 	int oq = argc > 1 && strcmp(argv[1], "oq") == 0;
+	int samples = argc > 1 && strcmp(argv[1], "samples") == 0;
 	VkApplicationInfo app = {
 		.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
 		.pApplicationName = "gs3-vk",
@@ -380,6 +405,15 @@ int main(int argc, char **argv)
 		f->shaderResourceResidency = VK_TRUE;
 		sparse_features.pNext = &v13;
 	}
+	/* The multisampled frame: 4 samples of a colour attachment. */
+	if (samples) {
+		VkSampleCountFlags counts = props.properties.limits.framebufferColorSampleCounts;
+		printf("gs3-vk: samples: framebufferColorSampleCounts 0x%x\n", counts);
+		if (!(counts & VK_SAMPLE_COUNT_4_BIT)) {
+			printf("gs3-vk: samples: the device has no 4 samples\n");
+			return 1;
+		}
+	}
 	VkDeviceCreateInfo device_info = {
 		.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
 		.pNext = sparse ? (void *)&sparse_features : (void *)&v13,
@@ -393,11 +427,12 @@ int main(int argc, char **argv)
 	printf("gs3-vk: the device is created\n");
 	VkQueue queue;
 	vkGetDeviceQueue(device, qf, 0, &queue);
-	if (tex || sparse || layers || eight) {
-		int r = tex	 ? textured(physical, device, queue, qf, pick)
-			: sparse ? sparse_frames(physical, device, queue, qf)
-			: layers ? layered_frame(physical, device, queue, qf)
-				 : eight_frame(physical, device, queue, qf);
+	if (tex || sparse || layers || eight || samples) {
+		int r = tex	  ? textured(physical, device, queue, qf, pick)
+			: sparse  ? sparse_frames(physical, device, queue, qf)
+			: layers  ? layered_frame(physical, device, queue, qf)
+			: samples ? samples_frame(physical, device, queue, qf)
+				  : eight_frame(physical, device, queue, qf, eight32);
 		vkDestroyDevice(device, NULL);
 		vkDestroyInstance(instance, NULL);
 		if (r == 0)
@@ -2013,7 +2048,8 @@ static int sparse_frames(VkPhysicalDevice physical, VkDevice device, VkQueue que
 	return failed != 0;
 }
 
-/* The frames of asahi GZ26b2b: `gs3-vk layers` and `gs3-vk eight`. */
+/* The frames of asahi GZ26b2b: `gs3-vk layers` and `gs3-vk eight`, and of
+ * GZ26b3: `gs3-vk eight32`. */
 #define LAYERS 3
 #define LSIDE 64
 #define EIGHT 8
@@ -2032,13 +2068,17 @@ static int near4(const uint8_t *p, const uint8_t *want)
 }
 
 /* A pipeline of the triangle of `vertices` with `vs` and `fs` into `count`
- * colour attachments of `formats`, over a framebuffer of `w` by `h`. */
+ * colour attachments of `formats`, over a framebuffer of `w` by `h`, of
+ * `samples` samples, with the set of `set` when it is not null. */
 static int frame_pipeline(VkDevice device, VkShaderModule vs, VkShaderModule fs, uint32_t count,
-			  const VkFormat *formats, uint32_t w, uint32_t h, VkPipelineLayout *layout,
-			  VkPipeline *pipeline)
+			  const VkFormat *formats, uint32_t w, uint32_t h,
+			  VkSampleCountFlagBits samples, VkDescriptorSetLayout set,
+			  VkPipelineLayout *layout, VkPipeline *pipeline)
 {
 	VkPipelineLayoutCreateInfo layout_info = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.setLayoutCount = set != VK_NULL_HANDLE,
+		.pSetLayouts = &set,
 	};
 	TRY(vkCreatePipelineLayout(device, &layout_info, NULL, layout), "vkCreatePipelineLayout");
 	VkPipelineShaderStageCreateInfo stages[2] = {
@@ -2079,7 +2119,7 @@ static int frame_pipeline(VkDevice device, VkShaderModule vs, VkShaderModule fs,
 	};
 	VkPipelineMultisampleStateCreateInfo multisample = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-		.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+		.rasterizationSamples = samples,
 	};
 	VkPipelineColorBlendAttachmentState blends[EIGHT];
 	for (uint32_t i = 0; i < EIGHT; i++)
@@ -2247,6 +2287,30 @@ static long check_points(const char *what, const uint8_t *pixels, VkDeviceSize p
 	return wrong;
 }
 
+/* The points of `points` in one RGBA32F image of `w` by `h` with rows
+ * `pitch` bytes apart, each float exactly the triangle's `inside` or
+ * `outside` elsewhere (GZ26b3: every value of the frame is exact in a
+ * float). The count of wrong points. */
+static long check_points_f32(const char *what, const uint8_t *pixels, VkDeviceSize pitch, int w,
+			     int h, const float *inside, const float *outside)
+{
+	long wrong = 0;
+	for (unsigned i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
+		const struct point *pt = &points[i];
+		int x = (int)((pt->x + 1.0f) / 2.0f * w);
+		int y = (int)((pt->y + 1.0f) / 2.0f * h);
+		const float *want = pt->inside ? inside : outside;
+		float p[4];
+		memcpy(p, &pixels[y * pitch + x * 16], sizeof(p));
+		if (memcmp(p, want, sizeof(p)) != 0) {
+			wrong++;
+			printf("gs3-vk: %s: (%d, %d) %s is %g %g %g %g, not %g %g %g %g\n", what, x, y,
+			       pt->where, p[0], p[1], p[2], p[3], want[0], want[1], want[2], want[3]);
+		}
+	}
+	return wrong;
+}
+
 /* `gs3-vk layers`: an RGBA8 image of three layers in optimal tiling,
  * rendered in one layered render pass of three layers: each layer cleared,
  * and the triangle drawn three times, each instance into its own layer
@@ -2312,7 +2376,8 @@ static int layered_frame(VkPhysicalDevice physical, VkDevice device, VkQueue que
 	VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
 	VkPipelineLayout layout;
 	VkPipeline pipeline;
-	if (frame_pipeline(device, vs, fs, 1, &format, LSIDE, LSIDE, &layout, &pipeline))
+	if (frame_pipeline(device, vs, fs, 1, &format, LSIDE, LSIDE, VK_SAMPLE_COUNT_1_BIT,
+			   VK_NULL_HANDLE, &layout, &pipeline))
 		return 1;
 	const float clears[1][4] = { { clear_colour[0], clear_colour[1], clear_colour[2],
 				       clear_colour[3] } };
@@ -2378,14 +2443,18 @@ static int layered_frame(VkPhysicalDevice physical, VkDevice device, VkQueue que
  * eight colour attachments of one render pass, each cleared to a colour of
  * its own, and the triangle drawn once with a colour of its own into each
  * (GH14: the host's maxColorAttachments). The CPU maps each image and
- * checks its points. */
-static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf)
+ * checks its points. `wide` (`gs3-vk eight32`, GZ26b3) makes the images
+ * RGBA32F, whose last four attachments Mesa's driver spills. */
+static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf,
+		       int wide)
 {
+	const char *name = wide ? "eight32" : "eight";
+	const VkFormat format = wide ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
 	VkPhysicalDeviceProperties props;
 	vkGetPhysicalDeviceProperties(physical, &props);
-	printf("gs3-vk: eight: maxColorAttachments %u\n", props.limits.maxColorAttachments);
+	printf("gs3-vk: %s: maxColorAttachments %u\n", name, props.limits.maxColorAttachments);
 	if (props.limits.maxColorAttachments < EIGHT) {
-		printf("gs3-vk: eight: fewer than eight colour attachments\n");
+		printf("gs3-vk: %s: fewer than eight colour attachments\n", name);
 		return 1;
 	}
 	VkPhysicalDeviceMemoryProperties memory;
@@ -2399,7 +2468,7 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 	VkFormat formats[EIGHT];
 	float clears[EIGHT][4];
 	for (int n = 0; n < EIGHT; n++) {
-		formats[n] = VK_FORMAT_R8G8B8A8_UNORM;
+		formats[n] = format;
 		clears[n][0] = 0.25f;
 		clears[n][1] = (float)n / 8.0f;
 		clears[n][2] = 0.75f;
@@ -2407,7 +2476,7 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		VkImageCreateInfo image_info = {
 			.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
 			.imageType = VK_IMAGE_TYPE_2D,
-			.format = VK_FORMAT_R8G8B8A8_UNORM,
+			.format = format,
 			.extent = { WIDTH, HEIGHT, 1 },
 			.mipLevels = 1,
 			.arrayLayers = 1,
@@ -2421,7 +2490,7 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		vkGetImageMemoryRequirements(device, images[n], &req);
 		int type = memory_type(&memory, req.memoryTypeBits, host);
 		if (type < 0) {
-			printf("gs3-vk: eight: no host-visible memory for an image\n");
+			printf("gs3-vk: %s: no host-visible memory for an image\n", name);
 			return 1;
 		}
 		VkMemoryAllocateInfo alloc = {
@@ -2437,7 +2506,7 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 			.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
 			.image = images[n],
 			.viewType = VK_IMAGE_VIEW_TYPE_2D,
-			.format = VK_FORMAT_R8G8B8A8_UNORM,
+			.format = format,
 			.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
 		};
 		TRY(vkCreateImageView(device, &view_info, NULL, &views[n]), "vkCreateImageView");
@@ -2453,7 +2522,8 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		return 1;
 	VkPipelineLayout layout;
 	VkPipeline pipeline;
-	if (frame_pipeline(device, vs, fs, EIGHT, formats, WIDTH, HEIGHT, &layout, &pipeline))
+	if (frame_pipeline(device, vs, fs, EIGHT, formats, WIDTH, HEIGHT, VK_SAMPLE_COUNT_1_BIT,
+			   VK_NULL_HANDLE, &layout, &pipeline))
 		return 1;
 	struct frame f = {
 		.count = EIGHT,
@@ -2469,26 +2539,32 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 	};
 	if (submit_one(device, queue, qf, record_frame, &f))
 		return 1;
-	printf("gs3-vk: eight: the frame of %d attachments is done\n", EIGHT);
+	printf("gs3-vk: %s: the frame of %d attachments is done\n", name, EIGHT);
 	long wrong = 0;
 	for (int n = 0; n < EIGHT; n++) {
 		uint8_t *pixels;
 		TRY(vkMapMemory(device, memories[n], 0, VK_WHOLE_SIZE, 0, (void **)&pixels),
 		    "vkMapMemory");
-		uint8_t inside[4] = { unorm((float)n / 8.0f), unorm(1.0f - (float)n / 8.0f),
-				      unorm(0.5f), 255 };
-		uint8_t outside[4] = { unorm(clears[n][0]), unorm(clears[n][1]), unorm(clears[n][2]),
-				       255 };
 		char what[32];
-		snprintf(what, sizeof(what), "eight: attachment %d", n);
-		wrong += check_points(what, pixels + layouts[n].offset, layouts[n].rowPitch, WIDTH,
-				      HEIGHT, inside, outside);
+		snprintf(what, sizeof(what), "%s: attachment %d", name, n);
+		if (wide) {
+			float inside[4] = { (float)n / 8.0f, 1.0f - (float)n / 8.0f, 0.5f, 1.0f };
+			wrong += check_points_f32(what, pixels + layouts[n].offset,
+						  layouts[n].rowPitch, WIDTH, HEIGHT, inside, clears[n]);
+		} else {
+			uint8_t inside[4] = { unorm((float)n / 8.0f), unorm(1.0f - (float)n / 8.0f),
+					      unorm(0.5f), 255 };
+			uint8_t outside[4] = { unorm(clears[n][0]), unorm(clears[n][1]),
+					       unorm(clears[n][2]), 255 };
+			wrong += check_points(what, pixels + layouts[n].offset, layouts[n].rowPitch,
+					      WIDTH, HEIGHT, inside, outside);
+		}
 		vkUnmapMemory(device, memories[n]);
 	}
 	unsigned total = EIGHT * (unsigned)(sizeof(points) / sizeof(points[0]));
-	printf("gs3-vk: eight: %ld of %u points are wrong\n", wrong, total);
+	printf("gs3-vk: %s: %ld of %u points are wrong\n", name, wrong, total);
 	if (wrong == 0)
-		printf("gs3-vk: eight: each attachment is cleared and has its triangle\n");
+		printf("gs3-vk: %s: each attachment is cleared and has its triangle\n", name);
 	vkDestroyPipeline(device, pipeline, NULL);
 	vkDestroyPipelineLayout(device, layout, NULL);
 	vkDestroyShaderModule(device, vs, NULL);
@@ -2501,6 +2577,263 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		vkFreeMemory(device, memories[n], NULL);
 	}
 	return wrong != 0;
+}
+
+/* The frame of asahi GZ26b2c: `gs3-vk samples`. */
+#define SSIDE 64
+#define SAMPLES 4
+/* A pixel's 4 samples of 4 bytes, and the pixels of a 16 KiB tile. */
+#define SELEMENT 16
+#define STILE 32
+
+/* The standard locations of 4 samples in a pixel (Vulkan's), in 1/16. */
+static const int sample_at[SAMPLES][2] = { { 6, 2 }, { 14, 6 }, { 2, 10 }, { 10, 14 } };
+/* The second triangle, in the top left corner, and its colour. */
+static const float vertices_two[] = {
+	-0.95f, -0.95f, -0.2f, -0.95f, -0.95f, -0.2f,
+};
+static const uint8_t two_expect[4] = { 0, 255, 64, 255 };
+
+/* Which side of the edge from (ax, ay) to (bx, by) the point (x, y) is on,
+ * in pixels of the image. */
+static double edge(double ax, double ay, double bx, double by, double x, double y)
+{
+	return (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+}
+
+/* Whether the triangle of `tri` covers the point (x, y) of an image of
+ * SSIDE by SSIDE: 1 inside, 0 outside, -1 too near an edge to say. */
+static int covers(const float *tri, double x, double y)
+{
+	double v[3][2];
+	for (int i = 0; i < 3; i++) {
+		v[i][0] = (tri[2 * i] + 1.0) / 2.0 * SSIDE;
+		v[i][1] = (tri[2 * i + 1] + 1.0) / 2.0 * SSIDE;
+	}
+	int out = 0;
+	double sign = edge(v[0][0], v[0][1], v[1][0], v[1][1], v[2][0], v[2][1]) > 0 ? 1.0 : -1.0;
+	for (int i = 0; i < 3; i++) {
+		const double *a = v[i], *b = v[(i + 1) % 3];
+		double e = sign * edge(a[0], a[1], b[0], b[1], x, y);
+		double len2 = (b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]);
+		/* Nearer than 1/100 of a pixel. */
+		if (e * e < 1e-4 * len2)
+			return -1;
+		if (e < 0)
+			out = 1;
+	}
+	return !out;
+}
+
+/* The byte of sample `s` of pixel (x, y) in the GPU-tiled image. */
+static size_t sample_offset(int x, int y, int s)
+{
+	int tile = (y / STILE) * (SSIDE / STILE) + x / STILE;
+	unsigned ix = (unsigned)(x % STILE), iy = (unsigned)(y % STILE), inside = 0;
+	for (int bit = 0; ix || iy; bit += 2, ix >>= 1, iy >>= 1)
+		inside |= (ix & 1) << bit | (iy & 1) << (bit + 1);
+	return ((size_t)tile * STILE * STILE + inside) * SELEMENT + (size_t)s * 4;
+}
+
+struct samples_pass {
+	VkImage image;
+	VkImageView view;
+	VkPipeline tri, two;
+	VkBuffer vbo, vbo_two;
+};
+
+static void record_samples(VkCommandBuffer cb, void *data)
+{
+	const struct samples_pass *p = data;
+	VkImageMemoryBarrier2 barrier = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+		.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+		.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+		.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+		.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+		.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.image = p->image,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
+	VkDependencyInfo dep = {
+		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+		.imageMemoryBarrierCount = 1,
+		.pImageMemoryBarriers = &barrier,
+	};
+	vkCmdPipelineBarrier2(cb, &dep);
+	/* The first render pass: the clear and the triangle. */
+	VkRenderingAttachmentInfo colour = {
+		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+		.imageView = p->view,
+		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+	};
+	memcpy(colour.clearValue.color.float32, clear_colour, sizeof(clear_colour));
+	VkRenderingInfo rendering = {
+		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+		.renderArea = { { 0, 0 }, { SSIDE, SSIDE } },
+		.layerCount = 1,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &colour,
+	};
+	VkDeviceSize zero = 0;
+	vkCmdBeginRendering(cb, &rendering);
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->tri);
+	vkCmdBindVertexBuffers(cb, 0, 1, &p->vbo, &zero);
+	vkCmdDraw(cb, 3, 1, 0, 0);
+	vkCmdEndRendering(cb);
+	/* The second render pass loads the image and draws the second
+	 * triangle. */
+	barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+	barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+	barrier.dstAccessMask =
+		VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	vkCmdPipelineBarrier2(cb, &dep);
+	colour.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+	vkCmdBeginRendering(cb, &rendering);
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->two);
+	vkCmdBindVertexBuffers(cb, 0, 1, &p->vbo_two, &zero);
+	vkCmdDraw(cb, 3, 1, 0, 0);
+	vkCmdEndRendering(cb);
+	/* To the host. */
+	barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+	barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+	barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+	vkCmdPipelineBarrier2(cb, &dep);
+}
+
+/* `gs3-vk samples`: an RGBA8 image of 4 samples, cleared and given the
+ * triangle in one render pass, loaded by a second that draws a second
+ * triangle. The CPU reads every sample from the image's memory and checks
+ * it against the triangles' cover of its standard location. */
+static int samples_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf)
+{
+	VkPhysicalDeviceProperties props;
+	vkGetPhysicalDeviceProperties(physical, &props);
+	printf("gs3-vk: samples: standardSampleLocations %u\n",
+	       props.limits.standardSampleLocations);
+	VkPhysicalDeviceMemoryProperties memory;
+	vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+	VkImageCreateInfo image_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+		.imageType = VK_IMAGE_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.extent = { SSIDE, SSIDE, 1 },
+		.mipLevels = 1,
+		.arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_4_BIT,
+		.tiling = VK_IMAGE_TILING_OPTIMAL,
+		.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+	};
+	struct samples_pass p = { 0 };
+	TRY(vkCreateImage(device, &image_info, NULL, &p.image), "vkCreateImage (samples)");
+	VkMemoryRequirements req;
+	vkGetImageMemoryRequirements(device, p.image, &req);
+	int type = memory_type(&memory, req.memoryTypeBits,
+			       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+				       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	if (type < 0 || req.size < (VkDeviceSize)SSIDE * SSIDE * SELEMENT) {
+		printf("gs3-vk: samples: no host-visible memory of %llu bytes for the image\n",
+		       (unsigned long long)req.size);
+		return 1;
+	}
+	VkMemoryAllocateInfo alloc = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+		.allocationSize = req.size,
+		.memoryTypeIndex = (uint32_t)type,
+	};
+	VkDeviceMemory image_memory;
+	TRY(vkAllocateMemory(device, &alloc, NULL, &image_memory), "vkAllocateMemory");
+	TRY(vkBindImageMemory(device, p.image, image_memory, 0), "vkBindImageMemory");
+	VkImageViewCreateInfo view_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = p.image,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
+	TRY(vkCreateImageView(device, &view_info, NULL, &p.view), "vkCreateImageView (samples)");
+	VkDeviceMemory vbo_memory, two_memory;
+	if (buffer(physical, device, sizeof(vertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices,
+		   &p.vbo, &vbo_memory) ||
+	    buffer(physical, device, sizeof(vertices_two), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+		   vertices_two, &p.vbo_two, &two_memory))
+		return 1;
+	VkShaderModule vs, tri_fs, two_fs;
+	if (shader(device, gs3_vk_vert, sizeof(gs3_vk_vert), &vs) ||
+	    shader(device, gs3_vk_samples_tri_frag, sizeof(gs3_vk_samples_tri_frag), &tri_fs) ||
+	    shader(device, gs3_vk_samples_two_frag, sizeof(gs3_vk_samples_two_frag), &two_fs))
+		return 1;
+	VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+	VkPipelineLayout tri_layout, two_layout;
+	if (frame_pipeline(device, vs, tri_fs, 1, &format, SSIDE, SSIDE, VK_SAMPLE_COUNT_4_BIT,
+			   VK_NULL_HANDLE, &tri_layout, &p.tri) ||
+	    frame_pipeline(device, vs, two_fs, 1, &format, SSIDE, SSIDE, VK_SAMPLE_COUNT_4_BIT,
+			   VK_NULL_HANDLE, &two_layout, &p.two))
+		return 1;
+	if (submit_one(device, queue, qf, record_samples, &p))
+		return 1;
+	printf("gs3-vk: samples: the frame of %d samples is done, %llu bytes\n", SAMPLES,
+	       (unsigned long long)req.size);
+	const uint8_t *bytes;
+	TRY(vkMapMemory(device, image_memory, 0, VK_WHOLE_SIZE, 0, (void **)&bytes),
+	    "vkMapMemory");
+	long wrong = 0, near = 0, mixed = 0, inside = 0, second = 0;
+	for (int y = 0; y < SSIDE; y++)
+		for (int x = 0; x < SSIDE; x++) {
+			int seen[2] = { 0, 0 };
+			for (int s = 0; s < SAMPLES; s++) {
+				double sx = x + sample_at[s][0] / 16.0, sy = y + sample_at[s][1] / 16.0;
+				int c2 = covers(vertices_two, sx, sy), c1 = covers(vertices, sx, sy);
+				const uint8_t *got = bytes + sample_offset(x, y, s);
+				if (c2 < 0 || (c2 == 0 && c1 < 0)) {
+					near++;
+					continue;
+				}
+				const uint8_t *want = c2	? two_expect
+						      : c1 ? tri_expect
+							   : clear_expect;
+				second += c2;
+				seen[c1 && !c2]++;
+				if (!near4(got, want)) {
+					if (wrong < 16)
+						printf("gs3-vk: samples: (%d, %d) sample %d is %u %u %u %u, not %u %u %u %u\n",
+						       x, y, s, got[0], got[1], got[2], got[3], want[0],
+						       want[1], want[2], want[3]);
+					wrong++;
+				}
+			}
+			mixed += seen[0] && seen[1];
+			inside += seen[1] == SAMPLES;
+		}
+	vkUnmapMemory(device, image_memory);
+	unsigned total = SSIDE * SSIDE * SAMPLES;
+	printf("gs3-vk: samples: %ld of %u samples are wrong, %ld on an edge\n", wrong, total, near);
+	printf("gs3-vk: samples: %ld pixels inside, %ld pixels of both colours, %ld samples of the second triangle\n",
+	       inside, mixed, second);
+	int ok = wrong == 0 && mixed > 0 && inside > 0 && second > 0;
+	if (ok)
+		printf("gs3-vk: samples: every sample is read back as its location's cover\n");
+	vkDestroyPipeline(device, p.tri, NULL);
+	vkDestroyPipeline(device, p.two, NULL);
+	vkDestroyPipelineLayout(device, tri_layout, NULL);
+	vkDestroyPipelineLayout(device, two_layout, NULL);
+	vkDestroyShaderModule(device, vs, NULL);
+	vkDestroyShaderModule(device, tri_fs, NULL);
+	vkDestroyShaderModule(device, two_fs, NULL);
+	vkDestroyBuffer(device, p.vbo, NULL);
+	vkDestroyBuffer(device, p.vbo_two, NULL);
+	vkFreeMemory(device, vbo_memory, NULL);
+	vkFreeMemory(device, two_memory, NULL);
+	vkDestroyImageView(device, p.view, NULL);
+	vkDestroyImage(device, p.image, NULL);
+	vkFreeMemory(device, image_memory, NULL);
+	return !ok;
 }
 
 /* The occlusion frames of `gs3-vk oq` (GZ25b). Four quads of the frame of
