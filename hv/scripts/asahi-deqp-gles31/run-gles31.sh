@@ -6,7 +6,11 @@
 #
 #   @R <status> <case> <message>
 #   @C <argument> <cases> Pass=<n> Fail=<n> ...
+#   @Q <case> <message>
 #
+# An `@Q` line is one of the first eight messages of dEQP's log of a case
+# that name an error or what was expected (card GZ18c): the values a
+# comparison found wrong, which the status line does not give.
 # An argument that ends in `.` is a prefix and names every case under it
 # (`dEQP-GLES31.functional.compute.`); another argument is one case name.
 # A case that ends deqp-gles31 (a crash, an abort) is `Crash` with the
@@ -72,6 +76,14 @@ for arg in "$@"; do
 			break
 		fi
 		cat /tmp/gz15b-run.txt >>/tmp/gz15b-results.txt
+		awk '
+			/^#beginTestCaseResult / { name = $2; n = 0; next }
+			name != "" && /<Text>/ && /[Ee]rror|ERROR|[Ee]xpected/ && n < 8 {
+				line = $0; sub(/^.*<Text>/, "", line); sub(/<\/Text>.*$/, "", line)
+				print "@Q", name, line
+				n++
+			}
+		' /tmp/gz15b.qpa 2>/dev/null
 		# The cases that have no line yet, in the order of the list.
 		awk 'NR == FNR { done[$2] = 1; next } !($0 in done)' \
 			/tmp/gz15b-run.txt /tmp/gz15b-left.txt >/tmp/gz15b-next.txt

@@ -271,6 +271,26 @@ pub fn translate(
     binds: &dyn Fn(ash::vk::Format) -> bool,
 ) -> Result<Dispatch, String> {
     let what = format!("the kernel of the launch at {:#x}", kernel.launch.at);
+    translate_kernel(job, users, kernel, binds, &what).inspect_err(|_| {
+        // The refused kernel as Mesa's disassembler prints it, for whoever
+        // asks the log for it (GZ18c: which launch of the driver it is).
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!(
+                "apple/agx: {what}, refused:\n{}",
+                draw::disassembly(&kernel.program)
+            );
+        }
+    })
+}
+
+fn translate_kernel(
+    job: &Job,
+    users: &mut UserVm,
+    kernel: &Kernel,
+    binds: &dyn Fn(ash::vk::Format) -> bool,
+    what: &str,
+) -> Result<Dispatch, String> {
+    let what = what.to_string();
     let (written, loaded) = image_slots(&kernel.program);
     let local_bytes = local_bytes(&kernel.list).map_err(|e| format!("{what}: {e}"))?;
     // #1843: the textures it may sample, by the words and by state stores.
