@@ -483,6 +483,37 @@ fn run_draw(spirv: &[u32], push: &[u32]) -> Vec<(u64, u32)> {
     writes.into_inner()
 }
 
+/// `spirv-val` on a module for Vulkan 1.2, where the tool is installed: a
+/// draw's module that counts its steps declares the push block of
+/// [`STEPS_PUSH_BYTES`] and stores the status word by device address.
+fn spirv_valid(words: &[u32], name: &str) {
+    if std::process::Command::new("spirv-val")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let path = std::env::temp_dir().join(format!(
+        "vmlab-agx-steps-{}-{name}.spv",
+        std::process::id()
+    ));
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    std::fs::write(&path, bytes).unwrap();
+    let out = std::process::Command::new("spirv-val")
+        .args(["--target-env", "vulkan1.2"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        out.status.success(),
+        "{name}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 fn draw_bindings() -> Bindings {
     Bindings {
         count_steps: true,
@@ -507,6 +538,7 @@ fn a_vertex_shader_of_a_draw_stops_its_loop_at_its_budget_of_steps() {
     let t = translate(&program, Stage::Vertex, &draw_bindings()).unwrap();
     assert!(t.interface.counts_steps);
     assert_eq!(t.interface.push_bytes, STEPS_PUSH_BYTES);
+    spirv_valid(&t.spirv, "vertex");
     let all = 101 * LOOP_101_PASS;
     assert_eq!(
         run_draw(&t.spirv, &draw_push(all)),
@@ -537,6 +569,7 @@ fn a_fragment_shader_of_a_draw_stops_its_loop_at_its_budget_of_steps() {
     let t = translate(&program, Stage::Fragment, &draw_bindings()).unwrap();
     assert!(t.interface.counts_steps);
     assert_eq!(t.interface.push_bytes, STEPS_PUSH_BYTES);
+    spirv_valid(&t.spirv, "fragment");
     let all = 101 * LOOP_101_PASS;
     assert_eq!(run_draw(&t.spirv, &draw_push(all)), Vec::new());
     assert_eq!(
