@@ -125,7 +125,7 @@ use super::cmdbuf;
 use super::probe_set;
 use super::queue::Fragment;
 use super::sampling::{self, HostImage, HostSampler};
-use super::target::{self, Target, TextureWord};
+use super::target::{self, Target, TextureWord, Tilebuffer};
 use super::texture::{self, BORDER_SIZE, SAMPLER_SIZE, TEXTURE_SIZE, Texture};
 use super::uat::UserVm;
 use super::vdm::{self, Part};
@@ -502,6 +502,7 @@ pub fn plan(
     slot: u32,
     fragment: &Fragment,
     targets: &[Target],
+    tile: &Tilebuffer,
     extent: (u32, u32),
     stream: u64,
 ) -> Result<Plan, String> {
@@ -513,7 +514,6 @@ pub fn plan(
     };
     let mut plan = Plan::default();
     let mut known: HashMap<(bool, u64, u64), usize> = HashMap::new();
-    let tile = target::tile_offsets(targets)?;
     let mut index_bytes = 0u64;
     for (n, d) in walked.iter().enumerate() {
         let what = |why: String| format!("draw {n}: {why}");
@@ -523,7 +523,7 @@ pub fn plan(
             fragment,
             targets,
             extent,
-            &tile,
+            tile,
             d,
             &mut plan.shaders,
             &mut known,
@@ -683,7 +683,7 @@ fn one(
     fragment: &Fragment,
     targets: &[Target],
     extent: (u32, u32),
-    tile: &[(u32, u32)],
+    tile: &Tilebuffer,
     d: &vdm::Draw,
     shaders: &mut Vec<Shader>,
     known: &mut HashMap<(bool, u64, u64), usize>,
@@ -943,7 +943,7 @@ fn shader(
     slot: u32,
     fragment: &Fragment,
     targets: &[Target],
-    tile: &[(u32, u32)],
+    tile: &Tilebuffer,
     stage: Stage,
     list: u64,
     link: Link,
@@ -983,7 +983,7 @@ fn build(
     slot: u32,
     fragment: &Fragment,
     targets: &[Target],
-    tile: &[(u32, u32)],
+    tile: &Tilebuffer,
     source: Source,
     table: Option<&[[u8; TEXTURE_SIZE]]>,
 ) -> Result<Shader, String> {
@@ -1102,8 +1102,8 @@ fn build(
             ..Bindings::default()
         },
         Link::Fragment { .. } => Bindings {
-            tile: tile.to_vec(),
-            samples: 1,
+            tile: tile.offsets.clone(),
+            samples: tile.samples,
             varyings: cf.0.clone(),
             uvs_varyings: true,
             textures: classes,
@@ -1332,10 +1332,10 @@ pub fn resolve(
     slot: u32,
     fragment: &Fragment,
     targets: &[Target],
+    tile: &Tilebuffer,
     plan: &mut Plan,
     probed: &[Probed],
 ) -> Result<(), String> {
-    let tile = target::tile_offsets(targets)?;
     for p in probed {
         let n = p.draw;
         let what = |why: String| format!("draw {n}: {why}");
@@ -1370,7 +1370,7 @@ pub fn resolve(
                 slot,
                 fragment,
                 targets,
-                &tile,
+                tile,
                 source,
                 Some(&descriptors),
             )

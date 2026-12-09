@@ -706,4 +706,6 @@ mod texcache_tests;
 #[cfg(test)]
 mod texture_tests;
 #[cfg(test)]
+mod tilebuffer_tests;
+#[cfg(test)]
 mod vdm_tests;
