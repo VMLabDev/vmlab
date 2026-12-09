@@ -653,10 +653,21 @@ pub fn shaders(data: &[u8]) -> bool {
         zs: Default::default(),
         sampler_heap: 0,
         sampler_count: 0,
+        multisamplectl: 0,
     };
     let mut users = UserVm::new(scene.memory.clone(), TTBS);
-    let eot = background::end_of_tile(&mut users, VM_SLOT, &fragment, &targets).is_ok();
-    match background::background(&mut users, VM_SLOT, &fragment, &targets) {
+    let mut targets = targets;
+    let stores = background::tilebuffer(&mut users, VM_SLOT, &fragment, &mut targets);
+    let tile = match &stores {
+        Ok(tile) => tile.clone(),
+        Err(_) => match target::Tilebuffer::of(&targets) {
+            Ok(tile) => tile,
+            Err(_) => return false,
+        },
+    };
+    let eot = stores.is_ok()
+        && background::end_of_tile(&mut users, VM_SLOT, &fragment, &targets, &tile).is_ok();
+    match background::background(&mut users, VM_SLOT, &fragment, &targets, &tile) {
         Ok(bg) => {
             // The uniform file is 512 halves at most.
             assert!(bg.uniforms.len() <= 1024 + 16);

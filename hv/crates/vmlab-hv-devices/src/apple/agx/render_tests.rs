@@ -1221,6 +1221,7 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         zs: Default::default(),
         sampler_heap: 0,
         sampler_count: 0,
+        multisamplectl: 0,
     };
     let linear = Target {
         index: 0,
@@ -1232,8 +1233,12 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         view: target::View::PLAIN,
     };
     let slot = fuzzing::VM_SLOT;
-    background::end_of_tile(&mut users, slot, &fragment, &[linear]).unwrap();
-    let bg = background::background(&mut users, slot, &fragment, &[linear]).unwrap();
+    let mut targets = [linear];
+    let tile = background::tilebuffer(&mut users, slot, &fragment, &mut targets).unwrap();
+    assert_eq!(tile.offsets, [(0, 0)]);
+    assert_eq!(tile.samples, 1);
+    background::end_of_tile(&mut users, slot, &fragment, &[linear], &tile).unwrap();
+    let bg = background::background(&mut users, slot, &fragment, &[linear], &tile).unwrap();
     assert_eq!(bg.outputs, [0]);
     assert!(bg.textures.is_empty());
     // Halves 4 to 11 hold the colour.
@@ -1241,8 +1246,12 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
     assert_eq!(bg.uniforms[8..24], colour[..]);
     // The store of render target 0 checked against render target 1.
     let other = Target { index: 1, ..linear };
-    let why = background::end_of_tile(&mut users, slot, &fragment, &[other]).unwrap_err();
+    let why = background::end_of_tile(&mut users, slot, &fragment, &[other], &tile).unwrap_err();
     assert!(why.starts_with("the end-of-tile program: "), "{why}");
+    // And the tilebuffer of render target 1 alone: the program stores slot
+    // 0, which names no target.
+    let why = background::tilebuffer(&mut users, slot, &fragment, &mut [other]).unwrap_err();
+    assert!(why.contains("names no stored render target"), "{why}");
 }
 
 /// Every pixel of target `which` of the scene is `pixel` (by whether the
@@ -1328,6 +1337,7 @@ fn the_cache_of_translated_programs_has_a_limit() {
             zs: Default::default(),
             sampler_heap: 0,
             sampler_count: 0,
+            multisamplectl: 0,
         }),
         sampler_heap: 0,
         sampler_count: 0,
