@@ -4,7 +4,10 @@
 //! - **The vertex and instance numbers.** The chip starts a vertex shader
 //!   with the vertex number in `r5` and the instance number in `r6` (GF13,
 //!   `agx_abi.h`). The module stores `VertexIndex` and `InstanceIndex` there
-//!   before the preamble runs. Vulkan's `VertexIndex` counts from the draw's
+//!   after the preamble and before the main program: the chip runs the
+//!   preamble once for the draw with registers of its own, and Mesa's
+//!   preambles use `r5` and `r6` as temporaries (GZ18b), which must not
+//!   reach the main program's numbers. Vulkan's `VertexIndex` counts from the draw's
 //!   first vertex, as the vertex number of a GL draw does. `InstanceIndex`
 //!   counts from the first instance, so the renderer draws with a first
 //!   instance of 0 and gives the base instance in the uniforms, where the

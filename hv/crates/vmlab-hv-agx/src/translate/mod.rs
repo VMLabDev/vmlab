@@ -400,8 +400,8 @@ pub fn translate(
         t.output_prologue(&program.main)?;
     }
     if stage == Stage::Vertex {
-        // The vertex and instance numbers, and the outputs of `st_var`.
-        t.vertex_prologue();
+        // The outputs of `st_var`; the vertex and instance numbers follow
+        // the preamble.
         t.vertex_output_prologue(&program.main);
     }
     if stage == Stage::Kernel {
@@ -430,6 +430,12 @@ pub fn translate(
     }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
+    }
+    if stage == Stage::Vertex {
+        // GZ18b: the preamble runs on the chip once for the draw, with
+        // registers of its own; the main program starts with the vertex
+        // and instance numbers in `r5` and `r6` whatever it left there.
+        t.vertex_prologue();
     }
     t.part(&program.main, "main")?;
     Ok(t.finish())

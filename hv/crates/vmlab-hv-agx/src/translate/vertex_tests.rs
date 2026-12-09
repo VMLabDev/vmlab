@@ -462,6 +462,45 @@ fn the_pre_shader_runs_ahead_of_the_main_program() {
 }
 
 #[test]
+fn a_preamble_that_uses_r5_and_r6_leaves_the_numbers_to_the_main_program() {
+    // GZ18b: the preamble of the rasterization shader of Mesa's geometry
+    // shader computes its uniforms in r5 and r6 (here ldimm r5, 77 and
+    // ldimm r6, 88). On the chip it runs once for the draw with registers
+    // of its own, so the main program still starts with the vertex and
+    // instance numbers there.
+    let preamble = [
+        0x62, 0x15, 0x4d, 0x00, 0x00, 0x00, // ldimm r5, 77
+        0x62, 0x19, 0x58, 0x00, 0x00, 0x00, // ldimm r6, 88
+        0x88, 0x00,
+    ];
+    let main = [
+        0x11, 0x14, 0x80, 0x80, // st_var r5, 0
+        0x11, 0x18, 0x81, 0x80, // st_var r6, 1
+        0x88, 0x00,
+    ];
+    let program = from_parts(&main, Some(&preamble)).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let memory = Memory::new(VA, |_| 0);
+    let push = [0u32; 4];
+    let read = |a: u64| memory.word(a);
+    let env = Env {
+        frag_coord: [0.0; 4],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &[0],
+        fetch: &none,
+        read: &none,
+        inputs: &exec::no_inputs,
+        vertex: [2, 5],
+        push: &push,
+        memory: &read,
+        sample: &exec::no_samples,
+    };
+    let fx = exec::run(&t.spirv, &env).unwrap();
+    assert_eq!(fx.position, Some([2, 5, 0, 0]));
+}
+
+#[test]
 fn the_vertex_and_instance_numbers_are_r5_and_r6() {
     // st_var r5, 0 and st_var r6, 1: the numbers as the bits of x and y.
     let code = [
