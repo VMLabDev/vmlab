@@ -6631,7 +6631,10 @@ fn the_deqp_gles31_cases_run_on_mesa_asahi_in_the_guest() {
 /// prints vmlab-hv's GPU lines beside it. `ASAHI_MESA_DEBUG=nocompress`
 /// keeps the render target uncompressed: `glReadPixels` of a compressed
 /// one runs the driver's read-back kernel, which samples a texture, and a
-/// kernel does not yet (R2 of `GZ23-REPORT.md`).
+/// kernel does not yet (R2 of `GZ23-REPORT.md`). GZ18c runs the program
+/// in two more modes in the same machine: `separate`, gl_Position into
+/// buffer 0 and the value into buffer 1 (F5 of `GZ18b-REPORT.md`), and
+/// `wide`, a vec4 user varying between them, 9 words a vertex (F6).
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
@@ -6683,11 +6686,7 @@ fn a_gles_transform_feedback_on_mesa_asahi_reads_back_its_buffer_query_and_pictu
         }
     }
     print_agx_lines(&machine);
-    assert!(
-        failed.is_empty(),
-        "{failed:#?}\n{}",
-        machine.diagnostics()
-    );
+    assert!(failed.is_empty(), "{failed:#?}\n{}", machine.diagnostics());
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");
