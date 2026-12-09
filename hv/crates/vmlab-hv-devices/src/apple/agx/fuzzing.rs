@@ -671,11 +671,13 @@ pub fn shaders(data: &[u8]) -> bool {
         Ok(bg) => {
             // The uniform file is 512 halves at most.
             assert!(bg.uniforms.len() <= 1024 + 16);
-            assert!(
-                bg.outputs
-                    .iter()
-                    .all(|rt| targets.iter().any(|t| t.index == *rt))
-            );
+            // Each output is a target's, or discarded at a number that no
+            // target has (F3 of GZ26b).
+            assert!(bg.outputs.iter().all(|rt| {
+                targets.iter().any(|t| t.index == *rt)
+                    || (bg.discarded.iter().any(|(d, _)| d == rt)
+                        && targets.iter().all(|t| t.index != *rt))
+            }));
             eot
         }
         Err(_) => false,
