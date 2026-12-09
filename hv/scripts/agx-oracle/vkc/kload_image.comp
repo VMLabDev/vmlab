@@ -1,0 +1,11 @@
+#version 450
+// textures 0 samplers 0
+// #1890: a load of one storage image and a store into another, as the
+// kernel of a dEQP image case binds them.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 7, r32ui) uniform readonly uimage2D src;
+layout(set = 0, binding = 8, r32ui) uniform writeonly uimage2D dst;
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    imageStore(dst, g, imageLoad(src, g) + uvec4(1u));
+}
