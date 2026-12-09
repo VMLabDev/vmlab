@@ -40,6 +40,12 @@
 //! [`HEAP_FIRST_HANDLE`], clamped to the array (GR8): a handle below the
 //! first takes the last entry. In rung 1 the descriptor, and so the index loaded
 //! from it, is one for the whole draw, so the index is dynamically uniform.
+//! A job that names no heap but whose words bind sampler state slots
+//! ([`Bindings::bound_samplers`], GZ24) has its register samplers index
+//! those slots: Mesa's GL driver indexes an array of samplers by the bound
+//! slot, and the array at [`HEAP_BINDING`] then holds the bound samplers,
+//! element `i` slot `i`, with no first handle to subtract
+//! (`Interface::heap_bound`).
 //!
 //! A PBE descriptor from the heap (GZ16e) is the operand of an `imgw` of
 //! a multisampled store, which Mesa's GL driver makes bindless
@@ -490,15 +496,22 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
     Ok(found)
 }
 
-/// The number of samplers the module's heap array holds, or why a sampler
-/// in a register cannot be taken.
-pub(super) fn heap_size(bindings: &Bindings) -> Result<u32, String> {
+/// The number of samplers the module's heap array holds, and whether they
+/// are the bound sampler state slots (GZ24: a job with no heap, whose words
+/// bind samplers), or why a sampler in a register cannot be taken.
+pub(super) fn heap_size(bindings: &Bindings) -> Result<(u32, bool), String> {
     match bindings.heap_samplers {
+        0 if bindings.bound_samplers > 0 => match bindings.bound_samplers {
+            n if n > MAX_HEAP_SAMPLERS => Err(format!(
+                "{n} bound sampler slots, past the {MAX_HEAP_SAMPLERS} the model binds"
+            )),
+            n => Ok((n, true)),
+        },
         0 => Err("a sampler from the heap, and the job names no sampler heap".into()),
         n if n > MAX_HEAP_SAMPLERS => Err(format!(
             "a sampler heap of {n} samplers, past the {MAX_HEAP_SAMPLERS} the model binds"
         )),
-        n => Ok(n),
+        n => Ok((n, false)),
     }
 }
 

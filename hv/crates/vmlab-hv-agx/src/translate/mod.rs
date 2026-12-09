@@ -192,6 +192,12 @@ pub struct Bindings {
     /// the array a sampler in a register indexes; 0 when the job names no
     /// heap.
     pub heap_samplers: u32,
+    /// The sampler state slots the program's USC words bind, 0 to this
+    /// less one (GZ24): with no heap ([`Bindings::heap_samplers`] 0), a
+    /// sampler in a register is one of them. Mesa's GL driver indexes an
+    /// array of up to 16 samplers so, by the bound slot (`sampler_offset`
+    /// plus 1, `agx_nir_lower_texture.c`), and names no heap.
+    pub bound_samplers: u32,
     /// The component type of each image a kernel writes with `imgw`, by
     /// the texture state slot of its PBE descriptor (GZ16): the type of
     /// the descriptor's format.
@@ -263,6 +269,10 @@ pub struct Interface {
     /// The size of the array of the sampler heap at [`HEAP_BINDING`] the
     /// module declares; 0 when it declares none.
     pub heap_samplers: u32,
+    /// The array at [`HEAP_BINDING`] holds the bound sampler state slots,
+    /// element `i` slot `i`, not the job's heap (GZ24,
+    /// [`Bindings::bound_samplers`]).
+    pub heap_bound: bool,
     /// The size of the array of the table of computed textures at
     /// [`TABLE_BINDING`] (GZ24); 0 when the module declares none.
     pub table_images: u32,

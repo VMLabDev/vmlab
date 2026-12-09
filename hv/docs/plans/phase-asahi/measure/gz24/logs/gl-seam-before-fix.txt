@@ -1,0 +1,104 @@
+test an_array_of_samplers_indexed_by_a_uniform_on_mesa_asahi_is_read_back ... == gz24-pick ==
+gz24-pick: GL_RENDERER Apple M1 (G13G B1), GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz24-pick: frame 1: (1, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (2, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (3, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (4, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (5, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (6, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (7, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (8, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (9, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (10, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (11, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (12, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: 7200 of 7200 pixels are wrong
+gz24-pick: frame 2: (1, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (2, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (3, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (4, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (5, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (6, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (7, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (8, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (9, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (10, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (11, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (12, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: 7200 of 7200 pixels are wrong
+gz24-pick: done
+gz24-pick exit 1
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing"
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on"
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff"
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80"
+{"level":"INFO","message":"apple/agx@206400000: Initialize"
+{"level":"DEBUG","message":"apple/agx: RAM at 0x800000000, 0x200000000 bytes: Udmabuf"
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]"
+{"level":"WARN","message":"apple/agx@206400000: the renderer: draw 0: the fragment shader at 0x11fff68080: main offset 0x3c: smpf: a sampler from the heap, and the job names no sampler heap"
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 1 (slot 1, value 0x1000100): the renderer: draw 0: the fragment shader at 0x11fff68080: main offset 0x3c: smpf: a sampler from the heap, and the job names no sampler heap"
+{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done"
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 1 at 0xffffffa000055100 moves on"
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 1 (slot 1, value 0x1000200): the renderer: draw 0: the fragment shader at 0x11fff68080: main offset 0x3c: smpf: a sampler from the heap, and the job names no sampler heap"
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 1 at 0xffffffa000055100 moves on"
+thread 'an_array_of_samplers_indexed_by_a_uniform_on_mesa_asahi_is_read_back' (2222727) panicked at hv/crates/vmlab-hv-tests/tests/s1_apple.rs:6221:9:
+the program lacks "gz24-pick: frame 1: 0 of 7200 pixels are wrong"
+gz24-pick: GL_RENDERER Apple M1 (G13G B1), GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz24-pick: frame 1: (1, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (2, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (3, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (4, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (5, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (6, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (7, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (8, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (9, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (10, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (11, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (12, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: 7200 of 7200 pixels are wrong
+gz24-pick: frame 2: (1, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (2, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (3, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (4, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (5, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (6, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (7, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (8, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (9, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (10, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (11, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (12, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: 7200 of 7200 pixels are wrong
+gz24-pick: done
+gz24-pick exit 1
+ue HOME=/tmp /bin/gz24-pick; echo gz24-pick exit $?; echo @@E$((1))@@
+gz24-pick: GL_RENDERER Apple M1 (G13G B1), GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz24-pick: frame 1: (1, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (2, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (3, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (4, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (5, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (6, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (7, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (8, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (9, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (10, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (11, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: (12, 1) of quad 0 is 0 0 0 0, not 50 205 97 255
+gz24-pick: frame 1: 7200 of 7200 pixels are wrong
+gz24-pick: frame 2: (1, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (2, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (3, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (4, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (5, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (6, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (7, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (8, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (9, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (10, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (11, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: (12, 1) of quad 0 is 0 0 0 0, not 230 55 167 255
+gz24-pick: frame 2: 7200 of 7200 pixels are wrong
+gz24-pick: done
+gz24-pick exit 1

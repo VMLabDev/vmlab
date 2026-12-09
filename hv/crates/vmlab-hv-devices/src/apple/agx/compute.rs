@@ -284,6 +284,7 @@ pub fn translate(
         } else {
             job.sampler_count
         },
+        bound_samplers: draw::bound_samplers(&kernel.list),
         ..Bindings::default()
     };
     let all = || {
