@@ -10,6 +10,8 @@
 # results of the baseline are appended to b1860/results/gz18b.txt
 # (GZ18B_OUT another file), the output of the run to
 # b1860/results/run-<time>.log. GZ18B_DIR is another work folder.
+# GZ18B_DEBUG is the guest's ASAHI_MESA_DEBUG for the cases (else
+# nocompress, as gz18-xfb runs).
 # check-shell-paths: no-errexit the exit status of the run is reported, not acted on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
@@ -45,6 +47,7 @@ start=$(date +%s)
 VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 	VMLAB_HV_TEST_APPLE_GZ18B_DEQP="$deqp" \
 	VMLAB_HV_TEST_APPLE_GZ18B_CASES="${*:-}" \
+	VMLAB_HV_TEST_APPLE_GZ18B_DEBUG="${GZ18B_DEBUG-nocompress}" \
 	VMLAB_HV_TEST_APPLE_GZ18B_OUT="${GZ18B_OUT:-$b/results/gz18b.txt}" \
 	VMLAB_HV_LOG="$hvlog" VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
 	flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 \

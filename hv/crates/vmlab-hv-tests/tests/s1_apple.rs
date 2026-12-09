@@ -6097,6 +6097,201 @@ fn the_deqp_vk_baseline_of_gz23_gives_every_case_a_result() {
     machine.quit();
 }
 
+/// GZ27c (GP-m of GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`), the seam
+/// of sparse resources: on the machine of [`gs3_machine`], `gs3-vk sparse`
+/// binds the top two of the four blocks of a sparse RGBA8 image of 256 by
+/// 256 with `vkQueueBindSparse`, renders a pattern into all of it, and
+/// reads every texel back through the sparse forms of a fetch and a sample
+/// with the residency code: the top half is the pattern and resident, the
+/// bottom half zero and not resident. It binds the other two blocks,
+/// renders the pattern again with another salt and reads every texel
+/// resident. Then a compute shader writes a sparse buffer of four blocks,
+/// bound half and then all in the reverse order of its memory, and the CPU
+/// reads each word through the memory behind its block. The page table of
+/// the image, its residency codes and the binds of both reach the model
+/// only through guest memory and the guest's GPU page tables (GD20).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (just asahi-gz27c)"
+)]
+fn a_sparse_image_and_a_sparse_buffer_on_mesa_honeykrisp_follow_their_binds() {
+    let Some((_dir, mut machine, mut serial)) = gs3_machine("the sparse frames of apple GZ27c")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let env = "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp";
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("{env} /bin/gs3-vk sparse; echo gs3-vk exit $?"),
+    );
+    eprintln!("== gs3-vk sparse ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gs3-vk: driver Honeykrisp",
+        "gs3-vk: the device is created",
+        "gs3-vk: sparse: round 1: 2 of 4 blocks bound",
+        "gs3-vk: sparse: round 1: 0 of 65536 pixels are wrong: 32768 resident, 32768 not resident",
+        "gs3-vk: sparse: round 2: 4 of 4 blocks bound",
+        "gs3-vk: sparse: round 2: 0 of 65536 pixels are wrong: 65536 resident, 0 not resident",
+        "gs3-vk: sparse: buffer 1: 0 of 32768 words are wrong, 0 words of unbound memory written",
+        "gs3-vk: sparse: buffer 2: 0 of 65536 words are wrong",
+        "gs3-vk: sparse: the sparse image and buffer are right",
+        "gs3-vk: done",
+        "gs3-vk exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The dEQP baselines of GZ27c: the cases of one case list of the image
+/// of [`gs3_machine`], `VMLAB_HV_TEST_APPLE_GZ27C_LIST` (else
+/// `sparse_resources.image_sparse_residency.2d`; the other is
+/// `sparse_resources.buffer.ssbo`), from the case
+/// `VMLAB_HV_TEST_APPLE_GZ27C_FROM` (0) for `VMLAB_HV_TEST_APPLE_GZ27C_COUNT`
+/// cases (all), each run by a start of `deqp-vk` of its own, so that each
+/// line vmlab-hv logs about the GPU is kept with the case that made it.
+/// The test records: it holds only that every case gave a result (a crash
+/// of `deqp-vk` gives none), and appends `@R <case> <result>` and
+/// `@H <case> <line of vmlab-hv>` for each case to
+/// `VMLAB_HV_TEST_APPLE_GZ27C_OUT` when it is set. The numbers are in
+/// `GZ27-REPORT.md`.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (just asahi-gz27c)"
+)]
+fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
+    let list = std::env::var("VMLAB_HV_TEST_APPLE_GZ27C_LIST")
+        .ok()
+        .filter(|list| !list.is_empty())
+        .unwrap_or_else(|| "sparse_resources.image_sparse_residency.2d".into());
+    assert!(
+        list.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_')),
+        "VMLAB_HV_TEST_APPLE_GZ27C_LIST names a case list: {list:?}"
+    );
+    let number = |name: &str| -> Option<usize> {
+        std::env::var(name).ok().filter(|v| !v.is_empty()).map(|v| {
+            v.parse()
+                .unwrap_or_else(|_| panic!("{name} is a number: {v:?}"))
+        })
+    };
+    let from = number("VMLAB_HV_TEST_APPLE_GZ27C_FROM").unwrap_or(0);
+    let take = number("VMLAB_HV_TEST_APPLE_GZ27C_COUNT").unwrap_or(usize::MAX);
+    let Some((_dir, mut machine, mut serial)) =
+        gs3_machine("the sparse dEQP baselines of apple GZ27c")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let listed = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "mkdir -p /mnt && mount -t ext4 -o ro,noload /dev/nvme0n1 /mnt && \
+             cat /mnt/caselists/{list}.txt; echo list exit $?"
+        ),
+    );
+    assert!(
+        listed.contains("list exit 0"),
+        "no case list {list}\n{listed}\n{}",
+        machine.diagnostics()
+    );
+    let all: Vec<String> = listed
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("dEQP-VK."))
+        .map(String::from)
+        .collect();
+    let names: Vec<&String> = all.iter().skip(from).take(take).collect();
+    assert!(!names.is_empty(), "no case of {list} from {from}\n{listed}");
+    eprintln!(
+        "== GZ27c {list}: cases {from} to {} of {} ==",
+        from + names.len(),
+        all.len()
+    );
+    let gpu_lines = |machine: &Running| -> Vec<String> {
+        std::fs::read_to_string(&machine.hv_log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("agx"))
+            .map(String::from)
+            .collect()
+    };
+    let deqp = "cd /mnt/deqp-vk && LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib \
+                MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images=disable \
+                --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/gz27c.qpa";
+    let mut seen = gpu_lines(&machine).len();
+    let mut lines: Vec<String> = Vec::new();
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut missing = Vec::new();
+    for name in &names {
+        let out = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            &format!("{deqp} --deqp-case={name}; echo deqp-vk exit $?; cd /"),
+        );
+        let result = deqp_results(&out)
+            .into_iter()
+            .find(|(case, _)| case == *name)
+            .map(|(_, result)| result);
+        let now = gpu_lines(&machine);
+        let new = now[seen.min(now.len())..].to_vec();
+        seen = now.len();
+        match &result {
+            Some(result) => {
+                let word = result.split([' ', '(']).next().unwrap_or("").to_string();
+                *counts.entry(word).or_default() += 1;
+                lines.push(format!("@R {name} {result}"));
+            }
+            None => {
+                missing.push(name.to_string());
+                lines.push(format!("@R {name} NoResult"));
+                eprintln!("{out}");
+            }
+        }
+        eprintln!("{}", lines.last().unwrap());
+        lines.extend(new.iter().map(|line| format!("@H {name} {line}")));
+    }
+    eprintln!(
+        "GZ27c baseline {list}: {} of {} cases gave a result: {counts:?}",
+        names.len() - missing.len(),
+        names.len()
+    );
+    if let Some(out) =
+        std::env::var_os("VMLAB_HV_TEST_APPLE_GZ27C_OUT").filter(|out| !out.is_empty())
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(PathBuf::from(out))
+            .unwrap();
+        for line in &lines {
+            writeln!(file, "{line}").unwrap();
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "cases gave no result: {missing:#?}\n{}",
+        machine.diagnostics()
+    );
+    machine.quit();
+}
+
 /// GZ15b (S2 of `hv/docs/plans/phase-asahi/GZ15-REPORT.md`, the seam of
 /// row GZ15 of `GS1-GPU.md`): the 16K fork kernel of the stage gz22
 /// (`VMLAB_HV_TEST_APPLE_GZ22_LINUX`), whose initramfs holds Mesa's GL
@@ -6112,7 +6307,9 @@ fn the_deqp_vk_baseline_of_gz23_gives_every_case_a_result() {
 /// `deqp-gles31` included. The results are the baseline, not a bar: the
 /// test asserts that the run reached every case, and appends each case
 /// that did not pass, the `@H` lines and the counts to
-/// `VMLAB_HV_TEST_APPLE_GZ15B_OUT` when it is set. The render node is
+/// `VMLAB_HV_TEST_APPLE_GZ15B_OUT` when it is set. The guest's
+/// `ASAHI_MESA_DEBUG` is `VMLAB_HV_TEST_APPLE_GZ15B_DEBUG` when it is set
+/// (GZ16d's second baseline: `nocompress`). The render node is
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
 /// `renderD128`).
 #[test]
@@ -6137,6 +6334,7 @@ fn the_deqp_gles31_cases_run_on_mesa_asahi_in_the_guest() {
         "VMLAB_HV_TEST_APPLE_GZ15B_CASES",
         "dEQP-GLES31.functional.compute.",
         "VMLAB_HV_TEST_APPLE_GZ15B_OUT",
+        "VMLAB_HV_TEST_APPLE_GZ15B_DEBUG",
         "hv-s1-apple-gz15b-",
     );
 }
@@ -6216,7 +6414,9 @@ fn a_gles_transform_feedback_on_mesa_asahi_reads_back_its_buffer_query_and_pictu
 /// (`VMLAB_HV_TEST_APPLE_GZ18B_DEQP`) in the machine of [`gz22_machine`],
 /// as GZ15b runs its group. The results are the baseline, not a bar: the
 /// test asserts that every case got a result, and appends the results to
-/// `VMLAB_HV_TEST_APPLE_GZ18B_OUT` when it is set.
+/// `VMLAB_HV_TEST_APPLE_GZ18B_OUT` when it is set. The guest's
+/// `ASAHI_MESA_DEBUG` is `VMLAB_HV_TEST_APPLE_GZ18B_DEBUG` when it is set
+/// (`nocompress`, as `gz18-xfb` runs).
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
@@ -6239,6 +6439,7 @@ fn the_deqp_gles3_transform_feedback_cases_run_on_mesa_asahi_in_the_guest() {
         "VMLAB_HV_TEST_APPLE_GZ18B_CASES",
         "dEQP-GLES3.functional.transform_feedback.",
         "VMLAB_HV_TEST_APPLE_GZ18B_OUT",
+        "VMLAB_HV_TEST_APPLE_GZ18B_DEBUG",
         "hv-s1-apple-gz18b-",
     );
 }
@@ -6248,15 +6449,17 @@ fn the_deqp_gles3_transform_feedback_cases_run_on_mesa_asahi_in_the_guest() {
 /// run on every case that the variable `cases_env` names (case names or
 /// prefixes ending in `.`, separated by spaces; else `default_cases`), one
 /// case a start of the program, each line vmlab-hv logs about the GPU kept
-/// with the case that made it (`@H <case> <line>`). Asserts that every
-/// case got a result, and appends the results to the file that `out_env`
-/// names when it is set.
+/// with the case that made it (`@H <case> <line>`), the guest's
+/// `ASAHI_MESA_DEBUG` the words of the variable `debug_env` when it is set.
+/// Asserts that every case got a result, and appends the results to the
+/// file that `out_env` names when it is set.
 fn gles_deqp_baseline(
     boot: &Path,
     deqp: &Path,
     cases_env: &str,
     default_cases: &str,
     out_env: &str,
+    debug_env: &str,
     prefix: &str,
 ) {
     let cases = std::env::var(cases_env)
@@ -6269,6 +6472,16 @@ fn gles_deqp_baseline(
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-')),
         "{cases_env} holds case names and prefixes: {cases:?}"
     );
+    let debug = std::env::var(debug_env).unwrap_or_default();
+    assert!(
+        debug.chars().all(|c| c.is_ascii_alphanumeric() || c == ','),
+        "{debug_env} holds Mesa's debug words: {debug:?}"
+    );
+    let debug = if debug.is_empty() {
+        debug
+    } else {
+        format!("ASAHI_MESA_DEBUG={debug} ")
+    };
     let (_dir, mut machine, mut serial) = gz22_machine(boot, deqp, prefix);
     let mut n = 0;
     let listed = shell(
@@ -6308,7 +6521,7 @@ fn gles_deqp_baseline(
             &mut machine,
             &mut serial,
             &mut n,
-            &format!("sh /mnt/run-gles31.sh {name}"),
+            &format!("{debug}sh /mnt/run-gles31.sh {name}"),
         );
         let lines: Vec<String> = run
             .lines()
@@ -6651,6 +6864,108 @@ fn a_gles_compute_shader_on_mesa_asahi_fills_a_storage_buffer_directly_and_indir
         "gz14-cs: indirect-from-kernel: the buffer is filled",
         "gz14-cs: done",
         "gz14-cs exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The seam of card GZ16d (GS1-GPU.md row GZ16, `GZ16-REPORT.md` and
+/// `GZ16c-REPORT.md`): the 16K fork kernel of the stage gz22
+/// (`VMLAB_HV_TEST_APPLE_GZ22_LINUX`, built by `just asahi-gz16d`), whose
+/// tree has the GLES 3.1 program `gz16-img`. A compute shader stores every
+/// texel of an RGBA8 image, and the next frame draws the image as a texture
+/// and is read back at every pixel; then a compute shader adds to the texels
+/// of an R32UI image by `imageAtomicAdd`, and the next frame draws that. Each
+/// is done twice, the second time changing the image, so the second frame
+/// matches only if the renderer dropped the texture it had converted for the
+/// first (GD14). The store is Mesa's `imgw` into a storage image (GZ16), the
+/// atomic a store by address (GZ16b, GZ16c). The guest's `ASAHI_MESA_DEBUG`
+/// is `VMLAB_HV_TEST_APPLE_GZ16D_DEBUG`, else `nocompress`: Mesa
+/// decompresses a compressed texture that it binds as an image by a kernel
+/// that samples it, which the renderer refuses (R2 of `GZ23-REPORT.md`).
+/// The render node is
+/// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
+/// `renderD128`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (just asahi-gz16d)"
+)]
+fn a_compute_shader_writes_an_image_on_mesa_asahi_and_the_next_frame_draws_it() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ22_LINUX") else {
+        eprintln!(
+            "skipping the image seam of apple GZ16d: set VMLAB_HV_TEST_APPLE_GZ22_LINUX (just asahi-gz16d)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz16d-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let debug =
+        std::env::var("VMLAB_HV_TEST_APPLE_GZ16D_DEBUG").unwrap_or_else(|_| "nocompress".into());
+    assert!(
+        debug.chars().all(|c| c.is_ascii_alphanumeric() || c == ','),
+        "VMLAB_HV_TEST_APPLE_GZ16D_DEBUG holds Mesa's debug words: {debug:?}"
+    );
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "ASAHI_MESA_DEBUG={debug} LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true \
+             HOME=/tmp /bin/gz16-img; echo gz16-img exit $?"
+        ),
+    );
+    eprintln!("== gz16-img ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gz16-img: GL_RENDERER Apple M1",
+        "gz16-img: store 1: 0 of 4096 pixels are wrong",
+        "gz16-img: store 2: 0 of 4096 pixels are wrong",
+        "gz16-img: atomic 1: 0 of 4096 pixels are wrong",
+        "gz16-img: atomic 2: 0 of 4096 pixels are wrong",
+        "gz16-img: done",
+        "gz16-img exit 0",
     ] {
         assert!(
             run.contains(line),

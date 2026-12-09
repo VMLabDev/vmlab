@@ -133,7 +133,7 @@ use super::cmdbuf;
 use super::probe_set;
 use super::queue::Fragment;
 use super::sampling::{self, HostImage, HostSampler};
-use super::target::{self, Target, TextureWord, Tilebuffer};
+use super::target::{self, Target, TextureWord, Tilebuffer, UscList};
 use super::texture::{self, BORDER_SIZE, SAMPLER_SIZE, TEXTURE_SIZE, Texture};
 use super::uat::UserVm;
 use super::vdm::{self, Part};
@@ -345,6 +345,54 @@ pub struct Draw {
     /// with [`translate::EMPTY_KEY`] to [`translate::table_entries`]; empty
     /// for a draw with no table (GZ24).
     pub keys: Vec<u64>,
+    /// The occlusion query the draw counts into, if any (GD21, GZ25).
+    pub occlusion: Option<Occlusion>,
+}
+
+/// The occlusion query of a draw (GD21, GZ25): the `Visibility mode` of
+/// `Fragment control` and the slot of the job's result buffer that
+/// `Fragment occlusion query` names. What the GPU writes into the slot is
+/// not stated in the sources read (GU17), so the model does what both
+/// drivers read back (D6): a counting query adds the samples that passed
+/// to the 64-bit slot, and a boolean query sets the slot to 1 when any
+/// sample passed and leaves it as it was when none did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Occlusion {
+    /// `Counting`, else `Boolean`.
+    pub counting: bool,
+    /// The index of the slot, in 64-bit words from `isp_oclqry_base`.
+    pub index: u32,
+}
+
+impl Occlusion {
+    /// The slot after a draw whose host query gave `samples`.
+    pub fn apply(self, slot: u64, samples: u64) -> u64 {
+        match (self.counting, samples) {
+            (true, _) => slot.wrapping_add(samples),
+            (false, 0) => slot,
+            (false, _) => 1,
+        }
+    }
+}
+
+/// The occlusion query of the PPP state `ppp`: `None` for the visibility
+/// mode `None`, and a mode with no `Fragment occlusion query` word is
+/// refused by name.
+pub fn occlusion(ppp: &vdm::PppState) -> Result<Option<Occlusion>, String> {
+    let mode = ppp
+        .part(Part::FragmentControl)
+        .map_or(0, |c| c.get("Visibility mode"));
+    let counting = match mode {
+        0 => return Ok(None),
+        2 => true,
+        3 => false,
+        other => return Err(format!("a visibility mode of {other}")),
+    };
+    let index = ppp
+        .part(Part::OcclusionQuery)
+        .ok_or("a visibility mode with no Fragment occlusion query word")?
+        .get("Index") as u32;
+    Ok(Some(Occlusion { counting, index }))
 }
 
 impl Draw {
@@ -396,6 +444,9 @@ pub struct Plan {
     /// The depth and stencil attachment, when a draw uses one or the job
     /// loads or stores a buffer.
     pub zs: Option<ZsPlan>,
+    /// `isp_oclqry_base`, the job's buffer of occlusion results (GD21):
+    /// a VA of the context, 0 when the job names none.
+    pub occlusion_base: u64,
 }
 
 impl Plan {
@@ -439,6 +490,7 @@ impl Plan {
                 shaders: self.shaders.clone(),
                 draws: at.iter().map(|n| self.draws[*n].clone()).collect(),
                 zs: self.zs,
+                occlusion_base: self.occlusion_base,
             },
             at,
         ))
@@ -540,6 +592,14 @@ pub fn plan(
         }
     }
     plan.zs = zs_plan(fragment, &plan)?;
+    plan.occlusion_base = fragment.oclqry_base;
+    if fragment.oclqry_base == 0
+        && let Some(n) = plan.draws.iter().position(|d| d.occlusion.is_some())
+    {
+        return Err(format!(
+            "draw {n}: an occlusion query in a job whose isp_oclqry_base is 0"
+        ));
+    }
     let mut split = 0u64;
     for (n, d) in plan.draws.iter().enumerate() {
         if !plan.reads_tile(d) {
@@ -708,6 +768,7 @@ fn one(
         front_ccw: cull.flag("Front face CCW"),
     };
     let state = zs::state(&d.ppp)?;
+    let occlusion = occlusion(&d.ppp)?;
     let depth_bias = if state.depth_bias {
         Some(depth_bias(users, slot, fragment, d)?)
     } else {
@@ -873,6 +934,7 @@ fn one(
         depth_bias,
         provoking_last: shaders[fs].flat_last,
         keys: Vec::new(),
+        occlusion,
     }))
 }
 
@@ -1016,7 +1078,7 @@ enum Link {
 
 /// Whether a `Sampler states` value is extended: each sampler is followed by
 /// its border, 24 bytes a sampler (`agx_translate_sampler_state_count`).
-fn extended(states: u32) -> bool {
+pub fn extended(states: u32) -> bool {
     matches!(states, 6 | 7)
 }
 
@@ -1098,71 +1160,7 @@ fn build(
     let va = fragment.usc_base.wrapping_add(list);
     let words = background::usc(users, slot, va, what)?;
     let program = background::program(users, slot, fragment.usc_base, &words, what)?;
-    // Each texture slot the words name, with the class its `Type` gives the
-    // program; decoded in full only where the program samples it.
-    let mut descriptors = HashMap::new();
-    let mut classes = Vec::new();
-    for word in &words.textures {
-        for ts in word.start..word.start + word.count {
-            if ts >= MAX_SLOTS || descriptors.contains_key(&ts) {
-                continue;
-            }
-            let at = word
-                .buffer
-                .wrapping_add(u64::from(ts - word.start) * TEXTURE_SIZE as u64);
-            let mut bytes = [0u8; TEXTURE_SIZE];
-            users
-                .read(slot, at, &mut bytes)
-                .map_err(|f| format!("{what}: texture {ts} at {at:#x}: {f}"))?;
-            classes.push((ts, sampling::class(super::cmdbuf::bits(&bytes, 13, 3))));
-            descriptors.insert(ts, bytes);
-        }
-    }
-    // GZ23: the descriptors the program takes from memory, at a base the
-    // word list loads plus an offset the translation knows. A state store
-    // runs after the word list, so its descriptor replaces a word's.
-    let in_memory =
-        translate::descriptors(&program).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
-    let mut memory_samplers: HashMap<u32, [u8; SAMPLER_SIZE]> = HashMap::new();
-    if !in_memory.is_empty() {
-        let halves = in_memory
-            .iter()
-            .map(|d| u32::from(d.base) + 4)
-            .max()
-            .unwrap_or(0);
-        let uniforms = background::uniforms(users, slot, &words, halves)?;
-        for d in &in_memory {
-            let at = usize::from(d.base) * 2;
-            let base = u64::from_le_bytes(uniforms[at..at + 8].try_into().expect("8 bytes"));
-            let at = base.wrapping_add(u64::from(d.offset));
-            let kind = match d.kind {
-                translate::DescriptorKind::Texture => "texture",
-                translate::DescriptorKind::Sampler => "sampler",
-            };
-            let read_err = |f| {
-                format!(
-                    "{what} at {va:#x}: the {kind} descriptor of slot {} at {at:#x} (u{} + {}): {f}",
-                    d.slot,
-                    d.base >> 1,
-                    d.offset
-                )
-            };
-            match d.kind {
-                translate::DescriptorKind::Texture => {
-                    let mut bytes = [0u8; TEXTURE_SIZE];
-                    users.read(slot, at, &mut bytes).map_err(read_err)?;
-                    classes.retain(|(ts, _)| *ts != d.slot);
-                    classes.push((d.slot, sampling::class(super::cmdbuf::bits(&bytes, 13, 3))));
-                    descriptors.insert(d.slot, bytes);
-                }
-                translate::DescriptorKind::Sampler => {
-                    let mut bytes = [0u8; SAMPLER_SIZE];
-                    users.read(slot, at, &mut bytes).map_err(read_err)?;
-                    memory_samplers.insert(d.slot, bytes);
-                }
-            }
-        }
-    }
+    let found = slot_descriptors(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
     let heap_samplers = if fragment.sampler_heap == 0 {
         0
     } else {
@@ -1199,7 +1197,7 @@ fn build(
         } => Bindings {
             uvs_point_size: point_size,
             uvs_outputs: outputs,
-            textures: classes,
+            textures: found.classes.clone(),
             heap_samplers,
             ..Bindings::default()
         },
@@ -1208,7 +1206,7 @@ fn build(
             samples: tile.samples,
             varyings: cf.0.clone(),
             uvs_varyings: true,
-            textures: classes,
+            textures: found.classes.clone(),
             heap_samplers,
             ..Bindings::default()
         },
@@ -1271,101 +1269,20 @@ fn build(
             }
         }
     }
-    let mut textures = Vec::with_capacity(i.textures.len());
-    for image in &i.textures {
-        let ts = image.slot;
-        let descriptor = *descriptors.get(&ts).ok_or_else(|| {
-            format!("{what} at {va:#x} samples texture {ts}, which no word names")
-        })?;
-        let one = || -> Result<TextureUse, String> {
-            let texture = texture::decode_texture(&descriptor)?;
-            let tree = texture.miptree()?;
-            let host = sampling::host_image(&texture, &tree, image)?;
-            Ok(TextureUse {
-                binding: image.binding,
-                descriptor,
-                texture,
-                image: host,
-            })
-        };
-        textures.push(one().map_err(|e| format!("{what} at {va:#x}, texture {ts}: {e}"))?);
-    }
-    let mut samplers = Vec::with_capacity(i.samplers.len());
-    let stride = if extended {
-        (SAMPLER_SIZE + BORDER_SIZE) as u64
-    } else {
-        SAMPLER_SIZE as u64
-    };
-    // The texture a custom border is packed for, and the class of the
-    // fixed borders: known when the shader samples one texture, or textures
-    // of one class.
-    let pair = match textures.as_slice() {
-        [one] => Some(&one.image),
-        _ => None,
-    };
-    let class = match textures.first() {
-        Some(first)
-            if textures
-                .iter()
-                .all(|t| t.image.format.class() == first.image.format.class()) =>
-        {
-            Some(first.image.format.class())
-        }
-        Some(_) => None,
-        None => Some(vmlab_hv_agx::translate::Class::Float),
-    };
-    for s in &i.samplers {
-        let ss = s.slot;
-        let from_memory = memory_samplers.get(&ss).copied();
-        let at = match from_memory {
-            Some(_) => 0,
-            None => slot_va(&words.samplers, ss, stride).ok_or_else(|| {
-                format!("{what} at {va:#x} samples with sampler {ss}, which no word names")
-            })?,
-        };
-        let one = |users: &mut UserVm| -> Result<SamplerUse, String> {
-            // A sampler of a state store is 8 bytes with no border behind
-            // it: the Vulkan driver emulates a custom border through the
-            // heap (GZ23).
-            let (bytes, extended) = match from_memory {
-                Some(b) => (b.to_vec(), false),
-                None => {
-                    let mut bytes = vec![0u8; stride as usize];
-                    users
-                        .read(slot, at, &mut bytes)
-                        .map_err(|f| format!("at {at:#x}: {f}"))?;
-                    (bytes, extended)
-                }
-            };
-            let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
-            let border = if extended {
-                Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
-            } else {
-                None
-            };
-            let uses_border = sampler.wrap.contains(&texture::Wrap::ClampToBorder);
-            let class = match class {
-                Some(c) => c,
-                None if !uses_border => vmlab_hv_agx::translate::Class::Float,
-                None => {
-                    return Err(
-                        "a border in a shader that samples textures of more than one class".into(),
-                    );
-                }
-            };
-            Ok(SamplerUse {
-                binding: s.binding,
-                sampler: sampling::host_sampler(&sampler, border, class, pair)?,
-            })
-        };
-        samplers.push(one(users).map_err(|e| format!("{what} at {va:#x}, sampler {ss}: {e}"))?);
-    }
-    let heap = if i.heap_samplers == 0 {
-        Vec::new()
-    } else {
-        heap(users, slot, fragment.sampler_heap, i.heap_samplers, class)
-            .map_err(|e| format!("{what} at {va:#x}: {e}"))?
-    };
+    let Sampled {
+        textures,
+        samplers,
+        heap,
+    } = sampled(
+        users,
+        slot,
+        &words,
+        i,
+        &found,
+        extended,
+        fragment.sampler_heap,
+        &format!("{what} at {va:#x}"),
+    )?;
     // GZ24: the table's images, element `i` the texture of key `i`.
     let mut table_uses = Vec::new();
     let mut table_blank = None;
@@ -1425,6 +1342,224 @@ fn build(
         probe: (computed == Computed::Probe).then_some(source),
         table: table_uses,
         table_blank,
+    })
+}
+
+/// The descriptors a program may sample (GZ10d, GZ23): each texture slot
+/// the USC words name, with the class its `Type` gives the program, and
+/// each descriptor the program takes from memory, at a base the word list
+/// loads plus an offset the translation knows. Shared by the shaders of a
+/// draw and the kernels of a compute job (#1843).
+#[derive(Clone, Debug, Default)]
+pub struct SlotDescriptors {
+    pub textures: HashMap<u32, [u8; TEXTURE_SIZE]>,
+    pub classes: Vec<(u32, vmlab_hv_agx::translate::Class)>,
+    /// The samplers of state stores: 8 bytes, with no border behind them.
+    pub samplers: HashMap<u32, [u8; SAMPLER_SIZE]>,
+}
+
+/// The [`SlotDescriptors`] of `program` and its USC `words`, read from
+/// guest memory; `what` names the program in the errors.
+pub fn slot_descriptors(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    program: &vmlab_hv_agx::program::Program,
+    what: &str,
+) -> Result<SlotDescriptors, String> {
+    // Each texture slot the words name, with the class its `Type` gives the
+    // program; decoded in full only where the program samples it.
+    let mut descriptors = HashMap::new();
+    let mut classes = Vec::new();
+    for word in &words.textures {
+        for ts in word.start..word.start + word.count {
+            if ts >= MAX_SLOTS || descriptors.contains_key(&ts) {
+                continue;
+            }
+            let at = word
+                .buffer
+                .wrapping_add(u64::from(ts - word.start) * TEXTURE_SIZE as u64);
+            let mut bytes = [0u8; TEXTURE_SIZE];
+            users
+                .read(slot, at, &mut bytes)
+                .map_err(|f| format!("{what}: texture {ts} at {at:#x}: {f}"))?;
+            classes.push((ts, sampling::class(super::cmdbuf::bits(&bytes, 13, 3))));
+            descriptors.insert(ts, bytes);
+        }
+    }
+    // GZ23: the descriptors the program takes from memory, at a base the
+    // word list loads plus an offset the translation knows. A state store
+    // runs after the word list, so its descriptor replaces a word's.
+    let in_memory = translate::descriptors(program).map_err(|e| format!("{what}: {e}"))?;
+    let mut memory_samplers: HashMap<u32, [u8; SAMPLER_SIZE]> = HashMap::new();
+    if !in_memory.is_empty() {
+        let halves = in_memory
+            .iter()
+            .map(|d| u32::from(d.base) + 4)
+            .max()
+            .unwrap_or(0);
+        let uniforms = background::uniforms(users, slot, words, halves)?;
+        for d in &in_memory {
+            let at = usize::from(d.base) * 2;
+            let base = u64::from_le_bytes(uniforms[at..at + 8].try_into().expect("8 bytes"));
+            let at = base.wrapping_add(u64::from(d.offset));
+            let kind = match d.kind {
+                translate::DescriptorKind::Texture => "texture",
+                translate::DescriptorKind::Sampler => "sampler",
+            };
+            let read_err = |f| {
+                format!(
+                    "{what}: the {kind} descriptor of slot {} at {at:#x} (u{} + {}): {f}",
+                    d.slot,
+                    d.base >> 1,
+                    d.offset
+                )
+            };
+            match d.kind {
+                translate::DescriptorKind::Texture => {
+                    let mut bytes = [0u8; TEXTURE_SIZE];
+                    users.read(slot, at, &mut bytes).map_err(read_err)?;
+                    classes.retain(|(ts, _)| *ts != d.slot);
+                    classes.push((d.slot, sampling::class(super::cmdbuf::bits(&bytes, 13, 3))));
+                    descriptors.insert(d.slot, bytes);
+                }
+                translate::DescriptorKind::Sampler => {
+                    let mut bytes = [0u8; SAMPLER_SIZE];
+                    users.read(slot, at, &mut bytes).map_err(read_err)?;
+                    memory_samplers.insert(d.slot, bytes);
+                }
+            }
+        }
+    }
+    Ok(SlotDescriptors {
+        textures: descriptors,
+        classes,
+        samplers: memory_samplers,
+    })
+}
+
+/// The textures and samplers a translated program samples, by binding, and
+/// the job's sampler heap when it indexes it (GD19, GZ23).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sampled {
+    pub textures: Vec<TextureUse>,
+    pub samplers: Vec<SamplerUse>,
+    pub heap: Vec<HostSampler>,
+}
+
+/// The [`Sampled`] of a program whose translation's interface is `i`: each
+/// texture of `found` decoded with its host image, each sampler from its
+/// state store or its USC word (with its border when `extended`), and the
+/// heap at `heap_va`. Shared by draws and kernels (#1843).
+#[allow(clippy::too_many_arguments)]
+pub fn sampled(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    i: &translate::Interface,
+    found: &SlotDescriptors,
+    extended: bool,
+    heap_va: u64,
+    what: &str,
+) -> Result<Sampled, String> {
+    let mut textures = Vec::with_capacity(i.textures.len());
+    for image in &i.textures {
+        let ts = image.slot;
+        let descriptor = *found
+            .textures
+            .get(&ts)
+            .ok_or_else(|| format!("{what} samples texture {ts}, which no word names"))?;
+        let one = || -> Result<TextureUse, String> {
+            let texture = texture::decode_texture(&descriptor)?;
+            let tree = texture.miptree()?;
+            let host = sampling::host_image(&texture, &tree, image)?;
+            Ok(TextureUse {
+                binding: image.binding,
+                descriptor,
+                texture,
+                image: host,
+            })
+        };
+        textures.push(one().map_err(|e| format!("{what}, texture {ts}: {e}"))?);
+    }
+    let mut samplers = Vec::with_capacity(i.samplers.len());
+    let stride = if extended {
+        (SAMPLER_SIZE + BORDER_SIZE) as u64
+    } else {
+        SAMPLER_SIZE as u64
+    };
+    // The texture a custom border is packed for, and the class of the
+    // fixed borders: known when the shader samples one texture, or textures
+    // of one class.
+    let pair = match textures.as_slice() {
+        [one] => Some(&one.image),
+        _ => None,
+    };
+    let class = match textures.first() {
+        Some(first)
+            if textures
+                .iter()
+                .all(|t| t.image.format.class() == first.image.format.class()) =>
+        {
+            Some(first.image.format.class())
+        }
+        Some(_) => None,
+        None => Some(vmlab_hv_agx::translate::Class::Float),
+    };
+    for s in &i.samplers {
+        let ss = s.slot;
+        let from_memory = found.samplers.get(&ss).copied();
+        let at = match from_memory {
+            Some(_) => 0,
+            None => slot_va(&words.samplers, ss, stride)
+                .ok_or_else(|| format!("{what} samples with sampler {ss}, which no word names"))?,
+        };
+        let one = |users: &mut UserVm| -> Result<SamplerUse, String> {
+            // A sampler of a state store is 8 bytes with no border behind
+            // it: the Vulkan driver emulates a custom border through the
+            // heap (GZ23).
+            let (bytes, extended) = match from_memory {
+                Some(b) => (b.to_vec(), false),
+                None => {
+                    let mut bytes = vec![0u8; stride as usize];
+                    users
+                        .read(slot, at, &mut bytes)
+                        .map_err(|f| format!("at {at:#x}: {f}"))?;
+                    (bytes, extended)
+                }
+            };
+            let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
+            let border = if extended {
+                Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
+            } else {
+                None
+            };
+            let uses_border = sampler.wrap.contains(&texture::Wrap::ClampToBorder);
+            let class = match class {
+                Some(c) => c,
+                None if !uses_border => vmlab_hv_agx::translate::Class::Float,
+                None => {
+                    return Err(
+                        "a border in a shader that samples textures of more than one class".into(),
+                    );
+                }
+            };
+            Ok(SamplerUse {
+                binding: s.binding,
+                sampler: sampling::host_sampler(&sampler, border, class, pair)?,
+            })
+        };
+        samplers.push(one(users).map_err(|e| format!("{what}, sampler {ss}: {e}"))?);
+    }
+    let heap = if i.heap_samplers == 0 {
+        Vec::new()
+    } else {
+        heap(users, slot, heap_va, i.heap_samplers, class).map_err(|e| format!("{what}: {e}"))?
+    };
+    Ok(Sampled {
+        textures,
+        samplers,
+        heap,
     })
 }
 

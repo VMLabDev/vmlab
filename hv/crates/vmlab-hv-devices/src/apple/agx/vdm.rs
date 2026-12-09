@@ -45,14 +45,19 @@
 //! which reads through the job's context of the UAT (GR8).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::cmdbuf::{Unpacked, by_name};
 
-/// The most blocks one stream may have, links followed: a frame of
-/// thousands of draws has a few blocks each.
-pub const MAX_BLOCKS: usize = 1 << 16;
-/// The most draws of one stream.
-pub const MAX_DRAWS: usize = 1 << 14;
+/// The most blocks one stream may have, links followed: four for each of
+/// [`MAX_DRAWS`] (a draw of Mesa's Vulkan driver is a VDM state, its index
+/// list and at times a PPP state or a link).
+pub const MAX_BLOCKS: usize = 4 * MAX_DRAWS;
+/// The most draws of one stream (GZ25, GP-k): two multi-draws of the
+/// Vulkan driver's `maxDrawIndirectCount`, 65,535, which writes an indirect
+/// index list for each possible draw of a `drawIndirectCount`
+/// (`hk_draw_indirect_count`), the ones past the count of no instances.
+pub const MAX_DRAWS: usize = 1 << 17;
 /// The deepest nesting of links with a return.
 pub const MAX_DEPTH: usize = 8;
 
@@ -279,7 +284,8 @@ pub struct Draw {
     /// The address of the words an indirect draw was read from (GZ18).
     pub indirect: Option<u64>,
     pub vertex: VertexState,
-    pub ppp: PppState,
+    /// Shared by the draws between two PPP records.
+    pub ppp: Arc<PppState>,
 }
 
 /// Read `buf.len()` bytes at a VA of the job's context.
@@ -305,6 +311,8 @@ pub fn walk(read: &mut Read, va: u64) -> Result<Vec<Draw>, String> {
     let mut stack: Vec<u64> = Vec::new();
     let mut vertex = VertexState::default();
     let mut ppp = PppState::default();
+    let mut shared = Arc::new(PppState::default());
+    let mut changed = false;
     let mut draws = Vec::new();
     for _ in 0..MAX_BLOCKS {
         let head = read_bytes(read, at, 4, "a VDM block")?;
@@ -318,6 +326,7 @@ pub fn walk(read: &mut Read, va: u64) -> Result<Vec<Draw>, String> {
                 let record = read_bytes(read, pointer, size, "a PPP record")?;
                 ppp_record(&mut ppp, &record)
                     .map_err(|e| format!("{e}, in the PPP record at {pointer:#x}"))?;
+                changed = true;
                 at += 8;
             }
             block::BARRIER => {
@@ -336,9 +345,13 @@ pub fn walk(read: &mut Read, va: u64) -> Result<Vec<Draw>, String> {
                     return Err(format!("a stream of more than {MAX_DRAWS} draws"));
                 }
                 let (draw, next) = index_list(read, at)?;
+                if changed {
+                    shared = Arc::new(ppp.clone());
+                    changed = false;
+                }
                 draws.push(Draw {
                     vertex,
-                    ppp: ppp.clone(),
+                    ppp: shared.clone(),
                     ..draw
                 });
                 at = next;
@@ -558,7 +571,7 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
             start,
             indirect,
             vertex: VertexState::default(),
-            ppp: PppState::default(),
+            ppp: Arc::default(),
         },
         next,
     ))
