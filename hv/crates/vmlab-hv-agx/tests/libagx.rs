@@ -1893,52 +1893,59 @@ fn decompress_run(p: &Value) -> DecompressRun {
     (tiles, gpu, want, paged)
 }
 
-/// F8 of GZ17c: `decompress` translates with its two state slots bound,
-/// and its result needs the lockstep of its one SIMD group, which neither
-/// the executor nor a host's work group gives. Every thread of a group
-/// loads the tile's metadata and returns when it is already the word of an
-/// uncompressed tile; thread 0 writes that word at the end, with no barrier
-/// between (Mesa's group is the SIMD group, whose 32 threads load before
-/// any stores). The executor runs a group's threads one after another to
-/// its next barrier, so thread 0 marks the tile and the other 31 return:
-/// each tile gets the half row of thread 0 alone. This test holds that
-/// behaviour, texel for texel, and fails when the translation orders the
-/// group's loads before its stores, which is when `decompress` joins
-/// [`REFERENCES`] with the whole tile as its reference.
+/// The samples of a variant of `decompress`.
+fn decompress_samples(p: &Value) -> u32 {
+    1u32 << p["variant_args"]["log2_samples__3"].as_u64().unwrap()
+}
+
+/// `libagx_decompress` at one sample (F8 of GZ17c, GD25 of GZ17d): the
+/// group of 32 threads is one SIMD group, whose threads all load the
+/// tile's metadata before thread 0 marks it, so every thread writes its
+/// half row: each texel of each tile to decompress is written once, as the
+/// compressed image reads it, and every tile ends marked uncompressed.
+/// The multisampled variants are left to GZ16e
+/// ([`decompress_multisampled_writes_every_thread_and_marks_its_tiles`]).
+fn ref_decompress(p: &Value) -> usize {
+    let name = label(p);
+    assert_eq!(decompress_samples(p), 1, "{name}: one sample");
+    let t = translate_of(p).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(t.interface.order_barriers, 1, "{name}: the barriers of GD25");
+    let (tiles, gpu, want, paged) = decompress_run(p);
+    assert_eq!(paged.stores, 256 * tiles.len(), "{name}: the texel stores");
+    let mut texels = BTreeSet::new();
+    for [x, y, z] in &tiles {
+        for j in 0..16 {
+            for i in 0..16 {
+                texels.insert([16 * x + i, 16 * y + j, *z]);
+            }
+        }
+    }
+    let written: BTreeSet<[u32; 3]> = paged.written.keys().copied().collect();
+    assert_eq!(written, texels, "{name}: the texels written");
+    for (c, texel) in &paged.written {
+        assert_eq!(*texel, compressed_texel(*c), "{name}: the texel at {c:?}");
+    }
+    compare(&name, &gpu, &paged.gpu(&gpu), &want) + 4 * paged.written.len()
+}
+
+/// The multisampled variants of `decompress`, which Mesa writes as a 2D
+/// image at a place it computes (`agx_nir_lower_texture_early`), so their
+/// texels land where the store by address of GZ16e will put them, which
+/// the device's image here does not model. With the order of GD25 every
+/// thread of the group writes its half row, and every tile ends marked.
 #[test]
-fn decompress_runs_thread_zero_alone_without_the_lockstep_of_its_simd_group() {
+fn decompress_multisampled_writes_every_thread_and_marks_its_tiles() {
     let corpus = corpus();
     let of: Vec<&Value> = corpus
         .iter()
-        .filter(|p| p["name"] == "decompress")
+        .filter(|p| p["name"] == "decompress" && decompress_samples(p) > 1)
         .collect();
-    assert_eq!(of.len(), 3);
+    assert_eq!(of.len(), 2);
     for p in of {
         let name = label(p);
-        let samples = 1u32 << p["variant_args"]["log2_samples__3"].as_u64().unwrap();
         let (tiles, gpu, want, paged) = decompress_run(p);
-        assert_eq!(paged.stores, 8 * tiles.len(), "{name}: the texel stores");
+        assert_eq!(paged.stores, 256 * tiles.len(), "{name}: the texel stores");
         compare(&name, &gpu, &paged.gpu(&gpu), &want);
-        if samples > 1 {
-            // Mesa writes a multisampled image as a 2D image at a place it
-            // computes (`agx_nir_lower_texture_early`), so the texels of
-            // these variants land where the store by address of GZ16e will
-            // put them, which the device's image here does not model.
-            continue;
-        }
-        // Thread 0's half row: the first eight texels of the tile's first
-        // row.
-        let mut thread0 = BTreeSet::new();
-        for [x, y, z] in &tiles {
-            for i in 0..8 {
-                thread0.insert([16 * x + i, 16 * y, *z]);
-            }
-        }
-        let written: BTreeSet<[u32; 3]> = paged.written.keys().copied().collect();
-        assert_eq!(written, thread0, "{name}: the texels written");
-        for (c, texel) in &paged.written {
-            assert_eq!(*texel, compressed_texel(*c), "{name}: the texel at {c:?}");
-        }
     }
 }
 
@@ -1970,7 +1977,14 @@ const REFERENCES: &[(&str, Reference)] = &[
     ("draw_robust_index", ref_draw_robust_index),
     ("unroll_restart", ref_unroll_restart),
     ("fast_clear", ref_fast_clear),
+    ("decompress", ref_decompress),
 ];
+
+/// The variants of a kernel of [`REFERENCES`] left to a later card: the
+/// multisampled `decompress`, for GZ16e.
+fn later_variant(p: &Value) -> bool {
+    p["name"] == "decompress" && decompress_samples(p) > 1
+}
 
 /// GZ17b's proof: E for every variant of each kernel of [`REFERENCES`].
 #[test]
@@ -1980,7 +1994,10 @@ fn kernels_compute_what_their_references_compute() {
     let mut table = Vec::new();
     let mut variants = 0;
     for (name, reference) in REFERENCES {
-        let of: Vec<&Value> = corpus.iter().filter(|p| p["name"] == *name).collect();
+        let of: Vec<&Value> = corpus
+            .iter()
+            .filter(|p| p["name"] == *name && !later_variant(p))
+            .collect();
         assert!(!of.is_empty(), "no kernel {name} in the corpus");
         for p in of {
             let begun = std::time::Instant::now();
@@ -2013,6 +2030,7 @@ fn every_variant_decodes_as_mesa_prints_it() {
     let mut reached: BTreeMap<String, usize> = BTreeMap::new();
     let mut table = Vec::new();
     let mut translated = 0;
+    let mut ordered = 0;
     for p in &corpus {
         let name = label(p);
         for part in ["preamble_disasm", "main_disasm"] {
@@ -2045,10 +2063,12 @@ fn every_variant_decodes_as_mesa_prints_it() {
         }
         check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), &name);
         match translate_of(p) {
-            Ok(_) => {
+            Ok(t) => {
                 assert!(refused.is_none(), "{name} translates, but is in REFUSED");
                 translated += 1;
-                table.push(format!("{name}: translates"));
+                let n = t.interface.order_barriers;
+                ordered += n;
+                table.push(format!("{name}: translates, {n} barriers of GD25"));
             }
             Err(e) => {
                 assert!(
@@ -2074,4 +2094,5 @@ fn every_variant_decodes_as_mesa_prints_it() {
         "GU8: {} instructions of Mesa reached, by mnemonic: {reached:?}",
         reached.len()
     );
+    println!("GD25: {ordered} barriers for the order of a SIMD group in {translated} variants");
 }
