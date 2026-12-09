@@ -10,7 +10,7 @@ set -eu
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
 b=/home/vmlab/src/stc/b1861
 src=$PWD
-[ -f "$src/hv/Cargo.toml" ] || { echo "run from the root of a checkout" >&2; exit 1; }
+[ -f "$src/hv/crates/vmlab-hv-devices/Cargo.toml" ] || { echo "run from the root of a checkout" >&2; exit 1; }
 work=$b/host
 [ -n "$work" ] && [ "$work" != / ] || exit 1
 mkdir -p "$work"
