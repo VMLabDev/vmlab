@@ -1008,6 +1008,19 @@ fn corpus_program(format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
         env!("CARGO_MANIFEST_DIR"),
         "/../vmlab-hv-agx/tests/corpus/bg_eot.jsonl"
     ));
+    corpus_program_of(text, format, op)
+}
+
+/// The same from the programs of a layered render pass (GZ26b2b).
+fn layered_corpus_program(format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/bg_eot_layered.jsonl"
+    ));
+    corpus_program_of(text, format, op)
+}
+
+fn corpus_program_of(text: &str, format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
     for line in text.lines() {
         let p: serde_json::Value = serde_json::from_str(line).unwrap();
         let hit = p["keys"]
@@ -1134,6 +1147,229 @@ fn a_clear_of_mesas_background_program_arrives_in_guest_ram_in_both_layouts() {
             if bgra { [b, g, r, a] } else { [r, g, b, a] }
         });
     }
+}
+
+/// Where the metadata of the compressed targets of GZ11e L10 is: free
+/// bytes of the USC page.
+const GL_META: u64 = USC_PAGE + 0x3800;
+
+/// The PBE Mesa's GL driver writes for a window's colour buffer
+/// (`agx_batch_upload_pbe` at `mesa-26.3.1`, read for card GZ11e): 2D,
+/// GPU-tiled, one level and one layer, the swizzle from the format's
+/// description, and, for a compressed buffer, `Compressed` and `Extended`
+/// with the metadata's address as the acceleration buffer.
+fn gl_window_pbe(channels: u32, swizzle: [u32; 4], meta: Option<u64>) -> [u8; 24] {
+    let mut pbe = target::encode_pbe(
+        channels,
+        values::UNORM,
+        swizzle,
+        WIDTH,
+        HEIGHT,
+        TILED,
+        Layout::GpuTiled,
+    );
+    if let Some(meta) = meta {
+        pbe[7] |= 1 << 3;
+        pbe[15] |= 1 << 7;
+        pbe[16..].copy_from_slice(&(meta >> 4).to_le_bytes());
+    }
+    pbe
+}
+
+/// GZ11e L10 and L11 (F13 and F14 of `GZ11-REPORT.md`): the two forms
+/// GZ11d's run refused decode as the render targets GZ26 writes back. A
+/// 10-bit window of `eglChooseConfig`'s first config, `XRGB2101010`, is
+/// R10G10B10A2 with the swizzle `[2, 1, 0, 0]` (the X has no channel): an
+/// `A2R10G10B10` attachment, blue in the low bits. A compressed colour
+/// buffer of Mesa's GL driver names its metadata as the acceleration
+/// buffer, which the renderer writes back in the form of GD6. This needs
+/// no device.
+#[test]
+fn the_gl_drivers_ten_bit_and_compressed_window_targets_decode() {
+    for x in 0..3 {
+        let t =
+            target::decode_pbe(0, &gl_window_pbe(values::R10G10B10A2, [2, 1, 0, x], None)).unwrap();
+        assert!(t.format.bgra, "the swizzle [2, 1, 0, {x}]");
+        assert_eq!(t.format.channels, values::R10G10B10A2);
+        assert_eq!(
+            vulkan::host_format(t.format),
+            Some(ash::vk::Format::A2R10G10B10_UNORM_PACK32)
+        );
+        assert_eq!(t.view.meta, None);
+    }
+    let rgb = target::decode_pbe(0, &gl_window_pbe(values::R10G10B10A2, RGBA, None)).unwrap();
+    assert_eq!(rgb.format, Format::Rgb10A2Unorm);
+    assert_eq!(
+        vulkan::host_format(rgb.format),
+        Some(ash::vk::Format::A2B10G10R10_UNORM_PACK32)
+    );
+    for (channels, swizzle) in [
+        (values::R8G8B8A8, BGRA),
+        (values::R10G10B10A2, [2, 1, 0, 0]),
+    ] {
+        let t = target::decode_pbe(0, &gl_window_pbe(channels, swizzle, Some(GL_META))).unwrap();
+        assert_eq!(t.view.meta, Some(GL_META), "{channels:#x}");
+        assert_eq!(t.drawable(), Ok(()));
+        assert!(t.meta_bytes() > 0);
+        let mut meta = vec![0u8; t.meta_bytes()];
+        t.mark_meta(&mut meta);
+        // One word for each 16 by 16 tile of the level, marked
+        // uncompressed.
+        let plain = super::miptree::uncompressed_tile_word(4).unwrap();
+        let marked = meta
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .filter(|w| u64::from_le_bytes(**w) == plain)
+            .count();
+        assert_eq!(marked, (WIDTH.div_ceil(16) * HEIGHT.div_ceil(16)) as usize);
+    }
+    // Compressed with no acceleration buffer stays refused by name.
+    let mut bare = gl_window_pbe(values::R8G8B8A8, BGRA, None);
+    bare[7] |= 1 << 3;
+    let why = target::decode_pbe(0, &bare).unwrap_err();
+    assert!(why.contains("no acceleration buffer"), "{why}");
+}
+
+/// The same on the host: Mesa's background program clears each of the GL
+/// driver's window targets of L10 and L11 and its end-of-tile program
+/// stores it. Every pixel arrives in guest RAM as the clear colour within
+/// one step (a 10-bit target's red, green and blue fields, blue in the low
+/// bits), and a compressed target's metadata marks each tile uncompressed.
+#[test]
+fn the_gl_drivers_ten_bit_and_compressed_window_targets_are_written_back() {
+    for (channels, swizzle, format, meta) in [
+        (values::R10G10B10A2, [2, 1, 0, 0], "b10g10r10x2_unorm", None),
+        (values::R8G8B8A8, BGRA, "b8g8r8a8_unorm", Some(GL_META)),
+        (
+            values::R10G10B10A2,
+            [2, 1, 0, 0],
+            "b10g10r10x2_unorm",
+            Some(GL_META),
+        ),
+    ] {
+        let scene = guest_scene(PBE1, format, "clear");
+        let pbe = gl_window_pbe(channels, swizzle, meta);
+        let t = target::decode_pbe(0, &pbe).unwrap();
+        scene
+            .memory
+            .write_slice(&pbe, GuestAddress(more_phys(PBE1)))
+            .unwrap();
+        // The metadata of a buffer Mesa takes back from its cache: the
+        // modes its earlier use left, which a clear does not read (GZ11e
+        // run, glmark2: `0xff000000ff000000`).
+        let stale = STALE_MODES.to_le_bytes().repeat(t.meta_bytes() / 8);
+        if meta.is_some() {
+            scene
+                .memory
+                .write_slice(&stale, GuestAddress(more_phys(GL_META)))
+                .unwrap();
+        }
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{format}: {notes:?}");
+        let bytes = read(&scene, t.address, t.span());
+        let ten = channels == values::R10G10B10A2;
+        let want: Vec<u32> = if ten {
+            [COLOUR[2], COLOUR[1], COLOUR[0]]
+                .iter()
+                .map(|c| (c * 1023.0).round() as u32)
+                .collect()
+        } else {
+            [COLOUR[2], COLOUR[1], COLOUR[0], COLOUR[3]]
+                .iter()
+                .map(|c| (c * 255.0).round() as u32)
+                .collect()
+        };
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let at = t.offset(x, y);
+                let px = &bytes[at..at + 4];
+                let got: Vec<u32> = if ten {
+                    let v = u32::from_le_bytes(px.try_into().unwrap());
+                    vec![v & 0x3ff, (v >> 10) & 0x3ff, (v >> 20) & 0x3ff]
+                } else {
+                    px.iter().map(|b| u32::from(*b)).collect()
+                };
+                assert!(
+                    got.iter().zip(&want).all(|(g, w)| g.abs_diff(*w) <= 1),
+                    "{format}, meta {meta:?}: ({x}, {y}) is {got:?}, not {want:?}"
+                );
+            }
+        }
+        if meta.is_some() {
+            let mut marked = stale.clone();
+            t.mark_meta(&mut marked);
+            assert!(
+                read(&scene, GL_META, t.meta_bytes()) == marked,
+                "{format}: the metadata is not marked uncompressed"
+            );
+        }
+        eprintln!("GZ11e: {format}, meta {meta:?}: every pixel written back");
+    }
+    // A background program that loads the target reads its metadata, and
+    // the stale modes are refused by name.
+    let scene = guest_scene(PBE1, "b8g8r8a8_unorm", "load");
+    let pbe = gl_window_pbe(values::R8G8B8A8, BGRA, Some(GL_META));
+    let t = target::decode_pbe(0, &pbe).unwrap();
+    scene
+        .memory
+        .write_slice(&pbe, GuestAddress(more_phys(PBE1)))
+        .unwrap();
+    scene
+        .memory
+        .write_slice(
+            &STALE_MODES.to_le_bytes().repeat(t.meta_bytes() / 8),
+            GuestAddress(more_phys(GL_META)),
+        )
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("which the model does not decode")),
+        "{notes:?}"
+    );
+}
+
+/// The modes GZ11e's run found in the metadata of a window buffer of
+/// glmark2's before its first clear: no mode of Mesa's layout.
+const STALE_MODES: u64 = 0xff00_0000_ff00_0000;
+
+/// The background programs whose target's metadata is not read (GZ11e
+/// L10): one that writes the target, samples no copy of it, over a render
+/// area of the whole target.
+#[test]
+fn a_background_that_overwrites_a_target_does_not_read_its_metadata() {
+    let t = target::decode_pbe(0, &gl_window_pbe(values::R8G8B8A8, BGRA, Some(GL_META))).unwrap();
+    let clear = background::Background {
+        spirv: Vec::new(),
+        uniforms: Vec::new(),
+        outputs: vec![0],
+        textures: Vec::new(),
+        discarded: Vec::new(),
+    };
+    assert!(clear.overwrites(&t, (WIDTH, HEIGHT)));
+    assert!(clear.overwrites(&t, (WIDTH + 8, HEIGHT + 8)));
+    assert!(!clear.overwrites(&t, (WIDTH - 1, HEIGHT)));
+    assert!(!clear.overwrites(&t, (WIDTH, HEIGHT - 1)));
+    let load = background::Background {
+        textures: vec![(0, 0)],
+        ..clear.clone()
+    };
+    assert!(!load.overwrites(&t, (WIDTH, HEIGHT)));
+    let other = background::Background {
+        outputs: vec![1],
+        ..clear
+    };
+    assert!(!other.overwrites(&t, (WIDTH, HEIGHT)));
 }
 
 /// The background program of a load samples the target's own texture: the
@@ -1292,6 +1528,7 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
         let tile = target::Tilebuffer {
             offsets: vec![(8, 1)],
             samples: 1,
+            layered: false,
         };
         let slot = fuzzing::VM_SLOT;
         let bg = background::background(&mut users, slot, &fragment, &[stored], &tile)
@@ -1312,6 +1549,7 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
         let tile = target::Tilebuffer {
             offsets: (0..8).map(|rt| (4 + 4 * rt, rt)).collect(),
             samples: 1,
+            layered: false,
         };
         let why = background::background(&mut users, slot, &fragment, &all, &tile).unwrap_err();
         assert!(why.contains("every render target number"), "{op}: {why}");
@@ -1372,6 +1610,195 @@ fn check_targets_near(scene: &Scene, which: usize, pixel: impl Fn(bool) -> [u8; 
     }
 }
 
+/// Write `bytes` at `va` of the scene's job pages, page by page (the pages
+/// past the scene's map in reverse order).
+fn write_pages(scene: &Scene, va: u64, bytes: &[u8]) {
+    let mut done = 0;
+    while done < bytes.len() {
+        let at = va + done as u64;
+        let take = ((uat::PAGE - (at & (uat::PAGE - 1))) as usize).min(bytes.len() - done);
+        scene
+            .memory
+            .write_slice(&bytes[done..done + take], GuestAddress(more_phys(at)))
+            .unwrap();
+        done += take;
+    }
+}
+
+/// The layered render target of GZ26b2b: RGBA8, GPU-tiled, 32 by 32, a 2D
+/// array view of `layers` layers at `TILED`.
+fn layered_target(layers: u32) -> Target {
+    Target {
+        index: 0,
+        format: Format::Rgba8Unorm,
+        layout: Layout::GpuTiled,
+        width: 32,
+        height: 32,
+        address: TILED,
+        view: target::View {
+            layers,
+            ..target::View::PLAIN
+        },
+    }
+}
+
+/// The scene of a layered render pass (GZ26b2b): render target 0 is
+/// [`layered_target`] of `view` layers, the background program of `op` and
+/// the end-of-tile program's store are Mesa's for a layered render pass
+/// (`corpus.c --layered`) or, with `layered_programs` false, for one
+/// layer, and the vertex job's tiling parameters give the render `render`
+/// layers (`TA_RENDER_TARGET_MAX`).
+fn layered_scene(op: &str, view: u32, render: u32, layered_programs: bool) -> Scene {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", op);
+    let write = |va: u64, bytes: &[u8]| write_pages(&scene, va, bytes);
+    write(PBE0, &target::encode_target_pbe(&layered_target(view)));
+    if layered_programs {
+        let (code, main, preamble) = layered_corpus_program("r8g8b8a8_unorm", op);
+        write(BG_CODE, &code);
+        let before = match op {
+            "clear" => vec![target::encode_uniform_word(4, 8, CLEAR)],
+            _ => vec![target::encode_texture_word(0, 1, USC_PAGE + 0x700)],
+        };
+        write(BG_WORDS, &program_words(&before, BG_CODE, main, preamble));
+        let (code, main, preamble) = layered_corpus_program("r8g8b8a8_unorm", "store");
+        write(EOT_CODE, &code);
+        let pbe_word = target::encode_texture_word(0, 1, PBE0);
+        write(
+            EOT_WORDS,
+            &program_words(&[pbe_word], EOT_CODE, main, preamble),
+        );
+    }
+    let ta = if render > 1 {
+        0xe000 | (render - 1)
+    } else {
+        0x8000
+    };
+    scene.kwrite32(
+        fuzzing::RUN_VERTEX + layout::vertex::JOB_PARAMS1 + layout::vertex::TA_RENDER_TARGET_MAX,
+        ta,
+    );
+    scene
+}
+
+/// A pixel of layer `z` of the layered load's pattern.
+fn layer_pattern(x: u32, y: u32, z: u32) -> [u8; 4] {
+    [x as u8 * 7, y as u8 ^ 0x33, 0x40 * z as u8 + 1, 0x81]
+}
+
+/// The pixels of every layer of [`layered_target`] in the scene, layer
+/// after layer, and the bytes of its span.
+fn layered_pixels(scene: &Scene, image: &Target) -> (Vec<[u8; 4]>, Vec<u8>) {
+    let span = read(scene, image.address, image.span());
+    let mut packed = vec![0u8; image.packed_size()];
+    image.load(&span, &mut packed);
+    let pixels = packed.chunks(4).map(|p| p.try_into().unwrap()).collect();
+    (pixels, span)
+}
+
+/// GZ26b2b on the host: Mesa's background program of a layered render pass
+/// runs once for each layer of the render (the instance's `Layer`), and the
+/// host image of the view's layers is uploaded and read back layer after
+/// layer. A clear of a render of three layers clears every layer of the
+/// view; a render of two layers into a view of three clears the two and
+/// writes the third back as it was; a load of the layer of the tile
+/// (`threadgroup_in_grid_z`, a 2D array texture) keeps every pixel of
+/// every layer.
+#[test]
+fn a_layered_render_pass_clears_and_loads_every_layer_of_its_view() {
+    let [r, g, b, a] = COLOUR.map(|c| (c * 255.0).round() as u8);
+    for (view, render) in [(3u32, 3u32), (3, 2)] {
+        let scene = layered_scene("clear", view, render, true);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(
+            notes.is_empty(),
+            "{view} layers, {render} rendered: {notes:?}"
+        );
+        let image = layered_target(view);
+        let (pixels, _) = layered_pixels(&scene, &image);
+        let per_layer = (image.width * image.height) as usize;
+        for (n, got) in pixels.iter().enumerate() {
+            let z = (n / per_layer) as u32;
+            if z < render {
+                for (c, want) in [r, g, b, a].iter().enumerate() {
+                    assert!(
+                        got[c].abs_diff(*want) <= 1,
+                        "{render} of {view}: layer {z}, pixel {}: {got:?}",
+                        n % per_layer
+                    );
+                }
+            } else {
+                assert_eq!(*got, [0xee; 4], "{render} of {view}: layer {z} was written");
+            }
+        }
+    }
+    // The load: each layer its own pattern, which comes back unchanged.
+    let scene = layered_scene("load", 3, 3, true);
+    let image = layered_target(3);
+    let mut span = read(&scene, image.address, image.span());
+    let mut packed = Vec::with_capacity(image.packed_size());
+    for z in 0..3 {
+        for y in 0..image.height {
+            for x in 0..image.width {
+                packed.extend(layer_pattern(x, y, z));
+            }
+        }
+    }
+    image.store(&packed, &mut span);
+    write_pages(&scene, image.address, &span);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (pixels, after) = layered_pixels(&scene, &image);
+    assert_eq!(pixels.concat(), packed, "every layer kept every pixel");
+    assert_eq!(after, span, "no byte of the span changed");
+}
+
+/// GZ26b2b: what a layered render pass refuses by name, before the device
+/// opens: a render of more layers than its view holds, a render of layers
+/// whose end-of-tile program stores one layer, and a view of layers whose
+/// store is of one layer. Nothing is written.
+#[test]
+fn a_layered_render_pass_past_its_views_or_programs_is_refused_by_name() {
+    for (view, render, layered, want) in [
+        (
+            3u32,
+            4u32,
+            true,
+            "a render of 4 layers into a render target view of 3",
+        ),
+        (
+            1,
+            3,
+            false,
+            "a render of 3 layers whose end-of-tile program stores one layer",
+        ),
+        (
+            3,
+            3,
+            false,
+            "a view of 3 layer(s) stored with the dimension 2d",
+        ),
+    ] {
+        let scene = layered_scene("clear", view, render, layered);
+        let image = layered_target(view);
+        let before = read(&scene, image.address, image.span());
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        let notes = run_job_to(&scene, &mut renderer, false);
+        assert!(
+            notes.iter().any(|n| n.contains(want)),
+            "{view} {render} {layered}: {notes:?}"
+        );
+        assert_eq!(read(&scene, image.address, image.span()), before);
+    }
+}
+
 /// GR8: a guest can make each job's background program differ, so the
 /// cache of translated pipelines has a limit. Jobs whose clears load a
 /// different immediate (`ldimm r0, n` in place of `mov r0, u2`) each add a
@@ -1406,6 +1833,7 @@ fn the_cache_of_translated_programs_has_a_limit() {
         }),
         sampler_heap: 0,
         sampler_count: 0,
+        layers: 1,
     };
     let mut most = 0;
     for n in 0..vulkan::MAX_GUEST_PIPELINES as u32 + 6 {
@@ -1918,6 +2346,33 @@ const B: [Vertex; 3] = [
     ([0.0, 0.98], [0.25, 0.0, 1.0, 0.75]),
 ];
 const DEPTH_A: f32 = 0.25;
+/// Draw A as a folded triangle strip (GZ11e L9): the first triangle of
+/// [`A`], then the triangle of its second and third vertices and a fourth
+/// inside it, which blends over the first. Its fragment shader reads the
+/// tile, so the strip is drawn as its list.
+const A_STRIP: [Vertex; 4] = [
+    A[0][0],
+    A[0][1],
+    A[0][2],
+    ([-0.3, -0.2], [0.0, 1.0, 0.0, 0.5]),
+];
+
+/// The triangles of the blended scene in the order they are drawn, each
+/// with its depth: draw A as two triangles, or as [`A_STRIP`], then B.
+fn blend_triangles(strip: bool) -> Vec<([Vertex; 3], f32)> {
+    let a: Vec<[Vertex; 3]> = if strip {
+        vec![
+            [A_STRIP[0], A_STRIP[1], A_STRIP[2]],
+            [A_STRIP[1], A_STRIP[2], A_STRIP[3]],
+        ]
+    } else {
+        A.to_vec()
+    };
+    a.into_iter()
+        .map(|t| (t, DEPTH_A))
+        .chain([(B, DEPTH_B)])
+        .collect()
+}
 const DEPTH_B: f32 = 0.75;
 
 /// The scene of an RGBA8 linear target cleared by Mesa's background
@@ -1927,6 +2382,12 @@ const DEPTH_B: f32 = 0.75;
 /// test of `LessOrEqual` that writes. The depth buffer is GPU-tiled 32-bit
 /// float at [`DEPTH`], stored, and loaded when `load` (else cleared to 1).
 fn blend_scene(load: bool) -> Scene {
+    blend_scene_of(load, false)
+}
+
+/// [`blend_scene`] with draw A as the triangle strip [`A_STRIP`] when
+/// `strip`.
+fn blend_scene_of(load: bool, strip: bool) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -1938,7 +2399,12 @@ fn blend_scene(load: bool) -> Scene {
     let rel = |va: u64| va - fuzzing::UVA;
     let floats = |f: &[f32]| -> Vec<u8> { f.iter().flat_map(|v| v.to_le_bytes()).collect() };
     // The vertex buffer: x, y, r, g, b, a, 24 bytes a vertex.
-    let vertices: Vec<Vertex> = A.iter().flatten().chain(&B).copied().collect();
+    let vertices: Vec<Vertex> = if strip {
+        A_STRIP.iter().chain(&B).copied().collect()
+    } else {
+        A.iter().flatten().chain(&B).copied().collect()
+    };
+    let a_count = if strip { A_STRIP.len() } else { 6 } as u64;
     let bytes: Vec<u8> = vertices
         .iter()
         .flat_map(|(p, c)| floats(&[p[0], p[1], c[0], c[1], c[2], c[3]]))
@@ -2095,9 +2561,9 @@ fn blend_scene(load: bool) -> Scene {
     s.barrier(false)
         .vertex_shader(rel(VS_WORDS), outputs)
         .ppp((RECORDS, record.len() as u64 / 4))
-        .draw(6, 6, 0)
+        .draw(if strip { 9 } else { 6 }, a_count, 0)
         .vertex_shader(rel(VS2_WORDS), outputs)
-        .draw(6, 3, 6)
+        .draw(6, 3, a_count)
         .terminate();
     write(STREAM, &s.words);
     scene.kwrite64(
@@ -2144,12 +2610,8 @@ fn cover(t: &[Vertex; 3], x: u32, y: u32) -> Option<Option<[f32; 3]>> {
 /// is away from every edge, the colour (rounded to 8 bits after each
 /// blend, as the target holds it) and the depth, each triangle in order
 /// under `LessOrEqual` from `depth`, the depth buffer's start.
-fn blend_reference(depth: f32) -> Vec<Option<([f32; 4], f32)>> {
-    let tris: Vec<(&[Vertex; 3], f32)> = A
-        .iter()
-        .map(|t| (t, DEPTH_A))
-        .chain([(&B, DEPTH_B)])
-        .collect();
+fn blend_reference(depth: f32, strip: bool) -> Vec<Option<([f32; 4], f32)>> {
+    let tris = blend_triangles(strip);
     let mut out = Vec::new();
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
@@ -2187,7 +2649,12 @@ fn blend_reference(depth: f32) -> Vec<Option<([f32; 4], f32)>> {
 /// within two steps of each channel, and its stored depth exact. Returns
 /// the pixels checked.
 fn check_blend(scene: &Scene, depth: f32) -> usize {
-    let reference = blend_reference(depth);
+    check_blend_of(scene, depth, false)
+}
+
+/// [`check_blend`] of [`blend_scene_of`].
+fn check_blend_of(scene: &Scene, depth: f32, strip: bool) -> usize {
+    let reference = blend_reference(depth, strip);
     let image = Target {
         index: 0,
         format: Format::R32Float,
@@ -2249,6 +2716,26 @@ fn blended_depth_tested_triangles_of_smooth_colours_match_the_reference() {
     let checked = check_blend(&scene, 1.0);
     assert!(checked > (WIDTH * HEIGHT / 2) as usize, "{checked} pixels");
     eprintln!("GZ9b: {checked} pixels match the reference");
+}
+
+/// GZ11e L9 (F12 of `GZ11-REPORT.md`, weston's shell): draw A as a
+/// folded triangle strip whose fragment shader reads the tile. The strip
+/// is drawn as its list, a primitive at a time, so its second triangle
+/// blends over its first, and the colours match the reference within two
+/// steps.
+#[test]
+fn a_triangle_strip_that_reads_the_tile_blends_a_primitive_at_a_time() {
+    let scene = blend_scene_of(false, true);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.timing().unwrap().draws, 2);
+    let checked = check_blend_of(&scene, 1.0, true);
+    assert!(checked > (WIDTH * HEIGHT / 2) as usize, "{checked} pixels");
+    eprintln!("GZ11e L9: {checked} pixels match the reference");
 }
 
 /// A depth buffer the job loads: 0.5 everywhere, so draw A (0.25) passes
@@ -2414,6 +2901,7 @@ fn compute_job() -> Job {
         fragment: None,
         sampler_heap: 0,
         sampler_count: 0,
+        layers: 1,
     }
 }
 
@@ -3040,6 +3528,289 @@ fn a_depth_bias_on_a_16_bit_depth_buffer_is_refused_by_name() {
 }
 
 // ---------------------------------------------------------------------
+// GZ24: a texture at an offset the thread computes, through the probe
+// and the table of the renderer.
+
+/// Where the pick scene puts its guest data, in the pages of the GPU-tiled
+/// target, which the triangle scene does not store: the descriptor set,
+/// the 64 textures, the sampler heap, and the fragment shader's uniforms
+/// and code (its words replace the triangle's at `FS_WORDS`).
+const PICK_SET: u64 = TILED;
+const PICK_TEXTURES: u64 = TILED + 0x4000;
+const PICK_HEAP: u64 = TILED + 0x6000;
+const PICK_UNIFORMS: u64 = TILED + 0x7100;
+const PICK_CODE: u64 = TILED + 0x8000;
+/// The set as the Vulkan driver lays out `pick.frag`'s (GZ24-REPORT.md):
+/// binding 4, 64 combined image samplers of 64 bytes, at 256; binding 5,
+/// the storage buffer's address and size, at 4352. The buffer is in the
+/// set's page.
+const PICK_COMBINED: u64 = 256;
+const PICK_SSBO: u64 = 4352;
+const PICK_BUFFER: u64 = 0x3000;
+/// The words of the buffer: block index `(y & !7) + x / 8` reaches 76 in
+/// the framebuffer of 100 by 70.
+const PICK_WORDS_COUNT: u32 = 128;
+/// The heap handle of every element's sampler: entry 3 (the chip numbers
+/// the heap from 28).
+const PICK_HANDLE: u16 = 31;
+
+/// A program of the Vulkan driver's sampling corpus
+/// (`vmlab-hv-agx/tests/corpus/vk_sample.jsonl`): its code, the main part
+/// at 0x100 with an epilog behind it, and the preamble at 0. The epilog is
+/// the one Mesa links for an RGBA8 unorm target, as in the triangle
+/// corpus: `pixwait 12, 0`, `st_tile r4_r5_r6_r7, 0, 255, 0, u8norm, xyzw`
+/// (the driver's programs leave render target 0 in `r4` to `r7`) and
+/// `stop`.
+fn vk_program(name: &str) -> Vec<u8> {
+    const EPILOG: [u8; 14] = [
+        0x48, 0x0c, 0x00, 0x00, 0x09, 0x11, 0x00, 0x04, 0xf0, 0xfc, 0x00, 0x03, 0x88, 0x00,
+    ];
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/vk_sample.jsonl"
+    ));
+    let code = |disasm: &str| -> Vec<u8> {
+        disasm
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .flat_map(|hex| {
+                (0..hex.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    for line in text.lines() {
+        let p: serde_json::Value = serde_json::from_str(line).unwrap();
+        if p["name"] == name {
+            let mut out = code(p["preamble"].as_str().unwrap());
+            assert!(out.len() <= 0x100, "{name}: a preamble of {}", out.len());
+            out.resize(0x100, 0);
+            out.extend(code(p["main"].as_str().unwrap()));
+            out.extend(EPILOG);
+            return out;
+        }
+    }
+    panic!("no {name} in the Vulkan sampling corpus");
+}
+
+/// The texel of the one-texel texture of element `i`.
+fn pick_texel(i: u32) -> [u8; 4] {
+    [
+        4 * i as u8,
+        255 - 4 * i as u8,
+        (i * 37) as u8,
+        255 - i as u8,
+    ]
+}
+
+/// The element block `b` picks in round `round`: 48 distinct elements in
+/// each round, with high bits the program's `& 63` drops.
+fn pick_value(b: u32, round: u32) -> u32 {
+    (b * 37 + 5 + 11 * round) % 48 + 64 * (b % 3)
+}
+
+/// The element pixel (`x`, `y`) samples in round `round`.
+fn pick_element(x: u32, y: u32, round: u32) -> u32 {
+    pick_value((y & !7) + x / 8, round) & 63
+}
+
+/// Write the pick buffer of round `round`.
+fn pick_buffer(scene: &Scene, round: u32) {
+    let words: Vec<u8> = (0..PICK_WORDS_COUNT)
+        .flat_map(|b| pick_value(b, round).to_le_bytes())
+        .collect();
+    scene
+        .memory
+        .write_slice(&words, GuestAddress(more_phys(PICK_SET + PICK_BUFFER)))
+        .unwrap();
+}
+
+/// The triangle scene with two triangles over the whole framebuffer and
+/// the fragment shader `name` of the Vulkan driver's corpus in place of
+/// the uniform colour: `pick` picks one of 64 one-texel textures for each
+/// 8 by 8 block by a value from a storage buffer (GZ24), and `tex2d`
+/// samples the texture of the set's element `fixed`, a descriptor the
+/// preamble loads at a constant offset (GZ23, rung 1). The set's elements
+/// are those of the driver: the texture at 0, a zero sampler (nearest,
+/// clamped to the edge) at 24, the heap handle at 32, no emulated border
+/// (-1) at 34 and no LOD bias at 36.
+fn pick_scene(name: &str, fixed: u32) -> Scene {
+    use super::miptree::{Element, Shape, Tiling};
+    use super::texture::{Dimension, Texture, encode_texture};
+    let full = [
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [-1.0, 1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    let scene = triangle_scene(&full, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let shape = Shape {
+        tiling: Tiling::Linear,
+        element: Element::pixel(4),
+        width: 1,
+        height: 1,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        linear_stride: 16,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    };
+    let mut set = vec![0u8; PICK_BUFFER as usize];
+    for i in 0..64u32 {
+        let texels = PICK_TEXTURES + 128 * u64::from(i);
+        write(texels, &pick_texel(i));
+        let tex = encode_texture(&Texture {
+            dimension: Dimension::D2,
+            channels: 0x28,
+            kind: 0,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            first_level: 0,
+            last_level: 0,
+            address: texels,
+            acceleration: None,
+            sparse: false,
+            shape,
+        });
+        let at = (PICK_COMBINED + 64 * u64::from(i)) as usize;
+        set[at..at + tex.len()].copy_from_slice(&tex);
+        set[at + 32..at + 34].copy_from_slice(&PICK_HANDLE.to_le_bytes());
+        set[at + 34..at + 36].copy_from_slice(&(-1i16).to_le_bytes());
+    }
+    let ssbo = PICK_SET + PICK_BUFFER;
+    let at = PICK_SSBO as usize;
+    set[at..at + 8].copy_from_slice(&ssbo.to_le_bytes());
+    set[at + 8..at + 12].copy_from_slice(&(4 * PICK_WORDS_COUNT).to_le_bytes());
+    write(PICK_SET, &set);
+    pick_buffer(&scene, 0);
+    // The sampler heap of the render pass: four zero samplers.
+    write(PICK_HEAP, &[0u8; 32]);
+    scene.kwrite64(
+        fuzzing::RUN_FRAGMENT + layout::fragment::SAMPLER_ARRAY,
+        PICK_HEAP,
+    );
+    scene.kwrite32(fuzzing::RUN_FRAGMENT + layout::fragment::SAMPLER_COUNT, 4);
+    // The word list: the set in du8, and for `pick` the constants of the
+    // driver (the offsets of the array's sampler index and of the array,
+    // and the mask of `b.y * 8`).
+    let mut u = [0u32; 16];
+    let base = match name {
+        "pick" => PICK_SET,
+        _ => PICK_SET + PICK_COMBINED + 64 * u64::from(fixed),
+    };
+    u[8] = base as u32;
+    u[9] = (base >> 32) as u32;
+    if name == "pick" {
+        u[12] = PICK_COMBINED as u32 + 32;
+        u[13] = PICK_COMBINED as u32;
+        u[14] = !7;
+    }
+    let bytes: Vec<u8> = u.iter().flat_map(|w| w.to_le_bytes()).collect();
+    write(PICK_UNIFORMS, &bytes);
+    write(PICK_CODE, &vk_program(name));
+    write(
+        FS_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(0, 32, PICK_UNIFORMS)],
+            PICK_CODE,
+            0x100,
+            Some(0),
+        ),
+    );
+    scene
+}
+
+/// The pixels of the scene's linear target that differ from `want`, as
+/// (x, y, got, want), the first twelve.
+fn pick_wrong(scene: &Scene, want: impl Fn(u32, u32) -> [u8; 4]) -> (usize, Vec<String>) {
+    let bytes = read(scene, LINEAR, (STRIDE * HEIGHT) as usize);
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = (y * STRIDE + 4 * x) as usize;
+            let w = want(x, y);
+            if bytes[at..at + 4] != w {
+                count += 1;
+                if wrong.len() < 12 {
+                    wrong.push(format!("({x}, {y}): {:?}, want {w:?}", &bytes[at..at + 4]));
+                }
+            }
+        }
+    }
+    (count, wrong)
+}
+
+/// The device test of GZ24: Mesa's Vulkan driver's `pick.frag` (one of 64
+/// textures for each 8 by 8 block, by a value from a storage buffer) draws
+/// the whole framebuffer through the renderer's probe and table. The probe
+/// runs, the real draw samples the element of each pixel's block, and
+/// every pixel is the texel of that element. A second frame with other
+/// values in the buffer is right too. The same frame drawn by `tex2d`, one
+/// texture by a descriptor at a constant offset, runs no probe, and the
+/// time of both is printed (the probe's share of a draw). Each frame is a
+/// scene of its own, as a job's kick is one use of the scene's rings, and
+/// so a renderer of its own, which imports that scene's guest RAM.
+#[test]
+fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
+    let mut times = Vec::new();
+    for round in 0..2 {
+        let scene = pick_scene("pick", 0);
+        pick_buffer(&scene, round);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        eprintln!("GZ24: pick, round {round}");
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "round {round}: {notes:?}");
+        let timing = renderer.timing().unwrap();
+        assert_eq!(timing.draws, 2, "round {round}");
+        assert!(timing.probe_ns > 0, "round {round}: no probe ran");
+        let (count, wrong) = pick_wrong(&scene, |x, y| pick_texel(pick_element(x, y, round)));
+        assert_eq!(count, 0, "round {round}: {count} pixels wrong: {wrong:#?}");
+        times.push(("pick", timing));
+    }
+    for round in 0..2 {
+        let scene = pick_scene("tex2d", 9);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        open(&mut renderer).unwrap();
+        eprintln!("GZ24: tex2d, round {round}");
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "tex2d: {notes:?}");
+        let timing = renderer.timing().unwrap();
+        assert_eq!(timing.probe_ns, 0, "tex2d ran a probe");
+        let (count, wrong) = pick_wrong(&scene, |_, _| pick_texel(9));
+        assert_eq!(count, 0, "tex2d: {count} pixels wrong: {wrong:#?}");
+        times.push(("tex2d", timing));
+    }
+    for (n, (what, t)) in times.iter().enumerate() {
+        eprintln!(
+            "GZ24 timing: {what} frame {}: {} draws, translation {} us, conversion {} us, probe {} us, render pass and write-back {} us",
+            n % 2,
+            t.draws,
+            t.translate_ns / 1000,
+            t.convert_ns / 1000,
+            t.probe_ns / 1000,
+            t.render_ns / 1000
+        );
+    }
+}
+
+// ---------------------------------------------------------------------
 // GZ25: occlusion queries, and draws that kernels write.
 
 /// The job's buffer of occlusion results (`isp_oclqry_base`), eight slots.
@@ -3179,6 +3950,7 @@ fn run_render_direct(renderer: &mut VulkanRenderer, users: &mut UserVm) {
         fragment: None,
         sampler_heap: 0,
         sampler_count: 0,
+        layers: 1,
     };
     renderer.run(&vertex, users).unwrap();
     let fragment = Job {

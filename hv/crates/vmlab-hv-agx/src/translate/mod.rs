@@ -176,6 +176,13 @@ pub struct Bindings {
     /// The UVS index of the point size of a vertex program, when it writes
     /// one: 4, after the position, in Mesa's layout (GZ7b).
     pub uvs_point_size: Option<u32>,
+    /// The UVS index of the layer and viewport word of a vertex program,
+    /// when it writes one (GZ26b2b): after the point size, in Mesa's
+    /// layout (`enum uvs_group` of `agx_uvs.h`: position, varyings, point
+    /// size, layer and viewport, clip distances). The layer is its low 16
+    /// bits and the viewport its high 16; the module writes the layer to
+    /// `Layer`.
+    pub uvs_layer: Option<u32>,
     /// The size of the UVS of a vertex program, from the VDM state: the
     /// indices a `st_var` whose index is a register may write (GZ18b); 0
     /// when it is not known.
@@ -186,6 +193,12 @@ pub struct Bindings {
     /// the array a sampler in a register indexes; 0 when the job names no
     /// heap.
     pub heap_samplers: u32,
+    /// The sampler state slots the program's USC words bind, 0 to this
+    /// less one (GZ24): with no heap ([`Bindings::heap_samplers`] 0), a
+    /// sampler in a register is one of them. Mesa's GL driver indexes an
+    /// array of up to 16 samplers so, by the bound slot (`sampler_offset`
+    /// plus 1, `agx_nir_lower_texture.c`), and names no heap.
+    pub bound_samplers: u32,
     /// The component type of each image a kernel writes with `imgw`, by
     /// the texture state slot of its PBE descriptor (GZ16): the type of
     /// the descriptor's format.
@@ -257,6 +270,10 @@ pub struct Interface {
     /// The size of the array of the sampler heap at [`HEAP_BINDING`] the
     /// module declares; 0 when it declares none.
     pub heap_samplers: u32,
+    /// The array at [`HEAP_BINDING`] holds the bound sampler state slots,
+    /// element `i` slot `i`, not the job's heap (GZ24,
+    /// [`Bindings::bound_samplers`]).
+    pub heap_bound: bool,
     /// The size of the array of the table of computed textures at
     /// [`TABLE_BINDING`] (GZ24); 0 when the module declares none.
     pub table_images: u32,
@@ -286,6 +303,10 @@ pub struct Interface {
     /// A vertex program writes `Position`, and `PointSize`.
     pub writes_position: bool,
     pub writes_point_size: bool,
+    /// A vertex program writes `Layer` (GZ26b2b), a fragment program reads
+    /// it: the host's `shaderOutputLayer`, through
+    /// `SPV_EXT_shader_viewport_index_layer`.
+    pub layer: bool,
     /// The bytes of push constants a module that reads guest memory takes:
     /// the address table's device address and that of eight zero bytes
     /// ([`PUSH_TABLE`], [`PUSH_ZERO`]); 0 for one that reads none. A kernel
@@ -495,6 +516,8 @@ struct Tx<'a> {
     unis: Id,
     interface: Vec<Id>,
     frag_coord: Option<Id>,
+    /// The fragment program's `Layer` input (GZ26b2b).
+    layer_in: Option<Id>,
     sample_id: Option<Id>,
     invocation: Option<Id>,
     outputs: HashMap<u32, (Id, Class)>,
@@ -648,6 +671,7 @@ impl<'a> Tx<'a> {
             unis,
             interface: Vec::new(),
             frag_coord: None,
+            layer_in: None,
             sample_id: None,
             invocation: None,
             outputs: HashMap::new(),
@@ -801,6 +825,41 @@ impl<'a> Tx<'a> {
         v
     }
 
+    /// The layer of the invocation (GZ26b2b), as a 32-bit unsigned value:
+    /// a fragment program's `Layer`, which the renderer's vertex shader of
+    /// the background program writes, one instance a layer, and an
+    /// end-of-tile program's third invocation number, one a layer.
+    fn layer_id(&mut self) -> Id {
+        match self.stage {
+            Stage::Fragment => {
+                let int = Type::Int {
+                    width: 32,
+                    signed: true,
+                };
+                let var = match self.layer_in {
+                    Some(v) => v,
+                    None => {
+                        self.layer_capability();
+                        let v = self.input(&int, num::BUILTIN_LAYER);
+                        self.m.decorate(v, num::DEC_FLAT, &[]);
+                        self.layer_in = Some(v);
+                        self.iface.layer = true;
+                        v
+                    }
+                };
+                let v = self.m.emit(op::LOAD, &int, &[var]);
+                self.m.emit(op::BITCAST, &u32_type(), &[v])
+            }
+            _ => self.pixel(2),
+        }
+    }
+
+    /// The capability and extension of `Layer` outside a geometry shader.
+    fn layer_capability(&mut self) {
+        self.m.capability(num::CAP_SHADER_VIEWPORT_INDEX_LAYER);
+        self.m.extension("SPV_EXT_shader_viewport_index_layer");
+    }
+
     /// Component `c` of the invocation's pixel, as a 32-bit unsigned value.
     fn pixel(&mut self, c: u32) -> Id {
         match self.stage {
@@ -865,8 +924,9 @@ impl<'a> Tx<'a> {
     }
 
     /// The storage image of a tile (`which` 1) or of a written texture
-    /// (`which` 2). A sampled texture is `Tx::texture`'s.
-    fn image(&mut self, which: u8, slot: u32, class: Class, ms: bool) -> Id {
+    /// (`which` 2), of the layers of a layered render pass when `arrayed`
+    /// (GZ26b2b). A sampled texture is `Tx::texture`'s.
+    fn image(&mut self, which: u8, slot: u32, class: Class, ms: bool, arrayed: bool) -> Id {
         let map = match which {
             1 => &self.tiles,
             _ => &self.images,
@@ -881,7 +941,7 @@ impl<'a> Tx<'a> {
         if ms {
             self.m.capability(num::CAP_STORAGE_IMAGE_MULTISAMPLE);
         }
-        let t = Self::image_type(class, ms, true);
+        let t = Self::image_type(class, ms, arrayed, true);
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &t);
         let binding = if which == 1 {
             TILE_BINDING + slot
@@ -897,7 +957,7 @@ impl<'a> Tx<'a> {
             class,
             ms,
             dim: num::DIM_2D,
-            arrayed: false,
+            arrayed,
             depth: false,
         };
         match which {
@@ -913,12 +973,12 @@ impl<'a> Tx<'a> {
         var
     }
 
-    fn image_type(class: Class, ms: bool, storage: bool) -> Type {
+    fn image_type(class: Class, ms: bool, arrayed: bool, storage: bool) -> Type {
         Type::Image {
             sampled_type: Box::new(class_type(class)),
             dim: num::DIM_2D,
             depth: false,
-            arrayed: false,
+            arrayed,
             ms,
             storage,
         }
@@ -1005,12 +1065,20 @@ impl<'a> Tx<'a> {
                         self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
                             .map_err(|w| bad(&w))?
                     } else {
-                        let c = match ins.modifier("sr") {
-                            Some(80) => 0,
-                            Some(81) => 1,
-                            _ => return Err(bad("only thread_in_grid_x and _y")),
-                        };
-                        self.pixel(c)
+                        match ins.modifier("sr") {
+                            Some(80) => self.pixel(0),
+                            Some(81) => self.pixel(1),
+                            // GZ26b2b: the layer of the tile, which Mesa's
+                            // background and end-of-tile programs of a
+                            // layered render pass read
+                            // (`load_layer_id`).
+                            Some(2) => self.layer_id(),
+                            _ => {
+                                return Err(bad(
+                                    "only thread_in_grid_x and _y and threadgroup_in_grid_z",
+                                ));
+                            }
+                        }
                     };
                 self.write(&d, 0, v).ok_or_else(|| bad("dest"))?;
             }
@@ -1313,9 +1381,12 @@ impl<'a> Tx<'a> {
         if ins.modifier("explicit_coords") != Some(0) || ins.modifier("rtz") != Some(0) {
             return Err("explicit coordinates or rtz".into());
         }
-        let ms = match enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) {
-            Some("2d") => false,
-            Some("2d_ms") => true,
+        // GZ26b2b: a layered render pass stores each layer of the tile
+        // into that layer of the image, the layer in the fourth source.
+        let (ms, arrayed) = match enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) {
+            Some("2d") => (false, false),
+            Some("2d_ms") => (true, false),
+            Some("2d_array") => (false, true),
             other => return Err(format!("dimension {}", other.unwrap_or("?"))),
         };
         let offset = match offset.kind {
@@ -1330,13 +1401,19 @@ impl<'a> Tx<'a> {
             .render_target(u32::from(offset))
             .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
         let class = format_class(ins.modifier("format").unwrap_or(0));
-        let tile = self.image(1, rt, class, ms);
-        let target = self.image(2, texture.value as u32, class, ms);
-        let ty = Self::image_type(class, ms, true);
+        let tile = self.image(1, rt, class, ms, arrayed);
+        let target = self.image(2, texture.value as u32, class, ms, arrayed);
+        let ty = Self::image_type(class, ms, arrayed, true);
         let x = self.pixel(0);
         let y = self.pixel(1);
-        let v2 = Type::Vector(Box::new(u32_type()), 2);
-        let xy = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y]);
+        let xy = if arrayed {
+            let layer = self.imgwblk_layer(ins)?;
+            let v3 = Type::Vector(Box::new(u32_type()), 3);
+            self.m.emit(op::COMPOSITE_CONSTRUCT, &v3, &[x, y, layer])
+        } else {
+            let v2 = Type::Vector(Box::new(u32_type()), 2);
+            self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y])
+        };
         let samples = if ms { self.bindings.samples.max(1) } else { 1 };
         for s in 0..samples {
             let tile_img = self.m.emit(op::LOAD, &ty, &[tile]);
@@ -1358,6 +1435,22 @@ impl<'a> Tx<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The layer of a layered `imgwblk` (GZ26b2b): the low half of its
+    /// coordinate source, which Mesa's end-of-tile program fills from the
+    /// layer of the tile (`load_layer_id`).
+    fn imgwblk_layer(&mut self, ins: &Instr) -> Result<Id, String> {
+        let coord = ins.srcs[3];
+        if coord.kind != Kind::Reg {
+            return Err("a layered store with no layer in a register".into());
+        }
+        let v = self.read(&coord, 0, false).ok_or("layer")?;
+        if coord.size == 16 {
+            return Ok(v);
+        }
+        let mask = self.m.constant_u32(0xffff);
+        Ok(self.m.emit(op::BITWISE_AND, &u32_type(), &[v, mask]))
     }
 
     fn finish(self) -> Translation {

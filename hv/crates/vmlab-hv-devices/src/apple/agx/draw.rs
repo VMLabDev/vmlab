@@ -62,7 +62,9 @@
 //! - the point size is the last index of the UVS, after the user varyings
 //!   (`enum uvs_group` of Mesa: position, varyings, point size), so the
 //!   VDM state's output count names it; an `Output Select` of clip
-//!   distances, a viewport or a render target is refused by name;
+//!   distances is refused by name. GZ26b2b: an `Output Select` of a
+//!   viewport and a render target is the layer and viewport word, after
+//!   the point size, whose low half is the host's `Layer`;
 //! - the depth and stencil state of each draw ([`zs::state`]) as host
 //!   dynamic state, and the depth and stencil buffers of the job
 //!   ([`zs::Buffers`]): a draw that tests or writes either gives the render
@@ -74,8 +76,9 @@
 //!   (`VK_KHR_dynamic_rendering_local_read`); the host gives no order to the
 //!   fragments of one draw that read and write the same pixel, so such a
 //!   draw of a list is issued one primitive at a time, with a barrier by
-//!   region between them ([`MAX_SPLIT_PRIMITIVES`] at most a job), and a
-//!   strip or a fan is refused by name.
+//!   region between them ([`MAX_SPLIT_PRIMITIVES`] at most a job); a
+//!   strip or a fan is drawn as the list of its primitives ([`as_list`],
+//!   GZ11e L9).
 //!
 //! GZ9c adds the forms Mesa's GL driver gives that the host tests of GZ9b
 //! did not:
@@ -209,6 +212,8 @@ pub struct Shader {
     pub table: Vec<TextureUse>,
     /// The one blank image of a table whose probe found no key.
     pub table_blank: Option<HostImage>,
+    /// A vertex shader that writes `Layer` (GZ26b2b).
+    pub layer: bool,
 }
 
 impl Shader {
@@ -601,16 +606,34 @@ pub fn plan(
         ));
     }
     let mut split = 0u64;
-    for (n, d) in plan.draws.iter().enumerate() {
-        if !plan.reads_tile(d) {
+    for n in 0..plan.draws.len() {
+        if !plan.reads_tile(&plan.draws[n]) {
             continue;
         }
-        let Some(each) = primitive_vertices(d.topology) else {
-            return Err(format!(
-                "draw {n}: a {:?} whose fragment shader reads the tile, which the host orders only one primitive at a time, in a list",
-                d.topology
-            ));
-        };
+        let d = &mut plan.draws[n];
+        if primitive_vertices(d.topology).is_none() {
+            // GZ11e L9: the host orders one primitive at a time only in a
+            // list, so a strip or a fan is drawn as the list of its
+            // primitives, bounded before it is made.
+            let budget = (MAX_SPLIT_PRIMITIVES - split) / u64::from(d.instances.max(1));
+            let (topology, list) = as_list(
+                d.topology,
+                d.count,
+                d.indices.as_ref(),
+                d.provoking_last,
+                budget,
+            )
+            .map_err(|why| format!("draw {n}: {why}"))?;
+            if list.count == 0 {
+                d.count = 0;
+                continue;
+            }
+            d.topology = topology;
+            d.count = list.count;
+            d.indices = Some(list.data);
+        }
+        let d = &plan.draws[n];
+        let each = primitive_vertices(d.topology).expect("a list");
         split += u64::from(d.count / each) * u64::from(d.instances);
         if split > MAX_SPLIT_PRIMITIVES {
             return Err(format!(
@@ -774,14 +797,15 @@ fn one(
     } else {
         None
     };
+    // GZ26b2b: the layer and viewport word, which Mesa selects as both
+    // the viewport and the render target (`agx_nir_lower_uvs`).
+    let mut layered = false;
     if let Some(o) = d.ppp.part(Part::OutputSelect) {
         let clip = (0..16).any(|n| o.flag(&format!("Clip distance plane {n}")));
-        if clip || o.flag("Viewport target") || o.flag("Render target") {
-            return Err(
-                "an Output Select of clip distances, a viewport or a render target, which GZ9b does not draw"
-                    .into(),
-            );
+        if clip {
+            return Err("an Output Select of clip distances, which GZ9b does not draw".into());
         }
+        layered = o.flag("Viewport target") || o.flag("Render target");
     }
     let viewport = match d.ppp.viewports.as_slice() {
         [v] => viewport(v)?,
@@ -826,9 +850,22 @@ fn one(
         .outputs
         .map(|(n, _)| n)
         .ok_or("no vertex outputs in the VDM state")?;
+    // The layer and viewport word follows the point size (`enum
+    // uvs_group` of Mesa's `agx_uvs.h`: position, varyings, point size,
+    // layer and viewport, clip distances), so with clip distances refused
+    // it is the last index of the UVS, and the point size the one before.
+    let layer = if layered {
+        Some(outputs.checked_sub(1).ok_or("a UVS of no outputs")?)
+    } else {
+        None
+    };
     let point_size = match d.ppp.part(Part::OutputSelect) {
         Some(o) if !o.flag("Point size") => None,
-        _ => Some(outputs.checked_sub(1).ok_or("a UVS of no outputs")?),
+        _ => Some(
+            outputs
+                .checked_sub(1 + u32::from(layered))
+                .ok_or("a UVS of no outputs")?,
+        ),
     };
     let vs = shader(
         users,
@@ -840,6 +877,7 @@ fn one(
         vs_list,
         Link::Vertex {
             point_size,
+            layer,
             outputs,
         },
         vs_extended,
@@ -1039,6 +1077,122 @@ pub fn index_data(
     })
 }
 
+/// The list a strip or a fan is drawn as when its fragment shader reads the
+/// tile (GZ11e L9, F12 of `GZ11-REPORT.md`): the host orders the
+/// fragments of one primitive after those of the one before only when each
+/// is a draw of its own, which needs a list. Each primitive keeps its
+/// vertices, its winding and its provoking vertex as the host's strip or
+/// fan gives them (the Vulkan specification's "Primitive Topologies" and
+/// `VK_EXT_provoking_vertex`):
+///
+/// - a line strip's segment `i` is `(i, i + 1)`;
+/// - a triangle strip's triangle `i` is `(i, i + 1, i + 2)` when `i` is
+///   even; when it is odd the host's order is `(i, i + 2, i + 1)`, whose
+///   first vertex is `i`, and with the last vertex provoking it is the
+///   rotation `(i + 1, i, i + 2)`, whose last vertex is `i + 2`, the same
+///   winding;
+/// - a fan's triangle `i` is `(i + 1, i + 2, 0)`, or with the last vertex
+///   provoking the rotation `(0, i + 1, i + 2)`.
+///
+/// A restart (the all-ones index of `indices`) ends a strip or a fan, and
+/// the next one starts at its own first vertex. A direct draw's vertices
+/// are the indices `0` to `count - 1`, which the host adds to the draw's
+/// first vertex as it adds them to an indexed draw's base vertex. The list
+/// keeps the width of the indices, 32 bits for a direct draw, and has no
+/// restart. More than `budget` primitives are refused before the list is
+/// made (GR8). Gives the list's topology and its indices.
+pub fn as_list(
+    topology: Topology,
+    count: u32,
+    indices: Option<&IndexData>,
+    provoking_last: bool,
+    budget: u64,
+) -> Result<(Topology, HostIndices), String> {
+    let (list, per) = match topology {
+        Topology::LineStrip => (Topology::Lines, 2usize),
+        Topology::TriangleStrip | Topology::TriangleFan => (Topology::Triangles, 3),
+        other => return Err(format!("a {other:?} is already a list")),
+    };
+    let values: Vec<u32> = match indices {
+        Some(i) if i.wide => i
+            .bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect(),
+        Some(i) => i
+            .bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u32::from(u16::from_le_bytes(*c)))
+            .collect(),
+        None => Vec::new(),
+    };
+    let restart = indices
+        .filter(|i| i.restart)
+        .map(|i| if i.wide { u32::MAX } else { 0xffff });
+    let direct: Vec<u32>;
+    let all: &[u32] = if indices.is_some() {
+        &values
+    } else {
+        // Bounded before the vertices are named: a direct draw of more
+        // vertices than the budget's primitives allow is refused here.
+        if u64::from(count).saturating_sub(per as u64 - 1) > budget {
+            return Err(format!(
+                "a {topology:?} of {count} vertices whose fragment shader reads the tile: more than the {MAX_SPLIT_PRIMITIVES} primitives one job issues one at a time"
+            ));
+        }
+        direct = (0..count).collect();
+        &direct
+    };
+    let runs = || all.split(move |v| Some(*v) == restart);
+    let primitives: u64 = runs().map(|r| r.len().saturating_sub(per - 1) as u64).sum();
+    if primitives > budget {
+        return Err(format!(
+            "a {topology:?} of {primitives} primitives whose fragment shader reads the tile: more than the {MAX_SPLIT_PRIMITIVES} primitives one job issues one at a time"
+        ));
+    }
+    let mut out: Vec<u32> = Vec::with_capacity(primitives as usize * per);
+    for run in runs() {
+        for i in 0..run.len().saturating_sub(per - 1) {
+            match topology {
+                Topology::LineStrip => out.extend([run[i], run[i + 1]]),
+                Topology::TriangleStrip => {
+                    let (a, b, c) = (run[i], run[i + 1], run[i + 2]);
+                    out.extend(match (i % 2 == 0, provoking_last) {
+                        (true, _) => [a, b, c],
+                        (false, true) => [b, a, c],
+                        (false, false) => [a, c, b],
+                    });
+                }
+                _ => {
+                    let (h, b, c) = (run[0], run[i + 1], run[i + 2]);
+                    out.extend(if provoking_last { [h, b, c] } else { [b, c, h] });
+                }
+            }
+        }
+    }
+    let wide = indices.is_none_or(|i| i.wide);
+    let bytes = if wide {
+        out.iter().flat_map(|v| v.to_le_bytes()).collect()
+    } else {
+        out.iter().flat_map(|v| (*v as u16).to_le_bytes()).collect()
+    };
+    Ok((
+        list,
+        HostIndices {
+            count: out.len() as u32,
+            data: IndexData {
+                bytes,
+                wide,
+                restart: false,
+            },
+        },
+    ))
+}
+
 /// The depth bias of a draw that enables it (GZ9c): the entry of the job's
 /// array that `Depth bias/Scissor` names, the host's factors for a float
 /// depth buffer.
@@ -1073,10 +1227,13 @@ fn depth_bias(
 /// table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
-    /// `outputs`: the size of the UVS in the VDM state, the indices a
-    /// `st_var` whose index is a register may write (GZ18b).
+    /// A vertex shader: the UVS indices of its point size and of its layer
+    /// and viewport word, where it writes them, and `outputs`, the size of
+    /// the UVS in the VDM state, the indices a `st_var` whose index is a
+    /// register may write (GZ18b).
     Vertex {
         point_size: Option<u32>,
+        layer: Option<u32>,
         outputs: u32,
     },
     Fragment {
@@ -1093,6 +1250,19 @@ pub fn extended(states: u32) -> bool {
 
 /// The descriptor of state slot `n` in `words`, each `stride` bytes apart:
 /// the VA, or `None` when no word names the slot.
+/// The sampler state slots `words` bind: 0 to the result less one, the
+/// size of the array a register sampler of a job with no heap indexes
+/// (GZ24, `Bindings::bound_samplers`), at most [`MAX_SLOTS`].
+pub fn bound_samplers(words: &UscList) -> u32 {
+    words
+        .samplers
+        .iter()
+        .map(|w| w.start.saturating_add(w.count))
+        .max()
+        .unwrap_or(0)
+        .min(MAX_SLOTS)
+}
+
 fn slot_va(words: &[TextureWord], n: u32, stride: u64) -> Option<u64> {
     words
         .iter()
@@ -1123,8 +1293,13 @@ fn shader(
         match link {
             Link::Vertex {
                 point_size,
+                layer,
                 outputs,
-            } => u64::from(outputs) << 32 | point_size.map_or(u64::from(u32::MAX), u64::from),
+            } => {
+                u64::from(outputs) << 32
+                    | layer.map_or(0xffff, u64::from) << 16
+                    | point_size.map_or(0xffff, u64::from)
+            }
             Link::Fragment { cf_bindings, count } => cf_bindings << 8 | u64::from(count),
         },
     );
@@ -1202,9 +1377,11 @@ fn build(
     let mut bindings = match link {
         Link::Vertex {
             point_size,
+            layer,
             outputs,
         } => Bindings {
             uvs_point_size: point_size,
+            uvs_layer: layer,
             uvs_outputs: outputs,
             textures: found.classes.clone(),
             heap_samplers,
@@ -1221,8 +1398,18 @@ fn build(
         },
     };
     bindings.computed = computed;
-    let t = translate::translate(&program, stage, &bindings)
-        .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+    bindings.bound_samplers = bound_samplers(&words);
+    let t = translate::translate(&program, stage, &bindings).map_err(|e| {
+        // The refused program as Mesa's disassembler prints it, for whoever
+        // asks the log for it (GZ24: the GL driver's seam).
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!(
+                "apple/agx: {what} at {va:#x}, refused:\n{}",
+                disassembly(&program)
+            );
+        }
+        format!("{what} at {va:#x}: {e}")
+    })?;
     if t.interface.stores && log::log_enabled!(log::Level::Debug) {
         // GZ18b: a vertex shader that stores is the rasterization shader
         // of a geometry shader; its program, for whoever asks the log.
@@ -1354,6 +1541,7 @@ fn build(
         probe: (computed == Computed::Probe).then_some(source),
         table: table_uses,
         table_blank,
+        layer: i.layer,
     })
 }
 
@@ -1518,15 +1706,16 @@ pub fn sampled(
         Some(_) => None,
         None => Some(vmlab_hv_agx::translate::Class::Float),
     };
-    for s in &i.samplers {
-        let ss = s.slot;
+    // The sampler of state slot `ss`: from a state store, or from the word
+    // that names the slot.
+    let one = |users: &mut UserVm, ss: u32| -> Result<HostSampler, String> {
         let from_memory = found.samplers.get(&ss).copied();
         let at = match from_memory {
             Some(_) => 0,
             None => slot_va(&words.samplers, ss, stride)
-                .ok_or_else(|| format!("{what} samples with sampler {ss}, which no word names"))?,
+                .ok_or_else(|| "no word names it".to_string())?,
         };
-        let one = |users: &mut UserVm| -> Result<SamplerUse, String> {
+        {
             // A sampler of a state store is 8 bytes with no border behind
             // it: the Vulkan driver emulates a custom border through the
             // heap (GZ23).
@@ -1556,15 +1745,33 @@ pub fn sampled(
                     );
                 }
             };
-            Ok(SamplerUse {
-                binding: s.binding,
-                sampler: sampling::host_sampler(&sampler, border, class, pair)?,
-            })
-        };
-        samplers.push(one(users).map_err(|e| format!("{what}, sampler {ss}: {e}"))?);
+            sampling::host_sampler(&sampler, border, class, pair)
+        }
+    };
+    for s in &i.samplers {
+        let ss = s.slot;
+        let sampler = one(users, ss).map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
+        samplers.push(SamplerUse {
+            binding: s.binding,
+            sampler,
+        });
     }
     let heap = if i.heap_samplers == 0 {
         Vec::new()
+    } else if i.heap_bound {
+        // GZ24: the bound sampler slots, element `s` slot `s`; a slot no
+        // word names takes the first one that is (GR8).
+        let mut out = Vec::with_capacity(i.heap_samplers as usize);
+        for ss in 0..i.heap_samplers {
+            out.push(match slot_va(&words.samplers, ss, stride) {
+                Some(_) => Some(one(users, ss).map_err(|e| format!("{what}, sampler {ss}: {e}"))?),
+                None => None,
+            });
+        }
+        let first = out.iter().flatten().next().copied().ok_or_else(|| {
+            format!("{what}: a sampler in a register, and no word binds a sampler")
+        })?;
+        out.into_iter().map(|s| s.unwrap_or(first)).collect()
     } else {
         heap(users, slot, heap_va, i.heap_samplers, class).map_err(|e| format!("{what}: {e}"))?
     };
@@ -1573,6 +1780,25 @@ pub fn sampled(
         samplers,
         heap,
     })
+}
+
+/// A program's preamble and main part, one instruction a line.
+fn disassembly(program: &vmlab_hv_agx::program::Program) -> String {
+    let mut out = String::new();
+    let parts = [
+        ("preamble", program.preamble.as_deref()),
+        ("main", Some(&program.main[..])),
+    ];
+    for (name, part) in parts {
+        let Some(part) = part else { continue };
+        out.push_str(name);
+        out.push_str(":\n");
+        for ins in part {
+            out.push_str(&ins.disasm(ins.offset));
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// The class of the textures of a draw's table (GZ24): one class, as the

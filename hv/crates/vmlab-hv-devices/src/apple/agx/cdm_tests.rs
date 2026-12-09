@@ -813,6 +813,7 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
         fragment: None,
         sampler_heap: 0,
         sampler_count: 0,
+        layers: 1,
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();
@@ -1010,6 +1011,7 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         fragment: None,
         sampler_heap: 0,
         sampler_count: 0,
+        layers: 1,
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();
@@ -1202,6 +1204,7 @@ fn a_kernel_whose_only_write_is_an_atomic_is_checked_as_one_that_stores() {
         fragment: None,
         sampler_heap: 0,
         sampler_count: 0,
+        layers: 1,
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();
@@ -1372,6 +1375,7 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
         fragment: None,
         sampler_heap: 0,
         sampler_count: 0,
+        layers: 1,
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();
@@ -1473,6 +1477,7 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
         fragment: None,
         sampler_heap: 0,
         sampler_count: 0,
+        layers: 1,
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();

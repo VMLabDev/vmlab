@@ -140,6 +140,29 @@ fn a_sampler_in_a_register_needs_the_jobs_heap() {
     assert!(e.why.contains("past the"), "{e}");
 }
 
+/// GZ24: in a job with no heap whose words bind sampler slots (Mesa's GL
+/// driver, an array of samplers indexed by a uniform), a sampler in a
+/// register indexes the bound slots, with nothing subtracted; with a heap
+/// it stays the heap's handle.
+#[test]
+fn a_sampler_in_a_register_of_a_job_with_no_heap_is_a_bound_slot() {
+    let p = program(&[LDIMM_R0, MOV_U10, STOP], &[MOV_R4, SMPF_MEMORY, STOP]);
+    let bound = Bindings {
+        bound_samplers: 9,
+        ..bindings(&[MEMORY_SLOT], 0)
+    };
+    let t = translate(&p, Stage::Fragment, &bound).unwrap();
+    assert_eq!(t.interface.heap_samplers, 9);
+    assert!(t.interface.heap_bound);
+    let heap = Bindings {
+        bound_samplers: 9,
+        ..bindings(&[MEMORY_SLOT], 8)
+    };
+    let t = translate(&p, Stage::Fragment, &heap).unwrap();
+    assert_eq!(t.interface.heap_samplers, 8);
+    assert!(!t.interface.heap_bound);
+}
+
 #[test]
 fn an_offset_the_thread_computes_is_rung_2() {
     // r4 is never written: its value is the thread's (GZ24).

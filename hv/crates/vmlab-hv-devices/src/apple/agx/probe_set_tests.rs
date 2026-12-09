@@ -190,6 +190,7 @@ fn shader(push: bool, computed: bool) -> Shader {
         probe: None,
         table: Vec::new(),
         table_blank: None,
+        layer: false,
     }
 }
 

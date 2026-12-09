@@ -350,10 +350,12 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
                 samples,
                 varyings: Vec::new(),
                 uvs_point_size: None,
+                uvs_layer: None,
                 uvs_outputs: 0,
                 uvs_varyings: false,
                 local_size: [0; 3],
                 heap_samplers: 0,
+                bound_samplers: 0,
                 images: Vec::new(),
                 image_loads: Vec::new(),
                 local_bytes: 0,
@@ -407,6 +409,194 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
     assert_eq!(formats.len(), FORMATS);
 }
 
+/// The counts of the layered corpus (GZ26b2b): `corpus.c --layered`, one
+/// sample, every format of the corpus.
+const LAYERED_KEYS: usize = 267;
+const LAYERED_PROGRAMS: usize = 84;
+
+/// The layer a layered program of the harness runs at.
+const LAYER: u32 = 2;
+
+/// Check E for one key of the layered corpus (GZ26b2b): a clear is the
+/// clear of one layer; a load fetches the texel of the invocation's layer
+/// from a 2D array, the layer the third invocation number of a fragment
+/// invocation (`Layer`); a store writes the tile into a 2D array image.
+fn check_layered(t: &Translation, key: &Value, what: &str) {
+    let format = key["format"].as_str().unwrap();
+    let op = key["op"].as_str().unwrap();
+    let k = kind(format);
+    let widths = channels(format);
+    let (x, y) = (3u32, 5u32);
+    let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("{what}: no image access") };
+    match op {
+        "clear" => check_result(t, key, what),
+        "load" => {
+            assert_eq!(t.stage, Stage::Fragment, "{what}");
+            assert!(t.interface.layer, "{what}: the load reads the layer");
+            assert!(
+                t.interface.textures.iter().all(|i| i.arrayed),
+                "{what}: the load samples a 2D array"
+            );
+            let uniforms = vec![0u32; t.interface.uniform_halves.div_ceil(2).max(1) as usize];
+            let sample = |q: &exec::Sample| -> [u32; 4] {
+                assert_eq!(q.image, TEXTURE_BINDING, "{what}: the texture of rt 0");
+                assert!(q.arrayed, "{what}: a fetch of a 2D array");
+                assert_eq!(q.texel, [x as i32, y as i32, LAYER as i32], "{what}");
+                texel(k, x, y, LAYER)
+            };
+            let env = Env {
+                frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+                sample_id: 0,
+                invocation: [0, 0, LAYER],
+                uniforms: &uniforms,
+                fetch: &none,
+                read: &none,
+                inputs: &exec::no_inputs,
+                sample: &sample,
+                vertex: [0; 2],
+                push: &[],
+                memory: &exec::no_memory,
+            };
+            let fx = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let out = fx
+                .outputs
+                .get(&0)
+                .unwrap_or_else(|| panic!("{what}: no output for rt 0"));
+            let source = texel(k, x, y, LAYER);
+            for (c, w) in widths.iter().enumerate() {
+                let (want, mask) = expect(k, *w, source[c]);
+                assert_eq!(out[c] & mask, want, "{what} channel {c}");
+            }
+        }
+        "store" => {
+            assert_eq!(t.stage, Stage::Compute, "{what}");
+            assert!(
+                t.interface
+                    .images
+                    .iter()
+                    .chain(&t.interface.tiles)
+                    .all(|i| i.arrayed),
+                "{what}: the store writes a 2D array"
+            );
+            let read = |binding: u32, rx: u32, ry: u32, s: u32| -> [u32; 4] {
+                assert_eq!(binding, TILE_BINDING, "{what}: the tile of rt 0");
+                tile(rx, ry, s)
+            };
+            let env = Env {
+                frag_coord: [0.0; 4],
+                sample_id: 0,
+                invocation: [x, y, LAYER],
+                uniforms: &[0],
+                fetch: &none,
+                read: &read,
+                inputs: &exec::no_inputs,
+                sample: &exec::no_samples,
+                vertex: [0; 2],
+                push: &[],
+                memory: &exec::no_memory,
+            };
+            let fx = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(
+                fx.writes,
+                [(TEXTURE_BINDING, x, y, 0, tile(x, y, 0))],
+                "{what}"
+            );
+        }
+        _ => panic!("{what}: operation {op}"),
+    }
+}
+
+/// GZ26b2b: the programs of a layered render pass, of every format Mesa's
+/// Vulkan driver renders to (`corpus.c --layered`): each decodes to Mesa's
+/// lines (D, S), translates (T), passes `spirv-val` (V) and computes its
+/// meaning at a layer that is not the first (E, [`check_layered`]).
+#[test]
+fn every_layered_background_and_end_of_tile_program_translates_and_computes_its_meaning() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/bg_eot_layered.jsonl");
+    let corpus: Vec<Value> = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a JSON line"))
+        .collect();
+    let validator = spirv_val_present();
+    let dir = std::env::temp_dir().join(format!("vmlab-hv-agx-layered-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut keys = 0;
+    let mut validated = HashSet::new();
+    let mut failures = Vec::new();
+    for p in &corpus {
+        let code = hex(p["code"].as_str().unwrap());
+        let main = num(p, "main_offset") as usize;
+        let preamble = p["has_preamble"]
+            .as_bool()
+            .unwrap()
+            .then(|| num(p, "preamble_offset") as usize);
+        let first = &p["keys"][0];
+        let name = format!(
+            "{} {} layered",
+            first["format"].as_str().unwrap(),
+            first["op"].as_str().unwrap()
+        );
+        let program: Program =
+            decode_program(&code, preamble, main).unwrap_or_else(|e| panic!("{name}: {e}"));
+        if let Some(pre) = &program.preamble {
+            check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), &name);
+        }
+        check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), &name);
+        for key in p["keys"].as_array().unwrap() {
+            keys += 1;
+            assert_eq!(key["layered"], true, "{name}");
+            let format = key["format"].as_str().unwrap();
+            let op = key["op"].as_str().unwrap();
+            let what = format!("{format} {op} layered");
+            let class = match kind(format) {
+                Kind::Uint => Class::Uint,
+                Kind::Sint => Class::Sint,
+                Kind::Other => Class::Float,
+            };
+            let bindings = Bindings {
+                textures: vec![(0, class)],
+                tile: vec![(num(key, "tib_offset") as u32, 0)],
+                samples: 1,
+                ..Bindings::default()
+            };
+            let stage = if op == "store" {
+                Stage::Compute
+            } else {
+                Stage::Fragment
+            };
+            let t = match translate(&program, stage, &bindings) {
+                Ok(t) => t,
+                Err(e) => {
+                    failures.push(format!("{what}: {e}"));
+                    continue;
+                }
+            };
+            if validator
+                && validated.insert(t.spirv.clone())
+                && let Err(e) = spirv_val(&t.spirv, &dir, validated.len())
+            {
+                failures.push(format!("{what}: spirv-val: {e}"));
+                continue;
+            }
+            check_layered(&t, key, &what);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    println!(
+        "GZ26b2b harness: {keys} layered keys, {} distinct programs; spirv-val {}",
+        corpus.len(),
+        if validator {
+            format!("accepted {} distinct modules", validated.len())
+        } else {
+            "skipped, the tool is not installed on this host".into()
+        }
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(keys, LAYERED_KEYS);
+    assert_eq!(corpus.len(), LAYERED_PROGRAMS);
+}
+
 /// Check E fails for a program that computes the wrong thing: the clear of
 /// `r32_uint`, which does not clamp, checked as the clear of `r8_uint`.
 #[test]
@@ -440,9 +630,11 @@ fn the_result_check_catches_a_program_of_another_format() {
         samples: 1,
         varyings: Vec::new(),
         uvs_point_size: None,
+        uvs_layer: None,
         uvs_outputs: 0,
         uvs_varyings: false,
         heap_samplers: 0,
+        bound_samplers: 0,
         local_size: [0; 3],
         images: Vec::new(),
         image_loads: Vec::new(),

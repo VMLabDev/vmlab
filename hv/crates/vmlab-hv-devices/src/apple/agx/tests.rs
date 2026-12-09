@@ -857,6 +857,33 @@ fn event(scene: &Scene, n: u64) -> (u32, [u32; 4]) {
     (scene.kread32(at), words)
 }
 
+/// GZ26b2b: the layers of a render are its vertex job's tiling parameter
+/// `TA_RENDER_TARGET_MAX`, which the kernel writes `0xe000 | (layers - 1)`
+/// for a layered render and `0x8000` for one layer; the fragment job of
+/// the render carries none.
+#[test]
+fn the_layers_of_a_render_are_the_vertex_jobs_tiling_parameter() {
+    use super::queue::{layers_of, layout};
+    assert_eq!(layers_of(0x8000), 1);
+    assert_eq!(layers_of(0), 1);
+    assert_eq!(layers_of(0xe000), 1);
+    assert_eq!(layers_of(0xe002), 3);
+    assert_eq!(layers_of(0xe7ff), 2048);
+    let (mut asc, scene, seen) = gpu_with_job();
+    scene.kwrite32(
+        fuzzing::RUN_VERTEX + layout::vertex::JOB_PARAMS1 + layout::vertex::TA_RENDER_TARGET_MAX,
+        0xe000 | 5,
+    );
+    let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+    doorbell(&mut asc, frag);
+    let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    doorbell(&mut asc, vtx);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    let jobs = seen.0.lock().unwrap().clone();
+    let layers: Vec<(u32, u32)> = jobs.iter().map(|j| (j.pipe, j.layers)).collect();
+    assert_eq!(layers, [(pipe::VERTEX, 6), (pipe::FRAGMENT, 1)]);
+}
+
 /// P3: one render job of `submit_render`, kicked as `queue/mod.rs` kicks
 /// it, the fragment queue first. The fragment queue's barrier waits for
 /// the vertex job's firmware stamp, so nothing completes until the vertex
@@ -909,6 +936,7 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
                 fragment: None,
                 sampler_heap: 0,
                 sampler_count: 0,
+                layers: 1,
             },
             Job {
                 pipe: pipe::FRAGMENT,
@@ -920,6 +948,7 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
                 fragment: Some(Fragment::default()),
                 sampler_heap: 0,
                 sampler_count: 0,
+                layers: 1,
             },
         ]
     );

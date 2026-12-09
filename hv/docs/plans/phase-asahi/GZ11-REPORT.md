@@ -329,6 +329,104 @@ What is left:
 - **L11.** R10G10B10A2 with the swizzle `[2, 1, 0, x]` (F14).
 - L5 (F9 and F15) stays with GZ16c #1828 and GZ17c.
 
+## GZ11e: L9 to L11, and the checklist again
+
+Card #1850, on helios on 2026-12-09, the branch `card-1850`. Codes `F16`
+to `F20` and `L12` to `L13` are new. The host GPU was `renderD129` through
+RADV's ICD alone, under `win3d-gpu-AMD1.lock`, held for about 10 minutes
+in each of two runs (596 s and 316 s). The work folder is `b1850` on helios.
+
+What changed:
+
+- **L9.** A draw whose fragment shader reads the tile and whose topology is
+  a strip or a fan is drawn as the list of its primitives
+  (`draw::as_list`), so that it is issued a primitive at a time as a list
+  is. Each primitive keeps its vertices, its winding and its provoking
+  vertex as the host's strip or fan gives it: an odd triangle of a strip
+  is `(i, i + 2, i + 1)`, or its rotation `(i + 1, i, i + 2)` when the last
+  vertex provokes, as GL's does; a fan's triangle is `(i + 1, i + 2, 0)` or
+  `(0, i + 1, i + 2)`. A restart starts a new strip. The primitives are
+  counted against `MAX_SPLIT_PRIMITIVES` before the list is made. Tests:
+  `vdm_tests::a_strip_or_a_fan_that_reads_the_tile_is_drawn_as_its_list`,
+  and on the host
+  `render_tests::a_triangle_strip_that_reads_the_tile_blends_a_primitive_at_a_time`
+  (a folded strip of Mesa's `smooth_blend`, 5042 pixels match the
+  reference on lavapipe and on RADV).
+- **L10.** GZ26 (9068da946, merged after GZ11d's run) already decodes a
+  compressed target with its acceleration buffer and writes it back in the
+  form of GD6. Mesa's GL driver writes the same form as the Vulkan driver
+  (`agx_batch_upload_pbe`: `Compressed`, `Extended`, the metadata at the
+  layer as the acceleration buffer), so GZ11d's refusal is gone without a
+  change. The run found one more refusal (F17), fixed here: a target that
+  the background program writes whole without reading it takes nothing
+  from its metadata (`Background::overwrites`). Tests:
+  `render_tests::the_gl_drivers_ten_bit_and_compressed_window_targets_decode`,
+  `render_tests::a_background_that_overwrites_a_target_does_not_read_its_metadata`
+  and on the host
+  `render_tests::the_gl_drivers_ten_bit_and_compressed_window_targets_are_written_back`
+  (a cleared compressed BGRA8 and a compressed 10-bit target over stale
+  metadata, every pixel and the metadata of every tile checked; a load of
+  the same target is refused by name).
+- **L11.** GZ26 also takes R10G10B10A2 with the swizzle `[2, 1, 0, x]` as
+  an `A2R10G10B10` attachment, blue in the low bits. The same tests cover
+  the decode, the host format and the write-back of Mesa's
+  `b10g10r10x2_unorm` clear and store.
+
+The checklist, run 2 at 88fa4b005:
+
+| Item | Result |
+|---|---|
+| Fedora boots with the AGX on `renderD129` to agent ready | Yes, with `fedora-gpu.macho` built by hand (F16). |
+| A compositor runs on the GPU | weston 15.0.1, `XRGB8888`, `GL renderer: Apple M1 (G13G B1)`. No fragment job aborted. |
+| The shell draws | The background colour `0xff204060` is on the screen (F12 fixed). The panel and the contents of `weston-terminal` are black (F18). |
+| The GLES 2 scene of GZ11 in a window | `gz11-scene --window 60`: 1332 frames in 60 s, drawn. |
+| A desktop screenshot through vmlab-hv | `measure/gz11c/desktop-gz11e.png` (1024x768, 39 KB, no secret in it): the shell's background, the scene's window, and the terminal's window black. |
+| A GLES 2 program | `glmark2-es2-wayland --size 400x300 -b build:duration=15`: FPS 36 while `just ci::check` ran on the same host (run 1, without it: 78). No fragment job aborted. |
+
+![The desktop of GZ11e](measure/gz11c/desktop-gz11e.png)
+
+The aborted jobs of run 2 by reason, from the lines of L6 (8 in all):
+
+| Phase | Strip reads the tile | Compressed target | 10-bit target | Kernel samples a texture |
+|---|---|---|---|---|
+| weston alone | 0 | 0 | 0 | 2 |
+| `weston-terminal` | 0 | 0 | 0 | 2 |
+| the scene | 0 | 0 | 0 | 1 |
+| glmark2 | 0 | 0 | 0 | 3 |
+
+Findings:
+
+- **F16. The gate's cache still has no `fedora-gpu.macho`.** Its
+  `asahi-g1` folder of 2026-12-05 has no stage of the fork. The Mach-O was
+  made by hand as `asahi-fedora.sh` makes it, from the cache's m1n1 and
+  U-Boot and the tree of a gz22 build of another card (gz22's tree is
+  gz2's): `fedora.macho` made the same way is byte-identical to the
+  cache's, and the GPU's node is `apple,agx-t8103 apple,agx-g13g`.
+- **F17. Stale metadata under a clear.** Run 1 (9d1ebce24) aborted two
+  glmark2 jobs: `the compressed tile (0, 0) of layer 0 is in mode
+  0xff000000ff000000`, no mode of Mesa's layout. The buffer comes back from
+  Mesa's cache with its metadata from an earlier use, and the job's
+  background program clears it, so the GPU never reads those modes. The
+  model read them for every compressed target. Run 2 has no such abort.
+- **F18. The shell's shared-memory surfaces stay black.** The panel and
+  `weston-terminal` are shared-memory buffers. No fragment job is aborted
+  while they are drawn. The aborts that come with them are the compute
+  kernels that sample a texture (F9, F15), one or more each time a client
+  starts or uploads, so those kernels are the candidate. The cause was not
+  proven in this run.
+- **F19. Kernel aborts are fewer.** GZ11d counted 1350 kernel aborts for
+  1349 frames of the scene. Run 2 counted one for 1332 frames. Why the
+  scene's frames no longer launch that kernel was not found.
+- **F20. No 10-bit window ran.** The scene takes an 8-bit config since
+  GZ11d, and weston and glmark2 chose 8-bit configs. L11 is proven by the
+  tests only.
+
+What is left:
+
+- **L12.** The black shared-memory surfaces (F18), after L5.
+- **L13.** A 10-bit window under the compositor (F20).
+- L5 (F9 and F15) stays with GZ16c #1828 and GZ17c.
+
 ## How to run it again
 
 `just asahi-gz11 <dir>` builds m1n1, Mesa with the program, the gz11
@@ -341,6 +439,6 @@ to `b1760/screenshot.ppm` (`VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT`).
 GZ11c and GZ11d: `measure/gz11c/rpms.sh`, then `run.sh` (it boots the
 gate's `fedora-gpu.macho`; give another Mach-O as its argument) from the
 checkout of the branch as vmlab on helios. `GZ11C_WORK` names the work
-folder (default `b1834`). Give the steps with `step.sh <n> sh '<script>'`,
+folder (default `b1834`; GZ11e used `b1850`). Give the steps with `step.sh <n> sh '<script>'`,
 `step.sh <n> shot` and `step.sh <n> quit`, build the scene with the step
 `scene.sh`, and convert a screenshot with `topng.py`.

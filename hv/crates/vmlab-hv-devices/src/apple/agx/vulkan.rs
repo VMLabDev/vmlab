@@ -242,8 +242,9 @@ pub struct VulkanRenderer {
     /// The device did not open: every job completes with nothing drawn.
     failed: Option<String>,
     /// The VDM streams of the vertex jobs whose fragment jobs have not run,
-    /// by context, oldest first (GD3).
-    streams: HashMap<u32, VecDeque<u64>>,
+    /// by context, oldest first (GD3), each with the layers of its render
+    /// (GZ26b2b).
+    streams: HashMap<u32, VecDeque<(u64, u32)>>,
     /// The time of the last fragment job by part (GU3).
     timing: Option<Timing>,
     /// The host forms of the textures the draws sample (GZ10b, GZ10d, GD7):
@@ -466,7 +467,7 @@ impl VulkanRenderer {
                         job.vm_slot
                     );
                 }
-                pending.push_back(job.stream);
+                pending.push_back((job.stream, job.layers));
             }
             return Ok(());
         }
@@ -479,10 +480,14 @@ impl VulkanRenderer {
         // The kernel queues a render's vertex job before its fragment job,
         // and the fragment job waits for it (a barrier), so the oldest
         // stream of the context is this job's.
-        let stream = self
+        let (stream, stream_layers) = match self
             .streams
             .get_mut(&job.vm_slot)
-            .and_then(|pending| pending.pop_front());
+            .and_then(|pending| pending.pop_front())
+        {
+            Some((stream, layers)) => (Some(stream), Some(layers)),
+            None => (None, None),
+        };
         if fragment.width == 0
             || fragment.height == 0
             || fragment.width > target::MAX_SIZE
@@ -550,6 +555,19 @@ impl VulkanRenderer {
             )?),
             _ => None,
         };
+        // GZ26b2b: the layers the render pass draws, and what a layered one
+        // does not take.
+        let layers = match program {
+            Program::Guest => render_layers(&targets, tile.layered, stream_layers)?,
+            _ => 1,
+        };
+        if layers > 1
+            && draw::zs_plan(&fragment, plan.as_ref().unwrap_or(&Plan::default()))?.is_some()
+        {
+            return Err(format!(
+                "a render of {layers} layers with a depth or stencil buffer, which the renderer does not draw yet (GZ26b2b)"
+            ));
+        }
         // GZ9c: a job with no draws still stores the depth and stencil
         // buffers it names, which the render pass takes only for draws:
         // their values move without the device.
@@ -587,6 +605,7 @@ impl VulkanRenderer {
                 job.vm_slot,
                 &targets,
                 extent,
+                layers,
                 program,
                 None,
                 Some(&probe_plan),
@@ -607,6 +626,7 @@ impl VulkanRenderer {
             job.vm_slot,
             &targets,
             extent,
+            layers,
             program,
             bg.as_ref(),
             plan.as_ref(),
@@ -1117,12 +1137,47 @@ struct Features {
     /// `occlusionQueryPrecise`: the exact count of a counting occlusion
     /// query (GD21, GZ25).
     occlusion_precise: bool,
+    /// `shaderOutputLayer` and `shaderOutputViewportIndex`: `Layer` from a
+    /// vertex shader, the background program's of a layered render pass
+    /// and a draw's that writes the layer (GZ26b2b).
+    output_layer: bool,
     /// `maxColorAttachments` (GH14).
     colour_attachments: u32,
     /// The input attachments one fragment shader may read: the smaller of
     /// `maxPerStageDescriptorInputAttachments` and
     /// `maxDescriptorSetInputAttachments` (GH3, GH14).
     input_attachments: u32,
+}
+
+/// The layers a fragment job's render pass draws (GZ26b2b): those of its
+/// vertex job's tiling parameters (`vertex`, [`super::queue::layers_of`]),
+/// or of the fewest layered view when the render has no vertex stream.
+/// A layered end-of-tile program (`layered`, the stores' `2d_array`) draws
+/// every layer of the render, each no more than every view holds; one
+/// that stores one layer draws one, and a render of more layers is
+/// refused by name. The layers of a view past the render's are loaded and
+/// stored back unchanged.
+pub fn render_layers(
+    targets: &[Target],
+    layered: bool,
+    vertex: Option<u32>,
+) -> Result<u32, String> {
+    let fewest = targets.iter().map(|t| t.view.layers).min().unwrap_or(1);
+    if !layered {
+        return match vertex {
+            Some(n) if n > 1 => Err(format!(
+                "a render of {n} layers whose end-of-tile program stores one layer"
+            )),
+            _ => Ok(1),
+        };
+    }
+    let n = vertex.unwrap_or(fewest);
+    if n == 0 || n > fewest {
+        return Err(format!(
+            "a render of {n} layers into a render target view of {fewest}"
+        ));
+    }
+    Ok(n)
 }
 
 /// The host check of a job's colour attachments (GH14): the attachments
@@ -1193,12 +1248,15 @@ pub struct Gpu {
     windows: Vec<Window>,
     memories: Vec<vk::DeviceMemory>,
     vert: vk::ShaderModule,
+    /// The layered vertex shader of the background program (GZ26b2b), or
+    /// null where the device has no `shaderOutputLayer`.
+    vert_layered: vk::ShaderModule,
     frag: vk::ShaderModule,
     layout: vk::PipelineLayout,
     pipelines: HashMap<Vec<vk::Format>, vk::Pipeline>,
     /// The pipelines of translated background programs, by their SPIR-V
     /// and attachment formats (GD7: a cache).
-    guest: HashMap<(Vec<u32>, Vec<vk::Format>), GuestPipeline>,
+    guest: HashMap<(Vec<u32>, Vec<vk::Format>, bool), GuestPipeline>,
     /// The pipelines of draws (GZ7c, GD7: a cache).
     draws: HashMap<DrawKey, DrawPipeline>,
     /// The pipelines of kernels, by their SPIR-V, which holds the local
@@ -1597,6 +1655,9 @@ fn vk_format(format: Format) -> vk::Format {
 /// The SPIR-V of the test shader (`shaders/test.vert`, `test.frag`).
 const TEST_VERT: &[u8] = include_bytes!("shaders/test.vert.spv");
 const TEST_FRAG: &[u8] = include_bytes!("shaders/test.frag.spv");
+/// The background program's vertex shader of a layered render pass
+/// (GZ26b2b): `test.vert`'s triangle into the instance's layer.
+const LAYERED_VERT: &[u8] = include_bytes!("shaders/layered.vert.spv");
 
 /// `struct udmabuf_create` and its ioctl, `_IOW('u', 0x42, ...)`.
 #[repr(C)]
@@ -1728,6 +1789,7 @@ impl Gpu {
                 windows: Vec::new(),
                 memories: Vec::new(),
                 vert: vk::ShaderModule::null(),
+                vert_layered: vk::ShaderModule::null(),
                 frag: vk::ShaderModule::null(),
                 layout: vk::PipelineLayout::null(),
                 pipelines: HashMap::new(),
@@ -1884,6 +1946,7 @@ impl Gpu {
                     && f12.shader_sampled_image_array_non_uniform_indexing != 0,
                 vertex_stores: base.vertex_pipeline_stores_and_atomics != 0,
                 occlusion_precise: base.occlusion_query_precise != 0,
+                output_layer: f12.shader_output_layer != 0 && f12.shader_output_viewport_index != 0,
                 colour_attachments: props.limits.max_color_attachments,
                 input_attachments: props
                     .limits
@@ -1911,7 +1974,9 @@ impl Gpu {
                 .buffer_device_address(true)
                 .sampler_mirror_clamp_to_edge(features.mirror_clamp)
                 .shader_buffer_int64_atomics(features.computed)
-                .shader_sampled_image_array_non_uniform_indexing(features.computed);
+                .shader_sampled_image_array_non_uniform_indexing(features.computed)
+                .shader_output_layer(features.output_layer)
+                .shader_output_viewport_index(features.output_layer);
             let mut e13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
             let mut eborder = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default()
                 .custom_border_colors(true)
@@ -1996,6 +2061,9 @@ impl Gpu {
                     .map_err(vkerr("vkCreateShaderModule"))
             };
             self.vert = module(TEST_VERT)?;
+            if self.features.output_layer {
+                self.vert_layered = module(LAYERED_VERT)?;
+            }
             self.frag = module(TEST_FRAG)?;
             let ranges = [vk::PushConstantRange::default()
                 .stage_flags(vk::ShaderStageFlags::FRAGMENT)
@@ -2379,9 +2447,23 @@ impl Gpu {
         formats: &[vk::Format],
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract.
+        unsafe { self.graphics_of(self.vert, frag, layout, formats) }
+    }
+
+    /// [`Gpu::graphics`] with the vertex shader `vert`: the layered one of
+    /// a layered render pass (GZ26b2b), which draws the triangle once for
+    /// each instance into the instance's layer.
+    unsafe fn graphics_of(
+        &self,
+        vert: vk::ShaderModule,
+        frag: vk::ShaderModule,
+        layout: vk::PipelineLayout,
+        formats: &[vk::Format],
+    ) -> VkResult<vk::Pipeline> {
+        // SAFETY: the function's contract.
         unsafe {
             self.pipeline_of(
-                self.vert,
+                vert,
                 frag,
                 layout,
                 formats,
@@ -2600,6 +2682,7 @@ impl Gpu {
         slot: u32,
         targets: &[Target],
         extent: (u32, u32),
+        layers: u32,
         program: Program,
         bg: Option<&Background>,
         plan: Option<&Plan>,
@@ -2671,7 +2754,11 @@ impl Gpu {
                 let packed =
                     std::slice::from_raw_parts_mut(staging.map.add(*at), target.packed_size());
                 target.load(span, packed);
+                // GZ11e L10: a target the background program overwrites
+                // takes nothing from its metadata, whose modes may be
+                // stale (`Background::overwrites`).
                 if let Some((_, meta)) = meta
+                    && !bg.is_some_and(|b| b.overwrites(target, extent))
                     && let Err(why) = target.load_meta(span, meta, packed)
                 {
                     self.free(&staging);
@@ -2731,8 +2818,18 @@ impl Gpu {
                 self.features.colour_attachments,
                 self.features.input_attachments,
             );
+            let layered = layers > 1
+                || plan.is_some_and(|p| {
+                    p.draws
+                        .iter()
+                        .any(|d| p.shaders[d.vs].layer || p.shaders[d.fs].layer)
+                });
             let result = match plan {
                 _ if checked.is_err() => checked.map(|()| DrawBuffers::default()),
+                _ if layered && !self.features.output_layer => Err(format!(
+                    "a layered render pass, which needs shaderOutputLayer, which {} lacks (GZ26b2b)",
+                    self.name
+                )),
                 Some(plan) if !local_read && plan.draws.iter().any(|d| plan.reads_tile(d)) => {
                     Err(format!(
                         "a fragment shader reads the tile, which needs VK_KHR_dynamic_rendering_local_read, which {} lacks",
@@ -2826,6 +2923,7 @@ impl Gpu {
                     &offsets,
                     &staging,
                     extent,
+                    layers,
                     program,
                     tables.as_ref().map(|t| t.table.address),
                     bg.zip(uniforms.as_ref()),
@@ -3014,6 +3112,7 @@ impl Gpu {
         offsets: &[usize],
         staging: &Allocation,
         extent: (u32, u32),
+        layers: u32,
         program: Program,
         table: Option<u64>,
         bg: Option<(&Background, &Allocation)>,
@@ -3066,8 +3165,15 @@ impl Gpu {
                             Class::Sint => vk::Format::R8G8B8A8_SINT,
                             _ => vk::Format::R8G8B8A8_UNORM,
                         };
-                        let made =
-                            self.image_of(format, 1, 1, usage, vk::ImageAspectFlags::COLOR)?;
+                        let made = self.image_of(
+                            format,
+                            1,
+                            1,
+                            1,
+                            layers > 1,
+                            usage,
+                            vk::ImageAspectFlags::COLOR,
+                        )?;
                         images.push(made);
                         textures.push((*binding, None, images.len() - 1));
                         continue;
@@ -3085,6 +3191,8 @@ impl Gpu {
                         host.format,
                         z.width,
                         z.height,
+                        1,
+                        false,
                         vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
                             | vk::ImageUsageFlags::TRANSFER_SRC
                             | vk::ImageUsageFlags::TRANSFER_DST,
@@ -3164,7 +3272,7 @@ impl Gpu {
             let pipeline = match (program, bg) {
                 (Program::Test { .. }, _) => Some((self.pipeline(&formats)?, self.layout)),
                 (Program::Guest, Some((bg, uniforms))) => {
-                    let guest = self.guest_pipeline(bg, &formats)?;
+                    let guest = self.guest_pipeline(bg, &formats, layers > 1)?;
                     set = self.descriptors(&guest, uniforms, &textures, images, *pool)?;
                     Some((guest.pipeline, guest.layout))
                 }
@@ -3360,6 +3468,8 @@ impl Gpu {
                 if query_count != 0 {
                     d.cmd_reset_query_pool(cb, *queries, 0, query_count);
                 }
+                // GZ26b2b: every layer of the view, one after the other in
+                // the packed form (`Target::packed_size`).
                 let copy = |target: &Target, at: usize| {
                     vk::BufferImageCopy::default()
                         .buffer_offset(at as u64)
@@ -3367,7 +3477,7 @@ impl Gpu {
                             aspect_mask: vk::ImageAspectFlags::COLOR,
                             mip_level: 0,
                             base_array_layer: 0,
-                            layer_count: 1,
+                            layer_count: target.view.layers,
                         })
                         .image_extent(vk::Extent3D {
                             width: target.width,
@@ -3576,7 +3686,7 @@ impl Gpu {
                     cb,
                     &vk::RenderingInfo::default()
                         .render_area(area)
-                        .layer_count(1)
+                        .layer_count(layers)
                         .color_attachments(&attachments),
                 );
                 if let Some((pipeline, layout)) = pipeline {
@@ -3610,7 +3720,9 @@ impl Gpu {
                             &[],
                         );
                     }
-                    d.cmd_draw(cb, 3, 1, 0, 0);
+                    // GZ26b2b: once for each layer, the instance's layer.
+                    let instances = if program == Program::Guest { layers } else { 1 };
+                    d.cmd_draw(cb, 3, instances, 0, 0);
                 }
                 // GD3: the draws, in the order of the stream, between the
                 // background program and the store: a second rendering of
@@ -3665,7 +3777,7 @@ impl Gpu {
                     };
                     let mut info = vk::RenderingInfo::default()
                         .render_area(area)
-                        .layer_count(1)
+                        .layer_count(layers)
                         .color_attachments(&colour);
                     let depth_info;
                     let stencil_info;
@@ -3798,7 +3910,8 @@ impl Gpu {
         }
     }
 
-    /// A 2D image of `target`'s format and size, with its memory and view.
+    /// A 2D image of `target`'s format, size and layers, with its memory
+    /// and view: a 2D array view of a view of layers (GZ26b2b).
     unsafe fn image(
         &self,
         target: &Target,
@@ -3810,19 +3923,24 @@ impl Gpu {
                 vk_format(target.format),
                 target.width,
                 target.height,
+                target.view.layers,
+                target.view.layers > 1,
                 usage,
                 vk::ImageAspectFlags::COLOR,
             )
         }
     }
 
-    /// A 2D image of `format` and size, with its memory and a view of
-    /// `aspects`.
+    /// A 2D image of `format`, size and `layers`, with its memory and a
+    /// view of `aspects`, of type 2D array when `array`.
+    #[allow(clippy::too_many_arguments)]
     unsafe fn image_of(
         &self,
         format: vk::Format,
         width: u32,
         height: u32,
+        layers: u32,
+        array: bool,
         usage: vk::ImageUsageFlags,
         aspects: vk::ImageAspectFlags,
     ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
@@ -3841,7 +3959,7 @@ impl Gpu {
                             depth: 1,
                         })
                         .mip_levels(1)
-                        .array_layers(1)
+                        .array_layers(layers)
                         .samples(vk::SampleCountFlags::TYPE_1)
                         .tiling(vk::ImageTiling::OPTIMAL)
                         .usage(usage),
@@ -3875,7 +3993,11 @@ impl Gpu {
             match self.device.create_image_view(
                 &vk::ImageViewCreateInfo::default()
                     .image(image)
-                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .view_type(if array {
+                        vk::ImageViewType::TYPE_2D_ARRAY
+                    } else {
+                        vk::ImageViewType::TYPE_2D
+                    })
                     .format(format)
                     .subresource_range(vk::ImageSubresourceRange {
                         aspect_mask: aspects,
@@ -4045,8 +4167,9 @@ impl Gpu {
         &mut self,
         bg: &Background,
         formats: &[vk::Format],
+        layered: bool,
     ) -> VkResult<GuestPipeline> {
-        let key = (bg.spirv.clone(), formats.to_vec());
+        let key = (bg.spirv.clone(), formats.to_vec(), layered);
         if let Some(guest) = self.guest.get(&key) {
             return Ok(*guest);
         }
@@ -4098,7 +4221,11 @@ impl Gpu {
                         None,
                     )
                     .map_err(vkerr("vkCreatePipelineLayout"))?;
-                guest.pipeline = self.graphics(guest.module, guest.layout, formats)?;
+                guest.pipeline = if layered {
+                    self.graphics_of(self.vert_layered, guest.module, guest.layout, formats)?
+                } else {
+                    self.graphics(guest.module, guest.layout, formats)?
+                };
                 Ok(())
             })()
         };
@@ -4824,12 +4951,13 @@ impl Gpu {
         }
     }
 
+    /// The one level of an image, every layer (GZ26b2b).
     const RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
         aspect_mask: vk::ImageAspectFlags::COLOR,
         base_mip_level: 0,
         level_count: 1,
         base_array_layer: 0,
-        layer_count: 1,
+        layer_count: vk::REMAINING_ARRAY_LAYERS,
     };
 
     #[allow(clippy::too_many_arguments)]
@@ -4904,6 +5032,7 @@ impl Drop for Gpu {
             }
             self.device.destroy_pipeline_layout(self.layout, None);
             self.device.destroy_shader_module(self.vert, None);
+            self.device.destroy_shader_module(self.vert_layered, None);
             self.device.destroy_shader_module(self.frag, None);
             self.device.destroy_fence(self.fence, None);
             self.device.destroy_command_pool(self.pool, None);

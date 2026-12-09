@@ -1,0 +1,35 @@
+test a_textured_mipmapped_quad_with_two_samplers_on_mesa_honeykrisp_is_read_back ... == gs3-vk tex ==
+gs3-vk: device Apple M1 (G13G B1), API 1.4.363
+gs3-vk: driver Honeykrisp (id 26), Mesa 26.3.1 (git-fec8830e9c)
+gs3-vk: tex: hostImageCopy 1, customBorderColors 1, customBorderColorWithoutFormat 1
+gs3-vk: the device is created
+gs3-vk: tex: 3 levels written by the host, 16384 bytes
+gs3-vk: tex: the frame is done
+gs3-vk: tex: frame 0 took 1210.730 ms
+gs3-vk: tex: 0 of 4096 pixels are wrong: 2048 are texels of level 0, 1408 of level 2, 640 the border colour
+gs3-vk: tex: the textured quad is drawn
+gs3-vk: done
+gs3-vk exit 0
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing"
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on"
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff"
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80"
+{"level":"INFO","message":"apple/agx@206400000: Initialize"
+{"level":"DEBUG","message":"apple/agx: RAM at 0x800000000, 0x200000000 bytes: Udmabuf"
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]"
+{"level":"DEBUG","message":"apple/agx: a frame of 1 draw(s): translation 493 us, conversion 15 us, probe 0 us, render pass 1180502 us, write-back 46 us"
+{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done"
+{"level":"INFO","message":"apple/agx@206400000: the first fragment job is done"
+ue HOME=/tmp /bin/gs3-vk tex; echo gs3-vk exit $?; echo @@E$((1))@@
+gs3-vk: device Apple M1 (G13G B1), API 1.4.363
+gs3-vk: driver Honeykrisp (id 26), Mesa 26.3.1 (git-fec8830e9c)
+gs3-vk: tex: hostImageCopy 1, customBorderColors 1, customBorderColorWithoutFormat 1
+gs3-vk: the device is created
+gs3-vk: tex: 3 levels written by the host, 16384 bytes
+gs3-vk: tex: the frame is done
+gs3-vk: tex: frame 0 took 1210.730 ms
+gs3-vk: tex: 0 of 4096 pixels are wrong: 2048 are texels of level 0, 1408 of level 2, 640 the border colour
+gs3-vk: tex: the textured quad is drawn
+gs3-vk: done
+gs3-vk exit 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 7.70s
