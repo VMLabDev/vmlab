@@ -345,28 +345,21 @@ fn the_next_part_follows_the_rate_of_the_last() {
 }
 
 /// #1882: the budget of a thread's steps follows the rate of the last
-/// submission that ran past the bound or was refused, so that the loop of
-/// one thread of `non_resident_buffer_copy_src_alloc_none_16777216` is
-/// held near the bound and below amdgpu's 2 s.
+/// submission in which a thread ran out of it, so that the loop of one
+/// thread of `non_resident_buffer_copy_src_alloc_none_16777216` is held to
+/// the bound, far below amdgpu's 2 s, and never grows past the most.
 #[test]
-fn the_budget_of_a_thread_in_non_resident_buffer_copy_src_follows_the_rate_of_the_last_submission() {
+fn the_budget_of_a_thread_in_non_resident_buffer_copy_src_follows_the_rate_of_a_refusal() {
     let bound = cdm::SUBMISSION_BOUND_NS;
-    let first = cdm::FIRST_THREAD_STEPS;
-    // A submission inside the bound with no thread past its budget leaves
-    // it as it is.
-    assert_eq!(cdm::next_budget(first, bound, false), first);
-    // Past the bound with no thread past the budget: sized to the bound.
-    assert_eq!(cdm::next_budget(first, 4 * bound, false), first / 4);
-    // A refusal in a quarter of the bound: four times as many steps.
-    assert_eq!(cdm::next_budget(first, bound / 4, true), 4 * first);
-    // A fast refusal grows at most eight times, and to the most.
-    assert_eq!(cdm::next_budget(first, 1, true), 8 * first);
-    assert_eq!(
-        cdm::next_budget(cdm::MAX_THREAD_STEPS, 1, true),
-        cdm::MAX_THREAD_STEPS
-    );
-    // A refusal that took twice the bound: half as many.
-    assert_eq!(cdm::next_budget(first, 2 * bound, true), first / 2);
+    let most = cdm::MAX_THREAD_STEPS;
+    // No thread past its budget: as it is, however long it took.
+    assert_eq!(cdm::next_budget(most, 10 * bound, false), most);
+    assert_eq!(cdm::next_budget(most / 2, 1, false), most / 2);
+    // A refusal that took four times the bound: a quarter.
+    assert_eq!(cdm::next_budget(most, 4 * bound, true), most / 4);
+    // A refusal in half the bound grows twice, and never past the most.
+    assert_eq!(cdm::next_budget(most / 4, bound / 2, true), most / 2);
+    assert_eq!(cdm::next_budget(most, 1, true), most);
     // Never below one step.
     assert_eq!(cdm::next_budget(1, u64::MAX, true), 1);
 }

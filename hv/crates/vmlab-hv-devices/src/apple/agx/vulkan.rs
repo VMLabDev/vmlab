@@ -1738,7 +1738,7 @@ impl Gpu {
                 local_read,
                 features,
                 write_back_ns: 0,
-                step_budget: super::cdm::FIRST_THREAD_STEPS,
+                step_budget: super::cdm::MAX_THREAD_STEPS,
                 _memory: memory.clone(),
             };
             // From here Drop destroys what was made, the instance included.
