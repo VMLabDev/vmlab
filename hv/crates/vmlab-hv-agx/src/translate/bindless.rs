@@ -372,14 +372,16 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 // GZ16e: a base the program writes, or an offset the trace
                 // does not know, is left for the `imgw` to refuse.
                 let base = ins.srcs[1];
-                let known =
-                    if base.kind == Kind::Uniform && base.size == 64 && !trace.writes_uniform(&base) {
-                        trace
-                            .value(&ins.srcs[2], preamble, here)
-                            .and_then(|v| u32::try_from(v).ok())
-                    } else {
-                        None
-                    };
+                let known = if base.kind == Kind::Uniform
+                    && base.size == 64
+                    && !trace.writes_uniform(&base)
+                {
+                    trace
+                        .value(&ins.srcs[2], preamble, here)
+                        .and_then(|v| u32::try_from(v).ok())
+                } else {
+                    None
+                };
                 if let Some(offset) = known {
                     let key = (base.value as u16, offset);
                     let next = HEAP_IMAGE_SLOT + heap.len() as u32;

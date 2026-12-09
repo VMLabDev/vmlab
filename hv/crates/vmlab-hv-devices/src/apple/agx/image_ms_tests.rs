@@ -91,9 +91,7 @@ fn format(qualifier: &str) -> Format {
 /// array, and its format, from `layout(<format>, binding = <n>) ... <type>
 /// <name>;`.
 fn image_of(glsl: &str, name: &str) -> Option<(u32, bool, Format)> {
-    let line = glsl
-        .lines()
-        .find(|l| l.contains(&format!(" {name};")))?;
+    let line = glsl.lines().find(|l| l.contains(&format!(" {name};")))?;
     let inner = line.split('(').nth(1)?.split(')').next()?;
     let qualifier = inner.split(',').next()?.trim();
     let binding = inner.split("binding = ").nth(1)?.trim().parse().ok()?;
@@ -121,7 +119,10 @@ fn layouts(arrayed: bool, bytes: u32) -> Vec<(String, Shape)> {
     };
     let mut out = Vec::new();
     if arrayed {
-        out.push(("GPU-tiled 16x8, 2 layers, 4 samples", s(Tiling::Gpu, 16, 8, 2, 4)));
+        out.push((
+            "GPU-tiled 16x8, 2 layers, 4 samples",
+            s(Tiling::Gpu, 16, 8, 2, 4),
+        ));
         let mut p = s(Tiling::Gpu, 20, 9, 2, 2);
         p.page_aligned_layers = true;
         out.push(("GPU-tiled 20x9, 2 page-aligned layers, 2 samples", p));
@@ -269,7 +270,9 @@ fn a_multisampled_store_puts_each_sample_at_its_miptree_sample_offset() {
         let slots = state_slots(&program);
         assert_eq!(
             slots.iter().copied().collect::<Vec<_>>(),
-            flat.map(|(b, _, _)| 2 * b + 1).into_iter().collect::<Vec<_>>(),
+            flat.map(|(b, _, _)| 2 * b + 1)
+                .into_iter()
+                .collect::<Vec<_>>(),
             "{name}: the stores through a state slot"
         );
         let plain = Bindings {
@@ -289,9 +292,9 @@ fn a_multisampled_store_puts_each_sample_at_its_miptree_sample_offset() {
             let tree = Miptree::new(shape).unwrap_or_else(|e| panic!("{what}: {e}"));
             let samples = shape.samples;
 
-            // The texture table: the image pairs of descriptors, the
-            // others zero.
-            let mut mem: BTreeMap<u64, u32> = (0..6 * 4).map(|i| (HEAP + 4 * i, 0)).collect();
+            // The texture table: four images' pairs of descriptors, the
+            // unused ones zero, as the driver uploads null descriptors.
+            let mut mem: BTreeMap<u64, u32> = (0..8 * 6).map(|i| (HEAP + 4 * i, 0)).collect();
             let put = |at: u64, bytes: &[u8], mem: &mut BTreeMap<u64, u32>| {
                 for (i, w) in bytes.chunks(4).enumerate() {
                     mem.insert(at + 4 * i as u64, u32::from_le_bytes(w.try_into().unwrap()));
@@ -308,7 +311,10 @@ fn a_multisampled_store_puts_each_sample_at_its_miptree_sample_offset() {
             // The index from the sideband against the model, directly.
             for (x, y, l, s) in [(0, 0, 0, 0), (0, 0, 0, 1), (1, 0, 0, 1), (5, 3, 0, 0)]
                 .into_iter()
-                .chain([(15, 7, shape.layers - 1, samples - 1), (3, 6, 0, samples - 1)])
+                .chain([
+                    (15, 7, shape.layers - 1, samples - 1),
+                    (3, 6, 0, samples - 1),
+                ])
             {
                 assert_eq!(
                     sideband_index(&pbe, f.bytes, x, y, l, s) * u64::from(f.bytes),
