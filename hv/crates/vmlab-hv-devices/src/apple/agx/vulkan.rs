@@ -5291,14 +5291,16 @@ impl Gpu {
             ));
         }
         if layers > 1 || targets.iter().any(|t| t.view.layers > 1) {
-            return Err(format!(
+            return Err(
                 "a multisampled render target of layers, which the renderer does not draw yet (GZ26b2c)"
-            ));
+                    .into(),
+            );
         }
         if zs {
-            return Err(format!(
+            return Err(
                 "a multisampled render pass with a depth or stencil buffer, which the renderer does not draw yet (GZ26b2c)"
-            ));
+                    .into(),
+            );
         }
         for t in targets {
             if u64::from(t.width) * u64::from(samples) > u64::from(self.features.max_width) {
