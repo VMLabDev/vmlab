@@ -1162,8 +1162,8 @@ struct Features {
     /// upload of a multisampled attachment runs on, and a translated
     /// program that writes single samples (GZ26b2c).
     sample_rate_shading: bool,
-    /// The sample counts of the framebuffers of float and integer colour
-    /// attachments (GZ26b2c).
+    /// `framebufferColorSampleCounts` (GZ26b2c). The integer formats of the
+    /// passes are checked by their image format properties.
     ms_counts: vk::SampleCountFlags,
     /// The widest one-sample image a multisampled attachment moves
     /// through, `maxImageDimension2D` and `maxFramebufferWidth`
@@ -1940,11 +1940,9 @@ impl Gpu {
                     .ok_or("no software Vulkan device")?,
             };
             let mut v13 = vk::PhysicalDeviceVulkan13Properties::default();
-            let mut v12 = vk::PhysicalDeviceVulkan12Properties::default();
             let mut host = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
             let mut props = vk::PhysicalDeviceProperties2::default()
                 .push_next(&mut v13)
-                .push_next(&mut v12)
                 .push_next(&mut host);
             instance.get_physical_device_properties2(physical, &mut props);
             let props = props.properties;
@@ -2025,8 +2023,7 @@ impl Gpu {
                 output_layer: f12.shader_output_layer != 0 && f12.shader_output_viewport_index != 0,
                 colour_attachments: props.limits.max_color_attachments,
                 sample_rate_shading: base.sample_rate_shading != 0,
-                ms_counts: props.limits.framebuffer_color_sample_counts
-                    & v12.framebuffer_integer_color_sample_counts,
+                ms_counts: props.limits.framebuffer_color_sample_counts,
                 max_width: props
                     .limits
                     .max_image_dimension2_d

@@ -1114,10 +1114,10 @@ impl<'a> Tx<'a> {
                         // invocation's own sample where it runs per
                         // sample: the mask the loop of a program shaded
                         // per sample walks (GZ9d).
-                        Some(124) if self.stage == Stage::Fragment => self.sample_mask_in(),
+                        Some(60 | 124) if self.stage == Stage::Fragment => self.sample_mask_in(),
                         sr => {
                             return Err(bad(&format!(
-                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2 and input_sample_mask",
+                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask and input_sample_mask",
                                 sr.and_then(|v| enum_name(crate::isa::SR, v))
                                     .map_or_else(|| format!("{sr:?}"), str::to_string)
                             )));
