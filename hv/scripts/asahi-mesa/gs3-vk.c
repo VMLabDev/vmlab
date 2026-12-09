@@ -2999,7 +2999,7 @@ static int samples_frame(VkPhysicalDevice physical, VkDevice device, VkQueue que
 				const int *at = count == SAMPLES ? sample_at[s] : sample_at2[s];
 				double sx = x + at[0] / 16.0, sy = y + at[1] / 16.0;
 				int c2 = covers(vertices_two, sx, sy), c1 = covers(vertices, sx, sy);
-				uint32_t w = read[(y * SSIDE + x) * count + s];
+				uint32_t w = read[(y * SSIDE + x) * SAMPLES + s];
 				uint8_t got[4] = { w & 0xff, (w >> 8) & 0xff, (w >> 16) & 0xff, w >> 24 };
 				unread += w == SUNREAD;
 				/* The CPU's read of 4 samples, the reference. */
