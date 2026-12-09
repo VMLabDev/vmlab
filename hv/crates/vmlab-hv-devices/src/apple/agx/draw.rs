@@ -341,6 +341,54 @@ pub struct Draw {
     /// with [`translate::EMPTY_KEY`] to [`translate::table_entries`]; empty
     /// for a draw with no table (GZ24).
     pub keys: Vec<u64>,
+    /// The occlusion query the draw counts into, if any (GD21, GZ25).
+    pub occlusion: Option<Occlusion>,
+}
+
+/// The occlusion query of a draw (GD21, GZ25): the `Visibility mode` of
+/// `Fragment control` and the slot of the job's result buffer that
+/// `Fragment occlusion query` names. What the GPU writes into the slot is
+/// not stated in the sources read (GU17), so the model does what both
+/// drivers read back (D6): a counting query adds the samples that passed
+/// to the 64-bit slot, and a boolean query sets the slot to 1 when any
+/// sample passed and leaves it as it was when none did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Occlusion {
+    /// `Counting`, else `Boolean`.
+    pub counting: bool,
+    /// The index of the slot, in 64-bit words from `isp_oclqry_base`.
+    pub index: u32,
+}
+
+impl Occlusion {
+    /// The slot after a draw whose host query gave `samples`.
+    pub fn apply(self, slot: u64, samples: u64) -> u64 {
+        match (self.counting, samples) {
+            (true, _) => slot.wrapping_add(samples),
+            (false, 0) => slot,
+            (false, _) => 1,
+        }
+    }
+}
+
+/// The occlusion query of the PPP state `ppp`: `None` for the visibility
+/// mode `None`, and a mode with no `Fragment occlusion query` word is
+/// refused by name.
+pub fn occlusion(ppp: &vdm::PppState) -> Result<Option<Occlusion>, String> {
+    let mode = ppp
+        .part(Part::FragmentControl)
+        .map_or(0, |c| c.get("Visibility mode"));
+    let counting = match mode {
+        0 => return Ok(None),
+        2 => true,
+        3 => false,
+        other => return Err(format!("a visibility mode of {other}")),
+    };
+    let index = ppp
+        .part(Part::OcclusionQuery)
+        .ok_or("a visibility mode with no Fragment occlusion query word")?
+        .get("Index") as u32;
+    Ok(Some(Occlusion { counting, index }))
 }
 
 impl Draw {
@@ -392,6 +440,9 @@ pub struct Plan {
     /// The depth and stencil attachment, when a draw uses one or the job
     /// loads or stores a buffer.
     pub zs: Option<ZsPlan>,
+    /// `isp_oclqry_base`, the job's buffer of occlusion results (GD21):
+    /// a VA of the context, 0 when the job names none.
+    pub occlusion_base: u64,
 }
 
 impl Plan {
@@ -435,6 +486,7 @@ impl Plan {
                 shaders: self.shaders.clone(),
                 draws: at.iter().map(|n| self.draws[*n].clone()).collect(),
                 zs: self.zs,
+                occlusion_base: self.occlusion_base,
             },
             at,
         ))
@@ -536,6 +588,14 @@ pub fn plan(
         }
     }
     plan.zs = zs_plan(fragment, &plan)?;
+    plan.occlusion_base = fragment.oclqry_base;
+    if fragment.oclqry_base == 0
+        && let Some(n) = plan.draws.iter().position(|d| d.occlusion.is_some())
+    {
+        return Err(format!(
+            "draw {n}: an occlusion query in a job whose isp_oclqry_base is 0"
+        ));
+    }
     let mut split = 0u64;
     for (n, d) in plan.draws.iter().enumerate() {
         if !plan.reads_tile(d) {
@@ -704,6 +764,7 @@ fn one(
         front_ccw: cull.flag("Front face CCW"),
     };
     let state = zs::state(&d.ppp)?;
+    let occlusion = occlusion(&d.ppp)?;
     let depth_bias = if state.depth_bias {
         Some(depth_bias(users, slot, fragment, d)?)
     } else {
@@ -849,6 +910,7 @@ fn one(
         depth_bias,
         provoking_last: shaders[fs].flat_last,
         keys: Vec::new(),
+        occlusion,
     }))
 }
 
