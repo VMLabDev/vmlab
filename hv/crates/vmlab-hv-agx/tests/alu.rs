@@ -683,6 +683,7 @@ fn bindings() -> Bindings {
         uvs_varyings: false,
         local_size: [0; 3],
         heap_samplers: 0,
+        bound_samplers: 0,
         images: Vec::new(),
         image_loads: Vec::new(),
         local_bytes: 0,

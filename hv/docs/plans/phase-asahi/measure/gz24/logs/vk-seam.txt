@@ -1,0 +1,44 @@
+test a_pick_of_64_textures_by_descriptor_indexing_on_mesa_honeykrisp_is_read_back ... == gs3-vk pick ==
+gs3-vk: device Apple M1 (G13G B1), API 1.4.363
+gs3-vk: driver Honeykrisp (id 26), Mesa 26.3.1 (git-fec8830e9c)
+gs3-vk: pick: hostImageCopy 1, customBorderColors 1, customBorderColorWithoutFormat 1
+gs3-vk: pick: VK_EXT_descriptor_indexing 1, shaderSampledImageArrayNonUniformIndexing 1
+gs3-vk: the device is created
+gs3-vk: pick: 64 layers written by the host, 1048576 bytes
+gs3-vk: pick: frame 0 is done
+gs3-vk: pick: frame 0 took 1156.348 ms
+gs3-vk: pick: frame 0: 0 of 4096 pixels are wrong, 48 distinct textures picked
+gs3-vk: pick: frame 1 is done
+gs3-vk: pick: frame 1 took 24.188 ms
+gs3-vk: pick: frame 1: 0 of 4096 pixels are wrong, 48 distinct textures picked
+gs3-vk: pick: the picked quad is drawn
+gs3-vk: done
+gs3-vk exit 0
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing"
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on"
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff"
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80"
+{"level":"INFO","message":"apple/agx@206400000: Initialize"
+{"level":"DEBUG","message":"apple/agx: RAM at 0x800000000, 0x200000000 bytes: Udmabuf"
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]"
+{"level":"DEBUG","message":"apple/agx: a frame of 1 draw(s): translation 370 us, conversion 1124536 us, probe 1124534 us, render pass 1351 us, write-back 34 us"
+{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done"
+{"level":"INFO","message":"apple/agx@206400000: the first fragment job is done"
+{"level":"DEBUG","message":"apple/agx: a frame of 1 draw(s): translation 395 us, conversion 1401 us, probe 1398 us, render pass 1653 us, write-back 34 us"
+ue HOME=/tmp /bin/gs3-vk pick; echo gs3-vk exit $?; echo @@E$((1))@@
+gs3-vk: device Apple M1 (G13G B1), API 1.4.363
+gs3-vk: driver Honeykrisp (id 26), Mesa 26.3.1 (git-fec8830e9c)
+gs3-vk: pick: hostImageCopy 1, customBorderColors 1, customBorderColorWithoutFormat 1
+gs3-vk: pick: VK_EXT_descriptor_indexing 1, shaderSampledImageArrayNonUniformIndexing 1
+gs3-vk: the device is created
+gs3-vk: pick: 64 layers written by the host, 1048576 bytes
+gs3-vk: pick: frame 0 is done
+gs3-vk: pick: frame 0 took 1156.348 ms
+gs3-vk: pick: frame 0: 0 of 4096 pixels are wrong, 48 distinct textures picked
+gs3-vk: pick: frame 1 is done
+gs3-vk: pick: frame 1 took 24.188 ms
+gs3-vk: pick: frame 1: 0 of 4096 pixels are wrong, 48 distinct textures picked
+gs3-vk: pick: the picked quad is drawn
+gs3-vk: done
+gs3-vk exit 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 8.01s

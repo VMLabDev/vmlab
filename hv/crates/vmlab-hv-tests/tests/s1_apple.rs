@@ -6097,6 +6097,212 @@ fn the_deqp_vk_baseline_of_gz23_gives_every_case_a_result() {
     machine.quit();
 }
 
+/// GZ24 (GP-j of GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`), the seam
+/// of textures at an offset the thread computes: on the machine of
+/// [`gs3_machine`], `gs3-vk pick` creates the device with
+/// `VK_EXT_descriptor_indexing` and `shaderSampledImageArrayNonUniformIndexing`
+/// and draws a quad over an image of 64 by 64 whose fragment shader picks,
+/// for each 8 by 8 block, one of 64 combined image samplers by a value from
+/// a storage buffer (`nonuniformEXT`), twice, with other values the second
+/// time. Every pixel is read back as the colour of the layer its block
+/// picked. The descriptors reach the model only at an offset the thread
+/// computes, so each frame runs the probe and then the table of its keys
+/// (rungs 2 and 3 of GD18); a GX16 line in vmlab-hv's log (a key the probe
+/// lost, or a sample the table missed) fails the seam.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (hv/docs/plans/phase-asahi/measure/gz24/seam.sh)"
+)]
+fn a_pick_of_64_textures_by_descriptor_indexing_on_mesa_honeykrisp_is_read_back() {
+    let Some((_dir, mut machine, mut serial)) = gs3_machine("the picked quad of apple GZ24") else {
+        return;
+    };
+    let mut n = 0;
+    let env = "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp";
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("{env} /bin/gs3-vk pick; echo gs3-vk exit $?"),
+    );
+    eprintln!("== gs3-vk pick ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gs3-vk: driver Honeykrisp",
+        "gs3-vk: pick: VK_EXT_descriptor_indexing 1, shaderSampledImageArrayNonUniformIndexing 1",
+        "gs3-vk: the device is created",
+        "gs3-vk: pick: 64 layers written by the host",
+        "gs3-vk: pick: frame 0: 0 of 4096 pixels are wrong",
+        "gs3-vk: pick: frame 1: 0 of 4096 pixels are wrong",
+        "gs3-vk: pick: the picked quad is drawn",
+        "gs3-vk: done",
+        "gs3-vk exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let gx16: Vec<&str> = hv.lines().filter(|l| l.contains("GX16")).collect();
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(gx16.is_empty(), "{gx16:#?}");
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// GZ24, the seam on the GL driver: the 16K fork kernel of the stage gz22
+/// (`VMLAB_HV_TEST_APPLE_GZ22_LINUX`), whose tree has the OpenGL ES 3.2
+/// program `gz24-pick`. Eight quads of 32 by 32 each sample `ts[pick]`, an
+/// array of eight samplers indexed by a uniform the program sets before
+/// each draw, in two orders over two frames, and every pixel a pixel inside
+/// a quad is read back as the colour of the texture its quad picked. Mesa's
+/// GL driver reaches such an element through its texture table in memory at
+/// an offset computed from the uniform (GD18). The render node is
+/// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
+/// `renderD128`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (hv/docs/plans/phase-asahi/measure/gz24/seam.sh)"
+)]
+fn an_array_of_samplers_indexed_by_a_uniform_on_mesa_asahi_is_read_back() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ22_LINUX") else {
+        eprintln!(
+            "skipping the GL seam of apple GZ24: set VMLAB_HV_TEST_APPLE_GZ22_LINUX (measure/gz24/seam.sh)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz24-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp /bin/gz24-pick; \
+         echo gz24-pick exit $?",
+    );
+    eprintln!("== gz24-pick ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gz24-pick: GL_RENDERER Apple M1",
+        "gz24-pick: frame 1: 0 of 7200 pixels are wrong",
+        "gz24-pick: frame 2: 0 of 7200 pixels are wrong",
+        "gz24-pick: every quad shows the texture its uniform picked, in both frames",
+        "gz24-pick: done",
+        "gz24-pick exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// GZ24, the baseline of `dEQP-VK.descriptor_indexing.*`: on the machine
+/// of [`gs3_machine`], `deqp-vk` runs the case list of the group from the
+/// must-pass list `vk-default` of the image in one process, and every case
+/// gives a result (no crash, no hang). The result of each case and
+/// vmlab-hv's GPU lines are printed for the report, which names each
+/// failure; the pass rate is not asserted.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (hv/docs/plans/phase-asahi/measure/gz24/seam.sh)"
+)]
+fn the_deqp_vk_descriptor_indexing_baseline_of_gz24_gives_every_case_a_result() {
+    let Some((_dir, mut machine, mut serial)) =
+        gs3_machine("the dEQP descriptor_indexing baseline of apple GZ24")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let mount = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "mkdir -p /mnt && mount -t ext4 -o ro,noload /dev/nvme0n1 /mnt && \
+         wc -l < /mnt/caselists/descriptor_indexing.txt",
+    );
+    let listed: usize = mount
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .next_back()
+        .unwrap_or_else(|| panic!("no case list\n{mount}"));
+    let out = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "cd /mnt/deqp-vk && LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib \
+         MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images=disable \
+         --deqp-log-shader-sources=disable \
+         --deqp-caselist-file=/mnt/caselists/descriptor_indexing.txt \
+         --deqp-log-filename=/tmp/gz24-di.qpa; echo deqp-vk exit $?; cd /",
+    );
+    eprintln!("== deqp-vk descriptor_indexing ==\n{out}");
+    let results = deqp_results(&out);
+    print_agx_lines(&machine);
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    for (case, result) in &results {
+        let word = result.split([' ', '(']).next().unwrap_or("").to_string();
+        eprintln!("GZ24 baseline: {case} {result}");
+        *counts.entry(word).or_default() += 1;
+    }
+    eprintln!(
+        "GZ24 baseline: {} of {listed} cases gave a result: {counts:?}",
+        results.len()
+    );
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert_eq!(
+        results.len(),
+        listed,
+        "a case of the baseline gave no result\n{}",
+        machine.diagnostics()
+    );
+    machine.quit();
+}
+
 /// GZ27c (GP-m of GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`), the seam
 /// of sparse resources: on the machine of [`gs3_machine`], `gs3-vk sparse`
 /// binds the top two of the four blocks of a sparse RGBA8 image of 256 by
