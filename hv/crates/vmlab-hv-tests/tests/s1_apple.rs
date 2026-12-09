@@ -6489,8 +6489,8 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         names.len() - missing.len(),
         names.len()
     );
-    if let Some(out) = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT"))
-        .filter(|out| !out.is_empty())
+    if let Some(out) =
+        std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT")).filter(|out| !out.is_empty())
     {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -6528,8 +6528,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (hv/docs/plans/phase-asahi/measure/gz25b/seam.sh)"
 )]
 fn occlusion_queries_and_draws_that_kernels_write_on_mesa_honeykrisp_are_exact() {
-    let Some((_dir, mut machine, mut serial)) =
-        gs3_machine("the occlusion frames of apple GZ25b")
+    let Some((_dir, mut machine, mut serial)) = gs3_machine("the occlusion frames of apple GZ25b")
     else {
         return;
     };
