@@ -930,7 +930,7 @@ fn a_strip_or_a_fan_that_reads_the_tile_is_drawn_as_its_list() {
         let (_, l, _) = list(TriangleStrip, 6, None, last).unwrap();
         for (i, t) in l.chunks(3).enumerate() {
             let i = i as u32;
-            let host = if i % 2 == 0 {
+            let host = if i.is_multiple_of(2) {
                 [i, i + 1, i + 2]
             } else {
                 [i, i + 2, i + 1]
