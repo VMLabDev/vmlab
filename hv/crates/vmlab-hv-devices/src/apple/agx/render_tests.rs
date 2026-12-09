@@ -2070,6 +2070,17 @@ fn tri_program(name: &str) -> (Vec<u8>, serde_json::Value) {
 /// FBO, and the scissor `scissor`
 /// (min x, min y, max x, max y).
 fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> Scene {
+    triangle_scene_drawn(vertices, cull_back, scissor, false)
+}
+
+/// The triangle scene, its triangles in one draw of every vertex when
+/// `one_draw` holds, else in a draw each (#1908).
+fn triangle_scene_drawn(
+    vertices: &[[f32; 2]],
+    cull_back: bool,
+    scissor: [u64; 4],
+    one_draw: bool,
+) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -2207,8 +2218,12 @@ fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> 
     s.barrier(false)
         .vertex_shader(rel(VS_WORDS), 5)
         .ppp((RECORDS, record.len() as u64 / 4));
-    for n in 0..vertices.len() as u64 / 3 {
-        s.draw(6, 3, 3 * n);
+    if one_draw {
+        s.draw(6, vertices.len() as u64 / 3 * 3, 0);
+    } else {
+        for n in 0..vertices.len() as u64 / 3 {
+            s.draw(6, 3, 3 * n);
+        }
     }
     s.terminate();
     write(STREAM, &s.words);
@@ -2331,8 +2346,15 @@ const LOOP_101: [&[u8]; 12] = [
 /// The triangle scene with [`LOOP_101`] ahead of Mesa's fragment shader of
 /// the uniform colour, which then writes its colour as before.
 fn looping_triangle_scene() -> Scene {
-    let vertices = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]];
-    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    looping_layers_scene(1)
+}
+
+/// The looping triangle drawn `layers` times over the same pixels in one
+/// draw (#1908): overdraw of `layers` that the share of the render's
+/// budget, which counts each pixel once a draw, does not see.
+fn looping_layers_scene(layers: usize) -> Scene {
+    let vertices: Vec<[f32; 2]> = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]].repeat(layers);
+    let scene = triangle_scene_drawn(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()], true);
     let (code, _) = tri_program("uniform");
     let mut looped = LOOP_101.concat();
     looped.extend(code);
@@ -2356,7 +2378,12 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     if open(&mut renderer).is_none() {
         return;
     }
+    let started = std::time::Instant::now();
     let notes = run_job(&scene, &mut renderer);
+    eprintln!(
+        "the looping draw's job took {:?} on the host",
+        started.elapsed()
+    );
     assert!(notes.is_empty(), "{notes:?}");
     let (x, y) = (
         ((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32,
@@ -2366,12 +2393,57 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
     renderer.set_render_steps(u64::from(WIDTH * HEIGHT) * 500);
     let scene = looping_triangle_scene();
+    let started = std::time::Instant::now();
     let notes = run_job_to(&scene, &mut renderer, false);
+    eprintln!("the refused job took {:?} on the host", started.elapsed());
     assert!(
         notes
             .iter()
             .any(|n| n
                 .contains("a thread of draw 0 ran past its 500 steps of one submission (#1889)")),
+        "{notes:?}"
+    );
+}
+
+/// #1908 on a device: overdraw. Under a render budget of 1,000 steps a
+/// pixel, a thread's share is past the loop's 909 steps, so no thread
+/// stops by its own budget. One layer of the looping triangle (about 1,100
+/// of the 7,000 pixels, 768 counted steps each) is drawn in its colour.
+/// Sixteen layers over the same pixels in one draw count about 13.8
+/// million steps, past the render's 7 million, and the job is refused by
+/// the render's count.
+#[test]
+fn overdraw_of_a_looping_draw_is_refused_by_the_steps_of_its_render() {
+    let scene = looping_layers_scene(1);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let budget = u64::from(WIDTH * HEIGHT) * 1000;
+    renderer.set_render_steps(budget);
+    let started = std::time::Instant::now();
+    let notes = run_job(&scene, &mut renderer);
+    eprintln!("one layer took {:?} on the host", started.elapsed());
+    assert!(notes.is_empty(), "{notes:?}");
+    let (x, y) = (
+        ((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32,
+        ((-0.3f32 + 1.0) / 2.0 * HEIGHT as f32) as u32,
+    );
+    let got = pixel_at(&scene, x, y);
+    assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
+    // The renderer reads the memory it was made with: the sixteen layers
+    // have a renderer of their own.
+    let scene = looping_layers_scene(16);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer).expect("the device opened once");
+    renderer.set_render_steps(budget);
+    let started = std::time::Instant::now();
+    let notes = run_job_to(&scene, &mut renderer, false);
+    eprintln!("sixteen layers took {:?} on the host", started.elapsed());
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("the threads of draw 0 ran past the") && n.contains("(#1908)")),
         "{notes:?}"
     );
 }

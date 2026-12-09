@@ -503,8 +503,8 @@ impl Plan {
     /// steps, in a render of `pixels` pixels of each of its layers (#1889):
     /// a vertex shader's vertices of each instance, a fragment shader's
     /// pixels. A fragment shader runs once a pixel for each primitive that
-    /// covers it, so overdraw is past this; the rate of a refusal then
-    /// sizes the budget of the render (`cdm::next_budget`).
+    /// covers it, so overdraw is past this: the render's count of steps
+    /// bounds it (#1908, `cdm::render_chunk_limit`).
     pub fn counted_invocations(&self, pixels: u64) -> u64 {
         self.draws
             .iter()

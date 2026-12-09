@@ -459,6 +459,53 @@ fn a_thread_of_a_draw_takes_its_share_of_the_budget_of_the_render() {
     assert_eq!(cdm::render_thread_budget(1, u64::MAX), 1);
 }
 
+/// #1908: the share of a pixel falls as the resolution rises, about 517
+/// steps at 4K, but the steps of the whole render do not rise with it:
+/// the shares of one pass over each pixel stay within the budget at every
+/// resolution where a pixel gets at least one step. Past that (a render of
+/// more invocations than steps, a budget that refusals made small, or
+/// overdraw) the floor of one step a thread would let the render run past
+/// its budget, so the render's count stops it at its limit in chunks,
+/// which is the budget to within a chunk and never zero.
+#[test]
+fn a_render_at_a_high_resolution_takes_no_more_steps_than_its_budget() {
+    let chunk = 1u64 << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
+    for budget in [cdm::MAX_RENDER_STEPS, 6_540_824, 1 << 20] {
+        for (w, h, layers) in [
+            (1920u64, 1080u64, 1u64),
+            (2560, 1440, 1),
+            (3840, 2160, 1),
+            (7680, 4320, 1),
+            (16384, 16384, 1),
+            (16384, 16384, 64),
+        ] {
+            let invocations = w * h * layers;
+            let share = cdm::render_thread_budget(budget, invocations);
+            if invocations <= budget {
+                assert!(
+                    share * invocations <= budget,
+                    "{w}x{h}x{layers} under {budget}: {share} a pixel"
+                );
+            } else {
+                // The floor: more steps than the budget, which the render's
+                // count bounds.
+                assert_eq!(share, 1);
+                assert!(share * invocations > budget);
+            }
+            let limit = u64::from(cdm::render_chunk_limit(budget));
+            assert!(limit * chunk <= budget.max(chunk));
+            assert!(limit * chunk + chunk > budget);
+        }
+    }
+    assert_eq!(
+        cdm::render_thread_budget(cdm::MAX_RENDER_STEPS, 3840 * 2160),
+        517
+    );
+    assert_eq!(cdm::render_chunk_limit(cdm::MAX_RENDER_STEPS), 1 << 24);
+    assert_eq!(cdm::render_chunk_limit(0), 1);
+    assert_eq!(cdm::render_chunk_limit(u64::MAX), u32::MAX);
+}
+
 #[test]
 fn the_block_types_and_modes_are_the_genxml_values() {
     let blocks = by_name("CDM Launch Word 0").field("Block Type");

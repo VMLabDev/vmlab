@@ -1,0 +1,212 @@
+# buffer.ssbo cases 25-49 on lavapipe at ba3c51d1c (#1908), one run, vmlab-hv at warn,vmlab_hv_devices::apple::agx=debug: b1908-sum.py of the results
+R copy_src_alloc_none_1024 Pass (Passed)
+copy_src_alloc_none_1024 apple/agx: RAM at 0x800000000, 0x200000000 bytes: Udmabuf
+copy_src_alloc_none_1024 apple/agx: the renderer is on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+copy_src_alloc_none_1024 apple/agx: the launch at 0x2ffff48400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+copy_src_alloc_none_1024 apple/agx: the launch at 0x2ffff24000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+copy_src_alloc_none_1024 apple/agx: a submission of 2 dispatches took 171996 us on the host
+copy_src_alloc_none_1024 apple/agx: a compute job of 2 launch(es): translation 447 us, dispatch and wait 176501 us
+copy_src_alloc_none_1024 apple/agx@206400000: the first compute job is done
+R copy_src_alloc_none_16777216 Pass (Passed)
+copy_src_alloc_none_16777216 apple/agx@206400000: DestroyContext None
+copy_src_alloc_none_16777216 apple/agx@206400000: DestroyContext None
+copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf54400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+copy_src_alloc_none_16777216 apple/agx: a submission of 2 dispatches took 11740 us on the host
+copy_src_alloc_none_16777216 apple/agx@206400000: the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 33554432 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission
+copy_src_alloc_none_16777216 apple/agx@206400000: a channel error on pipe 2 (slot 1, value 0x1000100): the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 33554432 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission
+copy_src_alloc_none_16777216 apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000060a00 moves on
+R copy_src_alloc_none_65536 Pass (Passed)
+copy_src_alloc_none_65536 apple/agx@206400000: DestroyContext None
+copy_src_alloc_none_65536 apple/agx@206400000: DestroyContext None
+copy_src_alloc_none_65536 apple/agx: the launch at 0x2ffff24400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+copy_src_alloc_none_65536 apple/agx: the launch at 0x2ffff00000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+copy_src_alloc_none_65536 apple/agx: a submission of 2 dispatches took 700 us on the host
+copy_src_alloc_none_65536 apple/agx: a submission of 1 dispatches took 45 us on the host
+copy_src_alloc_none_65536 apple/agx: a compute job of 2 launch(es): translation 262 us, dispatch and wait 1021 us
+R copy_src_alloc_partial_1024 Pass (Passed)
+copy_src_alloc_partial_1024 apple/agx@206400000: DestroyContext None
+copy_src_alloc_partial_1024 apple/agx@206400000: DestroyContext None
+copy_src_alloc_partial_1024 apple/agx: the launch at 0x2ffff40400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+copy_src_alloc_partial_1024 apple/agx: the launch at 0x2ffff1c000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+copy_src_alloc_partial_1024 apple/agx: a submission of 2 dispatches took 130 us on the host
+copy_src_alloc_partial_1024 apple/agx: a compute job of 2 launch(es): translation 246 us, dispatch and wait 414 us
+R copy_src_alloc_partial_16777216 Fail (Failed)
+copy_src_alloc_partial_16777216 apple/agx@206400000: DestroyContext None
+copy_src_alloc_partial_16777216 apple/agx@206400000: DestroyContext None
+copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf54400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+copy_src_alloc_partial_16777216 apple/agx: a submission of 2 dispatches took 11389 us on the host
+copy_src_alloc_partial_16777216 apple/agx@206400000: the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 33554432 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission
+copy_src_alloc_partial_16777216 apple/agx@206400000: a channel error on pipe 2 (slot 4, value 0x4000100): the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 33554432 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission
+copy_src_alloc_partial_16777216 apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000060a00 moves on
+R copy_src_alloc_partial_65536 Pass (Passed)
+copy_src_alloc_partial_65536 apple/agx@206400000: DestroyContext None
+copy_src_alloc_partial_65536 apple/agx@206400000: DestroyContext None
+copy_src_alloc_partial_65536 apple/agx: the launch at 0x2ffff14400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+copy_src_alloc_partial_65536 apple/agx: the launch at 0x2fffef0000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+copy_src_alloc_partial_65536 apple/agx: a submission of 2 dispatches took 569 us on the host
+copy_src_alloc_partial_65536 apple/agx: a submission of 1 dispatches took 58 us on the host
+copy_src_alloc_partial_65536 apple/agx: a compute job of 2 launch(es): translation 268 us, dispatch and wait 910 us
+R fill_alloc_none_1024 Pass (Passed)
+fill_alloc_none_1024 apple/agx@206400000: DestroyContext None
+fill_alloc_none_1024 apple/agx@206400000: DestroyContext None
+fill_alloc_none_1024 apple/agx: the launch at 0x2ffff48000: 2197 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+fill_alloc_none_1024 apple/agx: the launch at 0x2ffff24000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+fill_alloc_none_1024 apple/agx: a submission of 2 dispatches took 8653 us on the host
+fill_alloc_none_1024 apple/agx: a compute job of 2 launch(es): translation 172 us, dispatch and wait 9914 us
+R fill_alloc_none_16777216 Pass (Passed)
+fill_alloc_none_16777216 apple/agx@206400000: DestroyContext None
+fill_alloc_none_16777216 apple/agx@206400000: DestroyContext None
+fill_alloc_none_16777216 apple/agx: the launch at 0x2ffcf54000: 2197 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+fill_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 120 us on the host
+fill_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 62 us on the host
+fill_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 163 us on the host
+fill_alloc_none_16777216 apple/agx: the launch at 0x2ffcf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+fill_alloc_none_16777216 apple/agx: a submission of 2 dispatches took 918 us on the host
+fill_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 78 us on the host
+fill_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 352 us on the host
+fill_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 2235 us on the host
+fill_alloc_none_16777216 apple/agx: a compute job of 2 launch(es): translation 201 us, dispatch and wait 4414 us
+R fill_alloc_none_65536 Pass (Passed)
+fill_alloc_none_65536 apple/agx@206400000: DestroyContext None
+fill_alloc_none_65536 apple/agx@206400000: DestroyContext None
+fill_alloc_none_65536 apple/agx: the launch at 0x2ffff24000: 2197 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+fill_alloc_none_65536 apple/agx: a submission of 1 dispatches took 125 us on the host
+fill_alloc_none_65536 apple/agx: the launch at 0x2ffff00000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+fill_alloc_none_65536 apple/agx: a submission of 2 dispatches took 80 us on the host
+fill_alloc_none_65536 apple/agx: a submission of 1 dispatches took 56 us on the host
+fill_alloc_none_65536 apple/agx: a compute job of 2 launch(es): translation 172 us, dispatch and wait 570 us
+R fill_alloc_partial_1024 Pass (Passed)
+fill_alloc_partial_1024 apple/agx@206400000: DestroyContext None
+fill_alloc_partial_1024 apple/agx@206400000: DestroyContext None
+fill_alloc_partial_1024 apple/agx: the launch at 0x2ffff40000: 2197 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+fill_alloc_partial_1024 apple/agx: the launch at 0x2ffff1c000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+fill_alloc_partial_1024 apple/agx: a submission of 2 dispatches took 140 us on the host
+fill_alloc_partial_1024 apple/agx: a compute job of 2 launch(es): translation 150 us, dispatch and wait 365 us
+R fill_alloc_partial_16777216 Pass (Passed)
+fill_alloc_partial_16777216 apple/agx@206400000: DestroyContext None
+fill_alloc_partial_16777216 apple/agx@206400000: DestroyContext None
+fill_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf54000: 2197 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+fill_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 128 us on the host
+fill_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 54 us on the host
+fill_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 167 us on the host
+fill_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+fill_alloc_partial_16777216 apple/agx: a submission of 2 dispatches took 1396 us on the host
+fill_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 82 us on the host
+fill_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 458 us on the host
+fill_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 2227 us on the host
+fill_alloc_partial_16777216 apple/agx: a compute job of 2 launch(es): translation 184 us, dispatch and wait 5005 us
+R fill_alloc_partial_65536 Pass (Passed)
+fill_alloc_partial_65536 apple/agx@206400000: DestroyContext None
+fill_alloc_partial_65536 apple/agx@206400000: DestroyContext None
+fill_alloc_partial_65536 apple/agx: the launch at 0x2ffff14000: 2197 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+fill_alloc_partial_65536 apple/agx: a submission of 1 dispatches took 138 us on the host
+fill_alloc_partial_65536 apple/agx: the launch at 0x2fffef0000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+fill_alloc_partial_65536 apple/agx: a submission of 2 dispatches took 84 us on the host
+fill_alloc_partial_65536 apple/agx: a submission of 1 dispatches took 43 us on the host
+fill_alloc_partial_65536 apple/agx: a compute job of 2 launch(es): translation 176 us, dispatch and wait 562 us
+R multi_copy Pass (Passed)
+multi_copy apple/agx@206400000: DestroyContext None
+multi_copy apple/agx@206400000: DestroyContext None
+multi_copy apple/agx: the launch at 0x2ffff24000: 1504 SPIR-V words, global [4, 1, 1], local [16, 1, 1], 1 thread groups
+multi_copy apple/agx: the launch at 0x2ffff24024: 1504 SPIR-V words, global [4, 1, 1], local [16, 1, 1], 1 thread groups
+multi_copy apple/agx: the launch at 0x2ffff24048: 1504 SPIR-V words, global [4, 1, 1], local [16, 1, 1], 1 thread groups
+multi_copy apple/agx: a submission of 3 dispatches took 15126 us on the host
+multi_copy apple/agx: a compute job of 3 launch(es): translation 171 us, dispatch and wait 16238 us
+R strict_copy_dest_alloc_none_1024 Fail (Failed)
+strict_copy_dest_alloc_none_1024 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_none_1024 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_none_1024 apple/agx: the launch at 0x2ffff48000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+strict_copy_dest_alloc_none_1024 apple/agx: the launch at 0x2ffff24000: 8452 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_dest_alloc_none_1024 apple/agx: a submission of 2 dispatches took 18446 us on the host
+strict_copy_dest_alloc_none_1024 apple/agx: a compute job of 2 launch(es): translation 289 us, dispatch and wait 21951 us
+R strict_copy_dest_alloc_none_16777216 Fail (Failed)
+strict_copy_dest_alloc_none_16777216 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_none_16777216 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_none_16777216 apple/agx: the launch at 0x2ffcf54000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+strict_copy_dest_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 138 us on the host
+strict_copy_dest_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 81 us on the host
+strict_copy_dest_alloc_none_16777216 apple/agx: a submission of 1 dispatches took 361 us on the host
+strict_copy_dest_alloc_none_16777216 apple/agx: the launch at 0x2ffcf30000: 8452 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_dest_alloc_none_16777216 apple/agx: a submission of 2 dispatches took 2272 us on the host
+strict_copy_dest_alloc_none_16777216 apple/agx: a compute job of 2 launch(es): translation 303 us, dispatch and wait 3327 us
+R strict_copy_dest_alloc_none_65536 Fail (Failed)
+strict_copy_dest_alloc_none_65536 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_none_65536 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_none_65536 apple/agx: the launch at 0x2ffff24000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+strict_copy_dest_alloc_none_65536 apple/agx: a submission of 1 dispatches took 124 us on the host
+strict_copy_dest_alloc_none_65536 apple/agx: the launch at 0x2ffff00000: 8452 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_dest_alloc_none_65536 apple/agx: a submission of 2 dispatches took 91 us on the host
+strict_copy_dest_alloc_none_65536 apple/agx: a compute job of 2 launch(es): translation 297 us, dispatch and wait 532 us
+R strict_copy_dest_alloc_partial_1024 Pass (Passed)
+strict_copy_dest_alloc_partial_1024 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_partial_1024 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_partial_1024 apple/agx: the launch at 0x2ffff40000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+strict_copy_dest_alloc_partial_1024 apple/agx: the launch at 0x2ffff1c000: 11649 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_dest_alloc_partial_1024 apple/agx: a submission of 2 dispatches took 22461 us on the host
+strict_copy_dest_alloc_partial_1024 apple/agx: a compute job of 2 launch(es): translation 369 us, dispatch and wait 27109 us
+R strict_copy_dest_alloc_partial_16777216 Fail (Failed)
+strict_copy_dest_alloc_partial_16777216 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_partial_16777216 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf54000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+strict_copy_dest_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 217 us on the host
+strict_copy_dest_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 113 us on the host
+strict_copy_dest_alloc_partial_16777216 apple/agx: a submission of 1 dispatches took 499 us on the host
+strict_copy_dest_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf30000: 11649 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_dest_alloc_partial_16777216 apple/agx: a submission of 2 dispatches took 3308 us on the host
+strict_copy_dest_alloc_partial_16777216 apple/agx: a compute job of 2 launch(es): translation 517 us, dispatch and wait 4930 us
+R strict_copy_dest_alloc_partial_65536 Fail (Failed)
+strict_copy_dest_alloc_partial_65536 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_partial_65536 apple/agx@206400000: DestroyContext None
+strict_copy_dest_alloc_partial_65536 apple/agx: the launch at 0x2ffff14000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+strict_copy_dest_alloc_partial_65536 apple/agx: a submission of 1 dispatches took 130 us on the host
+strict_copy_dest_alloc_partial_65536 apple/agx: the launch at 0x2fffef0000: 11649 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_dest_alloc_partial_65536 apple/agx: a submission of 2 dispatches took 76 us on the host
+strict_copy_dest_alloc_partial_65536 apple/agx: a compute job of 2 launch(es): translation 378 us, dispatch and wait 506 us
+R strict_copy_src_alloc_none_1024 Pass (Passed)
+strict_copy_src_alloc_none_1024 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_none_1024 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_none_1024 apple/agx: the launch at 0x2ffff48400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_src_alloc_none_1024 apple/agx: the launch at 0x2ffff24000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+strict_copy_src_alloc_none_1024 apple/agx: a submission of 2 dispatches took 169 us on the host
+strict_copy_src_alloc_none_1024 apple/agx: a compute job of 2 launch(es): translation 260 us, dispatch and wait 490 us
+R strict_copy_src_alloc_none_16777216 Fail (Failed)
+strict_copy_src_alloc_none_16777216 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_none_16777216 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf54400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+strict_copy_src_alloc_none_16777216 apple/agx: a submission of 2 dispatches took 11287 us on the host
+strict_copy_src_alloc_none_16777216 apple/agx@206400000: a channel error on pipe 2 (slot 20, value 0x14000100): the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 33554432 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submissi
+strict_copy_src_alloc_none_16777216 apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000060a00 moves on
+R strict_copy_src_alloc_none_65536 Pass (Passed)
+strict_copy_src_alloc_none_65536 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_none_65536 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_none_65536 apple/agx: the launch at 0x2ffff24400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_src_alloc_none_65536 apple/agx: the launch at 0x2ffff00000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+strict_copy_src_alloc_none_65536 apple/agx: a submission of 2 dispatches took 584 us on the host
+strict_copy_src_alloc_none_65536 apple/agx: a submission of 1 dispatches took 54 us on the host
+strict_copy_src_alloc_none_65536 apple/agx: a compute job of 2 launch(es): translation 266 us, dispatch and wait 952 us
+R strict_copy_src_alloc_partial_1024 Pass (Passed)
+strict_copy_src_alloc_partial_1024 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_partial_1024 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_partial_1024 apple/agx: the launch at 0x2ffff40400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_src_alloc_partial_1024 apple/agx: the launch at 0x2ffff1c000: 3335 SPIR-V words, global [64, 1, 1], local [32, 1, 1], 2 thread groups
+strict_copy_src_alloc_partial_1024 apple/agx: a submission of 2 dispatches took 182 us on the host
+strict_copy_src_alloc_partial_1024 apple/agx: a compute job of 2 launch(es): translation 269 us, dispatch and wait 458 us
+R strict_copy_src_alloc_partial_16777216 Fail (Failed)
+strict_copy_src_alloc_partial_16777216 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_partial_16777216 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf54400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+strict_copy_src_alloc_partial_16777216 apple/agx: a submission of 2 dispatches took 11481 us on the host
+strict_copy_src_alloc_partial_16777216 apple/agx@206400000: a channel error on pipe 2 (slot 23, value 0x17000100): the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 33554432 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submissi
+strict_copy_src_alloc_partial_16777216 apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000060a00 moves on
+R strict_copy_src_alloc_partial_65536 Pass (Passed)
+strict_copy_src_alloc_partial_65536 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_partial_65536 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_partial_65536 apple/agx: the launch at 0x2ffff14400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_src_alloc_partial_65536 apple/agx: the launch at 0x2fffef0000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+strict_copy_src_alloc_partial_65536 apple/agx: a submission of 2 dispatches took 577 us on the host
+strict_copy_src_alloc_partial_65536 apple/agx: a submission of 1 dispatches took 46 us on the host
+strict_copy_src_alloc_partial_65536 apple/agx: a compute job of 2 launch(es): translation 256 us, dispatch and wait 987 us
