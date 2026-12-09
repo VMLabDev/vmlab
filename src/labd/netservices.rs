@@ -403,7 +403,7 @@ fn listen_error(addr: std::net::SocketAddr, e: &std::io::Error) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::labd) mod tests {
     use std::net::Ipv4Addr;
     use std::time::Duration;
 
@@ -676,7 +676,7 @@ mod tests {
     }
 
     /// The inode of the socket this process listens with on TCP `port`.
-    fn own_listener(port: u16) -> Option<u64> {
+    pub(in crate::labd) fn own_listener(port: u16) -> Option<u64> {
         let own = own_sockets();
         let tcp = std::fs::read_to_string("/proc/net/tcp").unwrap();
         tcp.lines().skip(1).find_map(|line| {
