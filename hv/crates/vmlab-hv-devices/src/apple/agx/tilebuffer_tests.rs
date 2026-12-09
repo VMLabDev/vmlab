@@ -294,7 +294,10 @@ fn eight_attachments_with_the_local_read_of_all_eight_fit_the_host_check() {
     host_attachments("host", 8, [8, 0, 3], 8, 8).unwrap();
     host_attachments("host", 0, [], 8, 8).unwrap();
     let why = host_attachments("host", 9, [], 8, 8).unwrap_err();
-    assert!(why.contains("maxColorAttachments") && why.contains("GH14"), "{why}");
+    assert!(
+        why.contains("maxColorAttachments") && why.contains("GH14"),
+        "{why}"
+    );
     let why = host_attachments("host", 8, [2, 8], 8, 7).unwrap_err();
     assert!(why.starts_with("draw 1 reads the tile of 8"), "{why}");
 }
