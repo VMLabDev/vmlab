@@ -6411,8 +6411,8 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     };
     let from = number(&format!("VMLAB_HV_TEST_APPLE_{row}_FROM")).unwrap_or(0);
     let take = number(&format!("VMLAB_HV_TEST_APPLE_{row}_COUNT")).unwrap_or(usize::MAX);
-    let print = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_PRINT"))
-        .is_some_and(|v| !v.is_empty());
+    let print =
+        std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_PRINT")).is_some_and(|v| !v.is_empty());
     let Some((_dir, mut machine, mut serial)) = gs3_machine(what) else {
         return;
     };
