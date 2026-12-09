@@ -161,7 +161,14 @@ On helios, in the checkout of the branch:
 
 ## The run on lavapipe
 
-RESULTS
+`measure/gz25/run.sh` on helios at `fedc9f881`, llvmpipe (LLVM 23.1.5),
+guest RAM imported as a udmabuf, VMLAB_HV_TEST_REQUIRE_VULKAN set:
+`apple::agx` 296 passed, 0 failed, `exit 0`. The three tests above ran on
+the device: the counting slot held exactly 4,500, the boolean slot 1, the
+other six slots their bytes; the kernel's draw was drawn after the kernel,
+and the changed words were drawn at the second run. The tests ran on
+lavapipe only, not on `renderD129` (MD15: the host GPU is for the seam of
+S2).
 
 ## Findings
 
