@@ -588,6 +588,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 samples: 1 + u32::from(data.first().copied().unwrap_or(0) & 3),
                 varyings: Vec::new(),
                 uvs_point_size: Some(4),
+                uvs_outputs: 5,
                 uvs_varyings: false,
                 local_size: [8, 4, 1],
                 heap_samplers: 0,
@@ -654,6 +655,7 @@ pub fn shaders(data: &[u8]) -> bool {
         sampler_heap: 0,
         sampler_count: 0,
         multisamplectl: 0,
+        oclqry_base: 0,
     };
     let mut users = UserVm::new(scene.memory.clone(), TTBS);
     let mut targets = targets;

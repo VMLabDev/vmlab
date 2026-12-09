@@ -20,8 +20,12 @@ struct Memory {
 
 impl Memory {
     fn new() -> Self {
+        Self::of(0x4000)
+    }
+
+    fn of(size: usize) -> Self {
         Self {
-            bytes: vec![0; 0x4000],
+            bytes: vec![0; size],
             records: RECORDS,
         }
     }
@@ -537,7 +541,11 @@ fn the_walk_has_limits() {
     let mut s = Stream::new();
     s.link(BASE, false);
     m.at(BASE, &s.words);
-    assert!(m.walk(BASE).unwrap_err().contains("more than 65536 blocks"));
+    let e = m.walk(BASE).unwrap_err();
+    assert!(
+        e.contains(&format!("more than {} blocks", vdm::MAX_BLOCKS)),
+        "{e}"
+    );
     // A call to itself: the depth limit.
     let mut m = Memory::new();
     let mut s = Stream::new();
@@ -553,10 +561,10 @@ fn the_walk_has_limits() {
     m.at(BASE, &s.words);
     assert!(m.walk(BASE).unwrap_err().contains("not mapped"));
     // Draws past the limit: a call to a block of draws, many times.
-    let mut m = Memory::new();
+    let mut m = Memory::of(0x2_0000);
     let mut s = Stream::new();
     for _ in 0..vdm::MAX_DRAWS / 64 + 1 {
-        s.link(BASE + 0x2000, true);
+        s.link(BASE + 0x1_0000, true);
     }
     s.terminate();
     m.at(BASE, &s.words);
@@ -565,8 +573,54 @@ fn the_walk_has_limits() {
         sub.draw(6, 3, 0);
     }
     sub.barrier(true);
-    m.at(BASE + 0x2000, &sub.words);
-    assert!(m.walk(BASE).unwrap_err().contains("more than 16384 draws"));
+    m.at(BASE + 0x1_0000, &sub.words);
+    let e = m.walk(BASE).unwrap_err();
+    assert!(
+        e.contains(&format!("more than {} draws", vdm::MAX_DRAWS)),
+        "{e}"
+    );
+}
+
+/// GZ25, GP-k: the limit of draws in one stream is set by the multi-draw
+/// of Mesa's Vulkan driver, which writes one indirect index list for each
+/// of `maxDrawCount` possible draws of a `drawIndirectCount`, at most
+/// `maxDrawIndirectCount` (65,535), each behind a VDM state of the vertex
+/// shader's words, and `libagx_predicate_indirect` gives the draws past
+/// the count no instances. Two such multi-draws in one stream walk, every
+/// draw reading its own five words, and the PPP state is one value shared
+/// by all of them.
+#[test]
+fn two_multi_draws_of_the_most_indirect_draws_walk() {
+    const MOST: usize = 65_535;
+    const COUNT: usize = 3;
+    let words = BASE + 0x0100_0000;
+    let buffer = BASE + 0x1000;
+    let mut m = Memory::of(0x0100_0000 + 2 * MOST * 20);
+    m.records = BASE + 0x00f0_0000;
+    let (va, n) = m.record(&[
+        header(&[("Fragment control", 1)]),
+        pack("Fragment control", &[("Scissor enable", 1)]),
+    ]);
+    let mut s = Stream::new();
+    s.barrier(false).ppp((va, n));
+    for k in 0..2 * MOST {
+        let at = words + 20 * k as u64;
+        let instances = u32::from(k % MOST < COUNT);
+        indirect_words(&mut m, at, &[3, instances, 0, 0, 0]);
+        s.vertex_shader(0x40, 5);
+        indexed_indirect(&mut s, buffer, 64, at, 6);
+    }
+    s.terminate();
+    assert!(s.words.len() <= 0x00f0_0000, "{}", s.words.len());
+    m.at(BASE, &s.words);
+    let draws = m.walk(BASE).unwrap();
+    assert_eq!(draws.len(), 2 * MOST);
+    for (k, d) in draws.iter().enumerate() {
+        assert_eq!(d.indirect, Some(words + 20 * k as u64), "{k}");
+        assert_eq!(d.instances, u32::from(k % MOST < COUNT), "{k}");
+        assert!(std::sync::Arc::ptr_eq(&d.ppp, &draws[0].ppp), "{k}");
+    }
+    assert_eq!(draws.iter().filter(|d| d.instances != 0).count(), 2 * COUNT);
 }
 
 /// The fuzz body takes the triangle's image whole, and the merge bar's
@@ -998,4 +1052,79 @@ fn a_strip_or_a_fan_that_reads_the_tile_is_drawn_as_its_list() {
         restart: false,
     };
     assert!(as_list(TriangleStrip, 0, Some(&indexed), true, 2).is_err());
+}
+
+/// GD21, GU17: the occlusion query of each draw is the visibility mode of
+/// the last `Fragment control` and the slot of the last `Fragment
+/// occlusion query`, each kept in the PPP state until a record sets it
+/// again; a mode with no slot is refused by name. A counting query adds
+/// to its slot, wrapping, and a boolean one sets it to 1 when any sample
+/// passed and leaves it otherwise (D6).
+#[test]
+fn the_occlusion_query_of_a_draw_is_its_mode_and_slot() {
+    use super::draw::{Occlusion, occlusion};
+    let mut m = Memory::new();
+    let control = |mode: u64| pack("Fragment control", &[("Visibility mode", mode)]);
+    let slot = |index: u64| pack("Fragment occlusion query", &[("Index", index)]);
+    let both = |m: &mut Memory, mode: u64, index: u64| {
+        m.record(&[
+            header(&[("Fragment control", 1), ("Occlusion query", 1)]),
+            control(mode),
+            slot(index),
+        ])
+    };
+    let counting = both(&mut m, 2, 7);
+    let mode_only = m.record(&[header(&[("Fragment control", 1)]), control(3)]);
+    let none = m.record(&[header(&[("Fragment control", 1)]), control(0)]);
+    let last = both(&mut m, 3, 32767);
+    let mut s = Stream::new();
+    s.ppp(counting).draw(6, 3, 0);
+    s.ppp(mode_only).draw(6, 3, 0);
+    s.ppp(none).draw(6, 3, 0);
+    s.ppp(last).draw(6, 3, 0).terminate();
+    m.at(BASE, &s.words);
+    let draws = m.walk(BASE).unwrap();
+    let got: Vec<_> = draws.iter().map(|d| occlusion(&d.ppp).unwrap()).collect();
+    assert_eq!(
+        got,
+        [
+            Some(Occlusion {
+                counting: true,
+                index: 7
+            }),
+            Some(Occlusion {
+                counting: false,
+                index: 7
+            }),
+            None,
+            Some(Occlusion {
+                counting: false,
+                index: 32767
+            }),
+        ]
+    );
+    // A mode with no slot word.
+    let mut m = Memory::new();
+    let rec = m.record(&[header(&[("Fragment control", 1)]), control(2)]);
+    let mut s = Stream::new();
+    s.ppp(rec).draw(6, 3, 0).terminate();
+    m.at(BASE, &s.words);
+    let draws = m.walk(BASE).unwrap();
+    let e = occlusion(&draws[0].ppp).unwrap_err();
+    assert!(e.contains("no Fragment occlusion query word"), "{e}");
+    // What each mode writes.
+    let c = Occlusion {
+        counting: true,
+        index: 0,
+    };
+    let b = Occlusion {
+        counting: false,
+        index: 0,
+    };
+    assert_eq!(c.apply(1000, 3500), 4500);
+    assert_eq!(c.apply(5, 0), 5);
+    assert_eq!(c.apply(u64::MAX, 2), 1);
+    assert_eq!(b.apply(0, 3500), 1);
+    assert_eq!(b.apply(9, 0), 9);
+    assert_eq!(b.apply(9, 1), 1);
 }

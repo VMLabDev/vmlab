@@ -443,6 +443,9 @@ pub fn local_bytes(list: &UscList) -> Result<u32, String> {
 /// `device` in the order of the stream, and the job ends with a wait, so
 /// that its stamp follows the last dispatch (GD9).
 pub fn run(job: &Job, users: &mut UserVm, device: &mut dyn Dispatcher) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let mut translating = std::time::Duration::ZERO;
+    let mut dispatched = 0usize;
     let mut pending = false;
     for launch in launches(job, users)? {
         // GD10: an indirect launch's words may be the stores of the
@@ -455,8 +458,11 @@ pub fn run(job: &Job, users: &mut UserVm, device: &mut dyn Dispatcher) -> Result
         if grid.is_empty() {
             continue;
         }
+        let before = std::time::Instant::now();
         let kernel = kernel(job, users, &launch, grid)?;
         let dispatch = translate(job, users, &kernel, &|f| device.binds_storage(f))?;
+        translating += before.elapsed();
+        dispatched += 1;
         // GD14: a launch that reaches images by address sees the images
         // the launches before it wrote, in guest memory, and the launches
         // after it see its atomics there.
@@ -487,6 +493,13 @@ pub fn run(job: &Job, users: &mut UserVm, device: &mut dyn Dispatcher) -> Result
     if pending {
         device.wait(users)?;
     }
+    // GU12 (GZ18b): the job by part, for whoever asks the log for it.
+    let total = started.elapsed();
+    log::debug!(
+        "apple/agx: a compute job of {dispatched} launch(es): translation {} us, dispatch and wait {} us",
+        translating.as_micros(),
+        total.saturating_sub(translating).as_micros()
+    );
     Ok(())
 }
 
