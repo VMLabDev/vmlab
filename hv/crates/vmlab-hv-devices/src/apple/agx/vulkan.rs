@@ -1162,9 +1162,8 @@ struct Features {
     /// upload of a multisampled attachment runs on, and a translated
     /// program that writes single samples (GZ26b2c).
     sample_rate_shading: bool,
-    /// The sample counts of a colour attachment that the renderer can
-    /// render, upload and read back: those of float and integer
-    /// framebuffers and of float and integer sampled images (GZ26b2c).
+    /// The sample counts of the framebuffers of float and integer colour
+    /// attachments (GZ26b2c).
     ms_counts: vk::SampleCountFlags,
     /// The widest one-sample image a multisampled attachment moves
     /// through, `maxImageDimension2D` and `maxFramebufferWidth`
@@ -2027,9 +2026,7 @@ impl Gpu {
                 colour_attachments: props.limits.max_color_attachments,
                 sample_rate_shading: base.sample_rate_shading != 0,
                 ms_counts: props.limits.framebuffer_color_sample_counts
-                    & v12.framebuffer_integer_color_sample_counts
-                    & props.limits.sampled_image_color_sample_counts
-                    & props.limits.sampled_image_integer_sample_counts,
+                    & v12.framebuffer_integer_color_sample_counts,
                 max_width: props
                     .limits
                     .max_image_dimension2_d
@@ -5283,7 +5280,8 @@ impl Gpu {
         }
         if !self.features.ms_counts.contains(sample_count(samples)) {
             return Err(format!(
-                "a render pass of {samples} samples, which {name} does not give every colour attachment and sampled image (GZ26b2c)"
+                "a render pass of {samples} samples, which {name} does not give every colour framebuffer ({:?}) (GZ26b2c)",
+                self.features.ms_counts
             ));
         }
         if layers > 1 || targets.iter().any(|t| t.view.layers > 1) {
@@ -5305,26 +5303,40 @@ impl Gpu {
                     t.index, t.width, self.features.max_width
                 ));
             }
-            // SAFETY: the physical device belongs to the live instance.
-            let props = unsafe {
-                self.instance.get_physical_device_image_format_properties(
-                    self.physical,
+            // The attachment of the target's format, and its raw view's
+            // format, which the passes render to and sample (GZ26b2c).
+            let raw = raw_format(t.format.bytes()).ok_or_else(|| {
+                format!("render target {}: no raw format of {:?}", t.index, t.format)
+            })?;
+            let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED;
+            for (format, usage, flags) in [
+                (
                     vk_format(t.format),
-                    vk::ImageType::TYPE_2D,
-                    vk::ImageTiling::OPTIMAL,
-                    vk::ImageUsageFlags::COLOR_ATTACHMENT
-                        | vk::ImageUsageFlags::SAMPLED
+                    usage
                         | vk::ImageUsageFlags::INPUT_ATTACHMENT
                         | vk::ImageUsageFlags::TRANSFER_SRC
                         | vk::ImageUsageFlags::TRANSFER_DST,
                     vk::ImageCreateFlags::MUTABLE_FORMAT,
-                )
-            };
-            if !props.is_ok_and(|p| p.sample_counts.contains(sample_count(samples))) {
-                return Err(format!(
-                    "render target {}: {:?} of {samples} samples, which {name} has no host image of (GZ26b2c)",
-                    t.index, t.format
-                ));
+                ),
+                (raw, usage, vk::ImageCreateFlags::empty()),
+            ] {
+                // SAFETY: the physical device belongs to the live instance.
+                let props = unsafe {
+                    self.instance.get_physical_device_image_format_properties(
+                        self.physical,
+                        format,
+                        vk::ImageType::TYPE_2D,
+                        vk::ImageTiling::OPTIMAL,
+                        usage,
+                        flags,
+                    )
+                };
+                if !props.is_ok_and(|p| p.sample_counts.contains(sample_count(samples))) {
+                    return Err(format!(
+                        "render target {}: {format:?} of {samples} samples, which {name} has no host image of ({props:?}) (GZ26b2c)",
+                        t.index
+                    ));
+                }
             }
         }
         Ok(())
