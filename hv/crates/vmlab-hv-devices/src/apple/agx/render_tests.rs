@@ -3795,6 +3795,12 @@ const PICK_HANDLE: u16 = 31;
 /// (the driver's programs leave render target 0 in `r4` to `r7`) and
 /// `stop`.
 fn vk_program(name: &str) -> Vec<u8> {
+    vk_program_with(name, None)
+}
+
+/// [`vk_program`] with the main part `main` in place of the corpus's, the
+/// preamble the corpus's (GZ26b2d).
+fn vk_program_with(name: &str, main: Option<&[u8]>) -> Vec<u8> {
     const EPILOG: [u8; 14] = [
         0x48, 0x0c, 0x00, 0x00, 0x09, 0x11, 0x00, 0x04, 0xf0, 0xfc, 0x00, 0x03, 0x88, 0x00,
     ];
@@ -3820,7 +3826,10 @@ fn vk_program(name: &str) -> Vec<u8> {
             let mut out = code(p["preamble"].as_str().unwrap());
             assert!(out.len() <= 0x100, "{name}: a preamble of {}", out.len());
             out.resize(0x100, 0);
-            out.extend(code(p["main"].as_str().unwrap()));
+            match main {
+                Some(main) => out.extend(main),
+                None => out.extend(code(p["main"].as_str().unwrap())),
+            }
             out.extend(EPILOG);
             return out;
         }
@@ -4651,4 +4660,214 @@ fn overlapping_draws_into_a_spilled_render_target_keep_their_order_in_each_impor
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------
+// GZ26b2d: a multisampled texture in a draw.
+
+/// Where the scene of a multisampled texture puts it: the last page of the
+/// GPU-tiled target's, which the triangle scene does not store, one tile.
+const MS_TEXELS: u64 = TILED + 0xc000;
+/// The side of the multisampled texture, and of the scissor of its draw.
+const MS_SIDE: u32 = 32;
+
+/// The main part of the fetch of sample `sample` of a multisampled texture
+/// at the pixel, by Mesa's encodings (the fetch of `txf_ms` in
+/// `sample.jsonl` and of `fetch` in `vk_sample.jsonl`): the pixel in `r2`
+/// and `r3`, the sample in `r4`, and the fetch of texture state 0 into
+/// `r4` to `r7`, which the epilog of [`vk_program`] stores.
+fn ms_fetch_main(sample: u8) -> Vec<u8> {
+    let mut code = vec![0xf2, 0x09, 0x10, 0x04];
+    code.extend([0xf2, 0x0d, 0x11, 0x04]);
+    code.extend([0x62, 0x11, sample, 0x00, 0x00, 0x00]);
+    code.extend([0x71, 0x11, 0x44, 0x00, 0x00, 0x64, 0x0f, 0x00]);
+    code.extend([0x38, 0x00]);
+    code
+}
+
+/// The multisampled texture of the scene: RGBA8, GPU-tiled, [`MS_SIDE`]
+/// square, of `samples` samples at [`MS_TEXELS`].
+fn ms_texture(samples: u32) -> super::texture::Texture {
+    use super::miptree::{Element, Shape, Tiling};
+    use super::texture::{Dimension, Texture};
+    Texture {
+        dimension: Dimension::D2,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: MS_TEXELS,
+        acceleration: None,
+        sparse: false,
+        shape: Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(4),
+            width: MS_SIDE,
+            height: MS_SIDE,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples,
+        },
+    }
+}
+
+/// The triangle scene with two triangles over the framebuffer, scissored
+/// to [`MS_SIDE`] square, whose fragment shader fetches sample `sample` of
+/// [`ms_texture`] of `samples` samples at the pixel, the texture's samples
+/// [`sample_pattern`]. The descriptor is the set's first element, which
+/// the preamble of `fetch` loads at a constant offset (GZ23, rung 1).
+fn ms_texture_scene(samples: u32, sample: u8) -> Scene {
+    use super::texture::encode_texture;
+    let full = [
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [-1.0, 1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    let side = u64::from(MS_SIDE);
+    let scene = triangle_scene(&full, false, [0, 0, side, side]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let t = ms_texture(samples);
+    let tree = t.miptree().unwrap();
+    assert!(tree.size <= uat::PAGE, "{} bytes", tree.size);
+    let mut packed = Vec::with_capacity(tree.host_size() as usize);
+    for y in 0..MS_SIDE {
+        for x in 0..MS_SIDE {
+            for s in 0..samples {
+                packed.extend(sample_pattern(x, y, s));
+            }
+        }
+    }
+    let mut guest = vec![0u8; tree.size as usize];
+    tree.to_guest(&packed, &mut guest);
+    write(MS_TEXELS, &guest);
+    write(PICK_SET, &encode_texture(&t));
+    let mut u = [0u32; 16];
+    u[8] = PICK_SET as u32;
+    u[9] = (PICK_SET >> 32) as u32;
+    let bytes: Vec<u8> = u.iter().flat_map(|w| w.to_le_bytes()).collect();
+    write(PICK_UNIFORMS, &bytes);
+    write(PICK_CODE, &vk_program_with("fetch", Some(&ms_fetch_main(sample))));
+    write(
+        FS_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(0, 32, PICK_UNIFORMS)],
+            PICK_CODE,
+            0x100,
+            Some(0),
+        ),
+    );
+    scene
+}
+
+/// The fetch of [`ms_fetch_main`] is the instructions it is said to be.
+#[test]
+fn the_fetch_of_a_sample_of_a_multisampled_texture_disassembles_as_mesas() {
+    let program = vmlab_hv_agx::program::from_parts(&ms_fetch_main(3), None).unwrap();
+    let mut at = 0;
+    let lines: Vec<String> = program
+        .main
+        .iter()
+        .map(|i| {
+            let line = i.disasm(at);
+            at += i.len();
+            line
+        })
+        .collect();
+    let text = lines.join("\n");
+    for want in [
+        "mov      $r2, thread_in_grid_x",
+        "mov      $r3, thread_in_grid_y",
+        "ldimm    r4, 3",
+        "smpi     r4_r5_r6_r7, ts0, ss0, ^r2, 0, 2d_ms, xyzw, auto_lod, a",
+        "wait     a",
+    ] {
+        assert!(text.contains(want), "no {want:?} in\n{text}");
+    }
+}
+
+/// GZ26b2d on the host: a draw fetches each sample of a multisampled
+/// texture, of 2 and of 4 samples (lavapipe has 4, and 2 is skipped there
+/// by name). The texture is a host image of its samples, filled sample by
+/// sample from the one-sample image of its packed form (as a multisampled
+/// target is, GZ26b2c), and each pixel of the draw is the fetched sample
+/// of [`sample_pattern`], byte for byte.
+#[test]
+fn a_draw_fetches_every_sample_of_a_multisampled_texture() {
+    for samples in [2u32, 4] {
+        for sample in 0..samples {
+            let scene = ms_texture_scene(samples, sample as u8);
+            let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+            if open(&mut renderer).is_none() {
+                return;
+            }
+            let notes = run_job(&scene, &mut renderer);
+            if notes
+                .iter()
+                .any(|n| n.contains(&format!("of {samples} samples, which")))
+            {
+                println!("SKIP x{samples}: {notes:?}");
+                break;
+            }
+            assert!(notes.is_empty(), "x{samples}, sample {sample}: {notes:?}");
+            let bytes = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+            let mut wrong = Vec::new();
+            for y in 0..MS_SIDE {
+                for x in 0..MS_SIDE {
+                    let at = (y * STRIDE + 4 * x) as usize;
+                    let want = sample_pattern(x, y, sample);
+                    if bytes[at..at + 4] != want && wrong.len() < 12 {
+                        wrong.push(format!("({x}, {y}): {:?}, want {want:?}", &bytes[at..at + 4]));
+                    }
+                }
+            }
+            assert!(wrong.is_empty(), "x{samples}, sample {sample}: {wrong:#?}");
+        }
+    }
+}
+
+/// GZ26b2d: a multisampled texture that a program fetches as one of one
+/// sample is refused by name, and so is the reverse.
+#[test]
+fn a_texture_of_the_wrong_samples_for_its_fetch_is_refused_by_name() {
+    use super::sampling::host_image;
+    use vmlab_hv_agx::translate::{Class, Image};
+    let image = |ms: bool| Image {
+        binding: 0,
+        slot: 0,
+        class: Class::Float,
+        // SPIR-V Dim2D.
+        dim: 1,
+        arrayed: false,
+        ms,
+        depth: false,
+    };
+    let t = ms_texture(4);
+    let tree = t.miptree().unwrap();
+    let h = host_image(&t, &tree, &image(true)).unwrap();
+    assert_eq!(h.samples, 4);
+    assert_eq!(h.extent, (MS_SIDE, MS_SIDE, 1));
+    let copies = super::sampling::copies(&tree, &h);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].extent, (4 * MS_SIDE, MS_SIDE, 1));
+    let why = host_image(&t, &tree, &image(false)).unwrap_err();
+    assert!(why.contains("multisampled texture of 4 samples"), "{why}");
+    let one = ms_texture(1);
+    let tree = one.miptree().unwrap();
+    let why = host_image(&one, &tree, &image(true)).unwrap_err();
+    assert!(why.contains("fetched as a multisampled texture"), "{why}");
 }
