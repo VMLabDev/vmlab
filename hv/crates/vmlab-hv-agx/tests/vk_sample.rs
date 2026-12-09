@@ -37,9 +37,8 @@ use vmlab_hv_agx::spirv::num;
 use vmlab_hv_agx::translate::{
     Bindings, Class, Computed, DescriptorKind, EMPTY_KEY, HEAP_BINDING, HEAP_FIRST_HANDLE,
     PROBE_BYTES, PROBE_LOST, PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, RESIDENCY_WORDS,
-    ResidencyLevel, SAMPLER_BINDING, Stage,
-    TABLE_BINDING, TABLE_SECOND, TABLE_TOP, TEXTURE_BINDING, computed_samples, descriptors,
-    residency_block, table_entries, translate,
+    ResidencyLevel, SAMPLER_BINDING, Stage, TABLE_BINDING, TABLE_SECOND, TABLE_TOP,
+    TEXTURE_BINDING, computed_samples, descriptors, residency_block, table_entries, translate,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e): the nine of
@@ -1154,9 +1153,17 @@ fn the_sparse_forms_give_the_residency_of_the_tile_they_read() {
     // T: one texture sampled sparse, one residency block after the
     // uniform registers.
     let t = translate(&prog, Stage::Fragment, &bindings).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(t.interface.residency.len(), 1, "{:?}", t.interface.residency);
+    assert_eq!(
+        t.interface.residency.len(),
+        1,
+        "{:?}",
+        t.interface.residency
+    );
     let block_at = t.interface.residency[0].word as usize;
-    assert_eq!(block_at, t.interface.uniform_halves.div_ceil(8) as usize * 4);
+    assert_eq!(
+        block_at,
+        t.interface.uniform_halves.div_ceil(8) as usize * 4
+    );
     // V.
     if Command::new("spirv-val").arg("--version").output().is_ok() {
         spirv_val(&t.spirv, name).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1209,10 +1216,8 @@ fn the_sparse_forms_give_the_residency_of_the_tile_they_read() {
                         let got = asked.borrow().clone();
                         let out = e.outputs.get(&0).copied().unwrap_or([0; 4]);
                         if got != want.samples {
-                            failures.push(format!(
-                                "{what}: asked\n{got:?}\nwant\n{:?}",
-                                want.samples
-                            ));
+                            failures
+                                .push(format!("{what}: asked\n{got:?}\nwant\n{:?}", want.samples));
                         } else if out != want.colour {
                             failures.push(format!(
                                 "{what}: colour {out:08x?}, want {:08x?}",
@@ -1231,10 +1236,15 @@ fn the_sparse_forms_give_the_residency_of_the_tile_they_read() {
             }
         }
     }
-    println!(
-        "GZ27b E: {points} points checked, {not_resident} residency codes not resident"
+    println!("GZ27b E: {points} points checked, {not_resident} residency codes not resident");
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{failures:#?}",
+        failures.len()
     );
-    assert!(failures.is_empty(), "{} failures:\n{failures:#?}", failures.len());
     assert_eq!(points, SETS.len() * 2 * PIXELS.len());
-    assert!(not_resident > 0, "no point read a tile that is not resident");
+    assert!(
+        not_resident > 0,
+        "no point read a tile that is not resident"
+    );
 }

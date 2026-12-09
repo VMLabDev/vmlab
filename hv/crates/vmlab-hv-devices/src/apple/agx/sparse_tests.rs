@@ -259,7 +259,14 @@ fn the_residency_block_looks_up_the_code_of_the_tile_a_texel_is_in() {
     for p in (0..table.pages_per_layer).step_by(3) {
         bind(&table, &mut bytes, 0, p, 1, Some(0x1_0000_0000 + p * PAGE));
     }
-    bind(&table, &mut bytes, 1, 0, table.pages_per_layer / 2, Some(0x3_0000_0000));
+    bind(
+        &table,
+        &mut bytes,
+        1,
+        0,
+        table.pages_per_layer / 2,
+        Some(0x3_0000_0000),
+    );
     let pages = Pages::read(table, &bytes).unwrap();
     let r = pages.residency(&tree);
     assert!(r.codes.contains(&0) && r.codes.contains(&1));

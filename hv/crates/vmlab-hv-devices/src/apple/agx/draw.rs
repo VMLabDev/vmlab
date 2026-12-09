@@ -1127,7 +1127,12 @@ pub fn append_residency(
         let t = textures
             .iter()
             .find(|t| t.binding == texture_binding(b.slot))
-            .ok_or_else(|| format!("a residency block for texture {}, which is not bound", b.slot))?;
+            .ok_or_else(|| {
+                format!(
+                    "a residency block for texture {}, which is not bound",
+                    b.slot
+                )
+            })?;
         let words = residency_words(users, slot, &t.texture)
             .map_err(|e| format!("the residency of texture {}: {e}", b.slot))?;
         let at = b.word as usize * 4;

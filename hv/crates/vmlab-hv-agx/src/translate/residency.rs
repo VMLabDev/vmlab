@@ -95,7 +95,9 @@ pub fn encode(levels: &[ResidencyLevel], layers: u32, codes: &[u8]) -> Result<Ve
     out[0] = levels.len() as u32 | (layers << 16);
     let mut first = 0u64;
     for (l, lv) in levels.iter().enumerate() {
-        let fields = [lv.across, lv.down, lv.tile.0, lv.tile.1, lv.size.0, lv.size.1];
+        let fields = [
+            lv.across, lv.down, lv.tile.0, lv.tile.1, lv.size.0, lv.size.1,
+        ];
         if fields.iter().any(|&f| f == 0 || f > 0xffff) {
             return Err(format!("level {l} of a sparse texture: {lv:?}"));
         }
@@ -112,10 +114,7 @@ pub fn encode(levels: &[ResidencyLevel], layers: u32, codes: &[u8]) -> Result<Ve
         ));
     }
     if codes.len() as u64 != first {
-        return Err(format!(
-            "{} residency codes for {first} tiles",
-            codes.len()
-        ));
+        return Err(format!("{} residency codes for {first} tiles", codes.len()));
     }
     for (i, &c) in codes.iter().enumerate() {
         if c & 1 != 0 {
@@ -139,7 +138,13 @@ pub fn lookup(block: &[u32], level: u32, layer: u32, x: u32, y: u32) -> u32 {
     let l = level.min(levels - 1).min(RESIDENCY_LEVELS - 1);
     let h = 1 + 4 * l;
     let (first, tiles, tile, size) = (word(h), word(h + 1), word(h + 2), word(h + 3));
-    let half = |w: u32, hi: bool| if hi { (w >> 16).max(1) } else { (w & 0xffff).max(1) };
+    let half = |w: u32, hi: bool| {
+        if hi {
+            (w >> 16).max(1)
+        } else {
+            (w & 0xffff).max(1)
+        }
+    };
     let x = x.min(half(size, false) - 1);
     let y = y.min(half(size, true) - 1);
     let tx = (x / half(tile, false)).min(half(tiles, false) - 1);
@@ -184,9 +189,11 @@ impl Tx<'_> {
         let element = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[w, two]);
         let component = self.m.emit(op::BITWISE_AND, &u, &[w, three]);
         let ptr_t = Type::Pointer(num::SC_UNIFORM, Box::new(u.clone()));
-        let ptr = self
-            .m
-            .emit(op::ACCESS_CHAIN, &ptr_t, &[self.ubo, zero, element, component]);
+        let ptr = self.m.emit(
+            op::ACCESS_CHAIN,
+            &ptr_t,
+            &[self.ubo, zero, element, component],
+        );
         self.m.emit(op::LOAD, &u, &[ptr])
     }
 
@@ -277,7 +284,9 @@ impl Tx<'_> {
                 for d in [&dx, &dy] {
                     let mut acc = self.m.constant_f32(0.0);
                     for (i, g) in d.iter().enumerate() {
-                        let n = self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[dims[i.min(1)]]);
+                        let n = self
+                            .m
+                            .emit(op::CONVERT_U_TO_F, &Type::Float, &[dims[i.min(1)]]);
                         let t = self.m.emit(op::F_MUL, &Type::Float, &[*g, n]);
                         let sq = self.m.emit(op::F_MUL, &Type::Float, &[t, t]);
                         acc = self.m.emit(op::F_ADD, &Type::Float, &[acc, sq]);
@@ -297,9 +306,7 @@ impl Tx<'_> {
                     lambda = self.m.emit(op::F_ADD, &Type::Float, &[lambda, b]);
                 }
                 if let Some(m) = min {
-                    let lt = self
-                        .m
-                        .emit(op::F_ORD_LESS_THAN, &Type::Bool, &[lambda, m]);
+                    let lt = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[lambda, m]);
                     lambda = self.m.emit(op::SELECT, &Type::Float, &[lt, m, lambda]);
                 }
                 let f = self.m.emit(op::F_ADD, &Type::Float, &[lambda, half]);
