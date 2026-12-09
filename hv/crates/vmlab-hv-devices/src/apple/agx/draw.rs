@@ -281,13 +281,6 @@ impl Topology {
             other => return Err(format!("a draw of primitive {other:#x}")),
         })
     }
-
-    fn strip(self) -> bool {
-        matches!(
-            self,
-            Topology::LineStrip | Topology::TriangleStrip | Topology::TriangleFan
-        )
-    }
 }
 
 /// Which faces a draw culls, and which winding is the front.
