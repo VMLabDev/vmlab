@@ -326,6 +326,23 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
     })
 }
 
+/// Why the host device `device` cannot take a texture of host format
+/// `format`. An ASTC texture is refused by name (GH15): the model decodes
+/// ETC2 on the host CPU (GH6) but no ASTC, which only a device that
+/// samples it takes.
+pub fn not_sampled(device: &str, format: vk::Format) -> String {
+    let astc = (vk::Format::ASTC_4X4_UNORM_BLOCK.as_raw()
+        ..=vk::Format::ASTC_12X12_SRGB_BLOCK.as_raw())
+        .contains(&format.as_raw());
+    if astc {
+        format!(
+            "an ASTC texture ({format:?}), which {device} does not sample and the renderer does not decode (GH15)"
+        )
+    } else {
+        format!("{device} samples no image of {format:?}")
+    }
+}
+
 /// The host component of a descriptor's `Channel`.
 fn component(c: u8) -> Result<vk::ComponentSwizzle, String> {
     Ok(match c {

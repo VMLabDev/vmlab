@@ -1221,6 +1221,7 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         zs: Default::default(),
         sampler_heap: 0,
         sampler_count: 0,
+        multisamplectl: 0,
     };
     let linear = Target {
         index: 0,
@@ -1232,8 +1233,12 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         view: target::View::PLAIN,
     };
     let slot = fuzzing::VM_SLOT;
-    background::end_of_tile(&mut users, slot, &fragment, &[linear]).unwrap();
-    let bg = background::background(&mut users, slot, &fragment, &[linear]).unwrap();
+    let mut targets = [linear];
+    let tile = background::tilebuffer(&mut users, slot, &fragment, &mut targets).unwrap();
+    assert_eq!(tile.offsets, [(0, 0)]);
+    assert_eq!(tile.samples, 1);
+    background::end_of_tile(&mut users, slot, &fragment, &[linear], &tile).unwrap();
+    let bg = background::background(&mut users, slot, &fragment, &[linear], &tile).unwrap();
     assert_eq!(bg.outputs, [0]);
     assert!(bg.textures.is_empty());
     // Halves 4 to 11 hold the colour.
@@ -1241,8 +1246,12 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
     assert_eq!(bg.uniforms[8..24], colour[..]);
     // The store of render target 0 checked against render target 1.
     let other = Target { index: 1, ..linear };
-    let why = background::end_of_tile(&mut users, slot, &fragment, &[other]).unwrap_err();
+    let why = background::end_of_tile(&mut users, slot, &fragment, &[other], &tile).unwrap_err();
     assert!(why.starts_with("the end-of-tile program: "), "{why}");
+    // And the tilebuffer of render target 1 alone: the program stores slot
+    // 0, which names no target.
+    let why = background::tilebuffer(&mut users, slot, &fragment, &mut [other]).unwrap_err();
+    assert!(why.contains("names no stored render target"), "{why}");
 }
 
 /// Every pixel of target `which` of the scene is `pixel` (by whether the
@@ -1328,6 +1337,7 @@ fn the_cache_of_translated_programs_has_a_limit() {
             zs: Default::default(),
             sampler_heap: 0,
             sampler_count: 0,
+            multisamplectl: 0,
         }),
         sampler_heap: 0,
         sampler_count: 0,
@@ -1661,6 +1671,112 @@ fn the_scissor_of_a_draw_clips_it() {
     assert!(near(got, TRI_COLOUR), "left: {got:?}");
     let got = pixel_at(&scene, WIDTH / 2 + 8, y);
     assert!(near(got, COLOUR), "right: {got:?}");
+}
+
+/// GZ18, GD15: the triangle scene's two triangles drawn by indirect index
+/// lists, whose words the walk reads from guest memory when the fragment job
+/// runs: the left one by a direct draw of four words, the right one by an
+/// indexed draw of five whose first index moves past a word, from 32-bit
+/// indices with restart in a list as Mesa's geometry kernels write them,
+/// the vertices before each restart dropped; and a third draw of no
+/// instances, which draws nothing. Both triangles are drawn, the middle
+/// stays the clear colour, and the job has two host draws.
+#[test]
+fn indirect_index_lists_draw_from_the_words_they_name() {
+    const WORDS: u64 = USC_PAGE + 0x2300;
+    const INDICES: u64 = USC_PAGE + 0x2400;
+    const R: u32 = u32::MAX;
+    use super::vdm_tests::{Stream, pack};
+    let vertices = [
+        [-0.9, -0.8],
+        [-0.1, -0.8],
+        [-0.5, 0.8],
+        [0.1, -0.8],
+        [0.5, 0.8],
+        [0.9, -0.8],
+    ];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let words = |w: &[u32]| -> Vec<u8> { w.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    write(WORDS, &words(&[3, 1, 0, 7]));
+    write(WORDS + 0x10, &words(&[8, 1, 1, 0, 7]));
+    write(WORDS + 0x30, &words(&[3, 0, 0, 7]));
+    write(INDICES, &words(&[9, 0, 1, R, 3, 4, 5, 2, R]));
+    // The stream of `triangle_scene` up to its draws: the barrier, the
+    // vertex shader's state of 24 bytes and the PPP state.
+    let mut s = Stream::new();
+    s.push(&read(&scene, STREAM, 36));
+    let indirect = |s: &mut Stream, va: u64, indexed: bool| {
+        let mut head = vec![("Primitive", 6), ("Indirect buffer present", 1)];
+        if indexed {
+            head.extend([
+                ("Index buffer hi", INDICES >> 32),
+                ("Restart enable", 1),
+                ("Index size", 2),
+                ("Index buffer size present", 1),
+                ("Index buffer present", 1),
+            ]);
+        }
+        s.push(&pack("Index List", &head));
+        if indexed {
+            s.push(&pack(
+                "Index List: Buffer lo",
+                &[("Buffer lo", INDICES & 0xffff_ffff)],
+            ));
+        }
+        s.push(&pack(
+            "Index List: Indirect buffer",
+            &[("Address hi", va >> 32), ("Address lo", va & 0xffff_ffff)],
+        ));
+        if indexed {
+            s.push(&pack("Index List: Buffer size", &[("Size", 36)]));
+        }
+    };
+    s.push(
+        &[
+            pack("VDM State", &[("Restart index present", 1)]),
+            pack("VDM State Restart Index", &[("Value", R.into())]),
+        ]
+        .concat(),
+    );
+    indirect(&mut s, WORDS, false);
+    indirect(&mut s, WORDS + 0x10, true);
+    indirect(&mut s, WORDS + 0x30, false);
+    s.terminate();
+    write(STREAM, &s.words);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let timing = renderer.timing().unwrap();
+    assert_eq!(timing.draws, 2);
+    eprintln!(
+        "GU12: {} indirect draws, walk and translation {} us, render pass and write-back {} us",
+        timing.draws,
+        timing.translate_ns / 1000,
+        timing.render_ns / 1000
+    );
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    for (x, y) in [at(-0.5, -0.3), at(-0.5, 0.2), at(0.5, -0.3), at(0.5, 0.2)] {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
+    }
+    for (x, y) in [at(0.0, 0.0), at(-0.95, 0.9), at(0.95, 0.9)] {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, COLOUR), "outside at ({x}, {y}): {got:?}");
+    }
 }
 
 /// What the renderer does not draw yet is refused by name before the device

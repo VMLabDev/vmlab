@@ -105,6 +105,14 @@
 //! [`Shader::table`]). A draw whose probe found no key is given one blank
 //! image ([`Shader::table_blank`]), which no sample reaches.
 //!
+//! GZ18 adds the indirect draw (GD15): [`vdm::walk`] reads the words an
+//! indirect index list names when the fragment job runs, after the kernels
+//! of its batch wrote them, so a draw here is the same value either way. A
+//! draw of no instances, which a kernel may compute, draws nothing. The
+//! indices with restart that Mesa's geometry kernels write for any
+//! topology are given to the host by [`index_data`]: a list without its
+//! restarts and the vertices each interrupts, a strip or a fan with them.
+//!
 //! What GZ9c does not draw is refused by name (GD8): a fragment shader that
 //! writes the stencil reference, what [`sampling`] refuses of a texture or
 //! a sampler, more than one viewport.
@@ -125,7 +133,7 @@ use super::cmdbuf;
 use super::probe_set;
 use super::queue::Fragment;
 use super::sampling::{self, HostImage, HostSampler};
-use super::target::{self, Target, TextureWord};
+use super::target::{self, Target, TextureWord, Tilebuffer};
 use super::texture::{self, BORDER_SIZE, SAMPLER_SIZE, TEXTURE_SIZE, Texture};
 use super::uat::UserVm;
 use super::vdm::{self, Part};
@@ -272,13 +280,6 @@ impl Topology {
             0xe | 0xf => return Err("a draw of quads, which have no host topology".into()),
             other => return Err(format!("a draw of primitive {other:#x}")),
         })
-    }
-
-    fn strip(self) -> bool {
-        matches!(
-            self,
-            Topology::LineStrip | Topology::TriangleStrip | Topology::TriangleFan
-        )
     }
 }
 
@@ -502,6 +503,7 @@ pub fn plan(
     slot: u32,
     fragment: &Fragment,
     targets: &[Target],
+    tile: &Tilebuffer,
     extent: (u32, u32),
     stream: u64,
 ) -> Result<Plan, String> {
@@ -513,7 +515,6 @@ pub fn plan(
     };
     let mut plan = Plan::default();
     let mut known: HashMap<(bool, u64, u64), usize> = HashMap::new();
-    let tile = target::tile_offsets(targets)?;
     let mut index_bytes = 0u64;
     for (n, d) in walked.iter().enumerate() {
         let what = |why: String| format!("draw {n}: {why}");
@@ -523,7 +524,7 @@ pub fn plan(
             fragment,
             targets,
             extent,
-            &tile,
+            tile,
             d,
             &mut plan.shaders,
             &mut known,
@@ -683,7 +684,7 @@ fn one(
     fragment: &Fragment,
     targets: &[Target],
     extent: (u32, u32),
-    tile: &[(u32, u32)],
+    tile: &Tilebuffer,
     d: &vdm::Draw,
     shaders: &mut Vec<Shader>,
     known: &mut HashMap<(bool, u64, u64), usize>,
@@ -741,7 +742,7 @@ fn one(
     } else {
         (0, 0, extent.0, extent.1)
     };
-    if d.count == 0 || scissor.2 == 0 || scissor.3 == 0 {
+    if d.count == 0 || d.instances == 0 || scissor.2 == 0 || scissor.3 == 0 {
         return Ok(None);
     }
     let vs_list = d
@@ -804,6 +805,7 @@ fn one(
             missing.0, missing.1
         ));
     }
+    let mut count = d.count;
     let indices = match d.indices {
         None => None,
         Some(i) => {
@@ -820,47 +822,16 @@ fn one(
                     "index buffers of more than {MAX_INDEX_BYTES} bytes in one job"
                 ));
             }
-            if i.restart {
-                if !topology.strip() {
-                    return Err(format!(
-                        "a primitive restart in a draw of {topology:?}, which the host restarts only in a strip or a fan"
-                    ));
-                }
-                let all_ones = if i.size == 4 {
-                    u32::MAX
-                } else {
-                    (1u32 << (8 * i.size)) - 1
-                };
-                if d.vertex.restart_index != Some(all_ones) {
-                    return Err(format!(
-                        "a restart index {:?} for indices of {} bytes, which the host takes only as all ones",
-                        d.vertex.restart_index, i.size
-                    ));
-                }
-            }
             let mut raw = vec![0u8; need as usize];
             users
                 .read(slot, i.va, &mut raw)
                 .map_err(|f| format!("the index buffer at {:#x}: {f}", i.va))?;
-            let bytes = match i.size {
-                1 => raw
-                    .iter()
-                    .flat_map(|b| {
-                        let v = if i.restart && *b == 0xff {
-                            0xffff
-                        } else {
-                            u16::from(*b)
-                        };
-                        v.to_le_bytes()
-                    })
-                    .collect(),
-                _ => raw,
-            };
-            Some(IndexData {
-                bytes,
-                wide: i.size == 4,
-                restart: i.restart,
-            })
+            let data = index_data(topology, i, d.vertex.restart_index, &raw)?;
+            count = data.count;
+            if count == 0 {
+                return Ok(None);
+            }
+            Some(data.data)
         }
     };
     Ok(Some(Draw {
@@ -868,7 +839,7 @@ fn one(
         fs,
         topology,
         cull,
-        count: d.count,
+        count,
         instances: d.instances,
         start: d.start,
         indices,
@@ -879,6 +850,104 @@ fn one(
         provoking_last: shaders[fs].flat_last,
         keys: Vec::new(),
     }))
+}
+
+/// The indices of a draw as the host takes them, and how many.
+pub struct HostIndices {
+    pub data: IndexData,
+    pub count: u32,
+}
+
+/// The index buffer `raw` of a draw of `topology` as the host takes it:
+/// 16- or 32-bit indices, 8-bit ones widened. A strip or a fan restarts on
+/// the host, which takes only the all-ones index. In a list (GZ18: the
+/// geometry kernels of Mesa write 32-bit indices with restart for any
+/// topology), a restart ends the primitive it falls in, so the vertices of
+/// that primitive before it are dropped with it, and the host draws the
+/// list without a restart: exact, as it needs no extension of the host.
+pub fn index_data(
+    topology: Topology,
+    i: vdm::Indices,
+    restart_index: Option<u32>,
+    raw: &[u8],
+) -> Result<HostIndices, String> {
+    let all_ones = if i.size == 4 {
+        u32::MAX
+    } else {
+        (1u32 << (8 * i.size)) - 1
+    };
+    let value = |n: usize| -> u32 {
+        let b = &raw[n * i.size as usize..];
+        match i.size {
+            1 => u32::from(b[0]),
+            2 => u32::from(u16::from_le_bytes([b[0], b[1]])),
+            _ => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        }
+    };
+    let n = raw.len() / i.size as usize;
+    let wide = i.size == 4;
+    let pack = |values: &mut dyn Iterator<Item = u32>| -> Vec<u8> {
+        if wide {
+            values.flat_map(u32::to_le_bytes).collect()
+        } else {
+            values.flat_map(|v| (v as u16).to_le_bytes()).collect()
+        }
+    };
+    if !i.restart {
+        return Ok(HostIndices {
+            data: IndexData {
+                bytes: pack(&mut (0..n).map(value)),
+                wide,
+                restart: false,
+            },
+            count: n as u32,
+        });
+    }
+    let restart =
+        restart_index.ok_or("a primitive restart with no restart index in the VDM state")?;
+    if let Some(per) = primitive_vertices(topology) {
+        let mut kept: Vec<u32> = Vec::with_capacity(n);
+        let mut run = 0usize;
+        for v in (0..n).map(value) {
+            if v == restart {
+                kept.truncate(kept.len() - run % per as usize);
+                run = 0;
+            } else {
+                kept.push(v);
+                run += 1;
+            }
+        }
+        kept.truncate(kept.len() - run % per as usize);
+        return Ok(HostIndices {
+            count: kept.len() as u32,
+            data: IndexData {
+                bytes: pack(&mut kept.into_iter()),
+                wide,
+                restart: false,
+            },
+        });
+    }
+    if restart != all_ones {
+        return Err(format!(
+            "a restart index {restart:#x} for indices of {} bytes in a {topology:?}, which the host restarts only on all ones",
+            i.size
+        ));
+    }
+    Ok(HostIndices {
+        data: IndexData {
+            bytes: pack(&mut (0..n).map(|k| {
+                let v = value(k);
+                if v == all_ones {
+                    if wide { v } else { 0xffff }
+                } else {
+                    v
+                }
+            })),
+            wide,
+            restart: true,
+        },
+        count: n as u32,
+    })
 }
 
 /// The depth bias of a draw that enables it (GZ9c): the entry of the job's
@@ -943,7 +1012,7 @@ fn shader(
     slot: u32,
     fragment: &Fragment,
     targets: &[Target],
-    tile: &[(u32, u32)],
+    tile: &Tilebuffer,
     stage: Stage,
     list: u64,
     link: Link,
@@ -983,7 +1052,7 @@ fn build(
     slot: u32,
     fragment: &Fragment,
     targets: &[Target],
-    tile: &[(u32, u32)],
+    tile: &Tilebuffer,
     source: Source,
     table: Option<&[[u8; TEXTURE_SIZE]]>,
 ) -> Result<Shader, String> {
@@ -1102,8 +1171,8 @@ fn build(
             ..Bindings::default()
         },
         Link::Fragment { .. } => Bindings {
-            tile: tile.to_vec(),
-            samples: 1,
+            tile: tile.offsets.clone(),
+            samples: tile.samples,
             varyings: cf.0.clone(),
             uvs_varyings: true,
             textures: classes,
@@ -1332,10 +1401,10 @@ pub fn resolve(
     slot: u32,
     fragment: &Fragment,
     targets: &[Target],
+    tile: &Tilebuffer,
     plan: &mut Plan,
     probed: &[Probed],
 ) -> Result<(), String> {
-    let tile = target::tile_offsets(targets)?;
     for p in probed {
         let n = p.draw;
         let what = |why: String| format!("draw {n}: {why}");
@@ -1370,7 +1439,7 @@ pub fn resolve(
                 slot,
                 fragment,
                 targets,
-                &tile,
+                tile,
                 source,
                 Some(&descriptors),
             )
