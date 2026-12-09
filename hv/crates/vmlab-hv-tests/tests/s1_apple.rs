@@ -6785,7 +6785,9 @@ fn occlusion_queries_and_draws_that_kernels_write_on_mesa_honeykrisp_are_exact()
 /// of both framebuffers checked. The renderbuffers are not compressed
 /// (`nocompress`, as `gz18-xfb` runs): the read-back of a compressed one
 /// runs the driver's decompress kernel, which the model does not yet run
-/// (GZ17c's P4). The render node is
+/// (GZ17c's P4). The guest's `ASAHI_MESA_DEBUG` is
+/// `VMLAB_HV_TEST_APPLE_GZ25B_MESA_DEBUG` when it is set, empty for none
+/// (F2 of GZ25b: the run with compression). The render node is
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
 /// `renderD128`).
 #[test]
@@ -6800,6 +6802,14 @@ fn gles3_occlusion_queries_on_mesa_asahi_are_read_back() {
         );
         return;
     };
+    let debug = std::env::var("VMLAB_HV_TEST_APPLE_GZ25B_MESA_DEBUG")
+        .unwrap_or_else(|_| "nocompress".into());
+    assert!(
+        debug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ','),
+        "VMLAB_HV_TEST_APPLE_GZ25B_MESA_DEBUG holds Mesa's flag names: {debug:?}"
+    );
     let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
         .unwrap_or_else(|_| "/dev/dri/renderD129".into());
     assert_ne!(
@@ -6839,8 +6849,10 @@ fn gles3_occlusion_queries_on_mesa_asahi_are_read_back() {
         &mut machine,
         &mut serial,
         &mut n,
-        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
-         ASAHI_MESA_DEBUG=nocompress /bin/gz25-oq; echo gz25-oq exit $?",
+        &format!(
+            "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
+             ASAHI_MESA_DEBUG={debug} /bin/gz25-oq; echo gz25-oq exit $?"
+        ),
     );
     eprintln!("== gz25-oq ==\n{run}");
     print_agx_lines(&machine);

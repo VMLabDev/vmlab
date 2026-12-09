@@ -98,6 +98,11 @@ pub fn unmapped_writes(program: &Program, tile: &Tilebuffer) -> Vec<(u32, Class)
     out
 }
 
+/// A tile map, the render target behind each tile offset, and the render
+/// target numbers in it whose writes are discarded, with their classes
+/// ([`discard_map`]).
+pub type DiscardMap = (Vec<(u32, u32)>, Vec<(u32, Class)>);
+
 /// F3 of `GZ26b-REPORT.md`, and R1 of `GZ25b-REPORT.md` for a draw's
 /// fragment shader: the tile map of a program that writes the tile offsets
 /// of `unmapped` ([`unmapped_writes`]), which no stored attachment has.
@@ -109,7 +114,7 @@ pub fn discard_map(
     unmapped: &[(u32, Class)],
     targets: &[Target],
     tile: &Tilebuffer,
-) -> Result<(Vec<(u32, u32)>, Vec<(u32, Class)>), String> {
+) -> Result<DiscardMap, String> {
     let mut free = (0..target::MAX_TARGETS).filter(|rt| {
         targets.iter().all(|t| t.index != *rt) && tile.offsets.iter().all(|(_, r)| r != rt)
     });
