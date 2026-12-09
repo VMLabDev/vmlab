@@ -6575,7 +6575,11 @@ fn a_gles_compute_shader_on_mesa_asahi_fills_a_storage_buffer_directly_and_indir
 /// is done twice, the second time changing the image, so the second frame
 /// matches only if the renderer dropped the texture it had converted for the
 /// first (GD14). The store is Mesa's `imgw` into a storage image (GZ16), the
-/// atomic a store by address (GZ16b, GZ16c). The render node is
+/// atomic a store by address (GZ16b, GZ16c). The guest's `ASAHI_MESA_DEBUG`
+/// is `VMLAB_HV_TEST_APPLE_GZ16D_DEBUG`, else `nocompress`: Mesa
+/// decompresses a compressed texture that it binds as an image by a kernel
+/// that samples it, which the renderer refuses (R2 of `GZ23-REPORT.md`).
+/// The render node is
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
 /// `renderD128`).
 #[test]
@@ -6625,7 +6629,8 @@ fn a_compute_shader_writes_an_image_on_mesa_asahi_and_the_next_frame_draws_it() 
     );
     let mut serial = console_client(&console);
     let mut n = 0;
-    let debug = std::env::var("VMLAB_HV_TEST_APPLE_GZ16D_DEBUG").unwrap_or_default();
+    let debug = std::env::var("VMLAB_HV_TEST_APPLE_GZ16D_DEBUG")
+        .unwrap_or_else(|_| "nocompress".into());
     assert!(
         debug.chars().all(|c| c.is_ascii_alphanumeric() || c == ','),
         "VMLAB_HV_TEST_APPLE_GZ16D_DEBUG holds Mesa's debug words: {debug:?}"

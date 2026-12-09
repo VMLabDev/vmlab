@@ -570,9 +570,9 @@ asahi-gz15b dir='target/asahi-gz15b' cases='' out='':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" VMLAB_HV_TEST_APPLE_GZ15B_DEQP="$deqp" VMLAB_HV_TEST_APPLE_GZ15B_CASES={{quote(cases)}} VMLAB_HV_TEST_APPLE_GZ15B_OUT={{quote(out)}} cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 the_deqp_gles31_cases_run_on_mesa_asahi
 
-# Run the seam of asahi GZ16d: Mesa for aarch64 with its asahi driver and gz16-img (scripts/asahi-mesa.sh) and the fork kernel of the stage gz22, built in dir; a compute shader stores an RGBA8 image and another adds to an R32UI image by imageAtomicAdd, and each time the next frame draws the image as a texture and is read back, on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129), with the guest's ASAHI_MESA_DEBUG set to debug
+# Run the seam of asahi GZ16d: Mesa for aarch64 with its asahi driver and gz16-img (scripts/asahi-mesa.sh) and the fork kernel of the stage gz22, built in dir; a compute shader stores an RGBA8 image and another adds to an R32UI image by imageAtomicAdd, and each time the next frame draws the image as a texture and is read back, on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129), with the guest's ASAHI_MESA_DEBUG set to debug (nocompress: Mesa decompresses a compressed image by a kernel that samples it, which the renderer refuses)
 [group('test')]
-asahi-gz16d dir='target/asahi-gz15b' debug='':
+asahi-gz16d dir='target/asahi-gz15b' debug='nocompress':
 	#!/usr/bin/env bash
 	set -euo pipefail
 	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")

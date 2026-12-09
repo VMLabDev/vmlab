@@ -5,7 +5,8 @@
 # of `just asahi-gz16d` in b1816/assets (the same as measure/gz15b/run.sh
 # with GZ15B_DIR=b1816), then runs the seam test on renderD129 through
 # RADV's ICD alone, under C2's lock for at most 30 minutes. GZ16D_DEBUG is
-# the guest's ASAHI_MESA_DEBUG. The output of the run goes to
+# the guest's ASAHI_MESA_DEBUG, nocompress when unset; GZ16D_DEBUG= (empty)
+# runs Mesa's default, which compresses the images. The output of the run goes to
 # b1816/results/seam-<time>.log.
 # check-shell-paths: no-errexit the exit status of the run is reported, not acted on
 set -u
@@ -25,7 +26,7 @@ export CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8
 cargo build -q --release -p vmlab-hv || exit 1
 log=$b/results/seam-$(date +%Y%m%d-%H%M%S).log
 VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
-	VMLAB_HV_TEST_APPLE_GZ16D_DEBUG="${GZ16D_DEBUG:-}" \
+	VMLAB_HV_TEST_APPLE_GZ16D_DEBUG="${GZ16D_DEBUG-nocompress}" \
 	VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
 	flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 \
 	cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 \
