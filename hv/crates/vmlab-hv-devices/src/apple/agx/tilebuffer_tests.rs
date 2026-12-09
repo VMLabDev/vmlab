@@ -141,10 +141,26 @@ fn the_tilebuffer_refuses_stores_that_are_not_the_targets() {
         &[store(0, 0, "u8norm"), store(4, 3, "u8norm")],
         "names no stored render target",
     );
-    refuse(&mut [at(0, Format::R32Float)], &[store(0, 0, "srgba8")], "stored as srgba8");
-    refuse(&mut [at(0, Format::Rgba8Srgb)], &[store(0, 0, "u8norm")], "an sRGB target");
-    refuse(&mut [at(0, Format::R32Float)], &[store(2, 0, "i32")], "aligned to 4");
-    refuse(&mut [at(0, Format::Rgba32Float)], &[store(56, 0, "i32")], "not inside");
+    refuse(
+        &mut [at(0, Format::R32Float)],
+        &[store(0, 0, "srgba8")],
+        "stored as srgba8",
+    );
+    refuse(
+        &mut [at(0, Format::Rgba8Srgb)],
+        &[store(0, 0, "u8norm")],
+        "an sRGB target",
+    );
+    refuse(
+        &mut [at(0, Format::R32Float)],
+        &[store(2, 0, "i32")],
+        "aligned to 4",
+    );
+    refuse(
+        &mut [at(0, Format::Rgba32Float)],
+        &[store(56, 0, "i32")],
+        "not inside",
+    );
     refuse(
         &mut [at(0, Format::Rgba8Unorm), at(1, Format::Rgba8Unorm)],
         &[store(0, 0, "u8norm"), store(2, 1, "u8norm")],
@@ -157,25 +173,42 @@ fn the_tilebuffer_refuses_stores_that_are_not_the_targets() {
         },
         ..rgba8()
     };
-    refuse(&mut [ms], &[store(0, 0, "u8norm")], "dimension 2d in a job of 4");
+    refuse(
+        &mut [ms],
+        &[store(0, 0, "u8norm")],
+        "dimension 2d in a job of 4",
+    );
     // 48 bytes a sample at 4 samples pass the bytes of a tile.
     refuse(
-        &mut [Target {
-            format: Format::Rgba32Float,
-            ..ms
-        }, Target {
-            index: 1,
-            format: Format::Rgba32Float,
-            ..ms
-        }, Target {
-            index: 2,
-            format: Format::Rgba32Float,
-            ..ms
-        }],
+        &mut [
+            Target {
+                format: Format::Rgba32Float,
+                ..ms
+            },
+            Target {
+                index: 1,
+                format: Format::Rgba32Float,
+                ..ms
+            },
+            Target {
+                index: 2,
+                format: Format::Rgba32Float,
+                ..ms
+            },
+        ],
         &[
-            TileStore { ms: true, ..store(0, 0, "i32") },
-            TileStore { ms: true, ..store(16, 1, "i32") },
-            TileStore { ms: true, ..store(32, 2, "i32") },
+            TileStore {
+                ms: true,
+                ..store(0, 0, "i32")
+            },
+            TileStore {
+                ms: true,
+                ..store(16, 1, "i32")
+            },
+            TileStore {
+                ms: true,
+                ..store(32, 2, "i32")
+            },
         ],
         "bytes of a tile",
     );

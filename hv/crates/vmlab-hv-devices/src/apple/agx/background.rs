@@ -303,7 +303,10 @@ pub fn end_of_tile(
 pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
     let mut known: HashMap<u16, u16> = HashMap::new();
     let mut out = Vec::new();
-    let parts = program.preamble.iter().chain(std::iter::once(&program.main));
+    let parts = program
+        .preamble
+        .iter()
+        .chain(std::iter::once(&program.main));
     for code in parts {
         for ins in code {
             match ins.op {
@@ -330,7 +333,9 @@ pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
                     let (offset, texture) = (ins.srcs[0], ins.srcs[2]);
                     let at = ins.offset;
                     if offset.kind != Kind::Reg {
-                        return Err(format!("the imgwblk at +{at:#x}: a tile offset not in a register"));
+                        return Err(format!(
+                            "the imgwblk at +{at:#x}: a tile offset not in a register"
+                        ));
                     }
                     let Some(&value) = known.get(&(offset.value as u16)) else {
                         return Err(format!(

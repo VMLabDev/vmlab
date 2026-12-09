@@ -331,7 +331,8 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
 /// ETC2 on the host CPU (GH6) but no ASTC, which only a device that
 /// samples it takes.
 pub fn not_sampled(device: &str, format: vk::Format) -> String {
-    let astc = (vk::Format::ASTC_4X4_UNORM_BLOCK.as_raw()..=vk::Format::ASTC_12X12_SRGB_BLOCK.as_raw())
+    let astc = (vk::Format::ASTC_4X4_UNORM_BLOCK.as_raw()
+        ..=vk::Format::ASTC_12X12_SRGB_BLOCK.as_raw())
         .contains(&format.as_raw());
     if astc {
         format!(
