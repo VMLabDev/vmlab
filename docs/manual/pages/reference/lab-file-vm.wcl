@@ -413,7 +413,9 @@ SRC
     feedback, geometry shaders and tessellation. A job that needs what the
     model does not run yet is refused by name in vmlab-hv's log and
     aborted, and the guest's driver reports a GPU channel error for it;
-    Mesa's compute blit and layered render passes are among those. Mesa's
+    Mesa's compute blit and layered render passes are among those. One
+    known fault is not refused: on a hardware host GPU, a draw whose vertex
+    buffer transform feedback filled draws nothing. Mesa's
     Vulkan driver runs in part and is not yet a supported surface. The M1 takes no other mode, and no
     `vram`. Online snapshots are refused, as for every accelerated GPU on
     vmlab-hv; offline snapshots are not affected.

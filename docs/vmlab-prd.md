@@ -3431,7 +3431,9 @@ m1n1, U-Boot and Linux.
   runs. A job that uses what the model does not run yet is refused by name
   in vmlab-hv's log and aborted, and the guest sees a GPU channel error
   (the dEQP baselines of the phase's reports name them, among them Mesa's
-  compute blit and layered render passes). Mesa's Vulkan driver runs in
+  compute blit and layered render passes). One fault is silent: on a
+  hardware host GPU a draw from a buffer that transform feedback filled
+  shows nothing (GZ20-REPORT.md, F1). Mesa's Vulkan driver runs in
   part (GS3) and is not yet a supported surface.
 - **Profile.** `asahi` sets `agent_transport = "board-uart"`, four vCPUs,
   8 GiB and `acpi_shutdown = false`. It declares no GPU: the VM's `gpu {
