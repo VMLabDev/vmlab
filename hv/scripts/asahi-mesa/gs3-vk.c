@@ -64,6 +64,17 @@
  * tiling, the eight colour attachments of one render pass, each cleared
  * to a colour of its own and given the triangle in a colour of its own by
  * one fragment shader of eight outputs. The CPU checks the points of each.
+ *
+ * `gs3-vk samples` (asahi GZ26b2c) renders into an RGBA8 image of 4
+ * samples in optimal tiling: one render pass clears it and draws the
+ * triangle with 4 samples a pixel, and a second render pass loads it and
+ * draws over the whole image a fragment shader run once per sample
+ * (gl_SampleID, sampleRateShading) that reads its sample of the
+ * attachment through VK_KHR_dynamic_rendering_local_read and writes it
+ * into a storage buffer, a word a sample. The CPU checks every sample of
+ * every pixel against the triangle's cover of the standard location of
+ * that sample: the triangle colour where it covers it, the clear colour
+ * where it does not, and pixels on the triangle's edges that hold both.
  * Written for this repo (C1, D3); it copies nothing of Mesa.
  */
 #include <stdint.h>
@@ -77,6 +88,8 @@
 #include "gs3-vk-layer.frag.h"
 #include "gs3-vk-layer.vert.h"
 #include "gs3-vk-pick.frag.h"
+#include "gs3-vk-samples-tri.frag.h"
+#include "gs3-vk-samples.frag.h"
 #include "gs3-vk-pattern.frag.h"
 #include "gs3-vk-sparse.comp.h"
 #include "gs3-vk-sparse.frag.h"
@@ -157,6 +170,7 @@ static int textured(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u
 static int sparse_frames(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 static int layered_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
+static int samples_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 
 int main(int argc, char **argv)
 {
@@ -166,6 +180,7 @@ int main(int argc, char **argv)
 	int sparse = argc > 1 && strcmp(argv[1], "sparse") == 0;
 	int layers = argc > 1 && strcmp(argv[1], "layers") == 0;
 	int eight = argc > 1 && strcmp(argv[1], "eight") == 0;
+	int samples = argc > 1 && strcmp(argv[1], "samples") == 0;
 	VkApplicationInfo app = {
 		.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
 		.pApplicationName = "gs3-vk",
@@ -354,24 +369,56 @@ int main(int argc, char **argv)
 		f->shaderResourceResidency = VK_TRUE;
 		sparse_features.pNext = &v13;
 	}
+	/* The multisampled frame: SampleId, stores from a fragment shader,
+	 * and the attachment read by local read. */
+	VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR local_read = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR,
+	};
+	VkPhysicalDeviceFeatures2 samples_features = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+	};
+	const char *samples_extensions[] = { VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME };
+	if (samples) {
+		samples_features.pNext = &local_read;
+		vkGetPhysicalDeviceFeatures2(physical, &samples_features);
+		VkPhysicalDeviceFeatures *f = &samples_features.features;
+		VkSampleCountFlags counts = props.properties.limits.framebufferColorSampleCounts;
+		printf("gs3-vk: samples: sampleRateShading %u, fragmentStoresAndAtomics %u, dynamicRenderingLocalRead %u, framebufferColorSampleCounts 0x%x\n",
+		       f->sampleRateShading, f->fragmentStoresAndAtomics,
+		       local_read.dynamicRenderingLocalRead, counts);
+		if (!f->sampleRateShading || !f->fragmentStoresAndAtomics ||
+		    !local_read.dynamicRenderingLocalRead || !(counts & VK_SAMPLE_COUNT_4_BIT)) {
+			printf("gs3-vk: samples: the device lacks a feature of the multisampled frame\n");
+			return 1;
+		}
+		memset(f, 0, sizeof(*f));
+		f->sampleRateShading = VK_TRUE;
+		f->fragmentStoresAndAtomics = VK_TRUE;
+		local_read.pNext = &v13;
+	}
 	VkDeviceCreateInfo device_info = {
 		.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-		.pNext = sparse ? (void *)&sparse_features : (void *)&v13,
+		.pNext = sparse	   ? (void *)&sparse_features
+			 : samples ? (void *)&samples_features
+				   : (void *)&v13,
 		.queueCreateInfoCount = 1,
 		.pQueueCreateInfos = &queue_info,
-		.enabledExtensionCount = pick ? 3 : tex ? 2 : layers ? 1 : 0,
-		.ppEnabledExtensionNames = tex || layers ? extensions : NULL,
+		.enabledExtensionCount = pick ? 3 : tex ? 2 : layers || samples ? 1 : 0,
+		.ppEnabledExtensionNames = samples	   ? samples_extensions
+					   : tex || layers ? extensions
+							   : NULL,
 	};
 	VkDevice device;
 	TRY(vkCreateDevice(physical, &device_info, NULL, &device), "vkCreateDevice");
 	printf("gs3-vk: the device is created\n");
 	VkQueue queue;
 	vkGetDeviceQueue(device, qf, 0, &queue);
-	if (tex || sparse || layers || eight) {
-		int r = tex	 ? textured(physical, device, queue, qf, pick)
-			: sparse ? sparse_frames(physical, device, queue, qf)
-			: layers ? layered_frame(physical, device, queue, qf)
-				 : eight_frame(physical, device, queue, qf);
+	if (tex || sparse || layers || eight || samples) {
+		int r = tex	  ? textured(physical, device, queue, qf, pick)
+			: sparse  ? sparse_frames(physical, device, queue, qf)
+			: layers  ? layered_frame(physical, device, queue, qf)
+			: samples ? samples_frame(physical, device, queue, qf)
+				  : eight_frame(physical, device, queue, qf);
 		vkDestroyDevice(device, NULL);
 		vkDestroyInstance(instance, NULL);
 		if (r == 0)
@@ -2003,13 +2050,17 @@ static int near4(const uint8_t *p, const uint8_t *want)
 }
 
 /* A pipeline of the triangle of `vertices` with `vs` and `fs` into `count`
- * colour attachments of `formats`, over a framebuffer of `w` by `h`. */
+ * colour attachments of `formats`, over a framebuffer of `w` by `h`, of
+ * `samples` samples, with the set of `set` when it is not null. */
 static int frame_pipeline(VkDevice device, VkShaderModule vs, VkShaderModule fs, uint32_t count,
-			  const VkFormat *formats, uint32_t w, uint32_t h, VkPipelineLayout *layout,
-			  VkPipeline *pipeline)
+			  const VkFormat *formats, uint32_t w, uint32_t h,
+			  VkSampleCountFlagBits samples, VkDescriptorSetLayout set,
+			  VkPipelineLayout *layout, VkPipeline *pipeline)
 {
 	VkPipelineLayoutCreateInfo layout_info = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.setLayoutCount = set != VK_NULL_HANDLE,
+		.pSetLayouts = &set,
 	};
 	TRY(vkCreatePipelineLayout(device, &layout_info, NULL, layout), "vkCreatePipelineLayout");
 	VkPipelineShaderStageCreateInfo stages[2] = {
@@ -2050,7 +2101,7 @@ static int frame_pipeline(VkDevice device, VkShaderModule vs, VkShaderModule fs,
 	};
 	VkPipelineMultisampleStateCreateInfo multisample = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-		.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+		.rasterizationSamples = samples,
 	};
 	VkPipelineColorBlendAttachmentState blends[EIGHT];
 	for (uint32_t i = 0; i < EIGHT; i++)
@@ -2283,7 +2334,8 @@ static int layered_frame(VkPhysicalDevice physical, VkDevice device, VkQueue que
 	VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
 	VkPipelineLayout layout;
 	VkPipeline pipeline;
-	if (frame_pipeline(device, vs, fs, 1, &format, LSIDE, LSIDE, &layout, &pipeline))
+	if (frame_pipeline(device, vs, fs, 1, &format, LSIDE, LSIDE, VK_SAMPLE_COUNT_1_BIT,
+			   VK_NULL_HANDLE, &layout, &pipeline))
 		return 1;
 	const float clears[1][4] = { { clear_colour[0], clear_colour[1], clear_colour[2],
 				       clear_colour[3] } };
@@ -2424,7 +2476,8 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		return 1;
 	VkPipelineLayout layout;
 	VkPipeline pipeline;
-	if (frame_pipeline(device, vs, fs, EIGHT, formats, WIDTH, HEIGHT, &layout, &pipeline))
+	if (frame_pipeline(device, vs, fs, EIGHT, formats, WIDTH, HEIGHT, VK_SAMPLE_COUNT_1_BIT,
+			   VK_NULL_HANDLE, &layout, &pipeline))
 		return 1;
 	struct frame f = {
 		.count = EIGHT,
@@ -2472,4 +2525,312 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		vkFreeMemory(device, memories[n], NULL);
 	}
 	return wrong != 0;
+}
+
+/* The frame of asahi GZ26b2c: `gs3-vk samples`. */
+#define SSIDE 64
+#define SAMPLES 4
+
+/* The standard locations of 4 samples in a pixel (Vulkan's), in 1/16. */
+static const int sample_at[SAMPLES][2] = { { 6, 2 }, { 14, 6 }, { 2, 10 }, { 10, 14 } };
+
+/* Which side of the edge from (ax, ay) to (bx, by) the point (x, y) is on,
+ * in pixels of the image. */
+static double edge(double ax, double ay, double bx, double by, double x, double y)
+{
+	return (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+}
+
+/* Whether the triangle of `vertices` covers the point (x, y) of an image
+ * of SSIDE by SSIDE: 1 inside, 0 outside, -1 too near an edge to say. */
+static int covers(double x, double y)
+{
+	double v[3][2];
+	for (int i = 0; i < 3; i++) {
+		v[i][0] = (vertices[2 * i] + 1.0) / 2.0 * SSIDE;
+		v[i][1] = (vertices[2 * i + 1] + 1.0) / 2.0 * SSIDE;
+	}
+	int out = 0;
+	double sign = edge(v[0][0], v[0][1], v[1][0], v[1][1], v[2][0], v[2][1]) > 0 ? 1.0 : -1.0;
+	for (int i = 0; i < 3; i++) {
+		const double *a = v[i], *b = v[(i + 1) % 3];
+		double e = sign * edge(a[0], a[1], b[0], b[1], x, y);
+		double len2 = (b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]);
+		/* Nearer than 1/100 of a pixel. */
+		if (e * e < 1e-4 * len2)
+			return -1;
+		if (e < 0)
+			out = 1;
+	}
+	return !out;
+}
+
+struct samples_pass {
+	VkImage image;
+	VkImageView view;
+	VkPipeline tri, read;
+	VkPipelineLayout read_layout;
+	VkDescriptorSet set;
+	VkBuffer vbo, cover, words;
+};
+
+static void record_samples(VkCommandBuffer cb, void *data)
+{
+	const struct samples_pass *p = data;
+	VkImageMemoryBarrier2 barrier = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+		.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+		.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+		.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+		.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+		.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.image = p->image,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
+	VkDependencyInfo dep = {
+		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+		.imageMemoryBarrierCount = 1,
+		.pImageMemoryBarriers = &barrier,
+	};
+	vkCmdPipelineBarrier2(cb, &dep);
+	/* The first render pass: the clear and the triangle. */
+	VkRenderingAttachmentInfo colour = {
+		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+		.imageView = p->view,
+		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+	};
+	memcpy(colour.clearValue.color.float32, clear_colour, sizeof(clear_colour));
+	VkRenderingInfo rendering = {
+		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+		.renderArea = { { 0, 0 }, { SSIDE, SSIDE } },
+		.layerCount = 1,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &colour,
+	};
+	VkDeviceSize zero = 0;
+	vkCmdBeginRendering(cb, &rendering);
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->tri);
+	vkCmdBindVertexBuffers(cb, 0, 1, &p->vbo, &zero);
+	vkCmdDraw(cb, 3, 1, 0, 0);
+	vkCmdEndRendering(cb);
+	/* The second render pass loads the image and reads each sample. */
+	barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+	barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+	barrier.dstStageMask =
+		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+	barrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT |
+				VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+				VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	barrier.newLayout = VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR;
+	vkCmdPipelineBarrier2(cb, &dep);
+	colour.imageLayout = VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR;
+	colour.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+	vkCmdBeginRendering(cb, &rendering);
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->read);
+	vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->read_layout, 0, 1, &p->set,
+				0, NULL);
+	vkCmdBindVertexBuffers(cb, 0, 1, &p->cover, &zero);
+	vkCmdDraw(cb, 3, 1, 0, 0);
+	vkCmdEndRendering(cb);
+	VkMemoryBarrier2 to_host = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+		.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+		.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+		.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+		.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT,
+	};
+	VkDependencyInfo host_dep = {
+		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+		.memoryBarrierCount = 1,
+		.pMemoryBarriers = &to_host,
+	};
+	vkCmdPipelineBarrier2(cb, &host_dep);
+}
+
+/* `gs3-vk samples`: an RGBA8 image of 4 samples, cleared and given the
+ * triangle in one render pass, loaded by a second whose one draw over the
+ * image writes every sample into a storage buffer. The CPU checks every
+ * sample against the triangle's cover of its standard location. */
+static int samples_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf)
+{
+	VkPhysicalDeviceProperties props;
+	vkGetPhysicalDeviceProperties(physical, &props);
+	printf("gs3-vk: samples: standardSampleLocations %u\n",
+	       props.limits.standardSampleLocations);
+	VkPhysicalDeviceMemoryProperties memory;
+	vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+	VkImageCreateInfo image_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+		.imageType = VK_IMAGE_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.extent = { SSIDE, SSIDE, 1 },
+		.mipLevels = 1,
+		.arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_4_BIT,
+		.tiling = VK_IMAGE_TILING_OPTIMAL,
+		.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
+		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+	};
+	struct samples_pass p = { 0 };
+	TRY(vkCreateImage(device, &image_info, NULL, &p.image), "vkCreateImage (samples)");
+	VkMemoryRequirements req;
+	vkGetImageMemoryRequirements(device, p.image, &req);
+	int type = memory_type(&memory, req.memoryTypeBits, 0);
+	if (type < 0) {
+		printf("gs3-vk: samples: no memory for the image\n");
+		return 1;
+	}
+	VkMemoryAllocateInfo alloc = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+		.allocationSize = req.size,
+		.memoryTypeIndex = (uint32_t)type,
+	};
+	VkDeviceMemory image_memory;
+	TRY(vkAllocateMemory(device, &alloc, NULL, &image_memory), "vkAllocateMemory");
+	TRY(vkBindImageMemory(device, p.image, image_memory, 0), "vkBindImageMemory");
+	VkImageViewCreateInfo view_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = p.image,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
+	TRY(vkCreateImageView(device, &view_info, NULL, &p.view), "vkCreateImageView (samples)");
+	/* The triangle, a triangle that covers the image, and the words of
+	 * the samples, each first a value no RGBA8 colour of the frame has. */
+	static const float cover[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+	static uint32_t words[SSIDE * SSIDE * SAMPLES];
+	for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); i++)
+		words[i] = 0x01020304;
+	VkDeviceMemory vbo_memory, cover_memory, words_memory;
+	if (buffer(physical, device, sizeof(vertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices,
+		   &p.vbo, &vbo_memory) ||
+	    buffer(physical, device, sizeof(cover), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, cover,
+		   &p.cover, &cover_memory) ||
+	    buffer(physical, device, sizeof(words), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, words,
+		   &p.words, &words_memory))
+		return 1;
+	VkDescriptorSetLayoutBinding bindings[2] = {
+		{ 0, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
+		{ 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
+	};
+	VkDescriptorSetLayoutCreateInfo set_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+		.bindingCount = 2,
+		.pBindings = bindings,
+	};
+	VkDescriptorSetLayout set_layout;
+	TRY(vkCreateDescriptorSetLayout(device, &set_info, NULL, &set_layout),
+	    "vkCreateDescriptorSetLayout");
+	VkDescriptorPoolSize sizes[2] = {
+		{ VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1 },
+		{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 },
+	};
+	VkDescriptorPoolCreateInfo pool_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+		.maxSets = 1,
+		.poolSizeCount = 2,
+		.pPoolSizes = sizes,
+	};
+	VkDescriptorPool pool;
+	TRY(vkCreateDescriptorPool(device, &pool_info, NULL, &pool), "vkCreateDescriptorPool");
+	VkDescriptorSetAllocateInfo set_alloc = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+		.descriptorPool = pool,
+		.descriptorSetCount = 1,
+		.pSetLayouts = &set_layout,
+	};
+	TRY(vkAllocateDescriptorSets(device, &set_alloc, &p.set), "vkAllocateDescriptorSets");
+	VkDescriptorImageInfo input = {
+		.imageView = p.view,
+		.imageLayout = VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR,
+	};
+	VkDescriptorBufferInfo out = { p.words, 0, VK_WHOLE_SIZE };
+	VkWriteDescriptorSet writes[2] = {
+		{ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = p.set, .dstBinding = 0,
+		  .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
+		  .pImageInfo = &input },
+		{ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = p.set, .dstBinding = 1,
+		  .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+		  .pBufferInfo = &out },
+	};
+	vkUpdateDescriptorSets(device, 2, writes, 0, NULL);
+	VkShaderModule vs, tri_fs, read_fs;
+	if (shader(device, gs3_vk_vert, sizeof(gs3_vk_vert), &vs) ||
+	    shader(device, gs3_vk_samples_tri_frag, sizeof(gs3_vk_samples_tri_frag), &tri_fs) ||
+	    shader(device, gs3_vk_samples_frag, sizeof(gs3_vk_samples_frag), &read_fs))
+		return 1;
+	VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+	VkPipelineLayout tri_layout;
+	if (frame_pipeline(device, vs, tri_fs, 1, &format, SSIDE, SSIDE, VK_SAMPLE_COUNT_4_BIT,
+			   VK_NULL_HANDLE, &tri_layout, &p.tri) ||
+	    frame_pipeline(device, vs, read_fs, 1, &format, SSIDE, SSIDE, VK_SAMPLE_COUNT_4_BIT,
+			   set_layout, &p.read_layout, &p.read))
+		return 1;
+	if (submit_one(device, queue, qf, record_samples, &p))
+		return 1;
+	printf("gs3-vk: samples: the frame of %d samples is done, %llu bytes\n", SAMPLES,
+	       (unsigned long long)req.size);
+	uint32_t *got;
+	TRY(vkMapMemory(device, words_memory, 0, VK_WHOLE_SIZE, 0, (void **)&got), "vkMapMemory");
+	long wrong = 0, near = 0, mixed = 0, inside = 0;
+	for (int y = 0; y < SSIDE; y++)
+		for (int x = 0; x < SSIDE; x++) {
+			int seen[2] = { 0, 0 };
+			for (int s = 0; s < SAMPLES; s++) {
+				double sx = x + sample_at[s][0] / 16.0, sy = y + sample_at[s][1] / 16.0;
+				int c = covers(sx, sy);
+				uint32_t w = got[(y * SSIDE + x) * SAMPLES + s];
+				uint8_t p8[4] = { w & 0xff, (w >> 8) & 0xff, (w >> 16) & 0xff, w >> 24 };
+				int is_tri = near4(p8, tri_expect), is_clear = near4(p8, clear_expect);
+				if (c < 0) {
+					near++;
+					if (!is_tri && !is_clear) {
+						wrong++;
+						printf("gs3-vk: samples: (%d, %d) sample %d on an edge is %08x\n",
+						       x, y, s, w);
+					}
+					continue;
+				}
+				seen[c]++;
+				if (c ? !is_tri : !is_clear) {
+					if (wrong < 16)
+						printf("gs3-vk: samples: (%d, %d) sample %d is %08x, %s\n", x,
+						       y, s, w, c ? "inside" : "outside");
+					wrong++;
+				}
+			}
+			mixed += seen[0] && seen[1];
+			inside += seen[1] == SAMPLES;
+		}
+	vkUnmapMemory(device, words_memory);
+	unsigned total = SSIDE * SSIDE * SAMPLES;
+	printf("gs3-vk: samples: %ld of %u samples are wrong, %ld on an edge\n", wrong, total, near);
+	printf("gs3-vk: samples: %ld pixels inside, %ld pixels of both colours\n", inside, mixed);
+	if (wrong == 0 && mixed > 0 && inside > 0)
+		printf("gs3-vk: samples: every sample is read back as its location's cover\n");
+	vkDestroyPipeline(device, p.tri, NULL);
+	vkDestroyPipeline(device, p.read, NULL);
+	vkDestroyPipelineLayout(device, tri_layout, NULL);
+	vkDestroyPipelineLayout(device, p.read_layout, NULL);
+	vkDestroyDescriptorPool(device, pool, NULL);
+	vkDestroyDescriptorSetLayout(device, set_layout, NULL);
+	vkDestroyShaderModule(device, vs, NULL);
+	vkDestroyShaderModule(device, tri_fs, NULL);
+	vkDestroyShaderModule(device, read_fs, NULL);
+	vkDestroyBuffer(device, p.vbo, NULL);
+	vkDestroyBuffer(device, p.cover, NULL);
+	vkDestroyBuffer(device, p.words, NULL);
+	vkFreeMemory(device, vbo_memory, NULL);
+	vkFreeMemory(device, cover_memory, NULL);
+	vkFreeMemory(device, words_memory, NULL);
+	vkDestroyImageView(device, p.view, NULL);
+	vkDestroyImage(device, p.image, NULL);
+	vkFreeMemory(device, image_memory, NULL);
+	return wrong != 0 || mixed == 0 || inside == 0;
 }
