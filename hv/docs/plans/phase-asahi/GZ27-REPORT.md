@@ -693,4 +693,32 @@ refusal: its results for these four cases do not hold after GZ27e.
   `a_thread_of_a_draw_takes_its_share_of_the_budget_of_the_render` and
   `the_first_part_of_a_launch_is_sized_from_a_safe_start`
   (`cdm_tests.rs`) check the rules of G11 to G13.
+- `a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name`
+  (`render_tests.rs`) puts that loop ahead of Mesa's fragment shader of
+  the uniform colour in the triangle scene. On a device the triangle is
+  drawn in its colour under the first budget. Under a budget of 500 steps
+  a pixel the job is refused by name.
+
+### Measurements
+
+- **The translator on helios** at `12c71dad6`: `cargo test -p
+  vmlab-hv-agx --lib draw`, 5 passed, 0 failed. `spirv-val` (SPIRV-Tools
+  v2026.4) accepted the vertex and the fragment module.
+- **The `apple::agx` tests on lavapipe** at `46143772d`, in a throwaway
+  `archlinux:latest` container (MD15: `vulkan-swrast 1:26.3.1-3`,
+  `vulkan-icd-loader 1.4.363.0-1`), work folder
+  `/home/vmlab/src/stc/b1889`: 321 passed, 0 failed, the looping draw's
+  test among them.
+- **No RADV check ran.** The card allows one only when every submission
+  there is under 100 ms, and this run measured no submission times: the
+  test binary logs nothing at debug level. No host GPU was used.
+
+### What is left
+
+- G11: overdraw is not in the estimate of a render's invocations. A draw
+  of many layers of primitives whose fragment shader loops up to its share
+  is bounded only by the rate of its refusal.
+- A RADV check of the looping draw's test and of cases 26, 27, 48 and 49,
+  with the submission times traced, under the lock.
+- G6, F2 and F5 as GZ27e left them.
 
