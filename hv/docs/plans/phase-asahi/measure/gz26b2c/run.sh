@@ -13,7 +13,9 @@
 # on renderD129 through RADV's ICD alone, under C2's lock for at most 30
 # minutes. The output goes to b1879/results/<what>-<time>.log.
 # GZ26B2C_DIR is another work folder. lavapipe needs the virgl cache of
-# `just ci::hv-lint` under VMLAB_TARGET_ROOT, or VIRGL.
+# `just ci::hv-lint` under VMLAB_TARGET_ROOT, or VIRGL. The checkout is
+# mounted read-only at its own path, where the tests that read a corpus
+# file at run time find it.
 # check-shell-paths: no-errexit the exit status of the run is reported, not acted on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
@@ -44,7 +46,7 @@ for line in open(sys.argv[1]):
 	[ -n "$bin" ] || exit 1
 	cp "$bin" "$w/devices-tests" || exit 1
 	docker run --rm --device /dev/udmabuf -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
-		-v "$w:/w" -v "$virgl/lib:/virgl:ro" archlinux:latest bash -c 'set -eu
+		-v "$w:/w" -v "$virgl/lib:/virgl:ro" -v "$PWD:$PWD:ro" archlinux:latest bash -c 'set -eu
 		pacman -Sy --noconfirm --needed vulkan-swrast vulkan-icd-loader libepoxy libdrm mesa > /w/pacman.log
 		pacman -Q vulkan-swrast vulkan-icd-loader > /w/versions-arch.txt
 		status=0
