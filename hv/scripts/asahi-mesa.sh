@@ -32,7 +32,8 @@
 # gs3-vk-layer.frag) and of its frame of eight attachments
 # (asahi-mesa/gs3-vk-eight.frag), compiled the same way, and card GZ26b2c
 # the shaders of its multisampled frame (asahi-mesa/gs3-vk-samples-tri.frag
-# and gs3-vk-samples-two.frag). Card GZ16d adds its image program
+# and gs3-vk-samples-two.frag), and card GZ26b2d its read by local read
+# (asahi-mesa/gs3-vk-samples.frag). Card GZ16d adds its image program
 # (asahi-mesa/gz16-img.c, ours), linked against Mesa's EGL and GLES. Card
 # GZ18b adds its GLES 3.0 transform feedback program (asahi-mesa/gz18-xfb.c,
 # ours), linked against Mesa's EGL and GLES and libm. Card GZ19 adds its
@@ -95,6 +96,7 @@ cp "$here/asahi-mesa/gs3-vk-layer.frag" "$work/gs3-vk-layer.frag"
 cp "$here/asahi-mesa/gs3-vk-eight.frag" "$work/gs3-vk-eight.frag"
 cp "$here/asahi-mesa/gs3-vk-samples-tri.frag" "$work/gs3-vk-samples-tri.frag"
 cp "$here/asahi-mesa/gs3-vk-samples-two.frag" "$work/gs3-vk-samples-two.frag"
+cp "$here/asahi-mesa/gs3-vk-samples.frag" "$work/gs3-vk-samples.frag"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -233,6 +235,7 @@ glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_layer_frag -o /w/gs3-vk-l
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_eight_frag -o /w/gs3-vk-eight.frag.h /w/gs3-vk-eight.frag >/dev/null
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_samples_tri_frag -o /w/gs3-vk-samples-tri.frag.h /w/gs3-vk-samples-tri.frag >/dev/null
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_samples_two_frag -o /w/gs3-vk-samples-two.frag.h /w/gs3-vk-samples-two.frag >/dev/null
+glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_samples_frag -o /w/gs3-vk-samples.frag.h /w/gs3-vk-samples.frag >/dev/null
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gs3-vk /w/gs3-vk.c \
 	-I/w -I/w/mesa/include /usr/lib/aarch64-linux-gnu/libvulkan.so.1
 # glibc and every library that the program and Mesa need, by their
