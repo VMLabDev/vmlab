@@ -145,6 +145,11 @@ pub(super) struct Found {
     /// slot of each such `imgw` by its part and offset.
     pub heap_images: Vec<HeapImage>,
     pub heap_slots: HashMap<(bool, usize), u32>,
+    /// The level of each image load (`rw`) whose level register the trace
+    /// knows by [`constant_in_reach`], by its part and offset (GZ26b4: a
+    /// fragment program's load of a spilled render target comes after the
+    /// control flow of the stores and loads before it).
+    pub levels: HashMap<(bool, usize), u64>,
     /// The trace, and the position of each instruction by its part and
     /// offset, for the constants the translation asks it for.
     trace: Option<Trace>,
@@ -356,11 +361,12 @@ impl Trace {
 /// The value of the register `o` that the instruction at index `at` of
 /// `part` (position `here`) reads, when its last write in the order of the
 /// code is a constant one (`ldimm`, or a `mov` of an operand the trace
-/// knows) that every thread running the read has run (GZ26b3): the part
-/// has no loop, and between the write and the read the control flow only
-/// opens blocks (`if`) and closes no more than it opened, with no `else`
-/// of the write's own block. Mesa's spilled render targets take the offset
-/// of their PBE descriptor so, from an `ldimm` or a `mov` of a uniform the
+/// knows) that every thread running the read has run (GZ26b3): no loop
+/// holds the read and not the write, no loop turns back or tests a break
+/// between them (GZ26b4), and between them the control flow only opens
+/// blocks (`if`) and closes no more than it opened, with no `else` of the
+/// write's own block. Mesa's spilled render targets take the offset of
+/// their PBE descriptor so, from an `ldimm` or a `mov` of a uniform the
 /// preamble filled, before or inside the `if` of the store's bounds check
 /// and after the stores of earlier targets.
 fn constant_in_reach(
@@ -374,14 +380,6 @@ fn constant_in_reach(
     if o.kind != Kind::Reg || o.abs || o.neg || o.sx {
         return None;
     }
-    if part.iter().any(|i| {
-        matches!(
-            i.op,
-            Op::JmpAny | Op::JmpNone | Op::WhileIcmp | Op::WhileFcmp
-        )
-    }) {
-        return None;
-    }
     let want = halves_of(o, preamble);
     // The last write of the register before the read.
     let w = (0..at)
@@ -391,11 +389,34 @@ fn constant_in_reach(
     if is_flow(ins.op) {
         return None;
     }
+    // GZ26b4: a loop whose body holds the read and not the write. Its body
+    // starts at the target of the backward `jmp_any` that closes it (GX6,
+    // `flow.rs`), and no instruction marks that start: a target after the
+    // write and at or before the read means that a later pass reads what
+    // the body wrote, not the write's value.
+    let (from, to) = (ins.offset as i64, part[at].offset as i64);
+    if part.iter().any(|j| {
+        j.op == Op::JmpAny && {
+            let t = super::flow::jump_target(j);
+            from < t && t <= to
+        }
+    }) {
+        return None;
+    }
     // From the write to the read the levels the control flow opens (an
     // `if`'s `nest`) are never fewer than it closes (a `pop_exec`'s), and
     // no `else` turns the write's own level.
     let mut open: i64 = 0;
     for between in &part[w + 1..at] {
+        // GZ26b4: in a part with a loop (Mesa's multisampled background and
+        // fragment programs run one over the samples) the write reaches the
+        // read in the same pass of a loop that holds both when no back edge
+        // (`jmp_any`) and no break or continue test (`while`) comes between
+        // them. A `jmp_none` is always forward and skips only code no
+        // thread runs.
+        if matches!(between.op, Op::JmpAny | Op::WhileIcmp | Op::WhileFcmp) {
+            return None;
+        }
         let nest = i64::try_from(between.immediate("nest").unwrap_or(0)).unwrap_or(0);
         match between.op {
             Op::IfIcmp | Op::IfFcmp | Op::PopExec if nest == 0 => return None,
@@ -448,6 +469,16 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 op: ins.op.name(),
                 why,
             };
+            if matches!(ins.op, Op::Smpf | Op::Smpi)
+                && ins.modifier("rw") == Some(1)
+                && let Some(level) = ins.srcs.get(4).and_then(|lod| {
+                    trace
+                        .value(lod, preamble, here)
+                        .or_else(|| constant_in_reach(&trace, part, at, here, preamble, lod))
+                })
+            {
+                found.levels.insert((preamble, ins.offset), level);
+            }
             if ins.op == Op::Imgw && ins.srcs[1].kind != Kind::None {
                 // GZ16e: a base the program writes, or an offset the trace
                 // does not know, is left for the `imgw` to refuse.
@@ -516,7 +547,16 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                     base.value >> 1
                 )));
             }
-            let offset = match trace.value(&offset, preamble, here) {
+            // F1 of GZ26b3 for a sample too (GZ26b4): the offset of the
+            // texture descriptor of a spilled render target that a blend
+            // loads is an `ldimm` after the control flow of the stores
+            // before it.
+            let known = trace.value(&offset, preamble, here).or_else(|| {
+                (slot.is_none())
+                    .then(|| constant_in_reach(&trace, part, at, here, preamble, &offset))
+                    .flatten()
+            });
+            let offset = match known {
                 Some(v) => v,
                 // A texture sampled at an offset that the thread computes
                 // is rung 2 (GZ24, [`super::computed`]): the main part

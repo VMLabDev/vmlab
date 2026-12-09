@@ -78,7 +78,18 @@ pub(super) fn has_control_flow(program: &Program) -> bool {
         .any(|i| is_flow(i.op))
 }
 
-fn jump_target(ins: &Instr) -> i64 {
+/// Whether a program has a loop (#1889): a backward `jmp_any`, the only
+/// jump [`structure`] takes as one.
+pub(super) fn has_loop(program: &Program) -> bool {
+    program
+        .preamble
+        .iter()
+        .flatten()
+        .chain(&program.main)
+        .any(|i| i.op == Op::JmpAny && jump_target(i) < i.offset as i64)
+}
+
+pub(super) fn jump_target(ins: &Instr) -> i64 {
     ins.offset as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32)
 }
 
@@ -297,8 +308,8 @@ impl Tx<'_> {
                     self.loops -= 1;
                     body_done?;
                     // #1882: a kernel's thread counts its steps against the
-                    // bound of a submission.
-                    if self.stage == Stage::Kernel {
+                    // bound of a submission; #1889: so does a draw's.
+                    if self.stage == Stage::Kernel || self.draw_steps {
                         self.count_steps(steps(body));
                     }
                     self.m.emit_void(op::BRANCH, &[latch]);

@@ -49,6 +49,7 @@ run *args: require-legacy-store image-build
 	asahi="${VMLAB_E2E_ASAHI_M1N1:+$(realpath "$VMLAB_E2E_ASAHI_M1N1")}"; \
 	asahi_gpu="${VMLAB_E2E_ASAHI_GPU_M1N1:+$(realpath "$VMLAB_E2E_ASAHI_GPU_M1N1")}"; \
 	asahi_reference="${VMLAB_E2E_ASAHI_GPU_REFERENCE:+$(realpath "$VMLAB_E2E_ASAHI_GPU_REFERENCE")}"; \
+	asahi_gz20="${VMLAB_E2E_ASAHI_GPU_GZ20_REFERENCE:+$(realpath "$VMLAB_E2E_ASAHI_GPU_GZ20_REFERENCE")}"; \
 	docker run --rm --init --privileged --device /dev/kvm --memory 24g --memory-swap 24g \
 		-e VMLAB_E2E_RENDER_NODE -e VMLAB_E2E_APPLE_SMC_OSK \
 		-v {{cache}}:/root/.local/share/vmlab/cache/artefacts \
@@ -60,6 +61,7 @@ run *args: require-legacy-store image-build
 		${asahi:+-v "$asahi:/asahi/m1n1.macho:ro" -e VMLAB_E2E_ASAHI_M1N1=/asahi/m1n1.macho} \
 		${asahi_gpu:+-v "$asahi_gpu:/asahi/gpu.macho:ro" -e VMLAB_E2E_ASAHI_GPU_M1N1=/asahi/gpu.macho} \
 		${asahi_reference:+-v "$asahi_reference:/asahi/gz11-reference.ppm:ro" -e VMLAB_E2E_ASAHI_GPU_REFERENCE=/asahi/gz11-reference.ppm} \
+		${asahi_gz20:+-v "$asahi_gz20:/asahi/gz20-reference.ppm:ro" -e VMLAB_E2E_ASAHI_GPU_GZ20_REFERENCE=/asahi/gz20-reference.ppm} \
 		{{image}} {{args}}
 
 # Drop the download cache volume

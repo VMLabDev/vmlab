@@ -232,9 +232,11 @@ fn parts(groups: [u32; 3], mut sizes: impl FnMut(&cdm::Part) -> u64, first: u64)
 /// one launch of 1,048,576 threads in groups of 32, which ran 2.04 s as one
 /// submission on RADV, past amdgpu's `lockup_timeout` of 2 s, and the next
 /// case (`..._alloc_none_65536`) lost the device at its first submission.
-/// Split, its 32,768 groups are 1,024 first; at the rate RADV gave (2 s
-/// for the whole launch) each later part is sized to 250 ms, 4,015 groups,
-/// and no part takes more than an eighth of the limit.
+/// Split, its 32,768 groups start with a part of 2,048 threads, 64 groups
+/// (#1889: sized before any rate is known, no longer 1,024 groups); at the
+/// rate RADV gave (2 s for the whole launch) the next is eight times that,
+/// each later part is sized to 250 ms, 4,015 groups, and no part takes
+/// more than an eighth of the limit.
 #[test]
 fn the_16_mib_copy_of_non_resident_buffer_copy_src_runs_in_parts_below_the_host_limit() {
     let grid = Grid {
@@ -247,15 +249,17 @@ fn the_16_mib_copy_of_non_resident_buffer_copy_src_runs_in_parts_below_the_host_
     let got = parts(
         grid.groups(),
         |p| cdm::next_part(p.groups(), p.groups() * ns_per_group),
-        cdm::FIRST_PART_GROUPS,
+        cdm::first_part(grid.threads_per_group()),
     );
-    assert_eq!(got[0].count, [1024, 1, 1]);
+    assert_eq!(got[0].count, [64, 1, 1]);
     for p in &got {
         assert!(p.groups() * ns_per_group <= cdm::PART_TARGET_NS, "{p:?}");
     }
-    assert_eq!(got[1].base, [1024, 0, 0]);
-    assert_eq!(got[1].count, [4015, 1, 1]);
-    assert_eq!(got.len(), 9, "{got:?}");
+    assert_eq!(got[1].base, [64, 0, 0]);
+    assert_eq!(got[1].count, [512, 1, 1]);
+    assert_eq!(got[2].base, [576, 0, 0]);
+    assert_eq!(got[2].count, [4015, 1, 1]);
+    assert_eq!(got.len(), 11, "{got:?}");
     // The 64 KiB case's launch, 128 groups, stays one dispatch.
     let small = Grid {
         global: [4096, 1, 1],
@@ -327,6 +331,23 @@ fn the_parts_of_a_grid_are_planes_rows_or_runs_and_cover_it_once() {
     }
 }
 
+/// #1889: the first part of a launch holds 2,048 threads, at least one
+/// group, before any rate of the launch is known: no more than a GPU runs
+/// at one time, so its time is about that of one thread, which the budget
+/// of its steps bounds.
+#[test]
+fn the_first_part_of_a_launch_is_sized_from_a_safe_start() {
+    assert_eq!(cdm::first_part(32), 64);
+    assert_eq!(cdm::first_part(1), cdm::FIRST_PART_THREADS);
+    assert_eq!(cdm::first_part(1024), 2);
+    // A group larger than the start is still one part of one group.
+    assert_eq!(cdm::first_part(4096), 1);
+    assert_eq!(cdm::first_part(0), cdm::FIRST_PART_THREADS);
+    // 1,024 groups of 32 threads, which #1882 ran as the first part,
+    // are 32,768 threads: sixteen times the start.
+    assert_eq!(1024 * 32 / cdm::first_part(32) / 32, 16);
+}
+
 /// The next part holds what the target time holds at the rate of the last
 /// part, at most eight times it and at least one group.
 #[test]
@@ -352,16 +373,90 @@ fn the_next_part_follows_the_rate_of_the_last() {
 fn the_budget_of_a_thread_in_non_resident_buffer_copy_src_follows_the_rate_of_a_refusal() {
     let bound = cdm::SUBMISSION_BOUND_NS;
     let most = cdm::MAX_THREAD_STEPS;
-    // No thread past its budget: as it is, however long it took.
-    assert_eq!(cdm::next_budget(most, 10 * bound, false), most);
-    assert_eq!(cdm::next_budget(most / 2, 1, false), most / 2);
+    let next = |budget, took, refused| cdm::next_budget(budget, most, took, refused, false);
+    // No thread past its budget in more than half the bound: as it is,
+    // however long it took.
+    assert_eq!(next(most, 10 * bound, false), most);
+    assert_eq!(next(most / 2, bound, false), most / 2);
     // A refusal that took four times the bound: a quarter.
-    assert_eq!(cdm::next_budget(most, 4 * bound, true), most / 4);
+    assert_eq!(next(most, 4 * bound, true), most / 4);
     // A refusal in half the bound grows twice, and never past the most.
-    assert_eq!(cdm::next_budget(most / 4, bound / 2, true), most / 2);
-    assert_eq!(cdm::next_budget(most, 1, true), most);
+    assert_eq!(next(most / 4, bound / 2, true), most / 2);
+    assert_eq!(next(most, 1, true), most);
     // Never below one step.
-    assert_eq!(cdm::next_budget(1, u64::MAX, true), 1);
+    assert_eq!(next(1, u64::MAX, true), 1);
+}
+
+/// N1 of #1882's review (#1889): a budget that a slow submission made
+/// small grows back when the submissions after it run fast, twice a
+/// submission and never past the most, and a submission that is not fast
+/// leaves it. GZ27e's RADV run: the refused first submission of case 48
+/// took 513 ms, and the budget fell to about 6.5 million steps; three
+/// fast submissions after it bring it back to the most.
+#[test]
+fn the_budget_grows_back_after_fast_submissions() {
+    let bound = cdm::SUBMISSION_BOUND_NS;
+    let most = cdm::MAX_THREAD_STEPS;
+    let next = |budget, took, refused| cdm::next_budget(budget, most, took, refused, false);
+    let fell = next(most, 513_000_000, true);
+    assert!((6_000_000..7_000_000).contains(&fell), "{fell}");
+    let mut budget = fell;
+    let mut grown = 0;
+    while budget < most {
+        budget = next(budget, bound / 10, false);
+        grown += 1;
+    }
+    assert_eq!(budget, most);
+    assert_eq!(grown, 3, "6.5 million, then twice three times, capped");
+    // Twice, at most: a fast submission at the most stays there.
+    assert_eq!(next(most / 8, 1, false), most / 4);
+    assert_eq!(next(most, 1, false), most);
+    // At half the bound it still grows; past it, it stays.
+    assert_eq!(next(most / 8, bound / 2, false), most / 4);
+    assert_eq!(next(most / 8, bound / 2 + 1, false), most / 8);
+    // The budget of a render has its own most.
+    let render = cdm::MAX_RENDER_STEPS;
+    assert_eq!(
+        cdm::next_budget(render / 2, render, 1, false, false),
+        render
+    );
+    assert_eq!(
+        cdm::next_budget(render, render, 2 * bound, true, false),
+        render / 2
+    );
+}
+
+/// N1 of #1882's review (#1889): the first submission of a device holds
+/// the device's start-up (GZ27e: 467 ms and 513 ms on RADV for refused
+/// first submissions, 196 ms on lavapipe for 256 passes), so its time does
+/// not size the budget, refused or not; the second submission's does.
+#[test]
+fn the_first_submission_of_a_device_does_not_size_the_budget() {
+    let bound = cdm::SUBMISSION_BOUND_NS;
+    let most = cdm::MAX_THREAD_STEPS;
+    assert_eq!(cdm::next_budget(most, most, 513_000_000, true, true), most);
+    assert_eq!(cdm::next_budget(most / 4, most, 1, false, true), most / 4);
+    assert_eq!(
+        cdm::next_budget(most, most, 2 * bound, true, false),
+        most / 2
+    );
+    // A budget above the most is taken as the most.
+    assert_eq!(cdm::next_budget(u64::MAX, most, 1, false, true), most);
+}
+
+/// #1889: each thread of a render's draws that count their steps takes an
+/// equal share of the render's budget, at most a kernel thread's most and
+/// at least one step.
+#[test]
+fn a_thread_of_a_draw_takes_its_share_of_the_budget_of_the_render() {
+    let render = cdm::MAX_RENDER_STEPS;
+    // A full-screen draw at 1920x1080: 2,071 steps a pixel.
+    assert_eq!(cdm::render_thread_budget(render, 1920 * 1080), 2071);
+    // A few vertices: a kernel thread's most.
+    assert_eq!(cdm::render_thread_budget(render, 3), cdm::MAX_THREAD_STEPS);
+    assert_eq!(cdm::render_thread_budget(render, 0), cdm::MAX_THREAD_STEPS);
+    // Never below one step.
+    assert_eq!(cdm::render_thread_budget(1, u64::MAX), 1);
 }
 
 #[test]
@@ -1780,6 +1875,188 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
     .unwrap_err();
     assert!(
         err.contains("the kernel of the launch at") && err.contains("texture 0"),
+        "{err}"
+    );
+}
+
+/// G6 of GZ27e (#1890): a kernel of Mesa's Vulkan driver that loads a
+/// storage image and stores into another (`kload_image` of
+/// `vmlab-hv-agx/tests/corpus/vk_kernel.jsonl`) binds no texture word. Its
+/// preamble copies the texture descriptor of the loaded image into state
+/// slot 0 and the PBE descriptor of the stored one into slot 1, from the
+/// set at the address its uniforms name, and the main part's `smpi ... rw`
+/// and `imgw` name those slots. Both descriptors are read where the state
+/// stores read them: the loaded image is bound at slot 0, not written, and
+/// the stored one at slot 1. The load's level is a uniform half the word
+/// list fills, checked to be 0 when the launch runs. The sparse form of
+/// the load (`ksparse_load`, dEQP's `sparseImageLoadARB`) finds its
+/// descriptor the same way, and of a sparse image it is a fetch of a
+/// sampled texture in sparse mode with its residency block (GZ27b). A
+/// slot that neither a word nor a state store names is still refused by
+/// name.
+#[test]
+fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Shape, Tiling};
+    use super::queue::{Job, pipe};
+    use super::target::{encode_uniform_word, usc};
+    use super::texture::{Dimension, Texture, encode_texture};
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = words + 0x100;
+    let set = fuzzing::UVA + 4 * PAGE;
+    let src = fuzzing::UVA + 5 * PAGE;
+    let dst = fuzzing::UVA + 6 * PAGE;
+    let root = fuzzing::UVA + 7 * PAGE;
+    let uniforms = root + 0x100;
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+
+    // Two r32ui images of 16 by 16: the loaded one's texture descriptor at
+    // 8512 of the set, the stored one's PBE descriptor at 8584, where the
+    // preamble's state stores read them.
+    let shape = Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(4),
+        width: 16,
+        height: 16,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    };
+    let texture = |sparse| Texture {
+        dimension: Dimension::D2,
+        channels: 0x21,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: src,
+        acceleration: None,
+        sparse,
+        shape,
+    };
+    let pbe = encode_pbe(&WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x21,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: dst,
+        shape,
+    });
+    write(set + 8512, &encode_texture(&texture(false)));
+    write(set + 8584, &pbe);
+    // u0 and u1 the root table, u2 and u3 the set, u6 and u7 what the
+    // driver pushes after the two the preamble writes.
+    let mut pushed = [root.to_le_bytes(), set.to_le_bytes()].concat();
+    pushed.extend_from_slice(&[0u8; 12]);
+    pushed.extend_from_slice(&u32::MAX.to_le_bytes());
+    write(uniforms, &pushed);
+    write(root, &[0u8; 32]);
+
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([16, 16, 1], [8, 8, 1]).barrier().terminate();
+    s.words[a + 4..a + 8].copy_from_slice(&pack(
+        "CDM Launch Word 1",
+        &[("Pipeline", words - fuzzing::UVA)],
+    ));
+    write(stream, &s.words);
+    let kernel = |name: &str| {
+        let (main, preamble) = vk_kernel_program(name);
+        let preamble_code = code + 0x400;
+        let mut list = vec![usc::SHADER, 0];
+        list.extend_from_slice(&((code - fuzzing::UVA) as u32).to_le_bytes());
+        list.extend_from_slice(&encode_uniform_word(0, 16, uniforms));
+        list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0]);
+        list.extend_from_slice(&[usc::PRESHADER, 0, 0, 0]);
+        list.extend_from_slice(&((preamble_code - fuzzing::UVA) as u32).to_le_bytes());
+        write(words, &list);
+        write(code, &main);
+        write(preamble_code, &preamble);
+    };
+
+    kernel("kload_image");
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r).unwrap();
+    let d = &r.dispatches[0];
+    let mut got: Vec<(u32, bool, u64)> = d
+        .images
+        .iter()
+        .map(|u| (u.slot, u.written, u.image.address))
+        .collect();
+    got.sort();
+    assert_eq!(got, [(0, false, src), (1, true, dst)]);
+    assert!(!d.by_address);
+
+    // The load's level is u6l, which the word list fills with 0 and no
+    // instruction writes: another value there is refused by name.
+    write(uniforms + 24, &1u32.to_le_bytes());
+    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    assert!(err.contains("at level 1, from u6l, not 0"), "{err}");
+    write(uniforms + 24, &0u32.to_le_bytes());
+
+    // The sparse load reads the same slot. A sparse image there, whose
+    // page table at its address enables no page, is a fetch of a sampled
+    // texture in sparse mode, not a storage image: the stored image alone
+    // is bound as one, and the texture's residency block follows the
+    // uniforms.
+    kernel("ksparse_load");
+    write(set + 8512, &encode_texture(&texture(true)));
+    write(src, &[0u8; 2048]);
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r).unwrap();
+    let d = &r.dispatches[0];
+    let got: Vec<(u32, bool, u64)> = d
+        .images
+        .iter()
+        .map(|u| (u.slot, u.written, u.image.address))
+        .collect();
+    assert_eq!(got, [(1, true, dst)]);
+    let t = &d.sampled.textures;
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert!(t[0].texture.sparse && t[0].texture.address == src);
+    assert!(d.uniforms.len() > 32, "{}", d.uniforms.len());
+
+    // With no state store and no word, the slots are named by nobody:
+    // the main part alone, its preamble a `stop`.
+    write(code + 0x400, &[0x88, 0x00]);
+    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    assert!(
+        err.contains("no texture word and no state store names state slot"),
         "{err}"
     );
 }

@@ -362,6 +362,7 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
                 local_bytes: 0,
                 address_images: Vec::new(),
                 computed: Default::default(),
+                count_steps: false,
                 imageblock: None,
             };
             let stage = if op == "store" {
@@ -644,6 +645,7 @@ fn the_result_check_catches_a_program_of_another_format() {
         local_bytes: 0,
         address_images: Vec::new(),
         computed: Default::default(),
+        count_steps: false,
         imageblock: None,
     };
     let t = translate(&program, Stage::Fragment, &bindings).unwrap();

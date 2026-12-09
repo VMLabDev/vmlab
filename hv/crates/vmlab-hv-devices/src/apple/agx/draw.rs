@@ -78,7 +78,10 @@
 //!   draw of a list is issued one primitive at a time, with a barrier by
 //!   region between them ([`MAX_SPLIT_PRIMITIVES`] at most a job); a
 //!   strip or a fan is drawn as the list of its primitives ([`as_list`],
-//!   GZ11e L9).
+//!   GZ11e L9). GZ26b4: a draw whose fragment shader writes a spilled
+//!   render target by address is split so too, its primitives each in a
+//!   rendering of its own, which is the order Mesa's pixel interlock gives
+//!   those stores.
 //!
 //! GZ9c adds the forms Mesa's GL driver gives that the host tests of GZ9b
 //! did not:
@@ -201,6 +204,11 @@ pub struct Shader {
     /// constants are [`translate::COMPUTED_PUSH_BYTES`], with the table's
     /// keys and the probe's buffer.
     pub computed_push: bool,
+    /// The shader counts the steps of its loops (#1889,
+    /// `translate::Interface::counts_steps`): its draw's push constants
+    /// are [`translate::STEPS_PUSH_BYTES`], and its threads stop at the
+    /// budget of the render and set the status word.
+    pub steps: bool,
     /// A vertex shader that stores to guest memory (GZ18b): the
     /// rasterization shader of Mesa's geometry shader, which writes the
     /// transform feedback. Its draw needs `vertexPipelineStoresAndAtomics`.
@@ -462,16 +470,54 @@ impl Plan {
         self.shaders[d.vs].push || self.shaders[d.fs].push
     }
 
-    /// The bytes of a draw's push constants: the address table's, and the
-    /// two words of a computed texture after them (GZ24).
+    /// The bytes of a draw's push constants: the address table's, the two
+    /// words of a computed texture after them (GZ24), and the budget of a
+    /// thread's steps and the address of the status word after those
+    /// (#1889).
     pub fn push_bytes(&self, d: &Draw) -> u32 {
-        if self.shaders[d.vs].computed_push || self.shaders[d.fs].computed_push {
+        if self.counts_steps(d) {
+            translate::STEPS_PUSH_BYTES
+        } else if self.computed(d) {
             translate::COMPUTED_PUSH_BYTES
         } else if self.pushes(d) {
             translate::PUSH_BYTES
         } else {
             0
         }
+    }
+
+    /// Whether a shader of a draw samples a texture at a computed offset
+    /// (GZ24): its draw takes the probe's buffer and the table's keys,
+    /// whatever the size of its push constants (#1889: a draw that also
+    /// counts its steps takes [`translate::STEPS_PUSH_BYTES`]).
+    pub fn computed(&self, d: &Draw) -> bool {
+        self.shaders[d.vs].computed_push || self.shaders[d.fs].computed_push
+    }
+
+    /// Whether a shader of a draw counts the steps of its loops (#1889).
+    pub fn counts_steps(&self, d: &Draw) -> bool {
+        self.shaders[d.vs].steps || self.shaders[d.fs].steps
+    }
+
+    /// The invocations of the shaders of the plan's draws that count their
+    /// steps, in a render of `pixels` pixels of each of its layers (#1889):
+    /// a vertex shader's vertices of each instance, a fragment shader's
+    /// pixels. A fragment shader runs once a pixel for each primitive that
+    /// covers it, so overdraw is past this; the rate of a refusal then
+    /// sizes the budget of the render (`cdm::next_budget`).
+    pub fn counted_invocations(&self, pixels: u64) -> u64 {
+        self.draws
+            .iter()
+            .map(|d| {
+                let vs = if self.shaders[d.vs].steps {
+                    u64::from(d.count) * u64::from(d.instances.max(1))
+                } else {
+                    0
+                };
+                let fs = if self.shaders[d.fs].steps { pixels } else { 0 };
+                vs.saturating_add(fs)
+            })
+            .fold(0u64, u64::saturating_add)
     }
 
     /// Whether a draw runs a probe first: a shader of it is in the probe
@@ -512,6 +558,13 @@ impl Plan {
     /// primitive at a time.
     pub fn reads_tile(&self, d: &Draw) -> bool {
         !self.shaders[d.fs].attachments.is_empty()
+    }
+
+    /// Whether a draw is issued one primitive at a time: its fragment
+    /// shader reads the tile, or writes a spilled render target by address
+    /// (GZ26b4), whose order between primitives the host gives only so.
+    pub fn split(&self, d: &Draw) -> bool {
+        self.reads_tile(d) || self.shaders[d.fs].stores
     }
 
     /// The input attachments of the job's draws.
@@ -608,7 +661,7 @@ pub fn plan(
     }
     let mut split = 0u64;
     for n in 0..plan.draws.len() {
-        if !plan.reads_tile(&plan.draws[n]) {
+        if !plan.split(&plan.draws[n]) {
             continue;
         }
         let d = &mut plan.draws[n];
@@ -638,7 +691,7 @@ pub fn plan(
         split += u64::from(d.count / each) * u64::from(d.instances);
         if split > MAX_SPLIT_PRIMITIVES {
             return Err(format!(
-                "more than {MAX_SPLIT_PRIMITIVES} primitives in one job whose fragment shader reads the tile"
+                "more than {MAX_SPLIT_PRIMITIVES} primitives in one job whose fragment shader reads the tile or writes a spilled render target"
             ));
         }
     }
@@ -1375,6 +1428,18 @@ fn build(
             class: table_class(descriptors).map_err(|e| format!("{what} at {va:#x}: {e}"))?,
         },
     };
+    // R1 of GZ25b: a fragment shader's write of a tile offset that no
+    // stored attachment has goes to a render target number with no host
+    // attachment, where it is discarded, as the background program's
+    // (F3 of GZ26b): the attachment of a pass that stores none, or not
+    // that one.
+    let (tile_map, discarded) = match link {
+        Link::Fragment { .. } => {
+            background::discard_map(&background::unmapped_writes(&program, tile), targets, tile)
+                .map_err(|why| format!("{what} at {va:#x}: {why}"))?
+        }
+        Link::Vertex { .. } => (tile.offsets.clone(), Vec::new()),
+    };
     let mut bindings = match link {
         Link::Vertex {
             point_size,
@@ -1389,7 +1454,7 @@ fn build(
             ..Bindings::default()
         },
         Link::Fragment { .. } => Bindings {
-            tile: tile.offsets.clone(),
+            tile: tile_map,
             samples: tile.samples,
             varyings: cf.0.clone(),
             uvs_varyings: true,
@@ -1406,6 +1471,8 @@ fn build(
     };
     bindings.computed = computed;
     bindings.bound_samplers = bound_samplers(&words);
+    // #1889: a draw's shader counts the steps of its loops.
+    bindings.count_steps = true;
     // GZ26b3: the spilled render targets a fragment program writes as
     // images, by address.
     if stage == Stage::Fragment {
@@ -1451,7 +1518,11 @@ fn build(
                     ));
                 }
             }
-            for o in &i.outputs {
+            for o in i
+                .outputs
+                .iter()
+                .filter(|o| discarded.iter().all(|(rt, _)| *rt != o.rt))
+            {
                 let format = targets.iter().find(|t| t.index == o.rt).map(|t| t.format);
                 if format.map(background::class) != Some(o.class) {
                     return Err(format!(
@@ -1510,6 +1581,8 @@ fn build(
         }
     }
     let mut uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
+    background::zero_levels(&uniforms, &i.zero_levels)
+        .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     if i.stores {
         log::debug!(
             "apple/agx: {what} at {va:#x}: the uniforms: {}",
@@ -1537,6 +1610,7 @@ fn build(
         samplers,
         heap,
         computed_push: i.computed,
+        steps: i.counts_steps,
         stores: i.stores,
         probe: (computed == Computed::Probe).then_some(source),
         table: table_uses,
@@ -1635,6 +1709,11 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// The images by address of a fragment or background program's spilled
 /// render targets (GZ26b3): each PBE descriptor it takes from the heap.
+/// GZ26b4: a load of a spilled target (blending into it, Mesa's
+/// `load_memory`) fetches through its texture descriptor, the one before
+/// its PBE descriptor in the table: the slot of that descriptor names the
+/// same image by address, so the load reads what the stores before it
+/// wrote and not a copy from before the render pass.
 pub fn spilled_images(
     users: &mut UserVm,
     slot: u32,
@@ -1642,32 +1721,26 @@ pub fn spilled_images(
     program: &vmlab_hv_agx::program::Program,
     what: &str,
 ) -> Result<Vec<translate::AddressImage>, String> {
-    // A load of a spilled target (blending, Mesa's `load_memory`) samples
-    // its texture descriptor, the one before its PBE descriptor: the host
-    // would sample a copy from before the render pass's stores, so it is
-    // refused by name.
     let heap = translate::heap_images(program).map_err(|e| format!("{what}: {e}"))?;
     let samples = translate::descriptors(program).map_err(|e| format!("{what}: {e}"))?;
-    if let Some(d) = samples.iter().find(|d| {
-        d.kind == translate::DescriptorKind::Texture
-            && heap
-                .iter()
-                .any(|h| h.base == d.base && d.offset + image::PBE_SIZE as u32 == h.offset)
-    }) {
-        return Err(format!(
-            "{what}: it loads the spilled render target of the texture descriptor at u{}+{:#x} (blending into a spilled target), which GZ26b3 does not draw",
-            d.base / 2,
-            d.offset
-        ));
-    }
-    heap_pbes(users, slot, words, program, what)?
-        .into_iter()
-        .map(|(ts, image)| {
+    let pbes = heap_pbes(users, slot, words, program, what)?;
+    let mut out = Vec::new();
+    for (h, (ts, image)) in heap.iter().zip(pbes) {
+        let named = |ts: u32| {
             image
                 .address_image(ts, [0, 1, 2, 3])
                 .map_err(|e| format!("{what}: the spilled render target of slot {ts}: {e}"))
-        })
-        .collect()
+        };
+        out.push(named(ts)?);
+        for d in samples.iter().filter(|d| {
+            d.kind == translate::DescriptorKind::Texture
+                && d.base == h.base
+                && d.offset + image::PBE_SIZE as u32 == h.offset
+        }) {
+            out.push(named(d.slot)?);
+        }
+    }
+    Ok(out)
 }
 
 /// The [`SlotDescriptors`] of `program` and its USC `words`, read from

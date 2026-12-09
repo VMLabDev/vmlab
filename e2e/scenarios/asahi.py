@@ -14,8 +14,13 @@ agent), named by `VMLAB_E2E_ASAHI_GPU_M1N1`, on the host GPU of
 `VMLAB_E2E_RENDER_NODE`. `vmlab exec` runs gz11-scene, and `vmlab vm
 screenshot` must show its picture: the reference that
 `hv/scripts/asahi-gz11-reference.sh` renders on the host's software Vulkan
-(`VMLAB_E2E_ASAHI_GPU_REFERENCE`, a PPM), within GX5's tolerance. Without
-any of the three the feature skips, naming what is missing.
+(`VMLAB_E2E_ASAHI_GPU_REFERENCE`, a PPM), within GX5's tolerance. Then
+(card GZ20, the proof of GS2) `vmlab exec` runs gz20-scene in the same
+machine, a compute shader, transform feedback and tessellation, and the
+next screenshot must show its picture against the reference of
+`hv/scripts/asahi-gz11-reference.sh <dir> gz20`
+(`VMLAB_E2E_ASAHI_GPU_GZ20_REFERENCE`). Without any of the four the feature
+skips, naming what is missing.
 """
 
 import os
@@ -31,16 +36,22 @@ VARIABLE = "VMLAB_E2E_ASAHI_M1N1"
 GPU_FEATURE = "vm.asahi.gpu"
 GPU_MACHO = "VMLAB_E2E_ASAHI_GPU_M1N1"
 GPU_REFERENCE = "VMLAB_E2E_ASAHI_GPU_REFERENCE"
+GZ20_REFERENCE = "VMLAB_E2E_ASAHI_GPU_GZ20_REFERENCE"
 # GX5 of GS1-GPU.md, as the seam of GZ11 applies it: each channel within 4
 # of the reference, else the pixel must be on an edge of the reference (a
 # neighbour differing from it by more than 24 in a channel), and those at
 # most one in 50 of the pixels compared.
 CHANNEL = 4
 EDGE = 24
-# What gz11-scene runs with in the initramfs: glibc's loader finds Mesa in
-# /usr/lib, and no shader cache is written.
-SCENE = ["env", "LD_LIBRARY_PATH=/lib:/usr/lib", "MESA_SHADER_CACHE_DISABLE=true", "HOME=/tmp",
-         "/bin/gz11-scene"]
+# What the scene programs run with in the initramfs: glibc's loader finds
+# Mesa in /usr/lib, and no shader cache is written.
+SCENE_ENV = ["env", "LD_LIBRARY_PATH=/lib:/usr/lib", "MESA_SHADER_CACHE_DISABLE=true", "HOME=/tmp"]
+# Each scene: the program, the lines it must print, and its label in the log.
+SCENES = (
+    ("gz11-scene", ("gz11-scene: GL_RENDERER Apple M1", "gz11-scene: frame 5:", "gz11-scene: done"), "GZ12"),
+    ("gz20-scene", ("gz20-scene: GL_RENDERER Apple M1", "gz20-scene: GL_VERSION OpenGL ES 3.2",
+                    "gz20-scene: frame 5:", "gz20-scene: done"), "GZ20"),
+)
 
 
 def exercise(h, lab, m1n1: pathlib.Path) -> bool:
@@ -113,16 +124,41 @@ def compare(rows, place, reference):
 
 
 def picture_place(out: str):
-    """Where gz11-scene put its picture: "the picture is at (x, y)"."""
+    """Where a scene program put its picture: "the picture is at (x, y)"."""
     try:
         xy = out.split("the picture is at (", 1)[1].split(")", 1)[0]
         x, y = xy.split(", ")
         return int(x), int(y)
     except (IndexError, ValueError):
-        raise ScenarioFailed(f"gz11-scene names no place for its picture:\n{out}") from None
+        raise ScenarioFailed(f"the scene names no place for its picture:\n{out}") from None
 
 
-def exercise_gpu(h, lab, m1n1: pathlib.Path, reference: pathlib.Path, node: pathlib.Path) -> str:
+def scene_on_screen(h, lab, program: str, lines, label: str, reference: pathlib.Path) -> str:
+    """Run one scene program through `vmlab exec` and compare the screenshot
+    with its reference by GX5's rule."""
+    out = h.vmlab("exec", "mac", "--", *SCENE_ENV, f"/bin/{program}", cwd=lab, timeout=600).out
+    for want in lines:
+        if want not in out:
+            raise ScenarioFailed(f"{program} lacks {want!r}:\n{out}")
+    place = picture_place(out)
+    shot = lab / f"{program}.png"
+    h.vmlab("vm", "screenshot", "mac", str(shot), cwd=lab)
+    width, height, rows = png_read(shot)
+    rw, rh, rpixels = read_ppm(reference)
+    if place[0] + rw > width or place[1] + rh > height:
+        raise ScenarioFailed(f"the picture of {rw}x{rh} at {place} is off the screen of {width}x{height}")
+    compared, edges, off = compare(rows, place, (rw, rh, rpixels))
+    h.log.write(f"[asahi] {label}: {compared} pixels compared, {edges} off the reference on its edges, "
+                f"{len(off)} elsewhere\n")
+    if off:
+        raise ScenarioFailed(f"{program}: {len(off)} pixels away from the edges differ from the reference, "
+                             f"the first {off[:5]}")
+    if edges * 50 > compared:
+        raise ScenarioFailed(f"{program}: {edges} of {compared} pixels on edges differ from the reference")
+    return f"{program} {compared} pixels within GX5 of the reference, {edges} off on its edges"
+
+
+def exercise_gpu(h, lab, m1n1: pathlib.Path, references, node: pathlib.Path) -> str:
     shutil.copyfile(m1n1, lab / "m1n1.macho")
     restore = declare_host_gpu(h, node)
     try:
@@ -136,26 +172,8 @@ def exercise_gpu(h, lab, m1n1: pathlib.Path, reference: pathlib.Path, node: path
             dri = h.vmlab("exec", "mac", "--", "ls", "/dev/dri", cwd=lab).out
             if "renderD128" not in dri:
                 raise ScenarioFailed(f"the guest has no render node of its GPU: {dri!r}")
-            out = h.vmlab("exec", "mac", "--", *SCENE, cwd=lab, timeout=600).out
-            for want in ("gz11-scene: GL_RENDERER Apple M1", "gz11-scene: frame 5:", "gz11-scene: done"):
-                if want not in out:
-                    raise ScenarioFailed(f"gz11-scene lacks {want!r}:\n{out}")
-            place = picture_place(out)
-            shot = lab / "screen.png"
-            h.vmlab("vm", "screenshot", "mac", str(shot), cwd=lab)
-            width, height, rows = png_read(shot)
-            rw, rh, rpixels = read_ppm(reference)
-            if place[0] + rw > width or place[1] + rh > height:
-                raise ScenarioFailed(f"the picture of {rw}x{rh} at {place} is off the screen of {width}x{height}")
-            compared, edges, off = compare(rows, place, (rw, rh, rpixels))
-            h.log.write(f"[asahi] GZ12: {compared} pixels compared, {edges} off the reference on its edges, "
-                        f"{len(off)} elsewhere\n")
-            if off:
-                raise ScenarioFailed(f"{len(off)} pixels away from the edges differ from the reference, "
-                                     f"the first {off[:5]}")
-            if edges * 50 > compared:
-                raise ScenarioFailed(f"{edges} of {compared} pixels on edges differ from the reference")
-            return f"{compared} pixels within GX5 of the reference, {edges} off on its edges"
+            return "; ".join(scene_on_screen(h, lab, program, lines, label, reference)
+                             for (program, lines, label), reference in zip(SCENES, references))
         finally:
             h.vmlab("down", cwd=lab, check=False, timeout=300)
     finally:
@@ -163,11 +181,11 @@ def exercise_gpu(h, lab, m1n1: pathlib.Path, reference: pathlib.Path, node: path
 
 
 def run_gpu(h):
-    given = {name: os.environ.get(name) for name in (GPU_MACHO, GPU_REFERENCE)}
+    given = {name: os.environ.get(name) for name in (GPU_MACHO, GPU_REFERENCE, GZ20_REFERENCE)}
     missing = [name for name, path in given.items() if not path or not pathlib.Path(path).is_file()]
     if missing:
         h.skip(GPU_FEATURE, f"set {' and '.join(missing)}: the Mach-O of hv/scripts/asahi-linux.sh's stage "
-                            "gz12 and the reference PPM of hv/scripts/asahi-gz11-reference.sh")
+                            "gz12 and the reference PPMs of hv/scripts/asahi-gz11-reference.sh (gz11 and gz20)")
         return
     selected = os.environ.get("VMLAB_E2E_RENDER_NODE")
     if not selected:
@@ -179,10 +197,11 @@ def run_gpu(h):
         return
     with h.lab("asahi-gpu") as lab:
         h.check(GPU_FEATURE,
-                lambda: exercise_gpu(h, lab, pathlib.Path(given[GPU_MACHO]), pathlib.Path(given[GPU_REFERENCE]),
+                lambda: exercise_gpu(h, lab, pathlib.Path(given[GPU_MACHO]),
+                                     (pathlib.Path(given[GPU_REFERENCE]), pathlib.Path(given[GZ20_REFERENCE])),
                                      node),
                 f"the Apple M1 machine with gpu {{ mode = \"agx\" }} on {node.name}: agent ready, gz11-scene "
-                "through vmlab exec, and its picture in vmlab vm screenshot")
+                "and gz20-scene through vmlab exec, and each picture in vmlab vm screenshot")
 
 
 def run(h):

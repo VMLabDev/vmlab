@@ -14,14 +14,16 @@
 //!   global size in the kernel stops the threads past it. Dispatches are
 //!   recorded into one command buffer with a barrier between each two, so a
 //!   launch sees the stores of the launches before it (GD9). A launch of
-//!   more than `cdm::FIRST_PART_GROUPS` groups runs in parts, each its own
+//!   more groups than `cdm::first_part` gives runs in parts, each its own
 //!   submission from its first group (`vkCmdDispatchBase`), sized by the
 //!   host time of the part before it to `cdm::PART_TARGET_NS` (#1882): one
 //!   submission that runs past amdgpu's `lockup_timeout` of 2 s resets the
 //!   queue, and the device is lost at the next. A loop of one thread is not
 //!   split: each thread has a budget of steps a submission
 //!   (`translate::PUSH_BUDGET`), sized by `cdm::next_budget` from the rate
-//!   of the submissions before, and a thread past it sets a status word,
+//!   of the submissions before (#1889: it grows back after fast ones, and
+//!   the first submission of a device does not count), and a thread past
+//!   it sets a status word,
 //!   by which the job is refused by name after its submission.
 //! - **A wait** submits the command buffer and waits for its fence, with no
 //!   limit of time, as a fragment job does. [`compute::run`] waits before an
@@ -61,7 +63,6 @@
 use std::collections::HashMap;
 
 use ash::vk;
-use vm_memory::{Bytes, GuestAddress};
 use vmlab_hv_agx::translate::{HEAP_BINDING, KERNEL_PUSH_BYTES, TEXTURE_BINDING, UNIFORM_BINDING};
 
 use super::super::cdm;
@@ -263,35 +264,9 @@ impl<'a> Dispatches<'a> {
         let Some(table) = &self.table else {
             return Ok(());
         };
-        let Some(copies) = &table.copies else {
-            return Ok(());
-        };
-        let page = uat::PAGE as usize;
-        for (n, (va, pa)) in table.copied.iter().enumerate() {
-            // SAFETY: the copies' mapping holds a page for each copied
-            // page, and no command is pending.
-            let now = unsafe { std::slice::from_raw_parts(copies.map.add(n * page), page) };
-            let before = &mut self.before[n * page..(n + 1) * page];
-            if now == before {
-                continue;
-            }
-            let mut ram = vec![0u8; page];
-            users
-                .memory()
-                .read_slice(&mut ram, GuestAddress(*pa))
-                .map_err(|e| format!("the page at {va:#x}: {e}"))?;
-            for ((r, n), b) in ram.iter_mut().zip(now).zip(before.iter()) {
-                if n != b {
-                    *r = *n;
-                }
-            }
-            users
-                .memory()
-                .write_slice(&ram, GuestAddress(*pa))
-                .map_err(|e| format!("the write-back of the page at {va:#x}: {e}"))?;
-            before.copy_from_slice(now);
-        }
-        Ok(())
+        // SAFETY: the copies' mapping holds a page for each copied page,
+        // and no command is pending.
+        unsafe { super::write_back_copies(users, table, &mut self.before) }
     }
 
     /// The pipeline of `dispatch`'s kernel, from the cache or made.
@@ -666,15 +641,35 @@ impl<'a> Dispatches<'a> {
     unsafe fn texture(&mut self, users: &mut UserVm, t: &TextureUse) -> VkResult<vk::ImageView> {
         let what = |e: String| format!("the texture at {:#x}: {e}", t.texture.address);
         let tree = t.texture.miptree().map_err(what)?;
-        // GR8: the guest bytes are mapped and fit the batch's budget before
-        // any is allocated, and the host bytes are what the batch holds.
-        super::ranges(users, self.slot, t.texture.address, tree.size).map_err(what)?;
         let mut before_read = self.texture_bytes;
-        sampling::charge_texture_bytes(&mut before_read, tree.size).map_err(what)?;
-        let mut guest = vec![0u8; tree.size as usize];
-        users
-            .read(self.slot, t.texture.address, &mut guest)
-            .map_err(|f| what(f.to_string()))?;
+        let guest = if t.texture.sparse {
+            // GZ27, #1890: a texture in sparse mode, as a draw's: its page
+            // table at the descriptor's address, then each enabled page by
+            // its own address, a page that is not enabled zero.
+            let table = super::super::sparse::Table::new(&tree).map_err(what)?;
+            sampling::charge_texture_bytes(&mut before_read, tree.size).map_err(what)?;
+            let mut bytes = vec![0u8; table.bytes() as usize];
+            users
+                .read(self.slot, t.texture.address, &mut bytes)
+                .map_err(|f| what(format!("the sparse page table: {f}")))?;
+            let pages = super::super::sparse::Pages::read(table, &bytes).map_err(what)?;
+            pages
+                .assemble(&tree, |va, into| {
+                    users.read(self.slot, va, into).map_err(|f| f.to_string())
+                })
+                .map_err(what)?
+        } else {
+            // GR8: the guest bytes are mapped and fit the batch's budget
+            // before any is allocated, and the host bytes are what the
+            // batch holds.
+            super::ranges(users, self.slot, t.texture.address, tree.size).map_err(what)?;
+            sampling::charge_texture_bytes(&mut before_read, tree.size).map_err(what)?;
+            let mut guest = vec![0u8; tree.size as usize];
+            users
+                .read(self.slot, t.texture.address, &mut guest)
+                .map_err(|f| what(f.to_string()))?;
+            guest
+        };
         let host = tree.to_host(&guest);
         let host = match t.image.format.etc {
             Some(etc) => super::super::etc::decode_host(&tree, etc, &host),
@@ -995,12 +990,10 @@ impl<'a> Dispatches<'a> {
             // each sized to stay far below the host's limit of a
             // submission's time; the groups of one launch are independent,
             // and a part's `WorkgroupId` counts from its base.
+            // #1889: the first part from a safe start, before any rate of
+            // the launch is known.
             let mut start = 0;
-            let mut max = if total > cdm::FIRST_PART_GROUPS {
-                cdm::FIRST_PART_GROUPS
-            } else {
-                total
-            };
+            let mut max = cdm::first_part(dispatch.grid.threads_per_group()).min(total);
             loop {
                 let part = cdm::part(groups, start, max);
                 let cb = self.begin()?;
@@ -1103,6 +1096,7 @@ impl<'a> Dispatches<'a> {
     /// and the refusal of the job when a thread ran past its budget.
     unsafe fn steps_checked(&mut self, launches: &[u64], took_ns: u64) -> VkResult<()> {
         let Some(status) = &self.status else {
+            self.gpu.submitted = true;
             return Ok(());
         };
         // SAFETY: the function's contract: the submission that wrote the
@@ -1113,7 +1107,9 @@ impl<'a> Dispatches<'a> {
             word != 0
         };
         let budget = self.gpu.step_budget;
-        self.gpu.step_budget = cdm::next_budget(budget, took_ns, over);
+        let first = !std::mem::replace(&mut self.gpu.submitted, true);
+        self.gpu.step_budget =
+            cdm::next_budget(budget, cdm::MAX_THREAD_STEPS, took_ns, over, first);
         if self.gpu.step_budget != budget {
             log::debug!(
                 "apple/agx: the budget of a thread is now {} steps, after a submission of {} us",
