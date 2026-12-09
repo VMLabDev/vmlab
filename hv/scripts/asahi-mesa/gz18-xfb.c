@@ -15,6 +15,18 @@
  * appends after the first, which needs the transform feedback offsets that
  * Mesa's kernels keep across draws.
  *
+ * Card GZ18c adds two modes, named by the first argument:
+ *
+ *   separate  GL_SEPARATE_ATTRIBS: gl_Position into buffer 0 and v_id into
+ *             buffer 1, so the second buffer of a separate capture is
+ *             checked (F5 of GZ18b-REPORT.md);
+ *   wide      interleaved, gl_Position, a vec4 v_wide and v_id, 9 words a
+ *             vertex, so a capture of four components of a user varying
+ *             is checked (F6).
+ *
+ * With no argument the program captures as GZ18b's did. In every mode
+ * each buffer must hold its vertices in order and the pattern after them.
+ *
  * The three triangles are drawn into an RGBA8 renderbuffer of 64 by 64,
  * red, green and blue on the clear colour. Every pixel is read back:
  * a pixel whose centre is inside a triangle by more than a pixel must have
@@ -48,12 +60,31 @@
 #define WIDTH 64
 #define HEIGHT 64
 #define FRAMES 5
-/* The captured words of one vertex: gl_Position and v_id. */
-#define STRIDE 5
 #define VERTICES 9
-/* The words of the buffer: room for more vertices than are drawn. */
-#define WORDS (16 * STRIDE)
+/* The vertices each buffer has room for: more than are drawn. */
+#define ROOM 16
+/* The most words of a vertex in one buffer, and the most buffers. */
+#define MAX_STRIDE 9
+#define MAX_BUFFERS 2
 #define PATTERN 0xdeadbeefu
+
+/* The captured varyings: their names and their words. */
+enum varying { POSITION, WIDE, ID };
+static const char *const varying_names[] = { "gl_Position", "v_wide", "v_id" };
+static const unsigned varying_words[] = { 4, 4, 1 };
+
+/* A mode: the varyings it captures, in order, and the buffer mode. */
+struct mode {
+	const char *name;
+	GLenum buffer_mode;
+	unsigned count;
+	enum varying varyings[3];
+};
+static const struct mode modes[] = {
+	{ "interleaved", GL_INTERLEAVED_ATTRIBS, 2, { POSITION, ID } },
+	{ "separate", GL_SEPARATE_ATTRIBS, 2, { POSITION, ID } },
+	{ "wide", GL_INTERLEAVED_ATTRIBS, 3, { POSITION, WIDE, ID } },
+};
 
 static int fail(const char *what)
 {
@@ -84,9 +115,12 @@ static const char *vs_source =
 	"in vec4 colour;\n"
 	"uniform vec2 shift;\n"
 	"out vec4 v_colour;\n"
+	"out vec4 v_wide;\n"
 	"flat out uint v_id;\n"
 	"void main() {\n"
 	"    v_colour = colour;\n"
+	"    float id = float(gl_VertexID);\n"
+	"    v_wide = vec4(id + 0.5, id * -2.0, id + 16.0, pos.x);\n"
 	"    v_id = uint(gl_VertexID) * 7u + 256u;\n"
 	"    gl_Position = vec4(pos + shift, 0.5, 1.0);\n"
 	"}\n";
@@ -120,16 +154,22 @@ static double now_us(void)
 	return t.tv_sec * 1e6 + t.tv_nsec / 1e3;
 }
 
-/* The word of vertex v at word w of its record, as the shader writes it. */
-static uint32_t want_word(unsigned v, unsigned w)
+/* Word w of varying `which` of vertex v, as the shader writes it. */
+static uint32_t want_word(unsigned v, enum varying which, unsigned w)
 {
 	float f;
-	switch (w) {
-	case 0: f = positions[v * 2] + shift[0]; break;
-	case 1: f = positions[v * 2 + 1] + shift[1]; break;
-	case 2: f = 0.5f; break;
-	case 3: f = 1.0f; break;
-	default: return v * 7u + 256u;
+	if (which == ID)
+		return v * 7u + 256u;
+	if (which == WIDE) {
+		const float wide[4] = { v + 0.5f, v * -2.0f, v + 16.0f, positions[v * 2] };
+		f = wide[w];
+	} else {
+		switch (w) {
+		case 0: f = positions[v * 2] + shift[0]; break;
+		case 1: f = positions[v * 2 + 1] + shift[1]; break;
+		case 2: f = 0.5f; break;
+		default: f = 1.0f; break;
+		}
 	}
 	uint32_t u;
 	memcpy(&u, &f, 4);
@@ -209,8 +249,27 @@ static long check_picture(const uint8_t *pixels, long *counted)
 	return wrong;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+	const struct mode *mode = &modes[0];
+	if (argc > 1) {
+		mode = NULL;
+		for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++)
+			if (strcmp(argv[1], modes[i].name) == 0)
+				mode = &modes[i];
+		if (!mode) {
+			printf("gz18-xfb: no mode %s\n", argv[1]);
+			return 2;
+		}
+	}
+	/* Each buffer's varyings and stride: one buffer, or one a varying. */
+	unsigned buffers = mode->buffer_mode == GL_SEPARATE_ATTRIBS ? mode->count : 1;
+	unsigned stride[MAX_BUFFERS] = { 0 };
+	for (unsigned i = 0; i < mode->count; i++)
+		stride[buffers == 1 ? 0 : i] += varying_words[mode->varyings[i]];
+	unsigned words_total = 0;
+	for (unsigned b = 0; b < buffers; b++)
+		words_total += ROOM * stride[b];
 	PFNEGLGETPLATFORMDISPLAYEXTPROC get_display =
 		(PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
 	if (!get_display)
@@ -233,6 +292,7 @@ int main(void)
 		return fail("eglMakeCurrent");
 	printf("gz18-xfb: GL_RENDERER %s\n", (const char *)glGetString(GL_RENDERER));
 	printf("gz18-xfb: GL_VERSION %s\n", (const char *)glGetString(GL_VERSION));
+	printf("gz18-xfb: mode %s, %u buffers, %u words\n", mode->name, buffers, words_total);
 
 	GLuint vs = shader(GL_VERTEX_SHADER, vs_source);
 	GLuint fs = shader(GL_FRAGMENT_SHADER, fs_source);
@@ -241,8 +301,10 @@ int main(void)
 	GLuint program = glCreateProgram();
 	glAttachShader(program, vs);
 	glAttachShader(program, fs);
-	const char *varyings[] = { "gl_Position", "v_id" };
-	glTransformFeedbackVaryings(program, 2, varyings, GL_INTERLEAVED_ATTRIBS);
+	const char *varyings[3];
+	for (unsigned i = 0; i < mode->count; i++)
+		varyings[i] = varying_names[mode->varyings[i]];
+	glTransformFeedbackVaryings(program, mode->count, varyings, mode->buffer_mode);
 	glBindAttribLocation(program, 0, "pos");
 	glBindAttribLocation(program, 1, "colour");
 	glLinkProgram(program);
@@ -270,9 +332,9 @@ int main(void)
 		attribs[v * 6 + 1] = positions[v * 2 + 1];
 		memcpy(&attribs[v * 6 + 2], colours[v / 3], sizeof(colours[0]));
 	}
-	GLuint buffers[2];
-	glGenBuffers(2, buffers);
-	GLuint vbo = buffers[0], xfb = buffers[1];
+	GLuint vbo, xfb[MAX_BUFFERS];
+	glGenBuffers(1, &vbo);
+	glGenBuffers(buffers, xfb);
 	glBindBuffer(GL_ARRAY_BUFFER, vbo);
 	glBufferData(GL_ARRAY_BUFFER, sizeof(attribs), attribs, GL_STATIC_DRAW);
 	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(GLfloat), (void *)0);
@@ -283,15 +345,18 @@ int main(void)
 	GLuint query;
 	glGenQueries(1, &query);
 
-	static uint32_t words[WORDS];
+	static uint32_t words[ROOM * MAX_STRIDE];
 	static uint8_t pixels[WIDTH * HEIGHT * 4];
 	int status = 0;
 	for (int frame = 1; frame <= FRAMES; frame++) {
-		for (int i = 0; i < WORDS; i++)
+		for (unsigned i = 0; i < ROOM * MAX_STRIDE; i++)
 			words[i] = PATTERN;
-		glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, xfb);
-		glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, sizeof(words), words, GL_DYNAMIC_READ);
-		glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, xfb);
+		for (unsigned b = 0; b < buffers; b++) {
+			glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, xfb[b]);
+			glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, ROOM * stride[b] * 4, words,
+				     GL_DYNAMIC_READ);
+			glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, b, xfb[b]);
+		}
 		glClearColor(clear_colour[0], clear_colour[1], clear_colour[2], clear_colour[3]);
 		glClear(GL_COLOR_BUFFER_BIT);
 		glFinish();
@@ -310,28 +375,43 @@ int main(void)
 
 		GLuint written = 0;
 		glGetQueryObjectuiv(query, GL_QUERY_RESULT, &written);
-		const uint32_t *got = glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof(words),
-						       GL_MAP_READ_BIT);
-		if (!got)
-			return fail("glMapBufferRange");
 		long wrong = 0;
-		for (unsigned i = 0; i < WORDS; i++) {
-			uint32_t want = i < VERTICES * STRIDE ? want_word(i / STRIDE, i % STRIDE) : PATTERN;
-			if (got[i] != want) {
-				if (wrong < 8 || frame == 1)
-					printf("gz18-xfb: frame %d: word %u is 0x%08x, not 0x%08x\n", frame, i,
-					       got[i], want);
-				wrong++;
+		for (unsigned b = 0; b < buffers; b++) {
+			glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, xfb[b]);
+			const uint32_t *got = glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0,
+							       ROOM * stride[b] * 4, GL_MAP_READ_BIT);
+			if (!got)
+				return fail("glMapBufferRange");
+			for (unsigned i = 0; i < ROOM * stride[b]; i++) {
+				unsigned v = i / stride[b], at = i % stride[b];
+				uint32_t want = PATTERN;
+				/* The varying of the buffer that word `at` is part of. */
+				for (unsigned k = 0; v < VERTICES && k < mode->count; k++) {
+					if (buffers > 1 && k != b)
+						continue;
+					unsigned n = varying_words[mode->varyings[k]];
+					if (at < n) {
+						want = want_word(v, mode->varyings[k], at);
+						break;
+					}
+					at -= n;
+				}
+				if (got[i] != want) {
+					if (wrong < 8 || frame == 1)
+						printf("gz18-xfb: frame %d: buffer %u word %u is 0x%08x, not 0x%08x\n",
+						       frame, b, i, got[i], want);
+					wrong++;
+				}
 			}
+			glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
 		}
-		glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
 		glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 		long counted = 0;
 		long bad = check_picture(pixels, &counted);
 		printf("gz18-xfb: frame %d: %.0f us from the first draw to glFinish\n", frame, took);
-		printf("gz18-xfb: frame %d: %u primitives written, %ld of %d words are wrong, "
+		printf("gz18-xfb: frame %d: %u primitives written, %ld of %u words are wrong, "
 		       "%ld of %ld pixels are wrong\n",
-		       frame, written, wrong, WORDS, bad, counted);
+		       frame, written, wrong, words_total, bad, counted);
 		if (written != 3 || wrong != 0 || bad != 0 || counted == 0)
 			status = 1;
 	}
@@ -339,7 +419,8 @@ int main(void)
 		printf("gz18-xfb: the buffer, the query and the picture are exact\n");
 
 	glDeleteQueries(1, &query);
-	glDeleteBuffers(2, buffers);
+	glDeleteBuffers(1, &vbo);
+	glDeleteBuffers(buffers, xfb);
 	glDeleteFramebuffers(1, &fbo);
 	glDeleteRenderbuffers(1, &rb);
 	eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

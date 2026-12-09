@@ -13,7 +13,9 @@ so every case names its refusals without a machine of its own. Prints, as
 Markdown, the counts of each group, the refusals with the number of failed
 cases whose first refusal each is, and every case that did not pass with
 dEQP's message and its first refusal. A failed case with no refusal ran
-only kernels and draws that the renderer took.
+only kernels and draws that the renderer took. When the results hold `@Q`
+lines (the runner's error messages from dEQP's log, GZ18c), the table of
+cases also gives the first of each case.
 """
 
 import collections
@@ -47,6 +49,7 @@ def main(path, prefix=None):
     counts = collections.defaultdict(collections.Counter)
     failed = {}
     first = {}
+    errors = {}
     for line in open(path):
         line = line.rstrip("\n")
         if line.startswith("@C "):
@@ -59,6 +62,9 @@ def main(path, prefix=None):
         elif line.startswith("@R "):
             _, status, case, message = (line.split(" ", 3) + [""])[:4]
             failed[case] = (status, message)
+        elif line.startswith("@Q "):
+            _, case, text = (line.split(" ", 2) + [""])[:3]
+            errors.setdefault(case, text.replace("|", "/")[:120])
         elif line.startswith("@H "):
             _, case, rest = line.split(" ", 2)
             text = refusal(rest)
@@ -82,10 +88,15 @@ def main(path, prefix=None):
     for text, n in by.most_common():
         print(f"| {text} | {n} |")
     print()
-    print(f"| Case (under `{PREFIX}`) | dEQP | First refusal |")
-    print("|---|---|---|")
+    if errors:
+        print(f"| Case (under `{PREFIX}`) | dEQP | First error of dEQP | First refusal |")
+        print("|---|---|---|---|")
+    else:
+        print(f"| Case (under `{PREFIX}`) | dEQP | First refusal |")
+        print("|---|---|---|")
     for case, (status, message) in failed.items():
-        print(f"| `{case[len(PREFIX):]}` | {status}: {message} | {first.get(case, 'none')} |")
+        error = f" {errors.get(case, 'none')} |" if errors else ""
+        print(f"| `{case[len(PREFIX):]}` | {status}: {message} |{error} {first.get(case, 'none')} |")
 
 
 if __name__ == "__main__":

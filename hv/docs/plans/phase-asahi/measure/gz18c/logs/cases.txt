@@ -1,0 +1,15 @@
+@Q dEQP-GLES3.functional.transform_feedback.basic_types.separate.points.highp_float ERROR: Rendering result comparison between TF enabled and TF disabled failed!
+@R Fail dEQP-GLES3.functional.transform_feedback.basic_types.separate.points.highp_float Result comparison failed
+@C dEQP-GLES3.functional.transform_feedback.basic_types.separate.points.highp_float 1 Fail=1
+@C dEQP-GLES3.functional.transform_feedback.basic_types.interleaved.points.highp_vec3 1 Pass=1
+@Q dEQP-GLES3.functional.transform_feedback.basic_types.interleaved.points.highp_vec4 ERROR: Rendering result comparison between TF enabled and TF disabled failed!
+@R Fail dEQP-GLES3.functional.transform_feedback.basic_types.interleaved.points.highp_vec4 Result comparison failed
+@C dEQP-GLES3.functional.transform_feedback.basic_types.interleaved.points.highp_vec4 1 Fail=1
+@C dEQP-GLES3.functional.transform_feedback.position.points_separate 1 Pass=1
+
+@C dEQP-GLES3.functional.transform_feedback.basic_types.separate.points.highp_float 1 Pass=1
+@C dEQP-GLES3.functional.transform_feedback.basic_types.interleaved.points.highp_vec3 1 Pass=1
+@C dEQP-GLES3.functional.transform_feedback.basic_types.interleaved.points.highp_vec4 1 Pass=1
+@C dEQP-GLES3.functional.transform_feedback.position.points_separate 1 Pass=1
+@C dEQP-GLES3.functional.transform_feedback.basic_types.separate.triangles.highp_vec4 1 Pass=1
+@C dEQP-GLES3.functional.transform_feedback.array.interleaved.points.highp_vec4 1 Pass=1
