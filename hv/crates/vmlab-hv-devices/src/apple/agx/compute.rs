@@ -204,7 +204,8 @@ fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>) {
     for ins in program.preamble.iter().flatten().chain(&program.main) {
         let slot = |o: &Operand| (o.kind == Kind::Ts).then_some(o.value as u32);
         match ins.op {
-            Op::Imgw => {
+            // GZ18c: an `imgwblk` of a kernel writes the image of its slot.
+            Op::Imgw | Op::Imgwblk => {
                 if let Some(ts) = slot(&ins.srcs[2])
                     && !written.contains(&ts)
                 {
@@ -271,8 +272,29 @@ pub fn translate(
     binds: &dyn Fn(ash::vk::Format) -> bool,
 ) -> Result<Dispatch, String> {
     let what = format!("the kernel of the launch at {:#x}", kernel.launch.at);
+    translate_kernel(job, users, kernel, binds, &what).inspect_err(|_| {
+        // The refused kernel as Mesa's disassembler prints it, for whoever
+        // asks the log for it (GZ18c: which launch of the driver it is).
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!(
+                "apple/agx: {what}, refused:\n{}",
+                draw::disassembly(&kernel.program)
+            );
+        }
+    })
+}
+
+fn translate_kernel(
+    job: &Job,
+    users: &mut UserVm,
+    kernel: &Kernel,
+    binds: &dyn Fn(ash::vk::Format) -> bool,
+    what: &str,
+) -> Result<Dispatch, String> {
+    let what = what.to_string();
     let (written, loaded) = image_slots(&kernel.program);
     let local_bytes = local_bytes(&kernel.list).map_err(|e| format!("{what}: {e}"))?;
+    let imageblock = imageblock(&kernel.list);
     // #1843: the textures it may sample, by the words and by state stores.
     let slots = draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
     let mut bindings = Bindings {
@@ -296,7 +318,7 @@ pub fn translate(
             .chain(&kernel.program.main)
     };
     let flush = all().any(|ins| ins.op == Op::FlushMemoryToTexture);
-    let heap = translate::heap_images(&kernel.program).map_err(|e| format!("{what}: {e}"))?;
+    let heap = draw::heap_pbes(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
     // Each image of the kernel: its slot, the image, whether written, and
     // the swizzle of a load.
     let mut found = Vec::new();
@@ -314,29 +336,8 @@ pub fn translate(
     }
     // GZ16e: each PBE descriptor from the texture table, at the base the
     // word list fills into the uniform pair.
-    if let Some(top) = heap.iter().map(|h| u32::from(h.base) + 4).max() {
-        let table = background::uniforms(users, job.vm_slot, &kernel.list, top)?;
-        for h in &heap {
-            let at = usize::from(h.base) * 2;
-            let base = u64::from_le_bytes(table[at..at + 8].try_into().expect("8 bytes"));
-            let va = base.wrapping_add(u64::from(h.offset));
-            let mut bytes = [0u8; image::PBE_SIZE];
-            users.read(job.vm_slot, va, &mut bytes).map_err(|f| {
-                format!(
-                    "{what}: the PBE descriptor at u{}+{:#x}, {va:#x}: {f}",
-                    h.base / 2,
-                    h.offset
-                )
-            })?;
-            let image = image::decode_pbe(&bytes).map_err(|e| {
-                format!(
-                    "{what}: the PBE descriptor at u{}+{:#x}: {e}",
-                    h.base / 2,
-                    h.offset
-                )
-            })?;
-            found.push((h.slot, image, true, [0, 1, 2, 3]));
-        }
+    for (ts, image) in &heap {
+        found.push((*ts, *image, true, [0, 1, 2, 3]));
     }
     let unbound = found
         .iter()
@@ -345,6 +346,19 @@ pub fn translate(
             Err(_) => true,
         });
     let by_address = flush || unbound || !heap.is_empty();
+    // GZ18c: the extent of each written image of a kernel with an
+    // imageblock, which its `imgwblk` does not write past.
+    if imageblock {
+        let extents = found
+            .iter()
+            .filter(|(_, _, written, _)| *written)
+            .map(|(ts, image, _, _)| {
+                let at = |n: u32| (n >> image.level).max(1);
+                (*ts, [at(image.shape.width), at(image.shape.height)])
+            })
+            .collect();
+        bindings.imageblock = Some(translate::Imageblock { extents });
+    }
     let mut images = Vec::new();
     let mut writes_by_address = false;
     if by_address {
@@ -407,6 +421,14 @@ pub fn translate(
     }
     let uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
     let stores = writes_by_address || all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic));
+    // GZ18c: the block of an imageblock is work group memory of the host,
+    // a texel of 16 bytes a thread, counted against the device's limit.
+    let local_bytes = if imageblock {
+        let [x, y, z] = kernel.grid.local;
+        x * y * z * 16
+    } else {
+        local_bytes
+    };
     Ok(Dispatch {
         at: kernel.launch.at,
         spirv: t.spirv,
@@ -423,10 +445,12 @@ pub fn translate(
 
 /// The bytes of local memory a kernel's `USC Shared` word names (GF22,
 /// GZ15): none without the word or its flag. A kernel's layout is
-/// `Vertex/compute`; an imageblock layout is a fragment program's, and is
-/// refused by name.
+/// `Vertex/compute`, or the 32x32 imageblock of Mesa's compute blit
+/// (GZ18c, [`imageblock`]), which holds no local memory of its own; any
+/// other imageblock layout is a fragment program's, and is refused by name.
 pub fn local_bytes(list: &UscList) -> Result<u32, String> {
     match list.shared {
+        Some(w) if w.uses && w.layout == target::SHARED_LAYOUT_32X32 => Ok(0),
         Some(w) if w.uses => {
             if w.layout != target::SHARED_LAYOUT_COMPUTE {
                 return Err(format!(
@@ -438,6 +462,14 @@ pub fn local_bytes(list: &UscList) -> Result<u32, String> {
         }
         _ => Ok(0),
     }
+}
+
+/// Whether a kernel's `USC Shared` word names the 32x32 imageblock layout
+/// (GZ18c): its `st_tile` and `imgwblk` reach a block of the host's work
+/// group memory (`translate/block.rs` of `vmlab-hv-agx`).
+pub fn imageblock(list: &UscList) -> bool {
+    list.shared
+        .is_some_and(|w| w.uses && w.layout == target::SHARED_LAYOUT_32X32)
 }
 
 /// Run a compute job: each launch with threads is translated and given to

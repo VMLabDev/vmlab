@@ -54,6 +54,15 @@
 //! translate as memory does. The `imgw` stores by address into the image
 //! the device names at the slot `bindless::heap_images` gives the
 //! descriptor; one without it is refused by name.
+//!
+//! GZ26b3: a render target that does not fit the tilebuffer is spilled,
+//! and the fragment program of a draw and the background program write it
+//! as an image (`agx_nir_lower_tilebuffer.c`, `store_memory`): an `imgw`
+//! of dimension `2d_array` (or `2d_ms_array`) at the pixel and the layer,
+//! whose PBE descriptor is from the heap at `2 * rt + 1` descriptors past
+//! the base of the uniform pair the word list fills, the table of
+//! `hk_usc_upload_spilled_rt_descs`. It is stored by address as GZ16e's
+//! is. In a fragment program every other `imgw` is refused by name.
 
 use super::sample::{Shape, shape};
 use super::{Class, Image, TEXTURE_BINDING, Tx, class_type, descriptor_set, vec4};
@@ -62,7 +71,7 @@ use crate::spirv::{Id, Type, num, op, u32_type};
 
 impl Tx<'_> {
     /// The class of the image whose PBE descriptor is at `slot`.
-    fn image_class(&self, slot: u32) -> Result<Class, String> {
+    pub(super) fn image_class(&self, slot: u32) -> Result<Class, String> {
         self.bindings
             .images
             .iter()
@@ -73,7 +82,7 @@ impl Tx<'_> {
 
     /// The dimension of an `imgw` or of the load of a written image: what
     /// a storage image of the host takes.
-    fn storage_shape(dim: u32) -> Result<Shape, String> {
+    pub(super) fn storage_shape(dim: u32) -> Result<Shape, String> {
         let s = shape(dim)?;
         if s.ms {
             return Err("a multisampled image, which Mesa writes by address".into());
@@ -85,7 +94,12 @@ impl Tx<'_> {
     }
 
     /// The storage image of the PBE slot `slot`, of `class` and shape `s`.
-    fn storage_image(&mut self, slot: u32, class: Class, s: Shape) -> Result<(Id, Type), String> {
+    pub(super) fn storage_image(
+        &mut self,
+        slot: u32,
+        class: Class,
+        s: Shape,
+    ) -> Result<(Id, Type), String> {
         let t = Type::Image {
             sampled_type: Box::new(class_type(class)),
             dim: s.dim,
@@ -156,9 +170,6 @@ impl Tx<'_> {
 
     /// `imgw`: the store of a texel into the image of a PBE slot.
     pub(super) fn imgw(&mut self, ins: &Instr) -> Result<(), String> {
-        if self.stage != super::Stage::Kernel {
-            return Err("imgw outside a kernel".into());
-        }
         let (value, heap, texture, coord, lod) = (
             ins.srcs[0],
             ins.srcs[1],
@@ -166,6 +177,21 @@ impl Tx<'_> {
             ins.srcs[3],
             ins.srcs[4],
         );
+        // GZ26b3: a fragment program writes a spilled render target as an
+        // image whose PBE descriptor is from the heap, the table that
+        // `hk_usc_upload_spilled_rt_descs` binds; any other `imgw` is a
+        // kernel's.
+        match self.stage {
+            super::Stage::Kernel => {}
+            super::Stage::Fragment if heap.kind != Kind::None => {}
+            super::Stage::Fragment => {
+                return Err(
+                    "imgw in a fragment program through a state slot: only a spilled render target's, from the heap (GZ26b3)"
+                        .into(),
+                );
+            }
+            _ => return Err("imgw outside a kernel or a fragment program".into()),
+        }
         if heap.kind == Kind::None && texture.kind != Kind::Ts {
             return Err("only a texture state slot".into());
         }
@@ -188,7 +214,7 @@ impl Tx<'_> {
                 .get(&(self.in_preamble, ins.offset))
                 .and_then(|slot| self.address_image(*slot))
                 .ok_or(
-                    "a PBE descriptor from the heap with no image by address (a multisampled store, GZ16e)",
+                    "a PBE descriptor from the heap with no image by address (a multisampled store, GZ16e, or a spilled render target, GZ26b3)",
                 )?;
             return self.imgw_by_address(&img, &value, &coord, s);
         }

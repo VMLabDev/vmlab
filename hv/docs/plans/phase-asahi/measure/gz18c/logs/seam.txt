@@ -1,0 +1,51 @@
+gz18-xfb: GL_RENDERER Apple M1 (G13G B1)
+gz18-xfb: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz18-xfb: mode interleaved, 1 buffers, 80 words
+gz18-xfb: frame 1: 182792 us from the first draw to glFinish
+gz18-xfb: frame 1: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 2: 14937 us from the first draw to glFinish
+gz18-xfb: frame 2: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 3: 7699 us from the first draw to glFinish
+gz18-xfb: frame 3: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 4: 8062 us from the first draw to glFinish
+gz18-xfb: frame 4: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 5: 6921 us from the first draw to glFinish
+gz18-xfb: frame 5: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: the buffer, the query and the picture are exact
+gz18-xfb: done
+gz18-xfb exit 0
+== gz18-xfb separate ==
+gz18-xfb: GL_RENDERER Apple M1 (G13G B1)
+gz18-xfb: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz18-xfb: mode separate, 2 buffers, 80 words
+gz18-xfb: frame 1: 213814 us from the first draw to glFinish
+gz18-xfb: frame 1: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 2: 7758 us from the first draw to glFinish
+gz18-xfb: frame 2: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 3: 7192 us from the first draw to glFinish
+gz18-xfb: frame 3: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 4: 6881 us from the first draw to glFinish
+gz18-xfb: frame 4: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 5: 6478 us from the first draw to glFinish
+gz18-xfb: frame 5: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: the buffer, the query and the picture are exact
+gz18-xfb: done
+gz18-xfb exit 0
+== gz18-xfb wide ==
+gz18-xfb: GL_RENDERER Apple M1 (G13G B1)
+gz18-xfb: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz18-xfb: mode wide, 1 buffers, 144 words
+gz18-xfb: frame 1: 94840 us from the first draw to glFinish
+gz18-xfb: frame 1: 3 primitives written, 0 of 144 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 2: 9660 us from the first draw to glFinish
+gz18-xfb: frame 2: 3 primitives written, 0 of 144 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 3: 9783 us from the first draw to glFinish
+gz18-xfb: frame 3: 3 primitives written, 0 of 144 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 4: 8014 us from the first draw to glFinish
+gz18-xfb: frame 4: 3 primitives written, 0 of 144 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 5: 8405 us from the first draw to glFinish
+gz18-xfb: frame 5: 3 primitives written, 0 of 144 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: the buffer, the query and the picture are exact
+gz18-xfb: done
+gz18-xfb exit 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 56 filtered out; finished in 9.03s

@@ -489,6 +489,16 @@ fn kernel_only(t: &Tx<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// The refusal of a store by address outside a kernel and a fragment
+/// program: a fragment program writes its spilled render targets so
+/// (GZ26b3).
+fn kernel_or_fragment(t: &Tx<'_>) -> Result<(), String> {
+    match t.stage {
+        super::Stage::Kernel | super::Stage::Fragment => Ok(()),
+        _ => Err("an image store by address outside a kernel or a fragment program".into()),
+    }
+}
+
 impl Tx<'_> {
     /// The image by address of state slot `slot`, if the device names one.
     pub(super) fn address_image(&self, slot: u32) -> Option<AddressImage> {
@@ -1023,7 +1033,12 @@ impl Tx<'_> {
         coord: &Operand,
         s: Shape,
     ) -> Result<(), String> {
-        kernel_only(self)?;
+        kernel_or_fragment(self)?;
+        if self.stage == super::Stage::Fragment {
+            // GZ26b3: a spilled render target is guest memory that the
+            // draw writes, as a vertex program's store is (GZ18b).
+            self.iface.stores = true;
+        }
         img.format.check()?;
         let class = img.format.class();
         let mut comps = [0; 4];

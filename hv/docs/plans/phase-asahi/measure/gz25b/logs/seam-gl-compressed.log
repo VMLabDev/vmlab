@@ -1,0 +1,53 @@
+gz25-oq: frame 1: query 0: available 1, result 1, want 1
+gz25-oq: frame 1: query 1: available 1, result 1, want 1
+gz25-oq: frame 1: query 2: available 1, result 0, want 0
+gz25-oq: frame 1: query 3: available 1, result 1, want 1
+gz25-oq: frame 1: query 4: available 1, result 0, want 0
+gz25-oq: frame 1: 0 of 5 queries are wrong, 14000 of 14000 pixels are wrong
+gz25-oq: frame 2: query 0: available 1, result 1, want 1
+gz25-oq: frame 2: query 1: available 1, result 1, want 1
+gz25-oq: frame 2: query 2: available 1, result 0, want 0
+gz25-oq: frame 2: query 3: available 1, result 1, want 1
+gz25-oq: frame 2: query 4: available 1, result 0, want 0
+gz25-oq: frame 2: 0 of 5 queries are wrong, 14000 of 14000 pixels are wrong
+the program lacks "gz25-oq: frame 1: 0 of 5 queries are wrong, 0 of 14000 pixels are wrong"
+gz25-oq: frame 1: query 0: available 1, result 1, want 1
+gz25-oq: frame 1: query 1: available 1, result 1, want 1
+gz25-oq: frame 1: query 2: available 1, result 0, want 0
+gz25-oq: frame 1: query 3: available 1, result 1, want 1
+gz25-oq: frame 1: query 4: available 1, result 0, want 0
+gz25-oq: frame 1: 0 of 5 queries are wrong, 14000 of 14000 pixels are wrong
+gz25-oq: frame 2: query 0: available 1, result 1, want 1
+gz25-oq: frame 2: query 1: available 1, result 1, want 1
+gz25-oq: frame 2: query 2: available 1, result 0, want 0
+gz25-oq: frame 2: query 3: available 1, result 1, want 1
+gz25-oq: frame 2: query 4: available 1, result 0, want 0
+gz25-oq: frame 2: 0 of 5 queries are wrong, 14000 of 14000 pixels are wrong
+gz25-oq: frame 1: query 0: available 1, result 1, want 1
+gz25-oq: frame 1: query 1: available 1, result 1, want 1
+gz25-oq: frame 1: query 2: available 1, result 0, want 0
+gz25-oq: frame 1: query 3: available 1, result 1, want 1
+gz25-oq: frame 1: query 4: available 1, result 0, want 0
+gz25-oq: frame 1: 0 of 5 queries are wrong, 14000 of 14000 pixels are wrong
+gz25-oq: frame 2: query 0: available 1, result 1, want 1
+gz25-oq: frame 2: query 1: available 1, result 1, want 1
+gz25-oq: frame 2: query 2: available 1, result 0, want 0
+gz25-oq: frame 2: query 3: available 1, result 1, want 1
+gz25-oq: frame 2: query 4: available 1, result 0, want 0
+gz25-oq: frame 2: 0 of 5 queries are wrong, 14000 of 14000 pixels are wrong
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 58 filtered out; finished in 8.96s
+      2 apple/agx@206400000: a channel error on pipe 2 (slot 2, value 0x2000100): the renderer: the kernel of the launch at 0x2fffc00000: a USC Shared word of layout 0x2f, not the Vertex/compute of a kernel
+      2 apple/agx@206400000: a channel error on pipe 2 (slot 2, value 0x2000200): the renderer: the kernel of the launch at 0x2fffed8000: a USC Shared word of layout 0x2f, not the Vertex/compute of a kernel
+      2 apple/agx@206400000: a channel error on pipe 2 (slot 2, value 0x2000300): the renderer: the kernel of the launch at 0x2fffc00000: a USC Shared word of layout 0x2f, not the Vertex/compute of a kernel
+      2 apple/agx@206400000: a channel error on pipe 2 (slot 2, value 0x2000400): the renderer: the kernel of the launch at 0x2fffed8000: a USC Shared word of layout 0x2f, not the Vertex/compute of a kernel
+      2 apple/agx@206400000: Initialize
+      8 apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on
+      2 apple/agx@206400000: the firmware is in the handoff
+      2 apple/agx@206400000: the first fragment job is done
+      2 apple/agx@206400000: the first vertex job is done
+      2 apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80
+      2 apple/agx@206400000: the power domain is off: the GPU keeps nothing
+      2 apple/agx@206400000: the power domain is on
+      2 apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffc00000: a USC Shared word of layout 0x2f, not the Vertex/compute of a kernel
+      2 apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffed8000: a USC Shared word of layout 0x2f, not the Vertex/compute of a kernel
+      2 apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]

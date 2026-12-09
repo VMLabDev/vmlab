@@ -1,0 +1,9 @@
+      2 apple/agx@206400000: Initialize
+      2 apple/agx@206400000: the firmware is in the handoff
+      1 apple/agx@206400000: the first compute job is done
+      2 apple/agx@206400000: the first fragment job is done
+      2 apple/agx@206400000: the first vertex job is done
+      2 apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80
+      2 apple/agx@206400000: the power domain is off: the GPU keeps nothing
+      2 apple/agx@206400000: the power domain is on
+      2 apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]

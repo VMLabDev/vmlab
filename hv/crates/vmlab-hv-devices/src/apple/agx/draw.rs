@@ -133,6 +133,7 @@ use vmlab_hv_agx::translate::{self, Bindings, Class, Computed, Stage};
 
 use super::background;
 use super::cmdbuf;
+use super::image::{self, WrittenImage};
 use super::probe_set;
 use super::queue::Fragment;
 use super::sampling::{self, HostImage, HostSampler};
@@ -1392,6 +1393,12 @@ fn build(
             samples: tile.samples,
             varyings: cf.0.clone(),
             uvs_varyings: true,
+            // GZ26b3: Mesa's epilog stores a 32-bit float target's words.
+            float_targets: targets
+                .iter()
+                .filter(|t| background::class(t.format) == Class::Float)
+                .map(|t| t.index)
+                .collect(),
             textures: found.classes.clone(),
             heap_samplers,
             ..Bindings::default()
@@ -1399,37 +1406,24 @@ fn build(
     };
     bindings.computed = computed;
     bindings.bound_samplers = bound_samplers(&words);
+    // GZ26b3: the spilled render targets a fragment program writes as
+    // images, by address.
+    if stage == Stage::Fragment {
+        bindings.address_images =
+            spilled_images(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
+    }
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ24: the GL driver's seam).
-        if log::log_enabled!(log::Level::Debug) {
-            log::debug!(
-                "apple/agx: {what} at {va:#x}, refused:\n{}",
-                disassembly(&program)
-            );
-        }
+        log_program(&format!("{what} at {va:#x}"), "refused", &program);
         format!("{what} at {va:#x}: {e}")
     })?;
-    if t.interface.stores && log::log_enabled!(log::Level::Debug) {
+    if t.interface.stores {
         // GZ18b: a vertex shader that stores is the rasterization shader
-        // of a geometry shader; its program, for whoever asks the log.
-        let mut lines = Vec::new();
-        for (part, code) in [
-            ("preamble", program.preamble.as_deref()),
-            ("main", Some(&program.main[..])),
-        ] {
-            let mut at = 0;
-            for ins in code.unwrap_or_default() {
-                lines.push(format!("{part} {}", ins.disasm(at)));
-                at += ins.len();
-            }
-        }
-        for (n, chunk) in lines.chunks(24).enumerate() {
-            log::debug!(
-                "apple/agx: {what} at {va:#x} stores ({n}):\n{}",
-                chunk.join("\n")
-            );
-        }
+        // of a geometry shader; GZ26b3: a fragment shader that stores
+        // writes a spilled render target. Its program, for whoever asks
+        // the log.
+        log_program(&format!("{what} at {va:#x}"), "stores", &program);
     }
     let i = &t.interface;
     match stage {
@@ -1516,6 +1510,12 @@ fn build(
         }
     }
     let mut uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
+    if i.stores {
+        log::debug!(
+            "apple/agx: {what} at {va:#x}: the uniforms: {}",
+            hex(&uniforms)
+        );
+    }
     append_residency(users, slot, &mut uniforms, &i.residency, &textures)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     let varyings = match stage {
@@ -1556,6 +1556,118 @@ pub struct SlotDescriptors {
     pub classes: Vec<(u32, vmlab_hv_agx::translate::Class)>,
     /// The samplers of state stores: 8 bytes, with no border behind them.
     pub samplers: HashMap<u32, [u8; SAMPLER_SIZE]>,
+}
+
+/// Each PBE descriptor that an `imgw` of `program` takes from the heap
+/// (GZ16e, GZ26b3), read from guest memory at the base the USC `words`
+/// fill into its uniform pair plus the offset the translation traced, with
+/// the slot of its image by address. A multisampled store of the GL
+/// driver's kernels takes its descriptor so, and so do the fragment and
+/// background programs of the Vulkan driver for a spilled render target,
+/// from the table of `hk_usc_upload_spilled_rt_descs`.
+pub fn heap_pbes(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    program: &vmlab_hv_agx::program::Program,
+    what: &str,
+) -> Result<Vec<(u32, WrittenImage)>, String> {
+    let heap = translate::heap_images(program).map_err(|e| format!("{what}: {e}"))?;
+    let Some(top) = heap.iter().map(|h| u32::from(h.base) + 4).max() else {
+        return Ok(Vec::new());
+    };
+    let table = background::uniforms(users, slot, words, top)?;
+    if log::log_enabled!(log::Level::Debug) {
+        // GZ26b3: the whole table the descriptors are in, from its base,
+        // for whoever asks the log.
+        let end = heap
+            .iter()
+            .map(|h| h.offset as usize + image::PBE_SIZE)
+            .max();
+        for h in heap.iter().filter(|h| h.offset == heap[0].offset) {
+            let at = usize::from(h.base) * 2;
+            let base = u64::from_le_bytes(table[at..at + 8].try_into().expect("8 bytes"));
+            let mut bytes = vec![0u8; end.unwrap_or(0)];
+            if users.read(slot, base, &mut bytes).is_ok() {
+                log::debug!(
+                    "apple/agx: {what}: the descriptor table at u{}, {base:#x}: {}",
+                    h.base / 2,
+                    hex(&bytes)
+                );
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for h in &heap {
+        let at = usize::from(h.base) * 2;
+        let base = u64::from_le_bytes(table[at..at + 8].try_into().expect("8 bytes"));
+        let va = base.wrapping_add(u64::from(h.offset));
+        let mut bytes = [0u8; image::PBE_SIZE];
+        users.read(slot, va, &mut bytes).map_err(|f| {
+            format!(
+                "{what}: the PBE descriptor at u{}+{:#x}, {va:#x}: {f}",
+                h.base / 2,
+                h.offset
+            )
+        })?;
+        log::debug!(
+            "apple/agx: {what}: the PBE descriptor at u{}+{:#x}, {va:#x}: {}",
+            h.base / 2,
+            h.offset,
+            hex(&bytes)
+        );
+        let image = image::decode_pbe(&bytes).map_err(|e| {
+            format!(
+                "{what}: the PBE descriptor at u{}+{:#x}: {e}",
+                h.base / 2,
+                h.offset
+            )
+        })?;
+        out.push((h.slot, image));
+    }
+    Ok(out)
+}
+
+/// Bytes as hex, for the debug log.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The images by address of a fragment or background program's spilled
+/// render targets (GZ26b3): each PBE descriptor it takes from the heap.
+pub fn spilled_images(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    program: &vmlab_hv_agx::program::Program,
+    what: &str,
+) -> Result<Vec<translate::AddressImage>, String> {
+    // A load of a spilled target (blending, Mesa's `load_memory`) samples
+    // its texture descriptor, the one before its PBE descriptor: the host
+    // would sample a copy from before the render pass's stores, so it is
+    // refused by name.
+    let heap = translate::heap_images(program).map_err(|e| format!("{what}: {e}"))?;
+    let samples = translate::descriptors(program).map_err(|e| format!("{what}: {e}"))?;
+    if let Some(d) = samples.iter().find(|d| {
+        d.kind == translate::DescriptorKind::Texture
+            && heap
+                .iter()
+                .any(|h| h.base == d.base && d.offset + image::PBE_SIZE as u32 == h.offset)
+    }) {
+        return Err(format!(
+            "{what}: it loads the spilled render target of the texture descriptor at u{}+{:#x} (blending into a spilled target), which GZ26b3 does not draw",
+            d.base / 2,
+            d.offset
+        ));
+    }
+    heap_pbes(users, slot, words, program, what)?
+        .into_iter()
+        .map(|(ts, image)| {
+            image
+                .address_image(ts, [0, 1, 2, 3])
+                .map_err(|e| format!("{what}: the spilled render target of slot {ts}: {e}"))
+        })
+        .collect()
 }
 
 /// The [`SlotDescriptors`] of `program` and its USC `words`, read from
@@ -1783,7 +1895,7 @@ pub fn sampled(
 }
 
 /// A program's preamble and main part, one instruction a line.
-fn disassembly(program: &vmlab_hv_agx::program::Program) -> String {
+pub(super) fn disassembly(program: &vmlab_hv_agx::program::Program) -> String {
     let mut out = String::new();
     let parts = [
         ("preamble", program.preamble.as_deref()),
@@ -1799,6 +1911,29 @@ fn disassembly(program: &vmlab_hv_agx::program::Program) -> String {
         }
     }
     out
+}
+
+/// A program at the debug level, in chunks of 24 lines that the log keeps
+/// whole: each instruction with its offset and bytes, `how` naming why
+/// (GZ18b: a program that stores; GZ26b3: one refused).
+pub fn log_program(what: &str, how: &str, program: &vmlab_hv_agx::program::Program) {
+    if !log::log_enabled!(log::Level::Debug) {
+        return;
+    }
+    let mut lines = Vec::new();
+    for (part, code) in [
+        ("preamble", program.preamble.as_deref()),
+        ("main", Some(&program.main[..])),
+    ] {
+        let mut at = 0;
+        for ins in code.unwrap_or_default() {
+            lines.push(format!("{part} {}", ins.disasm(at)));
+            at += ins.len();
+        }
+    }
+    for (n, chunk) in lines.chunks(24).enumerate() {
+        log::debug!("apple/agx: {what} {how} ({n}):\n{}", chunk.join("\n"));
+    }
 }
 
 /// The class of the textures of a draw's table (GZ24): one class, as the

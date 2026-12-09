@@ -1386,6 +1386,7 @@ fn a_background_that_overwrites_a_target_does_not_read_its_metadata() {
         outputs: vec![0],
         textures: Vec::new(),
         discarded: Vec::new(),
+        push: false,
     };
     assert!(clear.overwrites(&t, (WIDTH, HEIGHT)));
     assert!(clear.overwrites(&t, (WIDTH + 8, HEIGHT + 8)));

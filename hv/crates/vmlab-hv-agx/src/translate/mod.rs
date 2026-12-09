@@ -54,6 +54,7 @@
 
 mod alu;
 mod bindless;
+mod block;
 mod computed;
 mod flow;
 mod frag;
@@ -166,6 +167,12 @@ pub struct Bindings {
     pub tile: Vec<(u32, u32)>,
     /// The samples per pixel of the tile and its images.
     pub samples: u32,
+    /// The render targets whose format holds floats (GZ26b3): a `st_tile`
+    /// of format `i32` into one writes the bits of 32-bit floats, as Mesa
+    /// stores a format whose tilebuffer form is `r32_uint` (a clear of
+    /// `r32g32b32a32_float` copies the clear colour's words), so the
+    /// output is the target's float class with those bits.
+    pub float_targets: Vec<u32>,
     /// The coefficient register bindings of a fragment program (GF15).
     pub varyings: Vec<CfBinding>,
     /// The `slot` of a binding of [`Bindings::varyings`] is a UVS index,
@@ -222,6 +229,17 @@ pub struct Bindings {
     /// and 3 of GD18, GZ24): refused, the probe form, or the real draw
     /// with its table.
     pub computed: Computed,
+    /// GZ18c: the imageblock of a kernel whose `USC Shared` word has an
+    /// imageblock layout (`block.rs`); `None` for any other program.
+    pub imageblock: Option<Imageblock>,
+}
+
+/// The imageblock of a kernel (GZ18c): the extent of level 0 of the view
+/// of each image its `imgwblk` writes, by the state slot of the PBE
+/// descriptor, in pixels.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Imageblock {
+    pub extents: Vec<(u32, [u32; 2])>,
 }
 
 /// A colour output of a fragment program.
@@ -287,7 +305,9 @@ pub struct Interface {
     /// A vertex program stores to guest memory (GZ18b): the rasterization
     /// shader of a geometry shader in Mesa writes the transform feedback
     /// (`create_gs_rast_shader`), so a draw of it needs
-    /// `vertexPipelineStoresAndAtomics` on the host.
+    /// `vertexPipelineStoresAndAtomics` on the host. GZ26b3: a fragment
+    /// program stores so too, the image of a spilled render target, which
+    /// needs `fragmentStoresAndAtomics`.
     pub stores: bool,
     /// The residency block of each texture slot the program samples in the
     /// sparse form (GZ27b, `residency.rs`): [`RESIDENCY_WORDS`] words of
@@ -1223,17 +1243,26 @@ impl<'a> Tx<'a> {
             Op::Imgw => self.imgw(ins).map_err(|w| bad(&w))?,
             // GX13: a dispatch ends before the next begins, and a kernel
             // loads an image it writes through the binding it writes.
+            // GZ26b3: a fragment program orders its stores of a spilled
+            // render target so (`agx_nir_lower_tilebuffer.c`), which reach
+            // guest memory by address, as its loads would.
             Op::ImageBarrier1 | Op::ImageBarrier2 | Op::ImageBarrier3 | Op::ImageBarrier4 => {
-                if self.stage != Stage::Kernel {
-                    return Err(bad("a memory barrier outside a kernel"));
+                if !matches!(self.stage, Stage::Kernel | Stage::Fragment) {
+                    return Err(bad(
+                        "an image barrier outside a kernel or a fragment program",
+                    ));
                 }
             }
             // GX13, GD14: the mark of an image atomic, which wrote guest
             // memory by address; a later image access of the same kernel
             // reads guest memory too (`image.rs`), so nothing is flushed.
+            // GZ26b3: a fragment program ends its stores of a spilled
+            // render target with it (`fence_pbe_to_tex_pixel_agx`).
             Op::FlushMemoryToTexture => {
-                if self.stage != Stage::Kernel {
-                    return Err(bad("a memory barrier outside a kernel"));
+                if !matches!(self.stage, Stage::Kernel | Stage::Fragment) {
+                    return Err(bad(
+                        "flush_memory_to_texture outside a kernel or a fragment program",
+                    ));
                 }
             }
             Op::NotA | Op::MovA => {
@@ -1286,6 +1315,9 @@ impl<'a> Tx<'a> {
     }
 
     fn st_tile(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage == Stage::Kernel {
+            return self.st_tile_block(ins);
+        }
         if self.stage != Stage::Fragment {
             return Err("st_tile outside a fragment program".into());
         }
@@ -1298,34 +1330,12 @@ impl<'a> Tx<'a> {
         let rt = self
             .render_target(offset)
             .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
-        let class = format_class(ins.modifier("format").unwrap_or(0));
+        let class = self.store_class(ins.modifier("format").unwrap_or(0), rt);
         let out_ty = vec4(class);
         let var = self.output(rt, class)?;
         let mask = ins.modifier("mask").unwrap_or(0);
         let old = self.m.emit(op::LOAD, &out_ty, &[var]);
-        let mut new = old;
-        let mut element = 0;
-        for ch in 0..4 {
-            if mask & (1 << ch) == 0 {
-                continue;
-            }
-            let bits = self.read(&value, element, false).ok_or("value")?;
-            element += 1;
-            let comp = match class {
-                Class::Uint => bits,
-                Class::Sint => self.m.emit(op::BITCAST, &class_type(class), &[bits]),
-                Class::Float if value.size == 16 => {
-                    let glsl = self.m.glsl();
-                    let v2 = Type::Vector(Box::new(Type::Float), 2);
-                    let pair =
-                        self.m
-                            .emit(op::EXT_INST, &v2, &[glsl, num::GLSL_UNPACK_HALF_2X16, bits]);
-                    self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, 0])
-                }
-                Class::Float => self.m.emit(op::BITCAST, &Type::Float, &[bits]),
-            };
-            new = self.m.emit(op::COMPOSITE_INSERT, &out_ty, &[comp, new, ch]);
-        }
+        let mut new = self.tile_texel(&value, mask, class, old)?;
         // A mask of some samples, or one in a register (the samples of an
         // iteration of the loop of a program shaded per sample, GZ9d),
         // writes only for the invocation's sample.
@@ -1346,8 +1356,56 @@ impl<'a> Tx<'a> {
         Ok(())
     }
 
+    /// The texel `old` with the components of `mask` from the registers of
+    /// `value`, as `st_tile` writes them into a tile of `class`.
+    fn tile_texel(
+        &mut self,
+        value: &Operand,
+        mask: u32,
+        class: Class,
+        old: Id,
+    ) -> Result<Id, String> {
+        let out_ty = vec4(class);
+        let mut new = old;
+        let mut element = 0;
+        for ch in 0..4 {
+            if mask & (1 << ch) == 0 {
+                continue;
+            }
+            let bits = self.read(value, element, false).ok_or("value")?;
+            element += 1;
+            let comp = match class {
+                Class::Uint => bits,
+                Class::Sint => self.m.emit(op::BITCAST, &class_type(class), &[bits]),
+                Class::Float if value.size == 16 => {
+                    let glsl = self.m.glsl();
+                    let v2 = Type::Vector(Box::new(Type::Float), 2);
+                    let pair =
+                        self.m
+                            .emit(op::EXT_INST, &v2, &[glsl, num::GLSL_UNPACK_HALF_2X16, bits]);
+                    self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, 0])
+                }
+                Class::Float => self.m.emit(op::BITCAST, &Type::Float, &[bits]),
+            };
+            new = self.m.emit(op::COMPOSITE_INSERT, &out_ty, &[comp, new, ch]);
+        }
+        Ok(new)
+    }
+
     /// The colour output of render target `rt`, the tile of a fragment
     /// program.
+    /// The class of the output a `st_tile` of `format` into render target
+    /// `rt` writes: the format's, but a float target's for `i32`, whose
+    /// words are the floats' bits (GZ26b3, [`Bindings::float_targets`]).
+    pub(super) fn store_class(&self, format: u32, rt: u32) -> Class {
+        if enum_name(crate::isa::FORMAT, format) == Some("i32")
+            && self.bindings.float_targets.contains(&rt)
+        {
+            return Class::Float;
+        }
+        format_class(format)
+    }
+
     fn output(&mut self, rt: u32, class: Class) -> Result<Id, String> {
         Ok(match self.outputs.get(&rt) {
             Some((v, c)) if *c == class => *v,
@@ -1368,6 +1426,9 @@ impl<'a> Tx<'a> {
     }
 
     fn imgwblk(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage == Stage::Kernel {
+            return self.imgwblk_block(ins);
+        }
         if self.stage != Stage::Compute {
             return Err("imgwblk outside an end-of-tile program".into());
         }

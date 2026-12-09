@@ -1,0 +1,3 @@
+test the_deqp_vk_occlusion_query_cases_of_gz25b_each_give_a_result ... == GZ25B query_pool.occlusion_query: cases 0 to 432 of 432 ==
+GZ25B baseline query_pool.occlusion_query: 432 of 432 cases gave a result: {"Fail": 383, "Pass": 49}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 58 filtered out; finished in 283.01s
