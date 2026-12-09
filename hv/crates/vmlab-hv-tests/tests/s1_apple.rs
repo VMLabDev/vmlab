@@ -5884,7 +5884,11 @@ fn gs3_machine(what: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
 /// at its shell with the GPU driver bound, on the render node
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
 /// `renderD128`). `prefix` names its temporary folder.
-fn gz22_machine(boot: &Path, disk: &Path, prefix: &str) -> (tempfile::TempDir, Running, UnixStream) {
+fn gz22_machine(
+    boot: &Path,
+    disk: &Path,
+    prefix: &str,
+) -> (tempfile::TempDir, Running, UnixStream) {
     let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
         .unwrap_or_else(|_| "/dev/dri/renderD129".into());
     assert_ne!(
@@ -6331,8 +6335,7 @@ fn gles_deqp_baseline(
     let refs: Vec<&str> = results.iter().map(String::as_str).collect();
     let counts = gz15b_counts(&refs);
     eprintln!("== dEQP: in all ==\n{counts:?}");
-    if let Some(out) = std::env::var_os(out_env).filter(|out| !out.is_empty())
-    {
+    if let Some(out) = std::env::var_os(out_env).filter(|out| !out.is_empty()) {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
