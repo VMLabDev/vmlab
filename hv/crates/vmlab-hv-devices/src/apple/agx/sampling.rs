@@ -58,6 +58,22 @@ const DIM_CUBE: u32 = 3;
 /// The most bytes of host images one job uploads (GR8).
 pub const MAX_JOB_TEXTURE_BYTES: u64 = 1 << 30;
 
+/// Add `bytes` of one texture to the `held` bytes of the textures a batch
+/// uploads, refused by name past [`MAX_JOB_TEXTURE_BYTES`] (GR8): the sum
+/// of the batch, as a draw's job adds up its own, and not each texture
+/// alone (#1843). `held` is left as it was on a refusal.
+pub fn charge_texture_bytes(held: &mut u64, bytes: u64) -> Result<(), String> {
+    match held.checked_add(bytes) {
+        Some(sum) if sum <= MAX_JOB_TEXTURE_BYTES => {
+            *held = sum;
+            Ok(())
+        }
+        _ => Err(format!(
+            "textures of more than {MAX_JOB_TEXTURE_BYTES} bytes in one batch of launches ({held} held, {bytes} more)"
+        )),
+    }
+}
+
 /// The class of the values a texture of `Type` `kind` gives a shader.
 pub fn class(kind: u64) -> Class {
     match kind {
