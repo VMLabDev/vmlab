@@ -6773,7 +6773,9 @@ fn a_multisampled_render_pass_on_mesa_honeykrisp_is_suspended_resumed_and_read_b
 }
 
 /// The dEQP baseline of GZ26c for render passes: the 9 cases of
-/// `dEQP-VK.renderpass.suballocation.simple`, each run by a start of
+/// `dEQP-VK.renderpasses.renderpass1.suballocation.simple` (the name at
+/// the pin of `deqp-vk` of the group the card calls
+/// `renderpass.suballocation.simple`), each run by a start of
 /// `deqp-vk` of its own on the machine of [`gs3_machine`]. The test
 /// records (see [`deqp_vk_cases_each_give_a_result`], with the inputs
 /// `VMLAB_HV_TEST_APPLE_GZ26C_*`); the numbers are in `GZ26c-REPORT.md`.
@@ -6784,7 +6786,7 @@ fn a_multisampled_render_pass_on_mesa_honeykrisp_is_suspended_resumed_and_read_b
 )]
 fn the_deqp_vk_renderpass_cases_of_gz26c_each_give_a_result() {
     deqp_vk_cases_each_give_a_result(
-        "renderpass.suballocation.simple",
+        "renderpasses.renderpass1.suballocation.simple",
         "GZ26C",
         "the render pass dEQP baseline of apple GZ26c",
     );
