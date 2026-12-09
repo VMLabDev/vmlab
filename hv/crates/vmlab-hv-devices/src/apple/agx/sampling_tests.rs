@@ -380,7 +380,10 @@ fn a_batch_of_many_large_textures_is_refused_by_name_at_the_sum() {
     }
     assert_eq!(held, 3 * big);
     let e = super::sampling::charge_texture_bytes(&mut held, big).unwrap_err();
-    assert!(e.contains("textures of more than 1073741824 bytes in one batch"), "{e}");
+    assert!(
+        e.contains("textures of more than 1073741824 bytes in one batch"),
+        "{e}"
+    );
     assert_eq!(held, 3 * big, "a refusal adds nothing");
     // A size that overflows is refused, not wrapped.
     assert!(super::sampling::charge_texture_bytes(&mut held, u64::MAX).is_err());

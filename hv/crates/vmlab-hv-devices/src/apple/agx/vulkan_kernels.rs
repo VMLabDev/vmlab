@@ -652,8 +652,7 @@ impl<'a> Dispatches<'a> {
             Some(etc) => super::super::etc::decode_host(&tree, etc, &host),
             None => host,
         };
-        sampling::charge_texture_bytes(&mut self.texture_bytes, host.len() as u64)
-            .map_err(what)?;
+        sampling::charge_texture_bytes(&mut self.texture_bytes, host.len() as u64).map_err(what)?;
         // SAFETY: the function's contract: handles of this live device; the
         // command buffer is waited for before any object it uses is freed.
         unsafe {
