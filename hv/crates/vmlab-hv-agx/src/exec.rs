@@ -534,6 +534,14 @@ pub trait DeviceMemory {
         let _ = (binding, coord, texel);
         false
     }
+    /// The answer of the texture unit to a sample, a gather or a fetch of a
+    /// sampled image of a [`dispatch`] (#1843), as [`Env::sample`] gives
+    /// it; `None` where the device samples no such image. A fetch at level
+    /// 0 that [`DeviceMemory::texel`] answers does not come here.
+    fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+        let _ = q;
+        None
+    }
     /// Write sample `sample` of the texel of a multisampled storage image
     /// (GZ16e); the default writes sample 0 as [`Self::write_texel`] and
     /// has no other.
@@ -571,6 +579,8 @@ struct Compute<'a> {
     store: &'a dyn Fn(u64, u32) -> bool,
     /// The texels of the device's images (GZ16).
     texel: &'a dyn Fn(u32, [u32; 3]) -> Option<[u32; 4]>,
+    /// The device's texture unit for a sampled image (#1843).
+    sampled: &'a dyn Fn(&Sample) -> Option<[u32; 4]>,
     /// The writes of the device's images: binding, coordinate, sample
     /// (GZ16e) and texel.
     write_texel: &'a dyn Fn(u32, [u32; 3], u32, [u32; 4]) -> bool,
@@ -610,6 +620,11 @@ pub fn dispatch(
     let write_texel =
         |b: u32, c: [u32; 3], s: u32, t: [u32; 4]| cell.borrow_mut().write_sample(b, c, s, t);
     let plain = |b: u32, x: u32, y: u32, _: u32| texel(b, [x, y, 0]).unwrap_or([0; 4]);
+    // #1843: a sampled image's samples, and its fetches at a level, go to
+    // the device's texture unit; a device that samples none reads the
+    // texel as before.
+    let sampled = |q: &Sample| cell.borrow().sample(q);
+    let sample = |q: &Sample| sampled(q).unwrap_or([0; 4]);
     let mut ran = 0;
     let [lx, ly, lz] = grid.local;
     for gz in 0..grid.groups[2] {
@@ -654,7 +669,7 @@ pub fn dispatch(
                             fetch: &plain,
                             read: &plain,
                             inputs: &no_inputs,
-                            sample: &no_samples,
+                            sample: &sample,
                             vertex: [0; 2],
                             push,
                             memory: &read,
@@ -666,6 +681,7 @@ pub fn dispatch(
                             groups: grid.groups,
                             store: &store,
                             texel: &texel,
+                            sampled: &sampled,
                             write_texel: &write_texel,
                             shared: &shared,
                             threads,
@@ -2111,13 +2127,32 @@ fn run_parsed(
                     && q.level.unwrap_or(0) == 0
                 {
                     let at = [0, 1, 2].map(|i| c.get(i).map_or(0, Val::bits32));
-                    let texel = (k.texel)(binding, at).ok_or_else(|| {
+                    // #1843: else a fetch of a sampled image, which the
+                    // device's texture unit answers.
+                    let texel = match (k.texel)(binding, at) {
+                        Some(t) => Some(t),
+                        None => {
+                            q.texel = c.iter().map(|v| v.bits32() as i32).collect();
+                            (k.sampled)(&q)
+                        }
+                    };
+                    let texel = texel.ok_or_else(|| {
                         ExecError(format!(
                             "a load at {at:?} of the image at binding {binding}, which the device does not have"
                         ))
                     })?;
                     values.insert(w[1], texel_value(types, w[0], texel));
                     continue;
+                }
+                // #1843: a kernel's fetch of a sampled image at a level or
+                // an offset goes to the device's texture unit.
+                if let Some(k) = compute {
+                    q.texel = c.iter().map(|v| v.bits32() as i32).collect();
+                    if let Some(texel) = (k.sampled)(&q) {
+                        values.insert(w[1], texel_value(types, w[0], texel));
+                        continue;
+                    }
+                    q.texel.clear();
                 }
                 let plain = c.len() == 2 && q.offset.is_none();
                 let texel = if ins.opcode == op::IMAGE_FETCH && !plain {

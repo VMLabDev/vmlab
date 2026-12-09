@@ -34,9 +34,8 @@ Measured on helios on 2026-12-08 in the work folder
   fault in #1796: a sampler handle of the heap counts from 28 (F1).
 - **Baseline: recorded.** 164 cases, 0 pass, 164 fail, no crash. The
   failures are refusals outside GZ23: the read-back kernel of every case
-  samples a texture (R2, which no card of the GZ16 split builds: see
-  R2 below), and the compressed colour
-  attachment is not written back (R1, GD6 for GZ26).
+  samples a texture (R2, removed by #1843: see R2 below), and the
+  compressed colour attachment is not written back (R1, GD6 for GZ26).
 
 ## What #1796 built
 
@@ -194,9 +193,22 @@ the first case:
   took `intl` (its F3), and GZ16c the layout arithmetic of GF16 in a
   kernel for images loaded and stored through state slots. Neither builds
   a texture *sampled* in a kernel, and GZ16d (the seam and the dEQP
-  baseline) does not either, so R2 stays: `compute.rs` still refuses a
-  kernel that samples a texture. It is work for a card of its own, not
-  the rest of GZ16.
+  baseline) does not either. **Removed by #1843:** `compute.rs` no
+  longer refuses a kernel that samples a texture (`smpf`, or `smpi`
+  without `rw`). The launch finds its descriptors as a draw's shader does
+  (by its texture and sampler words, and by state stores from memory, so
+  the driver's `ts0` copy is found), binds each texture as a sampled image
+  of the host beside its samplers and the job's sampler heap, and is
+  recorded after a wait, so the texture read from guest memory holds what
+  the launches before it stored. The driver's read-back kernel
+  (`hk_cmd_meta.c`, `build_image_copy_shader`: a `txf` of a 2D array view
+  of the image's canonical unsigned format, compiled as an internal shader)
+  is in the corpus `vk_kernel.jsonl` for rgba8 and rgba32f, and the
+  executor runs its translation: it fetches each texel of the region and
+  stores it where the copy puts it (`tests/vk_kernel.rs`). Its rgba8 copy
+  stores 8-bit elements, which the kernel store now writes with an atomic
+  AND and OR in the word. The baseline is not run again here: R1 still
+  fails every case.
 - **R3. Compute streams that do not parse** (`a local size of [0, 0, 0]`,
   9 launches; `a CDM block of type 7`, 2; `a USC word 0x00 at +0x0`, 15).
   They come after the first R2 refusals, mostly at addresses where an
@@ -234,9 +246,8 @@ not among the refusals.
 
 ## What this card did not do
 
-- **The baseline passes no case** (R1, R2). Making it pass is GZ26 for R1
-  and a card for a texture sampled in a kernel for R2 (not the GZ16 split,
-  see R2 above), not GZ23.
+- **The baseline passes no case** (R1, R2). Making it pass is GZ26 for R1;
+  R2 is removed by #1843 (see R2 above). Neither is GZ23.
 - **`ci::hv-gate` does not run the seams.** By MD15 a host GPU on helios is
   for manual checks, as for GZ22.
 - **The offsets of `RunVertex` and `RunCompute`** are still not checked on
