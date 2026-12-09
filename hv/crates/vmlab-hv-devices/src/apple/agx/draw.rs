@@ -197,6 +197,10 @@ pub struct Shader {
     /// constants are [`translate::COMPUTED_PUSH_BYTES`], with the table's
     /// keys and the probe's buffer.
     pub computed_push: bool,
+    /// A vertex shader that stores to guest memory (GZ18b): the
+    /// rasterization shader of Mesa's geometry shader, which writes the
+    /// transform feedback. Its draw needs `vertexPipelineStoresAndAtomics`.
+    pub stores: bool,
     /// The probe form of such a program, and where its real form is read
     /// from once the probe has run.
     pub probe: Option<Source>,
@@ -1370,6 +1374,7 @@ fn build(
         samplers,
         heap,
         computed_push: i.computed,
+        stores: i.stores,
         probe: (computed == Computed::Probe).then_some(source),
         table: table_uses,
         table_blank,

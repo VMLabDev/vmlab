@@ -6154,7 +6154,10 @@ fn the_deqp_gles31_cases_run_on_mesa_asahi_in_the_guest() {
 /// of compute launches in the render batch and an indirect indexed draw
 /// from its heap (GF27), so the values are there only if the model ran
 /// both. The program prints the time of each frame (GU12) and the test
-/// prints vmlab-hv's GPU lines beside it.
+/// prints vmlab-hv's GPU lines beside it. `ASAHI_MESA_DEBUG=nocompress`
+/// keeps the render target uncompressed: `glReadPixels` of a compressed
+/// one runs the driver's read-back kernel, which samples a texture, and a
+/// kernel does not yet (R2 of `GZ23-REPORT.md`).
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
@@ -6177,8 +6180,8 @@ fn a_gles_transform_feedback_on_mesa_asahi_reads_back_its_buffer_query_and_pictu
         &mut machine,
         &mut serial,
         &mut n,
-        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp /bin/gz18-xfb; \
-         echo gz18-xfb exit $?",
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
+         ASAHI_MESA_DEBUG=nocompress /bin/gz18-xfb; echo gz18-xfb exit $?",
     );
     eprintln!("== gz18-xfb ==\n{run}");
     print_agx_lines(&machine);

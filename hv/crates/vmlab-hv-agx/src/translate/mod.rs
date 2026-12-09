@@ -262,6 +262,11 @@ pub struct Interface {
     /// are [`COMPUTED_PUSH_BYTES`], with the table's keys and the probe's
     /// buffer, and a draw of it runs the probe first (GZ24).
     pub computed: bool,
+    /// A vertex program stores to guest memory (GZ18b): the rasterization
+    /// shader of a geometry shader in Mesa writes the transform feedback
+    /// (`create_gs_rast_shader`), so a draw of it needs
+    /// `vertexPipelineStoresAndAtomics` on the host.
+    pub stores: bool,
     /// The residency block of each texture slot the program samples in the
     /// sparse form (GZ27b, `residency.rs`): [`RESIDENCY_WORDS`] words of
     /// the uniform buffer from `word`, after the uniform registers, which
