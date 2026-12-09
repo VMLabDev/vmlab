@@ -1,0 +1,594 @@
+@R dEQP-VK.query_pool.occlusion_query.basic_conservative Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.basic_precise Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.clear_attachments_only Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.clear_attachments_with_draw Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_32_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_32_wait_query_with_availability_draw_triangles Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_32_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 17, value 0x11000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_32_wait_query_with_availability_draw_triangles_discard Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_32_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 20, value 0x14000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_32_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 26, value 0x1a000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles_discard Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 29, value 0x1d000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_64_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_64_wait_query_with_availability_draw_triangles Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_64_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 35, value 0x23000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_64_wait_query_with_availability_draw_triangles_discard Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_64_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 38, value 0x26000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_64_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 44, value 0x2c000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles_discard Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 47, value 0x2f000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_32_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_32_wait_query_with_availability_draw_triangles Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_32_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 53, value 0x35000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_32_wait_query_with_availability_draw_triangles_discard Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_32_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 56, value 0x38000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_32_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 62, value 0x3e000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles_discard Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 65, value 0x41000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_64_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_64_wait_query_with_availability_draw_triangles Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_64_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 71, value 0x47000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_64_wait_query_with_availability_draw_triangles_discard Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_64_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 74, value 0x4a000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_64_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 80, value 0x50000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles_discard Pass (Query result verification passed)
+@H dEQP-VK.query_pool.occlusion_query.copy_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 83, value 0x53000100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_12_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_12_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_16_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_16_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_20_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_20_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_4096_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_4096_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_52_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_52_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_8_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_32_stride_8_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_104_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_104_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_16_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_16_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_24_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_24_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_32_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_32_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_40_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_40_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_8192_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_reset_results_size_64_stride_8192_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 34, value 0x22000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 37, value 0x25000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 43, value 0x2b000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 46, value 0x2e000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 52, value 0x34000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 55, value 0x37000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 61, value 0x3d000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_32_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 64, value 0x40000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 70, value 0x46000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 73, value 0x49000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 79, value 0x4f000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 82, value 0x52000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 88, value 0x58000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 91, value 0x5b000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 97, value 0x61000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_conservative_size_64_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 100, value 0x64000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 106, value 0x6a000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 109, value 0x6d000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 115, value 0x73000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 118, value 0x76000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 124, value 0x7c000400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 1, value 0x1000500): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 3, value 0x3000600): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_32_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 6, value 0x6000600): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 12, value 0xc000800): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 17, value 0x11000700): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 21, value 0x15000900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 24, value 0x18000900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 30, value 0x1e000800): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 35, value 0x23000700): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 39, value 0x27000900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.copy_results_precise_size_64_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 42, value 0x2a000900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_0_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_0_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_12_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_12_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_12_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_12_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_16_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_16_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_16_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_16_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_20_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_20_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_20_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_20_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_4096_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_4096_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_4096_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_4096_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_4_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_4_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_52_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_52_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_52_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_52_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_8_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_8_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_8_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_32_stride_8_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_0_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_0_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_104_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_104_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_104_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_104_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_16_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_16_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_16_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_16_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_24_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_24_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_24_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_24_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_32_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_32_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_32_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_32_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_40_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_40_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_40_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_40_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_8192_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_8192_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_8192_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_8192_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_8_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.copy_results_size_64_stride_8_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 89, value 0x59000c00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 92, value 0x5c000c00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 98, value 0x62000c00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 101, value 0x65000b00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 104, value 0x68000d00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 107, value 0x6b000d00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 113, value 0x71000d00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_32_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 116, value 0x74000d00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 0, value 0xc00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 2, value 0x2000d00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 7, value 0x7000d00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 10, value 0xa000c00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 12, value 0xc001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 16, value 0x10001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 21, value 0x15001100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_conservative_size_64_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 24, value 0x18001100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 32, value 0x20001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 33, value 0x21001100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 41, value 0x29001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 44, value 0x2c001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 48, value 0x30001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 53, value 0x35000f00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 57, value 0x39001100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_32_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 60, value 0x3c001100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 68, value 0x44001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 69, value 0x45001100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 77, value 0x4d001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 80, value 0x50001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 84, value 0x54001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 89, value 0x59000f00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 93, value 0x5d001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_create_reset_results_precise_size_64_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 98, value 0x62000f00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_32_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 105, value 0x69000f00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_32_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 108, value 0x6c000f00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_32_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_32_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_32_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 114, value 0x72000f00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_32_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_32_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 117, value 0x75000f00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_64_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 120, value 0x78001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_64_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 123, value 0x7b001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_64_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_64_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_64_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 127, value 0x7f001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_64_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_conservative_size_64_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 7, value 0x7001000): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_32_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 13, value 0xd001100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_32_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 15, value 0xf001300): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_32_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_32_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_32_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 22, value 0x16001100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_32_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_32_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 25, value 0x19001100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_64_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 29, value 0x1d001200): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_64_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 34, value 0x22001100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_64_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_64_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_64_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 36, value 0x24001300): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_64_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_reset_results_precise_size_64_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 43, value 0x2b001100): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_12_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_12_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_12_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_12_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_16_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_16_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_16_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_16_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_20_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_20_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_20_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_20_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_4096_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_4096_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_4096_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_4096_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_4_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_4_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_52_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_52_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_52_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_52_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_8_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_8_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_8_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_32_stride_8_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_104_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_104_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_104_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_104_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_16_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_16_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_16_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_16_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_24_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_24_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_24_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_24_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_32_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_32_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_32_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_32_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_40_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_40_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_40_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_40_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_8192_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_8192_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_8192_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_8192_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_8_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_reset_results_size_64_stride_8_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 77, value 0x4d001600): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 80, value 0x50001600): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_points_clear_color Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_points_clear_depth Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_points_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_points_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 92, value 0x5c001500): the renderer: draw 0: no fragment shader in the PPP state
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 93, value 0x5d001600): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_triangles_clear_color Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_triangles_clear_color apple/agx@206400000: a channel error on pipe 1 (slot 98, value 0x62001500): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_triangles_clear_depth Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_triangles_clear_depth apple/agx@206400000: a channel error on pipe 1 (slot 101, value 0x65001400): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 105, value 0x69001500): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_triangles_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_query_without_availability_draw_triangles_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 108, value 0x6c001500): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 114, value 0x72001500): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 117, value 0x75001500): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_points_clear_color Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_points_clear_depth Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_points_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_points_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 4, value 0x4001600): the renderer: draw 0: no fragment shader in the PPP state
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 3, value 0x3001700): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_triangles_clear_color Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_triangles_clear_color apple/agx@206400000: a channel error on pipe 1 (slot 6, value 0x6001700): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_triangles_clear_depth Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_triangles_clear_depth apple/agx@206400000: a channel error on pipe 1 (slot 9, value 0x9001700): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 13, value 0xd001700): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_triangles_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_32_wait_queue_without_availability_draw_triangles_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 15, value 0xf001900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 22, value 0x16001700): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 25, value 0x19001700): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_points_clear_color Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_points_clear_depth Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_points_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_points_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 37, value 0x25001700): the renderer: draw 0: no fragment shader in the PPP state
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 36, value 0x24001900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_triangles_clear_color Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_triangles_clear_color apple/agx@206400000: a channel error on pipe 1 (slot 42, value 0x2a001a00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_triangles_clear_depth Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_triangles_clear_depth apple/agx@206400000: a channel error on pipe 1 (slot 45, value 0x2d001900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 49, value 0x31001800): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_triangles_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_query_without_availability_draw_triangles_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 51, value 0x33001900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 58, value 0x3a001800): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 61, value 0x3d001800): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_points_clear_color Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_points_clear_depth Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_points_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_points_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 72, value 0x48001900): the renderer: draw 0: no fragment shader in the PPP state
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 75, value 0x4b001a00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_triangles_clear_color Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_triangles_clear_color apple/agx@206400000: a channel error on pipe 1 (slot 79, value 0x4f001800): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_triangles_clear_depth Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_triangles_clear_depth apple/agx@206400000: a channel error on pipe 1 (slot 82, value 0x52001800): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 86, value 0x56001800): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_triangles_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_conservative_size_64_wait_queue_without_availability_draw_triangles_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 87, value 0x57001900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 95, value 0x5f001800): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 96, value 0x60001900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_points_clear_color Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_points_clear_depth Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_points_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_points_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 107, value 0x6b001900): the renderer: draw 0: no fragment shader in the PPP state
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 112, value 0x70001800): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_triangles_clear_color Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_triangles_clear_color apple/agx@206400000: a channel error on pipe 1 (slot 113, value 0x71001900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_triangles_clear_depth Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_triangles_clear_depth apple/agx@206400000: a channel error on pipe 1 (slot 116, value 0x74001900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 120, value 0x78001900): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_triangles_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_query_without_availability_draw_triangles_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 0, value 0x1800): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 126, value 0x7e001a00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 5, value 0x5001a00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_points_clear_color Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_points_clear_depth Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_points_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_points_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 16, value 0x10001c00): the renderer: draw 0: no fragment shader in the PPP state
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 20, value 0x14001b00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_triangles_clear_color Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_triangles_clear_color apple/agx@206400000: a channel error on pipe 1 (slot 21, value 0x15001d00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_triangles_clear_depth Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_triangles_clear_depth apple/agx@206400000: a channel error on pipe 1 (slot 24, value 0x18001d00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 29, value 0x1d001b00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_triangles_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_32_wait_queue_without_availability_draw_triangles_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 32, value 0x20001c00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 40, value 0x28001b00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 41, value 0x29001c00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_points_clear_color Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_points_clear_depth Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_points_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_points_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 53, value 0x35001b00): the renderer: draw 0: no fragment shader in the PPP state
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 56, value 0x38001b00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_triangles_clear_color Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_triangles_clear_color apple/agx@206400000: a channel error on pipe 1 (slot 57, value 0x39001d00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_triangles_clear_depth Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_triangles_clear_depth apple/agx@206400000: a channel error on pipe 1 (slot 60, value 0x3c001d00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 65, value 0x41001b00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_triangles_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_query_without_availability_draw_triangles_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 68, value 0x44001c00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_with_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_with_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_with_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 73, value 0x49001b00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_with_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_with_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 77, value 0x4d001c00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_points Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_points_clear_color Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_points_clear_depth Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_points_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_points_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 88, value 0x58001c00): the renderer: draw 0: no fragment shader in the PPP state
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_triangles Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_triangles apple/agx@206400000: a channel error on pipe 1 (slot 92, value 0x5c001b00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_triangles_clear_color Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_triangles_clear_color apple/agx@206400000: a channel error on pipe 1 (slot 94, value 0x5e001c00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_triangles_clear_depth Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_triangles_clear_depth apple/agx@206400000: a channel error on pipe 1 (slot 98, value 0x62001b00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_triangles_discard Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_triangles_discard apple/agx@206400000: a channel error on pipe 1 (slot 101, value 0x65001a00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_triangles_no_color_attachments Fail (Query result verification failed)
+@H dEQP-VK.query_pool.occlusion_query.get_results_precise_size_64_wait_queue_without_availability_draw_triangles_no_color_attachments apple/agx@206400000: a channel error on pipe 1 (slot 104, value 0x68001c00): the renderer: draw 0: a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_12_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_12_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_12_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_12_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_16_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_16_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_16_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_16_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_20_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_20_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_20_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_20_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_4096_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_4096_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_4096_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_4096_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_4_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_4_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_52_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_52_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_52_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_52_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_8_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_8_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_8_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_32_stride_8_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_104_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_104_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_104_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_104_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_16_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_16_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_16_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_16_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_24_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_24_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_24_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_24_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_32_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_32_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_32_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_32_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_40_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_40_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_40_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_40_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_8192_with_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_8192_with_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_8192_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_8192_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_8_without_availability Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.get_results_size_64_stride_8_without_availability_dstoffset Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.no_attachments_multisample Fail (Unexpected occlusion query results: found 0 but expected 8 at vktQueryPoolOcclusionTests.cpp:1554)
+@H dEQP-VK.query_pool.occlusion_query.no_attachments_multisample apple/agx@206400000: a channel error on pipe 1 (slot 6, value 0x6002100): the renderer: draw 0: no fragment shader in the PPP state
+@R dEQP-VK.query_pool.occlusion_query.no_attachments_single_sample Fail (Unexpected occlusion query results: found 0 but expected 2 at vktQueryPoolOcclusionTests.cpp:1554)
+@H dEQP-VK.query_pool.occlusion_query.no_attachments_single_sample apple/agx@206400000: a channel error on pipe 1 (slot 7, value 0x7002100): the renderer: draw 0: no fragment shader in the PPP state
+@R dEQP-VK.query_pool.occlusion_query.stride_max Pass (Query result verification passed)
+@R dEQP-VK.query_pool.occlusion_query.stride_zero Pass (Query result verification passed)

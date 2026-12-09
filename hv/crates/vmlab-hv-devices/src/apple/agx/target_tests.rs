@@ -534,3 +534,17 @@ fn a_descriptor_the_renderer_does_not_take_is_refused_by_name() {
         assert!(why.contains(says), "{why} does not say {says}");
     }
 }
+
+/// R1 of GZ25b: a job that stores no render target takes its samples from
+/// its sample locations, the defaults of one count or 0 for one sample, and
+/// any other locations are refused by name.
+#[test]
+fn a_job_with_no_target_takes_its_samples_from_its_sample_locations() {
+    assert_eq!(target::samples_of_locations(0), Ok(1));
+    for n in [1, 2, 4] {
+        let ctrl = target::default_sample_locations(n).unwrap();
+        assert_eq!(target::samples_of_locations(ctrl), Ok(n));
+    }
+    let why = target::samples_of_locations(0x1234).unwrap_err();
+    assert!(why.contains("sample locations 0x1234"), "{why}");
+}
