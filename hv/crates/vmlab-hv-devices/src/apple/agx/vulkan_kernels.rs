@@ -36,6 +36,14 @@
 //!   [`MAX_JOB_IMAGE_BYTES`] of images a job (GR8). A format the host does
 //!   not bind as a storage image is refused by name (GH10).
 //!
+//! - **The textures of a kernel** (#1843): each texture a dispatch samples
+//!   is read from guest memory when the dispatch is recorded, converted to
+//!   its host layout (`miptree.rs`, `etc.rs`) and uploaded into a sampled
+//!   image of its own ahead of the dispatch, beside its samplers and the
+//!   job's sampler heap (GD19), all freed after the wait. `compute::run`
+//!   waits before such a dispatch, so guest memory holds what the
+//!   dispatches before it stored.
+//!
 //! Sources: the Vulkan 1.3 specification (compute pipelines, push
 //! constants, `vkCmdDispatch`, memory barriers, storage images, copies
 //! between buffers and images).
@@ -44,11 +52,13 @@ use std::collections::HashMap;
 
 use ash::vk;
 use vm_memory::{Bytes, GuestAddress};
-use vmlab_hv_agx::translate::{KERNEL_PUSH_BYTES, TEXTURE_BINDING, UNIFORM_BINDING};
+use vmlab_hv_agx::translate::{HEAP_BINDING, KERNEL_PUSH_BYTES, TEXTURE_BINDING, UNIFORM_BINDING};
 
 use super::super::compute::{self, Dispatch, ImageUse};
+use super::super::draw::TextureUse;
 use super::super::image::WrittenImage;
 use super::super::miptree::Miptree;
+use super::super::sampling;
 use super::super::texture::Dimension;
 use super::super::uat::{self, UserVm};
 use super::{Allocation, Gpu, Table, VkResult, vkerr};
@@ -103,6 +113,13 @@ pub(super) struct Dispatches<'a> {
     /// freed after the wait.
     held: Vec<Allocation>,
     pools: Vec<vk::DescriptorPool>,
+    /// The sampled images and samplers of the recorded dispatches (#1843):
+    /// freed after the wait.
+    textures: Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
+    samplers: Vec<vk::Sampler>,
+    /// The host bytes of those sampled images, held until the wait: at
+    /// most [`sampling::MAX_JOB_TEXTURE_BYTES`] (GR8).
+    texture_bytes: u64,
     /// The storage images of the job, by the address of the view's first
     /// layer and its level (GZ16).
     images: HashMap<(u64, u32), HostImage>,
@@ -126,6 +143,9 @@ impl<'a> Dispatches<'a> {
             recorded: 0,
             held: Vec::new(),
             pools: Vec::new(),
+            textures: Vec::new(),
+            samplers: Vec::new(),
+            texture_bytes: 0,
             images: HashMap::new(),
             image_bytes: 0,
             written: Vec::new(),
@@ -171,6 +191,15 @@ impl<'a> Dispatches<'a> {
             for allocation in self.held.drain(..) {
                 self.gpu.free(&allocation);
             }
+            for (image, view, memory) in self.textures.drain(..) {
+                self.gpu.device.destroy_image_view(view, None);
+                self.gpu.device.destroy_image(image, None);
+                self.gpu.device.free_memory(memory, None);
+            }
+            for sampler in self.samplers.drain(..) {
+                self.gpu.device.destroy_sampler(sampler, None);
+            }
+            self.texture_bytes = 0;
             self.recorded = 0;
         }
     }
@@ -263,8 +292,23 @@ impl<'a> Dispatches<'a> {
             .iter()
             .map(|u| TEXTURE_BINDING + u.slot)
             .collect();
+        let sampled = &dispatch.sampled;
+        let layout = KernelLayout {
+            images: &images,
+            textures: &sampled
+                .textures
+                .iter()
+                .map(|t| t.binding)
+                .collect::<Vec<_>>(),
+            samplers: &sampled
+                .samplers
+                .iter()
+                .map(|s| s.binding)
+                .collect::<Vec<_>>(),
+            heap: sampled.heap.len() as u32,
+        };
         // SAFETY: the function's contract.
-        let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &images)? };
+        let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &layout)? };
         self.gpu.kernels.insert(dispatch.spirv.clone(), k);
         Ok(k)
     }
@@ -587,6 +631,114 @@ impl<'a> Dispatches<'a> {
         Ok(())
     }
 
+    /// The view of a texture `dispatch` samples (#1843): its bytes read
+    /// from guest memory now, in the host layout, copied into a sampled
+    /// image of its own by a copy recorded into the command buffer, which
+    /// leaves it ready for the compute stage.
+    unsafe fn texture(&mut self, users: &mut UserVm, t: &TextureUse) -> VkResult<vk::ImageView> {
+        let what = |e: String| format!("the texture at {:#x}: {e}", t.texture.address);
+        let tree = t.texture.miptree().map_err(what)?;
+        // GR8: the guest bytes are mapped and fit the batch's budget before
+        // any is allocated, and the host bytes are what the batch holds.
+        super::ranges(users, self.slot, t.texture.address, tree.size).map_err(what)?;
+        let mut before_read = self.texture_bytes;
+        sampling::charge_texture_bytes(&mut before_read, tree.size).map_err(what)?;
+        let mut guest = vec![0u8; tree.size as usize];
+        users
+            .read(self.slot, t.texture.address, &mut guest)
+            .map_err(|f| what(f.to_string()))?;
+        let host = tree.to_host(&guest);
+        let host = match t.image.format.etc {
+            Some(etc) => super::super::etc::decode_host(&tree, etc, &host),
+            None => host,
+        };
+        sampling::charge_texture_bytes(&mut self.texture_bytes, host.len() as u64).map_err(what)?;
+        // SAFETY: the function's contract: handles of this live device; the
+        // command buffer is waited for before any object it uses is freed.
+        unsafe {
+            let staging = self.gpu.host_buffer((host.len() as u64).max(16))?;
+            std::ptr::copy_nonoverlapping(host.as_ptr(), staging.map, host.len());
+            let buffer = staging.buffer;
+            self.held.push(staging);
+            let made = self.gpu.sampled_image(&t.image)?;
+            self.textures.push(made);
+            let copies: Vec<vk::BufferImageCopy> = super::super::sampling::copies(&tree, &t.image)
+                .iter()
+                .map(|c| {
+                    vk::BufferImageCopy::default()
+                        .buffer_offset(c.offset)
+                        .image_subresource(vk::ImageSubresourceLayers {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            mip_level: c.level,
+                            base_array_layer: 0,
+                            layer_count: c.layers,
+                        })
+                        .image_extent(vk::Extent3D {
+                            width: c.extent.0,
+                            height: c.extent.1,
+                            depth: c.extent.2,
+                        })
+                })
+                .collect();
+            let range = vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: t.image.levels,
+                base_array_layer: 0,
+                layer_count: t.image.layers,
+            };
+            let cb = self.begin()?;
+            let d = &self.gpu.device;
+            let barrier = |old, new, src, dst| {
+                vk::ImageMemoryBarrier::default()
+                    .image(made.0)
+                    .subresource_range(range)
+                    .old_layout(old)
+                    .new_layout(new)
+                    .src_access_mask(src)
+                    .dst_access_mask(dst)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            };
+            d.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[barrier(
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::AccessFlags::empty(),
+                    vk::AccessFlags::TRANSFER_WRITE,
+                )],
+            );
+            d.cmd_copy_buffer_to_image(
+                cb,
+                buffer,
+                made.0,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &copies,
+            );
+            d.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[barrier(
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                )],
+            );
+            Ok(made.1)
+        }
+    }
+
     /// Record `dispatch` into the command buffer, after a barrier when it
     /// holds dispatches already.
     unsafe fn record(&mut self, users: &mut UserVm, dispatch: &Dispatch) -> VkResult<()> {
@@ -643,6 +795,32 @@ impl<'a> Dispatches<'a> {
             for u in &dispatch.images {
                 views.push((TEXTURE_BINDING + u.slot, self.host_image(users, u)?));
             }
+            // #1843: the textures, samplers and heap the kernel samples.
+            let sampled = &dispatch.sampled;
+            let mut texture_views = Vec::with_capacity(sampled.textures.len());
+            for t in &sampled.textures {
+                texture_views.push((t.binding, self.texture(users, t)?));
+            }
+            let mut samplers = Vec::with_capacity(sampled.samplers.len());
+            for s in &sampled.samplers {
+                let made = self.gpu.sampler(&s.sampler)?;
+                self.samplers.push(made);
+                samplers.push((s.binding, made));
+            }
+            let mut heap = Vec::with_capacity(sampled.heap.len());
+            let mut distinct: Vec<(&super::super::sampling::HostSampler, vk::Sampler)> = Vec::new();
+            for h in &sampled.heap {
+                let made = match distinct.iter().find(|(d, _)| *d == h) {
+                    Some((_, s)) => *s,
+                    None => {
+                        let s = self.gpu.sampler(h)?;
+                        self.samplers.push(s);
+                        distinct.push((h, s));
+                        s
+                    }
+                };
+                heap.push(made);
+            }
             let uniforms = self.gpu.host_buffer(dispatch.uniforms.len() as u64)?;
             std::ptr::copy_nonoverlapping(
                 dispatch.uniforms.as_ptr(),
@@ -662,6 +840,20 @@ impl<'a> Dispatches<'a> {
                     vk::DescriptorPoolSize::default()
                         .ty(vk::DescriptorType::STORAGE_IMAGE)
                         .descriptor_count(views.len() as u32),
+                );
+            }
+            if !texture_views.is_empty() {
+                sizes.push(
+                    vk::DescriptorPoolSize::default()
+                        .ty(vk::DescriptorType::SAMPLED_IMAGE)
+                        .descriptor_count(texture_views.len() as u32),
+                );
+            }
+            if !samplers.is_empty() || !heap.is_empty() {
+                sizes.push(
+                    vk::DescriptorPoolSize::default()
+                        .ty(vk::DescriptorType::SAMPLER)
+                        .descriptor_count((samplers.len() + heap.len()) as u32),
                 );
             }
             let pool = d
@@ -707,6 +899,49 @@ impl<'a> Dispatches<'a> {
                         .dst_binding(*binding)
                         .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
                         .image_info(image_info),
+                );
+            }
+            let texture_infos: Vec<[vk::DescriptorImageInfo; 1]> = texture_views
+                .iter()
+                .map(|(_, view)| {
+                    [vk::DescriptorImageInfo::default()
+                        .image_view(*view)
+                        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
+                })
+                .collect();
+            for ((binding, _), info) in texture_views.iter().zip(&texture_infos) {
+                writes.push(
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(*binding)
+                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                        .image_info(info),
+                );
+            }
+            let sampler_infos: Vec<[vk::DescriptorImageInfo; 1]> = samplers
+                .iter()
+                .map(|(_, s)| [vk::DescriptorImageInfo::default().sampler(*s)])
+                .collect();
+            for ((binding, _), info) in samplers.iter().zip(&sampler_infos) {
+                writes.push(
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(*binding)
+                        .descriptor_type(vk::DescriptorType::SAMPLER)
+                        .image_info(info),
+                );
+            }
+            let heap_infos: Vec<vk::DescriptorImageInfo> = heap
+                .iter()
+                .map(|s| vk::DescriptorImageInfo::default().sampler(*s))
+                .collect();
+            if !heap_infos.is_empty() {
+                writes.push(
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(HEAP_BINDING)
+                        .descriptor_type(vk::DescriptorType::SAMPLER)
+                        .image_info(&heap_infos),
                 );
             }
             d.update_descriptor_sets(&writes, &[]);
@@ -832,13 +1067,23 @@ impl compute::Dispatcher for Dispatches<'_> {
     }
 }
 
+/// The bindings of a kernel's set beside its uniform buffer: its storage
+/// images (GZ16), its sampled images and samplers, and the size of the
+/// array of the sampler heap, 0 for none (#1843).
+pub(super) struct KernelLayout<'a> {
+    pub(super) images: &'a [u32],
+    pub(super) textures: &'a [u32],
+    pub(super) samplers: &'a [u32],
+    pub(super) heap: u32,
+}
+
 impl Gpu {
     /// A compute pipeline of the translated kernel `spirv`, with the layout
     /// of a kernel.
     pub(super) unsafe fn kernel_pipeline(
         &self,
         spirv: &[u32],
-        images: &[u32],
+        layout: &KernelLayout,
     ) -> VkResult<KernelPipeline> {
         let mut k = KernelPipeline {
             module: vk::ShaderModule::null(),
@@ -861,15 +1106,31 @@ impl Gpu {
                         .descriptor_count(1)
                         .stage_flags(vk::ShaderStageFlags::COMPUTE),
                 ];
+                let binding = |n: u32, ty: vk::DescriptorType, count: u32| {
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(n)
+                        .descriptor_type(ty)
+                        .descriptor_count(count)
+                        .stage_flags(vk::ShaderStageFlags::COMPUTE)
+                };
                 // GZ16: the storage image of each image the kernel names.
-                for b in images {
-                    bindings.push(
-                        vk::DescriptorSetLayoutBinding::default()
-                            .binding(*b)
-                            .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
-                            .descriptor_count(1)
-                            .stage_flags(vk::ShaderStageFlags::COMPUTE),
-                    );
+                for b in layout.images {
+                    bindings.push(binding(*b, vk::DescriptorType::STORAGE_IMAGE, 1));
+                }
+                // #1843: the textures it samples, their samplers and the
+                // heap.
+                for b in layout.textures {
+                    bindings.push(binding(*b, vk::DescriptorType::SAMPLED_IMAGE, 1));
+                }
+                for b in layout.samplers {
+                    bindings.push(binding(*b, vk::DescriptorType::SAMPLER, 1));
+                }
+                if layout.heap != 0 {
+                    bindings.push(binding(
+                        HEAP_BINDING,
+                        vk::DescriptorType::SAMPLER,
+                        layout.heap,
+                    ));
                 }
                 k.set_layout = self
                     .device
