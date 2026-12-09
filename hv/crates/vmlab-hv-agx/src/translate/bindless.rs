@@ -356,8 +356,8 @@ impl Trace {
 /// The value of the register `o` that the instruction at index `at` of
 /// `part` (position `here`) reads, when its last write in the order of the
 /// code is a constant one (`ldimm`, or a `mov` of an operand the trace
-/// knows) that every thread running the read has run (GZ26b3): the part
-/// has no loop, and between the write and the read the control flow only
+/// knows) that every thread running the read has run (GZ26b3): no control
+/// flow comes between them, or the part has no loop, and between the write and the read the control flow only
 /// opens blocks (`if`) and closes no more than it opened, with no `else`
 /// of the write's own block. Mesa's spilled render targets take the offset
 /// of their PBE descriptor so, from an `ldimm` or a `mov` of a uniform the
@@ -374,14 +374,15 @@ fn constant_in_reach(
     if o.kind != Kind::Reg || o.abs || o.neg || o.sx {
         return None;
     }
-    if part.iter().any(|i| {
+    // GZ26b4: in a part with a loop (Mesa's multisampled background
+    // program runs one over the samples) a write still reaches the read
+    // when no control flow comes between them.
+    let looped = part.iter().any(|i| {
         matches!(
             i.op,
             Op::JmpAny | Op::JmpNone | Op::WhileIcmp | Op::WhileFcmp
         )
-    }) {
-        return None;
-    }
+    });
     let want = halves_of(o, preamble);
     // The last write of the register before the read.
     let w = (0..at)
@@ -396,6 +397,9 @@ fn constant_in_reach(
     // no `else` turns the write's own level.
     let mut open: i64 = 0;
     for between in &part[w + 1..at] {
+        if looped && is_flow(between.op) {
+            return None;
+        }
         let nest = i64::try_from(between.immediate("nest").unwrap_or(0)).unwrap_or(0);
         match between.op {
             Op::IfIcmp | Op::IfFcmp | Op::PopExec if nest == 0 => return None,
