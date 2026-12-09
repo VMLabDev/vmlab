@@ -262,13 +262,184 @@ pub fn tile_layout(targets: &[Target], samples: u32) -> TileLayout {
 /// written by the fragment program as an image (GF40), which the renderer
 /// does not draw yet: it is refused by name (GD8).
 pub fn tile_offsets(targets: &[Target]) -> Result<Vec<(u32, u32)>, String> {
-    let layout = tile_layout(targets, 1);
+    tile_layout_checked(targets, 1)
+}
+
+/// The samples of a job: those of its render targets, which a render pass
+/// shares (`agx_tilebuffer_set_samples` takes one count for all of them).
+/// A job of no target has one sample.
+pub fn job_samples(targets: &[Target]) -> Result<u32, String> {
+    let mut samples = None;
+    for t in targets {
+        match samples {
+            None => samples = Some(t.view.samples),
+            Some(s) if s == t.view.samples => {}
+            Some(s) => {
+                return Err(format!(
+                    "render target {} has {} samples and another {s}: one render pass of two sample counts",
+                    t.index, t.view.samples
+                ));
+            }
+        }
+    }
+    Ok(samples.unwrap_or(1))
+}
+
+/// The sample locations both of Mesa's drivers write when the program sets
+/// none (`hk_default_sample_positions`, `agx_default_sample_positions`): a
+/// byte for each sample, x in its low nibble and y in its high, in 16ths
+/// of a pixel, the first sample lowest.
+pub fn default_sample_locations(samples: u32) -> Option<u64> {
+    match samples {
+        1 => Some(0x88),
+        2 => Some(0x44cc),
+        4 => Some(0xeaa2_6e26),
+        _ => None,
+    }
+}
+
+/// Whether the host draws the job's sample locations (GZ26b): the
+/// defaults of its samples, which are the host's standard locations, or 0,
+/// which the Vulkan driver leaves in a render pass of no draw. Locations
+/// that the program sets (`VK_EXT_sample_locations`) are refused by name
+/// (GX18): the host renders with no `VK_EXT_sample_locations` (GH16).
+pub fn sample_locations(ctrl: u64, samples: u32) -> Result<(), String> {
+    if ctrl == 0 || default_sample_locations(samples) == Some(ctrl) {
+        return Ok(());
+    }
+    Err(format!(
+        "sample locations {ctrl:#x} at {samples} sample(s), set by the program: the renderer draws only the standard locations, with no VK_EXT_sample_locations on the host (GH16, GX18)"
+    ))
+}
+
+/// One store of an end-of-tile program (GZ26b): an `imgwblk` that writes
+/// the tile at `offset`, in the tilebuffer's renderable format `format`
+/// (the ISA's name, `srgba8` for an sRGB target), into the PBE of texture
+/// state slot `slot`, which is render target `slot`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TileStore {
+    pub offset: u32,
+    pub slot: u32,
+    pub format: &'static str,
+    /// The `2d_ms` dimension: the store writes every sample.
+    pub ms: bool,
+}
+
+/// The tilebuffer of a job as the programs of its render pass use it
+/// (GZ26b): the tile offset of each stored render target, by index, and
+/// the samples of a pixel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tilebuffer {
+    pub offsets: Vec<(u32, u32)>,
+    pub samples: u32,
+}
+
+impl Tilebuffer {
+    /// The tilebuffer of Mesa's layout of `targets` alone ([`tile_offsets`]),
+    /// at their samples: what a job is when its end-of-tile program is not
+    /// read, and what the tests of one program give.
+    pub fn of(targets: &[Target]) -> Result<Tilebuffer, String> {
+        let samples = job_samples(targets)?;
+        Ok(Tilebuffer {
+            offsets: tile_layout_checked(targets, samples)?,
+            samples,
+        })
+    }
+}
+
+/// [`tile_layout`] at `samples`, with a spilled target refused by name.
+fn tile_layout_checked(targets: &[Target], samples: u32) -> Result<Vec<(u32, u32)>, String> {
+    let layout = tile_layout(targets, samples);
     if let Some(rt) = layout.spilled.first() {
         return Err(format!(
-            "render target {rt} does not fit the {MAX_TILE_BYTES} bytes of a sample of the tilebuffer: a spilled render target, which the fragment program writes as an image (GF40) and the renderer does not draw yet"
+            "render target {rt} does not fit the {MAX_TILE_BYTES} bytes of a sample of the tilebuffer at {samples} sample(s): a spilled render target, which the fragment program writes as an image (GF40) and the renderer does not draw yet"
         ));
     }
     Ok(layout.offsets)
+}
+
+/// The tilebuffer of a job from the stores of its end-of-tile program
+/// (GZ26b), which name where each stored target is in the tile and in
+/// which renderable format.
+///
+/// The offsets are the program's, not a layout of the stored targets:
+/// Mesa lays out every attachment of the render pass, and one that is not
+/// stored has no PBE but keeps its place (F5 of `GZ26-REPORT.md`). The
+/// format names sRGB where the Vulkan driver's PBE does not (F4): a store
+/// in `srgba8` makes its target's format sRGB, so its host attachment
+/// converts what the shader writes, as the tilebuffer does.
+///
+/// Refused by name: a target that the program does not store or stores
+/// twice, a store of no target, a store of the wrong dimension for the
+/// job's samples, an sRGB store of a target that has no sRGB format or an
+/// sRGB target stored linear, and offsets that are unaligned, overlap or
+/// pass the bytes of a sample or of a tile.
+pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebuffer, String> {
+    let samples = job_samples(targets)?;
+    for s in stores {
+        if !targets.iter().any(|t| t.index == s.slot) {
+            return Err(format!(
+                "the end-of-tile program stores tile offset {} into texture slot {}, which names no stored render target",
+                s.offset, s.slot
+            ));
+        }
+    }
+    let mut offsets = Vec::with_capacity(targets.len());
+    let mut ranges: Vec<(u32, u32, u32)> = Vec::new();
+    for t in targets.iter_mut() {
+        let name = |what: String| format!("render target {}: {what}", t.index);
+        let mut mine = stores.iter().filter(|s| s.slot == t.index);
+        let Some(s) = mine.next() else {
+            return Err(name("the end-of-tile program does not store it".into()));
+        };
+        if mine.next().is_some() {
+            return Err(name("the end-of-tile program stores it twice".into()));
+        }
+        if s.ms != (samples > 1) {
+            return Err(name(format!(
+                "stored with the dimension {} in a job of {samples} sample(s)",
+                if s.ms { "2d_ms" } else { "2d" }
+            )));
+        }
+        let srgb = s.format == "srgba8";
+        if srgb && !t.format.srgb {
+            t.format = Format::renderable(t.format.channels, t.format.kind, true, t.format.bgra)
+                .map_err(|why| name(format!("stored as srgba8, but {why}")))?;
+        } else if !srgb && t.format.srgb {
+            return Err(name(format!(
+                "an sRGB target stored from the tile as {}",
+                s.format
+            )));
+        }
+        let (align, bytes) = (t.format.tile_align().max(1), t.format.tile_bytes());
+        let end = s.offset + bytes;
+        if s.offset % align != 0 || end > MAX_TILE_BYTES {
+            return Err(name(format!(
+                "at tile offset {} of {bytes} bytes aligned to {align}: not inside the {MAX_TILE_BYTES} bytes of a sample",
+                s.offset
+            )));
+        }
+        if let Some((_, _, other)) = ranges
+            .iter()
+            .find(|(start, stop, _)| s.offset < *stop && *start < end)
+        {
+            return Err(name(format!(
+                "its tile bytes {} to {} overlap those of render target {other}",
+                s.offset,
+                end - 1
+            )));
+        }
+        ranges.push((s.offset, end, t.index));
+        offsets.push((s.offset, t.index));
+    }
+    let sample_bytes = ranges.iter().map(|r| r.1).max().unwrap_or(0);
+    if sample_bytes.next_multiple_of(8) * MIN_TILE_PIXELS * samples > MAX_TILE_TOTAL {
+        return Err(format!(
+            "{sample_bytes} bytes a sample at {samples} samples: past the {MAX_TILE_TOTAL} bytes of a tile"
+        ));
+    }
+    offsets.sort_by_key(|(_, rt)| *rt);
+    Ok(Tilebuffer { offsets, samples })
 }
 
 /// A `Uniform` word of a USC word list, for the tests and the script of a
