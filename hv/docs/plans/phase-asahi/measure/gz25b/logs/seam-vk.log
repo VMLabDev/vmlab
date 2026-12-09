@@ -1,0 +1,45 @@
+test occlusion_queries_and_draws_that_kernels_write_on_mesa_honeykrisp_are_exact ... == gs3-vk oq ==
+gs3-vk: device Apple M1 (G13G B1), API 1.4.363
+gs3-vk: driver Honeykrisp (id 26), Mesa 26.3.1 (git-fec8830e9c)
+gs3-vk: oq: occlusionQueryPrecise 1, multiDrawIndirect 1, drawIndirectCount 1
+gs3-vk: oq: the first device is created
+gs3-vk: oq: query: query 0: 3500 samples read, 3500 copied, want 3500
+gs3-vk: oq: query: query 1: 0 samples read, 0 copied, want 0
+gs3-vk: oq: query: query 2: 1 samples read, 1 copied, want nonzero, the precise count is 3500
+gs3-vk: oq: query: 0 of 7000 pixels are wrong, 3500 drawn
+gs3-vk: oq: query: the count and the picture are exact
+gs3-vk: oq: count: query 0: 5250 samples read, 5250 copied, want 5250
+gs3-vk: oq: count: 0 of 7000 pixels are wrong, 5250 drawn
+gs3-vk: oq: count: the count and the picture are exact
+gs3-vk: oq: robustBufferAccess 1, VK_EXT_robustness2 1, robustBufferAccess2 1
+gs3-vk: oq: the robust device is created
+gs3-vk: oq: robust: an index buffer of 24 bytes in 4096 bytes of memory, the 12 indices of the right half past its end
+gs3-vk: oq: robust: query 0: 3500 samples read, 3500 copied, want 3500
+gs3-vk: oq: robust: 0 of 7000 pixels are wrong, 3500 drawn
+gs3-vk: oq: robust: the count and the picture are exact
+gs3-vk: oq: the three occlusion frames are exact
+gs3-vk: done
+gs3-vk exit 0
+ue HOME=/tmp /bin/gs3-vk oq; echo gs3-vk exit $?; echo @@E$((1))@@
+gs3-vk: device Apple M1 (G13G B1), API 1.4.363
+gs3-vk: driver Honeykrisp (id 26), Mesa 26.3.1 (git-fec8830e9c)
+gs3-vk: oq: occlusionQueryPrecise 1, multiDrawIndirect 1, drawIndirectCount 1
+gs3-vk: oq: the first device is created
+gs3-vk: oq: query: query 0: 3500 samples read, 3500 copied, want 3500
+gs3-vk: oq: query: query 1: 0 samples read, 0 copied, want 0
+gs3-vk: oq: query: query 2: 1 samples read, 1 copied, want nonzero, the precise count is 3500
+gs3-vk: oq: query: 0 of 7000 pixels are wrong, 3500 drawn
+gs3-vk: oq: query: the count and the picture are exact
+gs3-vk: oq: count: query 0: 5250 samples read, 5250 copied, want 5250
+gs3-vk: oq: count: 0 of 7000 pixels are wrong, 5250 drawn
+gs3-vk: oq: count: the count and the picture are exact
+gs3-vk: oq: robustBufferAccess 1, VK_EXT_robustness2 1, robustBufferAccess2 1
+gs3-vk: oq: the robust device is created
+gs3-vk: oq: robust: an index buffer of 24 bytes in 4096 bytes of memory, the 12 indices of the right half past its end
+gs3-vk: oq: robust: query 0: 3500 samples read, 3500 copied, want 3500
+gs3-vk: oq: robust: 0 of 7000 pixels are wrong, 3500 drawn
+gs3-vk: oq: robust: the count and the picture are exact
+gs3-vk: oq: the three occlusion frames are exact
+gs3-vk: done
+gs3-vk exit 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 58 filtered out; finished in 8.43s
