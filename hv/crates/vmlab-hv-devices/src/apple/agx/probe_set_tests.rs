@@ -7,7 +7,8 @@
 use ash::vk;
 use vmlab_hv_agx::translate::{
     COMPUTED_PUSH_BYTES, Class, EMPTY_KEY, Image, MAX_TABLE_IMAGES, MEMORY_SLOT, PROBE_BYTES,
-    PROBE_LOST, PROBE_SLOTS, PROBE_SLOTS_AT, PUSH_BYTES, Stage, TABLE_BINDING, probe_slot,
+    PROBE_LOST, PROBE_SLOTS, PROBE_SLOTS_AT, PUSH_BYTES, PUSH_DRAW_BUDGET, PUSH_LOOKUP, PUSH_PROBE,
+    STEPS_PUSH_BYTES, Stage, TABLE_BINDING, probe_slot,
 };
 
 use super::draw::{self, Cull, Draw, Plan, Shader, Topology, Viewport};
@@ -230,6 +231,36 @@ fn a_draw(vs: usize, fs: usize) -> Draw {
         keys: Vec::new(),
         occlusion: None,
     }
+}
+
+/// #1889 (F1 of its review): a draw whose shader samples a texture at a
+/// computed offset and also loops takes the 48 bytes of a draw that counts
+/// its steps, and is still a draw with a computed texture: the probe's
+/// buffer and the table's keys are made for it, it is in the probe's plan,
+/// and a host without the computed features refuses it. Its computed
+/// words stay at `PUSH_LOOKUP` and `PUSH_PROBE`, below the budget.
+#[test]
+fn a_draw_with_a_computed_texture_and_a_loop_is_still_a_computed_draw() {
+    let mut looped = shader(true, true);
+    looped.steps = true;
+    let mut steps_only = shader(true, false);
+    steps_only.steps = true;
+    let mut plan = Plan {
+        shaders: vec![shader(true, false), looped, steps_only],
+        draws: vec![a_draw(0, 1), a_draw(0, 2)],
+        zs: None,
+        occlusion_base: 0,
+    };
+    let (both, steps) = (&plan.draws[0], &plan.draws[1]);
+    assert_eq!(plan.push_bytes(both), STEPS_PUSH_BYTES);
+    assert!(plan.computed(both) && plan.counts_steps(both));
+    assert_eq!(plan.push_bytes(steps), STEPS_PUSH_BYTES);
+    assert!(!plan.computed(steps) && plan.counts_steps(steps));
+    assert!(PUSH_PROBE + 8 <= PUSH_DRAW_BUDGET && PUSH_LOOKUP + 8 <= PUSH_DRAW_BUDGET);
+    plan.shaders[1].probe = Some(draw::Source::fragment(0x100));
+    let (probe, at) = plan.probe_plan().expect("a probe");
+    assert_eq!(at, vec![0]);
+    assert_eq!(probe.draws.len(), 1);
 }
 
 #[test]

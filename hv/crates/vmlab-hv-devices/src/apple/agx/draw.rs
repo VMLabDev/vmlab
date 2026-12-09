@@ -473,13 +473,21 @@ impl Plan {
     pub fn push_bytes(&self, d: &Draw) -> u32 {
         if self.counts_steps(d) {
             translate::STEPS_PUSH_BYTES
-        } else if self.shaders[d.vs].computed_push || self.shaders[d.fs].computed_push {
+        } else if self.computed(d) {
             translate::COMPUTED_PUSH_BYTES
         } else if self.pushes(d) {
             translate::PUSH_BYTES
         } else {
             0
         }
+    }
+
+    /// Whether a shader of a draw samples a texture at a computed offset
+    /// (GZ24): its draw takes the probe's buffer and the table's keys,
+    /// whatever the size of its push constants (#1889: a draw that also
+    /// counts its steps takes [`translate::STEPS_PUSH_BYTES`]).
+    pub fn computed(&self, d: &Draw) -> bool {
+        self.shaders[d.vs].computed_push || self.shaders[d.fs].computed_push
     }
 
     /// Whether a shader of a draw counts the steps of its loops (#1889).

@@ -63,7 +63,7 @@ use std::sync::{Arc, OnceLock};
 use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 use vmlab_hv_agx::translate::{
-    COMPUTED_PUSH_BYTES, Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET,
+    Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET,
     PUSH_DRAW_STATUS, PUSH_LOOKUP, PUSH_PROBE, STEPS_PUSH_BYTES,
 };
 
@@ -2893,7 +2893,7 @@ impl Gpu {
                 }
                 Some(plan)
                     if !self.features.computed
-                        && plan.draws.iter().any(|d| plan.push_bytes(d) == COMPUTED_PUSH_BYTES) =>
+                        && plan.draws.iter().any(|d| plan.computed(d)) =>
                 {
                     Err(format!(
                         "a texture at an offset the thread computes, which needs fragmentStoresAndAtomics, shaderBufferInt64Atomics and shaderSampledImageArrayNonUniformIndexing, which {} lacks (GZ24)",
@@ -4513,7 +4513,7 @@ impl Gpu {
                         .copy_from_slice(&status.to_le_bytes());
                 }
                 let mut mapped = None;
-                if plan.push_bytes(d) == COMPUTED_PUSH_BYTES {
+                if plan.computed(d) {
                     let bytes = if probe { PROBE_BYTES } else { PROBE_SLOTS_AT };
                     let buffer = self.host_buffer(bytes)?;
                     std::ptr::write_bytes(buffer.map, 0, bytes as usize);
