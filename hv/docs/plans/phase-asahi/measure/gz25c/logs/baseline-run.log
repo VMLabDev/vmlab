@@ -1,0 +1,12 @@
+   Compiling vmlab-hv-vmm v0.1.0 (/home/vmlab/src/stc/b1900/src/hv/crates/vmlab-hv-vmm)
+   Compiling vmlab-hv-tests v0.1.0 (/home/vmlab/src/stc/b1900/src/hv/crates/vmlab-hv-tests)
+    Finished `release` profile [optimized] target(s) in 13.30s
+     Running tests/s1_apple.rs (/home/vmlab/src/stc/b1900/target/release/deps/s1_apple-603803d2253eb3a4)
+
+running 1 test
+test the_deqp_vk_occlusion_query_cases_of_gz25b_each_give_a_result ... == GZ25B query_pool.occlusion_query: cases 0 to 432 of 432 ==
+GZ25B baseline query_pool.occlusion_query: 432 of 432 cases gave a result: {"Fail": 146, "Pass": 286}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 64 filtered out; finished in 279.18s
+
