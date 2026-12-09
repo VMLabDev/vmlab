@@ -25,7 +25,8 @@ Nothing of either was copied. No Apple file is in the repo or in CI (C2).
   GD21 in the renderer, the 11 kernels of GF38 against references (already
   merged, F1), the two proofs of GF33 on the host, and the walk's limit of
   draws, each with a test.
-- **S2 (GZ25b): the guest seam and the baseline.** Not started, because no
+- **S2 (GZ25b): the guest seam and the baseline.** Done by #1880, in
+  `GZ25b-REPORT.md`. Not started here, because no
   guest assets of GS3 exist on helios at this point (the work folders of
   GZ22 and GZ23 are gone), and building Mesa with `gs3-vk`, `deqp-vk` and
   the kernel of stage `gz22` again is a run of its own. What it needs:
