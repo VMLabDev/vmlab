@@ -1477,12 +1477,9 @@ pub fn sampled(
                 None => None,
             });
         }
-        let first = out
-            .iter()
-            .flatten()
-            .next()
-            .copied()
-            .ok_or_else(|| format!("{what}: a sampler in a register, and no word binds a sampler"))?;
+        let first = out.iter().flatten().next().copied().ok_or_else(|| {
+            format!("{what}: a sampler in a register, and no word binds a sampler")
+        })?;
         out.into_iter().map(|s| s.unwrap_or(first)).collect()
     } else {
         heap(users, slot, heap_va, i.heap_samplers, class).map_err(|e| format!("{what}: {e}"))?
