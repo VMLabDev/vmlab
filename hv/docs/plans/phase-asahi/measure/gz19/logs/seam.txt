@@ -1,0 +1,43 @@
+commit 5efec9a28
+running 1 test
+test a_geometry_shader_and_a_tessellated_patch_on_mesa_asahi_match_the_pictures_of_llvmpipe ... == gz19-gst ==
+gz19-gst: GL_RENDERER Apple M1 (G13G B1)
+gz19-gst: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz19-gst: gs frame 1: 1216237 us from the draw to glFinish, 624 pixels drawn, 0 differ from frame 1
+gz19-gst: gs frame 2: 8972 us from the draw to glFinish, 624 pixels drawn, 0 differ from frame 1
+gz19-gst: gs frame 3: 3967 us from the draw to glFinish, 624 pixels drawn, 0 differ from frame 1
+gz19-gst: tess frame 1: 474670 us from the draw to glFinish, 904 pixels drawn, 0 differ from frame 1
+gz19-gst: tess frame 2: 12092 us from the draw to glFinish, 904 pixels drawn, 0 differ from frame 1
+gz19-gst: tess frame 3: 11517 us from the draw to glFinish, 904 pixels drawn, 0 differ from frame 1
+gz19-gst: every frame of each scene is the same and drawn
+gz19-gst: done
+gz19-gst exit 0
+DEBUG","message":"apple/agx: a compute job of 1 launch(es): translation 249 us, dispatch and wait 386651 us"
+DEBUG","message":"apple/agx: a draw of 4 vertices from 0, 6 instance(s)"
+DEBUG","message":"apple/agx: a frame of 1 draw(s): translation 365 us, conversion 2 us, probe 0 us, render pass 736 us, write-back 917 us"
+DEBUG","message":"apple/agx: a compute job of 1 launch(es): translation 166 us, dispatch and wait 432 us"
+DEBUG","message":"apple/agx: a frame of 1 draw(s): translation 332 us, conversion 2 us, probe 0 us, render pass 374 us, write-back 975 us"
+DEBUG","message":"apple/agx: a compute job of 1 launch(es): translation 134 us, dispatch and wait 437 us"
+DEBUG","message":"apple/agx: a frame of 1 draw(s): translation 304 us, conversion 2 us, probe 0 us, render pass 423 us, write-back 925 us"
+DEBUG","message":"apple/agx: a compute job of 5 launch(es): translation 6892 us, dispatch and wait 222190 us"
+DEBUG","message":"apple/agx: an indirect draw from 0x2ffff74808: count 48, instances 1, words [48, 1, 0, 0, 0], indices Some((206022541312, 134217728, 4, false))"
+DEBUG","message":"apple/agx: a draw of 48 indices of 4 bytes at 0x2ff7e68000 (restart false, index None), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 0c, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, 0c, 00, 00, 00, 02, 00, 00, 00, 03, 00, 00, 00, 0c, 00, 00, 00, 0c, 00, 00, 00, 03, 00, 00, 00, 0d
+DEBUG","message":"apple/agx: a frame of 1 draw(s): translation 417 us, conversion 2 us, probe 0 us, render pass 14953 us, write-back 984 us"
+DEBUG","message":"apple/agx: a compute job of 5 launch(es): translation 6352 us, dispatch and wait 1610 us"
+DEBUG","message":"apple/agx: a frame of 1 draw(s): translation 368 us, conversion 2 us, probe 0 us, render pass 571 us, write-back 1047 us"
+DEBUG","message":"apple/agx: a compute job of 5 launch(es): translation 6190 us, dispatch and wait 1390 us"
+DEBUG","message":"apple/agx: a frame of 1 draw(s): translation 392 us, conversion 2 us, probe 0 us, render pass 587 us, write-back 970 us"
+GZ19 gs: 3844 pixels compared, 0 off the reference on its edges, 0 elsewhere
+GZ19 tess: 3844 pixels compared, 0 off the reference on its edges, 0 elsewhere
+gz19-gst: GL_RENDERER Apple M1 (G13G B1)
+gz19-gst: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz19-gst: gs frame 1: 1216237 us from the draw to glFinish, 624 pixels drawn, 0 differ from frame 1
+gz19-gst: gs frame 2: 8972 us from the draw to glFinish, 624 pixels drawn, 0 differ from frame 1
+gz19-gst: gs frame 3: 3967 us from the draw to glFinish, 624 pixels drawn, 0 differ from frame 1
+gz19-gst: tess frame 1: 474670 us from the draw to glFinish, 904 pixels drawn, 0 differ from frame 1
+gz19-gst: tess frame 2: 12092 us from the draw to glFinish, 904 pixels drawn, 0 differ from frame 1
+gz19-gst: tess frame 3: 11517 us from the draw to glFinish, 904 pixels drawn, 0 differ from frame 1
+gz19-gst: every frame of each scene is the same and drawn
+gz19-gst: done
+gz19-gst exit 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 58 filtered out; finished in 7.86s
