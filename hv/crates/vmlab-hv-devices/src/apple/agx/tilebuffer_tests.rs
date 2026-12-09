@@ -282,3 +282,19 @@ fn an_astc_texture_the_host_does_not_sample_is_refused_by_name() {
     let why = sampling::not_sampled("llvmpipe", vk::Format::BC7_UNORM_BLOCK);
     assert!(!why.contains("GH15"), "{why}");
 }
+
+/// GH14: eight colour attachments fit the host's `maxColorAttachments` of
+/// 8 (RADV and both lavapipes, GZ21), and a draw that reads the tile of
+/// all eight (GH3) fits a host whose shader takes eight input
+/// attachments. A ninth attachment, or a host that takes fewer input
+/// attachments than a draw reads, is refused by name.
+#[test]
+fn eight_attachments_with_the_local_read_of_all_eight_fit_the_host_check() {
+    use super::vulkan::host_attachments;
+    host_attachments("host", 8, [8, 0, 3], 8, 8).unwrap();
+    host_attachments("host", 0, [], 8, 8).unwrap();
+    let why = host_attachments("host", 9, [], 8, 8).unwrap_err();
+    assert!(why.contains("maxColorAttachments") && why.contains("GH14"), "{why}");
+    let why = host_attachments("host", 8, [2, 8], 8, 7).unwrap_err();
+    assert!(why.starts_with("draw 1 reads the tile of 8"), "{why}");
+}

@@ -1103,6 +1103,41 @@ struct Features {
     computed: bool,
     /// `vertexPipelineStoresAndAtomics`: the same in a vertex shader.
     vertex_stores: bool,
+    /// `maxColorAttachments` (GH14).
+    colour_attachments: u32,
+    /// The input attachments one fragment shader may read: the smaller of
+    /// `maxPerStageDescriptorInputAttachments` and
+    /// `maxDescriptorSetInputAttachments` (GH3, GH14).
+    input_attachments: u32,
+}
+
+/// The host check of a job's colour attachments (GH14): the attachments
+/// by render target number, `slots` of them (the highest stored target's
+/// number and one), must fit `maxColorAttachments`, and each draw's
+/// fragment shader that reads the tile (GH3) reads its attachments as
+/// input attachments, which must fit the device's input attachments of
+/// one shader. A job past either is refused by name, before anything is
+/// recorded.
+pub fn host_attachments(
+    name: &str,
+    slots: usize,
+    reads: impl IntoIterator<Item = usize>,
+    colour: u32,
+    input: u32,
+) -> Result<(), String> {
+    if slots > colour as usize {
+        return Err(format!(
+            "{slots} colour attachments, past the {colour} of {name}'s maxColorAttachments (GH14)"
+        ));
+    }
+    for (n, read) in reads.into_iter().enumerate() {
+        if read > input as usize {
+            return Err(format!(
+                "draw {n} reads the tile of {read} attachments, past the {input} input attachments of one shader on {name} (GH3, GH14)"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What [`Gpu::select`] found and made.
@@ -1818,6 +1853,11 @@ impl Gpu {
                     && f12.shader_buffer_int64_atomics != 0
                     && f12.shader_sampled_image_array_non_uniform_indexing != 0,
                 vertex_stores: base.vertex_pipeline_stores_and_atomics != 0,
+                colour_attachments: props.limits.max_color_attachments,
+                input_attachments: props
+                    .limits
+                    .max_per_stage_descriptor_input_attachments
+                    .min(props.limits.max_descriptor_set_input_attachments),
             };
             let mut extensions = Vec::new();
             if local_read {
@@ -2649,7 +2689,17 @@ impl Gpu {
             let zs = plan.and_then(|p| p.zs).map(|z| (z, ZsHost::of(&z)));
             let mut zs_buffer: Option<Allocation> = None;
             let local_read = self.local_read;
+            let slots = targets.iter().map(|t| t.index + 1).max().unwrap_or(0) as usize;
+            let checked = host_attachments(
+                &self.name,
+                slots,
+                plan.iter()
+                    .flat_map(|p| p.draws.iter().map(|d| p.shaders[d.fs].attachments.len())),
+                self.features.colour_attachments,
+                self.features.input_attachments,
+            );
             let result = match plan {
+                _ if checked.is_err() => checked.map(|()| DrawBuffers::default()),
                 Some(plan) if !local_read && plan.draws.iter().any(|d| plan.reads_tile(d)) => {
                     Err(format!(
                         "a fragment shader reads the tile, which needs VK_KHR_dynamic_rendering_local_read, which {} lacks",
