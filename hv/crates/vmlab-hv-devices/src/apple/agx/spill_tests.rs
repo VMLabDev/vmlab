@@ -377,8 +377,7 @@ fn mesas_blend_into_a_spilled_render_target_loads_it_by_address() {
     let mut images = Vec::new();
     for h in &heap {
         let at = h.offset as usize;
-        let image =
-            decode_pbe(&table[at..at + PBE_SIZE]).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let image = decode_pbe(&table[at..at + PBE_SIZE]).unwrap_or_else(|e| panic!("{name}: {e}"));
         let slots = std::iter::once(h.slot).chain(
             loads
                 .iter()
@@ -412,8 +411,8 @@ fn mesas_blend_into_a_spilled_render_target_loads_it_by_address() {
         2 * images.len(),
         "{name}: two slots of each spilled target"
     );
-    let t = translate(&program, Stage::Fragment, &bindings)
-        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    let t =
+        translate(&program, Stage::Fragment, &bindings).unwrap_or_else(|e| panic!("{name}: {e}"));
     let i = &t.interface;
     assert!(i.stores, "{name}: it writes guest memory");
     let mut read_rts: Vec<u32> = i.attachments.iter().map(|a| a.slot).collect();
