@@ -70,6 +70,10 @@ pub struct Background {
     /// images in guest memory by address, so it takes the address table
     /// in its push constants, as a draw's shader does.
     pub push: bool,
+    /// The bytes of guest memory, by VA, of the spilled render targets it
+    /// clears (GZ26b4): what GD4's fallback copies where that RAM is not
+    /// imported.
+    pub spilled: Vec<(u64, u64)>,
 }
 
 /// The tile offsets the background program writes with `st_tile` that the
@@ -304,6 +308,11 @@ pub fn background(
         computed: Default::default(),
         imageblock: None,
     };
+    let spilled = bindings
+        .address_images
+        .iter()
+        .map(super::draw::image_span)
+        .collect();
     let t = translate::translate(&program, Stage::Fragment, &bindings).map_err(|e| {
         super::draw::log_program(what, "refused", &program);
         format!("{what}: {e}")
@@ -381,6 +390,7 @@ pub fn background(
         textures,
         discarded,
         push,
+        spilled,
     })
 }
 
