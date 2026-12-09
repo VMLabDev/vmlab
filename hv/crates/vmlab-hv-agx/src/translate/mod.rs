@@ -1093,6 +1093,12 @@ impl<'a> Tx<'a> {
                             // layered render pass read
                             // (`load_layer_id`).
                             Some(2) => self.layer_id(),
+                            // GZ26b4: the coverage of a program that writes
+                            // a multisampled spilled render target by
+                            // address (`internal_coverage_mask`). An
+                            // invocation runs for one sample here, so its
+                            // coverage is that sample's bit.
+                            Some(60) if self.stage == Stage::Fragment => self.sample_bit(),
                             _ => {
                                 return Err(bad(
                                     "only thread_in_grid_x and _y and threadgroup_in_grid_z",
