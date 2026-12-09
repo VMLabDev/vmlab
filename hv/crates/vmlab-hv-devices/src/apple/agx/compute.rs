@@ -54,10 +54,21 @@
 //! 16,384 texels wide over the image's samples (`agx_batch_upload_pbe`),
 //! whose index the kernel computes from the sideband. That image is an
 //! image by address too, so the launch runs as one with an image atomic.
+//!
+//! GZ19b (F3 of `GZ19-REPORT.md`): a translated kernel is kept in a
+//! [`KernelCache`] of the renderer, by the guest addresses of its code and
+//! its bindings. The code is still read and decoded at each launch, and a
+//! kernel is taken from the cache only when its decoded program and its
+//! bindings are equal to those it was translated from: new code at the same
+//! address, or other bindings, is a miss and is translated again. What a
+//! launch reads from guest memory beside its code (descriptors, textures,
+//! uniforms) is read at each launch as before.
+
+use std::collections::HashMap;
 
 use vmlab_hv_agx::isa::{Kind, Op, Operand};
 use vmlab_hv_agx::program::Program;
-use vmlab_hv_agx::translate::{self, Bindings, Stage};
+use vmlab_hv_agx::translate::{self, Bindings, Stage, Translation};
 
 use super::background;
 use super::cdm::{self, Grid, Launch, Size};
@@ -196,6 +207,107 @@ pub fn kernel(
     })
 }
 
+/// At most this many translated kernels are kept (GD7, GR8): past it the
+/// cache is dropped and starts again.
+pub const MAX_CACHED_KERNELS: usize = 256;
+
+/// The guest addresses of a kernel's main part and of its preamble.
+pub type CodeAddress = (u64, Option<u64>);
+
+/// What the cache of translated kernels did, for the tests and the log.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KernelCounts {
+    /// Translations taken from the cache.
+    pub hits: u64,
+    /// Kernels translated, because none of the same code and bindings was
+    /// kept.
+    pub misses: u64,
+}
+
+/// One translated kernel: what it was translated from, and the translation.
+#[derive(Debug)]
+struct CachedKernel {
+    program: Program,
+    bindings: Bindings,
+    translation: Translation,
+}
+
+/// The translated kernels of the jobs so far (GZ19b, F3 of
+/// `GZ19-REPORT.md`), by the guest addresses of their code, each with the
+/// decoded program and the bindings it was translated from. The
+/// translation of a program as a kernel depends on nothing else, so an
+/// entry whose program and bindings are equal to a launch's is that
+/// launch's translation. Mesa runs the five kernels of a tessellation draw
+/// at the same addresses in every job, so the second job translates none.
+#[derive(Debug, Default)]
+pub struct KernelCache {
+    by_code: HashMap<CodeAddress, Vec<CachedKernel>>,
+    len: usize,
+    counts: KernelCounts,
+}
+
+impl KernelCache {
+    /// The translation of `program` as a kernel with `bindings`, its code
+    /// at `code`: from the cache when it holds one of the same program and
+    /// bindings there, else translated and kept. A refusal is not kept.
+    pub fn translate(
+        &mut self,
+        code: CodeAddress,
+        program: &Program,
+        bindings: &Bindings,
+    ) -> Result<Translation, translate::TranslateError> {
+        if let Some(c) = self
+            .by_code
+            .get(&code)
+            .and_then(|v| v.iter().find(|c| &c.bindings == bindings && &c.program == program))
+        {
+            self.counts.hits += 1;
+            return Ok(c.translation.clone());
+        }
+        self.counts.misses += 1;
+        let t = translate::translate(program, Stage::Kernel, bindings)?;
+        if self.len >= MAX_CACHED_KERNELS {
+            self.by_code.clear();
+            self.len = 0;
+        }
+        self.by_code.entry(code).or_default().push(CachedKernel {
+            program: program.clone(),
+            bindings: bindings.clone(),
+            translation: t.clone(),
+        });
+        self.len += 1;
+        Ok(t)
+    }
+
+    /// How many translations are kept.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn counts(&self) -> KernelCounts {
+        self.counts
+    }
+
+    /// Drop every translation (GD7: the GPU keeps nothing across a reset).
+    pub fn clear(&mut self) {
+        self.by_code.clear();
+        self.len = 0;
+    }
+}
+
+/// The guest addresses of the code of `list` at the USC base `base`.
+fn code_address(base: u64, list: &UscList) -> CodeAddress {
+    let at = |offset: u32| base.wrapping_add(u64::from(offset));
+    (
+        list.shader.map_or(base, at),
+        list.preshader.map(at),
+    )
+}
+
 /// The slots of the images of `program`: those an `imgw` writes, and
 /// those an `smpi` marked `rw` loads (GZ16). Any other sampling samples a
 /// texture (#1843), which [`draw::slot_descriptors`] finds.
@@ -264,15 +376,17 @@ fn descriptor(
 /// image, the texel's place and format in the module. The textures and
 /// samplers it samples are found as a draw's shader's are (#1843). What
 /// the translation refuses, and an image neither way holds, are refused by
-/// name.
+/// name. The translation is taken from `cache` when it holds the same
+/// program with the same bindings at the same code address (GZ19b).
 pub fn translate(
     job: &Job,
     users: &mut UserVm,
     kernel: &Kernel,
     binds: &dyn Fn(ash::vk::Format) -> bool,
+    cache: &mut KernelCache,
 ) -> Result<Dispatch, String> {
     let what = format!("the kernel of the launch at {:#x}", kernel.launch.at);
-    translate_kernel(job, users, kernel, binds, &what).inspect_err(|_| {
+    translate_kernel(job, users, kernel, binds, cache, &what).inspect_err(|_| {
         // The refused kernel as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ18c: which launch of the driver it is).
         if log::log_enabled!(log::Level::Debug) {
@@ -289,6 +403,7 @@ fn translate_kernel(
     users: &mut UserVm,
     kernel: &Kernel,
     binds: &dyn Fn(ash::vk::Format) -> bool,
+    cache: &mut KernelCache,
     what: &str,
 ) -> Result<Dispatch, String> {
     let what = what.to_string();
@@ -400,7 +515,12 @@ fn translate_kernel(
             }
         }
     }
-    let t = translate::translate(&kernel.program, Stage::Kernel, &bindings)
+    let t = cache
+        .translate(
+            code_address(job.usc_base, &kernel.list),
+            &kernel.program,
+            &bindings,
+        )
         .map_err(|e| format!("{what}: {e}"))?;
     let i = &t.interface;
     let sampled = draw::sampled(
@@ -474,9 +594,16 @@ pub fn imageblock(list: &UscList) -> bool {
 
 /// Run a compute job: each launch with threads is translated and given to
 /// `device` in the order of the stream, and the job ends with a wait, so
-/// that its stamp follows the last dispatch (GD9).
-pub fn run(job: &Job, users: &mut UserVm, device: &mut dyn Dispatcher) -> Result<(), String> {
+/// that its stamp follows the last dispatch (GD9). The translations come
+/// from `cache` when it holds them (GZ19b).
+pub fn run(
+    job: &Job,
+    users: &mut UserVm,
+    device: &mut dyn Dispatcher,
+    cache: &mut KernelCache,
+) -> Result<(), String> {
     let started = std::time::Instant::now();
+    let hits = cache.counts().hits;
     let mut translating = std::time::Duration::ZERO;
     let mut dispatched = 0usize;
     let mut pending = false;
@@ -493,7 +620,7 @@ pub fn run(job: &Job, users: &mut UserVm, device: &mut dyn Dispatcher) -> Result
         }
         let before = std::time::Instant::now();
         let kernel = kernel(job, users, &launch, grid)?;
-        let dispatch = translate(job, users, &kernel, &|f| device.binds_storage(f))?;
+        let dispatch = translate(job, users, &kernel, &|f| device.binds_storage(f), cache)?;
         translating += before.elapsed();
         dispatched += 1;
         // GD14: a launch that reaches images by address sees the images
@@ -529,7 +656,8 @@ pub fn run(job: &Job, users: &mut UserVm, device: &mut dyn Dispatcher) -> Result
     // GU12 (GZ18b): the job by part, for whoever asks the log for it.
     let total = started.elapsed();
     log::debug!(
-        "apple/agx: a compute job of {dispatched} launch(es): translation {} us, dispatch and wait {} us",
+        "apple/agx: a compute job of {dispatched} launch(es), {} of them from the cache of translated kernels: translation {} us, dispatch and wait {} us",
+        cache.counts().hits - hits,
         translating.as_micros(),
         total.saturating_sub(translating).as_micros()
     );

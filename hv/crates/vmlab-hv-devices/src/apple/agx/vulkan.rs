@@ -249,6 +249,8 @@ pub struct VulkanRenderer {
     /// The host forms of the textures the draws sample (GZ10b, GZ10d, GD7):
     /// kept while the guest leaves their pages alone.
     cache: TextureCache,
+    /// The translated kernels of the compute jobs (GZ19b, GD7).
+    kernels: compute::KernelCache,
     /// The page watch of the machine's guest RAM, set once the bus exists;
     /// with none, every texture is converted at each job.
     watch: Arc<OnceLock<Arc<dyn PageWatch>>>,
@@ -316,6 +318,7 @@ impl VulkanRenderer {
             streams: HashMap::new(),
             timing: None,
             cache: TextureCache::default(),
+            kernels: compute::KernelCache::default(),
             watch: Arc::new(OnceLock::new()),
         }
     }
@@ -324,6 +327,11 @@ impl VulkanRenderer {
     /// (GZ10d): the texture cache keeps images from then on.
     pub fn watch_slot(&self) -> Arc<OnceLock<Arc<dyn PageWatch>>> {
         self.watch.clone()
+    }
+
+    /// What the cache of translated kernels did (GZ19b).
+    pub fn kernel_counts(&self) -> compute::KernelCounts {
+        self.kernels.counts()
     }
 
     /// What the texture cache did, for the tests and the log.
@@ -423,6 +431,7 @@ impl Renderer for VulkanRenderer {
     fn reset(&mut self) {
         // GD7: the GPU keeps nothing across a reset.
         self.cache.clear();
+        self.kernels.clear();
         self.streams.clear();
     }
 }
@@ -436,11 +445,11 @@ impl VulkanRenderer {
                 // The device did not open: the launches are translated, so
                 // a refusal still fails by name, and nothing runs; `open`
                 // said why once.
-                return compute::run(job, users, &mut compute::NoDevice);
+                return compute::run(job, users, &mut compute::NoDevice, &mut self.kernels);
             }
             let gpu = self.gpu.as_mut().unwrap();
             let mut device = kernels::Dispatches::new(gpu, job.vm_slot);
-            let result = compute::run(job, users, &mut device);
+            let result = compute::run(job, users, &mut device, &mut self.kernels);
             let written = std::mem::take(&mut device.written);
             let stores = device.stores;
             device.release();
