@@ -666,15 +666,35 @@ impl<'a> Dispatches<'a> {
     unsafe fn texture(&mut self, users: &mut UserVm, t: &TextureUse) -> VkResult<vk::ImageView> {
         let what = |e: String| format!("the texture at {:#x}: {e}", t.texture.address);
         let tree = t.texture.miptree().map_err(what)?;
-        // GR8: the guest bytes are mapped and fit the batch's budget before
-        // any is allocated, and the host bytes are what the batch holds.
-        super::ranges(users, self.slot, t.texture.address, tree.size).map_err(what)?;
         let mut before_read = self.texture_bytes;
-        sampling::charge_texture_bytes(&mut before_read, tree.size).map_err(what)?;
-        let mut guest = vec![0u8; tree.size as usize];
-        users
-            .read(self.slot, t.texture.address, &mut guest)
-            .map_err(|f| what(f.to_string()))?;
+        let guest = if t.texture.sparse {
+            // GZ27, #1890: a texture in sparse mode, as a draw's: its page
+            // table at the descriptor's address, then each enabled page by
+            // its own address, a page that is not enabled zero.
+            let table = super::super::sparse::Table::new(&tree).map_err(what)?;
+            sampling::charge_texture_bytes(&mut before_read, tree.size).map_err(what)?;
+            let mut bytes = vec![0u8; table.bytes() as usize];
+            users
+                .read(self.slot, t.texture.address, &mut bytes)
+                .map_err(|f| what(format!("the sparse page table: {f}")))?;
+            let pages = super::super::sparse::Pages::read(table, &bytes).map_err(what)?;
+            pages
+                .assemble(&tree, |va, into| {
+                    users.read(self.slot, va, into).map_err(|f| f.to_string())
+                })
+                .map_err(what)?
+        } else {
+            // GR8: the guest bytes are mapped and fit the batch's budget
+            // before any is allocated, and the host bytes are what the
+            // batch holds.
+            super::ranges(users, self.slot, t.texture.address, tree.size).map_err(what)?;
+            sampling::charge_texture_bytes(&mut before_read, tree.size).map_err(what)?;
+            let mut guest = vec![0u8; tree.size as usize];
+            users
+                .read(self.slot, t.texture.address, &mut guest)
+                .map_err(|f| what(f.to_string()))?;
+            guest
+        };
         let host = tree.to_host(&guest);
         let host = match t.image.format.etc {
             Some(etc) => super::super::etc::decode_host(&tree, etc, &host),

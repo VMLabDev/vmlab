@@ -1591,11 +1591,12 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
 /// and `imgw` name those slots. Both descriptors are read where the state
 /// stores read them: the loaded image is bound at slot 0, not written, and
 /// the stored one at slot 1. The load's level is a uniform half the word
-/// list fills, checked to be 0 when the launch runs. The sparse form of the load
-/// (`ksparse_load`, dEQP's `sparseImageLoadARB`) finds its descriptor the
-/// same way, and on a sparse image is refused by the next name, the
-/// loaded image in sparse mode. A slot that neither a word nor a state
-/// store names is still refused by name.
+/// list fills, checked to be 0 when the launch runs. The sparse form of
+/// the load (`ksparse_load`, dEQP's `sparseImageLoadARB`) finds its
+/// descriptor the same way, and of a sparse image it is a fetch of a
+/// sampled texture in sparse mode with its residency block (GZ27b). A
+/// slot that neither a word nor a state store names is still refused by
+/// name.
 #[test]
 fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
     use super::compute;
@@ -1731,15 +1732,27 @@ fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
     assert!(err.contains("at level 1, from u6l, not 0"), "{err}");
     write(uniforms + 24, &0u32.to_le_bytes());
 
-    // The sparse load reads the same slot, and a sparse image there is the
-    // next refusal, by name.
+    // The sparse load reads the same slot. A sparse image there, whose
+    // page table at its address enables no page, is a fetch of a sampled
+    // texture in sparse mode, not a storage image: the stored image alone
+    // is bound as one, and the texture's residency block follows the
+    // uniforms.
     kernel("ksparse_load");
     write(set + 8512, &encode_texture(&texture(true)));
-    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
-    assert!(
-        err.contains("slot 0") && err.contains("a loaded image in sparse mode"),
-        "{err}"
-    );
+    write(src, &[0u8; 2048]);
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r).unwrap();
+    let d = &r.dispatches[0];
+    let got: Vec<(u32, bool, u64)> = d
+        .images
+        .iter()
+        .map(|u| (u.slot, u.written, u.image.address))
+        .collect();
+    assert_eq!(got, [(1, true, dst)]);
+    let t = &d.sampled.textures;
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert!(t[0].texture.sparse && t[0].texture.address == src);
+    assert!(d.uniforms.len() > 32, "{}", d.uniforms.len());
 
     // With no state store and no word, the slots are named by nobody:
     // the main part alone, its preamble a `stop`.
