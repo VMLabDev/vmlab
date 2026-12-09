@@ -1,0 +1,61 @@
+test a_gles_transform_feedback_on_mesa_asahi_reads_back_its_buffer_query_and_picture_exact ... == gz18-xfb ==
+gz18-xfb: GL_RENDERER Apple M1 (G13G B1)
+gz18-xfb: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz18-xfb: frame 1: 287841 us from the first draw to glFinish
+gz18-xfb: frame 1: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 2: 9312 us from the first draw to glFinish
+gz18-xfb: frame 2: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 3: 7873 us from the first draw to glFinish
+gz18-xfb: frame 3: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 4: 7646 us from the first draw to glFinish
+gz18-xfb: frame 4: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: frame 5: 7595 us from the first draw to glFinish
+gz18-xfb: frame 5: 3 primitives written, 0 of 80 words are wrong, 0 of 3568 pixels are wrong
+gz18-xfb: the buffer, the query and the picture are exact
+gz18-xfb: done
+gz18-xfb exit 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 52 filtered out; finished in 7.08s
+== vmlab-hv's GPU lines ==
+apple/agx@206400000: the firmware is in the handoff
+apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80
+apple/agx@206400000: Initialize
+apple/agx: RAM at 0x800000000, 0x200000000 bytes: Udmabuf
+apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+apple/agx: a frame of 0 draw(s): translation 89 us, conversion 1 us, probe 0 us, render pass 1126737 us, write-back 1013 us
+apple/agx@206400000: the first vertex job is done
+apple/agx@206400000: the first fragment job is done
+apple/agx: a compute job of 3 launch(es): translation 509 us, dispatch and wait 1405 us
+apple/agx: a draw of 4 indices of 4 bytes at 0x2fffda00a8 (restart true, index Some(4294967295)), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, ff, ff, ff, ff]
+apple/agx: a frame of 1 draw(s): translation 740 us, conversion 2 us, probe 0 us, render pass 1285 us, write-back 1040 us
+apple/agx@206400000: the first compute job is done
+apple/agx: a compute job of 3 launch(es): translation 434 us, dispatch and wait 394 us
+apple/agx: a draw of 8 indices of 4 bytes at 0x2ffff7c138 (restart true, index Some(4294967295)), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, ff, ff, ff, ff, 04, 00, 00, 00, 05, 00, 00, 00, 06, 00, 00, 00, ff, ff, ff, ff]
+apple/agx: a frame of 1 draw(s): translation 687 us, conversion 2 us, probe 0 us, render pass 425 us, write-back 1055 us
+apple/agx: a frame of 0 draw(s): translation 83 us, conversion 1 us, probe 0 us, render pass 410 us, write-back 928 us
+apple/agx: a compute job of 3 launch(es): translation 481 us, dispatch and wait 539 us
+apple/agx: a draw of 4 indices of 4 bytes at 0x2fffda00a8 (restart true, index Some(4294967295)), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, ff, ff, ff, ff]
+apple/agx: a frame of 1 draw(s): translation 696 us, conversion 2 us, probe 0 us, render pass 418 us, write-back 972 us
+apple/agx: a compute job of 3 launch(es): translation 417 us, dispatch and wait 332 us
+apple/agx: a draw of 8 indices of 4 bytes at 0x2ffff7c138 (restart true, index Some(4294967295)), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, ff, ff, ff, ff, 04, 00, 00, 00, 05, 00, 00, 00, 06, 00, 00, 00, ff, ff, ff, ff]
+apple/agx: a frame of 1 draw(s): translation 659 us, conversion 1 us, probe 0 us, render pass 417 us, write-back 1001 us
+apple/agx: a frame of 0 draw(s): translation 87 us, conversion 2 us, probe 0 us, render pass 401 us, write-back 1044 us
+apple/agx: a compute job of 3 launch(es): translation 492 us, dispatch and wait 419 us
+apple/agx: a draw of 4 indices of 4 bytes at 0x2fffda00a8 (restart true, index Some(4294967295)), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, ff, ff, ff, ff]
+apple/agx: a frame of 1 draw(s): translation 718 us, conversion 1 us, probe 0 us, render pass 411 us, write-back 944 us
+apple/agx: a compute job of 3 launch(es): translation 401 us, dispatch and wait 280 us
+apple/agx: a draw of 8 indices of 4 bytes at 0x2ffff7c138 (restart true, index Some(4294967295)), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, ff, ff, ff, ff, 04, 00, 00, 00, 05, 00, 00, 00, 06, 00, 00, 00, ff, ff, ff, ff]
+apple/agx: a frame of 1 draw(s): translation 656 us, conversion 1 us, probe 0 us, render pass 373 us, write-back 1042 us
+apple/agx: a frame of 0 draw(s): translation 87 us, conversion 1 us, probe 0 us, render pass 382 us, write-back 950 us
+apple/agx: a compute job of 3 launch(es): translation 459 us, dispatch and wait 480 us
+apple/agx: a draw of 4 indices of 4 bytes at 0x2fffda00a8 (restart true, index Some(4294967295)), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, ff, ff, ff, ff]
+apple/agx: a frame of 1 draw(s): translation 662 us, conversion 1 us, probe 0 us, render pass 398 us, write-back 980 us
+apple/agx: a compute job of 3 launch(es): translation 399 us, dispatch and wait 297 us
+apple/agx: a draw of 8 indices of 4 bytes at 0x2ffff7c138 (restart true, index Some(4294967295)), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, ff, ff, ff, ff, 04, 00, 00, 00, 05, 00, 00, 00, 06, 00, 00, 00, ff, ff, ff, ff]
+apple/agx: a frame of 1 draw(s): translation 653 us, conversion 1 us, probe 0 us, render pass 397 us, write-back 981 us
+apple/agx: a frame of 0 draw(s): translation 84 us, conversion 2 us, probe 0 us, render pass 358 us, write-back 941 us
+apple/agx: a compute job of 3 launch(es): translation 477 us, dispatch and wait 479 us
+apple/agx: a draw of 4 indices of 4 bytes at 0x2fffda00a8 (restart true, index Some(4294967295)), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, ff, ff, ff, ff]
+apple/agx: a frame of 1 draw(s): translation 721 us, conversion 1 us, probe 0 us, render pass 403 us, write-back 956 us
+apple/agx: a compute job of 3 launch(es): translation 407 us, dispatch and wait 277 us
+apple/agx: a draw of 8 indices of 4 bytes at 0x2ffff7c138 (restart true, index Some(4294967295)), 1 instance(s): [00, 00, 00, 00, 01, 00, 00, 00, 02, 00, 00, 00, ff, ff, ff, ff, 04, 00, 00, 00, 05, 00, 00, 00, 06, 00, 00, 00, ff, ff, ff, ff]
+apple/agx: a frame of 1 draw(s): translation 666 us, conversion 1 us, probe 0 us, render pass 360 us, write-back 1046 us

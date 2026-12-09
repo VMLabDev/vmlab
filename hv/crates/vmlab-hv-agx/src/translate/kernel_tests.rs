@@ -9,7 +9,7 @@ use super::*;
 use crate::exec::{self, DeviceMemory, Grid};
 use crate::program::from_parts;
 use crate::spirv::num;
-use crate::translate::{Bindings, PAGE, TABLE_SECOND, TABLE_TOP, translate};
+use crate::translate::{Bindings, PAGE, PUSH_BYTES, TABLE_SECOND, TABLE_TOP, translate};
 
 /// `mov $r0, thread_in_grid_x`.
 const GRID_X: [u8; 4] = [0xf2, 0x01, 0x10, 0x04];
@@ -300,16 +300,70 @@ fn a_converting_store_is_refused_by_name() {
 }
 
 #[test]
-fn a_store_outside_a_kernel_is_refused() {
+fn a_store_outside_a_kernel_or_a_vertex_shader_is_refused() {
     let mut code = BASE_LO.to_vec();
     code.extend(BASE_HI);
     code.extend(STORE);
     code.extend(STOP);
     let program = from_parts(&code, None).unwrap();
-    for stage in [Stage::Fragment, Stage::Compute, Stage::Vertex] {
+    for stage in [Stage::Fragment, Stage::Compute] {
         let e = translate(&program, stage, &bindings([8, 1, 1])).unwrap_err();
         assert_eq!(e.op, "store", "{stage:?}");
-        assert!(e.why.contains("outside a kernel"), "{stage:?}: {e}");
+        assert!(
+            e.why.contains("outside a kernel or a vertex shader"),
+            "{stage:?}: {e}"
+        );
+    }
+    let t = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap();
+    assert!(!t.interface.stores, "a kernel's stores are not a draw's");
+}
+
+#[test]
+fn a_vertex_shader_stores_through_the_address_table_of_its_draw() {
+    // GZ18b: csel r0, u2, r5, 0, r5, ult (the vertex number, clamped to
+    // u2), ldimm r1, 0x1234, the base OUT in dr2, and the store of r1 at
+    // OUT + 4 * r0, as the rasterization shader of Mesa's geometry shader
+    // writes its transform feedback.
+    let mut code = vec![0x12, 0x01, 0x84, 0xa1, 0x24, 0x00, 0xa1, 0x24];
+    code.extend([0x62, 0x05, 0x34, 0x12, 0x00, 0x00]);
+    code.extend(BASE_LO);
+    code.extend(BASE_HI);
+    code.extend(STORE);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Vertex, &Bindings::default()).unwrap();
+    assert!(t.interface.stores);
+    assert_eq!(t.interface.push_bytes, PUSH_BYTES);
+    for (mapped, vertex) in [(true, 0u32), (true, 9), (false, 3)] {
+        let memory = Memory::new(mapped);
+        let read = |a: u64| memory.read(a);
+        let writes = std::cell::RefCell::new(Vec::new());
+        let store = |a: u64, v: u32| {
+            writes.borrow_mut().push((a, v));
+            true
+        };
+        let push = [TABLE as u32, 0, ZERO as u32, 0];
+        let none = |_: u32, _: u32, _: u32, _: u32| [0u32; 4];
+        let env = exec::Env {
+            frag_coord: [0.0; 4],
+            sample_id: 0,
+            invocation: [0; 3],
+            uniforms: &[0, 0, 15, 0],
+            fetch: &none,
+            read: &none,
+            inputs: &exec::no_inputs,
+            vertex: [vertex, 0],
+            push: &push,
+            memory: &read,
+            sample: &exec::no_samples,
+        };
+        exec::run_device(&t.spirv, &env, &store).unwrap();
+        let want = if mapped {
+            vec![(DEVICE_PAGE + 4 * u64::from(vertex), 0x1234)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(*writes.borrow(), want, "mapped {mapped}, vertex {vertex}");
     }
 }
 

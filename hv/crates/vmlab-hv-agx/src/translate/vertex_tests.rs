@@ -359,6 +359,84 @@ fn st_var_outside_a_vertex_program_is_refused() {
 }
 
 #[test]
+fn st_var_with_its_index_in_a_register_writes_the_output_of_that_index() {
+    // GZ18b: ldimm r8, 2.0 and st_var r8, r5l: the UVS index is the vertex
+    // number. The draw's UVS has 7 indices: the position (0 to 3), two
+    // user varyings (4 and 5) and the point size (6).
+    let code = [
+        0x62, 0x21, 0x00, 0x00, 0x00, 0x40, // ldimm r8, 2.0
+        0x11, 0x20, 0x0a, 0x80, // st_var r8, r5l
+        0x88, 0x00,
+    ];
+    let program = from_parts(&code, None).unwrap();
+    let bindings = Bindings {
+        uvs_point_size: Some(6),
+        uvs_outputs: 7,
+        ..Bindings::default()
+    };
+    let t = translate(&program, Stage::Vertex, &bindings).unwrap();
+    assert_eq!(t.interface.varyings, vec![4, 5]);
+    assert!(t.interface.writes_position && t.interface.writes_point_size);
+    let two = 2.0f32.to_bits();
+    let one = 1.0f32.to_bits();
+    let memory = Memory::new(VA, |_| 0);
+    for vertex in [0u32, 3, 4, 5, 6, 9] {
+        let fx = run(&t.spirv, &[0], &memory, vertex).unwrap();
+        let mut position = [0u32; 4];
+        if vertex < 4 {
+            position[vertex as usize] = two;
+        }
+        assert_eq!(fx.position, Some(position), "vertex {vertex}");
+        let size = if vertex == 6 { two } else { one };
+        assert_eq!(fx.point_size, Some(size), "vertex {vertex}");
+        for (index, place) in [(4u32, (1u32, 0u32)), (5, (1, 1))] {
+            let want = if vertex == index { two } else { 0 };
+            assert_eq!(
+                fx.varyings.get(&place),
+                Some(&want),
+                "vertex {vertex}, UVS {index}"
+            );
+        }
+    }
+    // Without the draw's UVS size there is no output to choose from.
+    let e = translate(&program, Stage::Vertex, &bindings_without_size()).unwrap_err();
+    assert!(e.why.contains("no UVS size"), "{e}");
+}
+
+#[test]
+fn an_unsigned_saturating_subtraction_stops_at_zero() {
+    // GZ18b: `isub $r5, ^r5, u37, sat` of the rasterization shader of
+    // Mesa's geometry shader (its `sub_sat(id, n - 1)`), then st_var r5, 0.
+    let code = [
+        0xce, 0x15, 0xca, 0xaa, 0x18, 0x01, 0x00, 0x00, // isub $r5, ^r5, u37, sat
+        0x11, 0x14, 0x80, 0x80, // st_var r5, 0
+        0x88, 0x00,
+    ];
+    let program = from_parts(&code, None).unwrap();
+    let line = decode_one(&code, 0).unwrap().disasm(0);
+    assert!(line.contains("isub") && line.contains("sat"), "{line}");
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let mut uniforms = vec![0u32; 38];
+    uniforms[37] = 2;
+    let memory = Memory::new(VA, |_| 0);
+    for (vertex, want) in [(0u32, 0u32), (1, 0), (2, 0), (3, 1), (7, 5)] {
+        let fx = run(&t.spirv, &uniforms, &memory, vertex).unwrap();
+        assert_eq!(
+            fx.position.map(|p| p[0]),
+            Some(want),
+            "vertex {vertex}: {line}"
+        );
+    }
+}
+
+fn bindings_without_size() -> Bindings {
+    Bindings {
+        uvs_point_size: Some(6),
+        ..Bindings::default()
+    }
+}
+
+#[test]
 fn the_pre_shader_runs_ahead_of_the_main_program() {
     // The pre-shader of Mesa's scaled vertex shader: u9 = u7 * u8. The main
     // program writes u9 as the position's x.
@@ -389,6 +467,45 @@ fn the_pre_shader_runs_ahead_of_the_main_program() {
     let memory = Memory::new(VA, |_| 0);
     let fx = run(&t.spirv, &words, &memory, 3).unwrap();
     assert_eq!(fx.position.map(|p| f32::from_bits(p[0])), Some(1.5));
+}
+
+#[test]
+fn a_preamble_that_uses_r5_and_r6_leaves_the_numbers_to_the_main_program() {
+    // GZ18b: the preamble of the rasterization shader of Mesa's geometry
+    // shader computes its uniforms in r5 and r6 (here ldimm r5, 77 and
+    // ldimm r6, 88). On the chip it runs once for the draw with registers
+    // of its own, so the main program still starts with the vertex and
+    // instance numbers there.
+    let preamble = [
+        0x62, 0x15, 0x4d, 0x00, 0x00, 0x00, // ldimm r5, 77
+        0x62, 0x19, 0x58, 0x00, 0x00, 0x00, // ldimm r6, 88
+        0x88, 0x00,
+    ];
+    let main = [
+        0x11, 0x14, 0x80, 0x80, // st_var r5, 0
+        0x11, 0x18, 0x81, 0x80, // st_var r6, 1
+        0x88, 0x00,
+    ];
+    let program = from_parts(&main, Some(&preamble)).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    let memory = Memory::new(VA, |_| 0);
+    let push = [0u32; 4];
+    let read = |a: u64| memory.word(a);
+    let env = Env {
+        frag_coord: [0.0; 4],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &[0],
+        fetch: &none,
+        read: &none,
+        inputs: &exec::no_inputs,
+        vertex: [2, 5],
+        push: &push,
+        memory: &read,
+        sample: &exec::no_samples,
+    };
+    let fx = exec::run(&t.spirv, &env).unwrap();
+    assert_eq!(fx.position, Some([2, 5, 0, 0]));
 }
 
 #[test]

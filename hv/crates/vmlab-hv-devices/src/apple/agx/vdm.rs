@@ -552,6 +552,13 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
         } else {
             start = w(2);
         }
+        // GZ18b: what the kernels before the draw wrote, for whoever asks
+        // the log for it.
+        log::debug!(
+            "apple/agx: an indirect draw from {va:#x}: count {count}, instances {instances}, words {:?}, indices {:?}",
+            (0..words).map(w).collect::<Vec<_>>(),
+            indices.as_ref().map(|i| (i.va, i.bytes, i.size, i.restart))
+        );
     } else if instances == 0 {
         return Err(format!("an index list at {at:#x} of no instances"));
     }
