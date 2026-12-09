@@ -1255,6 +1255,69 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
     assert!(why.contains("names no stored render target"), "{why}");
 }
 
+/// F3 of `GZ26b-REPORT.md`: the background program's clear or load of an
+/// attachment that the end-of-tile program does not store writes a tile
+/// offset that the job's map does not name. That write goes to a render
+/// target number that no target has, which the host gives no attachment,
+/// so it is discarded; a load of such an attachment samples an image of
+/// no contents. This needs no device.
+#[test]
+fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
+    for op in ["clear", "load"] {
+        let scene = guest_scene(PBE0, "r8g8b8a8_unorm", op);
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        let fragment = super::queue::Fragment {
+            width: WIDTH,
+            height: HEIGHT,
+            usc_base: fuzzing::UVA,
+            eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
+            bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
+            zs: Default::default(),
+            sampler_heap: 0,
+            sampler_count: 0,
+            multisamplectl: 0,
+            oclqry_base: 0,
+        };
+        // Render target 1 is stored at offset 8; render target 0, which
+        // the program clears or loads at offset 0, is not stored.
+        let stored = Target {
+            index: 1,
+            format: Format::Rgba8Unorm,
+            layout: Layout::Linear { stride: STRIDE },
+            width: WIDTH,
+            height: HEIGHT,
+            address: LINEAR,
+            view: target::View::PLAIN,
+        };
+        let tile = target::Tilebuffer {
+            offsets: vec![(8, 1)],
+            samples: 1,
+        };
+        let slot = fuzzing::VM_SLOT;
+        let bg = background::background(&mut users, slot, &fragment, &[stored], &tile)
+            .unwrap_or_else(|why| panic!("{op}: {why}"));
+        assert_eq!(bg.outputs, [0], "{op}");
+        assert_eq!(
+            bg.discarded,
+            [(0, vmlab_hv_agx::translate::Class::Float)],
+            "{op}"
+        );
+        match op {
+            "clear" => assert!(bg.textures.is_empty()),
+            _ => assert_eq!(bg.textures.iter().map(|t| t.1).collect::<Vec<_>>(), [0]),
+        }
+        // With all eight numbers stored, none at offset 0, there is no
+        // number to discard the write to.
+        let all: Vec<Target> = (0..8).map(|index| Target { index, ..stored }).collect();
+        let tile = target::Tilebuffer {
+            offsets: (0..8).map(|rt| (4 + 4 * rt, rt)).collect(),
+            samples: 1,
+        };
+        let why = background::background(&mut users, slot, &fragment, &all, &tile).unwrap_err();
+        assert!(why.contains("every render target number"), "{op}: {why}");
+    }
+}
+
 /// Every pixel of target `which` of the scene is `pixel` (by whether the
 /// target is BGRA) within one step of each channel, and no byte of padding
 /// is written.
