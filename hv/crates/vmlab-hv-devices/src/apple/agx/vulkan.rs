@@ -902,6 +902,9 @@ struct Table {
     table: Allocation,
     copies: Option<Allocation>,
     copied: Vec<(u64, u64)>,
+    /// Sixteen zero bytes, the page of an address that maps nothing, for
+    /// a translated background program that takes the table (GZ26b3).
+    zero: Option<Allocation>,
 }
 
 /// The Vulkan objects of a translated background program (GD7: cached).
@@ -1149,8 +1152,10 @@ struct Features {
     computed: bool,
     /// `vertexPipelineStoresAndAtomics`: the same in a vertex shader.
     vertex_stores: bool,
-    /// `fragmentStoresAndAtomics` alone: the status word a fragment
-    /// shader's thread past its budget of steps sets (#1889).
+    /// `fragmentStoresAndAtomics`: a fragment or background program that
+    /// writes a spilled render target by address (GZ26b3), and the status
+    /// word a fragment shader's thread past its budget of steps sets
+    /// (#1889).
     fragment_stores: bool,
     /// `occlusionQueryPrecise`: the exact count of a counting occlusion
     /// query (GD21, GZ25).
@@ -2016,7 +2021,7 @@ impl Gpu {
                 .shader_storage_image_read_without_format(features.storage_without_format)
                 .shader_storage_image_write_without_format(features.storage_without_format)
                 .depth_bias_clamp(features.depth_bias_clamp)
-                .fragment_stores_and_atomics(features.fragment_stores)
+                .fragment_stores_and_atomics(features.computed || features.fragment_stores)
                 .vertex_pipeline_stores_and_atomics(features.vertex_stores)
                 .occlusion_query_precise(features.occlusion_precise);
             let mut eprovoking =
@@ -2442,6 +2447,9 @@ impl Gpu {
             if let Some(copies) = &table.copies {
                 self.free(copies);
             }
+            if let Some(zero) = &table.zero {
+                self.free(zero);
+            }
         }
     }
 
@@ -2696,6 +2704,7 @@ impl Gpu {
                 table,
                 copies,
                 copied,
+                zero: None,
             })
         }
     }
@@ -2795,6 +2804,37 @@ impl Gpu {
             let tables = match program {
                 Program::Test { word } => {
                     match self.table(users, slot, |va| va == word & !(uat::PAGE - 1), 1) {
+                        Ok(tables) => Some(tables),
+                        Err(why) => {
+                            self.free(&staging);
+                            return Err(why);
+                        }
+                    }
+                }
+                // GZ26b3: a background program that clears a spilled
+                // render target writes its image through the table.
+                Program::Guest if bg.is_some_and(|b| b.push) => {
+                    if !self.features.fragment_stores {
+                        self.free(&staging);
+                        return Err(format!(
+                            "a background program that clears a spilled render target by address, which needs fragmentStoresAndAtomics, which {} lacks (GZ26b3)",
+                            self.name
+                        ));
+                    }
+                    let made = self.table(users, slot, |_| false, 0).and_then(|mut t| {
+                        match self.host_buffer(16) {
+                            Ok(zero) => {
+                                std::ptr::write_bytes(zero.map, 0, 16);
+                                t.zero = Some(zero);
+                                Ok(t)
+                            }
+                            Err(why) => {
+                                self.free_table(&t);
+                                Err(why)
+                            }
+                        }
+                    });
+                    match made {
                         Ok(tables) => Some(tables),
                         Err(why) => {
                             self.free(&staging);
@@ -2922,6 +2962,15 @@ impl Gpu {
                     ))
                 }
                 Some(plan)
+                    if !self.features.fragment_stores
+                        && plan.draws.iter().any(|d| plan.shaders[d.fs].stores) =>
+                {
+                    Err(format!(
+                        "a spilled render target, which a fragment shader writes by address and which needs fragmentStoresAndAtomics, which {} lacks (GZ26b3)",
+                        self.name
+                    ))
+                }
+                Some(plan)
                     if !self.features.vertex_stores
                         && plan.draws.iter().any(|d| plan.shaders[d.vs].steps) =>
                 {
@@ -2978,7 +3027,15 @@ impl Gpu {
                     extent,
                     layers,
                     program,
-                    tables.as_ref().map(|t| t.table.address),
+                    tables.as_ref().map(|t| {
+                        (
+                            t.table.address,
+                            match program {
+                                Program::Test { word } => word,
+                                _ => t.zero.as_ref().map_or(0, |z| z.address),
+                            },
+                        )
+                    }),
                     bg.zip(uniforms.as_ref()),
                     plan.map(|p| (p, &buffers)),
                     zs.zip(zs_buffer.as_ref())
@@ -3225,7 +3282,7 @@ impl Gpu {
         extent: (u32, u32),
         layers: u32,
         program: Program,
-        table: Option<u64>,
+        table: Option<(u64, u64)>,
         bg: Option<(&Background, &Allocation)>,
         draws: Option<(&Plan, &DrawBuffers)>,
         zs: Option<(ZsPlan, ZsHost, &Allocation)>,
@@ -3815,10 +3872,12 @@ impl Gpu {
                         }],
                     );
                     d.cmd_set_scissor(cb, 0, &[area]);
-                    if let (Program::Test { word }, Some(table)) = (program, table) {
+                    // The test shader's table and word; a translated
+                    // background program's table and zero page (GZ26b3).
+                    if let Some((table, second)) = table {
                         let mut push = [0u8; 16];
                         push[..8].copy_from_slice(&table.to_le_bytes());
-                        push[8..].copy_from_slice(&word.to_le_bytes());
+                        push[8..].copy_from_slice(&second.to_le_bytes());
                         d.cmd_push_constants(cb, layout, vk::ShaderStageFlags::FRAGMENT, 0, &push);
                     }
                     if set != vk::DescriptorSet::null() {
@@ -3842,8 +3901,33 @@ impl Gpu {
                 // fragment shader reads the tile (GZ9b), which the
                 // background program's pipeline does not name.
                 let mut last_layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+                // GZ26b3: the stores of a spilled render target by address,
+                // the background program's before the draws', and all of
+                // them before the host reads guest memory.
+                let shader_writes = |src: vk::AccessFlags, dst: vk::PipelineStageFlags| {
+                    d.cmd_pipeline_barrier(
+                        cb,
+                        vk::PipelineStageFlags::FRAGMENT_SHADER,
+                        dst,
+                        vk::DependencyFlags::empty(),
+                        &[vk::MemoryBarrier::default()
+                            .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                            .dst_access_mask(src)],
+                        &[],
+                        &[],
+                    );
+                };
+                let bg_stores = bg.is_some_and(|(b, _)| b.push);
+                let draw_stores = draws
+                    .is_some_and(|(plan, _)| plan.draws.iter().any(|d| plan.shaders[d.fs].stores));
                 if let Some((plan, buffers)) = draws {
                     d.cmd_end_rendering(cb);
+                    if bg_stores {
+                        shader_writes(
+                            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                            vk::PipelineStageFlags::FRAGMENT_SHADER,
+                        );
+                    }
                     self.barrier(
                         cb,
                         &images[..n],
@@ -3924,6 +4008,9 @@ impl Gpu {
                     }
                 }
                 d.cmd_end_rendering(cb);
+                if bg_stores || draw_stores {
+                    shader_writes(vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::HOST);
+                }
                 // The store, then the write-back's read.
                 self.barrier(
                     cb,
@@ -4330,12 +4417,19 @@ impl Gpu {
                     )
                     .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
                 let sets = [guest.set_layout];
+                // GZ26b3: the address table of a program that clears a
+                // spilled render target.
+                let ranges = [vk::PushConstantRange::default()
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+                    .offset(0)
+                    .size(vmlab_hv_agx::translate::PUSH_BYTES)];
+                let mut info = vk::PipelineLayoutCreateInfo::default().set_layouts(&sets);
+                if bg.push {
+                    info = info.push_constant_ranges(&ranges);
+                }
                 guest.layout = self
                     .device
-                    .create_pipeline_layout(
-                        &vk::PipelineLayoutCreateInfo::default().set_layouts(&sets),
-                        None,
-                    )
+                    .create_pipeline_layout(&info, None)
                     .map_err(vkerr("vkCreatePipelineLayout"))?;
                 guest.pipeline = if layered {
                     self.graphics_of(self.vert_layered, guest.module, guest.layout, formats)?
