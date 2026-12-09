@@ -293,8 +293,18 @@ pub fn background(
         address_images: super::draw::spilled_images(users, slot, &list, &program, what)?,
         computed: Default::default(),
     };
-    let t = translate::translate(&program, Stage::Fragment, &bindings)
-        .map_err(|e| format!("{what}: {e}"))?;
+    let t = translate::translate(&program, Stage::Fragment, &bindings).map_err(|e| {
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!(
+                "apple/agx: {what}, refused:\n{}",
+                super::draw::disassembly(&program)
+            );
+        }
+        format!("{what}: {e}")
+    })?;
+    if t.interface.stores {
+        super::draw::log_stores(what, &program);
+    }
     let outputs = t.interface.outputs.iter().map(|o| o.rt).collect();
     for o in &t.interface.outputs {
         if discarded.iter().any(|(rt, _)| *rt == o.rt) {

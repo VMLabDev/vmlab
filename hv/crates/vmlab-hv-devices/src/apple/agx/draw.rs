@@ -1417,26 +1417,12 @@ fn build(
         }
         format!("{what} at {va:#x}: {e}")
     })?;
-    if t.interface.stores && log::log_enabled!(log::Level::Debug) {
+    if t.interface.stores {
         // GZ18b: a vertex shader that stores is the rasterization shader
-        // of a geometry shader; its program, for whoever asks the log.
-        let mut lines = Vec::new();
-        for (part, code) in [
-            ("preamble", program.preamble.as_deref()),
-            ("main", Some(&program.main[..])),
-        ] {
-            let mut at = 0;
-            for ins in code.unwrap_or_default() {
-                lines.push(format!("{part} {}", ins.disasm(at)));
-                at += ins.len();
-            }
-        }
-        for (n, chunk) in lines.chunks(24).enumerate() {
-            log::debug!(
-                "apple/agx: {what} at {va:#x} stores ({n}):\n{}",
-                chunk.join("\n")
-            );
-        }
+        // of a geometry shader; GZ26b3: a fragment shader that stores
+        // writes a spilled render target. Its program, for whoever asks
+        // the log.
+        log_stores(&format!("{what} at {va:#x}"), &program);
     }
     let i = &t.interface;
     match stage {
@@ -1597,6 +1583,12 @@ pub fn heap_pbes(
                 h.offset
             )
         })?;
+        log::debug!(
+            "apple/agx: {what}: the PBE descriptor at u{}+{:#x}, {va:#x}: {}",
+            h.base / 2,
+            h.offset,
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        );
         let image = image::decode_pbe(&bytes).map_err(|e| {
             format!(
                 "{what}: the PBE descriptor at u{}+{:#x}: {e}",
@@ -1853,7 +1845,31 @@ pub fn sampled(
 }
 
 /// A program's preamble and main part, one instruction a line.
-fn disassembly(program: &vmlab_hv_agx::program::Program) -> String {
+/// A program that stores to guest memory, at the debug level, in chunks
+/// of 24 lines: each instruction with its offset and bytes (GZ18b,
+/// GZ26b3).
+pub fn log_stores(what: &str, program: &vmlab_hv_agx::program::Program) {
+    if !log::log_enabled!(log::Level::Debug) {
+        return;
+    }
+    let mut lines = Vec::new();
+    for (part, code) in [
+        ("preamble", program.preamble.as_deref()),
+        ("main", Some(&program.main[..])),
+    ] {
+        let mut at = 0;
+        for ins in code.unwrap_or_default() {
+            lines.push(format!("{part} {}", ins.disasm(at)));
+            at += ins.len();
+        }
+    }
+    for (n, chunk) in lines.chunks(24).enumerate() {
+        log::debug!("apple/agx: {what} stores ({n}):\n{}", chunk.join("\n"));
+    }
+}
+
+/// A program's disassembly, as Mesa's disassembler prints it.
+pub fn disassembly(program: &vmlab_hv_agx::program::Program) -> String {
     let mut out = String::new();
     let parts = [
         ("preamble", program.preamble.as_deref()),

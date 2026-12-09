@@ -11,7 +11,9 @@
 #
 #   run.sh assets    builds the assets and runs nothing
 #   run.sh seam      the seam, gs3-vk eight32
-#   run.sh debug     the seam with AGX_MESA_DEBUG=shaders in the guest
+#   run.sh debug     the seam with AGX_MESA_DEBUG=shaders in the guest and
+#                    vmlab-hv's GPU log at debug, which prints the programs
+#                    that write spilled render targets and their PBEs
 #
 # The output goes to b1857/results/<what>-<time>.log. GZ26B3_DIR is
 # another work folder.
@@ -40,7 +42,10 @@ test=eight_rgba32f_attachments_on_mesa_honeykrisp_spill_and_are_rendered
 case "$what" in
 assets) exit 0 ;;
 seam) ;;
-debug) export VMLAB_HV_TEST_APPLE_GZ26B3_MESA_DEBUG=1 ;;
+debug)
+	export VMLAB_HV_TEST_APPLE_GZ26B3_MESA_DEBUG=1
+	export VMLAB_HV_LOG=warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::agx=debug
+	;;
 *) echo "run.sh assets | seam | debug" >&2; exit 2 ;;
 esac
 log=$b/results/$what-$(date +%Y%m%d-%H%M%S).log
