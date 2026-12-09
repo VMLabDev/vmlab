@@ -6683,7 +6683,11 @@ fn the_rows_of_a_gz19_picture_are_read_top_row_first_in_the_order_of_rgb_at() {
     let mut run = String::from("gz19-gst: GL_RENDERER x\n");
     for y in 0..64 {
         let pixel = if y == 3 { "0a1b2c" } else { "000000" };
-        run.push_str(&format!("gz19-gst: gs row {y} {}{}\n", pixel, "000000".repeat(63)));
+        run.push_str(&format!(
+            "gz19-gst: gs row {y} {}{}\n",
+            pixel,
+            "000000".repeat(63)
+        ));
     }
     let pixels = gz19_picture(&run, "gs").unwrap();
     assert_eq!(rgb_at(&pixels, 64, 0, 3), [0x0a, 0x1b, 0x2c]);
@@ -6740,10 +6744,7 @@ fn a_geometry_shader_and_a_tessellated_patch_on_mesa_asahi_match_the_pictures_of
         "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
          ASAHI_MESA_DEBUG=nocompress /bin/gz19-gst; echo gz19-gst exit $?",
     );
-    let timing: Vec<&str> = run
-        .lines()
-        .filter(|line| !line.contains(" row "))
-        .collect();
+    let timing: Vec<&str> = run.lines().filter(|line| !line.contains(" row ")).collect();
     eprintln!("== gz19-gst ==\n{}", timing.join("\n"));
     print_agx_lines(&machine);
     let pictures = std::env::var_os("VMLAB_HV_TEST_APPLE_GZ19_PICTURES").map(PathBuf::from);
@@ -6763,8 +6764,7 @@ fn a_geometry_shader_and_a_tessellated_patch_on_mesa_asahi_match_the_pictures_of
         }
         let (rw, rh, rpixels) = read_ppm(&reference.join(format!("{scene}.ppm")));
         assert_eq!((rw, rh), (64, 64), "the reference of {scene}");
-        let (compared, edges, off) =
-            gz11_compare((64, 64, &pixels), (0, 0), (rw, rh, &rpixels));
+        let (compared, edges, off) = gz11_compare((64, 64, &pixels), (0, 0), (rw, rh, &rpixels));
         eprintln!(
             "GZ19 {scene}: {compared} pixels compared, {edges} off the reference on its edges, {} elsewhere",
             off.len()
