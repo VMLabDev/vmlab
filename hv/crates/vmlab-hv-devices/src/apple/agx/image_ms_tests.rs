@@ -101,7 +101,8 @@ fn image_of(glsl: &str, name: &str) -> Option<(u32, bool, Format)> {
 /// The layouts a multisampled image is run in: each holds the global size
 /// of the kernels (16 by 8, two layers of an array), in 4 and in 2
 /// samples, across more than one tile where the element allows it. A
-/// twiddled image of more than 16 bytes a pixel has no layout.
+/// twiddled image of more than 16 bytes a pixel, all its samples, has no
+/// layout (`Miptree::new`).
 fn layouts(arrayed: bool, bytes: u32) -> Vec<(String, Shape)> {
     let s = |tiling, width, height, layers, samples| Shape {
         tiling,
@@ -133,7 +134,9 @@ fn layouts(arrayed: bool, bytes: u32) -> Vec<(String, Shape)> {
         if bytes * 4 <= 16 {
             out.push(("twiddled 16x8, 4 samples", s(Tiling::Twiddled, 16, 8, 1, 4)));
         }
-        out.push(("twiddled 32x8, 2 samples", s(Tiling::Twiddled, 32, 8, 1, 2)));
+        if bytes * 2 <= 16 {
+            out.push(("twiddled 32x8, 2 samples", s(Tiling::Twiddled, 32, 8, 1, 2)));
+        }
     }
     out.into_iter().map(|(w, s)| (w.to_string(), s)).collect()
 }
