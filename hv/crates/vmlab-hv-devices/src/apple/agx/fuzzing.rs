@@ -654,6 +654,7 @@ pub fn shaders(data: &[u8]) -> bool {
         sampler_heap: 0,
         sampler_count: 0,
         multisamplectl: 0,
+        oclqry_base: 0,
     };
     let mut users = UserVm::new(scene.memory.clone(), TTBS);
     let mut targets = targets;

@@ -1222,6 +1222,7 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         sampler_heap: 0,
         sampler_count: 0,
         multisamplectl: 0,
+        oclqry_base: 0,
     };
     let linear = Target {
         index: 0,
@@ -1338,6 +1339,8 @@ fn the_cache_of_translated_programs_has_a_limit() {
             sampler_heap: 0,
             sampler_count: 0,
             multisamplectl: 0,
+            oclqry_base: 0,
+        oclqry_base: 0,
         }),
         sampler_heap: 0,
         sampler_count: 0,
@@ -2280,6 +2283,12 @@ fn cs_program(name: &str) -> (Vec<u8>, u64) {
 /// each, relative to the USC base, the context's first page.
 fn compute_scene(memory: GuestMemory, names: &[&str]) -> (Scene, Vec<u64>) {
     let scene = Scene::with_memory(memory);
+    let lists = compute_into(&scene, names);
+    (scene, lists)
+}
+
+/// [`compute_scene`]'s `OUT` and kernels in `scene`; the word lists.
+fn compute_into(scene: &Scene, names: &[&str]) -> Vec<u64> {
     let index = |va: u64, level: u32| (va >> (14 + 11 * level)) & 0x7ff;
     let entry = |at: u64, value: u64| scene.memory.write_obj(value, GuestAddress(at)).unwrap();
     entry(fuzzing::USER_L2 + index(OUT_VA, 2) * 8, OUT_L1 | 3);
@@ -2316,7 +2325,7 @@ fn compute_scene(memory: GuestMemory, names: &[&str]) -> (Scene, Vec<u64>) {
         }
         lists.push(list_va - fuzzing::UVA);
     }
-    (scene, lists)
+    lists
 }
 
 /// Write `stream` as the compute job's stream, each launch at the offsets
@@ -2931,4 +2940,260 @@ fn a_depth_bias_on_a_16_bit_depth_buffer_is_refused_by_name() {
             .any(|n| n.contains("a depth bias on a 16-bit depth buffer")),
         "{notes:?}"
     );
+}
+
+// ---------------------------------------------------------------------
+// GZ25: occlusion queries, and draws that kernels write.
+
+/// The job's buffer of occlusion results (`isp_oclqry_base`), eight slots.
+const QUERIES: u64 = USC_PAGE + 0x2600;
+
+/// The occlusion slot `n` of the scene.
+fn query_slot(scene: &Scene, n: u64) -> u64 {
+    u64::from_le_bytes(read(scene, QUERIES + 8 * n, 8).try_into().unwrap())
+}
+
+/// A PPP record that sets the visibility mode (0 none, 2 counting, 3
+/// boolean) and the occlusion slot, with the scissor enable of the
+/// triangle scene's fragment control, at `va`; the stream's PPP block.
+fn query_record(scene: &Scene, va: u64, mode: u64, index: u64) -> (u64, u64) {
+    use super::vdm_tests::{header, pack};
+    let record = [
+        header(&[("Fragment control", 1), ("Occlusion query", 1)]),
+        pack(
+            "Fragment control",
+            &[("Scissor enable", 1), ("Visibility mode", mode)],
+        ),
+        pack("Fragment occlusion query", &[("Index", index)]),
+    ]
+    .concat();
+    scene
+        .memory
+        .write_slice(&record, GuestAddress(more_phys(va)))
+        .unwrap();
+    (va, record.len() as u64 / 4)
+}
+
+/// GD21 and GU17 on the host: the triangle scene draws a quad that covers
+/// the left half of the 100 by 70 framebuffer, as two triangles, under each
+/// visibility mode of `Fragment control` with the slot of `Fragment
+/// occlusion query`. The counting query adds exactly the 3,500 samples of
+/// the half to what its slot held; the boolean one sets its slot to 1; the
+/// quad drawn again with the mode `None` counts nothing though the slot
+/// index stays in the PPP state; a triangle outside the framebuffer leaves
+/// its counting slot as it was; and the slots no draw names are not
+/// written.
+#[test]
+fn an_occlusion_query_counts_the_samples_of_a_half_covered_quad_exactly() {
+    use super::vdm_tests::Stream;
+    let vertices = [
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [2.0, 2.0],
+        [3.0, 2.0],
+        [2.0, 3.0],
+    ];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
+    let before: [u64; 8] = [1000, 0, 77, 9, 0xaaaa, 0xbbbb, 0xcccc, 0xdddd];
+    let bytes: Vec<u8> = before.iter().flat_map(|v| v.to_le_bytes()).collect();
+    scene
+        .memory
+        .write_slice(&bytes, GuestAddress(more_phys(QUERIES)))
+        .unwrap();
+    // The stream of `triangle_scene` up to its draws, then a PPP update
+    // in front of each draw.
+    let mut s = Stream::new();
+    s.push(&read(&scene, STREAM, 36));
+    let records = RECORDS + 0x100;
+    s.ppp(query_record(&scene, records, 2, 0)).draw(6, 6, 0);
+    s.ppp(query_record(&scene, records + 0x20, 3, 1)).draw(6, 6, 0);
+    s.ppp(query_record(&scene, records + 0x40, 0, 0)).draw(6, 6, 0);
+    s.ppp(query_record(&scene, records + 0x60, 2, 2)).draw(6, 3, 6);
+    s.terminate();
+    scene
+        .memory
+        .write_slice(&s.words, GuestAddress(more_phys(STREAM)))
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.timing().unwrap().draws, 4);
+    let half = u64::from(WIDTH / 2 * HEIGHT);
+    assert_eq!(half, 3500);
+    let got: Vec<u64> = (0..8).map(|n| query_slot(&scene, n)).collect();
+    let mut want = before;
+    want[0] += half;
+    want[1] = 1;
+    assert_eq!(got, want);
+    // The quad is drawn: its colour left, the clear colour right.
+    assert!(near(pixel_at(&scene, 10, 10), TRI_COLOUR));
+    assert!(near(pixel_at(&scene, 90, 10), COLOUR));
+}
+
+/// A visibility mode in a job that names no result buffer is refused by
+/// name, before the device opens, and nothing is written (GD8).
+#[test]
+fn an_occlusion_query_with_no_result_buffer_is_refused_by_name() {
+    use super::vdm_tests::Stream;
+    let vertices = [[-0.9, -0.9], [0.9, -0.9], [0.0, 0.9]];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let mut s = Stream::new();
+    s.push(&read(&scene, STREAM, 36));
+    s.ppp(query_record(&scene, RECORDS + 0x100, 3, 0))
+        .draw(6, 3, 0)
+        .terminate();
+    scene
+        .memory
+        .write_slice(&s.words, GuestAddress(more_phys(STREAM)))
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("draw 0: an occlusion query in a job whose isp_oclqry_base is 0")),
+        "{notes:?}"
+    );
+    assert_eq!(read(&scene, LINEAR, 4), [0xee; 4], "nothing is written");
+}
+
+/// The render job of the triangle scene run straight through `renderer`:
+/// the vertex job that leaves the stream, then the fragment job.
+fn run_render_direct(renderer: &mut VulkanRenderer, users: &mut UserVm) {
+    let vertex = Job {
+        pipe: pipe::VERTEX,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream: STREAM,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+    };
+    renderer.run(&vertex, users).unwrap();
+    let fragment = Job {
+        pipe: pipe::FRAGMENT,
+        stream: 0,
+        fragment: Some(super::queue::Fragment {
+            width: WIDTH,
+            height: HEIGHT,
+            usc_base: fuzzing::UVA,
+            eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
+            bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
+            zs: super::queue::ZsWords {
+                scissor_base: SCISSORS,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..vertex
+    };
+    renderer.run(&fragment, users).unwrap();
+}
+
+/// GF33's two proofs (GP-k), on the host. GD9: a compute job of Mesa's
+/// `two_stores` writes `OUT[i] = i`, and the render job after it has an
+/// indirect index list that names `OUT[3..7]`, so its draw is the words
+/// the kernel wrote: 3 vertices from vertex 5, 4 instances, the right
+/// triangle. Before the kernel the words are all `0xdeadbeef`, so the draw
+/// is right only if the fragment job walked its stream after the compute
+/// job's stores reached guest RAM. GD7: the same words then changed to a
+/// draw from vertex 0, as a later kernel would write them, and the same
+/// stream at the same address run again draws the left triangle and not
+/// the right one: nothing parsed is kept across jobs by its address.
+#[test]
+fn a_draw_that_a_kernel_writes_is_read_after_the_kernel_and_never_kept_by_its_address() {
+    use super::cdm_tests::Stream as Cdm;
+    use super::vdm_tests::{Stream, pack};
+    let vertices = [
+        [-0.9, -0.8],
+        [-0.1, -0.8],
+        [-0.5, 0.8],
+        [0.0, 0.0],
+        [0.0, 0.0],
+        [0.1, -0.8],
+        [0.5, 0.8],
+        [0.9, -0.8],
+    ];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let lists = compute_into(&scene, &["two_stores"]);
+    let words = OUT_VA + 12;
+    let mut s = Stream::new();
+    s.push(&read(&scene, STREAM, 36));
+    s.push(
+        &[
+            pack(
+                "Index List",
+                &[("Primitive", 6), ("Indirect buffer present", 1)],
+            ),
+            pack(
+                "Index List: Indirect buffer",
+                &[
+                    ("Address hi", words >> 32),
+                    ("Address lo", words & 0xffff_ffff),
+                ],
+            ),
+        ]
+        .concat(),
+    );
+    s.terminate();
+    scene
+        .memory
+        .write_slice(&s.words, GuestAddress(more_phys(STREAM)))
+        .unwrap();
+    let mut c = Cdm::new();
+    c.first_barrier();
+    let a = c.words.len();
+    c.direct([40, 1, 1], [8, 1, 1]).barrier().terminate();
+    put_stream(&scene, c.words.clone(), &[(a, lists[0])]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    assert_eq!(out_words(&scene, 7)[3..], [UNWRITTEN; 4]);
+    renderer.run(&compute_job(), &mut users).unwrap();
+    assert_eq!(out_words(&scene, 7)[3..], [3, 4, 5, 6]);
+    run_render_direct(&mut renderer, &mut users);
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    let (left, right) = ([at(-0.5, -0.3), at(-0.5, 0.2)], [at(0.5, -0.3), at(0.5, 0.2)]);
+    for (x, y) in right {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, TRI_COLOUR), "right at ({x}, {y}): {got:?}");
+    }
+    for (x, y) in left {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, COLOUR), "left at ({x}, {y}): {got:?}");
+    }
+    assert_eq!(renderer.timing().unwrap().draws, 1);
+    let draw: Vec<u8> = [3u32, 1, 0, 0].iter().flat_map(|w| w.to_le_bytes()).collect();
+    scene
+        .memory
+        .write_slice(&draw, GuestAddress(out_phys(words)))
+        .unwrap();
+    run_render_direct(&mut renderer, &mut users);
+    for (x, y) in left {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, TRI_COLOUR), "left at ({x}, {y}): {got:?}");
+    }
+    for (x, y) in right {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, COLOUR), "right at ({x}, {y}): {got:?}");
+    }
 }

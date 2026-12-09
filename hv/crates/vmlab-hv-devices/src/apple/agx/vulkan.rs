@@ -1114,6 +1114,9 @@ struct Features {
     computed: bool,
     /// `vertexPipelineStoresAndAtomics`: the same in a vertex shader.
     vertex_stores: bool,
+    /// `occlusionQueryPrecise`: the exact count of a counting occlusion
+    /// query (GD21, GZ25).
+    occlusion_precise: bool,
 }
 
 /// What [`Gpu::select`] found and made.
@@ -1841,6 +1844,7 @@ impl Gpu {
                     && f12.shader_buffer_int64_atomics != 0
                     && f12.shader_sampled_image_array_non_uniform_indexing != 0,
                 vertex_stores: base.vertex_pipeline_stores_and_atomics != 0,
+                occlusion_precise: base.occlusion_query_precise != 0,
             };
             let mut extensions = Vec::new();
             if local_read {
@@ -1877,7 +1881,8 @@ impl Gpu {
                 .shader_storage_image_write_without_format(features.storage_without_format)
                 .depth_bias_clamp(features.depth_bias_clamp)
                 .fragment_stores_and_atomics(features.computed)
-                .vertex_pipeline_stores_and_atomics(features.vertex_stores);
+                .vertex_pipeline_stores_and_atomics(features.vertex_stores)
+                .occlusion_query_precise(features.occlusion_precise);
             let mut eprovoking =
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
@@ -2663,6 +2668,7 @@ impl Gpu {
             };
             let mut images = Vec::new();
             let mut pool = vk::DescriptorPool::null();
+            let mut queries = vk::QueryPool::null();
             let mut extra = Vec::new();
             let mut sampled: Made = Vec::new();
             let mut samplers = Vec::new();
@@ -2710,6 +2716,18 @@ impl Gpu {
                     ))
                 }
                 Some(plan)
+                    if !self.features.occlusion_precise
+                        && plan
+                            .draws
+                            .iter()
+                            .any(|d| d.occlusion.is_some_and(|o| o.counting)) =>
+                {
+                    Err(format!(
+                        "a counting occlusion query, which needs occlusionQueryPrecise, which {} lacks (GZ25)",
+                        self.name
+                    ))
+                }
+                Some(plan)
                     if !self.features.vertex_stores
                         && plan.draws.iter().any(|d| plan.shaders[d.vs].computed_push) =>
                 {
@@ -2753,7 +2771,14 @@ impl Gpu {
                         .map(|((z, host), buffer)| (z, host, buffer)),
                     &mut images,
                     &mut pool,
+                    &mut queries,
                 )?;
+                // GD21: each draw's host query into its slot.
+                if let Some(plan) = plan
+                    && queries != vk::QueryPool::null()
+                {
+                    self.occlusion_write_back(users, slot, plan, queries)?;
+                }
                 // GZ24: the probe's sets, or the real draws' misses.
                 for (n, mapped) in buffers.probes.iter().enumerate() {
                     let Some((map, len)) = *mapped else { continue };
@@ -2789,6 +2814,9 @@ impl Gpu {
             }
             if pool != vk::DescriptorPool::null() {
                 self.device.destroy_descriptor_pool(pool, None);
+            }
+            if queries != vk::QueryPool::null() {
+                self.device.destroy_query_pool(queries, None);
             }
             for allocation in &extra {
                 self.free(allocation);
@@ -2866,6 +2894,56 @@ impl Gpu {
         }
     }
 
+    /// GD21: after the job's command buffer finished, each draw's host
+    /// query, in the order of the draws, into the 64-bit slot of the job's
+    /// result buffer that it names ([`draw::Occlusion::apply`]).
+    unsafe fn occlusion_write_back(
+        &self,
+        users: &mut UserVm,
+        slot: u32,
+        plan: &Plan,
+        queries: vk::QueryPool,
+    ) -> VkResult<()> {
+        let queried: Vec<draw::Occlusion> = plan.draws.iter().filter_map(|d| d.occlusion).collect();
+        let mut samples = vec![0u64; queried.len()];
+        // SAFETY: the function's contract: a pool of this device of
+        // `queried.len()` queries, each ended in a command buffer that has
+        // finished.
+        unsafe {
+            self.device
+                .get_query_pool_results(
+                    queries,
+                    0,
+                    &mut samples,
+                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                )
+                .map_err(vkerr("vkGetQueryPoolResults"))?;
+        }
+        let mut slots: Vec<(u32, u64)> = Vec::new();
+        for (o, n) in queried.iter().zip(&samples) {
+            let at = match slots.iter().position(|(index, _)| *index == o.index) {
+                Some(at) => at,
+                None => {
+                    let va = plan.occlusion_base + 8 * u64::from(o.index);
+                    let mut bytes = [0u8; 8];
+                    users.read(slot, va, &mut bytes).map_err(|f| {
+                        format!("occlusion query {} at {va:#x}: {f}", o.index)
+                    })?;
+                    slots.push((o.index, u64::from_le_bytes(bytes)));
+                    slots.len() - 1
+                }
+            };
+            slots[at].1 = o.apply(slots[at].1, *n);
+        }
+        for (index, value) in slots {
+            let va = plan.occlusion_base + 8 * u64::from(index);
+            users
+                .write(slot, va, &value.to_le_bytes())
+                .map_err(|f| format!("occlusion query {index} at {va:#x}: {f}"))?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     unsafe fn record_and_wait(
         &mut self,
@@ -2880,6 +2958,7 @@ impl Gpu {
         zs: Option<(ZsPlan, ZsHost, &Allocation)>,
         images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
         pool: &mut vk::DescriptorPool,
+        queries: &mut vk::QueryPool,
     ) -> VkResult<()> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -3156,6 +3235,33 @@ impl Gpu {
                     recorded.push((*p, sets));
                 }
             }
+            // GD21: a host query for each draw with an occlusion query, in
+            // the order of the draws; a probe counts nothing (GZ24).
+            let query_of: Vec<Option<u32>> = match draws {
+                Some((plan, buffers)) if !buffers.probe => plan
+                    .draws
+                    .iter()
+                    .scan(0u32, |next, d| {
+                        Some(d.occlusion.map(|_| {
+                            *next += 1;
+                            *next - 1
+                        }))
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let query_count = query_of.iter().flatten().count() as u32;
+            if query_count != 0 {
+                *queries = self
+                    .device
+                    .create_query_pool(
+                        &vk::QueryPoolCreateInfo::default()
+                            .query_type(vk::QueryType::OCCLUSION)
+                            .query_count(query_count),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreateQueryPool"))?;
+            }
             let cb = self
                 .device
                 .allocate_command_buffers(
@@ -3173,6 +3279,9 @@ impl Gpu {
                         .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
                 )
                 .map_err(vkerr("vkBeginCommandBuffer"))?;
+                if query_count != 0 {
+                    d.cmd_reset_query_pool(cb, *queries, 0, query_count);
+                }
                 let copy = |target: &Target, at: usize| {
                     vk::BufferImageCopy::default()
                         .buffer_offset(at as u64)
@@ -3497,7 +3606,19 @@ impl Gpu {
                     for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
                         let push = plan.push_bytes(draw);
                         let split = plan.reads_tile(draw);
+                        let query = query_of.get(n).copied().flatten();
+                        if let (Some(q), Some(o)) = (query, draw.occlusion) {
+                            let flags = if o.counting {
+                                vk::QueryControlFlags::PRECISE
+                            } else {
+                                vk::QueryControlFlags::empty()
+                            };
+                            d.cmd_begin_query(cb, *queries, q, flags);
+                        }
                         self.record_draw(cb, draw, p, sets, buffers, n, push, split);
+                        if let Some(q) = query {
+                            d.cmd_end_query(cb, *queries, q);
+                        }
                     }
                 }
                 d.cmd_end_rendering(cb);

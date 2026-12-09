@@ -166,6 +166,10 @@ pub mod layout {
         /// `agx_pipe.c`).
         pub const PPP_MULTISAMPLECTL: u64 = 0x18;
         pub const DBIAS_BASE: u64 = 0x28;
+        /// Within `JobParameters1` (GZ25): `isp_oclqry_base`, the buffer of
+        /// 64-bit occlusion results the render pass counts into, after
+        /// `aux_fb_info` and `isp_zls_pixels`.
+        pub const OCLQRY_BASE: u64 = 0x50;
         pub const ZLS_CTRL: u64 = 0x58;
         pub const Z_LOAD: u64 = 0x60;
         pub const Z_STORE: u64 = 0x68;
@@ -498,6 +502,9 @@ pub struct Fragment {
     /// `ppp_multisamplectl`: the sample locations, a nibble of x and one
     /// of y for each sample (GZ26b, GX18).
     pub multisamplectl: u64,
+    /// `isp_oclqry_base`: the occlusion results of the render pass, a VA
+    /// of the context (GD21, GZ25).
+    pub oclqry_base: u64,
 }
 
 /// The words of a fragment job's parameters for its depth and stencil
@@ -1363,6 +1370,7 @@ impl Engine<'_> {
                 sampler_heap: 0,
                 sampler_count: 0,
                 multisamplectl: self.vm.read_u64(params1 + PPP_MULTISAMPLECTL)?,
+                oclqry_base: self.vm.read_u64(params1 + OCLQRY_BASE)?,
             })
         };
         read().map_err(fault("the fragment job's parameters", params1))
