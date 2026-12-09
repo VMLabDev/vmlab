@@ -125,11 +125,13 @@ lavapipe run of a kernel with an sRGB store belongs with GZ16d's seam.
 ## R2 of GZ23
 
 This card does not remove R2 of `GZ23-REPORT.md`, the driver's read-back
-kernel that samples a texture. `compute.rs` still refuses a kernel that
-samples a texture (`smpf`, or an `smpi` without `rw`). GZ16b took the
-`intl` that R2 also named (its F3). GZ16c takes images loaded and stored by
-address. No card of the GZ16 split samples a texture in a kernel.
-`GZ23-REPORT.md` is corrected to say so.
+kernel that samples a texture. GZ16b took the `intl` that R2 also named
+(its F3). GZ16c takes images loaded and stored by address. No card of the
+GZ16 split samples a texture in a kernel. **R2 is removed by #1843:**
+`compute.rs` no longer refuses a kernel that samples a texture (`smpf`, or
+an `smpi` without `rw`), and the driver's read-back kernel translates and
+runs on the executor (`vmlab-hv-agx/tests/vk_kernel.rs`). `GZ23-REPORT.md`
+says so.
 
 ## Findings
 

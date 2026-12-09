@@ -36,6 +36,17 @@
 //! the launch binds no storage image and runs alone as a launch with an
 //! image atomic does.
 //!
+//! #1843 (R2 of `GZ23-REPORT.md`): a kernel samples textures as a draw's
+//! shader does: an `smpf`, or an `smpi` without `rw`, of a state slot that
+//! a texture word names or that a state store fills from memory (GZ23), with
+//! the samplers of its words, of state stores and of the job's sampler heap
+//! (GD19), each bound as a sampled image and a sampler of the host
+//! ([`draw::sampled`]). The texture is read from guest memory when the
+//! launch is recorded, so a launch that samples waits for the launches
+//! before it: what they stored, and the images they wrote, are in guest
+//! memory first. This is how the Vulkan driver reads back an image
+//! (`vkCmdCopyImageToBuffer`): its own kernel samples the image.
+//!
 //! GZ16e: a multisampled store is an `imgw` whose PBE descriptor is from
 //! the texture table, at the base in a uniform pair and the offset the
 //! trace of the translation knows (`translate::heap_images`). The device
@@ -50,6 +61,7 @@ use vmlab_hv_agx::translate::{self, Bindings, Stage};
 
 use super::background;
 use super::cdm::{self, Grid, Launch, Size};
+use super::draw::{self, Sampled};
 use super::image::{self, WrittenImage};
 use super::queue::Job;
 use super::target::{self, UscList};
@@ -77,7 +89,7 @@ pub struct ImageUse {
 
 /// One launch as the device records it: the translated kernel of its local
 /// size, the uniforms its USC words fill, its grid, and its images.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dispatch {
     /// Where the launch is in the stream, for the errors.
     pub at: u64,
@@ -100,9 +112,18 @@ pub struct Dispatch {
     /// The bytes of the hidden array of the subgroup exchanges beside it
     /// (GD13, GZ17).
     pub exchange_bytes: u32,
+    /// The textures and samplers the kernel samples, and the job's sampler
+    /// heap when it indexes it (#1843).
+    pub sampled: Sampled,
 }
 
 impl Dispatch {
+    /// The kernel samples a texture (#1843): its texture is read from
+    /// guest memory when it is recorded.
+    pub fn samples(&self) -> bool {
+        !self.sampled.textures.is_empty()
+    }
+
     /// The push constants of the kernel after the address table's two
     /// addresses: the global size, one 64-bit word an axis
     /// (`translate::PUSH_GLOBAL`).
@@ -176,10 +197,10 @@ pub fn kernel(
 }
 
 /// The slots of the images of `program`: those an `imgw` writes, and
-/// those an `smpi` marked `rw` loads (GZ16). Any other sampling is
-/// `None`'s, with the slot.
-fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>, Option<u32>) {
-    let (mut written, mut loaded, mut sampled) = (Vec::new(), Vec::new(), None);
+/// those an `smpi` marked `rw` loads (GZ16). Any other sampling samples a
+/// texture (#1843), which [`draw::slot_descriptors`] finds.
+fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>) {
+    let (mut written, mut loaded) = (Vec::new(), Vec::new());
     for ins in program.preamble.iter().flatten().chain(&program.main) {
         let slot = |o: &Operand| (o.kind == Kind::Ts).then_some(o.value as u32);
         match ins.op {
@@ -191,18 +212,19 @@ fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>, Option<u32>) {
                 }
             }
             Op::Smpi | Op::Smpf => match slot(&ins.srcs[1]) {
-                Some(ts) if ins.op == Op::Smpi && ins.modifier("rw") == Some(1) => {
-                    if !loaded.contains(&ts) {
-                        loaded.push(ts);
-                    }
+                Some(ts)
+                    if ins.op == Op::Smpi
+                        && ins.modifier("rw") == Some(1)
+                        && !loaded.contains(&ts) =>
+                {
+                    loaded.push(ts);
                 }
-                Some(ts) => sampled = sampled.or(Some(ts)),
-                None => {}
+                _ => {}
             },
             _ => {}
         }
     }
-    (written, loaded, sampled)
+    (written, loaded)
 }
 
 /// The descriptor bytes of state slot `ts` that the kernel's USC words
@@ -238,9 +260,10 @@ fn descriptor(
 /// else a storage image of its own. A kernel with an image atomic, or with
 /// an image whose format `binds` says the device has no storage image of
 /// (GH10), reaches every image by address instead (GZ16c): no storage
-/// image, the texel's place and format in the module. What the translation
-/// refuses, a kernel that samples a texture, and an image neither way
-/// holds, are refused by name.
+/// image, the texel's place and format in the module. The textures and
+/// samplers it samples are found as a draw's shader's are (#1843). What
+/// the translation refuses, and an image neither way holds, are refused by
+/// name.
 pub fn translate(
     job: &Job,
     users: &mut UserVm,
@@ -248,16 +271,19 @@ pub fn translate(
     binds: &dyn Fn(ash::vk::Format) -> bool,
 ) -> Result<Dispatch, String> {
     let what = format!("the kernel of the launch at {:#x}", kernel.launch.at);
-    let (written, loaded, sampled) = image_slots(&kernel.program);
-    if let Some(ts) = sampled {
-        return Err(format!(
-            "{what} samples the texture of state slot {ts}, which a kernel does not yet"
-        ));
-    }
+    let (written, loaded) = image_slots(&kernel.program);
     let local_bytes = local_bytes(&kernel.list).map_err(|e| format!("{what}: {e}"))?;
+    // #1843: the textures it may sample, by the words and by state stores.
+    let slots = draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
     let mut bindings = Bindings {
         local_size: kernel.grid.local,
         local_bytes,
+        textures: slots.classes.clone(),
+        heap_samplers: if job.sampler_heap == 0 {
+            0
+        } else {
+            job.sampler_count
+        },
         ..Bindings::default()
     };
     let all = || {
@@ -362,9 +388,20 @@ pub fn translate(
     let t = translate::translate(&kernel.program, Stage::Kernel, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;
     let i = &t.interface;
-    if !i.textures.is_empty() {
+    let sampled = draw::sampled(
+        users,
+        job.vm_slot,
+        &kernel.list,
+        i,
+        &slots,
+        draw::extended(kernel.launch.counts.samplers),
+        job.sampler_heap,
+        &what,
+    )?;
+    if let Some(t) = sampled.textures.iter().find(|t| t.texture.sparse) {
         return Err(format!(
-            "{what} samples a texture, which a kernel does not yet"
+            "{what} samples the sparse texture at {:#x}, which a kernel does not yet",
+            t.texture.address
         ));
     }
     let uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
@@ -379,6 +416,7 @@ pub fn translate(
         by_address,
         local_bytes,
         exchange_bytes: i.exchange_bytes,
+        sampled,
     })
 }
 
@@ -423,6 +461,13 @@ pub fn run(job: &Job, users: &mut UserVm, device: &mut dyn Dispatcher) -> Result
         // the launches before it wrote, in guest memory, and the launches
         // after it see its atomics there.
         let by_address = dispatch.by_address;
+        // #1843: a launch that samples reads its textures from guest
+        // memory, which holds the stores and images of the launches before
+        // it after a wait.
+        if dispatch.samples() && pending && !by_address {
+            device.wait(users)?;
+            pending = false;
+        }
         if by_address {
             // The images written back, and GD4's copies taken again from
             // the guest memory that holds them.

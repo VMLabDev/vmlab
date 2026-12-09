@@ -1,0 +1,169 @@
+test a_compute_shader_writes_an_image_on_mesa_asahi_and_the_next_frame_draws_it ... == gz16-img ==
+gz16-img: GL_RENDERER Apple M1 (G13G B1)
+gz16-img: store 1: pixel (0, 0) is 00000000, not 000011ee
+gz16-img: store 1: pixel (1, 0) is 00000000, not 040011ee
+gz16-img: store 1: pixel (2, 0) is 00000000, not 080011ee
+gz16-img: store 1: pixel (3, 0) is 00000000, not 0c0011ee
+gz16-img: store 1: pixel (4, 0) is 00000000, not 100011ee
+gz16-img: store 1: pixel (5, 0) is 00000000, not 140011ee
+gz16-img: store 1: pixel (6, 0) is 00000000, not 180011ee
+gz16-img: store 1: pixel (7, 0) is 00000000, not 1c0011ee
+gz16-img: store 1: 4096 of 4096 pixels are wrong
+gz16-img: store 2: pixel (0, 0) is 00000000, not 00005aa5
+gz16-img: store 2: pixel (1, 0) is 00000000, not 04005aa5
+gz16-img: store 2: pixel (2, 0) is 00000000, not 08005aa5
+gz16-img: store 2: pixel (3, 0) is 00000000, not 0c005aa5
+gz16-img: store 2: pixel (4, 0) is 00000000, not 10005aa5
+gz16-img: store 2: pixel (5, 0) is 00000000, not 14005aa5
+gz16-img: store 2: pixel (6, 0) is 00000000, not 18005aa5
+gz16-img: store 2: pixel (7, 0) is 00000000, not 1c005aa5
+gz16-img: store 2: 4096 of 4096 pixels are wrong
+gz16-img: atomic 1: pixel (0, 0) is 00000100, not 86000100
+gz16-img: atomic 1: pixel (1, 0) is 01000100, not 86000100
+gz16-img: atomic 1: pixel (2, 0) is 02000100, not 8f000100
+gz16-img: atomic 1: pixel (3, 0) is 03000100, not 8f000100
+gz16-img: atomic 1: pixel (4, 0) is 04000100, not 98000100
+gz16-img: atomic 1: pixel (5, 0) is 05000100, not 98000100
+gz16-img: atomic 1: pixel (6, 0) is 06000100, not a1000100
+gz16-img: atomic 1: pixel (7, 0) is 07000100, not a1000100
+gz16-img: atomic 1: 4096 of 4096 pixels are wrong
+gz16-img: atomic 2: pixel (0, 0) is 00000000, not 0c010100
+gz16-img: atomic 2: pixel (1, 0) is 00000000, not 0c010100
+gz16-img: atomic 2: pixel (2, 0) is 00000000, not 1d010100
+gz16-img: atomic 2: pixel (3, 0) is 00000000, not 1d010100
+gz16-img: atomic 2: pixel (4, 0) is 00000000, not 2e010100
+gz16-img: atomic 2: pixel (5, 0) is 00000000, not 2e010100
+gz16-img: atomic 2: pixel (6, 0) is 00000000, not 3f010100
+gz16-img: atomic 2: pixel (7, 0) is 00000000, not 3f010100
+gz16-img: atomic 2: 4096 of 4096 pixels are wrong
+gz16-img: done
+gz16-img exit 1
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796784107153984962,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796784109226494863,"vcpu":4}
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796784109228644015,"vcpu":4}
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796784109289862780,"vcpu":4}
+{"level":"INFO","message":"apple/agx@206400000: Initialize","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796784109289904468,"vcpu":4}
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796784113349237126,"vcpu":0}
+{"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffde4000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796784113349432143,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x100): the renderer: the kernel of the launch at 0x2fffde4000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796784113349436381,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113355035012,"vcpu":1}
+{"level":"INFO","message":"apple/agx@206400000: the first compute job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113836716657,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113846268834,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: the first fragment job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113846280075,"vcpu":6}
+{"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffb7c000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113847118992,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x300): the renderer: the kernel of the launch at 0x2fffb7c000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113847125184,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113848319440,"vcpu":1}
+{"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffd14000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113863406287,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x500): the renderer: the kernel of the launch at 0x2fffd14000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113863419862,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113864310247,"vcpu":1}
+{"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffc4c000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113868371776,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x600): the renderer: the kernel of the launch at 0x2fffc4c000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113868377768,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113875589272,"vcpu":1}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x800): the renderer: the kernel of the launch at 0x2fffde4000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113880580259,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113881500290,"vcpu":1}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0xa00): the renderer: the kernel of the launch at 0x2fffc4c000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113887659414,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113888533238,"vcpu":1}
+gz16-img: GL_RENDERER Apple M1 (G13G B1)
+gz16-img: store 1: pixel (0, 0) is 00000000, not 000011ee
+gz16-img: store 1: pixel (1, 0) is 00000000, not 040011ee
+gz16-img: store 1: pixel (2, 0) is 00000000, not 080011ee
+gz16-img: store 1: pixel (3, 0) is 00000000, not 0c0011ee
+gz16-img: store 1: pixel (4, 0) is 00000000, not 100011ee
+gz16-img: store 1: pixel (5, 0) is 00000000, not 140011ee
+gz16-img: store 1: pixel (6, 0) is 00000000, not 180011ee
+gz16-img: store 1: pixel (7, 0) is 00000000, not 1c0011ee
+gz16-img: store 1: 4096 of 4096 pixels are wrong
+gz16-img: store 2: pixel (0, 0) is 00000000, not 00005aa5
+gz16-img: store 2: pixel (1, 0) is 00000000, not 04005aa5
+gz16-img: store 2: pixel (2, 0) is 00000000, not 08005aa5
+gz16-img: store 2: pixel (3, 0) is 00000000, not 0c005aa5
+gz16-img: store 2: pixel (4, 0) is 00000000, not 10005aa5
+gz16-img: store 2: pixel (5, 0) is 00000000, not 14005aa5
+gz16-img: store 2: pixel (6, 0) is 00000000, not 18005aa5
+gz16-img: store 2: pixel (7, 0) is 00000000, not 1c005aa5
+gz16-img: store 2: 4096 of 4096 pixels are wrong
+gz16-img: atomic 1: pixel (0, 0) is 00000100, not 86000100
+gz16-img: atomic 1: pixel (1, 0) is 01000100, not 86000100
+gz16-img: atomic 1: pixel (2, 0) is 02000100, not 8f000100
+gz16-img: atomic 1: pixel (3, 0) is 03000100, not 8f000100
+gz16-img: atomic 1: pixel (4, 0) is 04000100, not 98000100
+gz16-img: atomic 1: pixel (5, 0) is 05000100, not 98000100
+gz16-img: atomic 1: pixel (6, 0) is 06000100, not a1000100
+gz16-img: atomic 1: pixel (7, 0) is 07000100, not a1000100
+gz16-img: atomic 1: 4096 of 4096 pixels are wrong
+gz16-img: atomic 2: pixel (0, 0) is 00000000, not 0c010100
+gz16-img: atomic 2: pixel (1, 0) is 00000000, not 0c010100
+gz16-img: atomic 2: pixel (2, 0) is 00000000, not 1d010100
+gz16-img: atomic 2: pixel (3, 0) is 00000000, not 1d010100
+gz16-img: atomic 2: pixel (4, 0) is 00000000, not 2e010100
+gz16-img: atomic 2: pixel (5, 0) is 00000000, not 2e010100
+gz16-img: atomic 2: pixel (6, 0) is 00000000, not 3f010100
+gz16-img: atomic 2: pixel (7, 0) is 00000000, not 3f010100
+gz16-img: atomic 2: 4096 of 4096 pixels are wrong
+gz16-img: done
+gz16-img exit 1
+gz16-img: GL_RENDERER Apple M1 (G13G B1)
+gz16-img: store 1: pixel (0, 0) is 00000000, not 000011ee
+gz16-img: store 1: pixel (1, 0) is 00000000, not 040011ee
+gz16-img: store 1: pixel (2, 0) is 00000000, not 080011ee
+gz16-img: store 1: pixel (3, 0) is 00000000, not 0c0011ee
+gz16-img: store 1: pixel (4, 0) is 00000000, not 100011ee
+gz16-img: store 1: pixel (5, 0) is 00000000, not 140011ee
+gz16-img: store 1: pixel (6, 0) is 00000000, not 180011ee
+gz16-img: store 1: pixel (7, 0) is 00000000, not 1c0011ee
+gz16-img: store 1: 4096 of 4096 pixels are wrong
+gz16-img: store 2: pixel (0, 0) is 00000000, not 00005aa5
+gz16-img: store 2: pixel (1, 0) is 00000000, not 04005aa5
+gz16-img: store 2: pixel (2, 0) is 00000000, not 08005aa5
+gz16-img: store 2: pixel (3, 0) is 00000000, not 0c005aa5
+gz16-img: store 2: pixel (4, 0) is 00000000, not 10005aa5
+gz16-img: store 2: pixel (5, 0) is 00000000, not 14005aa5
+gz16-img: store 2: pixel (6, 0) is 00000000, not 18005aa5
+gz16-img: store 2: pixel (7, 0) is 00000000, not 1c005aa5
+gz16-img: store 2: 4096 of 4096 pixels are wrong
+gz16-img: atomic 1: pixel (0, 0) is 00000100, not 86000100
+gz16-img: atomic 1: pixel (1, 0) is 01000100, not 86000100
+gz16-img: atomic 1: pixel (2, 0) is 02000100, not 8f000100
+gz16-img: atomic 1: pixel (3, 0) is 03000100, not 8f000100
+gz16-img: atomic 1: pixel (4, 0) is 04000100, not 98000100
+gz16-img: atomic 1: pixel (5, 0) is 05000100, not 98000100
+gz16-img: atomic 1: pixel (6, 0) is 06000100, not a1000100
+gz16-img: atomic 1: pixel (7, 0) is 07000100, not a1000100
+gz16-img: atomic 1: 4096 of 4096 pixels are wrong
+gz16-img: atomic 2: pixel (0, 0) is 00000000, not 0c010100
+gz16-img: atomic 2: pixel (1, 0) is 00000000, not 0c010100
+gz16-img: atomic 2: pixel (2, 0) is 00000000, not 1d010100
+gz16-img: atomic 2: pixel (3, 0) is 00000000, not 1d010100
+gz16-img: atomic 2: pixel (4, 0) is 00000000, not 2e010100
+gz16-img: atomic 2: pixel (5, 0) is 00000000, not 2e010100
+gz16-img: atomic 2: pixel (6, 0) is 00000000, not 3f010100
+gz16-img: atomic 2: pixel (7, 0) is 00000000, not 3f010100
+gz16-img: atomic 2: 4096 of 4096 pixels are wrong
+gz16-img: done
+gz16-img exit 1
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796784107153984962,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796784109226494863,"vcpu":4}
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796784109228644015,"vcpu":4}
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796784109289862780,"vcpu":4}
+{"level":"INFO","message":"apple/agx@206400000: Initialize","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796784109289904468,"vcpu":4}
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796784113349237126,"vcpu":0}
+{"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffde4000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796784113349432143,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x100): the renderer: the kernel of the launch at 0x2fffde4000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796784113349436381,"vcpu":0}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113355035012,"vcpu":1}
+{"level":"INFO","message":"apple/agx@206400000: the first compute job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113836716657,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113846268834,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: the first fragment job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113846280075,"vcpu":6}
+{"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffb7c000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113847118992,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x300): the renderer: the kernel of the launch at 0x2fffb7c000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113847125184,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113848319440,"vcpu":1}
+{"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffd14000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113863406287,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x500): the renderer: the kernel of the launch at 0x2fffd14000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113863419862,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113864310247,"vcpu":1}
+{"level":"WARN","message":"apple/agx@206400000: the renderer: the kernel of the launch at 0x2fffc4c000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113868371776,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x600): the renderer: the kernel of the launch at 0x2fffc4c000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113868377768,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113875589272,"vcpu":1}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x800): the renderer: the kernel of the launch at 0x2fffde4000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113880580259,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113881500290,"vcpu":1}
+{"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0xa00): the renderer: the kernel of the launch at 0x2fffc4c000 samples the texture of state slot 0, which a kernel does not yet","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796784113887659414,"vcpu":6}
+{"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000057e80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-1","unix_ns":1796784113888533238,"vcpu":1}
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 48 filtered out; finished in 9.19s
