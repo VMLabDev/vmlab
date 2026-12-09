@@ -449,7 +449,21 @@ impl Tx<'_> {
         let auto = matches!(lod_type, "auto_lod" | "auto_lod_bias" | "auto_lod_bias_min");
         // A gather reads level 0 and takes no derivatives, so a kernel's
         // gather is `OpImageGather` as a fragment program's is (#1843).
-        if auto && !fetch && gather == 0 && self.stage != Stage::Fragment {
+        // GZ18c: Mesa's compute blit, the kernel with an imageblock, samples
+        // with an implicit level a view of the one level it copies
+        // (`asahi_compute_blit`: the view's first and last level are the
+        // source's), so its sample reads level 0 of the view.
+        let level0 = auto
+            && !fetch
+            && gather == 0
+            && !sparse
+            && !shadow
+            && lod_type == "auto_lod"
+            && lod.kind == Kind::Imm
+            && lod.value == 0
+            && self.stage == Stage::Kernel
+            && self.bindings.imageblock.is_some();
+        if auto && !fetch && gather == 0 && self.stage != Stage::Fragment && !level0 {
             return Err("an implicit level outside a fragment program".into());
         }
         // In a structured part the gradients of the coordinate were taken
@@ -459,7 +473,7 @@ impl Tx<'_> {
             Some(_) => return Err("derivatives for an instruction that takes none".into()),
             None => None,
         };
-        let implicit = auto && grads.is_none();
+        let implicit = auto && grads.is_none() && !level0;
         let class = match (computed, self.bindings.computed) {
             (None, _) => self
                 .bindings
@@ -726,6 +740,10 @@ impl Tx<'_> {
                 };
                 let mut lookup_lod = None;
                 match lod_type {
+                    "auto_lod" if level0 => {
+                        let zero = self.m.constant_f32(0.0);
+                        ops.add(num::IMAGE_OPERANDS_LOD, &[zero]);
+                    }
                     "auto_lod" if lod.kind == Kind::Imm && lod.value == 0 => {
                         if sparse && gather == 0 {
                             lookup_lod = Some(grads_here(self, None, None));

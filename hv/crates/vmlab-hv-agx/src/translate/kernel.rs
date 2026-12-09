@@ -90,6 +90,9 @@ pub(super) struct KernelState {
     pub(super) local: Option<Id>,
     /// The hidden array of the exchanges of GD13 (GZ17).
     pub(super) slots: Option<Id>,
+    /// The work group array of each block of an imageblock, by tile
+    /// offset, and the class of its texels (GZ18c, `block.rs`).
+    pub(super) blocks: std::collections::BTreeMap<u32, (Id, super::Class)>,
     /// The steps the thread has taken in its loops (#1882).
     steps: Option<Id>,
 }
