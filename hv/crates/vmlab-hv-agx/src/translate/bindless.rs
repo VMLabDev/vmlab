@@ -362,10 +362,11 @@ impl Trace {
 /// `part` (position `here`) reads, when its last write in the order of the
 /// code is a constant one (`ldimm`, or a `mov` of an operand the trace
 /// knows) that every thread running the read has run (GZ26b3): no loop
-/// begins or turns back between them (GZ26b4), and between them the
-/// control flow only opens blocks (`if`) and closes no more than it
-/// opened, with no `else` of the write's own block. Mesa's spilled render targets take the offset
-/// of their PBE descriptor so, from an `ldimm` or a `mov` of a uniform the
+/// holds the read and not the write, no loop turns back or tests a break
+/// between them (GZ26b4), and between them the control flow only opens
+/// blocks (`if`) and closes no more than it opened, with no `else` of the
+/// write's own block. Mesa's spilled render targets take the offset of
+/// their PBE descriptor so, from an `ldimm` or a `mov` of a uniform the
 /// preamble filled, before or inside the `if` of the store's bounds check
 /// and after the stores of earlier targets.
 fn constant_in_reach(
@@ -388,16 +389,31 @@ fn constant_in_reach(
     if is_flow(ins.op) {
         return None;
     }
+    // GZ26b4: a loop whose body holds the read and not the write. Its body
+    // starts at the target of the backward `jmp_any` that closes it (GX6,
+    // `flow.rs`), and no instruction marks that start: a target after the
+    // write and at or before the read means that a later pass reads what
+    // the body wrote, not the write's value.
+    let (from, to) = (ins.offset as i64, part[at].offset as i64);
+    if part.iter().any(|j| {
+        j.op == Op::JmpAny && {
+            let t = super::flow::jump_target(j);
+            from < t && t <= to
+        }
+    }) {
+        return None;
+    }
     // From the write to the read the levels the control flow opens (an
     // `if`'s `nest`) are never fewer than it closes (a `pop_exec`'s), and
     // no `else` turns the write's own level.
     let mut open: i64 = 0;
     for between in &part[w + 1..at] {
         // GZ26b4: in a part with a loop (Mesa's multisampled background and
-        // fragment programs run one over the samples) the write reaches the read
-        // in the same iteration when no loop's head (`while`) or back edge
-        // (`jmp_any`, always backward, GX6) comes between them. A `jmp_none` is
-        // always forward and skips only code no thread runs.
+        // fragment programs run one over the samples) the write reaches the
+        // read in the same pass of a loop that holds both when no back edge
+        // (`jmp_any`) and no break or continue test (`while`) comes between
+        // them. A `jmp_none` is always forward and skips only code no
+        // thread runs.
         if matches!(between.op, Op::JmpAny | Op::WhileIcmp | Op::WhileFcmp) {
             return None;
         }

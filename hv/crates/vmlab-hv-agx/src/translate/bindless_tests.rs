@@ -218,3 +218,39 @@ fn two_descriptors_for_one_slot_are_refused() {
     let e = descriptors(&p).unwrap_err();
     assert!(e.why.contains("two descriptors"), "{e}");
 }
+
+/// `ldimm r0, 200`.
+const LDIMM_R0_200: &str = "6201c8000000";
+/// `mov u12, r0`.
+const MOV_U12: &str = "c500803d01803000";
+/// `mov r4, u12`.
+const MOV_R4_U12: &str = "7e1198098000";
+/// `jmp_any -18`: back over a `mov` (6 bytes) and `SMPF_MEMORY` (12).
+const JMP_ANY_BACK_18: &str = "00c0eeffffff";
+/// `jmp_any -24`: back over `MOV_R4` too.
+const JMP_ANY_BACK_24: &str = "00c0e8ffffff";
+
+#[test]
+fn a_constant_does_not_reach_a_read_in_a_loop_that_does_not_hold_its_write() {
+    assert_eq!(
+        decode_one(&hex(&[JMP_ANY_BACK_18]), 0).unwrap().op,
+        crate::isa::Op::JmpAny
+    );
+    // u10 is 112 and u12 200. r4 is 112 before the loop, whose body
+    // samples at r4 and then moves 200 into it: the second pass samples at
+    // 200, so the offset is the thread's (rung 2), not 112.
+    let pre = [LDIMM_R0, MOV_U10, LDIMM_R0_200, MOV_U12, STOP];
+    let p = program(
+        &pre,
+        &[MOV_R4, SMPF_MEMORY, MOV_R4_U12, JMP_ANY_BACK_18, STOP],
+    );
+    assert!(descriptors(&p).unwrap().is_empty(), "{:?}", descriptors(&p));
+    assert_eq!(computed_samples(&p).unwrap(), 1);
+    // The same with the write inside the body: every pass samples at 112.
+    let p = program(
+        &pre,
+        &[MOV_R4, SMPF_MEMORY, MOV_R4_U12, JMP_ANY_BACK_24, STOP],
+    );
+    assert_eq!(descriptors(&p).unwrap()[0].offset, 112);
+    assert_eq!(computed_samples(&p).unwrap(), 0);
+}

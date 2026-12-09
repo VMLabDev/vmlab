@@ -78,7 +78,7 @@ pub(super) fn has_control_flow(program: &Program) -> bool {
         .any(|i| is_flow(i.op))
 }
 
-fn jump_target(ins: &Instr) -> i64 {
+pub(super) fn jump_target(ins: &Instr) -> i64 {
     ins.offset as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32)
 }
 
