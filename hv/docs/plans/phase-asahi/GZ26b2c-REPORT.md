@@ -106,9 +106,10 @@ Nothing of Mesa is copied (D3).
   translation refuses. Multisampled textures in a draw (their host image
   needs the upload of this card), and stores from a fragment shader, are
   left for a later card. The proof reads the memory on the CPU instead.
-- **F5. Lavapipe has 1, 4 and 8 samples, RADV 1, 2, 4 and 8.** The
-  harness proves 4 samples; 2 samples are proven only where the device
-  has them.
+- **F5. 2 samples are not proven on the host.** Lavapipe's
+  `framebufferColorSampleCounts` is 1, 4 and 8, so the harness proves 4
+  samples and skips 2 by name, and `gs3-vk samples` renders 4. The 2-sample
+  path is the same code with another count.
 
 ## Commands
 
