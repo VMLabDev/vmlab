@@ -846,7 +846,14 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
     let launches = compute::launches(&job, &mut users).unwrap();
     assert_eq!(launches.len(), 4);
     let grid = compute::grid(&job, &mut users, &launches[1]).unwrap();
-    let kernel = compute::kernel(&job, &mut users, &launches[1], grid).unwrap();
+    let kernel = compute::kernel(
+        &job,
+        &mut users,
+        &launches[1],
+        grid,
+        &mut Default::default(),
+    )
+    .unwrap();
     assert_eq!(kernel.list.shader, Some((code - fuzzing::UVA) as u32));
     assert!(kernel.program.preamble.is_none());
     let mut r = Recorder {
@@ -964,10 +971,11 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
 
 /// GZ19b (F3 of `GZ19-REPORT.md`): a kernel translated once is taken from
 /// the cache of translated kernels at the next job of the same code and
-/// bindings, and gives the same dispatch. New code at the same address,
-/// the same code at another address, another local size and another
-/// binding of its USC words (the bytes of local memory) each miss the
-/// cache and are translated again.
+/// bindings, and gives the same dispatch, its program not decoded again.
+/// New code at the same address, the same code at another address,
+/// another local size and another binding of its USC words (the bytes of
+/// local memory) each miss the cache and are translated again; new bytes
+/// at an address are decoded again.
 #[test]
 fn a_translated_kernel_is_taken_from_the_cache_only_for_the_same_code_and_bindings() {
     use super::compute::{self, KernelCache, KernelCounts};
@@ -1030,40 +1038,45 @@ fn a_translated_kernel_is_taken_from_the_cache_only_for_the_same_code_and_bindin
         assert_eq!(r.dispatches.len(), 1, "{:?}", r.events);
         r.dispatches.remove(0)
     };
-    let counts = |hits, misses| KernelCounts { hits, misses };
+    let counts = |hits, misses, decoded| KernelCounts {
+        hits,
+        misses,
+        decoded,
+    };
 
     // The first job translates; the second takes the same dispatch from
     // the cache.
     let first = run(&mut users, &mut cache);
-    assert_eq!(cache.counts(), counts(0, 1));
+    assert_eq!(cache.counts(), counts(0, 1, 1));
     assert_eq!(cache.len(), 1);
     let again = run(&mut users, &mut cache);
-    assert_eq!(cache.counts(), counts(1, 1));
+    assert_eq!(cache.counts(), counts(1, 1, 1));
     assert_eq!(again, first);
 
-    // New code at the same address misses, and is a translation of its
-    // own; the old code back at that address hits its entry.
+    // New code at the same address is decoded again and misses, and is a
+    // translation of its own; the old code back at that address is decoded
+    // again and hits the entry of its program.
     write(code, &moved);
     let changed = run(&mut users, &mut cache);
-    assert_eq!(cache.counts(), counts(1, 2));
+    assert_eq!(cache.counts(), counts(1, 2, 2));
     assert_ne!(changed.spirv, first.spirv);
     assert_eq!(run(&mut users, &mut cache), changed);
-    assert_eq!(cache.counts(), counts(2, 2));
+    assert_eq!(cache.counts(), counts(2, 2, 2));
     write(code, &stop);
     assert_eq!(run(&mut users, &mut cache), first);
-    assert_eq!(cache.counts(), counts(3, 2));
+    assert_eq!(cache.counts(), counts(3, 2, 3));
 
     // The same code at another address misses.
     write(other, &stop);
     write(words, &list(other));
     assert_eq!(run(&mut users, &mut cache).spirv, first.spirv);
-    assert_eq!(cache.counts(), counts(3, 3));
+    assert_eq!(cache.counts(), counts(3, 3, 4));
     write(words, &list(code));
 
     // Another local size is another binding: a miss and another module.
     launch([4, 1, 1]);
     let narrow = run(&mut users, &mut cache);
-    assert_eq!(cache.counts(), counts(3, 4));
+    assert_eq!(cache.counts(), counts(3, 4, 4));
     assert_ne!(narrow.spirv, first.spirv);
     launch([8, 1, 1]);
 
@@ -1073,7 +1086,7 @@ fn a_translated_kernel_is_taken_from_the_cache_only_for_the_same_code_and_bindin
     shared.extend_from_slice(&list(code));
     write(words, &shared);
     let local = run(&mut users, &mut cache);
-    assert_eq!(cache.counts(), counts(3, 5));
+    assert_eq!(cache.counts(), counts(3, 5, 4));
     assert_eq!(local.local_bytes, 0x1100);
     assert_eq!(cache.len(), 5);
 
@@ -1081,7 +1094,7 @@ fn a_translated_kernel_is_taken_from_the_cache_only_for_the_same_code_and_bindin
     cache.clear();
     assert!(cache.is_empty());
     run(&mut users, &mut cache);
-    assert_eq!(cache.counts(), counts(3, 6));
+    assert_eq!(cache.counts(), counts(3, 6, 5));
 }
 
 /// GZ19b, GR8: the cache of translated kernels keeps at most
@@ -1089,13 +1102,14 @@ fn a_translated_kernel_is_taken_from_the_cache_only_for_the_same_code_and_bindin
 #[test]
 fn the_cache_of_translated_kernels_starts_again_past_its_limit() {
     use super::compute::{KernelCache, MAX_CACHED_KERNELS};
+    use std::sync::Arc;
     use vmlab_hv_agx::program::{Program, decode_part};
     use vmlab_hv_agx::translate::Bindings;
 
-    let program = Program {
+    let program = Arc::new(Program {
         preamble: None,
         main: decode_part(&[0x88, 0x00], "main").unwrap(),
-    };
+    });
     let mut cache = KernelCache::default();
     let bindings = |n: usize| Bindings {
         local_size: [n as u32 + 1, 1, 1],

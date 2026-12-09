@@ -125,6 +125,19 @@ fn read_parsed<T>(
     what: &str,
     parse: impl Fn(&[u8]) -> Result<T, String>,
 ) -> Result<T, String> {
+    read_parsed_bytes(users, slot, va, max, what, parse).map(|(t, _)| t)
+}
+
+/// [`read_parsed`], with the bytes that were read: those that `parse`
+/// found its end in.
+fn read_parsed_bytes<T>(
+    users: &mut UserVm,
+    slot: u32,
+    va: u64,
+    max: usize,
+    what: &str,
+    parse: impl Fn(&[u8]) -> Result<T, String>,
+) -> Result<(T, Vec<u8>), String> {
     let in_page = (uat::PAGE - (va & (uat::PAGE - 1))) as usize;
     let mut bytes = vec![0u8; in_page.min(max)];
     users
@@ -141,7 +154,11 @@ fn read_parsed<T>(
                     .read(slot, from, &mut bytes[at..])
                     .map_err(|f| format!("{what} at {va:#x}: {f}"))?;
             }
-            other => return other.map_err(|why| format!("{what} at {va:#x}: {why}")),
+            other => {
+                return other
+                    .map(|t| (t, bytes))
+                    .map_err(|why| format!("{what} at {va:#x}: {why}"));
+            }
         }
     }
 }
@@ -154,11 +171,31 @@ pub fn program(
     list: &UscList,
     what: &str,
 ) -> Result<Program, String> {
+    program_code(users, slot, base, list, what).map(|(program, _)| program)
+}
+
+/// The code of a program as it was read (GZ19b): the bytes of its main
+/// part and of its preamble, each those its decoder found its end in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Code {
+    pub main: Vec<u8>,
+    pub preamble: Option<Vec<u8>>,
+}
+
+/// [`program`], with the bytes it was decoded from: the same bytes at the
+/// same addresses decode to the same program (GZ19b).
+pub fn program_code(
+    users: &mut UserVm,
+    slot: u32,
+    base: u64,
+    list: &UscList,
+    what: &str,
+) -> Result<(Program, Code), String> {
     let shader = list
         .shader
         .ok_or_else(|| format!("{what}: the USC words name no Shader"))?;
     let code = |users: &mut UserVm, at: u32, part: &'static str| {
-        read_parsed(
+        read_parsed_bytes(
             users,
             slot,
             base.wrapping_add(u64::from(at)),
@@ -167,12 +204,39 @@ pub fn program(
             |bytes| decode_run(bytes, part).map_err(|e| e.to_string()),
         )
     };
-    let main = code(users, shader, "main")?;
-    let preamble = match list.preshader {
-        Some(at) => Some(code(users, at, "preamble")?),
-        None => None,
+    let (main, main_bytes) = code(users, shader, "main")?;
+    let (preamble, preamble_bytes) = match list.preshader {
+        Some(at) => {
+            let (p, b) = code(users, at, "preamble")?;
+            (Some(p), Some(b))
+        }
+        None => (None, None),
     };
-    Ok(Program { preamble, main })
+    Ok((
+        Program { preamble, main },
+        Code {
+            main: main_bytes,
+            preamble: preamble_bytes,
+        },
+    ))
+}
+
+/// Whether the `len` bytes at `va` of context `slot` are `bytes`, read a
+/// page at a time as [`read_parsed`] reads them; false where a page does
+/// not read (GZ19b).
+pub fn same_bytes(users: &mut UserVm, slot: u32, va: u64, bytes: &[u8]) -> bool {
+    let mut now = vec![0u8; bytes.len()];
+    let mut at = 0;
+    while at < now.len() {
+        let from = va.wrapping_add(at as u64);
+        let in_page = (uat::PAGE - (from & (uat::PAGE - 1))) as usize;
+        let end = (at + in_page).min(now.len());
+        if users.read(slot, from, &mut now[at..end]).is_err() {
+            return false;
+        }
+        at = end;
+    }
+    now == bytes
 }
 
 /// The USC word list at `va`, read from the job's context.

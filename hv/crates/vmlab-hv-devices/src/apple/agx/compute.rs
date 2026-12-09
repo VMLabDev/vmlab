@@ -57,14 +57,16 @@
 //!
 //! GZ19b (F3 of `GZ19-REPORT.md`): a translated kernel is kept in a
 //! [`KernelCache`] of the renderer, by the guest addresses of its code and
-//! its bindings. The code is still read and decoded at each launch, and a
-//! kernel is taken from the cache only when its decoded program and its
-//! bindings are equal to those it was translated from: new code at the same
-//! address, or other bindings, is a miss and is translated again. What a
-//! launch reads from guest memory beside its code (descriptors, textures,
+//! its bindings. The code is read at each launch: the program decoded from
+//! the same bytes at the same addresses before is taken again, and a
+//! kernel's translation is taken from the cache only when its program and
+//! its bindings are equal to those it was translated from. New code at the
+//! same address, or other bindings, is a miss and is translated again. What
+//! a launch reads from guest memory beside its code (descriptors, textures,
 //! uniforms) is read at each launch as before.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use vmlab_hv_agx::isa::{Kind, Op, Operand};
 use vmlab_hv_agx::program::Program;
@@ -85,7 +87,8 @@ pub struct Kernel {
     pub launch: Launch,
     pub grid: Grid,
     pub list: UscList,
-    pub program: Program,
+    /// Shared with the cache of translated kernels (GZ19b).
+    pub program: Arc<Program>,
 }
 
 /// An image a kernel stores into or loads through a storage image of the
@@ -188,17 +191,19 @@ pub fn grid(job: &Job, users: &mut UserVm, launch: &Launch) -> Result<Grid, Stri
 }
 
 /// The kernel of `launch`: its USC word list at the job's USC base, and
-/// the code that list names.
+/// the code that list names, decoded, or taken from `cache` when the same
+/// bytes are at the same addresses as when it was decoded (GZ19b).
 pub fn kernel(
     job: &Job,
     users: &mut UserVm,
     launch: &Launch,
     grid: Grid,
+    cache: &mut KernelCache,
 ) -> Result<Kernel, String> {
     let what = format!("the kernel of the launch at {:#x}", launch.at);
     let va = target::usc_words(job.usc_base, launch.pipeline as u32);
     let list = background::usc(users, job.vm_slot, va, &what)?;
-    let program = background::program(users, job.vm_slot, job.usc_base, &list, &what)?;
+    let program = cache.program(users, job, &list, &what)?;
     Ok(Kernel {
         launch: *launch,
         grid,
@@ -222,12 +227,15 @@ pub struct KernelCounts {
     /// Kernels translated, because none of the same code and bindings was
     /// kept.
     pub misses: u64,
+    /// Programs decoded, because the bytes at their addresses were not
+    /// those of a program decoded before.
+    pub decoded: u64,
 }
 
 /// One translated kernel: what it was translated from, and the translation.
 #[derive(Debug)]
 struct CachedKernel {
-    program: Program,
+    program: Arc<Program>,
     bindings: Bindings,
     translation: Translation,
 }
@@ -241,25 +249,65 @@ struct CachedKernel {
 /// at the same addresses in every job, so the second job translates none.
 #[derive(Debug, Default)]
 pub struct KernelCache {
+    /// The programs decoded, by the addresses of their code, with the bytes
+    /// they were decoded from.
+    programs: HashMap<CodeAddress, (background::Code, Arc<Program>)>,
     by_code: HashMap<CodeAddress, Vec<CachedKernel>>,
     len: usize,
     counts: KernelCounts,
 }
 
 impl KernelCache {
+    /// The program that `list` names at the job's USC base: the one decoded
+    /// before at the same addresses when the same bytes are there, else
+    /// read and decoded, and kept.
+    pub fn program(
+        &mut self,
+        users: &mut UserVm,
+        job: &Job,
+        list: &UscList,
+        what: &str,
+    ) -> Result<Arc<Program>, String> {
+        let at = code_address(job.usc_base, list);
+        if list.shader.is_some()
+            && let Some((code, program)) = self.programs.get(&at)
+            && background::same_bytes(users, job.vm_slot, at.0, &code.main)
+            && match (at.1, &code.preamble) {
+                (Some(va), Some(bytes)) => background::same_bytes(users, job.vm_slot, va, bytes),
+                _ => true,
+            }
+        {
+            return Ok(program.clone());
+        }
+        let (program, code) =
+            background::program_code(users, job.vm_slot, job.usc_base, list, what)?;
+        self.counts.decoded += 1;
+        let program = Arc::new(program);
+        if self.programs.len() >= MAX_CACHED_KERNELS {
+            self.programs.clear();
+        }
+        self.programs.insert(at, (code, program.clone()));
+        Ok(program)
+    }
+
     /// The translation of `program` as a kernel with `bindings`, its code
     /// at `code`: from the cache when it holds one of the same program and
     /// bindings there, else translated and kept. A refusal is not kept.
     pub fn translate(
         &mut self,
         code: CodeAddress,
-        program: &Program,
+        program: &Arc<Program>,
         bindings: &Bindings,
     ) -> Result<Translation, translate::TranslateError> {
-        if let Some(c) = self.by_code.get(&code).and_then(|v| {
-            v.iter()
-                .find(|c| &c.bindings == bindings && &c.program == program)
-        }) {
+        let same = |c: &CachedKernel| {
+            &c.bindings == bindings
+                && (Arc::ptr_eq(&c.program, program) || *c.program == **program)
+        };
+        if let Some(c) = self
+            .by_code
+            .get(&code)
+            .and_then(|v| v.iter().find(|c| same(c)))
+        {
             self.counts.hits += 1;
             return Ok(c.translation.clone());
         }
@@ -270,7 +318,7 @@ impl KernelCache {
             self.len = 0;
         }
         self.by_code.entry(code).or_default().push(CachedKernel {
-            program: program.clone(),
+            program: Arc::clone(program),
             bindings: bindings.clone(),
             translation: t.clone(),
         });
@@ -291,8 +339,10 @@ impl KernelCache {
         self.counts
     }
 
-    /// Drop every translation (GD7: the GPU keeps nothing across a reset).
+    /// Drop every translation and program (GD7: the GPU keeps nothing
+    /// across a reset).
     pub fn clear(&mut self) {
+        self.programs.clear();
         self.by_code.clear();
         self.len = 0;
     }
@@ -615,7 +665,7 @@ pub fn run(
             continue;
         }
         let before = std::time::Instant::now();
-        let kernel = kernel(job, users, &launch, grid)?;
+        let kernel = kernel(job, users, &launch, grid, cache)?;
         let dispatch = translate(job, users, &kernel, &|f| device.binds_storage(f), cache)?;
         translating += before.elapsed();
         dispatched += 1;
