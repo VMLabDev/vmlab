@@ -1234,6 +1234,66 @@ fn a_job_that_runs_too_long_gives_timeout_and_retires_after_resume() {
     );
 }
 
+/// A renderer that refuses every fragment job and runs every other.
+struct RefusesFragments;
+
+impl Renderer for RefusesFragments {
+    fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        if job.pipe == pipe::FRAGMENT {
+            return Err(RenderError::Refused("a reason of the test".into()));
+        }
+        Ok(())
+    }
+}
+
+/// GZ11c L6: each aborted job is said in one line with its pipe, slot,
+/// value and reason, not only the first job of each reason.
+#[test]
+fn each_aborted_job_is_said_with_its_reason() {
+    use super::queue::{Engine, QueueState};
+    let scene = Scene::new();
+    let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let init = initdata::read(&vm, fuzzing::INIT).unwrap();
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let mut renderer = RefusesFragments;
+    let clock = || 7u64;
+    let fault_info = std::sync::atomic::AtomicU64::new(0);
+    let mut engine = Engine {
+        vm: &vm,
+        users: &mut users,
+        handoff: fuzzing::HANDOFF,
+        renderer: &mut renderer,
+        clock: &clock,
+        notes: Vec::new(),
+        jobs: [0; 3],
+        globals: init.globals,
+        fw_status: init.fw_status,
+        fault_info: &fault_info,
+        said: Vec::new(),
+    };
+    let mut state = QueueState::default();
+    let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+    engine.pipe_doorbell(&init.pipes, &mut state, frag);
+    engine.run(&mut state);
+    let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    engine.pipe_doorbell(&init.pipes, &mut state, vtx);
+    engine.run(&mut state);
+    assert_eq!(engine.jobs, [1, 0, 0], "{:?}", engine.notes);
+    let aborted: Vec<_> = engine
+        .said
+        .iter()
+        .filter(|line| line.starts_with("a channel error"))
+        .collect();
+    assert_eq!(aborted.len(), 1, "{:?}", engine.said);
+    let line = aborted[0];
+    assert!(
+        line.contains(&format!("pipe {}", pipe::FRAGMENT))
+            && line.contains(&format!("slot {}", fuzzing::FRAG_SLOT))
+            && line.ends_with("a reason of the test"),
+        "{line}"
+    );
+}
+
 /// GD8 and reviewer note N3 of #1711: the fragment job's finalize names a
 /// firmware stamp that does not map. Its microsequence fails at the end,
 /// so none of its timestamps is written; the job gives `ChannelError`

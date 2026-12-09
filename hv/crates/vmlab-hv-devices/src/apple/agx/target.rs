@@ -654,10 +654,14 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         .enumerate()
         .all(|(i, s)| *s as usize == i);
     let bgr = comps == 3 && swizzle[..3] == [2, 1, 0];
-    // An X format leaves its fourth component unnamed.
+    // An X format leaves its fourth component unnamed. `[2, 1, 0, x]` with
+    // any `x` is an XRGB target, weston's default `xrgb8888` (GZ11c F8,
+    // L4): its fourth byte has no channel, so what the host writes into it
+    // as alpha is never read as one.
     let alpha = Format::of(channels, kind, false, false).components() < 4
         || swizzle[3] == 3
-        || swizzle[3] == 0;
+        || swizzle[3] == 0
+        || bgr;
     if !(rgb || bgr) || !alpha {
         return Err(name(format!(
             "channels {channels:#x}, type {kind}, swizzle {swizzle:?}: a swizzle the renderer does not store"

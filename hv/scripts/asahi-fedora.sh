@@ -44,8 +44,17 @@
 # guestfish (libguestfs) into a copy of root.img; the package's root.img is
 # not written.
 #
-# Usage: hv/scripts/asahi-fedora.sh <directory> <m1n1.macho> <t8103-j274.dtb> <u-boot-nodtb.bin.gz> [agent]
-# Prints the directory, with disk.img (raw) and fedora.macho in it.
+# With the fork's tree of the stage gz2 of asahi-linux.sh given as well
+# (gz22's is the same), it also writes fedora-gpu.macho: the same Mach-O
+# with that tree, the DCP, its mailbox and its DART enabled again and the
+# alias `dcp` put back, as the stages z24 to z30 have them. That is the
+# Mach-O of GZ11c (GS1-GPU.md, GZ11-REPORT.md, its L8): the upstream tree
+# names the GPU `apple,agx-g13g` only and has no alias `gpu`, so Fedora's
+# `asahi` does not bind and m1n1 fills in nothing (F5).
+#
+# Usage: hv/scripts/asahi-fedora.sh <directory> <m1n1.macho> <t8103-j274.dtb> <u-boot-nodtb.bin.gz> [agent [fork t8103-j274.dtb]]
+# Prints the directory, with disk.img (raw), fedora.macho and, with the
+# fork's tree, fedora-gpu.macho in it.
 set -euo pipefail
 
 dir=${1:?give a directory}
@@ -53,6 +62,7 @@ m1n1=${2:?give the m1n1 Mach-O}
 dtb=${3:?give the Linux tree of the J274}
 uboot=${4:?give U-Boot gzipped}
 agent=${5:-}
+gpu_dtb=${6:-}
 [ "$dir" != "/" ] || { echo "asahi-fedora: refusing /" >&2; exit 1; }
 mkdir -p "$dir"
 dir=$(realpath "$dir")
@@ -223,11 +233,30 @@ fedora_dtb=$dir/fedora.dtb
 cp -- "$dtb" "$fedora_dtb"
 fdtput "$fedora_dtb" /soc/watchdog@23d2b0000 u-boot,noautostart
 
-out=$dir/fedora.macho
-{
-	cat "$m1n1" "$fedora_dtb" "$uboot"
-	printf 'chosen.asahi,efi-system-partition=%s\n' "$esp_uuid"
-	printf 'chosen.vmlab,agent-uart=%s\n' /soc/serial@235208000
-} > "$out.part"
-mv -- "$out.part" "$out"
+# macho <tree> <out>: m1n1, the tree, U-Boot and the two variables.
+macho() {
+	{
+		cat "$m1n1" "$1" "$uboot"
+		printf 'chosen.asahi,efi-system-partition=%s\n' "$esp_uuid"
+		printf 'chosen.vmlab,agent-uart=%s\n' /soc/serial@235208000
+	} > "$2.part"
+	mv -- "$2.part" "$2"
+}
+macho "$fedora_dtb" "$dir/fedora.macho"
+
+if [ -n "$gpu_dtb" ]; then
+	[ -f "$gpu_dtb" ] || { echo "asahi-fedora: no tree at $gpu_dtb" >&2; exit 1; }
+	gpu_out=$dir/fedora-gpu.dtb
+	[ -n "$gpu_out" ] && [ "$gpu_out" != / ] || exit 1
+	cp -- "$gpu_dtb" "$gpu_out"
+	fdtput "$gpu_out" /soc/watchdog@23d2b0000 u-boot,noautostart
+	for node in /soc/gpu@206400000 /soc/dcp@231c00000 /soc/mbox@231c08000 /soc/iommu@23130c000; do
+		fdtget "$gpu_out" "$node" reg >/dev/null || { echo "asahi-fedora: the fork's tree has no $node" >&2; exit 1; }
+	done
+	for node in /soc/dcp@231c00000 /soc/mbox@231c08000 /soc/iommu@23130c000; do
+		fdtput -t s "$gpu_out" "$node" status okay
+	done
+	fdtput -t s "$gpu_out" /aliases dcp /soc/dcp@231c00000
+	macho "$gpu_out" "$dir/fedora-gpu.macho"
+fi
 echo "$dir"
