@@ -1041,6 +1041,33 @@ fn a_user_translation_changes_only_after_its_flush() {
     assert_eq!(users.translate(64, va), Err(Fault::NotUser));
 }
 
+/// GZ27b: the write-back of an attachment page by page. A span whose last
+/// pages no table maps (a sparse image whose unbound pages the driver left
+/// unmapped) writes its mapped pages and drops the rest, where a plain
+/// write fails; a fault other than a missing page still ends it.
+#[test]
+fn a_write_back_drops_the_pages_that_are_not_mapped() {
+    let scene = Scene::new();
+    let mut users = UserVm::new(scene.memory.clone(), REGIONS.ttbs);
+    let page = uat::PAGE as usize;
+    let va = UNMAPPED - 2 * uat::PAGE + 0x100;
+    let span: Vec<u8> = (0..4 * page).map(|i| (i % 251) as u8 | 1).collect();
+    assert!(users.write(fuzzing::VM_SLOT, va, &span).is_err());
+    let dropped = users.write_bound(fuzzing::VM_SLOT, va, &span).unwrap();
+    // The two mapped pages took 2 pages less 0x100 bytes of the span.
+    let mapped = 2 * page - 0x100;
+    assert_eq!(dropped, (span.len() - mapped) as u64);
+    let mut back = vec![0u8; mapped];
+    users.read(fuzzing::VM_SLOT, va, &mut back).unwrap();
+    assert_eq!(back, span[..mapped]);
+    // Not a user address: refused, not dropped.
+    assert_eq!(
+        users.write_bound(fuzzing::VM_SLOT, 1 << 39, &span),
+        Err(Fault::NotUser)
+    );
+    assert_eq!(users.write_bound(2, va, &span), Err(Fault::NoTable));
+}
+
 // Card GZ4: the error conversation, as a script in the order of the
 // driver's `channel.rs` and `gpu.rs`.
 

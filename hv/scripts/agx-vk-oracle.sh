@@ -9,6 +9,10 @@
 #
 #   hv/scripts/agx-vk-oracle.sh <work-dir> [<corpus-out>]
 #
+# SHADERS names the folder of agx-oracle/ that holds the fragment shaders:
+# vk (the default, GZ23 and GZ24) or vk-sparse (GZ27b, whose corpus is
+# tests/corpus/vk_sparse.jsonl).
+#
 # Everything runs in an archlinux container (docker) that is given no
 # device of the host: no GPU is opened and no software Vulkan runs (MD15).
 # Nothing of Mesa enters the repo but the corpus. JOBS sets the build width.
@@ -18,11 +22,20 @@ MESA_TAG=mesa-26.3.1
 MESA_COMMIT=fec8830e
 IMAGE=${AGX_ORACLE_IMAGE:-archlinux:latest}
 JOBS=${JOBS:-8}
+SHADERS=${SHADERS:-vk}
 
 work=${1:-}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-out=${2:-$repo/hv/crates/vmlab-hv-agx/tests/corpus/vk_sample.jsonl}
+case "$SHADERS" in
+vk) corpus=vk_sample.jsonl ;;
+vk-sparse) corpus=vk_sparse.jsonl ;;
+*)
+	echo "SHADERS is vk or vk-sparse" >&2
+	exit 2
+	;;
+esac
+out=${2:-$repo/hv/crates/vmlab-hv-agx/tests/corpus/$corpus}
 
 if [ -z "$work" ] || [ "$work" = "/" ]; then
 	echo "usage: $0 <work-dir> [<corpus-out>]" >&2
@@ -37,7 +50,8 @@ work=$(cd "$work" && pwd)
 [ -n "$work" ] && [ -d "$work" ] && [ "$work" != "/" ] || exit 1
 [ -n "$here" ] && [ -d "$here" ] || exit 1
 rm -rf "$work/vk"
-cp -r "$here/agx-oracle/vk" "$work/vk"
+cp -r "$here/agx-oracle/$SHADERS" "$work/vk"
+cp "$here/agx-oracle/vk/quad.vert" "$work/vk/quad.vert"
 cp "$here/agx-oracle/vk_sample.c" "$here/agx-oracle/vk_split.py" "$work/"
 
 docker run --rm --network host \

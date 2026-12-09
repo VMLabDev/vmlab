@@ -243,3 +243,74 @@ fn a_descriptor_in_sparse_mode_names_its_table() {
     assert_eq!(super::cmdbuf::bits(&bytes, 104, 2), 3);
     assert_eq!(decode_texture(&bytes).unwrap(), t);
 }
+
+/// GZ27b: the residency block the renderer hands the translator gives,
+/// through the translator's lookup, the code of `Residency::code` at every
+/// tile of every level and layer of a view, and clamps a texel past a
+/// level, a layer past the view and a level past it to the view's own.
+#[test]
+fn the_residency_block_looks_up_the_code_of_the_tile_a_texel_is_in() {
+    use vmlab_hv_agx::translate::{RESIDENCY_WORDS, residency_lookup};
+    let mut s = shape(Tiling::Gpu, 512, 256, 2);
+    s.mipmapped = true;
+    let tree = Miptree::new(s).unwrap();
+    let table = Table::new(&tree).unwrap();
+    let mut bytes = vec![0u8; table.bytes() as usize];
+    // Every third page of layer 0 bound, and the first half of layer 1.
+    for p in (0..table.pages_per_layer).step_by(3) {
+        bind(&table, &mut bytes, 0, p, 1, Some(0x1_0000_0000 + p * PAGE));
+    }
+    bind(
+        &table,
+        &mut bytes,
+        1,
+        0,
+        table.pages_per_layer / 2,
+        Some(0x3_0000_0000),
+    );
+    let pages = Pages::read(table, &bytes).unwrap();
+    let r = pages.residency(&tree);
+    assert!(r.codes.contains(&0) && r.codes.contains(&1));
+    let last = tree.levels.len() as u32 - 1;
+    for first in [0, 2] {
+        let block = r.block(&tree, first, last).unwrap();
+        assert_eq!(block.len(), RESIDENCY_WORDS as usize);
+        for l in first..=last {
+            let lv = tree.levels[l as usize];
+            let (tw, th) = lv.tile;
+            for z in 0..2 {
+                for y in (0..lv.height).step_by(th.min(lv.height) as usize) {
+                    for x in (0..lv.width).step_by(tw.min(lv.width) as usize) {
+                        let want = u32::from(r.code(l, z, x, y));
+                        // The block's levels count from the view's first.
+                        let got = residency_lookup(&block, l - first, z, x, y);
+                        assert_eq!(got, want, "view {first}, level {l}, layer {z}, ({x}, {y})");
+                        let inner = residency_lookup(&block, l - first, z, x + tw - 1, y + th - 1);
+                        let want_inner = u32::from(r.code(
+                            l,
+                            z,
+                            (x + tw - 1).min(lv.width - 1),
+                            (y + th - 1).min(lv.height - 1),
+                        ));
+                        assert_eq!(inner, want_inner, "the far texel of the tile");
+                    }
+                }
+            }
+        }
+        // Past the level, the layers and the levels: clamped to the view.
+        let l0 = tree.levels[first as usize];
+        assert_eq!(
+            residency_lookup(&block, 0, 9, l0.width + 100, 0),
+            u32::from(r.code(first, 1, l0.width - 1, 0))
+        );
+        assert_eq!(
+            residency_lookup(&block, 40, 0, 0, 0),
+            u32::from(r.code(last, 0, 0, 0))
+        );
+    }
+    // A view past the image is refused.
+    assert!(r.block(&tree, 0, last + 1).is_err());
+    // A texture that is not sparse has a zero block: every code resident.
+    let zero = vec![0u32; RESIDENCY_WORDS as usize];
+    assert_eq!(residency_lookup(&zero, 0, 0, 5, 5), 0);
+}

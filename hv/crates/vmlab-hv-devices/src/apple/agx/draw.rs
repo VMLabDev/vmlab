@@ -95,6 +95,16 @@
 //! - a compressed depth or stencil buffer, loaded and stored in the form of
 //!   GD6 with its metadata ([`zs::check_plain`]).
 //!
+//! GZ24 adds the textures at an offset the thread computes (rungs 2 and 3
+//! of GD18, `vmlab_hv_agx::translate::computed`). A shader with such a
+//! sample is translated in the probe form ([`Shader::probe`]), and the
+//! renderer runs the draws of such shaders first with colour and depth
+//! writes off ([`Plan::probe_plan`]); [`resolve`] then reads each draw's
+//! set of keys, the 24 bytes of the descriptor at each key, and translates
+//! the real program of that draw with its table ([`Draw::keys`],
+//! [`Shader::table`]). A draw whose probe found no key is given one blank
+//! image ([`Shader::table_blank`]), which no sample reaches.
+//!
 //! What GZ9c does not draw is refused by name (GD8): a fragment shader that
 //! writes the stencil reference, what [`sampling`] refuses of a texture or
 //! a sampler, more than one viewport.
@@ -108,10 +118,11 @@
 
 use std::collections::HashMap;
 
-use vmlab_hv_agx::translate::{self, Bindings, Stage};
+use vmlab_hv_agx::translate::{self, Bindings, Class, Computed, Stage};
 
 use super::background;
 use super::cmdbuf;
+use super::probe_set;
 use super::queue::Fragment;
 use super::sampling::{self, HostImage, HostSampler};
 use super::target::{self, Target, TextureWord};
@@ -174,6 +185,67 @@ pub struct Shader {
     /// A fragment shader's flat bindings take the last vertex of a
     /// primitive, GL's provoking vertex (GZ9c).
     pub flat_last: bool,
+    /// The program samples a texture at a computed offset (GZ24): its push
+    /// constants are [`translate::COMPUTED_PUSH_BYTES`], with the table's
+    /// keys and the probe's buffer.
+    pub computed_push: bool,
+    /// The probe form of such a program, and where its real form is read
+    /// from once the probe has run.
+    pub probe: Option<Source>,
+    /// The real form's table: element `i` at binding
+    /// [`translate::TABLE_BINDING`] `+ i`, the texture of the draw's key `i`.
+    pub table: Vec<TextureUse>,
+    /// The one blank image of a table whose probe found no key.
+    pub table_blank: Option<HostImage>,
+}
+
+impl Shader {
+    /// The images of its table of computed textures: the array's size at
+    /// [`translate::TABLE_BINDING`], 0 for none (GZ24).
+    pub fn table_images(&self) -> u32 {
+        (self.table.len() + usize::from(self.table_blank.is_some())) as u32
+    }
+}
+
+/// Where a shader's program is, to translate it again (GZ24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    stage: Stage,
+    list: u64,
+    link: Link,
+    extended: bool,
+}
+
+impl Source {
+    /// The stage of the program.
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    /// A fragment shader at `list` with no coefficient bindings.
+    #[cfg(test)]
+    pub fn fragment(list: u64) -> Source {
+        Source {
+            stage: Stage::Fragment,
+            list,
+            link: Link::Fragment {
+                cf_bindings: 0,
+                count: 0,
+            },
+            extended: false,
+        }
+    }
+}
+
+/// What the probe of one draw left in its set (GZ24).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Probed {
+    /// The draw, by its index in the plan the probe ran from.
+    pub draw: usize,
+    /// The keys of the set, in any order; 0 is an empty slot.
+    pub keys: Vec<u64>,
+    /// The keys that found no slot ([`translate::PROBE_LOST`]).
+    pub lost: u32,
 }
 
 /// The host topology of a draw.
@@ -264,6 +336,10 @@ pub struct Draw {
     pub depth_bias: Option<zs::DepthBias>,
     /// The host's provoking vertex is the last (GZ9c).
     pub provoking_last: bool,
+    /// The sorted keys of the draw's table of computed textures, padded
+    /// with [`translate::EMPTY_KEY`] to [`translate::table_entries`]; empty
+    /// for a draw with no table (GZ24).
+    pub keys: Vec<u64>,
 }
 
 impl Draw {
@@ -322,6 +398,45 @@ impl Plan {
     /// table.
     pub fn pushes(&self, d: &Draw) -> bool {
         self.shaders[d.vs].push || self.shaders[d.fs].push
+    }
+
+    /// The bytes of a draw's push constants: the address table's, and the
+    /// two words of a computed texture after them (GZ24).
+    pub fn push_bytes(&self, d: &Draw) -> u32 {
+        if self.shaders[d.vs].computed_push || self.shaders[d.fs].computed_push {
+            translate::COMPUTED_PUSH_BYTES
+        } else if self.pushes(d) {
+            translate::PUSH_BYTES
+        } else {
+            0
+        }
+    }
+
+    /// Whether a draw runs a probe first: a shader of it is in the probe
+    /// form (GZ24).
+    pub fn probes(&self, d: &Draw) -> bool {
+        self.shaders[d.vs].probe.is_some() || self.shaders[d.fs].probe.is_some()
+    }
+
+    /// The probe's plan (GZ24): the draws that run a probe, with the
+    /// index of each in this plan, or `None` when no draw does. Every
+    /// other draw is left out: with colour and depth writes off it would
+    /// change nothing the probe reads.
+    pub fn probe_plan(&self) -> Option<(Plan, Vec<usize>)> {
+        let at: Vec<usize> = (0..self.draws.len())
+            .filter(|n| self.probes(&self.draws[*n]))
+            .collect();
+        if at.is_empty() {
+            return None;
+        }
+        Some((
+            Plan {
+                shaders: self.shaders.clone(),
+                draws: at.iter().map(|n| self.draws[*n].clone()).collect(),
+                zs: self.zs,
+            },
+            at,
+        ))
     }
 
     /// Whether a shader reads guest memory: the job needs the address
@@ -762,6 +877,7 @@ fn one(
         zs: state,
         depth_bias,
         provoking_last: shaders[fs].flat_last,
+        keys: Vec::new(),
     }))
 }
 
@@ -797,7 +913,7 @@ fn depth_bias(
 /// What a shader of a draw is linked by (GZ9b): a vertex shader by the UVS
 /// index of its point size, a fragment shader by its coefficient binding
 /// table.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
     Vertex { point_size: Option<u32> },
     Fragment { cf_bindings: u64, count: u32 },
@@ -846,6 +962,37 @@ fn shader(
     if let Some(at) = known.get(&key) {
         return Ok(*at);
     }
+    let source = Source {
+        stage,
+        list,
+        link,
+        extended,
+    };
+    let made = build(users, slot, fragment, targets, tile, source, None)?;
+    shaders.push(made);
+    known.insert(key, shaders.len() - 1);
+    Ok(shaders.len() - 1)
+}
+
+/// The shader of `source`, translated, with its uniforms, textures and
+/// samplers. With `table`, the descriptors of a draw's keys in their
+/// order, it is the real form of a program with a computed texture
+/// (GZ24); without, such a program is in the probe form.
+fn build(
+    users: &mut UserVm,
+    slot: u32,
+    fragment: &Fragment,
+    targets: &[Target],
+    tile: &[(u32, u32)],
+    source: Source,
+    table: Option<&[[u8; TEXTURE_SIZE]]>,
+) -> Result<Shader, String> {
+    let Source {
+        stage,
+        list,
+        link,
+        extended,
+    } = source;
     let what = match stage {
         Stage::Vertex => "the vertex shader",
         _ => "the fragment shader",
@@ -932,7 +1079,22 @@ fn shader(
         )?,
         _ => (Vec::new(), false),
     };
-    let bindings = match link {
+    // GZ24: a texture at a computed offset is the probe form until the
+    // draw's probe has run, then the table of the descriptors it found.
+    let computed = match table {
+        None if translate::computed_samples(&program)
+            .map_err(|e| format!("{what} at {va:#x}: {e}"))?
+            != 0 =>
+        {
+            Computed::Probe
+        }
+        None => Computed::Refused,
+        Some(descriptors) => Computed::Table {
+            images: (descriptors.len() as u32).max(1),
+            class: table_class(descriptors).map_err(|e| format!("{what} at {va:#x}: {e}"))?,
+        },
+    };
+    let mut bindings = match link {
         Link::Vertex { point_size } => Bindings {
             uvs_point_size: point_size,
             textures: classes,
@@ -949,6 +1111,7 @@ fn shader(
             ..Bindings::default()
         },
     };
+    bindings.computed = computed;
     let t = translate::translate(&program, stage, &bindings)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     let i = &t.interface;
@@ -1083,7 +1246,42 @@ fn shader(
         heap(users, slot, fragment.sampler_heap, i.heap_samplers, class)
             .map_err(|e| format!("{what} at {va:#x}: {e}"))?
     };
-    let uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
+    // GZ24: the table's images, element `i` the texture of key `i`.
+    let mut table_uses = Vec::new();
+    let mut table_blank = None;
+    if let Some(descriptors) = table {
+        let image = i.table_image.ok_or_else(|| {
+            format!("{what} at {va:#x}: the real form of a computed texture declares no table")
+        })?;
+        if descriptors.is_empty() {
+            table_blank = Some(
+                sampling::blank_image(&image)
+                    .map_err(|e| format!("{what} at {va:#x}, the blank table image: {e}"))?,
+            );
+        }
+        for (n, descriptor) in descriptors.iter().enumerate() {
+            let element = translate::Image {
+                binding: translate::TABLE_BINDING + n as u32,
+                ..image
+            };
+            let one = || -> Result<TextureUse, String> {
+                let texture = texture::decode_texture(descriptor)?;
+                let tree = texture.miptree()?;
+                let host = sampling::host_image(&texture, &tree, &element)?;
+                Ok(TextureUse {
+                    binding: element.binding,
+                    descriptor: *descriptor,
+                    texture,
+                    image: host,
+                })
+            };
+            table_uses
+                .push(one().map_err(|e| format!("{what} at {va:#x}, computed texture {n}: {e}"))?);
+        }
+    }
+    let mut uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
+    append_residency(users, slot, &mut uniforms, &i.residency, &textures)
+        .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     let varyings = match stage {
         Stage::Vertex => i
             .varyings
@@ -1092,7 +1290,7 @@ fn shader(
             .collect(),
         _ => i.inputs.iter().map(|x| (x.location, x.component)).collect(),
     };
-    shaders.push(Shader {
+    Ok(Shader {
         push: i.push_bytes != 0,
         attachments: i.attachments.iter().map(|a| a.slot).collect(),
         varyings,
@@ -1102,9 +1300,166 @@ fn shader(
         textures,
         samplers,
         heap,
-    });
-    known.insert(key, shaders.len() - 1);
-    Ok(shaders.len() - 1)
+        computed_push: i.computed,
+        probe: (computed == Computed::Probe).then_some(source),
+        table: table_uses,
+        table_blank,
+    })
+}
+
+/// The class of the textures of a draw's table (GZ24): one class, as the
+/// table is one array of one image type; `Float` for an empty table.
+pub fn table_class(descriptors: &[[u8; TEXTURE_SIZE]]) -> Result<Class, String> {
+    let mut classes = descriptors
+        .iter()
+        .map(|d| sampling::class(super::cmdbuf::bits(d, 13, 3)));
+    let first = classes.next().unwrap_or(Class::Float);
+    match classes.find(|c| *c != first) {
+        None => Ok(first),
+        Some(other) => Err(format!(
+            "textures at computed offsets of two classes, {first:?} and {other:?}, which one table of one image type does not hold"
+        )),
+    }
+}
+
+/// The real form of each probed draw of `plan` (GZ24): the descriptor at
+/// each key of its set, read from guest memory, and its shaders in the
+/// probe form translated again with the table of those, as new shaders of
+/// the plan (a table is one draw's). A key that was lost is logged by name
+/// (GX16): its samples count as misses of the real draw.
+pub fn resolve(
+    users: &mut UserVm,
+    slot: u32,
+    fragment: &Fragment,
+    targets: &[Target],
+    plan: &mut Plan,
+    probed: &[Probed],
+) -> Result<(), String> {
+    let tile = target::tile_offsets(targets)?;
+    for p in probed {
+        let n = p.draw;
+        let what = |why: String| format!("draw {n}: {why}");
+        if n >= plan.draws.len() {
+            return Err(what("a probe of no draw".into()));
+        }
+        let keys = probe_set::table_keys(&p.keys).map_err(what)?;
+        if p.lost != 0 {
+            log::warn!(
+                "apple/agx: GX16: the probe of draw {n} lost {} key(s) of textures at computed offsets (rung 3 of GD18): their samples give zero",
+                p.lost
+            );
+        }
+        let mut descriptors = Vec::with_capacity(keys.len());
+        for key in &keys {
+            let mut bytes = [0u8; TEXTURE_SIZE];
+            users.read(slot, *key, &mut bytes).map_err(|f| {
+                what(format!(
+                    "the descriptor of a texture at a computed offset at {key:#x}: {f}"
+                ))
+            })?;
+            descriptors.push(bytes);
+        }
+        let d = plan.draws[n].clone();
+        let mut ends = [d.vs, d.fs];
+        for end in &mut ends {
+            let Some(source) = plan.shaders[*end].probe else {
+                continue;
+            };
+            let made = build(
+                users,
+                slot,
+                fragment,
+                targets,
+                &tile,
+                source,
+                Some(&descriptors),
+            )
+            .map_err(what)?;
+            plan.shaders.push(made);
+            *end = plan.shaders.len() - 1;
+        }
+        let mut padded = keys;
+        if padded.is_empty() {
+            padded.push(translate::EMPTY_KEY);
+        }
+        padded.resize(
+            translate::table_entries(padded.len() as u32) as usize,
+            translate::EMPTY_KEY,
+        );
+        let draw = &mut plan.draws[n];
+        draw.vs = ends[0];
+        draw.fs = ends[1];
+        draw.keys = padded;
+    }
+    Ok(())
+}
+
+/// GZ27b: the residency block of each texture slot that a shader samples
+/// in the sparse form, after its uniform registers, at the word the
+/// translation gave it (`translate::ResidencyBlock`): the codes of the
+/// texture's sparse page table for the view's levels, read now, or zero
+/// for a texture that is not sparse, whose every code is resident. The
+/// uniform buffer is bound with its length, so the blocks need no
+/// descriptor of their own.
+pub fn append_residency(
+    users: &mut UserVm,
+    slot: u32,
+    uniforms: &mut Vec<u8>,
+    blocks: &[translate::ResidencyBlock],
+    textures: &[TextureUse],
+) -> Result<(), String> {
+    for b in blocks {
+        let t = textures
+            .iter()
+            .find(|t| t.binding == texture_binding(b.slot))
+            .ok_or_else(|| {
+                format!(
+                    "a residency block for texture {}, which is not bound",
+                    b.slot
+                )
+            })?;
+        let words = residency_words(users, slot, &t.texture)
+            .map_err(|e| format!("the residency of texture {}: {e}", b.slot))?;
+        let at = b.word as usize * 4;
+        if uniforms.len() < at {
+            uniforms.resize(at, 0);
+        }
+        uniforms.truncate(at);
+        uniforms.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+    }
+    Ok(())
+}
+
+/// The binding of the texture of slot `ts`, as the translation declares
+/// it.
+fn texture_binding(ts: u32) -> u32 {
+    if ts >= translate::MEMORY_SLOT {
+        ts
+    } else {
+        translate::TEXTURE_BINDING + ts
+    }
+}
+
+/// The residency block of `texture` (GZ27b): from its sparse page table
+/// for the view's levels, or zero when it is not sparse.
+pub fn residency_words(
+    users: &mut UserVm,
+    slot: u32,
+    texture: &texture::Texture,
+) -> Result<Vec<u32>, String> {
+    if !texture.sparse {
+        return Ok(vec![0; translate::RESIDENCY_WORDS as usize]);
+    }
+    let tree = texture.miptree()?;
+    let table = super::sparse::Table::new(&tree)?;
+    let mut bytes = vec![0u8; table.bytes() as usize];
+    users
+        .read(slot, texture.address, &mut bytes)
+        .map_err(|f| format!("the sparse page table at {:#x}: {f}", texture.address))?;
+    let pages = super::sparse::Pages::read(table, &bytes)?;
+    pages
+        .residency(&tree)
+        .block(&tree, texture.first_level, texture.last_level)
 }
 
 /// The `count` samplers of the sampler heap at `va`, read whole (GD19,
