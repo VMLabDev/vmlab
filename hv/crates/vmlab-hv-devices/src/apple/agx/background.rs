@@ -23,11 +23,14 @@
 //! Every value here comes from guest bytes, with bounds (GR8), and a form
 //! the translation does not take is refused by name (GD8).
 
+use std::collections::HashMap;
+
+use vmlab_hv_agx::isa::{self, Kind, Op};
 use vmlab_hv_agx::program::{Program, decode_run};
 use vmlab_hv_agx::translate::{self, Bindings, Class, Stage, Translation};
 
 use super::queue::Fragment;
-use super::target::{self, Format, Target, UscList};
+use super::target::{self, Format, Target, TileStore, Tilebuffer, UscList};
 use super::uat::{self, UserVm};
 
 /// The most bytes of one program's code the model reads: the longest
@@ -164,6 +167,7 @@ pub fn background(
     slot: u32,
     fragment: &Fragment,
     targets: &[Target],
+    tile: &Tilebuffer,
 ) -> Result<Background, String> {
     let what = "the background program";
     let list = usc(
@@ -190,8 +194,8 @@ pub fn background(
     }
     let bindings = Bindings {
         textures,
-        tile: target::tile_offsets(targets)?,
-        samples: 1,
+        tile: tile.offsets.clone(),
+        samples: tile.samples,
         varyings: Vec::new(),
         uvs_point_size: None,
         uvs_varyings: false,
@@ -246,6 +250,7 @@ pub fn end_of_tile(
     slot: u32,
     fragment: &Fragment,
     targets: &[Target],
+    tile: &Tilebuffer,
 ) -> Result<Translation, String> {
     let what = "the end-of-tile program";
     let list = usc(
@@ -257,8 +262,8 @@ pub fn end_of_tile(
     let program = program(users, slot, fragment.usc_base, &list, what)?;
     let bindings = Bindings {
         textures: Vec::new(),
-        tile: target::tile_offsets(targets)?,
-        samples: 1,
+        tile: tile.offsets.clone(),
+        samples: tile.samples,
         varyings: Vec::new(),
         uvs_point_size: None,
         uvs_varyings: false,
@@ -287,4 +292,111 @@ pub fn end_of_tile(
         ));
     }
     Ok(t)
+}
+
+/// The stores of an end-of-tile program (GZ26b): each `imgwblk`, with the
+/// tile offset its first source names. Mesa's end-of-tile programs, of
+/// both drivers, load each offset into a register with `ldimm` right
+/// before the store (the corpus of `tests/bg_eot.rs`): an offset that is
+/// not such a constant is refused by name, as is a store through anything
+/// but a texture state slot or of a dimension other than `2d` and `2d_ms`.
+pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
+    let mut known: HashMap<u16, u16> = HashMap::new();
+    let mut out = Vec::new();
+    let parts = program
+        .preamble
+        .iter()
+        .chain(std::iter::once(&program.main));
+    for code in parts {
+        for ins in code {
+            match ins.op {
+                Op::Ldimm16 | Op::Ldimm32 | Op::Mov
+                    if ins.dests.first().is_some_and(|d| d.kind == Kind::Reg) =>
+                {
+                    let d = ins.dests[0];
+                    let value = match ins.op {
+                        Op::Mov => ins
+                            .srcs
+                            .first()
+                            .filter(|s| s.kind == Kind::Imm)
+                            .map(|s| s.value as u64),
+                        _ => ins.immediate("imm"),
+                    };
+                    for (i, h) in d.halves().enumerate() {
+                        match value {
+                            Some(v) => known.insert(h, (v >> (16 * i)) as u16),
+                            None => known.remove(&h),
+                        };
+                    }
+                }
+                Op::Imgwblk => {
+                    let (offset, texture) = (ins.srcs[0], ins.srcs[2]);
+                    let at = ins.offset;
+                    if offset.kind != Kind::Reg {
+                        return Err(format!(
+                            "the imgwblk at +{at:#x}: a tile offset not in a register"
+                        ));
+                    }
+                    let Some(&value) = known.get(&(offset.value as u16)) else {
+                        return Err(format!(
+                            "the imgwblk at +{at:#x}: a tile offset that is not a constant loaded before it"
+                        ));
+                    };
+                    if texture.kind != Kind::Ts {
+                        return Err(format!(
+                            "the imgwblk at +{at:#x}: a store through no texture state slot"
+                        ));
+                    }
+                    let ms = match isa::enum_name(isa::DIM, ins.modifier("dim").unwrap_or(0)) {
+                        Some("2d") => false,
+                        Some("2d_ms") => true,
+                        other => {
+                            return Err(format!(
+                                "the imgwblk at +{at:#x}: dimension {}",
+                                other.unwrap_or("?")
+                            ));
+                        }
+                    };
+                    let format = isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0))
+                        .unwrap_or("?");
+                    out.push(TileStore {
+                        offset: u32::from(value),
+                        slot: texture.value as u32,
+                        format,
+                        ms,
+                    });
+                }
+                _ => {
+                    for d in ins.dests.iter().filter(|d| d.kind == Kind::Reg) {
+                        for h in d.halves() {
+                            known.remove(&h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The tilebuffer of a fragment job (GZ26b): its end-of-tile program's
+/// stores ([`tile_stores`]) over the render targets its PBEs name, which
+/// takes the sRGB of each target from the format of its store
+/// ([`target::tilebuffer`]).
+pub fn tilebuffer(
+    users: &mut UserVm,
+    slot: u32,
+    fragment: &Fragment,
+    targets: &mut [Target],
+) -> Result<Tilebuffer, String> {
+    let what = "the end-of-tile program";
+    let list = usc(
+        users,
+        slot,
+        target::usc_words(fragment.usc_base, fragment.eot_usc),
+        what,
+    )?;
+    let program = program(users, slot, fragment.usc_base, &list, what)?;
+    let stores = tile_stores(&program).map_err(|why| format!("{what}: {why}"))?;
+    target::tilebuffer(targets, &stores)
 }
