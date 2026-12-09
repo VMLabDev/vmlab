@@ -1072,21 +1072,6 @@ impl Target {
         Ok(())
     }
 
-    /// Why the renderer cannot draw into the target yet, if it cannot: a
-    /// multisampled attachment needs a host image of its samples, which is
-    /// GZ26b2c. Its memory form is complete here: [`Target::load`] and
-    /// [`Target::store`] move every layer and sample, and a layered
-    /// attachment is a host image of its layers (GZ26b2b).
-    pub fn drawable(&self) -> Result<(), String> {
-        if self.view.samples > 1 {
-            return Err(format!(
-                "render target {}: {} samples, a multisampled render pass, which the renderer does not draw yet (GZ26b)",
-                self.index, self.view.samples
-            ));
-        }
-        Ok(())
-    }
-
     /// The tightly packed form of the target on the host: for each layer
     /// of the view, the rows of the level, each pixel its samples side by
     /// side. What the render pass reads back.

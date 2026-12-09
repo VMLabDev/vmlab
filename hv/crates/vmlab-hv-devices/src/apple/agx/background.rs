@@ -372,6 +372,17 @@ pub fn background(
             if tile.layered { "layers" } else { "one layer" }
         ));
     }
+    // GZ26b2c: a multisampled render pass's load fetches a sample from a
+    // multisampled image, and the host binds one exactly then.
+    let ms = tile.samples > 1;
+    if let Some(i) = t.interface.textures.iter().find(|i| i.ms != ms) {
+        return Err(format!(
+            "{what}: texture slot {} is {}multisampled in a render pass of {} sample(s)",
+            i.slot,
+            if i.ms { "" } else { "not " },
+            tile.samples
+        ));
+    }
     let uniforms = uniforms(users, slot, &list, t.interface.uniform_halves)?;
     if push {
         log::debug!(
