@@ -61,7 +61,6 @@
 use std::collections::HashMap;
 
 use ash::vk;
-use vm_memory::{Bytes, GuestAddress};
 use vmlab_hv_agx::translate::{HEAP_BINDING, KERNEL_PUSH_BYTES, TEXTURE_BINDING, UNIFORM_BINDING};
 
 use super::super::cdm;
