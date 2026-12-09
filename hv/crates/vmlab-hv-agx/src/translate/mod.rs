@@ -1510,6 +1510,8 @@ impl<'a> Tx<'a> {
             Some("2d") => (false, false),
             Some("2d_ms") => (true, false),
             Some("2d_array") => (false, true),
+            // GZ26b2d: a layered multisampled render pass.
+            Some("2d_ms_array") => (true, true),
             other => return Err(format!("dimension {}", other.unwrap_or("?"))),
         };
         let offset = match offset.kind {
