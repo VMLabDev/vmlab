@@ -1209,7 +1209,6 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_decode() {
     ] {
         let t = target::decode_pbe(0, &gl_window_pbe(channels, swizzle, Some(GL_META))).unwrap();
         assert_eq!(t.view.meta, Some(GL_META), "{channels:#x}");
-        assert_eq!(t.drawable(), Ok(()));
         assert!(t.meta_bytes() > 0);
         let mut meta = vec![0u8; t.meta_bytes()];
         t.mark_meta(&mut meta);

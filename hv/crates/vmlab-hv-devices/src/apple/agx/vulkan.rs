@@ -218,7 +218,6 @@ pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
                 .read(slot, at, &mut pbe)
                 .map_err(|f| format!("the PBE at {at:#x}: {f}"))?;
             let t = target::decode_pbe(word.start + n, &pbe)?;
-            t.drawable()?;
             host_format(t.format).ok_or_else(|| {
                 format!(
                     "render target {}: {:?}, which the renderer gives no host colour attachment",
@@ -918,7 +917,8 @@ struct DrawPipeline {
 
 /// What a draw pipeline is cached by: the two modules, the attachment
 /// formats, the depth and stencil formats, the topology, the primitive
-/// restart, the push constants and the last vertex as the provoking one.
+/// restart, the push constants, the last vertex as the provoking one, the
+/// probe and the samples of the attachments (GZ26b2c).
 type DrawKey = (
     Vec<u32>,
     Vec<u32>,
@@ -929,6 +929,7 @@ type DrawKey = (
     u32,
     bool,
     bool,
+    u32,
 );
 
 /// The host form of a job's depth and stencil attachment (GZ9b): its format
@@ -1103,6 +1104,20 @@ struct SampledImage {
     copies: Vec<vk::BufferImageCopy>,
 }
 
+/// One pass of a multisampled target (GZ26b2c): its pipeline and set, the
+/// view it writes and its size, whether it is the read-back, and the
+/// samples of the target.
+#[derive(Clone, Copy)]
+struct MsPass {
+    pipeline: vk::Pipeline,
+    set: vk::DescriptorSet,
+    view: vk::ImageView,
+    width: u32,
+    height: u32,
+    back: bool,
+    samples: u32,
+}
+
 /// Images with their views and memory, which a job makes and destroys.
 type Made = Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>;
 
@@ -1143,6 +1158,18 @@ struct Features {
     output_layer: bool,
     /// `maxColorAttachments` (GH14).
     colour_attachments: u32,
+    /// `sampleRateShading`: `SampleId` in a fragment shader, which the
+    /// upload of a multisampled attachment runs on, and a translated
+    /// program that writes single samples (GZ26b2c).
+    sample_rate_shading: bool,
+    /// The sample counts of a colour attachment that the renderer can
+    /// render, upload and read back: those of float and integer
+    /// framebuffers and of float and integer sampled images (GZ26b2c).
+    ms_counts: vk::SampleCountFlags,
+    /// The widest one-sample image a multisampled attachment moves
+    /// through, `maxImageDimension2D` and `maxFramebufferWidth`
+    /// (GZ26b2c).
+    max_width: u32,
     /// The input attachments one fragment shader may read: the smaller of
     /// `maxPerStageDescriptorInputAttachments` and
     /// `maxDescriptorSetInputAttachments` (GH3, GH14).
@@ -1254,9 +1281,21 @@ pub struct Gpu {
     frag: vk::ShaderModule,
     layout: vk::PipelineLayout,
     pipelines: HashMap<Vec<vk::Format>, vk::Pipeline>,
-    /// The pipelines of translated background programs, by their SPIR-V
-    /// and attachment formats (GD7: a cache).
-    guest: HashMap<(Vec<u32>, Vec<vk::Format>, bool), GuestPipeline>,
+    /// The upload and the read-back of a multisampled attachment
+    /// (GZ26b2c, `shaders/spread.frag`, `gather.frag`), null where the
+    /// device has no `sampleRateShading`: their modules, the set layout
+    /// of their one sampled image, their pipeline layout with the sample
+    /// count as a push constant, and their pipelines by the raw format
+    /// ([`raw_format`]), the samples and the direction (`true` the
+    /// read-back).
+    spread: vk::ShaderModule,
+    gather: vk::ShaderModule,
+    ms_set_layout: vk::DescriptorSetLayout,
+    ms_layout: vk::PipelineLayout,
+    ms_pipelines: HashMap<(vk::Format, u32, bool), vk::Pipeline>,
+    /// The pipelines of translated background programs, by their SPIR-V,
+    /// attachment formats, layers and samples (GD7: a cache).
+    guest: HashMap<(Vec<u32>, Vec<vk::Format>, bool, u32), GuestPipeline>,
     /// The pipelines of draws (GZ7c, GD7: a cache).
     draws: HashMap<DrawKey, DrawPipeline>,
     /// The pipelines of kernels, by their SPIR-V, which holds the local
@@ -1648,6 +1687,15 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
     }
 }
 
+/// The Vulkan sample count of `samples`, 1, 2 or 4 (`View::samples`).
+fn sample_count(samples: u32) -> vk::SampleCountFlags {
+    match samples {
+        2 => vk::SampleCountFlags::TYPE_2,
+        4 => vk::SampleCountFlags::TYPE_4,
+        _ => vk::SampleCountFlags::TYPE_1,
+    }
+}
+
 fn vk_format(format: Format) -> vk::Format {
     host_format(format).expect("checked when the render targets were read")
 }
@@ -1658,6 +1706,28 @@ const TEST_FRAG: &[u8] = include_bytes!("shaders/test.frag.spv");
 /// The background program's vertex shader of a layered render pass
 /// (GZ26b2b): `test.vert`'s triangle into the instance's layer.
 const LAYERED_VERT: &[u8] = include_bytes!("shaders/layered.vert.spv");
+/// The upload and the read-back of a multisampled attachment (GZ26b2c):
+/// each sample from, and into, a one-sample image of the packed form.
+const SPREAD_FRAG: &[u8] = include_bytes!("shaders/spread.frag.spv");
+const GATHER_FRAG: &[u8] = include_bytes!("shaders/gather.frag.spv");
+
+/// The format a multisampled attachment moves through its upload and
+/// read-back in (GZ26b2c): unsigned integers of its texel's size, of the
+/// same compatibility class, so that every bit moves unchanged (a signed
+/// normalised -128 comes back as -127 through floats, an sRGB value is not
+/// decoded and encoded again). Every host colour format is one of these
+/// sizes, and the packed form's texel is the host's.
+fn raw_format(bytes: usize) -> Option<vk::Format> {
+    use vk::Format as F;
+    Some(match bytes {
+        1 => F::R8_UINT,
+        2 => F::R16_UINT,
+        4 => F::R32_UINT,
+        8 => F::R32G32_UINT,
+        16 => F::R32G32B32A32_UINT,
+        _ => return None,
+    })
+}
 
 /// `struct udmabuf_create` and its ioctl, `_IOW('u', 0x42, ...)`.
 #[repr(C)]
@@ -1793,6 +1863,11 @@ impl Gpu {
                 frag: vk::ShaderModule::null(),
                 layout: vk::PipelineLayout::null(),
                 pipelines: HashMap::new(),
+                spread: vk::ShaderModule::null(),
+                gather: vk::ShaderModule::null(),
+                ms_set_layout: vk::DescriptorSetLayout::null(),
+                ms_layout: vk::PipelineLayout::null(),
+                ms_pipelines: HashMap::new(),
                 guest: HashMap::new(),
                 draws: HashMap::new(),
                 kernels: HashMap::new(),
@@ -1866,9 +1941,11 @@ impl Gpu {
                     .ok_or("no software Vulkan device")?,
             };
             let mut v13 = vk::PhysicalDeviceVulkan13Properties::default();
+            let mut v12 = vk::PhysicalDeviceVulkan12Properties::default();
             let mut host = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
             let mut props = vk::PhysicalDeviceProperties2::default()
                 .push_next(&mut v13)
+                .push_next(&mut v12)
                 .push_next(&mut host);
             instance.get_physical_device_properties2(physical, &mut props);
             let props = props.properties;
@@ -1948,6 +2025,15 @@ impl Gpu {
                 occlusion_precise: base.occlusion_query_precise != 0,
                 output_layer: f12.shader_output_layer != 0 && f12.shader_output_viewport_index != 0,
                 colour_attachments: props.limits.max_color_attachments,
+                sample_rate_shading: base.sample_rate_shading != 0,
+                ms_counts: props.limits.framebuffer_color_sample_counts
+                    & v12.framebuffer_integer_color_sample_counts
+                    & props.limits.sampled_image_color_sample_counts
+                    & props.limits.sampled_image_integer_sample_counts,
+                max_width: props
+                    .limits
+                    .max_image_dimension2_d
+                    .min(props.limits.max_framebuffer_width),
                 input_attachments: props
                     .limits
                     .max_per_stage_descriptor_input_attachments
@@ -1991,7 +2077,8 @@ impl Gpu {
                 .depth_bias_clamp(features.depth_bias_clamp)
                 .fragment_stores_and_atomics(features.computed)
                 .vertex_pipeline_stores_and_atomics(features.vertex_stores)
-                .occlusion_query_precise(features.occlusion_precise);
+                .occlusion_query_precise(features.occlusion_precise)
+                .sample_rate_shading(features.sample_rate_shading);
             let mut eprovoking =
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
@@ -2075,6 +2162,36 @@ impl Gpu {
                     None,
                 )
                 .map_err(vkerr("vkCreatePipelineLayout"))?;
+            // GZ26b2c: the passes of a multisampled attachment.
+            if self.features.sample_rate_shading {
+                self.spread = module(SPREAD_FRAG)?;
+                self.gather = module(GATHER_FRAG)?;
+                let bindings = [vk::DescriptorSetLayoutBinding::default()
+                    .binding(0)
+                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+                self.ms_set_layout = self
+                    .device
+                    .create_descriptor_set_layout(
+                        &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
+                let sets = [self.ms_set_layout];
+                let ranges = [vk::PushConstantRange::default()
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+                    .size(4)];
+                self.ms_layout = self
+                    .device
+                    .create_pipeline_layout(
+                        &vk::PipelineLayoutCreateInfo::default()
+                            .set_layouts(&sets)
+                            .push_constant_ranges(&ranges),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreatePipelineLayout"))?;
+            }
             Ok(())
         }
     }
@@ -2433,21 +2550,23 @@ impl Gpu {
             return Ok(*pipeline);
         }
         // SAFETY: the function's contract.
-        let pipeline = unsafe { self.graphics(self.frag, self.layout, formats)? };
+        let pipeline = unsafe { self.graphics(self.frag, self.layout, formats, 1)? };
         self.pipelines.insert(formats.to_vec(), pipeline);
         Ok(pipeline)
     }
 
     /// A pipeline of one triangle over the framebuffer, with the fragment
-    /// shader `frag`, for attachments of `formats` (`UNDEFINED` for none).
+    /// shader `frag`, for attachments of `formats` (`UNDEFINED` for none)
+    /// of `samples` samples.
     unsafe fn graphics(
         &self,
         frag: vk::ShaderModule,
         layout: vk::PipelineLayout,
         formats: &[vk::Format],
+        samples: u32,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract.
-        unsafe { self.graphics_of(self.vert, frag, layout, formats) }
+        unsafe { self.graphics_of(self.vert, frag, layout, formats, samples) }
     }
 
     /// [`Gpu::graphics`] with the vertex shader `vert`: the layered one of
@@ -2459,6 +2578,7 @@ impl Gpu {
         frag: vk::ShaderModule,
         layout: vk::PipelineLayout,
         formats: &[vk::Format],
+        samples: u32,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract.
         unsafe {
@@ -2473,6 +2593,7 @@ impl Gpu {
                 None,
                 false,
                 true,
+                samples,
             )
         }
     }
@@ -2482,7 +2603,8 @@ impl Gpu {
     /// scissor as dynamic state, and the cull mode and the front face too
     /// when `cull` is set. With `zs`, the depth and stencil attachment
     /// formats (`UNDEFINED` for none), the depth and stencil state is
-    /// dynamic too (GZ9b).
+    /// dynamic too (GZ9b). The attachments have `samples` samples
+    /// (GZ26b2c).
     #[allow(clippy::too_many_arguments)]
     unsafe fn pipeline_of(
         &self,
@@ -2496,6 +2618,7 @@ impl Gpu {
         zs: Option<(vk::Format, vk::Format)>,
         provoking_last: bool,
         colour_writes: bool,
+        samples: u32,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -2529,7 +2652,7 @@ impl Gpu {
                 raster = raster.push_next(&mut provoking);
             }
             let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-                .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+                .rasterization_samples(sample_count(samples));
             let blend: Vec<_> = formats
                 .iter()
                 .map(|_| {
@@ -2818,6 +2941,9 @@ impl Gpu {
                 self.features.colour_attachments,
                 self.features.input_attachments,
             );
+            // GZ26b2c: what a multisampled render pass does not take.
+            let checked =
+                checked.and_then(|()| self.multisampled(targets, layers, program, zs.is_some()));
             let layered = layers > 1
                 || plan.is_some_and(|p| {
                     p.draws
@@ -3126,6 +3252,10 @@ impl Gpu {
         // structures that ash builds.
         unsafe {
             let n = targets.len();
+            // GZ26b2c: the samples of the render pass, one count for every
+            // target (`target::job_samples`).
+            let samples = targets.first().map_or(1, |t| t.view.samples);
+            let ms = samples > 1;
             // GZ9b: a fragment shader that reads the tile reads the colour
             // attachments as input attachments, in the layout of local read.
             let reads_tile = draws.is_some_and(|(plan, _)| plan.attachment_count() != 0);
@@ -3165,6 +3295,11 @@ impl Gpu {
                             Class::Sint => vk::Format::R8G8B8A8_SINT,
                             _ => vk::Format::R8G8B8A8_UNORM,
                         };
+                        let usage = if ms {
+                            usage | vk::ImageUsageFlags::COLOR_ATTACHMENT
+                        } else {
+                            usage
+                        };
                         let made = self.image_of(
                             format,
                             1,
@@ -3173,6 +3308,7 @@ impl Gpu {
                             layers > 1,
                             usage,
                             vk::ImageAspectFlags::COLOR,
+                            samples,
                         )?;
                         images.push(made);
                         textures.push((*binding, None, images.len() - 1));
@@ -3197,12 +3333,66 @@ impl Gpu {
                             | vk::ImageUsageFlags::TRANSFER_SRC
                             | vk::ImageUsageFlags::TRANSFER_DST,
                         host.aspects(),
+                        1,
                     )?;
                     images.push(made);
                     Some(made)
                 }
                 None => None,
             };
+            // GZ26b2c: for each multisampled target the one-sample image of
+            // its packed form, a pixel's samples side by side, in its raw
+            // format; then the raw views of the attachments and of the
+            // loads' copies, which the passes write and read. A raw view
+            // is an entry of no image and no memory.
+            let wide_at = images.len();
+            let mut ms_sets = Vec::new();
+            if ms {
+                for target in targets {
+                    let raw = raw_format(target.format.bytes())
+                        .ok_or_else(|| format!("render target {}: no raw format", target.index))?;
+                    let made = self.image_of(
+                        raw,
+                        target.width * samples,
+                        target.height,
+                        1,
+                        false,
+                        vk::ImageUsageFlags::COLOR_ATTACHMENT
+                            | vk::ImageUsageFlags::SAMPLED
+                            | vk::ImageUsageFlags::TRANSFER_SRC
+                            | vk::ImageUsageFlags::TRANSFER_DST,
+                        vk::ImageAspectFlags::COLOR,
+                        1,
+                    )?;
+                    images.push(made);
+                }
+                // The upload of each attachment, then of each load's copy,
+                // and the read-back of each attachment: (the image written,
+                // the target, the read-back).
+                let filled = (0..n)
+                    .map(|i| (i, i))
+                    .chain(textures.iter().filter_map(|(_, at, image)| at.map(|a| (*image, a))));
+                let mut passes: Vec<(usize, usize, bool)> =
+                    filled.map(|(image, at)| (image, at, false)).collect();
+                passes.extend((0..n).map(|i| (i, i, true)));
+                for (image, at, back) in passes {
+                    let raw = raw_format(targets[at].format.bytes()).expect("checked above");
+                    let view = self
+                        .device
+                        .create_image_view(
+                            &vk::ImageViewCreateInfo::default()
+                                .image(images[image].0)
+                                .view_type(vk::ImageViewType::TYPE_2D)
+                                .format(raw)
+                                .subresource_range(Self::RANGE),
+                            None,
+                        )
+                        .map_err(vkerr("vkCreateImageView of a raw view"))?;
+                    images.push((vk::Image::null(), view, vk::DeviceMemory::null()));
+                    ms_sets.push((images.len() - 1, image, at, back));
+                }
+            }
+            let raw_at = wide_at + if ms { n } else { 0 };
             // The attachments by render target: the output at location
             // `rt` is attachment `rt`, and a render target the job does
             // not store is no attachment.
@@ -3216,14 +3406,17 @@ impl Gpu {
             // One pool for the job's sets: the background program's, and two
             // for each draw.
             let draw_count = draws.map_or(0, |(plan, _)| plan.draws.len()) as u32;
-            if bg.is_some() || draw_count != 0 {
+            // GZ26b2c: and one set of one sampled image for each pass of a
+            // multisampled target.
+            let ms_count = ms_sets.len() as u32;
+            if bg.is_some() || draw_count != 0 || ms_count != 0 {
                 let mut sizes = vec![
                     vk::DescriptorPoolSize::default()
                         .ty(vk::DescriptorType::UNIFORM_BUFFER)
                         .descriptor_count(1 + 2 * draw_count),
                 ];
                 // GZ10d: the textures and samplers of each draw's two sets.
-                let (mut images_n, mut samplers_n) = (textures.len() as u32, 0u32);
+                let (mut images_n, mut samplers_n) = (textures.len() as u32 + ms_count, 0u32);
                 if let Some((plan, _)) = draws {
                     for d in &plan.draws {
                         for sh in [d.vs, d.fs] {
@@ -3262,7 +3455,7 @@ impl Gpu {
                     .device
                     .create_descriptor_pool(
                         &vk::DescriptorPoolCreateInfo::default()
-                            .max_sets(1 + 2 * draw_count)
+                            .max_sets(1 + 2 * draw_count + ms_count)
                             .pool_sizes(&sizes),
                         None,
                     )
@@ -3272,7 +3465,7 @@ impl Gpu {
             let pipeline = match (program, bg) {
                 (Program::Test { .. }, _) => Some((self.pipeline(&formats)?, self.layout)),
                 (Program::Guest, Some((bg, uniforms))) => {
-                    let guest = self.guest_pipeline(bg, &formats, layers > 1)?;
+                    let guest = self.guest_pipeline(bg, &formats, layers > 1, samples)?;
                     set = self.descriptors(&guest, uniforms, &textures, images, *pool)?;
                     Some((guest.pipeline, guest.layout))
                 }
@@ -3285,7 +3478,8 @@ impl Gpu {
                     (vk::Format::UNDEFINED, vk::Format::UNDEFINED),
                     |(_, host, _)| host.formats(),
                 );
-                let pipelines = self.draw_pipelines(plan, &formats, zs_formats, buffers.probe)?;
+                let pipelines =
+                    self.draw_pipelines(plan, &formats, zs_formats, buffers.probe, samples)?;
                 for (d, p) in plan.draws.iter().zip(&pipelines) {
                     let sets = self
                         .device
@@ -3421,6 +3615,50 @@ impl Gpu {
                     recorded.push((*p, sets));
                 }
             }
+            // GZ26b2c: each pass of a multisampled target, its pipeline
+            // and its set: an upload reads the target's one-sample image
+            // and writes the raw view, a read-back the other way.
+            let mut ms_passes = Vec::with_capacity(ms_sets.len());
+            for &(raw_view, _, at, back) in &ms_sets {
+                let target = &targets[at];
+                let raw = raw_format(target.format.bytes()).expect("checked above");
+                let pipeline = self.ms_pipeline(raw, samples, back)?;
+                let layouts = [self.ms_set_layout];
+                let set = self
+                    .device
+                    .allocate_descriptor_sets(
+                        &vk::DescriptorSetAllocateInfo::default()
+                            .descriptor_pool(*pool)
+                            .set_layouts(&layouts),
+                    )
+                    .map_err(vkerr("vkAllocateDescriptorSets"))?[0];
+                let wide = images[wide_at + at].1;
+                let (read, write, width) = if back {
+                    (images[raw_view].1, wide, target.width * samples)
+                } else {
+                    (wide, images[raw_view].1, target.width)
+                };
+                let info = [vk::DescriptorImageInfo::default()
+                    .image_view(read)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+                self.device.update_descriptor_sets(
+                    &[vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(0)
+                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                        .image_info(&info)],
+                    &[],
+                );
+                ms_passes.push(MsPass {
+                    pipeline,
+                    set,
+                    view: write,
+                    width,
+                    height: target.height,
+                    back,
+                    samples,
+                });
+            }
             // GD21: a host query for each draw with an occlusion query, in
             // the order of the draws; a probe counts nothing (GZ24).
             let query_of: Vec<Option<u32>> = match draws {
@@ -3555,10 +3793,19 @@ impl Gpu {
                         &to_read,
                     );
                 }
+                // GZ26b2c: the packed form of a multisampled target is one
+                // row of `samples` texels a pixel, its one-sample image's.
+                let copy_wide = |target: &Target, at: usize| {
+                    copy(target, at).image_extent(vk::Extent3D {
+                        width: target.width * samples,
+                        height: target.height,
+                        depth: 1,
+                    })
+                };
                 // The load: the attachment as guest RAM holds it.
                 self.barrier(
                     cb,
-                    images,
+                    &images[..raw_at],
                     vk::ImageLayout::UNDEFINED,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     vk::AccessFlags::empty(),
@@ -3566,37 +3813,51 @@ impl Gpu {
                     vk::PipelineStageFlags::TOP_OF_PIPE,
                     vk::PipelineStageFlags::TRANSFER,
                 );
-                for ((target, at), (image, _, _)) in targets.iter().zip(offsets).zip(images.iter())
-                {
-                    d.cmd_copy_buffer_to_image(
+                if ms {
+                    self.ms_upload(
                         cb,
-                        staging.buffer,
-                        *image,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        &[copy(target, *at)],
+                        targets,
+                        offsets,
+                        staging,
+                        images,
+                        &textures,
+                        wide_at,
+                        &ms_passes,
+                        copy_wide,
                     );
-                }
-                for (_, at, image) in &textures {
-                    let Some(at) = *at else { continue };
-                    d.cmd_copy_buffer_to_image(
-                        cb,
-                        staging.buffer,
-                        images[*image].0,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        &[copy(&targets[at], offsets[at])],
-                    );
-                }
-                if !textures.is_empty() {
-                    self.barrier(
-                        cb,
-                        &images[n..n + ntex],
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                        vk::AccessFlags::TRANSFER_WRITE,
-                        vk::AccessFlags::SHADER_READ,
-                        vk::PipelineStageFlags::TRANSFER,
-                        vk::PipelineStageFlags::FRAGMENT_SHADER,
-                    );
+                } else {
+                    for ((target, at), (image, _, _)) in targets.iter().zip(offsets).zip(images.iter())
+                    {
+                        d.cmd_copy_buffer_to_image(
+                            cb,
+                            staging.buffer,
+                            *image,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            &[copy(target, *at)],
+                        );
+                    }
+                    for (_, at, image) in &textures {
+                        let Some(at) = *at else { continue };
+                        d.cmd_copy_buffer_to_image(
+                            cb,
+                            staging.buffer,
+                            images[*image].0,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            &[copy(&targets[at], offsets[at])],
+                        );
+                    }
+                    if !textures.is_empty() {
+                        self.barrier(
+                            cb,
+                            &images[n..n + ntex],
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                            vk::AccessFlags::TRANSFER_WRITE,
+                            vk::AccessFlags::SHADER_READ,
+                            vk::PipelineStageFlags::TRANSFER,
+                            vk::PipelineStageFlags::FRAGMENT_SHADER,
+                        );
+                    }
                 }
                 // GZ9b: the depth and stencil attachment, with the aspects
                 // the job loads copied in from their buffer.
@@ -3654,17 +3915,19 @@ impl Gpu {
                             | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
                     );
                 }
-                self.barrier(
-                    cb,
-                    &images[..n],
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    vk::AccessFlags::TRANSFER_WRITE,
-                    vk::AccessFlags::COLOR_ATTACHMENT_READ
-                        | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                );
+                if !ms {
+                    self.barrier(
+                        cb,
+                        &images[..n],
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::AccessFlags::TRANSFER_WRITE,
+                        vk::AccessFlags::COLOR_ATTACHMENT_READ
+                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    );
+                }
                 let attachments: Vec<_> = views
                     .iter()
                     .map(|view| {
@@ -3814,16 +4077,21 @@ impl Gpu {
                 }
                 d.cmd_end_rendering(cb);
                 // The store, then the write-back's read.
-                self.barrier(
-                    cb,
-                    &images[..n],
-                    last_layout,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                    vk::AccessFlags::TRANSFER_READ,
-                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                    vk::PipelineStageFlags::TRANSFER,
-                );
+                if ms {
+                    // GZ26b2c: each sample into the one-sample image.
+                    self.ms_read_back(cb, images, n, wide_at, last_layout, &ms_passes);
+                } else {
+                    self.barrier(
+                        cb,
+                        &images[..n],
+                        last_layout,
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                        vk::AccessFlags::TRANSFER_READ,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        vk::PipelineStageFlags::TRANSFER,
+                    );
+                }
                 // GZ9b: the aspects of the depth and stencil attachment the
                 // job stores, into their buffer.
                 if let (Some((z, host, buffer)), Some((image, _, _))) = (&zs, zs_image) {
@@ -3862,14 +4130,18 @@ impl Gpu {
                         }
                     }
                 }
-                for ((target, at), (image, _, _)) in targets.iter().zip(offsets).zip(images.iter())
-                {
+                for (i, (target, at)) in targets.iter().zip(offsets).enumerate() {
+                    let (image, region) = if ms {
+                        (images[wide_at + i].0, copy_wide(target, *at))
+                    } else {
+                        (images[i].0, copy(target, *at))
+                    };
                     d.cmd_copy_image_to_buffer(
                         cb,
-                        *image,
+                        image,
                         vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                         staging.buffer,
-                        &[copy(target, *at)],
+                        &[region],
                     );
                 }
                 // GZ24: and the probe's buffers, which the draws' shaders
@@ -3910,13 +4182,19 @@ impl Gpu {
         }
     }
 
-    /// A 2D image of `target`'s format, size and layers, with its memory
-    /// and view: a 2D array view of a view of layers (GZ26b2b).
+    /// A 2D image of `target`'s format, size, layers and samples, with its
+    /// memory and view: a 2D array view of a view of layers (GZ26b2b). A
+    /// multisampled one is filled and read by the passes of GZ26b2c, as a
+    /// colour attachment and a sampled image of its raw format.
     unsafe fn image(
         &self,
         target: &Target,
-        usage: vk::ImageUsageFlags,
+        mut usage: vk::ImageUsageFlags,
     ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
+        let samples = target.view.samples;
+        if samples > 1 {
+            usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED;
+        }
         // SAFETY: the function's contract.
         unsafe {
             self.image_of(
@@ -3927,12 +4205,14 @@ impl Gpu {
                 target.view.layers > 1,
                 usage,
                 vk::ImageAspectFlags::COLOR,
+                samples,
             )
         }
     }
 
-    /// A 2D image of `format`, size and `layers`, with its memory and a
-    /// view of `aspects`, of type 2D array when `array`.
+    /// A 2D image of `format`, size, `layers` and `samples`, with its
+    /// memory and a view of `aspects`, of type 2D array when `array`. A
+    /// multisampled one may be viewed in its raw format too (GZ26b2c).
     #[allow(clippy::too_many_arguments)]
     unsafe fn image_of(
         &self,
@@ -3943,6 +4223,7 @@ impl Gpu {
         array: bool,
         usage: vk::ImageUsageFlags,
         aspects: vk::ImageAspectFlags,
+        samples: u32,
     ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -3960,7 +4241,12 @@ impl Gpu {
                         })
                         .mip_levels(1)
                         .array_layers(layers)
-                        .samples(vk::SampleCountFlags::TYPE_1)
+                        .samples(sample_count(samples))
+                        .flags(if samples > 1 {
+                            vk::ImageCreateFlags::MUTABLE_FORMAT
+                        } else {
+                            vk::ImageCreateFlags::empty()
+                        })
                         .tiling(vk::ImageTiling::OPTIMAL)
                         .usage(usage),
                     None,
@@ -4168,8 +4454,9 @@ impl Gpu {
         bg: &Background,
         formats: &[vk::Format],
         layered: bool,
+        samples: u32,
     ) -> VkResult<GuestPipeline> {
-        let key = (bg.spirv.clone(), formats.to_vec(), layered);
+        let key = (bg.spirv.clone(), formats.to_vec(), layered, samples);
         if let Some(guest) = self.guest.get(&key) {
             return Ok(*guest);
         }
@@ -4222,9 +4509,15 @@ impl Gpu {
                     )
                     .map_err(vkerr("vkCreatePipelineLayout"))?;
                 guest.pipeline = if layered {
-                    self.graphics_of(self.vert_layered, guest.module, guest.layout, formats)?
+                    self.graphics_of(
+                        self.vert_layered,
+                        guest.module,
+                        guest.layout,
+                        formats,
+                        samples,
+                    )?
                 } else {
-                    self.graphics(guest.module, guest.layout, formats)?
+                    self.graphics(guest.module, guest.layout, formats, samples)?
                 };
                 Ok(())
             })()
@@ -4505,6 +4798,7 @@ impl Gpu {
         formats: &[vk::Format],
         zs: (vk::Format, vk::Format),
         probe: bool,
+        samples: u32,
     ) -> VkResult<Vec<DrawPipeline>> {
         let key = |d: &draw::Draw| -> DrawKey {
             (
@@ -4517,6 +4811,7 @@ impl Gpu {
                 plan.push_bytes(d),
                 d.provoking_last,
                 probe,
+                samples,
             )
         };
         let keys: Vec<DrawKey> = plan.draws.iter().map(key).collect();
@@ -4557,6 +4852,7 @@ impl Gpu {
                     k.6,
                     k.7,
                     !k.8,
+                    samples,
                 )?
             };
             self.draws.insert(k, p);
@@ -4581,6 +4877,7 @@ impl Gpu {
         push: u32,
         provoking_last: bool,
         colour_writes: bool,
+        samples: u32,
     ) -> VkResult<DrawPipeline> {
         let mut p = DrawPipeline {
             vs: vk::ShaderModule::null(),
@@ -4697,6 +4994,7 @@ impl Gpu {
                     Some(zs),
                     provoking_last,
                     colour_writes,
+                    samples,
                 )?;
                 Ok(())
             })()
@@ -4960,6 +5258,323 @@ impl Gpu {
         layer_count: vk::REMAINING_ARRAY_LAYERS,
     };
 
+    /// What a multisampled render pass needs that the renderer or the
+    /// device does not have, refused by name before anything is recorded
+    /// (GZ26b2c): the test shader's program, `sampleRateShading`, the
+    /// device's sample counts of colour attachments and sampled images,
+    /// the width of the one-sample image a target's samples move through,
+    /// a host image of the target's format and samples, layers, and a
+    /// depth or stencil buffer.
+    fn multisampled(
+        &self,
+        targets: &[Target],
+        layers: u32,
+        program: Program,
+        zs: bool,
+    ) -> Result<(), String> {
+        let samples = target::job_samples(targets)?;
+        if samples <= 1 {
+            return Ok(());
+        }
+        let name = &self.name;
+        if matches!(program, Program::Test { .. }) {
+            return Err("the test shader draws no multisampled target".into());
+        }
+        if !self.features.sample_rate_shading {
+            return Err(format!(
+                "a multisampled render pass, which needs sampleRateShading, which {name} lacks (GZ26b2c)"
+            ));
+        }
+        if !self.features.ms_counts.contains(sample_count(samples)) {
+            return Err(format!(
+                "a render pass of {samples} samples, which {name} does not give every colour attachment and sampled image (GZ26b2c)"
+            ));
+        }
+        if layers > 1 || targets.iter().any(|t| t.view.layers > 1) {
+            return Err(format!(
+                "a multisampled render target of layers, which the renderer does not draw yet (GZ26b2c)"
+            ));
+        }
+        if zs {
+            return Err(format!(
+                "a multisampled render pass with a depth or stencil buffer, which the renderer does not draw yet (GZ26b2c)"
+            ));
+        }
+        for t in targets {
+            if u64::from(t.width) * u64::from(samples) > u64::from(self.features.max_width) {
+                return Err(format!(
+                    "render target {}: {} pixels of {samples} samples, past the {} texels of the one-sample image its samples move through on {name} (GZ26b2c)",
+                    t.index, t.width, self.features.max_width
+                ));
+            }
+            // SAFETY: the physical device belongs to the live instance.
+            let props = unsafe {
+                self.instance.get_physical_device_image_format_properties(
+                    self.physical,
+                    vk_format(t.format),
+                    vk::ImageType::TYPE_2D,
+                    vk::ImageTiling::OPTIMAL,
+                    vk::ImageUsageFlags::COLOR_ATTACHMENT
+                        | vk::ImageUsageFlags::SAMPLED
+                        | vk::ImageUsageFlags::INPUT_ATTACHMENT
+                        | vk::ImageUsageFlags::TRANSFER_SRC
+                        | vk::ImageUsageFlags::TRANSFER_DST,
+                    vk::ImageCreateFlags::MUTABLE_FORMAT,
+                )
+            };
+            if !props.is_ok_and(|p| p.sample_counts.contains(sample_count(samples))) {
+                return Err(format!(
+                    "render target {}: {:?} of {samples} samples, which {name} has no host image of (GZ26b2c)",
+                    t.index, t.format
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The pipeline of a pass of a multisampled target (GZ26b2c): the
+    /// upload into `samples` samples of the raw format `raw`, or with
+    /// `back` the read-back into the one-sample image.
+    unsafe fn ms_pipeline(
+        &mut self,
+        raw: vk::Format,
+        samples: u32,
+        back: bool,
+    ) -> VkResult<vk::Pipeline> {
+        let key = (raw, samples, back);
+        if let Some(p) = self.ms_pipelines.get(&key) {
+            return Ok(*p);
+        }
+        let (frag, written) = if back {
+            (self.gather, 1)
+        } else {
+            (self.spread, samples)
+        };
+        // SAFETY: the function's contract.
+        let p = unsafe { self.graphics(frag, self.ms_layout, &[raw], written)? };
+        self.ms_pipelines.insert(key, p);
+        Ok(p)
+    }
+
+    /// Record one pass of a multisampled target (GZ26b2c): a rendering of
+    /// its one attachment, the triangle over it, every sample written.
+    unsafe fn ms_pass(&self, cb: vk::CommandBuffer, pass: &MsPass) {
+        let MsPass {
+            pipeline,
+            set,
+            view,
+            width,
+            height,
+            samples,
+            ..
+        } = *pass;
+        let d = &self.device;
+        let attachment = [vk::RenderingAttachmentInfo::default()
+            .image_view(view)
+            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .store_op(vk::AttachmentStoreOp::STORE)];
+        let area = vk::Rect2D {
+            offset: vk::Offset2D { x: 0, y: 0 },
+            extent: vk::Extent2D { width, height },
+        };
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
+            d.cmd_begin_rendering(
+                cb,
+                &vk::RenderingInfo::default()
+                    .render_area(area)
+                    .layer_count(1)
+                    .color_attachments(&attachment),
+            );
+            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+            d.cmd_set_viewport(
+                cb,
+                0,
+                &[vk::Viewport {
+                    x: 0.0,
+                    y: 0.0,
+                    width: width as f32,
+                    height: height as f32,
+                    min_depth: 0.0,
+                    max_depth: 1.0,
+                }],
+            );
+            d.cmd_set_scissor(cb, 0, &[area]);
+            d.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.ms_layout,
+                0,
+                &[set],
+                &[],
+            );
+            d.cmd_push_constants(
+                cb,
+                self.ms_layout,
+                vk::ShaderStageFlags::FRAGMENT,
+                0,
+                &(samples as i32).to_le_bytes(),
+            );
+            d.cmd_draw(cb, 3, 1, 0, 0);
+            d.cmd_end_rendering(cb);
+        }
+    }
+
+    /// The upload of a multisampled job (GZ26b2c), with every image in
+    /// `TRANSFER_DST_OPTIMAL`: each target's packed form into its
+    /// one-sample image, then every sample of its attachment and of each
+    /// load's copy of it from that. The attachments are left as colour
+    /// attachments, the copies and the images of no contents as sampled
+    /// images.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn ms_upload(
+        &self,
+        cb: vk::CommandBuffer,
+        targets: &[Target],
+        offsets: &[usize],
+        staging: &Allocation,
+        images: &[(vk::Image, vk::ImageView, vk::DeviceMemory)],
+        textures: &[(u32, Option<usize>, usize)],
+        wide_at: usize,
+        passes: &[MsPass],
+        copy_wide: impl Fn(&Target, usize) -> vk::BufferImageCopy,
+    ) {
+        let n = targets.len();
+        let wides = &images[wide_at..wide_at + n];
+        let copies: Vec<_> = textures
+            .iter()
+            .filter(|(_, at, _)| at.is_some())
+            .map(|(_, _, image)| images[*image])
+            .collect();
+        let empty: Vec<_> = textures
+            .iter()
+            .filter(|(_, at, _)| at.is_none())
+            .map(|(_, _, image)| images[*image])
+            .collect();
+        let mut written = images[..n].to_vec();
+        written.extend_from_slice(&copies);
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
+            for (i, (target, at)) in targets.iter().zip(offsets).enumerate() {
+                self.device.cmd_copy_buffer_to_image(
+                    cb,
+                    staging.buffer,
+                    wides[i].0,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[copy_wide(target, *at)],
+                );
+            }
+            self.barrier(
+                cb,
+                wides,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::AccessFlags::SHADER_READ,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+            );
+            self.barrier(
+                cb,
+                &written,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::AccessFlags::empty(),
+                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+            );
+            for pass in passes.iter().filter(|p| !p.back) {
+                self.ms_pass(cb, pass);
+            }
+            self.barrier(
+                cb,
+                &images[..n],
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+            );
+            self.barrier(
+                cb,
+                &copies,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                vk::AccessFlags::SHADER_READ,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+            );
+            self.barrier(
+                cb,
+                &empty,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::AccessFlags::empty(),
+                vk::AccessFlags::SHADER_READ,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+            );
+        }
+    }
+
+    /// The read-back of a multisampled job (GZ26b2c), the attachments in
+    /// `last`: every sample of each into its one-sample image, which is
+    /// left as the source of the copy to the packed form.
+    unsafe fn ms_read_back(
+        &self,
+        cb: vk::CommandBuffer,
+        images: &[(vk::Image, vk::ImageView, vk::DeviceMemory)],
+        n: usize,
+        wide_at: usize,
+        last: vk::ImageLayout,
+        passes: &[MsPass],
+    ) {
+        let wides = &images[wide_at..wide_at + n];
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
+            self.barrier(
+                cb,
+                &images[..n],
+                last,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                vk::AccessFlags::SHADER_READ,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+            );
+            self.barrier(
+                cb,
+                wides,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::AccessFlags::SHADER_READ,
+                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+            );
+            for pass in passes.iter().filter(|p| p.back) {
+                self.ms_pass(cb, pass);
+            }
+            self.barrier(
+                cb,
+                wides,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                vk::AccessFlags::TRANSFER_READ,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::TRANSFER,
+            );
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     unsafe fn barrier(
         &self,
@@ -5012,9 +5627,14 @@ impl Drop for Gpu {
         // every handle is of this device and instance.
         unsafe {
             let _ = self.device.device_wait_idle();
-            for pipeline in self.pipelines.values() {
+            for pipeline in self.pipelines.values().chain(self.ms_pipelines.values()) {
                 self.device.destroy_pipeline(*pipeline, None);
             }
+            self.device.destroy_pipeline_layout(self.ms_layout, None);
+            self.device
+                .destroy_descriptor_set_layout(self.ms_set_layout, None);
+            self.device.destroy_shader_module(self.spread, None);
+            self.device.destroy_shader_module(self.gather, None);
             for guest in self.guest.values() {
                 self.destroy_guest(guest);
             }
