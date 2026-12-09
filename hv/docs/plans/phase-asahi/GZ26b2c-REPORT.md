@@ -8,7 +8,7 @@ card: 1879
 # GZ26b2c of phase asahi GS3: samples on the host
 
 The verification report of GZ26b2c, which `GZ26b2-REPORT.md` split off.
-Its codes are cited as GZ26b2 F1 and F2. Codes `F1` to `F3` here are new
+Its codes are cited as GZ26b2 F1 and F2. Codes `F1` to `F5` here are new
 and belong to this report. No Apple file is in the repo or in CI (C2).
 Nothing of Mesa is copied (D3).
 
@@ -30,8 +30,9 @@ Nothing of Mesa is copied (D3).
   read-back is a draw into the one-sample image that fetches sample
   `x % samples` of pixel `x / samples` from the attachment, and the image
   is copied back to the packed form. Both passes view both images in the
-  unsigned format of the texel's size (`raw_format`: `R8_UINT` to
-  `R32G32B32A32_UINT`), so every bit moves unchanged (F1).
+  raw format of the texel's size (`raw_format`: unsigned normalised bytes
+  or 16-bit components, `R32G32B32A32_SFLOAT` for 16 bytes), which a float
+  carries exactly (F1).
 - **The load of a multisampled target by the background program**
   (`vulkan.rs`, `background.rs`). The copy that a load samples is a
   multisampled image, filled by the same upload. The translation already
@@ -47,14 +48,17 @@ Nothing of Mesa is copied (D3).
   layered target (F2), a depth or stencil buffer (F3), and the test
   shader's program.
 - **`gs3-vk samples`** (`scripts/asahi-mesa/gs3-vk.c`,
-  `gs3-vk-samples-tri.frag`, `gs3-vk-samples.frag`). One render pass
-  clears an RGBA8 image of 4 samples in optimal tiling and draws the
-  triangle. A second render pass loads the image and draws over it a
-  fragment shader that runs once per sample, reads its own sample
-  through `VK_KHR_dynamic_rendering_local_read` and writes it into a
-  storage buffer, one word a sample. The CPU checks each sample of each
-  pixel against the triangle's cover of the standard location of that
-  sample, and counts the pixels on the edges that hold both colours.
+  `gs3-vk-samples-tri.frag`, `gs3-vk-samples-two.frag`). One render pass
+  clears an RGBA8 image of 4 samples, 64 by 64, in optimal tiling and
+  draws the triangle. A second render pass loads the image and draws a
+  second triangle in a colour of its own. Vulkan reads no multisampled
+  image back to the host, so the CPU reads the image's memory, which is
+  host-visible on the M1, in the AGX layout (facts of Mesa's `ail`, D3):
+  GPU-tiled, a pixel one element of its 4 samples side by side, tiles of
+  32 by 32 pixels in raster order with the bits of x and y in turn inside
+  (F4). Each sample of each pixel is checked against the two triangles'
+  cover of the standard location of that sample, and the pixels on the
+  edges that hold both colours are counted.
 
 ## Proofs
 
@@ -64,26 +68,47 @@ Nothing of Mesa is copied (D3).
   and Mesa's load program of 4 samples gives back a pattern in which no
   two samples of a pixel are alike, byte for byte, with no byte of the
   span changed. Lavapipe has no 2 samples, and the test skips them there
-  by name. RESULT-LAVAPIPE
+  by name. All of `apple::agx` on lavapipe: 319 passed, 0 failed.
 - `render_tests.rs`, with no device:
   `a_load_of_one_sample_in_a_multisampled_render_pass_is_refused_by_name`.
 - The GS3 seam, `s1_apple.rs`:
   `a_multisampled_image_on_mesa_honeykrisp_is_read_back_sample_by_sample`,
-  run by `measure/gz26b2c/run.sh seam`. RESULT-SEAM
+  run by `measure/gz26b2c/run.sh seam` on helios, on renderD129 through
+  RADV's ICD alone, under `win3d-gpu-AMD1.lock`: passed in 8 s.
+  `gs3-vk samples`: `framebufferColorSampleCounts 0x7`, `0 of 16384
+  samples are wrong, 16 on an edge`, `918 pixels inside, 108 pixels of
+  both colours, 1152 samples of the second triangle`. Both render jobs ran
+  with no refusal. No Xid and no device lost.
 
 ## Findings
 
-- **F1. The raw format is needed.** A float view of the passes would not
-  move every value unchanged: a signed normalised -128 comes back as -127,
-  and an sRGB value is decoded and encoded again. Every host colour format
-  is 1, 2, 4, 8 or 16 bytes a texel, and an unsigned format of that size
-  is in its compatibility class.
+- **F1. The raw format is needed, and it is not an integer format.** A
+  view in the target's own format would not move every value unchanged: a
+  signed normalised -128 comes back as -127, and an sRGB value is decoded
+  and encoded again. An unsigned integer view of the texel's size would,
+  but RADV and lavapipe render no multisampled integer framebuffer
+  (`framebufferIntegerColorSampleCounts` is 1). Unsigned normalised bytes
+  and 16-bit components move exactly through a float. A texel of 16 bytes
+  moves as four 32-bit floats, which a device may change for a NaN
+  payload or a denormal.
 - **F2. A layered multisampled target is refused.** It needs the passes
   per layer, with a view of each layer. Left for a later card.
 - **F3. A multisampled depth or stencil buffer is refused.** It needs the
   same passes for the depth and stencil aspects, which a fragment shader
   writes through `FragDepth` and `FragStencilRef`. Left for a later card,
   with GZ26b2b F3.
+- **F4. A guest read of a multisampled image by a shader is not drawn.**
+  The first `gs3-vk samples` read every sample back through local read
+  in a second render pass. Mesa reads a multisampled input attachment as
+  a texture of dimension `2d_ms`, which the texture path of a draw
+  refuses (`sampling.rs`, "a multisampled texture"), and the shader read
+  `internal_coverage_mask` and stored to a buffer, which the fragment
+  translation refuses. Multisampled textures in a draw (their host image
+  needs the upload of this card), and stores from a fragment shader, are
+  left for a later card. The proof reads the memory on the CPU instead.
+- **F5. Lavapipe has 1, 4 and 8 samples, RADV 1, 2, 4 and 8.** The
+  harness proves 4 samples; 2 samples are proven only where the device
+  has them.
 
 ## Commands
 
