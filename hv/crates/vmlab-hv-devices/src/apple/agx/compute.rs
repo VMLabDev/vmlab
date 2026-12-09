@@ -300,8 +300,7 @@ impl KernelCache {
         bindings: &Bindings,
     ) -> Result<Translation, translate::TranslateError> {
         let same = |c: &CachedKernel| {
-            &c.bindings == bindings
-                && (Arc::ptr_eq(&c.program, program) || *c.program == **program)
+            &c.bindings == bindings && (Arc::ptr_eq(&c.program, program) || *c.program == **program)
         };
         if let Some(c) = self
             .by_code

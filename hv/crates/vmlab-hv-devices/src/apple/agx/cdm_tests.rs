@@ -995,7 +995,8 @@ fn a_translated_kernel_is_taken_from_the_cache_only_for_the_same_code_and_bindin
     let stream = fuzzing::UVA + 2 * PAGE;
     let words = fuzzing::UVA + 3 * PAGE;
     let code = words + 0x100;
-    let other = words + 0x200;
+    // Another page: the bytes kept of the code run to the end of its page.
+    let other = fuzzing::UVA + 4 * PAGE + 0x100;
     let list = |at: u64| {
         let mut list = vec![usc::SHADER, 0];
         list.extend_from_slice(&((at - fuzzing::UVA) as u32).to_le_bytes());
