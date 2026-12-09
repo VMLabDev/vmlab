@@ -506,3 +506,155 @@ fn mesas_blend_into_a_spilled_render_target_loads_it_by_address() {
         assert_eq!(written, want, "{what}: the words written");
     }
 }
+
+/// The byte of sample `s` of pixel (`x`, `y`) of a multisampled RGBA32F
+/// image of 4 samples, `w` pixels across, from its base: elements of 64
+/// bytes, the samples side by side, in tiles of 16 by 16 elements in raster
+/// order with the bits of x and y in turn inside (`gs3-vk samples32` reads
+/// it so).
+fn sample32_offset(w: u32, x: u32, y: u32, s: u32) -> u64 {
+    let across = w.div_ceil(16);
+    let tile = u64::from((y / 16) * across + x / 16);
+    let (mut ix, mut iy, mut inside, mut bit) = (x % 16, y % 16, 0u64, 0);
+    while ix != 0 || iy != 0 {
+        inside |= u64::from(ix & 1) << bit | u64::from(iy & 1) << (bit + 1);
+        ix >>= 1;
+        iy >>= 1;
+        bit += 2;
+    }
+    (tile * 256 + inside) * 64 + u64::from(s) * 16
+}
+
+/// The multisampled case of GZ26b4: the background program and the
+/// fragment program of `gs3-vk samples32`, `eight32` with 4 samples (the
+/// corpus `vk_spill_ms.jsonl`, cut by `measure/gz26b4/cut.py`). Four samples
+/// of RGBA32F fill the 64 bytes of the tilebuffer with attachment 0, so 1
+/// to 7 spill. Each program loops over the samples, tests each against
+/// `internal_coverage_mask` and stores it with an `imgw` of the buffer form
+/// (GZ16e) whose offset in the table it writes inside the loop. Run once
+/// for each sample, as the renderer runs a program that writes single
+/// samples, each run writes that sample of each spilled target, 16 bytes
+/// at its place in the tiling, and no other byte.
+#[test]
+fn mesas_multisampled_spilled_render_targets_are_written_a_sample_at_a_time() {
+    const SAMPLES: u32 = 4;
+    const IN_TILE_MS: u32 = 1;
+    let corpus: Vec<Value> = corpus("vk_spill_ms.jsonl");
+    assert_eq!(corpus.len(), PROGRAMS, "the corpus of mesa-26.3.1");
+    for p in &corpus {
+        let name = p["name"].as_str().unwrap();
+        let clear = name == "ms_background";
+        let program = program_of(p);
+        if let Some(pre) = &program.preamble {
+            check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), name);
+        }
+        check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), name);
+
+        // H: the offsets the trace follows inside the loop of the samples.
+        let heap = heap_images(&program).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut offsets: Vec<u32> = heap.iter().map(|h| h.offset).collect();
+        offsets.sort_unstable();
+        assert_eq!(
+            offsets,
+            (IN_TILE_MS..TARGETS)
+                .map(|n| (2 * n + 1) * PBE_SIZE as u32)
+                .collect::<Vec<_>>(),
+            "{name}: the PBE descriptors of the spilled targets"
+        );
+
+        let mut bindings = Bindings {
+            tile: vec![(0, 0)],
+            samples: SAMPLES,
+            float_targets: (0..TARGETS).collect(),
+            ..Bindings::default()
+        };
+        let e = translate(&program, Stage::Fragment, &bindings).expect_err("no image by address");
+        assert!(e.to_string().contains("no image by address"), "{name}: {e}");
+
+        let table_va = p["table_va"].as_u64().unwrap();
+        let table = bytes(p["table"].as_str().unwrap());
+        let mut pages: HashSet<u64> = HashSet::new();
+        for va in (table_va & !(PAGE - 1)..table_va + table.len() as u64).step_by(PAGE as usize) {
+            pages.insert(va);
+        }
+        let mut images = Vec::new();
+        for h in &heap {
+            let at = h.offset as usize;
+            let image =
+                decode_pbe(&table[at..at + PBE_SIZE]).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let a = image
+                .address_image(h.slot, [0, 1, 2, 3])
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let size = sample32_offset(WIDTH, 0, HEIGHT.next_multiple_of(16), 0);
+            for va in (a.layout.base & !(PAGE - 1)..a.layout.base + size).step_by(PAGE as usize) {
+                pages.insert(va);
+            }
+            images.push((h.offset / PBE_SIZE as u32 / 2, a.layout.base));
+            bindings.address_images.push(a);
+        }
+        let t = translate(&program, Stage::Fragment, &bindings)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let i = &t.interface;
+        assert!(i.stores, "{name}: it writes guest memory");
+        let uniforms: Vec<u32> = {
+            let mut b = bytes(p["uniforms"].as_str().unwrap());
+            b.resize(
+                (i.uniform_halves as usize * 2)
+                    .next_multiple_of(4)
+                    .max(b.len()),
+                0,
+            );
+            b.chunks(4)
+                .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+                .collect()
+        };
+        let memory = Memory::new(pages);
+        memory.put(table_va, &table);
+        let push = [TABLE as u32, 0, ZERO as u32, 0];
+        let none =
+            |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("{name}: no image access") };
+        for (x, y) in [(0, 0), (50, 49), (17, 3), (WIDTH - 1, HEIGHT - 1)] {
+            for s in 0..SAMPLES {
+                let what = format!("{name} at ({x}, {y}) sample {s}");
+                let written: RefCell<Vec<u64>> = RefCell::default();
+                let read = |a: u64| memory.word(a);
+                let store = |a: u64, v: u32| {
+                    if !memory.mapped(a) {
+                        return false;
+                    }
+                    written.borrow_mut().push(a);
+                    memory.words.borrow_mut().insert(a, v);
+                    true
+                };
+                let env = Env {
+                    frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+                    sample_id: s as i32,
+                    invocation: [x, y, 0],
+                    uniforms: &uniforms,
+                    fetch: &none,
+                    read: &none,
+                    inputs: &exec::no_inputs,
+                    sample: &exec::no_samples,
+                    vertex: [0; 2],
+                    push: &push,
+                    memory: &read,
+                };
+                exec::run_device(&t.spirv, &env, &store).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let mut want = Vec::new();
+                for &(n, base) in &images {
+                    let at = DEVICE + base + sample32_offset(WIDTH, x, y, s);
+                    let got: Vec<f32> = (0..4)
+                        .map(|c| f32::from_bits(memory.word(at + 4 * c).unwrap()))
+                        .collect();
+                    assert_eq!(got, colour(n, clear), "{what}: spilled rt {n}");
+                    want.extend((0..4).map(|c| at + 4 * c));
+                }
+                let mut written = written.into_inner();
+                written.sort_unstable();
+                written.dedup();
+                want.sort_unstable();
+                assert_eq!(written, want, "{what}: the words written");
+            }
+        }
+    }
+}
