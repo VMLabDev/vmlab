@@ -1325,6 +1325,7 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
             linear_layer_stride: 0,
             page_aligned_layers: false,
             compressed: false,
+            samples: 1,
         },
     });
     // The driver's push descriptor at 48 in its set; the root table and
