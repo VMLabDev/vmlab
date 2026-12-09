@@ -51,7 +51,7 @@ the runs are at `215ea2caa`, whose code is that of this card.
   of its program. `the_cache_of_translated_kernels_starts_again_past_its_limit`
   checks the limit.
 
-## H1. The seam and GU12
+## The seam and GU12
 
 `a_geometry_shader_and_a_tessellated_patch_on_mesa_asahi_match_the_pictures_of_llvmpipe`
 at `215ea2caa` (`measure/gz19b/logs/seam.txt`): both pictures are the same

@@ -2058,7 +2058,7 @@ fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
 
     kernel("kload_image");
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     let d = &r.dispatches[0];
     let mut got: Vec<(u32, bool, u64)> = d
         .images
@@ -2072,7 +2072,13 @@ fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
     // The load's level is u6l, which the word list fills with 0 and no
     // instruction writes: another value there is refused by name.
     write(uniforms + 24, &1u32.to_le_bytes());
-    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    let err = compute::run(
+        &job,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(err.contains("at level 1, from u6l, not 0"), "{err}");
     write(uniforms + 24, &0u32.to_le_bytes());
 
@@ -2085,7 +2091,7 @@ fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
     write(set + 8512, &encode_texture(&texture(true)));
     write(src, &[0u8; 2048]);
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     let d = &r.dispatches[0];
     let got: Vec<(u32, bool, u64)> = d
         .images
@@ -2101,7 +2107,13 @@ fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
     // With no state store and no word, the slots are named by nobody:
     // the main part alone, its preamble a `stop`.
     write(code + 0x400, &[0x88, 0x00]);
-    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    let err = compute::run(
+        &job,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         err.contains("no texture word and no state store names state slot"),
         "{err}"
