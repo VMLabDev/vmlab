@@ -210,7 +210,8 @@ fn kernels_that_sample_bind_by_descriptor_and_translate() {
             // #1890: the preamble copies the texture descriptor of the
             // loaded image into slot 0 and the PBE descriptor of the stored
             // one into slot 1, at constant offsets of the set.
-            let slots: Vec<(DescriptorKind, u32)> = found.iter().map(|d| (d.kind, d.slot)).collect();
+            let slots: Vec<(DescriptorKind, u32)> =
+                found.iter().map(|d| (d.kind, d.slot)).collect();
             assert_eq!(
                 slots,
                 [(DescriptorKind::Texture, 0), (DescriptorKind::Texture, 1)],
