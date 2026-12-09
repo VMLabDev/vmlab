@@ -322,13 +322,20 @@ fn translate_kernel(
     // Each image of the kernel: its slot, the image, whether written, and
     // the swizzle of a load.
     let mut found = Vec::new();
+    // GZ26b4: a slot a state store of the preamble fills (Mesa's
+    // decompress of a multisampled image loads both of its descriptors from
+    // the heap) has its descriptor from there, not from a word.
+    let descriptor = |users: &mut UserVm, ts: u32| match slots.textures.get(&ts) {
+        Some(bytes) => Ok(*bytes),
+        None => descriptor(job, users, kernel, ts, &what),
+    };
     for &ts in &written {
-        let bytes = descriptor(job, users, kernel, ts, &what)?;
+        let bytes = descriptor(users, ts)?;
         let image = image::decode_pbe(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         found.push((ts, image, true, [0, 1, 2, 3]));
     }
     for &ts in &loaded {
-        let bytes = descriptor(job, users, kernel, ts, &what)?;
+        let bytes = descriptor(users, ts)?;
         let t = texture::decode_texture(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         let image =
             WrittenImage::from_texture(&t).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
