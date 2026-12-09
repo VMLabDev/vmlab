@@ -1174,8 +1174,8 @@ fn gl_window_pbe(channels: u32, swizzle: [u32; 4], meta: Option<u64>) -> [u8; 24
 #[test]
 fn the_gl_drivers_ten_bit_and_compressed_window_targets_decode() {
     for x in 0..3 {
-        let t = target::decode_pbe(0, &gl_window_pbe(values::R10G10B10A2, [2, 1, 0, x], None))
-            .unwrap();
+        let t =
+            target::decode_pbe(0, &gl_window_pbe(values::R10G10B10A2, [2, 1, 0, x], None)).unwrap();
         assert!(t.format.bgra, "the swizzle [2, 1, 0, {x}]");
         assert_eq!(t.format.channels, values::R10G10B10A2);
         assert_eq!(
@@ -1190,7 +1190,10 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_decode() {
         vulkan::host_format(rgb.format),
         Some(ash::vk::Format::A2B10G10R10_UNORM_PACK32)
     );
-    for (channels, swizzle) in [(values::R8G8B8A8, BGRA), (values::R10G10B10A2, [2, 1, 0, 0])] {
+    for (channels, swizzle) in [
+        (values::R8G8B8A8, BGRA),
+        (values::R10G10B10A2, [2, 1, 0, 0]),
+    ] {
         let t = target::decode_pbe(0, &gl_window_pbe(channels, swizzle, Some(GL_META))).unwrap();
         assert_eq!(t.view.meta, Some(GL_META), "{channels:#x}");
         assert_eq!(t.drawable(), Ok(()));
@@ -1314,7 +1317,9 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_are_written_back() {
     }
     let notes = run_job_to(&scene, &mut renderer, false);
     assert!(
-        notes.iter().any(|n| n.contains("which the model does not decode")),
+        notes
+            .iter()
+            .any(|n| n.contains("which the model does not decode")),
         "{notes:?}"
     );
 }

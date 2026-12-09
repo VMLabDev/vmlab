@@ -548,8 +548,14 @@ pub fn plan(
             // list, so a strip or a fan is drawn as the list of its
             // primitives, bounded before it is made.
             let budget = (MAX_SPLIT_PRIMITIVES - split) / u64::from(d.instances.max(1));
-            let (topology, list) = as_list(d.topology, d.count, d.indices.as_ref(), d.provoking_last, budget)
-                .map_err(|why| format!("draw {n}: {why}"))?;
+            let (topology, list) = as_list(
+                d.topology,
+                d.count,
+                d.indices.as_ref(),
+                d.provoking_last,
+                budget,
+            )
+            .map_err(|why| format!("draw {n}: {why}"))?;
             if list.count == 0 {
                 d.count = 0;
                 continue;
@@ -1030,9 +1036,7 @@ pub fn as_list(
         &direct
     };
     let runs = || all.split(move |v| Some(*v) == restart);
-    let primitives: u64 = runs()
-        .map(|r| r.len().saturating_sub(per - 1) as u64)
-        .sum();
+    let primitives: u64 = runs().map(|r| r.len().saturating_sub(per - 1) as u64).sum();
     if primitives > budget {
         return Err(format!(
             "a {topology:?} of {primitives} primitives whose fragment shader reads the tile: more than the {MAX_SPLIT_PRIMITIVES} primitives one job issues one at a time"
