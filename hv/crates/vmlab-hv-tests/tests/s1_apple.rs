@@ -5876,20 +5876,30 @@ fn gs3_machine(what: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
         );
         return None;
     };
+    Some(gz22_machine(&boot, &deqp, "hv-s1-apple-gs3-"))
+}
+
+/// The machine of the guest seams on the stage gz22: the 16K fork kernel
+/// `boot` with the raw image `disk` as the ANS2's read-only disk, 8 vCPUs,
+/// at its shell with the GPU driver bound, on the render node
+/// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
+/// `renderD128`). `prefix` names its temporary folder.
+fn gz22_machine(
+    boot: &Path,
+    disk: &Path,
+    prefix: &str,
+) -> (tempfile::TempDir, Running, UnixStream) {
     let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
         .unwrap_or_else(|_| "/dev/dri/renderD129".into());
     assert_ne!(
         node, "/dev/dri/renderD128",
         "C2: the tests never take renderD128"
     );
-    let dir = tempfile::Builder::new()
-        .prefix("hv-s1-apple-gs3-")
-        .tempdir()
-        .unwrap();
+    let dir = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
     let console = dir.path().join("console.sock");
     let none = serde_json::json!([]);
     let disks = serde_json::json!([
-        {"id": "vmlab-ans", "path": deqp, "format": "raw", "read_only": true,
+        {"id": "vmlab-ans", "path": disk, "format": "raw", "read_only": true,
          "vmstate": false, "bus": "apple_nvme"}
     ]);
     let extra = serde_json::json!({
@@ -5899,7 +5909,7 @@ fn gs3_machine(what: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
     });
     let mut machine = Running::start_with_extra(
         dir.path(),
-        &boot,
+        boot,
         &console,
         8,
         &disks,
@@ -5914,7 +5924,7 @@ fn gs3_machine(what: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
         machine.diagnostics()
     );
     let serial = console_client(&console);
-    Some((dir, machine, serial))
+    (dir, machine, serial)
 }
 
 /// The GPU lines of vmlab-hv's log, printed.
@@ -6318,64 +6328,161 @@ fn the_deqp_gles31_cases_run_on_mesa_asahi_in_the_guest() {
         );
         return;
     };
-    let cases = std::env::var("VMLAB_HV_TEST_APPLE_GZ15B_CASES")
+    gles_deqp_baseline(
+        &boot,
+        &deqp,
+        "VMLAB_HV_TEST_APPLE_GZ15B_CASES",
+        "dEQP-GLES31.functional.compute.",
+        "VMLAB_HV_TEST_APPLE_GZ15B_OUT",
+        "VMLAB_HV_TEST_APPLE_GZ15B_DEBUG",
+        "hv-s1-apple-gz15b-",
+    );
+}
+
+/// GZ18b (S2 of `hv/docs/plans/phase-asahi/GZ18-REPORT.md`), the seam of
+/// transform feedback: on the machine of [`gz22_machine`] with the stage
+/// gz22's kernel (`VMLAB_HV_TEST_APPLE_GZ22_LINUX`) and the image of the
+/// GLES 3.0 tests (`VMLAB_HV_TEST_APPLE_GZ18B_DEQP`), `gz18-xfb` captures
+/// the transform feedback of three triangles in two draws, five frames.
+/// Each frame the buffer is read back exact (9 vertices of gl_Position and
+/// a value of gl_VertexID, the words after them unwritten), the
+/// primitives-written query reads 3, and every pixel of the same draws away
+/// from an edge has its triangle's colour or the clear colour. Mesa's GL
+/// driver draws it through a pass-through geometry shader (GF28): a chain
+/// of compute launches in the render batch and an indirect indexed draw
+/// from its heap (GF27), so the values are there only if the model ran
+/// both. The program prints the time of each frame (GU12) and the test
+/// prints vmlab-hv's GPU lines beside it. `ASAHI_MESA_DEBUG=nocompress`
+/// keeps the render target uncompressed: `glReadPixels` of a compressed
+/// one runs the driver's read-back kernel, which samples a texture, and a
+/// kernel does not yet (R2 of `GZ23-REPORT.md`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-gles3 built from their pinned sources (just asahi-gz18b)"
+)]
+fn a_gles_transform_feedback_on_mesa_asahi_reads_back_its_buffer_query_and_picture_exact() {
+    let (Some(boot), Some(deqp)) = (
+        input("VMLAB_HV_TEST_APPLE_GZ22_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_GZ18B_DEQP"),
+    ) else {
+        eprintln!(
+            "skipping the transform feedback of apple GZ18b: set VMLAB_HV_TEST_APPLE_GZ22_LINUX \
+             and VMLAB_HV_TEST_APPLE_GZ18B_DEQP (just asahi-gz18b)"
+        );
+        return;
+    };
+    let (_dir, mut machine, mut serial) = gz22_machine(&boot, &deqp, "hv-s1-apple-gz18b-");
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
+         ASAHI_MESA_DEBUG=nocompress /bin/gz18-xfb; echo gz18-xfb exit $?",
+    );
+    eprintln!("== gz18-xfb ==\n{run}");
+    print_agx_lines(&machine);
+    let mut want = vec![
+        "gz18-xfb: GL_RENDERER Apple M1".to_string(),
+        "gz18-xfb: the buffer, the query and the picture are exact".to_string(),
+        "gz18-xfb: done".to_string(),
+        "gz18-xfb exit 0".to_string(),
+    ];
+    for frame in 1..=5 {
+        want.push(format!(
+            "gz18-xfb: frame {frame}: 3 primitives written, 0 of 80 words are wrong, 0 of "
+        ));
+    }
+    for line in &want {
+        assert!(
+            run.contains(line.as_str()),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The dEQP baseline of GZ18b: `dEQP-GLES3.functional.transform_feedback.`
+/// of the must-pass list `gles3-main` (or the cases that
+/// `VMLAB_HV_TEST_APPLE_GZ18B_CASES` names), run by the runner of the image
+/// of `hv/scripts/asahi-deqp-gles31.sh <dir> gles3`
+/// (`VMLAB_HV_TEST_APPLE_GZ18B_DEQP`) in the machine of [`gz22_machine`],
+/// as GZ15b runs its group. The results are the baseline, not a bar: the
+/// test asserts that every case got a result, and appends the results to
+/// `VMLAB_HV_TEST_APPLE_GZ18B_OUT` when it is set. The guest's
+/// `ASAHI_MESA_DEBUG` is `VMLAB_HV_TEST_APPLE_GZ18B_DEBUG` when it is set
+/// (`nocompress`, as `gz18-xfb` runs).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-gles3 built from their pinned sources (just asahi-gz18b)"
+)]
+fn the_deqp_gles3_transform_feedback_cases_run_on_mesa_asahi_in_the_guest() {
+    let (Some(boot), Some(deqp)) = (
+        input("VMLAB_HV_TEST_APPLE_GZ22_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_GZ18B_DEQP"),
+    ) else {
+        eprintln!(
+            "skipping the dEQP GLES 3 baseline of apple GZ18b: set VMLAB_HV_TEST_APPLE_GZ22_LINUX \
+             and VMLAB_HV_TEST_APPLE_GZ18B_DEQP (just asahi-gz18b)"
+        );
+        return;
+    };
+    gles_deqp_baseline(
+        &boot,
+        &deqp,
+        "VMLAB_HV_TEST_APPLE_GZ18B_CASES",
+        "dEQP-GLES3.functional.transform_feedback.",
+        "VMLAB_HV_TEST_APPLE_GZ18B_OUT",
+        "VMLAB_HV_TEST_APPLE_GZ18B_DEBUG",
+        "hv-s1-apple-gz18b-",
+    );
+}
+
+/// The dEQP baseline of a GLES image of `hv/scripts/asahi-deqp-gles31.sh`
+/// on the machine of [`gz22_machine`]: the image `deqp` mounted, its runner
+/// run on every case that the variable `cases_env` names (case names or
+/// prefixes ending in `.`, separated by spaces; else `default_cases`), one
+/// case a start of the program, each line vmlab-hv logs about the GPU kept
+/// with the case that made it (`@H <case> <line>`), the guest's
+/// `ASAHI_MESA_DEBUG` the words of the variable `debug_env` when it is set.
+/// Asserts that every case got a result, and appends the results to the
+/// file that `out_env` names when it is set.
+fn gles_deqp_baseline(
+    boot: &Path,
+    deqp: &Path,
+    cases_env: &str,
+    default_cases: &str,
+    out_env: &str,
+    debug_env: &str,
+    prefix: &str,
+) {
+    let cases = std::env::var(cases_env)
         .ok()
         .filter(|cases| !cases.trim().is_empty())
-        .unwrap_or_else(|| "dEQP-GLES31.functional.compute.".into());
+        .unwrap_or_else(|| default_cases.into());
     assert!(
         cases
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-')),
-        "VMLAB_HV_TEST_APPLE_GZ15B_CASES holds case names and prefixes: {cases:?}"
+        "{cases_env} holds case names and prefixes: {cases:?}"
     );
-    let debug = std::env::var("VMLAB_HV_TEST_APPLE_GZ15B_DEBUG").unwrap_or_default();
+    let debug = std::env::var(debug_env).unwrap_or_default();
     assert!(
         debug.chars().all(|c| c.is_ascii_alphanumeric() || c == ','),
-        "VMLAB_HV_TEST_APPLE_GZ15B_DEBUG holds Mesa's debug words: {debug:?}"
+        "{debug_env} holds Mesa's debug words: {debug:?}"
     );
     let debug = if debug.is_empty() {
         debug
     } else {
         format!("ASAHI_MESA_DEBUG={debug} ")
     };
-    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
-        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
-    assert_ne!(
-        node, "/dev/dri/renderD128",
-        "C2: the tests never take renderD128"
-    );
-    let dir = tempfile::Builder::new()
-        .prefix("hv-s1-apple-gz15b-")
-        .tempdir()
-        .unwrap();
-    let console = dir.path().join("console.sock");
-    let none = serde_json::json!([]);
-    let disks = serde_json::json!([
-        {"id": "vmlab-ans", "path": deqp, "format": "raw", "read_only": true,
-         "vmstate": false, "bus": "apple_nvme"}
-    ]);
-    let extra = serde_json::json!({
-        "display": {"device": "apple-boot-fb", "gpu": "agx",
-                    "render_node": node,
-                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
-    });
-    let mut machine = Running::start_with_extra(
-        dir.path(),
-        &boot,
-        &console,
-        8,
-        &disks,
-        &none,
-        Some("apple-m1"),
-        &extra,
-    );
-    let log = machine.wait_for("asahi init: shell");
-    assert!(
-        log.contains("Initialized asahi"),
-        "{}",
-        machine.diagnostics()
-    );
-    let mut serial = console_client(&console);
+    let (_dir, mut machine, mut serial) = gz22_machine(boot, deqp, prefix);
     let mut n = 0;
     let listed = shell(
         &mut machine,
@@ -6394,11 +6501,11 @@ fn the_deqp_gles31_cases_run_on_mesa_asahi_in_the_guest() {
     let names: Vec<String> = listed
         .lines()
         .map(str::trim)
-        .filter(|line| line.starts_with("dEQP-GLES31."))
+        .filter(|line| line.starts_with("dEQP-"))
         .map(String::from)
         .collect();
     assert!(!names.is_empty(), "no case is named by {cases:?}\n{listed}");
-    eprintln!("== dEQP GLES 3.1: {} cases ==", names.len());
+    eprintln!("== dEQP: {} cases ==", names.len());
     let gpu_lines = |machine: &Running| -> Vec<String> {
         std::fs::read_to_string(&machine.hv_log)
             .unwrap_or_default()
@@ -6443,10 +6550,8 @@ fn the_deqp_gles31_cases_run_on_mesa_asahi_in_the_guest() {
     }
     let refs: Vec<&str> = results.iter().map(String::as_str).collect();
     let counts = gz15b_counts(&refs);
-    eprintln!("== dEQP GLES 3.1: in all ==\n{counts:?}");
-    if let Some(out) =
-        std::env::var_os("VMLAB_HV_TEST_APPLE_GZ15B_OUT").filter(|out| !out.is_empty())
-    {
+    eprintln!("== dEQP: in all ==\n{counts:?}");
+    if let Some(out) = std::env::var_os(out_env).filter(|out| !out.is_empty()) {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
