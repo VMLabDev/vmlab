@@ -2791,7 +2791,7 @@ impl Gpu {
                 .stencil_attachment_format(stencil_format);
             let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
             let info = vk::GraphicsPipelineCreateInfo::default()
-                .stages(&stages)
+                .stages(stages)
                 .vertex_input_state(&vertex)
                 .input_assembly_state(&assembly)
                 .viewport_state(&viewport)
