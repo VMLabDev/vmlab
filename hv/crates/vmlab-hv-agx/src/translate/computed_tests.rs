@@ -141,6 +141,7 @@ fn the_probe_puts_each_key_into_its_set_once_and_samples_nothing() {
     assert!(t.interface.computed);
     assert_eq!(t.interface.push_bytes, COMPUTED_PUSH_BYTES);
     assert_eq!(t.interface.table_images, 0);
+    assert_eq!(t.interface.table_image, None);
     let device = Device::new(&[]);
     // 64 offsets of a 32-byte array element, each reached twice.
     for round in 0..2 {
@@ -182,6 +183,16 @@ fn the_real_draw_samples_the_element_of_its_key_and_counts_a_miss() {
     };
     let t = translate(&program(), Stage::Fragment, &bindings(computed)).unwrap();
     assert_eq!(t.interface.table_images, images);
+    let table = t.interface.table_image.expect("the table's image type");
+    assert_eq!(
+        (table.binding, table.class, table.dim, table.arrayed),
+        (
+            TABLE_BINDING,
+            Class::Float,
+            crate::spirv::num::DIM_2D,
+            false
+        )
+    );
     assert_eq!(t.interface.push_bytes, COMPUTED_PUSH_BYTES);
     let mut keys: Vec<u64> = [0x80, 0x20, 0x200, 0x60, 0x100]
         .iter()

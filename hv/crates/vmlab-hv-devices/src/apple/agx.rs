@@ -97,6 +97,11 @@ mod image_atomic_tests;
 mod image_tests;
 pub mod initdata;
 pub mod miptree;
+pub mod probe_set;
+#[cfg(test)]
+pub mod probe_set_fuzzing;
+#[cfg(test)]
+mod probe_set_tests;
 pub mod queue;
 pub mod sampling;
 pub mod sparse;
