@@ -225,6 +225,7 @@ fn a_draw(vs: usize, fs: usize) -> Draw {
         depth_bias: None,
         provoking_last: false,
         keys: Vec::new(),
+        occlusion: None,
     }
 }
 
@@ -238,6 +239,7 @@ fn the_probes_plan_holds_the_draws_with_a_computed_texture_and_their_push_consta
         ],
         draws: vec![a_draw(0, 0), a_draw(0, 2), a_draw(1, 1), a_draw(1, 2)],
         zs: None,
+        occlusion_base: 0,
     };
     assert_eq!(
         plan.draws

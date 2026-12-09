@@ -22,10 +22,12 @@
 # (asahi-mesa/gs3-vk.c, ours), built against the Vulkan headers of Mesa's
 # tree with its two shaders compiled to SPIR-V by glslang. Card GZ23 adds
 # the fragment shader of its textured frame (asahi-mesa/gs3-vk-tex.frag),
-# compiled the same way into gs3-vk, and card GZ24 the fragment shader of
-# its picked frame (asahi-mesa/gs3-vk-pick.frag, the GLSL of the harness's
-# pick.frag), and its GL program (asahi-mesa/gz24-pick.c, ours: an array of
-# samplers indexed by a uniform). Card GZ16d adds its image program
+# compiled the same way into gs3-vk. Card GZ27c adds the shaders of its
+# sparse frames (asahi-mesa/gs3-vk-pattern.frag, gs3-vk-sparse.frag and
+# gs3-vk-sparse.comp), compiled the same way into gs3-vk, and card GZ24 the
+# fragment shader of its picked frame (asahi-mesa/gs3-vk-pick.frag, the GLSL
+# of the harness's pick.frag), and its GL program (asahi-mesa/gz24-pick.c,
+# ours: an array of samplers indexed by a uniform). Card GZ16d adds its image program
 # (asahi-mesa/gz16-img.c, ours), linked against Mesa's EGL and GLES.
 #
 #   hv/scripts/asahi-mesa.sh <work-dir>
@@ -67,6 +69,9 @@ cp "$here/asahi-mesa/gs3-vk.c" "$work/gs3-vk.c"
 cp "$here/asahi-mesa/gs3-vk.vert" "$work/gs3-vk.vert"
 cp "$here/asahi-mesa/gs3-vk.frag" "$work/gs3-vk.frag"
 cp "$here/asahi-mesa/gs3-vk-tex.frag" "$work/gs3-vk-tex.frag"
+cp "$here/asahi-mesa/gs3-vk-pattern.frag" "$work/gs3-vk-pattern.frag"
+cp "$here/asahi-mesa/gs3-vk-sparse.frag" "$work/gs3-vk-sparse.frag"
+cp "$here/asahi-mesa/gs3-vk-sparse.comp" "$work/gs3-vk-sparse.comp"
 cp "$here/asahi-mesa/gs3-vk-pick.frag" "$work/gs3-vk-pick.frag"
 
 docker run --rm --network host \
@@ -185,6 +190,9 @@ aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz11-scene /w/gz11-scene.
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_vert -o /w/gs3-vk.vert.h /w/gs3-vk.vert >/dev/null
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_frag -o /w/gs3-vk.frag.h /w/gs3-vk.frag >/dev/null
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_tex_frag -o /w/gs3-vk-tex.frag.h /w/gs3-vk-tex.frag >/dev/null
+glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_pattern_frag -o /w/gs3-vk-pattern.frag.h /w/gs3-vk-pattern.frag >/dev/null
+glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_sparse_frag -o /w/gs3-vk-sparse.frag.h /w/gs3-vk-sparse.frag >/dev/null
+glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_sparse_comp -o /w/gs3-vk-sparse.comp.h /w/gs3-vk-sparse.comp >/dev/null
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_pick_frag -o /w/gs3-vk-pick.frag.h /w/gs3-vk-pick.frag >/dev/null
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gs3-vk /w/gs3-vk.c \
 	-I/w -I/w/mesa/include /usr/lib/aarch64-linux-gnu/libvulkan.so.1

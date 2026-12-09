@@ -38,6 +38,20 @@
  * drawn twice, the second time with other values in the buffer, and the
  * CPU reads back every pixel each time: each is the colour of the layer
  * its block picks.
+ *
+ * `gs3-vk sparse` (asahi GZ27c, GP-m) takes the sparse paths: an RGBA8
+ * image of 256 by 256 with sparse residency, four blocks of 128 by 128,
+ * has its top two blocks bound by vkQueueBindSparse. A render pass writes
+ * a pattern into all of it, and a second draw reads every texel back
+ * through the sparse forms of a fetch and of a sample, writing the texel
+ * and its residency code into a linear image: the top half is the
+ * pattern and resident, the bottom half zero and not resident (strict
+ * non-resident reads). The other two blocks are bound, the pattern
+ * written again with another salt, and every texel is read back resident.
+ * Then a sparse buffer of four blocks is bound half, in reverse order of
+ * the memory, and a compute shader writes its bound words; the rest is
+ * bound and the shader writes every word. The CPU reads the words through
+ * the memory behind each block.
  * Written for this repo (C1, D3); it copies nothing of Mesa.
  */
 #include <stdint.h>
@@ -48,6 +62,9 @@
 #include <vulkan/vulkan.h>
 
 #include "gs3-vk-pick.frag.h"
+#include "gs3-vk-pattern.frag.h"
+#include "gs3-vk-sparse.comp.h"
+#include "gs3-vk-sparse.frag.h"
 #include "gs3-vk-tex.frag.h"
 #include "gs3-vk.frag.h"
 #include "gs3-vk.vert.h"
@@ -122,12 +139,14 @@ static int shader(VkDevice device, const uint32_t *code, size_t size, VkShaderMo
 
 static int textured(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf,
 		    int pick);
+static int sparse_frames(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 
 int main(int argc, char **argv)
 {
 	int pick = argc > 1 && strcmp(argv[1], "pick") == 0;
 	int tex = pick || (argc > 1 && strcmp(argv[1], "tex") == 0);
 	const char *what = pick ? "pick" : "tex";
+	int sparse = argc > 1 && strcmp(argv[1], "sparse") == 0;
 	VkApplicationInfo app = {
 		.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
 		.pApplicationName = "gs3-vk",
@@ -266,9 +285,33 @@ int main(int argc, char **argv)
 		};
 		v13.pNext = &indexing;
 	}
+	/* The sparse frames: sparse binding, 2D images and buffers with
+	 * residency, and the residency code in shaders. */
+	VkPhysicalDeviceFeatures2 sparse_features = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+	};
+	if (sparse) {
+		vkGetPhysicalDeviceFeatures2(physical, &sparse_features);
+		VkPhysicalDeviceFeatures *f = &sparse_features.features;
+		printf("gs3-vk: sparse: sparseBinding %u, sparseResidencyImage2D %u, sparseResidencyBuffer %u, shaderResourceResidency %u, queue flags 0x%x\n",
+		       f->sparseBinding, f->sparseResidencyImage2D, f->sparseResidencyBuffer,
+		       f->shaderResourceResidency, family[qf].queueFlags);
+		if (!f->sparseBinding || !f->sparseResidencyImage2D || !f->sparseResidencyBuffer ||
+		    !f->shaderResourceResidency ||
+		    !(family[qf].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT)) {
+			printf("gs3-vk: sparse: the device lacks a feature of the sparse frames\n");
+			return 1;
+		}
+		memset(f, 0, sizeof(*f));
+		f->sparseBinding = VK_TRUE;
+		f->sparseResidencyImage2D = VK_TRUE;
+		f->sparseResidencyBuffer = VK_TRUE;
+		f->shaderResourceResidency = VK_TRUE;
+		sparse_features.pNext = &v13;
+	}
 	VkDeviceCreateInfo device_info = {
 		.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-		.pNext = &v13,
+		.pNext = sparse ? (void *)&sparse_features : (void *)&v13,
 		.queueCreateInfoCount = 1,
 		.pQueueCreateInfos = &queue_info,
 		.enabledExtensionCount = pick ? 3 : tex ? 2 : 0,
@@ -279,8 +322,9 @@ int main(int argc, char **argv)
 	printf("gs3-vk: the device is created\n");
 	VkQueue queue;
 	vkGetDeviceQueue(device, qf, 0, &queue);
-	if (tex) {
-		int r = textured(physical, device, queue, qf, pick);
+	if (tex || sparse) {
+		int r = tex ? textured(physical, device, queue, qf, pick)
+			    : sparse_frames(physical, device, queue, qf);
 		vkDestroyDevice(device, NULL);
 		vkDestroyInstance(instance, NULL);
 		if (r == 0)
@@ -1233,4 +1277,662 @@ static int textured(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u
 	vkDestroyImage(device, texture, NULL);
 	vkFreeMemory(device, texture_memory, NULL);
 	return wrong != 0;
+}
+
+/* The sparse frames of `gs3-vk sparse` (GZ27c). */
+#define SPARSE_SIDE 256
+#define SPARSE_BLOCKS 4
+
+static const float sparse_salt[2] = { 0.25f, 0.75f };
+static const uint8_t sparse_salt_expect[2] = { 64, 191 };
+
+/* A graphics pipeline of the vertex shader of gs3-vk and `frag` over a
+ * square of SPARSE_SIDE into one RGBA8 attachment. */
+static int sparse_pipeline(VkDevice device, VkShaderModule vs, VkShaderModule fs,
+			   VkPipelineLayout layout, VkPipeline *out)
+{
+	VkPipelineShaderStageCreateInfo stages[2] = {
+		{ .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+		  .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vs, .pName = "main" },
+		{ .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+		  .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main" },
+	};
+	VkVertexInputBindingDescription binding = { 0, 2 * sizeof(float),
+						    VK_VERTEX_INPUT_RATE_VERTEX };
+	VkVertexInputAttributeDescription attribute = { 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 };
+	VkPipelineVertexInputStateCreateInfo vertex_input = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+		.vertexBindingDescriptionCount = 1,
+		.pVertexBindingDescriptions = &binding,
+		.vertexAttributeDescriptionCount = 1,
+		.pVertexAttributeDescriptions = &attribute,
+	};
+	VkPipelineInputAssemblyStateCreateInfo assembly = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+		.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+	};
+	VkViewport viewport = { 0, 0, SPARSE_SIDE, SPARSE_SIDE, 0, 1 };
+	VkRect2D scissor = { { 0, 0 }, { SPARSE_SIDE, SPARSE_SIDE } };
+	VkPipelineViewportStateCreateInfo viewport_state = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+		.viewportCount = 1,
+		.pViewports = &viewport,
+		.scissorCount = 1,
+		.pScissors = &scissor,
+	};
+	VkPipelineRasterizationStateCreateInfo raster = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+		.polygonMode = VK_POLYGON_MODE_FILL,
+		.cullMode = VK_CULL_MODE_NONE,
+		.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+		.lineWidth = 1.0f,
+	};
+	VkPipelineMultisampleStateCreateInfo multisample = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+		.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+	};
+	VkPipelineColorBlendAttachmentState blend_attachment = {
+		.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+				  VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+	};
+	VkPipelineColorBlendStateCreateInfo blend = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+		.attachmentCount = 1,
+		.pAttachments = &blend_attachment,
+	};
+	VkFormat colour_format = VK_FORMAT_R8G8B8A8_UNORM;
+	VkPipelineRenderingCreateInfo rendering_info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+		.colorAttachmentCount = 1,
+		.pColorAttachmentFormats = &colour_format,
+	};
+	VkGraphicsPipelineCreateInfo info = {
+		.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+		.pNext = &rendering_info,
+		.stageCount = 2,
+		.pStages = stages,
+		.pVertexInputState = &vertex_input,
+		.pInputAssemblyState = &assembly,
+		.pViewportState = &viewport_state,
+		.pRasterizationState = &raster,
+		.pMultisampleState = &multisample,
+		.pColorBlendState = &blend,
+		.layout = layout,
+	};
+	TRY(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, NULL, out),
+	    "vkCreateGraphicsPipelines (sparse)");
+	return 0;
+}
+
+/* A layout transition of the colour of `image` between two stages. */
+static void sparse_barrier(VkCommandBuffer cb, VkImage image, VkImageLayout from,
+			   VkImageLayout to, VkPipelineStageFlags2 src, VkAccessFlags2 src_access,
+			   VkPipelineStageFlags2 dst, VkAccessFlags2 dst_access)
+{
+	VkImageMemoryBarrier2 barrier = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+		.srcStageMask = src,
+		.srcAccessMask = src_access,
+		.dstStageMask = dst,
+		.dstAccessMask = dst_access,
+		.oldLayout = from,
+		.newLayout = to,
+		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+		.image = image,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
+	VkDependencyInfo dep = {
+		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+		.imageMemoryBarrierCount = 1,
+		.pImageMemoryBarriers = &barrier,
+	};
+	vkCmdPipelineBarrier2(cb, &dep);
+}
+
+/* One render pass of one draw of six vertices into `view`. */
+static void sparse_draw(VkCommandBuffer cb, VkImageView view, VkPipeline pipeline, VkBuffer vbo)
+{
+	VkRenderingAttachmentInfo colour = {
+		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+		.imageView = view,
+		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+	};
+	memcpy(colour.clearValue.color.float32, clear_colour, sizeof(clear_colour));
+	VkRenderingInfo rendering = {
+		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+		.renderArea = { { 0, 0 }, { SPARSE_SIDE, SPARSE_SIDE } },
+		.layerCount = 1,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &colour,
+	};
+	vkCmdBeginRendering(cb, &rendering);
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	VkDeviceSize zero = 0;
+	vkCmdBindVertexBuffers(cb, 0, 1, &vbo, &zero);
+	vkCmdDraw(cb, 6, 1, 0, 0);
+	vkCmdEndRendering(cb);
+}
+
+/* Submits `cb` and waits for it. */
+static int sparse_submit(VkDevice device, VkQueue queue, VkCommandBuffer cb, VkFence fence)
+{
+	VkSubmitInfo submit = {
+		.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+		.commandBufferCount = 1,
+		.pCommandBuffers = &cb,
+	};
+	TRY(vkResetFences(device, 1, &fence), "vkResetFences");
+	TRY(vkQueueSubmit(queue, 1, &submit, fence), "vkQueueSubmit");
+	TRY(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+	return 0;
+}
+
+/* Binds what `info` names and waits for the bind. */
+static int sparse_bind(VkDevice device, VkQueue queue, const VkBindSparseInfo *info, VkFence fence)
+{
+	TRY(vkResetFences(device, 1, &fence), "vkResetFences");
+	TRY(vkQueueBindSparse(queue, 1, info, fence), "vkQueueBindSparse");
+	TRY(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences (bind)");
+	return 0;
+}
+
+/* The word that the compute shader writes at `i` in a round of `salt`. */
+static uint32_t sparse_word(uint32_t i, uint32_t salt)
+{
+	return i * 2654435761u + salt;
+}
+
+static int sparse_frames(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf)
+{
+	VkPhysicalDeviceMemoryProperties memory;
+	vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+	const VkMemoryPropertyFlags host =
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+
+	/* The sparse image: four blocks of the standard 2D shape. */
+	const VkImageUsageFlags usage =
+		VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+	uint32_t count = 1;
+	VkSparseImageFormatProperties format;
+	vkGetPhysicalDeviceSparseImageFormatProperties(physical, VK_FORMAT_R8G8B8A8_UNORM,
+						       VK_IMAGE_TYPE_2D, VK_SAMPLE_COUNT_1_BIT, usage,
+						       VK_IMAGE_TILING_OPTIMAL, &count, &format);
+	if (count != 1) {
+		printf("gs3-vk: sparse: %u sparse formats of RGBA8, not one\n", count);
+		return 1;
+	}
+	printf("gs3-vk: sparse: the block of RGBA8 is %u by %u, flags 0x%x\n",
+	       format.imageGranularity.width, format.imageGranularity.height, format.flags);
+	if (format.imageGranularity.width != SPARSE_SIDE / 2 ||
+	    format.imageGranularity.height != SPARSE_SIDE / 2) {
+		printf("gs3-vk: sparse: the block is not the standard 128 by 128\n");
+		return 1;
+	}
+	VkImageCreateInfo image_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+		.flags = VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT,
+		.imageType = VK_IMAGE_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.extent = { SPARSE_SIDE, SPARSE_SIDE, 1 },
+		.mipLevels = 1,
+		.arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_1_BIT,
+		.tiling = VK_IMAGE_TILING_OPTIMAL,
+		.usage = usage,
+		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+	};
+	VkImage image;
+	TRY(vkCreateImage(device, &image_info, NULL, &image), "vkCreateImage (sparse)");
+	VkMemoryRequirements req;
+	vkGetImageMemoryRequirements(device, image, &req);
+	VkSparseImageMemoryRequirements sparse_req[4];
+	count = 4;
+	vkGetImageSparseMemoryRequirements(device, image, &count, sparse_req);
+	printf("gs3-vk: sparse: image: %llu bytes, alignment %llu, %u sparse requirements, the first of aspect 0x%x, mip tail from level %u\n",
+	       (unsigned long long)req.size, (unsigned long long)req.alignment, count,
+	       count ? sparse_req[0].formatProperties.aspectMask : 0,
+	       count ? sparse_req[0].imageMipTailFirstLod : 0);
+	if (count != 1 || sparse_req[0].formatProperties.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT ||
+	    sparse_req[0].imageMipTailFirstLod < 1) {
+		printf("gs3-vk: sparse: the image needs more than its colour blocks\n");
+		return 1;
+	}
+	const VkDeviceSize block = 65536;
+	if (req.alignment > block || req.size > SPARSE_BLOCKS * block) {
+		printf("gs3-vk: sparse: the image is not four blocks of 64 KiB\n");
+		return 1;
+	}
+	int type = memory_type(&memory, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+	if (type < 0)
+		type = memory_type(&memory, req.memoryTypeBits, 0);
+	if (type < 0) {
+		printf("gs3-vk: sparse: no memory for the image\n");
+		return 1;
+	}
+	VkMemoryAllocateInfo alloc = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+		.allocationSize = SPARSE_BLOCKS * block,
+		.memoryTypeIndex = (uint32_t)type,
+	};
+	VkDeviceMemory image_memory;
+	TRY(vkAllocateMemory(device, &alloc, NULL, &image_memory), "vkAllocateMemory (sparse)");
+	VkSparseImageMemoryBind image_binds[SPARSE_BLOCKS];
+	for (int b = 0; b < SPARSE_BLOCKS; b++)
+		image_binds[b] = (VkSparseImageMemoryBind){
+			.subresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0 },
+			.offset = { (b % 2) * (SPARSE_SIDE / 2), (b / 2) * (SPARSE_SIDE / 2), 0 },
+			.extent = { SPARSE_SIDE / 2, SPARSE_SIDE / 2, 1 },
+			.memory = image_memory,
+			.memoryOffset = (VkDeviceSize)b * block,
+		};
+	VkImageViewCreateInfo view_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = image,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
+	VkImageView view;
+	TRY(vkCreateImageView(device, &view_info, NULL, &view), "vkCreateImageView (sparse)");
+	VkSamplerCreateInfo sampler_info = {
+		.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+		.magFilter = VK_FILTER_NEAREST,
+		.minFilter = VK_FILTER_NEAREST,
+		.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+		.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+		.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+		.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+	};
+	VkSampler sampler;
+	TRY(vkCreateSampler(device, &sampler_info, NULL, &sampler), "vkCreateSampler (sparse)");
+
+	/* The target of the sampling frame, linear, in memory the CPU maps. */
+	VkImageCreateInfo target_info = image_info;
+	target_info.flags = 0;
+	target_info.tiling = VK_IMAGE_TILING_LINEAR;
+	target_info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+	VkImage target;
+	TRY(vkCreateImage(device, &target_info, NULL, &target), "vkCreateImage (target)");
+	vkGetImageMemoryRequirements(device, target, &req);
+	type = memory_type(&memory, req.memoryTypeBits, host);
+	if (type < 0) {
+		printf("gs3-vk: sparse: no host-visible memory for the target\n");
+		return 1;
+	}
+	alloc.allocationSize = req.size;
+	alloc.memoryTypeIndex = (uint32_t)type;
+	VkDeviceMemory target_memory;
+	TRY(vkAllocateMemory(device, &alloc, NULL, &target_memory), "vkAllocateMemory (target)");
+	TRY(vkBindImageMemory(device, target, target_memory, 0), "vkBindImageMemory (target)");
+	VkImageSubresource sub = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT };
+	VkSubresourceLayout layout;
+	vkGetImageSubresourceLayout(device, target, &sub, &layout);
+	view_info.image = target;
+	VkImageView target_view;
+	TRY(vkCreateImageView(device, &view_info, NULL, &target_view), "vkCreateImageView (target)");
+
+	static const float quad[] = {
+		-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f,
+	};
+	VkBuffer vbo;
+	VkDeviceMemory vbo_memory;
+	if (buffer(physical, device, sizeof(quad), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, quad, &vbo,
+		   &vbo_memory))
+		return 1;
+
+	/* The descriptor sets: the sparse image with its sampler for the
+	 * sampling frame, the sparse buffer for the compute shader. */
+	VkDescriptorSetLayoutBinding tex_binding = {
+		0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL
+	};
+	VkDescriptorSetLayoutBinding buf_binding = {
+		0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL
+	};
+	VkDescriptorSetLayoutCreateInfo set_layout_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+		.bindingCount = 1,
+		.pBindings = &tex_binding,
+	};
+	VkDescriptorSetLayout tex_layout, buf_layout;
+	TRY(vkCreateDescriptorSetLayout(device, &set_layout_info, NULL, &tex_layout),
+	    "vkCreateDescriptorSetLayout (texture)");
+	set_layout_info.pBindings = &buf_binding;
+	TRY(vkCreateDescriptorSetLayout(device, &set_layout_info, NULL, &buf_layout),
+	    "vkCreateDescriptorSetLayout (buffer)");
+	VkDescriptorPoolSize sizes[2] = {
+		{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 },
+		{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 },
+	};
+	VkDescriptorPoolCreateInfo pool_info = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+		.maxSets = 2,
+		.poolSizeCount = 2,
+		.pPoolSizes = sizes,
+	};
+	VkDescriptorPool descriptor_pool;
+	TRY(vkCreateDescriptorPool(device, &pool_info, NULL, &descriptor_pool),
+	    "vkCreateDescriptorPool");
+	VkDescriptorSetLayout set_layouts[2] = { tex_layout, buf_layout };
+	VkDescriptorSetAllocateInfo set_alloc = {
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+		.descriptorPool = descriptor_pool,
+		.descriptorSetCount = 2,
+		.pSetLayouts = set_layouts,
+	};
+	VkDescriptorSet sets[2];
+	TRY(vkAllocateDescriptorSets(device, &set_alloc, sets), "vkAllocateDescriptorSets");
+	VkDescriptorImageInfo image_desc = { sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+	VkWriteDescriptorSet write = {
+		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+		.dstSet = sets[0],
+		.dstBinding = 0,
+		.descriptorCount = 1,
+		.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+		.pImageInfo = &image_desc,
+	};
+	vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
+
+	/* The two graphics pipelines. */
+	VkShaderModule vs, pattern_fs, sample_fs, cs;
+	if (shader(device, gs3_vk_vert, sizeof(gs3_vk_vert), &vs) ||
+	    shader(device, gs3_vk_pattern_frag, sizeof(gs3_vk_pattern_frag), &pattern_fs) ||
+	    shader(device, gs3_vk_sparse_frag, sizeof(gs3_vk_sparse_frag), &sample_fs) ||
+	    shader(device, gs3_vk_sparse_comp, sizeof(gs3_vk_sparse_comp), &cs))
+		return 1;
+	VkPushConstantRange salt_range = {
+		.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+		.size = sizeof(float),
+	};
+	VkPipelineLayoutCreateInfo layout_info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.pushConstantRangeCount = 1,
+		.pPushConstantRanges = &salt_range,
+	};
+	VkPipelineLayout pattern_layout, sample_layout, compute_layout;
+	TRY(vkCreatePipelineLayout(device, &layout_info, NULL, &pattern_layout),
+	    "vkCreatePipelineLayout (pattern)");
+	VkPipelineLayoutCreateInfo sample_layout_info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.setLayoutCount = 1,
+		.pSetLayouts = &tex_layout,
+	};
+	TRY(vkCreatePipelineLayout(device, &sample_layout_info, NULL, &sample_layout),
+	    "vkCreatePipelineLayout (sample)");
+	VkPushConstantRange word_range = {
+		.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+		.size = sizeof(uint32_t),
+	};
+	VkPipelineLayoutCreateInfo compute_layout_info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.setLayoutCount = 1,
+		.pSetLayouts = &buf_layout,
+		.pushConstantRangeCount = 1,
+		.pPushConstantRanges = &word_range,
+	};
+	TRY(vkCreatePipelineLayout(device, &compute_layout_info, NULL, &compute_layout),
+	    "vkCreatePipelineLayout (compute)");
+	VkPipeline pattern_pipeline, sample_pipeline, compute_pipeline;
+	if (sparse_pipeline(device, vs, pattern_fs, pattern_layout, &pattern_pipeline) ||
+	    sparse_pipeline(device, vs, sample_fs, sample_layout, &sample_pipeline))
+		return 1;
+	VkComputePipelineCreateInfo compute_info = {
+		.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+		.stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+			   .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = cs, .pName = "main" },
+		.layout = compute_layout,
+	};
+	TRY(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &compute_info, NULL,
+				     &compute_pipeline),
+	    "vkCreateComputePipelines");
+
+	VkCommandPoolCreateInfo cpool_info = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+		.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+		.queueFamilyIndex = qf,
+	};
+	VkCommandPool pool;
+	TRY(vkCreateCommandPool(device, &cpool_info, NULL, &pool), "vkCreateCommandPool");
+	VkCommandBufferAllocateInfo cb_info = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+		.commandPool = pool,
+		.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+		.commandBufferCount = 1,
+	};
+	VkCommandBuffer cb;
+	TRY(vkAllocateCommandBuffers(device, &cb_info, &cb), "vkAllocateCommandBuffers");
+	VkFenceCreateInfo fence_info = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+	VkFence fence;
+	TRY(vkCreateFence(device, &fence_info, NULL, &fence), "vkCreateFence");
+	VkCommandBufferBeginInfo begin = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+	};
+	uint8_t *pixels;
+	TRY(vkMapMemory(device, target_memory, 0, VK_WHOLE_SIZE, 0, (void **)&pixels),
+	    "vkMapMemory (target)");
+	pixels += layout.offset;
+
+	/* Two rounds: the top half bound, then all of it. */
+	long failed = 0;
+	for (int round = 0; round < 2; round++) {
+		VkSparseImageMemoryBindInfo image_bind = {
+			.image = image,
+			.bindCount = 2,
+			.pBinds = &image_binds[2 * round],
+		};
+		VkBindSparseInfo bind_info = {
+			.sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO,
+			.imageBindCount = 1,
+			.pImageBinds = &image_bind,
+		};
+		if (sparse_bind(device, queue, &bind_info, fence))
+			return 1;
+		printf("gs3-vk: sparse: round %d: %d of %d blocks bound\n", round + 1,
+		       2 * (round + 1), SPARSE_BLOCKS);
+		TRY(vkResetCommandBuffer(cb, 0), "vkResetCommandBuffer");
+		TRY(vkBeginCommandBuffer(cb, &begin), "vkBeginCommandBuffer");
+		sparse_barrier(cb, image, VK_IMAGE_LAYOUT_UNDEFINED,
+			       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+			       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+			       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+		vkCmdPushConstants(cb, pattern_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float),
+				   &sparse_salt[round]);
+		sparse_draw(cb, view, pattern_pipeline, vbo);
+		sparse_barrier(cb, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+			       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+			       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+			       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+		sparse_barrier(cb, target, VK_IMAGE_LAYOUT_UNDEFINED,
+			       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			       VK_PIPELINE_STAGE_2_HOST_BIT, 0,
+			       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+			       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+		vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sample_layout, 0, 1,
+					&sets[0], 0, NULL);
+		sparse_draw(cb, target_view, sample_pipeline, vbo);
+		sparse_barrier(cb, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			       VK_IMAGE_LAYOUT_GENERAL,
+			       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+			       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
+			       VK_ACCESS_2_HOST_READ_BIT);
+		TRY(vkEndCommandBuffer(cb), "vkEndCommandBuffer");
+		if (sparse_submit(device, queue, cb, fence))
+			return 1;
+		long wrong = 0, resident = 0, absent = 0;
+		for (int y = 0; y < SPARSE_SIDE; y++)
+			for (int x = 0; x < SPARSE_SIDE; x++) {
+				/* Round 1 has the top half bound, round 2 all. */
+				int bound = round == 1 || y < SPARSE_SIDE / 2;
+				uint8_t want[4] = { 0, 0, 0, 0 };
+				if (bound) {
+					want[0] = (uint8_t)x;
+					want[1] = (uint8_t)y;
+					want[2] = sparse_salt_expect[round];
+					want[3] = 255;
+				}
+				const uint8_t *p = &pixels[y * layout.rowPitch + x * 4];
+				int same = 1;
+				for (int c = 0; c < 4; c++)
+					same &= abs((int)p[c] - (int)want[c]) <= 1;
+				if (same) {
+					if (bound)
+						resident++;
+					else
+						absent++;
+					continue;
+				}
+				if (wrong < 12)
+					printf("gs3-vk: sparse: round %d: (%d, %d) is %u %u %u %u, not %u %u %u %u\n",
+					       round + 1, x, y, p[0], p[1], p[2], p[3], want[0],
+					       want[1], want[2], want[3]);
+				wrong++;
+			}
+		printf("gs3-vk: sparse: round %d: %ld of %d pixels are wrong: %ld resident, %ld not resident\n",
+		       round + 1, wrong, SPARSE_SIDE * SPARSE_SIDE, resident, absent);
+		failed += wrong;
+	}
+	vkUnmapMemory(device, target_memory);
+
+	/* The sparse buffer: four blocks, bound half and then all, each
+	 * buffer block b at memory block 3 - b. */
+	VkBufferCreateInfo buffer_info = {
+		.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+		.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
+		.size = SPARSE_BLOCKS * block,
+		.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+	};
+	VkBuffer words;
+	TRY(vkCreateBuffer(device, &buffer_info, NULL, &words), "vkCreateBuffer (sparse)");
+	vkGetBufferMemoryRequirements(device, words, &req);
+	printf("gs3-vk: sparse: buffer: %llu bytes, alignment %llu\n", (unsigned long long)req.size,
+	       (unsigned long long)req.alignment);
+	if (req.alignment > block || block % req.alignment != 0 ||
+	    req.size != SPARSE_BLOCKS * block) {
+		printf("gs3-vk: sparse: the buffer is not four blocks of 64 KiB\n");
+		return 1;
+	}
+	type = memory_type(&memory, req.memoryTypeBits, host);
+	if (type < 0) {
+		printf("gs3-vk: sparse: no host-visible memory for the buffer\n");
+		return 1;
+	}
+	alloc.allocationSize = SPARSE_BLOCKS * block;
+	alloc.memoryTypeIndex = (uint32_t)type;
+	VkDeviceMemory words_memory;
+	TRY(vkAllocateMemory(device, &alloc, NULL, &words_memory), "vkAllocateMemory (buffer)");
+	uint32_t *mapped;
+	TRY(vkMapMemory(device, words_memory, 0, VK_WHOLE_SIZE, 0, (void **)&mapped),
+	    "vkMapMemory (buffer)");
+	memset(mapped, 0, SPARSE_BLOCKS * block);
+	VkSparseMemoryBind buffer_binds[SPARSE_BLOCKS];
+	for (int b = 0; b < SPARSE_BLOCKS; b++)
+		buffer_binds[b] = (VkSparseMemoryBind){
+			.resourceOffset = (VkDeviceSize)b * block,
+			.size = block,
+			.memory = words_memory,
+			.memoryOffset = (VkDeviceSize)(SPARSE_BLOCKS - 1 - b) * block,
+		};
+	VkDescriptorBufferInfo buffer_desc = { words, 0, VK_WHOLE_SIZE };
+	write.dstSet = sets[1];
+	write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+	write.pImageInfo = NULL;
+	write.pBufferInfo = &buffer_desc;
+	vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
+	const uint32_t per_block = (uint32_t)(block / sizeof(uint32_t));
+	for (int round = 0; round < 2; round++) {
+		VkSparseBufferMemoryBindInfo buffer_bind = {
+			.buffer = words,
+			.bindCount = 2,
+			.pBinds = &buffer_binds[2 * round],
+		};
+		VkBindSparseInfo bind_info = {
+			.sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO,
+			.bufferBindCount = 1,
+			.pBufferBinds = &buffer_bind,
+		};
+		if (sparse_bind(device, queue, &bind_info, fence))
+			return 1;
+		/* Round 1 writes the two bound blocks, round 2 all four. */
+		uint32_t n = 2 * (uint32_t)(round + 1) * per_block, salt = 0x5a5a0000u + (uint32_t)round;
+		TRY(vkResetCommandBuffer(cb, 0), "vkResetCommandBuffer");
+		TRY(vkBeginCommandBuffer(cb, &begin), "vkBeginCommandBuffer");
+		vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, compute_pipeline);
+		vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, compute_layout, 0, 1,
+					&sets[1], 0, NULL);
+		vkCmdPushConstants(cb, compute_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+				   sizeof(uint32_t), &salt);
+		vkCmdDispatch(cb, n / 64, 1, 1);
+		VkMemoryBarrier2 to_host = {
+			.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+			.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+			.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+			.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+			.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT,
+		};
+		VkDependencyInfo dep = {
+			.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+			.memoryBarrierCount = 1,
+			.pMemoryBarriers = &to_host,
+		};
+		vkCmdPipelineBarrier2(cb, &dep);
+		TRY(vkEndCommandBuffer(cb), "vkEndCommandBuffer");
+		if (sparse_submit(device, queue, cb, fence))
+			return 1;
+		long wrong = 0;
+		for (uint32_t i = 0; i < n; i++) {
+			uint32_t b = i / per_block;
+			uint32_t got = mapped[(SPARSE_BLOCKS - 1 - b) * per_block + i % per_block];
+			if (got == sparse_word(i, salt))
+				continue;
+			if (wrong < 12)
+				printf("gs3-vk: sparse: buffer %d: word %u (block %u) is 0x%08x, not 0x%08x\n",
+				       round + 1, i, b, got, sparse_word(i, salt));
+			wrong++;
+		}
+		/* Round 1 leaves the memory of the unbound blocks as it was. */
+		long stray = 0;
+		if (round == 0)
+			for (uint32_t i = 0; i < 2 * per_block; i++)
+				stray += mapped[i] != 0;
+		printf("gs3-vk: sparse: buffer %d: %ld of %u words are wrong, %ld words of unbound memory written\n",
+		       round + 1, wrong, n, stray);
+		failed += wrong + stray;
+	}
+	vkUnmapMemory(device, words_memory);
+	if (failed == 0)
+		printf("gs3-vk: sparse: the sparse image and buffer are right\n");
+
+	vkDestroyFence(device, fence, NULL);
+	vkDestroyCommandPool(device, pool, NULL);
+	vkDestroyPipeline(device, pattern_pipeline, NULL);
+	vkDestroyPipeline(device, sample_pipeline, NULL);
+	vkDestroyPipeline(device, compute_pipeline, NULL);
+	vkDestroyPipelineLayout(device, pattern_layout, NULL);
+	vkDestroyPipelineLayout(device, sample_layout, NULL);
+	vkDestroyPipelineLayout(device, compute_layout, NULL);
+	vkDestroyShaderModule(device, vs, NULL);
+	vkDestroyShaderModule(device, pattern_fs, NULL);
+	vkDestroyShaderModule(device, sample_fs, NULL);
+	vkDestroyShaderModule(device, cs, NULL);
+	vkDestroyDescriptorPool(device, descriptor_pool, NULL);
+	vkDestroyDescriptorSetLayout(device, tex_layout, NULL);
+	vkDestroyDescriptorSetLayout(device, buf_layout, NULL);
+	vkDestroyBuffer(device, words, NULL);
+	vkFreeMemory(device, words_memory, NULL);
+	vkDestroyBuffer(device, vbo, NULL);
+	vkFreeMemory(device, vbo_memory, NULL);
+	vkDestroyImageView(device, target_view, NULL);
+	vkDestroyImage(device, target, NULL);
+	vkFreeMemory(device, target_memory, NULL);
+	vkDestroySampler(device, sampler, NULL);
+	vkDestroyImageView(device, view, NULL);
+	vkDestroyImage(device, image, NULL);
+	vkFreeMemory(device, image_memory, NULL);
+	return failed != 0;
 }
