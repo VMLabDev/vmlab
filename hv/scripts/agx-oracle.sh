@@ -38,6 +38,9 @@
 # agx-oracle/libagx.py, written as libagx.jsonl.gz, with the layouts of
 # the structures they reach by pointer as libagx_layout.json
 # (hv/crates/vmlab-hv-agx/tests/libagx.rs).
+# GZ26b2b adds the background and end-of-tile programs of a layered render
+# pass (corpus.c --layered), written as bg_eot_layered.jsonl
+# (hv/crates/vmlab-hv-devices/src/apple/agx/render_tests.rs).
 #
 #   hv/scripts/agx-oracle.sh <work-dir> [<corpus-out>]
 #
@@ -139,6 +142,9 @@ cc -o /w/corpus /w/corpus.o -Wl,--start-group $libs -Wl,--end-group \
 	$(pkg-config --libs libdrm) -lstdc++ -lm -lpthread -lexpat -lz -ldl
 LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
 	/w/corpus >/w/bg_eot.jsonl 2>/w/corpus.log
+# GZ26b2b: the programs of a layered render pass.
+LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
+	/w/corpus --layered >/w/bg_eot_layered.jsonl 2>>/w/corpus.log
 # The generated programs of GZ8: arithmetic and control flow.
 eval "cc $flags -I../mesa/src/asahi/libagx -c -o /w/alu.o /w/alu.c"
 cc -o /w/alu /w/alu.o -Wl,--start-group $libs -Wl,--end-group \
@@ -248,6 +254,8 @@ python3 "$here/agx-oracle/group.py" "$work/bg_eot.jsonl" "$out"
 echo "corpus: $out"
 corpus_dir=$(dirname "$out")
 [ -n "$corpus_dir" ] && [ -d "$corpus_dir" ] || exit 1
+python3 "$here/agx-oracle/group.py" "$work/bg_eot_layered.jsonl" "$corpus_dir/bg_eot_layered.jsonl"
+echo "corpus: $corpus_dir/bg_eot_layered.jsonl"
 cp "$work/alu.jsonl" "$corpus_dir/alu.jsonl"
 echo "corpus: $corpus_dir/alu.jsonl ($(wc -l <"$corpus_dir/alu.jsonl") programs)"
 cp "$work/encodings.jsonl" "$corpus_dir/encodings.jsonl"
