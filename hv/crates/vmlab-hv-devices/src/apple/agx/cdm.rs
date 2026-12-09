@@ -120,6 +120,73 @@ impl Grid {
     pub fn is_ragged(&self) -> bool {
         (0..3).any(|d| !self.global[d].is_multiple_of(self.local[d]))
     }
+
+    /// The thread groups of the whole grid.
+    pub fn group_count(&self) -> u64 {
+        self.groups().iter().map(|&g| u64::from(g)).product()
+    }
+}
+
+/// A launch of more thread groups than this runs as several submissions
+/// of the host (#1882): this many groups first, then as many as
+/// [`next_part`] gives.
+pub const FIRST_PART_GROUPS: u64 = 1024;
+
+/// The host time one submission of a split launch aims at: an eighth of
+/// the 2 s after which amdgpu, at its default `lockup_timeout`, resets the
+/// queue and loses the device of the submission after it (#1882, B4 of
+/// `GZ8-REPORT.md`, F3 of `GZ27-REPORT.md`).
+pub const PART_TARGET_NS: u64 = 250_000_000;
+
+/// One part of a split launch: the first thread group and the groups on
+/// each axis, as `vkCmdDispatchBase` takes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub base: [u32; 3],
+    pub count: [u32; 3],
+}
+
+impl Part {
+    /// The thread groups of the part.
+    pub fn groups(&self) -> u64 {
+        self.count.iter().map(|&c| u64::from(c)).product()
+    }
+}
+
+/// The part of a dispatch of `groups` thread groups that starts at group
+/// `start` (counted with x fastest, then y, then z) and holds at most
+/// `max` groups, at least one: whole planes of z when the part starts a
+/// plane and one fits, else whole rows of y when it starts a row and one
+/// fits, else a run of one row. The parts from 0, each starting where
+/// the one before ended, cover every group once.
+pub fn part(groups: [u32; 3], start: u64, max: u64) -> Part {
+    let [x, y, z] = groups.map(u64::from);
+    let max = max.max(1);
+    let (sx, sy, sz) = (start % x, start / x % y, start / (x * y));
+    let to_u32 = |v: u64| u32::try_from(v).expect("a count of the grid");
+    let (base, count) = if sx == 0 && sy == 0 && x * y <= max {
+        let planes = (max / (x * y)).min(z - sz);
+        ([0, 0, sz], [x, y, planes])
+    } else if sx == 0 && x <= max {
+        let rows = (max / x).min(y - sy);
+        ([0, sy, sz], [x, rows, 1])
+    } else {
+        ([sx, sy, sz], [max.min(x - sx), 1, 1])
+    };
+    Part {
+        base: base.map(to_u32),
+        count: count.map(to_u32),
+    }
+}
+
+/// The most groups of the next part of a split launch, after a part of
+/// `groups` groups whose submission took `took_ns` on the host: as many
+/// as [`PART_TARGET_NS`] holds at that rate, at least one and at most
+/// eight times `groups`, so that one fast part does not size a part that
+/// runs far past the target.
+pub fn next_part(groups: u64, took_ns: u64) -> u64 {
+    let rate = u128::from(groups) * u128::from(PART_TARGET_NS) / u128::from(took_ns.max(1));
+    (rate.min(u128::from(groups) * 8) as u64).max(1)
 }
 
 fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {

@@ -12,7 +12,12 @@
 //!   global size divided by the local size, rounded up, and the guard of the
 //!   global size in the kernel stops the threads past it. Dispatches are
 //!   recorded into one command buffer with a barrier between each two, so a
-//!   launch sees the stores of the launches before it (GD9).
+//!   launch sees the stores of the launches before it (GD9). A launch of
+//!   more than `cdm::FIRST_PART_GROUPS` groups runs in parts, each its own
+//!   submission from its first group (`vkCmdDispatchBase`), sized by the
+//!   host time of the part before it to `cdm::PART_TARGET_NS` (#1882): one
+//!   submission that runs past amdgpu's `lockup_timeout` of 2 s resets the
+//!   queue, and the device is lost at the next.
 //! - **A wait** submits the command buffer and waits for its fence, with no
 //!   limit of time, as a fragment job does. [`compute::run`] waits before an
 //!   indirect launch, whose words it then reads from guest memory, and after
@@ -54,6 +59,7 @@ use ash::vk;
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_hv_agx::translate::{HEAP_BINDING, KERNEL_PUSH_BYTES, TEXTURE_BINDING, UNIFORM_BINDING};
 
+use super::super::cdm;
 use super::super::compute::{self, Dispatch, ImageUse};
 use super::super::draw::TextureUse;
 use super::super::image::WrittenImage;
@@ -945,35 +951,75 @@ impl<'a> Dispatches<'a> {
                 );
             }
             d.update_descriptor_sets(&writes, &[]);
-            let cb = self.begin()?;
-            let d = &self.gpu.device;
-            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, k.pipeline);
-            d.cmd_bind_descriptor_sets(
-                cb,
-                vk::PipelineBindPoint::COMPUTE,
-                k.layout,
-                0,
-                &[set],
-                &[],
-            );
             let mut push = [0u8; KERNEL_PUSH_BYTES as usize];
             push[..8].copy_from_slice(&table.to_le_bytes());
             push[8..16].copy_from_slice(&zero.to_le_bytes());
             push[16..].copy_from_slice(&dispatch.global_words());
-            d.cmd_push_constants(cb, k.layout, vk::ShaderStageFlags::COMPUTE, 0, &push);
-            let [x, y, z] = dispatch.grid.groups();
+            let groups = dispatch.grid.groups();
+            let total = dispatch.grid.group_count();
             log::debug!(
-                "apple/agx: the launch at {:#x}: {} SPIR-V words, global {:?}, local {:?}, {} thread groups",
+                "apple/agx: the launch at {:#x}: {} SPIR-V words, global {:?}, local {:?}, {total} thread groups",
                 dispatch.at,
                 dispatch.spirv.len(),
                 dispatch.grid.global,
                 dispatch.grid.local,
-                u64::from(x) * u64::from(y) * u64::from(z)
             );
-            d.cmd_dispatch(cb, x, y, z);
-            self.recorded += 1;
-            Ok(())
+            // #1882: a launch of many groups runs as several submissions,
+            // each sized to stay far below the host's limit of a
+            // submission's time; the groups of one launch are independent,
+            // and a part's `WorkgroupId` counts from its base.
+            let mut start = 0;
+            let mut max = if total > cdm::FIRST_PART_GROUPS {
+                cdm::FIRST_PART_GROUPS
+            } else {
+                total
+            };
+            loop {
+                let part = cdm::part(groups, start, max);
+                let cb = self.begin()?;
+                let d = &self.gpu.device;
+                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, k.pipeline);
+                d.cmd_bind_descriptor_sets(
+                    cb,
+                    vk::PipelineBindPoint::COMPUTE,
+                    k.layout,
+                    0,
+                    &[set],
+                    &[],
+                );
+                d.cmd_push_constants(cb, k.layout, vk::ShaderStageFlags::COMPUTE, 0, &push);
+                let [bx, by, bz] = part.base;
+                let [cx, cy, cz] = part.count;
+                d.cmd_dispatch_base(cb, bx, by, bz, cx, cy, cz);
+                self.recorded += 1;
+                start += part.groups();
+                if start >= total {
+                    return Ok(());
+                }
+                let took = self.submit_part()?;
+                max = cdm::next_part(part.groups(), took);
+            }
         }
+    }
+
+    /// Run a part of a split launch and what was recorded before it, and
+    /// wait (#1882): only the command buffer is freed, the descriptor sets,
+    /// uniforms, images and samplers stay for the next part. The host time
+    /// of the submission in nanoseconds.
+    unsafe fn submit_part(&mut self) -> VkResult<u64> {
+        let started = std::time::Instant::now();
+        // SAFETY: the function's contract: a command buffer of this device
+        // in the recording state, freed once its submission is waited for.
+        unsafe {
+            let waited = self.submit_and_wait();
+            self.gpu
+                .device
+                .free_command_buffers(self.gpu.pool, &[self.cb]);
+            self.cb = vk::CommandBuffer::null();
+            self.recorded = 0;
+            waited?;
+        }
+        Ok(u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX))
     }
 
     /// Submit the command buffer and wait for it.
@@ -1170,7 +1216,9 @@ impl Gpu {
                     .stage(vk::ShaderStageFlags::COMPUTE)
                     .module(k.module)
                     .name(c"main");
+                // #1882: a launch split into parts names its first group.
                 let info = vk::ComputePipelineCreateInfo::default()
+                    .flags(vk::PipelineCreateFlags::DISPATCH_BASE)
                     .stage(stage)
                     .layout(k.layout);
                 k.pipeline = self
