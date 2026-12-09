@@ -14,14 +14,16 @@
 //!   global size in the kernel stops the threads past it. Dispatches are
 //!   recorded into one command buffer with a barrier between each two, so a
 //!   launch sees the stores of the launches before it (GD9). A launch of
-//!   more than `cdm::FIRST_PART_GROUPS` groups runs in parts, each its own
+//!   more groups than `cdm::first_part` gives runs in parts, each its own
 //!   submission from its first group (`vkCmdDispatchBase`), sized by the
 //!   host time of the part before it to `cdm::PART_TARGET_NS` (#1882): one
 //!   submission that runs past amdgpu's `lockup_timeout` of 2 s resets the
 //!   queue, and the device is lost at the next. A loop of one thread is not
 //!   split: each thread has a budget of steps a submission
 //!   (`translate::PUSH_BUDGET`), sized by `cdm::next_budget` from the rate
-//!   of the submissions before, and a thread past it sets a status word,
+//!   of the submissions before (#1889: it grows back after fast ones, and
+//!   the first submission of a device does not count), and a thread past
+//!   it sets a status word,
 //!   by which the job is refused by name after its submission.
 //! - **A wait** submits the command buffer and waits for its fence, with no
 //!   limit of time, as a fragment job does. [`compute::run`] waits before an
@@ -995,12 +997,10 @@ impl<'a> Dispatches<'a> {
             // each sized to stay far below the host's limit of a
             // submission's time; the groups of one launch are independent,
             // and a part's `WorkgroupId` counts from its base.
+            // #1889: the first part from a safe start, before any rate of
+            // the launch is known.
             let mut start = 0;
-            let mut max = if total > cdm::FIRST_PART_GROUPS {
-                cdm::FIRST_PART_GROUPS
-            } else {
-                total
-            };
+            let mut max = cdm::first_part(dispatch.grid.threads_per_group()).min(total);
             loop {
                 let part = cdm::part(groups, start, max);
                 let cb = self.begin()?;
@@ -1103,6 +1103,7 @@ impl<'a> Dispatches<'a> {
     /// and the refusal of the job when a thread ran past its budget.
     unsafe fn steps_checked(&mut self, launches: &[u64], took_ns: u64) -> VkResult<()> {
         let Some(status) = &self.status else {
+            self.gpu.submitted = true;
             return Ok(());
         };
         // SAFETY: the function's contract: the submission that wrote the
@@ -1113,7 +1114,9 @@ impl<'a> Dispatches<'a> {
             word != 0
         };
         let budget = self.gpu.step_budget;
-        self.gpu.step_budget = cdm::next_budget(budget, took_ns, over);
+        let first = !std::mem::replace(&mut self.gpu.submitted, true);
+        self.gpu.step_budget =
+            cdm::next_budget(budget, cdm::MAX_THREAD_STEPS, took_ns, over, first);
         if self.gpu.step_budget != budget {
             log::debug!(
                 "apple/agx: the budget of a thread is now {} steps, after a submission of {} us",

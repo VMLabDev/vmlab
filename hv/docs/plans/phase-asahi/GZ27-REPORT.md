@@ -574,7 +574,9 @@ to 93 s (cases 0, 1 to 60, 61 to 100 and 101 to 188). No device was lost
   the maximum budget is 2^25. Three of them now fail by name on lavapipe,
   and the fourth passes only because its buffer is empty. Allowing them
   would mean a submission of about a second on RADV, which the leader's
-  bound excludes.
+  bound excludes. The four cases, under
+  `dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.`, are listed in
+  GZ27f (N2), so that a baseline reads their result as a refusal.
 - **G8. What remains possible.** A thread now runs at most 2^25 steps in
   one submission. A step that walks the table cold costs about 9 ns on
   RADV (G2), so one such thread stops within about 300 ms. A launch of
@@ -588,3 +590,150 @@ to 93 s (cases 0, 1 to 60, 61 to 100 and 101 to 188). No device was lost
 - F2 and F5 as #1840 left them.
 - G8: a bound on the steps of fragment and vertex shaders, and a first
   part sized from the budget.
+
+## GZ27f: the host-time bound for draws, and a budget that recovers (card #1889)
+
+Written on 2026-12-09 from the tree of `next` after #1882. The reviewer
+notes of #1882 are N1 to N3. The codes go on from G8. No Apple file is in
+the repo or in CI (C2). Mesa and the CTS were not read for this part.
+
+### N2. The cases that are refused by name
+
+Since GZ27e, four cases of
+`dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.` are refused by
+name: the job of their one-thread copy loop (G5) fails with "a thread of
+the launch at ... ran past its N steps of one submission (#1882)", and
+the guest sees a channel error. dEQP then reports the case's own result,
+which is not the result of the copy. A baseline must read these four as
+refusals, not as passes or failures of the model.
+
+| Case | Index in `buffer.ssbo` runs 25 to 49 | dEQP's result on lavapipe at `14cddf4e0` |
+| --- | --- | --- |
+| `non_resident_buffer_copy_src_alloc_none_16777216` | 26 | Pass (its sparse buffer has nothing resident, so nothing is compared) |
+| `non_resident_buffer_copy_src_alloc_partial_16777216` | 29 | Fail |
+| `non_resident_buffer_strict_copy_src_alloc_none_16777216` | 45 | Fail |
+| `non_resident_buffer_strict_copy_src_alloc_partial_16777216` | 48 | Fail |
+
+The same cases at 1,024 and 65,536 bytes run and are not refused
+(`measure/gz27c/logs/gz27e-lavapipe-cases-25-49.txt`). The table
+`measure/gz27c/table-buffer-ssbo.md` is #1840's baseline, from before the
+refusal: its results for these four cases do not hold after GZ27e.
+
+### What this part built
+
+- **G9. Vertex and fragment shaders of a draw count their steps**
+  (`translate/kernel.rs`, `count_steps`; `translate/flow.rs`, `has_loop`;
+  `Bindings::count_steps`). A draw's shader with a loop counts the steps
+  of each pass as a kernel's thread does (#1882), against a budget in its
+  push constants. Its push constants are then `STEPS_PUSH_BYTES` (48): the
+  address table and the zero bytes, the two words of a computed texture
+  (unread by a module without one), the budget at `PUSH_DRAW_BUDGET` (32)
+  and the address of the status word at `PUSH_DRAW_STATUS` (40). A thread
+  past its budget leaves every loop, writes nothing more and sets the
+  status word. A background or end-of-tile program does not count, and a
+  draw's shader without a loop keeps the push constants it had.
+- **G10. The refusal of a draw by name** (`vulkan.rs`,
+  `render_steps_checked`). After the render's submission the renderer
+  reads the status word. When it is set, the job is refused: "a thread of
+  draw N ran past its S steps of one submission (#1889)". As for a kernel,
+  the bound acts on the GPU inside the submission and the refusal comes
+  after the wait. A draw cannot be checked before it is submitted, because
+  the steps a loop takes depend on the data. A device without
+  `vertexPipelineStoresAndAtomics` or `fragmentStoresAndAtomics` cannot
+  write the status word from that stage. A draw with a loop in that stage
+  is then refused by name before it is submitted. `fragmentStoresAndAtomics`
+  is now enabled whenever the device has it, not only with the features of
+  a computed texture. Lavapipe and RADV have both features.
+- **G11. The budget of a render** (`cdm.rs`, `MAX_RENDER_STEPS`,
+  `render_thread_budget`; `draw.rs`, `Plan::counted_invocations`). A draw
+  cannot be split into parts as a launch is, and its threads run side by
+  side. So the budget is for all the threads of the render: 2^32 steps at
+  first, shared equally among the invocations of the counting shaders. A
+  vertex shader has its vertices times its instances, and a fragment
+  shader has the pixels of the render area times its layers. Each thread
+  gets at most 2^25 steps (`MAX_THREAD_STEPS`) and at least one. A
+  full-screen draw at 1920x1080 gives each pixel 2,071 steps. The estimate
+  does not count overdraw. A fragment shader runs once a pixel for each
+  primitive that covers it, so a draw of many layers of primitives can
+  take more steps than the estimate. The rate of a refusal then sizes the
+  next budget.
+- **G12. N1: the budget recovers** (`cdm.rs`, `next_budget`). The rule is
+  now the same for a kernel thread's budget and a render's budget, each
+  with its own most:
+  - A refused submission sets the budget to what `SUBMISSION_BOUND_NS`
+    (100 ms) holds at its rate, as before.
+  - A submission with no refusal in at most half the bound doubles the
+    budget, up to the most. After the 513 ms refusal of case 48 on RADV
+    (GZ27e), the budget fell to 6,540,824 steps. Three fast submissions
+    after it bring it back to 2^25.
+  - The first submission of a device does not size the budget, refused or
+    not (`Gpu::submitted`). In GZ27e, most of the 467 ms and 513 ms of the
+    refused first submissions on RADV was the device's start-up.
+  - A submission with no refusal that took longer than half the bound
+    leaves the budget.
+- **G13. The first part of a split launch from a safe start** (`cdm.rs`,
+  `FIRST_PART_THREADS`, `first_part`). The first part of a launch holds
+  2,048 threads, at least one group. Before, it held 1,024 groups. That
+  is no more threads than a GPU runs at one time, so the part takes about
+  the time of one thread, which the budget of its steps bounds. The later
+  parts follow `next_part` as before. The 16 MiB copy of G2 (32,768
+  groups of 32 threads) now starts with 64 groups, then 512, then parts of
+  4,015 at RADV's rate of #1840, 11 parts in all.
+- Tests: `a_vertex_shader_of_a_draw_stops_its_loop_at_its_budget_of_steps`,
+  `a_fragment_shader_of_a_draw_stops_its_loop_at_its_budget_of_steps` and
+  `only_a_draw_shader_with_a_loop_counts_its_steps`
+  (`translate/kernel_tests.rs`) run the 101-pass loop of dEQP-GLES2's
+  `for_constant_iterations.101_iterations_fragment` on the executor, as a
+  vertex and as a fragment shader, and check each module with `spirv-val`
+  where the tool is installed. With a budget of every step the vertex
+  shader stores 101 and sets no status word. With one step less, or none,
+  it stores nothing and sets the status word.
+  `the_budget_grows_back_after_fast_submissions`,
+  `the_first_submission_of_a_device_does_not_size_the_budget`,
+  `a_thread_of_a_draw_takes_its_share_of_the_budget_of_the_render` and
+  `the_first_part_of_a_launch_is_sized_from_a_safe_start`
+  (`cdm_tests.rs`) check the rules of G11 to G13.
+- `a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name`
+  (`render_tests.rs`) puts that loop ahead of Mesa's fragment shader of
+  the uniform colour in the triangle scene. On a device the triangle is
+  drawn in its colour under the first budget. Under a budget of 500 steps
+  a pixel the job is refused by name.
+
+### Measurements
+
+- **The translator on helios** at `12c71dad6`: `cargo test -p
+  vmlab-hv-agx --lib draw`, 5 passed, 0 failed. `spirv-val` (SPIRV-Tools
+  v2026.4) accepted the vertex and the fragment module.
+- **The `apple::agx` tests on lavapipe** at `46143772d`, in a throwaway
+  `archlinux:latest` container (MD15: `vulkan-swrast 1:26.3.1-3`,
+  `vulkan-icd-loader 1.4.363.0-1`), work folder
+  `/home/vmlab/src/stc/b1889`: 321 passed, 0 failed, the looping draw's
+  test among them.
+- **No RADV check ran.** The card allows one only when every submission
+  there is under 100 ms, and this run measured no submission times: the
+  test binary logs nothing at debug level. No host GPU was used.
+
+### The review of #1889
+
+- F1: a draw whose shader samples a texture at a computed offset and also
+  loops takes 48 bytes of push constants, and the renderer first told a
+  computed draw by its 32 bytes. Such a draw then got no probe buffer and
+  no table of keys, and a host without the computed features did not
+  refuse it. The renderer now tells a computed draw by its shaders
+  (`Plan::computed`). Test:
+  `a_draw_with_a_computed_texture_and_a_loop_is_still_a_computed_draw`
+  (`probe_set_tests.rs`).
+- N3: the share of a render's budget shrinks as the render area grows,
+  about 517 steps a pixel at 4K. It counts steps, not time, so a long but
+  fast fragment loop can be refused. A later card checks it against RADV
+  timings.
+
+### What is left
+
+- G11: overdraw is not in the estimate of a render's invocations. A draw
+  of many layers of primitives whose fragment shader loops up to its share
+  is bounded only by the rate of its refusal.
+- A RADV check of the looping draw's test and of cases 26, 27, 48 and 49,
+  with the submission times traced, under the lock.
+- G6, F2 and F5 as GZ27e left them.
+
