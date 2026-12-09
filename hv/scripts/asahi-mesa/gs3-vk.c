@@ -64,6 +64,12 @@
  * tiling, the eight colour attachments of one render pass, each cleared
  * to a colour of its own and given the triangle in a colour of its own by
  * one fragment shader of eight outputs. The CPU checks the points of each.
+ *
+ * `gs3-vk eight32` (asahi GZ26b3) is the same frame into eight RGBA32F
+ * images: 128 bytes a pixel, past the 64 of a sample of the tilebuffer, so
+ * Mesa's driver spills the last four attachments to memory, which its
+ * fragment and background programs write as images. The CPU checks the
+ * floats of each point exactly.
  * Written for this repo (C1, D3); it copies nothing of Mesa.
  */
 #include <stdint.h>
@@ -156,7 +162,8 @@ static int textured(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u
 		    int pick);
 static int sparse_frames(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 static int layered_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
-static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
+static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf,
+		       int wide);
 
 int main(int argc, char **argv)
 {
@@ -165,7 +172,8 @@ int main(int argc, char **argv)
 	const char *what = pick ? "pick" : "tex";
 	int sparse = argc > 1 && strcmp(argv[1], "sparse") == 0;
 	int layers = argc > 1 && strcmp(argv[1], "layers") == 0;
-	int eight = argc > 1 && strcmp(argv[1], "eight") == 0;
+	int eight32 = argc > 1 && strcmp(argv[1], "eight32") == 0;
+	int eight = eight32 || (argc > 1 && strcmp(argv[1], "eight") == 0);
 	VkApplicationInfo app = {
 		.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
 		.pApplicationName = "gs3-vk",
@@ -371,7 +379,7 @@ int main(int argc, char **argv)
 		int r = tex	 ? textured(physical, device, queue, qf, pick)
 			: sparse ? sparse_frames(physical, device, queue, qf)
 			: layers ? layered_frame(physical, device, queue, qf)
-				 : eight_frame(physical, device, queue, qf);
+				 : eight_frame(physical, device, queue, qf, eight32);
 		vkDestroyDevice(device, NULL);
 		vkDestroyInstance(instance, NULL);
 		if (r == 0)
@@ -1984,7 +1992,8 @@ static int sparse_frames(VkPhysicalDevice physical, VkDevice device, VkQueue que
 	return failed != 0;
 }
 
-/* The frames of asahi GZ26b2b: `gs3-vk layers` and `gs3-vk eight`. */
+/* The frames of asahi GZ26b2b: `gs3-vk layers` and `gs3-vk eight`, and of
+ * GZ26b3: `gs3-vk eight32`. */
 #define LAYERS 3
 #define LSIDE 64
 #define EIGHT 8
@@ -2218,6 +2227,30 @@ static long check_points(const char *what, const uint8_t *pixels, VkDeviceSize p
 	return wrong;
 }
 
+/* The points of `points` in one RGBA32F image of `w` by `h` with rows
+ * `pitch` bytes apart, each float exactly the triangle's `inside` or
+ * `outside` elsewhere (GZ26b3: every value of the frame is exact in a
+ * float). The count of wrong points. */
+static long check_points_f32(const char *what, const uint8_t *pixels, VkDeviceSize pitch, int w,
+			     int h, const float *inside, const float *outside)
+{
+	long wrong = 0;
+	for (unsigned i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
+		const struct point *pt = &points[i];
+		int x = (int)((pt->x + 1.0f) / 2.0f * w);
+		int y = (int)((pt->y + 1.0f) / 2.0f * h);
+		const float *want = pt->inside ? inside : outside;
+		float p[4];
+		memcpy(p, &pixels[y * pitch + x * 16], sizeof(p));
+		if (memcmp(p, want, sizeof(p)) != 0) {
+			wrong++;
+			printf("gs3-vk: %s: (%d, %d) %s is %g %g %g %g, not %g %g %g %g\n", what, x, y,
+			       pt->where, p[0], p[1], p[2], p[3], want[0], want[1], want[2], want[3]);
+		}
+	}
+	return wrong;
+}
+
 /* `gs3-vk layers`: an RGBA8 image of three layers in optimal tiling,
  * rendered in one layered render pass of three layers: each layer cleared,
  * and the triangle drawn three times, each instance into its own layer
@@ -2349,14 +2382,18 @@ static int layered_frame(VkPhysicalDevice physical, VkDevice device, VkQueue que
  * eight colour attachments of one render pass, each cleared to a colour of
  * its own, and the triangle drawn once with a colour of its own into each
  * (GH14: the host's maxColorAttachments). The CPU maps each image and
- * checks its points. */
-static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf)
+ * checks its points. `wide` (`gs3-vk eight32`, GZ26b3) makes the images
+ * RGBA32F, whose last four attachments Mesa's driver spills. */
+static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf,
+		       int wide)
 {
+	const char *name = wide ? "eight32" : "eight";
+	const VkFormat format = wide ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
 	VkPhysicalDeviceProperties props;
 	vkGetPhysicalDeviceProperties(physical, &props);
-	printf("gs3-vk: eight: maxColorAttachments %u\n", props.limits.maxColorAttachments);
+	printf("gs3-vk: %s: maxColorAttachments %u\n", name, props.limits.maxColorAttachments);
 	if (props.limits.maxColorAttachments < EIGHT) {
-		printf("gs3-vk: eight: fewer than eight colour attachments\n");
+		printf("gs3-vk: %s: fewer than eight colour attachments\n", name);
 		return 1;
 	}
 	VkPhysicalDeviceMemoryProperties memory;
@@ -2370,7 +2407,7 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 	VkFormat formats[EIGHT];
 	float clears[EIGHT][4];
 	for (int n = 0; n < EIGHT; n++) {
-		formats[n] = VK_FORMAT_R8G8B8A8_UNORM;
+		formats[n] = format;
 		clears[n][0] = 0.25f;
 		clears[n][1] = (float)n / 8.0f;
 		clears[n][2] = 0.75f;
@@ -2378,7 +2415,7 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		VkImageCreateInfo image_info = {
 			.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
 			.imageType = VK_IMAGE_TYPE_2D,
-			.format = VK_FORMAT_R8G8B8A8_UNORM,
+			.format = format,
 			.extent = { WIDTH, HEIGHT, 1 },
 			.mipLevels = 1,
 			.arrayLayers = 1,
@@ -2392,7 +2429,7 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		vkGetImageMemoryRequirements(device, images[n], &req);
 		int type = memory_type(&memory, req.memoryTypeBits, host);
 		if (type < 0) {
-			printf("gs3-vk: eight: no host-visible memory for an image\n");
+			printf("gs3-vk: %s: no host-visible memory for an image\n", name);
 			return 1;
 		}
 		VkMemoryAllocateInfo alloc = {
@@ -2408,7 +2445,7 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 			.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
 			.image = images[n],
 			.viewType = VK_IMAGE_VIEW_TYPE_2D,
-			.format = VK_FORMAT_R8G8B8A8_UNORM,
+			.format = format,
 			.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
 		};
 		TRY(vkCreateImageView(device, &view_info, NULL, &views[n]), "vkCreateImageView");
@@ -2440,26 +2477,32 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 	};
 	if (submit_one(device, queue, qf, record_frame, &f))
 		return 1;
-	printf("gs3-vk: eight: the frame of %d attachments is done\n", EIGHT);
+	printf("gs3-vk: %s: the frame of %d attachments is done\n", name, EIGHT);
 	long wrong = 0;
 	for (int n = 0; n < EIGHT; n++) {
 		uint8_t *pixels;
 		TRY(vkMapMemory(device, memories[n], 0, VK_WHOLE_SIZE, 0, (void **)&pixels),
 		    "vkMapMemory");
-		uint8_t inside[4] = { unorm((float)n / 8.0f), unorm(1.0f - (float)n / 8.0f),
-				      unorm(0.5f), 255 };
-		uint8_t outside[4] = { unorm(clears[n][0]), unorm(clears[n][1]), unorm(clears[n][2]),
-				       255 };
 		char what[32];
-		snprintf(what, sizeof(what), "eight: attachment %d", n);
-		wrong += check_points(what, pixels + layouts[n].offset, layouts[n].rowPitch, WIDTH,
-				      HEIGHT, inside, outside);
+		snprintf(what, sizeof(what), "%s: attachment %d", name, n);
+		if (wide) {
+			float inside[4] = { (float)n / 8.0f, 1.0f - (float)n / 8.0f, 0.5f, 1.0f };
+			wrong += check_points_f32(what, pixels + layouts[n].offset,
+						  layouts[n].rowPitch, WIDTH, HEIGHT, inside, clears[n]);
+		} else {
+			uint8_t inside[4] = { unorm((float)n / 8.0f), unorm(1.0f - (float)n / 8.0f),
+					      unorm(0.5f), 255 };
+			uint8_t outside[4] = { unorm(clears[n][0]), unorm(clears[n][1]),
+					       unorm(clears[n][2]), 255 };
+			wrong += check_points(what, pixels + layouts[n].offset, layouts[n].rowPitch,
+					      WIDTH, HEIGHT, inside, outside);
+		}
 		vkUnmapMemory(device, memories[n]);
 	}
 	unsigned total = EIGHT * (unsigned)(sizeof(points) / sizeof(points[0]));
-	printf("gs3-vk: eight: %ld of %u points are wrong\n", wrong, total);
+	printf("gs3-vk: %s: %ld of %u points are wrong\n", name, wrong, total);
 	if (wrong == 0)
-		printf("gs3-vk: eight: each attachment is cleared and has its triangle\n");
+		printf("gs3-vk: %s: each attachment is cleared and has its triangle\n", name);
 	vkDestroyPipeline(device, pipeline, NULL);
 	vkDestroyPipelineLayout(device, layout, NULL);
 	vkDestroyShaderModule(device, vs, NULL);
