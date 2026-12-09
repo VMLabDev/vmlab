@@ -145,6 +145,11 @@ pub(super) struct Found {
     /// slot of each such `imgw` by its part and offset.
     pub heap_images: Vec<HeapImage>,
     pub heap_slots: HashMap<(bool, usize), u32>,
+    /// The level of each image load (`rw`) whose level register the trace
+    /// knows by [`constant_in_reach`], by its part and offset (GZ26b4: a
+    /// fragment program's load of a spilled render target comes after the
+    /// control flow of the stores and loads before it).
+    pub levels: HashMap<(bool, usize), u64>,
     /// The trace, and the position of each instruction by its part and
     /// offset, for the constants the translation asks it for.
     trace: Option<Trace>,
@@ -452,6 +457,16 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 op: ins.op.name(),
                 why,
             };
+            if matches!(ins.op, Op::Smpf | Op::Smpi)
+                && ins.modifier("rw") == Some(1)
+                && let Some(level) = ins.srcs.get(4).and_then(|lod| {
+                    trace
+                        .value(lod, preamble, here)
+                        .or_else(|| constant_in_reach(&trace, part, at, here, preamble, lod))
+                })
+            {
+                found.levels.insert((preamble, ins.offset), level);
+            }
             if ins.op == Op::Imgw && ins.srcs[1].kind != Kind::None {
                 // GZ16e: a base the program writes, or an offset the trace
                 // does not know, is left for the `imgw` to refuse.
