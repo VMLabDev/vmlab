@@ -4,7 +4,7 @@
 //! for facts under D3), walked to their draws, and the refusals of GD8.
 
 use super::cmdbuf::by_name;
-use super::draw::{Topology, index_data};
+use super::draw::{IndexData, MAX_SPLIT_PRIMITIVES, Topology, as_list, index_data};
 use super::vdm::{self, Part, block};
 
 /// The context's memory of a test: bytes from `BASE` on.
@@ -867,4 +867,135 @@ fn indices_with_restart_are_given_to_the_host_exactly() {
         .err()
         .unwrap();
     assert!(e.contains("no restart index"), "{e}");
+}
+
+/// The list of [`as_list`] as `(topology, indices, wide)`.
+fn list(
+    topology: Topology,
+    count: u32,
+    indices: Option<(&[u32], bool, bool)>,
+    last: bool,
+) -> Result<(Topology, Vec<u32>, bool), String> {
+    let data = indices.map(|(v, wide, restart)| IndexData {
+        bytes: raw_indices(if wide { 4 } else { 2 }, v),
+        wide,
+        restart,
+    });
+    let (t, h) = as_list(topology, count, data.as_ref(), last, MAX_SPLIT_PRIMITIVES)?;
+    assert!(!h.data.restart);
+    let each = if h.data.wide { 4 } else { 2 };
+    let out: Vec<u32> = h
+        .data
+        .bytes
+        .chunks(each)
+        .map(|c| {
+            if each == 4 {
+                u32::from_le_bytes([c[0], c[1], c[2], c[3]])
+            } else {
+                u32::from(u16::from_le_bytes([c[0], c[1]]))
+            }
+        })
+        .collect();
+    assert_eq!(h.count as usize, out.len());
+    Ok((t, out, h.data.wide))
+}
+
+/// GZ11e L9 (F12 of `GZ11-REPORT.md`): a strip or a fan whose fragment
+/// shader reads the tile is drawn as the list of its primitives, each with
+/// the vertices, the winding and the provoking vertex the host's strip or
+/// fan gives it. An odd triangle of a strip is `(i, i + 2, i + 1)` with
+/// the first vertex provoking and its rotation `(i + 1, i, i + 2)` with
+/// the last; a fan's triangle is `(i + 1, i + 2, 0)` or its rotation
+/// `(0, i + 1, i + 2)`. A restart starts a new strip, the parity and the
+/// fan's centre with it. A direct draw's vertices are numbered from 0.
+#[test]
+fn a_strip_or_a_fan_that_reads_the_tile_is_drawn_as_its_list() {
+    use Topology::*;
+    // weston's quads: a direct strip of four vertices, GL's last vertex.
+    assert_eq!(
+        list(TriangleStrip, 4, None, true).unwrap(),
+        (Triangles, vec![0, 1, 2, 2, 1, 3], true)
+    );
+    assert_eq!(
+        list(TriangleStrip, 5, None, false).unwrap(),
+        (Triangles, vec![0, 1, 2, 1, 3, 2, 2, 3, 4], true)
+    );
+    // Each odd triangle keeps the winding of the host's order.
+    let winding = |t: &[u32]| {
+        let p = |v: u32| [i64::from(v), i64::from(v % 2)];
+        let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+        ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).signum()
+    };
+    for last in [false, true] {
+        let (_, l, _) = list(TriangleStrip, 6, None, last).unwrap();
+        for (i, t) in l.chunks(3).enumerate() {
+            let i = i as u32;
+            let host = if i % 2 == 0 {
+                [i, i + 1, i + 2]
+            } else {
+                [i, i + 2, i + 1]
+            };
+            assert_eq!(winding(t), winding(&host), "triangle {i}, last {last}");
+            let provoking = if last { t[2] } else { t[0] };
+            assert_eq!(provoking, if last { i + 2 } else { i }, "triangle {i}");
+        }
+    }
+    assert_eq!(
+        list(TriangleFan, 5, None, true).unwrap(),
+        (Triangles, vec![0, 1, 2, 0, 2, 3, 0, 3, 4], true)
+    );
+    assert_eq!(
+        list(TriangleFan, 4, None, false).unwrap(),
+        (Triangles, vec![1, 2, 0, 2, 3, 0], true)
+    );
+    assert_eq!(
+        list(LineStrip, 4, None, true).unwrap(),
+        (Lines, vec![0, 1, 1, 2, 2, 3], true)
+    );
+    // Too few vertices for a primitive: an empty list.
+    assert_eq!(
+        list(TriangleStrip, 2, None, true).unwrap(),
+        (Triangles, vec![], true)
+    );
+    // Indices with restart, 16 bits kept: each run is its own strip.
+    let r = 0xffff;
+    assert_eq!(
+        list(
+            TriangleStrip,
+            0,
+            Some((&[7, 8, 9, 10, r, 20, 21, 22], false, true)),
+            true
+        )
+        .unwrap(),
+        (Triangles, vec![7, 8, 9, 9, 8, 10, 20, 21, 22], false)
+    );
+    assert_eq!(
+        list(
+            TriangleFan,
+            0,
+            Some((&[5, 6, 7, 8, u32::MAX, 1, 2, u32::MAX, 3, 4, 0], true, true)),
+            true
+        )
+        .unwrap(),
+        (Triangles, vec![5, 6, 7, 5, 7, 8, 3, 4, 0], true)
+    );
+    // Without restart, 0xffff is an index like another.
+    assert_eq!(
+        list(LineStrip, 0, Some((&[1, r, 2], false, false)), true).unwrap(),
+        (Lines, vec![1, r, r, 2], false)
+    );
+    // A list is not converted, and more primitives than a job issues one
+    // at a time are refused before the list is made.
+    assert!(list(Triangles, 3, None, true).is_err());
+    let e = list(TriangleStrip, u32::MAX, None, true).unwrap_err();
+    assert!(e.contains("primitives one job issues one at a time"), "{e}");
+    let (_, h) = as_list(TriangleStrip, 12, None, true, 10).unwrap();
+    assert_eq!(h.count, 30);
+    assert!(as_list(TriangleStrip, 13, None, true, 10).is_err());
+    let indexed = IndexData {
+        bytes: raw_indices(2, &[0, 1, 2, 3, 4]),
+        wide: false,
+        restart: false,
+    };
+    assert!(as_list(TriangleStrip, 0, Some(&indexed), true, 2).is_err());
 }
