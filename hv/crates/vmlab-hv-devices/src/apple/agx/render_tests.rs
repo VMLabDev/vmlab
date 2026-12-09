@@ -1204,8 +1204,10 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_decode() {
         // uncompressed.
         let plain = super::miptree::uncompressed_tile_word(4).unwrap();
         let marked = meta
-            .chunks_exact(8)
-            .filter(|w| u64::from_le_bytes((*w).try_into().unwrap()) == plain)
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .filter(|w| u64::from_le_bytes(**w) == plain)
             .count();
         assert_eq!(marked, (WIDTH.div_ceil(16) * HEIGHT.div_ceil(16)) as usize);
     }
