@@ -10252,7 +10252,7 @@ lab "t" {
         crate::config::load_lab_source(src, "<test>", dir).expect("lab source")
     }
 
-    // These tests use the same localhost range and one takes over a just-freed port.
+    // These tests use the same localhost range and some take over a just-freed port.
     static SMB_TEST_PORTS: Mutex<()> = Mutex::const_new(());
 
     const SMB_LAB: &str = r#"import <vmlab.wcl>
@@ -10485,6 +10485,20 @@ lab "t" {
         )
     }
 
+    fn occupy_killed_smb_port(port: u16) -> std::net::TcpListener {
+        use socket2::{Domain, Socket, Type};
+
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        // The server has been reaped, but its readiness connection can still
+        // leave the local port in TIME_WAIT.
+        socket.set_reuse_address(true).unwrap();
+        socket
+            .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into())
+            .unwrap();
+        socket.listen(1).unwrap();
+        socket.into()
+    }
+
     #[tokio::test]
     async fn smb_lifecycle_ensure_shares_restarts_a_killed_server() {
         let _ports = SMB_TEST_PORTS.lock().await;
@@ -10500,7 +10514,7 @@ lab "t" {
             port
         };
         let loopback = std::net::Ipv4Addr::LOCALHOST;
-        let unrelated = std::net::TcpListener::bind((loopback, old_port)).unwrap();
+        let _unrelated = occupy_killed_smb_port(old_port);
         crate::labd::machine::LabServices::ensure_shares(lab.as_ref()).await;
         let new_port = lab
             .smb
@@ -10511,7 +10525,7 @@ lab "t" {
             .servers
             .listen_port("web")
             .unwrap();
-        assert_ne!(new_port, unrelated.local_addr().unwrap().port());
+        assert_ne!(new_port, old_port);
         std::net::TcpStream::connect((loopback, new_port)).unwrap();
         let services = lab.network.lock().await.segments["corp"]
             .services
@@ -10544,8 +10558,7 @@ lab "t" {
             port
         };
         // Keep the freed port occupied so a restart cannot reinstall it.
-        let _unrelated =
-            std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        let _unrelated = occupy_killed_smb_port(port);
         let mut events = lab.events.subscribe();
         let cancel = tokio_util::sync::CancellationToken::new();
         let watch = tokio::spawn({
@@ -10577,7 +10590,7 @@ lab "t" {
             port
         };
         let loopback = std::net::Ipv4Addr::LOCALHOST;
-        let _unrelated = std::net::TcpListener::bind((loopback, old_port)).unwrap();
+        let _unrelated = occupy_killed_smb_port(old_port);
         let services = lab.network.lock().await.segments["corp"]
             .services
             .clone()
