@@ -494,10 +494,8 @@ fn spirv_valid(words: &[u32], name: &str) {
     {
         return;
     }
-    let path = std::env::temp_dir().join(format!(
-        "vmlab-agx-steps-{}-{name}.spv",
-        std::process::id()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("vmlab-agx-steps-{}-{name}.spv", std::process::id()));
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     std::fs::write(&path, bytes).unwrap();
     let out = std::process::Command::new("spirv-val")
