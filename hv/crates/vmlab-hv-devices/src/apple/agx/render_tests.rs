@@ -4777,7 +4777,9 @@ fn ms_texture_scene(samples: u32, sample: u8) -> Scene {
 /// The fetch of [`ms_fetch_main`] is the instructions it is said to be.
 #[test]
 fn the_fetch_of_a_sample_of_a_multisampled_texture_disassembles_as_mesas() {
-    let program = vmlab_hv_agx::program::from_parts(&ms_fetch_main(3), None).unwrap();
+    let mut code = ms_fetch_main(3);
+    code.extend([0x88, 0x00]);
+    let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
     let mut at = 0;
     let lines: Vec<String> = program
         .main
