@@ -24,7 +24,10 @@
 # the fragment shader of its textured frame (asahi-mesa/gs3-vk-tex.frag),
 # compiled the same way into gs3-vk. Card GZ27c adds the shaders of its
 # sparse frames (asahi-mesa/gs3-vk-pattern.frag, gs3-vk-sparse.frag and
-# gs3-vk-sparse.comp), compiled the same way into gs3-vk. Card GZ16d adds its image program
+# gs3-vk-sparse.comp), compiled the same way into gs3-vk. Card GZ26b2b adds
+# the shaders of its layered frame (asahi-mesa/gs3-vk-layer.vert and
+# gs3-vk-layer.frag) and of its frame of eight attachments
+# (asahi-mesa/gs3-vk-eight.frag), compiled the same way. Card GZ16d adds its image program
 # (asahi-mesa/gz16-img.c, ours), linked against Mesa's EGL and GLES.
 #
 #   hv/scripts/asahi-mesa.sh <work-dir>
@@ -68,6 +71,9 @@ cp "$here/asahi-mesa/gs3-vk-tex.frag" "$work/gs3-vk-tex.frag"
 cp "$here/asahi-mesa/gs3-vk-pattern.frag" "$work/gs3-vk-pattern.frag"
 cp "$here/asahi-mesa/gs3-vk-sparse.frag" "$work/gs3-vk-sparse.frag"
 cp "$here/asahi-mesa/gs3-vk-sparse.comp" "$work/gs3-vk-sparse.comp"
+cp "$here/asahi-mesa/gs3-vk-layer.vert" "$work/gs3-vk-layer.vert"
+cp "$here/asahi-mesa/gs3-vk-layer.frag" "$work/gs3-vk-layer.frag"
+cp "$here/asahi-mesa/gs3-vk-eight.frag" "$work/gs3-vk-eight.frag"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -185,6 +191,9 @@ glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_tex_frag -o /w/gs3-vk-tex
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_pattern_frag -o /w/gs3-vk-pattern.frag.h /w/gs3-vk-pattern.frag >/dev/null
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_sparse_frag -o /w/gs3-vk-sparse.frag.h /w/gs3-vk-sparse.frag >/dev/null
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_sparse_comp -o /w/gs3-vk-sparse.comp.h /w/gs3-vk-sparse.comp >/dev/null
+glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_layer_vert -o /w/gs3-vk-layer.vert.h /w/gs3-vk-layer.vert >/dev/null
+glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_layer_frag -o /w/gs3-vk-layer.frag.h /w/gs3-vk-layer.frag >/dev/null
+glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_eight_frag -o /w/gs3-vk-eight.frag.h /w/gs3-vk-eight.frag >/dev/null
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gs3-vk /w/gs3-vk.c \
 	-I/w -I/w/mesa/include /usr/lib/aarch64-linux-gnu/libvulkan.so.1
 # glibc and every library that the program and Mesa need, by their
