@@ -996,6 +996,19 @@ pub fn extended(states: u32) -> bool {
 
 /// The descriptor of state slot `n` in `words`, each `stride` bytes apart:
 /// the VA, or `None` when no word names the slot.
+/// The sampler state slots `words` bind: 0 to the result less one, the
+/// size of the array a register sampler of a job with no heap indexes
+/// (GZ24, `Bindings::bound_samplers`), at most [`MAX_SLOTS`].
+pub fn bound_samplers(words: &UscList) -> u32 {
+    words
+        .samplers
+        .iter()
+        .map(|w| w.start.saturating_add(w.count))
+        .max()
+        .unwrap_or(0)
+        .min(MAX_SLOTS)
+}
+
 fn slot_va(words: &[TextureWord], n: u32, stride: u64) -> Option<u64> {
     words
         .iter()
@@ -1117,6 +1130,7 @@ fn build(
         },
     };
     bindings.computed = computed;
+    bindings.bound_samplers = bound_samplers(&words);
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ24: the GL driver's seam).
@@ -1401,15 +1415,16 @@ pub fn sampled(
         Some(_) => None,
         None => Some(vmlab_hv_agx::translate::Class::Float),
     };
-    for s in &i.samplers {
-        let ss = s.slot;
+    // The sampler of state slot `ss`: from a state store, or from the word
+    // that names the slot.
+    let one = |users: &mut UserVm, ss: u32| -> Result<HostSampler, String> {
         let from_memory = found.samplers.get(&ss).copied();
         let at = match from_memory {
             Some(_) => 0,
             None => slot_va(&words.samplers, ss, stride)
-                .ok_or_else(|| format!("{what} samples with sampler {ss}, which no word names"))?,
+                .ok_or_else(|| "no word names it".to_string())?,
         };
-        let one = |users: &mut UserVm| -> Result<SamplerUse, String> {
+        {
             // A sampler of a state store is 8 bytes with no border behind
             // it: the Vulkan driver emulates a custom border through the
             // heap (GZ23).
@@ -1439,15 +1454,36 @@ pub fn sampled(
                     );
                 }
             };
-            Ok(SamplerUse {
-                binding: s.binding,
-                sampler: sampling::host_sampler(&sampler, border, class, pair)?,
-            })
-        };
-        samplers.push(one(users).map_err(|e| format!("{what}, sampler {ss}: {e}"))?);
+            sampling::host_sampler(&sampler, border, class, pair)
+        }
+    };
+    for s in &i.samplers {
+        let ss = s.slot;
+        let sampler = one(users, ss).map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
+        samplers.push(SamplerUse {
+            binding: s.binding,
+            sampler,
+        });
     }
     let heap = if i.heap_samplers == 0 {
         Vec::new()
+    } else if i.heap_bound {
+        // GZ24: the bound sampler slots, element `s` slot `s`; a slot no
+        // word names takes the first one that is (GR8).
+        let mut out = Vec::with_capacity(i.heap_samplers as usize);
+        for ss in 0..i.heap_samplers {
+            out.push(match slot_va(&words.samplers, ss, stride) {
+                Some(_) => Some(one(users, ss).map_err(|e| format!("{what}, sampler {ss}: {e}"))?),
+                None => None,
+            });
+        }
+        let first = out
+            .iter()
+            .flatten()
+            .next()
+            .copied()
+            .ok_or_else(|| format!("{what}: a sampler in a register, and no word binds a sampler"))?;
+        out.into_iter().map(|s| s.unwrap_or(first)).collect()
     } else {
         heap(users, slot, heap_va, i.heap_samplers, class).map_err(|e| format!("{what}: {e}"))?
     };
