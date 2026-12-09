@@ -713,6 +713,21 @@ refusal: its results for these four cases do not hold after GZ27e.
   there is under 100 ms, and this run measured no submission times: the
   test binary logs nothing at debug level. No host GPU was used.
 
+### The review of #1889
+
+- F1: a draw whose shader samples a texture at a computed offset and also
+  loops takes 48 bytes of push constants, and the renderer first told a
+  computed draw by its 32 bytes. Such a draw then got no probe buffer and
+  no table of keys, and a host without the computed features did not
+  refuse it. The renderer now tells a computed draw by its shaders
+  (`Plan::computed`). Test:
+  `a_draw_with_a_computed_texture_and_a_loop_is_still_a_computed_draw`
+  (`probe_set_tests.rs`).
+- N3: the share of a render's budget shrinks as the render area grows,
+  about 517 steps a pixel at 4K. It counts steps, not time, so a long but
+  fast fragment loop can be refused. A later card checks it against RADV
+  timings.
+
 ### What is left
 
 - G11: overdraw is not in the estimate of a render's invocations. A draw
