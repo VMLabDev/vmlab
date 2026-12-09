@@ -6361,6 +6361,76 @@ fn a_sparse_image_and_a_sparse_buffer_on_mesa_honeykrisp_follow_their_binds() {
     machine.quit();
 }
 
+/// GZ26b2b (GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`), the seam of
+/// layered render passes and of eight colour attachments: on the machine
+/// of [`gs3_machine`], `gs3-vk layers` renders one render pass of three
+/// layers into an RGBA8 image of three layers in optimal tiling, each
+/// layer cleared and given the triangle by the instance of its index
+/// (`gl_Layer`) in a colour of that layer, and reads every layer back
+/// through VK_EXT_host_image_copy. `gs3-vk eight` renders one triangle
+/// into eight linear RGBA8 attachments, each with a clear colour and a
+/// triangle colour of its own. The layers of the render reach the model
+/// through the vertex job's tiling parameters, the layered background and
+/// end-of-tile programs and the layer word of the vertex program; the
+/// host renders them in one layered rendering of a 2D-array view.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (measure/gz26b2b/run.sh)"
+)]
+fn a_layered_image_and_eight_attachments_on_mesa_honeykrisp_are_rendered() {
+    let Some((_dir, mut machine, mut serial)) =
+        gs3_machine("the layered and eight-attachment frames of apple GZ26b2b")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let env = "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp";
+    for (mode, lines) in [
+        (
+            "layers",
+            &[
+                "gs3-vk: layers: shaderOutputLayer 1, hostImageCopy 1",
+                "gs3-vk: layers: the frame of 3 layers is done",
+                "gs3-vk: layers: 0 of 33 points are wrong",
+                "gs3-vk: layers: each layer is cleared and has its triangle",
+            ][..],
+        ),
+        (
+            "eight",
+            &[
+                "gs3-vk: eight: the frame of 8 attachments is done",
+                "gs3-vk: eight: 0 of 88 points are wrong",
+                "gs3-vk: eight: each attachment is cleared and has its triangle",
+            ][..],
+        ),
+    ] {
+        let run = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            &format!("{env} /bin/gs3-vk {mode}; echo gs3-vk exit $?"),
+        );
+        eprintln!("== gs3-vk {mode} ==\n{run}");
+        for line in ["gs3-vk: driver Honeykrisp", "gs3-vk: the device is created"]
+            .iter()
+            .chain(lines)
+            .chain(&["gs3-vk: done", "gs3-vk exit 0"])
+        {
+            assert!(
+                run.contains(line),
+                "gs3-vk {mode} lacks {line:?}\n{run}\n{}",
+                machine.diagnostics()
+            );
+        }
+    }
+    print_agx_lines(&machine);
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
 /// The dEQP baselines of GZ27c: the cases of one case list of the image
 /// of [`gs3_machine`], `VMLAB_HV_TEST_APPLE_GZ27C_LIST` (else
 /// `sparse_resources.image_sparse_residency.2d`; the other is

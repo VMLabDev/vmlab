@@ -126,6 +126,10 @@ pub mod layout {
         pub const SIZE: u64 = 0x608;
         /// `vdm_ctrl_stream_base` within `JobParameters1`.
         pub const VDM_CTRL_STREAM_BASE: u64 = 0x90;
+        /// `TilingParameters::unk_28` (GZ26b2b), `TA_RENDER_TARGET_MAX`,
+        /// from `JobParameters1`: the tiling parameters follow it, 0x384
+        /// bytes on G13, and `tpc` follows them at `JOB_PARAMS1 + 0x424`.
+        pub const TA_RENDER_TARGET_MAX: u64 = 0x3ac;
         /// `EncoderParams::sampler_array` and `sampler_count` (GZ23): the
         /// sampler heap of the command, 0x28 bytes of `EncoderParams`
         /// before the five words in front of `meta`.
@@ -478,6 +482,21 @@ pub struct Job {
     /// uses none.
     pub sampler_heap: u64,
     pub sampler_count: u32,
+    /// The layers of a vertex job's render (GZ26b2b), from its tiling
+    /// parameters ([`layers_of`]); 1 for the other jobs.
+    pub layers: u32,
+}
+
+/// The layers of a render from `TA_RENDER_TARGET_MAX`, the tiling
+/// parameter the kernel writes `0xe000 | (layers - 1)` into for a layered
+/// render and `0x8000` for one of one layer (`queue/render.rs` of the
+/// Asahi kernel, `unk_28`).
+pub fn layers_of(ta_render_target_max: u32) -> u32 {
+    if ta_render_target_max & 0x2000 != 0 {
+        (ta_render_target_max & 0x7ff) + 1
+    } else {
+        1
+    }
 }
 
 /// The fields of a fragment job's parameters that the renderer needs: the
@@ -1244,6 +1263,17 @@ impl Engine<'_> {
                 .map_err(refused)?,
             None => 0,
         };
+        let layers = if code == op::START_VERTEX {
+            let va = params + layout::vertex::TA_RENDER_TARGET_MAX;
+            layers_of(
+                self.vm
+                    .read_u32(va)
+                    .map_err(fault("the vertex job's tiling parameters", va))
+                    .map_err(refused)?,
+            )
+        } else {
+            1
+        };
         let usc_base = if code == op::START_COMPUTE {
             let va = params + layout::compute::USC_EXEC_BASE;
             self.vm
@@ -1293,6 +1323,7 @@ impl Engine<'_> {
             fragment,
             sampler_heap,
             sampler_count,
+            layers,
         };
         if let Err(why) = self.users.bind(vm_slot) {
             return Err(refused(format!(

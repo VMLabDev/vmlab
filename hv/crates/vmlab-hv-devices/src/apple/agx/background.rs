@@ -93,6 +93,22 @@ fn unmapped_writes(program: &Program, tile: &Tilebuffer) -> Vec<(u32, Class)> {
     out
 }
 
+impl Background {
+    /// Whether the program writes every pixel of `target` without reading
+    /// it (GZ11e L10, F13 of `GZ11-REPORT.md`): it writes the target's
+    /// output, samples no copy of it, and the render area `extent` covers
+    /// the whole target. Then what guest RAM held there, and the metadata
+    /// of a compressed target, is never read: the GPU clears a tile
+    /// without looking at its old modes, which a buffer that Mesa takes
+    /// back from its cache keeps from its earlier use.
+    pub fn overwrites(&self, target: &Target, extent: (u32, u32)) -> bool {
+        self.outputs.contains(&target.index)
+            && !self.textures.iter().any(|(_, rt)| *rt == target.index)
+            && extent.0 >= target.width
+            && extent.1 >= target.height
+    }
+}
+
 /// Read a list or code from the job's context: to the end of its page
 /// first, as the next page need not be mapped, then `max` bytes when
 /// `parse` does not find its end there.
@@ -259,6 +275,7 @@ pub fn background(
         samples: tile.samples,
         varyings: Vec::new(),
         uvs_point_size: None,
+        uvs_layer: None,
         uvs_outputs: 0,
         uvs_varyings: false,
         local_size: [0; 3],
@@ -290,6 +307,21 @@ pub fn background(
     }
     if t.interface.push_bytes != 0 {
         return Err(format!("{what}: it reads guest memory by address"));
+    }
+    // GZ26b2b: a layered render pass's load samples the layer of the tile
+    // from a 2D array, and the host binds one exactly then.
+    if let Some(i) = t
+        .interface
+        .textures
+        .iter()
+        .find(|i| i.arrayed != tile.layered)
+    {
+        return Err(format!(
+            "{what}: texture slot {} is {}arrayed in a render pass of {}",
+            i.slot,
+            if i.arrayed { "" } else { "not " },
+            if tile.layered { "layers" } else { "one layer" }
+        ));
     }
     let uniforms = uniforms(users, slot, &list, t.interface.uniform_halves)?;
     let textures = t
@@ -333,6 +365,7 @@ pub fn end_of_tile(
         samples: tile.samples,
         varyings: Vec::new(),
         uvs_point_size: None,
+        uvs_layer: None,
         uvs_outputs: 0,
         uvs_varyings: false,
         heap_samplers: 0,
@@ -368,7 +401,8 @@ pub fn end_of_tile(
 /// both drivers, load each offset into a register with `ldimm` right
 /// before the store (the corpus of `tests/bg_eot.rs`): an offset that is
 /// not such a constant is refused by name, as is a store through anything
-/// but a texture state slot or of a dimension other than `2d` and `2d_ms`.
+/// but a texture state slot or of a dimension other than `2d`, `2d_ms` and
+/// `2d_array`, the last a layered render pass's (GZ26b2b).
 ///
 /// The preamble runs once and the main program once per tile, and the
 /// main program does not start with the preamble's registers (reviewer
@@ -433,16 +467,18 @@ pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
                             "the imgwblk at +{at:#x}: a store through no texture state slot"
                         ));
                     }
-                    let ms = match isa::enum_name(isa::DIM, ins.modifier("dim").unwrap_or(0)) {
-                        Some("2d") => false,
-                        Some("2d_ms") => true,
-                        other => {
-                            return Err(format!(
-                                "the imgwblk at +{at:#x}: dimension {}",
-                                other.unwrap_or("?")
-                            ));
-                        }
-                    };
+                    let (ms, layered) =
+                        match isa::enum_name(isa::DIM, ins.modifier("dim").unwrap_or(0)) {
+                            Some("2d") => (false, false),
+                            Some("2d_ms") => (true, false),
+                            Some("2d_array") => (false, true),
+                            other => {
+                                return Err(format!(
+                                    "the imgwblk at +{at:#x}: dimension {}",
+                                    other.unwrap_or("?")
+                                ));
+                            }
+                        };
                     let format = isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0))
                         .unwrap_or("?");
                     out.push(TileStore {
@@ -450,6 +486,7 @@ pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
                         slot: texture.value as u32,
                         format,
                         ms,
+                        layered,
                     });
                 }
                 _ => {
