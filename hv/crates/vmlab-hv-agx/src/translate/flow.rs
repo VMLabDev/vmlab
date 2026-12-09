@@ -209,6 +209,13 @@ impl Tx<'_> {
                     // of the run, so what one piece knows the next does.
                     let mut piece: Vec<&Instr> = Vec::new();
                     for ins in run {
+                        // GD25: a barrier for the order of a SIMD group,
+                        // outside the selection; the access then runs in
+                        // the next piece (GZ17d).
+                        if self.order.before(part == "preamble", ins) {
+                            self.guarded(&std::mem::take(&mut piece), part)?;
+                            self.barrier().map_err(|w| outside(ins, part, w))?;
+                        }
                         // GD13, GR10: an exchange and a thread group
                         // barrier need every thread of the group, so they
                         // run outside the selection; only the exchange's
@@ -263,8 +270,10 @@ impl Tx<'_> {
                     self.m.label(latch);
                     // GR10: a loop around an exchange or a barrier repeats
                     // while any thread of the group is active, so that
-                    // every thread reaches each of its exchanges.
-                    let active = if self.stage == Stage::Kernel && holds_exchange(body) {
+                    // every thread reaches each of its exchanges. So does
+                    // a loop around a barrier of GD25 (GZ17d).
+                    let group = holds_exchange(body) || self.order.holds(part == "preamble", body);
+                    let active = if self.stage == Stage::Kernel && group {
                         self.group_any()
                     } else {
                         self.m.emit(op::LOAD, &Type::Bool, &[exec])
