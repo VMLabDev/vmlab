@@ -212,6 +212,28 @@ pub fn uniforms(
     Ok(out)
 }
 
+/// The check of [`Interface::zero_levels`](vmlab_hv_agx::translate::Interface)
+/// (#1890): each uniform half that an image load of the module takes as
+/// its level holds 0 in `uniforms`, the buffer [`uniforms`] filled. Any
+/// other level is refused by name: the module reads the image at its one
+/// level.
+pub fn zero_levels(uniforms: &[u8], halves: &[u16]) -> Result<(), String> {
+    for &h in halves {
+        let at = usize::from(h) * 2;
+        let level = uniforms
+            .get(at..at + 2)
+            .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        if level != 0 {
+            return Err(format!(
+                "a load of a written image at level {level}, from u{}{}, not 0",
+                h >> 1,
+                if h & 1 == 0 { 'l' } else { 'h' }
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The background program of a fragment job that stores `targets`,
 /// translated for the render pass.
 pub fn background(

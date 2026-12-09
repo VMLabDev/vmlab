@@ -431,6 +431,7 @@ fn translate_kernel(
         ));
     }
     let uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
+    background::zero_levels(&uniforms, &i.zero_levels).map_err(|e| format!("{what}: {e}"))?;
     let stores = writes_by_address || all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic));
     // GZ18c: the block of an imageblock is work group memory of the host,
     // a texel of 16 bytes a thread, counted against the device's limit.

@@ -1590,7 +1590,8 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
 /// set at the address its uniforms name, and the main part's `smpi ... rw`
 /// and `imgw` name those slots. Both descriptors are read where the state
 /// stores read them: the loaded image is bound at slot 0, not written, and
-/// the stored one at slot 1. The sparse form of the load
+/// the stored one at slot 1. The load's level is a uniform half the word
+/// list fills, checked to be 0 when the launch runs. The sparse form of the load
 /// (`ksparse_load`, dEQP's `sparseImageLoadARB`) finds its descriptor the
 /// same way, and on a sparse image is refused by the next name, the
 /// loaded image in sparse mode. A slot that neither a word nor a state
@@ -1722,6 +1723,13 @@ fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
     got.sort();
     assert_eq!(got, [(0, false, src), (1, true, dst)]);
     assert!(!d.by_address);
+
+    // The load's level is u6l, which the word list fills with 0 and no
+    // instruction writes: another value there is refused by name.
+    write(uniforms + 24, &1u32.to_le_bytes());
+    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    assert!(err.contains("at level 1, from u6l, not 0"), "{err}");
+    write(uniforms + 24, &0u32.to_le_bytes());
 
     // The sparse load reads the same slot, and a sparse image there is the
     // next refusal, by name.

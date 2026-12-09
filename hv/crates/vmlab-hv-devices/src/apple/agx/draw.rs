@@ -1516,6 +1516,8 @@ fn build(
         }
     }
     let mut uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
+    background::zero_levels(&uniforms, &i.zero_levels)
+        .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     append_residency(users, slot, &mut uniforms, &i.residency, &textures)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     let varyings = match stage {
