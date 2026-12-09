@@ -63,7 +63,7 @@ use std::sync::{Arc, OnceLock};
 use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 use vmlab_hv_agx::translate::{
-    COMPUTED_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_LOOKUP, PUSH_PROBE,
+    COMPUTED_PUSH_BYTES, Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_LOOKUP, PUSH_PROBE,
 };
 
 use super::background::{self, Background};
@@ -2885,16 +2885,31 @@ impl Gpu {
             let mut textures = Vec::new();
             if let Some((bg, _)) = bg {
                 for (binding, rt) in &bg.textures {
-                    let at = targets
-                        .iter()
-                        .position(|t| t.index == *rt)
-                        .ok_or_else(|| format!("no render target {rt} to load"))?;
-                    let made = self.image(
-                        &targets[at],
-                        vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
-                    )?;
+                    let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+                    let Some(at) = targets.iter().position(|t| t.index == *rt) else {
+                        // F3 of GZ26b: the load of an attachment the job
+                        // does not store, whose writes are discarded: an
+                        // image of no contents of the class it samples.
+                        let class = bg
+                            .discarded
+                            .iter()
+                            .find(|(r, _)| r == rt)
+                            .map(|(_, c)| *c)
+                            .ok_or_else(|| format!("no render target {rt} to load"))?;
+                        let format = match class {
+                            Class::Uint => vk::Format::R8G8B8A8_UINT,
+                            Class::Sint => vk::Format::R8G8B8A8_SINT,
+                            _ => vk::Format::R8G8B8A8_UNORM,
+                        };
+                        let made =
+                            self.image_of(format, 1, 1, usage, vk::ImageAspectFlags::COLOR)?;
+                        images.push(made);
+                        textures.push((*binding, None, images.len() - 1));
+                        continue;
+                    };
+                    let made = self.image(&targets[at], usage)?;
                     images.push(made);
-                    textures.push((*binding, at, images.len() - 1));
+                    textures.push((*binding, Some(at), images.len() - 1));
                 }
             }
             let ntex = textures.len();
@@ -3257,12 +3272,13 @@ impl Gpu {
                     );
                 }
                 for (_, at, image) in &textures {
+                    let Some(at) = *at else { continue };
                     d.cmd_copy_buffer_to_image(
                         cb,
                         staging.buffer,
                         images[*image].0,
                         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        &[copy(&targets[*at], offsets[*at])],
+                        &[copy(&targets[at], offsets[at])],
                     );
                 }
                 if !textures.is_empty() {
@@ -3908,7 +3924,7 @@ impl Gpu {
         &self,
         guest: &GuestPipeline,
         uniforms: &Allocation,
-        textures: &[(u32, usize, usize)],
+        textures: &[(u32, Option<usize>, usize)],
         images: &[(vk::Image, vk::ImageView, vk::DeviceMemory)],
         pool: vk::DescriptorPool,
     ) -> VkResult<vk::DescriptorSet> {
