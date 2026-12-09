@@ -4902,6 +4902,15 @@ impl Gpu {
             let status = if plan.draws.iter().any(|d| plan.counts_steps(d)) {
                 let word = self.host_buffer(16)?;
                 std::ptr::write_bytes(word.map, 0, 16);
+                // #1908: the limit of the render's count of steps, which
+                // every thread of the draws adds to, so that overdraw is
+                // bounded too.
+                let limit = super::cdm::render_chunk_limit(self.render_steps);
+                std::ptr::copy_nonoverlapping(
+                    limit.to_le_bytes().as_ptr(),
+                    word.map.add(vmlab_hv_agx::translate::DRAW_STATUS_LIMIT as usize),
+                    4,
+                );
                 out.steps_status = Some(word.map);
                 let address = word.address;
                 extra.push(word);
