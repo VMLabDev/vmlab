@@ -6196,13 +6196,10 @@ fn a_layered_image_and_eight_attachments_on_mesa_honeykrisp_are_rendered() {
             &format!("{env} /bin/gs3-vk {mode}; echo gs3-vk exit $?"),
         );
         eprintln!("== gs3-vk {mode} ==\n{run}");
-        for line in [
-            "gs3-vk: driver Honeykrisp",
-            "gs3-vk: the device is created",
-        ]
-        .iter()
-        .chain(lines)
-        .chain(&["gs3-vk: done", "gs3-vk exit 0"])
+        for line in ["gs3-vk: driver Honeykrisp", "gs3-vk: the device is created"]
+            .iter()
+            .chain(lines)
+            .chain(&["gs3-vk: done", "gs3-vk exit 0"])
         {
             assert!(
                 run.contains(line),
