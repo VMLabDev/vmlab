@@ -287,7 +287,8 @@ pub struct Interface {
     /// A vertex program stores to guest memory (GZ18b): the rasterization
     /// shader of a geometry shader in Mesa writes the transform feedback
     /// (`create_gs_rast_shader`), so a draw of it needs
-    /// `vertexPipelineStoresAndAtomics` on the host.
+    /// `vertexPipelineStoresAndAtomics` on the host. A fragment program
+    /// that stores (GZ26b2c) needs `fragmentStoresAndAtomics`.
     pub stores: bool,
     /// The residency block of each texture slot the program samples in the
     /// sparse form (GZ27b, `residency.rs`): [`RESIDENCY_WORDS`] words of
