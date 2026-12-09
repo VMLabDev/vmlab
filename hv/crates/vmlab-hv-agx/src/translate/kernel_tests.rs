@@ -299,27 +299,21 @@ fn a_converting_store_is_refused_by_name() {
     assert!(e.why.contains("converts"), "{e}");
 }
 
-/// A store of an end-of-tile program is refused; a fragment shader's
-/// stores, as a draw's (GZ26b2c), and a kernel's are not.
 #[test]
-fn a_store_outside_a_kernel_a_vertex_or_a_fragment_shader_is_refused() {
+fn a_store_outside_a_kernel_or_a_vertex_shader_is_refused() {
     let mut code = BASE_LO.to_vec();
     code.extend(BASE_HI);
     code.extend(STORE);
     code.extend(STOP);
     let program = from_parts(&code, None).unwrap();
-    let e = translate(&program, Stage::Compute, &bindings([8, 1, 1])).unwrap_err();
-    assert_eq!(e.op, "store");
-    assert!(
-        e.why
-            .contains("outside a kernel, a vertex or a fragment shader"),
-        "{e}"
-    );
-    let t = translate(&program, Stage::Fragment, &bindings([8, 1, 1])).unwrap();
-    assert!(
-        t.interface.stores,
-        "a fragment shader's stores are a draw's"
-    );
+    for stage in [Stage::Fragment, Stage::Compute] {
+        let e = translate(&program, stage, &bindings([8, 1, 1])).unwrap_err();
+        assert_eq!(e.op, "store", "{stage:?}");
+        assert!(
+            e.why.contains("outside a kernel or a vertex shader"),
+            "{stage:?}: {e}"
+        );
+    }
     let t = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap();
     assert!(!t.interface.stores, "a kernel's stores are not a draw's");
 }

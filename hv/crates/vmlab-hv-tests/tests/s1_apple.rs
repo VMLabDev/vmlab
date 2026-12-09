@@ -6441,13 +6441,13 @@ fn a_layered_image_and_eight_attachments_on_mesa_honeykrisp_are_rendered() {
 /// GZ26b2c (GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`), the seam of
 /// samples on the host: on the machine of [`gs3_machine`], `gs3-vk
 /// samples` clears an RGBA8 image of 4 samples and draws the triangle in
-/// one render pass, then loads it in a second whose draw, run once per
-/// sample, reads its sample through local read and writes it into a
-/// storage buffer. Every sample of every pixel is the triangle's cover of
-/// its standard location, and pixels on the edges hold both colours. The
-/// host draws both render passes into a host image of 4 samples, uploaded
-/// and read back sample by sample, and the second pass's background
-/// program loads the multisampled target.
+/// one render pass, then loads it in a second that draws a second
+/// triangle, and the CPU reads every sample from the image's memory in the
+/// GPU-tiled layout. Every sample of every pixel is the triangles' cover
+/// of its standard location, and pixels on the edges hold both colours.
+/// The host draws both render passes into a host image of 4 samples,
+/// uploaded and read back sample by sample, and the second pass's
+/// background program loads the multisampled target.
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,

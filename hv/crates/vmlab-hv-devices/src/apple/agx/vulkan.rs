@@ -632,16 +632,6 @@ impl VulkanRenderer {
             &textures,
             Pass::Real,
         );
-        // GZ26b2c, as GZ16 for a kernel: after a draw's store every texture
-        // of the address space is checked by its hash at its next use.
-        if plan.as_ref().is_some_and(|p| {
-            p.draws
-                .iter()
-                .any(|d| p.shaders[d.vs].stores || p.shaders[d.fs].stores)
-        }) && let Ok(context) = users.ttb0(job.vm_slot)
-        {
-            self.cache.suspect(context);
-        }
         let gpu = self.gpu.as_ref().unwrap();
         let timing = Timing {
             draws: plan.as_ref().map_or(0, |p| p.draws.len()),
@@ -1159,9 +1149,6 @@ struct Features {
     computed: bool,
     /// `vertexPipelineStoresAndAtomics`: the same in a vertex shader.
     vertex_stores: bool,
-    /// `fragmentStoresAndAtomics`: a fragment shader of a draw that stores
-    /// to memory (GZ26b2c).
-    fragment_stores: bool,
     /// `occlusionQueryPrecise`: the exact count of a counting occlusion
     /// query (GD21, GZ25).
     occlusion_precise: bool,
@@ -2035,7 +2022,6 @@ impl Gpu {
                     && f12.shader_buffer_int64_atomics != 0
                     && f12.shader_sampled_image_array_non_uniform_indexing != 0,
                 vertex_stores: base.vertex_pipeline_stores_and_atomics != 0,
-                fragment_stores: base.fragment_stores_and_atomics != 0,
                 occlusion_precise: base.occlusion_query_precise != 0,
                 output_layer: f12.shader_output_layer != 0 && f12.shader_output_viewport_index != 0,
                 colour_attachments: props.limits.max_color_attachments,
@@ -2086,7 +2072,7 @@ impl Gpu {
                 .shader_storage_image_read_without_format(features.storage_without_format)
                 .shader_storage_image_write_without_format(features.storage_without_format)
                 .depth_bias_clamp(features.depth_bias_clamp)
-                .fragment_stores_and_atomics(features.computed || features.fragment_stores)
+                .fragment_stores_and_atomics(features.computed)
                 .vertex_pipeline_stores_and_atomics(features.vertex_stores)
                 .occlusion_query_precise(features.occlusion_precise)
                 .sample_rate_shading(features.sample_rate_shading);
@@ -3030,15 +3016,6 @@ impl Gpu {
                 {
                     Err(format!(
                         "a vertex shader that stores to memory (transform feedback), which needs vertexPipelineStoresAndAtomics, which {} lacks (GZ18b)",
-                        self.name
-                    ))
-                }
-                Some(plan)
-                    if !self.features.fragment_stores
-                        && plan.draws.iter().any(|d| plan.shaders[d.fs].stores) =>
-                {
-                    Err(format!(
-                        "a fragment shader that stores to memory, which needs fragmentStoresAndAtomics, which {} lacks (GZ26b2c)",
                         self.name
                     ))
                 }

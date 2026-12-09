@@ -267,15 +267,10 @@ impl Tx<'_> {
         // there is the same write through the address table of the draw's
         // push constants; the vertex stage may run a vertex more than once,
         // and those stores write the same value at the same address.
-        // GZ26b2c: a fragment shader of a draw stores too, as GLSL's
-        // stores to a storage buffer. A helper invocation's store has no
-        // effect in Vulkan, as on the GPU.
         match self.stage {
             Stage::Kernel => {}
-            Stage::Vertex | Stage::Fragment => self.iface.stores = true,
-            Stage::Compute => {
-                return Err("store outside a kernel, a vertex or a fragment shader".into());
-            }
+            Stage::Vertex => self.iface.stores = true,
+            _ => return Err("store outside a kernel or a vertex shader".into()),
         }
         let (value, base, index) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));

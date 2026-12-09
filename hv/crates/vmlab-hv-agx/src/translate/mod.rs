@@ -287,8 +287,7 @@ pub struct Interface {
     /// A vertex program stores to guest memory (GZ18b): the rasterization
     /// shader of a geometry shader in Mesa writes the transform feedback
     /// (`create_gs_rast_shader`), so a draw of it needs
-    /// `vertexPipelineStoresAndAtomics` on the host. A fragment program
-    /// that stores (GZ26b2c) needs `fragmentStoresAndAtomics`.
+    /// `vertexPipelineStoresAndAtomics` on the host.
     pub stores: bool,
     /// The residency block of each texture slot the program samples in the
     /// sparse form (GZ27b, `residency.rs`): [`RESIDENCY_WORDS`] words of
@@ -520,8 +519,6 @@ struct Tx<'a> {
     /// The fragment program's `Layer` input (GZ26b2b).
     layer_in: Option<Id>,
     sample_id: Option<Id>,
-    /// The `SampleMaskIn` input, once read (GZ26b2c).
-    sample_mask_in: Option<Id>,
     invocation: Option<Id>,
     outputs: HashMap<u32, (Id, Class)>,
     /// The variable and image type of each texture slot (GZ10c).
@@ -676,7 +673,6 @@ impl<'a> Tx<'a> {
             frag_coord: None,
             layer_in: None,
             sample_id: None,
-            sample_mask_in: None,
             invocation: None,
             outputs: HashMap::new(),
             textures: HashMap::new(),
@@ -908,33 +904,6 @@ impl<'a> Tx<'a> {
         self.m.emit(op::SHIFT_LEFT_LOGICAL, &u32_type(), &[one, id])
     }
 
-    /// The invocation's `SampleMaskIn`, as a 32-bit unsigned value
-    /// (GZ26b2c).
-    fn sample_mask_in(&mut self) -> Id {
-        let int = Type::Int {
-            width: 32,
-            signed: true,
-        };
-        let var = match self.sample_mask_in {
-            Some(v) => v,
-            None => {
-                let arr = Type::Array(Box::new(int.clone()), 1);
-                let v = self.input(&arr, num::BUILTIN_SAMPLE_MASK);
-                self.m.decorate(v, num::DEC_FLAT, &[]);
-                self.sample_mask_in = Some(v);
-                v
-            }
-        };
-        let zero = self.m.constant_i32(0);
-        let ptr = self.m.emit(
-            op::ACCESS_CHAIN,
-            &Type::Pointer(num::SC_INPUT, Box::new(int.clone())),
-            &[var, zero],
-        );
-        let mask = self.m.emit(op::LOAD, &int, &[ptr]);
-        self.m.emit(op::BITCAST, &u32_type(), &[mask])
-    }
-
     /// The invocation's `SampleId`, a signed 32-bit value.
     fn sample_id_value(&mut self) -> Id {
         let int = Type::Int {
@@ -1089,42 +1058,28 @@ impl<'a> Tx<'a> {
                     return self.subgroup(ins).map_err(|w| bad(&w));
                 }
                 let d = ins.dests[0];
-                let v = if self.stage == Stage::Kernel
-                    && matches!(ins.modifier("sr"), Some(52 | 53))
-                {
-                    self.subgroup_position(ins.modifier("sr").unwrap_or(52))
-                } else if self.stage == Stage::Kernel {
-                    self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
-                        .map_err(|w| bad(&w))?
-                } else {
-                    match ins.modifier("sr") {
-                        Some(80) => self.pixel(0),
-                        Some(81) => self.pixel(1),
-                        // GZ26b2b: the layer of the tile, which Mesa's
-                        // background and end-of-tile programs of a
-                        // layered render pass read
-                        // (`load_layer_id`).
-                        Some(2) => self.layer_id(),
-                        // GZ26b2c: the samples of the tile, a constant
-                        // of the render pass.
-                        Some(14) => self
-                            .m
-                            .constant_u32(self.bindings.samples.max(1).trailing_zeros()),
-                        // GZ26b2c: the samples a fragment invocation
-                        // covers, `SampleMaskIn`, which is the
-                        // invocation's own sample where it runs per
-                        // sample: the mask the loop of a program shaded
-                        // per sample walks (GZ9d).
-                        Some(60 | 124) if self.stage == Stage::Fragment => self.sample_mask_in(),
-                        sr => {
-                            return Err(bad(&format!(
-                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask and input_sample_mask",
-                                sr.and_then(|v| enum_name(crate::isa::SR, v))
-                                    .map_or_else(|| format!("{sr:?}"), str::to_string)
-                            )));
+                let v =
+                    if self.stage == Stage::Kernel && matches!(ins.modifier("sr"), Some(52 | 53)) {
+                        self.subgroup_position(ins.modifier("sr").unwrap_or(52))
+                    } else if self.stage == Stage::Kernel {
+                        self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
+                            .map_err(|w| bad(&w))?
+                    } else {
+                        match ins.modifier("sr") {
+                            Some(80) => self.pixel(0),
+                            Some(81) => self.pixel(1),
+                            // GZ26b2b: the layer of the tile, which Mesa's
+                            // background and end-of-tile programs of a
+                            // layered render pass read
+                            // (`load_layer_id`).
+                            Some(2) => self.layer_id(),
+                            _ => {
+                                return Err(bad(
+                                    "only thread_in_grid_x and _y and threadgroup_in_grid_z",
+                                ));
+                            }
                         }
-                    }
-                };
+                    };
                 self.write(&d, 0, v).ok_or_else(|| bad("dest"))?;
             }
             Op::Mov | Op::Not => {
