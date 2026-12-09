@@ -18,7 +18,9 @@
 # file per group of GZ28, the names taken from the must-pass list
 # `vk-default` of the tree; card GZ27c adds the two sparse groups of its
 # baselines (`sparse_resources.image_sparse_residency.2d` and
-# `sparse_resources.buffer.ssbo`). Everything runs in a Debian container (docker)
+# `sparse_resources.buffer.ssbo`), and card GZ26c the render pass and
+# multiview groups of its (`renderpass.suballocation.simple` and
+# `multiview.masks`). Everything runs in a Debian container (docker)
 # with the arm64 cross compiler, as asahi-mesa.sh's build does; the
 # container is given no device of the host. Nothing of the tests enters
 # the repo.
@@ -96,7 +98,8 @@ for name in $(aarch64-linux-gnu-readelf -d /w/root/deqp-vk/deqp-vk | sed -n "s/.
 done
 # The case lists of GZ28, by group, from the must-pass list vk-default, and
 # those of descriptor_indexing for the baseline of GZ24 and of
-# query_pool.occlusion_query for that of GZ25b.
+# query_pool.occlusion_query for that of GZ25b, and those of
+# renderpass.suballocation.simple and multiview.masks for GZ26c.
 mustpass=/w/cts/external/vulkancts/mustpass/main/vk-default
 for group in api.smoke \
 	draw.dynamic_rendering.primary_cmd_buff.basic_draw \
@@ -104,7 +107,8 @@ for group in api.smoke \
 	draw.dynamic_rendering.primary_cmd_buff.indirect_draw \
 	compute.pipeline.basic glsl texture query_pool geometry tessellation \
 	sparse_resources.image_sparse_residency.2d sparse_resources.buffer.ssbo \
-	descriptor_indexing query_pool.occlusion_query; do
+	descriptor_indexing query_pool.occlusion_query \
+	renderpass.suballocation.simple multiview.masks; do
 	cat "$mustpass"/*.txt | grep -F "dEQP-VK.$group." >"/w/root/caselists/$group.txt" || true
 	[ -s "/w/root/caselists/$group.txt" ] || { echo "no cases of $group" >&2; exit 1; }
 done

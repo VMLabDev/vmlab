@@ -6719,6 +6719,95 @@ fn eight_multisampled_rgba32f_attachments_on_mesa_honeykrisp_spill_every_sample(
     gs3_eight32("samples32");
 }
 
+/// GZ26c (GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`), the seam of a
+/// suspended render pass: on the machine of [`gs3_machine`], `gs3-vk
+/// suspend` draws the frame of `gs3-vk samples` in one render pass of
+/// dynamic rendering, suspended at the end of the first command buffer
+/// (the clear and the first triangle) and resumed in the second (the
+/// second triangle), both submitted in one batch, into an RGBA8 image of 4
+/// samples in optimal tiling. The CPU reads every sample from the image's
+/// memory: each is the triangles' cover of its standard location. Mesa's
+/// driver ends the suspended part with a store of every sample and begins
+/// the resumed part with a load of every sample, which the host draws into
+/// its multisampled image.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (measure/gz26c/run.sh)"
+)]
+fn a_multisampled_render_pass_on_mesa_honeykrisp_is_suspended_resumed_and_read_back() {
+    let Some((_dir, mut machine, mut serial)) =
+        gs3_machine("the suspended multisampled render pass of apple GZ26c")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let env = "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp";
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("{env} /bin/gs3-vk suspend; echo gs3-vk exit $?"),
+    );
+    eprintln!("== gs3-vk suspend ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gs3-vk: driver Honeykrisp",
+        "gs3-vk: the device is created",
+        "gs3-vk: suspend: the frame of 4 samples is done",
+        "gs3-vk: suspend: 0 of 16384 samples are wrong",
+        "gs3-vk: suspend: every sample is read back as its location's cover",
+        "gs3-vk: done",
+        "gs3-vk exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "gs3-vk suspend lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// The dEQP baseline of GZ26c for render passes: the 9 cases of
+/// `dEQP-VK.renderpass.suballocation.simple`, each run by a start of
+/// `deqp-vk` of its own on the machine of [`gs3_machine`]. The test
+/// records (see [`deqp_vk_cases_each_give_a_result`], with the inputs
+/// `VMLAB_HV_TEST_APPLE_GZ26C_*`); the numbers are in `GZ26c-REPORT.md`.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (measure/gz26c/run.sh)"
+)]
+fn the_deqp_vk_renderpass_cases_of_gz26c_each_give_a_result() {
+    deqp_vk_cases_each_give_a_result(
+        "renderpass.suballocation.simple",
+        "GZ26C",
+        "the render pass dEQP baseline of apple GZ26c",
+    );
+}
+
+/// The dEQP baseline of GZ26c for multiview: the 8 cases of
+/// `dEQP-VK.multiview.masks`, each run by a start of `deqp-vk` of its own
+/// on the machine of [`gs3_machine`]. The test records (see
+/// [`deqp_vk_cases_each_give_a_result`], with the inputs
+/// `VMLAB_HV_TEST_APPLE_GZ26C_*`); the numbers are in `GZ26c-REPORT.md`.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (measure/gz26c/run.sh)"
+)]
+fn the_deqp_vk_multiview_cases_of_gz26c_each_give_a_result() {
+    deqp_vk_cases_each_give_a_result(
+        "multiview.masks",
+        "GZ26C",
+        "the multiview dEQP baseline of apple GZ26c",
+    );
+}
+
 /// The dEQP baselines of GZ27c: the cases of one case list of the image
 /// of [`gs3_machine`], `VMLAB_HV_TEST_APPLE_GZ27C_LIST` (else
 /// `sparse_resources.image_sparse_residency.2d`; the other is
