@@ -600,6 +600,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 local_bytes: 256,
                 address_images: Vec::new(),
                 computed: Default::default(),
+                imageblock: None,
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
         }

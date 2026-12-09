@@ -909,12 +909,16 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
 
     // GZ15: a `USC Shared` word of the Vertex/compute layout gives the
     // kernel its bytes of local memory, 0 counting 65,536 (GF22); without
-    // its flag the kernel has none; an imageblock layout is refused.
+    // its flag the kernel has none. GZ18c: the 32x32 imageblock layout of
+    // Mesa's compute blit is a block of the host's work group memory, 16
+    // bytes a thread (`u32::MAX` below); another imageblock layout is
+    // refused.
     for (word, bytes) in [
         ([usc::SHARED, 0x01 | (0x24 << 2), 0, 0x11], Some(0x1100)),
         ([usc::SHARED, 0x01 | (0x24 << 2), 0, 0], Some(65536)),
         ([usc::SHARED, 0x24 << 2, 0, 0x11], Some(0)),
-        ([usc::SHARED, 0x01 | (0x2f << 2), 0, 0x11], None),
+        ([usc::SHARED, 0x01 | (0x2f << 2), 0, 0x11], Some(u32::MAX)),
+        ([usc::SHARED, 0x01 | (0x2b << 2), 0, 0x11], None),
     ] {
         let mut shared = word.to_vec();
         shared.extend_from_slice(&list);
@@ -923,7 +927,10 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
         match (compute::run(&job, &mut users, &mut r), bytes) {
             (Ok(()), Some(b)) => {
                 assert!(!r.dispatches.is_empty());
-                assert!(r.dispatches.iter().all(|d| d.local_bytes == b));
+                assert!(r.dispatches.iter().all(|d| {
+                    let block = 16 * d.grid.local.iter().product::<u32>();
+                    d.local_bytes == if b == u32::MAX { block } else { b }
+                }));
             }
             (Err(e), None) => assert!(e.contains("not the Vertex/compute"), "{e}"),
             (got, want) => panic!("{word:x?}: {got:?}, want {want:?}"),
@@ -1573,4 +1580,71 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
         err.contains("the kernel of the launch at") && err.contains("texture 0"),
         "{err}"
     );
+}
+
+/// GZ19: a kernel's code is read past the first 0x1000 bytes and past the
+/// end of its page, a page more each time its `stop` is not found yet, as
+/// the tessellator kernels of libagx are longer than 0x1000 bytes. Code
+/// that has no `stop` within [`MAX_CODE`](super::background::MAX_CODE)
+/// fails by name.
+#[test]
+fn a_kernel_longer_than_a_page_is_read_to_its_stop_across_pages() {
+    use super::background;
+    use super::fuzzing::{self, Scene};
+    use super::target::usc;
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_agx::isa::Op;
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = fuzzing::UVA + 4 * PAGE + 0x100;
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((code - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(words, &list);
+    // 3,000 moves of 6 bytes, 0x4650 bytes: to the next page, then `stop`.
+    let moves = 3000;
+    let mut program = Vec::new();
+    for _ in 0..moves {
+        program.extend_from_slice(&[0x7e, 0x01, 0x84, 0x09, 0x80, 0x00]);
+    }
+    program.extend_from_slice(&[0x88, 0x00]);
+    write(code, &program);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let words_list = background::usc(&mut users, fuzzing::VM_SLOT, words, "the kernel").unwrap();
+    let read = background::program(
+        &mut users,
+        fuzzing::VM_SLOT,
+        fuzzing::UVA,
+        &words_list,
+        "the kernel",
+    )
+    .unwrap();
+    assert_eq!(read.main.len(), moves + 1);
+    assert_eq!(read.main.last().unwrap().op, Op::Stop);
+    assert!(read.main[..moves].iter().all(|i| i.op == Op::Mov));
+
+    // The same moves with no `stop`, to the end of the mapping: refused.
+    let mut endless = Vec::new();
+    while endless.len() + 6 <= (3 * PAGE - 0x100) as usize {
+        endless.extend_from_slice(&[0x7e, 0x01, 0x84, 0x09, 0x80, 0x00]);
+    }
+    write(code, &endless);
+    let e = background::program(
+        &mut users,
+        fuzzing::VM_SLOT,
+        fuzzing::UVA,
+        &words_list,
+        "the kernel",
+    )
+    .unwrap_err();
+    assert!(e.starts_with("the kernel: the main at"), "{e}");
 }

@@ -1895,6 +1895,24 @@ pub fn sampled(
 }
 
 /// A program's preamble and main part, one instruction a line.
+pub(super) fn disassembly(program: &vmlab_hv_agx::program::Program) -> String {
+    let mut out = String::new();
+    let parts = [
+        ("preamble", program.preamble.as_deref()),
+        ("main", Some(&program.main[..])),
+    ];
+    for (name, part) in parts {
+        let Some(part) = part else { continue };
+        out.push_str(name);
+        out.push_str(":\n");
+        for ins in part {
+            out.push_str(&ins.disasm(ins.offset));
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// A program at the debug level, in chunks of 24 lines that the log keeps
 /// whole: each instruction with its offset and bytes, `how` naming why
 /// (GZ18b: a program that stores; GZ26b3: one refused).

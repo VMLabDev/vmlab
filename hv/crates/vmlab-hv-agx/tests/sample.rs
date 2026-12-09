@@ -153,6 +153,7 @@ fn bindings(p: &Value) -> Bindings {
         local_bytes: 0,
         address_images: Vec::new(),
         computed: Default::default(),
+        imageblock: None,
     }
 }
 

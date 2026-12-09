@@ -1,0 +1,149 @@
+//! Tests of the imageblock of a kernel (GZ18c): the main part of Mesa's
+//! compute blit as the GL driver launched it in the guest under dEQP's
+//! transform feedback cases (`measure/gz18c/` of `phase-asahi`), run by
+//! the executor over two groups of 32 by 32.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use crate::exec::{self, DeviceMemory, Grid, Sample};
+use crate::program::from_parts;
+use crate::translate::{Bindings, Class, Imageblock, KERNEL_PUSH_BYTES, Stage, translate};
+
+/// The main part of the blit, as the guest's Mesa 26.3.1 wrote it: the
+/// pixel at the thread's place in the grid plus `u4`, `u5`, sampled at
+/// that place scaled by `u8`, `u9` and moved by `u6`, `u7`, stored into the
+/// block at the thread's place in its group (`st_tile` with explicit
+/// coordinates, u8norm), a barrier, and from thread (0, 0) the block
+/// written into the image of ts2 at the place plus `u2`, `u3` (`imgwblk`).
+const BLIT: &str = "f2051004 f2091104 0e05c28658000000 0e09c4a658000000 be8d0a242400 \
+                    3a91c602198c0100 be8d0a442400 3a95c622198e0100 3111480000620f01 \
+                    f20d3000 f2213100 7e2486088000 7e2690088000 3800 09111204f8048000 \
+                    6800 1202d0600cd0604c 62000000 5208c1000000 0e0d446658000000 \
+                    0e09424658000000 620500000000 b1848480024a00000a00 520e00000000 8800";
+
+fn code() -> Vec<u8> {
+    BLIT.split_whitespace()
+        .flat_map(|w| {
+            (0..w.len())
+                .step_by(2)
+                .map(move |i| u8::from_str_radix(&w[i..i + 2], 16).unwrap())
+        })
+        .collect()
+}
+
+/// The image the blit writes: 40 by 30, so that part of each block is
+/// past it.
+const EXTENT: [u32; 2] = [40, 30];
+/// `u2`, `u3`: where the grid's first pixel lands in the image.
+const AT: [u32; 2] = [16, 8];
+
+fn bindings(imageblock: bool) -> Bindings {
+    Bindings {
+        local_size: [32, 32, 1],
+        textures: vec![(0, Class::Float)],
+        images: vec![(2, Class::Float)],
+        imageblock: imageblock.then(|| Imageblock {
+            extents: vec![(2, EXTENT)],
+        }),
+        ..Bindings::default()
+    }
+}
+
+/// The texture unit's answer: the coordinate it was asked, and two
+/// constants.
+fn answer(q: &Sample) -> [u32; 4] {
+    [
+        q.coord[0].to_bits(),
+        q.coord[1].to_bits(),
+        0.25f32.to_bits(),
+        1.0f32.to_bits(),
+    ]
+}
+
+#[derive(Default)]
+struct Device {
+    asked: RefCell<Vec<Sample>>,
+    writes: HashMap<(u32, u32), [u32; 4]>,
+    twice: usize,
+}
+
+impl DeviceMemory for Device {
+    fn read(&self, _: u64) -> Option<u32> {
+        None
+    }
+    fn write(&mut self, _: u64, _: u32) -> bool {
+        false
+    }
+    fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+        self.asked.borrow_mut().push(q.clone());
+        Some(answer(q))
+    }
+    fn write_texel(&mut self, _: u32, coord: [u32; 3], texel: [u32; 4]) -> bool {
+        if self.writes.insert((coord[0], coord[1]), texel).is_some() {
+            self.twice += 1;
+        }
+        true
+    }
+}
+
+#[test]
+fn the_compute_blit_writes_each_block_into_the_image_inside_its_extent() {
+    let program = from_parts(&code(), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings(true)).unwrap();
+    // u2 to u9: the place in the image, no block offset, a move of half a
+    // pixel and a scale of 1.
+    let mut uniforms = vec![0u32; 10];
+    uniforms[2] = AT[0];
+    uniforms[3] = AT[1];
+    uniforms[6] = 0.5f32.to_bits();
+    uniforms[7] = 0.5f32.to_bits();
+    uniforms[8] = 1.0f32.to_bits();
+    uniforms[9] = 1.0f32.to_bits();
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    for (c, g) in [64u32, 32, 1].into_iter().enumerate() {
+        push[4 + 2 * c] = g;
+    }
+    let grid = Grid {
+        groups: [2, 1, 1],
+        local: [32, 32, 1],
+        limit: None,
+    };
+    let mut device = Device::default();
+    exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+    assert_eq!(device.asked.borrow().len(), 64 * 32, "one sample a thread");
+    assert!(
+        device.asked.borrow().iter().all(|q| q.lod == Some(0.0)),
+        "the blit samples level 0 of its view"
+    );
+    assert_eq!(device.twice, 0, "no texel written twice");
+    for y in 0..EXTENT[1] {
+        for x in 0..EXTENT[0] {
+            let got = device.writes.get(&(x, y));
+            if x < AT[0] || y < AT[1] {
+                assert_eq!(got, None, "({x}, {y}) is before the grid");
+                continue;
+            }
+            let (gx, gy) = (x - AT[0], y - AT[1]);
+            let want = [
+                (gx as f32 + 0.5).to_bits(),
+                (gy as f32 + 0.5).to_bits(),
+                0.25f32.to_bits(),
+                1.0f32.to_bits(),
+            ];
+            assert_eq!(got, Some(&want), "({x}, {y})");
+        }
+    }
+    // Every write is inside the image: (40 - 16) by (30 - 8) of them.
+    assert_eq!(device.writes.len(), 24 * 22);
+}
+
+#[test]
+fn st_tile_and_imgwblk_need_the_imageblock_in_a_kernel() {
+    let program = from_parts(&code(), None).unwrap();
+    let e = translate(&program, Stage::Kernel, &bindings(false)).unwrap_err();
+    assert!(
+        e.to_string().contains("implicit level") || e.to_string().contains("no imageblock"),
+        "{e}"
+    );
+}

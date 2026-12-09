@@ -71,7 +71,7 @@ use crate::spirv::{Id, Type, num, op, u32_type};
 
 impl Tx<'_> {
     /// The class of the image whose PBE descriptor is at `slot`.
-    fn image_class(&self, slot: u32) -> Result<Class, String> {
+    pub(super) fn image_class(&self, slot: u32) -> Result<Class, String> {
         self.bindings
             .images
             .iter()
@@ -82,7 +82,7 @@ impl Tx<'_> {
 
     /// The dimension of an `imgw` or of the load of a written image: what
     /// a storage image of the host takes.
-    fn storage_shape(dim: u32) -> Result<Shape, String> {
+    pub(super) fn storage_shape(dim: u32) -> Result<Shape, String> {
         let s = shape(dim)?;
         if s.ms {
             return Err("a multisampled image, which Mesa writes by address".into());
@@ -94,7 +94,12 @@ impl Tx<'_> {
     }
 
     /// The storage image of the PBE slot `slot`, of `class` and shape `s`.
-    fn storage_image(&mut self, slot: u32, class: Class, s: Shape) -> Result<(Id, Type), String> {
+    pub(super) fn storage_image(
+        &mut self,
+        slot: u32,
+        class: Class,
+        s: Shape,
+    ) -> Result<(Id, Type), String> {
         let t = Type::Image {
             sampled_type: Box::new(class_type(class)),
             dim: s.dim,

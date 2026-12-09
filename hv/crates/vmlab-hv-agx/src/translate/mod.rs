@@ -54,6 +54,7 @@
 
 mod alu;
 mod bindless;
+mod block;
 mod computed;
 mod flow;
 mod frag;
@@ -228,6 +229,17 @@ pub struct Bindings {
     /// and 3 of GD18, GZ24): refused, the probe form, or the real draw
     /// with its table.
     pub computed: Computed,
+    /// GZ18c: the imageblock of a kernel whose `USC Shared` word has an
+    /// imageblock layout (`block.rs`); `None` for any other program.
+    pub imageblock: Option<Imageblock>,
+}
+
+/// The imageblock of a kernel (GZ18c): the extent of level 0 of the view
+/// of each image its `imgwblk` writes, by the state slot of the PBE
+/// descriptor, in pixels.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Imageblock {
+    pub extents: Vec<(u32, [u32; 2])>,
 }
 
 /// A colour output of a fragment program.
@@ -1303,6 +1315,9 @@ impl<'a> Tx<'a> {
     }
 
     fn st_tile(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage == Stage::Kernel {
+            return self.st_tile_block(ins);
+        }
         if self.stage != Stage::Fragment {
             return Err("st_tile outside a fragment program".into());
         }
@@ -1320,29 +1335,7 @@ impl<'a> Tx<'a> {
         let var = self.output(rt, class)?;
         let mask = ins.modifier("mask").unwrap_or(0);
         let old = self.m.emit(op::LOAD, &out_ty, &[var]);
-        let mut new = old;
-        let mut element = 0;
-        for ch in 0..4 {
-            if mask & (1 << ch) == 0 {
-                continue;
-            }
-            let bits = self.read(&value, element, false).ok_or("value")?;
-            element += 1;
-            let comp = match class {
-                Class::Uint => bits,
-                Class::Sint => self.m.emit(op::BITCAST, &class_type(class), &[bits]),
-                Class::Float if value.size == 16 => {
-                    let glsl = self.m.glsl();
-                    let v2 = Type::Vector(Box::new(Type::Float), 2);
-                    let pair =
-                        self.m
-                            .emit(op::EXT_INST, &v2, &[glsl, num::GLSL_UNPACK_HALF_2X16, bits]);
-                    self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, 0])
-                }
-                Class::Float => self.m.emit(op::BITCAST, &Type::Float, &[bits]),
-            };
-            new = self.m.emit(op::COMPOSITE_INSERT, &out_ty, &[comp, new, ch]);
-        }
+        let mut new = self.tile_texel(&value, mask, class, old)?;
         // A mask of some samples, or one in a register (the samples of an
         // iteration of the loop of a program shaded per sample, GZ9d),
         // writes only for the invocation's sample.
@@ -1361,6 +1354,42 @@ impl<'a> Tx<'a> {
         }
         self.m.emit_void(op::STORE, &[var, new]);
         Ok(())
+    }
+
+    /// The texel `old` with the components of `mask` from the registers of
+    /// `value`, as `st_tile` writes them into a tile of `class`.
+    fn tile_texel(
+        &mut self,
+        value: &Operand,
+        mask: u32,
+        class: Class,
+        old: Id,
+    ) -> Result<Id, String> {
+        let out_ty = vec4(class);
+        let mut new = old;
+        let mut element = 0;
+        for ch in 0..4 {
+            if mask & (1 << ch) == 0 {
+                continue;
+            }
+            let bits = self.read(value, element, false).ok_or("value")?;
+            element += 1;
+            let comp = match class {
+                Class::Uint => bits,
+                Class::Sint => self.m.emit(op::BITCAST, &class_type(class), &[bits]),
+                Class::Float if value.size == 16 => {
+                    let glsl = self.m.glsl();
+                    let v2 = Type::Vector(Box::new(Type::Float), 2);
+                    let pair =
+                        self.m
+                            .emit(op::EXT_INST, &v2, &[glsl, num::GLSL_UNPACK_HALF_2X16, bits]);
+                    self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, 0])
+                }
+                Class::Float => self.m.emit(op::BITCAST, &Type::Float, &[bits]),
+            };
+            new = self.m.emit(op::COMPOSITE_INSERT, &out_ty, &[comp, new, ch]);
+        }
+        Ok(new)
     }
 
     /// The colour output of render target `rt`, the tile of a fragment
@@ -1397,6 +1426,9 @@ impl<'a> Tx<'a> {
     }
 
     fn imgwblk(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage == Stage::Kernel {
+            return self.imgwblk_block(ins);
+        }
         if self.stage != Stage::Compute {
             return Err("imgwblk outside an end-of-tile program".into());
         }
