@@ -1,0 +1,229 @@
+//! The tilebuffer of a render pass of the Vulkan driver (phase asahi GS3,
+//! card GZ26b of `hv/docs/plans/phase-asahi/GS1-GPU.md`, GP-l): the tile
+//! offset and the sRGB of each stored attachment from the stores of the
+//! end-of-tile program (F4, F5 of `GZ26-REPORT.md`), the samples of the
+//! job, its sample locations (GX18) and ASTC (GH15). None of them needs a
+//! device.
+
+use ash::vk;
+use vmlab_hv_agx::program::{Program, decode_run};
+
+use super::background;
+use super::sampling;
+use super::target::{self, Format, Layout, Target, TileStore, Tilebuffer, View};
+
+fn at(index: u32, format: Format) -> Target {
+    Target::plain(index, format, Layout::GpuTiled, 16, 16, 0x1_0000_0000)
+}
+
+fn store(offset: u32, slot: u32, format: &'static str) -> TileStore {
+    TileStore {
+        offset,
+        slot,
+        format,
+        ms: false,
+    }
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// `ldimm r0, offset`: Mesa's end-of-tile program loads each tile offset
+/// this way (the corpus of `tests/bg_eot.rs`).
+fn ldimm(offset: u32) -> String {
+    format!("6201{}", hex_le(offset))
+}
+
+fn hex_le(v: u32) -> String {
+    v.to_le_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `imgwblk r0l, ts<slot>, r0, 0, 2d, <format>`, from the corpus's
+/// encoding: the slot in the low bits of byte 4, the format's high bits
+/// in byte 8 (`i32` 0x09, `srgba8` 0x0d).
+fn imgwblk(slot: u8, format: u8) -> String {
+    format!("b1800080{slot:02x}4a0000{format:02x}00")
+}
+
+fn program(main: &str) -> Program {
+    Program {
+        preamble: None,
+        main: decode_run(&hex(main), "main").unwrap(),
+    }
+}
+
+/// The stores of an end-of-tile program are its `imgwblk`s, each with the
+/// constant its offset register holds and the format it names.
+#[test]
+fn the_stores_of_an_end_of_tile_program_are_its_offsets_and_formats() {
+    let code = format!(
+        "{}{}{}{}8800",
+        ldimm(0),
+        imgwblk(0, 0x09),
+        ldimm(8),
+        imgwblk(1, 0x0d)
+    );
+    let stores = background::tile_stores(&program(&code)).unwrap();
+    assert_eq!(stores, [store(0, 0, "i32"), store(8, 1, "srgba8")]);
+    // An offset that is no constant loaded before the store.
+    let why = background::tile_stores(&program(&format!("{}8800", imgwblk(0, 0x09)))).unwrap_err();
+    assert!(why.contains("not a constant"), "{why}");
+}
+
+/// F5: an attachment that the render pass does not store keeps its place
+/// in the tilebuffer, so the offsets are the stores', not a layout of the
+/// stored targets alone.
+#[test]
+fn the_offsets_are_the_stores_when_an_attachment_is_not_stored() {
+    // Mesa's layout of RGBA16F at 0 and R32F at 8; with render target 0
+    // not stored, a layout of render target 1 alone would put it at 0.
+    let mut targets = [at(1, Format::R32Float)];
+    assert_eq!(target::tile_offsets(&targets).unwrap(), [(0, 1)]);
+    let tile = target::tilebuffer(&mut targets, &[store(8, 1, "i32")]).unwrap();
+    assert_eq!(
+        tile,
+        Tilebuffer {
+            offsets: vec![(8, 1)],
+            samples: 1
+        }
+    );
+    // Eight stored attachments, each where its store says.
+    let mut eight: Vec<Target> = (0..8).map(|i| at(i, Format::Rgba8Unorm)).collect();
+    let stores: Vec<TileStore> = (0..8).map(|i| store(4 * (7 - i), i, "u8norm")).collect();
+    let tile = target::tilebuffer(&mut eight, &stores).unwrap();
+    assert_eq!(
+        tile.offsets,
+        (0..8).map(|i| (4 * (7 - i), i)).collect::<Vec<_>>()
+    );
+}
+
+/// F4: the Vulkan driver's PBE names no sRGB; a store in `srgba8` makes
+/// the target sRGB, and its host attachment the sRGB format.
+#[test]
+fn a_store_in_srgba8_makes_its_target_srgb() {
+    let mut targets = [at(0, Format::Rgba8Unorm), at(1, Format::Bgra8Unorm)];
+    let tile = target::tilebuffer(
+        &mut targets,
+        &[store(0, 0, "srgba8"), store(4, 1, "srgba8")],
+    )
+    .unwrap();
+    assert_eq!(tile.offsets, [(0, 0), (4, 1)]);
+    assert_eq!(targets[0].format, Format::Rgba8Srgb);
+    assert_eq!(targets[1].format, Format::Bgra8Srgb);
+    assert_eq!(
+        super::vulkan::host_format(targets[0].format),
+        Some(vk::Format::R8G8B8A8_SRGB)
+    );
+    // An sRGB target is 4-aligned in the tile, as Mesa places it.
+    assert_eq!(targets[0].format.tile_align(), 4);
+}
+
+/// What the tilebuffer refuses by name.
+#[test]
+fn the_tilebuffer_refuses_stores_that_are_not_the_targets() {
+    let refuse = |targets: &mut [Target], stores: &[TileStore], what: &str| {
+        let why = target::tilebuffer(targets, stores).unwrap_err();
+        assert!(why.contains(what), "{why}");
+    };
+    let rgba8 = || at(0, Format::Rgba8Unorm);
+    refuse(&mut [rgba8()], &[], "does not store it");
+    refuse(
+        &mut [rgba8()],
+        &[store(0, 0, "u8norm"), store(4, 0, "u8norm")],
+        "stores it twice",
+    );
+    refuse(
+        &mut [rgba8()],
+        &[store(0, 0, "u8norm"), store(4, 3, "u8norm")],
+        "names no stored render target",
+    );
+    refuse(&mut [at(0, Format::R32Float)], &[store(0, 0, "srgba8")], "stored as srgba8");
+    refuse(&mut [at(0, Format::Rgba8Srgb)], &[store(0, 0, "u8norm")], "an sRGB target");
+    refuse(&mut [at(0, Format::R32Float)], &[store(2, 0, "i32")], "aligned to 4");
+    refuse(&mut [at(0, Format::Rgba32Float)], &[store(56, 0, "i32")], "not inside");
+    refuse(
+        &mut [at(0, Format::Rgba8Unorm), at(1, Format::Rgba8Unorm)],
+        &[store(0, 0, "u8norm"), store(2, 1, "u8norm")],
+        "overlap",
+    );
+    let ms = Target {
+        view: View {
+            samples: 4,
+            ..View::PLAIN
+        },
+        ..rgba8()
+    };
+    refuse(&mut [ms], &[store(0, 0, "u8norm")], "dimension 2d in a job of 4");
+    // 48 bytes a sample at 4 samples pass the bytes of a tile.
+    refuse(
+        &mut [Target {
+            format: Format::Rgba32Float,
+            ..ms
+        }, Target {
+            index: 1,
+            format: Format::Rgba32Float,
+            ..ms
+        }, Target {
+            index: 2,
+            format: Format::Rgba32Float,
+            ..ms
+        }],
+        &[
+            TileStore { ms: true, ..store(0, 0, "i32") },
+            TileStore { ms: true, ..store(16, 1, "i32") },
+            TileStore { ms: true, ..store(32, 2, "i32") },
+        ],
+        "bytes of a tile",
+    );
+}
+
+/// The samples of a job are its targets', one count for all of them, and
+/// Mesa's layout is taken at them.
+#[test]
+fn the_samples_of_a_job_are_its_targets() {
+    let four = |index| Target {
+        view: View {
+            samples: 4,
+            ..View::PLAIN
+        },
+        ..at(index, Format::Rgba32Float)
+    };
+    assert_eq!(target::job_samples(&[]).unwrap(), 1);
+    assert_eq!(target::job_samples(&[four(0), four(1)]).unwrap(), 4);
+    let why = target::job_samples(&[four(0), at(1, Format::R8Unorm)]).unwrap_err();
+    assert!(why.contains("two sample counts"), "{why}");
+    // Two RGBA32F targets fit a sample at one sample, and the second
+    // spills at four (32 bytes by 256 pixels by 4 samples).
+    let tile = Tilebuffer::of(&[at(0, Format::Rgba32Float), at(1, Format::Rgba32Float)]).unwrap();
+    assert_eq!(tile.offsets, [(0, 0), (16, 1)]);
+    let why = Tilebuffer::of(&[four(0), four(1)]).unwrap_err();
+    assert!(why.contains("at 4 sample(s)"), "{why}");
+}
+
+/// GX18: the standard sample locations, or none, are drawn; locations the
+/// program sets are refused by name.
+#[test]
+fn sample_locations_the_program_sets_are_refused() {
+    for samples in [1, 2, 4] {
+        let standard = target::default_sample_locations(samples).unwrap();
+        target::sample_locations(standard, samples).unwrap();
+        target::sample_locations(0, samples).unwrap();
+    }
+    let why = target::sample_locations(0x88, 4).unwrap_err();
+    assert!(why.contains("GX18"), "{why}");
+    let why = target::sample_locations(0x1234_5678, 4).unwrap_err();
+    assert!(why.contains("VK_EXT_sample_locations"), "{why}");
+}
+
+/// GH15: an ASTC texture a host does not sample is refused by name.
+#[test]
+fn an_astc_texture_the_host_does_not_sample_is_refused_by_name() {
+    let why = sampling::not_sampled("llvmpipe", vk::Format::ASTC_6X6_SRGB_BLOCK);
+    assert!(why.contains("ASTC") && why.contains("GH15"), "{why}");
+    let why = sampling::not_sampled("llvmpipe", vk::Format::BC7_UNORM_BLOCK);
+    assert!(!why.contains("GH15"), "{why}");
+}

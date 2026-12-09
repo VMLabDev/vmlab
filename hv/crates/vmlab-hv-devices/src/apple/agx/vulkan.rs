@@ -72,7 +72,7 @@ use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::queue::{Job, RenderError, Renderer, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::sparse;
-use super::target::{self, Format, Target};
+use super::target::{self, Format, Target, Tilebuffer};
 use super::texcache::{self, TextureCache};
 use super::texture::TEXTURE_SIZE;
 use super::uat::{self, UserVm};
@@ -482,11 +482,29 @@ impl VulkanRenderer {
                 fragment.width, fragment.height
             ));
         }
-        let targets = targets(job, users)?;
+        let mut targets = targets(job, users)?;
         if targets.is_empty() {
             return Ok(());
         }
+        target::sample_locations(fragment.multisamplectl, target::job_samples(&targets)?)?;
         let program = self.program;
+        // GZ26b: where each target is in the tile, and whether it is sRGB,
+        // are the end-of-tile program's stores (F4, F5 of GZ26).
+        let tile = match program {
+            Program::Guest => {
+                let tile = background::tilebuffer(users, job.vm_slot, &fragment, &mut targets)?;
+                for t in &targets {
+                    host_format(t.format).ok_or_else(|| {
+                        format!(
+                            "render target {}: {:?}, which the renderer gives no host colour attachment",
+                            t.index, t.format
+                        )
+                    })?;
+                }
+                tile
+            }
+            _ => Tilebuffer::default(),
+        };
         let extent = targets
             .iter()
             .fold((fragment.width, fragment.height), |(w, h), target| {
@@ -497,12 +515,13 @@ impl VulkanRenderer {
         // a program the translation refuses fails the job by name (GD8).
         let bg = match program {
             Program::Guest => {
-                background::end_of_tile(users, job.vm_slot, &fragment, &targets)?;
+                background::end_of_tile(users, job.vm_slot, &fragment, &targets, &tile)?;
                 Some(background::background(
                     users,
                     job.vm_slot,
                     &fragment,
                     &targets,
+                    &tile,
                 )?)
             }
             _ => None,
@@ -514,6 +533,7 @@ impl VulkanRenderer {
                 job.vm_slot,
                 &fragment,
                 &targets,
+                &tile,
                 extent,
                 stream,
             )?),
@@ -565,7 +585,7 @@ impl VulkanRenderer {
             for one in &mut probed {
                 one.draw = at[one.draw];
             }
-            draw::resolve(users, job.vm_slot, &fragment, &targets, p, &probed)?;
+            draw::resolve(users, job.vm_slot, &fragment, &targets, &tile, p, &probed)?;
             textures = self.textures(users, job.vm_slot, p)?;
             let now = started.elapsed();
             probe_ns = (now - converted).as_nanos() as u64;
@@ -3665,7 +3685,7 @@ impl Gpu {
                 .get_physical_device_format_properties(self.physical, format);
             let need = vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::TRANSFER_DST;
             if !props.optimal_tiling_features.contains(need) {
-                return Err(format!("{} samples no image of {format:?}", self.name));
+                return Err(sampling::not_sampled(&self.name, format));
             }
             if h.view_type == vk::ImageViewType::CUBE_ARRAY && !self.features.cube_array {
                 return Err(format!("{} has no cube arrays (imageCubeArray)", self.name));
