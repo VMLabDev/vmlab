@@ -294,16 +294,11 @@ pub fn background(
         computed: Default::default(),
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings).map_err(|e| {
-        if log::log_enabled!(log::Level::Debug) {
-            log::debug!(
-                "apple/agx: {what}, refused:\n{}",
-                super::draw::disassembly(&program)
-            );
-        }
+        super::draw::log_program(what, "refused", &program);
         format!("{what}: {e}")
     })?;
     if t.interface.stores {
-        super::draw::log_stores(what, &program);
+        super::draw::log_program(what, "stores", &program);
     }
     let outputs = t.interface.outputs.iter().map(|o| o.rt).collect();
     for o in &t.interface.outputs {

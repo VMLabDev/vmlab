@@ -1409,12 +1409,7 @@ fn build(
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ24: the GL driver's seam).
-        if log::log_enabled!(log::Level::Debug) {
-            log::debug!(
-                "apple/agx: {what} at {va:#x}, refused:\n{}",
-                disassembly(&program)
-            );
-        }
+        log_program(&format!("{what} at {va:#x}"), "refused", &program);
         format!("{what} at {va:#x}: {e}")
     })?;
     if t.interface.stores {
@@ -1422,7 +1417,7 @@ fn build(
         // of a geometry shader; GZ26b3: a fragment shader that stores
         // writes a spilled render target. Its program, for whoever asks
         // the log.
-        log_stores(&format!("{what} at {va:#x}"), &program);
+        log_program(&format!("{what} at {va:#x}"), "stores", &program);
     }
     let i = &t.interface;
     match stage {
@@ -1845,10 +1840,10 @@ pub fn sampled(
 }
 
 /// A program's preamble and main part, one instruction a line.
-/// A program that stores to guest memory, at the debug level, in chunks
-/// of 24 lines: each instruction with its offset and bytes (GZ18b,
-/// GZ26b3).
-pub fn log_stores(what: &str, program: &vmlab_hv_agx::program::Program) {
+/// A program at the debug level, in chunks of 24 lines that the log keeps
+/// whole: each instruction with its offset and bytes, `how` naming why
+/// (GZ18b: a program that stores; GZ26b3: one refused).
+pub fn log_program(what: &str, how: &str, program: &vmlab_hv_agx::program::Program) {
     if !log::log_enabled!(log::Level::Debug) {
         return;
     }
@@ -1864,27 +1859,8 @@ pub fn log_stores(what: &str, program: &vmlab_hv_agx::program::Program) {
         }
     }
     for (n, chunk) in lines.chunks(24).enumerate() {
-        log::debug!("apple/agx: {what} stores ({n}):\n{}", chunk.join("\n"));
+        log::debug!("apple/agx: {what} {how} ({n}):\n{}", chunk.join("\n"));
     }
-}
-
-/// A program's disassembly, as Mesa's disassembler prints it.
-pub fn disassembly(program: &vmlab_hv_agx::program::Program) -> String {
-    let mut out = String::new();
-    let parts = [
-        ("preamble", program.preamble.as_deref()),
-        ("main", Some(&program.main[..])),
-    ];
-    for (name, part) in parts {
-        let Some(part) = part else { continue };
-        out.push_str(name);
-        out.push_str(":\n");
-        for ins in part {
-            out.push_str(&ins.disasm(ins.offset));
-            out.push('\n');
-        }
-    }
-    out
 }
 
 /// The class of the textures of a draw's table (GZ24): one class, as the
