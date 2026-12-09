@@ -84,12 +84,15 @@ fn a_main_program_store_of_an_offset_the_preamble_set_is_refused() {
         preamble: Some(decode_run(&hex(&format!("{}8800", ldimm(8))), "preamble").unwrap()),
         main: decode_run(&hex(&main), "main").unwrap(),
     };
-    let why = background::tile_stores(&with_preamble(format!("{}8800", imgwblk(0, 0x09))))
-        .unwrap_err();
+    let why =
+        background::tile_stores(&with_preamble(format!("{}8800", imgwblk(0, 0x09)))).unwrap_err();
     assert!(why.contains("set only in the preamble"), "{why}");
-    let stores =
-        background::tile_stores(&with_preamble(format!("{}{}8800", ldimm(4), imgwblk(0, 0x09))))
-            .unwrap();
+    let stores = background::tile_stores(&with_preamble(format!(
+        "{}{}8800",
+        ldimm(4),
+        imgwblk(0, 0x09)
+    )))
+    .unwrap();
     assert_eq!(stores, [store(4, 0, "i32")]);
 }
 

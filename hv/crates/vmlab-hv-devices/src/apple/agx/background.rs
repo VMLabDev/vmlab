@@ -81,8 +81,7 @@ fn unmapped_writes(program: &Program, tile: &Tilebuffer) -> Vec<(u32, Class)> {
         .filter(|i| i.op == Op::StTile)
     {
         let offset = ins.immediate("offset").unwrap_or(0) as u32;
-        if tile.offsets.iter().any(|(o, _)| *o == offset) || out.iter().any(|(o, _)| *o == offset)
-        {
+        if tile.offsets.iter().any(|(o, _)| *o == offset) || out.iter().any(|(o, _)| *o == offset) {
             continue;
         }
         let class = match isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0)) {
