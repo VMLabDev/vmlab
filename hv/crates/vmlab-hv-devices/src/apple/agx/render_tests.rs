@@ -3165,10 +3165,12 @@ fn pick_wrong(scene: &Scene, want: impl Fn(u32, u32) -> [u8; 4]) -> (usize, Vec<
 /// the whole framebuffer through the renderer's probe and table. The probe
 /// runs, the real draw samples the element of each pixel's block, and
 /// every pixel is the texel of that element. A second frame with other
-/// values in the buffer is right too: the table is made for each frame
-/// from its own probe. The same frame drawn by `tex2d`, one texture by a
-/// descriptor at a constant offset, runs no probe, and the time of both
-/// is printed (the probe's share of a draw).
+/// values in the buffer, through the same renderer, is right too: the
+/// table is made for each frame from its own probe. The same frame drawn
+/// by `tex2d`, one texture by a descriptor at a constant offset, runs no
+/// probe, and the time of both is printed (the probe's share of a draw).
+/// Each frame is a scene of its own, as a job's kick is one use of the
+/// scene's rings.
 #[test]
 fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
     let scene = pick_scene("pick", 0);
@@ -3178,7 +3180,9 @@ fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
     }
     let mut times = Vec::new();
     for round in 0..2 {
+        let scene = pick_scene("pick", 0);
         pick_buffer(&scene, round);
+        eprintln!("GZ24: pick, round {round}");
         let notes = run_job(&scene, &mut renderer);
         assert!(notes.is_empty(), "round {round}: {notes:?}");
         let timing = renderer.timing().unwrap();
@@ -3188,10 +3192,9 @@ fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
         assert_eq!(count, 0, "round {round}: {count} pixels wrong: {wrong:#?}");
         times.push(("pick", timing));
     }
-    let scene = pick_scene("tex2d", 9);
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    open(&mut renderer).unwrap();
-    for _ in 0..2 {
+    for round in 0..2 {
+        let scene = pick_scene("tex2d", 9);
+        eprintln!("GZ24: tex2d, round {round}");
         let notes = run_job(&scene, &mut renderer);
         assert!(notes.is_empty(), "tex2d: {notes:?}");
         let timing = renderer.timing().unwrap();
