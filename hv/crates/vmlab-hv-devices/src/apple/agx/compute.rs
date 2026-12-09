@@ -238,9 +238,11 @@ fn descriptor(
     ts: u32,
     what: &str,
 ) -> Result<[u8; TEXTURE_SIZE], String> {
-    slots.textures.get(&ts).copied().ok_or_else(|| {
-        format!("{what}: no texture word and no state store names state slot {ts}")
-    })
+    slots
+        .textures
+        .get(&ts)
+        .copied()
+        .ok_or_else(|| format!("{what}: no texture word and no state store names state slot {ts}"))
 }
 
 /// The dispatch of `kernel`: its program translated as a kernel of its
