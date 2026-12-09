@@ -198,15 +198,22 @@ fn parts(groups: [u32; 3], mut sizes: impl FnMut(&cdm::Part) -> u64, first: u64)
     let mut seen = vec![false; total as usize];
     while start < total {
         let part = cdm::part(groups, start, max);
-        assert!(part.groups() >= 1 && part.groups() <= max.max(1), "{part:?} of {max}");
+        assert!(
+            part.groups() >= 1 && part.groups() <= max.max(1),
+            "{part:?} of {max}"
+        );
         for z in 0..part.count[2] {
             for y in 0..part.count[1] {
                 for x in 0..part.count[0] {
                     let (x, y, z) = (part.base[0] + x, part.base[1] + y, part.base[2] + z);
                     assert!(x < groups[0] && y < groups[1] && z < groups[2], "{part:?}");
                     let n = u64::from(x)
-                        + u64::from(groups[0]) * (u64::from(y) + u64::from(groups[1]) * u64::from(z));
-                    assert!(n >= start && n < start + part.groups(), "{part:?} from {start}");
+                        + u64::from(groups[0])
+                            * (u64::from(y) + u64::from(groups[1]) * u64::from(z));
+                    assert!(
+                        n >= start && n < start + part.groups(),
+                        "{part:?} from {start}"
+                    );
                     assert!(!seen[n as usize], "group {n} twice");
                     seen[n as usize] = true;
                 }
