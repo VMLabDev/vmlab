@@ -4441,7 +4441,10 @@ fn a_draw_with_no_fragment_shader_writes_its_depth() {
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
             if !near(pixel_at(&scene, x, y), COLOUR) {
-                wrong.push(format!("colour at ({x}, {y}): {:?}", pixel_at(&scene, x, y)));
+                wrong.push(format!(
+                    "colour at ({x}, {y}): {:?}",
+                    pixel_at(&scene, x, y)
+                ));
             }
             let Some((_, z)) = reference[(y * WIDTH + x) as usize] else {
                 continue;
