@@ -240,7 +240,10 @@ impl Tx<'_> {
                             self.guarded(&std::mem::take(&mut piece), part)?;
                             continue;
                         }
-                        if !needs_derivative(ins) {
+                        // GZ18c: outside a fragment program there is no
+                        // quad to take derivatives in; the instruction
+                        // itself refuses an implicit level it cannot take.
+                        if !needs_derivative(ins) || self.stage != Stage::Fragment {
                             piece.push(ins);
                             continue;
                         }
