@@ -61,6 +61,22 @@ pub struct Background {
     pub textures: Vec<(u32, u32)>,
 }
 
+impl Background {
+    /// Whether the program writes every pixel of `target` without reading
+    /// it (GZ11e L10, F13 of `GZ11-REPORT.md`): it writes the target's
+    /// output, samples no copy of it, and the render area `extent` covers
+    /// the whole target. Then what guest RAM held there, and the metadata
+    /// of a compressed target, is never read: the GPU clears a tile
+    /// without looking at its old modes, which a buffer that Mesa takes
+    /// back from its cache keeps from its earlier use.
+    pub fn overwrites(&self, target: &Target, extent: (u32, u32)) -> bool {
+        self.outputs.contains(&target.index)
+            && !self.textures.iter().any(|(_, rt)| *rt == target.index)
+            && extent.0 >= target.width
+            && extent.1 >= target.height
+    }
+}
+
 /// Read a list or code from the job's context: to the end of its page
 /// first, as the next page need not be mapped, then `max` bytes when
 /// `parse` does not find its end there.

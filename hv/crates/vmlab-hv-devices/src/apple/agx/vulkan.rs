@@ -2599,7 +2599,11 @@ impl Gpu {
                 let packed =
                     std::slice::from_raw_parts_mut(staging.map.add(*at), target.packed_size());
                 target.load(span, packed);
+                // GZ11e L10: a target the background program overwrites
+                // takes nothing from its metadata, whose modes may be
+                // stale (`Background::overwrites`).
                 if let Some((_, meta)) = meta
+                    && !bg.is_some_and(|b| b.overwrites(target, extent))
                     && let Err(why) = target.load_meta(span, meta, packed)
                 {
                     self.free(&staging);

@@ -1237,10 +1237,14 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_are_written_back() {
             .memory
             .write_slice(&pbe, GuestAddress(more_phys(PBE1)))
             .unwrap();
+        // The metadata of a buffer Mesa takes back from its cache: the
+        // modes its earlier use left, which a clear does not read (GZ11e
+        // run, glmark2: `0xff000000ff000000`).
+        let stale = STALE_MODES.to_le_bytes().repeat(t.meta_bytes() / 8);
         if meta.is_some() {
             scene
                 .memory
-                .write_slice(&vec![0u8; t.meta_bytes()], GuestAddress(more_phys(GL_META)))
+                .write_slice(&stale, GuestAddress(more_phys(GL_META)))
                 .unwrap();
         }
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
@@ -1279,7 +1283,7 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_are_written_back() {
             }
         }
         if meta.is_some() {
-            let mut marked = vec![0u8; t.meta_bytes()];
+            let mut marked = stale.clone();
             t.mark_meta(&mut marked);
             assert!(
                 read(&scene, GL_META, t.meta_bytes()) == marked,
@@ -1288,6 +1292,63 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_are_written_back() {
         }
         eprintln!("GZ11e: {format}, meta {meta:?}: every pixel written back");
     }
+    // A background program that loads the target reads its metadata, and
+    // the stale modes are refused by name.
+    let scene = guest_scene(PBE1, "b8g8r8a8_unorm", "load");
+    let pbe = gl_window_pbe(values::R8G8B8A8, BGRA, Some(GL_META));
+    let t = target::decode_pbe(0, &pbe).unwrap();
+    scene
+        .memory
+        .write_slice(&pbe, GuestAddress(more_phys(PBE1)))
+        .unwrap();
+    scene
+        .memory
+        .write_slice(
+            &STALE_MODES.to_le_bytes().repeat(t.meta_bytes() / 8),
+            GuestAddress(more_phys(GL_META)),
+        )
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes.iter().any(|n| n.contains("which the model does not decode")),
+        "{notes:?}"
+    );
+}
+
+/// The modes GZ11e's run found in the metadata of a window buffer of
+/// glmark2's before its first clear: no mode of Mesa's layout.
+const STALE_MODES: u64 = 0xff00_0000_ff00_0000;
+
+/// The background programs whose target's metadata is not read (GZ11e
+/// L10): one that writes the target, samples no copy of it, over a render
+/// area of the whole target.
+#[test]
+fn a_background_that_overwrites_a_target_does_not_read_its_metadata() {
+    let t = target::decode_pbe(0, &gl_window_pbe(values::R8G8B8A8, BGRA, Some(GL_META))).unwrap();
+    let clear = background::Background {
+        spirv: Vec::new(),
+        uniforms: Vec::new(),
+        outputs: vec![0],
+        textures: Vec::new(),
+    };
+    assert!(clear.overwrites(&t, (WIDTH, HEIGHT)));
+    assert!(clear.overwrites(&t, (WIDTH + 8, HEIGHT + 8)));
+    assert!(!clear.overwrites(&t, (WIDTH - 1, HEIGHT)));
+    assert!(!clear.overwrites(&t, (WIDTH, HEIGHT - 1)));
+    let load = background::Background {
+        textures: vec![(0, 0)],
+        ..clear.clone()
+    };
+    assert!(!load.overwrites(&t, (WIDTH, HEIGHT)));
+    let other = background::Background {
+        outputs: vec![1],
+        ..clear
+    };
+    assert!(!other.overwrites(&t, (WIDTH, HEIGHT)));
 }
 
 /// The background program of a load samples the target's own texture: the
