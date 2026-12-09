@@ -95,6 +95,7 @@ fn run(spirv: &[u32], uniforms: &[u32], memory: &Memory, vertex: u32) -> Result<
 fn bindings() -> Bindings {
     Bindings {
         uvs_point_size: Some(4),
+        uvs_layer: None,
         ..Bindings::default()
     }
 }
@@ -314,6 +315,49 @@ fn st_var_writes_the_position_and_the_point_size() {
     let one = 1.0f32.to_bits();
     assert_eq!(fx.position, Some([0, 0, 0, one]));
     assert_eq!(fx.point_size, Some(one));
+}
+
+/// GZ26b2b: the layer and viewport word of Mesa's UVS (`enum uvs_group`:
+/// after the point size) is `Layer` from its low half; the viewport in the
+/// high half is not the host's. A program that never writes it leaves the
+/// layer 0, and `Layer` is no output without the binding.
+#[test]
+fn st_var_of_the_layer_word_writes_the_layer_from_its_low_half() {
+    // r0 = 0x0005_0003: layer 3, viewport 5; then the position's w.
+    let mut code = Vec::new();
+    code.extend([0x62, 0x01, 0x03, 0x00, 0x05, 0x00]); // ldimm r0, 0x50003
+    code.extend([0x11, 0x00, 0x85, 0x80]); // st_var r0, 5
+    code.extend(LDIMM_R0_ONE);
+    code.extend([0x11, 0x00, 0x83, 0x80]); // st_var r0, 3
+    code.extend(ST_VAR_R0_4_LAST);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    assert!(
+        program.main[1].disasm(0x6).ends_with("st_var   r0, 5"),
+        "{}",
+        program.main[1].disasm(0x6)
+    );
+    let layered = Bindings {
+        uvs_layer: Some(5),
+        ..bindings()
+    };
+    let t = translate(&program, Stage::Vertex, &layered).unwrap();
+    assert!(t.interface.layer && t.interface.writes_point_size);
+    assert!(
+        t.interface.varyings.is_empty(),
+        "{:?}",
+        t.interface.varyings
+    );
+    let memory = Memory::new(VA, |_| 0);
+    let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+    assert_eq!(fx.layer, Some(3));
+    assert_eq!(fx.point_size, Some(1.0f32.to_bits()));
+    // Without the binding, index 5 is a user varying and there is no layer.
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    assert!(!t.interface.layer);
+    assert_eq!(t.interface.varyings, vec![5]);
+    let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+    assert_eq!(fx.layer, None);
 }
 
 /// GZ9b: an index other than the position and the point size is a user

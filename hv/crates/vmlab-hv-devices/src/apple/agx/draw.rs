@@ -62,7 +62,9 @@
 //! - the point size is the last index of the UVS, after the user varyings
 //!   (`enum uvs_group` of Mesa: position, varyings, point size), so the
 //!   VDM state's output count names it; an `Output Select` of clip
-//!   distances, a viewport or a render target is refused by name;
+//!   distances is refused by name. GZ26b2b: an `Output Select` of a
+//!   viewport and a render target is the layer and viewport word, after
+//!   the point size, whose low half is the host's `Layer`;
 //! - the depth and stencil state of each draw ([`zs::state`]) as host
 //!   dynamic state, and the depth and stencil buffers of the job
 //!   ([`zs::Buffers`]): a draw that tests or writes either gives the render
@@ -205,6 +207,8 @@ pub struct Shader {
     pub table: Vec<TextureUse>,
     /// The one blank image of a table whose probe found no key.
     pub table_blank: Option<HostImage>,
+    /// A vertex shader that writes `Layer` (GZ26b2b).
+    pub layer: bool,
 }
 
 impl Shader {
@@ -770,14 +774,15 @@ fn one(
     } else {
         None
     };
+    // GZ26b2b: the layer and viewport word, which Mesa selects as both
+    // the viewport and the render target (`agx_nir_lower_uvs`).
+    let mut layered = false;
     if let Some(o) = d.ppp.part(Part::OutputSelect) {
         let clip = (0..16).any(|n| o.flag(&format!("Clip distance plane {n}")));
-        if clip || o.flag("Viewport target") || o.flag("Render target") {
-            return Err(
-                "an Output Select of clip distances, a viewport or a render target, which GZ9b does not draw"
-                    .into(),
-            );
+        if clip {
+            return Err("an Output Select of clip distances, which GZ9b does not draw".into());
         }
+        layered = o.flag("Viewport target") || o.flag("Render target");
     }
     let viewport = match d.ppp.viewports.as_slice() {
         [v] => viewport(v)?,
@@ -822,9 +827,22 @@ fn one(
         .outputs
         .map(|(n, _)| n)
         .ok_or("no vertex outputs in the VDM state")?;
+    // The layer and viewport word follows the point size (`enum
+    // uvs_group` of Mesa's `agx_uvs.h`: position, varyings, point size,
+    // layer and viewport, clip distances), so with clip distances refused
+    // it is the last index of the UVS, and the point size the one before.
+    let layer = if layered {
+        Some(outputs.checked_sub(1).ok_or("a UVS of no outputs")?)
+    } else {
+        None
+    };
     let point_size = match d.ppp.part(Part::OutputSelect) {
         Some(o) if !o.flag("Point size") => None,
-        _ => Some(outputs.checked_sub(1).ok_or("a UVS of no outputs")?),
+        _ => Some(
+            outputs
+                .checked_sub(1 + u32::from(layered))
+                .ok_or("a UVS of no outputs")?,
+        ),
     };
     let vs = shader(
         users,
@@ -834,7 +852,7 @@ fn one(
         tile,
         Stage::Vertex,
         vs_list,
-        Link::Vertex { point_size },
+        Link::Vertex { point_size, layer },
         vs_extended,
         shaders,
         known,
@@ -1046,8 +1064,16 @@ fn depth_bias(
 /// table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
-    Vertex { point_size: Option<u32> },
-    Fragment { cf_bindings: u64, count: u32 },
+    /// A vertex shader: the UVS indices of its point size and of its layer
+    /// and viewport word, where it writes them.
+    Vertex {
+        point_size: Option<u32>,
+        layer: Option<u32>,
+    },
+    Fragment {
+        cf_bindings: u64,
+        count: u32,
+    },
 }
 
 /// Whether a `Sampler states` value is extended: each sampler is followed by
@@ -1086,7 +1112,9 @@ fn shader(
         stage == Stage::Vertex,
         list,
         match link {
-            Link::Vertex { point_size } => point_size.map_or(u64::MAX, u64::from),
+            Link::Vertex { point_size, layer } => {
+                point_size.map_or(0xffff, u64::from) | layer.map_or(0xffff, u64::from) << 16
+            }
             Link::Fragment { cf_bindings, count } => cf_bindings << 8 | u64::from(count),
         },
     );
@@ -1162,8 +1190,9 @@ fn build(
         },
     };
     let mut bindings = match link {
-        Link::Vertex { point_size } => Bindings {
+        Link::Vertex { point_size, layer } => Bindings {
             uvs_point_size: point_size,
+            uvs_layer: layer,
             textures: found.classes.clone(),
             heap_samplers,
             ..Bindings::default()
@@ -1290,6 +1319,7 @@ fn build(
         probe: (computed == Computed::Probe).then_some(source),
         table: table_uses,
         table_blank,
+        layer: i.layer,
     })
 }
 

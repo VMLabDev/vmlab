@@ -323,6 +323,9 @@ pub struct TileStore {
     pub format: &'static str,
     /// The `2d_ms` dimension: the store writes every sample.
     pub ms: bool,
+    /// The `2d_array` dimension (GZ26b2b): the store writes the tile's
+    /// layer into that layer of the image, in a layered render pass.
+    pub layered: bool,
 }
 
 /// The tilebuffer of a job as the programs of its render pass use it
@@ -332,6 +335,10 @@ pub struct TileStore {
 pub struct Tilebuffer {
     pub offsets: Vec<(u32, u32)>,
     pub samples: u32,
+    /// The render pass is layered (GZ26b2b): its end-of-tile program
+    /// stores each layer of the tile, and its background program runs once
+    /// for each layer.
+    pub layered: bool,
 }
 
 impl Tilebuffer {
@@ -343,6 +350,7 @@ impl Tilebuffer {
         Ok(Tilebuffer {
             offsets: tile_layout_checked(targets, samples)?,
             samples,
+            layered: targets.iter().any(|t| t.view.layers > 1),
         })
     }
 }
@@ -401,6 +409,16 @@ pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebu
                 if s.ms { "2d_ms" } else { "2d" }
             )));
         }
+        // GZ26b2b: Mesa makes a layered render pass's views of layers and
+        // stores each layer (`key.tib.layered`), and a render of one layer
+        // a view of one.
+        if s.layered != (t.view.layers > 1) {
+            return Err(name(format!(
+                "a view of {} layer(s) stored with the dimension {}",
+                t.view.layers,
+                if s.layered { "2d_array" } else { "2d" }
+            )));
+        }
         let srgb = s.format == "srgba8";
         if srgb && !t.format.srgb {
             t.format = Format::renderable(t.format.channels, t.format.kind, true, t.format.bgra)
@@ -432,6 +450,7 @@ pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebu
         ranges.push((s.offset, end, t.index));
         offsets.push((s.offset, t.index));
     }
+    let layered = stores.iter().any(|s| s.layered);
     let sample_bytes = ranges.iter().map(|r| r.1).max().unwrap_or(0);
     if sample_bytes.next_multiple_of(8) * MIN_TILE_PIXELS * samples > MAX_TILE_TOTAL {
         return Err(format!(
@@ -439,7 +458,11 @@ pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebu
         ));
     }
     offsets.sort_by_key(|(_, rt)| *rt);
-    Ok(Tilebuffer { offsets, samples })
+    Ok(Tilebuffer {
+        offsets,
+        samples,
+        layered,
+    })
 }
 
 /// A `Uniform` word of a USC word list, for the tests and the script of a
@@ -1047,17 +1070,11 @@ impl Target {
     }
 
     /// Why the renderer cannot draw into the target yet, if it cannot: a
-    /// layered or multisampled attachment needs a host image of its layers
-    /// or samples, which is the rest of GZ26 (GZ26b). Its memory form is
-    /// complete here: [`Target::load`] and [`Target::store`] move every
-    /// layer and sample.
+    /// multisampled attachment needs a host image of its samples, which is
+    /// GZ26b2c. Its memory form is complete here: [`Target::load`] and
+    /// [`Target::store`] move every layer and sample, and a layered
+    /// attachment is a host image of its layers (GZ26b2b).
     pub fn drawable(&self) -> Result<(), String> {
-        if self.view.layers > 1 {
-            return Err(format!(
-                "render target {}: {} layers, a layered render pass, which the renderer does not draw yet (GZ26b)",
-                self.index, self.view.layers
-            ));
-        }
         if self.view.samples > 1 {
             return Err(format!(
                 "render target {}: {} samples, a multisampled render pass, which the renderer does not draw yet (GZ26b)",

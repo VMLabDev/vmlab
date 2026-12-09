@@ -248,6 +248,8 @@ pub fn no_samples(_: &Sample) -> [u32; 4] {
 pub struct Env<'a> {
     pub frag_coord: [f32; 4],
     pub sample_id: i32,
+    /// The invocation numbers of a compute invocation; the third is the
+    /// `Layer` of a fragment one (GZ26b2b).
     pub invocation: [u32; 3],
     /// The words of the uniform buffer.
     pub uniforms: &'a [u32],
@@ -299,6 +301,8 @@ pub struct Effects {
     /// The scalar outputs a vertex invocation wrote (its user varyings,
     /// GZ9b) by location and component, as bits.
     pub varyings: HashMap<(u32, u32), u32>,
+    /// The `Layer` a vertex invocation wrote (GZ26b2b).
+    pub layer: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -1103,6 +1107,12 @@ fn run_parsed(
                 }
                 Some(num::BUILTIN_SAMPLE_ID) => Val::Int {
                     bits: env.sample_id as u32 as u64,
+                    width: 32,
+                },
+                // GZ26b2b: the layer of a fragment invocation is the third
+                // of its invocation numbers.
+                Some(num::BUILTIN_LAYER) => Val::Int {
+                    bits: u64::from(env.invocation[2]),
                     width: 32,
                 },
                 Some(BUILTIN_VERTEX_INDEX) => Val::Int {
@@ -2247,6 +2257,7 @@ fn run_parsed(
                     Some([p[0].bits32(), p[1].bits32(), p[2].bits32(), p[3].bits32()]);
             }
             BUILTIN_POINT_SIZE => effects.point_size = Some(v.bits32()),
+            num::BUILTIN_LAYER => effects.layer = Some(v.bits32()),
             b => return Err(ExecError(format!("output built-in {b}"))),
         }
     }

@@ -323,6 +323,7 @@ fn expected_position(name: &str, comps: u32, v: u32, clip_z: f32, s: f32, t: f32
 fn vertex_bindings(p: &Value) -> Bindings {
     Bindings {
         uvs_point_size: Some(num(p, "uvs_size") as u32 - 1),
+        uvs_layer: None,
         ..Bindings::default()
     }
 }
