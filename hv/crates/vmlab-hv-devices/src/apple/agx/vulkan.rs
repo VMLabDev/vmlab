@@ -1711,19 +1711,22 @@ const SPREAD_FRAG: &[u8] = include_bytes!("shaders/spread.frag.spv");
 const GATHER_FRAG: &[u8] = include_bytes!("shaders/gather.frag.spv");
 
 /// The format a multisampled attachment moves through its upload and
-/// read-back in (GZ26b2c): unsigned integers of its texel's size, of the
-/// same compatibility class, so that every bit moves unchanged (a signed
-/// normalised -128 comes back as -127 through floats, an sRGB value is not
-/// decoded and encoded again). Every host colour format is one of these
-/// sizes, and the packed form's texel is the host's.
+/// read-back in (GZ26b2c): unsigned normalised components of the texel's
+/// bytes, of the same compatibility class, which a float carries exactly,
+/// so that every bit of an 8-bit or 16-bit component moves unchanged (a
+/// signed normalised -128 would come back as -127 in its own format, an
+/// sRGB value would be decoded and encoded again). Integer formats are not
+/// used: most devices render no multisampled integer framebuffer
+/// (`framebufferIntegerColorSampleCounts`). A texel of 16 bytes moves as
+/// four 32-bit floats (F1 of `GZ26b2c-REPORT.md`).
 fn raw_format(bytes: usize) -> Option<vk::Format> {
     use vk::Format as F;
     Some(match bytes {
-        1 => F::R8_UINT,
-        2 => F::R16_UINT,
-        4 => F::R32_UINT,
-        8 => F::R32G32_UINT,
-        16 => F::R32G32B32A32_UINT,
+        1 => F::R8_UNORM,
+        2 => F::R8G8_UNORM,
+        4 => F::R8G8B8A8_UNORM,
+        8 => F::R16G16B16A16_UNORM,
+        16 => F::R32G32B32A32_SFLOAT,
         _ => return None,
     })
 }
