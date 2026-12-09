@@ -12,7 +12,9 @@
 #                                    image, from case <from> for n cases
 #   run.sh lavapipe <list> [from n]  the same cases on lavapipe in a throwaway
 #                                    archlinux container, no host GPU and no
-#                                    lock (MD15, card #1882)
+#                                    lock (MD15, card #1882); GZ27C_VALIDATE=1
+#                                    adds Khronos validation with GPU-assisted
+#                                    checks, its messages in results/vvl-<time>.txt
 #
 # A baseline appends its `@R` and `@H` lines to b1840/results/<list>.txt
 # (GZ27C_OUT names another file). The output of each run goes to
@@ -62,6 +64,7 @@ if [ "$what" = lavapipe ]; then
 	[ -e /dev/udmabuf ] && devices=(--device /dev/udmabuf)
 	docker run --rm "${devices[@]}" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
 		-e FROM="${3:-}" -e COUNT="${4:-}" -e LIST="$list" -e TEST="$test" \
+		-e VALIDATE="${GZ27C_VALIDATE:-}" -e STAMP="$(date +%Y%m%d-%H%M%S)" \
 		-v "$b/results:/out" -v "$(realpath "$gpu"):/in/linux.macho:ro" \
 		-v "$(realpath "$deqp"):/in/deqp.img:ro" \
 		-v "$b/target/release/vmlab-hv:/in/vmlab-hv:ro" -v "$tests:/in/s1_apple:ro" \
@@ -72,6 +75,15 @@ pacman -Sy --noconfirm --needed vulkan-swrast vulkan-icd-loader libepoxy libdrm 
 if ldd /in/vmlab-hv | grep "not found"; then exit 1; fi
 pacman -Q vulkan-swrast vulkan-icd-loader mesa >/out/versions-lavapipe.txt
 icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+if [ -n "$VALIDATE" ]; then
+	pacman -S --noconfirm --needed vulkan-validation-layers >>/out/pacman.log 2>&1
+	export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+	export VK_KHRONOS_VALIDATION_ENABLES=VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT
+	export VK_KHRONOS_VALIDATION_GPUAV_ENABLE=true
+	export VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG
+	export VK_KHRONOS_VALIDATION_REPORT_FLAGS=error,warn
+	export VK_KHRONOS_VALIDATION_LOG_FILENAME=/out/vvl-$STAMP.txt
+fi
 cd /tmp
 VK_DRIVER_FILES="$icd" VMLAB_HV_BIN=/in/vmlab-hv \
 	VMLAB_HV_TEST_APPLE_GZ22_LINUX=/in/linux.macho VMLAB_HV_TEST_APPLE_GZ22_DEQP=/in/deqp.img \
