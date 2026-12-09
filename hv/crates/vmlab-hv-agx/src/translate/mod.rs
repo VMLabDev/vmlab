@@ -1088,41 +1088,42 @@ impl<'a> Tx<'a> {
                     return self.subgroup(ins).map_err(|w| bad(&w));
                 }
                 let d = ins.dests[0];
-                let v =
-                    if self.stage == Stage::Kernel && matches!(ins.modifier("sr"), Some(52 | 53)) {
-                        self.subgroup_position(ins.modifier("sr").unwrap_or(52))
-                    } else if self.stage == Stage::Kernel {
-                        self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
-                            .map_err(|w| bad(&w))?
-                    } else {
-                        match ins.modifier("sr") {
-                            Some(80) => self.pixel(0),
-                            Some(81) => self.pixel(1),
-                            // GZ26b2b: the layer of the tile, which Mesa's
-                            // background and end-of-tile programs of a
-                            // layered render pass read
-                            // (`load_layer_id`).
-                            Some(2) => self.layer_id(),
-                            // GZ26b2c: the samples of the tile, a constant
-                            // of the render pass.
-                            Some(14) => self
-                                .m
-                                .constant_u32(self.bindings.samples.max(1).trailing_zeros()),
-                            // GZ26b2c: the samples a fragment invocation
-                            // covers, `SampleMaskIn`, which is the
-                            // invocation's own sample where it runs per
-                            // sample: the mask the loop of a program shaded
-                            // per sample walks (GZ9d).
-                            Some(124) if self.stage == Stage::Fragment => self.sample_mask_in(),
-                            sr => {
-                                return Err(bad(&format!(
-                                    "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2 and input_sample_mask",
-                                    sr.and_then(|v| enum_name(crate::isa::SR, v))
-                                        .map_or_else(|| format!("{sr:?}"), str::to_string)
-                                )));
-                            }
+                let v = if self.stage == Stage::Kernel
+                    && matches!(ins.modifier("sr"), Some(52 | 53))
+                {
+                    self.subgroup_position(ins.modifier("sr").unwrap_or(52))
+                } else if self.stage == Stage::Kernel {
+                    self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
+                        .map_err(|w| bad(&w))?
+                } else {
+                    match ins.modifier("sr") {
+                        Some(80) => self.pixel(0),
+                        Some(81) => self.pixel(1),
+                        // GZ26b2b: the layer of the tile, which Mesa's
+                        // background and end-of-tile programs of a
+                        // layered render pass read
+                        // (`load_layer_id`).
+                        Some(2) => self.layer_id(),
+                        // GZ26b2c: the samples of the tile, a constant
+                        // of the render pass.
+                        Some(14) => self
+                            .m
+                            .constant_u32(self.bindings.samples.max(1).trailing_zeros()),
+                        // GZ26b2c: the samples a fragment invocation
+                        // covers, `SampleMaskIn`, which is the
+                        // invocation's own sample where it runs per
+                        // sample: the mask the loop of a program shaded
+                        // per sample walks (GZ9d).
+                        Some(124) if self.stage == Stage::Fragment => self.sample_mask_in(),
+                        sr => {
+                            return Err(bad(&format!(
+                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2 and input_sample_mask",
+                                sr.and_then(|v| enum_name(crate::isa::SR, v))
+                                    .map_or_else(|| format!("{sr:?}"), str::to_string)
+                            )));
                         }
-                    };
+                    }
+                };
                 self.write(&d, 0, v).ok_or_else(|| bad("dest"))?;
             }
             Op::Mov | Op::Not => {
