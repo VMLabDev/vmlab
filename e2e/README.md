@@ -149,4 +149,9 @@ Mach-O comes from `VMLAB_E2E_ASAHI_GPU_M1N1` (`hv/scripts/asahi-linux.sh <dir>
 <m1n1.macho> gz12 <mesa tree> <vmlab-agent>`, the tree of
 `hv/scripts/asahi-mesa.sh`), mounted at `/asahi/gpu.macho`, and the reference
 PPM from `VMLAB_E2E_ASAHI_GPU_REFERENCE` (`hv/scripts/asahi-gz11-reference.sh`),
-mounted at `/asahi/gz11-reference.ppm`. It skips without any of the three.
+mounted at `/asahi/gz11-reference.ppm`. In the same machine `exec` then runs
+`gz20-scene` (card GZ20, the proof of GS2: a compute shader, transform
+feedback and tessellation in OpenGL ES 3.2), and the next screenshot must
+show its picture against the PPM of `hv/scripts/asahi-gz11-reference.sh
+<dir> gz20` from `VMLAB_E2E_ASAHI_GPU_GZ20_REFERENCE`, mounted at
+`/asahi/gz20-reference.ppm`. It skips without any of the four.

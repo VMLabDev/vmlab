@@ -407,8 +407,14 @@ SRC
     its render node with the same `VK_LOADER_DRIVERS_SELECT` or
     `vulkan_icd`; the PCI-filter layer is not loaded. The picture reaches
     the screen when the guest copies it into the boot framebuffer, so
-    `vmlab screenshot`, the viewer and recording show it. GS1 of phase
-    asahi runs OpenGL ES 2 programs. The M1 takes no other mode, and no
+    `vmlab screenshot`, the viewer and recording show it. The guest runs
+    Mesa's OpenGL ES driver up to OpenGL ES 3.2: draws with textures,
+    blending and depth, compute shaders that write images, transform
+    feedback, geometry shaders and tessellation. A job that needs what the
+    model does not run yet is refused by name in vmlab-hv's log and
+    aborted, and the guest's driver reports a GPU channel error for it;
+    Mesa's compute blit and layered render passes are among those. Mesa's
+    Vulkan driver runs in part and is not yet a supported surface. The M1 takes no other mode, and no
     `vram`. Online snapshots are refused, as for every accelerated GPU on
     vmlab-hv; offline snapshots are not affected.
   DOC

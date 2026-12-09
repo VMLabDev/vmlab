@@ -3423,8 +3423,16 @@ m1n1, U-Boot and Linux.
   {}` the machine has no GPU, as before. The picture reaches the screen
   when the guest copies it into the boot framebuffer, so `vmlab
   screenshot` shows it. Online snapshots are refused, as for every
-  accelerated GPU on vmlab-hv (GQ3); offline ones are not affected. GS1
-  runs OpenGL ES 2 programs.
+  accelerated GPU on vmlab-hv (GQ3); offline ones are not affected. What
+  it runs (card GZ20) is Mesa's OpenGL ES driver up to OpenGL ES 3.2:
+  draws with textures, blending and depth (GS1), and compute shaders with
+  image writes, transform feedback, geometry shaders and tessellation
+  (GS2), each of which Mesa turns into compute launches that the model
+  runs. A job that uses what the model does not run yet is refused by name
+  in vmlab-hv's log and aborted, and the guest sees a GPU channel error
+  (the dEQP baselines of the phase's reports name them, among them Mesa's
+  compute blit and layered render passes). Mesa's Vulkan driver runs in
+  part (GS3) and is not yet a supported surface.
 - **Profile.** `asahi` sets `agent_transport = "board-uart"`, four vCPUs,
   8 GiB and `acpi_shutdown = false`. It declares no GPU: the VM's `gpu {
   mode = "agx" }` adds it.
@@ -3437,7 +3445,12 @@ m1n1, U-Boot and Linux.
   `VMLAB_E2E_RENDER_NODE`, runs the GLES 2 program `gz11-scene` through
   `vmlab exec`, and compares `vmlab vm screenshot` with the reference of
   `hv/scripts/asahi-gz11-reference.sh` (`VMLAB_E2E_ASAHI_GPU_REFERENCE`)
-  within GX5's tolerance; it skips without any of the three.
+  within GX5's tolerance. In the same machine it then runs `gz20-scene`
+  (card GZ20: a compute shader, transform feedback and tessellation in
+  OpenGL ES 3.2) and compares the next screenshot with the reference of
+  `hv/scripts/asahi-gz11-reference.sh <dir> gz20`
+  (`VMLAB_E2E_ASAHI_GPU_GZ20_REFERENCE`); it skips without any of the
+  four.
 - **Apple files (card #1682, macOS C2, C3, G11).** No file licensed by
   Apple is in the repository, a registry template, a release or CI,
   including a CI cache (C2). Each Apple file a build or boot of macOS on

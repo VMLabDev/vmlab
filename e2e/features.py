@@ -220,7 +220,7 @@ FEATURES: dict[str, str] = {
     "vm.macos": "macOS Tahoe on the `macos` profile: the selected hypervisor, agent, exec, display and stop",
     "vm.raspi": "a Raspberry Pi 4B built from Raspberry Pi OS Lite reaches agent ready and runs `apt update` through NAT",
     "vm.asahi": "an Apple M1 machine (`board = \"j274\"`) boots its m1n1 Mach-O, reaches agent ready on the second serial port and `vmlab exec` runs",
-    "vm.asahi.gpu": "an Apple M1 machine with `gpu { mode = \"agx\" }` reaches agent ready, and the picture of the GLES 2 program `vmlab exec` runs is in `vmlab vm screenshot`",
+    "vm.asahi.gpu": "an Apple M1 machine with `gpu { mode = \"agx\" }` reaches agent ready, and the pictures of the GLES 2 scene and of the GLES 3.2 scene of compute, transform feedback and tessellation that `vmlab exec` runs are in `vmlab vm screenshot`",
 }
 
 # -- hypervisor scope (PRD §22) --------------------------------------------
