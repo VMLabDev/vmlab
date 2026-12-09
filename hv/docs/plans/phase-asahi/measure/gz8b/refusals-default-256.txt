@@ -1,0 +1,20 @@
+  10138 RecoverChannel: the queue of pipe 1 at 0x_ moves on
+  10089 RecoverChannel: the queue of pipe 2 at 0x_ moves on
+     75 the renderer: the kernel of the launch at 0x_ samples the texture of state slot 0, which a kernel does not yet
+     21 the power domain is off: the GPU keeps nothing
+     21 the power domain is on
+     21 the firmware is in the handoff
+     21 the init data at 0x_: device control at 0x_, events at 0x_
+     21 Initialize
+     21 the renderer: render target 0: compressed true, image mode 0: not written back (GD6)
+     21 the first vertex job is done
+     21 apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+      2 the renderer: the kernel of the launch at 0x_'s USC words at 0x_: a USC word 0x_ at +0x_, which Mesa does not emit
+      2 the renderer: a USC word 0x_ at +0x_, which Mesa does not emit
+      2 the renderer: the CDM stream at 0x_: a CDM Stream Link with bits 0x_ of byte 1 set, which no field has, at 0x_
+      1 the renderer: the CDM stream at 0x_: the launch at 0x_: a local size of [0, 0, 0]
+      1 the renderer: the CDM stream at 0x_: a CDM block of type 5 at 0x_
+      1 the renderer: the CDM stream at 0x_: a CDM block of type 6 at 0x_
+      1 the renderer: render target 0: dimension 15, which GZ5 does not render
+      1 the renderer: render target 0: dimension 0, which GZ5 does not render
+20227 channel errors
