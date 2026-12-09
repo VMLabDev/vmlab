@@ -4,14 +4,20 @@
 # b1761/assets and runs the seam test on renderD129 through RADV's ICD
 # alone, under C2's lock for at most 30 minutes a run, on the case files
 # <first> to <last>, <per> files a run. Run as vmlab from the checkout of
-# the branch. The results are appended to b1761/results/gz8b.txt (and
-# gz8b.txt.hv.log), the output of each run to b1761/results/run-<n>.log.
+# the branch. The results are appended to <work>/results/gz8b.txt (and
+# gz8b.txt.hv.log), the output of each run to <work>/results/run-<n>.log.
+# A crash of vmlab-hv (B3 of GZ8-REPORT.md) is kept: the test's temporary
+# directory is under <work>/tmp, every file in it is hard-linked into
+# <work>/keep/<directory> while the run goes (the fatal signal handler
+# writes into files it opens at the start, so a link made then holds the
+# report after the test removes the directory), and the core goes to
+# systemd-coredump (coredumpctl).
 # GZ8B_MESA_DEBUG is the guest's ASAHI_MESA_DEBUG (nocompress) and GZ8B_OUT
 # another directory of results.
 # check-shell-paths: no-errexit a run that fails is counted and the next run goes on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
-b=/home/vmlab/src/stc/b1761
+b=${GZ8B_WORK:-/home/vmlab/src/stc/b1833}
 [ -n "$b" ] && [ "$b" != "/" ] || exit 1
 first=${1:?first file} last=${2:?last file} per=${3:-1}
 cd "$(git rev-parse --show-toplevel)/hv"
@@ -23,7 +29,23 @@ deqp=$d/deqp-gles2/deqp-gles2.img
 export CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8
 cargo build -q --release -p vmlab-hv
 results=${GZ8B_OUT:-$b/results}
-mkdir -p "$results"
+mkdir -p "$results" "$b/tmp" "$b/keep"
+ulimit -c unlimited
+export TMPDIR=$b/tmp
+# keep: link each new file of a test directory into keep/ every second.
+(
+	while :; do
+		for f in "$b"/tmp/hv-s1-apple-gz8b-*/* "$b"/tmp/hv-s1-apple-gz8b-*/.crash-*; do
+			[ -f "$f" ] || continue
+			k=$b/keep/$(basename "$(dirname "$f")")
+			mkdir -p "$k"
+			[ -e "$k/$(basename "$f")" ] || ln "$f" "$k/" 2>/dev/null
+		done
+		sleep 1
+	done
+) &
+keeper=$!
+trap 'kill $keeper' EXIT
 n=$first
 while [ "$n" -le "$last" ]; do
 	files=""
