@@ -186,6 +186,7 @@ fn shader(push: bool, computed: bool) -> Shader {
         varyings: Vec::new(),
         flat_last: false,
         computed_push: computed,
+        steps: false,
         stores: false,
         probe: None,
         table: Vec::new(),

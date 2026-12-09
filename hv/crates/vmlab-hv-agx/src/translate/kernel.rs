@@ -60,6 +60,16 @@ pub const PUSH_BUDGET: u32 = 40;
 pub const PUSH_STATUS: u32 = 48;
 pub const KERNEL_PUSH_BYTES: u32 = 56;
 
+/// #1889: the push words of a vertex or fragment shader of a draw that
+/// counts its steps ([`Bindings::count_steps`](super::Bindings) and a loop):
+/// after the address table, the zero bytes and the two words of a computed
+/// texture ([`COMPUTED_PUSH_BYTES`](super::COMPUTED_PUSH_BYTES)), the steps
+/// a thread may take in one submission and the device address of the word
+/// a thread that takes more sets to 1.
+pub const PUSH_DRAW_BUDGET: u32 = 32;
+pub const PUSH_DRAW_STATUS: u32 = 40;
+pub const STEPS_PUSH_BYTES: u32 = 48;
+
 /// The `r0l` of a thread that took more steps than its budget: so many
 /// pops from active that no `pop_exec`, `else` or `while` of one pass
 /// through a loop makes it active again, and it is set again at the end of
@@ -205,8 +215,10 @@ impl Tx<'_> {
         self.m.label(merge);
     }
 
-    /// The end of a pass through a loop of `weight` steps (#1882): the
-    /// thread adds them to its count, and a thread whose count passes the
+    /// The end of a pass through a loop of `weight` steps (#1882; #1889 in
+    /// a vertex or fragment shader of a draw, whose budget and status are at
+    /// [`PUSH_DRAW_BUDGET`] and [`PUSH_DRAW_STATUS`]): the thread adds them
+    /// to its count, and a thread whose count passes the
     /// budget of the submission ([`PUSH_BUDGET`]) leaves every loop and
     /// writes nothing more, as an inactive thread, and sets the status word
     /// ([`PUSH_STATUS`]), by which the host refuses the job. So no thread
@@ -228,7 +240,12 @@ impl Tx<'_> {
         let k = self.m.constant_u64(weight);
         let taken = self.m.emit(op::I_ADD, &w, &[taken, k]);
         self.m.emit_void(op::STORE, &[var, taken]);
-        let budget = self.push_word(PUSH_BUDGET);
+        let (budget_at, status_at) = if self.stage == Stage::Kernel {
+            (PUSH_BUDGET, PUSH_STATUS)
+        } else {
+            (PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS)
+        };
+        let budget = self.push_word(budget_at);
         let over = self.m.emit(op::U_GREATER_THAN, &b, &[taken, budget]);
         let then = self.m.id();
         let merge = self.m.id();
@@ -241,7 +258,7 @@ impl Tx<'_> {
         let exec = self.exec.expect("a loop has the flag");
         let off = self.m.constant_bool(false);
         self.m.emit_void(op::STORE, &[exec, off]);
-        let status = self.push_word(PUSH_STATUS);
+        let status = self.push_word(status_at);
         let c0 = self.m.constant_u64(0);
         let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);
         let write = self.m.id();

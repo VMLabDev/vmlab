@@ -415,3 +415,153 @@ fn the_executor_stores_only_inside_a_dispatch_and_bounds_a_grid() {
     assert!(e.0.contains("invocations"), "{e}");
     assert_eq!(m.writes, 0);
 }
+
+/// The loop of dEQP's `for_constant_iterations.101_iterations_fragment`
+/// as Mesa's compiler wrote it, from `ldimm r1, 0` to its `pop_exec`: `r1`
+/// counts 101 passes (`iadd r1, r1.sx, 1`, `while r1, 101, 1, slt`), and
+/// the body swaps halves of `r2` to `r5`.
+const LOOP_101: [&[u8]; 12] = [
+    &[0x62, 0x05, 0x00, 0x00, 0x00, 0x00],
+    &[0x0e, 0x05, 0x42, 0x16, 0x00, 0x00, 0x00, 0x00],
+    &[0x52, 0xac, 0x42, 0x52, 0x02, 0x01],
+    &[0xfe, 0x08, 0x44, 0x88, 0x48, 0x00],
+    &[0xfe, 0x10, 0x84, 0x88, 0x44, 0x00],
+    &[0x7e, 0x08, 0x44, 0x88, 0x48, 0x00],
+    &[0x2e, 0x11, 0x48, 0x86, 0x24, 0x10, 0x00, 0x00],
+    &[0xfe, 0x12, 0x49, 0xa8, 0x48, 0x00],
+    &[0xfe, 0x14, 0x89, 0xa8, 0x44, 0x00],
+    &[0x7e, 0x12, 0x49, 0xa8, 0x44, 0x00],
+    &[0x00, 0xc0, 0xc6, 0xff, 0xff, 0xff],
+    &[0x52, 0x0e, 0x00, 0x00, 0x00, 0x00],
+];
+/// The steps of one pass through [`LOOP_101`]: `iadd`, `while` and the
+/// seven instructions of the body, one each.
+const LOOP_101_PASS: u64 = 9;
+const DRAW_STATUS: u64 = 0x3000_0000;
+
+fn loop_101() -> Vec<u8> {
+    LOOP_101.concat()
+}
+
+/// A draw's push constants with the budget `budget` (#1889).
+fn draw_push(budget: u64) -> Vec<u32> {
+    let mut push = vec![TABLE as u32, 0, ZERO as u32, 0, 0, 0, 0, 0];
+    push.extend([
+        budget as u32,
+        (budget >> 32) as u32,
+        DRAW_STATUS as u32,
+        (DRAW_STATUS >> 32) as u32,
+    ]);
+    assert_eq!(push.len() * 4, STEPS_PUSH_BYTES as usize);
+    push
+}
+
+/// Run a draw's module once, and the words it stored.
+fn run_draw(spirv: &[u32], push: &[u32]) -> Vec<(u64, u32)> {
+    let memory = Memory::new(true);
+    let read = |a: u64| memory.read(a);
+    let writes = std::cell::RefCell::new(Vec::new());
+    let store = |a: u64, v: u32| {
+        writes.borrow_mut().push((a, v));
+        true
+    };
+    let none = |_: u32, _: u32, _: u32, _: u32| [0u32; 4];
+    let env = exec::Env {
+        frag_coord: [0.5, 0.5, 0.0, 1.0],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &[0, 0, 15, 0],
+        fetch: &none,
+        read: &none,
+        inputs: &exec::no_inputs,
+        vertex: [0, 0],
+        push,
+        memory: &read,
+        sample: &exec::no_samples,
+    };
+    exec::run_device(spirv, &env, &store).unwrap();
+    writes.into_inner()
+}
+
+fn draw_bindings() -> Bindings {
+    Bindings {
+        count_steps: true,
+        ..Bindings::default()
+    }
+}
+
+/// #1889: a vertex shader of a draw counts the steps of its loops as a
+/// kernel's thread does (#1882). The loop of 101 passes, then the store of
+/// its count at `OUT`: under a budget of every step it stores 101 and sets
+/// no status; one step less and the thread leaves the loop at its last
+/// pass, stores nothing and sets the status word; under no step it leaves
+/// at the end of its first pass.
+#[test]
+fn a_vertex_shader_of_a_draw_stops_its_loop_at_its_budget_of_steps() {
+    let mut code = loop_101();
+    code.extend(BASE_LO);
+    code.extend(BASE_HI);
+    code.extend(STORE);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Vertex, &draw_bindings()).unwrap();
+    assert!(t.interface.counts_steps);
+    assert_eq!(t.interface.push_bytes, STEPS_PUSH_BYTES);
+    let all = 101 * LOOP_101_PASS;
+    assert_eq!(
+        run_draw(&t.spirv, &draw_push(all)),
+        vec![(DEVICE_PAGE, 101)],
+        "a budget of every step"
+    );
+    assert_eq!(
+        run_draw(&t.spirv, &draw_push(u64::MAX)),
+        vec![(DEVICE_PAGE, 101)],
+        "no bound"
+    );
+    for budget in [all - 1, 0] {
+        assert_eq!(
+            run_draw(&t.spirv, &draw_push(budget)),
+            vec![(DRAW_STATUS, 1)],
+            "budget {budget}"
+        );
+    }
+}
+
+/// #1889: so does a fragment shader of a draw, whose loop stops at its
+/// budget and sets the status word, and which sets nothing within it.
+#[test]
+fn a_fragment_shader_of_a_draw_stops_its_loop_at_its_budget_of_steps() {
+    let mut code = loop_101();
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Fragment, &draw_bindings()).unwrap();
+    assert!(t.interface.counts_steps);
+    assert_eq!(t.interface.push_bytes, STEPS_PUSH_BYTES);
+    let all = 101 * LOOP_101_PASS;
+    assert_eq!(run_draw(&t.spirv, &draw_push(all)), Vec::new());
+    assert_eq!(
+        run_draw(&t.spirv, &draw_push(all - 1)),
+        vec![(DRAW_STATUS, 1)]
+    );
+}
+
+/// #1889: only a draw's shader with a loop counts its steps. A background
+/// program (no `count_steps`) and a draw's shader without a loop keep the
+/// push constants they had.
+#[test]
+fn only_a_draw_shader_with_a_loop_counts_its_steps() {
+    let mut code = loop_101();
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Fragment, &Bindings::default()).unwrap();
+    assert!(!t.interface.counts_steps);
+    assert_eq!(t.interface.push_bytes, 0);
+    let mut code = BASE_LO.to_vec();
+    code.extend(BASE_HI);
+    code.extend(STORE);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Vertex, &draw_bindings()).unwrap();
+    assert!(!t.interface.counts_steps);
+    assert_eq!(t.interface.push_bytes, PUSH_BYTES);
+}
