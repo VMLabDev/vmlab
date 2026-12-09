@@ -291,6 +291,7 @@ pub fn background(
         address_images: Vec::new(),
         computed: Default::default(),
         count_steps: false,
+        imageblock: None,
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;
@@ -382,6 +383,7 @@ pub fn end_of_tile(
         address_images: Vec::new(),
         computed: Default::default(),
         count_steps: false,
+        imageblock: None,
     };
     let t = translate::translate(&program, Stage::Compute, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;

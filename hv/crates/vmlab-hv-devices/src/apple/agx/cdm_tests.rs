@@ -1004,12 +1004,16 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
 
     // GZ15: a `USC Shared` word of the Vertex/compute layout gives the
     // kernel its bytes of local memory, 0 counting 65,536 (GF22); without
-    // its flag the kernel has none; an imageblock layout is refused.
+    // its flag the kernel has none. GZ18c: the 32x32 imageblock layout of
+    // Mesa's compute blit is a block of the host's work group memory, 16
+    // bytes a thread (`u32::MAX` below); another imageblock layout is
+    // refused.
     for (word, bytes) in [
         ([usc::SHARED, 0x01 | (0x24 << 2), 0, 0x11], Some(0x1100)),
         ([usc::SHARED, 0x01 | (0x24 << 2), 0, 0], Some(65536)),
         ([usc::SHARED, 0x24 << 2, 0, 0x11], Some(0)),
-        ([usc::SHARED, 0x01 | (0x2f << 2), 0, 0x11], None),
+        ([usc::SHARED, 0x01 | (0x2f << 2), 0, 0x11], Some(u32::MAX)),
+        ([usc::SHARED, 0x01 | (0x2b << 2), 0, 0x11], None),
     ] {
         let mut shared = word.to_vec();
         shared.extend_from_slice(&list);
@@ -1018,7 +1022,10 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
         match (compute::run(&job, &mut users, &mut r), bytes) {
             (Ok(()), Some(b)) => {
                 assert!(!r.dispatches.is_empty());
-                assert!(r.dispatches.iter().all(|d| d.local_bytes == b));
+                assert!(r.dispatches.iter().all(|d| {
+                    let block = 16 * d.grid.local.iter().product::<u32>();
+                    d.local_bytes == if b == u32::MAX { block } else { b }
+                }));
             }
             (Err(e), None) => assert!(e.contains("not the Vertex/compute"), "{e}"),
             (got, want) => panic!("{word:x?}: {got:?}, want {want:?}"),

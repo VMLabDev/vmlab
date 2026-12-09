@@ -1,0 +1,238 @@
+//! The imageblock of a kernel (GZ18c, F4 of `GZ18b-REPORT.md`): a kernel
+//! whose `USC Shared` word has the 32x32 imageblock layout, as Mesa's
+//! compute blit has (`asahi_blit_compute_shader`). Each thread writes the
+//! pixel of the block its coordinate names with `st_tile` and explicit
+//! coordinates, the group meets at a barrier, and one thread writes the
+//! whole block into an image with `imgwblk` and explicit coordinates, as
+//! the end-of-tile program of a render pass writes its tile.
+//!
+//! The block is work group memory of the host: an array of four-component
+//! texels of the class of the tile format, one for each thread of the group
+//! (the local size on x by the local size on y, 32 by 32 in Mesa's blit),
+//! in rows. The `imgwblk` is a loop over that array in the one thread that
+//! runs it, each texel written to the storage image of its PBE slot at the
+//! coordinate plus its place in the block. A texel past the extent of the
+//! image ([`super::Imageblock::extents`]) is not written: the host's storage
+//! image takes no write outside it. A block held as texels, not as the
+//! bytes of the tile format, rounds where the image's format rounds, once.
+
+use super::{Class, Tx, format_class, vec4};
+use crate::isa::{Instr, Kind, enum_name};
+use crate::spirv::{Id, Type, num, op, u32_type};
+
+const SC_WORKGROUP: u32 = 4;
+
+impl Tx<'_> {
+    /// The block of tile offset `offset`, made when first named.
+    fn block(&mut self, offset: u32, class: Class) -> Result<Id, String> {
+        if let Some((var, known)) = self.ks.blocks.get(&offset) {
+            if *known != class {
+                return Err(format!("the block at tile offset {offset} in two classes"));
+            }
+            return Ok(*var);
+        }
+        let texels = self.block_texels()?;
+        let var = self
+            .m
+            .variable(SC_WORKGROUP, &Type::Array(Box::new(vec4(class)), texels));
+        self.ks.blocks.insert(offset, (var, class));
+        Ok(var)
+    }
+
+    /// The texels of a block: one a thread of the group, in rows.
+    fn block_texels(&self) -> Result<u32, String> {
+        let [x, y, z] = self.bindings.local_size;
+        if x == 0 || y == 0 || z != 1 {
+            return Err(format!(
+                "an imageblock in a group of {x} by {y} by {z}, not one of rows"
+            ));
+        }
+        Ok(x * y)
+    }
+
+    /// `st_tile` with explicit coordinates in a kernel with an imageblock:
+    /// the texel of the block at the coordinate, its components in the
+    /// mask from the value.
+    pub(super) fn st_tile_block(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.bindings.imageblock.is_none() {
+            return Err("st_tile in a kernel with no imageblock".into());
+        }
+        let (value, coord, samples) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
+        if ins.modifier("explicit_coords") != Some(1) {
+            return Err("st_tile in a kernel without explicit coordinates".into());
+        }
+        if coord.kind != Kind::Reg || coord.size != 16 {
+            return Err("the coordinate of a block is not in 16-bit registers".into());
+        }
+        // The block holds one sample: a mask naming sample 0.
+        if samples.kind != Kind::Imm || samples.value & 1 == 0 {
+            return Err("st_tile into a block for no sample or a computed one".into());
+        }
+        let offset = ins.immediate("offset").unwrap_or(0) as u32;
+        let class = format_class(ins.modifier("format").unwrap_or(0));
+        let var = self.block(offset, class)?;
+        let u = u32_type();
+        let b = Type::Bool;
+        let x = self.read(&coord, 0, false).ok_or("coordinate")?;
+        let y = self.read(&coord, 1, false).ok_or("coordinate")?;
+        let [w, h, _] = self.bindings.local_size;
+        let wc = self.m.constant_u32(w);
+        let hc = self.m.constant_u32(h);
+        let in_x = self.m.emit(op::U_LESS_THAN, &b, &[x, wc]);
+        let in_y = self.m.emit(op::U_LESS_THAN, &b, &[y, hc]);
+        let inside = self.m.emit(op::LOGICAL_AND, &b, &[in_x, in_y]);
+        let row = self.m.emit(op::I_MUL, &u, &[y, wc]);
+        let at = self.m.emit(op::I_ADD, &u, &[row, x]);
+        let zero = self.m.constant_u32(0);
+        let at = self.m.emit(op::SELECT, &u, &[inside, at, zero]);
+        let t = vec4(class);
+        let ptr = self.m.emit(
+            op::ACCESS_CHAIN,
+            &Type::Pointer(SC_WORKGROUP, Box::new(t.clone())),
+            &[var, at],
+        );
+        let old = self.m.emit(op::LOAD, &t, &[ptr]);
+        let mask = ins.modifier("mask").unwrap_or(0);
+        let new = self.tile_texel(&value, mask, class, old)?;
+        let b4 = Type::Vector(Box::new(Type::Bool), 4);
+        let keep = self.m.emit(
+            op::COMPOSITE_CONSTRUCT,
+            &b4,
+            &[inside, inside, inside, inside],
+        );
+        let new = self.m.emit(op::SELECT, &t, &[keep, new, old]);
+        self.m.emit_void(op::STORE, &[ptr, new]);
+        Ok(())
+    }
+
+    /// `imgwblk` with explicit coordinates in a kernel with an imageblock:
+    /// every texel of the block into the image of the PBE slot, at the
+    /// coordinate plus its place in the block, inside the image.
+    pub(super) fn imgwblk_block(&mut self, ins: &Instr) -> Result<(), String> {
+        let Some(block) = self.bindings.imageblock.clone() else {
+            return Err("imgwblk in a kernel with no imageblock".into());
+        };
+        let (offset, heap, texture, coord, lod) = (
+            ins.srcs[0],
+            ins.srcs[1],
+            ins.srcs[2],
+            ins.srcs[3],
+            ins.srcs[4],
+        );
+        if heap.kind != Kind::None || texture.kind != Kind::Ts {
+            return Err("only a texture state slot".into());
+        }
+        if lod.kind != Kind::Imm || lod.value != 0 {
+            return Err("only level 0".into());
+        }
+        if ins.modifier("explicit_coords") != Some(1) || ins.modifier("rtz") != Some(0) {
+            return Err("an imgwblk of a kernel without explicit coordinates, or rtz".into());
+        }
+        if enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) != Some("2d") {
+            return Err("an imgwblk of a kernel into an image other than 2D".into());
+        }
+        if coord.kind != Kind::Reg || coord.size != 32 {
+            return Err("the coordinate of a block is not in 32-bit registers".into());
+        }
+        let offset = match offset.kind {
+            Kind::Reg => self
+                .known
+                .get(&(offset.value as u16))
+                .copied()
+                .ok_or("a tile offset that is not a known constant")?,
+            _ => return Err("tile offset".into()),
+        };
+        let slot = texture.value as u32;
+        let [width, height] = block
+            .extents
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, e)| *e)
+            .ok_or_else(|| format!("no extent of the image of ts{slot}"))?;
+        self.copy_in_by_address()?;
+        let tile_class = format_class(ins.modifier("format").unwrap_or(0));
+        let var = self.block(u32::from(offset), tile_class)?;
+        let class = self.image_class(slot)?;
+        if (class == Class::Float) != (tile_class == Class::Float) {
+            return Err(format!(
+                "a block of {tile_class:?} texels into an image of {class:?} ones"
+            ));
+        }
+        let shape = Self::storage_shape(ins.modifier("dim").unwrap_or(0))?;
+        let (image_var, image_type) = self.storage_image(slot, class, shape)?;
+        let x0 = self.read(&coord, 0, false).ok_or("coordinate")?;
+        let y0 = self.read(&coord, 1, false).ok_or("coordinate")?;
+        let texels = self.block_texels()?;
+        let [w, _, _] = self.bindings.local_size;
+
+        // for (i = 0; i < texels; i++)
+        let u = u32_type();
+        let b = Type::Bool;
+        let counter = self.m.variable(num::SC_PRIVATE, &u);
+        let zero = self.m.constant_u32(0);
+        self.m.emit_void(op::STORE, &[counter, zero]);
+        let header = self.m.id();
+        let check = self.m.id();
+        let body = self.m.id();
+        let latch = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::BRANCH, &[header]);
+        self.m.label(header);
+        self.m.emit_void(op::LOOP_MERGE, &[merge, latch, 0]);
+        self.m.emit_void(op::BRANCH, &[check]);
+        self.m.label(check);
+        let i = self.m.emit(op::LOAD, &u, &[counter]);
+        let n = self.m.constant_u32(texels);
+        let more = self.m.emit(op::U_LESS_THAN, &b, &[i, n]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[more, body, merge]);
+        self.m.label(body);
+        let wc = self.m.constant_u32(w);
+        let dy = self.m.emit(op::U_DIV, &u, &[i, wc]);
+        let row = self.m.emit(op::I_MUL, &u, &[dy, wc]);
+        let dx = self.m.emit(op::I_SUB, &u, &[i, row]);
+        let x = self.m.emit(op::I_ADD, &u, &[x0, dx]);
+        let y = self.m.emit(op::I_ADD, &u, &[y0, dy]);
+        let wi = self.m.constant_u32(width);
+        let hi = self.m.constant_u32(height);
+        let in_x = self.m.emit(op::U_LESS_THAN, &b, &[x, wi]);
+        let in_y = self.m.emit(op::U_LESS_THAN, &b, &[y, hi]);
+        let inside = self.m.emit(op::LOGICAL_AND, &b, &[in_x, in_y]);
+        let write = self.m.id();
+        let after = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[after, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[inside, write, after]);
+        self.m.label(write);
+        let t = vec4(tile_class);
+        let ptr = self.m.emit(
+            op::ACCESS_CHAIN,
+            &Type::Pointer(SC_WORKGROUP, Box::new(t.clone())),
+            &[var, i],
+        );
+        let texel = self.m.emit(op::LOAD, &t, &[ptr]);
+        let texel = if class == tile_class {
+            texel
+        } else {
+            self.m.emit(op::BITCAST, &vec4(class), &[texel])
+        };
+        let v2 = Type::Vector(Box::new(u.clone()), 2);
+        let xy = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y]);
+        let image = self.m.emit(op::LOAD, &image_type, &[image_var]);
+        self.m.emit_void(op::IMAGE_WRITE, &[image, xy, texel]);
+        self.m.emit_void(op::BRANCH, &[after]);
+        self.m.label(after);
+        self.m.emit_void(op::BRANCH, &[latch]);
+        self.m.label(latch);
+        let one = self.m.constant_u32(1);
+        let next = self.m.emit(op::I_ADD, &u, &[i, one]);
+        self.m.emit_void(op::STORE, &[counter, next]);
+        self.m.emit_void(op::BRANCH, &[header]);
+        self.m.label(merge);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "block_tests.rs"]
+mod tests;

@@ -1,0 +1,37 @@
+test gles3_occlusion_queries_on_mesa_asahi_are_read_back ... == gz25-oq ==
+gz25-oq: GL_RENDERER Apple M1 (G13G B1)
+gz25-oq: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz25-oq: frame 1: query 0: available 1, result 1, want 1
+gz25-oq: frame 1: query 1: available 1, result 1, want 1
+gz25-oq: frame 1: query 2: available 1, result 0, want 0
+gz25-oq: frame 1: query 3: available 1, result 1, want 1
+gz25-oq: frame 1: query 4: available 1, result 0, want 0
+gz25-oq: frame 1: 0 of 5 queries are wrong, 0 of 14000 pixels are wrong
+gz25-oq: frame 2: query 0: available 1, result 1, want 1
+gz25-oq: frame 2: query 1: available 1, result 1, want 1
+gz25-oq: frame 2: query 2: available 1, result 0, want 0
+gz25-oq: frame 2: query 3: available 1, result 1, want 1
+gz25-oq: frame 2: query 4: available 1, result 0, want 0
+gz25-oq: frame 2: 0 of 5 queries are wrong, 0 of 14000 pixels are wrong
+gz25-oq: the queries and the pictures are exact
+gz25-oq: done
+gz25-oq exit 0
+ue HOME=/tmp ASAHI_MESA_DEBUG=nocompress /bin/gz25-oq; echo gz25-oq exit $?; ech
+gz25-oq: GL_RENDERER Apple M1 (G13G B1)
+gz25-oq: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz25-oq: frame 1: query 0: available 1, result 1, want 1
+gz25-oq: frame 1: query 1: available 1, result 1, want 1
+gz25-oq: frame 1: query 2: available 1, result 0, want 0
+gz25-oq: frame 1: query 3: available 1, result 1, want 1
+gz25-oq: frame 1: query 4: available 1, result 0, want 0
+gz25-oq: frame 1: 0 of 5 queries are wrong, 0 of 14000 pixels are wrong
+gz25-oq: frame 2: query 0: available 1, result 1, want 1
+gz25-oq: frame 2: query 1: available 1, result 1, want 1
+gz25-oq: frame 2: query 2: available 1, result 0, want 0
+gz25-oq: frame 2: query 3: available 1, result 1, want 1
+gz25-oq: frame 2: query 4: available 1, result 0, want 0
+gz25-oq: frame 2: 0 of 5 queries are wrong, 0 of 14000 pixels are wrong
+gz25-oq: the queries and the pictures are exact
+gz25-oq: done
+gz25-oq exit 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 58 filtered out; finished in 8.10s

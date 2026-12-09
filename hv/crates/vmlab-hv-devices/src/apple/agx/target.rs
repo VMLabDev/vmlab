@@ -132,6 +132,9 @@ pub struct SharedWord {
 
 /// The layout `Vertex/compute` of a `USC Shared` word, the one of a kernel.
 pub const SHARED_LAYOUT_COMPUTE: u8 = 0x24;
+/// The 32x32 imageblock layout, which Mesa's compute blit gives a kernel
+/// (`agx_usc_shared`, GZ18c).
+pub const SHARED_LAYOUT_32X32: u8 = 0x2f;
 
 /// The words of a USC word list, up to its end (`Preshader` or `No
 /// preshader`).

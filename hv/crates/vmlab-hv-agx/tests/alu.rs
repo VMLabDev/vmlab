@@ -691,6 +691,7 @@ fn bindings() -> Bindings {
         address_images: Vec::new(),
         computed: Default::default(),
         count_steps: false,
+        imageblock: None,
     }
 }
 

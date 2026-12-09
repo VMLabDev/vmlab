@@ -1829,7 +1829,7 @@ pub fn sampled(
 }
 
 /// A program's preamble and main part, one instruction a line.
-fn disassembly(program: &vmlab_hv_agx::program::Program) -> String {
+pub(super) fn disassembly(program: &vmlab_hv_agx::program::Program) -> String {
     let mut out = String::new();
     let parts = [
         ("preamble", program.preamble.as_deref()),
