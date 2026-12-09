@@ -4,6 +4,7 @@
 //! for facts under D3), walked to their draws, and the refusals of GD8.
 
 use super::cmdbuf::by_name;
+use super::draw::{Topology, index_data};
 use super::vdm::{self, Part, block};
 
 /// The context's memory of a test: bytes from `BASE` on.
@@ -439,13 +440,17 @@ fn what_gs1_does_not_model_is_refused_by_name() {
         &pack("VDM State", &[("Tessellation present", 1)]),
         "with tessellation",
     );
-    // An indirect draw.
+    // An indirect draw that names its count in line as well (GZ18).
     refused(
         &pack(
             "Index List",
-            &[("Primitive", 6), ("Indirect buffer present", 1)],
+            &[
+                ("Primitive", 6),
+                ("Indirect buffer present", 1),
+                ("Index count present", 1),
+            ],
         ),
-        "indirect buffer",
+        "indirect index list at 0x100000000 with its Index count present",
     );
     refused(
         &pack(
@@ -612,4 +617,216 @@ fn the_vdm_readers_take_mutated_streams_without_a_panic() {
     }
     // Some mutations hit bytes the walk does not read.
     assert!(accepted > 0);
+}
+
+/// The words of an indirect draw, little-endian, at `va`.
+fn indirect_words(m: &mut Memory, va: u64, words: &[u32]) {
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    m.at(va, &bytes);
+}
+
+/// The indirect index list of an indexed draw as Mesa's geometry chain
+/// writes it (`agx_vdm_draw` with `agx_draw_indexed_indirect`, GF27): the
+/// buffer, the address of the five words and the whole range, no count,
+/// instances or start.
+fn indexed_indirect(s: &mut Stream, buffer: u64, size: u64, words: u64, primitive: u64) {
+    s.push(
+        &[
+            pack(
+                "Index List",
+                &[
+                    ("Index buffer hi", buffer >> 32),
+                    ("Primitive", primitive),
+                    ("Restart enable", 1),
+                    ("Index size", 2),
+                    ("Index buffer size present", 1),
+                    ("Index buffer present", 1),
+                    ("Indirect buffer present", 1),
+                ],
+            ),
+            pack("Index List: Buffer lo", &[("Buffer lo", buffer & 0xffff_ffff)]),
+            pack(
+                "Index List: Indirect buffer",
+                &[("Address hi", words >> 32), ("Address lo", words & 0xffff_ffff)],
+            ),
+            pack("Index List: Buffer size", &[("Size", size)]),
+        ]
+        .concat(),
+    );
+}
+
+/// GZ18, GD15: an indirect index list reads its draw from the words it
+/// names, when the stream is walked. A direct draw's four words give the
+/// count, the instances and the first vertex; an indexed draw's five give
+/// the count, the instances, the first index, which moves the buffer and
+/// shortens its range, and the base vertex. The first instance is left to
+/// the shaders. The block after the list is read where the list ends.
+#[test]
+fn an_indirect_index_list_reads_its_draw_from_memory() {
+    let mut m = Memory::new();
+    let direct = BASE + 0x2000;
+    let indexed = BASE + 0x2040;
+    let buffer = BASE + 0x3000;
+    indirect_words(&mut m, direct, &[36, 3, 12, 99]);
+    indirect_words(&mut m, indexed, &[7, 1, 5, (-4i32) as u32, 99]);
+    let mut s = Stream::new();
+    s.push(
+        &[
+            pack(
+                "Index List",
+                &[("Primitive", 6), ("Indirect buffer present", 1)],
+            ),
+            pack(
+                "Index List: Indirect buffer",
+                &[("Address hi", direct >> 32), ("Address lo", direct & 0xffff_ffff)],
+            ),
+        ]
+        .concat(),
+    );
+    s.push(
+        &[
+            pack("VDM State", &[("Restart index present", 1)]),
+            pack("VDM State Restart Index", &[("Value", 0xffff_ffff)]),
+        ]
+        .concat(),
+    );
+    indexed_indirect(&mut s, buffer, 64, indexed, 9);
+    s.draw(6, 3, 0).terminate();
+    m.at(BASE, &s.words);
+    let draws = m.walk(BASE).unwrap();
+    assert_eq!(draws.len(), 3);
+    let d = &draws[0];
+    assert_eq!((d.count, d.instances, d.start), (36, 3, 12));
+    assert_eq!((d.indices, d.indirect), (None, Some(direct)));
+    let d = &draws[1];
+    assert_eq!(d.vertex.restart_index, Some(u32::MAX));
+    assert_eq!((d.count, d.instances, d.start as i32), (7, 1, -4));
+    assert_eq!(d.indirect, Some(indexed));
+    let i = d.indices.unwrap();
+    assert_eq!(
+        (i.va, i.bytes, i.size, i.restart),
+        (buffer + 20, 44, 4, true)
+    );
+    let d = &draws[2];
+    assert_eq!((d.count, d.indirect), (3, None));
+}
+
+/// An indirect draw of no instances is a draw of nothing, which a kernel
+/// may well compute (a transform feedback of no primitives), not a refusal
+/// as an index list of no instances in line is; a first index past the
+/// buffer leaves a range of no bytes, which the renderer then refuses for
+/// any count above zero; and words outside the context are refused by
+/// name.
+#[test]
+fn an_indirect_draw_of_nothing_is_kept_and_unmapped_words_are_refused() {
+    let mut m = Memory::new();
+    let words = BASE + 0x2000;
+    let buffer = BASE + 0x3000;
+    indirect_words(&mut m, words, &[3, 0, 1000, 0, 0]);
+    let mut s = Stream::new();
+    indexed_indirect(&mut s, buffer, 64, words, 6);
+    s.terminate();
+    m.at(BASE, &s.words);
+    let draws = m.walk(BASE).unwrap();
+    assert_eq!((draws[0].count, draws[0].instances), (3, 0));
+    let i = draws[0].indices.unwrap();
+    assert_eq!((i.va, i.bytes), (buffer + 4000, 0));
+
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    indexed_indirect(&mut s, buffer, 64, BASE + 0x10_0000, 6);
+    s.terminate();
+    m.at(BASE, &s.words);
+    let e = m.walk(BASE).unwrap_err();
+    assert!(e.contains("the words of an indirect draw at 0x100100000"), "{e}");
+}
+
+/// The indices `values` of `size` bytes, little-endian.
+fn raw_indices(size: u32, values: &[u32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|v| v.to_le_bytes()[..size as usize].to_vec())
+        .collect()
+}
+
+fn host_indices(
+    topology: Topology,
+    size: u32,
+    restart: Option<u32>,
+    values: &[u32],
+) -> Result<(Vec<u32>, bool, bool), String> {
+    let raw = raw_indices(size, values);
+    let i = vdm::Indices {
+        va: 0,
+        bytes: raw.len() as u64,
+        size,
+        restart: restart.is_some(),
+    };
+    let h = index_data(topology, i, restart, &raw)?;
+    let each = if h.data.wide { 4 } else { 2 };
+    let out: Vec<u32> = h
+        .data
+        .bytes
+        .chunks(each)
+        .map(|c| {
+            if each == 4 {
+                u32::from_le_bytes([c[0], c[1], c[2], c[3]])
+            } else {
+                u32::from(u16::from_le_bytes([c[0], c[1]]))
+            }
+        })
+        .collect();
+    assert_eq!(h.count as usize, out.len());
+    Ok((out, h.data.wide, h.data.restart))
+}
+
+/// GZ18: the 32-bit indices with restart that Mesa's geometry kernels
+/// write. In a list, a restart drops the vertices of the primitive it
+/// interrupts, and the host gets the list without a restart: points lose
+/// only the restarts, lines and triangles the part before each, and an
+/// incomplete primitive at the end goes too. A strip or a fan keeps its
+/// restarts for the host, 8-bit indices widened with 0xff as 0xffff, and
+/// takes only the all-ones index. A restart with no index is refused.
+#[test]
+fn indices_with_restart_are_given_to_the_host_exactly() {
+    const R: u32 = u32::MAX;
+    assert_eq!(
+        host_indices(Topology::Points, 4, Some(R), &[0, R, 1, 2, R, R, 3]).unwrap(),
+        (vec![0, 1, 2, 3], true, false)
+    );
+    assert_eq!(
+        host_indices(Topology::Triangles, 4, Some(R), &[0, 1, 2, 3, 4, R, 5, 6, 7, R, 8]).unwrap(),
+        (vec![0, 1, 2, 5, 6, 7], true, false)
+    );
+    assert_eq!(
+        host_indices(Topology::Lines, 4, Some(R), &[0, 1, 2, R, 3, 4, 5]).unwrap(),
+        (vec![0, 1, 3, 4], true, false)
+    );
+    assert_eq!(
+        host_indices(Topology::TriangleStrip, 4, Some(R), &[0, 1, 2, 3, R, 4, 5, 6]).unwrap(),
+        (vec![0, 1, 2, 3, R, 4, 5, 6], true, true)
+    );
+    assert_eq!(
+        host_indices(Topology::TriangleStrip, 1, Some(0xff), &[0, 1, 2, 0xff, 3, 4, 5]).unwrap(),
+        (vec![0, 1, 2, 0xffff, 3, 4, 5], false, true)
+    );
+    assert_eq!(
+        host_indices(Topology::Triangles, 1, Some(0xff), &[0, 1, 2, 3, 0xff, 4, 5, 6]).unwrap(),
+        (vec![0, 1, 2, 4, 5, 6], false, false)
+    );
+    assert_eq!(
+        host_indices(Topology::Triangles, 2, None, &[0, 1, 0xffff]).unwrap(),
+        (vec![0, 1, 0xffff], false, false)
+    );
+    let e = host_indices(Topology::LineStrip, 4, Some(7), &[0, 7, 1]).unwrap_err();
+    assert!(e.contains("restarts only on all ones"), "{e}");
+    let raw = raw_indices(4, &[0, 1, 2]);
+    let i = vdm::Indices {
+        va: 0,
+        bytes: 12,
+        size: 4,
+        restart: true,
+    };
+    let e = index_data(Topology::Triangles, i, None, &raw).err().unwrap();
+    assert!(e.contains("no restart index"), "{e}");
 }
