@@ -876,14 +876,6 @@ pub fn ranges(
     Ok(out)
 }
 
-/// Whether the page at `va` holds a byte of one of `spans`, each a VA and
-/// a length (GZ26b4).
-fn in_spans(spans: &[(u64, u64)], va: u64) -> bool {
-    spans
-        .iter()
-        .any(|&(base, len)| len != 0 && va < base.saturating_add(len) && va.saturating_add(uat::PAGE) > base)
-}
-
 /// Write back each byte of the copies of `table` that differs from
 /// `before`, the copies as they were at the last write-back (GD4's
 /// fallback), and remember them as they are now. The other bytes of a page
@@ -2967,10 +2959,11 @@ impl Gpu {
                 // GZ26b3: a background program that clears a spilled
                 // render target writes its image through the table, and the
                 // draws' shaders that read guest memory read it through the
-                // same table. GZ26b4: the pages of the spilled render
-                // targets that are not imported are copied (GD4's
-                // fallback), once for the whole job, so that a draw sees
-                // the background program's clear and the draws before it.
+                // same table. GZ26b4: each page of the context that is not
+                // imported is copied (GD4's fallback, as a compute job's
+                // are), once for the whole job, so that a draw reads its
+                // vertices and sees the clear and the stores before it, and
+                // what the stores change is written back after the job.
                 Program::Guest
                     if bg.is_some_and(|b| b.push)
                         || plan.is_some_and(|p| !p.draws.is_empty() && p.needs_table()) =>
@@ -2982,16 +2975,7 @@ impl Gpu {
                             self.name
                         ));
                     }
-                    let spilled: Vec<(u64, u64)> = bg
-                        .iter()
-                        .flat_map(|b| b.spilled.iter().copied())
-                        .chain(
-                            plan.iter()
-                                .flat_map(|p| p.shaders.iter().flat_map(|s| s.spilled.iter().copied())),
-                        )
-                        .collect();
-                    let copy = |va: u64| in_spans(&spilled, va);
-                    let made = self.table(users, slot, copy, kernels::MAX_COPY_PAGES).and_then(|mut t| {
+                    let made = self.table(users, slot, |_| true, kernels::MAX_COPY_PAGES).and_then(|mut t| {
                         match self.host_buffer(16) {
                             Ok(zero) => {
                                 std::ptr::write_bytes(zero.map, 0, 16);

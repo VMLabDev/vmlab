@@ -218,10 +218,6 @@ pub struct Shader {
     pub table_blank: Option<HostImage>,
     /// A vertex shader that writes `Layer` (GZ26b2b).
     pub layer: bool,
-    /// The bytes of guest memory, by VA, of the spilled render targets a
-    /// fragment shader writes by address (GZ26b3, GZ26b4): what GD4's
-    /// fallback copies where that RAM is not imported.
-    pub spilled: Vec<(u64, u64)>,
 }
 
 impl Shader {
@@ -1426,7 +1422,6 @@ fn build(
         bindings.address_images =
             spilled_images(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
     }
-    let spilled = bindings.address_images.iter().map(image_span).collect();
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ24: the GL driver's seam).
@@ -1557,7 +1552,6 @@ fn build(
         table: table_uses,
         table_blank,
         layer: i.layer,
-        spilled,
     })
 }
 
@@ -1647,26 +1641,6 @@ pub fn heap_pbes(
 /// Bytes as hex, for the debug log.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The bytes of guest memory an image by address spans: its VA and its
-/// length, every layer and the whole last row or row of tiles.
-pub fn image_span(a: &translate::AddressImage) -> (u64, u64) {
-    let l = &a.layout;
-    let bytes = u64::from(l.bytes);
-    let layer = match l.tiling {
-        translate::TexelTiling::Linear { stride } => {
-            u64::from(stride) * u64::from(l.height.saturating_sub(1)) + bytes * u64::from(l.width)
-        }
-        translate::TexelTiling::Tiled {
-            tile: (tw, th),
-            across,
-        } => {
-            u64::from(l.height.div_ceil(th.max(1))) * u64::from(across) * u64::from(tw * th) * bytes
-        }
-    };
-    let len = l.layer_stride * u64::from(l.layers.saturating_sub(1)) + layer;
-    (l.base, len)
 }
 
 /// The images by address of a fragment or background program's spilled
