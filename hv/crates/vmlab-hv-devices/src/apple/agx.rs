@@ -109,6 +109,8 @@ pub mod sampling;
 pub mod sparse;
 #[cfg(test)]
 mod sparse_tests;
+#[cfg(test)]
+mod spill_tests;
 pub mod target;
 pub mod texcache;
 pub mod texture;

@@ -1,0 +1,295 @@
+//! The harness of spilled render targets (card GZ26b3 of
+//! `hv/docs/plans/phase-asahi/GS1-GPU.md`, GS3, GF40).
+//!
+//! The corpus `vmlab-hv-agx/tests/corpus/vk_spill.jsonl` holds the two
+//! programs of Mesa's Vulkan driver (mesa-26.3.1, fec8830e) that write the
+//! spilled render targets of `gs3-vk eight32`, eight RGBA32F attachments of
+//! 100 by 70 of which the last four do not fit the 64 bytes of a sample of
+//! the tilebuffer: the background program, which clears every attachment,
+//! the first four with `st_tile` and the last four as images, and the
+//! fragment program of the draw (`gs3-vk-eight.frag` with its epilog),
+//! which writes the colour `(n / 8, 1 - n / 8, 0.5, 1)` into attachment
+//! `n` the same two ways. Each line is what vmlab-hv's debug log printed
+//! for that program in the seam of GZ26b3 (`measure/gz26b3/run.sh debug`):
+//! its code, the descriptor table of `hk_usc_upload_spilled_rt_descs` that
+//! its uniform pair `u0` names (a texture descriptor and a PBE descriptor
+//! for each attachment), and its uniforms.
+//!
+//! For each program: H, the `imgw`s take their PBE descriptors from the
+//! heap at `u0 + (2 n + 1) * 24` for the spilled `n` (the offsets the trace
+//! follows through an `ldimm`, or a `mov` of a uniform the preamble fills,
+//! after control flow); R, without an image by address for them the
+//! translation refuses by name; E, with each PBE descriptor of the table
+//! decoded into an image by address as the device does
+//! (`draw::spilled_images`), the translation run at pixels of the frame
+//! writes the colour of each spilled attachment at the pixel's 16 bytes of
+//! its image in guest memory, and no other byte, and gives the first four
+//! as its colour outputs, of the float class (`Bindings::float_targets`);
+//! a pixel past the image, which Mesa's own bounds check drops, writes no
+//! byte.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use serde_json::Value;
+use vmlab_hv_agx::exec::{self, Env};
+use vmlab_hv_agx::translate::{
+    Bindings, Class, HEAP_IMAGE_SLOT, PAGE, PUSH_BYTES, Stage, TABLE_SECOND, TABLE_TOP, TexelTiling,
+    heap_images, translate,
+};
+
+use super::image::{PBE_SIZE, decode_pbe};
+use super::image_atomic_tests::{check_disasm, corpus, program_of};
+use super::texture::Dimension;
+
+/// The two programs of the corpus.
+const PROGRAMS: usize = 2;
+/// The frame of `gs3-vk eight32`.
+const WIDTH: u32 = 100;
+const HEIGHT: u32 = 70;
+/// Attachments 0 to 3 are in the tilebuffer, 4 to 7 spilled.
+const IN_TILE: u32 = 4;
+const TARGETS: u32 = 8;
+/// The device addresses of the address table of GD4 and of its zero bytes,
+/// and the offset of a mapped page's device address from its VA.
+const TABLE: u64 = 0x1000_0000;
+const ZERO: u64 = 0x2000_0000;
+const DEVICE: u64 = 0x4000_0000_0000;
+
+fn bytes(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The colour `gs3-vk eight32` gives attachment `n`: the clear, or the
+/// triangle's.
+fn colour(n: u32, clear: bool) -> [f32; 4] {
+    let f = n as f32 / 8.0;
+    if clear {
+        [0.25, f, 0.75, 1.0]
+    } else {
+        [f, 1.0 - f, 0.5, 1.0]
+    }
+}
+
+/// Guest memory behind the address table: the pages of `pages` (VAs),
+/// each at `DEVICE + va`, holding `words` (by device address, zero where
+/// absent); the table's two levels and the zero bytes.
+struct Memory {
+    pages: HashSet<u64>,
+    table: HashMap<u64, u64>,
+    words: RefCell<HashMap<u64, u32>>,
+}
+
+impl Memory {
+    fn new(pages: HashSet<u64>) -> Memory {
+        let mut table = HashMap::new();
+        let mut seconds: HashMap<u64, u64> = HashMap::new();
+        for &va in &pages {
+            let chunk = va >> 25;
+            let next = TABLE + 8 * TABLE_TOP + 8 * TABLE_SECOND * seconds.len() as u64;
+            let second = *seconds.entry(chunk).or_insert(next);
+            table.insert(TABLE + 8 * chunk, second);
+            table.insert(
+                second + 8 * ((va >> 14) & (TABLE_SECOND - 1)),
+                DEVICE + va,
+            );
+        }
+        Memory {
+            pages,
+            table,
+            words: RefCell::default(),
+        }
+    }
+
+    fn mapped(&self, a: u64) -> bool {
+        a >= DEVICE && self.pages.contains(&((a - DEVICE) & !(PAGE - 1)))
+    }
+
+    fn word(&self, a: u64) -> Option<u32> {
+        if (TABLE..TABLE + 8 * (TABLE_TOP + 64 * TABLE_SECOND)).contains(&a) {
+            let e = self.table.get(&(a & !7)).copied().unwrap_or(0);
+            return Some(if a.is_multiple_of(8) {
+                e as u32
+            } else {
+                (e >> 32) as u32
+            });
+        }
+        if (ZERO..ZERO + 16).contains(&a) {
+            return Some(0);
+        }
+        if !self.mapped(a) {
+            return None;
+        }
+        Some(self.words.borrow().get(&a).copied().unwrap_or(0))
+    }
+
+    fn put(&self, va: u64, data: &[u8]) {
+        for (i, w) in data.chunks(4).enumerate() {
+            let mut b = [0u8; 4];
+            b[..w.len()].copy_from_slice(w);
+            self.words
+                .borrow_mut()
+                .insert(DEVICE + va + 4 * i as u64, u32::from_le_bytes(b));
+        }
+    }
+}
+
+#[test]
+fn mesas_spilled_render_targets_are_written_by_address_as_the_frame_wants() {
+    let corpus: Vec<Value> = corpus("vk_spill.jsonl");
+    assert_eq!(corpus.len(), PROGRAMS, "the corpus of mesa-26.3.1");
+    for p in &corpus {
+        let name = p["name"].as_str().unwrap();
+        let clear = name == "background";
+        let program = program_of(p);
+        if let Some(pre) = &program.preamble {
+            check_disasm(pre, p["preamble_disasm"].as_str().unwrap(), name);
+        }
+        check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), name);
+
+        // H: the PBE descriptor of each spilled target, from the heap.
+        let heap = heap_images(&program).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut offsets: Vec<u32> = heap.iter().map(|h| h.offset).collect();
+        offsets.sort_unstable();
+        assert_eq!(
+            offsets,
+            (IN_TILE..TARGETS)
+                .map(|n| (2 * n + 1) * PBE_SIZE as u32)
+                .collect::<Vec<_>>(),
+            "{name}: the PBE descriptors of the spilled targets"
+        );
+        assert!(heap.iter().all(|h| h.base == 0), "{name}: the table at u0");
+        assert!(
+            heap.iter().all(|h| h.slot >= HEAP_IMAGE_SLOT),
+            "{name}: the slots of images by address"
+        );
+
+        // R: no image by address, a refusal by name.
+        let mut bindings = Bindings {
+            tile: (0..IN_TILE).map(|n| (16 * n, n)).collect(),
+            samples: 1,
+            float_targets: (0..TARGETS).collect(),
+            ..Bindings::default()
+        };
+        let e = translate(&program, Stage::Fragment, &bindings).expect_err("no image by address");
+        assert!(
+            e.to_string().contains("no image by address"),
+            "{name}: {e}"
+        );
+
+        // The device's part: each PBE descriptor decoded into an image by
+        // address, as `draw::spilled_images` does.
+        let table_va = p["table_va"].as_u64().unwrap();
+        let table = bytes(p["table"].as_str().unwrap());
+        let mut images = Vec::new();
+        let mut pages: HashSet<u64> = HashSet::new();
+        for va in (table_va & !(PAGE - 1)..table_va + table.len() as u64).step_by(PAGE as usize) {
+            pages.insert(va);
+        }
+        for h in &heap {
+            let at = h.offset as usize;
+            let image = decode_pbe(&table[at..at + PBE_SIZE]).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(image.dimension, Dimension::D2Array, "{name}: an EMRT PBE");
+            let a = image
+                .address_image(h.slot, [0, 1, 2, 3])
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!((a.layout.width, a.layout.height), (WIDTH, HEIGHT), "{name}");
+            assert_eq!(a.format.bytes, 16, "{name}: RGBA32F");
+            let TexelTiling::Linear { stride } = a.layout.tiling else {
+                panic!("{name}: the linear images of gs3-vk");
+            };
+            assert!(stride >= 16 * WIDTH, "{name}: a row of {stride} bytes");
+            let end = a.layout.base + u64::from(stride) * u64::from(HEIGHT);
+            for va in (a.layout.base & !(PAGE - 1)..end).step_by(PAGE as usize) {
+                pages.insert(va);
+            }
+            let n = h.offset / PBE_SIZE as u32 / 2;
+            images.push((n, a.layout.base, stride));
+            bindings.address_images.push(a);
+        }
+        let t = translate(&program, Stage::Fragment, &bindings)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let i = &t.interface;
+        assert!(i.stores, "{name}: it writes guest memory");
+        assert_eq!(i.push_bytes, PUSH_BYTES, "{name}: the address table only");
+        let mut rts: Vec<(u32, Class)> = i.outputs.iter().map(|o| (o.rt, o.class)).collect();
+        rts.sort_unstable_by_key(|(rt, _)| *rt);
+        assert_eq!(
+            rts,
+            (0..IN_TILE).map(|n| (n, Class::Float)).collect::<Vec<_>>(),
+            "{name}: the targets in the tilebuffer, as floats"
+        );
+
+        // E: at each pixel, the spilled colours by address and the others
+        // as outputs.
+        let uniforms: Vec<u32> = {
+            let mut b = bytes(p["uniforms"].as_str().unwrap());
+            b.resize((i.uniform_halves as usize * 2).next_multiple_of(4).max(b.len()), 0);
+            b.chunks(4)
+                .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+                .collect()
+        };
+        let memory = Memory::new(pages);
+        memory.put(table_va, &table);
+        let push = [TABLE as u32, 0, ZERO as u32, 0];
+        let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("{name}: no image access") };
+        for (x, y) in [(0, 0), (50, 49), (17, 3), (WIDTH - 1, HEIGHT - 1), (WIDTH, 3)] {
+            let what = format!("{name} at ({x}, {y})");
+            let written: RefCell<Vec<u64>> = RefCell::default();
+            let read = |a: u64| memory.word(a);
+            let store = |a: u64, v: u32| {
+                if !memory.mapped(a) {
+                    return false;
+                }
+                written.borrow_mut().push(a);
+                memory.words.borrow_mut().insert(a, v);
+                true
+            };
+            let env = Env {
+                frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+                sample_id: 0,
+                invocation: [x, y, 0],
+                uniforms: &uniforms,
+                fetch: &none,
+                read: &none,
+                inputs: &exec::no_inputs,
+                sample: &exec::no_samples,
+                vertex: [0; 2],
+                push: &push,
+                memory: &read,
+            };
+            let fx = exec::run_device(&t.spirv, &env, &store)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            for n in 0..IN_TILE {
+                let out = fx.outputs.get(&n).unwrap_or_else(|| panic!("{what}: no rt {n}"));
+                assert_eq!(
+                    out.map(f32::from_bits),
+                    colour(n, clear),
+                    "{what}: rt {n} in the tilebuffer"
+                );
+            }
+            let written = written.into_inner();
+            if x >= WIDTH {
+                assert!(written.is_empty(), "{what}: past the image, {written:x?}");
+                continue;
+            }
+            let mut want = Vec::new();
+            for &(n, base, stride) in &images {
+                let at = DEVICE + base + u64::from(y) * u64::from(stride) + 16 * u64::from(x);
+                let got: Vec<f32> = (0..4)
+                    .map(|c| f32::from_bits(memory.word(at + 4 * c).unwrap()))
+                    .collect();
+                assert_eq!(got, colour(n, clear), "{what}: spilled rt {n}");
+                want.extend((0..4).map(|c| at + 4 * c));
+            }
+            let mut written = written;
+            written.sort_unstable();
+            written.dedup();
+            want.sort_unstable();
+            assert_eq!(written, want, "{what}: the words written");
+        }
+    }
+}
