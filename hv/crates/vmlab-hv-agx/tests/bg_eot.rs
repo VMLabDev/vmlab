@@ -455,9 +455,10 @@ fn check_layered(t: &Translation, key: &Value, what: &str) {
                     assert_eq!(q.image, TEXTURE_BINDING, "{what}: the texture of rt 0");
                     assert!(q.arrayed, "{what}: a fetch of a 2D array");
                     assert_eq!(q.texel, [x as i32, y as i32, LAYER as i32], "{what}");
-                    if samples > 1 {
-                        assert_eq!(q.sample, Some(s), "{what}: the invocation's sample");
-                    }
+                    // Mesa's load fetches each sample in turn and stores
+                    // each into its own sample of the tile; the
+                    // invocation's output is its own sample's.
+                    assert_eq!(q.sample.is_some(), samples > 1, "{what}: the sample");
                     of(q.sample.unwrap_or(0))
                 };
                 let env = Env {
