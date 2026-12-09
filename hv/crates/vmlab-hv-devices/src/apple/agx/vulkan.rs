@@ -63,8 +63,8 @@ use std::sync::{Arc, OnceLock};
 use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 use vmlab_hv_agx::translate::{
-    Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET,
-    PUSH_DRAW_STATUS, PUSH_LOOKUP, PUSH_PROBE, STEPS_PUSH_BYTES,
+    Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS,
+    PUSH_LOOKUP, PUSH_PROBE, STEPS_PUSH_BYTES,
 };
 
 use super::background::{self, Background};

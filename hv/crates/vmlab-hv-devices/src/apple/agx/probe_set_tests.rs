@@ -256,7 +256,7 @@ fn a_draw_with_a_computed_texture_and_a_loop_is_still_a_computed_draw() {
     assert!(plan.computed(both) && plan.counts_steps(both));
     assert_eq!(plan.push_bytes(steps), STEPS_PUSH_BYTES);
     assert!(!plan.computed(steps) && plan.counts_steps(steps));
-    assert!(PUSH_PROBE + 8 <= PUSH_DRAW_BUDGET && PUSH_LOOKUP + 8 <= PUSH_DRAW_BUDGET);
+    const { assert!(PUSH_PROBE + 8 <= PUSH_DRAW_BUDGET && PUSH_LOOKUP + 8 <= PUSH_DRAW_BUDGET) };
     plan.shaders[1].probe = Some(draw::Source::fragment(0x100));
     let (probe, at) = plan.probe_plan().expect("a probe");
     assert_eq!(at, vec![0]);
