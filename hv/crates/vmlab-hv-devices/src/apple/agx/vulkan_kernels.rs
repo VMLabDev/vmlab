@@ -5,7 +5,8 @@
 //! - **A pipeline per translated kernel and local size**, cached by its
 //!   SPIR-V, which holds the local size (GD7). Its layout is the uniform
 //!   buffer of the kernel's USC words at set 0 and the push constants of a
-//!   kernel: the address table, eight zero bytes and the global size
+//!   kernel: the address table, eight zero bytes, the global size, the
+//!   budget of a thread's steps and the status word
 //!   (`translate::KERNEL_PUSH_BYTES`). At [`MAX_KERNEL_PIPELINES`] the cache
 //!   is dropped, after the dispatches recorded so far have finished.
 //! - **One dispatch per launch** (GD10): the host's group count is the
@@ -17,7 +18,11 @@
 //!   submission from its first group (`vkCmdDispatchBase`), sized by the
 //!   host time of the part before it to `cdm::PART_TARGET_NS` (#1882): one
 //!   submission that runs past amdgpu's `lockup_timeout` of 2 s resets the
-//!   queue, and the device is lost at the next.
+//!   queue, and the device is lost at the next. A loop of one thread is not
+//!   split: each thread has a budget of steps a submission
+//!   (`translate::PUSH_BUDGET`), sized by `cdm::next_budget` from the rate
+//!   of the submissions before, and a thread past it sets a status word,
+//!   by which the job is refused by name after its submission.
 //! - **A wait** submits the command buffer and waits for its fence, with no
 //!   limit of time, as a fragment job does. [`compute::run`] waits before an
 //!   indirect launch, whose words it then reads from guest memory, and after

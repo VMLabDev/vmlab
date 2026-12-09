@@ -34,6 +34,16 @@
 //!   clears the element's bits and an OR that sets them. An element that
 //!   is not a multiple of its size writes nothing. A converting format is
 //!   refused by name.
+//! - **The budget of a thread's steps** (#1882). A launch of one thread
+//!   that loops, such as dEQP's `commonPrograms` copy, cannot be split into
+//!   parts, and one that held the host's queue past amdgpu's 2 s lost the
+//!   device. At the end of each pass through a loop a thread adds the
+//!   pass's steps (`flow::steps`) to its count; past the budget in the push
+//!   constants ([`PUSH_BUDGET`]) it becomes inactive for the rest of the
+//!   program, so it leaves every loop and writes nothing more, and it sets
+//!   the status word at [`PUSH_STATUS`], by which the renderer refuses the
+//!   job by name. Inside a loop, each access keeps the page it found last
+//!   (`vertex.rs`, `device_address`).
 
 use super::{Stage, Tx, alu::u64_type};
 use crate::isa::{Instr, Kind, enum_name};
