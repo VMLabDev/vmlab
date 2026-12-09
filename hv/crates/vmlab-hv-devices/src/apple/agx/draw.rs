@@ -133,6 +133,7 @@ use vmlab_hv_agx::translate::{self, Bindings, Class, Computed, Stage};
 
 use super::background;
 use super::cmdbuf;
+use super::image::{self, WrittenImage};
 use super::probe_set;
 use super::queue::Fragment;
 use super::sampling::{self, HostImage, HostSampler};
@@ -1399,6 +1400,12 @@ fn build(
     };
     bindings.computed = computed;
     bindings.bound_samplers = bound_samplers(&words);
+    // GZ26b3: the spilled render targets a fragment program writes as
+    // images, by address.
+    if stage == Stage::Fragment {
+        bindings.address_images =
+            spilled_images(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
+    }
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ24: the GL driver's seam).
@@ -1556,6 +1563,69 @@ pub struct SlotDescriptors {
     pub classes: Vec<(u32, vmlab_hv_agx::translate::Class)>,
     /// The samplers of state stores: 8 bytes, with no border behind them.
     pub samplers: HashMap<u32, [u8; SAMPLER_SIZE]>,
+}
+
+/// Each PBE descriptor that an `imgw` of `program` takes from the heap
+/// (GZ16e, GZ26b3), read from guest memory at the base the USC `words`
+/// fill into its uniform pair plus the offset the translation traced, with
+/// the slot of its image by address. A multisampled store of the GL
+/// driver's kernels takes its descriptor so, and so do the fragment and
+/// background programs of the Vulkan driver for a spilled render target,
+/// from the table of `hk_usc_upload_spilled_rt_descs`.
+pub fn heap_pbes(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    program: &vmlab_hv_agx::program::Program,
+    what: &str,
+) -> Result<Vec<(u32, WrittenImage)>, String> {
+    let heap = translate::heap_images(program).map_err(|e| format!("{what}: {e}"))?;
+    let Some(top) = heap.iter().map(|h| u32::from(h.base) + 4).max() else {
+        return Ok(Vec::new());
+    };
+    let table = background::uniforms(users, slot, words, top)?;
+    let mut out = Vec::new();
+    for h in &heap {
+        let at = usize::from(h.base) * 2;
+        let base = u64::from_le_bytes(table[at..at + 8].try_into().expect("8 bytes"));
+        let va = base.wrapping_add(u64::from(h.offset));
+        let mut bytes = [0u8; image::PBE_SIZE];
+        users.read(slot, va, &mut bytes).map_err(|f| {
+            format!(
+                "{what}: the PBE descriptor at u{}+{:#x}, {va:#x}: {f}",
+                h.base / 2,
+                h.offset
+            )
+        })?;
+        let image = image::decode_pbe(&bytes).map_err(|e| {
+            format!(
+                "{what}: the PBE descriptor at u{}+{:#x}: {e}",
+                h.base / 2,
+                h.offset
+            )
+        })?;
+        out.push((h.slot, image));
+    }
+    Ok(out)
+}
+
+/// The images by address of a fragment or background program's spilled
+/// render targets (GZ26b3): each PBE descriptor it takes from the heap.
+pub fn spilled_images(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    program: &vmlab_hv_agx::program::Program,
+    what: &str,
+) -> Result<Vec<translate::AddressImage>, String> {
+    heap_pbes(users, slot, words, program, what)?
+        .into_iter()
+        .map(|(ts, image)| {
+            image
+                .address_image(ts, [0, 1, 2, 3])
+                .map_err(|e| format!("{what}: the spilled render target of slot {ts}: {e}"))
+        })
+        .collect()
 }
 
 /// The [`SlotDescriptors`] of `program` and its USC `words`, read from

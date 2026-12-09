@@ -65,6 +65,10 @@ pub struct Background {
     /// discards what the program writes there. A texture of one is bound
     /// to an image of no contents, of the class in the second field.
     pub discarded: Vec<(u32, Class)>,
+    /// The program clears spilled render targets (GZ26b3): it writes their
+    /// images in guest memory by address, so it takes the address table
+    /// in its push constants, as a draw's shader does.
+    pub push: bool,
 }
 
 /// The tile offsets the background program writes with `st_tile` that the
@@ -284,7 +288,9 @@ pub fn background(
         images: Vec::new(),
         image_loads: Vec::new(),
         local_bytes: 0,
-        address_images: Vec::new(),
+        // GZ26b3: the images of the spilled render targets it clears, by
+        // address, from the table of `hk_usc_upload_spilled_rt_descs`.
+        address_images: super::draw::spilled_images(users, slot, &list, &program, what)?,
         computed: Default::default(),
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings)
@@ -305,8 +311,13 @@ pub fn background(
     if !t.interface.tiles.is_empty() || !t.interface.images.is_empty() {
         return Err(format!("{what}: it reads the tile or writes an image"));
     }
-    if t.interface.push_bytes != 0 {
-        return Err(format!("{what}: it reads guest memory by address"));
+    // GZ26b3: only the clear of a spilled render target reaches guest
+    // memory, through the address table alone.
+    let push = t.interface.stores;
+    if t.interface.push_bytes != 0 && (!push || t.interface.push_bytes != translate::PUSH_BYTES) {
+        return Err(format!(
+            "{what}: it reads guest memory by address, other than to clear a spilled render target"
+        ));
     }
     // GZ26b2b: a layered render pass's load samples the layer of the tile
     // from a 2D array, and the host binds one exactly then.
@@ -336,6 +347,7 @@ pub fn background(
         outputs,
         textures,
         discarded,
+        push,
     })
 }
 
