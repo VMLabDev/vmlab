@@ -5,7 +5,7 @@
 # of the stage gz22 in $GZ24_DIR (b1852), and runs each test of the row on
 # renderD129 through RADV's ICD alone, under C2's lock for at most 30
 # minutes: the Vulkan pick, the GL pick and the dEQP baseline; $1 names one
-# test instead. GZ24_LOG is vmlab-hv's log filter of the runs (the default
+# test instead, and `build` stops after the builds. GZ24_LOG is vmlab-hv's log filter of the runs (the default
 # of the tests when unset; `...,vmlab_hv_devices::apple::agx=debug` adds
 # the time of each frame by part, the probe among them). Run as vmlab from
 # the checkout of the branch. The output of each run goes to
@@ -26,6 +26,7 @@ gpu=$(scripts/asahi-linux.sh "$b/assets/linux-gz22" "$src/build/m1n1.macho" gz22
 export CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8
 cargo build -q --release -p vmlab-hv || exit 1
 cargo test -q --release -p vmlab-hv-tests --test s1_apple --no-run || exit 1
+[ "${1:-}" = build ] && exit 0
 [ -n "${GZ24_LOG:-}" ] && export VMLAB_HV_LOG=$GZ24_LOG
 for t in ${1:-a_pick_of_64_textures_by_descriptor_indexing an_array_of_samplers_indexed_by_a_uniform the_deqp_vk_descriptor_indexing_baseline_of_gz24}; do
 	log=$b/results/$t-$(date +%Y%m%d-%H%M%S).log
