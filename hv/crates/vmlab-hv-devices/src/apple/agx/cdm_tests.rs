@@ -859,6 +859,7 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
+        samples: 1,
     };
     let pbe = |channels, kind, bytes, address, srgb| {
         encode_pbe(&WrittenImage {
@@ -1116,6 +1117,7 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
+        samples: 1,
     };
     let tex = encode_texture(&Texture {
         dimension: Dimension::D2,

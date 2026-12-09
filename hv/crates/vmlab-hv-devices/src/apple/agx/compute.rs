@@ -46,6 +46,14 @@
 //! before it: what they stored, and the images they wrote, are in guest
 //! memory first. This is how the Vulkan driver reads back an image
 //! (`vkCmdCopyImageToBuffer`): its own kernel samples the image.
+//!
+//! GZ16e: a multisampled store is an `imgw` whose PBE descriptor is from
+//! the texture table, at the base in a uniform pair and the offset the
+//! trace of the translation knows (`translate::heap_images`). The device
+//! reads that descriptor: Mesa's GL driver writes it as a linear 2D image
+//! 16,384 texels wide over the image's samples (`agx_batch_upload_pbe`),
+//! whose index the kernel computes from the sideband. That image is an
+//! image by address too, so the launch runs as one with an image atomic.
 
 use vmlab_hv_agx::isa::{Kind, Op, Operand};
 use vmlab_hv_agx::program::Program;
@@ -287,6 +295,7 @@ pub fn translate(
             .chain(&kernel.program.main)
     };
     let flush = all().any(|ins| ins.op == Op::FlushMemoryToTexture);
+    let heap = translate::heap_images(&kernel.program).map_err(|e| format!("{what}: {e}"))?;
     // Each image of the kernel: its slot, the image, whether written, and
     // the swizzle of a load.
     let mut found = Vec::new();
@@ -302,13 +311,39 @@ pub fn translate(
             WrittenImage::from_texture(&t).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         found.push((ts, image, false, t.swizzle));
     }
+    // GZ16e: each PBE descriptor from the texture table, at the base the
+    // word list fills into the uniform pair.
+    if let Some(top) = heap.iter().map(|h| u32::from(h.base) + 4).max() {
+        let table = background::uniforms(users, job.vm_slot, &kernel.list, top)?;
+        for h in &heap {
+            let at = usize::from(h.base) * 2;
+            let base = u64::from_le_bytes(table[at..at + 8].try_into().expect("8 bytes"));
+            let va = base.wrapping_add(u64::from(h.offset));
+            let mut bytes = [0u8; image::PBE_SIZE];
+            users.read(job.vm_slot, va, &mut bytes).map_err(|f| {
+                format!(
+                    "{what}: the PBE descriptor at u{}+{:#x}, {va:#x}: {f}",
+                    h.base / 2,
+                    h.offset
+                )
+            })?;
+            let image = image::decode_pbe(&bytes).map_err(|e| {
+                format!(
+                    "{what}: the PBE descriptor at u{}+{:#x}: {e}",
+                    h.base / 2,
+                    h.offset
+                )
+            })?;
+            found.push((h.slot, image, true, [0, 1, 2, 3]));
+        }
+    }
     let unbound = found
         .iter()
         .any(|(_, image, _, _)| match image.storage_format() {
             Ok(f) => !binds(f),
             Err(_) => true,
         });
-    let by_address = flush || unbound;
+    let by_address = flush || unbound || !heap.is_empty();
     let mut images = Vec::new();
     let mut writes_by_address = false;
     if by_address {

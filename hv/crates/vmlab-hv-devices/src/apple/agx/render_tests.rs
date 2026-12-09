@@ -2394,6 +2394,7 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
             linear_layer_stride: 0,
             page_aligned_layers: false,
             compressed: false,
+            samples: 1,
         };
         let tree = Miptree::new(shape).unwrap();
         assert!(tree.size <= uat::PAGE, "{tiling:?}");
@@ -2538,6 +2539,7 @@ fn a_kernel_changes_an_image_by_an_image_atomic_after_a_store() {
             linear_layer_stride: 0,
             page_aligned_layers: false,
             compressed: false,
+            samples: 1,
         };
         let tree = Miptree::new(shape).unwrap();
         let read_page = |scene: &Scene| {

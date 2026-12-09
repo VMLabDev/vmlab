@@ -36,9 +36,9 @@ use vmlab_hv_agx::program::{Program, from_parts};
 use vmlab_hv_agx::spirv::num;
 use vmlab_hv_agx::translate::{
     Bindings, Class, Computed, DescriptorKind, EMPTY_KEY, HEAP_BINDING, HEAP_FIRST_HANDLE,
-    PROBE_BYTES, PROBE_LOST, PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, SAMPLER_BINDING, Stage,
-    TABLE_BINDING, TABLE_SECOND, TABLE_TOP, TEXTURE_BINDING, computed_samples, descriptors,
-    table_entries, translate,
+    PROBE_BYTES, PROBE_LOST, PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, RESIDENCY_WORDS,
+    ResidencyLevel, SAMPLER_BINDING, Stage, TABLE_BINDING, TABLE_SECOND, TABLE_TOP,
+    TEXTURE_BINDING, computed_samples, descriptors, residency_block, table_entries, translate,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e): the nine of
@@ -997,4 +997,254 @@ fn a_pick_of_64_textures_takes_the_probe_then_the_table() {
     );
     assert_eq!(points, PICK_PROGRAMS * SETS.len() * 64);
     assert_eq!(misses, PICK_PROGRAMS * SETS.len());
+}
+
+// GZ27b: the sparse corpus (`tests/corpus/vk_sparse.jsonl`, made from
+// `hv/scripts/agx-oracle/vk-sparse/` by `SHADERS=vk-sparse
+// hv/scripts/agx-vk-oracle.sh`): a sample at an explicit level and a fetch,
+// each in the sparse form, whose residency codes pick the colour
+// (`sparseTexelsResidentARB`). The driver writes the code in the element
+// after the four components and tests bit 0 (`and`, then `csel` against
+// the constants -1 and -2 of its word list, u16 and u17); its border
+// emulation mixes the code of the twin's sample as it mixes a component,
+// which keeps it where both samples give one code.
+
+fn sparse_corpus() -> Vec<Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/vk_sparse.jsonl");
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a JSON line"))
+        .collect()
+}
+
+/// The residency of the sparse texture of E: levels of 256, 128, 64 and 32
+/// texels square in tiles of 32, or the one level of 64 of a view of level
+/// 2 alone, with the tiles in odd columns of an even level (and in even
+/// columns of an odd one) not resident. `None`: a texture that is not
+/// sparse, whose block is zero.
+fn sparse_levels(set: Set) -> Vec<(u32, u32)> {
+    let all = [(256u32, 0u32), (128, 1), (64, 2), (32, 3)];
+    all.iter()
+        .copied()
+        .filter(|&(_, l)| l >= set.levels.0 && l <= set.levels.1)
+        .collect()
+}
+
+/// The code of the tile of column `tx` of level `l` of the image.
+fn sparse_code(l: u32, tx: u32) -> u32 {
+    (tx + l) & 1
+}
+
+fn sparse_block(set: Set, sparse: bool) -> Vec<u32> {
+    if !sparse {
+        return vec![0; RESIDENCY_WORDS as usize];
+    }
+    let levels = sparse_levels(set);
+    let mut lv = Vec::new();
+    let mut codes = Vec::new();
+    for &(size, l) in &levels {
+        let n = size / 32;
+        lv.push(ResidencyLevel {
+            across: n,
+            down: n,
+            tile: (32, 32),
+            size: (size, size),
+        });
+        for _ty in 0..n {
+            for tx in 0..n {
+                codes.push(sparse_code(l, tx) as u8);
+            }
+        }
+    }
+    residency_block(&lv, 1, &codes).unwrap()
+}
+
+/// What the sparse program asks and gives at a pixel: the sample at level
+/// 1 plus the sampler's LOD bias (which the driver adds), and the fetch at
+/// level 0; the colour's x and y the sample's and the fetch's where their
+/// codes say resident, else -1 and -2.
+fn sparse_reference(x: u32, y: u32, set: Set, sparse: bool) -> Want {
+    let (u, v) = ((x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0);
+    let heap = (set.clamp >= 0).then(|| {
+        let entry = (set.clamp as u32).wrapping_sub(HEAP_FIRST_HANDLE);
+        HEAP_BINDING + entry.min(HEAP - 1)
+    });
+    let f = |a: [u32; 4]| a.map(f32::from_bits);
+    let mut q = Sample::new(SampleKind::Explicit, TEXTURE_BINDING, num::DIM_2D, false);
+    q.coord = vec![u, v];
+    let lod = 1.0 + sampler_bias(0).0;
+    q.lod = Some(lod);
+    let mut a = q.clone();
+    a.sampler = Some(SAMPLER_BINDING + 1);
+    let ra = f(answer(&a));
+    let mut samples = vec![a];
+    let mut c = ra;
+    if let Some(h) = heap {
+        let mut b = q;
+        b.sampler = Some(h);
+        let rb = f(answer(&b));
+        let bc = border(0);
+        for i in [0, 2] {
+            c[i] = bc[i] * (ra[i] - rb[i]) + rb[i];
+        }
+        samples.push(b);
+    }
+    let mut fq = Sample::new(SampleKind::Fetch, TEXTURE_BINDING, num::DIM_2D, false);
+    fq.texel = vec![x as i32, y as i32];
+    fq.level = Some(0);
+    let rf = f(answer(&fq));
+    samples.push(fq);
+    // The codes, from the levels of the view: the level nearest the
+    // sample's, clamped, and the column of 32 texels the texel is in.
+    let levels = sparse_levels(set);
+    let code = |level: usize, texel: u32| -> u32 {
+        if !sparse {
+            return 0;
+        }
+        let (size, l) = levels[level.min(levels.len() - 1)];
+        sparse_code(l, texel.min(size - 1) / 32)
+    };
+    let sl = (lod + 0.5).floor() as usize;
+    let size = levels[sl.min(levels.len() - 1)].0;
+    let code_a = code(sl, (u * size as f32).floor() as u32);
+    let code_b = code(0, x);
+    let colour = [
+        if code_a == 0 { c[0] } else { -1.0 },
+        if code_b == 0 { rf[1] } else { -2.0 },
+        c[2],
+        rf[3],
+    ];
+    Want {
+        samples,
+        colour: colour.map(f32::to_bits),
+    }
+}
+
+#[test]
+fn the_sparse_forms_give_the_residency_of_the_tile_they_read() {
+    let corpus = sparse_corpus();
+    assert_eq!(corpus.len(), 1, "the sparse corpus has changed");
+    let p = &corpus[0];
+    let name = p["name"].as_str().unwrap();
+    // D.
+    let plain = program(p);
+    if let (Some(pre), Some(mesa)) = (&plain.preamble, p["preamble"].as_str()) {
+        check_disasm(pre, mesa, &format!("{name} preamble"));
+    }
+    check_disasm(
+        &plain.main[..plain.main.len() - 1],
+        p["main"].as_str().unwrap(),
+        name,
+    );
+    let prog = program_with_epilog(p);
+    let found = descriptors(&prog).unwrap();
+    let bindings = Bindings {
+        textures: found
+            .iter()
+            .filter(|d| d.kind == DescriptorKind::Texture)
+            .map(|t| (t.slot, Class::Float))
+            .collect(),
+        tile: vec![(0, 0)],
+        samples: 1,
+        heap_samplers: HEAP,
+        ..Bindings::default()
+    };
+    // T: one texture sampled sparse, one residency block after the
+    // uniform registers.
+    let t = translate(&prog, Stage::Fragment, &bindings).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        t.interface.residency.len(),
+        1,
+        "{:?}",
+        t.interface.residency
+    );
+    let block_at = t.interface.residency[0].word as usize;
+    assert_eq!(
+        block_at,
+        t.interface.uniform_halves.div_ceil(8) as usize * 4
+    );
+    // V.
+    if Command::new("spirv-val").arg("--version").output().is_ok() {
+        spirv_val(&t.spirv, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    // E.
+    let (mut points, mut not_resident) = (0, 0);
+    let mut failures = Vec::new();
+    for set in SETS {
+        let bytes = set_bytes(set);
+        let memory = |a: u64| device_word(&bytes, a);
+        for sparse in [true, false] {
+            let mut words = vec![0u32; block_at + RESIDENCY_WORDS as usize];
+            words[8] = SET as u32;
+            words[9] = (SET >> 32) as u32;
+            words[16] = (-1.0f32).to_bits();
+            words[17] = (-2.0f32).to_bits();
+            words[block_at..].copy_from_slice(&sparse_block(set, sparse));
+            for &(x, y) in &PIXELS {
+                let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+                let sample = |q: &Sample| {
+                    if !q.neighbour {
+                        asked.borrow_mut().push(q.clone());
+                    }
+                    answer(q)
+                };
+                let fetch = |binding: u32, fx: u32, fy: u32, level: u32| {
+                    let mut q = Sample::new(SampleKind::Fetch, binding, num::DIM_2D, false);
+                    q.texel = vec![fx as i32, fy as i32];
+                    q.level = Some(level as i32);
+                    sample(&q)
+                };
+                let none = |_, _, _, _| [0u32; 4];
+                let env = Env {
+                    frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+                    sample_id: 0,
+                    invocation: [x, y, 0],
+                    uniforms: &words,
+                    fetch: &fetch,
+                    read: &none,
+                    inputs: &exec::no_inputs,
+                    sample: &sample,
+                    vertex: [0; 2],
+                    push: &[TABLE as u32, 0, ZERO as u32, 0],
+                    memory: &memory,
+                };
+                let want = sparse_reference(x, y, set, sparse);
+                let what = format!("({x}, {y}) {set:?} sparse {sparse}");
+                match exec::run(&t.spirv, &env) {
+                    Ok(e) => {
+                        let got = asked.borrow().clone();
+                        let out = e.outputs.get(&0).copied().unwrap_or([0; 4]);
+                        if got != want.samples {
+                            failures
+                                .push(format!("{what}: asked\n{got:?}\nwant\n{:?}", want.samples));
+                        } else if out != want.colour {
+                            failures.push(format!(
+                                "{what}: colour {out:08x?}, want {:08x?}",
+                                want.colour
+                            ));
+                        } else {
+                            points += 1;
+                            not_resident += want.colour[..2]
+                                .iter()
+                                .filter(|c| f32::from_bits(**c) < 0.0)
+                                .count();
+                        }
+                    }
+                    Err(e) => failures.push(format!("{what}: {e}")),
+                }
+            }
+        }
+    }
+    println!("GZ27b E: {points} points checked, {not_resident} residency codes not resident");
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{failures:#?}",
+        failures.len()
+    );
+    assert_eq!(points, SETS.len() * 2 * PIXELS.len());
+    assert!(
+        not_resident > 0,
+        "no point read a tile that is not resident"
+    );
 }

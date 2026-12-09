@@ -1134,7 +1134,9 @@ fn build(
                 .push(one().map_err(|e| format!("{what} at {va:#x}, computed texture {n}: {e}"))?);
         }
     }
-    let uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
+    let mut uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
+    append_residency(users, slot, &mut uniforms, &i.residency, &textures)
+        .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     let varyings = match stage {
         Stage::Vertex => i
             .varyings
@@ -1463,6 +1465,74 @@ pub fn resolve(
         draw.keys = padded;
     }
     Ok(())
+}
+
+/// GZ27b: the residency block of each texture slot that a shader samples
+/// in the sparse form, after its uniform registers, at the word the
+/// translation gave it (`translate::ResidencyBlock`): the codes of the
+/// texture's sparse page table for the view's levels, read now, or zero
+/// for a texture that is not sparse, whose every code is resident. The
+/// uniform buffer is bound with its length, so the blocks need no
+/// descriptor of their own.
+pub fn append_residency(
+    users: &mut UserVm,
+    slot: u32,
+    uniforms: &mut Vec<u8>,
+    blocks: &[translate::ResidencyBlock],
+    textures: &[TextureUse],
+) -> Result<(), String> {
+    for b in blocks {
+        let t = textures
+            .iter()
+            .find(|t| t.binding == texture_binding(b.slot))
+            .ok_or_else(|| {
+                format!(
+                    "a residency block for texture {}, which is not bound",
+                    b.slot
+                )
+            })?;
+        let words = residency_words(users, slot, &t.texture)
+            .map_err(|e| format!("the residency of texture {}: {e}", b.slot))?;
+        let at = b.word as usize * 4;
+        if uniforms.len() < at {
+            uniforms.resize(at, 0);
+        }
+        uniforms.truncate(at);
+        uniforms.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+    }
+    Ok(())
+}
+
+/// The binding of the texture of slot `ts`, as the translation declares
+/// it.
+fn texture_binding(ts: u32) -> u32 {
+    if ts >= translate::MEMORY_SLOT {
+        ts
+    } else {
+        translate::TEXTURE_BINDING + ts
+    }
+}
+
+/// The residency block of `texture` (GZ27b): from its sparse page table
+/// for the view's levels, or zero when it is not sparse.
+pub fn residency_words(
+    users: &mut UserVm,
+    slot: u32,
+    texture: &texture::Texture,
+) -> Result<Vec<u32>, String> {
+    if !texture.sparse {
+        return Ok(vec![0; translate::RESIDENCY_WORDS as usize]);
+    }
+    let tree = texture.miptree()?;
+    let table = super::sparse::Table::new(&tree)?;
+    let mut bytes = vec![0u8; table.bytes() as usize];
+    users
+        .read(slot, texture.address, &mut bytes)
+        .map_err(|f| format!("the sparse page table at {:#x}: {f}", texture.address))?;
+    let pages = super::sparse::Pages::read(table, &bytes)?;
+    pages
+        .residency(&tree)
+        .block(&tree, texture.first_level, texture.last_level)
 }
 
 /// The `count` samplers of the sampler heap at `va`, read whole (GD19,

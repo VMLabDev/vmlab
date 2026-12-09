@@ -388,6 +388,7 @@ pub fn meta_tree(bytes: u32, width: u32, height: u32) -> Result<Miptree, String>
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: true,
+        samples: 1,
     })
 }
 

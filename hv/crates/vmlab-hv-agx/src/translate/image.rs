@@ -29,9 +29,9 @@
 //!
 //! The storage image of a PBE slot is at the binding of that slot
 //! (`TEXTURE_BINDING + ts`), of the class `Bindings::images` gives, with
-//! no format in the shader (GH10). Refused (GD8): a descriptor from the
-//! heap or a register, `rtz`, a level other than 0, and a load whose
-//! dimension differs from the store's.
+//! no format in the shader (GH10). Refused (GD8): a descriptor from a
+//! register, `rtz`, a level other than 0, and a load whose dimension
+//! differs from the store's.
 //!
 //! GZ16b: an image atomic is no image instruction. Mesa writes it as a load
 //! of the PBE descriptor from the texture table, the address arithmetic of
@@ -45,6 +45,15 @@
 //! and stored by address instead (`texel.rs`), which is how such a kernel's
 //! images and an image of a format with no host storage image are reached.
 //! In a kernel with an image atomic, any other slot is still refused.
+//!
+//! GZ16e: a multisampled store is an `imgw` whose PBE descriptor is from
+//! the heap: Mesa's GL driver binds the image for it as a linear 2D image
+//! 16,384 texels wide (`agx_batch_upload_pbe`), and the kernel computes the
+//! texel's index from the descriptor's sideband
+//! (`agx_nir_lower_multisampled_image_store`), a load and arithmetic that
+//! translate as memory does. The `imgw` stores by address into the image
+//! the device names at the slot `bindless::heap_images` gives the
+//! descriptor; one without it is refused by name.
 
 use super::sample::{Shape, shape};
 use super::{Class, Image, TEXTURE_BINDING, Tx, class_type, descriptor_set, vec4};
@@ -157,10 +166,7 @@ impl Tx<'_> {
             ins.srcs[3],
             ins.srcs[4],
         );
-        if heap.kind != Kind::None {
-            return Err("a PBE descriptor from the heap".into());
-        }
-        if texture.kind != Kind::Ts {
+        if heap.kind == Kind::None && texture.kind != Kind::Ts {
             return Err("only a texture state slot".into());
         }
         if lod.kind != Kind::Imm || lod.value != 0 {
@@ -173,6 +179,19 @@ impl Tx<'_> {
             return Err("a value not in four registers".into());
         }
         let s = Self::storage_shape(ins.modifier("dim").unwrap_or(u32::MAX))?;
+        if heap.kind != Kind::None {
+            // GZ16e: the image of a PBE descriptor from the heap is reached
+            // by address only.
+            let img = self
+                .found
+                .heap_slots
+                .get(&(self.in_preamble, ins.offset))
+                .and_then(|slot| self.address_image(*slot))
+                .ok_or(
+                    "a PBE descriptor from the heap with no image by address (a multisampled store, GZ16e)",
+                )?;
+            return self.imgw_by_address(&img, &value, &coord, s);
+        }
         let slot = texture.value as u32;
         // GZ16c: the texel in guest memory, converted in the shader.
         if let Some(img) = self.address_image(slot) {
