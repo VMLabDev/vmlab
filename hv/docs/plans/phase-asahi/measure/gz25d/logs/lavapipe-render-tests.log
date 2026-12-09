@@ -1,0 +1,92 @@
+27306584f47cfe1e245b27794fc2bf7815b4d87b
+vulkan-swrast 1:26.3.1-3
+vulkan-icd-loader 1.4.363.0-1
+test apple::agx::render_tests::a_background_program_outside_the_translation_is_refused_and_nothing_is_written ... ok
+test apple::agx::render_tests::a_background_that_overwrites_a_target_does_not_read_its_metadata ... ok
+test apple::agx::render_tests::a_clear_of_mesas_background_program_arrives_in_guest_ram_in_both_layouts ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded ... ok
+test apple::agx::render_tests::a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile_is_refused ... ok
+test apple::agx::render_tests::a_compressed_depth_buffer_with_no_metadata_is_refused_by_name ... ok
+test apple::agx::render_tests::a_compute_job_dispatches_each_launch_and_an_indirect_one_reads_the_stores_before_it ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_depth_bias_on_a_16_bit_depth_buffer_moves_the_depth_by_its_constant ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+GZ25d: 2510 biased depths of 4786 match the reference
+ok
+test apple::agx::render_tests::a_draw_outside_gz7c_is_refused_by_name ... ok
+test apple::agx::render_tests::a_draw_that_a_kernel_writes_is_read_after_the_kernel_and_never_kept_by_its_address ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_draw_that_blends_into_an_unstored_attachment_runs_and_stores_its_depth ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_draw_with_no_fragment_shader_counts_its_samples_and_writes_no_colour ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_draw_with_no_fragment_shader_writes_its_depth ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_job_that_stores_no_render_target_runs_its_draws_and_counts_their_samples ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_job_with_no_draws_stores_its_cleared_or_loaded_depth_buffer ... ok
+test apple::agx::render_tests::a_kernel_changes_an_image_by_an_image_atomic_after_a_store ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+FAILED
+test apple::agx::render_tests::a_kernel_writes_an_image_back_in_its_layout ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+FAILED
+test apple::agx::render_tests::a_launch_of_many_groups_runs_in_parts_that_each_start_at_their_own_group ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_layered_render_pass_clears_and_loads_every_layer_of_its_view ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_layered_render_pass_past_its_views_or_programs_is_refused_by_name ... ok
+test apple::agx::render_tests::a_load_of_mesas_background_program_keeps_every_pixel ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_load_of_one_sample_in_a_multisampled_render_pass_is_refused_by_name ... ok
+test apple::agx::render_tests::a_loaded_depth_buffer_tests_the_draws_and_is_stored_back ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_multisampled_render_pass_clears_and_loads_every_sample ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_pbe_decodes_to_the_render_target_it_names ... ok
+test apple::agx::render_tests::a_pbe_that_gz5_does_not_render_is_refused_by_name ... ok
+test apple::agx::render_tests::a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_ragged_launch_stores_nothing_past_its_global_size ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written ... ok
+test apple::agx::render_tests::a_store_and_a_load_are_inverse_and_keep_the_padding ... ok
+test apple::agx::render_tests::a_target_or_a_job_past_the_byte_limits_is_refused_by_name ... ok
+test apple::agx::render_tests::a_triangle_of_the_vertex_jobs_stream_is_drawn_between_the_clear_and_the_store ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_triangle_strip_that_reads_the_tile_blends_a_primitive_at_a_time ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::a_twiddled_render_target_is_refused_and_nothing_is_written ... ok
+test apple::agx::render_tests::an_end_of_tile_program_that_is_not_the_store_is_refused ... ok
+test apple::agx::render_tests::an_occlusion_query_counts_the_samples_of_a_half_covered_quad_exactly ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::an_occlusion_query_with_no_result_buffer_is_refused_by_name ... ok
+test apple::agx::render_tests::an_xrgb_pbe_is_a_bgra_target ... ok
+test apple::agx::render_tests::blended_depth_tested_triangles_of_smooth_colours_match_the_reference ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::each_layout_alone_arrives_in_guest_ram ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::indirect_index_lists_draw_from_the_words_they_name ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::p3_an_attachment_filled_by_the_test_shader_arrives_in_guest_ram_in_both_layouts ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::the_address_table_maps_each_page_to_its_device_address ... ok
+test apple::agx::render_tests::the_cache_of_kernel_pipelines_has_a_limit ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::the_cache_of_translated_programs_has_a_limit ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::the_fragment_parameters_of_g13_at_13_5_match_the_driver ... ok
+test apple::agx::render_tests::the_gl_drivers_ten_bit_and_compressed_window_targets_are_written_back ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::the_gl_drivers_ten_bit_and_compressed_window_targets_decode ... ok
+test apple::agx::render_tests::the_gpu_tiled_layout_is_page_tiles_in_raster_order_with_morton_inside ... ok
+test apple::agx::render_tests::the_preserve_program_writes_every_attachment_back_unchanged ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::the_scissor_of_a_draw_clips_it ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+ok
+test apple::agx::render_tests::the_texture_words_of_an_end_of_tile_program_name_its_pbes ... ok
+test apple::agx::render_tests::the_tile_offsets_follow_mesas_tilebuffer_layout ... ok
+test apple::agx::render_tests::the_usc_words_of_a_background_program_name_its_code_and_uniforms ... ok
+test apple::agx::render_tests::the_walk_of_a_context_lists_its_pages ... ok
+test result: FAILED. 54 passed; 2 failed; 0 ignored; 0 measured; 1520 filtered out; finished in 3.67s
+exit 101
