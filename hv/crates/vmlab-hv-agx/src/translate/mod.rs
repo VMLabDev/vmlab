@@ -175,6 +175,10 @@ pub struct Bindings {
     /// The UVS index of the point size of a vertex program, when it writes
     /// one: 4, after the position, in Mesa's layout (GZ7b).
     pub uvs_point_size: Option<u32>,
+    /// The size of the UVS of a vertex program, from the VDM state: the
+    /// indices a `st_var` whose index is a register may write (GZ18b); 0
+    /// when it is not known.
+    pub uvs_outputs: u32,
     /// The local size of a kernel, from its CDM launch (GF21).
     pub local_size: [u32; 3],
     /// The samplers of the job's sampler heap (GD19, GZ23): the size of

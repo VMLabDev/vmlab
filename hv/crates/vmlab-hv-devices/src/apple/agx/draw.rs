@@ -777,7 +777,7 @@ fn one(
         tile,
         Stage::Vertex,
         vs_list,
-        Link::Vertex { point_size },
+        Link::Vertex { point_size, outputs },
         vs_extended,
         shaders,
         known,
@@ -988,7 +988,9 @@ fn depth_bias(
 /// table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
-    Vertex { point_size: Option<u32> },
+    /// `outputs`: the size of the UVS in the VDM state, the indices a
+    /// `st_var` whose index is a register may write (GZ18b).
+    Vertex { point_size: Option<u32>, outputs: u32 },
     Fragment { cf_bindings: u64, count: u32 },
 }
 
@@ -1028,7 +1030,10 @@ fn shader(
         stage == Stage::Vertex,
         list,
         match link {
-            Link::Vertex { point_size } => point_size.map_or(u64::MAX, u64::from),
+            Link::Vertex {
+                point_size,
+                outputs,
+            } => u64::from(outputs) << 32 | point_size.map_or(u64::from(u32::MAX), u64::from),
             Link::Fragment { cf_bindings, count } => cf_bindings << 8 | u64::from(count),
         },
     );
@@ -1168,8 +1173,12 @@ fn build(
         },
     };
     let mut bindings = match link {
-        Link::Vertex { point_size } => Bindings {
+        Link::Vertex {
+            point_size,
+            outputs,
+        } => Bindings {
             uvs_point_size: point_size,
+            uvs_outputs: outputs,
             textures: classes,
             heap_samplers,
             ..Bindings::default()

@@ -359,6 +359,54 @@ fn st_var_outside_a_vertex_program_is_refused() {
 }
 
 #[test]
+fn st_var_with_its_index_in_a_register_writes_the_output_of_that_index() {
+    // GZ18b: ldimm r8, 2.0 and st_var r8, r5l: the UVS index is the vertex
+    // number. The draw's UVS has 7 indices: the position (0 to 3), two
+    // user varyings (4 and 5) and the point size (6).
+    let code = [
+        0x62, 0x21, 0x00, 0x00, 0x00, 0x40, // ldimm r8, 2.0
+        0x11, 0x20, 0x0a, 0x80, // st_var r8, r5l
+        0x88, 0x00,
+    ];
+    let program = from_parts(&code, None).unwrap();
+    let bindings = Bindings {
+        uvs_point_size: Some(6),
+        uvs_outputs: 7,
+        ..Bindings::default()
+    };
+    let t = translate(&program, Stage::Vertex, &bindings).unwrap();
+    assert_eq!(t.interface.varyings, vec![4, 5]);
+    assert!(t.interface.writes_position && t.interface.writes_point_size);
+    let two = 2.0f32.to_bits();
+    let one = 1.0f32.to_bits();
+    let memory = Memory::new(VA, |_| 0);
+    for vertex in [0u32, 3, 4, 5, 6, 9] {
+        let fx = run(&t.spirv, &[0], &memory, vertex).unwrap();
+        let mut position = [0u32; 4];
+        if vertex < 4 {
+            position[vertex as usize] = two;
+        }
+        assert_eq!(fx.position, Some(position), "vertex {vertex}");
+        let size = if vertex == 6 { two } else { one };
+        assert_eq!(fx.point_size, Some(size), "vertex {vertex}");
+        for (index, place) in [(4u32, (1u32, 0u32)), (5, (1, 1))] {
+            let want = if vertex == index { two } else { 0 };
+            assert_eq!(fx.varyings.get(&place), Some(&want), "vertex {vertex}, UVS {index}");
+        }
+    }
+    // Without the draw's UVS size there is no output to choose from.
+    let e = translate(&program, Stage::Vertex, &bindings_without_size()).unwrap_err();
+    assert!(e.why.contains("no UVS size"), "{e}");
+}
+
+fn bindings_without_size() -> Bindings {
+    Bindings {
+        uvs_point_size: Some(6),
+        ..Bindings::default()
+    }
+}
+
+#[test]
 fn the_pre_shader_runs_ahead_of_the_main_program() {
     // The pre-shader of Mesa's scaled vertex shader: u9 = u7 * u8. The main
     // program writes u9 as the position's x.
