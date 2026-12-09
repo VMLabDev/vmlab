@@ -10,6 +10,13 @@
 #   run.sh seam                      the seam, gs3-vk sparse
 #   run.sh baseline <list> [from n]  the cases of the case list <list> of the
 #                                    image, from case <from> for n cases
+#   run.sh lavapipe <list> [from n]  the same cases on lavapipe in a throwaway
+#                                    archlinux container, no host GPU and no
+#                                    lock (MD15, card #1882); GZ27C_VALIDATE=1
+#                                    adds Khronos validation with GPU-assisted
+#                                    checks, its messages in results/vvl-<time>.txt
+#
+# GZ27C_LOG is vmlab-hv's log filter (VMLAB_HV_LOG) of a run, on either side.
 #
 # A baseline appends its `@R` and `@H` lines to b1840/results/<list>.txt
 # (GZ27C_OUT names another file). The output of each run goes to
@@ -31,18 +38,69 @@ gpu=$(scripts/asahi-linux.sh "$d/linux-gz22" "$src/build/m1n1.macho" gz22 "$user
 [ -s "$gpu" ] && [ -s "$deqp" ] || exit 1
 export CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8
 cargo build -q --release -p vmlab-hv || exit 1
-cargo test -q --release -p vmlab-hv-tests --test s1_apple --no-run || exit 1
+tests=$(cargo test -q --release -p vmlab-hv-tests --test s1_apple --no-run \
+	--message-format=json | python3 -c '
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"] == "s1_apple":
+        print(m["executable"])
+' | tail -1)
+[ -x "$tests" ] || exit 1
 echo "assets: $gpu $deqp"
 what=${1:-seam}
 case "$what" in
 assets) exit 0 ;;
 seam) test=a_sparse_image_and_a_sparse_buffer_on_mesa_honeykrisp ;;
-baseline) test=the_deqp_vk_sparse_cases_of_gz27c ;;
-*) echo "run.sh assets | seam | baseline <list> [from n]" >&2; exit 2 ;;
+baseline | lavapipe) test=the_deqp_vk_sparse_cases_of_gz27c ;;
+*) echo "run.sh assets | seam | baseline <list> [from n] | lavapipe <list> [from n]" >&2; exit 2 ;;
 esac
 list=${2:-sparse_resources.image_sparse_residency.2d}
 log=$b/results/$what-$(date +%Y%m%d-%H%M%S).log
 start=$(date +%s)
+if [ "$what" = lavapipe ]; then
+	# Lavapipe exists in the container only (MD15): the machine's GPU is
+	# the description's `render_device = "software"`.
+	out=$b/results/lavapipe-$list.txt
+	devices=()
+	[ -e /dev/udmabuf ] && devices=(--device /dev/udmabuf)
+	docker run --rm "${devices[@]}" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+		-e FROM="${3:-}" -e COUNT="${4:-}" -e LIST="$list" -e TEST="$test" \
+		-e VALIDATE="${GZ27C_VALIDATE:-}" -e STAMP="$(date +%Y%m%d-%H%M%S)" \
+		-e HVLOG="${GZ27C_LOG:-}" \
+		-v "$b/results:/out" -v "$(realpath "$gpu"):/in/linux.macho:ro" \
+		-v "$(realpath "$deqp"):/in/deqp.img:ro" \
+		-v "$b/target/release/vmlab-hv:/in/vmlab-hv:ro" -v "$tests:/in/s1_apple:ro" \
+		archlinux:latest bash -euc '
+trap "chown -R \"\$HOST_UID:\$HOST_GID\" /out" EXIT
+pacman -Sy --noconfirm --needed vulkan-swrast vulkan-icd-loader libepoxy libdrm mesa \
+	virglrenderer libpulse libpipewire libx11 libva >/out/pacman.log 2>&1
+if ldd /in/vmlab-hv | grep "not found"; then exit 1; fi
+pacman -Q vulkan-swrast vulkan-icd-loader mesa >/out/versions-lavapipe.txt
+icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+if [ -n "$VALIDATE" ]; then
+	pacman -S --noconfirm --needed vulkan-validation-layers >>/out/pacman.log 2>&1
+	export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+	export VK_KHRONOS_VALIDATION_ENABLES=VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT
+	export VK_KHRONOS_VALIDATION_GPUAV_ENABLE=true
+	export VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG
+	export VK_KHRONOS_VALIDATION_REPORT_FLAGS=error,warn
+	export VK_KHRONOS_VALIDATION_LOG_FILENAME=/out/vvl-$STAMP.txt
+fi
+[ -z "$HVLOG" ] || export VMLAB_HV_LOG="$HVLOG"
+cd /tmp
+VK_DRIVER_FILES="$icd" VMLAB_HV_BIN=/in/vmlab-hv \
+	VMLAB_HV_TEST_APPLE_GZ22_LINUX=/in/linux.macho VMLAB_HV_TEST_APPLE_GZ22_DEQP=/in/deqp.img \
+	VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE=software VMLAB_HV_TEST_APPLE_GZ27C_LIST="$LIST" \
+	VMLAB_HV_TEST_APPLE_GZ27C_FROM="$FROM" VMLAB_HV_TEST_APPLE_GZ27C_COUNT="$COUNT" \
+	VMLAB_HV_TEST_APPLE_GZ27C_OUT="/out/lavapipe-$LIST.txt" \
+	timeout 3600 /in/s1_apple --nocapture --test-threads 1 "$TEST"
+' >"$log" 2>&1
+	r=$?
+	echo "$what exit $r in $(($(date +%s) - start)) s, log $log, results $out"
+	exit "$r"
+fi
+[ -z "${GZ27C_LOG:-}" ] || export VMLAB_HV_LOG="$GZ27C_LOG"
 VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 	VMLAB_HV_TEST_APPLE_GZ22_DEQP="$deqp" \
 	VMLAB_HV_TEST_APPLE_GZ27C_LIST="$list" \
