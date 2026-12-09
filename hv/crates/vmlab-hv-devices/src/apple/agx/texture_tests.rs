@@ -490,7 +490,7 @@ fn texture_refusals() {
         super::cmdbuf::set_bits(&mut b, start, size, v);
         decode_texture(&b).unwrap_err()
     };
-    assert!(with(0, 4, 4).contains("multisampled"));
+    assert!(with(0, 4, 9).contains("dimension 9"));
     assert!(with(4, 2, 3).contains("Interchange"));
     assert!(with(6, 7, 0x50).contains("not sampled"));
     assert!(with(6, 7, 0x01).contains("Channels"));
@@ -664,4 +664,28 @@ fn the_texture_readers_take_mutated_descriptors_without_a_panic() {
         texture_fuzzing::one(&input[..(step() as usize) % input.len()]);
     }
     assert!(accepted > 0);
+}
+
+/// GZ26b2d: a multisampled texture is a 2D image or array of 2 or 4
+/// samples, which round-trips and lays out a pixel's samples side by side.
+#[test]
+fn a_multisampled_texture_decodes_with_its_samples() {
+    for (dimension, layers, samples) in [
+        (Dimension::D2, 1, 4),
+        (Dimension::D2, 1, 2),
+        (Dimension::D2Array, 3, 4),
+    ] {
+        let mut sh = shape(Tiling::Gpu, RGBA8, 32, 16);
+        sh.layers = layers;
+        sh.samples = samples;
+        let t = texture(sh, dimension);
+        let raw = encode_texture(&t);
+        let back = decode_texture(&raw).unwrap();
+        assert_eq!(back, t, "{dimension:?} of {samples} samples");
+        let dim = super::cmdbuf::bits(&raw, 0, 4);
+        assert_eq!(dim, if layers > 1 { 8 } else { 4 });
+        let tree = back.miptree().unwrap();
+        assert_eq!(tree.shape.pixel_bytes(), 4 * samples);
+        assert!(tree.size >= u64::from(32 * 16 * 4 * samples * layers));
+    }
 }

@@ -322,6 +322,11 @@ fn translate_kernel(
     for &ts in &loaded {
         let bytes = descriptor(&slots, ts, &what)?;
         let t = texture::decode_texture(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+        if t.shape.samples > 1 {
+            // GZ26b2d: a draw fetches a multisampled texture; a kernel's
+            // load of one is not taken.
+            return Err(format!("{what}: slot {ts}: a multisampled texture"));
+        }
         if t.sparse {
             // #1890: a sparse image that the kernel loads is a fetch of a
             // sampled texture, read through its page table with its
