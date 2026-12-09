@@ -2939,12 +2939,11 @@ fn a_depth_bias_on_a_16_bit_depth_buffer_is_refused_by_name() {
 
 /// Where the pick scene puts its guest data, in the pages of the GPU-tiled
 /// target, which the triangle scene does not store: the descriptor set,
-/// the 64 textures, the sampler heap, the fragment shader's words, its
-/// uniforms and its code.
+/// the 64 textures, the sampler heap, and the fragment shader's uniforms
+/// and code (its words replace the triangle's at `FS_WORDS`).
 const PICK_SET: u64 = TILED;
 const PICK_TEXTURES: u64 = TILED + 0x4000;
 const PICK_HEAP: u64 = TILED + 0x6000;
-const PICK_WORDS: u64 = TILED + 0x7000;
 const PICK_UNIFORMS: u64 = TILED + 0x7100;
 const PICK_CODE: u64 = TILED + 0x8000;
 /// The set as the Vulkan driver lays out `pick.frag`'s (GZ24-REPORT.md):
