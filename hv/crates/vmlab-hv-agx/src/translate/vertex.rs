@@ -458,6 +458,14 @@ impl Tx<'_> {
                 Type::Block(Box::new(Type::Array(Box::new(u64_type()), words))),
                 super::KERNEL_PUSH_BYTES,
             )
+        } else if self.draw_steps {
+            // #1889: the budget and the status word after the two words of
+            // a computed texture, which a module without one leaves unread.
+            let words = super::STEPS_PUSH_BYTES / 8;
+            (
+                Type::Block(Box::new(Type::Array(Box::new(u64_type()), words))),
+                super::STEPS_PUSH_BYTES,
+            )
         } else if self.takes_computed_push() {
             // GZ24: the table's keys and the probe's buffer after them.
             (

@@ -94,16 +94,20 @@ into the same cache.
 
 After the other tests the gate runs the stage `ci::hv-gate-gz11` (card GZ11b
 of phase asahi): the seam of GZ11, the known picture of Mesa's `asahi` in the
-guest against the reference, with the machine's `agx` GPU on
+guest against the reference, and after it the seam of GZ20 (the proof of GS2:
+`gz20-scene`, a compute shader, transform feedback and tessellation, against
+its reference), with the machine's `agx` GPU on
 `render_device = "software"`. By MD15 no software Vulkan is installed on the
 host, so the test binary and the release `vmlab-hv` run in a throwaway
 `archlinux:latest` container with Arch's lavapipe as the only Vulkan driver
 and `/dev/udmabuf` when the host has it (`hv/scripts/asahi-gz11-lavapipe.sh`).
 `asahi-g1.sh` builds its inputs: the Mesa userland of `asahi-gs3.sh` in
 `.ci-cache/asahi-gs3` (Mesa and the `deqp-vk` image of GZ22, built once per
-key), the fork kernel of the stage gz11, and the reference picture on zink over
-lavapipe in an Ubuntu container, which is rendered at each run. The seam's log
-is `test-results/gz11/seam.log`. The stage adds about 19 minutes to a gate
+key), the fork kernel of the stage gz11, and the two reference pictures on zink
+over lavapipe in an Ubuntu container, which are rendered at each run. The
+seams' log is `test-results/gz11/seam.log`. With GZ20 a cold run of the stage
+took 1293 s with a new `asahi-gs3` key, the two tests 19 s
+(`hv/docs/plans/phase-asahi/measure/gz20`). The stage adds about 19 minutes to a gate
 with a cold cache (measured on helios, with the builds of `vmlab-hv` and the
 test binary), about 30 minutes when a change of `asahi-gs3.sh` makes a new
 key and the `deqp-vk` image is built again (1755 s at b786b2fb3), and about

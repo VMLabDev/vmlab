@@ -34,8 +34,10 @@
 # the one given (the cache of `just asahi-gz22`), the 16K fork kernel of the
 # stage gz11 with that userland in its initramfs, and the reference picture
 # of scripts/asahi-gz11-reference.sh, for the seam that `ci::hv-gate-gz11`
-# runs on lavapipe in a container. With --gz11 first it builds m1n1 and
-# those three only, so that stage runs alone.
+# runs on lavapipe in a container. Card GZ20 adds the reference picture of
+# its scene (gz20-scene, in the same userland), for the seam that the same
+# stage runs after GZ11's. With --gz11 first it builds m1n1 and those only,
+# so that stage runs alone.
 #
 # Usage: hv/scripts/asahi-g1.sh [--gz11] <directory> [linux-aarch64 agent]
 # Prints the directory `inputs` in it, with m1n1.macho, proxyclient,
@@ -43,11 +45,11 @@
 # linux-z12.macho, linux-z13.macho, linux-z11.macho, root-z11.img,
 # linux-z14.macho, linux-z17.macho, linux-z20.macho, linux-z21.macho,
 # linux-z23.macho, linux-z24.macho, linux-z26.macho, linux-gz2.macho,
-# linux-gz11.macho, gz11-reference.ppm and uboot.macho, and
+# linux-gz11.macho, gz11-reference.ppm, gz20-reference.ppm and uboot.macho, and
 # with the agent the directory fedora (disk.img, fedora.macho, and
 # fedora-gpu.macho with the fork's tree of gz2 and the DCP: GZ11c's L8).
-# With --gz11 the directory has m1n1.macho, linux-gz11.macho and
-# gz11-reference.ppm.
+# With --gz11 the directory has m1n1.macho, linux-gz11.macho,
+# gz11-reference.ppm and gz20-reference.ppm.
 set -euo pipefail
 
 only=
@@ -69,15 +71,19 @@ src=$("$here/asahi-m1n1.sh" "$dir/m1n1")
 # Card GZ11b: the userland of the cache beside this one, the stage gz11
 # with it, and the reference picture.
 gs3=$("$here/asahi-gs3.sh" "$(dirname "$dir")/asahi-gs3")
-[ -n "$gs3" ] && [ -x "$gs3/mesa/root/bin/gz11-scene" ] || exit 1
+[ -n "$gs3" ] && [ -x "$gs3/mesa/root/bin/gz11-scene" ] && [ -x "$gs3/mesa/root/bin/gz20-scene" ] || exit 1
 linuxgz11=$("$here/asahi-linux.sh" "$dir/linux-gz11" "$src/build/m1n1.macho" gz11 "$gs3/mesa/root")
 gz11ref=$("$here/asahi-gz11-reference.sh" "$dir/gz11-reference")
+# Card GZ20: the reference of the proof scene of GS2, on the same kernel.
+gz20ref=$("$here/asahi-gz11-reference.sh" "$dir/gz20-reference" gz20)
 [ -n "$linuxgz11" ] && [ -s "$linuxgz11" ] && [ -n "$gz11ref" ] && [ -s "$gz11ref" ] || exit 1
+[ -n "$gz20ref" ] && [ -s "$gz20ref" ] || exit 1
 inputs=$dir/inputs
 mkdir -p "$inputs"
 ln -sfn "$src/build/m1n1.macho" "$inputs/m1n1.macho"
 ln -sfn "$linuxgz11" "$inputs/linux-gz11.macho"
 ln -sfn "$gz11ref" "$inputs/gz11-reference.ppm"
+ln -sfn "$gz20ref" "$inputs/gz20-reference.ppm"
 if [ "$only" = gz11 ]; then
 	echo "$inputs"
 	exit 0
