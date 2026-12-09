@@ -1,0 +1,3 @@
+65 apple/agx@206400000: the renderer: the kernel of the launch at <addr>: a USC Shared word of layout 0x2f, not the Vertex/compute of a kernel
+1 apple/agx@206400000: the renderer: the background program: it writes render target 0 as Uint, which is Some(Format { channels: 56, kind: 4, srgb: false, bgra: false })
+3298 lines "GPU channel error" in the guest kernel log

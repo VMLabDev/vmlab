@@ -1,0 +1,16 @@
+test apple::agx::render_tests::a_pbe_that_gz5_does_not_render_is_refused_by_name ... ok
+test apple::agx::render_tests::a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+GZ24: pick, round 0
+agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+GZ24: pick, round 1
+agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+GZ24: tex2d, round 0
+agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+GZ24: tex2d, round 1
+GZ24 timing: pick frame 0: 2 draws, translation 2218 us, conversion 45596 us, probe 45580 us, render pass and write-back 132027 us
+GZ24 timing: pick frame 1: 2 draws, translation 2260 us, conversion 15197 us, probe 15180 us, render pass and write-back 17243 us
+GZ24 timing: tex2d frame 0: 2 draws, translation 1850 us, conversion 36 us, probe 0 us, render pass and write-back 42544 us
+
+test result: FAILED. 284 passed; 10 failed; 0 ignored; 0 measured; 1243 filtered out; finished in 23.99s
+
+exit 101

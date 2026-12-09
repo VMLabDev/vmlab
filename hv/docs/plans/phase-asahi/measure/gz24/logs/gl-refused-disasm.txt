@@ -1,0 +1,31 @@
+apple/agx: the fragment shader at 0x11fff68080, refused:
+preamble:
+   0: 0501140d10c83200       load     r0_r1, du10, 1, lsl 2, i32, xy, a
+   8: 3800                   wait     a
+   a: c500c03d0180f000       mov      du14, dr0
+  12: 0501040d10c01200       load     r0, du10, 0, i32, x, a
+  1a: 3800                   wait     a
+  1c: 9201c07200c07030       csel     $r0, ^r0, 7, ^r0, 7, ult
+  24: 1e05808601000000       imul     r1, $r0.sx, 24
+  2c: c508a03d01803000       mov      u13, r1
+  34: 0e00c01400000000       iadd     r0l, ^r0l.sx, 1
+  3c: c500803d01801000       mov      u12l, r0l
+  44: 8800                   stop
+main:
+   0: 72001004               mov      r0l, thread_in_grid_x
+   4: 72021104               mov      r0h, thread_in_grid_y
+   8: be8506140c00           u16_to_f $r1, ^r0h, rte
+   e: aa85c2020200           fadd     $r1, ^r1, 0.5
+  14: ba85c2c2199e0100       ffma     $r1, ^r1, u14, u15
+  1c: 1a0dc212               fmul     r3, ^r1, 0.015625
+  20: be8106040c00           u16_to_f $r0, ^r0l, rte
+  26: aa81c0020200           fadd     $r0, ^r0, 0.5
+  2c: 1a09c012               fmul     r2, ^r0, 0.015625
+  30: 7e019a098000           mov      r0, u13
+  36: 7e0418098000           mov      r1l, u12l
+  3c: 31114400c0620f42       smpf     r4_r5_r6_r7, du0, r0, r1l, ^r2, 0, 2d, xyzw, auto_lod, a
+  44: 3800                   wait     a
+  46: 480c0000               pixwait  12, 0
+  4a: 09110004f0fc0003       st_tile  r4_r5_r6_r7, 0, 255, 0, u8norm, xyzw
+  52: 8800                   stop
+

@@ -237,8 +237,10 @@ impl Tx<'_> {
     /// The sampler of the job's sampler heap whose handle the 16-bit
     /// register `index` holds (GD19, GZ23): an element of the heap's array,
     /// declared at its first use, the handle less 28 clamped to the array.
+    /// In a job with no heap the register names a bound sampler slot (GZ24)
+    /// and indexes the array of those, clamped, with nothing subtracted.
     fn heap_sampler(&mut self, index: &Operand) -> Result<Id, String> {
-        let n = super::bindless::heap_size(self.bindings)?;
+        let (n, bound) = super::bindless::heap_size(self.bindings)?;
         if index.kind != Kind::Reg || index.size != 16 {
             return Err("a heap index not in a 16-bit register".into());
         }
@@ -251,13 +253,18 @@ impl Tx<'_> {
                 self.m.decorate(v, num::DEC_BINDING, &[super::HEAP_BINDING]);
                 self.heap = Some(v);
                 self.iface.heap_samplers = n;
+                self.iface.heap_bound = bound;
                 v
             }
         };
         let handle = self.read(index, 0, false).ok_or("heap index")?;
         // The chip numbers the heap's samplers from 28; a handle below
         // wraps past the array and takes its last entry.
-        let first = self.m.constant_u32(super::bindless::HEAP_FIRST_HANDLE);
+        let first = self.m.constant_u32(if bound {
+            0
+        } else {
+            super::bindless::HEAP_FIRST_HANDLE
+        });
         let i = self.m.emit(op::I_SUB, &u32_type(), &[handle, first]);
         let last = self.m.constant_u32(n - 1);
         let past = self.m.emit(op::U_GREATER_THAN, &Type::Bool, &[i, last]);

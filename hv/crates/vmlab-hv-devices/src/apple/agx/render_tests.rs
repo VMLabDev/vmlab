@@ -3287,6 +3287,289 @@ fn a_depth_bias_on_a_16_bit_depth_buffer_is_refused_by_name() {
 }
 
 // ---------------------------------------------------------------------
+// GZ24: a texture at an offset the thread computes, through the probe
+// and the table of the renderer.
+
+/// Where the pick scene puts its guest data, in the pages of the GPU-tiled
+/// target, which the triangle scene does not store: the descriptor set,
+/// the 64 textures, the sampler heap, and the fragment shader's uniforms
+/// and code (its words replace the triangle's at `FS_WORDS`).
+const PICK_SET: u64 = TILED;
+const PICK_TEXTURES: u64 = TILED + 0x4000;
+const PICK_HEAP: u64 = TILED + 0x6000;
+const PICK_UNIFORMS: u64 = TILED + 0x7100;
+const PICK_CODE: u64 = TILED + 0x8000;
+/// The set as the Vulkan driver lays out `pick.frag`'s (GZ24-REPORT.md):
+/// binding 4, 64 combined image samplers of 64 bytes, at 256; binding 5,
+/// the storage buffer's address and size, at 4352. The buffer is in the
+/// set's page.
+const PICK_COMBINED: u64 = 256;
+const PICK_SSBO: u64 = 4352;
+const PICK_BUFFER: u64 = 0x3000;
+/// The words of the buffer: block index `(y & !7) + x / 8` reaches 76 in
+/// the framebuffer of 100 by 70.
+const PICK_WORDS_COUNT: u32 = 128;
+/// The heap handle of every element's sampler: entry 3 (the chip numbers
+/// the heap from 28).
+const PICK_HANDLE: u16 = 31;
+
+/// A program of the Vulkan driver's sampling corpus
+/// (`vmlab-hv-agx/tests/corpus/vk_sample.jsonl`): its code, the main part
+/// at 0x100 with an epilog behind it, and the preamble at 0. The epilog is
+/// the one Mesa links for an RGBA8 unorm target, as in the triangle
+/// corpus: `pixwait 12, 0`, `st_tile r4_r5_r6_r7, 0, 255, 0, u8norm, xyzw`
+/// (the driver's programs leave render target 0 in `r4` to `r7`) and
+/// `stop`.
+fn vk_program(name: &str) -> Vec<u8> {
+    const EPILOG: [u8; 14] = [
+        0x48, 0x0c, 0x00, 0x00, 0x09, 0x11, 0x00, 0x04, 0xf0, 0xfc, 0x00, 0x03, 0x88, 0x00,
+    ];
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/vk_sample.jsonl"
+    ));
+    let code = |disasm: &str| -> Vec<u8> {
+        disasm
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .flat_map(|hex| {
+                (0..hex.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    for line in text.lines() {
+        let p: serde_json::Value = serde_json::from_str(line).unwrap();
+        if p["name"] == name {
+            let mut out = code(p["preamble"].as_str().unwrap());
+            assert!(out.len() <= 0x100, "{name}: a preamble of {}", out.len());
+            out.resize(0x100, 0);
+            out.extend(code(p["main"].as_str().unwrap()));
+            out.extend(EPILOG);
+            return out;
+        }
+    }
+    panic!("no {name} in the Vulkan sampling corpus");
+}
+
+/// The texel of the one-texel texture of element `i`.
+fn pick_texel(i: u32) -> [u8; 4] {
+    [
+        4 * i as u8,
+        255 - 4 * i as u8,
+        (i * 37) as u8,
+        255 - i as u8,
+    ]
+}
+
+/// The element block `b` picks in round `round`: 48 distinct elements in
+/// each round, with high bits the program's `& 63` drops.
+fn pick_value(b: u32, round: u32) -> u32 {
+    (b * 37 + 5 + 11 * round) % 48 + 64 * (b % 3)
+}
+
+/// The element pixel (`x`, `y`) samples in round `round`.
+fn pick_element(x: u32, y: u32, round: u32) -> u32 {
+    pick_value((y & !7) + x / 8, round) & 63
+}
+
+/// Write the pick buffer of round `round`.
+fn pick_buffer(scene: &Scene, round: u32) {
+    let words: Vec<u8> = (0..PICK_WORDS_COUNT)
+        .flat_map(|b| pick_value(b, round).to_le_bytes())
+        .collect();
+    scene
+        .memory
+        .write_slice(&words, GuestAddress(more_phys(PICK_SET + PICK_BUFFER)))
+        .unwrap();
+}
+
+/// The triangle scene with two triangles over the whole framebuffer and
+/// the fragment shader `name` of the Vulkan driver's corpus in place of
+/// the uniform colour: `pick` picks one of 64 one-texel textures for each
+/// 8 by 8 block by a value from a storage buffer (GZ24), and `tex2d`
+/// samples the texture of the set's element `fixed`, a descriptor the
+/// preamble loads at a constant offset (GZ23, rung 1). The set's elements
+/// are those of the driver: the texture at 0, a zero sampler (nearest,
+/// clamped to the edge) at 24, the heap handle at 32, no emulated border
+/// (-1) at 34 and no LOD bias at 36.
+fn pick_scene(name: &str, fixed: u32) -> Scene {
+    use super::miptree::{Element, Shape, Tiling};
+    use super::texture::{Dimension, Texture, encode_texture};
+    let full = [
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [-1.0, 1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    let scene = triangle_scene(&full, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let shape = Shape {
+        tiling: Tiling::Linear,
+        element: Element::pixel(4),
+        width: 1,
+        height: 1,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        linear_stride: 16,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    };
+    let mut set = vec![0u8; PICK_BUFFER as usize];
+    for i in 0..64u32 {
+        let texels = PICK_TEXTURES + 128 * u64::from(i);
+        write(texels, &pick_texel(i));
+        let tex = encode_texture(&Texture {
+            dimension: Dimension::D2,
+            channels: 0x28,
+            kind: 0,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            first_level: 0,
+            last_level: 0,
+            address: texels,
+            acceleration: None,
+            sparse: false,
+            shape,
+        });
+        let at = (PICK_COMBINED + 64 * u64::from(i)) as usize;
+        set[at..at + tex.len()].copy_from_slice(&tex);
+        set[at + 32..at + 34].copy_from_slice(&PICK_HANDLE.to_le_bytes());
+        set[at + 34..at + 36].copy_from_slice(&(-1i16).to_le_bytes());
+    }
+    let ssbo = PICK_SET + PICK_BUFFER;
+    let at = PICK_SSBO as usize;
+    set[at..at + 8].copy_from_slice(&ssbo.to_le_bytes());
+    set[at + 8..at + 12].copy_from_slice(&(4 * PICK_WORDS_COUNT).to_le_bytes());
+    write(PICK_SET, &set);
+    pick_buffer(&scene, 0);
+    // The sampler heap of the render pass: four zero samplers.
+    write(PICK_HEAP, &[0u8; 32]);
+    scene.kwrite64(
+        fuzzing::RUN_FRAGMENT + layout::fragment::SAMPLER_ARRAY,
+        PICK_HEAP,
+    );
+    scene.kwrite32(fuzzing::RUN_FRAGMENT + layout::fragment::SAMPLER_COUNT, 4);
+    // The word list: the set in du8, and for `pick` the constants of the
+    // driver (the offsets of the array's sampler index and of the array,
+    // and the mask of `b.y * 8`).
+    let mut u = [0u32; 16];
+    let base = match name {
+        "pick" => PICK_SET,
+        _ => PICK_SET + PICK_COMBINED + 64 * u64::from(fixed),
+    };
+    u[8] = base as u32;
+    u[9] = (base >> 32) as u32;
+    if name == "pick" {
+        u[12] = PICK_COMBINED as u32 + 32;
+        u[13] = PICK_COMBINED as u32;
+        u[14] = !7;
+    }
+    let bytes: Vec<u8> = u.iter().flat_map(|w| w.to_le_bytes()).collect();
+    write(PICK_UNIFORMS, &bytes);
+    write(PICK_CODE, &vk_program(name));
+    write(
+        FS_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(0, 32, PICK_UNIFORMS)],
+            PICK_CODE,
+            0x100,
+            Some(0),
+        ),
+    );
+    scene
+}
+
+/// The pixels of the scene's linear target that differ from `want`, as
+/// (x, y, got, want), the first twelve.
+fn pick_wrong(scene: &Scene, want: impl Fn(u32, u32) -> [u8; 4]) -> (usize, Vec<String>) {
+    let bytes = read(scene, LINEAR, (STRIDE * HEIGHT) as usize);
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = (y * STRIDE + 4 * x) as usize;
+            let w = want(x, y);
+            if bytes[at..at + 4] != w {
+                count += 1;
+                if wrong.len() < 12 {
+                    wrong.push(format!("({x}, {y}): {:?}, want {w:?}", &bytes[at..at + 4]));
+                }
+            }
+        }
+    }
+    (count, wrong)
+}
+
+/// The device test of GZ24: Mesa's Vulkan driver's `pick.frag` (one of 64
+/// textures for each 8 by 8 block, by a value from a storage buffer) draws
+/// the whole framebuffer through the renderer's probe and table. The probe
+/// runs, the real draw samples the element of each pixel's block, and
+/// every pixel is the texel of that element. A second frame with other
+/// values in the buffer is right too. The same frame drawn by `tex2d`, one
+/// texture by a descriptor at a constant offset, runs no probe, and the
+/// time of both is printed (the probe's share of a draw). Each frame is a
+/// scene of its own, as a job's kick is one use of the scene's rings, and
+/// so a renderer of its own, which imports that scene's guest RAM.
+#[test]
+fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
+    let mut times = Vec::new();
+    for round in 0..2 {
+        let scene = pick_scene("pick", 0);
+        pick_buffer(&scene, round);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        eprintln!("GZ24: pick, round {round}");
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "round {round}: {notes:?}");
+        let timing = renderer.timing().unwrap();
+        assert_eq!(timing.draws, 2, "round {round}");
+        assert!(timing.probe_ns > 0, "round {round}: no probe ran");
+        let (count, wrong) = pick_wrong(&scene, |x, y| pick_texel(pick_element(x, y, round)));
+        assert_eq!(count, 0, "round {round}: {count} pixels wrong: {wrong:#?}");
+        times.push(("pick", timing));
+    }
+    for round in 0..2 {
+        let scene = pick_scene("tex2d", 9);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        open(&mut renderer).unwrap();
+        eprintln!("GZ24: tex2d, round {round}");
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "tex2d: {notes:?}");
+        let timing = renderer.timing().unwrap();
+        assert_eq!(timing.probe_ns, 0, "tex2d ran a probe");
+        let (count, wrong) = pick_wrong(&scene, |_, _| pick_texel(9));
+        assert_eq!(count, 0, "tex2d: {count} pixels wrong: {wrong:#?}");
+        times.push(("tex2d", timing));
+    }
+    for (n, (what, t)) in times.iter().enumerate() {
+        eprintln!(
+            "GZ24 timing: {what} frame {}: {} draws, translation {} us, conversion {} us, probe {} us, render pass and write-back {} us",
+            n % 2,
+            t.draws,
+            t.translate_ns / 1000,
+            t.convert_ns / 1000,
+            t.probe_ns / 1000,
+            t.render_ns / 1000
+        );
+    }
+}
+
+// ---------------------------------------------------------------------
 // GZ25: occlusion queries, and draws that kernels write.
 
 /// The job's buffer of occlusion results (`isp_oclqry_base`), eight slots.
