@@ -3002,7 +3002,12 @@ fn vk_program(name: &str) -> Vec<u8> {
 
 /// The texel of the one-texel texture of element `i`.
 fn pick_texel(i: u32) -> [u8; 4] {
-    [4 * i as u8, 255 - 4 * i as u8, (i * 37) as u8, 255 - i as u8]
+    [
+        4 * i as u8,
+        255 - 4 * i as u8,
+        (i * 37) as u8,
+        255 - i as u8,
+    ]
 }
 
 /// The element block `b` picks in round `round`: 48 distinct elements in
