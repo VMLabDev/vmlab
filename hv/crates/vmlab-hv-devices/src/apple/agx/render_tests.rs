@@ -4377,7 +4377,12 @@ fn spill_scene(draws: &[([[f32; 2]; 3], [f32; 4])]) -> Scene {
         let uniforms = FS_UNIFORMS + 0x80 * n as u64;
         let mut u = [0u8; 64];
         u[..8].copy_from_slice(&SPILL_TABLE.to_le_bytes());
-        for (at, c) in [(44, colour[0]), (52, colour[1]), (32, colour[2]), (36, colour[3])] {
+        for (at, c) in [
+            (44, colour[0]),
+            (52, colour[1]),
+            (32, colour[2]),
+            (36, colour[3]),
+        ] {
             u[at..at + 4].copy_from_slice(&c.to_le_bytes());
         }
         write(uniforms, &u);
@@ -4424,10 +4429,7 @@ fn spill_scene(draws: &[([[f32; 2]; 3], [f32; 4])]) -> Scene {
                     ("Scale Z", f(0.5)),
                 ],
             ),
-            pack(
-                "Cull",
-                &[("Front face CCW", 0), ("Flat shading vertex", 3)],
-            ),
+            pack("Cull", &[("Front face CCW", 0), ("Flat shading vertex", 3)]),
             pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
             pack("Fragment Shader Word 1", &[("Pipeline", rel(words))]),
             pack("Fragment Shader Word 2", &[]),
@@ -4481,8 +4483,7 @@ fn overlapping_draws_into_a_spilled_render_target_keep_their_order_in_each_impor
     for mode in [ImportMode::Auto, ImportMode::Copy] {
         for (first, second) in [((left, RED), (right, BLUE)), ((right, BLUE), (left, RED))] {
             let scene = spill_scene(&[first, second]);
-            let mut renderer =
-                VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+            let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
             let Some(imported) = open(&mut renderer) else {
                 return;
             };
@@ -4511,7 +4512,11 @@ fn overlapping_draws_into_a_spilled_render_target_keep_their_order_in_each_impor
             // no output.
             for (x, y) in both.into_iter().chain(neither) {
                 let got = pixel_at(&scene, x, y);
-                assert!(near(got, COLOUR), "{}: the stored target {got:?}", what(x, y));
+                assert!(
+                    near(got, COLOUR),
+                    "{}: the stored target {got:?}",
+                    what(x, y)
+                );
             }
         }
     }

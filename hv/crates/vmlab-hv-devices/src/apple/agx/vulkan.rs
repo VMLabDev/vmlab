@@ -2975,8 +2975,9 @@ impl Gpu {
                             self.name
                         ));
                     }
-                    let made = self.table(users, slot, |_| true, kernels::MAX_COPY_PAGES).and_then(|mut t| {
-                        match self.host_buffer(16) {
+                    let made = self
+                        .table(users, slot, |_| true, kernels::MAX_COPY_PAGES)
+                        .and_then(|mut t| match self.host_buffer(16) {
                             Ok(zero) => {
                                 std::ptr::write_bytes(zero.map, 0, 16);
                                 t.zero = Some(zero);
@@ -2986,8 +2987,7 @@ impl Gpu {
                                 self.free_table(&t);
                                 Err(why)
                             }
-                        }
-                    });
+                        });
                     match made {
                         Ok(tables) => Some(tables),
                         Err(why) => {
@@ -3000,7 +3000,10 @@ impl Gpu {
             };
             // GZ26b4: the copies as they were made, against which the
             // write-back finds what the job's stores changed.
-            let mut before = match tables.as_ref().and_then(|t| t.copies.as_ref().map(|c| (t, c))) {
+            let mut before = match tables
+                .as_ref()
+                .and_then(|t| t.copies.as_ref().map(|c| (t, c)))
+            {
                 Some((t, c)) => {
                     std::slice::from_raw_parts(c.map, t.copied.len() * uat::PAGE as usize).to_vec()
                 }
@@ -4872,7 +4875,8 @@ impl Gpu {
                 extra.push(indices);
             }
             if plan.needs_table() {
-                let (table, zero) = table.ok_or("the draws read guest memory and the job has no address table")?;
+                let (table, zero) =
+                    table.ok_or("the draws read guest memory and the job has no address table")?;
                 out.push[..8].copy_from_slice(&table.to_le_bytes());
                 out.push[8..].copy_from_slice(&zero.to_le_bytes());
             }
