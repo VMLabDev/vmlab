@@ -5599,138 +5599,237 @@ fn the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference(
         );
         return;
     };
-    let (rw, rh, rpixels) = read_ppm(&reference);
-    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
-        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
-    assert_ne!(
-        node, "/dev/dri/renderD128",
-        "C2: the tests never take renderD128"
-    );
-    let dir = tempfile::Builder::new()
-        .prefix("hv-s1-apple-gz11-")
-        .tempdir()
-        .unwrap();
-    let console = dir.path().join("console.sock");
-    let none = serde_json::json!([]);
-    // GZ11b: `software` is lavapipe, the description's `render_device`.
-    let mut display = serde_json::json!({
-        "device": "apple-boot-fb", "gpu": "agx",
-        "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
-    });
-    if node == "software" {
-        display["render_device"] = "software".into();
-    } else {
-        display["render_node"] = node.into();
-    }
-    let extra = serde_json::json!({ "display": display });
-    let mut machine = Running::start_logged(
-        dir.path(),
-        &boot,
-        &console,
-        8,
-        &none,
-        &none,
-        Some("apple-m1"),
-        &extra,
-        Some(
-            "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,vmlab_hv_devices::apple::agx=debug",
-        ),
-    );
-    let display = dir.path().join("display.sock");
-    let log = machine.wait_for("asahi init: shell");
-    for line in ["Initialized asahi", "simple-framebuffer"] {
-        assert!(
-            log.contains(line),
-            "the log lacks {line:?}\n{}",
-            machine.diagnostics()
+    let run = SceneSeam {
+        label: "GZ11",
+        program: "gz11-scene",
+        debug: String::new(),
+        lines: &["gz11-scene: frame 5:"],
+        log_lines: &["apple/agx: a frame of 4 draw(s)"],
+        screenshot: std::env::var_os("VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT"),
+    };
+    run.check(&boot, &reference);
+}
+
+/// The seam of GZ20 (GS1-GPU.md, GS2's proof): the proof scene of the
+/// compute stage on the screen. The same kernel as GZ11's
+/// (`VMLAB_HV_TEST_APPLE_GZ11_LINUX`), whose initramfs has `gz20-scene`:
+/// `gz11-scene.c` built with `GZ20`, an OpenGL ES 3.2 context. Each of its
+/// five frames dispatches a compute shader that fills an image by
+/// imageStore, draws a quad textured with it whose vertices are captured
+/// by transform feedback, draws the captured buffer again as a second
+/// quad, and draws a patch tessellated at fixed levels. The program itself
+/// checks that every frame reads back the same as the first, and that the
+/// captured buffer and the query of primitives written are exact. The
+/// screenshot of the native frame protocol must match the reference
+/// (`VMLAB_HV_TEST_APPLE_GZ20_REFERENCE`, `hv/scripts/asahi-gz11-reference.sh
+/// <dir> gz20`, zink on lavapipe) by GZ11's rule of GX5, and vmlab-hv's log
+/// must have a compute job and the frames by part (GU12). The guest's
+/// `ASAHI_MESA_DEBUG` is `VMLAB_HV_TEST_APPLE_GZ20_DEBUG` when it is set,
+/// else Mesa's default. The render node is that of GZ11's seam, and
+/// `ci::hv-gate-gz11` runs both on lavapipe (`render_device = "software"`).
+/// With `VMLAB_HV_TEST_APPLE_GZ20_SCREENSHOT` the screenshot is written
+/// there as a PPM.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ11, Mesa for aarch64 and the reference picture built from their pinned sources (just asahi-gz11)"
+)]
+fn the_proof_scene_of_gs2_on_mesa_asahi_reaches_the_screen_and_matches_the_reference() {
+    let (Some(boot), Some(reference)) = (
+        input("VMLAB_HV_TEST_APPLE_GZ11_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_GZ20_REFERENCE"),
+    ) else {
+        eprintln!(
+            "skipping the proof scene of apple GZ20: set VMLAB_HV_TEST_APPLE_GZ11_LINUX and VMLAB_HV_TEST_APPLE_GZ20_REFERENCE (just asahi-gz11)"
         );
-    }
-    let mut serial = console_client(&console);
-    let mut n = 0;
-    let fb = shell(
-        &mut machine,
-        &mut serial,
-        &mut n,
-        "cat /proc/device-tree/chosen/framebuffer*/format; echo; dmesg | grep -i -e simple -e 'fb0'",
-    );
-    eprintln!("== the framebuffer ==\n{fb}");
-    let run = shell(
-        &mut machine,
-        &mut serial,
-        &mut n,
-        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp /bin/gz11-scene; echo gz11-scene exit $?",
-    );
-    eprintln!("== gz11-scene ==\n{run}");
-    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
-    eprintln!("== vmlab-hv's GPU lines ==");
-    for line in hv.lines().filter(|line| line.contains("agx")) {
-        eprintln!("{line}");
-    }
-    for line in [
-        "gz11-scene: GL_RENDERER Apple M1",
-        "gz11-scene: modifier 0xc00000000000001,",
-        "gz11-scene: frame 5:",
-        "gz11-scene: done",
-        "gz11-scene exit 0",
-    ] {
-        assert!(
-            run.contains(line),
-            "the program lacks {line:?}\n{run}\n{}",
-            machine.diagnostics()
+        return;
+    };
+    let run = SceneSeam {
+        label: "GZ20",
+        program: "gz20-scene",
+        debug: std::env::var("VMLAB_HV_TEST_APPLE_GZ20_DEBUG").unwrap_or_default(),
+        lines: &[
+            "gz20-scene: GL_VERSION OpenGL ES 3.2",
+            "gz20-scene: frame 5:",
+        ],
+        log_lines: &["apple/agx: a compute job of", "apple/agx: a frame of"],
+        screenshot: std::env::var_os("VMLAB_HV_TEST_APPLE_GZ20_SCREENSHOT"),
+    };
+    run.check(&boot, &reference);
+}
+
+/// A program of the gz11 stage's userland that renders a fixed scene and
+/// copies it into the middle of /dev/fb0, and what its seam asserts beside
+/// the picture.
+struct SceneSeam {
+    /// The name in the comparison's line, `GZ11` or `GZ20`.
+    label: &'static str,
+    /// The program in the initramfs's `/bin`.
+    program: &'static str,
+    /// `ASAHI_MESA_DEBUG` in the guest, none when empty.
+    debug: String,
+    /// Lines the program must print beside its renderer, its modifier and
+    /// its end.
+    lines: &'static [&'static str],
+    /// Lines vmlab-hv's log must have.
+    log_lines: &'static [&'static str],
+    /// Where to write the screenshot as a PPM.
+    screenshot: Option<std::ffi::OsString>,
+}
+
+impl SceneSeam {
+    /// Boot `boot`, run the program, and compare the screenshot with the
+    /// picture of `reference` by GZ11's rule.
+    fn check(&self, boot: &Path, reference: &Path) {
+        let program = self.program;
+        let (rw, rh, rpixels) = read_ppm(reference);
+        let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+            .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+        assert_ne!(
+            node, "/dev/dri/renderD128",
+            "C2: the tests never take renderD128"
         );
-    }
-    // Where the program put the picture: "is at (x, y) of /dev/fb0".
-    let place = run
-        .split("the picture is at (")
-        .nth(1)
-        .and_then(|rest| rest.split(')').next())
-        .and_then(|xy| {
-            let (x, y) = xy.split_once(", ")?;
-            Some((x.trim().parse::<u32>().ok()?, y.trim().parse::<u32>().ok()?))
-        })
-        .unwrap_or_else(|| panic!("the program names no place\n{run}"));
-    assert!(
-        hv.contains("apple/agx: a frame of 4 draw(s)"),
-        "no frame of four draws in the log (GU3)\n{}",
-        machine.diagnostics()
-    );
-    let (width, height, pixels, placeholder) = screenshot(&display);
-    eprintln!("the screenshot is {width}x{height}, the picture at {place:?}");
-    if let Some(path) = std::env::var_os("VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT") {
-        let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
-        for y in 0..height {
-            for x in 0..width {
-                ppm.extend_from_slice(&rgb_at(&pixels, width, x, y));
-            }
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("hv-s1-apple-{}-", self.label.to_lowercase()))
+            .tempdir()
+            .unwrap();
+        let console = dir.path().join("console.sock");
+        let none = serde_json::json!([]);
+        // GZ11b: `software` is lavapipe, the description's `render_device`.
+        let mut display = serde_json::json!({
+            "device": "apple-boot-fb", "gpu": "agx",
+            "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
+        });
+        if node == "software" {
+            display["render_device"] = "software".into();
+        } else {
+            display["render_node"] = node.into();
         }
-        std::fs::write(&path, ppm).unwrap();
+        let extra = serde_json::json!({ "display": display });
+        let mut machine = Running::start_logged(
+            dir.path(),
+            boot,
+            &console,
+            8,
+            &none,
+            &none,
+            Some("apple-m1"),
+            &extra,
+            Some(
+                "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,vmlab_hv_devices::apple::agx=debug",
+            ),
+        );
+        let display = dir.path().join("display.sock");
+        let log = machine.wait_for("asahi init: shell");
+        for line in ["Initialized asahi", "simple-framebuffer"] {
+            assert!(
+                log.contains(line),
+                "the log lacks {line:?}\n{}",
+                machine.diagnostics()
+            );
+        }
+        let mut serial = console_client(&console);
+        let mut n = 0;
+        let fb = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            "cat /proc/device-tree/chosen/framebuffer*/format; echo; dmesg | grep -i -e simple -e 'fb0'",
+        );
+        eprintln!("== the framebuffer ==\n{fb}");
+        let debug = if self.debug.is_empty() {
+            String::new()
+        } else {
+            format!("ASAHI_MESA_DEBUG={} ", self.debug)
+        };
+        let run = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            &format!(
+                "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp {debug}/bin/{program}; echo {program} exit $?"
+            ),
+        );
+        eprintln!("== {program} ==\n{run}");
+        let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+        eprintln!("== vmlab-hv's GPU lines ==");
+        for line in hv.lines().filter(|line| line.contains("agx")) {
+            eprintln!("{line}");
+        }
+        let fixed = [
+            format!("{program}: GL_RENDERER Apple M1"),
+            format!("{program}: modifier 0xc00000000000001,"),
+            format!("{program}: done"),
+            format!("{program} exit 0"),
+        ];
+        for line in fixed
+            .iter()
+            .map(String::as_str)
+            .chain(self.lines.iter().copied())
+        {
+            assert!(
+                run.contains(line),
+                "the program lacks {line:?}\n{run}\n{}",
+                machine.diagnostics()
+            );
+        }
+        // Where the program put the picture: "is at (x, y) of /dev/fb0".
+        let place = run
+            .split("the picture is at (")
+            .nth(1)
+            .and_then(|rest| rest.split(')').next())
+            .and_then(|xy| {
+                let (x, y) = xy.split_once(", ")?;
+                Some((x.trim().parse::<u32>().ok()?, y.trim().parse::<u32>().ok()?))
+            })
+            .unwrap_or_else(|| panic!("the program names no place\n{run}"));
+        for line in self.log_lines {
+            assert!(
+                hv.contains(line),
+                "vmlab-hv's log lacks {line:?} (GU3, GU12)\n{}",
+                machine.diagnostics()
+            );
+        }
+        let (width, height, pixels, placeholder) = screenshot(&display);
+        eprintln!("the screenshot is {width}x{height}, the picture at {place:?}");
+        if let Some(path) = &self.screenshot {
+            let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+            for y in 0..height {
+                for x in 0..width {
+                    ppm.extend_from_slice(&rgb_at(&pixels, width, x, y));
+                }
+            }
+            std::fs::write(path, ppm).unwrap();
+        }
+        assert!(!placeholder, "the frame is a placeholder");
+        assert!(
+            place.0 + rw <= width && place.1 + rh <= height,
+            "the picture of {rw}x{rh} at {place:?} is off the screen of {width}x{height}"
+        );
+        let (compared, edges, off) =
+            gz11_compare((width, height, &pixels), place, (rw, rh, &rpixels));
+        eprintln!(
+            "{}: {compared} pixels compared, {edges} off the reference on its edges, {} elsewhere",
+            self.label,
+            off.len()
+        );
+        for (x, y, got, want) in off.iter().take(20) {
+            eprintln!("  ({x}, {y}) is {got:?}, the reference {want:?}");
+        }
+        assert!(
+            off.is_empty(),
+            "{} pixels away from the edges differ from the reference",
+            off.len()
+        );
+        assert!(
+            edges * 50 <= compared,
+            "{edges} of {compared} pixels on edges differ from the reference"
+        );
+        let complaints = hv_complaints(&machine);
+        eprintln!("== serial ==\n{}", machine.serial());
+        assert!(complaints.is_empty(), "{complaints:#?}");
+        machine.quit();
     }
-    assert!(!placeholder, "the frame is a placeholder");
-    assert!(
-        place.0 + rw <= width && place.1 + rh <= height,
-        "the picture of {rw}x{rh} at {place:?} is off the screen of {width}x{height}"
-    );
-    let (compared, edges, off) = gz11_compare((width, height, &pixels), place, (rw, rh, &rpixels));
-    eprintln!(
-        "GZ11: {compared} pixels compared, {edges} off the reference on its edges, {} elsewhere",
-        off.len()
-    );
-    for (x, y, got, want) in off.iter().take(20) {
-        eprintln!("  ({x}, {y}) is {got:?}, the reference {want:?}");
-    }
-    assert!(
-        off.is_empty(),
-        "{} pixels away from the edges differ from the reference",
-        off.len()
-    );
-    assert!(
-        edges * 50 <= compared,
-        "{edges} of {compared} pixels on edges differ from the reference"
-    );
-    let complaints = hv_complaints(&machine);
-    eprintln!("== serial ==\n{}", machine.serial());
-    assert!(complaints.is_empty(), "{complaints:#?}");
-    machine.quit();
 }
 
 /// GZ22 (GP-i of GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`): the 16K
@@ -6857,7 +6956,9 @@ fn occlusion_queries_and_draws_that_kernels_write_on_mesa_honeykrisp_are_exact()
 /// of both framebuffers checked. The renderbuffers are not compressed
 /// (`nocompress`, as `gz18-xfb` runs): the read-back of a compressed one
 /// runs the driver's decompress kernel, which the model does not yet run
-/// (GZ17c's P4). The render node is
+/// (GZ17c's P4). The guest's `ASAHI_MESA_DEBUG` is
+/// `VMLAB_HV_TEST_APPLE_GZ25B_MESA_DEBUG` when it is set, empty for none
+/// (F2 of GZ25b: the run with compression). The render node is
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
 /// `renderD128`).
 #[test]
@@ -6872,6 +6973,14 @@ fn gles3_occlusion_queries_on_mesa_asahi_are_read_back() {
         );
         return;
     };
+    let debug = std::env::var("VMLAB_HV_TEST_APPLE_GZ25B_MESA_DEBUG")
+        .unwrap_or_else(|_| "nocompress".into());
+    assert!(
+        debug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ','),
+        "VMLAB_HV_TEST_APPLE_GZ25B_MESA_DEBUG holds Mesa's flag names: {debug:?}"
+    );
     let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
         .unwrap_or_else(|_| "/dev/dri/renderD129".into());
     assert_ne!(
@@ -6911,8 +7020,10 @@ fn gles3_occlusion_queries_on_mesa_asahi_are_read_back() {
         &mut machine,
         &mut serial,
         &mut n,
-        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
-         ASAHI_MESA_DEBUG=nocompress /bin/gz25-oq; echo gz25-oq exit $?",
+        &format!(
+            "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
+             ASAHI_MESA_DEBUG={debug} /bin/gz25-oq; echo gz25-oq exit $?"
+        ),
     );
     eprintln!("== gz25-oq ==\n{run}");
     print_agx_lines(&machine);

@@ -63,7 +63,8 @@ use std::sync::{Arc, OnceLock};
 use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 use vmlab_hv_agx::translate::{
-    COMPUTED_PUSH_BYTES, Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_LOOKUP, PUSH_PROBE,
+    Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS,
+    PUSH_LOOKUP, PUSH_PROBE, STEPS_PUSH_BYTES,
 };
 
 use super::background::{self, Background};
@@ -364,6 +365,15 @@ impl VulkanRenderer {
         self.gpu.as_ref().map(|gpu| gpu.draws.len())
     }
 
+    /// Set the budget of a render's steps (#1889), once the device is
+    /// open: for a test of the refusal.
+    #[cfg(test)]
+    pub fn set_render_steps(&mut self, steps: u64) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.render_steps = steps;
+        }
+    }
+
     /// Open the device now; the error says why it does not.
     pub fn open(&mut self) -> Result<&Gpu, String> {
         if let Some(why) = &self.failed {
@@ -498,16 +508,28 @@ impl VulkanRenderer {
             ));
         }
         let mut targets = targets(job, users)?;
-        if targets.is_empty() {
+        let program = self.program;
+        // R1 of GZ25b: a job that stores no render target (attachments of
+        // `storeOp` DONT_CARE, or none) still runs the draws of its stream,
+        // whose depth tests and occlusion queries count; with no stream it
+        // has nothing to do.
+        if targets.is_empty() && (program != Program::Guest || stream.is_none()) {
             return Ok(());
         }
-        target::sample_locations(fragment.multisamplectl, target::job_samples(&targets)?)?;
-        let program = self.program;
+        // The samples of the render pass: its targets', or with none those
+        // of its sample locations.
+        let samples = if targets.is_empty() {
+            target::samples_of_locations(fragment.multisamplectl)?
+        } else {
+            target::job_samples(&targets)?
+        };
+        target::sample_locations(fragment.multisamplectl, samples)?;
         // GZ26b: where each target is in the tile, and whether it is sRGB,
         // are the end-of-tile program's stores (F4, F5 of GZ26).
         let tile = match program {
             Program::Guest => {
-                let tile = background::tilebuffer(users, job.vm_slot, &fragment, &mut targets)?;
+                let mut tile = background::tilebuffer(users, job.vm_slot, &fragment, &mut targets)?;
+                tile.samples = samples;
                 for t in &targets {
                     host_format(t.format).ok_or_else(|| {
                         format!(
@@ -576,6 +598,11 @@ impl VulkanRenderer {
         {
             zs_without_draws(users, job.vm_slot, &z)?;
         }
+        // R1 of GZ25b: with no draw, a job that stores no target writes
+        // nothing more.
+        if targets.is_empty() && plan.as_ref().is_none_or(|p| p.draws.is_empty()) {
+            return Ok(());
+        }
         let translated = started.elapsed();
         // GZ10d: the host form of each texture the draws sample, from the
         // cache or converted from guest RAM.
@@ -604,6 +631,7 @@ impl VulkanRenderer {
                 job.vm_slot,
                 &targets,
                 extent,
+                samples,
                 layers,
                 program,
                 None,
@@ -625,6 +653,7 @@ impl VulkanRenderer {
             job.vm_slot,
             &targets,
             extent,
+            samples,
             layers,
             program,
             bg.as_ref(),
@@ -1131,8 +1160,13 @@ struct DrawBuffers {
     shader_tables: Vec<Vec<vk::ImageView>>,
     /// GZ24: each draw's push constants: the address table's two words,
     /// then for a draw with a computed texture the device address of its
-    /// table's keys and that of its probe's buffer.
-    draw_push: Vec<[u8; 32]>,
+    /// table's keys and that of its probe's buffer, then for a draw that
+    /// counts its steps the budget of a thread and the address of the
+    /// status word (#1889).
+    draw_push: Vec<[u8; STEPS_PUSH_BYTES as usize]>,
+    /// #1889: the word a thread of a draw past its budget of steps sets,
+    /// mapped, when a draw's shader counts its steps.
+    steps_status: Option<*mut u8>,
     /// GZ24: each draw's probe buffer, mapped, and its bytes: the set and
     /// the lost count of a probe, the miss count of a real draw.
     probes: Vec<Option<(*mut u8, usize)>>,
@@ -1203,7 +1237,9 @@ struct Features {
     /// `vertexPipelineStoresAndAtomics`: the same in a vertex shader.
     vertex_stores: bool,
     /// `fragmentStoresAndAtomics`: a fragment or background program that
-    /// writes a spilled render target by address (GZ26b3).
+    /// writes a spilled render target by address (GZ26b3), and the status
+    /// word a fragment shader's thread past its budget of steps sets
+    /// (#1889).
     fragment_stores: bool,
     /// `occlusionQueryPrecise`: the exact count of a counting occlusion
     /// query (GD21, GZ25).
@@ -1366,6 +1402,12 @@ pub struct Gpu {
     /// The steps a thread of a kernel may take in one submission, from the
     /// rate of the submissions before (#1882, `cdm::next_budget`).
     step_budget: u64,
+    /// The steps all the threads of the draws of one render may take, from
+    /// the rate of the renders before (#1889, `cdm::render_thread_budget`).
+    render_steps: u64,
+    /// The device has had a submission (#1889): the first holds the
+    /// device's start-up, and its time does not size a budget.
+    submitted: bool,
     /// The RAM the import maps: kept until the device is gone.
     _memory: GuestMemory,
 }
@@ -1934,6 +1976,8 @@ impl Gpu {
                 features,
                 write_back_ns: 0,
                 step_budget: super::cdm::MAX_THREAD_STEPS,
+                render_steps: super::cdm::MAX_RENDER_STEPS,
+                submitted: false,
                 _memory: memory.clone(),
             };
             // From here Drop destroys what was made, the instance included.
@@ -2855,7 +2899,9 @@ impl Gpu {
     }
 
     /// The render pass of one fragment job (GD3) with its stored
-    /// attachments, and their write-back to guest RAM (GD6).
+    /// attachments, and their write-back to guest RAM (GD6). `samples` is
+    /// the job's samples: its targets', or those of its sample locations
+    /// when it stores none (R1 of GZ25b).
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -2863,6 +2909,7 @@ impl Gpu {
         slot: u32,
         targets: &[Target],
         extent: (u32, u32),
+        samples: u32,
         layers: u32,
         program: Program,
         bg: Option<&Background>,
@@ -2929,7 +2976,9 @@ impl Gpu {
         // is waited for before any of its objects is destroyed or its
         // staging memory read.
         unsafe {
-            let staging = self.host_buffer(staging_size as u64)?;
+            // A job that stores no target has no staging bytes: Vulkan
+            // makes no buffer of none.
+            let staging = self.host_buffer(staging_size.max(16) as u64)?;
             for (((target, span), at), meta) in targets.iter().zip(&spans).zip(&offsets).zip(&metas)
             {
                 let packed =
@@ -3036,6 +3085,13 @@ impl Gpu {
             let mut sampled: Made = Vec::new();
             let mut samplers = Vec::new();
             let plan = plan.filter(|p| !p.draws.is_empty());
+            // #1889: each thread's share of the budget of the render's
+            // steps.
+            let pixels = u64::from(extent.0) * u64::from(extent.1) * u64::from(layers.max(1));
+            let thread_steps = super::cdm::render_thread_budget(
+                self.render_steps,
+                plan.map_or(0, |p| p.counted_invocations(pixels)),
+            );
             // GZ9b: the depth and stencil attachment, its values from guest
             // memory where the job loads them.
             let zs = plan.and_then(|p| p.zs).map(|z| (z, ZsHost::of(&z)));
@@ -3051,8 +3107,8 @@ impl Gpu {
                 self.features.input_attachments,
             );
             // GZ26b2c: what a multisampled render pass does not take.
-            let checked =
-                checked.and_then(|()| self.multisampled(targets, layers, program, zs.is_some()));
+            let checked = checked
+                .and_then(|()| self.multisampled(targets, samples, layers, program, zs.is_some()));
             let layered = layers > 1
                 || plan.is_some_and(|p| {
                     p.draws
@@ -3094,7 +3150,7 @@ impl Gpu {
                 }
                 Some(plan)
                     if !self.features.computed
-                        && plan.draws.iter().any(|d| plan.push_bytes(d) == COMPUTED_PUSH_BYTES) =>
+                        && plan.draws.iter().any(|d| plan.computed(d)) =>
                 {
                     Err(format!(
                         "a texture at an offset the thread computes, which needs fragmentStoresAndAtomics, shaderBufferInt64Atomics and shaderSampledImageArrayNonUniformIndexing, which {} lacks (GZ24)",
@@ -3133,6 +3189,24 @@ impl Gpu {
                 }
                 Some(plan)
                     if !self.features.vertex_stores
+                        && plan.draws.iter().any(|d| plan.shaders[d.vs].steps) =>
+                {
+                    Err(format!(
+                        "a loop in a vertex shader, whose bound of steps needs vertexPipelineStoresAndAtomics, which {} lacks (#1889)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.fragment_stores
+                        && plan.draws.iter().any(|d| plan.shaders[d.fs].steps) =>
+                {
+                    Err(format!(
+                        "a loop in a fragment shader, whose bound of steps needs fragmentStoresAndAtomics, which {} lacks (#1889)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.vertex_stores
                         && plan.draws.iter().any(|d| plan.shaders[d.vs].stores) =>
                 {
                     Err(format!(
@@ -3157,6 +3231,7 @@ impl Gpu {
                     }),
                     textures,
                     probe,
+                    thread_steps,
                     &mut extra,
                     &mut sampled,
                     &mut samplers,
@@ -3173,11 +3248,12 @@ impl Gpu {
                 Ok(buffers)
             })
             .and_then(|buffers| {
-                self.record_and_wait(
+                let took = self.record_and_wait(
                     targets,
                     &offsets,
                     &staging,
                     extent,
+                    samples,
                     layers,
                     program,
                     // The background program's push constants: the
@@ -3204,6 +3280,10 @@ impl Gpu {
                     &mut pool,
                     &mut queries,
                 )?;
+                // #1889: the budget of the next render from this one's
+                // rate, and the refusal of a job a thread of whose draws
+                // ran past its budget.
+                self.render_steps_checked(plan, &buffers, thread_steps, took)?;
                 // GD21: each draw's host query into its slot.
                 if let Some(plan) = plan
                     && queries != vk::QueryPool::null()
@@ -3382,6 +3462,60 @@ impl Gpu {
         Ok(())
     }
 
+    /// After a render whose submission took `took_ns` on the host
+    /// (#1889): the budget of the next render's steps from this one's rate
+    /// (`cdm::next_budget`), and the refusal of the job by name when a
+    /// thread of its draws ran past its `thread_steps`, as for a kernel
+    /// (#1882). A render with no draw that counts its steps leaves the
+    /// budget, and only marks the device as having had a submission.
+    ///
+    /// # Safety
+    ///
+    /// The submission that wrote the status word has been waited for.
+    unsafe fn render_steps_checked(
+        &mut self,
+        plan: Option<&Plan>,
+        buffers: &DrawBuffers,
+        thread_steps: u64,
+        took_ns: u64,
+    ) -> Result<(), String> {
+        let first = !std::mem::replace(&mut self.submitted, true);
+        let Some((plan, status)) = plan.zip(buffers.steps_status) else {
+            return Ok(());
+        };
+        // SAFETY: the function's contract: the host-coherent word is
+        // written by the submission waited for.
+        let over = unsafe {
+            let word = std::ptr::read_volatile(status.cast::<u32>());
+            std::ptr::write_volatile(status.cast::<u32>(), 0);
+            word != 0
+        };
+        let budget = self.render_steps;
+        self.render_steps =
+            super::cdm::next_budget(budget, super::cdm::MAX_RENDER_STEPS, took_ns, over, first);
+        if self.render_steps != budget {
+            log::debug!(
+                "apple/agx: the budget of a render's steps is now {}, after a submission of {} us",
+                self.render_steps,
+                took_ns / 1000
+            );
+        }
+        if !over {
+            return Ok(());
+        }
+        let draws: Vec<String> = plan
+            .draws
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| plan.counts_steps(d))
+            .map(|(n, _)| n.to_string())
+            .collect();
+        Err(format!(
+            "a thread of draw {} ran past its {thread_steps} steps of one submission (#1889): a draw cannot be split into parts, and the host would run it past its time of a submission",
+            draws.join(", ")
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     unsafe fn record_and_wait(
         &mut self,
@@ -3389,6 +3523,7 @@ impl Gpu {
         offsets: &[usize],
         staging: &Allocation,
         extent: (u32, u32),
+        samples: u32,
         layers: u32,
         program: Program,
         table: Option<(u64, u64)>,
@@ -3398,14 +3533,14 @@ impl Gpu {
         images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
         pool: &mut vk::DescriptorPool,
         queries: &mut vk::QueryPool,
-    ) -> VkResult<()> {
+    ) -> VkResult<u64> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
             let n = targets.len();
             // GZ26b2c: the samples of the render pass, one count for every
-            // target (`target::job_samples`).
-            let samples = targets.first().map_or(1, |t| t.view.samples);
+            // target (`target::job_samples`), or with no target those of
+            // its sample locations.
             let ms = samples > 1;
             // GZ9b: a fragment shader that reads the tile reads the colour
             // attachments as input attachments, in the layout of local read.
@@ -3848,7 +3983,7 @@ impl Gpu {
                         .command_buffer_count(1),
                 )
                 .map_err(vkerr("vkAllocateCommandBuffers"))?[0];
-            let result = (|| -> VkResult<()> {
+            let result = (|| -> VkResult<u64> {
                 let d = &self.device;
                 d.begin_command_buffer(
                     cb,
@@ -4378,6 +4513,7 @@ impl Gpu {
                 d.end_command_buffer(cb)
                     .map_err(vkerr("vkEndCommandBuffer"))?;
                 let buffers = [cb];
+                let started = std::time::Instant::now();
                 d.queue_submit(
                     self.queue,
                     &[vk::SubmitInfo::default().command_buffers(&buffers)],
@@ -4387,9 +4523,13 @@ impl Gpu {
                 // A job is done when the call returns (queue.rs): wait for
                 // the device, with no limit of time.
                 let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
+                // #1889: the host time of the submission, which sizes the
+                // budget of the draws' steps.
+                let took = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 d.reset_fences(&[self.fence])
                     .map_err(vkerr("vkResetFences"))?;
-                waited.map_err(vkerr("vkWaitForFences"))
+                waited.map_err(vkerr("vkWaitForFences"))?;
+                Ok(took)
             })();
             self.device.free_command_buffers(self.pool, &[cb]);
             result
@@ -4830,6 +4970,7 @@ impl Gpu {
         table: Option<(u64, u64)>,
         textures: &Textures,
         probe: bool,
+        thread_steps: u64,
         extra: &mut Vec<Allocation>,
         sampled: &mut Made,
         samplers: &mut Vec<vk::Sampler>,
@@ -4884,11 +5025,28 @@ impl Gpu {
             // with a computed texture: a probe's set, or a real draw's
             // miss count and the sorted keys of its table.
             out.probe = probe;
+            // #1889: the status word of the draws that count their steps.
+            let status = if plan.draws.iter().any(|d| plan.counts_steps(d)) {
+                let word = self.host_buffer(16)?;
+                std::ptr::write_bytes(word.map, 0, 16);
+                out.steps_status = Some(word.map);
+                let address = word.address;
+                extra.push(word);
+                address
+            } else {
+                0
+            };
             for d in &plan.draws {
-                let mut push = [0u8; 32];
+                let mut push = [0u8; STEPS_PUSH_BYTES as usize];
                 push[..16].copy_from_slice(&out.push);
+                if plan.counts_steps(d) {
+                    push[PUSH_DRAW_BUDGET as usize..PUSH_DRAW_BUDGET as usize + 8]
+                        .copy_from_slice(&thread_steps.to_le_bytes());
+                    push[PUSH_DRAW_STATUS as usize..PUSH_DRAW_STATUS as usize + 8]
+                        .copy_from_slice(&status.to_le_bytes());
+                }
                 let mut mapped = None;
-                if plan.push_bytes(d) == COMPUTED_PUSH_BYTES {
+                if plan.computed(d) {
                     let bytes = if probe { PROBE_BYTES } else { PROBE_SLOTS_AT };
                     let buffer = self.host_buffer(bytes)?;
                     std::ptr::write_bytes(buffer.map, 0, bytes as usize);
@@ -5521,11 +5679,11 @@ impl Gpu {
     fn multisampled(
         &self,
         targets: &[Target],
+        samples: u32,
         layers: u32,
         program: Program,
         zs: bool,
     ) -> Result<(), String> {
-        let samples = target::job_samples(targets)?;
         if samples <= 1 {
             return Ok(());
         }

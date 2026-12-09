@@ -80,7 +80,10 @@ pub use computed::{
 };
 pub use flow::MEMORY_STEPS;
 pub use frag::{CfBinding, Input, SLOT_POS};
-pub use kernel::{KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_GLOBAL, PUSH_STATUS};
+pub use kernel::{
+    KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_STATUS,
+    STEPS_PUSH_BYTES,
+};
 pub use memory::DEVICE_SEQUENCE;
 pub use residency::{
     MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
@@ -229,6 +232,13 @@ pub struct Bindings {
     /// and 3 of GD18, GZ24): refused, the probe form, or the real draw
     /// with its table.
     pub computed: Computed,
+    /// #1889: a vertex or fragment shader of a draw counts the steps of its
+    /// loops against a budget of the submission, as a kernel always does
+    /// (#1882): a program with a loop then takes [`STEPS_PUSH_BYTES`] of
+    /// push constants, and a thread past its budget leaves every loop,
+    /// writes nothing more and sets the status word. Off for a background
+    /// or end-of-tile program, whose push constants are the renderer's own.
+    pub count_steps: bool,
     /// GZ18c: the imageblock of a kernel whose `USC Shared` word has an
     /// imageblock layout (`block.rs`); `None` for any other program.
     pub imageblock: Option<Imageblock>,
@@ -302,6 +312,11 @@ pub struct Interface {
     /// are [`COMPUTED_PUSH_BYTES`], with the table's keys and the probe's
     /// buffer, and a draw of it runs the probe first (GZ24).
     pub computed: bool,
+    /// #1889: the module counts the steps of its loops: its push constants
+    /// are [`STEPS_PUSH_BYTES`], with the budget at [`PUSH_DRAW_BUDGET`]
+    /// and the status word's address at [`PUSH_DRAW_STATUS`], and a draw
+    /// of it needs stores in its stage on the host.
+    pub counts_steps: bool,
     /// A vertex program stores to guest memory (GZ18b): the rasterization
     /// shader of a geometry shader in Mesa writes the transform feedback
     /// (`create_gs_rast_shader`), so a draw of it needs
@@ -428,6 +443,12 @@ pub fn translate(
         .flatten()
         .chain(&program.main)
         .any(|ins| ins.op == Op::FlushMemoryToTexture);
+    // #1889: a draw's shader with a loop counts its steps, as a kernel's
+    // thread does.
+    t.draw_steps = bindings.count_steps
+        && matches!(stage, Stage::Vertex | Stage::Fragment)
+        && flow::has_loop(program);
+    t.iface.counts_steps = t.draw_steps;
     if flow::has_control_flow(program) {
         // The flag of the thread's execution, which the control flow
         // instructions compute from `r0l`.
@@ -577,6 +598,10 @@ struct Tx<'a> {
     exec: Option<Id>,
     /// The loops around the instruction being translated (#1882).
     loops: u32,
+    /// A vertex or fragment shader of a draw whose loops count their steps
+    /// (#1889, [`Bindings::count_steps`]): its push constants are
+    /// [`STEPS_PUSH_BYTES`].
+    draw_steps: bool,
     /// The derivatives of the next instruction, taken ahead of the
     /// selection on the execution flag that runs it (GR3, [`flow`]).
     hoisted: Option<Hoisted>,
@@ -711,6 +736,7 @@ impl<'a> Tx<'a> {
             known: HashMap::new(),
             exec: None,
             loops: 0,
+            draw_steps: false,
             hoisted: None,
             fs: frag::FragState::default(),
             vs: vertex::VertexState::default(),

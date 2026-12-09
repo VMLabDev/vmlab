@@ -36,12 +36,45 @@
  *
  * The picture is chosen so that a conforming rasteriser gives the same
  * pixels away from the edges (GX5): highp everywhere, a texture sampled
- * nearest, alpha that is a sum of halves and fifths. Written for this repo
- * (C1, D3); it copies nothing of Mesa.
+ * nearest, alpha that is a sum of halves and fifths.
+ *
+ * Built with GZ20 (row GZ20 of GS1-GPU.md, the proof of GS2) the same
+ * source is the program `gz20-scene`: an OpenGL ES 3.2 context and another
+ * fixed scene of 256 by 192 pixels, in the same three modes (the guest's
+ * framebuffer, the Wayland window, the reference). Each frame:
+ *
+ * 1. a compute shader fills an RGBA8 image of 32 by 24 texels by
+ *    imageStore (8 by 8 blocks of a two-tone pattern over a ramp of red and
+ *    green), and a glMemoryBarrier makes it a texture for the draws;
+ * 2. the colour is cleared to a dark blue (no depth buffer);
+ * 3. a quad of two triangles on the left whose vertex shader moves and
+ *    scales a unit square and computes its texture coordinates, captured by
+ *    transform feedback (gl_Position and the coordinates, interleaved)
+ *    inside a GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN query, and drawn
+ *    with the image sampled nearest;
+ * 4. the captured buffer drawn again as the vertex buffer of a second quad
+ *    moved right, its texels swizzled (green, blue, red), so the middle
+ *    quad is there only if the capture was;
+ * 5. one patch of four control points in the quads domain, tessellated at
+ *    fixed levels (outer 2, 8, 2, 8, inner 8, 2) and bent by the
+ *    evaluation shader into a half ring on the right whose arcs are eight
+ *    chords, its colour by the radius.
+ *
+ * In the guest every frame must read back the same as the first, and after
+ * each the captured buffer must hold the six vertices exactly and the
+ * query read 2. Each frame is timed from the dispatch to the return of
+ * glFinish (GU12). Written for this repo (C1, D3); it copies nothing of
+ * Mesa.
  */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#ifdef GZ20
+#include <GLES3/gl32.h>
+#define NAME "gz20-scene"
+#else
 #include <GLES2/gl2.h>
+#define NAME "gz11-scene"
+#endif
 #include <GLES2/gl2ext.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -75,13 +108,22 @@
 #define EGL_NO_CONFIG_KHR ((EGLConfig)0)
 #endif
 
+#ifdef GZ20
+/* OpenGL ES 3.2: EGL_CONTEXT_MAJOR_VERSION is EGL_CONTEXT_CLIENT_VERSION. */
+#define CONTEXT_VERSION EGL_CONTEXT_CLIENT_VERSION, 3, 0x30FB, 2
+#define RENDERABLE 0x40 /* EGL_OPENGL_ES3_BIT */
+#else
+#define CONTEXT_VERSION EGL_CONTEXT_CLIENT_VERSION, 2
+#define RENDERABLE EGL_OPENGL_ES2_BIT
+#endif
+
 #define WIDTH 256
 #define HEIGHT 192
 #define FRAMES 5
 
 static int fail(const char *what)
 {
-	printf("gz11-scene: %s failed (EGL error 0x%x, GL error 0x%x)\n", what,
+	printf(NAME ": %s failed (EGL error 0x%x, GL error 0x%x)\n", what,
 	       eglGetError(), glGetError());
 	return 1;
 }
@@ -93,6 +135,7 @@ static uint64_t now_us(void)
 	return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
 }
 
+#ifndef GZ20
 static const char *vs_colour =
 	"attribute vec3 pos;\n"
 	"attribute vec4 colour;\n"
@@ -141,6 +184,7 @@ static const GLfloat yellow_quad[] = {
 static const GLfloat cyan_quad[] = {
 	QUAD(0.3f, 0.1f, 0.7f, 0.6f, -0.8f, 0.0f, 0.8f, 1.0f, 0.4f),
 };
+#endif
 
 static GLuint shader(GLenum kind, const char *source)
 {
@@ -152,12 +196,13 @@ static GLuint shader(GLenum kind, const char *source)
 	if (!ok) {
 		char log[512];
 		glGetShaderInfoLog(s, sizeof(log), NULL, log);
-		printf("gz11-scene: the shader does not compile: %s\n", log);
+		printf(NAME ": the shader does not compile: %s\n", log);
 		return 0;
 	}
 	return s;
 }
 
+#ifndef GZ20
 static GLuint program(const char *vs_source, const char *fs_source, const char *second)
 {
 	GLuint vs = shader(GL_VERTEX_SHADER, vs_source);
@@ -173,7 +218,7 @@ static GLuint program(const char *vs_source, const char *fs_source, const char *
 	GLint ok = 0;
 	glGetProgramiv(p, GL_LINK_STATUS, &ok);
 	if (!ok) {
-		printf("gz11-scene: the program does not link\n");
+		printf(NAME ": the program does not link\n");
 		return 0;
 	}
 	return p;
@@ -263,6 +308,289 @@ static void scene_draw(const struct scene *s)
 	glDisable(GL_BLEND);
 }
 
+/* Nothing to check after a frame of GZ11's scene. */
+static int scene_check(const struct scene *s)
+{
+	return 1;
+}
+#else
+#define TEX_W 32
+#define TEX_H 24
+/* Floats a captured vertex: gl_Position (4) and v_uv (2). */
+#define CAPTURED 6
+#define VERTICES 6
+
+static const char *cs_fill =
+	"#version 320 es\n"
+	"layout(local_size_x = 8, local_size_y = 8) in;\n"
+	"layout(rgba8, binding = 0) writeonly uniform highp image2D img;\n"
+	"void main() {\n"
+	"    ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+	"    float b = ((p.x / 8 + p.y / 8) % 2 == 0) ? 1.0 : 0.25;\n"
+	"    imageStore(img, p, vec4(float(p.x * 8) / 255.0, float(p.y * 10) / 255.0, b, 1.0));\n"
+	"}\n";
+/* The unit square moved and scaled; the texture coordinates computed. */
+static const char *vs_capture =
+	"#version 320 es\n"
+	"in vec2 pos;\n"
+	"uniform vec2 scale;\n"
+	"uniform vec2 offset;\n"
+	"out highp vec2 v_uv;\n"
+	"void main() {\n"
+	"    v_uv = pos * 0.5 + 0.5;\n"
+	"    gl_Position = vec4(pos * scale + offset, 0.0, 1.0);\n"
+	"}\n";
+static const char *fs_capture =
+	"#version 320 es\n"
+	"precision highp float;\n"
+	"uniform highp sampler2D tex;\n"
+	"in highp vec2 v_uv;\n"
+	"out vec4 o;\n"
+	"void main() { o = texture(tex, v_uv); }\n";
+/* The captured vertices drawn again, moved right. */
+static const char *vs_replay =
+	"#version 320 es\n"
+	"in vec4 pos;\n"
+	"in vec2 uv;\n"
+	"out highp vec2 v_uv;\n"
+	"void main() { v_uv = uv; gl_Position = pos + vec4(0.5625, 0.0, 0.0, 0.0); }\n";
+static const char *fs_replay =
+	"#version 320 es\n"
+	"precision highp float;\n"
+	"uniform highp sampler2D tex;\n"
+	"in highp vec2 v_uv;\n"
+	"out vec4 o;\n"
+	"void main() { vec4 t = texture(tex, v_uv); o = vec4(t.g, t.b, t.r, 1.0); }\n";
+static const char *vs_patch =
+	"#version 320 es\n"
+	"in vec2 pos;\n"
+	"void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n";
+static const char *tcs_patch =
+	"#version 320 es\n"
+	"layout(vertices = 4) out;\n"
+	"void main() {\n"
+	"    gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;\n"
+	"    if (gl_InvocationID == 0) {\n"
+	"        gl_TessLevelOuter[0] = 2.0;\n"
+	"        gl_TessLevelOuter[1] = 8.0;\n"
+	"        gl_TessLevelOuter[2] = 2.0;\n"
+	"        gl_TessLevelOuter[3] = 8.0;\n"
+	"        gl_TessLevelInner[0] = 8.0;\n"
+	"        gl_TessLevelInner[1] = 2.0;\n"
+	"    }\n"
+	"}\n";
+/* u is the angle over half a turn, v the radius from 16 to 44 pixels,
+ * around the pixel (204, 60) of the picture. */
+static const char *tes_patch =
+	"#version 320 es\n"
+	"layout(quads, equal_spacing, ccw) in;\n"
+	"out highp float f_v;\n"
+	"void main() {\n"
+	"    vec4 a = mix(gl_in[0].gl_Position, gl_in[1].gl_Position, gl_TessCoord.x);\n"
+	"    vec4 b = mix(gl_in[3].gl_Position, gl_in[2].gl_Position, gl_TessCoord.x);\n"
+	"    vec4 p = mix(a, b, gl_TessCoord.y);\n"
+	"    float angle = p.x * 3.14159265;\n"
+	"    float radius = 16.0 + 28.0 * p.y;\n"
+	"    f_v = p.y;\n"
+	"    gl_Position = vec4(0.59375 + radius * cos(angle) / 128.0,\n"
+	"                       -0.375 + radius * sin(angle) / 96.0, 0.0, 1.0);\n"
+	"}\n";
+static const char *fs_patch =
+	"#version 320 es\n"
+	"precision highp float;\n"
+	"in highp float f_v;\n"
+	"out vec4 o;\n"
+	"void main() { o = vec4(0.25 + 0.5 * f_v, 0.875 - 0.5 * f_v, 0.5, 1.0); }\n";
+
+/* The unit square as two triangles, and the patch's corners. */
+static const GLfloat square[VERTICES * 2] = {
+	-1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f,
+	-1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f,
+};
+static const GLfloat corners[4 * 2] = {
+	0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f,
+};
+/* The left quad: x from -0.9375 to -0.4375 (64 pixels, 2 a texel), y from
+ * -0.25 to 0.25 (48 pixels, 2 a texel). */
+static const GLfloat capture_scale[2] = { 0.25f, 0.25f };
+static const GLfloat capture_offset[2] = { -0.6875f, 0.0f };
+/* The words after the captured vertices, which the capture must not touch. */
+#define PATTERN 0x5a5a5a5au
+#define SPARE 6
+
+/* A program of the shaders in `sources`, one for each kind in `kinds`, the
+ * attribute `pos` at 0 and `uv` at 1; with `varyings`, captured
+ * interleaved. */
+static GLuint program(const GLenum *kinds, const char *const *sources, int count,
+		      const char *const *varyings, int captured)
+{
+	GLuint p = glCreateProgram();
+	for (int i = 0; i < count; i++) {
+		GLuint s = shader(kinds[i], sources[i]);
+		if (!s)
+			return 0;
+		glAttachShader(p, s);
+	}
+	glBindAttribLocation(p, 0, "pos");
+	glBindAttribLocation(p, 1, "uv");
+	if (captured)
+		glTransformFeedbackVaryings(p, captured, varyings, GL_INTERLEAVED_ATTRIBS);
+	glLinkProgram(p);
+	GLint ok = 0;
+	glGetProgramiv(p, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		char log[1024];
+		glGetProgramInfoLog(p, sizeof(log), NULL, log);
+		printf(NAME ": a program does not link: %s\n", log);
+		return 0;
+	}
+	return p;
+}
+
+struct scene {
+	GLuint fill, capture, replay, patch;
+	GLuint image, square, corners, captured, query;
+};
+
+static int scene_setup(struct scene *s)
+{
+	const GLenum cs[] = { GL_COMPUTE_SHADER };
+	const GLenum vf[] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
+	const GLenum tess[] = { GL_VERTEX_SHADER, GL_TESS_CONTROL_SHADER,
+				GL_TESS_EVALUATION_SHADER, GL_FRAGMENT_SHADER };
+	const char *fill[] = { cs_fill };
+	const char *capture[] = { vs_capture, fs_capture };
+	const char *replay[] = { vs_replay, fs_replay };
+	const char *patch[] = { vs_patch, tcs_patch, tes_patch, fs_patch };
+	const char *varyings[] = { "gl_Position", "v_uv" };
+	s->fill = program(cs, fill, 1, NULL, 0);
+	s->capture = program(vf, capture, 2, varyings, 2);
+	s->replay = program(vf, replay, 2, NULL, 0);
+	s->patch = program(tess, patch, 4, NULL, 0);
+	if (!s->fill || !s->capture || !s->replay || !s->patch)
+		return 0;
+	glGenTextures(1, &s->image);
+	glBindTexture(GL_TEXTURE_2D, s->image);
+	glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, TEX_W, TEX_H);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glGenBuffers(1, &s->square);
+	glBindBuffer(GL_ARRAY_BUFFER, s->square);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(square), square, GL_STATIC_DRAW);
+	glGenBuffers(1, &s->corners);
+	glBindBuffer(GL_ARRAY_BUFFER, s->corners);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STATIC_DRAW);
+	glGenBuffers(1, &s->captured);
+	glBindBuffer(GL_ARRAY_BUFFER, s->captured);
+	glBufferData(GL_ARRAY_BUFFER, (VERTICES * CAPTURED + SPARE) * 4, NULL, GL_DYNAMIC_COPY);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glGenQueries(1, &s->query);
+	return glGetError() == GL_NO_ERROR;
+}
+
+/* The scene into the framebuffer bound, which is WIDTH by HEIGHT. */
+static void scene_draw(const struct scene *s)
+{
+	/* The captured buffer filled with the pattern, so that the check sees
+	 * what this frame's capture wrote. */
+	static uint32_t fill[VERTICES * CAPTURED + SPARE];
+	for (unsigned i = 0; i < sizeof(fill) / 4; i++)
+		fill[i] = PATTERN;
+	glBindBuffer(GL_ARRAY_BUFFER, s->captured);
+	glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(fill), fill);
+
+	glUseProgram(s->fill);
+	glBindImageTexture(0, s->image, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+	glDispatchCompute(TEX_W / 8, TEX_H / 8, 1);
+	glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+
+	glViewport(0, 0, WIDTH, HEIGHT);
+	glClearColor(0.1f, 0.12f, 0.2f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_BLEND);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, s->image);
+
+	glUseProgram(s->capture);
+	glUniform1i(glGetUniformLocation(s->capture, "tex"), 0);
+	glUniform2fv(glGetUniformLocation(s->capture, "scale"), 1, capture_scale);
+	glUniform2fv(glGetUniformLocation(s->capture, "offset"), 1, capture_offset);
+	glBindBuffer(GL_ARRAY_BUFFER, s->square);
+	glEnableVertexAttribArray(0);
+	glDisableVertexAttribArray(1);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+	glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, s->captured);
+	glBeginQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN, s->query);
+	glBeginTransformFeedback(GL_TRIANGLES);
+	glDrawArrays(GL_TRIANGLES, 0, VERTICES);
+	glEndTransformFeedback();
+	glEndQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN);
+	glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+
+	glUseProgram(s->replay);
+	glUniform1i(glGetUniformLocation(s->replay, "tex"), 0);
+	glBindBuffer(GL_ARRAY_BUFFER, s->captured);
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, CAPTURED * 4, 0);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, CAPTURED * 4, (const void *)(4 * 4));
+	glDrawArrays(GL_TRIANGLES, 0, VERTICES);
+
+	glUseProgram(s->patch);
+	glDisableVertexAttribArray(1);
+	glBindBuffer(GL_ARRAY_BUFFER, s->corners);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+	glPatchParameteri(GL_PATCH_VERTICES, 4);
+	glDrawArrays(GL_PATCHES, 0, 4);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+/* After a frame: the captured buffer holds the six vertices exactly and
+ * the pattern after them, and the query reads 2. */
+static int scene_check(const struct scene *s)
+{
+	GLuint primitives = 0;
+	glGetQueryObjectuiv(s->query, GL_QUERY_RESULT, &primitives);
+	glBindBuffer(GL_ARRAY_BUFFER, s->captured);
+	const GLsizeiptr size = (VERTICES * CAPTURED + SPARE) * 4;
+	const uint32_t *words = glMapBufferRange(GL_ARRAY_BUFFER, 0, size, GL_MAP_READ_BIT);
+	if (!words)
+		return fail("glMapBufferRange of the captured buffer"), 0;
+	int wrong = 0;
+	for (int v = 0; v < VERTICES; v++) {
+		const float x = square[2 * v], y = square[2 * v + 1];
+		const float want[CAPTURED] = {
+			x * capture_scale[0] + capture_offset[0],
+			y * capture_scale[1] + capture_offset[1],
+			0.0f, 1.0f, x * 0.5f + 0.5f, y * 0.5f + 0.5f,
+		};
+		float got[CAPTURED];
+		memcpy(got, &words[v * CAPTURED], sizeof(got));
+		for (int i = 0; i < CAPTURED; i++)
+			if (got[i] != want[i]) {
+				if (wrong < 8)
+					printf(NAME ": captured vertex %d word %d is %g, not %g\n", v, i,
+					       got[i], want[i]);
+				wrong++;
+			}
+	}
+	for (int i = VERTICES * CAPTURED; i < VERTICES * CAPTURED + SPARE; i++)
+		if (words[i] != PATTERN) {
+			printf(NAME ": the word %d after the capture is 0x%08x\n", i, words[i]);
+			wrong++;
+		}
+	glUnmapBuffer(GL_ARRAY_BUFFER);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	if (primitives != 2) {
+		printf(NAME ": the query read %u primitives, not 2\n", primitives);
+		wrong++;
+	}
+	return wrong == 0 && glGetError() == GL_NO_ERROR;
+}
+#endif
+
 static int read_back(uint8_t *pixels)
 {
 	memset(pixels, 0x5a, WIDTH * HEIGHT * 4);
@@ -282,13 +610,14 @@ static EGLDisplay display_and_context(EGLContext *context)
 		return fail("eglInitialize"), EGL_NO_DISPLAY;
 	if (!eglBindAPI(EGL_OPENGL_ES_API))
 		return fail("eglBindAPI"), EGL_NO_DISPLAY;
-	const EGLint attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+	const EGLint attributes[] = { CONTEXT_VERSION, EGL_NONE };
 	*context = eglCreateContext(display, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, attributes);
 	if (*context == EGL_NO_CONTEXT)
 		return fail("eglCreateContext"), EGL_NO_DISPLAY;
 	if (!eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, *context))
 		return fail("eglMakeCurrent"), EGL_NO_DISPLAY;
-	printf("gz11-scene: GL_RENDERER %s\n", (const char *)glGetString(GL_RENDERER));
+	printf(NAME ": GL_RENDERER %s\n", (const char *)glGetString(GL_RENDERER));
+	printf(NAME ": GL_VERSION %s\n", (const char *)glGetString(GL_VERSION));
 	return display;
 }
 
@@ -337,16 +666,18 @@ static int reference(const char *path)
 		return fail("the framebuffer");
 	scene_draw(&s);
 	glFinish();
+	if (!scene_check(&s))
+		return fail("the check of the frame");
 	static uint8_t pixels[WIDTH * HEIGHT * 4];
 	if (!read_back(pixels))
 		return fail("glReadPixels");
 	if (!write_ppm(path, pixels))
 		return fail("the reference file");
-	printf("gz11-scene: the reference of %d by %d is %s\n", WIDTH, HEIGHT, path);
+	printf(NAME ": the reference of %d by %d is %s\n", WIDTH, HEIGHT, path);
 	eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 	eglDestroyContext(display, context);
 	eglTerminate(display);
-	printf("gz11-scene: done\n");
+	printf(NAME ": done\n");
 	return 0;
 }
 
@@ -369,7 +700,7 @@ static int to_framebuffer(const uint8_t *pixels)
 	struct fb_fix_screeninfo fix;
 	if (ioctl(fb, FBIOGET_VSCREENINFO, &var) < 0 || ioctl(fb, FBIOGET_FSCREENINFO, &fix) < 0)
 		return fail("the framebuffer's geometry");
-	printf("gz11-scene: /dev/fb0 is %s, %u by %u, %u bits, stride %u, red %u at %u, green %u at %u, blue %u at %u\n",
+	printf(NAME ": /dev/fb0 is %s, %u by %u, %u bits, stride %u, red %u at %u, green %u at %u, blue %u at %u\n",
 	       fix.id, var.xres, var.yres, var.bits_per_pixel, fix.line_length, var.red.length,
 	       var.red.offset, var.green.length, var.green.offset, var.blue.length,
 	       var.blue.offset);
@@ -390,7 +721,7 @@ static int to_framebuffer(const uint8_t *pixels)
 				 channel(src[4 * x + 2], &var.blue);
 	}
 	msync(map, fix.smem_len, MS_SYNC);
-	printf("gz11-scene: the picture is at (%u, %u) of /dev/fb0, %d by %d, copied in %llu us\n",
+	printf(NAME ": the picture is at (%u, %u) of /dev/fb0, %d by %d, copied in %llu us\n",
 	       x0, y0, WIDTH, HEIGHT, (unsigned long long)(now_us() - started));
 	munmap(map, fix.smem_len);
 	close(fb);
@@ -423,7 +754,7 @@ static int guest(void)
 		return fail("gbm_bo_create_with_modifiers2");
 	uint64_t modifier = gbm_bo_get_modifier(bo);
 	int fd = gbm_bo_get_fd(bo);
-	printf("gz11-scene: modifier 0x%llx, stride %u\n", (unsigned long long)modifier,
+	printf(NAME ": modifier 0x%llx, stride %u\n", (unsigned long long)modifier,
 	       gbm_bo_get_stride(bo));
 	if (modifier != tiled || fd < 0)
 		return fail("the buffer's modifier");
@@ -455,8 +786,9 @@ static int guest(void)
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 	if (!attach_depth())
 		return fail("the framebuffer");
-	static uint8_t pixels[WIDTH * HEIGHT * 4];
+	static uint8_t pixels[WIDTH * HEIGHT * 4], first[WIDTH * HEIGHT * 4];
 	uint64_t best = UINT64_MAX;
+	int changed = 0;
 	for (int frame = 1; frame <= FRAMES; frame++) {
 		uint64_t started = now_us();
 		scene_draw(&s);
@@ -465,16 +797,27 @@ static int guest(void)
 		if (!read_back(pixels))
 			return fail("glReadPixels");
 		uint64_t read = now_us();
-		printf("gz11-scene: frame %d: draws to glFinish %llu us, glReadPixels %llu us\n", frame,
-		       (unsigned long long)(drawn - started), (unsigned long long)(read - drawn));
+		if (!scene_check(&s))
+			return fail("the check of the frame");
+		int differ = 0;
+		if (frame == 1)
+			memcpy(first, pixels, sizeof(first));
+		for (int i = 0; i < WIDTH * HEIGHT; i++)
+			differ += memcmp(&pixels[4 * i], &first[4 * i], 3) != 0;
+		changed |= differ != 0;
+		printf(NAME ": frame %d: draws to glFinish %llu us, glReadPixels %llu us, %d pixels differ from frame 1\n",
+		       frame, (unsigned long long)(drawn - started), (unsigned long long)(read - drawn),
+		       differ);
 		if (frame > 1 && drawn - started < best)
 			best = drawn - started;
 	}
-	printf("gz11-scene: the fastest frame after the first took %llu us\n",
+	if (changed)
+		return fail("the same picture in every frame");
+	printf(NAME ": the fastest frame after the first took %llu us\n",
 	       (unsigned long long)best);
 	if (to_framebuffer(pixels))
 		return 1;
-	printf("gz11-scene: done\n");
+	printf(NAME ": done\n");
 	return 0;
 }
 
@@ -557,7 +900,7 @@ static int window(int seconds, const char *path)
 	xdg_surface_add_listener(xdg, &surface_listener, &w);
 	struct xdg_toplevel *toplevel = xdg_surface_get_toplevel(xdg);
 	xdg_toplevel_add_listener(toplevel, &toplevel_listener, &w);
-	xdg_toplevel_set_title(toplevel, "gz11-scene");
+	xdg_toplevel_set_title(toplevel, NAME);
 	wl_surface_commit(surface);
 	while (!w.configured)
 		if (wl_display_dispatch(wl) < 0)
@@ -576,7 +919,7 @@ static int window(int seconds, const char *path)
 	/* No alpha: an opaque surface, which Mesa gives as XRGB8888. */
 	const EGLint config_attributes[] = {
 		EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-		EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+		EGL_RENDERABLE_TYPE, RENDERABLE,
 		EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 0,
 		EGL_DEPTH_SIZE, 16,
 		EGL_NONE,
@@ -596,7 +939,7 @@ static int window(int seconds, const char *path)
 	}
 	if (!config)
 		return fail("an XRGB8888 config");
-	const EGLint context_attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+	const EGLint context_attributes[] = { CONTEXT_VERSION, EGL_NONE };
 	EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attributes);
 	if (context == EGL_NO_CONTEXT)
 		return fail("eglCreateContext");
@@ -609,8 +952,8 @@ static int window(int seconds, const char *path)
 		return fail("eglCreateWindowSurface");
 	if (!eglMakeCurrent(display, egl_surface, egl_surface, context))
 		return fail("eglMakeCurrent");
-	printf("gz11-scene: GL_RENDERER %s\n", (const char *)glGetString(GL_RENDERER));
-	printf("gz11-scene: GL_VERSION %s\n", (const char *)glGetString(GL_VERSION));
+	printf(NAME ": GL_RENDERER %s\n", (const char *)glGetString(GL_RENDERER));
+	printf(NAME ": GL_VERSION %s\n", (const char *)glGetString(GL_VERSION));
 	struct scene s;
 	if (!scene_setup(&s))
 		return fail("the scene");
@@ -629,11 +972,11 @@ static int window(int seconds, const char *path)
 			return fail("wl_display_dispatch_pending");
 	}
 	uint64_t took = now_us() - started;
-	printf("gz11-scene: %d frames in a window in %llu us\n", frames, (unsigned long long)took);
+	printf(NAME ": %d frames in a window in %llu us\n", frames, (unsigned long long)took);
 	if (path) {
 		if (!write_ppm(path, pixels))
 			return fail("the picture file");
-		printf("gz11-scene: the last frame is %s\n", path);
+		printf(NAME ": the last frame is %s\n", path);
 	}
 	eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 	eglDestroySurface(display, egl_surface);
@@ -644,7 +987,7 @@ static int window(int seconds, const char *path)
 	xdg_surface_destroy(xdg);
 	wl_surface_destroy(surface);
 	wl_display_disconnect(wl);
-	printf("gz11-scene: done\n");
+	printf(NAME ": done\n");
 	return 0;
 }
 #endif
@@ -656,11 +999,11 @@ int main(int argc, char **argv)
 #ifdef GZ11_WAYLAND
 	if ((argc == 3 || argc == 4) && strcmp(argv[1], "--window") == 0)
 		return window(atoi(argv[2]), argc == 4 ? argv[3] : NULL);
-	fprintf(stderr, "usage: gz11-scene --window <seconds> [file.ppm] | --reference <file.ppm>\n");
+	fprintf(stderr, "usage: " NAME " --window <seconds> [file.ppm] | --reference <file.ppm>\n");
 	return 2;
 #else
 	if (argc != 1) {
-		fprintf(stderr, "usage: gz11-scene [--reference <file.ppm>]\n");
+		fprintf(stderr, "usage: " NAME " [--reference <file.ppm>]\n");
 		return 2;
 	}
 	return guest();

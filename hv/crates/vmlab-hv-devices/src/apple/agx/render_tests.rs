@@ -2309,6 +2309,73 @@ fn a_triangle_of_the_vertex_jobs_stream_is_drawn_between_the_clear_and_the_store
     assert_eq!(renderer.cached_draws(), Some(1));
 }
 
+/// The loop of dEQP-GLES2's `for_constant_iterations.101_iterations_fragment`
+/// as Mesa's compiler wrote it (the same bytes as `LOOP_101` of
+/// `vmlab-hv-agx`'s `translate/kernel_tests.rs`): 101 passes of 9 steps,
+/// over registers `r1` to `r5`, which leave `r2` to `r5` at zero.
+const LOOP_101: [&[u8]; 12] = [
+    &[0x62, 0x05, 0x00, 0x00, 0x00, 0x00],
+    &[0x0e, 0x05, 0x42, 0x16, 0x00, 0x00, 0x00, 0x00],
+    &[0x52, 0xac, 0x42, 0x52, 0x02, 0x01],
+    &[0xfe, 0x08, 0x44, 0x88, 0x48, 0x00],
+    &[0xfe, 0x10, 0x84, 0x88, 0x44, 0x00],
+    &[0x7e, 0x08, 0x44, 0x88, 0x48, 0x00],
+    &[0x2e, 0x11, 0x48, 0x86, 0x24, 0x10, 0x00, 0x00],
+    &[0xfe, 0x12, 0x49, 0xa8, 0x48, 0x00],
+    &[0xfe, 0x14, 0x89, 0xa8, 0x44, 0x00],
+    &[0x7e, 0x12, 0x49, 0xa8, 0x44, 0x00],
+    &[0x00, 0xc0, 0xc6, 0xff, 0xff, 0xff],
+    &[0x52, 0x0e, 0x00, 0x00, 0x00, 0x00],
+];
+
+/// The triangle scene with [`LOOP_101`] ahead of Mesa's fragment shader of
+/// the uniform colour, which then writes its colour as before.
+fn looping_triangle_scene() -> Scene {
+    let vertices = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let (code, _) = tri_program("uniform");
+    let mut looped = LOOP_101.concat();
+    looped.extend(code);
+    scene
+        .memory
+        .write_slice(&looped, GuestAddress(more_phys(FS_CODE)))
+        .unwrap();
+    scene
+}
+
+/// #1889 on a device: a draw's fragment shader with a loop counts its
+/// steps against the budget of the render. Under the first budget each of
+/// the 7,000 pixels has far more than the loop's 909 steps, and the
+/// triangle is drawn in its colour. Under a budget of 500 steps a pixel
+/// the loop's thread stops, sets the status word, and the job is refused
+/// by name.
+#[test]
+fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
+    let scene = looping_triangle_scene();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (x, y) = (
+        ((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32,
+        ((-0.3f32 + 1.0) / 2.0 * HEIGHT as f32) as u32,
+    );
+    let got = pixel_at(&scene, x, y);
+    assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
+    renderer.set_render_steps(u64::from(WIDTH * HEIGHT) * 500);
+    let scene = looping_triangle_scene();
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n
+                .contains("a thread of draw 0 ran past its 500 steps of one submission (#1889)")),
+        "{notes:?}"
+    );
+}
+
 /// The scissor that the draw names clips it: the left half of the
 /// framebuffer only.
 #[test]
@@ -3163,7 +3230,7 @@ fn a_ragged_launch_stores_nothing_past_its_global_size() {
 }
 
 /// #1882 on a device: a launch of more thread groups than
-/// `cdm::FIRST_PART_GROUPS` runs as several submissions, each part from its
+/// `cdm::first_part` gives runs as several submissions, each part from its
 /// own first group. Mesa's `linear` (`OUT[i] = 3i + 7`) over 8,000 threads
 /// in groups of 4 is 2,000 groups: every place is written once, by the
 /// group that holds it, and no place past the global size.
@@ -3183,7 +3250,7 @@ fn a_launch_of_many_groups_runs_in_parts_that_each_start_at_their_own_group() {
     put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();
-    assert!(u64::from(THREADS / 4) > super::cdm::FIRST_PART_GROUPS);
+    assert!(u64::from(THREADS / 4) > super::cdm::first_part(4));
     renderer.run(&compute_job(), &mut users).unwrap();
     let words = (OUT_PAGES * uat::PAGE / 4) as usize;
     let got = out_words(&scene, words);
@@ -4074,6 +4141,70 @@ fn an_occlusion_query_counts_the_samples_of_a_half_covered_quad_exactly() {
     // The quad is drawn: its colour left, the clear colour right.
     assert!(near(pixel_at(&scene, 10, 10), TRI_COLOUR));
     assert!(near(pixel_at(&scene, 90, 10), COLOUR));
+}
+
+/// Where the end-of-tile program of [`a_job_that_stores_no_render_target_runs_its_draws_and_counts_their_samples`]
+/// is: a `stop` alone.
+const EMPTY_EOT_CODE: u64 = USC_PAGE + 0x2700;
+
+/// R1 of GZ25b on the host: the render pass of dEQP's occlusion cases,
+/// whose colour attachment has `storeOp` DONT_CARE, so that its end-of-tile
+/// program stores no render target and names no PBE. The job still runs
+/// its draws: the counting query of the quad on the left half of the frame
+/// adds its 3,500 samples, the one of the triangle outside the frame adds
+/// none, and the background program's clear and the draws' colour, which
+/// go to a render target number with no host attachment, write no byte of
+/// the target's memory.
+#[test]
+fn a_job_that_stores_no_render_target_runs_its_draws_and_counts_their_samples() {
+    use super::vdm_tests::Stream;
+    let vertices = [
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [2.0, 2.0],
+        [3.0, 2.0],
+        [2.0, 3.0],
+    ];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    // The end-of-tile program of a pass that stores nothing: no Texture
+    // word, and a `stop`.
+    write(EMPTY_EOT_CODE, &[0x88, 0x00]);
+    write(EOT_WORDS, &program_words(&[], EMPTY_EOT_CODE, 0, None));
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
+    write(QUERIES, &[0u8; 16]);
+    let mut s = Stream::new();
+    s.push(&read(&scene, STREAM, 36));
+    let records = RECORDS + 0x100;
+    s.ppp(query_record(&scene, records, 2, 0)).draw(6, 6, 0);
+    s.ppp(query_record(&scene, records + 0x20, 2, 1))
+        .draw(6, 3, 6);
+    s.terminate();
+    write(STREAM, &s.words);
+    let before = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.timing().unwrap().draws, 2);
+    assert_eq!(query_slot(&scene, 0), u64::from(WIDTH / 2 * HEIGHT));
+    assert_eq!(query_slot(&scene, 1), 0);
+    assert!(
+        read(&scene, LINEAR, (STRIDE * HEIGHT) as usize) == before,
+        "the target's memory is not written"
+    );
 }
 
 /// A visibility mode in a job that names no result buffer is refused by

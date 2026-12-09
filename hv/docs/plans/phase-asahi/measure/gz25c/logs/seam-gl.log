@@ -1,0 +1,61 @@
+   Compiling vmlab-hv-vmm v0.1.0 (/home/vmlab/src/stc/b1900/src/hv/crates/vmlab-hv-vmm)
+   Compiling vmlab-hv-tests v0.1.0 (/home/vmlab/src/stc/b1900/src/hv/crates/vmlab-hv-tests)
+    Finished `release` profile [optimized] target(s) in 10.71s
+     Running tests/s1_apple.rs (/home/vmlab/src/stc/b1900/target/release/deps/s1_apple-603803d2253eb3a4)
+
+running 1 test
+test gles3_occlusion_queries_on_mesa_asahi_are_read_back ... == gz25-oq ==
+
+gz25-oq: GL_RENDERER Apple M1 (G13G B1)
+gz25-oq: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz25-oq: frame 1: query 0: available 1, result 1, want 1
+gz25-oq: frame 1: query 1: available 1, result 1, want 1
+gz25-oq: frame 1: query 2: available 1, result 0, want 0
+gz25-oq: frame 1: query 3: available 1, result 1, want 1
+gz25-oq: frame 1: query 4: available 1, result 0, want 0
+gz25-oq: frame 1: 0 of 5 queries are wrong, 0 of 14000 pixels are wrong
+gz25-oq: frame 2: query 0: available 1, result 1, want 1
+gz25-oq: frame 2: query 1: available 1, result 1, want 1
+gz25-oq: frame 2: query 2: available 1, result 0, want 0
+gz25-oq: frame 2: query 3: available 1, result 1, want 1
+gz25-oq: frame 2: query 4: available 1, result 0, want 0
+gz25-oq: frame 2: 0 of 5 queries are wrong, 0 of 14000 pixels are wrong
+gz25-oq: the queries and the pictures are exact
+gz25-oq: done
+gz25-oq exit 0
+
+== vmlab-hv's GPU lines ==
+== serial ==
+Initialized dockchannel UART at 0x23d128000
+Initializing
+Device info:
+  Model: Macmini9,1
+  Target: J274
+  Board-ID: 0x22
+  Chip-ID: 0x8103
+
+CPU init (MIDR: 0x611f0221 smp_id:0x0)...
+  CPU part: 0x22 rev: 0x11
+  CPU: M1 Icestorm
+
+boot_args at 0x804bb0000
+  revision:     2
+  version:      2
+  virt_base:    0xfffffe0006804000
+  phys_base:    0x800000000
+  mem_size:     0x1ffccc000
+  top_of_kdata: 0x804bb4000
+  video:
+    base:       0x9ffd00000
+    display:    0x0
+    stride:     0x1000
+    width:      1024
+    height:     768
+    depth:      32bpp
+    density:    0
+  machine_type: 0
+  devtree:      0xfffffe0006c04000
+  devtree_size: 0x2eb8
+  cmdline:      
+  boot_flags:   0x0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 64 filtered out; finished in 8.87s
