@@ -420,8 +420,8 @@ groups) took 388 ms.
   amdgpu on helios resets a queue after a `lockup_timeout` of 2,000 ms
   (GZ8c's B4). The context of that submission is then guilty, and RADV
   fails the next submission with `VK_ERROR_DEVICE_LOST`. RADV says so in
-  the words above. In #1840's run, the job before each loss took 2.02 s
-  to 2.05 s on the host. The model sends no address outside its buffers
+  the words above. In #1840's run, the job before each loss took 2.04 s
+  and 2.02 s on the host. The model sends no address outside its buffers
   and no endless loop (lavapipe, GPU-assisted validation). F3 is time
   alone.
 - **G2. The long part is the one-thread launch, not the copy.** On RADV
