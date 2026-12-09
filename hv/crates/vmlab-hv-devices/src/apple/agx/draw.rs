@@ -1645,6 +1645,11 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// The images by address of a fragment or background program's spilled
 /// render targets (GZ26b3): each PBE descriptor it takes from the heap.
+/// GZ26b4: a load of a spilled target (blending into it, Mesa's
+/// `load_memory`) fetches through its texture descriptor, the one before
+/// its PBE descriptor in the table: the slot of that descriptor names the
+/// same image by address, so the load reads what the stores before it
+/// wrote and not a copy from before the render pass.
 pub fn spilled_images(
     users: &mut UserVm,
     slot: u32,
@@ -1652,32 +1657,26 @@ pub fn spilled_images(
     program: &vmlab_hv_agx::program::Program,
     what: &str,
 ) -> Result<Vec<translate::AddressImage>, String> {
-    // A load of a spilled target (blending, Mesa's `load_memory`) samples
-    // its texture descriptor, the one before its PBE descriptor: the host
-    // would sample a copy from before the render pass's stores, so it is
-    // refused by name.
     let heap = translate::heap_images(program).map_err(|e| format!("{what}: {e}"))?;
     let samples = translate::descriptors(program).map_err(|e| format!("{what}: {e}"))?;
-    if let Some(d) = samples.iter().find(|d| {
-        d.kind == translate::DescriptorKind::Texture
-            && heap
-                .iter()
-                .any(|h| h.base == d.base && d.offset + image::PBE_SIZE as u32 == h.offset)
-    }) {
-        return Err(format!(
-            "{what}: it loads the spilled render target of the texture descriptor at u{}+{:#x} (blending into a spilled target), which GZ26b3 does not draw",
-            d.base / 2,
-            d.offset
-        ));
-    }
-    heap_pbes(users, slot, words, program, what)?
-        .into_iter()
-        .map(|(ts, image)| {
+    let pbes = heap_pbes(users, slot, words, program, what)?;
+    let mut out = Vec::new();
+    for (h, (ts, image)) in heap.iter().zip(pbes) {
+        let named = |ts: u32| {
             image
                 .address_image(ts, [0, 1, 2, 3])
                 .map_err(|e| format!("{what}: the spilled render target of slot {ts}: {e}"))
-        })
-        .collect()
+        };
+        out.push(named(ts)?);
+        for d in samples.iter().filter(|d| {
+            d.kind == translate::DescriptorKind::Texture
+                && d.base == h.base
+                && d.offset + image::PBE_SIZE as u32 == h.offset
+        }) {
+            out.push(named(d.slot)?);
+        }
+    }
+    Ok(out)
 }
 
 /// The [`SlotDescriptors`] of `program` and its USC `words`, read from
