@@ -3369,9 +3369,11 @@ impl Gpu {
                 // The upload of each attachment, then of each load's copy,
                 // and the read-back of each attachment: (the image written,
                 // the target, the read-back).
-                let filled = (0..n)
-                    .map(|i| (i, i))
-                    .chain(textures.iter().filter_map(|(_, at, image)| at.map(|a| (*image, a))));
+                let filled = (0..n).map(|i| (i, i)).chain(
+                    textures
+                        .iter()
+                        .filter_map(|(_, at, image)| at.map(|a| (*image, a))),
+                );
                 let mut passes: Vec<(usize, usize, bool)> =
                     filled.map(|(image, at)| (image, at, false)).collect();
                 passes.extend((0..n).map(|i| (i, i, true)));
@@ -3815,18 +3817,12 @@ impl Gpu {
                 );
                 if ms {
                     self.ms_upload(
-                        cb,
-                        targets,
-                        offsets,
-                        staging,
-                        images,
-                        &textures,
-                        wide_at,
-                        &ms_passes,
+                        cb, targets, offsets, staging, images, &textures, wide_at, &ms_passes,
                         copy_wide,
                     );
                 } else {
-                    for ((target, at), (image, _, _)) in targets.iter().zip(offsets).zip(images.iter())
+                    for ((target, at), (image, _, _)) in
+                        targets.iter().zip(offsets).zip(images.iter())
                     {
                         d.cmd_copy_buffer_to_image(
                             cb,

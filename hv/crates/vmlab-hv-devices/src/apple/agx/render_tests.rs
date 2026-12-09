@@ -617,7 +617,11 @@ fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: bool) -> Vec<S
 /// The two kicks of the scene's render job, and whether both jobs ran.
 /// With `want`, whether they ran is checked: both ran with no queue left,
 /// or the fragment job alone was refused.
-fn run_kicks(scene: &Scene, renderer: &mut VulkanRenderer, want: Option<bool>) -> (Vec<String>, bool) {
+fn run_kicks(
+    scene: &Scene,
+    renderer: &mut VulkanRenderer,
+    want: Option<bool>,
+) -> (Vec<String>, bool) {
     let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
     let init = initdata::read(&vm, fuzzing::INIT).unwrap();
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
@@ -1866,7 +1870,12 @@ fn ms_scene(op: &str, samples: u32, load_samples: u32) -> Scene {
 /// Sample `s` of pixel (`x`, `y`) of the multisampled load's pattern: no
 /// two samples of a pixel alike.
 fn sample_pattern(x: u32, y: u32, s: u32) -> [u8; 4] {
-    [x as u8 * 7 + s as u8, y as u8 ^ 0x33, 0x40 * s as u8 + 1, 0x81 ^ (x * y) as u8]
+    [
+        x as u8 * 7 + s as u8,
+        y as u8 ^ 0x33,
+        0x40 * s as u8 + 1,
+        0x81 ^ (x * y) as u8,
+    ]
 }
 
 /// Run `scene` on a device, or `None` with no device, or when the device
