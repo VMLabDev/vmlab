@@ -391,7 +391,11 @@ fn st_var_with_its_index_in_a_register_writes_the_output_of_that_index() {
         assert_eq!(fx.point_size, Some(size), "vertex {vertex}");
         for (index, place) in [(4u32, (1u32, 0u32)), (5, (1, 1))] {
             let want = if vertex == index { two } else { 0 };
-            assert_eq!(fx.varyings.get(&place), Some(&want), "vertex {vertex}, UVS {index}");
+            assert_eq!(
+                fx.varyings.get(&place),
+                Some(&want),
+                "vertex {vertex}, UVS {index}"
+            );
         }
     }
     // Without the draw's UVS size there is no output to choose from.
@@ -417,7 +421,11 @@ fn an_unsigned_saturating_subtraction_stops_at_zero() {
     let memory = Memory::new(VA, |_| 0);
     for (vertex, want) in [(0u32, 0u32), (1, 0), (2, 0), (3, 1), (7, 5)] {
         let fx = run(&t.spirv, &uniforms, &memory, vertex).unwrap();
-        assert_eq!(fx.position.map(|p| p[0]), Some(want), "vertex {vertex}: {line}");
+        assert_eq!(
+            fx.position.map(|p| p[0]),
+            Some(want),
+            "vertex {vertex}: {line}"
+        );
     }
 }
 

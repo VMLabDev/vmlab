@@ -838,7 +838,10 @@ fn one(
         tile,
         Stage::Vertex,
         vs_list,
-        Link::Vertex { point_size, outputs },
+        Link::Vertex {
+            point_size,
+            outputs,
+        },
         vs_extended,
         shaders,
         known,
@@ -1072,8 +1075,14 @@ fn depth_bias(
 enum Link {
     /// `outputs`: the size of the UVS in the VDM state, the indices a
     /// `st_var` whose index is a register may write (GZ18b).
-    Vertex { point_size: Option<u32>, outputs: u32 },
-    Fragment { cf_bindings: u64, count: u32 },
+    Vertex {
+        point_size: Option<u32>,
+        outputs: u32,
+    },
+    Fragment {
+        cf_bindings: u64,
+        count: u32,
+    },
 }
 
 /// Whether a `Sampler states` value is extended: each sampler is followed by
@@ -1218,7 +1227,10 @@ fn build(
         // GZ18b: a vertex shader that stores is the rasterization shader
         // of a geometry shader; its program, for whoever asks the log.
         let mut lines = Vec::new();
-        for (part, code) in [("preamble", program.preamble.as_deref()), ("main", Some(&program.main[..]))] {
+        for (part, code) in [
+            ("preamble", program.preamble.as_deref()),
+            ("main", Some(&program.main[..])),
+        ] {
             let mut at = 0;
             for ins in code.unwrap_or_default() {
                 lines.push(format!("{part} {}", ins.disasm(at)));
