@@ -1,0 +1,91 @@
+# buffer.ssbo on RADV renderD129 at cf12518ee (#1890), cases 0 to 68 in one run of 83 s under the lock
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_10 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_12 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_16 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_17 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_20 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_24 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_10 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_12 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_16 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_17 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_20 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_24 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict Fail (Some buffer values were incorrect)
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796839999137880582,"vcpu":0}
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"INFO","message":"apple/agx@206400000: the first compute job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796839999533379635,"vcpu":0}
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"WARN","message":"apple/agx@206400000: the renderer: draw 0: the fragment shader at 0x11fff982c0: main offset 0x130: store: store outside a kernel or a vertex shader","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796839999792126851,"vcpu":4}
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 1 (slot 2, value 0x2000100): the renderer: draw 0: the fragment shader at 0x11fff982c0: main offset 0x130: store: store outside a kernel or a vertex shader","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796839999792137281,"vcpu":4}
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796839999792139505,"vcpu":4}
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 1 at 0xffffffa00005dc80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796839999796868894,"vcpu":7}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_10 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_12 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_16 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_17 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_20 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_24 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_10 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_12 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_16 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_17 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_20 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 Fail (Failed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 {"level":"WARN","message":"apple/agx@206400000: the renderer: a thread of the launch at 0x2ffbf5c400, 0x2ffbf38000 ran past its 33554432 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796840011010914871,"vcpu":6}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 14, value 0xe000100): the renderer: a thread of the launch at 0x2ffbf5c400, 0x2ffbf38000 ran past its 33554432 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796840011010926683,"vcpu":6}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000060a00 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796840011015933855,"vcpu":0}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 {"level":"WARN","message":"apple/agx@206400000: the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 23480856 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796840013116633278,"vcpu":5}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 16, value 0x10000100): the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 23480856 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796840013116652454,"vcpu":5}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000060a00 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796840013118423577,"vcpu":0}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 Fail (Failed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 {"level":"WARN","message":"apple/agx@206400000: the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 23407093 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796840015978091187,"vcpu":5}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 19, value 0x13000100): the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 23407093 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796840015978126062,"vcpu":5}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000060a00 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796840015980308349,"vcpu":0}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_multi_copy Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_1024 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_16777216 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_65536 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_16777216 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_65536 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 Fail (Failed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 {"level":"WARN","message":"apple/agx@206400000: the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 23391003 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796840032189634462,"vcpu":6}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 35, value 0x23000100): the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 23391003 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796840032189648769,"vcpu":6}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000060a00 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796840032191194758,"vcpu":0}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 Fail (Failed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 {"level":"WARN","message":"apple/agx@206400000: the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 23343644 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796840035177323349,"vcpu":6}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 2 (slot 38, value 0x26000100): the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 23343644 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-6","unix_ns":1796840035177338849,"vcpu":6}
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000060a00 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796840035179112576,"vcpu":0}
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_multi_copy Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_65536 Pass (Passed)

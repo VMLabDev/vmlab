@@ -1571,6 +1571,8 @@ fn build(
         }
     }
     let mut uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
+    background::zero_levels(&uniforms, &i.zero_levels)
+        .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     if i.stores {
         log::debug!(
             "apple/agx: {what} at {va:#x}: the uniforms: {}",
