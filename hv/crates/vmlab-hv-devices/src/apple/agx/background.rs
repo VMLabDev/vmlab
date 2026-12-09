@@ -34,8 +34,9 @@ use super::target::{self, Format, Target, TileStore, Tilebuffer, UscList};
 use super::uat::{self, UserVm};
 
 /// The most bytes of one program's code the model reads: the longest
-/// background or end-of-tile program of Mesa's GL driver is about 0x200.
-pub const MAX_CODE: usize = 0x1000;
+/// background or end-of-tile program of Mesa's GL driver is about 0x200,
+/// and the tessellator kernels of libagx are past 0x1000 (GZ19).
+pub const MAX_CODE: usize = 0x10000;
 
 /// The component type a render target's format holds in a shader.
 pub fn class(format: Format) -> Class {
@@ -110,8 +111,8 @@ impl Background {
 }
 
 /// Read a list or code from the job's context: to the end of its page
-/// first, as the next page need not be mapped, then `max` bytes when
-/// `parse` does not find its end there.
+/// first, as the next page need not be mapped, then a page more each time
+/// `parse` does not find its end, up to `max` bytes.
 fn read_parsed<T>(
     users: &mut UserVm,
     slot: u32,
@@ -125,17 +126,20 @@ fn read_parsed<T>(
     users
         .read(slot, va, &mut bytes)
         .map_err(|f| format!("{what} at {va:#x}: {f}"))?;
-    match parse(&bytes) {
-        Err(_) if bytes.len() < max => {
-            bytes = vec![0u8; max];
-            users
-                .read(slot, va, &mut bytes)
-                .map_err(|f| format!("{what} at {va:#x}: {f}"))?;
-            parse(&bytes)
+    loop {
+        match parse(&bytes) {
+            Err(_) if bytes.len() < max => {
+                let at = bytes.len();
+                let more = (uat::PAGE as usize).min(max - at);
+                bytes.resize(at + more, 0);
+                let from = va.wrapping_add(at as u64);
+                users
+                    .read(slot, from, &mut bytes[at..])
+                    .map_err(|f| format!("{what} at {va:#x}: {f}"))?;
+            }
+            other => return other.map_err(|why| format!("{what} at {va:#x}: {why}")),
         }
-        other => other,
     }
-    .map_err(|why| format!("{what} at {va:#x}: {why}"))
 }
 
 /// The program that a USC word list names, decoded.
