@@ -78,7 +78,7 @@ for arg in "$@"; do
 		cat /tmp/gz15b-run.txt >>/tmp/gz15b-results.txt
 		awk '
 			/^#beginTestCaseResult / { name = $2; n = 0; next }
-			name != "" && /<Text>/ && /[Ee]rror|ERROR|[Ee]xpected/ && n < 8 {
+			name != "" && /<Text>/ && /[Ee]rror|ERROR|[Ee]xpected|Mismatch/ && n < 8 {
 				line = $0; sub(/^.*<Text>/, "", line); sub(/<\/Text>.*$/, "", line)
 				print "@Q", name, line
 				n++

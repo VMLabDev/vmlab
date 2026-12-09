@@ -6650,33 +6650,44 @@ fn a_gles_transform_feedback_on_mesa_asahi_reads_back_its_buffer_query_and_pictu
     };
     let (_dir, mut machine, mut serial) = gz22_machine(&boot, &deqp, "hv-s1-apple-gz18b-");
     let mut n = 0;
-    let run = shell(
-        &mut machine,
-        &mut serial,
-        &mut n,
-        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
-         ASAHI_MESA_DEBUG=nocompress /bin/gz18-xfb; echo gz18-xfb exit $?",
-    );
-    eprintln!("== gz18-xfb ==\n{run}");
-    print_agx_lines(&machine);
-    let mut want = vec![
-        "gz18-xfb: GL_RENDERER Apple M1".to_string(),
-        "gz18-xfb: the buffer, the query and the picture are exact".to_string(),
-        "gz18-xfb: done".to_string(),
-        "gz18-xfb exit 0".to_string(),
-    ];
-    for frame in 1..=5 {
-        want.push(format!(
-            "gz18-xfb: frame {frame}: 3 primitives written, 0 of 80 words are wrong, 0 of "
-        ));
-    }
-    for line in &want {
-        assert!(
-            run.contains(line.as_str()),
-            "the program lacks {line:?}\n{run}\n{}",
-            machine.diagnostics()
+    // GZ18c: `separate` captures into a second buffer (F5 of GZ18b), and
+    // `wide` four components of a user varying (F6), beside GZ18b's
+    // interleaved capture; the words of each mode's buffers.
+    let mut failed = Vec::new();
+    for (mode, words) in [("", 80), ("separate", 80), ("wide", 144)] {
+        let run = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            &format!(
+                "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
+                 ASAHI_MESA_DEBUG=nocompress /bin/gz18-xfb {mode}; echo gz18-xfb exit $?"
+            ),
         );
+        eprintln!("== gz18-xfb {mode} ==\n{run}");
+        let mut want = vec![
+            "gz18-xfb: GL_RENDERER Apple M1".to_string(),
+            "gz18-xfb: the buffer, the query and the picture are exact".to_string(),
+            "gz18-xfb: done".to_string(),
+            "gz18-xfb exit 0".to_string(),
+        ];
+        for frame in 1..=5 {
+            want.push(format!(
+                "gz18-xfb: frame {frame}: 3 primitives written, 0 of {words} words are wrong, 0 of "
+            ));
+        }
+        for line in &want {
+            if !run.contains(line.as_str()) {
+                failed.push(format!("gz18-xfb {mode} lacks {line:?}"));
+            }
+        }
     }
+    print_agx_lines(&machine);
+    assert!(
+        failed.is_empty(),
+        "{failed:#?}\n{}",
+        machine.diagnostics()
+    );
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");
