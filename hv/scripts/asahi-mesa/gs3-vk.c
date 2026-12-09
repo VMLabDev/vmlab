@@ -64,6 +64,23 @@
  * tiling, the eight colour attachments of one render pass, each cleared
  * to a colour of its own and given the triangle in a colour of its own by
  * one fragment shader of eight outputs. The CPU checks the points of each.
+ *
+ * `gs3-vk oq` (asahi GZ25b, GP-k) takes the occlusion queries and the
+ * draws that the driver's kernels write, in an image of 100 by 70. On a
+ * device with occlusionQueryPrecise, multiDrawIndirect and
+ * drawIndirectCount: a precise query of a quad over the left half reads
+ * back exactly its 3,500 samples (by vkGetQueryPoolResults and by
+ * vkCmdCopyQueryPoolResults, the driver's copy kernel), a precise query of
+ * a quad outside the frame reads 0, and a query without the precise bit
+ * reads nonzero; then vkCmdDrawIndexedIndirectCount with four draws and a
+ * count of 2 in a buffer draws the left half and the top right quarter
+ * and not the bottom right quarter of draws 2 and 3, so the driver's
+ * predicate kernel zeroed them (5,250 samples). On a second device with
+ * robustBufferAccess (and robustBufferAccess2 of VK_EXT_robustness2 when
+ * the device has it), an indexed draw of 18 indices from an index buffer
+ * of 6 draws the left half only, though the memory past the buffer's end
+ * holds the indices of the right half: the driver's robust index kernel
+ * wrote the draw (3,500 samples). Every pixel of each frame is checked.
  * Written for this repo (C1, D3); it copies nothing of Mesa.
  */
 #include <stdint.h>
@@ -157,6 +174,7 @@ static int textured(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u
 static int sparse_frames(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 static int layered_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
+static int oq_frames(VkPhysicalDevice physical, uint32_t qf);
 
 int main(int argc, char **argv)
 {
@@ -166,6 +184,7 @@ int main(int argc, char **argv)
 	int sparse = argc > 1 && strcmp(argv[1], "sparse") == 0;
 	int layers = argc > 1 && strcmp(argv[1], "layers") == 0;
 	int eight = argc > 1 && strcmp(argv[1], "eight") == 0;
+	int oq = argc > 1 && strcmp(argv[1], "oq") == 0;
 	VkApplicationInfo app = {
 		.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
 		.pApplicationName = "gs3-vk",
@@ -226,6 +245,13 @@ int main(int argc, char **argv)
 	if (qf == UINT32_MAX) {
 		printf("gs3-vk: no graphics queue\n");
 		return 1;
+	}
+	if (oq) {
+		int r = oq_frames(physical, qf);
+		vkDestroyInstance(instance, NULL);
+		if (r == 0)
+			printf("gs3-vk: done\n");
+		return r;
 	}
 	float priority = 1.0f;
 	VkDeviceQueueCreateInfo queue_info = {
@@ -1334,9 +1360,10 @@ static const float sparse_salt[2] = { 0.25f, 0.75f };
 static const uint8_t sparse_salt_expect[2] = { 64, 191 };
 
 /* A graphics pipeline of the vertex shader of gs3-vk and `frag` over a
- * square of SPARSE_SIDE into one RGBA8 attachment. */
+ * frame of `width` by `height` into one RGBA8 attachment. */
 static int sparse_pipeline(VkDevice device, VkShaderModule vs, VkShaderModule fs,
-			   VkPipelineLayout layout, VkPipeline *out)
+			   VkPipelineLayout layout, uint32_t width, uint32_t height,
+			   VkPipeline *out)
 {
 	VkPipelineShaderStageCreateInfo stages[2] = {
 		{ .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -1358,8 +1385,8 @@ static int sparse_pipeline(VkDevice device, VkShaderModule vs, VkShaderModule fs
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
 		.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
 	};
-	VkViewport viewport = { 0, 0, SPARSE_SIDE, SPARSE_SIDE, 0, 1 };
-	VkRect2D scissor = { { 0, 0 }, { SPARSE_SIDE, SPARSE_SIDE } };
+	VkViewport viewport = { 0, 0, (float)width, (float)height, 0, 1 };
+	VkRect2D scissor = { { 0, 0 }, { width, height } };
 	VkPipelineViewportStateCreateInfo viewport_state = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
 		.viewportCount = 1,
@@ -1722,8 +1749,10 @@ static int sparse_frames(VkPhysicalDevice physical, VkDevice device, VkQueue que
 	TRY(vkCreatePipelineLayout(device, &compute_layout_info, NULL, &compute_layout),
 	    "vkCreatePipelineLayout (compute)");
 	VkPipeline pattern_pipeline, sample_pipeline, compute_pipeline;
-	if (sparse_pipeline(device, vs, pattern_fs, pattern_layout, &pattern_pipeline) ||
-	    sparse_pipeline(device, vs, sample_fs, sample_layout, &sample_pipeline))
+	if (sparse_pipeline(device, vs, pattern_fs, pattern_layout, SPARSE_SIDE, SPARSE_SIDE,
+			    &pattern_pipeline) ||
+	    sparse_pipeline(device, vs, sample_fs, sample_layout, SPARSE_SIDE, SPARSE_SIDE,
+			    &sample_pipeline))
 		return 1;
 	VkComputePipelineCreateInfo compute_info = {
 		.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -2472,4 +2501,464 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		vkFreeMemory(device, memories[n], NULL);
 	}
 	return wrong != 0;
+}
+
+/* The occlusion frames of `gs3-vk oq` (GZ25b). Four quads of the frame of
+ * WIDTH by HEIGHT, each two triangles of vertices 4q to 4q + 3 and indices
+ * 6q to 6q + 5: the left half, the top right quarter, the bottom right
+ * quarter, and one wholly right of the frame. Their edges are on pixel
+ * edges, so each covers its pixels exactly. */
+#define OQ_QUADS 4
+#define OQ_LEFT 1
+#define OQ_TOP_RIGHT 2
+#define OQ_BOTTOM_RIGHT 4
+#define OQ_DRAWS 4
+
+static const float oq_vertices[OQ_QUADS * 8] = {
+	-1.0f, -1.0f, 0.0f, -1.0f, -1.0f, 1.0f, 0.0f, 1.0f, /* the left half */
+	0.0f,  -1.0f, 1.0f, -1.0f, 0.0f,  0.0f, 1.0f, 0.0f, /* the top right quarter */
+	0.0f,  0.0f,  1.0f, 0.0f,  0.0f,  1.0f, 1.0f, 1.0f, /* the bottom right quarter */
+	1.5f,  -1.0f, 2.5f, -1.0f, 1.5f,  1.0f, 2.5f, 1.0f, /* outside the frame */
+};
+
+/* The regions of the pixel at (x, y), as OQ_ bits. */
+static int oq_region(int x, int y)
+{
+	if (x < WIDTH / 2)
+		return OQ_LEFT;
+	return y < HEIGHT / 2 ? OQ_TOP_RIGHT : OQ_BOTTOM_RIGHT;
+}
+
+/* The samples of the regions of `mask`. */
+static uint64_t oq_samples(int mask)
+{
+	uint64_t n = 0;
+	for (int y = 0; y < HEIGHT; y++)
+		for (int x = 0; x < WIDTH; x++)
+			n += (oq_region(x, y) & mask) != 0;
+	return n;
+}
+
+/* A device of `physical` for the occlusion frames: precise occlusion
+ * queries, draws with a count from a buffer (multiDrawIndirect and
+ * drawIndirectCount) and, when `robust`, robustBufferAccess, with
+ * robustBufferAccess2 of VK_EXT_robustness2 when the device has it (which
+ * makes the indices past the end of the bound buffer zero). */
+static int oq_device(VkPhysicalDevice physical, uint32_t qf, int robust, VkDevice *out)
+{
+	uint32_t n = 0;
+	TRY(vkEnumerateDeviceExtensionProperties(physical, NULL, &n, NULL),
+	    "vkEnumerateDeviceExtensionProperties");
+	VkExtensionProperties *ext = calloc(n ? n : 1, sizeof(*ext));
+	if (!ext)
+		return 1;
+	TRY(vkEnumerateDeviceExtensionProperties(physical, NULL, &n, ext),
+	    "vkEnumerateDeviceExtensionProperties");
+	int has_robustness2 = 0;
+	for (uint32_t i = 0; i < n; i++)
+		has_robustness2 |= strcmp(ext[i].extensionName, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) == 0;
+	free(ext);
+	VkPhysicalDeviceRobustness2FeaturesEXT robustness2 = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+	};
+	VkPhysicalDeviceVulkan12Features v12 = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+		.pNext = has_robustness2 ? (void *)&robustness2 : NULL,
+	};
+	VkPhysicalDeviceFeatures2 features = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+		.pNext = &v12,
+	};
+	vkGetPhysicalDeviceFeatures2(physical, &features);
+	VkPhysicalDeviceFeatures *f = &features.features;
+	if (!robust)
+		printf("gs3-vk: oq: occlusionQueryPrecise %u, multiDrawIndirect %u, drawIndirectCount %u\n",
+		       f->occlusionQueryPrecise, f->multiDrawIndirect, v12.drawIndirectCount);
+	else
+		printf("gs3-vk: oq: robustBufferAccess %u, VK_EXT_robustness2 %d, robustBufferAccess2 %u\n",
+		       f->robustBufferAccess, has_robustness2, robustness2.robustBufferAccess2);
+	if (!f->occlusionQueryPrecise || !f->multiDrawIndirect || !v12.drawIndirectCount ||
+	    (robust && !f->robustBufferAccess)) {
+		printf("gs3-vk: oq: the device lacks a feature of the occlusion frames\n");
+		return 1;
+	}
+	int robust2 = robust && has_robustness2 && robustness2.robustBufferAccess2;
+	robustness2 = (VkPhysicalDeviceRobustness2FeaturesEXT){
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+		.robustBufferAccess2 = VK_TRUE,
+	};
+	VkPhysicalDeviceVulkan13Features v13 = {
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+		.pNext = robust2 ? (void *)&robustness2 : NULL,
+		.dynamicRendering = VK_TRUE,
+		.synchronization2 = VK_TRUE,
+	};
+	v12 = (VkPhysicalDeviceVulkan12Features){
+		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+		.pNext = &v13,
+		.drawIndirectCount = VK_TRUE,
+	};
+	memset(f, 0, sizeof(*f));
+	f->occlusionQueryPrecise = VK_TRUE;
+	f->multiDrawIndirect = VK_TRUE;
+	f->robustBufferAccess = robust ? VK_TRUE : VK_FALSE;
+	features.pNext = &v12;
+	float priority = 1.0f;
+	VkDeviceQueueCreateInfo queue_info = {
+		.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+		.queueFamilyIndex = qf,
+		.queueCount = 1,
+		.pQueuePriorities = &priority,
+	};
+	const char *extensions[] = { VK_EXT_ROBUSTNESS_2_EXTENSION_NAME };
+	VkDeviceCreateInfo device_info = {
+		.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+		.pNext = &features,
+		.queueCreateInfoCount = 1,
+		.pQueueCreateInfos = &queue_info,
+		.enabledExtensionCount = robust2 ? 1 : 0,
+		.ppEnabledExtensionNames = robust2 ? extensions : NULL,
+	};
+	TRY(vkCreateDevice(physical, &device_info, NULL, out), "vkCreateDevice (oq)");
+	printf("gs3-vk: oq: the %s device is created\n", robust ? "robust" : "first");
+	return 0;
+}
+
+enum oq_kind { OQ_QUERY, OQ_COUNT, OQ_ROBUST };
+
+/* One occlusion frame on `device`: a clear, the draws of `kind` in the
+ * tri colour inside query 0 (precise), and for OQ_QUERY two more queries:
+ * the quad outside the frame (precise, query 1) and the left half again
+ * without the precise bit (query 2). The results are read by the CPU and
+ * copied by vkCmdCopyQueryPoolResults into a buffer, and every pixel is
+ * checked: the tri colour inside the regions of `drawn`, else the clear
+ * colour. */
+static int oq_frame(VkPhysicalDevice physical, VkDevice device, uint32_t qf, enum oq_kind kind,
+		    int drawn)
+{
+	static const char *const names[] = { "query", "count", "robust" };
+	const char *name = names[kind];
+	VkQueue queue;
+	vkGetDeviceQueue(device, qf, 0, &queue);
+	VkPhysicalDeviceMemoryProperties memory;
+	vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+
+	/* The image, linear, in memory the CPU maps. */
+	VkImageCreateInfo image_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+		.imageType = VK_IMAGE_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.extent = { WIDTH, HEIGHT, 1 },
+		.mipLevels = 1,
+		.arrayLayers = 1,
+		.samples = VK_SAMPLE_COUNT_1_BIT,
+		.tiling = VK_IMAGE_TILING_LINEAR,
+		.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+	};
+	VkImage image;
+	TRY(vkCreateImage(device, &image_info, NULL, &image), "vkCreateImage (oq)");
+	VkMemoryRequirements req;
+	vkGetImageMemoryRequirements(device, image, &req);
+	int type = memory_type(&memory, req.memoryTypeBits,
+			       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+				       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	if (type < 0) {
+		printf("gs3-vk: oq: no host-visible memory for the image\n");
+		return 1;
+	}
+	VkMemoryAllocateInfo alloc = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+		.allocationSize = req.size,
+		.memoryTypeIndex = (uint32_t)type,
+	};
+	VkDeviceMemory image_memory;
+	TRY(vkAllocateMemory(device, &alloc, NULL, &image_memory), "vkAllocateMemory (oq)");
+	TRY(vkBindImageMemory(device, image, image_memory, 0), "vkBindImageMemory (oq)");
+	VkImageSubresource sub = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT };
+	VkSubresourceLayout layout;
+	vkGetImageSubresourceLayout(device, image, &sub, &layout);
+	VkImageViewCreateInfo view_info = {
+		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+		.image = image,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D,
+		.format = VK_FORMAT_R8G8B8A8_UNORM,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+	};
+	VkImageView view;
+	TRY(vkCreateImageView(device, &view_info, NULL, &view), "vkCreateImageView (oq)");
+
+	/* The vertices and indices of the four quads; the draws of the count
+	 * frame and the count; the copy of the results. */
+	uint32_t indices[OQ_QUADS * 6];
+	for (uint32_t q = 0; q < OQ_QUADS; q++) {
+		static const uint32_t corner[6] = { 0, 1, 2, 2, 1, 3 };
+		for (int i = 0; i < 6; i++)
+			indices[q * 6 + i] = q * 4 + corner[i];
+	}
+	/* Draw 0 the left half, draw 1 the top right quarter, draws 2 and 3
+	 * the bottom right quarter, which a count of 2 leaves out. */
+	VkDrawIndexedIndirectCommand draws[OQ_DRAWS] = {
+		{ 6, 1, 0, 0, 0 },
+		{ 6, 1, 6, 0, 0 },
+		{ 6, 1, 12, 0, 0 },
+		{ 6, 1, 12, 0, 0 },
+	};
+	const uint32_t count = 2;
+	VkBuffer vbo, ibo, indirect, counter, results;
+	VkDeviceMemory vbo_memory, ibo_memory, indirect_memory, counter_memory, results_memory;
+	uint64_t no_results[3] = { ~0ull, ~0ull, ~0ull };
+	if (buffer(physical, device, sizeof(oq_vertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+		   oq_vertices, &vbo, &vbo_memory) ||
+	    buffer(physical, device, sizeof(draws), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, draws,
+		   &indirect, &indirect_memory) ||
+	    buffer(physical, device, sizeof(count), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, &count,
+		   &counter, &counter_memory) ||
+	    buffer(physical, device, sizeof(no_results), VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+		   no_results, &results, &results_memory))
+		return 1;
+	/* The index buffer of the robust frame is the six indices of the left
+	 * half and no more, at the start of a page of its own memory, and the
+	 * draw reads 18: twelve past its end. The memory past the end holds
+	 * the indices of the two right quarters, so an index read there, and
+	 * not zero, draws the right half. */
+	VkDeviceSize ibo_size = kind == OQ_ROBUST ? 6 * sizeof(uint32_t) : sizeof(indices);
+	if (kind != OQ_ROBUST) {
+		if (buffer(physical, device, ibo_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices,
+			   &ibo, &ibo_memory))
+			return 1;
+	} else {
+		VkBufferCreateInfo ibo_info = {
+			.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+			.size = ibo_size,
+			.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+		};
+		TRY(vkCreateBuffer(device, &ibo_info, NULL, &ibo), "vkCreateBuffer (oq index)");
+		vkGetBufferMemoryRequirements(device, ibo, &req);
+		type = memory_type(&memory, req.memoryTypeBits,
+				   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+					   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+		if (type < 0) {
+			printf("gs3-vk: oq: no host-visible memory for the index buffer\n");
+			return 1;
+		}
+		alloc.allocationSize = req.size > 4096 ? req.size : 4096;
+		alloc.memoryTypeIndex = (uint32_t)type;
+		TRY(vkAllocateMemory(device, &alloc, NULL, &ibo_memory), "vkAllocateMemory (oq index)");
+		TRY(vkBindBufferMemory(device, ibo, ibo_memory, 0), "vkBindBufferMemory (oq index)");
+		uint32_t *words;
+		TRY(vkMapMemory(device, ibo_memory, 0, VK_WHOLE_SIZE, 0, (void **)&words),
+		    "vkMapMemory (oq index)");
+		memcpy(words, indices, 18 * sizeof(uint32_t));
+		vkUnmapMemory(device, ibo_memory);
+		printf("gs3-vk: oq: robust: an index buffer of %llu bytes in %llu bytes of memory, the 12 indices of the right half past its end\n",
+		       (unsigned long long)ibo_size, (unsigned long long)alloc.allocationSize);
+	}
+
+	/* The pipeline: gs3-vk's shaders, one colour from a push constant. */
+	VkShaderModule vs, fs;
+	if (shader(device, gs3_vk_vert, sizeof(gs3_vk_vert), &vs) ||
+	    shader(device, gs3_vk_frag, sizeof(gs3_vk_frag), &fs))
+		return 1;
+	VkPushConstantRange range = {
+		.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+		.size = sizeof(tri_colour),
+	};
+	VkPipelineLayoutCreateInfo layout_info = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		.pushConstantRangeCount = 1,
+		.pPushConstantRanges = &range,
+	};
+	VkPipelineLayout pipeline_layout;
+	TRY(vkCreatePipelineLayout(device, &layout_info, NULL, &pipeline_layout),
+	    "vkCreatePipelineLayout (oq)");
+	VkPipeline pipeline;
+	if (sparse_pipeline(device, vs, fs, pipeline_layout, WIDTH, HEIGHT, &pipeline))
+		return 1;
+
+	const uint32_t queries = kind == OQ_QUERY ? 3 : 1;
+	VkQueryPoolCreateInfo pool_info = {
+		.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+		.queryType = VK_QUERY_TYPE_OCCLUSION,
+		.queryCount = queries,
+	};
+	VkQueryPool query_pool;
+	TRY(vkCreateQueryPool(device, &pool_info, NULL, &query_pool), "vkCreateQueryPool");
+
+	VkCommandPoolCreateInfo cmd_pool_info = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+		.queueFamilyIndex = qf,
+	};
+	VkCommandPool pool;
+	TRY(vkCreateCommandPool(device, &cmd_pool_info, NULL, &pool), "vkCreateCommandPool (oq)");
+	VkCommandBufferAllocateInfo cb_info = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+		.commandPool = pool,
+		.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+		.commandBufferCount = 1,
+	};
+	VkCommandBuffer cb;
+	TRY(vkAllocateCommandBuffers(device, &cb_info, &cb), "vkAllocateCommandBuffers (oq)");
+	VkCommandBufferBeginInfo begin = {
+		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+	};
+	TRY(vkBeginCommandBuffer(cb, &begin), "vkBeginCommandBuffer (oq)");
+	vkCmdResetQueryPool(cb, query_pool, 0, queries);
+	sparse_barrier(cb, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		       VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0,
+		       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+		       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+	VkRenderingAttachmentInfo colour = {
+		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+		.imageView = view,
+		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+	};
+	memcpy(colour.clearValue.color.float32, clear_colour, sizeof(clear_colour));
+	VkRenderingInfo rendering = {
+		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+		.renderArea = { { 0, 0 }, { WIDTH, HEIGHT } },
+		.layerCount = 1,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &colour,
+	};
+	vkCmdBeginRendering(cb, &rendering);
+	vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	vkCmdPushConstants(cb, pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(tri_colour),
+			   tri_colour);
+	VkDeviceSize zero = 0;
+	vkCmdBindVertexBuffers(cb, 0, 1, &vbo, &zero);
+	vkCmdBindIndexBuffer(cb, ibo, 0, VK_INDEX_TYPE_UINT32);
+	vkCmdBeginQuery(cb, query_pool, 0, VK_QUERY_CONTROL_PRECISE_BIT);
+	if (kind == OQ_QUERY)
+		vkCmdDrawIndexed(cb, 6, 1, 0, 0, 0);
+	else if (kind == OQ_COUNT)
+		vkCmdDrawIndexedIndirectCount(cb, indirect, 0, counter, 0, OQ_DRAWS,
+					      sizeof(VkDrawIndexedIndirectCommand));
+	else
+		vkCmdDrawIndexed(cb, 18, 1, 0, 0, 0);
+	vkCmdEndQuery(cb, query_pool, 0);
+	if (kind == OQ_QUERY) {
+		vkCmdBeginQuery(cb, query_pool, 1, VK_QUERY_CONTROL_PRECISE_BIT);
+		vkCmdDrawIndexed(cb, 6, 1, 18, 0, 0);
+		vkCmdEndQuery(cb, query_pool, 1);
+		vkCmdBeginQuery(cb, query_pool, 2, 0);
+		vkCmdDrawIndexed(cb, 6, 1, 0, 0, 0);
+		vkCmdEndQuery(cb, query_pool, 2);
+	}
+	vkCmdEndRendering(cb);
+	vkCmdCopyQueryPoolResults(cb, query_pool, 0, queries, results, 0, sizeof(uint64_t),
+				  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+	sparse_barrier(cb, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+		       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+		       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
+		       VK_ACCESS_2_HOST_READ_BIT);
+	VkMemoryBarrier2 to_host = {
+		.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+		.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+		.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
+		.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+		.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT,
+	};
+	VkDependencyInfo dep = {
+		.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+		.memoryBarrierCount = 1,
+		.pMemoryBarriers = &to_host,
+	};
+	vkCmdPipelineBarrier2(cb, &dep);
+	TRY(vkEndCommandBuffer(cb), "vkEndCommandBuffer (oq)");
+	VkFenceCreateInfo fence_info = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+	VkFence fence;
+	TRY(vkCreateFence(device, &fence_info, NULL, &fence), "vkCreateFence (oq)");
+	if (sparse_submit(device, queue, cb, fence))
+		return 1;
+
+	/* The results: query 0 counts the samples of the drawn regions
+	 * exactly; query 1 (outside the frame) none; query 2 (not precise)
+	 * any nonzero value. Read by the CPU and as the GPU copied them. */
+	int failed = 0;
+	uint64_t want = oq_samples(drawn);
+	uint64_t got[3] = { 0 };
+	TRY(vkGetQueryPoolResults(device, query_pool, 0, queries, sizeof(got), got, sizeof(uint64_t),
+				  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT),
+	    "vkGetQueryPoolResults");
+	uint64_t *copied;
+	TRY(vkMapMemory(device, results_memory, 0, VK_WHOLE_SIZE, 0, (void **)&copied),
+	    "vkMapMemory (oq results)");
+	for (uint32_t q = 0; q < queries; q++) {
+		int right = q == 0 ? got[q] == want : q == 1 ? got[q] == 0 : got[q] != 0;
+		right &= copied[q] == got[q];
+		printf("gs3-vk: oq: %s: query %u: %llu samples read, %llu copied, %s %llu\n", name, q,
+		       (unsigned long long)got[q], (unsigned long long)copied[q],
+		       q == 2 ? "want nonzero, the precise count is" : "want",
+		       (unsigned long long)(q == 1 ? 0 : want));
+		failed += !right;
+	}
+	vkUnmapMemory(device, results_memory);
+
+	/* The picture, every pixel. */
+	uint8_t *pixels;
+	TRY(vkMapMemory(device, image_memory, 0, VK_WHOLE_SIZE, 0, (void **)&pixels),
+	    "vkMapMemory (oq image)");
+	pixels += layout.offset;
+	long wrong = 0;
+	for (int y = 0; y < HEIGHT; y++)
+		for (int x = 0; x < WIDTH; x++) {
+			const uint8_t *want_px = (oq_region(x, y) & drawn) ? tri_expect : clear_expect;
+			const uint8_t *p = &pixels[y * layout.rowPitch + x * 4];
+			int same = 1;
+			for (int c = 0; c < 4; c++)
+				same &= abs((int)p[c] - (int)want_px[c]) <= 1;
+			if (!same && wrong++ < 8)
+				printf("gs3-vk: oq: %s: (%d, %d) is %u %u %u %u, not %u %u %u %u\n",
+				       name, x, y, p[0], p[1], p[2], p[3], want_px[0], want_px[1],
+				       want_px[2], want_px[3]);
+		}
+	vkUnmapMemory(device, image_memory);
+	printf("gs3-vk: oq: %s: %ld of %d pixels are wrong, %llu drawn\n", name, wrong,
+	       WIDTH * HEIGHT, (unsigned long long)want);
+	failed += wrong != 0;
+	if (failed == 0)
+		printf("gs3-vk: oq: %s: the count and the picture are exact\n", name);
+
+	vkDestroyFence(device, fence, NULL);
+	vkDestroyCommandPool(device, pool, NULL);
+	vkDestroyQueryPool(device, query_pool, NULL);
+	vkDestroyPipeline(device, pipeline, NULL);
+	vkDestroyPipelineLayout(device, pipeline_layout, NULL);
+	vkDestroyShaderModule(device, vs, NULL);
+	vkDestroyShaderModule(device, fs, NULL);
+	VkBuffer bufs[] = { vbo, ibo, indirect, counter, results };
+	VkDeviceMemory mems[] = { vbo_memory, ibo_memory, indirect_memory, counter_memory,
+				  results_memory };
+	for (int i = 0; i < 5; i++) {
+		vkDestroyBuffer(device, bufs[i], NULL);
+		vkFreeMemory(device, mems[i], NULL);
+	}
+	vkDestroyImageView(device, view, NULL);
+	vkDestroyImage(device, image, NULL);
+	vkFreeMemory(device, image_memory, NULL);
+	return failed != 0;
+}
+
+/* `gs3-vk oq`: the query and count frames on a device without robustness,
+ * then the robust frame on a device with it. */
+static int oq_frames(VkPhysicalDevice physical, uint32_t qf)
+{
+	VkDevice device;
+	int failed = 0;
+	if (oq_device(physical, qf, 0, &device))
+		return 1;
+	failed += oq_frame(physical, device, qf, OQ_QUERY, OQ_LEFT);
+	failed += oq_frame(physical, device, qf, OQ_COUNT, OQ_LEFT | OQ_TOP_RIGHT);
+	vkDestroyDevice(device, NULL);
+	if (oq_device(physical, qf, 1, &device))
+		return 1;
+	failed += oq_frame(physical, device, qf, OQ_ROBUST, OQ_LEFT);
+	vkDestroyDevice(device, NULL);
+	if (failed == 0)
+		printf("gs3-vk: oq: the three occlusion frames are exact\n");
+	return failed != 0;
 }
