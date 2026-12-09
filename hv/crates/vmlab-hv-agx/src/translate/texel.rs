@@ -481,21 +481,13 @@ impl TexelFormat {
     }
 }
 
-/// The refusal of an image by address in a module of another stage.
-fn kernel_only(t: &Tx<'_>) -> Result<(), String> {
-    if t.stage != super::Stage::Kernel {
-        return Err("an image by address outside a kernel".into());
-    }
-    Ok(())
-}
-
-/// The refusal of a store by address outside a kernel and a fragment
+/// The refusal of an image by address outside a kernel and a fragment
 /// program: a fragment program writes its spilled render targets so
-/// (GZ26b3).
+/// (GZ26b3), and loads them so to blend into them (GZ26b4).
 fn kernel_or_fragment(t: &Tx<'_>) -> Result<(), String> {
     match t.stage {
         super::Stage::Kernel | super::Stage::Fragment => Ok(()),
-        _ => Err("an image store by address outside a kernel or a fragment program".into()),
+        _ => Err("an image by address outside a kernel or a fragment program".into()),
     }
 }
 
@@ -1134,7 +1126,7 @@ impl Tx<'_> {
         coord: &Operand,
         s: Shape,
     ) -> Result<(), String> {
-        kernel_only(self)?;
+        kernel_or_fragment(self)?;
         img.format.check()?;
         let class = img.format.class();
         let (va, inside) = self.texel_place(img, coord, s)?;

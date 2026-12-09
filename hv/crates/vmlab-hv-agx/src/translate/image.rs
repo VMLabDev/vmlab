@@ -298,6 +298,7 @@ impl Tx<'_> {
             (Some("auto_lod"), Kind::Imm) => lod.value == 0,
             (Some("lod_min"), Kind::Reg) if lod.count == 1 => {
                 self.known.get(&(lod.value as u16)) == Some(&0)
+                    || self.found.levels.get(&(self.in_preamble, ins.offset)) == Some(&0)
             }
             (Some("lod_min"), Kind::Uniform)
                 if lod.count == 1
