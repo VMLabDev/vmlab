@@ -192,6 +192,7 @@ fn shape(tiling: Tiling, width: u32, height: u32, layers: u32) -> Shape {
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
+        samples: 1,
     }
 }
 
@@ -310,13 +311,25 @@ impl Guest {
     /// `binding`, and how it is packed: the layer is z of a 3D image and
     /// the layer or face of the others.
     fn texel_address(&self, binding: u32, coord: [u32; 3]) -> Option<(u64, Pack)> {
+        self.sample_address(binding, coord, 0)
+    }
+
+    /// The guest address of sample `sample` of texel `coord` (GZ16e), at
+    /// [`Miptree::sample_offset`].
+    fn sample_address(&self, binding: u32, coord: [u32; 3], sample: u32) -> Option<(u64, Pack)> {
         let g = self.images.iter().find(|g| g.binding == binding)?;
         let lv = g.tree.levels.get(g.level as usize)?;
-        if coord[0] >= lv.width || coord[1] >= lv.height || coord[2] >= lv.layers {
+        if coord[0] >= lv.width
+            || coord[1] >= lv.height
+            || coord[2] >= lv.layers
+            || sample >= g.tree.shape.samples
+        {
             return None;
         }
         Some((
-            g.address + g.tree.offset(g.level, coord[2], coord[0], coord[1]),
+            g.address
+                + g.tree
+                    .sample_offset(g.level, coord[2], coord[0], coord[1], sample),
             g.pack,
         ))
     }
@@ -414,8 +427,25 @@ impl DeviceMemory for Guest {
     }
 
     fn write_texel(&mut self, binding: u32, coord: [u32; 3], texel: [u32; 4]) -> bool {
-        let Some((a, pack)) = self.texel_address(binding, coord) else {
-            return false;
+        self.write_sample(binding, coord, 0, texel)
+    }
+
+    fn write_sample(
+        &mut self,
+        binding: u32,
+        coord: [u32; 3],
+        sample: u32,
+        texel: [u32; 4],
+    ) -> bool {
+        let Some((a, pack)) = self.sample_address(binding, coord, sample) else {
+            // GZ16e: a store past a multisampled image or its samples is
+            // dropped, as Mesa's bounds check of such a store drops it
+            // (`agx_nir_lower_texture_early`, robustness2); past any other
+            // image it is an error of the test.
+            return self
+                .images
+                .iter()
+                .any(|g| g.binding == binding && g.tree.shape.samples > 1);
         };
         self.texels.borrow_mut().insert(a);
         let w = match pack {

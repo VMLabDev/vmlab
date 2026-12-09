@@ -1,0 +1,9 @@
+#version 450
+// GZ16e: a store of each sample of a multisampled 2D image of r32ui.
+// global: 16 8 4
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(r32ui, binding = 0) writeonly uniform uimage2DMS img;
+void main() {
+    uvec3 g = gl_GlobalInvocationID;
+    imageStore(img, ivec2(int(g.x), int(g.y)), int(g.z), uvec4(g.x | (g.y << 8) | (g.z << 16) | 0x80000000u, 0u, 0u, 0u));
+}

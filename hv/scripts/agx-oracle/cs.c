@@ -117,6 +117,10 @@ zero_bases(nir_builder *b, nir_intrinsic_instr *intr, void *data)
  * table, 24 bytes a slot, from the table's 64-bit address in a uniform
  * (agx_nir_lower_sysvals, load_texture_handle). Here that uniform is u0
  * to u3, reserved ahead of the compiler's own (HEAP_UNIFORM).
+ *
+ * GZ16e: a multisampled store, and the size and sample count its bounds
+ * check reads, are bindless the same way: the store through the PBE
+ * descriptor, the two queries through the texture descriptor before it.
  */
 #define HEAP_UNIFORM 0
 #define HEAP_HALVES  4
@@ -131,8 +135,22 @@ bind_images(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    case nir_intrinsic_image_deref_load:
       store = false;
       break;
+   /* GZ16e: the size and the sample count that the bounds check of a
+    * multisampled store asks (agx_nir_lower_texture_early) crawl the
+    * texture descriptor, so they are bindless too
+    * (agx_nir_needs_texture_crawl).
+    */
+   case nir_intrinsic_image_deref_size:
+   case nir_intrinsic_image_deref_samples:
+      store = false;
+      crawl = true;
+      break;
    case nir_intrinsic_image_deref_store:
       store = true;
+      /* GZ16e: a multisampled store crawls the PBE descriptor's sideband
+       * for the texel's index (agx_nir_lower_multisampled_image_store).
+       */
+      crawl = nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_MS;
       break;
    case nir_intrinsic_image_deref_atomic:
    case nir_intrinsic_image_deref_atomic_swap:
@@ -199,6 +217,12 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
       NIR_PASS(progress, s, nir_opt_dce);
       NIR_PASS(progress, s, nir_opt_constant_folding);
    } while (progress);
+   /* GZ16e: the early texture lowering the GL driver runs before it binds
+    * its images (agx_state.c, agx_shader_initialize): the bounds check of a
+    * multisampled store, which sends a texel out of bounds to the
+    * coordinate 0xFFF0. A kernel without one is unchanged by it.
+    */
+   NIR_PASS(_, s, agx_nir_lower_texture_early, false);
    bool heap = false;
    NIR_PASS(_, s, nir_shader_intrinsics_pass, bind_images,
             nir_metadata_control_flow, &heap);
@@ -221,6 +245,12 @@ compile(FILE *out, const char *name, const char *glsl, size_t glsl_len,
     */
    NIR_PASS(_, s, agx_nir_lower_texture);
    agx_preprocess_nir(s);
+   /* GZ16e: a multisampled store as the GL driver compiles a variant
+    * (agx_state.c, agx_compile_variant): the texel's index from the PBE
+    * descriptor's sideband, and a store into the linear 2D image 16,384
+    * texels wide that the driver binds for it (agx_batch_upload_pbe).
+    */
+   NIR_PASS(_, s, agx_nir_lower_multisampled_image_store);
 
    /* GZ15: an atomic is packed for one GPU: the M1's G13G needs no cluster
     * coherency bit (agx_pack.c).

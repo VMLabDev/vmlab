@@ -28,6 +28,10 @@
 # bindless through the texture table's uniform as the GL driver lowers
 # them, written as imga.jsonl
 # (hv/crates/vmlab-hv-devices/src/apple/agx/image_atomic_tests.rs).
+# GZ16e adds the multisampled stores of agx-oracle/imgms/, their bounds
+# check, sideband crawl and store bindless as the GL driver lowers them,
+# written as imgms.jsonl
+# (hv/crates/vmlab-hv-devices/src/apple/agx/image_ms_tests.rs).
 # GZ17b adds Mesa's own kernels (GF26): every variant of libagx_g13g[]
 # that the build precompiles for the M1, printed by agx-oracle/libagx.c and
 # joined to the argument structures of libagx_shaders.h by
@@ -70,11 +74,12 @@ cp "$here/agx-oracle/tri.c" "$work/tri.c"
 cp "$here/agx-oracle/cs.c" "$work/cs.c"
 cp "$here/agx-oracle/libagx.c" "$work/libagx.c"
 cp "$here/agx-oracle/libagx.py" "$work/libagx.py"
-rm -rf "$work/cs" "$work/img" "$work/sg" "$work/imga"
+rm -rf "$work/cs" "$work/img" "$work/sg" "$work/imga" "$work/imgms"
 cp -r "$here/agx-oracle/cs" "$work/cs"
 cp -r "$here/agx-oracle/img" "$work/img"
 cp -r "$here/agx-oracle/sg" "$work/sg"
 cp -r "$here/agx-oracle/imga" "$work/imga"
+cp -r "$here/agx-oracle/imgms" "$work/imgms"
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -210,6 +215,17 @@ for f in /w/imga/*.comp; do
 done
 LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
 	/w/cs-oracle "$@" >/w/imga.jsonl 2>/w/imga.log
+# The multisampled stores of GZ16e.
+set --
+for f in /w/imgms/*.comp; do
+	n=$(basename "$f" .comp)
+	glslangValidator -V --target-env vulkan1.2 -o "/w/csout/$n.raw.spv" "$f" >/w/csout/$n.log
+	spirv-opt --inline-entry-points-exhaustive --eliminate-dead-functions \
+		-o "/w/csout/$n.spv" "/w/csout/$n.raw.spv"
+	set -- "$@" "$n" "$f" "/w/csout/$n.spv"
+done
+LD_PRELOAD=/w/build/src/asahi/drm-shim/libasahi_noop_drm_shim.so \
+	/w/cs-oracle "$@" >/w/imgms.jsonl 2>/w/imgms.log
 # The kernels of Mesa of GZ17b: the table libagx_g13g[] of the build.
 eval "cc $flags -I../mesa/src/asahi/libagx -c -o /w/libagx.o /w/libagx.c"
 cc -o /w/libagx /w/libagx.o -Wl,--start-group $libs -Wl,--end-group \
@@ -222,7 +238,7 @@ python3 /w/libagx.py /w/build/src/asahi/lib/libagx_shaders.h \
 '
 cat "$work/corpus.log" "$work/alu.log" "$work/vary.log" "$work/sample.log" \
 	"$work/tri.log" "$work/cs.log" "$work/img.log" "$work/sg.log" "$work/imga.log" \
-	"$work/libagx.log"
+	"$work/imgms.log" "$work/libagx.log"
 if [ -z "$out" ] || [ "$out" = "/" ]; then
 	echo "refusing an empty corpus path" >&2
 	exit 2
@@ -249,6 +265,8 @@ cp "$work/sg.jsonl" "$corpus_dir/sg.jsonl"
 echo "corpus: $corpus_dir/sg.jsonl ($(wc -l <"$corpus_dir/sg.jsonl") kernels)"
 cp "$work/imga.jsonl" "$corpus_dir/imga.jsonl"
 echo "corpus: $corpus_dir/imga.jsonl ($(wc -l <"$corpus_dir/imga.jsonl") kernels)"
+cp "$work/imgms.jsonl" "$corpus_dir/imgms.jsonl"
+echo "corpus: $corpus_dir/imgms.jsonl ($(wc -l <"$corpus_dir/imgms.jsonl") kernels)"
 gzip -9nc "$work/libagx.jsonl" >"$corpus_dir/libagx.jsonl.gz"
 cp "$work/libagx_layout.json" "$corpus_dir/libagx_layout.json"
 echo "corpus: $corpus_dir/libagx.jsonl.gz ($(wc -l <"$work/libagx.jsonl") variants)"
