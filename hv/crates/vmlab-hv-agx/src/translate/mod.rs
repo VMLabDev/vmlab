@@ -175,6 +175,10 @@ pub struct Bindings {
     /// The UVS index of the point size of a vertex program, when it writes
     /// one: 4, after the position, in Mesa's layout (GZ7b).
     pub uvs_point_size: Option<u32>,
+    /// The size of the UVS of a vertex program, from the VDM state: the
+    /// indices a `st_var` whose index is a register may write (GZ18b); 0
+    /// when it is not known.
+    pub uvs_outputs: u32,
     /// The local size of a kernel, from its CDM launch (GF21).
     pub local_size: [u32; 3],
     /// The samplers of the job's sampler heap (GD19, GZ23): the size of
@@ -262,6 +266,11 @@ pub struct Interface {
     /// are [`COMPUTED_PUSH_BYTES`], with the table's keys and the probe's
     /// buffer, and a draw of it runs the probe first (GZ24).
     pub computed: bool,
+    /// A vertex program stores to guest memory (GZ18b): the rasterization
+    /// shader of a geometry shader in Mesa writes the transform feedback
+    /// (`create_gs_rast_shader`), so a draw of it needs
+    /// `vertexPipelineStoresAndAtomics` on the host.
+    pub stores: bool,
     /// The residency block of each texture slot the program samples in the
     /// sparse form (GZ27b, `residency.rs`): [`RESIDENCY_WORDS`] words of
     /// the uniform buffer from `word`, after the uniform registers, which
@@ -391,8 +400,8 @@ pub fn translate(
         t.output_prologue(&program.main)?;
     }
     if stage == Stage::Vertex {
-        // The vertex and instance numbers, and the outputs of `st_var`.
-        t.vertex_prologue();
+        // The outputs of `st_var`; the vertex and instance numbers follow
+        // the preamble.
         t.vertex_output_prologue(&program.main);
     }
     if stage == Stage::Kernel {
@@ -421,6 +430,12 @@ pub fn translate(
     }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
+    }
+    if stage == Stage::Vertex {
+        // GZ18b: the preamble runs on the chip once for the draw, with
+        // registers of its own; the main program starts with the vertex
+        // and instance numbers in `r5` and `r6` whatever it left there.
+        t.vertex_prologue();
     }
     t.part(&program.main, "main")?;
     Ok(t.finish())

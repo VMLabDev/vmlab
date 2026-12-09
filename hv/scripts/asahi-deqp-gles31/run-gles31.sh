@@ -14,9 +14,12 @@
 # When a start reaches no case, the cases left are `NotRun`. An argument
 # that names no case prints `@E`. `--list <argument>...` prints the names
 # and runs nothing. BusyBox sh and awk: the initramfs has nothing else.
+# The same runner serves the image of deqp-gles3 (card GZ18b): it runs the
+# module whose folder the image holds.
 # check-shell-paths: no-errexit a case that fails or crashes deqp-gles31 is a result, and the runner goes on
 img=${GZ15B_IMAGE:-/mnt}
-list=$img/caselists/gles31-main.txt
+if [ -d "$img/deqp-gles31" ]; then m=gles31; else m=gles3; fi
+list=$img/caselists/$m-main.txt
 names() {
 	case "$1" in
 	*.) awk -v p="$1" 'index($0, p) == 1' "$list" ;;
@@ -31,15 +34,15 @@ fi
 # The kernel's messages stay off the console: the GPU driver prints a dozen
 # lines for each channel error, and the serial port carries the results.
 dmesg -n 1 2>/dev/null
-cd "$img/deqp-gles31" || exit 1
-export LD_LIBRARY_PATH=$img/deqp-gles31/lib:/lib:/usr/lib
+cd "$img/deqp-$m" || exit 1
+export LD_LIBRARY_PATH=$img/deqp-$m/lib:/lib:/usr/lib
 export EGL_PLATFORM=surfaceless MESA_SHADER_CACHE_DISABLE=true HOME=/tmp
 for arg in "$@"; do
 	names "$arg" >/tmp/gz15b-left.txt
 	[ -s /tmp/gz15b-left.txt ] || { echo "@E no case is named $arg"; continue; }
 	: >/tmp/gz15b-results.txt
 	while [ -s /tmp/gz15b-left.txt ]; do
-		./deqp-gles31 --deqp-caselist-file=/tmp/gz15b-left.txt \
+		./deqp-$m --deqp-caselist-file=/tmp/gz15b-left.txt \
 			--deqp-surface-type=pbuffer --deqp-surface-width=64 \
 			--deqp-surface-height=64 --deqp-log-filename=/tmp/gz15b.qpa \
 			--deqp-log-images=disable --deqp-log-shader-sources=disable \
@@ -63,9 +66,9 @@ for arg in "$@"; do
 			END { if (name != "") print "Crash", name, "exit " status }
 		' /tmp/gz15b.out >/tmp/gz15b-run.txt
 		if [ ! -s /tmp/gz15b-run.txt ]; then
-			echo "@T deqp-gles31 reached no case (exit $status):"
+			echo "@T deqp-$m reached no case (exit $status):"
 			tail -n 20 /tmp/gz15b.out | sed 's/^/@T /'
-			awk '{ print "NotRun", $0, "deqp-gles31 reached no case" }' /tmp/gz15b-left.txt >>/tmp/gz15b-results.txt
+			awk '{ print "NotRun", $0, "deqp reached no case" }' /tmp/gz15b-left.txt >>/tmp/gz15b-results.txt
 			break
 		fi
 		cat /tmp/gz15b-run.txt >>/tmp/gz15b-results.txt

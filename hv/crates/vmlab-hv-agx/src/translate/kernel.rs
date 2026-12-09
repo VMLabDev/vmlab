@@ -183,8 +183,15 @@ impl Tx<'_> {
     }
 
     pub(super) fn store(&mut self, ins: &Instr) -> Result<(), String> {
-        if self.stage != Stage::Kernel {
-            return Err("store outside a kernel".into());
+        // GZ18b: a vertex shader stores too, the transform feedback that
+        // Mesa's rasterization shader of a geometry shader writes. A store
+        // there is the same write through the address table of the draw's
+        // push constants; the vertex stage may run a vertex more than once,
+        // and those stores write the same value at the same address.
+        match self.stage {
+            Stage::Kernel => {}
+            Stage::Vertex => self.iface.stores = true,
+            _ => return Err("store outside a kernel or a vertex shader".into()),
         }
         let (value, base, index) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
