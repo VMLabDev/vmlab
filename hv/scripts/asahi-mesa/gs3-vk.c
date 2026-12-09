@@ -82,7 +82,10 @@
  * images: 128 bytes a pixel, past the 64 of a sample of the tilebuffer, so
  * Mesa's driver spills the last four attachments to memory, which its
  * fragment and background programs write as images. The CPU checks the
- * floats of each point exactly.
+ * floats of each point exactly. `gs3-vk blend32` (asahi GZ26b4) blends the
+ * triangle into each of the eight, its colour added to the clear, and
+ * `gs3-vk samples32` (GZ26b4) draws the eight with 4 samples each, every
+ * sample of each point read from the image's memory.
  *
  * `gs3-vk oq` (asahi GZ25b, GP-k) takes the occlusion queries and the
  * draws that the driver's kernels write, in an image of 100 by 70. On a
@@ -195,7 +198,7 @@ static int textured(VkPhysicalDevice physical, VkDevice device, VkQueue queue, u
 static int sparse_frames(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 static int layered_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf,
-		       int wide);
+		       const char *mode);
 static int oq_frames(VkPhysicalDevice physical, uint32_t qf);
 static int samples_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf);
 
@@ -206,8 +209,9 @@ int main(int argc, char **argv)
 	const char *what = pick ? "pick" : "tex";
 	int sparse = argc > 1 && strcmp(argv[1], "sparse") == 0;
 	int layers = argc > 1 && strcmp(argv[1], "layers") == 0;
-	int eight32 = argc > 1 && strcmp(argv[1], "eight32") == 0;
-	int eight = eight32 || (argc > 1 && strcmp(argv[1], "eight") == 0);
+	int eight = argc > 1 && (strcmp(argv[1], "eight") == 0 || strcmp(argv[1], "eight32") == 0 ||
+				 strcmp(argv[1], "blend32") == 0 ||
+				 strcmp(argv[1], "samples32") == 0);
 	int oq = argc > 1 && strcmp(argv[1], "oq") == 0;
 	int samples = argc > 1 && strcmp(argv[1], "samples") == 0;
 	VkApplicationInfo app = {
@@ -432,7 +436,7 @@ int main(int argc, char **argv)
 			: sparse  ? sparse_frames(physical, device, queue, qf)
 			: layers  ? layered_frame(physical, device, queue, qf)
 			: samples ? samples_frame(physical, device, queue, qf)
-				  : eight_frame(physical, device, queue, qf, eight32);
+				  : eight_frame(physical, device, queue, qf, argv[1]);
 		vkDestroyDevice(device, NULL);
 		vkDestroyInstance(instance, NULL);
 		if (r == 0)
@@ -2067,6 +2071,10 @@ static int near4(const uint8_t *p, const uint8_t *want)
 	return same;
 }
 
+/* Whether frame_pipeline's attachments blend, each the sum of the shader's
+ * colour and the attachment's (`gs3-vk blend32`, asahi GZ26b4). */
+static int frame_blend;
+
 /* A pipeline of the triangle of `vertices` with `vs` and `fs` into `count`
  * colour attachments of `formats`, over a framebuffer of `w` by `h`, of
  * `samples` samples, with the set of `set` when it is not null. */
@@ -2124,6 +2132,13 @@ static int frame_pipeline(VkDevice device, VkShaderModule vs, VkShaderModule fs,
 	VkPipelineColorBlendAttachmentState blends[EIGHT];
 	for (uint32_t i = 0; i < EIGHT; i++)
 		blends[i] = (VkPipelineColorBlendAttachmentState){
+			.blendEnable = frame_blend,
+			.srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
+			.dstColorBlendFactor = VK_BLEND_FACTOR_ONE,
+			.colorBlendOp = VK_BLEND_OP_ADD,
+			.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+			.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+			.alphaBlendOp = VK_BLEND_OP_ADD,
 			.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
 					  VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
 		};
@@ -2439,16 +2454,38 @@ static int layered_frame(VkPhysicalDevice physical, VkDevice device, VkQueue que
 	return wrong != 0;
 }
 
+/* The byte of sample `s` of pixel (x, y) of an RGBA32F image of 4 samples
+ * and `w` pixels across in the GPU tiling: elements of 64 bytes, the 4
+ * samples side by side, in tiles of 16 by 16 elements (16 KiB) in raster
+ * order with the bits of x and y in turn inside. */
+static size_t sample32_offset(int w, int x, int y, int s)
+{
+	int across = (w + 15) / 16;
+	int tile = (y / 16) * across + x / 16;
+	unsigned ix = (unsigned)(x % 16), iy = (unsigned)(y % 16), inside = 0;
+	for (int bit = 0; ix || iy; bit += 2, ix >>= 1, iy >>= 1)
+		inside |= (ix & 1) << bit | (iy & 1) << (bit + 1);
+	return ((size_t)tile * 16 * 16 + inside) * 64 + (size_t)s * 16;
+}
+
 /* `gs3-vk eight`: eight RGBA8 images of 100 by 70 in linear tiling as the
  * eight colour attachments of one render pass, each cleared to a colour of
  * its own, and the triangle drawn once with a colour of its own into each
  * (GH14: the host's maxColorAttachments). The CPU maps each image and
- * checks its points. `wide` (`gs3-vk eight32`, GZ26b3) makes the images
- * RGBA32F, whose last four attachments Mesa's driver spills. */
+ * checks its points. `eight32` (GZ26b3) makes the images RGBA32F, whose
+ * last four attachments Mesa's driver spills. `blend32` (GZ26b4) is
+ * `eight32` with each attachment blended, the triangle's colour added to
+ * the clear, which the driver's epilog loads from a spilled attachment's
+ * memory. `samples32` (GZ26b4) is `eight32` of 4 samples in optimal tiling,
+ * every sample of each point checked in the image's memory. */
 static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue, uint32_t qf,
-		       int wide)
+		       const char *mode)
 {
-	const char *name = wide ? "eight32" : "eight";
+	const char *name = mode;
+	const int wide = strcmp(mode, "eight") != 0;
+	const int ms = strcmp(mode, "samples32") == 0;
+	frame_blend = strcmp(mode, "blend32") == 0;
+	const VkSampleCountFlagBits samples = ms ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
 	const VkFormat format = wide ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
 	VkPhysicalDeviceProperties props;
 	vkGetPhysicalDeviceProperties(physical, &props);
@@ -2480,8 +2517,8 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 			.extent = { WIDTH, HEIGHT, 1 },
 			.mipLevels = 1,
 			.arrayLayers = 1,
-			.samples = VK_SAMPLE_COUNT_1_BIT,
-			.tiling = VK_IMAGE_TILING_LINEAR,
+			.samples = samples,
+			.tiling = ms ? VK_IMAGE_TILING_OPTIMAL : VK_IMAGE_TILING_LINEAR,
 			.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
 			.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
 		};
@@ -2501,7 +2538,10 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		TRY(vkAllocateMemory(device, &alloc, NULL, &memories[n]), "vkAllocateMemory");
 		TRY(vkBindImageMemory(device, images[n], memories[n], 0), "vkBindImageMemory");
 		VkImageSubresource sub = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT };
-		vkGetImageSubresourceLayout(device, images[n], &sub, &layouts[n]);
+		if (ms)
+			memset(&layouts[n], 0, sizeof(layouts[n]));
+		else
+			vkGetImageSubresourceLayout(device, images[n], &sub, &layouts[n]);
 		VkImageViewCreateInfo view_info = {
 			.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
 			.image = images[n],
@@ -2522,9 +2562,10 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		return 1;
 	VkPipelineLayout layout;
 	VkPipeline pipeline;
-	if (frame_pipeline(device, vs, fs, EIGHT, formats, WIDTH, HEIGHT, VK_SAMPLE_COUNT_1_BIT,
-			   VK_NULL_HANDLE, &layout, &pipeline))
+	if (frame_pipeline(device, vs, fs, EIGHT, formats, WIDTH, HEIGHT, samples, VK_NULL_HANDLE,
+			   &layout, &pipeline))
 		return 1;
+	frame_blend = 0;
 	struct frame f = {
 		.count = EIGHT,
 		.layers = 1,
@@ -2547,8 +2588,31 @@ static int eight_frame(VkPhysicalDevice physical, VkDevice device, VkQueue queue
 		    "vkMapMemory");
 		char what[32];
 		snprintf(what, sizeof(what), "%s: attachment %d", name, n);
-		if (wide) {
+		if (ms) {
 			float inside[4] = { (float)n / 8.0f, 1.0f - (float)n / 8.0f, 0.5f, 1.0f };
+			for (unsigned i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
+				const struct point *pt = &points[i];
+				int x = (int)((pt->x + 1.0f) / 2.0f * WIDTH);
+				int y = (int)((pt->y + 1.0f) / 2.0f * HEIGHT);
+				const float *want = pt->inside ? inside : clears[n];
+				int bad = 0;
+				for (int s = 0; s < 4; s++) {
+					float p[4];
+					memcpy(p, pixels + sample32_offset(WIDTH, x, y, s), sizeof(p));
+					if (memcmp(p, want, sizeof(p)) != 0) {
+						bad = 1;
+						printf("gs3-vk: %s: (%d, %d) %s sample %d is %g %g %g %g, not %g %g %g %g\n",
+						       what, x, y, pt->where, s, p[0], p[1], p[2], p[3],
+						       want[0], want[1], want[2], want[3]);
+					}
+				}
+				wrong += bad;
+			}
+		} else if (wide) {
+			float inside[4] = { (float)n / 8.0f, 1.0f - (float)n / 8.0f, 0.5f, 1.0f };
+			if (strcmp(mode, "blend32") == 0)
+				for (int c = 0; c < 4; c++)
+					inside[c] += clears[n][c];
 			wrong += check_points_f32(what, pixels + layouts[n].offset,
 						  layouts[n].rowPitch, WIDTH, HEIGHT, inside, clears[n]);
 		} else {
