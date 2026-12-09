@@ -223,3 +223,7 @@ impl Tx<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "block_tests.rs"]
+mod tests;
