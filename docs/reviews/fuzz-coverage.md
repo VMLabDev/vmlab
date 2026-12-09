@@ -30,11 +30,12 @@ has a proptest, quickcheck or other randomised test.
 | T13 | `apple_agx_vdm` | `fuzz/` | GZ7 | the command stream of the M1's GPU model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `cmdbuf` (the table of the 84 structures of GF11 and `Struct::unpack`), `vdm::walk` with its blocks, links, returns and draws, and `vdm::ppp_record` |
 | T14 | `apple_agx_texture` | `fuzz/` | GZ10 | the texture readers of the M1's GPU model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `texture::decode_texture`, `decode_sampler` and `decode_border`, `miptree::Miptree::new` with `to_host`, `to_guest` and the compression metadata, the ETC2 and EAC decoder of `etc.rs`, and the sparse page table of GZ27 (`sparse::Table::new`, `Pages::read`, `assemble` and `residency`) |
 | T15 | `apple_agx_cdm` | `fuzz/` | GZ14 | the CDM stream of a compute job in the M1's GPU model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `cdm::walk` with its launches in the three modes, barriers, links and returns, and `cdm::grid` with the indirect words of a launch |
+| T16 | `apple_agx_probe_set` | `fuzz/` | GZ24b | the probe's set of a texture at a computed offset in the M1's GPU model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `probe_set::read_set` and `table_keys`, the buffer a probe draw wrote read back as a draw's table |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14 and T15. The
-bodies of T8, T9, T10, T11, T12, T13, T14 and T15 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
-`agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one` and `agx::cdm_fuzzing::one`, which the tests
-of `vmlab-hv-firmware` (T8, T9, T11) and `vmlab-hv-devices` (T10, T12, T13, T14, T15) also run for a fixed number of iterations over a
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15 and T16. The
+bodies of T8, T9, T10, T11, T12, T13, T14, T15 and T16 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
+`agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one` and `agx::probe_set_fuzzing::one`, which the tests
+of `vmlab-hv-firmware` (T8, T9, T11) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
 seeded mutator, so the merge bar fuzzes them. T6 and T7 reach private
 modules of the main crate through `vmlab::fuzzing` (`src/fuzzing.rs`), which is
 compiled under `--cfg fuzzing` only.
@@ -94,6 +95,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P81 | the M1 GPU model: a vertex job's VDM control stream, its PPP records, links and index lists, read with the table of the 84 structures of the command stream | `vmlab-hv-devices/src/apple/agx/vdm.rs` `walk`, `ppp_record`; `cmdbuf.rs` `Struct::unpack` | guest memory that the guest's Mesa writes, through the UAT | **yes, T13** |
 | P82 | the M1 GPU model: the texture, sampler and border descriptors a USC word list names, the layout of the image (linear, GPU-tiled, twiddled, mipmaps, layers, compression metadata) and its conversion, and the ETC2 and EAC blocks decoded on the host CPU | `vmlab-hv-devices/src/apple/agx/texture.rs` `decode_texture`, `decode_sampler`, `decode_border`; `miptree.rs` `Miptree::new`, `to_host`, `to_guest`; `etc.rs` `decode_block` | guest memory that the guest's Mesa writes, through the UAT | **yes, T14** |
 | P83 | the M1 GPU model: a compute job's CDM control stream, its launches in the three modes, links and returns, and the indirect words of a launch, read with the table of the command stream | `vmlab-hv-devices/src/apple/agx/cdm.rs` `walk`, `grid` | guest memory that the guest's Mesa writes, through the UAT | **yes, T15** |
+| P84 | the M1 GPU model: the probe's set of a draw with a texture at a computed offset, 8,192 64-bit keys and a lost count that the guest's program writes, read back as the sorted keys of the draw's table | `vmlab-hv-devices/src/apple/agx/probe_set.rs` `read_set` | a host buffer the guest's translated program writes | **yes, T16** |
 
 ### 2.3 vmlab: frames a guest sends into the userspace fabric
 
