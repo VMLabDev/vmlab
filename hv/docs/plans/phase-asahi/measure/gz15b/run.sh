@@ -9,6 +9,7 @@
 # b1811/results/gz15b.txt, the output of the run to
 # b1811/results/run-<time>.log. GZ15B_DIR is another work folder, GZ15B_OUT
 # another file of results.
+# GZ15B_DEBUG is the guest's ASAHI_MESA_DEBUG (GZ16d: nocompress).
 # GZ15B_EACH=1 runs each argument in a machine of its own, all in one hold
 # of the lock: vmlab-hv logs a refusal of the renderer once per process,
 # so a case whose kernel an earlier case already had refused shows its
@@ -39,6 +40,7 @@ if [ "${GZ15B_EACH:-}" = 1 ]; then each=1; else each=0; set -- "${*:-}"; fi
 # ours by path, before the lock is let go. The timeout is the whole hold.
 VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 	VMLAB_HV_TEST_APPLE_GZ15B_DEQP="$deqp" \
+	VMLAB_HV_TEST_APPLE_GZ15B_DEBUG="${GZ15B_DEBUG:-}" \
 	VMLAB_HV_TEST_APPLE_GZ15B_OUT="${GZ15B_OUT:-$b/results/gz15b.txt}" \
 	VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
 	flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 bash -c '
