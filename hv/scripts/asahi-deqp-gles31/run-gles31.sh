@@ -15,7 +15,9 @@
 # that names no case prints `@E`. `--list <argument>...` prints the names
 # and runs nothing. BusyBox sh and awk: the initramfs has nothing else.
 # The same runner serves the image of deqp-gles3 (card GZ18b): it runs the
-# module whose folder the image holds.
+# module whose folder the image holds. GZ15B_CONFIG names the EGL config of
+# the pbuffer (`--deqp-gl-config-name`, card GZ19: `rgba8888d24s8ms0`, the
+# config of the must-pass lists); else dEQP takes its default.
 # check-shell-paths: no-errexit a case that fails or crashes deqp-gles31 is a result, and the runner goes on
 img=${GZ15B_IMAGE:-/mnt}
 if [ -d "$img/deqp-gles31" ]; then m=gles31; else m=gles3; fi
@@ -46,7 +48,8 @@ for arg in "$@"; do
 			--deqp-surface-type=pbuffer --deqp-surface-width=64 \
 			--deqp-surface-height=64 --deqp-log-filename=/tmp/gz15b.qpa \
 			--deqp-log-images=disable --deqp-log-shader-sources=disable \
-			--deqp-watchdog=disable >/tmp/gz15b.out 2>&1
+			--deqp-watchdog=disable \
+			${GZ15B_CONFIG:+--deqp-gl-config-name=$GZ15B_CONFIG} >/tmp/gz15b.out 2>&1
 		status=$?
 		# One line a case: <status> <case> <message>. A case with no
 		# status line is the one that ended the program.

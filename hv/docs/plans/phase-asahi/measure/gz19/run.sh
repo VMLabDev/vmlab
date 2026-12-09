@@ -10,7 +10,9 @@
 # results of the baseline are appended to b1804/results/gz19.txt (GZ19_OUT
 # another file), the output of the run to b1804/results/run-<time>.log.
 # GZ19_DIR is another work folder. GZ19_DEBUG is the guest's
-# ASAHI_MESA_DEBUG for the cases (else nocompress, as gz19-gst runs).
+# ASAHI_MESA_DEBUG for the cases (else nocompress, as gz19-gst runs), and
+# GZ19_CONFIG dEQP's EGL config of the pbuffer (else rgba8888d24s8ms0, the
+# config of the must-pass lists; empty for dEQP's default).
 # check-shell-paths: no-errexit the exit status of the run is reported, not acted on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
@@ -50,6 +52,7 @@ VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 	VMLAB_HV_TEST_APPLE_GZ19_PICTURES="$b/results/pictures" \
 	VMLAB_HV_TEST_APPLE_GZ19_CASES="${*:-}" \
 	VMLAB_HV_TEST_APPLE_GZ19_DEBUG="${GZ19_DEBUG-nocompress}" \
+	VMLAB_HV_TEST_APPLE_DEQP_CONFIG="${GZ19_CONFIG-rgba8888d24s8ms0}" \
 	VMLAB_HV_TEST_APPLE_GZ19_OUT="${GZ19_OUT:-$b/results/gz19.txt}" \
 	VMLAB_HV_LOG="$hvlog" VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
 	flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 \

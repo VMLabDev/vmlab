@@ -6848,7 +6848,8 @@ fn the_deqp_gles31_geometry_and_tessellation_cases_run_on_mesa_asahi_in_the_gues
 /// prefixes ending in `.`, separated by spaces; else `default_cases`), one
 /// case a start of the program, each line vmlab-hv logs about the GPU kept
 /// with the case that made it (`@H <case> <line>`), the guest's
-/// `ASAHI_MESA_DEBUG` the words of the variable `debug_env` when it is set.
+/// `ASAHI_MESA_DEBUG` the words of the variable `debug_env` when it is set,
+/// and dEQP's EGL config `VMLAB_HV_TEST_APPLE_DEQP_CONFIG` when that is set.
 /// Asserts that every case got a result, and appends the results to the
 /// file that `out_env` names when it is set.
 fn gles_deqp_baseline(
@@ -6875,11 +6876,21 @@ fn gles_deqp_baseline(
         debug.chars().all(|c| c.is_ascii_alphanumeric() || c == ','),
         "{debug_env} holds Mesa's debug words: {debug:?}"
     );
-    let debug = if debug.is_empty() {
+    let mut debug = if debug.is_empty() {
         debug
     } else {
         format!("ASAHI_MESA_DEBUG={debug} ")
     };
+    // GZ19: the EGL config of dEQP's pbuffer, `rgba8888d24s8ms0` as the
+    // must-pass lists run, else dEQP's default.
+    let config = std::env::var("VMLAB_HV_TEST_APPLE_DEQP_CONFIG").unwrap_or_default();
+    assert!(
+        config.chars().all(|c| c.is_ascii_alphanumeric()),
+        "VMLAB_HV_TEST_APPLE_DEQP_CONFIG names an EGL config of dEQP: {config:?}"
+    );
+    if !config.is_empty() {
+        debug.push_str(&format!("GZ15B_CONFIG={config} "));
+    }
     let (_dir, mut machine, mut serial) = gz22_machine(boot, deqp, prefix);
     let mut n = 0;
     let listed = shell(
