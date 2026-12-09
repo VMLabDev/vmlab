@@ -471,7 +471,12 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
     }
     let mut next = at + 4;
     // One word of the list, at `next`, which moves past it.
-    fn one(read: &mut Read, next: &mut u64, name: &'static str, field: &str) -> Result<u64, String> {
+    fn one(
+        read: &mut Read,
+        next: &mut u64,
+        name: &'static str,
+        field: &str,
+    ) -> Result<u64, String> {
         let w = word(read, *next, name)?;
         *next += by_name(name).size as u64;
         Ok(by_name(name).unpack(&w)?.get(field))
@@ -521,7 +526,9 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
     if let Some(va) = indirect {
         let words = if indexed { 5 } else { 4 };
         let raw = read_bytes(read, va, 4 * words, "the words of an indirect draw")?;
-        let w = |i: usize| u32::from_le_bytes([raw[4 * i], raw[4 * i + 1], raw[4 * i + 2], raw[4 * i + 3]]);
+        let w = |i: usize| {
+            u32::from_le_bytes([raw[4 * i], raw[4 * i + 1], raw[4 * i + 2], raw[4 * i + 3]])
+        };
         count = w(0);
         instances = w(1);
         if let Some(i) = indices.as_mut() {

@@ -644,10 +644,16 @@ fn indexed_indirect(s: &mut Stream, buffer: u64, size: u64, words: u64, primitiv
                     ("Indirect buffer present", 1),
                 ],
             ),
-            pack("Index List: Buffer lo", &[("Buffer lo", buffer & 0xffff_ffff)]),
+            pack(
+                "Index List: Buffer lo",
+                &[("Buffer lo", buffer & 0xffff_ffff)],
+            ),
             pack(
                 "Index List: Indirect buffer",
-                &[("Address hi", words >> 32), ("Address lo", words & 0xffff_ffff)],
+                &[
+                    ("Address hi", words >> 32),
+                    ("Address lo", words & 0xffff_ffff),
+                ],
             ),
             pack("Index List: Buffer size", &[("Size", size)]),
         ]
@@ -678,7 +684,10 @@ fn an_indirect_index_list_reads_its_draw_from_memory() {
             ),
             pack(
                 "Index List: Indirect buffer",
-                &[("Address hi", direct >> 32), ("Address lo", direct & 0xffff_ffff)],
+                &[
+                    ("Address hi", direct >> 32),
+                    ("Address lo", direct & 0xffff_ffff),
+                ],
             ),
         ]
         .concat(),
@@ -738,7 +747,10 @@ fn an_indirect_draw_of_nothing_is_kept_and_unmapped_words_are_refused() {
     s.terminate();
     m.at(BASE, &s.words);
     let e = m.walk(BASE).unwrap_err();
-    assert!(e.contains("the words of an indirect draw at 0x100100000"), "{e}");
+    assert!(
+        e.contains("the words of an indirect draw at 0x100100000"),
+        "{e}"
+    );
 }
 
 /// The indices `values` of `size` bytes, little-endian.
@@ -795,7 +807,13 @@ fn indices_with_restart_are_given_to_the_host_exactly() {
         (vec![0, 1, 2, 3], true, false)
     );
     assert_eq!(
-        host_indices(Topology::Triangles, 4, Some(R), &[0, 1, 2, 3, 4, R, 5, 6, 7, R, 8]).unwrap(),
+        host_indices(
+            Topology::Triangles,
+            4,
+            Some(R),
+            &[0, 1, 2, 3, 4, R, 5, 6, 7, R, 8]
+        )
+        .unwrap(),
         (vec![0, 1, 2, 5, 6, 7], true, false)
     );
     assert_eq!(
@@ -803,15 +821,33 @@ fn indices_with_restart_are_given_to_the_host_exactly() {
         (vec![0, 1, 3, 4], true, false)
     );
     assert_eq!(
-        host_indices(Topology::TriangleStrip, 4, Some(R), &[0, 1, 2, 3, R, 4, 5, 6]).unwrap(),
+        host_indices(
+            Topology::TriangleStrip,
+            4,
+            Some(R),
+            &[0, 1, 2, 3, R, 4, 5, 6]
+        )
+        .unwrap(),
         (vec![0, 1, 2, 3, R, 4, 5, 6], true, true)
     );
     assert_eq!(
-        host_indices(Topology::TriangleStrip, 1, Some(0xff), &[0, 1, 2, 0xff, 3, 4, 5]).unwrap(),
+        host_indices(
+            Topology::TriangleStrip,
+            1,
+            Some(0xff),
+            &[0, 1, 2, 0xff, 3, 4, 5]
+        )
+        .unwrap(),
         (vec![0, 1, 2, 0xffff, 3, 4, 5], false, true)
     );
     assert_eq!(
-        host_indices(Topology::Triangles, 1, Some(0xff), &[0, 1, 2, 3, 0xff, 4, 5, 6]).unwrap(),
+        host_indices(
+            Topology::Triangles,
+            1,
+            Some(0xff),
+            &[0, 1, 2, 3, 0xff, 4, 5, 6]
+        )
+        .unwrap(),
         (vec![0, 1, 2, 4, 5, 6], false, false)
     );
     assert_eq!(
@@ -827,6 +863,8 @@ fn indices_with_restart_are_given_to_the_host_exactly() {
         size: 4,
         restart: true,
     };
-    let e = index_data(Topology::Triangles, i, None, &raw).err().unwrap();
+    let e = index_data(Topology::Triangles, i, None, &raw)
+        .err()
+        .unwrap();
     assert!(e.contains("no restart index"), "{e}");
 }

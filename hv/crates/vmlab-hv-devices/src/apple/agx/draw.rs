@@ -903,7 +903,8 @@ pub fn index_data(
             count: n as u32,
         });
     }
-    let restart = restart_index.ok_or("a primitive restart with no restart index in the VDM state")?;
+    let restart =
+        restart_index.ok_or("a primitive restart with no restart index in the VDM state")?;
     if let Some(per) = primitive_vertices(topology) {
         let mut kept: Vec<u32> = Vec::with_capacity(n);
         let mut run = 0usize;
@@ -936,7 +937,11 @@ pub fn index_data(
         data: IndexData {
             bytes: pack(&mut (0..n).map(|k| {
                 let v = value(k);
-                if v == all_ones { if wide { v } else { 0xffff } } else { v }
+                if v == all_ones {
+                    if wide { v } else { 0xffff }
+                } else {
+                    v
+                }
             })),
             wide,
             restart: true,

@@ -1714,7 +1714,10 @@ fn indirect_index_lists_draw_from_the_words_they_name() {
         }
         s.push(&pack("Index List", &head));
         if indexed {
-            s.push(&pack("Index List: Buffer lo", &[("Buffer lo", INDICES & 0xffff_ffff)]));
+            s.push(&pack(
+                "Index List: Buffer lo",
+                &[("Buffer lo", INDICES & 0xffff_ffff)],
+            ));
         }
         s.push(&pack(
             "Index List: Indirect buffer",
