@@ -275,6 +275,7 @@ pub fn background(
         samples: tile.samples,
         varyings: Vec::new(),
         uvs_point_size: None,
+        uvs_layer: None,
         uvs_outputs: 0,
         uvs_varyings: false,
         local_size: [0; 3],
@@ -306,6 +307,21 @@ pub fn background(
     }
     if t.interface.push_bytes != 0 {
         return Err(format!("{what}: it reads guest memory by address"));
+    }
+    // GZ26b2b: a layered render pass's load samples the layer of the tile
+    // from a 2D array, and the host binds one exactly then.
+    if let Some(i) = t
+        .interface
+        .textures
+        .iter()
+        .find(|i| i.arrayed != tile.layered)
+    {
+        return Err(format!(
+            "{what}: texture slot {} is {}arrayed in a render pass of {}",
+            i.slot,
+            if i.arrayed { "" } else { "not " },
+            if tile.layered { "layers" } else { "one layer" }
+        ));
     }
     let uniforms = uniforms(users, slot, &list, t.interface.uniform_halves)?;
     let textures = t
@@ -349,6 +365,7 @@ pub fn end_of_tile(
         samples: tile.samples,
         varyings: Vec::new(),
         uvs_point_size: None,
+        uvs_layer: None,
         uvs_outputs: 0,
         uvs_varyings: false,
         heap_samplers: 0,
@@ -384,7 +401,8 @@ pub fn end_of_tile(
 /// both drivers, load each offset into a register with `ldimm` right
 /// before the store (the corpus of `tests/bg_eot.rs`): an offset that is
 /// not such a constant is refused by name, as is a store through anything
-/// but a texture state slot or of a dimension other than `2d` and `2d_ms`.
+/// but a texture state slot or of a dimension other than `2d`, `2d_ms` and
+/// `2d_array`, the last a layered render pass's (GZ26b2b).
 ///
 /// The preamble runs once and the main program once per tile, and the
 /// main program does not start with the preamble's registers (reviewer
@@ -449,16 +467,18 @@ pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
                             "the imgwblk at +{at:#x}: a store through no texture state slot"
                         ));
                     }
-                    let ms = match isa::enum_name(isa::DIM, ins.modifier("dim").unwrap_or(0)) {
-                        Some("2d") => false,
-                        Some("2d_ms") => true,
-                        other => {
-                            return Err(format!(
-                                "the imgwblk at +{at:#x}: dimension {}",
-                                other.unwrap_or("?")
-                            ));
-                        }
-                    };
+                    let (ms, layered) =
+                        match isa::enum_name(isa::DIM, ins.modifier("dim").unwrap_or(0)) {
+                            Some("2d") => (false, false),
+                            Some("2d_ms") => (true, false),
+                            Some("2d_array") => (false, true),
+                            other => {
+                                return Err(format!(
+                                    "the imgwblk at +{at:#x}: dimension {}",
+                                    other.unwrap_or("?")
+                                ));
+                            }
+                        };
                     let format = isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0))
                         .unwrap_or("?");
                     out.push(TileStore {
@@ -466,6 +486,7 @@ pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
                         slot: texture.value as u32,
                         format,
                         ms,
+                        layered,
                     });
                 }
                 _ => {

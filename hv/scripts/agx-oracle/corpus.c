@@ -11,6 +11,13 @@
  * Each program is one JSON line on stdout: the key, the facts of the
  * compiled shader, its machine code in hex and Mesa's disassembly of it.
  * agx-oracle.sh runs it and writes the result into the repo.
+ *
+ * With --layered (GZ26b2b) it prints the programs of a layered render pass
+ * instead, one sample each, as the Vulkan driver makes them when the render
+ * has more than one layer (hk_cmd_draw.c, key.tib.layered): the load reads
+ * the layer of the tile from the special register of the layer, and the
+ * store writes into that layer of the array image. Each key then carries
+ * "layered":true.
  */
 
 #include <fcntl.h>
@@ -102,11 +109,11 @@ static unsigned count;
 
 static void
 emit(struct agx_bg_eot_cache *cache, enum pipe_format format,
-     enum agx_bg_eot_op op, unsigned samples)
+     enum agx_bg_eot_op op, unsigned samples, bool layered)
 {
    struct agx_bg_eot_key key;
    memset(&key, 0, sizeof(key));
-   key.tib = agx_build_tilebuffer_layout(&format, 1, samples, false);
+   key.tib = agx_build_tilebuffer_layout(&format, 1, samples, layered);
    key.op[0] = op;
    /* The Gallium driver reserves the clear colour's eight uniform halves
     * at 4 + 8 * rt (agx_state.c), and nothing for a load or a store.
@@ -123,6 +130,8 @@ emit(struct agx_bg_eot_cache *cache, enum pipe_format format,
 
    printf("{\"format\":\"%s\",\"op\":\"%s\",\"samples\":%u,",
           util_format_short_name(format), op_name(op), samples);
+   if (layered)
+      printf("\"layered\":true,");
    printf("\"physical_format\":\"%s\",\"tib_offset\":%u,\"sample_size\":%u,"
           "\"spilled\":%s,",
           util_format_short_name(agx_tilebuffer_physical_format(&key.tib, 0)),
@@ -155,8 +164,10 @@ emit(struct agx_bg_eot_cache *cache, enum pipe_format format,
 }
 
 int
-main(void)
+main(int argc, char **argv)
 {
+   bool layered = argc > 1 && strcmp(argv[1], "--layered") == 0;
+
    /* drm-shim answers this open; no device of the host is touched. */
    int fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
    if (fd < 0) {
@@ -183,9 +194,9 @@ main(void)
    for (unsigned f = 1; f < PIPE_FORMAT_COUNT; ++f) {
       if (!is_render_target_format(f))
          continue;
-      for (unsigned s = 0; s < 3; ++s)
+      for (unsigned s = 0; s < (layered ? 1 : 3); ++s)
          for (unsigned o = 0; o < 3; ++o)
-            emit(&cache, f, ops[o], sample_counts[s]);
+            emit(&cache, f, ops[o], sample_counts[s], layered);
    }
 
    agx_bg_eot_cleanup(&cache);

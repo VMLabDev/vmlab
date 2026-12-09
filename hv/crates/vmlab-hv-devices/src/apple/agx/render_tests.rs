@@ -1008,6 +1008,19 @@ fn corpus_program(format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
         env!("CARGO_MANIFEST_DIR"),
         "/../vmlab-hv-agx/tests/corpus/bg_eot.jsonl"
     ));
+    corpus_program_of(text, format, op)
+}
+
+/// The same from the programs of a layered render pass (GZ26b2b).
+fn layered_corpus_program(format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/bg_eot_layered.jsonl"
+    ));
+    corpus_program_of(text, format, op)
+}
+
+fn corpus_program_of(text: &str, format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
     for line in text.lines() {
         let p: serde_json::Value = serde_json::from_str(line).unwrap();
         let hit = p["keys"]
@@ -1515,6 +1528,7 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
         let tile = target::Tilebuffer {
             offsets: vec![(8, 1)],
             samples: 1,
+            layered: false,
         };
         let slot = fuzzing::VM_SLOT;
         let bg = background::background(&mut users, slot, &fragment, &[stored], &tile)
@@ -1535,6 +1549,7 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
         let tile = target::Tilebuffer {
             offsets: (0..8).map(|rt| (4 + 4 * rt, rt)).collect(),
             samples: 1,
+            layered: false,
         };
         let why = background::background(&mut users, slot, &fragment, &all, &tile).unwrap_err();
         assert!(why.contains("every render target number"), "{op}: {why}");
@@ -1595,6 +1610,195 @@ fn check_targets_near(scene: &Scene, which: usize, pixel: impl Fn(bool) -> [u8; 
     }
 }
 
+/// Write `bytes` at `va` of the scene's job pages, page by page (the pages
+/// past the scene's map in reverse order).
+fn write_pages(scene: &Scene, va: u64, bytes: &[u8]) {
+    let mut done = 0;
+    while done < bytes.len() {
+        let at = va + done as u64;
+        let take = ((uat::PAGE - (at & (uat::PAGE - 1))) as usize).min(bytes.len() - done);
+        scene
+            .memory
+            .write_slice(&bytes[done..done + take], GuestAddress(more_phys(at)))
+            .unwrap();
+        done += take;
+    }
+}
+
+/// The layered render target of GZ26b2b: RGBA8, GPU-tiled, 32 by 32, a 2D
+/// array view of `layers` layers at `TILED`.
+fn layered_target(layers: u32) -> Target {
+    Target {
+        index: 0,
+        format: Format::Rgba8Unorm,
+        layout: Layout::GpuTiled,
+        width: 32,
+        height: 32,
+        address: TILED,
+        view: target::View {
+            layers,
+            ..target::View::PLAIN
+        },
+    }
+}
+
+/// The scene of a layered render pass (GZ26b2b): render target 0 is
+/// [`layered_target`] of `view` layers, the background program of `op` and
+/// the end-of-tile program's store are Mesa's for a layered render pass
+/// (`corpus.c --layered`) or, with `layered_programs` false, for one
+/// layer, and the vertex job's tiling parameters give the render `render`
+/// layers (`TA_RENDER_TARGET_MAX`).
+fn layered_scene(op: &str, view: u32, render: u32, layered_programs: bool) -> Scene {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", op);
+    let write = |va: u64, bytes: &[u8]| write_pages(&scene, va, bytes);
+    write(PBE0, &target::encode_target_pbe(&layered_target(view)));
+    if layered_programs {
+        let (code, main, preamble) = layered_corpus_program("r8g8b8a8_unorm", op);
+        write(BG_CODE, &code);
+        let before = match op {
+            "clear" => vec![target::encode_uniform_word(4, 8, CLEAR)],
+            _ => vec![target::encode_texture_word(0, 1, USC_PAGE + 0x700)],
+        };
+        write(BG_WORDS, &program_words(&before, BG_CODE, main, preamble));
+        let (code, main, preamble) = layered_corpus_program("r8g8b8a8_unorm", "store");
+        write(EOT_CODE, &code);
+        let pbe_word = target::encode_texture_word(0, 1, PBE0);
+        write(
+            EOT_WORDS,
+            &program_words(&[pbe_word], EOT_CODE, main, preamble),
+        );
+    }
+    let ta = if render > 1 {
+        0xe000 | (render - 1)
+    } else {
+        0x8000
+    };
+    scene.kwrite32(
+        fuzzing::RUN_VERTEX + layout::vertex::JOB_PARAMS1 + layout::vertex::TA_RENDER_TARGET_MAX,
+        ta,
+    );
+    scene
+}
+
+/// A pixel of layer `z` of the layered load's pattern.
+fn layer_pattern(x: u32, y: u32, z: u32) -> [u8; 4] {
+    [x as u8 * 7, y as u8 ^ 0x33, 0x40 * z as u8 + 1, 0x81]
+}
+
+/// The pixels of every layer of [`layered_target`] in the scene, layer
+/// after layer, and the bytes of its span.
+fn layered_pixels(scene: &Scene, image: &Target) -> (Vec<[u8; 4]>, Vec<u8>) {
+    let span = read(scene, image.address, image.span());
+    let mut packed = vec![0u8; image.packed_size()];
+    image.load(&span, &mut packed);
+    let pixels = packed.chunks(4).map(|p| p.try_into().unwrap()).collect();
+    (pixels, span)
+}
+
+/// GZ26b2b on the host: Mesa's background program of a layered render pass
+/// runs once for each layer of the render (the instance's `Layer`), and the
+/// host image of the view's layers is uploaded and read back layer after
+/// layer. A clear of a render of three layers clears every layer of the
+/// view; a render of two layers into a view of three clears the two and
+/// writes the third back as it was; a load of the layer of the tile
+/// (`threadgroup_in_grid_z`, a 2D array texture) keeps every pixel of
+/// every layer.
+#[test]
+fn a_layered_render_pass_clears_and_loads_every_layer_of_its_view() {
+    let [r, g, b, a] = COLOUR.map(|c| (c * 255.0).round() as u8);
+    for (view, render) in [(3u32, 3u32), (3, 2)] {
+        let scene = layered_scene("clear", view, render, true);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(
+            notes.is_empty(),
+            "{view} layers, {render} rendered: {notes:?}"
+        );
+        let image = layered_target(view);
+        let (pixels, _) = layered_pixels(&scene, &image);
+        let per_layer = (image.width * image.height) as usize;
+        for (n, got) in pixels.iter().enumerate() {
+            let z = (n / per_layer) as u32;
+            if z < render {
+                for (c, want) in [r, g, b, a].iter().enumerate() {
+                    assert!(
+                        got[c].abs_diff(*want) <= 1,
+                        "{render} of {view}: layer {z}, pixel {}: {got:?}",
+                        n % per_layer
+                    );
+                }
+            } else {
+                assert_eq!(*got, [0xee; 4], "{render} of {view}: layer {z} was written");
+            }
+        }
+    }
+    // The load: each layer its own pattern, which comes back unchanged.
+    let scene = layered_scene("load", 3, 3, true);
+    let image = layered_target(3);
+    let mut span = read(&scene, image.address, image.span());
+    let mut packed = Vec::with_capacity(image.packed_size());
+    for z in 0..3 {
+        for y in 0..image.height {
+            for x in 0..image.width {
+                packed.extend(layer_pattern(x, y, z));
+            }
+        }
+    }
+    image.store(&packed, &mut span);
+    write_pages(&scene, image.address, &span);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (pixels, after) = layered_pixels(&scene, &image);
+    assert_eq!(pixels.concat(), packed, "every layer kept every pixel");
+    assert_eq!(after, span, "no byte of the span changed");
+}
+
+/// GZ26b2b: what a layered render pass refuses by name, before the device
+/// opens: a render of more layers than its view holds, a render of layers
+/// whose end-of-tile program stores one layer, and a view of layers whose
+/// store is of one layer. Nothing is written.
+#[test]
+fn a_layered_render_pass_past_its_views_or_programs_is_refused_by_name() {
+    for (view, render, layered, want) in [
+        (
+            3u32,
+            4u32,
+            true,
+            "a render of 4 layers into a render target view of 3",
+        ),
+        (
+            1,
+            3,
+            false,
+            "a render of 3 layers whose end-of-tile program stores one layer",
+        ),
+        (
+            3,
+            3,
+            false,
+            "a view of 3 layer(s) stored with the dimension 2d",
+        ),
+    ] {
+        let scene = layered_scene("clear", view, render, layered);
+        let image = layered_target(view);
+        let before = read(&scene, image.address, image.span());
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        let notes = run_job_to(&scene, &mut renderer, false);
+        assert!(
+            notes.iter().any(|n| n.contains(want)),
+            "{view} {render} {layered}: {notes:?}"
+        );
+        assert_eq!(read(&scene, image.address, image.span()), before);
+    }
+}
+
 /// GR8: a guest can make each job's background program differ, so the
 /// cache of translated pipelines has a limit. Jobs whose clears load a
 /// different immediate (`ldimm r0, n` in place of `mov r0, u2`) each add a
@@ -1629,6 +1833,7 @@ fn the_cache_of_translated_programs_has_a_limit() {
         }),
         sampler_heap: 0,
         sampler_count: 0,
+        layers: 1,
     };
     let mut most = 0;
     for n in 0..vulkan::MAX_GUEST_PIPELINES as u32 + 6 {
@@ -2696,6 +2901,7 @@ fn compute_job() -> Job {
         fragment: None,
         sampler_heap: 0,
         sampler_count: 0,
+        layers: 1,
     }
 }
 
@@ -3709,6 +3915,7 @@ fn run_render_direct(renderer: &mut VulkanRenderer, users: &mut UserVm) {
         fragment: None,
         sampler_heap: 0,
         sampler_count: 0,
+        layers: 1,
     };
     renderer.run(&vertex, users).unwrap();
     let fragment = Job {
