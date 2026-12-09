@@ -1041,6 +1041,31 @@ fn a_user_translation_changes_only_after_its_flush() {
     assert_eq!(users.translate(64, va), Err(Fault::NotUser));
 }
 
+/// GZ27c: the start of a job drops every translation, so a page that
+/// the kernel remapped between two jobs (a sparse bind, which the kernel
+/// invalidates by `tlbi` and not by a flush request) is read through its
+/// new mapping by the next job.
+#[test]
+fn a_user_translation_changes_at_the_next_job() {
+    let scene = Scene::new();
+    let mut users = UserVm::new(scene.memory.clone(), REGIONS.ttbs);
+    let va = fuzzing::ATTACHMENT + 0x10;
+    users.begin_job(fuzzing::VM_SLOT).unwrap();
+    let before = users.translate(fuzzing::VM_SLOT, va).unwrap();
+    assert_eq!(before, fuzzing::user_phys(va));
+    let entry = super::fuzzing::USER_L0 + 8;
+    scene
+        .memory
+        .write_obj((RAM + 0x80_0000) | 3, GuestAddress(entry))
+        .unwrap();
+    assert_eq!(users.translate(fuzzing::VM_SLOT, va), Ok(before));
+    users.begin_job(fuzzing::VM_SLOT).unwrap();
+    assert_eq!(users.cached(), 0);
+    assert_eq!(users.translate(fuzzing::VM_SLOT, va), Ok(RAM + 0x80_0010));
+    assert_eq!(users.bound().map(|(slot, _)| slot), Some(fuzzing::VM_SLOT));
+    assert_eq!(users.begin_job(0), Err(Fault::NotUser));
+}
+
 /// GZ27b: the write-back of an attachment page by page. A span whose last
 /// pages no table maps (a sparse image whose unbound pages the driver left
 /// unmapped) writes its mapped pages and drops the rest, where a plain
