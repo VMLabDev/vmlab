@@ -218,8 +218,7 @@ pub fn next_budget(budget: u64, took_ns: u64, refused: bool) -> u64 {
     if !refused {
         return budget;
     }
-    let sized =
-        u128::from(budget) * u128::from(SUBMISSION_BOUND_NS) / u128::from(took_ns.max(1));
+    let sized = u128::from(budget) * u128::from(SUBMISSION_BOUND_NS) / u128::from(took_ns.max(1));
     (sized.min(u128::from(MAX_THREAD_STEPS)) as u64).max(1)
 }
 

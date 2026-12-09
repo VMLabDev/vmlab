@@ -464,7 +464,14 @@ fn the_one_thread_loop_of_non_resident_buffer_copy_src_stops_at_its_budget_of_st
         local,
         limit: Some(global),
     };
-    exec::dispatch(&words(p["spirv"].as_str().unwrap()), &grid, &[], &[], &mut flat).unwrap();
+    exec::dispatch(
+        &words(p["spirv"].as_str().unwrap()),
+        &grid,
+        &[],
+        &[],
+        &mut flat,
+    )
+    .unwrap();
     for (budget, stops) in [(0u64, true), (u64::MAX, false)] {
         let start = buffers();
         let mut paged = Paged::new(&start);

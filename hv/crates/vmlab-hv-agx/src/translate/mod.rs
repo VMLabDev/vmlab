@@ -77,8 +77,8 @@ pub use computed::{
     PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, PROBE_TRIES, PUSH_LOOKUP, PUSH_PROBE, TABLE_BINDING,
     probe_slot, table_entries,
 };
-pub use frag::{CfBinding, Input, SLOT_POS};
 pub use flow::MEMORY_STEPS;
+pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_GLOBAL, PUSH_STATUS};
 pub use memory::DEVICE_SEQUENCE;
 pub use residency::{

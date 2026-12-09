@@ -219,9 +219,7 @@ impl Tx<'_> {
             Some(v) => v,
             None => {
                 let c0 = self.m.constant_u64(0);
-                let v = self
-                    .m
-                    .variable_init(crate::spirv::num::SC_PRIVATE, &w, c0);
+                let v = self.m.variable_init(crate::spirv::num::SC_PRIVATE, &w, c0);
                 self.ks.steps = Some(v);
                 v
             }
@@ -255,10 +253,8 @@ impl Tx<'_> {
         let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u32_type()));
         let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[status]);
         let one = self.m.constant_u32(1);
-        self.m.emit_void(
-            op::STORE,
-            &[ptr, one, MEMORY_ACCESS_VOLATILE_ALIGNED, 4],
-        );
+        self.m
+            .emit_void(op::STORE, &[ptr, one, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
         self.m.emit_void(op::BRANCH, &[written]);
         self.m.label(written);
         self.m.emit_void(op::BRANCH, &[merge]);
