@@ -986,24 +986,34 @@ fn flush_requests_drop_the_translations_of_their_range_and_are_answered() {
         scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
     );
     let cached = |asc: &mut Asc| asc.agx_function().unwrap().users().cached();
-    // The control stream's page and the attachment's.
-    assert_eq!(cached(&mut asc), 2);
-    scene.request_flush(fuzzing::VM_SLOT, fuzzing::ATTACHMENT, 1);
+    // The start of each job drops the cache (GZ27c): the last job's page,
+    // the attachment's, is left.
+    assert_eq!(cached(&mut asc), 1);
+    // A flush of another range of the context leaves it, and is answered.
+    scene.request_flush(fuzzing::VM_SLOT, fuzzing::VDM_STREAM, 1);
     send(&mut asc, EP_DOORBELL, MSG_FWCTL << MSG_SHIFT);
     assert_eq!(
         scene.flush_state(fuzzing::VM_SLOT),
         uat::handoff::FLUSH_DONE
     );
     assert_eq!(cached(&mut asc), 1);
-    let fwctl = fuzzing::ring_state(fuzzing::FWCTL);
-    assert_eq!(scene.kread32(fwctl), scene.kread32(fwctl + 0x10));
     // A flush of another context leaves the cache, and is answered.
-    scene.request_flush(7, fuzzing::VDM_STREAM, 1);
+    scene.request_flush(7, fuzzing::ATTACHMENT, 1);
     scene.request_flush(64, KVA, 4);
     send(&mut asc, EP_DOORBELL, MSG_FWCTL << MSG_SHIFT);
     assert_eq!(scene.flush_state(7), uat::handoff::FLUSH_DONE);
     assert_eq!(scene.flush_state(64), uat::handoff::FLUSH_DONE);
     assert_eq!(cached(&mut asc), 1);
+    // A flush of its range drops it.
+    scene.request_flush(fuzzing::VM_SLOT, fuzzing::ATTACHMENT, 1);
+    send(&mut asc, EP_DOORBELL, MSG_FWCTL << MSG_SHIFT);
+    assert_eq!(
+        scene.flush_state(fuzzing::VM_SLOT),
+        uat::handoff::FLUSH_DONE
+    );
+    assert_eq!(cached(&mut asc), 0);
+    let fwctl = fuzzing::ring_state(fuzzing::FWCTL);
+    assert_eq!(scene.kread32(fwctl), scene.kread32(fwctl + 0x10));
     // DestroyContext, also the driver's cache flush.
     let wptr = put_device_control(&scene.memory, device_control::DESTROY_CONTEXT);
     doorbell(&mut asc, DOORBELL_DEVCTRL);
@@ -1014,8 +1024,9 @@ fn flush_requests_drop_the_translations_of_their_range_and_are_answered() {
     assert_eq!(cached(&mut asc), 0);
 }
 
-/// The translations follow the tables only through a flush: a remapped
-/// page reads the old one until the driver flushes it, then the new one.
+/// Within a job the translations follow the tables only through a flush:
+/// a remapped page reads the old one until the driver flushes it, then the
+/// new one.
 #[test]
 fn a_user_translation_changes_only_after_its_flush() {
     let scene = Scene::new();
