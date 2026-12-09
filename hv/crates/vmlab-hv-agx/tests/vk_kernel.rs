@@ -40,10 +40,12 @@ use vmlab_hv_agx::translate::{
     SAMPLER_BINDING, Stage, TABLE_SECOND, TABLE_TOP, TEXTURE_BINDING, descriptors, translate,
 };
 
-/// The programs of the corpus at mesa-26.3.1 (fec8830e): the six kernels
-/// of `vkc/` and the driver's read-back kernel for two format classes (a
+/// The programs of the corpus at mesa-26.3.1 (fec8830e): the six sampling
+/// kernels of `vkc/`, its two kernels that load and store storage images
+/// (#1890), and the driver's read-back kernel for two format classes (a
 /// copy of the same class reuses the driver's pipeline).
 const KERNELS: usize = 6;
+const STORAGE: usize = 2;
 const COPIES: usize = 2;
 
 fn corpus() -> Vec<Value> {
@@ -57,6 +59,13 @@ fn corpus() -> Vec<Value> {
 
 fn is_copy(p: &Value) -> bool {
     p["name"].as_str().unwrap().starts_with("copy_")
+}
+
+/// A kernel of storage images (#1890): its GLSL declares a `uimage2D`. It
+/// samples nothing, and the renderer binds its images
+/// (`vmlab-hv-devices`' `cdm_tests.rs` runs it as a launch).
+fn is_storage(p: &Value) -> bool {
+    p["glsl"].as_str().is_some_and(|g| g.contains("uimage2D"))
 }
 
 /// The bytes of a part, from the bytes of each line of Mesa's disassembly.
@@ -179,8 +188,13 @@ fn bindings(p: &Value, prog: &Program) -> Bindings {
 #[test]
 fn kernels_that_sample_bind_by_descriptor_and_translate() {
     let corpus = corpus();
-    assert_eq!(corpus.len(), KERNELS + COPIES, "the corpus has changed");
+    assert_eq!(
+        corpus.len(),
+        KERNELS + STORAGE + COPIES,
+        "the corpus has changed"
+    );
     assert_eq!(corpus.iter().filter(|p| is_copy(p)).count(), COPIES);
+    assert_eq!(corpus.iter().filter(|p| is_storage(p)).count(), STORAGE);
     let mut validated = 0;
     for p in &corpus {
         let name = p["name"].as_str().unwrap();
@@ -192,6 +206,19 @@ fn kernels_that_sample_bind_by_descriptor_and_translate() {
         check_disasm(&prog.main, p["main"].as_str().unwrap(), name);
         // R.
         let found = descriptors(&prog).unwrap_or_else(|e| panic!("{name}: {e}"));
+        if is_storage(p) {
+            // #1890: the preamble copies the texture descriptor of the
+            // loaded image into slot 0 and the PBE descriptor of the stored
+            // one into slot 1, at constant offsets of the set.
+            let slots: Vec<(DescriptorKind, u32)> =
+                found.iter().map(|d| (d.kind, d.slot)).collect();
+            assert_eq!(
+                slots,
+                [(DescriptorKind::Texture, 0), (DescriptorKind::Texture, 1)],
+                "{name}"
+            );
+            continue;
+        }
         let tex = found
             .iter()
             .filter(|d| d.kind == DescriptorKind::Texture)
@@ -217,7 +244,7 @@ fn kernels_that_sample_bind_by_descriptor_and_translate() {
     }
     println!(
         "#1843 T: {} kernels translated, {validated} validated by spirv-val",
-        corpus.len()
+        corpus.len() - STORAGE
     );
 }
 
@@ -574,7 +601,7 @@ fn kernels_that_sample_ask_for_what_their_glsl_means() {
     let mut points = 0;
     let mut heaped = 0;
     let mut failures = Vec::new();
-    for p in corpus.iter().filter(|p| !is_copy(p)) {
+    for p in corpus.iter().filter(|p| !is_copy(p) && !is_storage(p)) {
         let name = p["name"].as_str().unwrap();
         let prog = program(p);
         for set in SETS {

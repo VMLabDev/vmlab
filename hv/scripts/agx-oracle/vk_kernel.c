@@ -23,7 +23,10 @@
  * binding 0 and 1 a combined image sampler each, binding 2 a sampled
  * image, binding 3 a sampler, binding 4 an array of 64 combined image
  * samplers, binding 5 a storage buffer, binding 6 an array of 64 sampled
- * images.
+ * images. Bindings 7 and 8 are a storage image each (#1890: the loads of a
+ * storage image, sparse too, which Mesa's preamble copies into a state
+ * slot), after the others, so the offsets of bindings 0 to 6 are as
+ * before. Sparse residency is turned on where the device has it.
  */
 
 #include <stdio.h>
@@ -248,9 +251,22 @@ main(int argc, char **argv)
       .customBorderColors = VK_TRUE,
       .customBorderColorWithoutFormat = VK_TRUE,
    };
+   VkPhysicalDeviceFeatures have;
+   vkGetPhysicalDeviceFeatures(phys, &have);
+   VkPhysicalDeviceFeatures2 f2 = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+      .pNext = &border,
+      .features = {
+         .sparseBinding = have.sparseBinding,
+         .sparseResidencyImage2D = have.sparseResidencyImage2D,
+         .shaderResourceResidency = have.shaderResourceResidency,
+      },
+   };
+   fprintf(stderr, "sparse residency 2D %u, shader residency %u\n",
+           have.sparseResidencyImage2D, have.shaderResourceResidency);
    VkPhysicalDeviceVulkan12Features f12 = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-      .pNext = &border,
+      .pNext = &f2,
       .descriptorIndexing = VK_TRUE,
       .shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
    };
@@ -272,7 +288,7 @@ main(int argc, char **argv)
    CHECK(vkCreateDevice(phys, &dci, NULL, &dev));
 
    VkShaderStageFlags cs = VK_SHADER_STAGE_COMPUTE_BIT;
-   VkDescriptorSetLayoutBinding b[7] = {
+   VkDescriptorSetLayoutBinding b[9] = {
       {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, cs, NULL},
       {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, cs, NULL},
       {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, cs, NULL},
@@ -280,10 +296,12 @@ main(int argc, char **argv)
       {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64, cs, NULL},
       {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, NULL},
       {6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 64, cs, NULL},
+      {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, cs, NULL},
+      {8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, cs, NULL},
    };
    VkDescriptorSetLayoutCreateInfo sli = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-      .bindingCount = 7,
+      .bindingCount = 9,
       .pBindings = b,
    };
    VkDescriptorSetLayout set;
