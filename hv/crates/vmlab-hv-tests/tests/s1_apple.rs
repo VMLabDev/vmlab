@@ -6383,10 +6383,23 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
         .ok()
         .filter(|list| !list.is_empty())
         .unwrap_or_else(|| "sparse_resources.image_sparse_residency.2d".into());
+    deqp_vk_cases_each_give_a_result(&list, "GZ27C", "the sparse dEQP baselines of apple GZ27c");
+}
+
+/// The cases of the case list `list` of the image of [`gs3_machine`], from
+/// the case `VMLAB_HV_TEST_APPLE_<row>_FROM` (0) for
+/// `VMLAB_HV_TEST_APPLE_<row>_COUNT` cases (all), each run by a start of
+/// `deqp-vk` of its own, so that each line vmlab-hv logs about the GPU is
+/// kept with the case that made it. It holds only that every case gave a
+/// result (a crash of `deqp-vk` gives none), and appends `@R <case>
+/// <result>` and `@H <case> <line of vmlab-hv>` for each case to
+/// `VMLAB_HV_TEST_APPLE_<row>_OUT` when it is set. `what` names the run
+/// when the inputs of [`gs3_machine`] are not set.
+fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     assert!(
         list.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_')),
-        "VMLAB_HV_TEST_APPLE_GZ27C_LIST names a case list: {list:?}"
+        "{list:?} names a case list"
     );
     let number = |name: &str| -> Option<usize> {
         std::env::var(name).ok().filter(|v| !v.is_empty()).map(|v| {
@@ -6394,11 +6407,9 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
                 .unwrap_or_else(|_| panic!("{name} is a number: {v:?}"))
         })
     };
-    let from = number("VMLAB_HV_TEST_APPLE_GZ27C_FROM").unwrap_or(0);
-    let take = number("VMLAB_HV_TEST_APPLE_GZ27C_COUNT").unwrap_or(usize::MAX);
-    let Some((_dir, mut machine, mut serial)) =
-        gs3_machine("the sparse dEQP baselines of apple GZ27c")
-    else {
+    let from = number(&format!("VMLAB_HV_TEST_APPLE_{row}_FROM")).unwrap_or(0);
+    let take = number(&format!("VMLAB_HV_TEST_APPLE_{row}_COUNT")).unwrap_or(usize::MAX);
+    let Some((_dir, mut machine, mut serial)) = gs3_machine(what) else {
         return;
     };
     let mut n = 0;
@@ -6425,7 +6436,7 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
     let names: Vec<&String> = all.iter().skip(from).take(take).collect();
     assert!(!names.is_empty(), "no case of {list} from {from}\n{listed}");
     eprintln!(
-        "== GZ27c {list}: cases {from} to {} of {} ==",
+        "== {row} {list}: cases {from} to {} of {} ==",
         from + names.len(),
         all.len()
     );
@@ -6439,7 +6450,7 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
     };
     let deqp = "cd /mnt/deqp-vk && LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib \
                 MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images=disable \
-                --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/gz27c.qpa";
+                --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa";
     let mut seen = gpu_lines(&machine).len();
     let mut lines: Vec<String> = Vec::new();
     let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
@@ -6474,12 +6485,12 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
         lines.extend(new.iter().map(|line| format!("@H {name} {line}")));
     }
     eprintln!(
-        "GZ27c baseline {list}: {} of {} cases gave a result: {counts:?}",
+        "{row} baseline {list}: {} of {} cases gave a result: {counts:?}",
         names.len() - missing.len(),
         names.len()
     );
-    if let Some(out) =
-        std::env::var_os("VMLAB_HV_TEST_APPLE_GZ27C_OUT").filter(|out| !out.is_empty())
+    if let Some(out) = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT"))
+        .filter(|out| !out.is_empty())
     {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -6496,6 +6507,176 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
         machine.diagnostics()
     );
     machine.quit();
+}
+
+/// GZ25b (S2 of `hv/docs/plans/phase-asahi/GZ25-REPORT.md`, the seam of
+/// row GZ25 of `GS1-GPU.md`): on the machine of [`gs3_machine`], `gs3-vk
+/// oq` reads a precise occlusion query of a quad over the left half of 100
+/// by 70 back exact (3,500 samples), by the CPU and through the driver's
+/// copy kernel; a precise query of a quad outside the frame reads 0 and a
+/// query without the precise bit nonzero. Then
+/// `vkCmdDrawIndexedIndirectCount` of four draws with a count of 2 in a
+/// buffer draws the first two only (`libagx_predicate_indirect`, 5,250
+/// samples), and on a device with `robustBufferAccess` an indexed draw of
+/// 18 indices from a buffer of 6 draws the left half only, though the
+/// memory past the buffer's end holds the indices of the right half
+/// (`libagx_draw_robust_index` writes the draw into the hole of GF33).
+/// Every pixel of the three frames is checked.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (hv/docs/plans/phase-asahi/measure/gz25b/seam.sh)"
+)]
+fn occlusion_queries_and_draws_that_kernels_write_on_mesa_honeykrisp_are_exact() {
+    let Some((_dir, mut machine, mut serial)) =
+        gs3_machine("the occlusion frames of apple GZ25b")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let env = "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp";
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("{env} /bin/gs3-vk oq; echo gs3-vk exit $?"),
+    );
+    eprintln!("== gs3-vk oq ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gs3-vk: driver Honeykrisp",
+        "gs3-vk: oq: the first device is created",
+        "gs3-vk: oq: query: query 0: 3500 samples read, 3500 copied",
+        "gs3-vk: oq: query: query 1: 0 samples read, 0 copied",
+        "gs3-vk: oq: query: 0 of 7000 pixels are wrong",
+        "gs3-vk: oq: query: the count and the picture are exact",
+        "gs3-vk: oq: count: query 0: 5250 samples read, 5250 copied",
+        "gs3-vk: oq: count: 0 of 7000 pixels are wrong",
+        "gs3-vk: oq: count: the count and the picture are exact",
+        "gs3-vk: oq: the robust device is created",
+        "gs3-vk: oq: robust: query 0: 3500 samples read, 3500 copied",
+        "gs3-vk: oq: robust: 0 of 7000 pixels are wrong",
+        "gs3-vk: oq: robust: the count and the picture are exact",
+        "gs3-vk: oq: the three occlusion frames are exact",
+        "gs3-vk: done",
+        "gs3-vk exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// GZ25b, the seam on the GL driver: the 16K fork kernel of the stage gz22
+/// (`VMLAB_HV_TEST_APPLE_GZ22_LINUX`), whose tree has the OpenGL ES 3.0
+/// program `gz25-oq`. In two frames, five boolean occlusion queries
+/// (`GL_ANY_SAMPLES_PASSED` and its conservative form; GLES 3.0 has no
+/// counting target) around a quad over the left half, a quad outside the
+/// frame, and draws in two framebuffers, so one query spans two fragment
+/// jobs, each read back true or false as its draws mean, and every pixel
+/// of both framebuffers checked. The render node is
+/// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
+/// `renderD128`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (hv/docs/plans/phase-asahi/measure/gz25b/seam.sh)"
+)]
+fn gles3_occlusion_queries_on_mesa_asahi_are_read_back() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ22_LINUX") else {
+        eprintln!(
+            "skipping the GL seam of apple GZ25b: set VMLAB_HV_TEST_APPLE_GZ22_LINUX (measure/gz25b/seam.sh)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz25b-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp /bin/gz25-oq; \
+         echo gz25-oq exit $?",
+    );
+    eprintln!("== gz25-oq ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gz25-oq: GL_RENDERER Apple M1",
+        "gz25-oq: frame 1: 0 of 5 queries are wrong, 0 of 14000 pixels are wrong",
+        "gz25-oq: frame 2: 0 of 5 queries are wrong, 0 of 14000 pixels are wrong",
+        "gz25-oq: the queries and the pictures are exact",
+        "gz25-oq: done",
+        "gz25-oq exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// GZ25b, the baseline of `dEQP-VK.query_pool.occlusion_query.*`: the
+/// case list `query_pool.occlusion_query` of the image of
+/// [`gs3_machine`], one start of `deqp-vk` a case, through
+/// [`deqp_vk_cases_each_give_a_result`] with the inputs
+/// `VMLAB_HV_TEST_APPLE_GZ25B_FROM`, `_COUNT` and `_OUT`. It records: it
+/// holds only that every case gave a result. The numbers are in
+/// `GZ25b-REPORT.md`.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (hv/docs/plans/phase-asahi/measure/gz25b/seam.sh)"
+)]
+fn the_deqp_vk_occlusion_query_cases_of_gz25b_each_give_a_result() {
+    deqp_vk_cases_each_give_a_result(
+        "query_pool.occlusion_query",
+        "GZ25B",
+        "the dEQP occlusion_query baseline of apple GZ25b",
+    );
 }
 
 /// GZ15b (S2 of `hv/docs/plans/phase-asahi/GZ15-REPORT.md`, the seam of
