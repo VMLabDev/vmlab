@@ -2204,7 +2204,8 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     assert!(
         notes
             .iter()
-            .any(|n| n.contains("a thread of draw 0 ran past its 500 steps of one submission (#1889)")),
+            .any(|n| n
+                .contains("a thread of draw 0 ran past its 500 steps of one submission (#1889)")),
         "{notes:?}"
     );
 }
