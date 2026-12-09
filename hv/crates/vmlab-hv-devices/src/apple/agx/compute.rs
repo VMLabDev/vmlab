@@ -318,7 +318,7 @@ fn translate_kernel(
             .chain(&kernel.program.main)
     };
     let flush = all().any(|ins| ins.op == Op::FlushMemoryToTexture);
-    let heap = translate::heap_images(&kernel.program).map_err(|e| format!("{what}: {e}"))?;
+    let heap = draw::heap_pbes(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
     // Each image of the kernel: its slot, the image, whether written, and
     // the swizzle of a load.
     let mut found = Vec::new();
@@ -336,29 +336,8 @@ fn translate_kernel(
     }
     // GZ16e: each PBE descriptor from the texture table, at the base the
     // word list fills into the uniform pair.
-    if let Some(top) = heap.iter().map(|h| u32::from(h.base) + 4).max() {
-        let table = background::uniforms(users, job.vm_slot, &kernel.list, top)?;
-        for h in &heap {
-            let at = usize::from(h.base) * 2;
-            let base = u64::from_le_bytes(table[at..at + 8].try_into().expect("8 bytes"));
-            let va = base.wrapping_add(u64::from(h.offset));
-            let mut bytes = [0u8; image::PBE_SIZE];
-            users.read(job.vm_slot, va, &mut bytes).map_err(|f| {
-                format!(
-                    "{what}: the PBE descriptor at u{}+{:#x}, {va:#x}: {f}",
-                    h.base / 2,
-                    h.offset
-                )
-            })?;
-            let image = image::decode_pbe(&bytes).map_err(|e| {
-                format!(
-                    "{what}: the PBE descriptor at u{}+{:#x}: {e}",
-                    h.base / 2,
-                    h.offset
-                )
-            })?;
-            found.push((h.slot, image, true, [0, 1, 2, 3]));
-        }
+    for (ts, image) in &heap {
+        found.push((*ts, *image, true, [0, 1, 2, 3]));
     }
     let unbound = found
         .iter()
