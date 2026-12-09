@@ -93,8 +93,12 @@
 //!   driver takes the host's constant factor as the entry unchanged for a
 //!   float depth buffer (`hk_depth_bias_factor`), so the entry is the host's
 //!   constant factor, slope factor and clamp. A 16-bit depth buffer's bias
-//!   is an integer of the hardware (`DRM_ASAHI_RENDER_DBIAS_IS_INT`), whose
-//!   host unit is the driver's, and is refused by name;
+//!   takes the hardware's integer formula (`DRM_ASAHI_RENDER_DBIAS_IS_INT`,
+//!   GZ25d): Mesa's Vulkan driver writes the constant factor divided by
+//!   2^15, or by 2^16 when exact (`hk_depth_bias_factor`), the least
+//!   representable value of a 16-bit depth or twice it, so the entry's
+//!   constant is an offset in depth units, which the host takes with
+//!   `VK_EXT_depth_bias_control`'s float representation (r = 1);
 //! - a compressed depth or stencil buffer, loaded and stored in the form of
 //!   GD6 with its metadata ([`zs::check_plain`]).
 //!
@@ -191,6 +195,12 @@ pub struct Shader {
     /// The render targets a fragment shader reads as input attachments
     /// (GZ9b).
     pub attachments: Vec<u32>,
+    /// Those of [`Shader::attachments`] that the job does not store, with
+    /// the class of the shader's writes of them (GZ25d): the tile offset
+    /// of an attachment whose `storeOp` is DONT_CARE, which the shader
+    /// blends into. The host gives each an attachment that is not written
+    /// back ([`unstored_reads`]).
+    pub unstored: Vec<(u32, Class)>,
     /// The places (location, component) of a vertex shader's user varyings,
     /// or of a fragment shader's inputs.
     pub varyings: Vec<(u32, u32)>,
@@ -223,6 +233,40 @@ pub struct Shader {
 }
 
 impl Shader {
+    /// The fragment shader of a draw whose PPP state names none (GZ25d, R3
+    /// of `GZ25c-REPORT.md`): no program, so the host pipeline is the
+    /// vertex stage alone, which still runs the depth and stencil tests
+    /// and counts the occlusion query, and writes no colour. Its uniform
+    /// buffer is 16 bytes of zero, as a descriptor's range may not be 0,
+    /// in a set that no stage reads.
+    pub fn none() -> Shader {
+        Shader {
+            spirv: Vec::new(),
+            uniforms: vec![0; 16],
+            textures: Vec::new(),
+            samplers: Vec::new(),
+            heap: Vec::new(),
+            push: false,
+            attachments: Vec::new(),
+            unstored: Vec::new(),
+            varyings: Vec::new(),
+            flat_last: false,
+            computed_push: false,
+            steps: false,
+            stores: false,
+            probe: None,
+            table: Vec::new(),
+            table_blank: None,
+            layer: false,
+        }
+    }
+
+    /// Whether this is [`Shader::none`]: a translated program is never
+    /// empty.
+    pub fn is_none(&self) -> bool {
+        self.spirv.is_empty()
+    }
+
     /// The images of its table of computed textures: the array's size at
     /// [`translate::TABLE_BINDING`], 0 for none (GZ24).
     pub fn table_images(&self) -> u32 {
@@ -557,6 +601,22 @@ impl Plan {
         !self.shaders[d.fs].attachments.is_empty()
     }
 
+    /// The render targets the job's draws read that it does not store,
+    /// each once with its class (GZ25d): the host attachments that are not
+    /// written back.
+    pub fn unstored_reads(&self) -> Vec<(u32, Class)> {
+        let mut out: Vec<(u32, Class)> = Vec::new();
+        for d in &self.draws {
+            for (rt, class) in &self.shaders[d.fs].unstored {
+                if out.iter().all(|(r, _)| r != rt) {
+                    out.push((*rt, *class));
+                }
+            }
+        }
+        out.sort_by_key(|(rt, _)| *rt);
+        out
+    }
+
     /// The input attachments of the job's draws.
     pub fn attachment_count(&self) -> usize {
         self.draws
@@ -808,6 +868,10 @@ fn read_cf_bindings(
     Ok((out, last))
 }
 
+/// The key in a plan's `known` shaders of [`Shader::none`]: no program
+/// is at address 0.
+const NO_FRAGMENT_SHADER: (bool, u64, u64) = (false, 0, u64::MAX);
+
 #[allow(clippy::too_many_arguments)]
 fn one(
     users: &mut UserVm,
@@ -883,10 +947,9 @@ fn one(
         .pipeline
         .ok_or("no vertex shader in the VDM state")?;
     let vs_extended = d.vertex.counts.is_some_and(|c| extended(c.samplers));
-    let fs = d
-        .ppp
-        .fragment_shader
-        .ok_or("no fragment shader in the PPP state")?;
+    // GZ25d: a draw with no fragment shader (a pipeline with no fragment
+    // output: the driver binds none) runs with [`Shader::none`].
+    let fs = d.ppp.fragment_shader;
     // The point size is the last index of the UVS, after the user
     // varyings, when the shader writes one, as Mesa's GL driver always does.
     let outputs = d
@@ -928,22 +991,28 @@ fn one(
         shaders,
         known,
     )?;
-    let fs = shader(
-        users,
-        slot,
-        fragment,
-        targets,
-        tile,
-        Stage::Fragment,
-        fs.pipeline,
-        Link::Fragment {
-            cf_bindings: fs.cf_bindings,
-            count: fs.cf_binding_count,
-        },
-        extended(fs.counts.samplers),
-        shaders,
-        known,
-    )?;
+    let fs = match fs {
+        Some(fs) => shader(
+            users,
+            slot,
+            fragment,
+            targets,
+            tile,
+            Stage::Fragment,
+            fs.pipeline,
+            Link::Fragment {
+                cf_bindings: fs.cf_bindings,
+                count: fs.cf_binding_count,
+            },
+            extended(fs.counts.samplers),
+            shaders,
+            known,
+        )?,
+        None => *known.entry(NO_FRAGMENT_SHADER).or_insert_with(|| {
+            shaders.push(Shader::none());
+            shaders.len() - 1
+        }),
+    };
     let written = &shaders[vs].varyings;
     if let Some(missing) = shaders[fs]
         .varyings
@@ -1239,19 +1308,15 @@ pub fn as_list(
 
 /// The depth bias of a draw that enables it (GZ9c): the entry of the job's
 /// array that `Depth bias/Scissor` names, the host's factors for a float
-/// depth buffer.
+/// depth buffer, and for a 16-bit one the hardware's integer formula, whose
+/// constant is an offset in depth units (GZ25d).
 fn depth_bias(
     users: &mut UserVm,
     slot: u32,
     fragment: &Fragment,
     d: &vdm::Draw,
 ) -> Result<zs::DepthBias, String> {
-    if zs::Buffers::of(&fragment.zs)?.depth_format == zs::DepthFormat::Unorm16 {
-        return Err(
-            "a depth bias on a 16-bit depth buffer, an integer of the hardware whose host unit is the driver's"
-                .into(),
-        );
-    }
+    let integer = zs::Buffers::of(&fragment.zs)?.depth_format == zs::DepthFormat::Unorm16;
     let index = d
         .ppp
         .depth_bias()
@@ -1263,7 +1328,7 @@ fn depth_bias(
     if ![b.constant, b.slope, b.clamp].iter().all(|f| f.is_finite()) {
         return Err(format!("a depth bias that is not finite: {b:?}"));
     }
-    Ok(b)
+    Ok(zs::DepthBias { integer, ..b })
 }
 
 /// What a shader of a draw is linked by (GZ9b): a vertex shader by the UVS
@@ -1483,6 +1548,7 @@ fn build(
         log_program(&format!("{what} at {va:#x}"), "stores", &program);
     }
     let i = &t.interface;
+    let mut unstored = Vec::new();
     match stage {
         Stage::Vertex => {
             if !i.writes_position {
@@ -1500,12 +1566,20 @@ fn build(
                     "{what} at {va:#x} writes the stencil reference, which GZ9b does not draw"
                 ));
             }
+            // GZ25d: a read of a tile offset that no stored attachment
+            // has is of the render target number its writes were given,
+            // which the host makes an attachment that is not written back.
+            // A read of an offset the program does not write has no class
+            // to give that attachment, and is refused by name.
             for a in &i.attachments {
                 if !targets.iter().any(|t| t.index == a.slot) {
-                    return Err(format!(
-                        "{what} at {va:#x} reads render target {}, which the job does not store",
-                        a.slot
-                    ));
+                    let Some(class) = discarded.iter().find(|(rt, _)| *rt == a.slot) else {
+                        return Err(format!(
+                            "{what} at {va:#x} reads render target {}, which the job does not store and the program does not write",
+                            a.slot
+                        ));
+                    };
+                    unstored.push(*class);
                 }
             }
             for o in i
@@ -1592,6 +1666,7 @@ fn build(
     Ok(Shader {
         push: i.push_bytes != 0,
         attachments: i.attachments.iter().map(|a| a.slot).collect(),
+        unstored,
         varyings,
         flat_last: cf.1,
         spirv: t.spirv,
