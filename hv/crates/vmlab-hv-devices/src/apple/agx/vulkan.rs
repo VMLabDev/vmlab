@@ -62,13 +62,17 @@ use std::sync::{Arc, OnceLock};
 
 use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
+use vmlab_hv_agx::translate::{
+    COMPUTED_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_LOOKUP, PUSH_PROBE,
+};
 
 use super::background::{self, Background};
 use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::queue::{Job, RenderError, Renderer, pipe};
 use super::sampling::{self, HostBorder, HostImage};
-use super::target::{self, Format, Target};
+use super::sparse;
+use super::target::{self, Format, Target, Tilebuffer};
 use super::texcache::{self, TextureCache};
 use super::texture::TEXTURE_SIZE;
 use super::uat::{self, UserVm};
@@ -213,7 +217,15 @@ pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
             users
                 .read(slot, at, &mut pbe)
                 .map_err(|f| format!("the PBE at {at:#x}: {f}"))?;
-            out.push(target::decode_pbe(word.start + n, &pbe)?);
+            let t = target::decode_pbe(word.start + n, &pbe)?;
+            t.drawable()?;
+            host_format(t.format).ok_or_else(|| {
+                format!(
+                    "render target {}: {:?}, which the renderer gives no host colour attachment",
+                    t.index, t.format
+                )
+            })?;
+            out.push(t);
         }
     }
     target::job_bytes(&out)?;
@@ -269,13 +281,19 @@ pub struct Upload {
 pub struct Textures {
     pub uploads: Vec<Upload>,
     pub of_shader: Vec<Vec<usize>>,
+    /// For each shader the upload of each element of its table of
+    /// computed textures (GZ24), or of its blank image.
+    pub of_table: Vec<Vec<usize>>,
 }
 
 /// The time of one fragment job by part (GU3), in nanoseconds: the walk of
 /// the VDM stream and the translation of its programs, the conversion of
 /// the textures its draws sample (GZ11), the render pass with the read-back
 /// of its attachments, and the write-back of those to guest RAM in their
-/// guest layouts. `render_ns` is the sum of the last two.
+/// guest layouts. `render_ns` is the sum of the last two. `probe_ns` is
+/// the probe of the draws with a texture at a computed offset, their
+/// translation again with its table and the conversion of its textures
+/// (GZ24); 0 for a job with no such draw.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Timing {
     pub draws: usize,
@@ -283,6 +301,7 @@ pub struct Timing {
     pub convert_ns: u64,
     pub render_ns: u64,
     pub write_back_ns: u64,
+    pub probe_ns: u64,
 }
 
 impl VulkanRenderer {
@@ -474,11 +493,29 @@ impl VulkanRenderer {
                 fragment.width, fragment.height
             ));
         }
-        let targets = targets(job, users)?;
+        let mut targets = targets(job, users)?;
         if targets.is_empty() {
             return Ok(());
         }
+        target::sample_locations(fragment.multisamplectl, target::job_samples(&targets)?)?;
         let program = self.program;
+        // GZ26b: where each target is in the tile, and whether it is sRGB,
+        // are the end-of-tile program's stores (F4, F5 of GZ26).
+        let tile = match program {
+            Program::Guest => {
+                let tile = background::tilebuffer(users, job.vm_slot, &fragment, &mut targets)?;
+                for t in &targets {
+                    host_format(t.format).ok_or_else(|| {
+                        format!(
+                            "render target {}: {:?}, which the renderer gives no host colour attachment",
+                            t.index, t.format
+                        )
+                    })?;
+                }
+                tile
+            }
+            _ => Tilebuffer::default(),
+        };
         let extent = targets
             .iter()
             .fold((fragment.width, fragment.height), |(w, h), target| {
@@ -489,12 +526,13 @@ impl VulkanRenderer {
         // a program the translation refuses fails the job by name (GD8).
         let bg = match program {
             Program::Guest => {
-                background::end_of_tile(users, job.vm_slot, &fragment, &targets)?;
+                background::end_of_tile(users, job.vm_slot, &fragment, &targets, &tile)?;
                 Some(background::background(
                     users,
                     job.vm_slot,
                     &fragment,
                     &targets,
+                    &tile,
                 )?)
             }
             _ => None,
@@ -506,6 +544,7 @@ impl VulkanRenderer {
                 job.vm_slot,
                 &fragment,
                 &targets,
+                &tile,
                 extent,
                 stream,
             )?),
@@ -527,11 +566,41 @@ impl VulkanRenderer {
             Some(plan) => self.textures(users, job.vm_slot, plan)?,
             None => Textures::default(),
         };
-        let converted = started.elapsed();
+        let mut converted = started.elapsed();
         if self.open().is_err() {
             // The device did not open: the job completes with nothing
             // drawn; `open` said why once.
             return Ok(());
+        }
+        // GZ24: the draws with a texture at a computed offset run their
+        // probe first, and are translated again with the table of what it
+        // found, whose textures are converted then.
+        let mut plan = plan;
+        let mut textures = textures;
+        let mut probe_ns = 0;
+        if let Some(p) = plan.as_mut()
+            && let Some((probe_plan, at)) = p.probe_plan()
+        {
+            let mut probed = Vec::new();
+            self.gpu.as_mut().unwrap().render(
+                users,
+                job.vm_slot,
+                &targets,
+                extent,
+                program,
+                None,
+                Some(&probe_plan),
+                &textures,
+                Pass::Probe(&mut probed),
+            )?;
+            for one in &mut probed {
+                one.draw = at[one.draw];
+            }
+            draw::resolve(users, job.vm_slot, &fragment, &targets, &tile, p, &probed)?;
+            textures = self.textures(users, job.vm_slot, p)?;
+            let now = started.elapsed();
+            probe_ns = (now - converted).as_nanos() as u64;
+            converted = now;
         }
         let result = self.gpu.as_mut().unwrap().render(
             users,
@@ -542,6 +611,7 @@ impl VulkanRenderer {
             bg.as_ref(),
             plan.as_ref(),
             &textures,
+            Pass::Real,
         );
         let gpu = self.gpu.as_ref().unwrap();
         let timing = Timing {
@@ -550,13 +620,15 @@ impl VulkanRenderer {
             convert_ns: (converted - translated).as_nanos() as u64,
             render_ns: (started.elapsed() - converted).as_nanos() as u64,
             write_back_ns: gpu.write_back_ns,
+            probe_ns,
         };
         // GU3 (GZ11): the frame by part, for whoever asks the log for it.
         log::debug!(
-            "apple/agx: a frame of {} draw(s): translation {} us, conversion {} us, render pass {} us, write-back {} us",
+            "apple/agx: a frame of {} draw(s): translation {} us, conversion {} us, probe {} us, render pass {} us, write-back {} us",
             timing.draws,
             timing.translate_ns / 1000,
             timing.convert_ns / 1000,
+            timing.probe_ns / 1000,
             (timing.render_ns - timing.write_back_ns.min(timing.render_ns)) / 1000,
             timing.write_back_ns / 1000
         );
@@ -593,8 +665,8 @@ impl VulkanRenderer {
         });
         let before = self.cache.counts();
         for shader in &plan.shaders {
-            let mut uses = Vec::with_capacity(shader.textures.len());
-            for t in &shader.textures {
+            let mut uses = Vec::with_capacity(shader.textures.len() + shader.table.len());
+            for t in shader.textures.iter().chain(&shader.table) {
                 let key = (t.descriptor, t.image.view_type);
                 if let Some(at) = known.get(&key) {
                     uses.push(*at);
@@ -602,6 +674,25 @@ impl VulkanRenderer {
                 }
                 let what = |e: String| format!("the texture at {:#x}: {e}", t.texture.address);
                 let tree = t.texture.miptree().map_err(what)?;
+                if t.texture.sparse {
+                    let host = self.sparse_texture(users, slot, context, watch.as_ref(), t, &tree);
+                    let host = host.map_err(what)?;
+                    bytes += host.len() as u64;
+                    if bytes > sampling::MAX_JOB_TEXTURE_BYTES {
+                        return Err(format!(
+                            "textures of more than {} bytes in one job",
+                            sampling::MAX_JOB_TEXTURE_BYTES
+                        ));
+                    }
+                    out.uploads.push(Upload {
+                        copies: sampling::copies(&tree, &t.image),
+                        image: t.image,
+                        host,
+                    });
+                    known.insert(key, out.uploads.len() - 1);
+                    uses.push(out.uploads.len() - 1);
+                    continue;
+                }
                 let ranges = ranges(users, slot, t.texture.address, tree.size).map_err(what)?;
                 let host = self
                     .cache
@@ -652,7 +743,19 @@ impl VulkanRenderer {
                 known.insert(key, out.uploads.len() - 1);
                 uses.push(out.uploads.len() - 1);
             }
+            // GZ24: the table's elements after the shader's own textures.
+            let mut table = uses.split_off(shader.textures.len());
+            if let Some(blank) = &shader.table_blank {
+                let (host, copies) = sampling::blank_upload(blank);
+                out.uploads.push(Upload {
+                    copies,
+                    image: *blank,
+                    host: host.into(),
+                });
+                table.push(out.uploads.len() - 1);
+            }
             out.of_shader.push(uses);
+            out.of_table.push(table);
         }
         let after = self.cache.counts();
         if after.written > before.written {
@@ -665,6 +768,56 @@ impl VulkanRenderer {
             );
         }
         Ok(out)
+    }
+}
+
+impl VulkanRenderer {
+    /// The host form of a texture in sparse mode (GZ27, GD20): its sparse
+    /// page table read at the descriptor's address, then each enabled page
+    /// by its own address, a page that is not enabled zero. The guest
+    /// ranges of the image are the table's and the enabled pages', so a
+    /// bind, which writes the table, converts it again; a table that
+    /// changes between this read and the arm gives other ranges at the
+    /// next lookup, which converts again too. The conversion reads the
+    /// table a second time, after the arm, and assembles from that one. No
+    /// hash is kept: GD14's check drops the image after a kernel's store.
+    fn sparse_texture(
+        &mut self,
+        users: &mut UserVm,
+        slot: u32,
+        context: u64,
+        watch: &dyn PageWatch,
+        t: &draw::TextureUse,
+        tree: &super::miptree::Miptree,
+    ) -> Result<Arc<[u8]>, String> {
+        let table = sparse::Table::new(tree)?;
+        let read_pages = |users: &mut UserVm| -> Result<sparse::Pages, String> {
+            let mut bytes = vec![0u8; table.bytes() as usize];
+            users
+                .read(slot, t.texture.address, &mut bytes)
+                .map_err(|f| format!("the sparse page table: {f}"))?;
+            sparse::Pages::read(table, &bytes)
+        };
+        let pages = read_pages(users)?;
+        let mut all = ranges(users, slot, t.texture.address, table.bytes())?;
+        for (_, va, len) in pages.spans(tree) {
+            all.extend(ranges(users, slot, va, len)?);
+        }
+        let key = texcache::Key {
+            context,
+            descriptor: t.descriptor,
+        };
+        self.cache.get_or_convert(watch, key, &all, || {
+            let pages = read_pages(users)?;
+            let guest = pages.assemble(tree, |va, into| {
+                users.read(slot, va, into).map_err(|f| f.to_string())
+            })?;
+            let host = tree.to_host(&guest);
+            Ok(match t.image.format.etc {
+                Some(etc) => super::etc::decode_host(tree, etc, &host),
+                None => host,
+            })
+        })
     }
 }
 
@@ -753,6 +906,7 @@ type DrawKey = (
     (vk::Format, vk::Format),
     Topology,
     bool,
+    u32,
     bool,
     bool,
 );
@@ -898,6 +1052,26 @@ struct DrawBuffers {
     /// GZ23: for each shader the host sampler of each entry of the job's
     /// sampler heap it indexes, or nothing.
     shader_heaps: Vec<Vec<vk::Sampler>>,
+    /// GZ24: for each shader the view of each element of its table of
+    /// computed textures, or nothing.
+    shader_tables: Vec<Vec<vk::ImageView>>,
+    /// GZ24: each draw's push constants: the address table's two words,
+    /// then for a draw with a computed texture the device address of its
+    /// table's keys and that of its probe's buffer.
+    draw_push: Vec<[u8; 32]>,
+    /// GZ24: each draw's probe buffer, mapped, and its bytes: the set and
+    /// the lost count of a probe, the miss count of a real draw.
+    probes: Vec<Option<(*mut u8, usize)>>,
+    /// GZ24: the pass is a probe's: colour, depth and stencil writes off.
+    probe: bool,
+}
+
+/// Which pass a render is (GZ24): the job's, or the probe of its draws
+/// with a computed texture, which writes nothing back and gives each
+/// draw's set.
+pub enum Pass<'a> {
+    Real,
+    Probe(&'a mut Vec<draw::Probed>),
 }
 
 /// The host image of a texture of a job, and the copies that fill it from
@@ -934,6 +1108,12 @@ struct Features {
     provoking_last: bool,
     /// `depthBiasClamp` (GZ9c).
     depth_bias_clamp: bool,
+    /// `fragmentStoresAndAtomics`, `shaderBufferInt64Atomics` and
+    /// `shaderSampledImageArrayNonUniformIndexing`: a texture at a computed
+    /// offset in a fragment shader, its probe and its table (GZ24).
+    computed: bool,
+    /// `vertexPipelineStoresAndAtomics`: the same in a vertex shader.
+    vertex_stores: bool,
 }
 
 /// What [`Gpu::select`] found and made.
@@ -1256,20 +1436,121 @@ fn zs_without_draws(users: &mut UserVm, slot: u32, z: &ZsPlan) -> Result<(), Str
     }
 }
 
-fn vk_format(format: Format) -> vk::Format {
-    match format {
-        Format::R8Unorm => vk::Format::R8_UNORM,
-        Format::R8G8Unorm => vk::Format::R8G8_UNORM,
-        Format::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
-        Format::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
-        Format::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
-        Format::Bgra8Srgb => vk::Format::B8G8R8A8_SRGB,
-        Format::Rgb10A2Unorm => vk::Format::A2B10G10R10_UNORM_PACK32,
-        Format::R32Float => vk::Format::R32_SFLOAT,
-        Format::R32Uint => vk::Format::R32_UINT,
-        Format::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
-        Format::Rgba32Float => vk::Format::R32G32B32A32_SFLOAT,
+/// The host format of a render target's format, whose texels have the
+/// bytes of the guest's in memory, or `None` where the renderer has none:
+/// the packed 16-bit formats with alpha, whose host formats are not core
+/// Vulkan 1.0, and the shared exponent, which no host renders to (GZ26).
+pub fn host_format(format: Format) -> Option<vk::Format> {
+    use target::values::*;
+    use vk::Format as F;
+    let by_kind = |unorm, snorm, uint, sint, float| match format.kind {
+        UNORM => unorm,
+        SNORM => snorm,
+        UINT => uint,
+        SINT => sint,
+        FLOAT => float,
+        _ => None,
+    };
+    match (format.channels, format.srgb, format.bgra) {
+        (R8, true, _) => Some(F::R8_SRGB),
+        (R8, false, _) => by_kind(
+            Some(F::R8_UNORM),
+            Some(F::R8_SNORM),
+            Some(F::R8_UINT),
+            Some(F::R8_SINT),
+            None,
+        ),
+        (R8G8, true, _) => Some(F::R8G8_SRGB),
+        (R8G8, false, _) => by_kind(
+            Some(F::R8G8_UNORM),
+            Some(F::R8G8_SNORM),
+            Some(F::R8G8_UINT),
+            Some(F::R8G8_SINT),
+            None,
+        ),
+        (R8G8B8A8, true, false) => Some(F::R8G8B8A8_SRGB),
+        (R8G8B8A8, true, true) => Some(F::B8G8R8A8_SRGB),
+        (R8G8B8A8, false, false) => by_kind(
+            Some(F::R8G8B8A8_UNORM),
+            Some(F::R8G8B8A8_SNORM),
+            Some(F::R8G8B8A8_UINT),
+            Some(F::R8G8B8A8_SINT),
+            None,
+        ),
+        (R8G8B8A8, false, true) => by_kind(
+            Some(F::B8G8R8A8_UNORM),
+            Some(F::B8G8R8A8_SNORM),
+            Some(F::B8G8R8A8_UINT),
+            Some(F::B8G8R8A8_SINT),
+            None,
+        ),
+        (R16, _, _) => by_kind(
+            Some(F::R16_UNORM),
+            Some(F::R16_SNORM),
+            Some(F::R16_UINT),
+            Some(F::R16_SINT),
+            Some(F::R16_SFLOAT),
+        ),
+        (R16G16, _, _) => by_kind(
+            Some(F::R16G16_UNORM),
+            Some(F::R16G16_SNORM),
+            Some(F::R16G16_UINT),
+            Some(F::R16G16_SINT),
+            Some(F::R16G16_SFLOAT),
+        ),
+        (R16G16B16A16, _, _) => by_kind(
+            Some(F::R16G16B16A16_UNORM),
+            Some(F::R16G16B16A16_SNORM),
+            Some(F::R16G16B16A16_UINT),
+            Some(F::R16G16B16A16_SINT),
+            Some(F::R16G16B16A16_SFLOAT),
+        ),
+        (R32, _, _) => by_kind(
+            None,
+            None,
+            Some(F::R32_UINT),
+            Some(F::R32_SINT),
+            Some(F::R32_SFLOAT),
+        ),
+        (R32G32, _, _) => by_kind(
+            None,
+            None,
+            Some(F::R32G32_UINT),
+            Some(F::R32G32_SINT),
+            Some(F::R32G32_SFLOAT),
+        ),
+        (R32G32B32A32, _, _) => by_kind(
+            None,
+            None,
+            Some(F::R32G32B32A32_UINT),
+            Some(F::R32G32B32A32_SINT),
+            Some(F::R32G32B32A32_SFLOAT),
+        ),
+        // Red in the low bits, as Vulkan's packed formats name them from
+        // the high bits.
+        (R10G10B10A2, _, false) => by_kind(
+            Some(F::A2B10G10R10_UNORM_PACK32),
+            None,
+            Some(F::A2B10G10R10_UINT_PACK32),
+            None,
+            None,
+        ),
+        (R10G10B10A2, _, true) => by_kind(
+            Some(F::A2R10G10B10_UNORM_PACK32),
+            None,
+            Some(F::A2R10G10B10_UINT_PACK32),
+            None,
+            None,
+        ),
+        (R11G11B10, _, _) => by_kind(None, None, None, None, Some(F::B10G11R11_UFLOAT_PACK32)),
+        (R5G6B5, _, false) => by_kind(Some(F::B5G6R5_UNORM_PACK16), None, None, None, None),
+        (R5G6B5, _, true) => by_kind(Some(F::R5G6B5_UNORM_PACK16), None, None, None, None),
+        _ => None,
     }
+}
+
+fn vk_format(format: Format) -> vk::Format {
+    host_format(format).expect("checked when the render targets were read")
 }
 
 /// The SPIR-V of the test shader (`shaders/test.vert`, `test.frag`).
@@ -1556,6 +1837,10 @@ impl Gpu {
                 provoking_last: has(ash::ext::provoking_vertex::NAME)
                     && fprovoking.provoking_vertex_last != 0,
                 depth_bias_clamp: base.depth_bias_clamp != 0,
+                computed: base.fragment_stores_and_atomics != 0
+                    && f12.shader_buffer_int64_atomics != 0
+                    && f12.shader_sampled_image_array_non_uniform_indexing != 0,
+                vertex_stores: base.vertex_pipeline_stores_and_atomics != 0,
             };
             let mut extensions = Vec::new();
             if local_read {
@@ -1576,7 +1861,9 @@ impl Gpu {
             }
             let mut e12 = vk::PhysicalDeviceVulkan12Features::default()
                 .buffer_device_address(true)
-                .sampler_mirror_clamp_to_edge(features.mirror_clamp);
+                .sampler_mirror_clamp_to_edge(features.mirror_clamp)
+                .shader_buffer_int64_atomics(features.computed)
+                .shader_sampled_image_array_non_uniform_indexing(features.computed);
             let mut e13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
             let mut eborder = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default()
                 .custom_border_colors(true)
@@ -1588,7 +1875,9 @@ impl Gpu {
                 .shader_sampled_image_array_dynamic_indexing(features.dynamic_indexing)
                 .shader_storage_image_read_without_format(features.storage_without_format)
                 .shader_storage_image_write_without_format(features.storage_without_format)
-                .depth_bias_clamp(features.depth_bias_clamp);
+                .depth_bias_clamp(features.depth_bias_clamp)
+                .fragment_stores_and_atomics(features.computed)
+                .vertex_pipeline_stores_and_atomics(features.vertex_stores);
             let mut eprovoking =
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
@@ -2052,6 +2341,7 @@ impl Gpu {
                 false,
                 None,
                 false,
+                true,
             )
         }
     }
@@ -2074,6 +2364,7 @@ impl Gpu {
         cull: bool,
         zs: Option<(vk::Format, vk::Format)>,
         provoking_last: bool,
+        colour_writes: bool,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -2111,8 +2402,13 @@ impl Gpu {
             let blend: Vec<_> = formats
                 .iter()
                 .map(|_| {
-                    vk::PipelineColorBlendAttachmentState::default()
-                        .color_write_mask(vk::ColorComponentFlags::RGBA)
+                    vk::PipelineColorBlendAttachmentState::default().color_write_mask(
+                        if colour_writes {
+                            vk::ColorComponentFlags::RGBA
+                        } else {
+                            vk::ColorComponentFlags::empty()
+                        },
+                    )
                 })
                 .collect();
             let blending = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend);
@@ -2259,8 +2555,10 @@ impl Gpu {
         bg: Option<&Background>,
         plan: Option<&Plan>,
         textures: &Textures,
+        mut pass: Pass<'_>,
     ) -> Result<(), String> {
         self.write_back_ns = 0;
+        let probe = matches!(pass, Pass::Probe(_));
         // Each target as it is in guest RAM, for the load and the
         // write-back of the padding.
         let mut spans = Vec::with_capacity(targets.len());
@@ -2274,13 +2572,31 @@ impl Gpu {
             })?;
             spans.push(span);
         }
+        // The metadata of each compressed target (GD6), at its address.
+        let mut metas = Vec::with_capacity(targets.len());
+        for target in targets {
+            let meta = match target.view.meta {
+                Some(address) => {
+                    let mut bytes = vec![0u8; target.meta_bytes()];
+                    users.read(slot, address, &mut bytes).map_err(|f| {
+                        format!(
+                            "the metadata of render target {} at {address:#x}: {f}",
+                            target.index
+                        )
+                    })?;
+                    Some((address, bytes))
+                }
+                None => None,
+            };
+            metas.push(meta);
+        }
         if let Program::Test { word } = program {
             if !word.is_multiple_of(4) {
                 return Err(format!(
                     "the test shader's word at {word:#x} is not aligned"
                 ));
             }
-            if targets.iter().any(|t| matches!(t.format, Format::R32Uint)) {
+            if targets.iter().any(|t| t.format.is_integer()) {
                 return Err("the test shader writes no integer target".into());
             }
         }
@@ -2301,10 +2617,17 @@ impl Gpu {
         // staging memory read.
         unsafe {
             let staging = self.host_buffer(staging_size as u64)?;
-            for ((target, span), at) in targets.iter().zip(&spans).zip(&offsets) {
+            for (((target, span), at), meta) in targets.iter().zip(&spans).zip(&offsets).zip(&metas)
+            {
                 let packed =
                     std::slice::from_raw_parts_mut(staging.map.add(*at), target.packed_size());
                 target.load(span, packed);
+                if let Some((_, meta)) = meta
+                    && let Err(why) = target.load_meta(span, meta, packed)
+                {
+                    self.free(&staging);
+                    return Err(why);
+                }
             }
             let tables = match program {
                 Program::Test { word } => {
@@ -2377,11 +2700,30 @@ impl Gpu {
                         self.name
                     ))
                 }
+                Some(plan)
+                    if !self.features.computed
+                        && plan.draws.iter().any(|d| plan.push_bytes(d) == COMPUTED_PUSH_BYTES) =>
+                {
+                    Err(format!(
+                        "a texture at an offset the thread computes, which needs fragmentStoresAndAtomics, shaderBufferInt64Atomics and shaderSampledImageArrayNonUniformIndexing, which {} lacks (GZ24)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.vertex_stores
+                        && plan.draws.iter().any(|d| plan.shaders[d.vs].computed_push) =>
+                {
+                    Err(format!(
+                        "a texture at an offset a vertex shader computes, which needs vertexPipelineStoresAndAtomics, which {} lacks (GZ24)",
+                        self.name
+                    ))
+                }
                 Some(plan) => self.draw_buffers(
                     users,
                     slot,
                     plan,
                     textures,
+                    probe,
                     &mut extra,
                     &mut sampled,
                     &mut samplers,
@@ -2411,9 +2753,34 @@ impl Gpu {
                         .map(|((z, host), buffer)| (z, host, buffer)),
                     &mut images,
                     &mut pool,
-                )
+                )?;
+                // GZ24: the probe's sets, or the real draws' misses.
+                for (n, mapped) in buffers.probes.iter().enumerate() {
+                    let Some((map, len)) = *mapped else { continue };
+                    let bytes = std::slice::from_raw_parts(map as *const u8, len);
+                    match &mut pass {
+                        Pass::Probe(out) => {
+                            let (keys, lost) = super::probe_set::read_set(bytes)
+                                .map_err(|e| format!("draw {n}: {e}"))?;
+                            out.push(draw::Probed { draw: n, keys, lost });
+                        }
+                        Pass::Real => {
+                            let at = PROBE_MISSES as usize;
+                            let misses =
+                                u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
+                            if misses != 0 {
+                                log::warn!(
+                                    "apple/agx: GX16: draw {n} took {misses} sample(s) of textures at computed offsets its probe did not see (rung 3 of GD18): they gave zero"
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(())
             })
             .and_then(|()| match (&zs, &zs_buffer) {
+                // GZ24: a probe writes nothing back.
+                _ if probe => Ok(()),
                 (Some((z, host)), Some(buffer)) => zs_store(users, slot, z, host, buffer.map),
                 _ => Ok(()),
             });
@@ -2449,18 +2816,48 @@ impl Gpu {
                 self.free(&staging);
                 return Err(why);
             }
+            // GZ24: a probe writes nothing back.
+            if probe {
+                self.free(&staging);
+                return Ok(());
+            }
             // GD6: each attachment back in its guest layout.
             let written = std::time::Instant::now();
             let mut out = Ok(());
-            for ((target, span), at) in targets.iter().zip(spans.iter_mut()).zip(&offsets) {
+            for (target_n, ((target, span), at)) in targets
+                .iter()
+                .zip(spans.iter_mut())
+                .zip(&offsets)
+                .enumerate()
+            {
                 let packed = std::slice::from_raw_parts(staging.map.add(*at), target.packed_size());
                 target.store(packed, span);
-                if let Err(f) = users.write(slot, target.address, span) {
-                    out = Err(format!(
-                        "the write-back of render target {} at {:#x}: {f}",
-                        target.index, target.address
-                    ));
-                    break;
+                // Page by page (GZ27b, GD20): a page of a sparse
+                // attachment that no table maps is dropped.
+                match users.write_bound(slot, target.address, span) {
+                    Ok(0) => {}
+                    Ok(dropped) => log::debug!(
+                        "apple/agx: the write-back of render target {} at {:#x} dropped {dropped} bytes on pages that are not mapped",
+                        target.index,
+                        target.address
+                    ),
+                    Err(f) => {
+                        out = Err(format!(
+                            "the write-back of render target {} at {:#x}: {f}",
+                            target.index, target.address
+                        ));
+                        break;
+                    }
+                }
+                if let Some((address, meta)) = &mut metas[target_n] {
+                    target.mark_meta(meta);
+                    if let Err(f) = users.write(slot, *address, meta) {
+                        out = Err(format!(
+                            "the write-back of the metadata of render target {} at {address:#x}: {f}",
+                            target.index
+                        ));
+                        break;
+                    }
                 }
             }
             self.write_back_ns = written.elapsed().as_nanos() as u64;
@@ -2569,6 +2966,9 @@ impl Gpu {
                             samplers_n += plan.shaders[sh].samplers.len() as u32;
                             samplers_n += plan.shaders[sh].heap.len() as u32;
                         }
+                        for sh in [d.vs, d.fs] {
+                            images_n += plan.shaders[sh].table_images();
+                        }
                     }
                 }
                 if images_n != 0 {
@@ -2620,7 +3020,7 @@ impl Gpu {
                     (vk::Format::UNDEFINED, vk::Format::UNDEFINED),
                     |(_, host, _)| host.formats(),
                 );
-                let pipelines = self.draw_pipelines(plan, &formats, zs_formats)?;
+                let pipelines = self.draw_pipelines(plan, &formats, zs_formats, buffers.probe)?;
                 for (d, p) in plan.draws.iter().zip(&pipelines) {
                     let sets = self
                         .device
@@ -2712,6 +3112,34 @@ impl Gpu {
                                 .dst_set(*set)
                                 .dst_binding(vmlab_hv_agx::translate::HEAP_BINDING)
                                 .descriptor_type(vk::DescriptorType::SAMPLER)
+                                .image_info(infos),
+                        );
+                    }
+                    // GZ24: the array of the table of computed textures.
+                    let mut table_infos: Vec<(vk::DescriptorSet, Vec<vk::DescriptorImageInfo>)> =
+                        Vec::new();
+                    for (set, sh) in sets.iter().zip([d.fs, d.vs]) {
+                        let table = &buffers.shader_tables[sh];
+                        if !table.is_empty() {
+                            table_infos.push((
+                                *set,
+                                table
+                                    .iter()
+                                    .map(|v| {
+                                        vk::DescriptorImageInfo::default()
+                                            .image_view(*v)
+                                            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                                    })
+                                    .collect(),
+                            ));
+                        }
+                    }
+                    for (set, infos) in &table_infos {
+                        writes.push(
+                            vk::WriteDescriptorSet::default()
+                                .dst_set(*set)
+                                .dst_binding(vmlab_hv_agx::translate::TABLE_BINDING)
+                                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                                 .image_info(infos),
                         );
                     }
@@ -3067,7 +3495,7 @@ impl Gpu {
                     }
                     d.cmd_begin_rendering(cb, &info);
                     for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
-                        let push = plan.pushes(draw);
+                        let push = plan.push_bytes(draw);
                         let split = plan.reads_tile(draw);
                         self.record_draw(cb, draw, p, sets, buffers, n, push, split);
                     }
@@ -3132,13 +3560,19 @@ impl Gpu {
                         &[copy(target, *at)],
                     );
                 }
+                // GZ24: and the probe's buffers, which the draws' shaders
+                // write.
                 d.cmd_pipeline_barrier(
                     cb,
-                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::TRANSFER
+                        | vk::PipelineStageFlags::VERTEX_SHADER
+                        | vk::PipelineStageFlags::FRAGMENT_SHADER,
                     vk::PipelineStageFlags::HOST,
                     vk::DependencyFlags::empty(),
                     &[vk::MemoryBarrier::default()
-                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                        .src_access_mask(
+                            vk::AccessFlags::TRANSFER_WRITE | vk::AccessFlags::SHADER_WRITE,
+                        )
                         .dst_access_mask(vk::AccessFlags::HOST_READ)],
                     &[],
                     &[],
@@ -3274,7 +3708,7 @@ impl Gpu {
                 .get_physical_device_format_properties(self.physical, format);
             let need = vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::TRANSFER_DST;
             if !props.optimal_tiling_features.contains(need) {
-                return Err(format!("{} samples no image of {format:?}", self.name));
+                return Err(sampling::not_sampled(&self.name, format));
             }
             if h.view_type == vk::ImageViewType::CUBE_ARRAY && !self.features.cube_array {
                 return Err(format!("{} has no cube arrays (imageCubeArray)", self.name));
@@ -3555,6 +3989,7 @@ impl Gpu {
         slot: u32,
         plan: &Plan,
         textures: &Textures,
+        probe: bool,
         extra: &mut Vec<Allocation>,
         sampled: &mut Made,
         samplers: &mut Vec<vk::Sampler>,
@@ -3609,6 +4044,46 @@ impl Gpu {
                 out.push[8..].copy_from_slice(&zero.address.to_le_bytes());
                 extra.push(zero);
             }
+            // GZ24: each draw's push constants, with the buffers of a draw
+            // with a computed texture: a probe's set, or a real draw's
+            // miss count and the sorted keys of its table.
+            out.probe = probe;
+            for d in &plan.draws {
+                let mut push = [0u8; 32];
+                push[..16].copy_from_slice(&out.push);
+                let mut mapped = None;
+                if plan.push_bytes(d) == COMPUTED_PUSH_BYTES {
+                    let bytes = if probe { PROBE_BYTES } else { PROBE_SLOTS_AT };
+                    let buffer = self.host_buffer(bytes)?;
+                    std::ptr::write_bytes(buffer.map, 0, bytes as usize);
+                    push[PUSH_PROBE as usize..PUSH_PROBE as usize + 8]
+                        .copy_from_slice(&buffer.address.to_le_bytes());
+                    mapped = Some((buffer.map, bytes as usize));
+                    extra.push(buffer);
+                    if !probe {
+                        if d.keys.is_empty() {
+                            return Err(
+                                "a draw with a computed texture and no table: its probe did not run"
+                                    .into(),
+                            );
+                        }
+                        let bytes = 8 * d.keys.len();
+                        let keys = self.host_buffer(bytes as u64)?;
+                        for (i, k) in d.keys.iter().enumerate() {
+                            std::ptr::copy_nonoverlapping(
+                                k.to_le_bytes().as_ptr(),
+                                keys.map.add(8 * i),
+                                8,
+                            );
+                        }
+                        push[PUSH_LOOKUP as usize..PUSH_LOOKUP as usize + 8]
+                            .copy_from_slice(&keys.address.to_le_bytes());
+                        extra.push(keys);
+                    }
+                }
+                out.draw_push.push(push);
+                out.probes.push(mapped);
+            }
             // GZ10d: each texture's bytes in one buffer, its image, and the
             // samplers of each shader.
             let mut offsets = Vec::with_capacity(textures.uploads.len());
@@ -3659,6 +4134,10 @@ impl Gpu {
                         .collect(),
                 });
             }
+            for table in &textures.of_table {
+                out.shader_tables
+                    .push(table.iter().map(|u| views[*u]).collect());
+            }
             for (shader, uses) in plan.shaders.iter().zip(&textures.of_shader) {
                 out.shader_views
                     .push(uses.iter().map(|u| views[*u]).collect());
@@ -3698,6 +4177,7 @@ impl Gpu {
         plan: &Plan,
         formats: &[vk::Format],
         zs: (vk::Format, vk::Format),
+        probe: bool,
     ) -> VkResult<Vec<DrawPipeline>> {
         let key = |d: &draw::Draw| -> DrawKey {
             (
@@ -3707,8 +4187,9 @@ impl Gpu {
                 zs,
                 d.topology,
                 d.indices.as_ref().is_some_and(|i| i.restart),
-                plan.pushes(d),
+                plan.push_bytes(d),
                 d.provoking_last,
+                probe,
             )
         };
         let keys: Vec<DrawKey> = plan.draws.iter().map(key).collect();
@@ -3748,6 +4229,7 @@ impl Gpu {
                     k.5,
                     k.6,
                     k.7,
+                    !k.8,
                 )?
             };
             self.draws.insert(k, p);
@@ -3769,8 +4251,9 @@ impl Gpu {
         zs: (vk::Format, vk::Format),
         topology: Topology,
         restart: bool,
-        push: bool,
+        push: u32,
         provoking_last: bool,
+        colour_writes: bool,
     ) -> VkResult<DrawPipeline> {
         let mut p = DrawPipeline {
             vs: vk::ShaderModule::null(),
@@ -3831,6 +4314,16 @@ impl Gpu {
                             .descriptor_count(shader.heap.len() as u32),
                         );
                     }
+                    // GZ24: the table of computed textures, one array.
+                    if shader.table_images() != 0 {
+                        bindings.push(
+                            binding(
+                                vmlab_hv_agx::translate::TABLE_BINDING,
+                                vk::DescriptorType::SAMPLED_IMAGE,
+                            )
+                            .descriptor_count(shader.table_images()),
+                        );
+                    }
                     if stage == vk::ShaderStageFlags::FRAGMENT {
                         bindings.extend(shader.attachments.iter().map(|rt| {
                             binding(
@@ -3849,9 +4342,9 @@ impl Gpu {
                 }
                 let ranges = [vk::PushConstantRange::default()
                     .stage_flags(PUSH_STAGES)
-                    .size(vmlab_hv_agx::translate::PUSH_BYTES)];
+                    .size(push)];
                 let mut info = vk::PipelineLayoutCreateInfo::default().set_layouts(&p.sets);
-                if push {
+                if push != 0 {
                     info = info.push_constant_ranges(&ranges);
                 }
                 p.layout = self
@@ -3876,6 +4369,7 @@ impl Gpu {
                     true,
                     Some(zs),
                     provoking_last,
+                    colour_writes,
                 )?;
                 Ok(())
             })()
@@ -3904,7 +4398,7 @@ impl Gpu {
         sets: &[vk::DescriptorSet],
         buffers: &DrawBuffers,
         n: usize,
-        push: bool,
+        push: u32,
         split: bool,
     ) {
         let d = &self.device;
@@ -3964,7 +4458,8 @@ impl Gpu {
             // test that always passes.
             let z = &draw.zs;
             d.cmd_set_depth_test_enable(cb, draw.uses_depth());
-            d.cmd_set_depth_write_enable(cb, z.depth_write);
+            // GZ24: a probe writes no depth and no stencil.
+            d.cmd_set_depth_write_enable(cb, z.depth_write && !buffers.probe);
             d.cmd_set_depth_compare_op(cb, vk_compare(z.depth_compare));
             d.cmd_set_stencil_test_enable(cb, z.stencil.is_some());
             let (front, back) = z.stencil.unwrap_or((NO_STENCIL, NO_STENCIL));
@@ -3981,7 +4476,12 @@ impl Gpu {
                     vk_compare(s.compare),
                 );
                 d.cmd_set_stencil_compare_mask(cb, face, s.read_mask.into());
-                d.cmd_set_stencil_write_mask(cb, face, s.write_mask.into());
+                let write_mask = if buffers.probe {
+                    0
+                } else {
+                    s.write_mask.into()
+                };
+                d.cmd_set_stencil_write_mask(cb, face, write_mask);
                 d.cmd_set_stencil_reference(cb, face, s.reference.into());
             }
             // GZ9c: the depth bias, the entry of the job's array as the
@@ -3994,8 +4494,14 @@ impl Gpu {
             });
             d.cmd_set_depth_bias(cb, b.constant, b.clamp, b.slope);
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, p.layout, 0, sets, &[]);
-            if push {
-                d.cmd_push_constants(cb, p.layout, PUSH_STAGES, 0, &buffers.push);
+            if push != 0 {
+                d.cmd_push_constants(
+                    cb,
+                    p.layout,
+                    PUSH_STAGES,
+                    0,
+                    &buffers.draw_push[n][..push as usize],
+                );
             }
             if let Some(i) = &draw.indices {
                 d.cmd_bind_index_buffer(

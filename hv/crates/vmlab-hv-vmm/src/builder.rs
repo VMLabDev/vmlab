@@ -128,6 +128,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                 "gpu agx is the GPU of the apple machine".into(),
             ));
         }
+        if display.render_device.is_some() {
+            return Err(VmmError::InvalidMachine(
+                "render_device is the host device of the apple machine's agx GPU".into(),
+            ));
+        }
         vmlab_hv_proto::machine::validate_gpu_vram_bytes(display.vram_bytes)
             .map_err(VmmError::InvalidMachine)?;
         if display.gpu.is_none()
@@ -2355,6 +2360,26 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("specified together")
+        );
+    }
+
+    /// `render_device` is the host device of the apple machine's `agx`
+    /// (card GZ11b of phase asahi): an x86 machine refuses it.
+    #[test]
+    fn the_software_render_device_is_refused_by_the_x86_machines() {
+        let mut machine = desc();
+        machine.display = Some(
+            serde_json::from_value(serde_json::json!({
+                "device": "virtio-vga", "gpu": "virgl", "render_device": "software",
+                "pci": {"bus": 0, "device": 4, "function": 0}, "rom": null,
+            }))
+            .unwrap(),
+        );
+        assert!(
+            validate(&machine)
+                .unwrap_err()
+                .to_string()
+                .contains("render_device is the host device of the apple machine")
         );
     }
 

@@ -34,7 +34,8 @@ Measured on helios on 2026-12-08 in the work folder
   fault in #1796: a sampler handle of the heap counts from 28 (F1).
 - **Baseline: recorded.** 164 cases, 0 pass, 164 fail, no crash. The
   failures are refusals outside GZ23: the read-back kernel of every case
-  samples a texture (R2, the rest of GZ16), and the compressed colour
+  samples a texture (R2, which no card of the GZ16 split builds: see
+  R2 below), and the compressed colour
   attachment is not written back (R1, GD6 for GZ26).
 
 ## What #1796 built
@@ -189,9 +190,13 @@ the first case:
   GZ21) and samples it. The compute path refuses a kernel that samples a
   texture (`compute.rs`, `translate`). Three such kernels also hold `intl`,
   the bit interleave of the twiddled address, which the translator refuses
-  because it has no source of its meaning. Both belong to the rest of
-  GZ16: a texture in a kernel, and the layout arithmetic of GF16 in a
-  kernel, which is GZ16b's work (`GZ16-REPORT.md`, the split).
+  because it has no source of its meaning. Corrected after #1828: GZ16b
+  took `intl` (its F3), and GZ16c the layout arithmetic of GF16 in a
+  kernel for images loaded and stored through state slots. Neither builds
+  a texture *sampled* in a kernel, and GZ16d (the seam and the dEQP
+  baseline) does not either, so R2 stays: `compute.rs` still refuses a
+  kernel that samples a texture. It is work for a card of its own, not
+  the rest of GZ16.
 - **R3. Compute streams that do not parse** (`a local size of [0, 0, 0]`,
   9 launches; `a CDM block of type 7`, 2; `a USC word 0x00 at +0x0`, 15).
   They come after the first R2 refusals, mostly at addresses where an
@@ -229,8 +234,9 @@ not among the refusals.
 
 ## What this card did not do
 
-- **The baseline passes no case** (R1, R2). Making it pass is GZ26 and the
-  rest of GZ16, not GZ23.
+- **The baseline passes no case** (R1, R2). Making it pass is GZ26 for R1
+  and a card for a texture sampled in a kernel for R2 (not the GZ16 split,
+  see R2 above), not GZ23.
 - **`ci::hv-gate` does not run the seams.** By MD15 a host GPU on helios is
   for manual checks, as for GZ22.
 - **The offsets of `RunVertex` and `RunCompute`** are still not checked on

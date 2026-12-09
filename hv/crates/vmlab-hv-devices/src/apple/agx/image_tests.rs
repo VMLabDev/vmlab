@@ -32,6 +32,7 @@ fn shape(tiling: Tiling, bytes: u32, width: u32, height: u32, layers: u32) -> Sh
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
+        samples: 1,
     }
 }
 
@@ -77,6 +78,7 @@ fn pair(
         last_level: level,
         address: ADDRESS,
         acceleration: None,
+        sparse: false,
         shape,
     };
     (encode_pbe(&image), encode_texture(&texture))

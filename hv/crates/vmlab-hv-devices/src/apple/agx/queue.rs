@@ -161,6 +161,10 @@ pub mod layout {
         /// `isp_oclqry_base`), and the depth and stencil buffers' load and
         /// store addresses and their layer strides.
         pub const SCISSOR_BASE: u64 = 0x20;
+        /// Within `JobParameters1` (GZ26b): `ppp_multisamplectl`, the
+        /// sample locations of the render pass (`hk_queue.c`,
+        /// `agx_pipe.c`).
+        pub const PPP_MULTISAMPLECTL: u64 = 0x18;
         pub const DBIAS_BASE: u64 = 0x28;
         pub const ZLS_CTRL: u64 = 0x58;
         pub const Z_LOAD: u64 = 0x60;
@@ -491,6 +495,9 @@ pub struct Fragment {
     /// The sampler heap of the render command (GZ23), as [`Job`] has it.
     pub sampler_heap: u64,
     pub sampler_count: u32,
+    /// `ppp_multisamplectl`: the sample locations, a nibble of x and one
+    /// of y for each sample (GZ26b, GX18).
+    pub multisamplectl: u64,
 }
 
 /// The words of a fragment job's parameters for its depth and stencil
@@ -1355,6 +1362,7 @@ impl Engine<'_> {
                 },
                 sampler_heap: 0,
                 sampler_count: 0,
+                multisamplectl: self.vm.read_u64(params1 + PPP_MULTISAMPLECTL)?,
             })
         };
         read().map_err(fault("the fragment job's parameters", params1))
@@ -1553,14 +1561,21 @@ impl Engine<'_> {
         retire: Retire,
         why: String,
     ) {
-        self.note(why);
+        // One line for each aborted job, with its reason (GZ11c L6): the
+        // warning of `note` comes once for each distinct reason.
         if state.errored.len() >= MAX_QUEUES {
+            self.said.push(format!(
+                "a job on pipe {} (slot {}) refused with no channel error, {MAX_QUEUES} queues wait already: {why}",
+                queue.pipe, retire.slot
+            ));
+            self.note(why);
             return;
         }
         self.said.push(format!(
-            "a channel error on pipe {} (slot {}, value {:#x})",
+            "a channel error on pipe {} (slot {}, value {:#x}): {why}",
             queue.pipe, retire.slot, retire.value
         ));
+        self.note(why);
         state.errored.push(Errored {
             queue: queue.info,
             pipe: queue.pipe,

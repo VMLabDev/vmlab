@@ -24,6 +24,7 @@ fn shape(width: u32, height: u32, layers: u32, mipmapped: bool) -> Shape {
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
+        samples: 1,
     }
 }
 
@@ -38,6 +39,7 @@ fn texture(shape: Shape, dimension: Dimension, channels: u64, kind: u64) -> Text
         last_level: 0,
         address: 0x15_0000_0000,
         acceleration: None,
+        sparse: false,
         shape,
     }
 }

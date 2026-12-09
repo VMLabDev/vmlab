@@ -57,6 +57,7 @@ fn tiled(format: Format, width: u32, height: u32) -> Target {
         width,
         height,
         address: 0,
+        view: target::View::PLAIN,
     }
 }
 
@@ -130,6 +131,7 @@ fn a_store_and_a_load_are_inverse_and_keep_the_padding() {
             width: 100,
             height: 70,
             address: 0,
+            view: target::View::PLAIN,
         };
         let packed: Vec<u8> = (0..image.packed_size())
             .map(|n| (n * 7 + 3) as u8)
@@ -180,6 +182,7 @@ fn a_pbe_decodes_to_the_render_target_it_names() {
             width: 100,
             height: 70,
             address: 0x1_2345_6780,
+            view: target::View::PLAIN,
         })
     );
     let pbe = target::encode_pbe(
@@ -203,6 +206,56 @@ fn a_pbe_decodes_to_the_render_target_it_names() {
     );
     let pbe = target::encode_pbe(values::R32, values::UINT, RGBA, 8, 8, 0, Layout::GpuTiled);
     assert_eq!(target::decode_pbe(0, &pbe).unwrap().format, Format::R32Uint);
+}
+
+/// weston's default `xrgb8888` is R8G8B8A8 with the swizzle `[2, 1, 0, x]`:
+/// a BGRA target whose fourth byte has no channel (GZ11c F8, L4).
+#[test]
+fn an_xrgb_pbe_is_a_bgra_target() {
+    for x in 0..3 {
+        let pbe = target::encode_pbe(
+            values::R8G8B8A8,
+            values::UNORM,
+            [2, 1, 0, x],
+            1024,
+            768,
+            0x1_0000,
+            Layout::GpuTiled,
+        );
+        assert_eq!(
+            target::decode_pbe(0, &pbe).unwrap().format,
+            Format::Bgra8Unorm,
+            "the swizzle [2, 1, 0, {x}]"
+        );
+    }
+    let mut pbe = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        [2, 1, 0, 0],
+        64,
+        64,
+        0,
+        Layout::GpuTiled,
+    );
+    pbe[15] |= 1 << 5;
+    assert_eq!(
+        target::decode_pbe(0, &pbe).unwrap().format,
+        Format::Bgra8Srgb
+    );
+    let other = target::encode_pbe(
+        values::R8G8B8A8,
+        values::UNORM,
+        [2, 0, 1, 3],
+        64,
+        64,
+        0,
+        Layout::GpuTiled,
+    );
+    assert!(
+        target::decode_pbe(0, &other)
+            .unwrap_err()
+            .contains("a swizzle the renderer does not store")
+    );
 }
 
 /// What GZ5 does not write back is refused by name (GD8).
@@ -233,7 +286,7 @@ fn a_pbe_that_gz5_does_not_render_is_refused_by_name() {
         (with(56, 1, 1), "multisampled"),
         (with(100, 4, 2), "level 2"),
         (with(104, 4, 3), "4 levels"),
-        (with(6, 7, 0x0b), "channels 0xb"),
+        (with(6, 7, 0x40), "channels 0x40"),
         (with(16, 2, 3), "swizzle"),
         (
             target::encode_pbe(
@@ -619,6 +672,7 @@ fn check_targets_of(scene: &Scene, which: &[usize], pixel: impl Fn(u32, u32, boo
         width: WIDTH,
         height: HEIGHT,
         address: LINEAR,
+        view: target::View::PLAIN,
     };
     let tiled = Target {
         index: 1,
@@ -709,6 +763,7 @@ fn the_preserve_program_writes_every_attachment_back_unchanged() {
             width: WIDTH,
             height: HEIGHT,
             address,
+            view: target::View::PLAIN,
         };
         let mut bytes = read(&scene, address, image.span());
         for y in 0..HEIGHT {
@@ -919,6 +974,7 @@ fn the_tile_offsets_follow_mesas_tilebuffer_layout() {
         width: 8,
         height: 8,
         address: 0,
+        view: target::View::PLAIN,
     };
     let targets = [
         at(0, Format::Rgba8Unorm),
@@ -929,7 +985,7 @@ fn the_tile_offsets_follow_mesas_tilebuffer_layout() {
     ];
     assert_eq!(
         target::tile_offsets(&targets),
-        Ok(vec![(24, 0), (0, 1), (32, 2), (28, 3), (16, 5)])
+        Ok(vec![(28, 0), (0, 1), (32, 2), (16, 3), (20, 5)])
     );
     let spilled = [
         at(0, Format::Rgba32Float),
@@ -1093,6 +1149,7 @@ fn a_load_of_mesas_background_program_keeps_every_pixel() {
         width: WIDTH,
         height: HEIGHT,
         address: LINEAR,
+        view: target::View::PLAIN,
     };
     let pattern = |x: u32, y: u32| [x as u8, y as u8 ^ 0x33, (x * y) as u8, 0x81];
     let mut bytes = read(&scene, LINEAR, image.span());
@@ -1164,6 +1221,7 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         zs: Default::default(),
         sampler_heap: 0,
         sampler_count: 0,
+        multisamplectl: 0,
     };
     let linear = Target {
         index: 0,
@@ -1172,10 +1230,15 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         width: WIDTH,
         height: HEIGHT,
         address: LINEAR,
+        view: target::View::PLAIN,
     };
     let slot = fuzzing::VM_SLOT;
-    background::end_of_tile(&mut users, slot, &fragment, &[linear]).unwrap();
-    let bg = background::background(&mut users, slot, &fragment, &[linear]).unwrap();
+    let mut targets = [linear];
+    let tile = background::tilebuffer(&mut users, slot, &fragment, &mut targets).unwrap();
+    assert_eq!(tile.offsets, [(0, 0)]);
+    assert_eq!(tile.samples, 1);
+    background::end_of_tile(&mut users, slot, &fragment, &[linear], &tile).unwrap();
+    let bg = background::background(&mut users, slot, &fragment, &[linear], &tile).unwrap();
     assert_eq!(bg.outputs, [0]);
     assert!(bg.textures.is_empty());
     // Halves 4 to 11 hold the colour.
@@ -1183,8 +1246,12 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
     assert_eq!(bg.uniforms[8..24], colour[..]);
     // The store of render target 0 checked against render target 1.
     let other = Target { index: 1, ..linear };
-    let why = background::end_of_tile(&mut users, slot, &fragment, &[other]).unwrap_err();
+    let why = background::end_of_tile(&mut users, slot, &fragment, &[other], &tile).unwrap_err();
     assert!(why.starts_with("the end-of-tile program: "), "{why}");
+    // And the tilebuffer of render target 1 alone: the program stores slot
+    // 0, which names no target.
+    let why = background::tilebuffer(&mut users, slot, &fragment, &mut [other]).unwrap_err();
+    assert!(why.contains("names no stored render target"), "{why}");
 }
 
 /// Every pixel of target `which` of the scene is `pixel` (by whether the
@@ -1199,6 +1266,7 @@ fn check_targets_near(scene: &Scene, which: usize, pixel: impl Fn(bool) -> [u8; 
             width: WIDTH,
             height: HEIGHT,
             address: LINEAR,
+            view: target::View::PLAIN,
         }
     } else {
         Target {
@@ -1208,6 +1276,7 @@ fn check_targets_near(scene: &Scene, which: usize, pixel: impl Fn(bool) -> [u8; 
             width: WIDTH,
             height: HEIGHT,
             address: TILED,
+            view: target::View::PLAIN,
         }
     };
     let bgra = which == 1;
@@ -1268,6 +1337,7 @@ fn the_cache_of_translated_programs_has_a_limit() {
             zs: Default::default(),
             sampler_heap: 0,
             sampler_count: 0,
+            multisamplectl: 0,
         }),
         sampler_heap: 0,
         sampler_count: 0,
@@ -1954,6 +2024,7 @@ fn check_blend(scene: &Scene, depth: f32) -> usize {
         width: WIDTH,
         height: HEIGHT,
         address: DEPTH,
+        view: target::View::PLAIN,
     };
     let zs = read(scene, DEPTH, image.span());
     let mut checked = 0;
@@ -2333,6 +2404,7 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
             linear_layer_stride: 0,
             page_aligned_layers: false,
             compressed: false,
+            samples: 1,
         };
         let tree = Miptree::new(shape).unwrap();
         assert!(tree.size <= uat::PAGE, "{tiling:?}");
@@ -2374,6 +2446,7 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
             last_level: 0,
             address: OUT_VA,
             acceleration: None,
+            sparse: false,
             shape,
         });
         let pbe = encode_pbe(&WrittenImage {
@@ -2476,6 +2549,7 @@ fn a_kernel_changes_an_image_by_an_image_atomic_after_a_store() {
             linear_layer_stride: 0,
             page_aligned_layers: false,
             compressed: false,
+            samples: 1,
         };
         let tree = Miptree::new(shape).unwrap();
         let read_page = |scene: &Scene| {
@@ -2501,6 +2575,7 @@ fn a_kernel_changes_an_image_by_an_image_atomic_after_a_store() {
             last_level: 0,
             address: OUT_VA,
             acceleration: None,
+            sparse: false,
             shape,
         });
         let pbe = encode_pbe(&WrittenImage {
@@ -2652,6 +2727,7 @@ fn stored_depths(scene: &Scene) -> Vec<f32> {
         width: WIDTH,
         height: HEIGHT,
         address: DEPTH,
+        view: target::View::PLAIN,
     };
     let zs = read(scene, DEPTH, image.span());
     let mut out = Vec::new();

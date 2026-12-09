@@ -326,6 +326,23 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
     })
 }
 
+/// Why the host device `device` cannot take a texture of host format
+/// `format`. An ASTC texture is refused by name (GH15): the model decodes
+/// ETC2 on the host CPU (GH6) but no ASTC, which only a device that
+/// samples it takes.
+pub fn not_sampled(device: &str, format: vk::Format) -> String {
+    let astc = (vk::Format::ASTC_4X4_UNORM_BLOCK.as_raw()
+        ..=vk::Format::ASTC_12X12_SRGB_BLOCK.as_raw())
+        .contains(&format.as_raw());
+    if astc {
+        format!(
+            "an ASTC texture ({format:?}), which {device} does not sample and the renderer does not decode (GH15)"
+        )
+    } else {
+        format!("{device} samples no image of {format:?}")
+    }
+}
+
 /// The host component of a descriptor's `Channel`.
 fn component(c: u8) -> Result<vk::ComponentSwizzle, String> {
     Ok(match c {
@@ -454,6 +471,96 @@ pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImag
         view_levels: t.last_level - t.first_level + 1,
         components,
     })
+}
+
+/// The bytes of one texel of a [`blank_image`].
+pub const BLANK_TEXEL: u64 = 4;
+
+/// A host image of one zero texel a layer for a program that samples it as
+/// `image` (GZ24): the element of a table of computed textures whose probe
+/// found no key, which no sample reaches.
+pub fn blank_image(image: &Image) -> Result<HostImage, String> {
+    if image.depth {
+        return Err("a depth comparison, which samples a depth texture (GZ9b)".into());
+    }
+    if image.ms {
+        return Err("a multisampled texture".into());
+    }
+    let (format, chan) = match image.class {
+        Class::Float => (vk::Format::R8G8B8A8_UNORM, Chan::Unorm(8)),
+        Class::Uint => (vk::Format::R8G8B8A8_UINT, Chan::Uint(8)),
+        Class::Sint => (vk::Format::R8G8B8A8_SINT, Chan::Sint(8)),
+    };
+    let (image_type, view_type, flags, extent, layers) = match (image.dim, image.arrayed) {
+        (DIM_2D, false) => (
+            vk::ImageType::TYPE_2D,
+            vk::ImageViewType::TYPE_2D,
+            vk::ImageCreateFlags::empty(),
+            (1, 1, 1),
+            1,
+        ),
+        (DIM_2D, true) => (
+            vk::ImageType::TYPE_2D,
+            vk::ImageViewType::TYPE_2D_ARRAY,
+            vk::ImageCreateFlags::empty(),
+            (1, 1, 1),
+            1,
+        ),
+        (DIM_3D, false) => (
+            vk::ImageType::TYPE_3D,
+            vk::ImageViewType::TYPE_3D,
+            vk::ImageCreateFlags::empty(),
+            (1, 1, 1),
+            1,
+        ),
+        (DIM_CUBE, arrayed) => (
+            vk::ImageType::TYPE_2D,
+            if arrayed {
+                vk::ImageViewType::CUBE_ARRAY
+            } else {
+                vk::ImageViewType::CUBE
+            },
+            vk::ImageCreateFlags::CUBE_COMPATIBLE,
+            (1, 1, 1),
+            6,
+        ),
+        (dim, arrayed) => {
+            return Err(format!(
+                "a blank image of SPIR-V Dim {dim}{}",
+                if arrayed { " arrayed" } else { "" }
+            ));
+        }
+    };
+    Ok(HostImage {
+        format: HostFormat {
+            format,
+            etc: None,
+            chans: [chan; 4],
+        },
+        image_type,
+        view_type,
+        flags,
+        extent,
+        levels: 1,
+        layers,
+        first_level: 0,
+        view_levels: 1,
+        components: [vk::ComponentSwizzle::IDENTITY; 4],
+    })
+}
+
+/// The bytes and the one copy of a [`blank_image`]: zero.
+pub fn blank_upload(image: &HostImage) -> (Vec<u8>, Vec<Copy>) {
+    let bytes = BLANK_TEXEL * u64::from(image.layers);
+    (
+        vec![0u8; bytes as usize],
+        vec![Copy {
+            offset: 0,
+            level: 0,
+            extent: image.extent,
+            layers: image.layers,
+        }],
+    )
 }
 
 /// One copy of a level into the image: where it is in the uploaded bytes,

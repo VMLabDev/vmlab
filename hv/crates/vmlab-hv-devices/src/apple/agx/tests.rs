@@ -1041,6 +1041,33 @@ fn a_user_translation_changes_only_after_its_flush() {
     assert_eq!(users.translate(64, va), Err(Fault::NotUser));
 }
 
+/// GZ27b: the write-back of an attachment page by page. A span whose last
+/// pages no table maps (a sparse image whose unbound pages the driver left
+/// unmapped) writes its mapped pages and drops the rest, where a plain
+/// write fails; a fault other than a missing page still ends it.
+#[test]
+fn a_write_back_drops_the_pages_that_are_not_mapped() {
+    let scene = Scene::new();
+    let mut users = UserVm::new(scene.memory.clone(), REGIONS.ttbs);
+    let page = uat::PAGE as usize;
+    let va = UNMAPPED - 2 * uat::PAGE + 0x100;
+    let span: Vec<u8> = (0..4 * page).map(|i| (i % 251) as u8 | 1).collect();
+    assert!(users.write(fuzzing::VM_SLOT, va, &span).is_err());
+    let dropped = users.write_bound(fuzzing::VM_SLOT, va, &span).unwrap();
+    // The two mapped pages took 2 pages less 0x100 bytes of the span.
+    let mapped = 2 * page - 0x100;
+    assert_eq!(dropped, (span.len() - mapped) as u64);
+    let mut back = vec![0u8; mapped];
+    users.read(fuzzing::VM_SLOT, va, &mut back).unwrap();
+    assert_eq!(back, span[..mapped]);
+    // Not a user address: refused, not dropped.
+    assert_eq!(
+        users.write_bound(fuzzing::VM_SLOT, 1 << 39, &span),
+        Err(Fault::NotUser)
+    );
+    assert_eq!(users.write_bound(2, va, &span), Err(Fault::NoTable));
+}
+
 // Card GZ4: the error conversation, as a script in the order of the
 // driver's `channel.rs` and `gpu.rs`.
 
@@ -1314,6 +1341,66 @@ fn a_vulkan_call_that_returns_device_lost_is_told_from_a_refusal() {
     assert!(!device_lost(
         "draw 0: smpf: an implicit level outside a fragment program"
     ));
+}
+
+/// A renderer that refuses every fragment job and runs every other.
+struct RefusesFragments;
+
+impl Renderer for RefusesFragments {
+    fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        if job.pipe == pipe::FRAGMENT {
+            return Err(RenderError::Refused("a reason of the test".into()));
+        }
+        Ok(())
+    }
+}
+
+/// GZ11c L6: each aborted job is said in one line with its pipe, slot,
+/// value and reason, not only the first job of each reason.
+#[test]
+fn each_aborted_job_is_said_with_its_reason() {
+    use super::queue::{Engine, QueueState};
+    let scene = Scene::new();
+    let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let init = initdata::read(&vm, fuzzing::INIT).unwrap();
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let mut renderer = RefusesFragments;
+    let clock = || 7u64;
+    let fault_info = std::sync::atomic::AtomicU64::new(0);
+    let mut engine = Engine {
+        vm: &vm,
+        users: &mut users,
+        handoff: fuzzing::HANDOFF,
+        renderer: &mut renderer,
+        clock: &clock,
+        notes: Vec::new(),
+        jobs: [0; 3],
+        globals: init.globals,
+        fw_status: init.fw_status,
+        fault_info: &fault_info,
+        said: Vec::new(),
+    };
+    let mut state = QueueState::default();
+    let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+    engine.pipe_doorbell(&init.pipes, &mut state, frag);
+    engine.run(&mut state);
+    let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    engine.pipe_doorbell(&init.pipes, &mut state, vtx);
+    engine.run(&mut state);
+    assert_eq!(engine.jobs, [1, 0, 0], "{:?}", engine.notes);
+    let aborted: Vec<_> = engine
+        .said
+        .iter()
+        .filter(|line| line.starts_with("a channel error"))
+        .collect();
+    assert_eq!(aborted.len(), 1, "{:?}", engine.said);
+    let line = aborted[0];
+    assert!(
+        line.contains(&format!("pipe {}", pipe::FRAGMENT))
+            && line.contains(&format!("slot {}", fuzzing::FRAG_SLOT))
+            && line.ends_with("a reason of the test"),
+        "{line}"
+    );
 }
 
 /// GD8 and reviewer note N3 of #1711: the fragment job's finalize names a

@@ -52,8 +52,15 @@
 //! descriptor, and a sampler in a register is an element of the job's
 //! sampler heap.
 //!
+//! GZ27b adds the sparse form (`sparse`): the sample or fetch as before,
+//! and the residency code of the tile it reads in the register element
+//! after the four components, looked up in the slot's residency block of
+//! the uniform buffer ([`super::residency`]). It is refused on a cube, a 3D
+//! or multisampled image, a computed texture, a comparison and a mask other
+//! than `xyzw`.
+//!
 //! Refused (GD8): a texture in a register, `query_lod` (a level query),
-//! sparse residency, `kill`, `rw` and `coherent` outside a kernel's fetch,
+//! `kill`, `rw` and `coherent` outside a kernel's fetch,
 //! an offset on a cube, and every operand form Mesa does not write.
 
 use super::{Class, Hoisted, Image, Stage, Tx, class_type, vec4};
@@ -390,17 +397,30 @@ impl Tx<'_> {
         if ins.modifier("coherent") == Some(1) && !image_load {
             return Err("coherent".into());
         }
+        if image_load && self.address_image(slot).is_some() {
+            return self.image_read_address(ins, slot);
+        }
+        if image_load {
+            self.copy_in_by_address()?;
+        }
         if image_load
             && computed.is_none()
             && let Some(&(_, image)) = self.bindings.image_loads.iter().find(|(ts, _)| *ts == slot)
         {
             return self.image_read(ins, image);
         }
-        for flag in ["query_lod", "sparse", "kill"] {
+        for flag in ["query_lod", "kill"] {
             if ins.modifier(flag) != Some(0) {
                 return Err(flag.to_string());
             }
         }
+        // GZ27b: the sparse form, which writes a residency code after the
+        // four components (`residency.rs`).
+        let sparse = match ins.modifier("sparse") {
+            Some(0) => false,
+            Some(1) => true,
+            _ => return Err("sparse".into()),
+        };
         if coord.kind != Kind::Reg {
             return Err("coordinates not in registers".into());
         }
@@ -445,6 +465,31 @@ impl Tx<'_> {
         if shadow && class != Class::Float {
             return Err("a comparison on an integer texture".into());
         }
+        if sparse {
+            // Refused by name (GD8): what the Vulkan driver states no
+            // sparse residency for (no sparse 3D or multisampled image,
+            // GF34), a cube, a computed texture, and a comparison, whose
+            // place of the code Mesa does not show.
+            let why = if computed.is_some() {
+                Some("a texture at a computed offset")
+            } else if s.ms {
+                Some("a multisampled image")
+            } else if s.dim == num::DIM_3D {
+                Some("a 3D image")
+            } else if s.dim == num::DIM_CUBE {
+                Some("a cube")
+            } else if shadow {
+                Some("a comparison")
+            } else if ins.modifier("mask") != Some(0xf) {
+                Some("a mask other than xyzw")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                return Err(format!("the sparse form of a sample of {why}"));
+            }
+        }
+        let mut look: Option<super::residency::Look> = None;
 
         // The compare and offset operand.
         let (dref, offset_at) = match (zs.kind, zs.size, zs.count) {
@@ -558,6 +603,14 @@ impl Tx<'_> {
                     _ => return Err(format!("a fetch at {lod_type}")),
                 };
                 ops.add(num::IMAGE_OPERANDS_LOD, &[level]);
+                if sparse {
+                    look = Some(super::residency::Look {
+                        lod: super::residency::Lod::Level(level),
+                        coord: parts[..s.comps as usize].to_vec(),
+                        texels: true,
+                        layer: s.arrayed.then(|| parts[s.comps as usize]),
+                    });
+                }
             }
             let mut words = vec![image, xy];
             words.extend(ops.words());
@@ -583,12 +636,15 @@ impl Tx<'_> {
                 let w = self.read(&coord, i, false).ok_or("coordinate")?;
                 parts.push(self.m.emit(op::BITCAST, &Type::Float, &[w]));
             }
+            let mut layer = None;
             if s.arrayed {
                 let w = self.read(&coord, s.comps, false).ok_or("layer")?;
                 let mask16 = self.m.constant_u32(0xffff);
                 let w = self.m.emit(op::BITWISE_AND, &u32_type(), &[w, mask16]);
+                layer = Some(w);
                 parts.push(self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[w]));
             }
+            let floats = parts[..s.comps as usize].to_vec();
             let n = parts.len() as u16;
             let xy = self
                 .m
@@ -619,17 +675,52 @@ impl Tx<'_> {
                         &parts,
                     )
                 };
+                let gx = dx.clone();
+                let gy = dy.clone();
                 let dx = vec(dx);
                 let dy = vec(dy);
                 ops.add(num::IMAGE_OPERANDS_GRAD, &[dx, dy]);
+                let mut min = None;
                 if lod_type == "auto_lod_bias_min" {
-                    let min = self.half_float(&lod, 1)?;
+                    let m = self.half_float(&lod, 1)?;
                     self.m.capability(num::CAP_MIN_LOD);
-                    ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[min]);
+                    ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[m]);
+                    min = Some(m);
+                }
+                if sparse {
+                    // The gradients as the quad gave them, the bias added
+                    // to the level.
+                    let bias = match scale {
+                        Some(_) => Some(self.half_float(&lod, 0)?),
+                        None => None,
+                    };
+                    look = Some(super::residency::Look {
+                        lod: super::residency::Lod::Grad(gx, gy, bias, min),
+                        coord: floats.clone(),
+                        texels: false,
+                        layer,
+                    });
                 }
             } else {
+                use super::residency::Lod;
+                // The level of detail of a sparse lookup: the level, or
+                // the gradients of an implicit level, here where the
+                // program has no control flow (GR3).
+                let grads_here = |t: &mut Self, bias: Option<Id>, min: Option<Id>| {
+                    let (mut gx, mut gy) = (Vec::new(), Vec::new());
+                    for f in &floats {
+                        gx.push(t.m.emit(op::DPDX, &Type::Float, &[*f]));
+                        gy.push(t.m.emit(op::DPDY, &Type::Float, &[*f]));
+                    }
+                    Lod::Grad(gx, gy, bias, min)
+                };
+                let mut lookup_lod = None;
                 match lod_type {
-                    "auto_lod" if lod.kind == Kind::Imm && lod.value == 0 => {}
+                    "auto_lod" if lod.kind == Kind::Imm && lod.value == 0 => {
+                        if sparse && gather == 0 {
+                            lookup_lod = Some(grads_here(self, None, None));
+                        }
+                    }
                     "auto_lod_bias" | "lod_min" if regs => {
                         let f = self.half_float(&lod, 0)?;
                         let flag = if lod_type == "lod_min" {
@@ -638,6 +729,13 @@ impl Tx<'_> {
                             num::IMAGE_OPERANDS_BIAS
                         };
                         ops.add(flag, &[f]);
+                        if sparse {
+                            lookup_lod = Some(if lod_type == "lod_min" {
+                                Lod::Float(f)
+                            } else {
+                                grads_here(self, Some(f), None)
+                            });
+                        }
                     }
                     "auto_lod_bias_min" if regs => {
                         let bias = self.half_float(&lod, 0)?;
@@ -645,6 +743,9 @@ impl Tx<'_> {
                         self.m.capability(num::CAP_MIN_LOD);
                         ops.add(num::IMAGE_OPERANDS_BIAS, &[bias]);
                         ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[min]);
+                        if sparse {
+                            lookup_lod = Some(grads_here(self, Some(bias), Some(min)));
+                        }
                     }
                     "lod_grad" | "lod_grad_min" if lod.kind == Kind::Reg => {
                         let (mut dx, mut dy) = (Vec::new(), Vec::new());
@@ -656,13 +757,36 @@ impl Tx<'_> {
                         let dx = self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &dx);
                         let dy = self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &dy);
                         ops.add(num::IMAGE_OPERANDS_GRAD, &[dx, dy]);
+                        let mut min = None;
                         if lod_type == "lod_grad_min" {
-                            let min = self.half_float(&lod, 4 * s.comps)?;
+                            let m = self.half_float(&lod, 4 * s.comps)?;
                             self.m.capability(num::CAP_MIN_LOD);
-                            ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[min]);
+                            ops.add(num::IMAGE_OPERANDS_MIN_LOD, &[m]);
+                            min = Some(m);
+                        }
+                        if sparse {
+                            let (mut gx, mut gy) = (Vec::new(), Vec::new());
+                            for c in 0..s.comps {
+                                gx.push(self.word_float(&lod, 4 * c)?);
+                                gy.push(self.word_float(&lod, 4 * c + 2)?);
+                            }
+                            lookup_lod = Some(Lod::Grad(gx, gy, None, min));
                         }
                     }
                     _ => return Err(format!("the level operand of {lod_type}")),
+                }
+                if sparse {
+                    // A gather reads level 0.
+                    let lod = match lookup_lod {
+                        Some(l) => l,
+                        None => Lod::Level(self.m.constant_u32(0)),
+                    };
+                    look = Some(super::residency::Look {
+                        lod,
+                        coord: floats.clone(),
+                        texels: false,
+                        layer,
+                    });
                 }
             }
             let mut words = vec![si, xy];
@@ -716,7 +840,19 @@ impl Tx<'_> {
         if shadow && gather == 0 && mask != 1 {
             return Err("a comparison that writes more than one component".into());
         }
-        self.put_texel(&dest, mask, class, texel)
+        // The lookup is made before the texel is written: the destination
+        // may overlap the coordinate.
+        let code = match look {
+            Some(look) => Some(self.residency_code(slot, look)?),
+            None if sparse => return Err("a sparse form with no lookup".into()),
+            None => None,
+        };
+        self.put_texel(&dest, mask, class, texel)?;
+        if let Some(code) = code {
+            // The code in the element after the four components.
+            self.write(&dest, 4, code).ok_or("dest")?;
+        }
+        Ok(())
     }
 
     /// A texel of `class` whose components are all zero.

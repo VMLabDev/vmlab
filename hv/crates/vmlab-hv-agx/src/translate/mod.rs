@@ -60,14 +60,16 @@ mod frag;
 mod image;
 mod kernel;
 mod memory;
+mod residency;
 mod sample;
 mod subgroup;
+mod texel;
 mod vertex;
 
 pub use bindless::computed_samples;
 pub use bindless::{
-    Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, MAX_HEAP_SAMPLERS,
-    MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors,
+    Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, HEAP_IMAGE_SLOT, HeapImage,
+    MAX_HEAP_IMAGES, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors, heap_images,
 };
 pub use computed::{
     COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
@@ -77,8 +79,16 @@ pub use computed::{
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{KERNEL_PUSH_BYTES, PUSH_GLOBAL};
 pub use memory::DEVICE_SEQUENCE;
+pub use residency::{
+    MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
+    ResidencyBlock, ResidencyLevel, encode as residency_block, lookup as residency_lookup,
+};
 pub use sample::{SAMPLER_BINDING, Sampler};
 pub use subgroup::exchange_bytes;
+pub use texel::{
+    AddressImage, Channel, ChannelKind, Encoding, SWIZZLE_ONE, SWIZZLE_ZERO, TexelFormat,
+    TexelLayout, TexelTiling,
+};
 pub use vertex::{
     INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP, UVS_LIMIT,
     VERTEX_ID_HALF, uvs_place,
@@ -182,6 +192,13 @@ pub struct Bindings {
     /// The bytes of local memory of a kernel's thread group, from its
     /// `USC Shared` word (GF22, GZ15).
     pub local_bytes: u32,
+    /// The images a kernel reaches by address through a texture state slot
+    /// (GZ16c, `texel.rs`): an `imgw` or an `rw` load of such a slot reads
+    /// and writes the texel in guest memory, converted in the shader. In a
+    /// kernel with `flush_memory_to_texture` every image through a state
+    /// slot must be one. GZ16e: so is the image of an `imgw` whose PBE
+    /// descriptor is from the heap, at the slot `heap_images` gives it.
+    pub address_images: Vec<AddressImage>,
     /// How a texture at an offset the thread computes is taken (rungs 2
     /// and 3 of GD18, GZ24): refused, the probe form, or the real draw
     /// with its table.
@@ -237,10 +254,18 @@ pub struct Interface {
     /// The size of the array of the table of computed textures at
     /// [`TABLE_BINDING`] (GZ24); 0 when the module declares none.
     pub table_images: u32,
+    /// The image type of every element of that table, its binding
+    /// [`TABLE_BINDING`] (GZ24); `None` when the module declares none.
+    pub table_image: Option<Image>,
     /// The module has samples at a computed offset: its push constants
     /// are [`COMPUTED_PUSH_BYTES`], with the table's keys and the probe's
     /// buffer, and a draw of it runs the probe first (GZ24).
     pub computed: bool,
+    /// The residency block of each texture slot the program samples in the
+    /// sparse form (GZ27b, `residency.rs`): [`RESIDENCY_WORDS`] words of
+    /// the uniform buffer from `word`, after the uniform registers, which
+    /// the renderer fills; the buffer is that much longer.
+    pub residency: Vec<ResidencyBlock>,
     pub writes_sample_mask: bool,
     pub writes_depth: bool,
     pub writes_stencil: bool,
@@ -314,7 +339,8 @@ pub fn translate(
         });
     }
     let found = bindless::find(program)?;
-    let mut t = Tx::new(stage, bindings, uniform_halves);
+    let sparse = residency_slots(program, &found)?;
+    let mut t = Tx::new(stage, bindings, uniform_halves, &sparse);
     if !found.computed.is_empty() {
         let offset = *found.computed.keys().min().expect("not empty");
         let refuse = |why: String| TranslateError {
@@ -389,8 +415,53 @@ pub fn translate(
     Ok(t.finish())
 }
 
+/// The texture slots that the program samples in the sparse form, in the
+/// order of their first sample (GZ27b); a texture at a computed offset is
+/// left to `sample.rs` to refuse.
+fn residency_slots(program: &Program, found: &bindless::Found) -> Result<Vec<u32>, TranslateError> {
+    let mut slots = Vec::new();
+    let parts = [
+        (program.preamble.as_deref(), true, "preamble"),
+        (Some(&program.main[..]), false, "main"),
+    ];
+    for (part, pre, name) in parts {
+        for ins in part.into_iter().flatten() {
+            if !matches!(ins.op, Op::Smpf | Op::Smpi) || ins.modifier("sparse") != Some(1) {
+                continue;
+            }
+            let (heap, texture) = (ins.srcs[0], ins.srcs[1]);
+            let slot = match (heap.kind, texture.kind) {
+                (Kind::None, Kind::Ts) => texture.value as u32,
+                (Kind::Uniform, Kind::Reg) => match found.memory.get(&(pre, ins.offset)) {
+                    Some(&s) => s,
+                    None => continue,
+                },
+                _ => continue,
+            };
+            if !slots.contains(&slot) {
+                if slots.len() == residency::MAX_RESIDENCY_SLOTS {
+                    return Err(outside(
+                        ins,
+                        name,
+                        format!(
+                            "more than {} textures sampled in the sparse form (GR8)",
+                            residency::MAX_RESIDENCY_SLOTS
+                        ),
+                    ));
+                }
+                slots.push(slot);
+            }
+        }
+    }
+    Ok(slots)
+}
+
 struct Tx<'a> {
     m: Module,
+    /// The uniform buffer, and the first word of the residency block of
+    /// each texture slot sampled in the sparse form (GZ27b).
+    ubo: Id,
+    residency: HashMap<u32, u32>,
     stage: Stage,
     bindings: &'a Bindings,
     regs: Id,
@@ -504,7 +575,7 @@ fn format_class(format: u32) -> Class {
 }
 
 impl<'a> Tx<'a> {
-    fn new(stage: Stage, bindings: &'a Bindings, uniform_halves: u32) -> Tx<'a> {
+    fn new(stage: Stage, bindings: &'a Bindings, uniform_halves: u32, sparse: &[u32]) -> Tx<'a> {
         let mut m = Module::new();
         m.capability(num::CAP_SHADER);
         m.capability(num::CAP_INT16);
@@ -519,15 +590,27 @@ impl<'a> Tx<'a> {
         // Four words to an array element: the stride of a uniform array is
         // 16 bytes under the standard layout.
         let uvec4 = Type::Vector(Box::new(u32_type()), 4);
+        // GZ27b: the residency blocks after the uniform registers.
+        let first_block = uniform_halves.div_ceil(8) * 4;
+        let blocks: Vec<residency::ResidencyBlock> = sparse
+            .iter()
+            .enumerate()
+            .map(|(i, &slot)| residency::ResidencyBlock {
+                slot,
+                word: first_block + i as u32 * residency::RESIDENCY_WORDS,
+            })
+            .collect();
         let words = Type::Block(Box::new(Type::Array(
             Box::new(uvec4),
-            uniform_halves.div_ceil(8),
+            uniform_halves.div_ceil(8) + sparse.len() as u32 * residency::RESIDENCY_WORDS / 4,
         )));
         let ubo = m.variable(num::SC_UNIFORM, &words);
         m.decorate(ubo, num::DEC_DESCRIPTOR_SET, &[descriptor_set(stage)]);
         m.decorate(ubo, num::DEC_BINDING, &[UNIFORM_BINDING]);
         let mut t = Tx {
             m,
+            ubo,
+            residency: blocks.iter().map(|b| (b.slot, b.word)).collect(),
             stage,
             bindings,
             regs,
@@ -558,6 +641,7 @@ impl<'a> Tx<'a> {
             ks: kernel::KernelState::default(),
             iface: Interface {
                 uniform_halves,
+                residency: blocks,
                 ..Interface::default()
             },
         };

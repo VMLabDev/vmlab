@@ -128,6 +128,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "apple_agx_probe_set"
+path = "fuzz_targets/apple_agx_probe_set.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "apple_apfs"
 path = "fuzz_targets/apple_apfs.rs"
 test = false

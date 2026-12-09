@@ -551,6 +551,8 @@ struct Recorder {
     events: Vec<String>,
     dispatches: Vec<super::compute::Dispatch>,
     at_wait: Option<(u64, [u32; 3])>,
+    /// The formats the recorder binds no storage image of (GH10).
+    unbound: Vec<ash::vk::Format>,
 }
 
 impl super::compute::Dispatcher for Recorder {
@@ -584,6 +586,10 @@ impl super::compute::Dispatcher for Recorder {
 
     fn forget_images(&mut self) {
         self.events.push("forget".into());
+    }
+
+    fn binds_storage(&self, format: ash::vk::Format) -> bool {
+        !self.unbound.contains(&format)
     }
 }
 
@@ -791,7 +797,9 @@ fn corpus_program(file: &str, name: &str) -> (Vec<u8>, u64) {
 /// binds one storage image, written, which its load reads; a kernel that
 /// loads one image and stores another (`load_store`) binds both, the
 /// loaded one not written; a kernel without a `store` says so. An sRGB
-/// image, which no host storage image holds (GH10), is refused by name.
+/// image, which no host storage image holds (GH10), and one of a format
+/// the device does not bind, are stored by address (GZ16c); a format the
+/// shader does not convert either is refused by name.
 #[test]
 fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
     use super::compute;
@@ -851,6 +859,7 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
+        samples: 1,
     };
     let pbe = |channels, kind, bytes, address, srgb| {
         encode_pbe(&WrittenImage {
@@ -875,6 +884,7 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
             last_level: 0,
             address,
             acceleration: None,
+            sparse: false,
             shape: shape(bytes),
         })
     };
@@ -931,13 +941,46 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
     got.sort();
     assert_eq!(got, [(0, false, image_va), (3, true, other)]);
 
-    // An sRGB image is refused by name.
+    // GZ16c: an sRGB image, which no host storage image holds, is stored
+    // by address: no storage image, the launch alone between two waits.
     kernel(
         "store_2d_rgba8",
         &[tex(0x28, 0, 4, image_va), pbe(0x28, 0, 4, image_va, true)],
     );
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r).unwrap();
+    let d = &r.dispatches[0];
+    assert!(d.images.is_empty(), "{:?}", d.images);
+    assert!(d.by_address && d.stores);
+    assert_eq!(r.events.len(), 4, "{:?}", r.events);
+    assert_eq!(
+        (&r.events[0][..], &r.events[2..]),
+        ("forget", &["wait".to_string(), "forget".to_string()][..])
+    );
+
+    // So is an image of a format the device binds no storage image of.
+    kernel(
+        "store_2d_rgba8",
+        &[tex(0x28, 0, 4, image_va), pbe(0x28, 0, 4, image_va, false)],
+    );
+    let mut r = Recorder {
+        unbound: vec![ash::vk::Format::R8G8B8A8_UNORM],
+        ..Recorder::default()
+    };
+    compute::run(&job, &mut users, &mut r).unwrap();
+    assert!(r.dispatches[0].images.is_empty() && r.dispatches[0].by_address);
+
+    // A format that neither way holds is refused by name and slot: the
+    // 16-bit packed channels with a one-bit alpha.
+    kernel(
+        "store_2d_rgba8",
+        &[tex(0x0d, 0, 2, image_va), pbe(0x0d, 0, 2, image_va, false)],
+    );
     let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
-    assert!(err.contains("sRGB") && err.contains("slot 1"), "{err}");
+    assert!(
+        err.contains("one-bit alpha") && err.contains("slot 1"),
+        "{err}"
+    );
 }
 
 /// GD14's check follows a kernel that writes device memory by a global
@@ -1074,6 +1117,7 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
+        samples: 1,
     };
     let tex = encode_texture(&Texture {
         dimension: Dimension::D2,
@@ -1085,6 +1129,7 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
         last_level: 0,
         address: image_va,
         acceleration: None,
+        sparse: false,
         shape,
     });
     let pbe = encode_pbe(&WrittenImage {

@@ -288,6 +288,28 @@ impl Tx<'_> {
                 self.m.decorate(v, num::DEC_BINDING, &[TABLE_BINDING]);
                 self.table = Some((v, t.clone()));
                 self.iface.table_images = images;
+                if let Type::Image {
+                    dim,
+                    depth,
+                    arrayed,
+                    ms,
+                    ..
+                } = t
+                {
+                    let class = match self.bindings.computed {
+                        super::Computed::Table { class, .. } => class,
+                        _ => super::Class::Float,
+                    };
+                    self.iface.table_image = Some(super::Image {
+                        slot: super::MEMORY_SLOT,
+                        binding: TABLE_BINDING,
+                        class,
+                        ms: *ms,
+                        dim: *dim,
+                        arrayed: *arrayed,
+                        depth: *depth,
+                    });
+                }
                 v
             }
         };

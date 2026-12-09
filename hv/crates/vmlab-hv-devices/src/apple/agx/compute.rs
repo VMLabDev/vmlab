@@ -28,6 +28,21 @@
 //! images the launches before it wrote are written back first, and every
 //! host copy of the job, GD4's copies of guest memory among them, is made
 //! again before it and after it, from guest memory.
+//!
+//! GZ16c: such a kernel's `imgw` and `rw` loads through state slots reach
+//! their texels by address too, and so do those of a kernel with an image
+//! whose format the device binds as no storage image (GH10): each image is
+//! an `AddressImage` of the translation (`image.rs`, `WrittenImage::address_image`),
+//! the launch binds no storage image and runs alone as a launch with an
+//! image atomic does.
+//!
+//! GZ16e: a multisampled store is an `imgw` whose PBE descriptor is from
+//! the texture table, at the base in a uniform pair and the offset the
+//! trace of the translation knows (`translate::heap_images`). The device
+//! reads that descriptor: Mesa's GL driver writes it as a linear 2D image
+//! 16,384 texels wide over the image's samples (`agx_batch_upload_pbe`),
+//! whose index the kernel computes from the sideband. That image is an
+//! image by address too, so the launch runs as one with an image atomic.
 
 use vmlab_hv_agx::isa::{Kind, Op, Operand};
 use vmlab_hv_agx::program::Program;
@@ -77,7 +92,8 @@ pub struct Dispatch {
     /// The kernel holds `flush_memory_to_texture`, the mark of an image
     /// atomic (GF25): it reads and writes the bytes of images in guest
     /// memory by address, so no host copy of an image may stand between
-    /// it and the launches around it (GD14, GZ16b).
+    /// it and the launches around it (GD14, GZ16b). So does a kernel whose
+    /// images are reached by address for their format (GZ16c).
     pub by_address: bool,
     /// The bytes of local memory of a thread group (GZ15).
     pub local_bytes: u32,
@@ -112,6 +128,11 @@ pub trait Dispatcher {
     /// so that the next dispatch reads them from guest memory again (GD14,
     /// GZ16b). Called after a wait, with nothing recorded.
     fn forget_images(&mut self) {}
+    /// Whether the device binds a storage image of `format` (GH10): an
+    /// image of a format it does not bind is reached by address (GZ16c).
+    fn binds_storage(&self, _format: ash::vk::Format) -> bool {
+        true
+    }
 }
 
 /// The launches of a compute job's stream, walked through its context.
@@ -214,10 +235,18 @@ fn descriptor(
 /// images (GZ16): the PBE descriptor of each slot an `imgw` writes, and the
 /// texture descriptor of each slot an `rw` fetch loads, which reads the
 /// written image of the same address and level when there is one (GD14),
-/// else a storage image of its own. What the translation refuses, a kernel
-/// that samples a texture, and an image that no host storage image holds,
-/// are refused by name.
-pub fn translate(job: &Job, users: &mut UserVm, kernel: &Kernel) -> Result<Dispatch, String> {
+/// else a storage image of its own. A kernel with an image atomic, or with
+/// an image whose format `binds` says the device has no storage image of
+/// (GH10), reaches every image by address instead (GZ16c): no storage
+/// image, the texel's place and format in the module. What the translation
+/// refuses, a kernel that samples a texture, and an image neither way
+/// holds, are refused by name.
+pub fn translate(
+    job: &Job,
+    users: &mut UserVm,
+    kernel: &Kernel,
+    binds: &dyn Fn(ash::vk::Format) -> bool,
+) -> Result<Dispatch, String> {
     let what = format!("the kernel of the launch at {:#x}", kernel.launch.at);
     let (written, loaded, sampled) = image_slots(&kernel.program);
     if let Some(ts) = sampled {
@@ -231,42 +260,102 @@ pub fn translate(job: &Job, users: &mut UserVm, kernel: &Kernel) -> Result<Dispa
         local_bytes,
         ..Bindings::default()
     };
-    let mut images = Vec::new();
+    let all = || {
+        kernel
+            .program
+            .preamble
+            .iter()
+            .flatten()
+            .chain(&kernel.program.main)
+    };
+    let flush = all().any(|ins| ins.op == Op::FlushMemoryToTexture);
+    let heap = translate::heap_images(&kernel.program).map_err(|e| format!("{what}: {e}"))?;
+    // Each image of the kernel: its slot, the image, whether written, and
+    // the swizzle of a load.
+    let mut found = Vec::new();
     for &ts in &written {
         let bytes = descriptor(job, users, kernel, ts, &what)?;
         let image = image::decode_pbe(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
-        image
-            .storage_format()
-            .map_err(|e| format!("{what}: slot {ts}: {e}"))?;
-        bindings.images.push((ts, image.class()));
-        images.push(ImageUse {
-            slot: ts,
-            image,
-            written: true,
-        });
+        found.push((ts, image, true, [0, 1, 2, 3]));
     }
     for &ts in &loaded {
         let bytes = descriptor(job, users, kernel, ts, &what)?;
         let t = texture::decode_texture(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         let image =
             WrittenImage::from_texture(&t).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
-        let same = images
-            .iter()
-            .find(|u| u.written && u.image.address == image.address && u.image.level == image.level)
-            .map(|u| u.slot);
-        match same {
-            Some(pbe) => bindings.image_loads.push((ts, pbe)),
-            None => {
-                image
-                    .storage_format()
-                    .map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+        found.push((ts, image, false, t.swizzle));
+    }
+    // GZ16e: each PBE descriptor from the texture table, at the base the
+    // word list fills into the uniform pair.
+    if let Some(top) = heap.iter().map(|h| u32::from(h.base) + 4).max() {
+        let table = background::uniforms(users, job.vm_slot, &kernel.list, top)?;
+        for h in &heap {
+            let at = usize::from(h.base) * 2;
+            let base = u64::from_le_bytes(table[at..at + 8].try_into().expect("8 bytes"));
+            let va = base.wrapping_add(u64::from(h.offset));
+            let mut bytes = [0u8; image::PBE_SIZE];
+            users.read(job.vm_slot, va, &mut bytes).map_err(|f| {
+                format!(
+                    "{what}: the PBE descriptor at u{}+{:#x}, {va:#x}: {f}",
+                    h.base / 2,
+                    h.offset
+                )
+            })?;
+            let image = image::decode_pbe(&bytes).map_err(|e| {
+                format!(
+                    "{what}: the PBE descriptor at u{}+{:#x}: {e}",
+                    h.base / 2,
+                    h.offset
+                )
+            })?;
+            found.push((h.slot, image, true, [0, 1, 2, 3]));
+        }
+    }
+    let unbound = found
+        .iter()
+        .any(|(_, image, _, _)| match image.storage_format() {
+            Ok(f) => !binds(f),
+            Err(_) => true,
+        });
+    let by_address = flush || unbound || !heap.is_empty();
+    let mut images = Vec::new();
+    let mut writes_by_address = false;
+    if by_address {
+        for (ts, image, written, swizzle) in &found {
+            let a = image
+                .address_image(*ts, *swizzle)
+                .map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+            bindings.address_images.push(a);
+            writes_by_address |= *written;
+        }
+    } else {
+        for (ts, image, written, _) in found {
+            if written {
                 bindings.images.push((ts, image.class()));
-                bindings.image_loads.push((ts, ts));
                 images.push(ImageUse {
                     slot: ts,
                     image,
-                    written: false,
+                    written: true,
                 });
+                continue;
+            }
+            let same = images
+                .iter()
+                .find(|u: &&ImageUse| {
+                    u.written && u.image.address == image.address && u.image.level == image.level
+                })
+                .map(|u| u.slot);
+            match same {
+                Some(pbe) => bindings.image_loads.push((ts, pbe)),
+                None => {
+                    bindings.images.push((ts, image.class()));
+                    bindings.image_loads.push((ts, ts));
+                    images.push(ImageUse {
+                        slot: ts,
+                        image,
+                        written: false,
+                    });
+                }
             }
         }
     }
@@ -279,16 +368,7 @@ pub fn translate(job: &Job, users: &mut UserVm, kernel: &Kernel) -> Result<Dispa
         ));
     }
     let uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
-    let all = || {
-        kernel
-            .program
-            .preamble
-            .iter()
-            .flatten()
-            .chain(&kernel.program.main)
-    };
-    let stores = all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic));
-    let by_address = all().any(|ins| ins.op == Op::FlushMemoryToTexture);
+    let stores = writes_by_address || all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic));
     Ok(Dispatch {
         at: kernel.launch.at,
         spirv: t.spirv,
@@ -338,7 +418,7 @@ pub fn run(job: &Job, users: &mut UserVm, device: &mut dyn Dispatcher) -> Result
             continue;
         }
         let kernel = kernel(job, users, &launch, grid)?;
-        let dispatch = translate(job, users, &kernel)?;
+        let dispatch = translate(job, users, &kernel, &|f| device.binds_storage(f))?;
         // GD14: a launch that reaches images by address sees the images
         // the launches before it wrote, in guest memory, and the launches
         // after it see its atomics there.

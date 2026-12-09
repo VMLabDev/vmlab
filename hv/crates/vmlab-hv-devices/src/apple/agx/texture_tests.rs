@@ -31,6 +31,7 @@ fn shape(tiling: Tiling, element: Element, width: u32, height: u32) -> Shape {
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
+        samples: 1,
     }
 }
 
@@ -389,6 +390,7 @@ fn texture(shape: Shape, dimension: Dimension) -> Texture {
         last_level: 0,
         address: 0x15_0000_0040,
         acceleration: None,
+        sparse: false,
         shape,
     }
 }
@@ -492,7 +494,8 @@ fn texture_refusals() {
     assert!(with(4, 2, 3).contains("Interchange"));
     assert!(with(6, 7, 0x50).contains("not sampled"));
     assert!(with(6, 7, 0x01).contains("Channels"));
-    assert!(with(104, 2, 3).contains("sparse"));
+    assert!(with(104, 2, 1).contains("image mode 1"));
+    assert!(with(104, 2, 2).contains("image mode 2"));
     assert!(with(106, 2, 1).contains("compression"));
     assert!(with(64, 1, 1).contains("sample count"));
     assert!(with(56, 4, 3).contains("levels"));

@@ -26,6 +26,9 @@
 //! name (GD8): the job is refused, its queue takes a channel error (GZ4),
 //! and nothing is written.
 
+use super::cmdbuf::by_name;
+use super::miptree::{self, Element, Miptree, Shape, Tiling};
+
 /// The longest USC word list the model reads: Mesa's end-of-tile program
 /// has at most three words and one for each of eight render targets.
 pub const MAX_USC: usize = 0x200;
@@ -201,34 +204,242 @@ pub fn texture_words(bytes: &[u8]) -> Result<Vec<TextureWord>, String> {
 /// The bytes of one sample of the tilebuffer (Mesa's
 /// `MAX_BYTES_PER_SAMPLE`): past it a render target is spilled to memory.
 pub const MAX_TILE_BYTES: u32 = 64;
+/// The bytes of one tile of the tilebuffer (`MAX_BYTES_PER_TILE`).
+pub const MAX_TILE_TOTAL: u32 = 32768 - 1;
+/// The smallest tile, in pixels (`MIN_TILE_SIZE_PX`).
+pub const MIN_TILE_PIXELS: u32 = 16 * 16;
 
-/// Where each render target is in a sample of the tilebuffer, in bytes:
-/// the tile offset that `st_tile` and `imgwblk` name, and the render
-/// target's index. Mesa's GL driver (`agx_build_tilebuffer_layout` in
-/// `lib/agx_tilebuffer.c` at `mesa-26.3.1`, read for this card) sorts the
-/// targets by descending alignment, the block size of the renderable
-/// format, with an insertion sort, so the order is stable, and places each
-/// at the end of the ones before it, so none needs padding. For the formats
-/// of GZ5 the alignment is the pixel size. Only layouts of one target at
-/// offset 0 are checked against Mesa's compiler (the corpus of GD5). A layout
-/// past [`MAX_TILE_BYTES`] would spill a target to memory, which GZ6 does
-/// not model: it is refused by name (GD8).
-pub fn tile_offsets(targets: &[Target]) -> Result<Vec<(u32, u32)>, String> {
+/// The tilebuffer layout of a job's render targets: where each target that
+/// fits is in a sample, and the targets that are spilled to memory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TileLayout {
+    /// The tile offset that `st_tile` and `imgwblk` name, and the render
+    /// target's index, by index.
+    pub offsets: Vec<(u32, u32)>,
+    /// The render targets that do not fit, by index (GF40).
+    pub spilled: Vec<u32>,
+    /// The bytes of a sample, rounded up to 8.
+    pub sample_bytes: u32,
+}
+
+/// The tilebuffer layout of `targets` at `samples` samples a pixel, as
+/// Mesa builds it for both its drivers (`agx_build_tilebuffer_layout` in
+/// `lib/agx_tilebuffer.c` at `mesa-26.3.1`, read for card GZ26): the targets
+/// in the order of their indices are sorted by descending alignment, the
+/// block size of the renderable format ([`Format::tile_align`]), with an
+/// insertion sort, so the order is stable, and each is placed at the end of
+/// the ones before it, so none needs padding. A target takes
+/// [`Format::tile_bytes`]. One that would end past [`MAX_TILE_BYTES`], or
+/// make a tile of [`MIN_TILE_PIXELS`] at `samples` samples larger than
+/// [`MAX_TILE_TOTAL`], is spilled, and the targets after it are still
+/// placed.
+pub fn tile_layout(targets: &[Target], samples: u32) -> TileLayout {
     let mut order: Vec<&Target> = targets.iter().collect();
-    order.sort_by_key(|t| std::cmp::Reverse(t.format.bytes()));
+    order.sort_by_key(|t| t.index);
+    order.sort_by_key(|t| std::cmp::Reverse(t.format.tile_align()));
     let mut at = 0u32;
-    let mut out = Vec::with_capacity(targets.len());
+    let mut out = TileLayout::default();
     for t in order {
-        out.push((at, t.index));
-        at += t.format.bytes() as u32;
+        let next = at + t.format.tile_bytes();
+        let fits = next <= MAX_TILE_BYTES
+            && next.next_multiple_of(8) * MIN_TILE_PIXELS * samples.max(1) <= MAX_TILE_TOTAL;
+        if fits {
+            out.offsets.push((at, t.index));
+            at = next;
+        } else {
+            out.spilled.push(t.index);
+        }
     }
-    if at > MAX_TILE_BYTES {
+    out.offsets.sort_by_key(|(_, rt)| *rt);
+    out.spilled.sort_unstable();
+    out.sample_bytes = at.next_multiple_of(8);
+    out
+}
+
+/// The tile offset of each render target of a job of one sample
+/// ([`tile_layout`]). Only layouts of one target at offset 0 are checked
+/// against Mesa's compiler (the corpus of GD5). A spilled target is
+/// written by the fragment program as an image (GF40), which the renderer
+/// does not draw yet: it is refused by name (GD8).
+pub fn tile_offsets(targets: &[Target]) -> Result<Vec<(u32, u32)>, String> {
+    tile_layout_checked(targets, 1)
+}
+
+/// The samples of a job: those of its render targets, which a render pass
+/// shares (`agx_tilebuffer_set_samples` takes one count for all of them).
+/// A job of no target has one sample.
+pub fn job_samples(targets: &[Target]) -> Result<u32, String> {
+    let mut samples = None;
+    for t in targets {
+        match samples {
+            None => samples = Some(t.view.samples),
+            Some(s) if s == t.view.samples => {}
+            Some(s) => {
+                return Err(format!(
+                    "render target {} has {} samples and another {s}: one render pass of two sample counts",
+                    t.index, t.view.samples
+                ));
+            }
+        }
+    }
+    Ok(samples.unwrap_or(1))
+}
+
+/// The sample locations both of Mesa's drivers write when the program sets
+/// none (`hk_default_sample_positions`, `agx_default_sample_positions`): a
+/// byte for each sample, x in its low nibble and y in its high, in 16ths
+/// of a pixel, the first sample lowest.
+pub fn default_sample_locations(samples: u32) -> Option<u64> {
+    match samples {
+        1 => Some(0x88),
+        2 => Some(0x44cc),
+        4 => Some(0xeaa2_6e26),
+        _ => None,
+    }
+}
+
+/// Whether the host draws the job's sample locations (GZ26b): the
+/// defaults of its samples, which are the host's standard locations, or 0,
+/// which the Vulkan driver leaves in a render pass of no draw. Locations
+/// that the program sets (`VK_EXT_sample_locations`) are refused by name
+/// (GX18): the host renders with no `VK_EXT_sample_locations` (GH16).
+pub fn sample_locations(ctrl: u64, samples: u32) -> Result<(), String> {
+    if ctrl == 0 || default_sample_locations(samples) == Some(ctrl) {
+        return Ok(());
+    }
+    Err(format!(
+        "sample locations {ctrl:#x} at {samples} sample(s), set by the program: the renderer draws only the standard locations, with no VK_EXT_sample_locations on the host (GH16, GX18)"
+    ))
+}
+
+/// One store of an end-of-tile program (GZ26b): an `imgwblk` that writes
+/// the tile at `offset`, in the tilebuffer's renderable format `format`
+/// (the ISA's name, `srgba8` for an sRGB target), into the PBE of texture
+/// state slot `slot`, which is render target `slot`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TileStore {
+    pub offset: u32,
+    pub slot: u32,
+    pub format: &'static str,
+    /// The `2d_ms` dimension: the store writes every sample.
+    pub ms: bool,
+}
+
+/// The tilebuffer of a job as the programs of its render pass use it
+/// (GZ26b): the tile offset of each stored render target, by index, and
+/// the samples of a pixel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tilebuffer {
+    pub offsets: Vec<(u32, u32)>,
+    pub samples: u32,
+}
+
+impl Tilebuffer {
+    /// The tilebuffer of Mesa's layout of `targets` alone ([`tile_offsets`]),
+    /// at their samples: what a job is when its end-of-tile program is not
+    /// read, and what the tests of one program give.
+    pub fn of(targets: &[Target]) -> Result<Tilebuffer, String> {
+        let samples = job_samples(targets)?;
+        Ok(Tilebuffer {
+            offsets: tile_layout_checked(targets, samples)?,
+            samples,
+        })
+    }
+}
+
+/// [`tile_layout`] at `samples`, with a spilled target refused by name.
+fn tile_layout_checked(targets: &[Target], samples: u32) -> Result<Vec<(u32, u32)>, String> {
+    let layout = tile_layout(targets, samples);
+    if let Some(rt) = layout.spilled.first() {
         return Err(format!(
-            "render targets of {at} bytes a sample, past the {MAX_TILE_BYTES} of the tilebuffer: a spilled render target"
+            "render target {rt} does not fit the {MAX_TILE_BYTES} bytes of a sample of the tilebuffer at {samples} sample(s): a spilled render target, which the fragment program writes as an image (GF40) and the renderer does not draw yet"
         ));
     }
-    out.sort_by_key(|(_, rt)| *rt);
-    Ok(out)
+    Ok(layout.offsets)
+}
+
+/// The tilebuffer of a job from the stores of its end-of-tile program
+/// (GZ26b), which name where each stored target is in the tile and in
+/// which renderable format.
+///
+/// The offsets are the program's, not a layout of the stored targets:
+/// Mesa lays out every attachment of the render pass, and one that is not
+/// stored has no PBE but keeps its place (F5 of `GZ26-REPORT.md`). The
+/// format names sRGB where the Vulkan driver's PBE does not (F4): a store
+/// in `srgba8` makes its target's format sRGB, so its host attachment
+/// converts what the shader writes, as the tilebuffer does.
+///
+/// Refused by name: a target that the program does not store or stores
+/// twice, a store of no target, a store of the wrong dimension for the
+/// job's samples, an sRGB store of a target that has no sRGB format or an
+/// sRGB target stored linear, and offsets that are unaligned, overlap or
+/// pass the bytes of a sample or of a tile.
+pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebuffer, String> {
+    let samples = job_samples(targets)?;
+    for s in stores {
+        if !targets.iter().any(|t| t.index == s.slot) {
+            return Err(format!(
+                "the end-of-tile program stores tile offset {} into texture slot {}, which names no stored render target",
+                s.offset, s.slot
+            ));
+        }
+    }
+    let mut offsets = Vec::with_capacity(targets.len());
+    let mut ranges: Vec<(u32, u32, u32)> = Vec::new();
+    for t in targets.iter_mut() {
+        let name = |what: String| format!("render target {}: {what}", t.index);
+        let mut mine = stores.iter().filter(|s| s.slot == t.index);
+        let Some(s) = mine.next() else {
+            return Err(name("the end-of-tile program does not store it".into()));
+        };
+        if mine.next().is_some() {
+            return Err(name("the end-of-tile program stores it twice".into()));
+        }
+        if s.ms != (samples > 1) {
+            return Err(name(format!(
+                "stored with the dimension {} in a job of {samples} sample(s)",
+                if s.ms { "2d_ms" } else { "2d" }
+            )));
+        }
+        let srgb = s.format == "srgba8";
+        if srgb && !t.format.srgb {
+            t.format = Format::renderable(t.format.channels, t.format.kind, true, t.format.bgra)
+                .map_err(|why| name(format!("stored as srgba8, but {why}")))?;
+        } else if !srgb && t.format.srgb {
+            return Err(name(format!(
+                "an sRGB target stored from the tile as {}",
+                s.format
+            )));
+        }
+        let (align, bytes) = (t.format.tile_align().max(1), t.format.tile_bytes());
+        let end = s.offset + bytes;
+        if s.offset % align != 0 || end > MAX_TILE_BYTES {
+            return Err(name(format!(
+                "at tile offset {} of {bytes} bytes aligned to {align}: not inside the {MAX_TILE_BYTES} bytes of a sample",
+                s.offset
+            )));
+        }
+        if let Some((_, _, other)) = ranges
+            .iter()
+            .find(|(start, stop, _)| s.offset < *stop && *start < end)
+        {
+            return Err(name(format!(
+                "its tile bytes {} to {} overlap those of render target {other}",
+                s.offset,
+                end - 1
+            )));
+        }
+        ranges.push((s.offset, end, t.index));
+        offsets.push((s.offset, t.index));
+    }
+    let sample_bytes = ranges.iter().map(|r| r.1).max().unwrap_or(0);
+    if sample_bytes.next_multiple_of(8) * MIN_TILE_PIXELS * samples > MAX_TILE_TOTAL {
+        return Err(format!(
+            "{sample_bytes} bytes a sample at {samples} samples: past the {MAX_TILE_TOTAL} bytes of a tile"
+        ));
+    }
+    offsets.sort_by_key(|(_, rt)| *rt);
+    Ok(Tilebuffer { offsets, samples })
 }
 
 /// A `Uniform` word of a USC word list, for the tests and the script of a
@@ -250,199 +461,424 @@ pub enum Layout {
     GpuTiled,
 }
 
-/// A host format of a render target, by the PBE's channels, type and
-/// swizzle: the formats of Mesa's GL render targets that GZ5 renders.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    R8Unorm,
-    R8G8Unorm,
-    Rgba8Unorm,
-    Rgba8Srgb,
-    Bgra8Unorm,
-    Bgra8Srgb,
-    Rgb10A2Unorm,
-    R32Float,
-    R32Uint,
-    Rgba16Float,
-    Rgba32Float,
-}
-
-impl Format {
-    /// Bytes per pixel.
-    pub fn bytes(self) -> usize {
-        match self {
-            Format::R8Unorm => 1,
-            Format::R8G8Unorm => 2,
-            Format::Rgba8Unorm
-            | Format::Rgba8Srgb
-            | Format::Bgra8Unorm
-            | Format::Bgra8Srgb
-            | Format::Rgb10A2Unorm
-            | Format::R32Float
-            | Format::R32Uint => 4,
-            Format::Rgba16Float => 8,
-            Format::Rgba32Float => 16,
-        }
-    }
-}
-
-/// The values of the PBE's `Channels`, `Type` and `Dimension` that GZ5
-/// knows.
+/// The values of the PBE's `Channels`, `Type` and `Dimension` that the
+/// renderer knows (`genxml/cmdbuf.xml`).
 mod pbe {
     pub const R8: u32 = 0x00;
+    pub const R16: u32 = 0x09;
     pub const R8G8: u32 = 0x0a;
+    pub const R5G6B5: u32 = 0x0b;
+    pub const R4G4B4A4: u32 = 0x0c;
+    pub const R5G5B5A1: u32 = 0x0e;
     pub const R32: u32 = 0x21;
+    pub const R16G16: u32 = 0x23;
+    pub const R11G11B10: u32 = 0x25;
     pub const R10G10B10A2: u32 = 0x26;
+    pub const R9G9B9E5: u32 = 0x27;
     pub const R8G8B8A8: u32 = 0x28;
+    pub const R32G32: u32 = 0x31;
     pub const R16G16B16A16: u32 = 0x32;
     pub const R32G32B32A32: u32 = 0x38;
     pub const UNORM: u32 = 0;
+    pub const SNORM: u32 = 1;
     pub const UINT: u32 = 2;
+    pub const SINT: u32 = 3;
     pub const FLOAT: u32 = 4;
     pub const DIM_2D: u32 = 2;
     pub const DIM_2D_ARRAY: u32 = 3;
+    pub const DIM_2D_MS: u32 = 4;
+    pub const DIM_2D_ARRAY_MS: u32 = 8;
     pub const LINEAR: u32 = 0;
     pub const TWIDDLED: u32 = 1;
     pub const GPU: u32 = 2;
 }
 
-/// A render target as its PBE describes it, in the forms GZ5 renders: one
-/// 2D level and one layer, not compressed, not multisampled.
+/// Every `Channels` value of [`pbe`], for [`Format::all`].
+const CHANNELS: [u32; 15] = [
+    pbe::R8,
+    pbe::R16,
+    pbe::R8G8,
+    pbe::R5G6B5,
+    pbe::R4G4B4A4,
+    pbe::R5G5B5A1,
+    pbe::R32,
+    pbe::R16G16,
+    pbe::R11G11B10,
+    pbe::R10G10B10A2,
+    pbe::R9G9B9E5,
+    pbe::R8G8B8A8,
+    pbe::R32G32,
+    pbe::R16G16B16A16,
+    pbe::R32G32B32A32,
+];
+
+/// The format of a render target as its PBE names it: the memory channels
+/// and their type, sRGB, and whether the first three components are
+/// stored in the order B, G, R (the swizzle Mesa writes for a BGRA
+/// format). The renderable formats are those of Mesa's table
+/// (`layout/formats.c`, `ail_pixel_format`, an entry with a renderable
+/// format), read for card GZ26 under D3: each has a renderable format of
+/// the ISA, which is what the tilebuffer holds ([`Format::tile_align`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Format {
+    pub channels: u32,
+    pub kind: u32,
+    pub srgb: bool,
+    pub bgra: bool,
+}
+
+#[allow(non_upper_case_globals)]
+impl Format {
+    pub const R8Unorm: Format = Format::of(pbe::R8, pbe::UNORM, false, false);
+    pub const R8G8Unorm: Format = Format::of(pbe::R8G8, pbe::UNORM, false, false);
+    pub const Rgba8Unorm: Format = Format::of(pbe::R8G8B8A8, pbe::UNORM, false, false);
+    pub const Rgba8Srgb: Format = Format::of(pbe::R8G8B8A8, pbe::UNORM, true, false);
+    pub const Bgra8Unorm: Format = Format::of(pbe::R8G8B8A8, pbe::UNORM, false, true);
+    pub const Bgra8Srgb: Format = Format::of(pbe::R8G8B8A8, pbe::UNORM, true, true);
+    pub const Rgb10A2Unorm: Format = Format::of(pbe::R10G10B10A2, pbe::UNORM, false, false);
+    pub const R32Float: Format = Format::of(pbe::R32, pbe::FLOAT, false, false);
+    pub const R32Uint: Format = Format::of(pbe::R32, pbe::UINT, false, false);
+    pub const Rgba16Float: Format = Format::of(pbe::R16G16B16A16, pbe::FLOAT, false, false);
+    pub const Rgba32Float: Format = Format::of(pbe::R32G32B32A32, pbe::FLOAT, false, false);
+
+    pub const fn of(channels: u32, kind: u32, srgb: bool, bgra: bool) -> Format {
+        Format {
+            channels,
+            kind,
+            srgb,
+            bgra,
+        }
+    }
+
+    /// The format, or why it is not a render target's (GD8).
+    pub fn renderable(channels: u32, kind: u32, srgb: bool, bgra: bool) -> Result<Format, String> {
+        let f = Format::of(channels, kind, srgb, bgra);
+        if f.physical().is_none() {
+            return Err(format!(
+                "channels {channels:#x}, type {kind}{}: not a renderable format",
+                if srgb { ", sRGB" } else { "" }
+            ));
+        }
+        let ordered = matches!(
+            channels,
+            pbe::R8G8B8A8 | pbe::R10G10B10A2 | pbe::R5G6B5 | pbe::R5G5B5A1 | pbe::R4G4B4A4
+        );
+        if bgra && !ordered {
+            return Err(format!(
+                "channels {channels:#x} with the components in the order B, G, R"
+            ));
+        }
+        Ok(f)
+    }
+
+    /// Every renderable format.
+    pub fn all() -> Vec<Format> {
+        let mut out = Vec::new();
+        for channels in CHANNELS {
+            for kind in [pbe::UNORM, pbe::SNORM, pbe::UINT, pbe::SINT, pbe::FLOAT] {
+                for srgb in [false, true] {
+                    for bgra in [false, true] {
+                        if let Ok(f) = Format::renderable(channels, kind, srgb, bgra) {
+                            out.push(f);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The renderable format of the ISA that the tilebuffer holds: its
+    /// bytes, and whether it packs all the components (`RGB10A2`,
+    /// `SRGBA8`, `RG11B10F`, `RGB9E5`) or holds one of them.
+    fn physical(self) -> Option<(u32, bool)> {
+        use pbe::*;
+        Some(match (self.channels, self.kind, self.srgb) {
+            (R8 | R8G8 | R8G8B8A8, UNORM, true) => (4, true),
+            (_, _, true) => return None,
+            (R8 | R8G8 | R8G8B8A8, UNORM | SNORM | UINT | SINT, _) => (1, false),
+            (R16 | R16G16 | R16G16B16A16, UNORM | SNORM | UINT | SINT | FLOAT, _) => (2, false),
+            (R32 | R32G32 | R32G32B32A32, UINT | SINT | FLOAT, _) => (4, false),
+            (R5G6B5 | R5G5B5A1 | R4G4B4A4, UNORM, _) => (2, false),
+            (R10G10B10A2, UNORM, _) => (4, true),
+            (R10G10B10A2, UINT, _) => (2, false),
+            (R11G11B10 | R9G9B9E5, FLOAT, _) => (4, true),
+            _ => return None,
+        })
+    }
+
+    /// The components of the format.
+    pub fn components(self) -> u32 {
+        use pbe::*;
+        match self.channels {
+            R8 | R16 | R32 => 1,
+            R8G8 | R16G16 | R32G32 => 2,
+            R5G6B5 | R11G11B10 | R9G9B9E5 => 3,
+            _ => 4,
+        }
+    }
+
+    /// Bytes per pixel in memory.
+    pub fn bytes(self) -> usize {
+        use pbe::*;
+        match self.channels {
+            R8 => 1,
+            R16 | R8G8 | R5G6B5 | R4G4B4A4 | R5G5B5A1 => 2,
+            R32G32 | R16G16B16A16 => 8,
+            R32G32B32A32 => 16,
+            _ => 4,
+        }
+    }
+
+    /// The alignment of the target in a sample of the tilebuffer: the
+    /// block size of the renderable format (`format_align_B`).
+    pub fn tile_align(self) -> u32 {
+        self.physical().map_or(0, |(bytes, _)| bytes)
+    }
+
+    /// The bytes the target takes in a sample of the tilebuffer: the
+    /// renderable format's, times the components when it holds one.
+    pub fn tile_bytes(self) -> u32 {
+        match self.physical() {
+            Some((bytes, true)) => bytes,
+            Some((bytes, false)) => bytes * self.components(),
+            None => 0,
+        }
+    }
+
+    /// Whether a shader writes the target as unsigned or signed integers.
+    pub fn is_integer(self) -> bool {
+        matches!(self.kind, pbe::UINT | pbe::SINT)
+    }
+}
+
+/// How a render target is viewed beyond one level, one layer and one
+/// sample: what the Vulkan driver's attachments add (GP-l). Mesa's Vulkan
+/// driver (`hk_image_view.c`, `pack_pbe`, read for card GZ26) names the
+/// image's level 0 size, the view's level and the image's levels, the
+/// view's layers from the address of its first layer, the samples of a
+/// multisampled image, and the metadata of a compressed one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    /// The level the job renders.
+    pub level: u32,
+    /// The levels of the image: every level of a mipmapped image is
+    /// allocated.
+    pub levels: u32,
+    /// The view's layers.
+    pub layers: u32,
+    /// 1, 2 or 4.
+    pub samples: u32,
+    /// The image's level 0, when the job renders a later level: the
+    /// target's own width and height are those of its level.
+    pub base: Option<(u32, u32)>,
+    pub page_aligned_layers: bool,
+    /// The metadata of a compressed image (`Acceleration buffer`), at the
+    /// view's first layer.
+    pub meta: Option<u64>,
+}
+
+impl View {
+    /// One level, one layer, one sample, no compression: the target of
+    /// Mesa's GL driver that GZ5 renders.
+    pub const PLAIN: View = View {
+        level: 0,
+        levels: 1,
+        layers: 1,
+        samples: 1,
+        base: None,
+        page_aligned_layers: false,
+        meta: None,
+    };
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View::PLAIN
+    }
+}
+
+/// A render target as its PBE describes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
     /// The index of the render target, the `Texture` word's.
     pub index: u32,
     pub format: Format,
     pub layout: Layout,
+    /// The rendered level's size.
     pub width: u32,
     pub height: u32,
-    /// A VA of the job's context.
+    /// A VA of the job's context: the view's first layer.
     pub address: u64,
+    pub view: View,
 }
 
 fn bits(raw: u128, start: u32, size: u32) -> u32 {
     ((raw >> start) & ((1u128 << size) - 1)) as u32
 }
 
+/// `u_minify`.
+fn minify(x: u32, level: u32) -> u32 {
+    (x >> level).max(1)
+}
+
 /// Decode the PBE of render target `index`.
 pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target, String> {
     let raw = u128::from_le_bytes(bytes[..16].try_into().unwrap());
+    let extended_word = u64::from_le_bytes(bytes[16..].try_into().unwrap());
     let name = |what: String| format!("render target {index}: {what}");
     let dimension = bits(raw, 0, 4);
     let layout = bits(raw, 4, 2);
     let channels = bits(raw, 6, 7);
     let kind = bits(raw, 13, 3);
     let swizzle = [16, 18, 20, 22].map(|start| bits(raw, start, 2));
-    let width = bits(raw, 24, 14) + 1;
-    let height = bits(raw, 38, 14) + 1;
-    let samples = bits(raw, 56, 1);
+    let image_width = bits(raw, 24, 14) + 1;
+    let image_height = bits(raw, 38, 14) + 1;
+    let sample_bit = bits(raw, 56, 1);
+    let mipmapped = bits(raw, 58, 1) != 0;
     let compressed = bits(raw, 59, 1) != 0;
     let mode = bits(raw, 60, 2);
     let address = u64::from(bits(raw, 64, 32)) << 4 | u64::from(bits(raw, 96, 4)) << 36;
     let level = bits(raw, 100, 4);
+    // A linear stride takes the bits of the levels, layers and page
+    // alignment of a tiled image.
+    let page_aligned_layers = layout == pbe::GPU && bits(raw, 124, 1) != 0;
     let srgb = bits(raw, 125, 1) != 0;
-    if dimension != pbe::DIM_2D && dimension != pbe::DIM_2D_ARRAY {
-        return Err(name(format!(
-            "dimension {dimension}, which GZ5 does not render"
-        )));
-    }
-    if samples != 0 {
-        return Err(name("multisampled (GZ5 renders one sample)".into()));
-    }
-    if compressed || mode != 0 {
-        return Err(name(format!(
-            "compressed {compressed}, image mode {mode}: not written back (GD6)"
-        )));
-    }
-    if level != 0 {
-        return Err(name(format!("level {level}: GZ5 writes level 0")));
-    }
-    let layout = match layout {
-        pbe::LINEAR => Layout::Linear {
-            stride: bits(raw, 104, 21) + 4,
-        },
-        pbe::GPU => {
-            // Levels and layers are fields of a tiled descriptor: one each.
-            let levels = bits(raw, 104, 4) + 1;
-            let layers = bits(raw, 108, 14) + 1;
-            if levels != 1 || layers != 1 {
-                return Err(name(format!(
-                    "{levels} levels and {layers} layers: GZ5 writes one of each"
-                )));
-            }
-            Layout::GpuTiled
-        }
-        pbe::TWIDDLED => return Err(name("the twiddled layout (GZ10)".into())),
-        other => return Err(name(format!("layout {other}"))),
-    };
-    let identity = |n: usize| {
-        swizzle
-            .iter()
-            .take(n)
-            .enumerate()
-            .all(|(i, s)| *s as usize == i)
-    };
-    let format = match (channels, kind) {
-        (pbe::R8, pbe::UNORM) if identity(1) => Format::R8Unorm,
-        (pbe::R8G8, pbe::UNORM) if identity(2) => Format::R8G8Unorm,
-        (pbe::R8G8B8A8, pbe::UNORM) if identity(4) => {
-            if srgb {
-                Format::Rgba8Srgb
-            } else {
-                Format::Rgba8Unorm
-            }
-        }
-        (pbe::R8G8B8A8, pbe::UNORM) if swizzle == [2, 1, 0, 3] => {
-            if srgb {
-                Format::Bgra8Srgb
-            } else {
-                Format::Bgra8Unorm
-            }
-        }
-        (pbe::R10G10B10A2, pbe::UNORM) if identity(4) => Format::Rgb10A2Unorm,
-        (pbe::R32, pbe::FLOAT) if identity(1) => Format::R32Float,
-        (pbe::R32, pbe::UINT) if identity(1) => Format::R32Uint,
-        (pbe::R16G16B16A16, pbe::FLOAT) if identity(4) => Format::Rgba16Float,
-        (pbe::R32G32B32A32, pbe::FLOAT) if identity(4) => Format::Rgba32Float,
+    let extended = bits(raw, 127, 1) != 0;
+    let multisampled = match dimension {
+        pbe::DIM_2D | pbe::DIM_2D_ARRAY => false,
+        pbe::DIM_2D_MS | pbe::DIM_2D_ARRAY_MS => true,
         _ => {
             return Err(name(format!(
-                "channels {channels:#x}, type {kind}, swizzle {swizzle:?}: not a format of GZ5"
+                "dimension {dimension}, which the renderer does not render"
             )));
         }
     };
-    if width > MAX_SIZE || height > MAX_SIZE {
-        return Err(name(format!("{width} by {height}")));
+    let samples = match (multisampled, sample_bit) {
+        (false, 0) => 1,
+        (false, _) => {
+            return Err(name(format!(
+                "the samples of a multisampled image on dimension {dimension}"
+            )));
+        }
+        (true, 0) => 2,
+        (true, _) => 4,
+    };
+    if mode != 0 {
+        return Err(name(format!(
+            "image mode {mode}: a sparse attachment, not written back (GZ27)"
+        )));
+    }
+    let meta = match (compressed, extended) {
+        (false, _) => None,
+        (true, true) => Some(extended_word << 4),
+        (true, false) => {
+            return Err(name(
+                "compressed, with no acceleration buffer: not written back (GD6)".into(),
+            ));
+        }
+    };
+    let (layout, levels, layers) = match layout {
+        pbe::LINEAR => {
+            if extended && meta.is_none() {
+                return Err(name("a linear layered target".into()));
+            }
+            if mipmapped {
+                return Err(name("a linear image with mipmaps".into()));
+            }
+            (
+                Layout::Linear {
+                    stride: bits(raw, 104, 21) + 4,
+                },
+                1,
+                1,
+            )
+        }
+        pbe::GPU => (
+            Layout::GpuTiled,
+            bits(raw, 104, 4) + 1,
+            bits(raw, 108, 14) + 1,
+        ),
+        pbe::TWIDDLED => return Err(name("the twiddled layout (GZ10)".into())),
+        other => return Err(name(format!("layout {other}"))),
+    };
+    if (levels > 1) != mipmapped {
+        return Err(name(format!(
+            "{levels} levels and the mipmapped flag {mipmapped}"
+        )));
+    }
+    if level >= levels {
+        return Err(name(format!(
+            "level {level} of an image of {levels} levels"
+        )));
+    }
+    if layers > 1 && dimension != pbe::DIM_2D_ARRAY && dimension != pbe::DIM_2D_ARRAY_MS {
+        return Err(name(format!("{layers} layers on dimension {dimension}")));
+    }
+    if meta.is_some() && layout != Layout::GpuTiled {
+        return Err(name("a compressed image that is not GPU-tiled".into()));
+    }
+    let comps = (Format::of(channels, kind, false, false).components()).min(3) as usize;
+    let rgb = swizzle
+        .iter()
+        .take(comps)
+        .enumerate()
+        .all(|(i, s)| *s as usize == i);
+    let bgr = comps == 3 && swizzle[..3] == [2, 1, 0];
+    // An X format leaves its fourth component unnamed. `[2, 1, 0, x]` with
+    // any `x` is an XRGB target, weston's default `xrgb8888` (GZ11c F8,
+    // L4): its fourth byte has no channel, so what the host writes into it
+    // as alpha is never read as one.
+    let alpha = Format::of(channels, kind, false, false).components() < 4
+        || swizzle[3] == 3
+        || swizzle[3] == 0
+        || bgr;
+    if !(rgb || bgr) || !alpha {
+        return Err(name(format!(
+            "channels {channels:#x}, type {kind}, swizzle {swizzle:?}: a swizzle the renderer does not store"
+        )));
+    }
+    let format = Format::renderable(channels, kind, srgb, bgr && !rgb).map_err(name)?;
+    if image_width > MAX_SIZE || image_height > MAX_SIZE {
+        return Err(name(format!("{image_width} by {image_height}")));
     }
     if let Layout::Linear { stride } = layout
-        && (stride as usize) < width as usize * format.bytes()
+        && (stride as usize) < image_width as usize * format.bytes()
     {
         return Err(name(format!(
-            "a stride of {stride} bytes for {width} pixels of {} bytes",
+            "a stride of {stride} bytes for {image_width} pixels of {} bytes",
             format.bytes()
         )));
     }
+    let view = View {
+        level,
+        levels,
+        layers,
+        samples,
+        base: (level != 0).then_some((image_width, image_height)),
+        page_aligned_layers,
+        meta,
+    };
     let target = Target {
         index,
         format,
         layout,
-        width,
-        height,
+        width: minify(image_width, level),
+        height: minify(image_height, level),
         address,
+        view,
     };
-    if target.span() > MAX_TARGET_BYTES || target.packed_size() > MAX_TARGET_BYTES {
-        return Err(name(format!(
-            "{} bytes in guest RAM and {} packed, past the {MAX_TARGET_BYTES} of one target (GR8)",
-            target.span(),
-            target.packed_size()
-        )));
-    }
+    target.check_size().map_err(name)?;
     Ok(target)
 }
 
 /// The bytes the render targets of a job take, guest spans and packed rows
 /// summed, refused past [`MAX_JOB_BYTES`] (GR8).
 pub fn job_bytes(targets: &[Target]) -> Result<usize, String> {
-    let total: usize = targets.iter().map(|t| t.span() + t.packed_size()).sum();
+    let total: usize = targets
+        .iter()
+        .map(|t| t.span() + t.packed_size() + t.meta_bytes())
+        .sum();
     if total > MAX_JOB_BYTES {
         return Err(format!(
             "the render targets of the job take {total} bytes, past the {MAX_JOB_BYTES} of a job (GR8)"
@@ -455,14 +891,7 @@ pub fn job_bytes(targets: &[Target]) -> Result<usize, String> {
 /// `bytes` each, in pixels: one page, or, when the image is narrower or
 /// lower than that, the square of the power of two of its smaller side.
 pub fn tile(bytes: usize, width: u32, height: u32) -> (u32, u32) {
-    let page = match bytes {
-        1 => (128, 128),
-        2 => (128, 64),
-        4 => (64, 64),
-        8 => (64, 32),
-        16 => (32, 32),
-        _ => unreachable!("a format of GZ5"),
-    };
+    let page = miptree::page_tile(bytes as u32).expect("a pixel of 1 to 64 bytes");
     if width < page.0 || height < page.1 {
         let side = width.min(height).next_power_of_two();
         (side, side)
@@ -480,15 +909,176 @@ fn spread(v: u32) -> u64 {
     out
 }
 
+/// The mode of a solid 8 by 4 subtile by the bytes of a pixel, replicated
+/// to the 8 bytes of a 16 by 16 tile (`ail_tile_mode_solid`): its colour
+/// is at the start of the tile, eight copies of it (`libagx_fast_clear`).
+pub fn solid_tile_word(bytes: u32) -> Option<u64> {
+    let mode: u64 = match bytes {
+        1 => 0x60,
+        2 => 0x01,
+        4 => 0x03,
+        8 | 16 => 0x07,
+        _ => return None,
+    };
+    Some(mode * 0x0101_0101_0101_0101)
+}
+
 impl Target {
-    /// The tightly packed rows of the image on the host: what the render
-    /// pass reads back.
+    /// A target of one level, one layer and one sample.
+    pub fn plain(
+        index: u32,
+        format: Format,
+        layout: Layout,
+        width: u32,
+        height: u32,
+        address: u64,
+    ) -> Target {
+        Target {
+            index,
+            format,
+            layout,
+            width,
+            height,
+            address,
+            view: View::PLAIN,
+        }
+    }
+
+    /// Whether the target is the one level, layer and sample of GZ5, in
+    /// the layout GZ5 computes ([`tile`]).
+    fn is_plain(&self) -> bool {
+        self.view == View::PLAIN
+    }
+
+    /// The bytes of one element of the image: a pixel's samples, side by
+    /// side (`ail_get_block_size_B`).
+    fn element(&self) -> usize {
+        self.format.bytes() * self.view.samples as usize
+    }
+
+    /// The image's layout from the view's first layer (GZ10's
+    /// `miptree.rs`): a multisampled pixel is one element of all its
+    /// samples.
+    pub fn tree(&self) -> Result<Miptree, String> {
+        let (width, height) = self.view.base.unwrap_or((self.width, self.height));
+        let tiling = match self.layout {
+            Layout::Linear { .. } => Tiling::Linear,
+            Layout::GpuTiled => Tiling::Gpu,
+        };
+        Miptree::new(Shape {
+            tiling,
+            element: Element::pixel(self.format.bytes() as u32),
+            width,
+            height,
+            layers: self.view.layers,
+            mipmapped: self.view.levels > 1,
+            mipmapped_z: false,
+            linear_stride: match self.layout {
+                Layout::Linear { stride } => stride,
+                Layout::GpuTiled => 0,
+            },
+            linear_layer_stride: 0,
+            page_aligned_layers: self.view.page_aligned_layers,
+            compressed: false,
+            samples: self.view.samples,
+        })
+    }
+
+    /// The layout whose metadata a compressed image has: the image in
+    /// samples, a 4-sample pixel 2 by 2 of them and a 2-sample pixel 1 by
+    /// 2 (`ail_effective_width_sa`, `ail_effective_height_sa`).
+    pub fn meta_tree(&self) -> Result<Option<Miptree>, String> {
+        if self.view.meta.is_none() {
+            return Ok(None);
+        }
+        let (width, height) = self.view.base.unwrap_or((self.width, self.height));
+        let (sx, sy) = self.sample_stretch();
+        Miptree::new(Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(self.format.bytes() as u32),
+            width: width * sx,
+            height: height * sy,
+            layers: self.view.layers,
+            mipmapped: self.view.levels > 1,
+            mipmapped_z: false,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: true,
+            samples: 1,
+        })
+        .map(Some)
+    }
+
+    /// The samples of a pixel across and down, in the image's samples.
+    fn sample_stretch(&self) -> (u32, u32) {
+        match self.view.samples {
+            4 => (2, 2),
+            2 => (1, 2),
+            _ => (1, 1),
+        }
+    }
+
+    /// The bounds of GR8 on what the target makes the model read and
+    /// allocate, and that its layout exists.
+    fn check_size(&self) -> Result<(), String> {
+        if !self.is_plain() {
+            let tree = self.tree()?;
+            if self.view.level as usize >= tree.levels.len() {
+                return Err(format!(
+                    "level {} of an image of {} levels",
+                    self.view.level,
+                    tree.levels.len()
+                ));
+            }
+            self.meta_tree()?;
+        }
+        if self.span() > MAX_TARGET_BYTES
+            || self.packed_size() > MAX_TARGET_BYTES
+            || self.meta_bytes() > MAX_TARGET_BYTES
+        {
+            return Err(format!(
+                "{} bytes in guest RAM and {} packed, past the {MAX_TARGET_BYTES} of one target (GR8)",
+                self.span(),
+                self.packed_size()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Why the renderer cannot draw into the target yet, if it cannot: a
+    /// layered or multisampled attachment needs a host image of its layers
+    /// or samples, which is the rest of GZ26 (GZ26b). Its memory form is
+    /// complete here: [`Target::load`] and [`Target::store`] move every
+    /// layer and sample.
+    pub fn drawable(&self) -> Result<(), String> {
+        if self.view.layers > 1 {
+            return Err(format!(
+                "render target {}: {} layers, a layered render pass, which the renderer does not draw yet (GZ26b)",
+                self.index, self.view.layers
+            ));
+        }
+        if self.view.samples > 1 {
+            return Err(format!(
+                "render target {}: {} samples, a multisampled render pass, which the renderer does not draw yet (GZ26b)",
+                self.index, self.view.samples
+            ));
+        }
+        Ok(())
+    }
+
+    /// The tightly packed form of the target on the host: for each layer
+    /// of the view, the rows of the level, each pixel its samples side by
+    /// side. What the render pass reads back.
     pub fn packed_size(&self) -> usize {
-        self.width as usize * self.height as usize * self.format.bytes()
+        self.width as usize * self.height as usize * self.view.layers as usize * self.element()
     }
 
     /// The bytes of the image in guest memory, from its address.
     pub fn span(&self) -> usize {
+        if !self.is_plain() {
+            return self.tree().map_or(0, |t| t.size as usize);
+        }
         let bytes = self.format.bytes();
         match self.layout {
             Layout::Linear { stride } => {
@@ -503,8 +1093,14 @@ impl Target {
         }
     }
 
-    /// The offset in guest memory of pixel (`x`, `y`) from the address.
+    /// The offset in guest memory of pixel (`x`, `y`) of the view's first
+    /// layer from the address: its first sample.
     pub fn offset(&self, x: u32, y: u32) -> usize {
+        if !self.is_plain() {
+            return self
+                .tree()
+                .map_or(0, |t| t.offset(self.view.level, 0, x, y) as usize);
+        }
         let bytes = self.format.bytes();
         match self.layout {
             Layout::Linear { stride } => y as usize * stride as usize + x as usize * bytes,
@@ -518,46 +1114,163 @@ impl Target {
         }
     }
 
-    /// Put the packed rows `packed` into `guest`, the image's span as it
-    /// is in guest memory: the bytes of each pixel move, the padding stays
-    /// as it was (GD6).
-    pub fn store(&self, packed: &[u8], guest: &mut [u8]) {
-        let bytes = self.format.bytes();
-        for y in 0..self.height {
-            let row =
-                &packed[y as usize * self.width as usize * bytes..][..self.width as usize * bytes];
-            match self.layout {
-                Layout::Linear { .. } => {
-                    let at = self.offset(0, y);
-                    guest[at..at + row.len()].copy_from_slice(row);
-                }
-                Layout::GpuTiled => {
-                    for (x, pixel) in row.chunks_exact(bytes).enumerate() {
-                        let at = self.offset(x as u32, y);
-                        guest[at..at + bytes].copy_from_slice(pixel);
+    /// Walk the elements of the rendered level, every layer: the offset of
+    /// each in the packed form and in guest memory, and the bytes to move.
+    fn each(&self, mut f: impl FnMut(usize, usize, usize)) {
+        let element = self.element();
+        let row = self.width as usize * element;
+        if self.is_plain() {
+            for y in 0..self.height {
+                let packed = y as usize * row;
+                match self.layout {
+                    Layout::Linear { .. } => f(packed, self.offset(0, y), row),
+                    Layout::GpuTiled => {
+                        for x in 0..self.width {
+                            f(packed + x as usize * element, self.offset(x, y), element);
+                        }
                     }
+                }
+            }
+            return;
+        }
+        let tree = self.tree().expect("checked by decode_pbe");
+        let mut packed = 0usize;
+        for z in 0..self.view.layers {
+            for y in 0..self.height {
+                for x in 0..self.width {
+                    f(
+                        packed,
+                        tree.offset(self.view.level, z, x, y) as usize,
+                        element,
+                    );
+                    packed += element;
                 }
             }
         }
     }
 
-    /// The packed rows of the image in `guest`, its span: the inverse of
+    /// Put the packed form `packed` into `guest`, the image's span as it
+    /// is in guest memory: the bytes of each pixel move, the padding and
+    /// every other level stay as they were (GD6).
+    pub fn store(&self, packed: &[u8], guest: &mut [u8]) {
+        self.each(|p, g, n| guest[g..g + n].copy_from_slice(&packed[p..p + n]));
+    }
+
+    /// The packed form of the image in `guest`, its span: the inverse of
     /// [`Target::store`], for the render pass's load of the target.
     pub fn load(&self, guest: &[u8], packed: &mut [u8]) {
+        self.each(|p, g, n| packed[p..p + n].copy_from_slice(&guest[g..g + n]));
+    }
+
+    /// The bytes of the metadata of the view's layers of a compressed
+    /// target, from [`View::meta`]; 0 for one that is not compressed.
+    pub fn meta_bytes(&self) -> usize {
+        match self.meta_tree() {
+            Ok(Some(t)) => t.metadata.map_or(0, |m| m.size as usize),
+            _ => 0,
+        }
+    }
+
+    /// The 16 by 16 tiles of the rendered level in the metadata, if that
+    /// level has metadata: its index among the levels with metadata, and
+    /// its width and height in tiles.
+    fn meta_level(&self, tree: &Miptree) -> Option<(usize, u32, u32)> {
+        let m = tree.metadata.as_ref()?;
+        let n = self.view.level as usize;
+        m.levels.get(n).map(|&(_, w, h)| (n, w, h))
+    }
+
+    /// Fix up the packed form that [`Target::load`] made of a compressed
+    /// target, from its metadata `meta` ([`Target::meta_bytes`] of them):
+    /// a tile of the rendered level marked uncompressed, or zero as fresh
+    /// metadata is, holds its texels plainly; a tile whose every subtile is
+    /// solid holds one colour, eight copies of it at its start, which fill
+    /// the tile. A tile in any other mode is refused by name: the model
+    /// does not decode a compressed tile (GD8). Gives the solid tiles.
+    pub fn load_meta(&self, guest: &[u8], meta: &[u8], packed: &mut [u8]) -> Result<usize, String> {
+        let Some(mtree) = self.meta_tree()? else {
+            return Ok(0);
+        };
+        let Some((n, tw, th)) = self.meta_level(&mtree) else {
+            return Ok(0);
+        };
         let bytes = self.format.bytes();
-        for y in 0..self.height {
-            let row = &mut packed[y as usize * self.width as usize * bytes..]
-                [..self.width as usize * bytes];
-            match self.layout {
-                Layout::Linear { .. } => {
-                    let at = self.offset(0, y);
-                    row.copy_from_slice(&guest[at..at + row.len()]);
-                }
-                Layout::GpuTiled => {
-                    for (x, pixel) in row.chunks_exact_mut(bytes).enumerate() {
-                        let at = self.offset(x as u32, y);
-                        pixel.copy_from_slice(&guest[at..at + bytes]);
+        let plain = miptree::uncompressed_tile_word(bytes as u32).expect("checked by Miptree::new");
+        let solid = solid_tile_word(bytes as u32).expect("checked by Miptree::new");
+        let tree = self.tree()?;
+        let element = self.element();
+        let (sx, sy) = self.sample_stretch();
+        let (pw, ph) = (16 / sx, 16 / sy);
+        let mut solids = 0;
+        for z in 0..self.view.layers {
+            for ty in 0..th {
+                for tx in 0..tw {
+                    let at = mtree
+                        .metadata_offset(n, z, tx, ty)
+                        .expect("a level with metadata") as usize;
+                    let word = meta
+                        .get(at..at + 8)
+                        .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+                        .ok_or_else(|| {
+                            format!("render target {}: the metadata is short", self.index)
+                        })?;
+                    if word == 0 || word == plain {
+                        continue;
                     }
+                    if word != solid {
+                        return Err(format!(
+                            "render target {}: the compressed tile ({tx}, {ty}) of layer {z} is in mode {word:#018x}, which the model does not decode",
+                            self.index
+                        ));
+                    }
+                    let (x0, y0) = (tx * pw, ty * ph);
+                    let from = tree.offset(self.view.level, z, x0, y0) as usize;
+                    let copies = guest.get(from..from + 8 * element).ok_or_else(|| {
+                        format!("render target {}: a solid tile past the image", self.index)
+                    })?;
+                    let colour = &copies[..bytes];
+                    if copies.chunks_exact(bytes).any(|c| c != colour) {
+                        return Err(format!(
+                            "render target {}: the solid tile ({tx}, {ty}) of layer {z} holds copies that differ",
+                            self.index
+                        ));
+                    }
+                    for y in y0..(y0 + ph).min(self.height) {
+                        for x in x0..(x0 + pw).min(self.width) {
+                            let at = ((z * self.height + y) * self.width + x) as usize * element;
+                            for s in packed[at..at + element].chunks_exact_mut(bytes) {
+                                s.copy_from_slice(colour);
+                            }
+                        }
+                    }
+                    solids += 1;
+                }
+            }
+        }
+        Ok(solids)
+    }
+
+    /// Mark the tiles of the rendered level, every layer of the view,
+    /// uncompressed in the metadata `meta`: the form the model stores a
+    /// compressed target in (GD6), its texels in the image's layout as a
+    /// tile marked so holds them. Every other level keeps its metadata.
+    pub fn mark_meta(&self, meta: &mut [u8]) {
+        let Ok(Some(mtree)) = self.meta_tree() else {
+            return;
+        };
+        let Some((n, tw, th)) = self.meta_level(&mtree) else {
+            return;
+        };
+        let word = miptree::uncompressed_tile_word(self.format.bytes() as u32)
+            .expect("checked by Miptree::new")
+            .to_le_bytes();
+        for z in 0..self.view.layers {
+            for ty in 0..th {
+                for tx in 0..tw {
+                    let at = mtree
+                        .metadata_offset(n, z, tx, ty)
+                        .expect("a level with metadata") as usize;
+                    meta[at..at + 8].copy_from_slice(&word);
                 }
             }
         }
@@ -596,6 +1309,67 @@ pub fn encode_pbe(
     out
 }
 
+/// The PBE that Mesa's Vulkan driver writes for the end-of-tile store of
+/// `target` (`pack_pbe` with `HK_DESC_USAGE_BG_EOT`), for the tests: a
+/// GPU-tiled image of its view's levels, layers and samples, compressed
+/// when the view names metadata.
+pub fn encode_target_pbe(target: &Target) -> [u8; PBE_SIZE as usize] {
+    let v = &target.view;
+    let (width, height) = v.base.unwrap_or((target.width, target.height));
+    let f = target.format;
+    let swizzle: [u64; 4] = match (f.components(), f.bgra) {
+        (1, _) => [0, 0, 0, 0],
+        (2, _) => [0, 1, 0, 0],
+        (3, false) => [0, 1, 2, 0],
+        (3, true) => [2, 1, 0, 0],
+        (_, false) => [0, 1, 2, 3],
+        (_, true) => [2, 1, 0, 3],
+    };
+    let dimension = match (v.samples > 1, v.layers > 1) {
+        (false, false) => pbe::DIM_2D,
+        (false, true) => pbe::DIM_2D_ARRAY,
+        (true, false) => pbe::DIM_2D_MS,
+        (true, true) => pbe::DIM_2D_ARRAY_MS,
+    };
+    let mut fields: Vec<(&str, u64)> = vec![
+        ("Dimension", u64::from(dimension)),
+        ("Channels", u64::from(f.channels)),
+        ("Type", u64::from(f.kind)),
+        ("Swizzle R", swizzle[0]),
+        ("Swizzle G", swizzle[1]),
+        ("Swizzle B", swizzle[2]),
+        ("Swizzle A", swizzle[3]),
+        ("Width", u64::from(width)),
+        ("Height", u64::from(height)),
+        ("Unk mipmapped", u64::from(v.levels > 1)),
+        ("Buffer", target.address),
+        ("Level", u64::from(v.level)),
+        ("sRGB", u64::from(f.srgb)),
+    ];
+    match target.layout {
+        Layout::Linear { stride } => {
+            fields.push(("Layout", u64::from(pbe::LINEAR)));
+            fields.push(("Stride", u64::from(stride - 4)));
+        }
+        Layout::GpuTiled => {
+            fields.push(("Layout", u64::from(pbe::GPU)));
+            fields.push(("Levels", u64::from(v.levels)));
+            fields.push(("Layers", u64::from(v.layers)));
+            fields.push(("Page-aligned layers", u64::from(v.page_aligned_layers)));
+        }
+    }
+    if v.samples == 4 {
+        fields.push(("Samples", 1));
+    }
+    if let Some(meta) = v.meta {
+        fields.push(("Compressed", 1));
+        fields.push(("Extended", 1));
+        fields.push(("Acceleration buffer", meta));
+    }
+    let bytes = by_name("PBE").pack(&fields);
+    bytes.try_into().expect("a PBE is 24 bytes")
+}
+
 /// A `Texture` word of a USC word list.
 pub fn encode_texture_word(start: u32, count: u32, buffer: u64) -> [u8; 8] {
     let value = u64::from(usc::TEXTURE)
@@ -608,5 +1382,8 @@ pub fn encode_texture_word(start: u32, count: u32, buffer: u64) -> [u8; 8] {
 /// The PBE values of the formats a test names.
 #[allow(unused_imports)]
 pub mod values {
-    pub use super::pbe::{FLOAT, R8G8B8A8, R32, UINT, UNORM};
+    pub use super::pbe::{
+        FLOAT, R4G4B4A4, R5G5B5A1, R5G6B5, R8, R8G8, R8G8B8A8, R9G9B9E5, R10G10B10A2, R11G11B10,
+        R16, R16G16, R16G16B16A16, R32, R32G32, R32G32B32A32, SINT, SNORM, UINT, UNORM,
+    };
 }
