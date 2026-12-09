@@ -831,6 +831,18 @@ fn one(
                 .read(slot, i.va, &mut raw)
                 .map_err(|f| format!("the index buffer at {:#x}: {f}", i.va))?;
             let data = index_data(topology, i, d.vertex.restart_index, &raw)?;
+            // GZ18b: the indices a geometry kernel wrote, for whoever asks
+            // the log for them.
+            log::debug!(
+                "apple/agx: a draw of {} indices of {} bytes at {:#x} (restart {}, index {:?}), {} instance(s): {:02x?}",
+                d.count,
+                i.size,
+                i.va,
+                i.restart,
+                d.vertex.restart_index,
+                d.instances,
+                &raw[..raw.len().min(64)]
+            );
             count = data.count;
             if count == 0 {
                 return Ok(None);
@@ -838,6 +850,14 @@ fn one(
             Some(data.data)
         }
     };
+    if d.indices.is_none() {
+        log::debug!(
+            "apple/agx: a draw of {} vertices from {}, {} instance(s)",
+            d.count,
+            d.start,
+            d.instances
+        );
+    }
     Ok(Some(Draw {
         vs,
         fs,
