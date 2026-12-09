@@ -160,7 +160,10 @@ of the seams show in their disassembly. Nothing of Mesa is copied.
   does (GD4's fallback, `MAX_COPY_PAGES`). The draws read their vertices
   from the copies and see the clear and the earlier stores. After the job
   the words that the stores changed are written back to guest RAM
-  (`write_back_copies`, shared with the compute jobs).
+  (`write_back_copies`, shared with the compute jobs). A job whose context
+  has more pages that are not imported than `MAX_COPY_PAGES` fails as a
+  whole, as a compute job does. Before GZ26b4 such a draw ran and read
+  zeros.
 - **F5, blending** (`draw::spilled_images`, `translate/sample.rs`,
   `translate/texel.rs`). Mesa's `load_memory` is an `smpi ... rw` of the
   texture descriptor 24 bytes before the target's PBE descriptor in the
@@ -177,9 +180,13 @@ of the seams show in their disassembly. Nothing of Mesa is copied.
   - `internal_coverage_mask` (sr 60) in a fragment program is the bit of
     the invocation's sample. The translation runs one invocation per
     sample (`translate/mod.rs`).
-  - Inside a loop, a constant offset or level reaches its read when no
-    loop head (`while`) and no back edge (`jmp_any`) comes between them,
-    besides the rule of F1 for the `if`s (`bindless::constant_in_reach`).
+  - Inside a loop, a constant offset or level reaches its read when every
+    loop that holds the read also holds the write (no backward `jmp_any`
+    targets an instruction after the write and at or before the read), and
+    no `jmp_any` or `while` comes between them, besides the rule of F1 for
+    the `if`s (`bindless::constant_in_reach`). A unit test in
+    `bindless_tests.rs` checks a loop that holds the read and not the
+    write.
   - A kernel whose preamble loads its image descriptors with state stores
     (`load ts0, du0, 0`) takes them from there (`compute.rs`). Mesa runs
     such a kernel on the multisampled images of the frame.
