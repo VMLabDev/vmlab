@@ -60,6 +60,7 @@ mod frag;
 mod image;
 mod kernel;
 mod memory;
+mod order;
 mod residency;
 mod sample;
 mod subgroup;
@@ -285,6 +286,10 @@ pub struct Interface {
     /// the kernel's own local memory: 0 for a kernel without a subgroup
     /// instruction (GZ17).
     pub exchange_bytes: u32,
+    /// The barriers of GD25 the translation put before an access to memory,
+    /// for the order of a SIMD group in a kernel of 2 to 32 threads
+    /// (GZ17d): 0 for every other program.
+    pub order_barriers: u32,
 }
 
 /// A translated program.
@@ -404,9 +409,15 @@ pub fn translate(
                 ));
             }
         }
+        // GD25: the barriers that give the order of a SIMD group.
+        t.order = order::order(program, stage, bindings)?;
+        t.iface.order_barriers = t.order.len() as u32;
         // The guard of the global size, ahead of everything: a flag where
-        // the kernel has a barrier (GZ15) or an exchange (GZ17, GD13).
-        t.kernel_guard(memory::has_barrier(program) || subgroup::has_exchange(program));
+        // the kernel has a barrier (GZ15), an exchange (GZ17, GD13) or a
+        // barrier of GD25 (GZ17d).
+        t.kernel_guard(
+            memory::has_barrier(program) || subgroup::has_exchange(program) || !t.order.is_empty(),
+        );
     }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
@@ -512,6 +523,8 @@ struct Tx<'a> {
     fs: frag::FragState,
     vs: vertex::VertexState,
     ks: kernel::KernelState,
+    /// The instructions a barrier of GD25 comes before (GZ17d).
+    order: order::Order,
 }
 
 /// What an instruction that needs a derivative takes from its quad,
@@ -639,6 +652,7 @@ impl<'a> Tx<'a> {
             fs: frag::FragState::default(),
             vs: vertex::VertexState::default(),
             ks: kernel::KernelState::default(),
+            order: order::Order::default(),
             iface: Interface {
                 uniform_halves,
                 residency: blocks,
@@ -905,6 +919,10 @@ impl<'a> Tx<'a> {
             return self.structured(code, part);
         }
         for ins in code {
+            // GD25: the order of a SIMD group (GZ17d).
+            if self.order.before(part == "preamble", ins) {
+                self.barrier().map_err(|w| outside(ins, part, w))?;
+            }
             self.instr(ins, part)?;
         }
         Ok(())
