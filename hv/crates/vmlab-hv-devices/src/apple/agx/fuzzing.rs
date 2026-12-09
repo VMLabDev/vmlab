@@ -599,6 +599,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 local_bytes: 256,
                 address_images: Vec::new(),
                 computed: Default::default(),
+                count_steps: data.get(1).is_some_and(|b| b & 1 != 0),
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
         }
