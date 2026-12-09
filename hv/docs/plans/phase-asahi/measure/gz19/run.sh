@@ -9,7 +9,9 @@
 # arguments (names or prefixes ending in `.`, else both groups). The
 # results of the baseline are appended to b1804/results/gz19.txt (GZ19_OUT
 # another file), the output of the run to b1804/results/run-<time>.log.
-# GZ19_DIR is another work folder. GZ19_DEBUG is the guest's
+# GZ19_DIR is another work folder. GZ19_ASSETS=keep takes the assets of
+# an earlier run as they are, for a group run in parts, each part one hold
+# of the lock. GZ19_DEBUG is the guest's
 # ASAHI_MESA_DEBUG for the cases (else nocompress, as gz19-gst runs), and
 # GZ19_CONFIG dEQP's EGL config of the pbuffer (else rgba8888d24s8ms0, the
 # config of the must-pass lists; empty for dEQP's default), and GZ19_SIZE
@@ -23,12 +25,19 @@ cd "$(git rev-parse --show-toplevel)/hv" || exit 1
 git log --oneline -1
 d=$b/assets
 mkdir -p "$d" "$b/results"
-src=$(scripts/asahi-m1n1.sh "$d/m1n1") || exit 1
-userland=$(scripts/asahi-mesa.sh "$d/mesa") || exit 1
-[ -x "$userland/bin/gz19-gst" ] || exit 1
-reference=$(scripts/asahi-gz19-reference.sh "$d/gz19-reference") || exit 1
-deqp=$(scripts/asahi-deqp-gles31.sh "$d/deqp-gles31") || exit 1
-gpu=$(scripts/asahi-linux.sh "$d/linux-gz22" "$src/build/m1n1.macho" gz22 "$userland") || exit 1
+if [ "${GZ19_ASSETS:-}" = keep ]; then
+	# The assets of an earlier run, not built again (a group in parts).
+	gpu=$d/linux-gz22/m1n1-linux-gz22.macho
+	deqp=$d/deqp-gles31/deqp-gles31.img
+	reference=$d/gz19-reference
+else
+	src=$(scripts/asahi-m1n1.sh "$d/m1n1") || exit 1
+	userland=$(scripts/asahi-mesa.sh "$d/mesa") || exit 1
+	[ -x "$userland/bin/gz19-gst" ] || exit 1
+	reference=$(scripts/asahi-gz19-reference.sh "$d/gz19-reference") || exit 1
+	deqp=$(scripts/asahi-deqp-gles31.sh "$d/deqp-gles31") || exit 1
+	gpu=$(scripts/asahi-linux.sh "$d/linux-gz22" "$src/build/m1n1.macho" gz22 "$userland") || exit 1
+fi
 [ -s "$gpu" ] && [ -s "$deqp" ] && [ -s "$reference/gs.ppm" ] || exit 1
 export CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8
 cargo build -q --release -p vmlab-hv || exit 1
