@@ -198,9 +198,15 @@ pub const CACHED_PAGES: usize = 1 << 14;
 /// The firmware's view of the user contexts (GF4, GP-a step 5): the lower
 /// half of a context of the table at `ttbs`, its first table base, walked
 /// as the kernel's half is, with the translations kept in a cache that a
-/// flush request of the driver, a `DestroyContext`, or a change of the
-/// bound context drops. The cache is the firmware's TLB: the model reads
-/// the tables again after any of those, and only then.
+/// flush request of the driver, a `DestroyContext`, a change of the
+/// bound context or the start of a job drops. The cache is the firmware's
+/// TLB: the model reads the tables again after any of those, and only
+/// then. The kernel invalidates a user context's pages that a `VM_BIND`
+/// unmaps or replaces with a broadcast `tlbi` of the CPU (`mmu.rs`,
+/// `sm_step_unmap` and `sm_step_remap`), not a flush request, and the
+/// model sees no instruction of the CPU, so it drops the cache at each
+/// job instead (GZ27c: a sparse bind replaces the scratch pages of an
+/// image that an earlier job wrote).
 pub struct UserVm {
     memory: GuestMemory,
     ttbs: u64,
@@ -254,6 +260,14 @@ impl UserVm {
             self.bound = Some((slot, ttb));
         }
         Ok(())
+    }
+
+    /// The start of a job in context `slot`: every translation is dropped,
+    /// so the job sees the tables as the kernel left them, whatever `tlbi`
+    /// it issued since the last job, and the context is bound.
+    pub fn begin_job(&mut self, slot: u32) -> Result<(), Fault> {
+        self.cache.clear();
+        self.bind(slot)
     }
 
     /// The physical address of `va` in context `slot`.

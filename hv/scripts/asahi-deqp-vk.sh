@@ -16,7 +16,9 @@
 # program that glibc does not provide (glibc and the Vulkan loader come
 # from the initramfs of hv/scripts/asahi-mesa.sh), and /caselists with one
 # file per group of GZ28, the names taken from the must-pass list
-# `vk-default` of the tree. Everything runs in a Debian container (docker)
+# `vk-default` of the tree; card GZ27c adds the two sparse groups of its
+# baselines (`sparse_resources.image_sparse_residency.2d` and
+# `sparse_resources.buffer.ssbo`). Everything runs in a Debian container (docker)
 # with the arm64 cross compiler, as asahi-mesa.sh's build does; the
 # container is given no device of the host. Nothing of the tests enters
 # the repo.
@@ -98,7 +100,8 @@ for group in api.smoke \
 	draw.dynamic_rendering.primary_cmd_buff.basic_draw \
 	draw.dynamic_rendering.primary_cmd_buff.indexed_draw \
 	draw.dynamic_rendering.primary_cmd_buff.indirect_draw \
-	compute.pipeline.basic glsl texture query_pool geometry tessellation; do
+	compute.pipeline.basic glsl texture query_pool geometry tessellation \
+	sparse_resources.image_sparse_residency.2d sparse_resources.buffer.ssbo; do
 	cat "$mustpass"/*.txt | grep -F "dEQP-VK.$group." >"/w/root/caselists/$group.txt" || true
 	[ -s "/w/root/caselists/$group.txt" ] || { echo "no cases of $group" >&2; exit 1; }
 done
