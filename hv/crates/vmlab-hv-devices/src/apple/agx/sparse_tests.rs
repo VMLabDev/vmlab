@@ -29,6 +29,7 @@ fn shape(tiling: Tiling, width: u32, height: u32, layers: u32) -> Shape {
         linear_layer_stride: 0,
         page_aligned_layers: layers > 1,
         compressed: false,
+        samples: 1,
     }
 }
 

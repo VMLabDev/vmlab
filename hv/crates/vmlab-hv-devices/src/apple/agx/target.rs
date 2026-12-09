@@ -796,7 +796,7 @@ impl Target {
         };
         Miptree::new(Shape {
             tiling,
-            element: Element::pixel(self.element() as u32),
+            element: Element::pixel(self.format.bytes() as u32),
             width,
             height,
             layers: self.view.layers,
@@ -809,6 +809,7 @@ impl Target {
             linear_layer_stride: 0,
             page_aligned_layers: self.view.page_aligned_layers,
             compressed: false,
+            samples: self.view.samples,
         })
     }
 
@@ -833,6 +834,7 @@ impl Target {
             linear_layer_stride: 0,
             page_aligned_layers: false,
             compressed: true,
+            samples: 1,
         })
         .map(Some)
     }

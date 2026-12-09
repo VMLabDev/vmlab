@@ -67,8 +67,8 @@ mod vertex;
 
 pub use bindless::computed_samples;
 pub use bindless::{
-    Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, MAX_HEAP_SAMPLERS,
-    MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors,
+    Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, HEAP_IMAGE_SLOT, HeapImage,
+    MAX_HEAP_IMAGES, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors, heap_images,
 };
 pub use computed::{
     COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
@@ -191,7 +191,8 @@ pub struct Bindings {
     /// (GZ16c, `texel.rs`): an `imgw` or an `rw` load of such a slot reads
     /// and writes the texel in guest memory, converted in the shader. In a
     /// kernel with `flush_memory_to_texture` every image through a state
-    /// slot must be one.
+    /// slot must be one. GZ16e: so is the image of an `imgw` whose PBE
+    /// descriptor is from the heap, at the slot `heap_images` gives it.
     pub address_images: Vec<AddressImage>,
     /// How a texture at an offset the thread computes is taken (rungs 2
     /// and 3 of GD18, GZ24): refused, the probe form, or the real draw

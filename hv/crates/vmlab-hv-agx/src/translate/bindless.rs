@@ -41,6 +41,16 @@
 //! first takes the last entry. In rung 1 the descriptor, and so the index loaded
 //! from it, is one for the whole draw, so the index is dynamically uniform.
 //!
+//! A PBE descriptor from the heap (GZ16e) is the operand of an `imgw` of
+//! a multisampled store, which Mesa's GL driver makes bindless
+//! (`agx_nir_needs_texture_crawl`): the base is the texture table's
+//! address in a uniform pair and the offset a register the preamble fills
+//! with a constant, which the trace follows. Each distinct base and offset
+//! gets a slot of its own from [`HEAP_IMAGE_SLOT`] ([`heap_images`]), and
+//! the device names the image by address of that slot, from the descriptor
+//! it reads there. An offset the trace does not know is refused by the
+//! `imgw`.
+//!
 //! Sources: GW2, Mesa at `mesa-26.3.1`: `isa/AGX2.xml` and
 //! `compiler/agx_pack.c` (the two state stores), `compiler/agx_compile.c`
 //! (`agx_emit_store_preamble`), `vulkan/hk_nir_lower_descriptors.c`
@@ -72,6 +82,25 @@ pub const HEAP_FIRST_HANDLE: u32 = 28;
 /// The most samplers of a heap the model binds: GR8's limit, over the
 /// 4,000 that the Vulkan driver states.
 pub const MAX_HEAP_SAMPLERS: u32 = 4096;
+
+/// The first slot of an image whose PBE descriptor an `imgw` takes from
+/// the heap (GZ16e): the slot of its image by address
+/// (`Bindings::address_images`).
+pub const HEAP_IMAGE_SLOT: u32 = 512;
+/// The most PBE descriptors from the heap one program names (GR8).
+pub const MAX_HEAP_IMAGES: u32 = 64;
+
+/// A PBE descriptor that an `imgw` takes from the heap (GZ16e).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HeapImage {
+    /// The uniform half at which the 64-bit base starts, which the program
+    /// does not write.
+    pub base: u16,
+    /// The byte offset of the descriptor from the base.
+    pub offset: u32,
+    /// The slot of its image by address, from [`HEAP_IMAGE_SLOT`].
+    pub slot: u32,
+}
 
 /// What a descriptor in memory is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,6 +135,10 @@ pub(super) struct Found {
     /// thread computes (rung 2, GZ24), by offset: the uniform half of the
     /// base.
     pub computed: HashMap<usize, u16>,
+    /// The PBE descriptors the `imgw`s take from the heap (GZ16e), and the
+    /// slot of each such `imgw` by its part and offset.
+    pub heap_images: Vec<HeapImage>,
+    pub heap_slots: HashMap<(bool, usize), u32>,
     /// The trace, and the position of each instruction by its part and
     /// offset, for the constants the translation asks it for.
     trace: Option<Trace>,
@@ -127,6 +160,14 @@ impl Found {
 /// outside rungs 1 and 2.
 pub fn descriptors(program: &Program) -> Result<Vec<Descriptor>, TranslateError> {
     find(program).map(|f| f.descriptors)
+}
+
+/// The PBE descriptors that the `imgw`s of `program` take from the heap
+/// (GZ16e), each with its slot: those whose base and offset the trace
+/// knows. The device reads each and names its image by address at that
+/// slot.
+pub fn heap_images(program: &Program) -> Result<Vec<HeapImage>, TranslateError> {
+    find(program).map(|f| f.heap_images)
 }
 
 /// The number of samples of `program` that take a texture at an offset
@@ -313,6 +354,7 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
     let mut found = Found::default();
     let mut slots: HashMap<(DescriptorKind, u32), Descriptor> = HashMap::new();
     let mut memory: HashMap<(u16, u32), u32> = HashMap::new();
+    let mut heap: HashMap<(u16, u32), u32> = HashMap::new();
     let mut pos = 0;
     for (preamble, part) in parts {
         let name = if preamble { "preamble" } else { "main" };
@@ -326,6 +368,38 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 op: ins.op.name(),
                 why,
             };
+            if ins.op == Op::Imgw && ins.srcs[1].kind != Kind::None {
+                // GZ16e: a base the program writes, or an offset the trace
+                // does not know, is left for the `imgw` to refuse.
+                let base = ins.srcs[1];
+                let known =
+                    if base.kind == Kind::Uniform && base.size == 64 && !trace.writes_uniform(&base) {
+                        trace
+                            .value(&ins.srcs[2], preamble, here)
+                            .and_then(|v| u32::try_from(v).ok())
+                    } else {
+                        None
+                    };
+                if let Some(offset) = known {
+                    let key = (base.value as u16, offset);
+                    let next = HEAP_IMAGE_SLOT + heap.len() as u32;
+                    let s = *heap.entry(key).or_insert(next);
+                    if s - HEAP_IMAGE_SLOT >= MAX_HEAP_IMAGES {
+                        return Err(bad(format!(
+                            "more than {MAX_HEAP_IMAGES} PBE descriptors from the heap"
+                        )));
+                    }
+                    if s == next {
+                        found.heap_images.push(HeapImage {
+                            base: key.0,
+                            offset,
+                            slot: s,
+                        });
+                    }
+                    found.heap_slots.insert((preamble, ins.offset), s);
+                }
+                continue;
+            }
             let (kind, slot, base, offset) = match ins.op {
                 Op::TexStateStore | Op::SamplerStateStore => {
                     if !preamble {
