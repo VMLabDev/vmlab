@@ -228,29 +228,19 @@ fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>) {
     (written, loaded)
 }
 
-/// The descriptor bytes of state slot `ts` that the kernel's USC words
-/// name.
+/// The descriptor bytes of state slot `ts`: those a state store of the
+/// preamble copies there (GZ23), else those of the USC word that names it.
+/// Mesa's Vulkan driver binds no texture word, and its preamble copies the
+/// descriptor of each storage image it loads into a slot (#1890, G6 of
+/// GZ27e), so both are read once by [`draw::slot_descriptors`].
 fn descriptor(
-    job: &Job,
-    users: &mut UserVm,
-    kernel: &Kernel,
+    slots: &draw::SlotDescriptors,
     ts: u32,
     what: &str,
 ) -> Result<[u8; TEXTURE_SIZE], String> {
-    let word = kernel
-        .list
-        .textures
-        .iter()
-        .find(|w| ts >= w.start && ts < w.start + w.count)
-        .ok_or_else(|| format!("{what}: no texture word names state slot {ts}"))?;
-    let at = word
-        .buffer
-        .wrapping_add(u64::from(ts - word.start) * TEXTURE_SIZE as u64);
-    let mut bytes = [0u8; TEXTURE_SIZE];
-    users
-        .read(job.vm_slot, at, &mut bytes)
-        .map_err(|f| format!("{what}: the descriptor of state slot {ts} at {at:#x}: {f}"))?;
-    Ok(bytes)
+    slots.textures.get(&ts).copied().ok_or_else(|| {
+        format!("{what}: no texture word and no state store names state slot {ts}")
+    })
 }
 
 /// The dispatch of `kernel`: its program translated as a kernel of its
@@ -323,12 +313,12 @@ fn translate_kernel(
     // the swizzle of a load.
     let mut found = Vec::new();
     for &ts in &written {
-        let bytes = descriptor(job, users, kernel, ts, &what)?;
+        let bytes = descriptor(&slots, ts, &what)?;
         let image = image::decode_pbe(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         found.push((ts, image, true, [0, 1, 2, 3]));
     }
     for &ts in &loaded {
-        let bytes = descriptor(job, users, kernel, ts, &what)?;
+        let bytes = descriptor(&slots, ts, &what)?;
         let t = texture::decode_texture(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         let image =
             WrittenImage::from_texture(&t).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
