@@ -2,7 +2,9 @@
 # The seam of asahi GZ11 on the software Vulkan (card GZ11b, L1 of
 # hv/docs/plans/phase-asahi/GZ11-REPORT.md): the test
 # the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference
-# of vmlab-hv-tests' s1_apple, with the agx GPU of the description on
+# of vmlab-hv-tests' s1_apple, and after it the seam of GZ20 (the proof of
+# GS2), the_proof_scene_of_gs2_on_mesa_asahi_reaches_the_screen_and_matches_the_reference,
+# with the agx GPU of the description on
 # `render_device = "software"`, run in a throwaway archlinux:latest
 # container with Arch's lavapipe (vulkan-swrast) as the only Vulkan driver.
 # By MD15 no software Vulkan is installed on the host: the container is the
@@ -14,11 +16,11 @@
 #   hv/scripts/asahi-gz11-lavapipe.sh <inputs> <vmlab-hv> <s1_apple test binary> <virgl lib> <out>
 #
 # <inputs> is the directory that scripts/asahi-g1.sh prints, with
-# linux-gz11.macho and gz11-reference.ppm. <virgl lib> is the lib directory
+# linux-gz11.macho, gz11-reference.ppm and gz20-reference.ppm. <virgl lib> is the lib directory
 # of the virglrenderer cache of `ci::hv-virgl-build`, which vmlab-hv links.
 # Writes <out>/seam.log (also to stdout), <out>/versions.txt with the
-# packages of the container and <out>/screenshot.ppm, and exits with the
-# test's status.
+# packages of the container, <out>/screenshot.ppm and
+# <out>/gz20-screenshot.ppm, and exits with the tests' status.
 set -euo pipefail
 
 inputs=${1:?give the inputs of asahi-g1.sh}
@@ -32,14 +34,15 @@ out=$(realpath "$out")
 [ -d "$out" ] && [ "$out" != / ] || exit 1
 linux=$(realpath "$inputs/linux-gz11.macho")
 reference=$(realpath "$inputs/gz11-reference.ppm")
+reference20=$(realpath "$inputs/gz20-reference.ppm")
 hv=$(realpath "$hv")
 tests=$(realpath "$tests")
 virgl=$(realpath "$virgl")
-for file in "$linux" "$reference" "$hv" "$tests"; do
+for file in "$linux" "$reference" "$reference20" "$hv" "$tests"; do
 	[ -s "$file" ] || { echo "asahi-gz11-lavapipe: no $file" >&2; exit 1; }
 done
 [ -d "$virgl" ] || { echo "asahi-gz11-lavapipe: no $virgl" >&2; exit 1; }
-rm -f -- "$out/seam.log" "$out/versions.txt" "$out/screenshot.ppm"
+rm -f -- "$out/seam.log" "$out/versions.txt" "$out/screenshot.ppm" "$out/gz20-screenshot.ppm"
 devices=()
 if [ -e /dev/udmabuf ]; then
 	devices=(--device /dev/udmabuf)
@@ -50,6 +53,7 @@ docker run --rm "${devices[@]}" \
 	-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
 	-v "$out:/out" -v "$virgl:/virgl:ro" \
 	-v "$linux:/in/linux-gz11.macho:ro" -v "$reference:/in/gz11-reference.ppm:ro" \
+	-v "$reference20:/in/gz20-reference.ppm:ro" \
 	-v "$hv:/in/vmlab-hv:ro" -v "$tests:/in/s1_apple:ro" \
 	archlinux:latest bash -euc '
 trap "chown -R \"\$HOST_UID:\$HOST_GID\" /out" EXIT
@@ -70,7 +74,10 @@ LD_LIBRARY_PATH=/virgl VK_DRIVER_FILES="$icd" \
 	VMLAB_HV_TEST_APPLE_GZ11_REFERENCE=/in/gz11-reference.ppm \
 	VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE=software \
 	VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT=/out/screenshot.ppm \
+	VMLAB_HV_TEST_APPLE_GZ20_REFERENCE=/in/gz20-reference.ppm \
+	VMLAB_HV_TEST_APPLE_GZ20_SCREENSHOT=/out/gz20-screenshot.ppm \
 	/in/s1_apple --exact the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference \
+	the_proof_scene_of_gs2_on_mesa_asahi_reaches_the_screen_and_matches_the_reference \
 	--nocapture --test-threads 1
 ' 2>&1 | tee "$out/seam.log" || status=$?
 echo "asahi-gz11-lavapipe: exit $status" | tee -a "$out/seam.log"

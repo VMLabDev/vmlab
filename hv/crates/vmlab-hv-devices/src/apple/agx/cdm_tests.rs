@@ -232,9 +232,11 @@ fn parts(groups: [u32; 3], mut sizes: impl FnMut(&cdm::Part) -> u64, first: u64)
 /// one launch of 1,048,576 threads in groups of 32, which ran 2.04 s as one
 /// submission on RADV, past amdgpu's `lockup_timeout` of 2 s, and the next
 /// case (`..._alloc_none_65536`) lost the device at its first submission.
-/// Split, its 32,768 groups are 1,024 first; at the rate RADV gave (2 s
-/// for the whole launch) each later part is sized to 250 ms, 4,015 groups,
-/// and no part takes more than an eighth of the limit.
+/// Split, its 32,768 groups start with a part of 2,048 threads, 64 groups
+/// (#1889: sized before any rate is known, no longer 1,024 groups); at the
+/// rate RADV gave (2 s for the whole launch) the next is eight times that,
+/// each later part is sized to 250 ms, 4,015 groups, and no part takes
+/// more than an eighth of the limit.
 #[test]
 fn the_16_mib_copy_of_non_resident_buffer_copy_src_runs_in_parts_below_the_host_limit() {
     let grid = Grid {
@@ -247,15 +249,17 @@ fn the_16_mib_copy_of_non_resident_buffer_copy_src_runs_in_parts_below_the_host_
     let got = parts(
         grid.groups(),
         |p| cdm::next_part(p.groups(), p.groups() * ns_per_group),
-        cdm::FIRST_PART_GROUPS,
+        cdm::first_part(grid.threads_per_group()),
     );
-    assert_eq!(got[0].count, [1024, 1, 1]);
+    assert_eq!(got[0].count, [64, 1, 1]);
     for p in &got {
         assert!(p.groups() * ns_per_group <= cdm::PART_TARGET_NS, "{p:?}");
     }
-    assert_eq!(got[1].base, [1024, 0, 0]);
-    assert_eq!(got[1].count, [4015, 1, 1]);
-    assert_eq!(got.len(), 9, "{got:?}");
+    assert_eq!(got[1].base, [64, 0, 0]);
+    assert_eq!(got[1].count, [512, 1, 1]);
+    assert_eq!(got[2].base, [576, 0, 0]);
+    assert_eq!(got[2].count, [4015, 1, 1]);
+    assert_eq!(got.len(), 11, "{got:?}");
     // The 64 KiB case's launch, 128 groups, stays one dispatch.
     let small = Grid {
         global: [4096, 1, 1],
@@ -327,6 +331,23 @@ fn the_parts_of_a_grid_are_planes_rows_or_runs_and_cover_it_once() {
     }
 }
 
+/// #1889: the first part of a launch holds 2,048 threads, at least one
+/// group, before any rate of the launch is known: no more than a GPU runs
+/// at one time, so its time is about that of one thread, which the budget
+/// of its steps bounds.
+#[test]
+fn the_first_part_of_a_launch_is_sized_from_a_safe_start() {
+    assert_eq!(cdm::first_part(32), 64);
+    assert_eq!(cdm::first_part(1), cdm::FIRST_PART_THREADS);
+    assert_eq!(cdm::first_part(1024), 2);
+    // A group larger than the start is still one part of one group.
+    assert_eq!(cdm::first_part(4096), 1);
+    assert_eq!(cdm::first_part(0), cdm::FIRST_PART_THREADS);
+    // 1,024 groups of 32 threads, which #1882 ran as the first part,
+    // are 32,768 threads: sixteen times the start.
+    assert_eq!(1024 * 32 / cdm::first_part(32) / 32, 16);
+}
+
 /// The next part holds what the target time holds at the rate of the last
 /// part, at most eight times it and at least one group.
 #[test]
@@ -352,16 +373,90 @@ fn the_next_part_follows_the_rate_of_the_last() {
 fn the_budget_of_a_thread_in_non_resident_buffer_copy_src_follows_the_rate_of_a_refusal() {
     let bound = cdm::SUBMISSION_BOUND_NS;
     let most = cdm::MAX_THREAD_STEPS;
-    // No thread past its budget: as it is, however long it took.
-    assert_eq!(cdm::next_budget(most, 10 * bound, false), most);
-    assert_eq!(cdm::next_budget(most / 2, 1, false), most / 2);
+    let next = |budget, took, refused| cdm::next_budget(budget, most, took, refused, false);
+    // No thread past its budget in more than half the bound: as it is,
+    // however long it took.
+    assert_eq!(next(most, 10 * bound, false), most);
+    assert_eq!(next(most / 2, bound, false), most / 2);
     // A refusal that took four times the bound: a quarter.
-    assert_eq!(cdm::next_budget(most, 4 * bound, true), most / 4);
+    assert_eq!(next(most, 4 * bound, true), most / 4);
     // A refusal in half the bound grows twice, and never past the most.
-    assert_eq!(cdm::next_budget(most / 4, bound / 2, true), most / 2);
-    assert_eq!(cdm::next_budget(most, 1, true), most);
+    assert_eq!(next(most / 4, bound / 2, true), most / 2);
+    assert_eq!(next(most, 1, true), most);
     // Never below one step.
-    assert_eq!(cdm::next_budget(1, u64::MAX, true), 1);
+    assert_eq!(next(1, u64::MAX, true), 1);
+}
+
+/// N1 of #1882's review (#1889): a budget that a slow submission made
+/// small grows back when the submissions after it run fast, twice a
+/// submission and never past the most, and a submission that is not fast
+/// leaves it. GZ27e's RADV run: the refused first submission of case 48
+/// took 513 ms, and the budget fell to about 6.5 million steps; three
+/// fast submissions after it bring it back to the most.
+#[test]
+fn the_budget_grows_back_after_fast_submissions() {
+    let bound = cdm::SUBMISSION_BOUND_NS;
+    let most = cdm::MAX_THREAD_STEPS;
+    let next = |budget, took, refused| cdm::next_budget(budget, most, took, refused, false);
+    let fell = next(most, 513_000_000, true);
+    assert!((6_000_000..7_000_000).contains(&fell), "{fell}");
+    let mut budget = fell;
+    let mut grown = 0;
+    while budget < most {
+        budget = next(budget, bound / 10, false);
+        grown += 1;
+    }
+    assert_eq!(budget, most);
+    assert_eq!(grown, 3, "6.5 million, then twice three times, capped");
+    // Twice, at most: a fast submission at the most stays there.
+    assert_eq!(next(most / 8, 1, false), most / 4);
+    assert_eq!(next(most, 1, false), most);
+    // At half the bound it still grows; past it, it stays.
+    assert_eq!(next(most / 8, bound / 2, false), most / 4);
+    assert_eq!(next(most / 8, bound / 2 + 1, false), most / 8);
+    // The budget of a render has its own most.
+    let render = cdm::MAX_RENDER_STEPS;
+    assert_eq!(
+        cdm::next_budget(render / 2, render, 1, false, false),
+        render
+    );
+    assert_eq!(
+        cdm::next_budget(render, render, 2 * bound, true, false),
+        render / 2
+    );
+}
+
+/// N1 of #1882's review (#1889): the first submission of a device holds
+/// the device's start-up (GZ27e: 467 ms and 513 ms on RADV for refused
+/// first submissions, 196 ms on lavapipe for 256 passes), so its time does
+/// not size the budget, refused or not; the second submission's does.
+#[test]
+fn the_first_submission_of_a_device_does_not_size_the_budget() {
+    let bound = cdm::SUBMISSION_BOUND_NS;
+    let most = cdm::MAX_THREAD_STEPS;
+    assert_eq!(cdm::next_budget(most, most, 513_000_000, true, true), most);
+    assert_eq!(cdm::next_budget(most / 4, most, 1, false, true), most / 4);
+    assert_eq!(
+        cdm::next_budget(most, most, 2 * bound, true, false),
+        most / 2
+    );
+    // A budget above the most is taken as the most.
+    assert_eq!(cdm::next_budget(u64::MAX, most, 1, false, true), most);
+}
+
+/// #1889: each thread of a render's draws that count their steps takes an
+/// equal share of the render's budget, at most a kernel thread's most and
+/// at least one step.
+#[test]
+fn a_thread_of_a_draw_takes_its_share_of_the_budget_of_the_render() {
+    let render = cdm::MAX_RENDER_STEPS;
+    // A full-screen draw at 1920x1080: 2,071 steps a pixel.
+    assert_eq!(cdm::render_thread_budget(render, 1920 * 1080), 2071);
+    // A few vertices: a kernel thread's most.
+    assert_eq!(cdm::render_thread_budget(render, 3), cdm::MAX_THREAD_STEPS);
+    assert_eq!(cdm::render_thread_budget(render, 0), cdm::MAX_THREAD_STEPS);
+    // Never below one step.
+    assert_eq!(cdm::render_thread_budget(1, u64::MAX), 1);
 }
 
 #[test]

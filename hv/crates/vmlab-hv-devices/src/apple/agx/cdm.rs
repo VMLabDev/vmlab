@@ -127,10 +127,20 @@ impl Grid {
     }
 }
 
-/// A launch of more thread groups than this runs as several submissions
-/// of the host (#1882): this many groups first, then as many as
-/// [`next_part`] gives.
-pub const FIRST_PART_GROUPS: u64 = 1024;
+/// The threads of the first part of a split launch (#1889): no more than
+/// a GPU runs at one time, so that the part takes about the time of one
+/// thread, which its budget of steps bounds ([`MAX_THREAD_STEPS`]), before
+/// any rate of the launch is known. A launch of more groups than
+/// [`first_part`] holds runs as several submissions: that many groups
+/// first, then as many as [`next_part`] gives.
+pub const FIRST_PART_THREADS: u64 = 2048;
+
+/// The thread groups of the first part of a launch of groups of
+/// `threads_per_group` threads: [`FIRST_PART_THREADS`] of them, at least
+/// one group.
+pub fn first_part(threads_per_group: u32) -> u64 {
+    (FIRST_PART_THREADS / u64::from(threads_per_group.max(1))).max(1)
+}
 
 /// The host time one submission of a split launch aims at: an eighth of
 /// the 2 s after which amdgpu, at its default `lockup_timeout`, resets the
@@ -195,7 +205,7 @@ pub fn next_part(groups: u64, took_ns: u64) -> u64 {
 /// sample among them
 /// [`translate::MEMORY_STEPS`](vmlab_hv_agx::translate::MEMORY_STEPS). A
 /// launch of one thread that loops cannot be split into parts; this bounds
-/// it. An access that walks the address table took about 300 ns on RADV
+/// it. A thread of a draw has the same most (#1889). An access that walks the address table took about 300 ns on RADV
 /// (G2 of `GZ27-REPORT.md`, 570 ns a pass of a load and a store), about
 /// 9 ns a step, so a thread whose every step is such an access stops after
 /// about 300 ms there; dEQP's copy of 16 MiB needs about 300 million steps
@@ -206,20 +216,54 @@ pub const MAX_THREAD_STEPS: u64 = 1 << 25;
 /// held to (#1882): a twentieth of amdgpu's `lockup_timeout` of 2 s.
 pub const SUBMISSION_BOUND_NS: u64 = 100_000_000;
 
-/// The budget of a thread for the next submission, after one under
-/// `budget` that took `took_ns` on the host and in which a thread ran out
-/// of steps or not (`refused`), from the rate of that submission
-/// (#1882): a refused submission's thread ran for its whole budget, so
-/// the next budget is what [`SUBMISSION_BOUND_NS`] holds at that rate, at
-/// most [`MAX_THREAD_STEPS`] and at least one step. A submission with no
-/// thread past its budget says nothing of the rate of a loop and leaves
-/// the budget as it is.
-pub fn next_budget(budget: u64, took_ns: u64, refused: bool) -> u64 {
-    if !refused {
+/// The budget for the next submission, after one under `budget` that took
+/// `took_ns` on the host and in which a thread ran out of steps or not
+/// (`refused`), at most `most` and at least one step (#1882, #1889). The
+/// budget is a thread's steps for a kernel ([`MAX_THREAD_STEPS`]) and the
+/// steps of all the threads of a render for the draws
+/// ([`MAX_RENDER_STEPS`]).
+///
+/// - The first submission of a device (`first`) says nothing of the rate:
+///   it holds the device's start-up, which took most of the 467 ms of a
+///   refused first submission on RADV (GZ27e). The budget stays.
+/// - A refused submission ran for its whole budget, so the next budget is
+///   what [`SUBMISSION_BOUND_NS`] holds at that rate.
+/// - A submission with no refusal in less than half the bound doubles the
+///   budget, so that a budget a slow submission made small grows back. It
+///   says nothing of the rate of a loop, so the budget grows by no more
+///   than twice a submission and never past `most`, the budget a device
+///   starts with: a thread that runs its whole budget is refused, which
+///   sizes the budget again from its rate.
+/// - A submission with no refusal that took longer leaves the budget.
+pub fn next_budget(budget: u64, most: u64, took_ns: u64, refused: bool, first: bool) -> u64 {
+    let budget = budget.clamp(1, most.max(1));
+    if first {
         return budget;
     }
-    let sized = u128::from(budget) * u128::from(SUBMISSION_BOUND_NS) / u128::from(took_ns.max(1));
-    (sized.min(u128::from(MAX_THREAD_STEPS)) as u64).max(1)
+    if refused {
+        let sized =
+            u128::from(budget) * u128::from(SUBMISSION_BOUND_NS) / u128::from(took_ns.max(1));
+        return (sized.min(u128::from(most)) as u64).max(1);
+    }
+    if took_ns <= SUBMISSION_BOUND_NS / 2 {
+        return budget.saturating_mul(2).min(most);
+    }
+    budget
+}
+
+/// The most steps all the threads of the draws of one render may take
+/// (#1889): the budget of a render, which [`render_thread_budget`] shares
+/// out among its threads. A draw cannot be split into parts as a launch
+/// is, so the budget of each thread is what this leaves for each of the
+/// draws' invocations.
+pub const MAX_RENDER_STEPS: u64 = 1 << 32;
+
+/// The budget of each thread of the draws of a render whose shaders count
+/// their steps, from the budget of the render (`render_steps`) and the
+/// invocations of those shaders (`invocations`): an equal share, at most
+/// [`MAX_THREAD_STEPS`], at least one step.
+pub fn render_thread_budget(render_steps: u64, invocations: u64) -> u64 {
+    (render_steps / invocations.max(1)).clamp(1, MAX_THREAD_STEPS)
 }
 
 fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {

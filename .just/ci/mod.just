@@ -242,7 +242,7 @@ hv-gate: require-cargo hv-virgl-build hv-ipxe-build
 	PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" LD_LIBRARY_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib" RENDER_SERVER_EXEC_PATH="{{ci_cache}}/{{hv_virgl_key}}/libexec/virgl_render_server" RUST_TEST_THREADS="{{hv_gate_test_threads}}" python3 scripts/ci_test.py hv-gate --workspace --exclude vmlab -- --show-output && \
 	just ci::hv-gate-gz11 "$asahi"
 
-# Run the seam of asahi GZ11 on lavapipe in a container (card GZ11b, MD15): the known picture of Mesa's asahi on the agx GPU's software render_device matches the reference; inputs is the directory of hv/scripts/asahi-g1.sh, else its --gz11 inputs are built into the gate's cache; the log goes to test-results/gz11/seam.log
+# Run the seams of asahi GZ11 and GZ20 on lavapipe in a container (cards GZ11b and GZ20, MD15): the known picture of Mesa's asahi and the proof scene of GS2 (a compute shader, transform feedback and tessellation) on the agx GPU's software render_device match their references; inputs is the directory of hv/scripts/asahi-g1.sh, else its --gz11 inputs are built into the gate's cache; the log goes to test-results/gz11/seam.log
 [group('ci')]
 hv-gate-gz11 inputs='': require-cargo hv-virgl-build
 	#!/usr/bin/env bash
