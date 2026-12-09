@@ -887,6 +887,59 @@ the code of GZ3 to GZ8 in `hv/crates/vmlab-hv-devices/src/apple/agx/`
   weighed: one host invocation for a subgroup, with 32 register files run
   side by side. It is exact without barriers and is a second code generator
   with no parallelism inside a subgroup. It is the fallback if GU9 says no.
+- **GD25. The memory order of a SIMD group is given by barriers, in a
+  kernel of 2 to 32 threads** (GZ17d, #1849, from F8 and P4 of
+  `GZ17c-REPORT.md`; the code continues the list of GS3). The 32 threads
+  of an AGX SIMD group run each instruction together, so a thread's access
+  comes after every access of the group's earlier instructions. Mesa's
+  kernels of one SIMD group lean on that and write no barrier:
+  `libagx_decompress` loads a tile's metadata in every thread and thread 0
+  marks it at the end (`compression.cl`: "Matching the warp size
+  eliminates cross-warp barriers"). One thread is one host invocation
+  (GD10), and neither a host's work group nor our executor runs the threads
+  of a group in step. The translator puts a thread group barrier before an
+  access to memory when, since the group's last barrier, the same memory was
+  accessed and one of the two writes it. The memories are device memory by
+  address (`load`, `store`, `atomic`) and local memory (`lload`, `lstore`,
+  `latomic`); an atomic writes. A barrier of the kernel starts both again,
+  an exchange of GD13 only local memory (its semantics name work group
+  memory alone). A loop's body is entered with what came before and what
+  the body accesses, and a loop that holds such a barrier repeats while any
+  thread of the group is active, as for an exchange. The barrier is cut out
+  of the run of instructions as GD13 cuts an exchange, and the guard of the
+  global size becomes a flag (GZ15). The places are a value computed before
+  the translation (`translate/order.rs`, ADR-0003), and
+  `Interface::order_barriers` counts them.
+  - *Why not P4 as written* (a barrier before each `store` and `atomic`):
+    it orders a load before a later store, the case of F8, but not a store
+    before a later load of another thread, which the SIMD group orders too;
+    and it puts a barrier before the first write of a kernel, which has
+    nothing to order. *Why not one host invocation for a SIMD group* (the
+    fallback of GD13): a second code generator for one kernel's sake.
+    *Why not images*: a kernel reaches them through host copies (GD14), and
+    no kernel of the corpora reads a texel that another thread of its group
+    writes; `decompress` reads and writes each texel in one thread.
+  - *Which groups*: a group of one thread has no other thread, and a group
+    past 32 threads is several SIMD groups, which Mesa's kernels order with
+    their own barriers (`unroll_restart`, `prefix_sum_*` of 1,024 threads
+    write them). The probe form of GZ24 writes nothing and takes none.
+  - *What the host promises*: `OpControlBarrier` in work group scope with
+    `AcquireRelease | UniformMemory | WorkgroupMemory` (the barrier of
+    GZ15) makes every invocation of the group wait and makes the
+    `Volatile` accesses by address before it visible to those after it
+    (GZ13's F1). That is the whole order a SIMD group gives between two
+    instructions. The order of two threads' accesses inside one instruction
+    is not given, and the GPU gives none either.
+  - *Cost, measured on the corpora* (`cargo test -p vmlab-hv-agx`):
+    of the 61 variants of `libagx` that translate, the 31 of 2 to 32
+    threads take 268 barriers, from 0 (`fill_uint4`) to 35 (`fast_clear`
+    at its widest), the other 30 none; the 48 kernels of
+    `tests/corpus/cs.jsonl` take 3 (`atomic_cmpxchg`, `branch`,
+    `two_stores`), the 17 of `sg.jsonl` and the image corpus none, and
+    the GL compute parts of `deqp31` are translated at 64 threads and take
+    none. The libagx harness ran in 41.7 s against 41.2 s before, in
+    release on helios. With it `decompress` at one sample computes what
+    its reference computes; the multisampled variants wait for GZ16e.
 - **GD14. A written image has two copies, and the model reconciles them
   at the end of the job.** GD4 keeps an image as a host copy. In a kernel,
   `imgw` writes the host copy, through a storage binding that the same
