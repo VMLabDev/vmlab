@@ -151,7 +151,7 @@ How it ran:
   glmark2 2023.01-3.fc44, and replaces no installed package. The image's
   Mesa 26.2.7-1.fc44 stays. guestfish copies them into the overlay, and
   `rpm -Uvh` installs them in the guest.
-- **The Mach-O** (`measure/gz11c/macho.sh`): m1n1 v1.9.9 and U-Boot of
+- **The Mach-O** (`measure/gz11c/macho.sh`, replaced in GZ11d by L8): m1n1 v1.9.9 and U-Boot of
   the gate with the fork's tree of the J274 of the stage gz22 of
   `asahi-linux.sh` (the GPU kept), with the DCP, its mailbox and its DART
   enabled again and the alias `dcp` put back as z24 to z30 have them.
@@ -232,6 +232,103 @@ What is left:
 - **L8.** `macho.sh` takes the tree of gz22 from a work folder by hand.
   Neither the hv-gate nor `asahi-fedora.sh` builds it.
 
+L4, L6, L7 and L8 are done by card #1834: the section GZ11d below.
+
+## GZ11d: the fixes of L4, L6, L7 and L8, and the checklist again
+
+Card #1834, on helios on 2026-12-09, the branch `card-1834` at 172392c33,
+and the scene's source of ea30e3831. Codes `F12` to `F15` and `L9`
+to `L11` are new. The host GPU was `renderD129` through RADV's ICD alone,
+under `win3d-gpu-AMD1.lock`, held for about 10 minutes (the test took
+560 s). The work folder is `b1834` on helios.
+
+What changed:
+
+- **L4.** `agx/target.rs` takes R8G8B8A8 with the swizzle `[2, 1, 0, x]`,
+  `x` not 3, as a BGRA target: the fourth byte has no channel, so what the
+  host writes there as alpha is never read as alpha. Test:
+  `render_tests::an_xrgb_pbe_is_a_bgra_target`.
+- **L6.** Each aborted job has one log line at `info` with its pipe, slot,
+  value and reason (`a channel error on pipe 1 (slot 4, value 0x4003900):
+  the renderer: ...`). A refusal past the 64 queues that can wait is said
+  too. The warning of each distinct reason stays. Test:
+  `tests::each_aborted_job_is_said_with_its_reason`.
+- **L7.** `gz11-scene.c` built with `GZ11_WAYLAND` draws the scene in a
+  window of 256 by 192 under the compositor (xdg-shell, EGL on Wayland,
+  an opaque XRGB8888 config), one frame per `eglSwapBuffers`, and writes
+  the last frame as a PPM. That build has no GBM and no `/dev/fb0` path.
+  `measure/gz11c/rpms.sh` adds gcc, pkg-config, libglvnd's and Wayland's
+  headers to the packages and copies the source beside them. It refuses a
+  list that replaces the image's Mesa (Mesa's own development packages
+  would pull 26.2.8). `measure/gz11c/scene.sh` is the step that builds it
+  in the guest with Fedora's gcc 16.2.1 against Fedora's libraries.
+- **L8.** `asahi-fedora.sh` takes the fork's tree of the stage gz2 (gz22's
+  is the same) as a sixth argument and writes `fedora-gpu.macho` beside
+  `fedora.macho`, with the DCP, its mailbox and its DART enabled and the
+  alias `dcp` put back, as `macho.sh` of GZ11c did. `asahi-g1.sh` gives it
+  the tree of its gz2 stage. `macho.sh` is gone, and `run.sh` boots
+  `fedora-gpu.macho` by default. Run by hand on helios with the gate's
+  cache and a tree built from the pinned fork: `fedora.macho` is
+  byte-identical to the cache's, and the tree of `fedora-gpu.macho` has
+  the GPU as `apple,agx-t8103 apple,agx-g13g` with the DCP enabled. The
+  gate's cache on helios has no gz2 directory yet, so this run used that
+  hand-built Mach-O. The next `ci::hv-gate` builds it.
+
+The checklist:
+
+| Item | Result |
+|---|---|
+| Fedora boots with the AGX on `renderD129` to agent ready | Yes, at 95 s, with `fedora-gpu.macho`. `asahi` probes the GPU. |
+| A compositor runs on the GPU | weston 15.0.1 without `gbm-format`: `Chosen EGL config ... vis_id: XRGB8888`, `GL renderer: Apple M1 (G13G B1)`. No refusal of the 8-bit XRGB format in the run (L4). |
+| The GLES 2 scene of GZ11 in a window | Yes: `gz11-scene --window 60`, built in the guest, `GL_VERSION OpenGL ES 3.2 Mesa 26.2.7`, 1349 frames in 60 s. |
+| A desktop screenshot through vmlab-hv | `measure/gz11c/desktop-scene.png` (1024x768, 37 KB, no secret in it): the checkerboard, the smooth triangle, the yellow and the cyan quads blended, in the window. The shell's background, panel and the window's frame are black (F12). |
+| A GLES 2 program | `glmark2-es2-wayland --size 400x300 -b build:duration=15`: FPS 94, with fragment jobs aborted (F13). |
+
+![The desktop of GZ11d](measure/gz11c/desktop-scene.png)
+
+The aborted jobs by reason and by phase, from the lines of L6 (4,665 in
+all, none refused past the 64 queues):
+
+| Phase | Strip reads the tile | Compressed target | XRGB2101010 | Kernel samples a texture |
+|---|---|---|---|---|
+| weston alone | 15 | 0 | 0 | 2 |
+| the scene, a 10-bit config | 29 | 431 | 441 | 874 |
+| the scene, XRGB8888 | 30 | 692 | 0 | 1350 |
+| glmark2 | 2 | 772 | 0 | 1 |
+| after | 55 | 0 | 0 | 0 |
+
+Findings:
+
+- **F12. The cause of F11.** Every fragment job that weston aborts before
+  a client runs is refused with `draw 0: a TriangleStrip whose fragment
+  shader reads the tile, which the host orders only one primitive at a
+  time, in a list`. GZ11c logged it as one warning. The shell's surfaces
+  are drawn as triangle strips by a fragment shader that reads the tile,
+  so the background, the panel and the window frames never reach the
+  screen.
+- **F13. The cause of F10.** 772 of the 775 jobs aborted while glmark2
+  ran are `render target 0: compressed true, image mode 0: not written
+  back (GD6)`: Mesa compresses the colour buffers of the window, and the
+  renderer writes back only uncompressed targets.
+- **F14. A 10-bit window is refused.** `eglChooseConfig` sorts a
+  10-bit XRGB2101010 config first. Its render target is channels `0x26`
+  (R10G10B10A2) with the swizzle `[2, 1, 0, 0]`, which `target.rs` does
+  not take: `not a format of GZ5`, every frame aborted, and the client
+  waited in `eglSwapBuffers` until it was killed. The scene now takes the
+  first config of 8 bits exactly.
+- **F15. One compute kernel that samples a texture each frame.** With
+  the scene running, 1350 compute jobs were aborted for 1349 frames, all
+  F9's refusal. The kernel runs once per frame of a client, not only at
+  weston's start.
+
+What is left:
+
+- **L9.** Triangle strips whose fragment shader reads the tile (F12): the
+  shell of weston.
+- **L10.** Compressed render targets, written back (F13, GD6).
+- **L11.** R10G10B10A2 with the swizzle `[2, 1, 0, x]` (F14).
+- L5 (F9 and F15) stays with GZ16c #1828 and GZ17c.
+
 ## How to run it again
 
 `just asahi-gz11 <dir>` builds m1n1, Mesa with the program, the gz11
@@ -241,7 +338,9 @@ kernel and the reference, and runs the seam; set
 `measure/gz11/seam.sh` is the run on helios, with the screenshot written
 to `b1760/screenshot.ppm` (`VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT`).
 
-GZ11c: `measure/gz11c/rpms.sh`, then `macho.sh <tree of gz22> dcp`, then
-`run.sh b1822/fork-dcp.macho` from the checkout of the branch as vmlab on
-helios. Give the steps with `step.sh <n> sh '<script>'`, `step.sh <n> shot`
-and `step.sh <n> quit`, and convert a screenshot with `topng.py`.
+GZ11c and GZ11d: `measure/gz11c/rpms.sh`, then `run.sh` (it boots the
+gate's `fedora-gpu.macho`; give another Mach-O as its argument) from the
+checkout of the branch as vmlab on helios. `GZ11C_WORK` names the work
+folder (default `b1834`). Give the steps with `step.sh <n> sh '<script>'`,
+`step.sh <n> shot` and `step.sh <n> quit`, build the scene with the step
+`scene.sh`, and convert a screenshot with `topng.py`.

@@ -1052,7 +1052,7 @@ impl Tx<'_> {
             for (i, word) in words.into_iter().enumerate() {
                 let k = self.m.constant_u64(4 * i as u64);
                 let at = self.m.emit(op::I_ADD, &w, &[va, k]);
-                self.device_store(at, word);
+                self.device_store(at, word, 4);
             }
         } else {
             self.device_merge(va, words[0], img.format.bytes);
@@ -1077,7 +1077,7 @@ impl Tx<'_> {
     /// Put the `bytes` (1 or 2) low bytes of `value` at the GPU address
     /// `va`, inside its word, when the word maps: an atomic AND that clears
     /// them and an atomic OR that sets them.
-    pub(super) fn device_merge(&mut self, va: Id, value: Id, bytes: u32) {
+    fn device_merge(&mut self, va: Id, value: Id, bytes: u32) {
         let w = u64_type();
         let u = u32_type();
         let not3 = self.m.constant_u64(!3);
