@@ -1006,6 +1006,9 @@ impl<'a> Tx<'a> {
         if ms {
             self.m.capability(num::CAP_STORAGE_IMAGE_MULTISAMPLE);
         }
+        if ms && arrayed {
+            self.m.capability(num::CAP_IMAGE_MS_ARRAY);
+        }
         let t = Self::image_type(class, ms, arrayed, true);
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &t);
         let binding = if which == 1 {
