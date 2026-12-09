@@ -6173,14 +6173,15 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
         "VMLAB_HV_TEST_APPLE_GZ27C_LIST names a case list: {list:?}"
     );
     let number = |name: &str| -> Option<usize> {
-        std::env::var(name)
-            .ok()
-            .filter(|v| !v.is_empty())
-            .map(|v| v.parse().unwrap_or_else(|_| panic!("{name} is a number: {v:?}")))
+        std::env::var(name).ok().filter(|v| !v.is_empty()).map(|v| {
+            v.parse()
+                .unwrap_or_else(|_| panic!("{name} is a number: {v:?}"))
+        })
     };
     let from = number("VMLAB_HV_TEST_APPLE_GZ27C_FROM").unwrap_or(0);
     let take = number("VMLAB_HV_TEST_APPLE_GZ27C_COUNT").unwrap_or(usize::MAX);
-    let Some((_dir, mut machine, mut serial)) = gs3_machine("the sparse dEQP baselines of apple GZ27c")
+    let Some((_dir, mut machine, mut serial)) =
+        gs3_machine("the sparse dEQP baselines of apple GZ27c")
     else {
         return;
     };
