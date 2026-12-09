@@ -561,10 +561,10 @@ fn the_walk_has_limits() {
     m.at(BASE, &s.words);
     assert!(m.walk(BASE).unwrap_err().contains("not mapped"));
     // Draws past the limit: a call to a block of draws, many times.
-    let mut m = Memory::new();
+    let mut m = Memory::of(0x2_0000);
     let mut s = Stream::new();
     for _ in 0..vdm::MAX_DRAWS / 64 + 1 {
-        s.link(BASE + 0x2000, true);
+        s.link(BASE + 0x1_0000, true);
     }
     s.terminate();
     m.at(BASE, &s.words);
@@ -573,7 +573,7 @@ fn the_walk_has_limits() {
         sub.draw(6, 3, 0);
     }
     sub.barrier(true);
-    m.at(BASE + 0x2000, &sub.words);
+    m.at(BASE + 0x1_0000, &sub.words);
     let e = m.walk(BASE).unwrap_err();
     assert!(
         e.contains(&format!("more than {} draws", vdm::MAX_DRAWS)),
