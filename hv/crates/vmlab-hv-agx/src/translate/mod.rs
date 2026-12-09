@@ -78,7 +78,8 @@ pub use computed::{
     probe_slot, table_entries,
 };
 pub use frag::{CfBinding, Input, SLOT_POS};
-pub use kernel::{KERNEL_PUSH_BYTES, PUSH_GLOBAL};
+pub use flow::MEMORY_STEPS;
+pub use kernel::{KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_GLOBAL, PUSH_STATUS};
 pub use memory::DEVICE_SEQUENCE;
 pub use residency::{
     MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
@@ -531,6 +532,8 @@ struct Tx<'a> {
     known: HashMap<u16, u16>,
     /// The execution flag of a program with control flow.
     exec: Option<Id>,
+    /// The loops around the instruction being translated (#1882).
+    loops: u32,
     /// The derivatives of the next instruction, taken ahead of the
     /// selection on the execution flag that runs it (GR3, [`flow`]).
     hoisted: Option<Hoisted>,
@@ -663,6 +666,7 @@ impl<'a> Tx<'a> {
             part_end: None,
             known: HashMap::new(),
             exec: None,
+            loops: 0,
             hoisted: None,
             fs: frag::FragState::default(),
             vs: vertex::VertexState::default(),

@@ -189,6 +189,42 @@ pub fn next_part(groups: u64, took_ns: u64) -> u64 {
     (rate.min(u128::from(groups) * 8) as u64).max(1)
 }
 
+/// The steps a thread of a kernel may take in the first submission of a
+/// device (#1882, `translate::PUSH_BUDGET`): a pass through a loop counts
+/// its instructions, and a load, store, atomic or sample among them
+/// [`translate::MEMORY_STEPS`](vmlab_hv_agx::translate::MEMORY_STEPS). A
+/// launch of one thread that loops cannot be split into parts; this bounds
+/// it. A thread that walks memory with no table entry kept, three
+/// dependent reads of host memory a word, takes about 30 ns a step on
+/// RADV (G2 of `GZ27-REPORT.md`), so the first budget holds a thread to
+/// about 250 ms.
+pub const FIRST_THREAD_STEPS: u64 = 1 << 23;
+
+/// The most steps the budget of a thread grows to.
+pub const MAX_THREAD_STEPS: u64 = 1 << 32;
+
+/// The host time of one submission past which the budget of a thread
+/// shrinks: a quarter of amdgpu's `lockup_timeout` of 2 s (#1882).
+pub const SUBMISSION_BOUND_NS: u64 = 500_000_000;
+
+/// The budget of a thread for the next submission, after one under
+/// `budget` that took `took_ns` on the host and in which a thread ran out
+/// of steps or not (`refused`), from the rate of that submission
+/// (#1882). A submission that took longer than [`SUBMISSION_BOUND_NS`]
+/// sizes the budget to the bound at its rate, since none of its threads
+/// took more than `budget` steps. A refused one does too, growing at most
+/// eight times and to [`MAX_THREAD_STEPS`], so that the next long loop
+/// runs as far as the bound allows. Any other leaves the budget as it is.
+pub fn next_budget(budget: u64, took_ns: u64, refused: bool) -> u64 {
+    if !refused && took_ns <= SUBMISSION_BOUND_NS {
+        return budget;
+    }
+    let sized =
+        u128::from(budget) * u128::from(SUBMISSION_BOUND_NS) / u128::from(took_ns.max(1));
+    let most = (u128::from(budget) * 8).min(u128::from(MAX_THREAD_STEPS));
+    (sized.min(most) as u64).max(1)
+}
+
 fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; len];
     read(va, &mut buf).map_err(|e| format!("{what} at {va:#x}: {e}"))?;

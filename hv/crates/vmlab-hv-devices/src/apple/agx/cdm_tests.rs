@@ -344,6 +344,33 @@ fn the_next_part_follows_the_rate_of_the_last() {
     assert_eq!(cdm::next_part(3, 0), 24);
 }
 
+/// #1882: the budget of a thread's steps follows the rate of the last
+/// submission that ran past the bound or was refused, so that the loop of
+/// one thread of `non_resident_buffer_copy_src_alloc_none_16777216` is
+/// held near the bound and below amdgpu's 2 s.
+#[test]
+fn the_budget_of_a_thread_in_non_resident_buffer_copy_src_follows_the_rate_of_the_last_submission() {
+    let bound = cdm::SUBMISSION_BOUND_NS;
+    let first = cdm::FIRST_THREAD_STEPS;
+    // A submission inside the bound with no thread past its budget leaves
+    // it as it is.
+    assert_eq!(cdm::next_budget(first, bound, false), first);
+    // Past the bound with no thread past the budget: sized to the bound.
+    assert_eq!(cdm::next_budget(first, 4 * bound, false), first / 4);
+    // A refusal in a quarter of the bound: four times as many steps.
+    assert_eq!(cdm::next_budget(first, bound / 4, true), 4 * first);
+    // A fast refusal grows at most eight times, and to the most.
+    assert_eq!(cdm::next_budget(first, 1, true), 8 * first);
+    assert_eq!(
+        cdm::next_budget(cdm::MAX_THREAD_STEPS, 1, true),
+        cdm::MAX_THREAD_STEPS
+    );
+    // A refusal that took twice the bound: half as many.
+    assert_eq!(cdm::next_budget(first, 2 * bound, true), first / 2);
+    // Never below one step.
+    assert_eq!(cdm::next_budget(1, u64::MAX, true), 1);
+}
+
 #[test]
 fn the_block_types_and_modes_are_the_genxml_values() {
     let blocks = by_name("CDM Launch Word 0").field("Block Type");

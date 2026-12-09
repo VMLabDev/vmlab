@@ -112,6 +112,12 @@ pub(super) struct Dispatches<'a> {
     /// changed.
     before: Vec<u8>,
     zero: Option<Allocation>,
+    /// The word a thread past its budget of steps sets (#1882,
+    /// `translate::PUSH_STATUS`), made with the zero bytes.
+    status: Option<Allocation>,
+    /// The addresses of the launches recorded since the last submission,
+    /// which a refusal names.
+    launches: Vec<u64>,
     /// The command buffer being recorded, and how many dispatches it holds.
     cb: vk::CommandBuffer,
     recorded: usize,
@@ -145,6 +151,8 @@ impl<'a> Dispatches<'a> {
             table: None,
             before: Vec::new(),
             zero: None,
+            status: None,
+            launches: Vec::new(),
             cb: vk::CommandBuffer::null(),
             recorded: 0,
             held: Vec::new(),
@@ -170,6 +178,9 @@ impl<'a> Dispatches<'a> {
             }
             if let Some(zero) = self.zero.take() {
                 self.gpu.free(&zero);
+            }
+            if let Some(status) = self.status.take() {
+                self.gpu.free(&status);
             }
             for (_, h) in self.images.drain() {
                 self.gpu.device.destroy_image_view(h.view, None);
@@ -207,6 +218,7 @@ impl<'a> Dispatches<'a> {
             }
             self.texture_bytes = 0;
             self.recorded = 0;
+            self.launches.clear();
         }
     }
 
@@ -227,6 +239,11 @@ impl<'a> Dispatches<'a> {
                 let zero = self.gpu.host_buffer(16)?;
                 std::ptr::write_bytes(zero.map, 0, 16);
                 self.zero = Some(zero);
+            }
+            if self.status.is_none() {
+                let status = self.gpu.host_buffer(16)?;
+                std::ptr::write_bytes(status.map, 0, 16);
+                self.status = Some(status);
             }
             Ok((
                 self.table.as_ref().unwrap().table.address,
@@ -954,7 +971,12 @@ impl<'a> Dispatches<'a> {
             let mut push = [0u8; KERNEL_PUSH_BYTES as usize];
             push[..8].copy_from_slice(&table.to_le_bytes());
             push[8..16].copy_from_slice(&zero.to_le_bytes());
-            push[16..].copy_from_slice(&dispatch.global_words());
+            push[16..40].copy_from_slice(&dispatch.global_words());
+            // #1882: the budget of steps of each thread, and the word that
+            // a thread past it sets.
+            push[40..48].copy_from_slice(&self.gpu.step_budget.to_le_bytes());
+            let status = self.status.as_ref().expect("made with the tables").address;
+            push[48..56].copy_from_slice(&status.to_le_bytes());
             let groups = dispatch.grid.groups();
             let total = dispatch.grid.group_count();
             log::debug!(
@@ -992,6 +1014,7 @@ impl<'a> Dispatches<'a> {
                 let [cx, cy, cz] = part.count;
                 d.cmd_dispatch_base(cb, bx, by, bz, cx, cy, cz);
                 self.recorded += 1;
+                self.launches.push(dispatch.at);
                 start += part.groups();
                 if start >= total {
                     return Ok(());
@@ -1053,15 +1076,51 @@ impl<'a> Dispatches<'a> {
             // A job is done when the call returns (queue.rs): wait for the
             // device, with no limit of time.
             let waited = d.wait_for_fences(&[self.gpu.fence], true, u64::MAX);
+            let took = started.elapsed();
             log::debug!(
                 "apple/agx: a submission of {} dispatches took {} us on the host",
                 self.recorded,
-                started.elapsed().as_micros()
+                took.as_micros()
             );
             d.reset_fences(&[self.gpu.fence])
                 .map_err(vkerr("vkResetFences"))?;
-            waited.map_err(vkerr("vkWaitForFences"))
+            waited.map_err(vkerr("vkWaitForFences"))?;
+            let launches = std::mem::take(&mut self.launches);
+            self.steps_checked(&launches, u64::try_from(took.as_nanos()).unwrap_or(u64::MAX))
         }
+    }
+
+    /// After a submission of `launches` that took `took_ns` on the host
+    /// (#1882): the budget of steps for the next, from this one's rate,
+    /// and the refusal of the job when a thread ran past its budget.
+    unsafe fn steps_checked(&mut self, launches: &[u64], took_ns: u64) -> VkResult<()> {
+        let Some(status) = &self.status else {
+            return Ok(());
+        };
+        // SAFETY: the function's contract: the submission that wrote the
+        // host-coherent word has been waited for.
+        let over = unsafe {
+            let word = std::ptr::read_volatile(status.map.cast::<u32>());
+            std::ptr::write_volatile(status.map.cast::<u32>(), 0);
+            word != 0
+        };
+        let budget = self.gpu.step_budget;
+        self.gpu.step_budget = cdm::next_budget(budget, took_ns, over);
+        if self.gpu.step_budget != budget {
+            log::debug!(
+                "apple/agx: the budget of a thread is now {} steps, after a submission of {} us",
+                self.gpu.step_budget,
+                took_ns / 1000
+            );
+        }
+        if !over {
+            return Ok(());
+        }
+        let at: Vec<String> = launches.iter().map(|a| format!("{a:#x}")).collect();
+        Err(format!(
+            "a thread of the launch at {} ran past its {budget} steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission",
+            at.join(", ")
+        ))
     }
 }
 
