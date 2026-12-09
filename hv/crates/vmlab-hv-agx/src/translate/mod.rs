@@ -1313,13 +1313,7 @@ impl<'a> Tx<'a> {
         let rt = self
             .render_target(offset)
             .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
-        let format = ins.modifier("format").unwrap_or(0);
-        let mut class = format_class(format);
-        if enum_name(crate::isa::FORMAT, format) == Some("i32")
-            && self.bindings.float_targets.contains(&rt)
-        {
-            class = Class::Float;
-        }
+        let class = self.store_class(ins.modifier("format").unwrap_or(0), rt);
         let out_ty = vec4(class);
         let var = self.output(rt, class)?;
         let mask = ins.modifier("mask").unwrap_or(0);
@@ -1369,6 +1363,18 @@ impl<'a> Tx<'a> {
 
     /// The colour output of render target `rt`, the tile of a fragment
     /// program.
+    /// The class of the output a `st_tile` of `format` into render target
+    /// `rt` writes: the format's, but a float target's for `i32`, whose
+    /// words are the floats' bits (GZ26b3, [`Bindings::float_targets`]).
+    pub(super) fn store_class(&self, format: u32, rt: u32) -> Class {
+        if enum_name(crate::isa::FORMAT, format) == Some("i32")
+            && self.bindings.float_targets.contains(&rt)
+        {
+            return Class::Float;
+        }
+        format_class(format)
+    }
+
     fn output(&mut self, rt: u32, class: Class) -> Result<Id, String> {
         Ok(match self.outputs.get(&rt) {
             Some((v, c)) if *c == class => *v,
