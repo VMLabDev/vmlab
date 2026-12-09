@@ -1207,7 +1207,12 @@ fn build(
                 at += ins.len();
             }
         }
-        log::debug!("apple/agx: {what} at {va:#x} stores:\n{}", lines.join("\n"));
+        for (n, chunk) in lines.chunks(24).enumerate() {
+            log::debug!(
+                "apple/agx: {what} at {va:#x} stores ({n}):\n{}",
+                chunk.join("\n")
+            );
+        }
     }
     let i = &t.interface;
     match stage {
