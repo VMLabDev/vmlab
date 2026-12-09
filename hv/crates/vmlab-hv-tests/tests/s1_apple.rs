@@ -6548,6 +6548,78 @@ fn eight_rgba32f_attachments_on_mesa_honeykrisp_spill_and_are_rendered() {
     machine.quit();
 }
 
+/// GZ26b4: `gs3-vk <mode>` of the frame of eight RGBA32F attachments of
+/// GZ26b3 on the machine of [`gs3_machine`], and its lines checked.
+/// `VMLAB_HV_TEST_APPLE_GZ26B3_MESA_DEBUG` set runs it with
+/// `AGX_MESA_DEBUG=shaders`.
+fn gs3_eight32(mode: &str) {
+    let Some((_dir, mut machine, mut serial)) =
+        gs3_machine(&format!("the frame {mode} of apple GZ26b4"))
+    else {
+        return;
+    };
+    let mut n = 0;
+    let debug = std::env::var_os("VMLAB_HV_TEST_APPLE_GZ26B3_MESA_DEBUG").is_some();
+    let env = format!(
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp{}",
+        if debug { " AGX_MESA_DEBUG=shaders" } else { "" }
+    );
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!("{env} /bin/gs3-vk {mode}; echo gs3-vk exit $?"),
+    );
+    eprintln!("== gs3-vk {mode} ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gs3-vk: driver Honeykrisp".to_string(),
+        format!("gs3-vk: {mode}: the frame of 8 attachments is done"),
+        format!("gs3-vk: {mode}: 0 of 88 points are wrong"),
+        format!("gs3-vk: {mode}: each attachment is cleared and has its triangle"),
+        "gs3-vk: done".to_string(),
+        "gs3-vk exit 0".to_string(),
+    ] {
+        assert!(
+            run.contains(&line),
+            "gs3-vk {mode} lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// GZ26b4 (F5 of `GZ26b3-REPORT.md`): `gs3-vk blend32` blends the triangle
+/// into each of the eight RGBA32F attachments of GZ26b3, its colour added
+/// to the clear. Mesa's epilog loads each spilled attachment from its
+/// memory, through the texture descriptor of the table of
+/// `hk_usc_upload_spilled_rt_descs`, before it stores the sum.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (measure/gz26b4/run.sh)"
+)]
+fn eight_rgba32f_attachments_on_mesa_honeykrisp_blend_into_their_spilled_memory() {
+    gs3_eight32("blend32");
+}
+
+/// GZ26b4: `gs3-vk samples32` draws the frame of GZ26b3 into eight RGBA32F
+/// attachments of 4 samples in optimal tiling, and checks every sample of
+/// each point in the images' memory. Mesa's driver spills the last four
+/// and writes each sample of them by address, through a PBE descriptor of
+/// the table that binds the image as a buffer texture (GZ16e's form).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (measure/gz26b4/run.sh)"
+)]
+fn eight_multisampled_rgba32f_attachments_on_mesa_honeykrisp_spill_every_sample() {
+    gs3_eight32("samples32");
+}
+
 /// The dEQP baselines of GZ27c: the cases of one case list of the image
 /// of [`gs3_machine`], `VMLAB_HV_TEST_APPLE_GZ27C_LIST` (else
 /// `sparse_resources.image_sparse_residency.2d`; the other is
