@@ -416,8 +416,14 @@ fn the_budget_grows_back_after_fast_submissions() {
     assert_eq!(next(most / 8, bound / 2 + 1, false), most / 8);
     // The budget of a render has its own most.
     let render = cdm::MAX_RENDER_STEPS;
-    assert_eq!(cdm::next_budget(render / 2, render, 1, false, false), render);
-    assert_eq!(cdm::next_budget(render, render, 2 * bound, true, false), render / 2);
+    assert_eq!(
+        cdm::next_budget(render / 2, render, 1, false, false),
+        render
+    );
+    assert_eq!(
+        cdm::next_budget(render, render, 2 * bound, true, false),
+        render / 2
+    );
 }
 
 /// N1 of #1882's review (#1889): the first submission of a device holds
@@ -430,7 +436,10 @@ fn the_first_submission_of_a_device_does_not_size_the_budget() {
     let most = cdm::MAX_THREAD_STEPS;
     assert_eq!(cdm::next_budget(most, most, 513_000_000, true, true), most);
     assert_eq!(cdm::next_budget(most / 4, most, 1, false, true), most / 4);
-    assert_eq!(cdm::next_budget(most, most, 2 * bound, true, false), most / 2);
+    assert_eq!(
+        cdm::next_budget(most, most, 2 * bound, true, false),
+        most / 2
+    );
     // A budget above the most is taken as the most.
     assert_eq!(cdm::next_budget(u64::MAX, most, 1, false, true), most);
 }

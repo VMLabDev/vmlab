@@ -3182,13 +3182,8 @@ impl Gpu {
             word != 0
         };
         let budget = self.render_steps;
-        self.render_steps = super::cdm::next_budget(
-            budget,
-            super::cdm::MAX_RENDER_STEPS,
-            took_ns,
-            over,
-            first,
-        );
+        self.render_steps =
+            super::cdm::next_budget(budget, super::cdm::MAX_RENDER_STEPS, took_ns, over, first);
         if self.render_steps != budget {
             log::debug!(
                 "apple/agx: the budget of a render's steps is now {}, after a submission of {} us",
