@@ -16,6 +16,8 @@
 #                                    adds Khronos validation with GPU-assisted
 #                                    checks, its messages in results/vvl-<time>.txt
 #
+# GZ27C_LOG is vmlab-hv's log filter (VMLAB_HV_LOG) of a run, on either side.
+#
 # A baseline appends its `@R` and `@H` lines to b1840/results/<list>.txt
 # (GZ27C_OUT names another file). The output of each run goes to
 # b1840/results/<what>-<time>.log. GZ27C_DIR is another work folder.
@@ -65,6 +67,7 @@ if [ "$what" = lavapipe ]; then
 	docker run --rm "${devices[@]}" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
 		-e FROM="${3:-}" -e COUNT="${4:-}" -e LIST="$list" -e TEST="$test" \
 		-e VALIDATE="${GZ27C_VALIDATE:-}" -e STAMP="$(date +%Y%m%d-%H%M%S)" \
+		-e HVLOG="${GZ27C_LOG:-}" \
 		-v "$b/results:/out" -v "$(realpath "$gpu"):/in/linux.macho:ro" \
 		-v "$(realpath "$deqp"):/in/deqp.img:ro" \
 		-v "$b/target/release/vmlab-hv:/in/vmlab-hv:ro" -v "$tests:/in/s1_apple:ro" \
@@ -84,6 +87,7 @@ if [ -n "$VALIDATE" ]; then
 	export VK_KHRONOS_VALIDATION_REPORT_FLAGS=error,warn
 	export VK_KHRONOS_VALIDATION_LOG_FILENAME=/out/vvl-$STAMP.txt
 fi
+[ -z "$HVLOG" ] || export VMLAB_HV_LOG="$HVLOG"
 cd /tmp
 VK_DRIVER_FILES="$icd" VMLAB_HV_BIN=/in/vmlab-hv \
 	VMLAB_HV_TEST_APPLE_GZ22_LINUX=/in/linux.macho VMLAB_HV_TEST_APPLE_GZ22_DEQP=/in/deqp.img \
@@ -96,6 +100,7 @@ VK_DRIVER_FILES="$icd" VMLAB_HV_BIN=/in/vmlab-hv \
 	echo "$what exit $r in $(($(date +%s) - start)) s, log $log, results $out"
 	exit "$r"
 fi
+[ -z "${GZ27C_LOG:-}" ] || export VMLAB_HV_LOG="$GZ27C_LOG"
 VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 	VMLAB_HV_TEST_APPLE_GZ22_DEQP="$deqp" \
 	VMLAB_HV_TEST_APPLE_GZ27C_LIST="$list" \

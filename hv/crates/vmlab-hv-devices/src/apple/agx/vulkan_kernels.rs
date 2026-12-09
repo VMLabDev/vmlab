@@ -962,6 +962,14 @@ impl<'a> Dispatches<'a> {
             push[16..].copy_from_slice(&dispatch.global_words());
             d.cmd_push_constants(cb, k.layout, vk::ShaderStageFlags::COMPUTE, 0, &push);
             let [x, y, z] = dispatch.grid.groups();
+            log::debug!(
+                "apple/agx: the launch at {:#x}: {} SPIR-V words, global {:?}, local {:?}, {} thread groups",
+                dispatch.at,
+                dispatch.spirv.len(),
+                dispatch.grid.global,
+                dispatch.grid.local,
+                u64::from(x) * u64::from(y) * u64::from(z)
+            );
             d.cmd_dispatch(cb, x, y, z);
             self.recorded += 1;
             Ok(())
@@ -989,6 +997,7 @@ impl<'a> Dispatches<'a> {
             d.end_command_buffer(cb)
                 .map_err(vkerr("vkEndCommandBuffer"))?;
             let buffers = [cb];
+            let started = std::time::Instant::now();
             d.queue_submit(
                 self.gpu.queue,
                 &[vk::SubmitInfo::default().command_buffers(&buffers)],
@@ -998,6 +1007,11 @@ impl<'a> Dispatches<'a> {
             // A job is done when the call returns (queue.rs): wait for the
             // device, with no limit of time.
             let waited = d.wait_for_fences(&[self.gpu.fence], true, u64::MAX);
+            log::debug!(
+                "apple/agx: a submission of {} dispatches took {} us on the host",
+                self.recorded,
+                started.elapsed().as_micros()
+            );
             d.reset_fences(&[self.gpu.fence])
                 .map_err(vkerr("vkResetFences"))?;
             waited.map_err(vkerr("vkWaitForFences"))

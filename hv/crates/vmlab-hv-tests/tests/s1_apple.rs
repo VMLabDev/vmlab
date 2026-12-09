@@ -6220,11 +6220,13 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
         from + names.len(),
         all.len()
     );
+    // #1882: the host driver's own lines too (RADV prints why it lost a
+    // device on the process's stderr).
     let gpu_lines = |machine: &Running| -> Vec<String> {
         std::fs::read_to_string(&machine.hv_log)
             .unwrap_or_default()
             .lines()
-            .filter(|line| line.contains("agx"))
+            .filter(|line| line.contains("agx") || line.contains("amdgpu") || line.contains("radv"))
             .map(String::from)
             .collect()
     };
