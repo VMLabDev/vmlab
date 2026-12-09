@@ -6565,6 +6565,105 @@ fn a_gles_compute_shader_on_mesa_asahi_fills_a_storage_buffer_directly_and_indir
     machine.quit();
 }
 
+/// The seam of card GZ16d (GS1-GPU.md row GZ16, `GZ16-REPORT.md` and
+/// `GZ16c-REPORT.md`): the 16K fork kernel of the stage gz22
+/// (`VMLAB_HV_TEST_APPLE_GZ22_LINUX`, built by `just asahi-gz16d`), whose
+/// tree has the GLES 3.1 program `gz16-img`. A compute shader stores every
+/// texel of an RGBA8 image, and the next frame draws the image as a texture
+/// and is read back at every pixel; then a compute shader adds to the texels
+/// of an R32UI image by `imageAtomicAdd`, and the next frame draws that. Each
+/// is done twice, the second time changing the image, so the second frame
+/// matches only if the renderer dropped the texture it had converted for the
+/// first (GD14). The store is Mesa's `imgw` into a storage image (GZ16), the
+/// atomic a store by address (GZ16b, GZ16c). The render node is
+/// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
+/// `renderD128`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (just asahi-gz16d)"
+)]
+fn a_compute_shader_writes_an_image_on_mesa_asahi_and_the_next_frame_draws_it() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ22_LINUX") else {
+        eprintln!(
+            "skipping the image seam of apple GZ16d: set VMLAB_HV_TEST_APPLE_GZ22_LINUX (just asahi-gz16d)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz16d-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let debug = std::env::var("VMLAB_HV_TEST_APPLE_GZ16D_DEBUG").unwrap_or_default();
+    assert!(
+        debug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == ','),
+        "VMLAB_HV_TEST_APPLE_GZ16D_DEBUG holds Mesa's debug words: {debug:?}"
+    );
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        &format!(
+            "ASAHI_MESA_DEBUG={debug} LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true \
+             HOME=/tmp /bin/gz16-img; echo gz16-img exit $?"
+        ),
+    );
+    eprintln!("== gz16-img ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gz16-img: GL_RENDERER Apple M1",
+        "gz16-img: store 1: 0 of 4096 pixels are wrong",
+        "gz16-img: store 2: 0 of 4096 pixels are wrong",
+        "gz16-img: atomic 1: 0 of 4096 pixels are wrong",
+        "gz16-img: atomic 2: 0 of 4096 pixels are wrong",
+        "gz16-img: done",
+        "gz16-img exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
 /// GZ9c (`hv/docs/plans/phase-asahi/GZ9-REPORT.md`): the GL program
 /// `gz9-blend` in the guest, with an OpenGL ES 3.0 context and a 32-bit
 /// float depth renderbuffer that Mesa may compress, draws five frames: a
