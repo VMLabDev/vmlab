@@ -318,7 +318,7 @@ int main(void)
 		for (unsigned i = 0; i < WORDS; i++) {
 			uint32_t want = i < VERTICES * STRIDE ? want_word(i / STRIDE, i % STRIDE) : PATTERN;
 			if (got[i] != want) {
-				if (wrong < 8)
+				if (wrong < 8 || frame == 1)
 					printf("gz18-xfb: frame %d: word %u is 0x%08x, not 0x%08x\n", frame, i,
 					       got[i], want);
 				wrong++;
