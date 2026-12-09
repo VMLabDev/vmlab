@@ -95,9 +95,11 @@ impl Tx<'_> {
         let mask = ins.modifier("mask").unwrap_or(0);
         let new = self.tile_texel(&value, mask, class, old)?;
         let b4 = Type::Vector(Box::new(Type::Bool), 4);
-        let keep = self
-            .m
-            .emit(op::COMPOSITE_CONSTRUCT, &b4, &[inside, inside, inside, inside]);
+        let keep = self.m.emit(
+            op::COMPOSITE_CONSTRUCT,
+            &b4,
+            &[inside, inside, inside, inside],
+        );
         let new = self.m.emit(op::SELECT, &t, &[keep, new, old]);
         self.m.emit_void(op::STORE, &[ptr, new]);
         Ok(())
@@ -110,8 +112,13 @@ impl Tx<'_> {
         let Some(block) = self.bindings.imageblock.clone() else {
             return Err("imgwblk in a kernel with no imageblock".into());
         };
-        let (offset, heap, texture, coord, lod) =
-            (ins.srcs[0], ins.srcs[1], ins.srcs[2], ins.srcs[3], ins.srcs[4]);
+        let (offset, heap, texture, coord, lod) = (
+            ins.srcs[0],
+            ins.srcs[1],
+            ins.srcs[2],
+            ins.srcs[3],
+            ins.srcs[4],
+        );
         if heap.kind != Kind::None || texture.kind != Kind::Ts {
             return Err("only a texture state slot".into());
         }
@@ -177,7 +184,8 @@ impl Tx<'_> {
         let i = self.m.emit(op::LOAD, &u, &[counter]);
         let n = self.m.constant_u32(texels);
         let more = self.m.emit(op::U_LESS_THAN, &b, &[i, n]);
-        self.m.emit_void(op::BRANCH_CONDITIONAL, &[more, body, merge]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[more, body, merge]);
         self.m.label(body);
         let wc = self.m.constant_u32(w);
         let dy = self.m.emit(op::U_DIV, &u, &[i, wc]);
@@ -193,7 +201,8 @@ impl Tx<'_> {
         let write = self.m.id();
         let after = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[after, 0]);
-        self.m.emit_void(op::BRANCH_CONDITIONAL, &[inside, write, after]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[inside, write, after]);
         self.m.label(write);
         let t = vec4(tile_class);
         let ptr = self.m.emit(

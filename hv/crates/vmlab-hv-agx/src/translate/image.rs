@@ -85,7 +85,12 @@ impl Tx<'_> {
     }
 
     /// The storage image of the PBE slot `slot`, of `class` and shape `s`.
-    pub(super) fn storage_image(&mut self, slot: u32, class: Class, s: Shape) -> Result<(Id, Type), String> {
+    pub(super) fn storage_image(
+        &mut self,
+        slot: u32,
+        class: Class,
+        s: Shape,
+    ) -> Result<(Id, Type), String> {
         let t = Type::Image {
             sampled_type: Box::new(class_type(class)),
             dim: s.dim,

@@ -6,10 +6,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::*;
 use crate::exec::{self, DeviceMemory, Grid, Sample};
 use crate::program::from_parts;
-use crate::translate::{Bindings, Class, Imageblock, translate};
+use crate::translate::{Bindings, Class, Imageblock, KERNEL_PUSH_BYTES, Stage, translate};
 
 /// The main part of the blit, as the guest's Mesa 26.3.1 wrote it: the
 /// pixel at the thread's place in the grid plus `u4`, `u5`, sampled at
@@ -54,7 +53,12 @@ fn bindings(imageblock: bool) -> Bindings {
 /// The texture unit's answer: the coordinate it was asked, and two
 /// constants.
 fn answer(q: &Sample) -> [u32; 4] {
-    [q.coord[0].to_bits(), q.coord[1].to_bits(), 0.25f32.to_bits(), 1.0f32.to_bits()]
+    [
+        q.coord[0].to_bits(),
+        q.coord[1].to_bits(),
+        0.25f32.to_bits(),
+        1.0f32.to_bits(),
+    ]
 }
 
 #[derive(Default)]
