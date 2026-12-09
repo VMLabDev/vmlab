@@ -138,7 +138,8 @@ The must-pass list `gles31-main`, with `ASAHI_MESA_DEBUG=nocompress`, the
 EGL config `rgba8888d24s8ms0` and a pbuffer of 256 by 256, in one machine,
 one start of `deqp-gles31` a case (`measure/gz19/logs/baseline.txt.gz`:
 the `@R` line of every case that did not pass, the `@C` counts of every
-case and vmlab-hv's lines by case).
+case, and each warning and channel error of vmlab-hv by case, one line for
+each kind). In the two groups **357 of 613 cases pass (58.2%)**.
 
 ### geometry_shading (207 cases, at `67884c819`)
 
@@ -168,7 +169,35 @@ case has a refusal of vmlab-hv** (`measure/gz19/logs/baseline.txt.gz`):
 | the compute blit and a derivative in a kernel (`smpf`) | 2 | 0 |
 | none | 0 | 85 |
 
-TESS_BASELINE
+### tessellation (406 cases, at `2072d58e2`)
+
+Run in four parts, each one hold of the lock, on the assets of the
+geometry run (`GZ19_ASSETS=keep`): the `invariance` cases take up to 30 s
+each, and the group in one hold would pass the 30 minutes of C2.
+
+| Group | Cases | Pass | Fail |
+|---|---|---|---|
+| winding | 4 | 0 | 4 |
+| shader_input_output | 16 | 0 | 16 |
+| misc_draw | 15 | 0 | 15 |
+| common_edge | 12 | 0 | 12 |
+| fractional_spacing | 2 | 2 | 0 |
+| primitive_discard | 36 | 0 | 36 |
+| tesscoord | 9 | 9 | 0 |
+| invariance | 192 | 192 | 0 |
+| user_defined_io | 83 | 11 | 72 |
+| state_query | 37 | 37 | 0 |
+| **all** | 406 | 251 | 155 |
+
+The pass rate is **251 of 406 (61.8%)**. Every failure is dEQP's `Image
+comparison failed` (95) or `Image verification failed` (60), and **every
+failing case has the refusal of the compute blit (F4)**, and no other. No
+passing case has a refusal. The cases that read their results through
+transform feedback and not through a picture pass in full: all 192
+`invariance` cases (the tessellator's vertices and primitives compared
+across levels, spacings and windings), `tesscoord` and
+`fractional_spacing`. So the chain of GF29 tessellates right in every case
+dEQP checks without a picture.
 
 ## Findings
 
@@ -180,9 +209,10 @@ TESS_BASELINE
 - **F2. The runner's 64 by 64 pbuffer of dEQP's default config is not the
   must-pass configuration.** With it, 89 of the 207 geometry cases fail in
   dEQP's reference context (`Can't map pixel format to texture format at
-  sglrReferenceContext.cpp:203`) before they draw, and with the config but
-  64 by 64 the drawing cases are `NotSupported` (`Render target size must
-  be at least 256x256`). The runner now takes both, and GZ19 runs as the
+  sglrReferenceContext.cpp:203`) before they draw (at `5efec9a28`), and
+  with the config but 64 by 64, 71 of the first 78 cases are
+  `NotSupported` (`Render target size must be at least 256x256`; that run
+  was stopped there). The runner now takes both, and GZ19 runs as the
   must-pass lists do.
 - **F3. The tessellation chain's five kernels are translated for every
   job** (6.2 ms of its 11.5 ms frame). A cache of translated kernels by
@@ -205,8 +235,11 @@ TESS_BASELINE
   layered render pass (GZ26b), 8 of them a multisampled array texture in a
   fragment shader, and 2 a derivative in a kernel.
 - **F6. No failure of the geometry or tessellation chains themselves was
-  seen** once F1 was fixed: every case that fails also has one of the
-  refusals of F4 and F5, and the seam's pictures are exact.
+  seen** once F1 was fixed: every case that fails, 255 of 613 in the two
+  groups, also has one of the refusals of F4 and F5; the seam's pictures
+  are exact; and every case that dEQP checks by transform feedback passes
+  (the 192 `invariance` cases, `tesscoord`, `fractional_spacing` and the 12
+  `vertex_transform_feedback` cases of the geometry group).
 
 ## What is left
 
