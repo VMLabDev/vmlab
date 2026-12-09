@@ -256,11 +256,10 @@ impl KernelCache {
         program: &Program,
         bindings: &Bindings,
     ) -> Result<Translation, translate::TranslateError> {
-        if let Some(c) = self
-            .by_code
-            .get(&code)
-            .and_then(|v| v.iter().find(|c| &c.bindings == bindings && &c.program == program))
-        {
+        if let Some(c) = self.by_code.get(&code).and_then(|v| {
+            v.iter()
+                .find(|c| &c.bindings == bindings && &c.program == program)
+        }) {
             self.counts.hits += 1;
             return Ok(c.translation.clone());
         }
@@ -302,10 +301,7 @@ impl KernelCache {
 /// The guest addresses of the code of `list` at the USC base `base`.
 fn code_address(base: u64, list: &UscList) -> CodeAddress {
     let at = |offset: u32| base.wrapping_add(u64::from(offset));
-    (
-        list.shader.map_or(base, at),
-        list.preshader.map(at),
-    )
+    (list.shader.map_or(base, at), list.preshader.map(at))
 }
 
 /// The slots of the images of `program`: those an `imgw` writes, and

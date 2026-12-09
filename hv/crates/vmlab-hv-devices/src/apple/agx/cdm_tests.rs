@@ -889,7 +889,13 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
         usc_base: fuzzing::UVA + 0x100_0000,
         ..job.clone()
     };
-    let err = compute::run(&far, &mut users, &mut Recorder::default(), &mut Default::default()).unwrap_err();
+    let err = compute::run(
+        &far,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(err.contains("the kernel of the launch at"), "{err}");
 
     // A kernel whose words name textures that it neither samples nor
@@ -924,7 +930,10 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
         shared.extend_from_slice(&list);
         write(words, &shared);
         let mut r = Recorder::default();
-        match (compute::run(&job, &mut users, &mut r, &mut Default::default()), bytes) {
+        match (
+            compute::run(&job, &mut users, &mut r, &mut Default::default()),
+            bytes,
+        ) {
             (Ok(()), Some(b)) => {
                 assert!(!r.dispatches.is_empty());
                 assert!(r.dispatches.iter().all(|d| {
@@ -940,7 +949,13 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
 
     // A stream the walk refuses names the stream.
     write(stream, &pack("CDM Stream Return", &[]));
-    let err = compute::run(&job, &mut users, &mut Recorder::default(), &mut Default::default()).unwrap_err();
+    let err = compute::run(
+        &job,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         err.contains(&format!("the CDM stream at {stream:#x}")),
         "{err}"
@@ -1087,16 +1102,22 @@ fn the_cache_of_translated_kernels_starts_again_past_its_limit() {
         ..Bindings::default()
     };
     for n in 0..MAX_CACHED_KERNELS {
-        cache.translate((0x1000, None), &program, &bindings(n)).unwrap();
+        cache
+            .translate((0x1000, None), &program, &bindings(n))
+            .unwrap();
     }
     assert_eq!(cache.len(), MAX_CACHED_KERNELS);
-    cache.translate((0x1000, None), &program, &bindings(0)).unwrap();
+    cache
+        .translate((0x1000, None), &program, &bindings(0))
+        .unwrap();
     assert_eq!(cache.counts().hits, 1);
     cache
         .translate((0x1000, None), &program, &bindings(MAX_CACHED_KERNELS))
         .unwrap();
     assert_eq!(cache.len(), 1);
-    cache.translate((0x1000, None), &program, &bindings(0)).unwrap();
+    cache
+        .translate((0x1000, None), &program, &bindings(0))
+        .unwrap();
     assert_eq!(cache.counts().hits, 1);
     assert_eq!(cache.len(), 2);
 }
@@ -1315,7 +1336,13 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         "store_2d_rgba8",
         &[tex(0x0d, 0, 2, image_va), pbe(0x0d, 0, 2, image_va, false)],
     );
-    let err = compute::run(&job, &mut users, &mut Recorder::default(), &mut Default::default()).unwrap_err();
+    let err = compute::run(
+        &job,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         err.contains("one-bit alpha") && err.contains("slot 1"),
         "{err}"
@@ -1729,7 +1756,13 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
     // A descriptor that does not decode is refused by name, with the
     // kernel.
     write(set + 48, &[0xffu8; 24]);
-    let err = compute::run(&job, &mut users, &mut Recorder::default(), &mut Default::default()).unwrap_err();
+    let err = compute::run(
+        &job,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         err.contains("the kernel of the launch at") && err.contains("texture 0"),
         "{err}"
