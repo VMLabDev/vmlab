@@ -1510,6 +1510,9 @@ fn build(
         }
     }
     let mut uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
+    if i.stores {
+        log::debug!("apple/agx: {what} at {va:#x}: the uniforms: {}", hex(&uniforms));
+    }
     append_residency(users, slot, &mut uniforms, &i.residency, &textures)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     let varyings = match stage {
@@ -1571,6 +1574,23 @@ pub fn heap_pbes(
         return Ok(Vec::new());
     };
     let table = background::uniforms(users, slot, words, top)?;
+    if log::log_enabled!(log::Level::Debug) {
+        // GZ26b3: the whole table the descriptors are in, from its base,
+        // for whoever asks the log.
+        let end = heap.iter().map(|h| h.offset as usize + image::PBE_SIZE).max();
+        for h in heap.iter().filter(|h| h.offset == heap[0].offset) {
+            let at = usize::from(h.base) * 2;
+            let base = u64::from_le_bytes(table[at..at + 8].try_into().expect("8 bytes"));
+            let mut bytes = vec![0u8; end.unwrap_or(0)];
+            if users.read(slot, base, &mut bytes).is_ok() {
+                log::debug!(
+                    "apple/agx: {what}: the descriptor table at u{}, {base:#x}: {}",
+                    h.base / 2,
+                    hex(&bytes)
+                );
+            }
+        }
+    }
     let mut out = Vec::new();
     for h in &heap {
         let at = usize::from(h.base) * 2;
@@ -1588,7 +1608,7 @@ pub fn heap_pbes(
             "apple/agx: {what}: the PBE descriptor at u{}+{:#x}, {va:#x}: {}",
             h.base / 2,
             h.offset,
-            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            hex(&bytes)
         );
         let image = image::decode_pbe(&bytes).map_err(|e| {
             format!(
@@ -1600,6 +1620,11 @@ pub fn heap_pbes(
         out.push((h.slot, image));
     }
     Ok(out)
+}
+
+/// Bytes as hex, for the debug log.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The images by address of a fragment or background program's spilled
