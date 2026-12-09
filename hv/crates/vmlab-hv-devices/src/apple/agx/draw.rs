@@ -78,7 +78,10 @@
 //!   draw of a list is issued one primitive at a time, with a barrier by
 //!   region between them ([`MAX_SPLIT_PRIMITIVES`] at most a job); a
 //!   strip or a fan is drawn as the list of its primitives ([`as_list`],
-//!   GZ11e L9).
+//!   GZ11e L9). GZ26b4: a draw whose fragment shader writes a spilled
+//!   render target by address is split so too, its primitives each in a
+//!   rendering of its own, which is the order Mesa's pixel interlock gives
+//!   those stores.
 //!
 //! GZ9c adds the forms Mesa's GL driver gives that the host tests of GZ9b
 //! did not:
@@ -544,8 +547,8 @@ impl Plan {
     /// steps, in a render of `pixels` pixels of each of its layers (#1889):
     /// a vertex shader's vertices of each instance, a fragment shader's
     /// pixels. A fragment shader runs once a pixel for each primitive that
-    /// covers it, so overdraw is past this; the rate of a refusal then
-    /// sizes the budget of the render (`cdm::next_budget`).
+    /// covers it, so overdraw is past this: the render's count of steps
+    /// bounds it (#1908, `cdm::render_chunk_limit`).
     pub fn counted_invocations(&self, pixels: u64) -> u64 {
         self.draws
             .iter()
@@ -615,6 +618,13 @@ impl Plan {
         }
         out.sort_by_key(|(rt, _)| *rt);
         out
+    }
+
+    /// Whether a draw is issued one primitive at a time: its fragment
+    /// shader reads the tile, or writes a spilled render target by address
+    /// (GZ26b4), whose order between primitives the host gives only so.
+    pub fn split(&self, d: &Draw) -> bool {
+        self.reads_tile(d) || self.shaders[d.fs].stores
     }
 
     /// The input attachments of the job's draws.
@@ -711,7 +721,7 @@ pub fn plan(
     }
     let mut split = 0u64;
     for n in 0..plan.draws.len() {
-        if !plan.reads_tile(&plan.draws[n]) {
+        if !plan.split(&plan.draws[n]) {
             continue;
         }
         let d = &mut plan.draws[n];
@@ -741,7 +751,7 @@ pub fn plan(
         split += u64::from(d.count / each) * u64::from(d.instances);
         if split > MAX_SPLIT_PRIMITIVES {
             return Err(format!(
-                "more than {MAX_SPLIT_PRIMITIVES} primitives in one job whose fragment shader reads the tile"
+                "more than {MAX_SPLIT_PRIMITIVES} primitives in one job whose fragment shader reads the tile or writes a spilled render target"
             ));
         }
     }
@@ -1774,6 +1784,11 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// The images by address of a fragment or background program's spilled
 /// render targets (GZ26b3): each PBE descriptor it takes from the heap.
+/// GZ26b4: a load of a spilled target (blending into it, Mesa's
+/// `load_memory`) fetches through its texture descriptor, the one before
+/// its PBE descriptor in the table: the slot of that descriptor names the
+/// same image by address, so the load reads what the stores before it
+/// wrote and not a copy from before the render pass.
 pub fn spilled_images(
     users: &mut UserVm,
     slot: u32,
@@ -1781,32 +1796,26 @@ pub fn spilled_images(
     program: &vmlab_hv_agx::program::Program,
     what: &str,
 ) -> Result<Vec<translate::AddressImage>, String> {
-    // A load of a spilled target (blending, Mesa's `load_memory`) samples
-    // its texture descriptor, the one before its PBE descriptor: the host
-    // would sample a copy from before the render pass's stores, so it is
-    // refused by name.
     let heap = translate::heap_images(program).map_err(|e| format!("{what}: {e}"))?;
     let samples = translate::descriptors(program).map_err(|e| format!("{what}: {e}"))?;
-    if let Some(d) = samples.iter().find(|d| {
-        d.kind == translate::DescriptorKind::Texture
-            && heap
-                .iter()
-                .any(|h| h.base == d.base && d.offset + image::PBE_SIZE as u32 == h.offset)
-    }) {
-        return Err(format!(
-            "{what}: it loads the spilled render target of the texture descriptor at u{}+{:#x} (blending into a spilled target), which GZ26b3 does not draw",
-            d.base / 2,
-            d.offset
-        ));
-    }
-    heap_pbes(users, slot, words, program, what)?
-        .into_iter()
-        .map(|(ts, image)| {
+    let pbes = heap_pbes(users, slot, words, program, what)?;
+    let mut out = Vec::new();
+    for (h, (ts, image)) in heap.iter().zip(pbes) {
+        let named = |ts: u32| {
             image
                 .address_image(ts, [0, 1, 2, 3])
                 .map_err(|e| format!("{what}: the spilled render target of slot {ts}: {e}"))
-        })
-        .collect()
+        };
+        out.push(named(ts)?);
+        for d in samples.iter().filter(|d| {
+            d.kind == translate::DescriptorKind::Texture
+                && d.base == h.base
+                && d.offset + image::PBE_SIZE as u32 == h.offset
+        }) {
+            out.push(named(d.slot)?);
+        }
+    }
+    Ok(out)
 }
 
 /// The [`SlotDescriptors`] of `program` and its USC `words`, read from

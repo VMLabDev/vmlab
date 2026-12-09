@@ -9,7 +9,10 @@ use super::*;
 use crate::exec::{self, DeviceMemory, Grid};
 use crate::program::from_parts;
 use crate::spirv::num;
-use crate::translate::{Bindings, PAGE, PUSH_BYTES, TABLE_SECOND, TABLE_TOP, translate};
+use crate::translate::{
+    Bindings, DRAW_STATUS_COUNT, PAGE, PUSH_BYTES, RENDER_CHUNK_SHIFT, TABLE_SECOND, TABLE_TOP,
+    translate,
+};
 
 /// `mov $r0, thread_in_grid_x`.
 const GRID_X: [u8; 4] = [0xf2, 0x01, 0x10, 0x04];
@@ -456,13 +459,48 @@ fn draw_push(budget: u64) -> Vec<u32> {
     push
 }
 
-/// Run a draw's module once, and the words it stored.
+/// Run a draw's module once, and the words it stored, under no limit of
+/// the render's steps.
 fn run_draw(spirv: &[u32], push: &[u32]) -> Vec<(u64, u32)> {
+    run_draw_on(
+        spirv,
+        push,
+        &std::cell::RefCell::new(status_buffer(u32::MAX)),
+    )
+}
+
+/// The words of a draw's status buffer (#1908): the status word, the
+/// render's count of chunks and the host's limit of them.
+fn status_buffer(limit: u32) -> [u32; 3] {
+    [0, 0, limit]
+}
+
+/// Run a draw's module once on the status buffer `status`, as one
+/// invocation of a render whose invocations share it, and the words it
+/// stored outside the render's count (#1908).
+fn run_draw_on(
+    spirv: &[u32],
+    push: &[u32],
+    status: &std::cell::RefCell<[u32; 3]>,
+) -> Vec<(u64, u32)> {
     let memory = Memory::new(true);
-    let read = |a: u64| memory.read(a);
+    let word = |a: u64| {
+        (DRAW_STATUS..DRAW_STATUS + 12)
+            .contains(&a)
+            .then(|| ((a - DRAW_STATUS) / 4) as usize)
+    };
+    let read = |a: u64| match word(a) {
+        Some(i) => Some(status.borrow()[i]),
+        None => memory.read(a),
+    };
     let writes = std::cell::RefCell::new(Vec::new());
     let store = |a: u64, v: u32| {
-        writes.borrow_mut().push((a, v));
+        if let Some(i) = word(a) {
+            status.borrow_mut()[i] = v;
+        }
+        if a != DRAW_STATUS + DRAW_STATUS_COUNT {
+            writes.borrow_mut().push((a, v));
+        }
         true
     };
     let none = |_: u32, _: u32, _: u32, _: u32| [0u32; 4];
@@ -574,6 +612,78 @@ fn a_fragment_shader_of_a_draw_stops_its_loop_at_its_budget_of_steps() {
         run_draw(&t.spirv, &draw_push(all - 1)),
         vec![(DRAW_STATUS, 1)]
     );
+}
+
+/// #1908: overdraw. Each primitive that covers a pixel runs the fragment
+/// shader there again, so the render runs more invocations than the share
+/// of its budget was sized for, and each of them may take its whole share.
+/// The render's count of steps bounds them all: every invocation of the
+/// loop of 101 passes (909 steps, three chunks of 256) adds its chunks to
+/// the one count, and under a limit of ten chunks the first three
+/// invocations run whole while the fourth, which reaches eleven, stops and
+/// sets the status word, as does every one after it, whatever the budget
+/// of a thread.
+#[test]
+fn overdraw_of_a_looping_fragment_shader_stops_at_the_steps_of_the_render() {
+    let mut code = loop_101();
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Fragment, &draw_bindings()).unwrap();
+    spirv_valid(&t.spirv, "fragment-overdraw");
+    let pass = 101 * LOOP_101_PASS;
+    let chunks = (pass >> RENDER_CHUNK_SHIFT) as u32;
+    assert_eq!(chunks, 3);
+    let status = std::cell::RefCell::new(status_buffer(10));
+    let push = draw_push(u64::MAX);
+    for n in 1..=3 {
+        assert_eq!(
+            run_draw_on(&t.spirv, &push, &status),
+            Vec::new(),
+            "invocation {n}"
+        );
+        assert_eq!(status.borrow()[1], n * chunks);
+    }
+    assert_eq!(
+        run_draw_on(&t.spirv, &push, &status),
+        vec![(DRAW_STATUS, 1)],
+        "the fourth invocation"
+    );
+    // It stopped at the end of the pass that reached the eleventh chunk,
+    // not at the end of its loop.
+    assert_eq!(status.borrow()[1], 3 * chunks + 2);
+    status.borrow_mut()[0] = 0;
+    assert_eq!(
+        run_draw_on(&t.spirv, &push, &status),
+        vec![(DRAW_STATUS, 1)],
+        "the fifth"
+    );
+    // Under a render limit that holds every invocation, none stops.
+    let status = std::cell::RefCell::new(status_buffer(5 * chunks));
+    for _ in 0..5 {
+        assert_eq!(run_draw_on(&t.spirv, &push, &status), Vec::new());
+    }
+}
+
+/// #1908: a draw's status word at address 0 has no render count either: a
+/// thread past no budget of its own then runs its loop whole.
+#[test]
+fn a_draw_without_a_status_word_counts_no_render_steps() {
+    let mut code = loop_101();
+    code.extend(BASE_LO);
+    code.extend(BASE_HI);
+    code.extend(STORE);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Vertex, &draw_bindings()).unwrap();
+    let mut push = draw_push(u64::MAX);
+    push[10] = 0;
+    push[11] = 0;
+    let status = std::cell::RefCell::new(status_buffer(0));
+    assert_eq!(
+        run_draw_on(&t.spirv, &push, &status),
+        vec![(DEVICE_PAGE, 101)]
+    );
+    assert_eq!(*status.borrow(), [0, 0, 0]);
 }
 
 /// #1889: only a draw's shader with a loop counts its steps. A background

@@ -63,7 +63,6 @@
 use std::collections::HashMap;
 
 use ash::vk;
-use vm_memory::{Bytes, GuestAddress};
 use vmlab_hv_agx::translate::{HEAP_BINDING, KERNEL_PUSH_BYTES, TEXTURE_BINDING, UNIFORM_BINDING};
 
 use super::super::cdm;
@@ -265,35 +264,9 @@ impl<'a> Dispatches<'a> {
         let Some(table) = &self.table else {
             return Ok(());
         };
-        let Some(copies) = &table.copies else {
-            return Ok(());
-        };
-        let page = uat::PAGE as usize;
-        for (n, (va, pa)) in table.copied.iter().enumerate() {
-            // SAFETY: the copies' mapping holds a page for each copied
-            // page, and no command is pending.
-            let now = unsafe { std::slice::from_raw_parts(copies.map.add(n * page), page) };
-            let before = &mut self.before[n * page..(n + 1) * page];
-            if now == before {
-                continue;
-            }
-            let mut ram = vec![0u8; page];
-            users
-                .memory()
-                .read_slice(&mut ram, GuestAddress(*pa))
-                .map_err(|e| format!("the page at {va:#x}: {e}"))?;
-            for ((r, n), b) in ram.iter_mut().zip(now).zip(before.iter()) {
-                if n != b {
-                    *r = *n;
-                }
-            }
-            users
-                .memory()
-                .write_slice(&ram, GuestAddress(*pa))
-                .map_err(|e| format!("the write-back of the page at {va:#x}: {e}"))?;
-            before.copy_from_slice(now);
-        }
-        Ok(())
+        // SAFETY: the copies' mapping holds a page for each copied page,
+        // and no command is pending.
+        unsafe { super::write_back_copies(users, table, &mut self.before) }
     }
 
     /// The pipeline of `dispatch`'s kernel, from the cache or made.

@@ -2070,6 +2070,17 @@ fn tri_program(name: &str) -> (Vec<u8>, serde_json::Value) {
 /// FBO, and the scissor `scissor`
 /// (min x, min y, max x, max y).
 fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> Scene {
+    triangle_scene_drawn(vertices, cull_back, scissor, false)
+}
+
+/// The triangle scene, its triangles in one draw of every vertex when
+/// `one_draw` holds, else in a draw each (#1908).
+fn triangle_scene_drawn(
+    vertices: &[[f32; 2]],
+    cull_back: bool,
+    scissor: [u64; 4],
+    one_draw: bool,
+) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -2207,8 +2218,12 @@ fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> 
     s.barrier(false)
         .vertex_shader(rel(VS_WORDS), 5)
         .ppp((RECORDS, record.len() as u64 / 4));
-    for n in 0..vertices.len() as u64 / 3 {
-        s.draw(6, 3, 3 * n);
+    if one_draw {
+        s.draw(6, vertices.len() as u64 / 3 * 3, 0);
+    } else {
+        for n in 0..vertices.len() as u64 / 3 {
+            s.draw(6, 3, 3 * n);
+        }
     }
     s.terminate();
     write(STREAM, &s.words);
@@ -2331,8 +2346,15 @@ const LOOP_101: [&[u8]; 12] = [
 /// The triangle scene with [`LOOP_101`] ahead of Mesa's fragment shader of
 /// the uniform colour, which then writes its colour as before.
 fn looping_triangle_scene() -> Scene {
-    let vertices = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]];
-    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    looping_layers_scene(1)
+}
+
+/// The looping triangle drawn `layers` times over the same pixels in one
+/// draw (#1908): overdraw of `layers` that the share of the render's
+/// budget, which counts each pixel once a draw, does not see.
+fn looping_layers_scene(layers: usize) -> Scene {
+    let vertices: Vec<[f32; 2]> = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]].repeat(layers);
+    let scene = triangle_scene_drawn(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()], true);
     let (code, _) = tri_program("uniform");
     let mut looped = LOOP_101.concat();
     looped.extend(code);
@@ -2356,7 +2378,12 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     if open(&mut renderer).is_none() {
         return;
     }
+    let started = std::time::Instant::now();
     let notes = run_job(&scene, &mut renderer);
+    eprintln!(
+        "the looping draw's job took {:?} on the host",
+        started.elapsed()
+    );
     assert!(notes.is_empty(), "{notes:?}");
     let (x, y) = (
         ((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32,
@@ -2366,12 +2393,57 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
     renderer.set_render_steps(u64::from(WIDTH * HEIGHT) * 500);
     let scene = looping_triangle_scene();
+    let started = std::time::Instant::now();
     let notes = run_job_to(&scene, &mut renderer, false);
+    eprintln!("the refused job took {:?} on the host", started.elapsed());
     assert!(
         notes
             .iter()
             .any(|n| n
                 .contains("a thread of draw 0 ran past its 500 steps of one submission (#1889)")),
+        "{notes:?}"
+    );
+}
+
+/// #1908 on a device: overdraw. Under a render budget of 1,000 steps a
+/// pixel, a thread's share is past the loop's 909 steps, so no thread
+/// stops by its own budget. One layer of the looping triangle (about 1,100
+/// of the 7,000 pixels, 768 counted steps each) is drawn in its colour.
+/// Sixteen layers over the same pixels in one draw count about 13.8
+/// million steps, past the render's 7 million, and the job is refused by
+/// the render's count.
+#[test]
+fn overdraw_of_a_looping_draw_is_refused_by_the_steps_of_its_render() {
+    let scene = looping_layers_scene(1);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let budget = u64::from(WIDTH * HEIGHT) * 1000;
+    renderer.set_render_steps(budget);
+    let started = std::time::Instant::now();
+    let notes = run_job(&scene, &mut renderer);
+    eprintln!("one layer took {:?} on the host", started.elapsed());
+    assert!(notes.is_empty(), "{notes:?}");
+    let (x, y) = (
+        ((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32,
+        ((-0.3f32 + 1.0) / 2.0 * HEIGHT as f32) as u32,
+    );
+    let got = pixel_at(&scene, x, y);
+    assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
+    // The renderer reads the memory it was made with: the sixteen layers
+    // have a renderer of their own.
+    let scene = looping_layers_scene(16);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer).expect("the device opened once");
+    renderer.set_render_steps(budget);
+    let started = std::time::Instant::now();
+    let notes = run_job_to(&scene, &mut renderer, false);
+    eprintln!("sixteen layers took {:?} on the host", started.elapsed());
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("the threads of draw 0 ran past the") && n.contains("(#1908)")),
         "{notes:?}"
     );
 }
@@ -4628,5 +4700,285 @@ fn a_draw_that_a_kernel_writes_is_read_after_the_kernel_and_never_kept_by_its_ad
     for (x, y) in right {
         let got = pixel_at(&scene, x, y);
         assert!(near(got, COLOUR), "right at ({x}, {y}): {got:?}");
+    }
+}
+
+// ---------------------------------------------------------------------
+// GZ26b4: the order and the write-back of a spilled render target.
+
+/// The spilled render target of the scenes of GZ26b4: an RGBA8 image of
+/// the framebuffer's size in the pages of the tiled target, which the
+/// scenes do not store, and the table of `hk_usc_upload_spilled_rt_descs`
+/// that names it as attachment 7, its PBE descriptor at `(2 * 7 + 1) * 24`.
+const SPILLED: u64 = TILED;
+const SPILLED_STRIDE: u32 = 4 * WIDTH;
+const SPILL_TABLE: u64 = USC_PAGE + 0x2c00;
+const SPILL_PBE_AT: u64 = (2 * 7 + 1) * 24;
+
+/// A fragment program that writes only the spilled attachment 7, its
+/// colour from its uniforms, in the instructions of Mesa's epilog of the
+/// corpus `vk_spill.jsonl` for that attachment (the store of the
+/// fragment program at 0x192 to 0x1a0, 0xea, 0x460 to 0x484), less the
+/// bounds check, with the colour of `u11`, `u13`, `u8` and `u9` as the
+/// corpus program writes attachment 4, `imgw` from the PBE descriptor at
+/// `u0 + 360`.
+const SPILL_FS: &str = "f2021004 f2101104 7e2588088000 7e2181088000 72190200 7e294c0a8000 \
+    7e0196098010 7e059a098010 7e0990098010 7e0d92098010 620568010000 f1819080c24b0001 \
+    f5aa f5ae f5a9 f5ad f5aa f5ae f540 f5a9 8800";
+
+fn spill_fs_code() -> Vec<u8> {
+    let hex: String = SPILL_FS.split_whitespace().collect();
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The PBE descriptor of the spilled target, as the Vulkan driver writes
+/// an EMRT one: a 2D array of one layer.
+fn spill_pbe() -> Vec<u8> {
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Shape, Tiling};
+    use super::texture::Dimension;
+    encode_pbe(&WrittenImage {
+        dimension: Dimension::D2Array,
+        channels: values::R8G8B8A8.into(),
+        kind: values::UNORM.into(),
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: SPILLED,
+        shape: Shape {
+            tiling: Tiling::Linear,
+            element: Element::pixel(4),
+            width: WIDTH,
+            height: HEIGHT,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            linear_stride: SPILLED_STRIDE,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples: 1,
+        },
+    })
+}
+
+/// The clear scene of the RGBA8 linear target with a vertex job whose
+/// stream has one draw of a triangle for each of `draws`, in their order,
+/// with Mesa's vertex shader of the triangle corpus and [`SPILL_FS`] of the
+/// draw's colour; no face is culled.
+fn spill_scene(draws: &[([[f32; 2]; 3], [f32; 4])]) -> Scene {
+    use super::vdm_tests::{Stream, header, pack};
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let rel = |va: u64| va - fuzzing::UVA;
+    let vertices: Vec<[f32; 2]> = draws.iter().flat_map(|(t, _)| *t).collect();
+    let (code, p) = tri_program("pos2");
+    write(VS_CODE, &code);
+    let mut halves = [0u16; 32];
+    let mut put32 = |half: u64, v: u32| {
+        halves[half as usize] = v as u16;
+        halves[half as usize + 1] = (v >> 16) as u16;
+    };
+    let vbo = p["vbo_base"].as_u64().unwrap();
+    put32(vbo, VERTICES as u32);
+    put32(vbo + 2, (VERTICES >> 32) as u32);
+    put32(vbo + 4, vertices.len() as u32 - 1);
+    put32(p["clip_z"].as_u64().unwrap(), 0.0f32.to_bits());
+    put32(p["point_size"].as_u64().unwrap(), 1.0f32.to_bits());
+    let bytes: Vec<u8> = halves.iter().flat_map(|h| h.to_le_bytes()).collect();
+    write(VS_UNIFORMS, &bytes);
+    write(
+        VS_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(0, 32, VS_UNIFORMS)],
+            VS_CODE,
+            0,
+            None,
+        ),
+    );
+    let floats: Vec<u8> = vertices
+        .iter()
+        .flatten()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+    write(VERTICES, &floats);
+    write(FS_CODE, &spill_fs_code());
+    let mut table = vec![0u8; SPILL_PBE_AT as usize + 24];
+    table[SPILL_PBE_AT as usize..].copy_from_slice(&spill_pbe());
+    write(SPILL_TABLE, &table);
+    write(
+        SCISSORS,
+        &pack(
+            "Scissor",
+            &[
+                ("Max X", WIDTH.into()),
+                ("Max Y", HEIGHT.into()),
+                ("Max Z", 1.0f32.to_bits().into()),
+            ],
+        ),
+    );
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite64(params + layout::fragment::SCISSOR_BASE, SCISSORS);
+    let f = |v: f32| u64::from(v.to_bits());
+    let (w, h) = (WIDTH as f32, HEIGHT as f32);
+    let mut s = Stream::new();
+    s.barrier(false).vertex_shader(rel(VS_WORDS), 5);
+    let mut records = RECORDS;
+    for (n, (_, colour)) in draws.iter().enumerate() {
+        // The draw's uniforms: the table at u0, its colour at u11, u13, u8
+        // and u9 (the program's red, green, blue and alpha).
+        let uniforms = FS_UNIFORMS + 0x80 * n as u64;
+        let mut u = [0u8; 64];
+        u[..8].copy_from_slice(&SPILL_TABLE.to_le_bytes());
+        for (at, c) in [
+            (44, colour[0]),
+            (52, colour[1]),
+            (32, colour[2]),
+            (36, colour[3]),
+        ] {
+            u[at..at + 4].copy_from_slice(&c.to_le_bytes());
+        }
+        write(uniforms, &u);
+        let words = FS_WORDS + 0x40 * n as u64;
+        write(
+            words,
+            &program_words(
+                &[target::encode_uniform_word(0, 28, uniforms)],
+                FS_CODE,
+                0,
+                None,
+            ),
+        );
+        let record = [
+            header(&[
+                ("Fragment control", 1),
+                ("Fragment front face", 1),
+                ("Fragment back face", 1),
+                ("Depth bias/scissor", 1),
+                ("Viewport", 1),
+                ("Viewport count", 1),
+                ("Cull", 1),
+                ("Fragment shader", 1),
+            ]),
+            pack("Fragment control", &[("Scissor enable", 1)]),
+            pack(
+                "Fragment face",
+                &[("Depth function", 7), ("Disable depth write", 1)],
+            ),
+            pack(
+                "Fragment face",
+                &[("Depth function", 7), ("Disable depth write", 1)],
+            ),
+            pack("Depth bias/Scissor", &[("Scissor", 0)]),
+            pack("Viewport control", &[]),
+            pack(
+                "Viewport",
+                &[
+                    ("Translate X", f(w / 2.0)),
+                    ("Scale X", f(w / 2.0)),
+                    ("Translate Y", f(h / 2.0)),
+                    ("Scale Y", f(h / 2.0)),
+                    ("Translate Z", f(0.5)),
+                    ("Scale Z", f(0.5)),
+                ],
+            ),
+            pack("Cull", &[("Front face CCW", 0), ("Flat shading vertex", 3)]),
+            pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
+            pack("Fragment Shader Word 1", &[("Pipeline", rel(words))]),
+            pack("Fragment Shader Word 2", &[]),
+            pack("Fragment Shader Word 3", &[]),
+        ]
+        .concat();
+        write(records, &record);
+        s.ppp((records, record.len() as u64 / 4))
+            .draw(6, 3, 3 * n as u64);
+        records += (record.len() as u64).next_multiple_of(16);
+    }
+    s.terminate();
+    write(STREAM, &s.words);
+    scene.kwrite64(
+        fuzzing::RUN_VERTEX + layout::vertex::JOB_PARAMS1 + layout::vertex::VDM_CTRL_STREAM_BASE,
+        STREAM,
+    );
+    scene
+}
+
+/// Pixel (`x`, `y`) of the spilled target in guest memory.
+fn spilled_at(scene: &Scene, x: u32, y: u32) -> [u8; 4] {
+    let bytes = read(scene, SPILLED + u64::from(y * SPILLED_STRIDE + 4 * x), 4);
+    [bytes[0], bytes[1], bytes[2], bytes[3]]
+}
+
+/// F3 and F4 of `GZ26b3-REPORT.md`: two overlapping draws whose fragment
+/// shader writes only a spilled render target, by address. Where they
+/// overlap the pixel is the colour of the later draw, in either order of
+/// the two, so the second draw's stores come after the first's; where one
+/// alone covers the pixel it is that draw's colour, and elsewhere the
+/// image is as guest memory held it. The same with guest RAM imported and
+/// with GD4's fallback, where the job reads its vertices from copies of
+/// the pages and the stores into the copies are written back.
+#[test]
+fn overlapping_draws_into_a_spilled_render_target_keep_their_order_in_each_import_mode() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    let left = [[-0.9, -0.9], [0.5, -0.9], [-0.2, 0.9]];
+    let right = [[-0.5, -0.9], [0.9, -0.9], [0.2, 0.9]];
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    let both = [at(0.0, -0.5), at(0.0, 0.2), at(-0.1, -0.8)];
+    let left_only = [at(-0.6, -0.7), at(-0.7, -0.85)];
+    let right_only = [at(0.6, -0.7), at(0.7, -0.85)];
+    let neither = [at(0.0, 0.95), at(-0.95, 0.5), at(0.95, 0.5)];
+    for mode in [ImportMode::Auto, ImportMode::Copy] {
+        for (first, second) in [((left, RED), (right, BLUE)), ((right, BLUE), (left, RED))] {
+            let scene = spill_scene(&[first, second]);
+            let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+            let Some(imported) = open(&mut renderer) else {
+                return;
+            };
+            if mode == ImportMode::Copy {
+                assert_eq!(imported, [Imported::Copy]);
+            }
+            let notes = run_job(&scene, &mut renderer);
+            assert!(notes.is_empty(), "{mode:?}: {notes:?}");
+            let what = |x: u32, y: u32| format!("{mode:?}, {:?} last, at ({x}, {y})", second.1);
+            for (x, y) in both {
+                let got = spilled_at(&scene, x, y);
+                assert!(near(got, second.1), "{}: {got:?}", what(x, y));
+            }
+            for (x, y) in left_only {
+                let got = spilled_at(&scene, x, y);
+                assert!(near(got, RED), "{}: {got:?}", what(x, y));
+            }
+            for (x, y) in right_only {
+                let got = spilled_at(&scene, x, y);
+                assert!(near(got, BLUE), "{}: {got:?}", what(x, y));
+            }
+            for (x, y) in neither {
+                assert_eq!(spilled_at(&scene, x, y), [0xee; 4], "{}", what(x, y));
+            }
+            // The target in the tilebuffer is the clear: the draws write
+            // no output.
+            for (x, y) in both.into_iter().chain(neither) {
+                let got = pixel_at(&scene, x, y);
+                assert!(
+                    near(got, COLOUR),
+                    "{}: the stored target {got:?}",
+                    what(x, y)
+                );
+            }
+        }
     }
 }
