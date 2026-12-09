@@ -266,6 +266,19 @@ pub fn render_thread_budget(render_steps: u64, invocations: u64) -> u64 {
     (render_steps / invocations.max(1)).clamp(1, MAX_THREAD_STEPS)
 }
 
+/// The limit of the render's count of steps that the draws' threads add to
+/// (#1908, `translate::DRAW_STATUS_LIMIT`), in chunks of
+/// `1 << translate::RENDER_CHUNK_SHIFT` steps: the budget of the render,
+/// at least one chunk. The share of [`render_thread_budget`] counts each
+/// pixel once, so it bounds no render with overdraw, and at least one step
+/// a thread bounds no render of more invocations than steps. The count
+/// bounds the steps of the render whatever its invocations, to this limit
+/// and the steps short of a chunk that each invocation does not count.
+pub fn render_chunk_limit(render_steps: u64) -> u32 {
+    let chunks = render_steps >> vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
+    u32::try_from(chunks).unwrap_or(u32::MAX).max(1)
+}
+
 fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; len];
     read(va, &mut buf).map_err(|e| format!("{what} at {va:#x}: {e}"))?;

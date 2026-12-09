@@ -3480,15 +3480,25 @@ impl Gpu {
         took_ns: u64,
     ) -> Result<(), String> {
         let first = !std::mem::replace(&mut self.submitted, true);
+        // #1908: the host time of every render's submission, as a kernel's
+        // is traced (#1882).
+        log::debug!(
+            "apple/agx: a render of {} draws took {} us on the host",
+            plan.map_or(0, |p| p.draws.len()),
+            took_ns / 1000
+        );
         let Some((plan, status)) = plan.zip(buffers.steps_status) else {
             return Ok(());
         };
-        // SAFETY: the function's contract: the host-coherent word is
+        // SAFETY: the function's contract: the host-coherent words are
         // written by the submission waited for.
-        let over = unsafe {
+        let (over, count, limit) = unsafe {
             let word = std::ptr::read_volatile(status.cast::<u32>());
             std::ptr::write_volatile(status.cast::<u32>(), 0);
-            word != 0
+            let at = |k: u64| status.add(k as usize).cast::<u32>();
+            let count = std::ptr::read_volatile(at(vmlab_hv_agx::translate::DRAW_STATUS_COUNT));
+            let limit = std::ptr::read_volatile(at(vmlab_hv_agx::translate::DRAW_STATUS_LIMIT));
+            (word != 0, count, limit)
         };
         let budget = self.render_steps;
         self.render_steps =
@@ -3510,6 +3520,15 @@ impl Gpu {
             .filter(|(_, d)| plan.counts_steps(d))
             .map(|(n, _)| n.to_string())
             .collect();
+        if count > limit {
+            // #1908: the render's count, which overdraw reaches.
+            let chunk = 1u64 << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
+            return Err(format!(
+                "the threads of draw {} ran past the {} steps of their render in one submission (#1908): a draw cannot be split into parts, and the host would run it past its time of a submission",
+                draws.join(", "),
+                u64::from(limit) * chunk
+            ));
+        }
         Err(format!(
             "a thread of draw {} ran past its {thread_steps} steps of one submission (#1889): a draw cannot be split into parts, and the host would run it past its time of a submission",
             draws.join(", ")
@@ -5029,6 +5048,16 @@ impl Gpu {
             let status = if plan.draws.iter().any(|d| plan.counts_steps(d)) {
                 let word = self.host_buffer(16)?;
                 std::ptr::write_bytes(word.map, 0, 16);
+                // #1908: the limit of the render's count of steps, which
+                // every thread of the draws adds to, so that overdraw is
+                // bounded too.
+                let limit = super::cdm::render_chunk_limit(self.render_steps);
+                std::ptr::copy_nonoverlapping(
+                    limit.to_le_bytes().as_ptr(),
+                    word.map
+                        .add(vmlab_hv_agx::translate::DRAW_STATUS_LIMIT as usize),
+                    4,
+                );
                 out.steps_status = Some(word.map);
                 let address = word.address;
                 extra.push(word);
