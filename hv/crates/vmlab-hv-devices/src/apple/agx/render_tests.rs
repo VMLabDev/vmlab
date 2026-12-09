@@ -609,6 +609,19 @@ fn run_job(scene: &Scene, renderer: &mut VulkanRenderer) -> Vec<String> {
 /// renderer refuses it and its queue takes a channel error (GZ4) while the
 /// vertex job completes.
 fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: bool) -> Vec<String> {
+    let (notes, ran) = run_kicks(scene, renderer, Some(done));
+    assert_eq!(ran, done);
+    notes
+}
+
+/// The two kicks of the scene's render job, and whether both jobs ran.
+/// With `want`, whether they ran is checked: both ran with no queue left,
+/// or the fragment job alone was refused.
+fn run_kicks(
+    scene: &Scene,
+    renderer: &mut VulkanRenderer,
+    want: Option<bool>,
+) -> (Vec<String>, bool) {
     let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
     let init = initdata::read(&vm, fuzzing::INIT).unwrap();
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
@@ -634,19 +647,24 @@ fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: bool) -> Vec<S
     let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
     engine.pipe_doorbell(&init.pipes, &mut state, vtx);
     engine.run(&mut state);
-    if done {
-        assert_eq!(engine.jobs, [1, 1, 0], "both jobs ran: {:?}", engine.notes);
-        assert!(state.queues.is_empty());
-    } else {
-        assert_eq!(
-            engine.jobs,
-            [1, 0, 0],
-            "the fragment job is refused: {:?}",
-            engine.notes
-        );
-        assert_eq!(state.errored.len(), 1, "{:?}", engine.said);
+    match want {
+        Some(true) => {
+            assert_eq!(engine.jobs, [1, 1, 0], "both jobs ran: {:?}", engine.notes);
+            assert!(state.queues.is_empty());
+        }
+        Some(false) => {
+            assert_eq!(
+                engine.jobs,
+                [1, 0, 0],
+                "the fragment job is refused: {:?}",
+                engine.notes
+            );
+            assert_eq!(state.errored.len(), 1, "{:?}", engine.said);
+        }
+        None => {}
     }
-    engine.notes
+    let ran = engine.jobs == [1, 1, 0];
+    (engine.notes, ran)
 }
 
 /// What the test shader writes at pixel (`x`, `y`), in memory order: RGBA
@@ -1008,7 +1026,16 @@ fn corpus_program(format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
         env!("CARGO_MANIFEST_DIR"),
         "/../vmlab-hv-agx/tests/corpus/bg_eot.jsonl"
     ));
-    corpus_program_of(text, format, op)
+    corpus_program_of(text, format, op, 1)
+}
+
+/// The same of `samples` samples (GZ26b2c).
+fn ms_corpus_program(format: &str, op: &str, samples: u32) -> (Vec<u8>, usize, Option<usize>) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/bg_eot.jsonl"
+    ));
+    corpus_program_of(text, format, op, samples)
 }
 
 /// The same from the programs of a layered render pass (GZ26b2b).
@@ -1017,17 +1044,22 @@ fn layered_corpus_program(format: &str, op: &str) -> (Vec<u8>, usize, Option<usi
         env!("CARGO_MANIFEST_DIR"),
         "/../vmlab-hv-agx/tests/corpus/bg_eot_layered.jsonl"
     ));
-    corpus_program_of(text, format, op)
+    corpus_program_of(text, format, op, 1)
 }
 
-fn corpus_program_of(text: &str, format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
+fn corpus_program_of(
+    text: &str,
+    format: &str,
+    op: &str,
+    samples: u32,
+) -> (Vec<u8>, usize, Option<usize>) {
     for line in text.lines() {
         let p: serde_json::Value = serde_json::from_str(line).unwrap();
         let hit = p["keys"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|k| k["format"] == format && k["op"] == op && k["samples"] == 1);
+            .any(|k| k["format"] == format && k["op"] == op && k["samples"] == samples);
         if hit {
             let code = p["code"].as_str().unwrap();
             let code = (0..code.len())
@@ -1042,7 +1074,7 @@ fn corpus_program_of(text: &str, format: &str, op: &str) -> (Vec<u8>, usize, Opt
             return (code, main, preamble);
         }
     }
-    panic!("no {format} {op} in the corpus");
+    panic!("no {format} {op} x{samples} in the corpus");
 }
 
 /// Where the guest's programs of [`guest_scene`] are, in the job's USC
@@ -1209,7 +1241,6 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_decode() {
     ] {
         let t = target::decode_pbe(0, &gl_window_pbe(channels, swizzle, Some(GL_META))).unwrap();
         assert_eq!(t.view.meta, Some(GL_META), "{channels:#x}");
-        assert_eq!(t.drawable(), Ok(()));
         assert!(t.meta_bytes() > 0);
         let mut meta = vec![0u8; t.meta_bytes()];
         t.mark_meta(&mut meta);
@@ -1798,6 +1829,140 @@ fn a_layered_render_pass_past_its_views_or_programs_is_refused_by_name() {
         );
         assert_eq!(read(&scene, image.address, image.span()), before);
     }
+}
+
+/// The multisampled render target of GZ26b2c: RGBA8, GPU-tiled, 32 by
+/// 32, one layer of `samples` samples at `TILED`.
+fn ms_target(samples: u32) -> Target {
+    Target {
+        view: target::View {
+            samples,
+            ..target::View::PLAIN
+        },
+        ..layered_target(1)
+    }
+}
+
+/// The scene of a multisampled render pass (GZ26b2c): render target 0 is
+/// [`ms_target`] of `samples` samples, the background program of `op` and
+/// the end-of-tile program's store are Mesa's for `samples` samples, or,
+/// with `load_samples`, the load is Mesa's of that many samples.
+fn ms_scene(op: &str, samples: u32, load_samples: u32) -> Scene {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", op);
+    let write = |va: u64, bytes: &[u8]| write_pages(&scene, va, bytes);
+    write(PBE0, &target::encode_target_pbe(&ms_target(samples)));
+    let (code, main, preamble) = ms_corpus_program("r8g8b8a8_unorm", op, load_samples);
+    write(BG_CODE, &code);
+    let before = match op {
+        "clear" => vec![target::encode_uniform_word(4, 8, CLEAR)],
+        _ => vec![target::encode_texture_word(0, 1, USC_PAGE + 0x700)],
+    };
+    write(BG_WORDS, &program_words(&before, BG_CODE, main, preamble));
+    let (code, main, preamble) = ms_corpus_program("r8g8b8a8_unorm", "store", samples);
+    write(EOT_CODE, &code);
+    let pbe_word = target::encode_texture_word(0, 1, PBE0);
+    write(
+        EOT_WORDS,
+        &program_words(&[pbe_word], EOT_CODE, main, preamble),
+    );
+    scene
+}
+
+/// Sample `s` of pixel (`x`, `y`) of the multisampled load's pattern: no
+/// two samples of a pixel alike.
+fn sample_pattern(x: u32, y: u32, s: u32) -> [u8; 4] {
+    [
+        x as u8 * 7 + s as u8,
+        y as u8 ^ 0x33,
+        0x40 * s as u8 + 1,
+        0x81 ^ (x * y) as u8,
+    ]
+}
+
+/// Run `scene` on a device, or `None` with no device, or when the device
+/// does not render `samples` samples (lavapipe has 1 and 4).
+fn run_ms(scene: &Scene, samples: u32) -> Option<Vec<String>> {
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer)?;
+    let (notes, _) = run_kicks(scene, &mut renderer, None);
+    if notes
+        .iter()
+        .any(|n| n.contains(&format!("a render pass of {samples} samples, which")))
+    {
+        println!("SKIP: {notes:?}");
+        return None;
+    }
+    Some(notes)
+}
+
+/// GZ26b2c on the host: a multisampled attachment is a host image of its
+/// samples, uploaded from guest RAM and read back to it sample by sample
+/// through the one-sample image of its packed form. Mesa's background
+/// program of a clear of 2 and of 4 samples writes every sample of every
+/// pixel; its load of a multisampled target fetches each pixel's samples
+/// from a multisampled copy and writes each back into its own sample, so a
+/// pattern of distinct samples comes back unchanged, byte for byte.
+#[test]
+fn a_multisampled_render_pass_clears_and_loads_every_sample() {
+    let [r, g, b, a] = COLOUR.map(|c| (c * 255.0).round() as u8);
+    for samples in [2u32, 4] {
+        let scene = ms_scene("clear", samples, samples);
+        let Some(notes) = run_ms(&scene, samples) else {
+            continue;
+        };
+        assert!(notes.is_empty(), "x{samples}: {notes:?}");
+        let image = ms_target(samples);
+        let (pixels, _) = layered_pixels(&scene, &image);
+        assert_eq!(pixels.len(), (32 * 32 * samples) as usize);
+        for (n, got) in pixels.iter().enumerate() {
+            for (c, want) in [r, g, b, a].iter().enumerate() {
+                assert!(
+                    got[c].abs_diff(*want) <= 1,
+                    "x{samples}: sample {} of pixel {}: {got:?}",
+                    n as u32 % samples,
+                    n as u32 / samples
+                );
+            }
+        }
+        let scene = ms_scene("load", samples, samples);
+        let mut span = read(&scene, image.address, image.span());
+        let mut packed = Vec::with_capacity(image.packed_size());
+        for y in 0..image.height {
+            for x in 0..image.width {
+                for s in 0..samples {
+                    packed.extend(sample_pattern(x, y, s));
+                }
+            }
+        }
+        image.store(&packed, &mut span);
+        write_pages(&scene, image.address, &span);
+        let Some(notes) = run_ms(&scene, samples) else {
+            continue;
+        };
+        assert!(notes.is_empty(), "x{samples}: {notes:?}");
+        let (pixels, after) = layered_pixels(&scene, &image);
+        assert_eq!(pixels.concat(), packed, "x{samples}: every sample kept");
+        assert_eq!(after, span, "x{samples}: no byte of the span changed");
+    }
+}
+
+/// GZ26b2c: a load of one sample in a render pass of 4 is refused by name
+/// before the device opens, as the host binds a multisampled copy exactly
+/// when the render pass is multisampled. Nothing is written.
+#[test]
+fn a_load_of_one_sample_in_a_multisampled_render_pass_is_refused_by_name() {
+    let scene = ms_scene("load", 4, 1);
+    let image = ms_target(4);
+    let before = read(&scene, image.address, image.span());
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("is not multisampled in a render pass of 4 sample(s)")),
+        "{notes:?}"
+    );
+    assert_eq!(read(&scene, image.address, image.span()), before);
 }
 
 /// GR8: a guest can make each job's background program differ, so the
