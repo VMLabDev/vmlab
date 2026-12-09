@@ -165,6 +165,7 @@ fn a_mipmapped_image_decodes_level_by_level() {
         linear_layer_stride: 0,
         page_aligned_layers: true,
         compressed: false,
+        samples: 1,
     };
     let tree = Miptree::new(s).unwrap();
     let host = vec![0u8; tree.host_size() as usize];

@@ -111,6 +111,7 @@ pub fn decode_pbe(bytes: &[u8]) -> Result<WrittenImage, String> {
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
+        samples: 1,
     };
     let mut levels = 1;
     if tiling == Tiling::Linear {

@@ -1,0 +1,10 @@
+#version 450
+// GZ16e: a store of each sample of a multisampled 2D image of rgba8, the
+// sample from z.
+// global: 16 8 4
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(rgba8, binding = 0) writeonly uniform image2DMS img;
+void main() {
+    uvec3 g = gl_GlobalInvocationID;
+    imageStore(img, ivec2(int(g.x), int(g.y)), int(g.z), vec4(float(g.x) / 15.0, float(g.y) / 7.0, float(g.z) / 3.0, 1.0));
+}
