@@ -58,6 +58,7 @@ use super::super::compute::{self, Dispatch, ImageUse};
 use super::super::draw::TextureUse;
 use super::super::image::WrittenImage;
 use super::super::miptree::Miptree;
+use super::super::sampling;
 use super::super::texture::Dimension;
 use super::super::uat::{self, UserVm};
 use super::{Allocation, Gpu, Table, VkResult, vkerr};
@@ -116,6 +117,9 @@ pub(super) struct Dispatches<'a> {
     /// freed after the wait.
     textures: Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
     samplers: Vec<vk::Sampler>,
+    /// The host bytes of those sampled images, held until the wait: at
+    /// most [`sampling::MAX_JOB_TEXTURE_BYTES`] (GR8).
+    texture_bytes: u64,
     /// The storage images of the job, by the address of the view's first
     /// layer and its level (GZ16).
     images: HashMap<(u64, u32), HostImage>,
@@ -141,6 +145,7 @@ impl<'a> Dispatches<'a> {
             pools: Vec::new(),
             textures: Vec::new(),
             samplers: Vec::new(),
+            texture_bytes: 0,
             images: HashMap::new(),
             image_bytes: 0,
             written: Vec::new(),
@@ -194,6 +199,7 @@ impl<'a> Dispatches<'a> {
             for sampler in self.samplers.drain(..) {
                 self.gpu.device.destroy_sampler(sampler, None);
             }
+            self.texture_bytes = 0;
             self.recorded = 0;
         }
     }
@@ -632,6 +638,11 @@ impl<'a> Dispatches<'a> {
     unsafe fn texture(&mut self, users: &mut UserVm, t: &TextureUse) -> VkResult<vk::ImageView> {
         let what = |e: String| format!("the texture at {:#x}: {e}", t.texture.address);
         let tree = t.texture.miptree().map_err(what)?;
+        // GR8: the guest bytes are mapped and fit the batch's budget before
+        // any is allocated, and the host bytes are what the batch holds.
+        super::ranges(users, self.slot, t.texture.address, tree.size).map_err(what)?;
+        let mut before_read = self.texture_bytes;
+        sampling::charge_texture_bytes(&mut before_read, tree.size).map_err(what)?;
         let mut guest = vec![0u8; tree.size as usize];
         users
             .read(self.slot, t.texture.address, &mut guest)
@@ -641,12 +652,8 @@ impl<'a> Dispatches<'a> {
             Some(etc) => super::super::etc::decode_host(&tree, etc, &host),
             None => host,
         };
-        if host.len() as u64 > super::super::sampling::MAX_JOB_TEXTURE_BYTES {
-            return Err(what(format!(
-                "more than the {} bytes of textures of a job",
-                super::super::sampling::MAX_JOB_TEXTURE_BYTES
-            )));
-        }
+        sampling::charge_texture_bytes(&mut self.texture_bytes, host.len() as u64)
+            .map_err(what)?;
         // SAFETY: the function's contract: handles of this live device; the
         // command buffer is waited for before any object it uses is freed.
         unsafe {

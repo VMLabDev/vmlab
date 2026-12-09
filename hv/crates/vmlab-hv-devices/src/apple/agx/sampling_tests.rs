@@ -368,3 +368,24 @@ fn a_comparison_and_unnormalised_coordinates_are_refused_by_name() {
             .contains("unnormalised")
     );
 }
+
+#[test]
+fn a_batch_of_many_large_textures_is_refused_by_name_at_the_sum() {
+    // #1843, N1: each of these textures is under the limit alone; the
+    // fourth takes the batch past it.
+    let big = 300 << 20;
+    let mut held = 0;
+    for _ in 0..3 {
+        super::sampling::charge_texture_bytes(&mut held, big).unwrap();
+    }
+    assert_eq!(held, 3 * big);
+    let e = super::sampling::charge_texture_bytes(&mut held, big).unwrap_err();
+    assert!(e.contains("textures of more than 1073741824 bytes in one batch"), "{e}");
+    assert_eq!(held, 3 * big, "a refusal adds nothing");
+    // A size that overflows is refused, not wrapped.
+    assert!(super::sampling::charge_texture_bytes(&mut held, u64::MAX).is_err());
+    // The limit itself fits.
+    let mut held = 0;
+    super::sampling::charge_texture_bytes(&mut held, super::sampling::MAX_JOB_TEXTURE_BYTES)
+        .unwrap();
+}
