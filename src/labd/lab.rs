@@ -10951,7 +10951,9 @@ lab "t" {
         );
     }
 
-    async fn bind_first_forward(lab: &Arc<LabRuntime>) -> (std::net::Ipv4Addr, u16) {
+    /// Install the forward of segment `first` and connect to it once. Gives
+    /// the host port and the inode of the forward's listener.
+    async fn bind_first_forward(lab: &Arc<LabRuntime>) -> (u16, u64) {
         lab.network.lock().await.segments["first"]
             .gateway
             .as_ref()
@@ -10963,9 +10965,24 @@ lab "t" {
         lab.install_forwards(&["web".into()]).await;
         let forwards = lab.forward_statuses().await;
         assert_eq!(forwards.len(), 1);
-        let host = (std::net::Ipv4Addr::LOCALHOST, forwards[0].host_port);
-        tokio::net::TcpStream::connect(host).await.unwrap();
-        host
+        let port = forwards[0].host_port;
+        tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        let listener = crate::labd::netservices::tests::own_listener(port).unwrap();
+        (port, listener)
+    }
+
+    /// Assert that the forward's listener is closed. A freed port is free for
+    /// every program on the host, and on a loaded one another program takes
+    /// it now and then (VML-61), so a connection to the port proves nothing:
+    /// the forward's own socket must be gone.
+    fn assert_forward_closed(port: u16, listener: u64) {
+        assert_ne!(
+            crate::labd::netservices::tests::own_listener(port),
+            Some(listener),
+            "the forward still listens on port {port}"
+        );
     }
 
     #[tokio::test]
@@ -10977,7 +10994,7 @@ lab "t" {
             m.stop_failure = true;
         })
         .await;
-        let host = bind_first_forward(&lab).await;
+        let (port, listener) = bind_first_forward(&lab).await;
         let stop = tokio::spawn({
             let lab = lab.clone();
             async move { lab.stop_machine("web", false).await }
@@ -10992,7 +11009,7 @@ lab "t" {
         );
         lab.install_leased_forwards("first").await;
         assert!(lab.forward_statuses().await.is_empty());
-        assert!(tokio::net::TcpStream::connect(host).await.is_err());
+        assert_forward_closed(port, listener);
     }
 
     #[tokio::test]
@@ -11001,13 +11018,13 @@ lab "t" {
         let held = HeldRestore::new();
         let lab = two_forward_nics(dir.path(), |m| m.hold_restore = Some(held.clone())).await;
         assert!(!lab.snapshot("web", "offline").await.unwrap());
-        let host = bind_first_forward(&lab).await;
+        let (port, listener) = bind_first_forward(&lab).await;
         let restore = lab.restore("web", "offline", false);
         tokio::pin!(restore);
         assert!(futures::poll!(&mut restore).is_pending());
         held.hold.reached().await;
         assert!(lab.forward_statuses().await.is_empty());
-        assert!(tokio::net::TcpStream::connect(host).await.is_err());
+        assert_forward_closed(port, listener);
         held.hold.release();
         restore.await.unwrap();
     }
