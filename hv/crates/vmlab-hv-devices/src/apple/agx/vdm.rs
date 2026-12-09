@@ -25,8 +25,22 @@
 //! nothing copied.
 //!
 //! What GS1 does not model is refused by name (GD8): tessellation (the
-//! `Tessellate` block and the tessellation words of a VDM state update),
-//! indirect draws, and the two index list words whose meaning is unknown.
+//! `Tessellate` block and the tessellation words of a VDM state update)
+//! and the two index list words whose meaning is unknown.
+//!
+//! An indirect index list (GZ18, GP-h step 1, GD15) names, in place of its
+//! count, instances and start, the address of the words of the draw: four
+//! for a direct draw (count, instances, first vertex, first instance) and
+//! five for an indexed one (count, instances, first index, base vertex,
+//! first instance), the layouts of GL's and Vulkan's indirect commands
+//! (`agx_vdm_draw` and `agx_upload_draw_params` of Mesa). The walk reads
+//! them, so it runs when the kernels that write them are over: the
+//! fragment job walks the stream after the compute job of its batch (GD9).
+//! An indexed draw's buffer word is the buffer itself, not offset by the
+//! first index, and its size word the whole range (`agx_draw_index_buffer`,
+//! `agx_draw_index_range_B`), so the first index moves the buffer here.
+//! The first instance is not the hardware's: Mesa's shaders read it from
+//! the same words as a system value, so the walk leaves it.
 //! Every count has a limit and every address is read through the caller,
 //! which reads through the job's context of the UAT (GR8).
 
@@ -262,6 +276,8 @@ pub struct Draw {
     pub instances: u32,
     /// The first vertex of a direct draw, the base vertex of an indexed one.
     pub start: u32,
+    /// The address of the words an indirect draw was read from (GZ18).
+    pub indirect: Option<u64>,
     pub vertex: VertexState,
     pub ppp: PppState,
 }
@@ -424,7 +440,6 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
     let bytes = word(read, at, "Index List")?;
     let hdr = by_name("Index List").unpack(&bytes)?;
     for (flag, what) in [
-        ("Indirect buffer present", "an indirect buffer"),
         ("Unk 1 present", "its unknown word 1"),
         ("Unk 2 present", "its unknown word 2"),
     ] {
@@ -434,13 +449,18 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
             ));
         }
     }
+    let indirect = hdr.flag("Indirect buffer present");
     for flag in [
         "Index count present",
         "Instance count present",
         "Start present",
     ] {
-        if !hdr.flag(flag) {
-            return Err(format!("an index list at {at:#x} without its {flag}"));
+        if hdr.flag(flag) == indirect {
+            return Err(if indirect {
+                format!("an indirect index list at {at:#x} with its {flag}")
+            } else {
+                format!("an index list at {at:#x} without its {flag}")
+            });
         }
     }
     let indexed = hdr.flag("Index buffer present");
@@ -450,28 +470,45 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
         ));
     }
     let mut next = at + 4;
-    let mut one = |name: &'static str, field: &str| -> Result<u64, String> {
-        let w = word(read, next, name)?;
-        next += 4;
+    // One word of the list, at `next`, which moves past it.
+    fn one(
+        read: &mut Read,
+        next: &mut u64,
+        name: &'static str,
+        field: &str,
+    ) -> Result<u64, String> {
+        let w = word(read, *next, name)?;
+        *next += by_name(name).size as u64;
         Ok(by_name(name).unpack(&w)?.get(field))
-    };
+    }
     let lo = if indexed {
-        one("Index List: Buffer lo", "Buffer lo")?
+        one(read, &mut next, "Index List: Buffer lo", "Buffer lo")?
     } else {
         0
     };
-    let count = one("Index List: Count", "Count")? as u32;
-    let instances = one("Index List: Instances", "Count")? as u32;
-    let start = one("Index List: Start", "Start")? as u32;
-    let indices = if indexed {
-        let size = match hdr.get("Index size") {
-            0 => 1,
-            1 => 2,
-            _ => 4,
-        };
+    let (mut count, mut instances, mut start) = (0, 0, 0);
+    if !indirect {
+        count = one(read, &mut next, "Index List: Count", "Count")? as u32;
+        instances = one(read, &mut next, "Index List: Instances", "Count")? as u32;
+        start = one(read, &mut next, "Index List: Start", "Start")? as u32;
+    }
+    let indirect = if indirect {
+        let w = word(read, next, "Index List: Indirect buffer")?;
+        next += 8;
+        let s = by_name("Index List: Indirect buffer").unpack(&w)?;
+        Some((s.get("Address hi") << 32) | s.get("Address lo"))
+    } else {
+        None
+    };
+    let size = match hdr.get("Index size") {
+        0 => 1,
+        1 => 2,
+        _ => 4,
+    };
+    let mut indices = if indexed {
         Some(Indices {
             va: (hdr.get("Index buffer hi") << 32) | lo,
-            bytes: one("Index List: Buffer size", "Size")?,
+            bytes: one(read, &mut next, "Index List: Buffer size", "Size")?,
             size,
             restart: hdr.flag("Restart enable"),
         })
@@ -486,7 +523,23 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
         }
         None
     };
-    if instances == 0 {
+    if let Some(va) = indirect {
+        let words = if indexed { 5 } else { 4 };
+        let raw = read_bytes(read, va, 4 * words, "the words of an indirect draw")?;
+        let w = |i: usize| {
+            u32::from_le_bytes([raw[4 * i], raw[4 * i + 1], raw[4 * i + 2], raw[4 * i + 3]])
+        };
+        count = w(0);
+        instances = w(1);
+        if let Some(i) = indices.as_mut() {
+            let skip = u64::from(w(2)) * u64::from(i.size);
+            i.va = i.va.wrapping_add(skip);
+            i.bytes = i.bytes.saturating_sub(skip);
+            start = w(3);
+        } else {
+            start = w(2);
+        }
+    } else if instances == 0 {
         return Err(format!("an index list at {at:#x} of no instances"));
     }
     Ok((
@@ -496,6 +549,7 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
             count,
             instances,
             start,
+            indirect,
             vertex: VertexState::default(),
             ppp: PppState::default(),
         },
