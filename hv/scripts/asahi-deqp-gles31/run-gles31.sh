@@ -18,6 +18,8 @@
 # module whose folder the image holds. GZ15B_CONFIG names the EGL config of
 # the pbuffer (`--deqp-gl-config-name`, card GZ19: `rgba8888d24s8ms0`, the
 # config of the must-pass lists); else dEQP takes its default.
+# GZ15B_SIZE is the width and height of the pbuffer (else 64; the
+# must-pass lists of GLES 3.1 run at 256, and geometry_shading needs it).
 # check-shell-paths: no-errexit a case that fails or crashes deqp-gles31 is a result, and the runner goes on
 img=${GZ15B_IMAGE:-/mnt}
 if [ -d "$img/deqp-gles31" ]; then m=gles31; else m=gles3; fi
@@ -45,8 +47,8 @@ for arg in "$@"; do
 	: >/tmp/gz15b-results.txt
 	while [ -s /tmp/gz15b-left.txt ]; do
 		./deqp-$m --deqp-caselist-file=/tmp/gz15b-left.txt \
-			--deqp-surface-type=pbuffer --deqp-surface-width=64 \
-			--deqp-surface-height=64 --deqp-log-filename=/tmp/gz15b.qpa \
+			--deqp-surface-type=pbuffer --deqp-surface-width="${GZ15B_SIZE:-64}" \
+			--deqp-surface-height="${GZ15B_SIZE:-64}" --deqp-log-filename=/tmp/gz15b.qpa \
 			--deqp-log-images=disable --deqp-log-shader-sources=disable \
 			--deqp-watchdog=disable \
 			${GZ15B_CONFIG:+--deqp-gl-config-name=$GZ15B_CONFIG} >/tmp/gz15b.out 2>&1

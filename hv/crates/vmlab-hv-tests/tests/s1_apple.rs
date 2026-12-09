@@ -6849,7 +6849,8 @@ fn the_deqp_gles31_geometry_and_tessellation_cases_run_on_mesa_asahi_in_the_gues
 /// case a start of the program, each line vmlab-hv logs about the GPU kept
 /// with the case that made it (`@H <case> <line>`), the guest's
 /// `ASAHI_MESA_DEBUG` the words of the variable `debug_env` when it is set,
-/// and dEQP's EGL config `VMLAB_HV_TEST_APPLE_DEQP_CONFIG` when that is set.
+/// and dEQP's EGL config `VMLAB_HV_TEST_APPLE_DEQP_CONFIG` and the size of
+/// its pbuffer `VMLAB_HV_TEST_APPLE_DEQP_SIZE` when those are set.
 /// Asserts that every case got a result, and appends the results to the
 /// file that `out_env` names when it is set.
 fn gles_deqp_baseline(
@@ -6890,6 +6891,16 @@ fn gles_deqp_baseline(
     );
     if !config.is_empty() {
         debug.push_str(&format!("GZ15B_CONFIG={config} "));
+    }
+    // And the size of the pbuffer: 256 as the GLES 3.1 must-pass lists
+    // run, else the runner's 64.
+    let size = std::env::var("VMLAB_HV_TEST_APPLE_DEQP_SIZE").unwrap_or_default();
+    assert!(
+        size.chars().all(|c| c.is_ascii_digit()),
+        "VMLAB_HV_TEST_APPLE_DEQP_SIZE is a number of pixels: {size:?}"
+    );
+    if !size.is_empty() {
+        debug.push_str(&format!("GZ15B_SIZE={size} "));
     }
     let (_dir, mut machine, mut serial) = gz22_machine(boot, deqp, prefix);
     let mut n = 0;
