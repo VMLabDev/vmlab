@@ -170,6 +170,11 @@ pub mod layout {
         /// `agx_pipe.c`).
         pub const PPP_MULTISAMPLECTL: u64 = 0x18;
         pub const DBIAS_BASE: u64 = 0x28;
+        /// Within `JobParameters1` (GZ25e): `aux_fb_info.isp_ctl`, after
+        /// the depth bias array. The kernel writes `0xc000` and the
+        /// render command's `DRM_ASAHI_RENDER_DBIAS_IS_INT`, the hardware
+        /// bit itself (bit 18, `queue/render.rs`).
+        pub const ISP_CTL: u64 = 0x30;
         /// Within `JobParameters1` (GZ25): `isp_oclqry_base`, the buffer of
         /// 64-bit occlusion results the render pass counts into, after
         /// `aux_fb_info` and `isp_zls_pixels`.
@@ -535,6 +540,9 @@ pub struct ZsWords {
     pub scissor_base: u64,
     /// The depth bias array: a VA of the context.
     pub dbias_base: u64,
+    /// `isp_ctl` (GZ25e): its bit 18 says how the hardware reads the
+    /// depth bias array ([`super::zs::DBIAS_IS_INT`]).
+    pub isp_ctl: u32,
     /// The `ZLS Control` word.
     pub zls_ctrl: u64,
     pub z_load: u64,
@@ -1384,6 +1392,7 @@ impl Engine<'_> {
                 zs: ZsWords {
                     scissor_base: self.vm.read_u64(params1 + SCISSOR_BASE)?,
                     dbias_base: self.vm.read_u64(params1 + DBIAS_BASE)?,
+                    isp_ctl: self.vm.read_u32(params1 + ISP_CTL)?,
                     zls_ctrl: self.vm.read_u64(params1 + ZLS_CTRL)?,
                     z_load: self.vm.read_u64(params1 + Z_LOAD)?,
                     z_store: self.vm.read_u64(params1 + Z_STORE)?,

@@ -184,10 +184,20 @@ pub struct DepthBias {
     /// The hardware's integer formula (`DRM_ASAHI_RENDER_DBIAS_IS_INT`,
     /// GZ25d): `constant` is an offset in depth units of 0 to 1, not a
     /// factor of the depth buffer's least representable value. The entry
-    /// alone does not say; the depth buffer's format does
-    /// ([`super::draw`]).
+    /// alone does not say; bit [`DBIAS_IS_INT`] of the render command's
+    /// `isp_ctl` does (GZ25e, [`super::draw`]).
     pub integer: bool,
 }
+
+/// The bit of a fragment job's `isp_ctl` that makes the hardware read each
+/// depth bias entry's constant as an offset in depth units (GZ25e): the
+/// kernel copies the render command's `DRM_ASAHI_RENDER_DBIAS_IS_INT` to it
+/// unchanged, "chosen to match hardware bit". Mesa's GL driver sets it for
+/// a `Z16_UNORM` depth buffer (`agx_pipe.c`), its Vulkan driver for a draw
+/// with a depth bias into a `D16_UNORM` attachment or with
+/// `LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT` into any (`hk_cmd_draw.c`),
+/// so the bit, and not the depth format, decides.
+pub const DBIAS_IS_INT: u32 = 1 << 18;
 
 /// The most entries of either array a draw may name: the width of the
 /// index fields of `Depth bias/Scissor` (GR8).

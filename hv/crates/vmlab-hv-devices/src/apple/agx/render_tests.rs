@@ -3849,25 +3849,59 @@ fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile
 /// GZ25d (R2 of `GZ25c-REPORT.md`): a depth bias on a 16-bit depth buffer
 /// takes the hardware's integer formula, whose constant is an offset in
 /// depth units (`hk_depth_bias_factor`: Mesa's Vulkan driver writes the
-/// application's constant factor over 2^15). The blended scene into a
-/// 16-bit depth buffer cleared to 1, both draws biased by an entry of
-/// 4096 / 2^15 = 0.125: every sure pixel stores its triangle's depth plus
-/// 0.125, within one step of the 16-bit buffer, and the cleared ones 1.
-/// The reference is the formula: the depth of the flat triangles moved by
-/// the constant, with no slope.
+/// application's constant factor over 2^15, and sets
+/// `DRM_ASAHI_RENDER_DBIAS_IS_INT`, the job's `isp_ctl` bit 18). The
+/// blended scene into a 16-bit depth buffer cleared to 1, both draws biased
+/// by an entry of 4096 / 2^15 = 0.125: every sure pixel stores its
+/// triangle's depth plus 0.125, within one step of the 16-bit buffer, and
+/// the cleared ones 1. The reference is the formula: the depth of the flat
+/// triangles moved by the constant, with no slope. Mesa's GL driver writes
+/// the same entry for `glPolygonOffset(0, 1 / 16)` (GL's units times two,
+/// `agx_upload_depth_bias`) and the same bit (`agx_pipe.c`).
 #[test]
 fn a_depth_bias_on_a_16_bit_depth_buffer_moves_the_depth_by_its_constant() {
+    biased_depth_case(true, true, 0.125, 0.125);
+}
+
+/// GZ25e (N1 of #1911): the bit, not the format, chooses the formula. Mesa's
+/// Vulkan driver sets `DRM_ASAHI_RENDER_DBIAS_IS_INT` for
+/// `LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT` on a float depth buffer and
+/// writes the constant factor over 2^23 (`hk_depth_bias_factor`): an entry
+/// of 0.125 on the 32-bit float buffer is an offset of 0.125 there too.
+#[test]
+fn a_forced_unorm_depth_bias_on_a_float_depth_buffer_moves_the_depth_by_its_constant() {
+    biased_depth_case(false, true, 0.125, 0.125);
+}
+
+/// GZ25e: without the bit a 16-bit depth buffer's entry is a factor of the
+/// format's least representable value, as Vulkan's `vkCmdSetDepthBias`: an
+/// entry of 0.125 moves no depth by a step of 16 bits.
+#[test]
+fn a_depth_bias_without_the_integer_bit_is_a_factor_on_a_16_bit_depth_buffer() {
+    biased_depth_case(true, false, 0.125, 0.0);
+}
+
+/// The blended scene with both draws biased by an entry of constant `entry`
+/// into a 16-bit depth buffer when `unorm16`, else the 32-bit float one,
+/// with `isp_ctl`'s [`super::zs::DBIAS_IS_INT`] when `integer`: every sure pixel
+/// stores its triangle's depth plus `offset` (one step of a 16-bit buffer,
+/// or 2^-20 of a float one, either way), and the cleared ones 1.
+fn biased_depth_case(unorm16: bool, integer: bool, entry: f32, offset: f32) {
     use super::vdm_tests::pack;
-    const BIAS: f32 = 4096.0 / 32768.0;
-    let scene = blend_scene_with(false, false, Some([BIAS, 0.0, 0.0]), true);
+    let scene = blend_scene_with(false, false, Some([entry, 0.0, 0.0]), true);
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
-    let zls = pack("ZLS Control", &[("Z Store", 1), ("Z Format", 2)]);
-    scene.kwrite64(
-        params + layout::fragment::ZLS_CTRL,
-        u64::from_le_bytes(zls.try_into().unwrap()),
-    );
-    // A 16-bit depth's clear is its integer (`agx_pipe.c`).
-    scene.kwrite32(params + 0x348 + layout::fragment::BG_DEPTH, 0xffff);
+    if unorm16 {
+        let zls = pack("ZLS Control", &[("Z Store", 1), ("Z Format", 2)]);
+        scene.kwrite64(
+            params + layout::fragment::ZLS_CTRL,
+            u64::from_le_bytes(zls.try_into().unwrap()),
+        );
+        // A 16-bit depth's clear is its integer (`agx_pipe.c`).
+        scene.kwrite32(params + 0x348 + layout::fragment::BG_DEPTH, 0xffff);
+    }
+    if integer {
+        scene.kwrite32(params + layout::fragment::ISP_CTL, 0xc000 | super::zs::DBIAS_IS_INT);
+    }
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
         return;
@@ -3877,7 +3911,11 @@ fn a_depth_bias_on_a_16_bit_depth_buffer_moves_the_depth_by_its_constant() {
     assert_eq!(renderer.timing().unwrap().draws, 2);
     let image = Target {
         index: 0,
-        format: Format::R8G8Unorm,
+        format: if unorm16 {
+            Format::R8G8Unorm
+        } else {
+            Format::R32Float
+        },
         layout: Layout::GpuTiled,
         width: WIDTH,
         height: HEIGHT,
@@ -3896,15 +3934,22 @@ fn a_depth_bias_on_a_16_bit_depth_buffer_moves_the_depth_by_its_constant() {
             checked += 1;
             let want = if z < 1.0 {
                 biased += 1;
-                z + BIAS
+                (z + offset).min(1.0)
             } else {
                 1.0
             };
-            let want = (want * 65535.0).round() as i32;
             let at = image.offset(x, y);
-            let got = i32::from(u16::from_le_bytes([zs[at], zs[at + 1]]));
-            if got.abs_diff(want) > 1 {
-                wrong.push(format!("depth at ({x}, {y}): {got}, not {want}"));
+            if unorm16 {
+                let want = (want * 65535.0).round() as i32;
+                let got = i32::from(u16::from_le_bytes([zs[at], zs[at + 1]]));
+                if got.abs_diff(want) > 1 {
+                    wrong.push(format!("depth at ({x}, {y}): {got}, not {want}"));
+                }
+            } else {
+                let got = f32::from_le_bytes(zs[at..at + 4].try_into().unwrap());
+                if (got - want).abs() > 1.0 / (1 << 20) as f32 {
+                    wrong.push(format!("depth at ({x}, {y}): {got}, not {want}"));
+                }
             }
         }
     }
@@ -3915,7 +3960,9 @@ fn a_depth_bias_on_a_16_bit_depth_buffer_moves_the_depth_by_its_constant() {
         &wrong[..wrong.len().min(12)]
     );
     assert!(biased > (WIDTH * HEIGHT / 4) as usize, "{biased} pixels");
-    eprintln!("GZ25d: {biased} biased depths of {checked} match the reference");
+    eprintln!(
+        "GZ25e: {biased} depths of {checked} biased by {offset} (16-bit {unorm16}, integer {integer}) match the reference"
+    );
 }
 
 // ---------------------------------------------------------------------
