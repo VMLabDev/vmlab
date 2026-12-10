@@ -70,7 +70,9 @@ impl Tx<'_> {
         match index.kind {
             // A negative offset is past the array.
             Kind::Imm => Ok(self.m.constant_u32(index.value as u32)),
-            Kind::Reg if index.size == 32 => self.read(index, 0, false).ok_or_else(|| "index".to_string()),
+            Kind::Reg if index.size == 32 => self
+                .read(index, 0, false)
+                .ok_or_else(|| "index".to_string()),
             _ => Err("the stack index is not an immediate or a 32-bit register".into()),
         }
     }

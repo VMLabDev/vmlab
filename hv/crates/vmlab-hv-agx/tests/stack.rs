@@ -102,7 +102,10 @@ fn spilling_kernel() -> (Vec<u8>, Vec<&'static str>) {
         // `linear`'s store.
         (hex("620900000000"), "ldimm    r2, 0"),
         (hex("620d10000000"), "ldimm    r3, 16"),
-        (hex("4509040400c01200"), "store    r1, dr2, r0.sx, i32, x, a"),
+        (
+            hex("4509040400c01200"),
+            "store    r1, dr2, r0.sx, i32, x, a",
+        ),
         (hex("8800"), "stop"),
     ];
     let code = parts.iter().flat_map(|(b, _)| b.iter().copied()).collect();
@@ -124,14 +127,22 @@ impl DeviceMemory for Paged {
     fn read(&self, a: u64) -> Option<u32> {
         let top = TABLE + 8 * ((OUT >> 25) & (TABLE_TOP - 1));
         let second = Self::second() + 8 * ((OUT >> 14) & (TABLE_SECOND - 1));
-        let entry = |a: u64, e: u64| if a.is_multiple_of(8) { e as u32 } else { (e >> 32) as u32 };
+        let entry = |a: u64, e: u64| {
+            if a.is_multiple_of(8) {
+                e as u32
+            } else {
+                (e >> 32) as u32
+            }
+        };
         if a & !7 == top {
             return Some(entry(a, Self::second()));
         }
         if a & !7 == second {
             return Some(entry(a, DEVICE));
         }
-        if (TABLE..TABLE + 8 * (TABLE_TOP + TABLE_SECOND)).contains(&a) || (ZERO..ZERO + 8).contains(&a) {
+        if (TABLE..TABLE + 8 * (TABLE_TOP + TABLE_SECOND)).contains(&a)
+            || (ZERO..ZERO + 8).contains(&a)
+        {
             return Some(0);
         }
         self.words.get(&a).copied()

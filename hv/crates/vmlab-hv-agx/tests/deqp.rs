@@ -30,14 +30,7 @@ const PARTS: usize = 5038;
 /// fragments (slice 4: `sample_mask`, `pixwait`, GZ9), memory through the
 /// address table (slice 5: `load`). The stack (`stack_adjust`,
 /// `stack_load`, `stack_store`) is in the table since GZ28f.
-const LATER: &[&str] = &[
-    "iter",
-    "st_var",
-    "smpf",
-    "sample_mask",
-    "pixwait",
-    "load",
-];
+const LATER: &[&str] = &["iter", "st_var", "smpf", "sample_mask", "pixwait", "load"];
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())

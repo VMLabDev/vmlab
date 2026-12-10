@@ -17,7 +17,15 @@ enum Ix {
 }
 
 /// `stack_load` or `stack_store` of the register at half `reg`, long.
-fn stack_op(load: bool, reg: u64, reg32: bool, index: Ix, format: u64, mask: u64, shift: u64) -> [u8; 8] {
+fn stack_op(
+    load: bool,
+    reg: u64,
+    reg32: bool,
+    index: Ix,
+    format: u64,
+    mask: u64,
+    shift: u64,
+) -> [u8; 8] {
     let (o, ot) = match index {
         Ix::Imm(v) => (u64::from(v), 1),
         Ix::Reg(h) => (h, 0),
@@ -55,7 +63,9 @@ fn adjust(words: i16) -> [u8; 8] {
 }
 
 fn line(bytes: &[u8]) -> String {
-    decode_one(bytes, 0).unwrap().disasm(0)[28..].trim().to_string()
+    decode_one(bytes, 0).unwrap().disasm(0)[28..]
+        .trim()
+        .to_string()
 }
 
 fn translate_code(parts: &[&[u8]], stage: Stage) -> Result<Vec<u32>, String> {
@@ -138,7 +148,13 @@ fn a_stack_access_mesa_does_not_write_is_refused_by_name() {
 
 #[test]
 fn the_stack_is_as_long_as_the_largest_adjustment() {
-    let code: Vec<u8> = [&adjust(16)[..], &adjust(40)[..], &adjust(-40)[..], &STOP[..]].concat();
+    let code: Vec<u8> = [
+        &adjust(16)[..],
+        &adjust(40)[..],
+        &adjust(-40)[..],
+        &STOP[..],
+    ]
+    .concat();
     let program = from_parts(&code, None).unwrap();
     assert_eq!(stack_words(&program), 40);
     let program = from_parts(&STOP, None).unwrap();

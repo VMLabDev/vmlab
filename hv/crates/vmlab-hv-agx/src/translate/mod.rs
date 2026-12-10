@@ -544,10 +544,7 @@ pub fn translate(
     // submission does not see as the group left them: such a kernel gets no
     // save area, and its threads are refused as before. So does a kernel
     // with a stack (GZ28f): the record holds no stack.
-    if t.ks.resume.is_some()
-        && t.ks.local.is_none()
-        && t.ks.blocks.is_empty()
-        && t.stack.is_none()
+    if t.ks.resume.is_some() && t.ks.local.is_none() && t.ks.blocks.is_empty() && t.stack.is_none()
     {
         t.iface.resume_bytes = resume::record_bytes(t.iface.uniform_halves);
     }
