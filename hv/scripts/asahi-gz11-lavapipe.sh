@@ -5,7 +5,7 @@
 # of vmlab-hv-tests' s1_apple, and after it the seam of GZ20 (the proof of
 # GS2), the_proof_scene_of_gs2_on_mesa_asahi_reaches_the_screen_and_matches_the_reference,
 # and the seam of GZ29 (the proof of GS3, the known picture through Vulkan),
-# the_known_picture_through_vulkan_on_mesa_honeykrisp_reaches_the_screen_and_matches_the_reference,
+# the_vulkan_picture_of_honeykrisp_reaches_the_screen_and_matches_the_reference,
 # with the agx GPU of the description on
 # `render_device = "software"`, run in a throwaway archlinux:latest
 # container with Arch's lavapipe (vulkan-swrast) as the only Vulkan driver.
@@ -85,7 +85,7 @@ LD_LIBRARY_PATH=/virgl VK_DRIVER_FILES="$icd" \
 	VMLAB_HV_TEST_APPLE_GZ29_SCREENSHOT=/out/gz29-screenshot.ppm \
 	/in/s1_apple --exact the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference \
 	the_proof_scene_of_gs2_on_mesa_asahi_reaches_the_screen_and_matches_the_reference \
-	the_known_picture_through_vulkan_on_mesa_honeykrisp_reaches_the_screen_and_matches_the_reference \
+	the_vulkan_picture_of_honeykrisp_reaches_the_screen_and_matches_the_reference \
 	--nocapture --test-threads 1
 ' 2>&1 | tee "$out/seam.log" || status=$?
 echo "asahi-gz11-lavapipe: exit $status" | tee -a "$out/seam.log"

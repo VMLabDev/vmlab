@@ -5685,8 +5685,7 @@ fn the_proof_scene_of_gs2_on_mesa_asahi_reaches_the_screen_and_matches_the_refer
     vmlab_ci_no_host_assets,
     ignore = "requires m1n1, the fork kernel of GZ11, Mesa for aarch64 and the reference picture built from their pinned sources (just asahi-gz29)"
 )]
-fn the_known_picture_through_vulkan_on_mesa_honeykrisp_reaches_the_screen_and_matches_the_reference()
-{
+fn the_vulkan_picture_of_honeykrisp_reaches_the_screen_and_matches_the_reference() {
     let (Some(boot), Some(reference)) = (
         input("VMLAB_HV_TEST_APPLE_GZ11_LINUX"),
         input("VMLAB_HV_TEST_APPLE_GZ29_REFERENCE"),
