@@ -449,6 +449,35 @@ fn a_texture_view_is_read_through_its_last_level() {
     let kept = full.host_offset(2) as usize;
     assert_eq!(tree.to_host(&short), host[..kept]);
 
+    // A solid last tile that the level fills 2 by 2 of: its copies lie
+    // past the level's last element, and the span keeps them.
+    let mut c = shape(Tiling::Gpu, RGBA8, 50, 34);
+    c.compressed = true;
+    let mut t = texture(c, Dimension::D2);
+    t.acceleration = Some(0x15_0010_0000);
+    let full = t.miptree().unwrap();
+    let tree = t.read_tree().unwrap();
+    let first = full.offset(0, 0, 48, 32);
+    assert!(full.offset(0, 0, 49, 33) + 4 < first + 32, "the copies pass the last element");
+    assert_eq!(tree.size, first + 32);
+    let host = pattern(&full);
+    let mut guest = vec![0u8; full.size as usize];
+    full.to_guest(&host, &mut guest);
+    let colour = [1u8, 2, 3, 4];
+    for k in 0..8 {
+        let at = first as usize + 4 * k;
+        guest[at..at + 4].copy_from_slice(&colour);
+    }
+    let m = tree.metadata.as_ref().unwrap();
+    let mut meta = vec![0u8; m.size as usize];
+    full.mark_uncompressed(&mut meta);
+    let at = tree.metadata_offset(0, 0, 3, 2).unwrap() as usize;
+    meta[at..at + 8].copy_from_slice(&solid_tile_word(4).unwrap().to_le_bytes());
+    let mut short = guest[..tree.size as usize].to_vec();
+    assert_eq!(tree.resolve_compression(&mut short, &meta), Ok(0));
+    let o = tree.offset(0, 0, 49, 33) as usize;
+    assert_eq!(short[o..o + 4], colour, "the solid tile's last texel");
+
     // A sparse view's page table is of the whole image.
     let sparse = Texture {
         sparse: true,

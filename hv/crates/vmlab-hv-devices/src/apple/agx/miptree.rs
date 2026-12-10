@@ -601,9 +601,14 @@ impl Miptree {
     /// image in a format of its blocks starts at the level's address and
     /// names the image's `Page-aligned layers`, so its padded span is a
     /// whole page from that address, which can run past the image's last
-    /// mapped page. The caller keeps `level` inside the tree. GZ28l: the
-    /// metadata keeps the levels kept, so a reader of it reaches no level
-    /// past the span; its buffer's size stays.
+    /// mapped page. The caller keeps `level` inside the tree.
+    ///
+    /// GZ28l: the metadata keeps the levels kept, so a reader of it reaches
+    /// no level past the span; its buffer's size stays. A level with
+    /// metadata keeps its last tile's first 8 elements too, where a solid
+    /// tile holds the copies of its colour (`libagx_fast_clear`): in a
+    /// tile the level does not fill they lie past its last element, in the
+    /// tile's padding, which is the image's memory.
     pub fn through_level(&self, level: u32) -> Miptree {
         let mut tree = self.clone();
         tree.levels.truncate(level as usize + 1);
@@ -611,17 +616,25 @@ impl Miptree {
             m.levels.truncate(level as usize + 1);
         }
         let bytes = u64::from(self.shape.pixel_bytes());
-        let end = tree
-            .levels
-            .iter()
-            .enumerate()
-            .map(|(l, lv)| {
-                // An element's offset grows with each coordinate, so the
-                // last element of the level's last layer is its last byte.
-                self.offset(l as u32, lv.layers - 1, lv.width_el - 1, lv.height_el - 1) + bytes
+        let elements = tree.levels.iter().enumerate().map(|(l, lv)| {
+            // An element's offset grows with each coordinate, so the last
+            // element of the level's last layer is its last byte.
+            self.offset(l as u32, lv.layers - 1, lv.width_el - 1, lv.height_el - 1) + bytes
+        });
+        // The metadata's tiles are 16 by 16 samples (`Miptree::new`).
+        let (sx, sy) = match self.shape.samples {
+            4 => (2, 2),
+            2 => (1, 2),
+            _ => (1, 1),
+        };
+        let copies = tree.metadata.iter().flat_map(|m| {
+            m.levels.iter().enumerate().map(|(l, &(_, tw, th))| {
+                let lv = &tree.levels[l];
+                let (x, y) = ((tw - 1) * (16 / sx), (th - 1) * (16 / sy));
+                self.offset(l as u32, lv.layers - 1, x, y) + 8 * bytes
             })
-            .max()
-            .unwrap_or(0);
+        });
+        let end = elements.chain(copies).max().unwrap_or(0);
         tree.size = end.min(self.size);
         tree
     }
