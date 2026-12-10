@@ -102,7 +102,40 @@ No fix was needed past #1941.
 
 ## K5. N2 of #1941: the GLES 3 groups whose vertex shaders sample
 
-See the section below.
+The two GLES 3 groups whose vertex shaders sample,
+`dEQP-GLES3.functional.texture.vertex` and the `_vertex` cases of
+`shaders.texture_functions`, were run at `8134b659e` (which holds #1941)
+with GZ18b's runner (`measure/gz18b/run.sh`, `GZ18B_DIR=b1960/gles3`, a
+`deqp-gles3` image built by it) on RADV `renderD129` under the lock, with
+the must-pass EGL config (`VMLAB_HV_TEST_APPLE_DEQP_CONFIG=rgba8888d24s8ms0`,
+`VMLAB_HV_TEST_APPLE_DEQP_SIZE=256`). No GLES 3 run of these groups
+existed before, so there is no earlier count to compare with; what the
+runs show is where the failures come from. The lines are in
+`measure/gz28k/gles3-texture-functions.txt.gz` (failures and vmlab-hv's
+lines) and `gles3-texture-vertex.txt.gz` (without vmlab-hv's INFO lines).
+
+| Group | Cases | Pass | Fail |
+|---|---|---|---|
+| `shaders.texture_functions`, `_vertex` | 267 | 226 | 41 |
+| `shaders.texture_functions`, `_fragment` | 319 | 264 | 55 |
+| `texture.vertex` | 198 | 0 | 198 |
+
+- Of the 41 vertex failures, 39 have a `_fragment` twin that fails too,
+  so their cause is the function or the texture and not the stage. The
+  other two, `textureprojgrad.isampler2d_vec3_vertex` and `_vec4_vertex`,
+  fail with no line of vmlab-hv while their fragment twins pass. Not
+  traced.
+- No case met GZ28i's guard ("reads ... which the draw's layout does not
+  give it"): every vertex shader samples in the vertex set.
+- **`texture.vertex` stops before its draws.** In every case a kernel of
+  Mesa's GL driver is refused, "imgwblk: no image binding for ts2", with a
+  channel error, so the textures the vertex shaders sample are not what
+  the test made. The cause is that kernel's image write, not the vertex
+  shader's set. Not traced. With dEQP's default config (no
+  `DEQP_CONFIG`) all 198 are NotSupported ("MSAA config not supported by
+  this test"), and naming the 267 `_vertex` cases one by one runs one
+  dEQP process a case, which does not finish in the runner's 30 minutes:
+  the group prefix runs them in 697 s.
 
 ## Commands
 
@@ -111,4 +144,6 @@ cargo test -p vmlab-hv-devices --lib sampling_tests
 cargo test -p vmlab-hv-devices --lib the_shadow_sample   # a device: lavapipe or VMLAB_HV_TEST_AGX_RENDER_NODE
 GZ28_DIR=<work> GZ28_NAMES=<repo>/hv/docs/plans/phase-asahi/measure/gz28k/cases.txt \
     hv/docs/plans/phase-asahi/measure/gz28/run.sh glsl 0
+VMLAB_HV_TEST_APPLE_DEQP_CONFIG=rgba8888d24s8ms0 VMLAB_HV_TEST_APPLE_DEQP_SIZE=256 GZ18B_DIR=<work> \
+    hv/docs/plans/phase-asahi/measure/gz18b/run.sh dEQP-GLES3.functional.shaders.texture_functions.
 ```
