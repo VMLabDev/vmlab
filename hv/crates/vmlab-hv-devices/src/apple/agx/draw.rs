@@ -1139,7 +1139,7 @@ fn one(
         .find(|place| !written.contains(place))
     {
         return Err(format!(
-            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write",
+            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?} and the layer at {layer:?})",
             missing.0, missing.1
         ));
     }
@@ -1639,6 +1639,12 @@ fn build(
                 .filter(|t| background::class(t.format) == Class::Float)
                 .map(|t| t.index)
                 .collect(),
+            // GZ28e: an integer store into a signed target writes signed.
+            sint_targets: targets
+                .iter()
+                .filter(|t| background::class(t.format) == Class::Sint)
+                .map(|t| t.index)
+                .collect(),
             textures: found.classes.clone(),
             heap_samplers,
             ..Bindings::default()
@@ -1653,6 +1659,13 @@ fn build(
     if stage == Stage::Fragment {
         bindings.address_images =
             spilled_images(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
+        // GZ28e: the storage images it loads and writes through state
+        // slots, by address too.
+        bindings.address_images.extend(fragment_storage_images(
+            &found,
+            &program,
+            &format!("{what} at {va:#x}"),
+        )?);
     }
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
@@ -1925,6 +1938,53 @@ pub fn spilled_images(
         }) {
             out.push(named(d.slot)?);
         }
+    }
+    Ok(out)
+}
+
+/// The storage images a fragment shader loads (an `smpi` marked `rw`) and
+/// writes (an `imgw`) through a state slot (GZ28e): Vulkan's
+/// `fragmentStoresAndAtomics`, which dEQP's layered rendering of
+/// `secondary_cmd_buffer` takes, an image load and store of the pixel in
+/// the layer. The preamble copies each descriptor from the descriptor set
+/// into its slot (`found`, GZ23): a texture descriptor for the load and a
+/// PBE descriptor for the store. Each is an image by address (GZ16c), as a
+/// spilled render target's is (GZ26b3), so a load reads what the stores
+/// before it wrote, and the draw's stores reach guest memory behind the
+/// watch of the texture cache. Mesa's Vulkan driver never compresses a
+/// storage image (`hk_image.c`), so a compressed one is refused by name, as
+/// is one in sparse mode.
+pub fn fragment_storage_images(
+    found: &SlotDescriptors,
+    program: &vmlab_hv_agx::program::Program,
+    what: &str,
+) -> Result<Vec<translate::AddressImage>, String> {
+    let (written, loaded) = super::compute::image_slots(program);
+    let bytes = |ts: u32| {
+        found.textures.get(&ts).ok_or_else(|| {
+            format!("{what}: a storage image of state slot {ts}, which no state store fills")
+        })
+    };
+    let mut out = Vec::new();
+    for ts in written {
+        let (image, compressed) = image::decode_written(bytes(ts)?)
+            .map_err(|e| format!("{what}: the storage image of slot {ts}: {e}"))?;
+        if compressed.is_some() {
+            return Err(format!(
+                "{what}: the storage image of slot {ts}: compressed, which Mesa's Vulkan driver does not make"
+            ));
+        }
+        out.push(
+            image
+                .address_image(ts, [0, 1, 2, 3])
+                .map_err(|e| format!("{what}: the storage image of slot {ts}: {e}"))?,
+        );
+    }
+    for ts in loaded {
+        let named = |e: String| format!("{what}: the loaded image of slot {ts}: {e}");
+        let t = texture::decode_texture(bytes(ts)?).map_err(named)?;
+        let image = WrittenImage::from_texture(&t).map_err(named)?;
+        out.push(image.address_image(ts, t.swizzle).map_err(named)?);
     }
     Ok(out)
 }

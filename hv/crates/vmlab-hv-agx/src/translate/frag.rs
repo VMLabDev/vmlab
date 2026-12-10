@@ -39,7 +39,7 @@
 
 use std::collections::HashMap;
 
-use super::{Class, Stage, TranslateError, Tx, class_type, format_class, outside, vec4};
+use super::{Class, Stage, TranslateError, Tx, class_type, outside, vec4};
 use crate::isa::{Instr, Kind, Op, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -409,7 +409,7 @@ impl Tx<'_> {
                 .iter()
                 .find(|s| s.op == Op::StTile && s.immediate("offset") == Some(u64::from(offset)))
                 .map(|s| self.store_class(s.modifier("format").unwrap_or(0), rt))
-                .unwrap_or_else(|| format_class(ins.modifier("format").unwrap_or(0)));
+                .unwrap_or_else(|| self.integer_class(ins.modifier("format").unwrap_or(0), rt));
             let out = self
                 .output(rt, class)
                 .map_err(|w| outside(ins, "main", w))?;
@@ -471,7 +471,7 @@ impl Tx<'_> {
             .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
         let class = match self.outputs.get(&rt) {
             Some((_, c)) => *c,
-            None => format_class(ins.modifier("format").unwrap_or(0)),
+            None => self.integer_class(ins.modifier("format").unwrap_or(0), rt),
         };
         let out = self.output(rt, class)?;
         let texel = self.m.emit(op::LOAD, &vec4(class), &[out]);

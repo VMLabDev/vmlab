@@ -399,6 +399,12 @@ pub fn background(
             .filter(|t| class(t.format) == Class::Float)
             .map(|t| t.index)
             .collect(),
+        // GZ28e: the clear of a signed integer target writes signed.
+        sint_targets: targets
+            .iter()
+            .filter(|t| class(t.format) == Class::Sint)
+            .map(|t| t.index)
+            .collect(),
         local_size: [0; 3],
         heap_samplers: 0,
         bound_samplers: 0,
@@ -522,6 +528,7 @@ pub fn end_of_tile(
         uvs_outputs: 0,
         uvs_varyings: false,
         float_targets: Vec::new(),
+        sint_targets: Vec::new(),
         heap_samplers: 0,
         bound_samplers: 0,
         local_size: [0; 3],
