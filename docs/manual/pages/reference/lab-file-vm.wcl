@@ -415,8 +415,12 @@ SRC
     aborted, and the guest's driver reports a GPU channel error for it;
     Mesa's compute blit and layered render passes are among those. One
     known fault is not refused: on a hardware host GPU, a draw whose vertex
-    buffer transform feedback filled draws nothing. Mesa's
-    Vulkan driver runs in part and is not yet a supported surface. The M1 takes no other mode, and no
+    buffer transform feedback filled draws nothing. The guest also runs
+    Mesa's Vulkan driver for the M1 (honeykrisp), up to Vulkan 1.3 with
+    dynamic rendering: draws with textures, blending and depth, compute
+    shaders that write images, occlusion queries, and render passes of
+    several attachments, layers and samples. vmlab-hv refuses by name what
+    the model does not run yet, as for OpenGL ES. The M1 takes no other mode, and no
     `vram`. Online snapshots are refused, as for every accelerated GPU on
     vmlab-hv; offline snapshots are not affected.
   DOC

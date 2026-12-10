@@ -251,18 +251,28 @@ static int device(struct scene *s, VkInstance *instance, int honeykrisp)
 		.pApplicationInfo = &app,
 	};
 	TRY(vkCreateInstance(&instance_info, NULL, instance), "vkCreateInstance");
-	uint32_t count = 1;
-	VkResult r = vkEnumeratePhysicalDevices(*instance, &count, &s->physical);
+	/* Mesa's driver for the AGX where the loader has it beside others
+	 * (Fedora's package has lavapipe too), else the first device. */
+	VkPhysicalDevice all[8];
+	uint32_t count = 8;
+	VkResult r = vkEnumeratePhysicalDevices(*instance, &count, all);
 	if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || count < 1)
 		return fail("vkEnumeratePhysicalDevices");
-	VkPhysicalDeviceDriverProperties driver = {
-		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
-	};
-	VkPhysicalDeviceProperties2 props = {
-		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-		.pNext = &driver,
-	};
-	vkGetPhysicalDeviceProperties2(s->physical, &props);
+	VkPhysicalDeviceDriverProperties driver;
+	VkPhysicalDeviceProperties2 props;
+	for (uint32_t i = count; i-- > 0;) {
+		driver = (VkPhysicalDeviceDriverProperties){
+			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+		};
+		props = (VkPhysicalDeviceProperties2){
+			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+			.pNext = &driver,
+		};
+		vkGetPhysicalDeviceProperties2(all[i], &props);
+		s->physical = all[i];
+		if (driver.driverID == DRIVER_ID_HONEYKRISP)
+			break;
+	}
 	printf(NAME ": device %s, API %u.%u.%u\n", props.properties.deviceName,
 	       VK_API_VERSION_MAJOR(props.properties.apiVersion),
 	       VK_API_VERSION_MINOR(props.properties.apiVersion),
