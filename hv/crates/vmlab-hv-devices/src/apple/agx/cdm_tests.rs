@@ -270,7 +270,7 @@ fn the_16_mib_copy_of_non_resident_buffer_copy_src_runs_in_parts_below_the_host_
     for p in &got {
         assert!(p.groups() * ns_per_group <= cdm::PART_TARGET_NS, "{p:?}");
     }
-    assert!(cdm::PART_TARGET_NS < cdm::SUBMISSION_BOUND_NS);
+    const { assert!(cdm::PART_TARGET_NS < cdm::SUBMISSION_BOUND_NS) };
     assert_eq!(got[1].base, [64, 0, 0]);
     assert_eq!(got[1].count, [512, 1, 1]);
     assert_eq!(got[2].base, [576, 0, 0]);
