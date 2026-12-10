@@ -1970,7 +1970,10 @@ fn layered_ms_target(samples: u32) -> Target {
 fn layered_ms_scene(op: &str, samples: u32) -> Scene {
     let scene = layered_scene(op, 3, 3, false);
     let write = |va: u64, bytes: &[u8]| write_pages(&scene, va, bytes);
-    write(PBE0, &target::encode_target_pbe(&layered_ms_target(samples)));
+    write(
+        PBE0,
+        &target::encode_target_pbe(&layered_ms_target(samples)),
+    );
     let (code, main, preamble) = layered_ms_corpus_program("r8g8b8a8_unorm", op, samples);
     write(BG_CODE, &code);
     let before = match op {
@@ -4862,7 +4865,10 @@ fn ms_texture_scene(samples: u32, sample: u8) -> Scene {
     u[9] = (PICK_SET >> 32) as u32;
     let bytes: Vec<u8> = u.iter().flat_map(|w| w.to_le_bytes()).collect();
     write(PICK_UNIFORMS, &bytes);
-    write(PICK_CODE, &vk_program_with("fetch", Some(&ms_fetch_main(sample))));
+    write(
+        PICK_CODE,
+        &vk_program_with("fetch", Some(&ms_fetch_main(sample))),
+    );
     write(
         FS_WORDS,
         &program_words(
@@ -4934,7 +4940,10 @@ fn a_draw_fetches_every_sample_of_a_multisampled_texture() {
                     let at = (y * STRIDE + 4 * x) as usize;
                     let want = sample_pattern(x, y, sample);
                     if bytes[at..at + 4] != want && wrong.len() < 12 {
-                        wrong.push(format!("({x}, {y}): {:?}, want {want:?}", &bytes[at..at + 4]));
+                        wrong.push(format!(
+                            "({x}, {y}): {:?}, want {want:?}",
+                            &bytes[at..at + 4]
+                        ));
                     }
                 }
             }

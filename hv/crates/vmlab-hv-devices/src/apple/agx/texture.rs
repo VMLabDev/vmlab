@@ -165,7 +165,11 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     // for every other.
     let samples = match (ms, s.get("Samples")) {
         (false, 0) => 1,
-        (false, _) => return Err(name("a sample count of an image that is not multisampled".into())),
+        (false, _) => {
+            return Err(name(
+                "a sample count of an image that is not multisampled".into(),
+            ));
+        }
         (true, 0) => 2,
         (true, _) => 4,
     };

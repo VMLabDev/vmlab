@@ -3123,8 +3123,8 @@ impl Gpu {
                 self.features.input_attachments,
             );
             // GZ26b2c: what a multisampled render pass does not take.
-            let checked = checked
-                .and_then(|()| self.multisampled(targets, samples, program, zs.is_some()));
+            let checked =
+                checked.and_then(|()| self.multisampled(targets, samples, program, zs.is_some()));
             let layered = layers > 1
                 || plan.is_some_and(|p| {
                     p.draws
@@ -3725,10 +3725,19 @@ impl Gpu {
             // GZ26b2d: and one for each layer of a draw's multisampled
             // texture.
             let ms_textures: Vec<&MsTexture> = draws
-                .map(|(_, buffers)| buffers.textures.iter().filter_map(|t| t.ms.as_ref()).collect())
+                .map(|(_, buffers)| {
+                    buffers
+                        .textures
+                        .iter()
+                        .filter_map(|t| t.ms.as_ref())
+                        .collect()
+                })
                 .unwrap_or_default();
             let ms_count = ms_sets.len() as u32
-                + ms_textures.iter().map(|t| t.layers.len() as u32).sum::<u32>();
+                + ms_textures
+                    .iter()
+                    .map(|t| t.layers.len() as u32)
+                    .sum::<u32>();
             if bg.is_some() || draw_count != 0 || ms_count != 0 {
                 let mut sizes = vec![
                     vk::DescriptorPoolSize::default()
@@ -5941,13 +5950,17 @@ impl Gpu {
         made: &mut Made,
     ) -> VkResult<MsTexture> {
         let (width, height, _) = h.extent;
-        let texels = u64::from(width) * u64::from(h.samples) * u64::from(height) * u64::from(h.layers);
+        let texels =
+            u64::from(width) * u64::from(h.samples) * u64::from(height) * u64::from(h.layers);
         let texel = (bytes as u64)
             .checked_div(texels)
             .filter(|t| t * texels == bytes as u64)
-            .ok_or_else(|| format!("a multisampled texture of {bytes} bytes, not {texels} texels"))?;
-        let raw = raw_format(texel as usize)
-            .ok_or_else(|| format!("a multisampled texture of texels of {texel} bytes, which has no raw format"))?;
+            .ok_or_else(|| {
+                format!("a multisampled texture of {bytes} bytes, not {texels} texels")
+            })?;
+        let raw = raw_format(texel as usize).ok_or_else(|| {
+            format!("a multisampled texture of texels of {texel} bytes, which has no raw format")
+        })?;
         let wide_width = width * h.samples;
         if wide_width > self.features.max_width {
             return Err(format!(
@@ -5987,7 +6000,9 @@ impl Gpu {
                                 }),
                             None,
                         )
-                        .map_err(vkerr("vkCreateImageView of a layer of a multisampled texture"))?;
+                        .map_err(vkerr(
+                            "vkCreateImageView of a layer of a multisampled texture",
+                        ))?;
                     made.push((vk::Image::null(), view, vk::DeviceMemory::null()));
                     *out = view;
                 }
