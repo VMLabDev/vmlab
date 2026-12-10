@@ -1030,6 +1030,7 @@ impl Target {
             layers: self.view.layers,
             mipmapped: self.view.levels > 1,
             mipmapped_z: false,
+            min_levels: 0,
             linear_stride: match self.layout {
                 Layout::Linear { stride } => stride,
                 Layout::GpuTiled => 0,
@@ -1058,6 +1059,7 @@ impl Target {
             layers: self.view.layers,
             mipmapped: self.view.levels > 1,
             mipmapped_z: false,
+            min_levels: 0,
             linear_stride: 0,
             linear_layer_stride: 0,
             page_aligned_layers: false,

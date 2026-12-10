@@ -21,6 +21,7 @@ fn shape(tiling: Tiling, width: u32, height: u32, layers: u32) -> Shape {
         layers,
         mipmapped: false,
         mipmapped_z: false,
+        min_levels: 0,
         linear_stride: if tiling == Tiling::Linear {
             width * 4
         } else {
