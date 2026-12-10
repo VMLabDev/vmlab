@@ -3389,7 +3389,7 @@ impl Gpu {
                             .any(|d| d.depth_bias.is_some_and(|b| b.integer)) =>
                 {
                     Err(format!(
-                        "a depth bias on a 16-bit depth buffer, an offset in depth units, which needs VK_EXT_depth_bias_control's floatRepresentation, which {} lacks",
+                        "a depth bias under DBIAS_IS_INT, an offset in depth units, which needs VK_EXT_depth_bias_control's floatRepresentation, which {} lacks",
                         self.name
                     ))
                 }

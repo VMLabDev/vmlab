@@ -1,0 +1,11 @@
+# seam.sh in b1923 at 7405916eb, renderD129 (RADV)
+occlusion_queries_and_draws_that_kernels_write exit 0 in 30 s
+  gs3-vk: oq: count: 0 of 7000 pixels are wrong, 5250 drawn
+  gs3-vk: oq: robust: 0 of 7000 pixels are wrong, 3500 drawn
+gles3_occlusion_queries exit 0 in 17 s
+  gz25-oq: frame 2: 0 of 5 queries are wrong, 0 of 14000 pixels are wrong
+the_deqp_vk_occlusion_query_cases_of_gz25b exit 0 in 285 s
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 71 filtered out; finished in 274.48s
+# results/occlusion_query.txt: @R lines by verdict
+    432 Pass
+# @H lines other than INFO: 0
