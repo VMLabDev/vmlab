@@ -222,15 +222,21 @@ fn a_block_written_into_a_3d_image_is_refused_by_name() {
 
 /// GZ28: the copy kernel of Mesa's Vulkan driver sets the tile offset of
 /// its `imgwblk` before the `if` around it, where every thread runs. The
-/// blit above with its `ldimm r1, 0` moved before that `if` translates
-/// and writes the same texels; a constant set inside an `if` is not known
-/// after its `pop_exec`.
+/// blit above with its coordinate and its `ldimm r1, 0` moved before that
+/// `if` translates and writes the same texels; the same `ldimm` inside an
+/// `if` of its own is not known after that `if`'s `pop_exec`.
 #[test]
 fn a_tile_offset_set_before_the_if_around_the_imgwblk_is_known() {
-    let moved = BLIT
-        .replace(" 620500000000 b184", " b184")
-        .replace("62000000 5208c1000000", "62000000 620500000000 5208c1000000");
-    assert_ne!(moved, BLIT);
+    const TAIL: &str = "62000000 5208c1000000 0e0d446658000000 0e09424658000000 \
+                        620500000000 b1848480024a00000a00";
+    let tail = TAIL.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(BLIT.split_whitespace().collect::<Vec<_>>().join(" ").contains(&tail));
+    let blit = BLIT.split_whitespace().collect::<Vec<_>>().join(" ");
+    let moved = blit.replace(
+        &tail,
+        "62000000 0e0d446658000000 0e09424658000000 620500000000 5208c1000000 \
+         b1848480024a00000a00",
+    );
     let program = from_parts(&hex(&moved), None).unwrap();
     let t = translate(&program, Stage::Kernel, &bindings(true)).unwrap();
     let mut uniforms = vec![0u32; 10];
@@ -251,13 +257,12 @@ fn a_tile_offset_set_before_the_if_around_the_imgwblk_is_known() {
     exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
     assert_eq!(device.twice, 0);
     assert_eq!(device.writes.len(), 24 * 22);
+    assert!(device.writes.contains_key(&(AT[0], AT[1])));
 
-    // The same constant set inside the `if` of the first part instead:
-    // an `if` and its `pop_exec` around `ldimm r1, 0`, then the blit's
-    // own `if` with the `imgwblk` and no `ldimm` of its own.
-    let inside = BLIT.replace(" 620500000000 b184", " b184").replace(
-        "62000000 5208c1000000",
-        "62000000 5208c1000000 620500000000 520e00000000 5208c1000000",
+    let inside = blit.replace(
+        &tail,
+        "62000000 5208c1000000 0e0d446658000000 0e09424658000000 620500000000 \
+         520e00000000 5208c1000000 b1848480024a00000a00",
     );
     let program = from_parts(&hex(&inside), None).unwrap();
     let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
