@@ -230,8 +230,8 @@ fn a_tile_offset_set_before_the_if_around_the_imgwblk_is_known() {
     const TAIL: &str = "62000000 5208c1000000 0e0d446658000000 0e09424658000000 \
                         620500000000 b1848480024a00000a00";
     let tail = TAIL.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(BLIT.split_whitespace().collect::<Vec<_>>().join(" ").contains(&tail));
     let blit = BLIT.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(blit.contains(&tail));
     let moved = blit.replace(
         &tail,
         "62000000 0e0d446658000000 0e09424658000000 620500000000 5208c1000000 \

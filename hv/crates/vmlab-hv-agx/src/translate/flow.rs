@@ -325,9 +325,7 @@ impl Tx<'_> {
                     self.ifs = match (ins.op, self.ifs, nest) {
                         (Op::IfIcmp | Op::IfFcmp, Some(n), Some(1)) => Some(n + 1),
                         (Op::ElseIcmp | Op::ElseFcmp, Some(n), Some(1)) if n > 0 => Some(n),
-                        (Op::PopExec, Some(n), Some(k)) if k <= u64::from(n) => {
-                            Some(n - k as u32)
-                        }
+                        (Op::PopExec, Some(n), Some(k)) if k <= u64::from(n) => Some(n - k as u32),
                         _ => None,
                     };
                 }
