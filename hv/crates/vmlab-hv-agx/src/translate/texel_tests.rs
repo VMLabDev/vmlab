@@ -240,10 +240,10 @@ fn a_sample_of_a_multisampled_texel_follows_the_samples_before_it() {
 
 /// GZ28m (F17): Mesa's `pack_pbe` names the store swizzle of a component
 /// only for the format's channels and leaves the rest 0, so the PBE of an
-/// `R32` float image has the swizzle `[0, 0, 0, 0]`. The store keeps the
-/// first components, as many as the format has channels: the red one
-/// reaches channel 0 and the others, whose swizzle also names it, do not
-/// overwrite it. A two-channel format and BGRA keep their order.
+/// `R32` float image has the swizzle `[0, 0, 0, 0]`. A channel takes the
+/// first component that names it: the red one reaches channel 0 and the
+/// others, whose swizzle also names it, do not overwrite it. A two-channel
+/// format and BGRA keep their order.
 #[test]
 fn a_store_keeps_only_the_components_of_the_formats_channels() {
     let mut r32f = format(4, chans(ChannelKind::Float, &[(32, 0)]), false);
@@ -265,4 +265,28 @@ fn a_store_keeps_only_the_components_of_the_formats_channels() {
         bgra8.encode([1, 2, 3, 4])[0],
         3 | 2 << 8 | 1 << 16 | 4 << 24
     );
+}
+
+/// GZ28o (N1 of #1969): the store swizzle of a one-channel format checked
+/// against `pack_pbe`. Its loop names the components of the format's count
+/// of channels, so the PBE of every one-channel format is `[0, 0, 0, 0]`,
+/// an alpha-only one's too (its component 0 is a constant and names no
+/// channel), which the device inverts to `[0, 4, 4, 4]`: channel 0 takes
+/// red. A PBE whose channel 0 takes alpha, `[3, 0, 0, 0]`, inverts to
+/// `[1, 4, 4, 0]` (red to channel 1, which the format lacks, alpha to
+/// channel 0), and the alpha is stored, not dropped for being past the
+/// format's count of channels.
+#[test]
+fn a_one_channel_store_takes_the_component_its_channel_names() {
+    let mut a8 = format(1, chans(ChannelKind::Unorm, &[(8, 0)]), false);
+    a8.check().unwrap();
+    a8.store_swizzle = [0, 4, 4, 4];
+    assert_eq!(a8.encode(f([1.0, 0.0, 0.0, 0.5]))[0], 255);
+    a8.store_swizzle = [1, 4, 4, 0];
+    assert_eq!(a8.encode(f([1.0, 0.0, 0.0, 0.5]))[0], 128);
+    let mut r32ui = format(4, chans(ChannelKind::Uint, &[(32, 0)]), false);
+    r32ui.store_swizzle = [1, 4, 4, 0];
+    assert_eq!(r32ui.encode([7, 8, 9, 10])[0], 10);
+    r32ui.store_swizzle = [4, 4, 4, 4];
+    assert_eq!(r32ui.encode([7, 8, 9, 10])[0], 0, "no component is stored");
 }

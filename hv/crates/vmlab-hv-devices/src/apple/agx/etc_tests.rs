@@ -162,6 +162,7 @@ fn a_mipmapped_image_decodes_level_by_level() {
         mipmapped: true,
         mipmapped_z: false,
         min_levels: 0,
+        stride_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
         page_aligned_layers: true,
