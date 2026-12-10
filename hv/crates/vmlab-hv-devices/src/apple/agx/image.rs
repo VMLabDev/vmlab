@@ -58,7 +58,8 @@ pub struct WrittenImage {
     pub dimension: Dimension,
     pub channels: u64,
     pub kind: u64,
-    /// The memory channel of each component (`Swizzle R` to `A`).
+    /// The memory channel of each component, 4 for one that is dropped
+    /// ([`store_swizzle`] of the PBE's `Swizzle R` to `A`).
     pub swizzle: [u8; 4],
     pub srgb: bool,
     /// The view's level.
@@ -172,7 +173,9 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
         dimension,
         channels,
         kind: s.get("Type"),
-        swizzle: ["Swizzle R", "Swizzle G", "Swizzle B", "Swizzle A"].map(|f| s.get(f) as u8),
+        swizzle: store_swizzle(
+            ["Swizzle R", "Swizzle G", "Swizzle B", "Swizzle A"].map(|f| s.get(f) as u8),
+        ),
         srgb: s.flag("sRGB"),
         level,
         address: s.get("Buffer"),
@@ -380,6 +383,28 @@ impl WrittenImage {
                 t.first_level
             ));
         }
+        // GZ28m (T4): a texture descriptor names no count of levels, and a
+        // view of a level past those its sides give is of an image that
+        // has more: the copy kernels of `hk_cmd_meta.c` load the 2D array
+        // view of a 3D image, whose levels count its depth, a level and a
+        // layer at a time. Its level follows the levels of its sides, so a
+        // view of one layer is laid out with the levels up to its own; the
+        // layers of a view of more are as far apart as the image's count
+        // of levels makes them, which the descriptor does not give.
+        let mut shape = t.shape;
+        if dimension != Dimension::D3
+            && shape.mipmapped
+            && let Ok(own) = Miptree::new(shape).map(|tree| tree.levels.len() as u32)
+            && t.first_level >= own
+        {
+            if shape.layers > 1 {
+                return Err(format!(
+                    "a loaded image: level {} of {} layers, past the {own} levels of its sides, whose layers are as far apart as a count of levels the descriptor does not name",
+                    t.first_level, shape.layers
+                ));
+            }
+            shape.min_levels = shape.min_levels.max(t.first_level + 1);
+        }
         // A storage image reads the format's channels and gives zero and
         // one for the rest, which is the swizzle Mesa writes for them.
         let swizzle = t.swizzle.map(|c| if c < 4 { c } else { 0 });
@@ -391,7 +416,7 @@ impl WrittenImage {
             srgb: t.srgb,
             level: t.first_level,
             address: t.address,
-            shape: t.shape,
+            shape,
         };
         image.miptree()?;
         Ok(image)
@@ -513,6 +538,18 @@ impl WrittenImage {
             self.swizzle
         ))
     }
+}
+
+/// The memory channel each component of a store goes to, from the PBE's
+/// swizzle (GZ28n). A PBE's `Swizzle R` to `A` name the component each
+/// memory channel takes, the inverse of a texture's: Mesa sets the field of
+/// memory channel `i` to the component the format's channel `i` holds
+/// (`agx_batch_upload_pbe` of the GL driver, `hk_image_view.c`), and leaves
+/// the field of a channel that holds none (the X of RGBX, the channels past
+/// an R8's) at 0, the component R. A component goes to the first memory
+/// channel that takes it, and one that none takes is dropped (4).
+pub fn store_swizzle(pbe: [u8; 4]) -> [u8; 4] {
+    [0u8, 1, 2, 3].map(|c| pbe.iter().position(|&p| p == c).map_or(4, |m| m as u8))
 }
 
 /// The format of a texel by address (GZ16c) of `channels`, `kind` and
@@ -659,16 +696,24 @@ pub fn encode_pbe(image: &WrittenImage) -> Vec<u8> {
         (true, _) => 8,
         (false, d) => d,
     };
+    // GZ28n: the component each memory channel takes.
+    let pbe = [0u8, 1, 2, 3].map(|m| {
+        image
+            .swizzle
+            .iter()
+            .position(|&c| c == m)
+            .map_or(0, |c| c as u8)
+    });
     let mut fields: Vec<(&str, u64)> = vec![
         ("Dimension", dim),
         ("Samples", u64::from(sh.samples == 4)),
         ("Layout", tiling),
         ("Channels", image.channels),
         ("Type", image.kind),
-        ("Swizzle R", u64::from(image.swizzle[0])),
-        ("Swizzle G", u64::from(image.swizzle[1])),
-        ("Swizzle B", u64::from(image.swizzle[2])),
-        ("Swizzle A", u64::from(image.swizzle[3])),
+        ("Swizzle R", u64::from(pbe[0])),
+        ("Swizzle G", u64::from(pbe[1])),
+        ("Swizzle B", u64::from(pbe[2])),
+        ("Swizzle A", u64::from(pbe[3])),
         ("Width", u64::from(sh.width)),
         ("Height", u64::from(sh.height)),
         ("Unk mipmapped", u64::from(sh.mipmapped)),

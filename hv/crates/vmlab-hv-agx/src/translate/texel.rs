@@ -102,8 +102,9 @@ pub struct TexelFormat {
     /// The colour channels (0 to 2) of an 8-bit unorm format are sRGB.
     pub srgb: bool,
     /// The memory channel each component of a store goes to; one past the
-    /// format's channels is dropped, and a channel that several components
-    /// name takes the first of them.
+    /// format's channels is dropped, and so is each component past the
+    /// format's count of channels (GZ28m); a channel that several of the
+    /// stored components name takes the first of them (GZ28l).
     pub store_swizzle: [u8; 4],
     /// What each component of a load reads: a memory channel (0 to 3),
     /// [`SWIZZLE_ONE`] or [`SWIZZLE_ZERO`]. A channel the format lacks
@@ -401,20 +402,22 @@ impl TexelFormat {
         }
     }
 
-    /// The component of a store each memory channel takes: the first
-    /// that names it.
+    /// The component of a store each memory channel takes: the first,
+    /// among the components the format has channels for, that names it.
     ///
-    /// GZ28l: Mesa's `pack_pbe` (`hk_image_view.c`) sets the swizzle of a
+    /// Mesa's `pack_pbe` (`hk_image_view.c`) sets the swizzle of a
     /// component from the format's channel that holds it and leaves every
     /// other component's at 0, so the PBE of an r32 image is `[0, 0, 0,
     /// 0]`: green, blue and alpha name channel 0 too, and are not stores
-    /// to it. Before, the last component that named a channel took it,
-    /// and an `imgw` of an r32 image by address wrote its alpha register,
-    /// which the store's `uvec4` leaves undefined, in place of red
-    /// (`compute.pipeline.basic.image_atomic_op_local_size_1`).
+    /// to it. Only the first components, as many as the format has
+    /// channels, are stored (GZ28m, F17: fragdepth wrote its alpha 0 over
+    /// red), and a channel takes the first of them that names it (GZ28l:
+    /// `compute.pipeline.basic.image_atomic_op_local_size_1` wrote its
+    /// undefined alpha register over red).
     fn sources(&self) -> [Option<usize>; 4] {
         let mut out = [None; 4];
-        for (c, m) in self.store_swizzle.iter().enumerate() {
+        let n = self.channels().iter().filter(|c| c.is_some()).count();
+        for (c, m) in self.store_swizzle.iter().enumerate().take(n) {
             if let Some(o) = out.get_mut(usize::from(*m))
                 && o.is_none()
             {
@@ -963,9 +966,6 @@ impl Tx<'_> {
         }
         let l = img.layout;
         l.check()?;
-        let u = u32_type();
-        let w = u64_type();
-        let b = Type::Bool;
         let x = self.read(coord, 0, false).ok_or("coordinate")?;
         let y = self.read(coord, 1, false).ok_or("coordinate")?;
         // GZ26b2e: a multisampled image's coordinate holds the sample in
@@ -1005,6 +1005,42 @@ impl Tx<'_> {
         } else {
             (self.u(0), self.u(0))
         };
+        Ok(self.texel_place_at(img, [x, y, layer, sample]))
+    }
+
+    /// The GPU address of texel (`x`, `y`) of `layer` of the image by
+    /// address `img`, which has one sample, and whether it is inside the
+    /// level: the place an `imgwblk` writes each texel of its block
+    /// (GZ28n).
+    pub(super) fn texel_place_of(
+        &mut self,
+        img: &AddressImage,
+        x: Id,
+        y: Id,
+        layer: Id,
+    ) -> Result<(Id, Id), String> {
+        kernel_or_fragment(self)?;
+        img.format.check()?;
+        img.layout.check()?;
+        if img.layout.samples > 1 {
+            return Err(format!(
+                "an image of {} samples written as a block",
+                img.layout.samples
+            ));
+        }
+        let sample = self.u(0);
+        Ok(self.texel_place_at(img, [x, y, layer, sample]))
+    }
+
+    /// The GPU address of the texel of `img` at `x`, `y`, `layer` and
+    /// `sample`, and whether it is inside the level: the arithmetic of
+    /// [`TexelLayout::sample_offset`] on the module's values.
+    fn texel_place_at(&mut self, img: &AddressImage, at: [Id; 4]) -> (Id, Id) {
+        let l = img.layout;
+        let u = u32_type();
+        let w = u64_type();
+        let b = Type::Bool;
+        let [x, y, layer, sample] = at;
         let mut inside = None;
         for (v, n) in [
             (x, l.width),
@@ -1071,7 +1107,7 @@ impl Tx<'_> {
         let base = self.m.constant_u64(l.base);
         let va = self.m.emit(op::I_ADD, &w, &[base, layer_off]);
         let va = self.m.emit(op::I_ADD, &w, &[va, within]);
-        Ok((va, inside))
+        (va, inside)
     }
 
     /// The bits of the 16-bit `v` spread to the even positions.
@@ -1121,6 +1157,14 @@ impl Tx<'_> {
             };
         }
         let (va, inside) = self.texel_place(img, coord, s)?;
+        self.store_texel(img, comps, va, inside);
+        Ok(())
+    }
+
+    /// The store of the texel `comps` (the bits of each component, a float
+    /// as its 32-bit pattern) into `img` at the GPU address `va`, when
+    /// `inside` and the kernel's thread is active.
+    pub(super) fn store_texel(&mut self, img: &AddressImage, comps: [Id; 4], va: Id, inside: Id) {
         let words = self.encode_texel(&img.format, comps);
         let cond = self.and_active_flag(inside);
         let w = u64_type();
@@ -1141,7 +1185,6 @@ impl Tx<'_> {
         }
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
-        Ok(())
     }
 
     /// `cond`, and the flag of the guard of the global size where the

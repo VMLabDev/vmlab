@@ -24,8 +24,9 @@
 # container instead, no host GPU and no lock (MD15, card #1958), as
 # measure/gz27c/run.sh lavapipe does; GZ28_LOG is vmlab-hv's log filter
 # (VMLAB_HV_LOG) on either side, GZ28_TIMEOUT the seconds of a lavapipe run;
-# GZ28_VALIDATE=1 adds Khronos validation with GPU-assisted checks to a
-# lavapipe run, its messages in results/vvl-<time>.txt.
+# GZ28_PRINT=1 prints each case's output and the end of its .qpa log into
+# the run's log (card #1969); GZ28_VALIDATE=1 adds Khronos validation with
+# GPU-assisted checks to a lavapipe run, its messages in results/vvl-<time>.txt.
 # check-shell-paths: no-errexit the exit status of the run is reported, not acted on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
@@ -86,6 +87,7 @@ for line in sys.stdin:
 		-e LIST="$what" -e FROM="$from" -e COUNT="$count" -e EVERY="$every" \
 		-e TEST="$test" -e GZ28_TIMEOUT="${GZ28_TIMEOUT:-1800}" -e OUT="lavapipe-$what-$from-$stamp.txt" -e STAMP="$stamp" \
 		-e VALIDATE="${GZ28_VALIDATE:-}" -e HVLOG="${VMLAB_HV_LOG:-}" \
+		-e VMLAB_HV_TEST_APPLE_GZ28_PRINT="${GZ28_PRINT:-}" \
 		-e NAMES="${GZ28_NAMES:+/in/names.txt}" -e CASES="${GZ28_CASES:+/in/cases.txt}" \
 		-v "$b/results:/out" -v "$(realpath "$gpu"):/in/linux.macho:ro" \
 		-v "$(realpath "$deqp"):/in/deqp.img:ro" -v "$names:/in/names.txt:ro" \
@@ -128,6 +130,7 @@ VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 	VMLAB_HV_TEST_APPLE_GZ28_COUNT="$count" VMLAB_HV_TEST_APPLE_GZ28_EVERY="$every" \
 	VMLAB_HV_TEST_APPLE_GZ28_NAMES="${GZ28_NAMES:-}" \
 	VMLAB_HV_TEST_APPLE_GZ28_CASES="${GZ28_CASES:-}" \
+	VMLAB_HV_TEST_APPLE_GZ28_PRINT="${GZ28_PRINT:-}" \
 	VMLAB_HV_TEST_APPLE_GZ28_OUT="$b/results/$what-$from-$stamp.txt" \
 	VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
 	flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 \
