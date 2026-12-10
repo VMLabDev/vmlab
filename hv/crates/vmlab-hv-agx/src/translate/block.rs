@@ -159,7 +159,15 @@ impl Tx<'_> {
             .find(|(s, _)| *s == slot)
             .map(|(_, e)| *e)
             .ok_or_else(|| format!("no extent of the image of ts{slot}"))?;
-        let tile_class = format_class(ins.modifier("format").unwrap_or(0));
+        // GZ28n: an integer format names the block's bits as they are, which
+        // is how Mesa's compiler writes the `imgwblk` of a block that the
+        // `st_tile` before it filled as `f16` (`i16`): the block keeps the
+        // class its texels were stored in.
+        let format = ins.modifier("format").unwrap_or(0);
+        let tile_class = match self.ks.blocks.get(&u32::from(offset)) {
+            Some((_, stored)) if format_class(format) == Class::Uint => *stored,
+            _ => format_class(format),
+        };
         let var = self.block(u32::from(offset), tile_class)?;
         // GZ28n: the image of a slot the device names by address (a format
         // with no host storage image, GZ16c) is written in guest memory.

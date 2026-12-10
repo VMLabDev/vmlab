@@ -268,3 +268,55 @@ fn a_tile_offset_set_before_the_if_around_the_imgwblk_is_known() {
     let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
     assert!(e.to_string().contains("not a known constant"), "{e}");
 }
+
+/// GZ28n: the blit of a half-float texture, as the guest's Mesa wrote it
+/// under dEQP's GLES 3 `texture_functions` (`measure/gz28n/` of
+/// `phase-asahi`): the sample into 16-bit registers, the block filled by an
+/// `st_tile` of `f16`, and the `imgwblk` of that block named `i16`, its
+/// bits as they are.
+const BLIT_F16: &str = "f2051004 f2091104 0e05c28658000000 0e09c4a658000000 be8d0a242400 \
+                        3a91c602198c0100 be8d0a442400 3a95c622198e0100 3110480000620f01 \
+                        f20d3000 f2193100 7e1c86088000 7e1e8c088000 3800 09100e03f8048000 \
+                        6800 1202cc600ccc604c 62000000 5208c1000000 0e0d446658000000 \
+                        0e09424658000000 620500000000 b1858480024a00000800 520e00000000 8800";
+
+/// The `imgwblk` of a block an `st_tile` filled as `f16` reads it as the
+/// floats it holds, though its own format is `i16`: every texel of the
+/// image past the grid's place gets the sample at its place.
+#[test]
+fn an_i16_imgwblk_of_a_block_filled_as_f16_writes_its_floats() {
+    let program = from_parts(&hex(BLIT_F16), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings(true)).unwrap();
+    let mut uniforms = vec![0u32; 10];
+    uniforms[2] = AT[0];
+    uniforms[3] = AT[1];
+    uniforms[6] = 0.5f32.to_bits();
+    uniforms[7] = 0.5f32.to_bits();
+    uniforms[8] = 1.0f32.to_bits();
+    uniforms[9] = 1.0f32.to_bits();
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    for (c, g) in [64u32, 32, 1].into_iter().enumerate() {
+        push[4 + 2 * c] = g;
+    }
+    let grid = Grid {
+        groups: [2, 1, 1],
+        local: [32, 32, 1],
+        limit: None,
+    };
+    let mut device = Device::default();
+    exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+    assert_eq!(device.twice, 0, "no texel written twice");
+    assert_eq!(device.writes.len(), 24 * 22, "every write inside the image");
+    for y in AT[1]..EXTENT[1] {
+        for x in AT[0]..EXTENT[0] {
+            let (gx, gy) = (x - AT[0], y - AT[1]);
+            let want = [
+                (gx as f32 + 0.5).to_bits(),
+                (gy as f32 + 0.5).to_bits(),
+                0.25f32.to_bits(),
+                1.0f32.to_bits(),
+            ];
+            assert_eq!(device.writes.get(&(x, y)), Some(&want), "({x}, {y})");
+        }
+    }
+}
