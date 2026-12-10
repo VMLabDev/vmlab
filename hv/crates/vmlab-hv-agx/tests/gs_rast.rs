@@ -220,6 +220,7 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
     for (prim, count) in COUNTS.iter().enumerate() {
         for k in 0..*count {
             let vid = prim as u32 * STRIDE + k;
+            reads.borrow_mut().clear();
             let env = Env {
                 frag_coord: [0.0; 4],
                 sample_id: 0,
@@ -233,7 +234,7 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
                 push: &push,
                 memory: &read,
             };
-            let e = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{name} vertex {vid}: {e}; reads {:x?}", reads.borrow()));
+            let e = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{name} vertex {vid}: {e}; reads {:x?}", reads.borrow().iter().filter(|a| **a >= DEVICE).collect::<Vec<_>>()));
             let pos = e.position.unwrap_or_else(|| panic!("{name} vertex {vid}: no position"));
             let mut vary: Vec<_> = e.varyings.iter().map(|(k, v)| (*k, *v)).collect();
             vary.sort_unstable();
