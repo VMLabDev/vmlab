@@ -718,7 +718,11 @@ fn a_vertex_shaders_sample_at_an_implicit_level_reads_level_zero() {
         ..Bindings::default()
     };
     let e = translate(&program, Stage::Kernel, &b).unwrap_err();
-    assert!(e.why.contains("an implicit level outside a fragment program"), "{e}");
+    assert!(
+        e.why
+            .contains("an implicit level outside a fragment program"),
+        "{e}"
+    );
     let t = translate(&program, Stage::Vertex, &b).unwrap();
     if spirv_val_present() {
         let dir = std::env::temp_dir().join(format!("vmlab-agx-vs-lod-{}", std::process::id()));

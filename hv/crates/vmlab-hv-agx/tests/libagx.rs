@@ -28,7 +28,7 @@ use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
 use vmlab_hv_agx::isa::Instr;
 use vmlab_hv_agx::program::{Program, decode_program};
 use vmlab_hv_agx::translate::{
-    Bindings, Class, KERNEL_PUSH_BYTES, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate,
+    Bindings, Class, KEPT_PAGES, KERNEL_PUSH_BYTES, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate,
 };
 
 /// The variants and kernels of mesa-26.3.1 (fec8830e) for the G13G.
@@ -2100,4 +2100,46 @@ fn every_variant_decodes_as_mesa_prints_it() {
         reached.len()
     );
     println!("GD25: {ordered} barriers for the order of a SIMD group in {translated} variants");
+}
+
+/// The `Private` variables of a module that have an initializer.
+fn initialized_private_variables(words: &[u32]) -> usize {
+    const OP_VARIABLE: u32 = 59;
+    const PRIVATE: u32 = 6;
+    let mut n = 0;
+    let mut at = 5;
+    while at < words.len() {
+        let count = (words[at] >> 16) as usize;
+        if words[at] & 0xffff == OP_VARIABLE && count == 5 && words[at + 3] == PRIVATE {
+            n += 1;
+        }
+        at += count.max(1);
+    }
+    n
+}
+
+/// #1915: the accesses in loops of Mesa's triangle and quad tessellators
+/// (53 in the corpus's triangle variant, 81 in the guest's) share
+/// [`KEPT_PAGES`] places for the page each keeps.
+/// With two 64-bit variables for each access, as #1882 made them, the
+/// tessellation cases of dEQP failed on RADV (`invariance`, `winding`,
+/// `common_edge`, GZ19b's H4 and H5), and passed again with the places
+/// shared. Besides the places, a kernel with loops has the count of its
+/// steps.
+#[test]
+fn the_tessellators_keep_their_pages_in_a_few_places() {
+    let corpus = corpus();
+    for name in ["tess_tri", "tess_quad", "tess_isoline"] {
+        let p = corpus
+            .iter()
+            .find(|p| p["name"] == name && p["variant"] == 1)
+            .unwrap();
+        let t = translate_of(p).unwrap_or_else(|e| panic!("{name}_1: {e}"));
+        let n = initialized_private_variables(&t.spirv);
+        assert!(
+            n <= 2 * KEPT_PAGES + 1,
+            "{name}_1: {n} initialized Private variables, more than {} places and the steps",
+            KEPT_PAGES
+        );
+    }
 }

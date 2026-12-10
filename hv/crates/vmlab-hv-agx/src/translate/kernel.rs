@@ -42,8 +42,9 @@
 //!   constants ([`PUSH_BUDGET`]) it becomes inactive for the rest of the
 //!   program, so it leaves every loop and writes nothing more, and it sets
 //!   the status word at [`PUSH_STATUS`], by which the renderer refuses the
-//!   job by name. Inside a loop, each access keeps the page it found last
-//!   (`vertex.rs`, `device_address`).
+//!   job by name. Inside a loop, each access keeps the page it found last,
+//!   in one of a few places the accesses share (`vertex.rs`,
+//!   `device_address`, #1915).
 
 use super::{Stage, Tx, alu::u64_type};
 use crate::isa::{Instr, Kind, enum_name};
