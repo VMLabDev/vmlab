@@ -303,6 +303,8 @@ pub struct Effects {
     pub varyings: HashMap<(u32, u32), u32>,
     /// The `Layer` a vertex invocation wrote (GZ26b2b).
     pub layer: Option<u32>,
+    /// The `ViewportIndex` a vertex invocation wrote (GZ28d).
+    pub viewport: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -2275,6 +2277,7 @@ fn run_parsed(
             }
             BUILTIN_POINT_SIZE => effects.point_size = Some(v.bits32()),
             num::BUILTIN_LAYER => effects.layer = Some(v.bits32()),
+            num::BUILTIN_VIEWPORT_INDEX => effects.viewport = Some(v.bits32()),
             b => return Err(ExecError(format!("output built-in {b}"))),
         }
     }

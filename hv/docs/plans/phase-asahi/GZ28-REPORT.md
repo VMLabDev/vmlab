@@ -313,7 +313,7 @@ A proposed split for the leader, none of it built here:
   (81), a non-constant sample offset outside a gather (about 100, check
   whether Mesa emits it for a gather only), more than one viewport (42),
   `smpi` read-write outside a kernel's fetch (20), the level count of a
-  written image (16).
+  written image (16). The viewports are done (GZ28d, #1948).
 - **S5**: F6's SIGSEGV, the 8 `maintenance6` mismatches and
   `image_atomic_op_local_size_1`.
 - **S6**: the `stack_*` ops in the decoder's table (1,432 instructions).
@@ -423,6 +423,68 @@ What the cases that still fail stop on, by their first line now:
   `14dbb4133` failed in `net::nat::tests::forwarded_connections_are_bounded`
   and `..._across_forwards` while the rerun loaded the machine; both pass
   alone.
+
+## GZ28d: draws of more than one viewport (#1948)
+
+The cause of S4 with 42 cases: `draw N: 2 viewports, of which GZ7c draws
+one`, every one in `tessellation.tess_io` (`level_io` 2, `max_in_out` 40).
+Mesa's `hk_flush_vp_state` and `agx_nir_lower_uvs.c` were read for facts
+(D3), nothing was copied. Codes `V1` to `V4` are new and belong to this
+section.
+
+- **V1. A draw keeps every viewport and a scissor for each**
+  (`draw::views`, `Draw::viewports`, `Draw::scissors`). hk writes one
+  hardware scissor per viewport, in order, and names the first in `Depth
+  bias/Scissor`, so viewport `i` takes entry `index + i` of the job's
+  scissor array. That the hardware picks the entry by the viewport index
+  is *inferred* from that layout. A viewport of no area is given to the
+  host as one pixel under an empty scissor, and a draw whose every
+  scissor is empty draws nothing. A draw of more than 16 viewports
+  (`HK_MAX_VIEWPORTS`) is refused by name.
+- **V2. The viewport index is the high half of the layer and viewport
+  word** (`agx_nir_lower_uvs.c` packs the layer low and the viewport
+  high). The vertex translation now writes `ViewportIndex` from it beside
+  `Layer` (`translate/vertex.rs`, both the immediate and the register
+  index of `st_var`). On AGX the tessellation and geometry stages run as
+  kernels ahead of one hardware vertex shader, so this one word is the
+  index for all three stages. A vertex shader that writes no such word
+  draws into viewport 0, whatever the count, which is what the 42 cases
+  need.
+- **V3. The host takes the count of viewports as dynamic state**
+  (`VIEWPORT_WITH_COUNT` and `SCISSOR_WITH_COUNT`, Vulkan 1.3) in every
+  pipeline of the renderer, and `multiViewport` is enabled where the host
+  has it. A draw of several viewports on a host without it, or past its
+  `maxViewports`, is refused by name.
+- **V4. Tests**:
+  `st_var_of_the_layer_word_writes_the_layer_and_the_viewport_from_its_halves`
+  (`vertex_tests.rs`, on the executor),
+  `the_views_of_a_draw_take_one_scissor_each_from_the_first_entry`, and the
+  host test `a_draw_of_two_viewports_lands_in_the_one_its_vertex_shader_names`
+  (`render_tests.rs`): one triangle, two viewports (the left and the right
+  half) and two scissors, drawn with no word (viewport 0), with viewport
+  0 and with viewport 1, whose scissor (entry 1) cuts the bottom half.
+  It passed on RADV `renderD129` at `85a9165c4`, 6 of 6 with the
+  triangle and layered render tests.
+
+The rerun, on RADV `renderD129` at `85a9165c4` in `/home/vmlab/src/stc/b1948`
+(`flock win3d-gpu-AMD1.lock`, `timeout 1800`), with the baseline's slices:
+
+| Run | Cases | Pass | Fail | NotSupported | Time |
+|---|---|---|---|---|---|
+| `run.sh tessellation 0 "" 4`, baseline | 276 | 55 | 42 | 179 | 272 s |
+| the same, at `85a9165c4` | 276 | 97 | 0 | 179 | 241 s |
+| `run.sh geometry`, baseline | 199 | 156 | 23 | 20 | 195 s |
+| the same, at `85a9165c4` | 199 | 158 | 21 | 20 | 201 s |
+
+Each of the 42 cases of this cause went from Fail to Pass, and no other
+case of `tessellation` changed. `geometry` was rerun for its layered draws,
+whose vertex shaders write the word and now write `ViewportIndex` too:
+none of them changed; `geometry.basic.output_vary_by_texture` and
+`output_vary_by_texture_instancing` went from Fail to Pass, which is #1941's
+fix of a vertex shader's texture bindings, merged since the baseline. The
+`@R` and `@H` lines are in `measure/gz28/gz28d-tessellation.txt.gz` and
+`measure/gz28/gz28d-geometry.txt.gz`. No Xid and no lost device was
+seen.
 
 ## Commands
 

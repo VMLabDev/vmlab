@@ -2434,6 +2434,230 @@ fn a_triangle_of_the_vertex_jobs_stream_is_drawn_between_the_clear_and_the_store
     assert_eq!(renderer.cached_draws(), Some(1));
 }
 
+/// GZ28d: the triangle scene's one triangle (clip x -0.5 to 0.5, y -0.5
+/// to 0.5) drawn with two viewports, the left half of the framebuffer and
+/// the right, each with its scissor of the job's array: entry 0 the
+/// framebuffer, entry 1 the top half of the right (rows 0 to `HEIGHT / 2`).
+/// With `word`, Mesa's vertex shader first writes the layer and viewport
+/// word, `st_var` at the UVS index after the point size, and the `Output
+/// Select` names it; without, the shader writes none.
+fn two_viewport_scene(word: Option<u32>) -> Scene {
+    use super::vdm_tests::{Stream, header, pack};
+    let vertices = [[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let rel = |va: u64| va - fuzzing::UVA;
+    if let Some(word) = word {
+        let (code, _) = tri_program("pos2");
+        let mut prefixed = vec![0x62, 0x01]; // ldimm r0, word
+        prefixed.extend(word.to_le_bytes());
+        prefixed.extend([0x11, 0x00, 0x85, 0x80]); // st_var r0, 5
+        prefixed.extend(code);
+        assert!(prefixed.len() as u64 <= FS_CODE - VS_CODE);
+        write(VS_CODE, &prefixed);
+    }
+    let half = WIDTH / 2;
+    let scissor = |min_x: u32, min_y: u32, max_x: u32, max_y: u32| {
+        pack(
+            "Scissor",
+            &[
+                ("Min X", min_x.into()),
+                ("Min Y", min_y.into()),
+                ("Max X", max_x.into()),
+                ("Max Y", max_y.into()),
+                ("Max Z", 1.0f32.to_bits().into()),
+            ],
+        )
+    };
+    write(
+        SCISSORS,
+        &[
+            scissor(0, 0, WIDTH, HEIGHT),
+            scissor(half, 0, WIDTH, HEIGHT / 2),
+        ]
+        .concat(),
+    );
+    let f = |v: f32| u64::from(v.to_bits());
+    let (w, h) = (half as f32, HEIGHT as f32);
+    let viewport = |x: f32| {
+        pack(
+            "Viewport",
+            &[
+                ("Translate X", f(x + w / 2.0)),
+                ("Scale X", f(w / 2.0)),
+                ("Translate Y", f(h / 2.0)),
+                ("Scale Y", f(h / 2.0)),
+                ("Translate Z", f(0.5)),
+                ("Scale Z", f(0.5)),
+            ],
+        )
+    };
+    let layered = word.is_some();
+    let mut flags = vec![
+        ("Fragment control", 1),
+        ("Fragment front face", 1),
+        ("Fragment back face", 1),
+        ("Depth bias/scissor", 1),
+        ("Viewport", 1),
+        ("Viewport count", 2),
+        ("Cull", 1),
+        ("Fragment shader", 1),
+    ];
+    if layered {
+        flags.push(("Output select", 1));
+    }
+    let mut record = vec![
+        header(&flags),
+        pack("Fragment control", &[("Scissor enable", 1)]),
+        pack(
+            "Fragment face",
+            &[("Depth function", 7), ("Disable depth write", 1)],
+        ),
+        pack(
+            "Fragment face",
+            &[("Depth function", 7), ("Disable depth write", 1)],
+        ),
+        pack("Depth bias/Scissor", &[("Scissor", 0)]),
+        pack("Viewport control", &[]),
+        viewport(0.0),
+        viewport(half as f32),
+    ];
+    if layered {
+        record.push(pack(
+            "Output Select",
+            &[
+                ("Point size", 1),
+                ("Viewport target", 1),
+                ("Render target", 1),
+            ],
+        ));
+    }
+    record.extend([
+        pack("Cull", &[("Flat shading vertex", 3)]),
+        pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
+        pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
+        pack("Fragment Shader Word 2", &[]),
+        pack("Fragment Shader Word 3", &[]),
+    ]);
+    let record = record.concat();
+    write(RECORDS, &record);
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(rel(VS_WORDS), if layered { 6 } else { 5 })
+        .ppp((RECORDS, record.len() as u64 / 4));
+    s.draw(6, 3, 0);
+    s.terminate();
+    write(STREAM, &s.words);
+    scene
+}
+
+/// GZ28d: a draw of two viewports on the host. Its vertex shader's
+/// viewport index (the high half of the layer and viewport word) picks
+/// the viewport and with it the scissor, entry `index + 1` of the job's
+/// array for viewport 1; a vertex shader that writes no such word draws
+/// into viewport 0, as a draw of one viewport does.
+#[test]
+fn a_draw_of_two_viewports_lands_in_the_one_its_vertex_shader_names() {
+    let mut renderer = VulkanRenderer::new(two_viewport_scene(None).memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    // The centre of the triangle in each half, a point of it in the
+    // bottom half of the right, and a point outside it.
+    let left = (WIDTH / 4, 3 * HEIGHT / 8);
+    let right = (3 * WIDTH / 4, 3 * HEIGHT / 8);
+    let right_low = (3 * WIDTH / 4, 5 * HEIGHT / 8);
+    let corner = (WIDTH - 2, 2);
+    for (word, drawn, clear) in [
+        (None, vec![left], vec![right, right_low, corner]),
+        // Layer 0, viewport 0.
+        (Some(0), vec![left], vec![right, right_low, corner]),
+        // Layer 0, viewport 1: scissored by entry 1 to the top half.
+        (
+            Some(0x0001_0000),
+            vec![right],
+            vec![left, right_low, corner],
+        ),
+    ] {
+        let scene = two_viewport_scene(word);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{word:?}: {notes:?}");
+        for (x, y) in drawn {
+            let got = pixel_at(&scene, x, y);
+            assert!(
+                near(got, TRI_COLOUR),
+                "{word:?}: drawn at ({x}, {y}): {got:?}"
+            );
+        }
+        for (x, y) in clear {
+            let got = pixel_at(&scene, x, y);
+            assert!(near(got, COLOUR), "{word:?}: clear at ({x}, {y}): {got:?}");
+        }
+    }
+}
+
+/// GZ28d: the viewports and scissors of a draw as [`draw::views`] gives
+/// them, with no host: viewport `i` reads scissor entry `index + i`, a
+/// viewport of no area is one pixel under an empty scissor, and a draw
+/// whose every scissor is empty draws nothing.
+#[test]
+fn the_views_of_a_draw_take_one_scissor_each_from_the_first_entry() {
+    use super::{draw, vdm, zs};
+    let vp = |x: f32, w: f32| vdm::Viewport {
+        translate: [x + w / 2.0, 10.0, 0.0],
+        scale: [w / 2.0, 10.0, 1.0],
+    };
+    let scissor = |i: u32| zs::Scissor {
+        min_x: 10 * i,
+        max_x: 10 * i + 5,
+        min_y: 0,
+        max_y: 20,
+        min_z: 0.0,
+        max_z: 1.0,
+    };
+    let mut asked = Vec::new();
+    let (viewports, scissors) = draw::views(
+        &[vp(0.0, 8.0), vp(8.0, 0.0), vp(16.0, 8.0)],
+        Some(Some(3)),
+        |i| {
+            asked.push(i);
+            Ok(scissor(i))
+        },
+        (100, 100),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(asked, vec![3, 5], "the no-area viewport reads no entry");
+    assert_eq!(scissors, vec![(30, 0, 5, 20), (0, 0, 0, 0), (50, 0, 5, 20)]);
+    assert_eq!(viewports.len(), 3);
+    assert_eq!((viewports[0].x, viewports[0].width), (0.0, 8.0));
+    assert_eq!((viewports[1].width, viewports[1].height), (1.0, 1.0));
+    assert_eq!((viewports[2].x, viewports[2].width), (16.0, 8.0));
+    // Without `Scissor enable`, each scissor is the framebuffer.
+    let (_, scissors) = draw::views(
+        &[vp(0.0, 8.0), vp(8.0, 8.0)],
+        None,
+        |_| unreachable!(),
+        (40, 30),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(scissors, vec![(0, 0, 40, 30); 2]);
+    // Every viewport of no area: nothing drawn.
+    assert_eq!(
+        draw::views(&[vp(0.0, 0.0)], None, |_| unreachable!(), (40, 30)).unwrap(),
+        None
+    );
+    // `Scissor enable` with no index is refused by name.
+    let err = draw::views(&[vp(0.0, 8.0)], Some(None), |_| unreachable!(), (40, 30)).unwrap_err();
+    assert!(err.contains("no scissor index"), "{err}");
+}
+
 /// The loop of dEQP-GLES2's `for_constant_iterations.101_iterations_fragment`
 /// as Mesa's compiler wrote it (the same bytes as `LOOP_101` of
 /// `vmlab-hv-agx`'s `translate/kernel_tests.rs`): 101 passes of 9 steps,
