@@ -33,6 +33,7 @@ fn shape(bytes: u32, width: u32, height: u32, layers: u32) -> Shape {
         mipmapped: false,
         mipmapped_z: false,
         min_levels: 0,
+        stride_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
         page_aligned_layers: false,
@@ -461,8 +462,9 @@ fn decompressing_an_image_for_a_load_changes_no_texel_any_reader_sees() {
 /// array view of a compressed 3D image of 63 by 57 by 64 at level 6, one
 /// layer. Its sides give 6 levels, the image has 7 (its depth), and the
 /// descriptor names no count. The view's level follows the levels of its
-/// sides, where the 3D image's is; a view of more layers past its sides'
-/// levels has a layer stride the descriptor does not give, and is refused.
+/// sides, where the 3D image's is. GZ28o: a view of more layers past its
+/// sides' levels has its layers as far apart as the hardware strides them,
+/// by the levels of its sides alone, and its level past that stride.
 #[test]
 fn a_loaded_view_past_its_sides_levels_is_laid_out_up_to_its_level() {
     let bytes = [
@@ -517,6 +519,28 @@ fn a_loaded_view_past_its_sides_levels_is_laid_out_up_to_its_level() {
         },
         ..plain
     };
-    let err = WrittenImage::from_texture(&two).unwrap_err();
-    assert!(err.contains("level 6 of 2 layers"), "{err}");
+    let w2 = WrittenImage::from_texture(&two).unwrap();
+    assert_eq!(
+        (w2.level, w2.shape.min_levels, w2.shape.stride_levels),
+        (6, 7, 6)
+    );
+    let tree2 = w2.miptree().unwrap();
+    assert_eq!(tree2.levels.len(), 7);
+    // The stride is that of the 6 levels of the sides, as an image of two
+    // layers of those levels has it.
+    let sides = Miptree::new(two.shape).unwrap();
+    assert_eq!(sides.levels.len(), 6);
+    assert_eq!(tree2.layer_stride, sides.layer_stride);
+    assert_eq!(tree2.offset(0, 1, 0, 0), sides.offset(0, 1, 0, 0));
+    // Level 6 follows level 5 in each layer, from the start of the layer.
+    assert_eq!(tree2.offset(6, 0, 0, 0), tree.offset(6, 0, 0, 0));
+    assert_eq!(
+        tree2.offset(6, 1, 0, 0),
+        sides.layer_stride + tree.offset(6, 0, 0, 0)
+    );
+    // The span ends at the last layer's level 6, past the two strides of
+    // the sides' levels when level 6 is past the first's padding.
+    let last = sides.layer_stride + tree.offset(6, 0, 0, 0) + u64::from(two.shape.pixel_bytes());
+    assert!(tree2.size >= last && tree2.size >= 2 * sides.layer_stride);
+    assert!(tree2.size <= sides.layer_stride + tree.layer_stride);
 }
