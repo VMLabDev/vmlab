@@ -707,6 +707,8 @@ mod cdm_tests;
 #[cfg(test)]
 mod cmdbuf_tests;
 #[cfg(test)]
+mod draw_bindings_tests;
+#[cfg(test)]
 mod etc_tests;
 #[cfg(test)]
 mod render_tests;

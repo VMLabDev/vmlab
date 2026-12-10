@@ -6196,11 +6196,12 @@ impl Gpu {
                 if !fs.is_none() {
                     p.fs = module(&fs.spirv)?;
                 }
-                for ((set, stage), shader) in p
+                for (n, ((set, stage), shader)) in p
                     .sets
                     .iter_mut()
                     .zip([vk::ShaderStageFlags::FRAGMENT, vk::ShaderStageFlags::VERTEX])
                     .zip([fs, vs])
+                    .enumerate()
                 {
                     let binding = |n: u32, ty: vk::DescriptorType| {
                         vk::DescriptorSetLayoutBinding::default()
@@ -6252,6 +6253,11 @@ impl Gpu {
                             )
                         }));
                     }
+                    // #1958: a module that reads a descriptor this set does
+                    // not hold is refused before the host compiles it.
+                    let layout: Vec<u32> = bindings.iter().map(|b| b.binding).collect();
+                    let what = if n == 0 { "fragment" } else { "vertex" };
+                    super::draw::check_layout(&shader.spirv, what, n as u32, &layout)?;
                     *set = self
                         .device
                         .create_descriptor_set_layout(
