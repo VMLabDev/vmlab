@@ -7112,6 +7112,10 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     assert!(every > 0, "VMLAB_HV_TEST_APPLE_{row}_EVERY is not 0");
     let print =
         std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_PRINT")).is_some_and(|v| !v.is_empty());
+    // #1945: the images a case logs (a result that differs from its
+    // reference), each base64 line of the log as an `@I` line.
+    let images = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_IMAGES"))
+        .is_some_and(|v| !v.is_empty());
     let Some((_dir, mut machine, mut serial)) = gs3_machine(what) else {
         return;
     };
@@ -7153,9 +7157,12 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
             .map(String::from)
             .collect()
     };
-    let deqp = "cd /mnt/deqp-vk && LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib \
-                MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images=disable \
-                --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa";
+    let deqp = format!(
+        "cd /mnt/deqp-vk && LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib \
+         MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images={} \
+         --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa",
+        if images { "enable" } else { "disable" }
+    );
     let mut seen = gpu_lines(&machine).len();
     // Each case's lines go out as soon as it has its result, so a run that
     // is ended part-way keeps what it measured.
@@ -7186,6 +7193,15 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                 "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 80",
             );
             eprintln!("== {name} ==\n{out}\n{log}");
+        }
+        if images {
+            let logged = shell(
+                &mut machine,
+                &mut serial,
+                &mut n,
+                "sed -n '/<Image /,/<\\/Image>/p' /tmp/cases.qpa",
+            );
+            lines.extend(logged.lines().map(|line| format!("@I {name} {}", line.trim())));
         }
         let result = deqp_results(&out)
             .into_iter()
