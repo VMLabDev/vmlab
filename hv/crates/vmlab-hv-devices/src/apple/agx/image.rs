@@ -58,7 +58,8 @@ pub struct WrittenImage {
     pub dimension: Dimension,
     pub channels: u64,
     pub kind: u64,
-    /// The memory channel of each component (`Swizzle R` to `A`).
+    /// The memory channel of each component, 4 for one that is dropped
+    /// ([`store_swizzle`] of the PBE's `Swizzle R` to `A`).
     pub swizzle: [u8; 4],
     pub srgb: bool,
     /// The view's level.
@@ -172,7 +173,9 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
         dimension,
         channels,
         kind: s.get("Type"),
-        swizzle: ["Swizzle R", "Swizzle G", "Swizzle B", "Swizzle A"].map(|f| s.get(f) as u8),
+        swizzle: store_swizzle(
+            ["Swizzle R", "Swizzle G", "Swizzle B", "Swizzle A"].map(|f| s.get(f) as u8),
+        ),
         srgb: s.flag("sRGB"),
         level,
         address: s.get("Buffer"),
@@ -537,6 +540,18 @@ impl WrittenImage {
     }
 }
 
+/// The memory channel each component of a store goes to, from the PBE's
+/// swizzle (GZ28n). A PBE's `Swizzle R` to `A` name the component each
+/// memory channel takes, the inverse of a texture's: Mesa sets the field of
+/// memory channel `i` to the component the format's channel `i` holds
+/// (`agx_batch_upload_pbe` of the GL driver, `hk_image_view.c`), and leaves
+/// the field of a channel that holds none (the X of RGBX, the channels past
+/// an R8's) at 0, the component R. A component goes to the first memory
+/// channel that takes it, and one that none takes is dropped (4).
+pub fn store_swizzle(pbe: [u8; 4]) -> [u8; 4] {
+    [0u8, 1, 2, 3].map(|c| pbe.iter().position(|&p| p == c).map_or(4, |m| m as u8))
+}
+
 /// The format of a texel by address (GZ16c) of `channels`, `kind` and
 /// sRGB: channel 0 in the low bits, as GZ10's host formats read them
 /// (`sampling::host_format`), or the refusal by name.
@@ -681,16 +696,24 @@ pub fn encode_pbe(image: &WrittenImage) -> Vec<u8> {
         (true, _) => 8,
         (false, d) => d,
     };
+    // GZ28n: the component each memory channel takes.
+    let pbe = [0u8, 1, 2, 3].map(|m| {
+        image
+            .swizzle
+            .iter()
+            .position(|&c| c == m)
+            .map_or(0, |c| c as u8)
+    });
     let mut fields: Vec<(&str, u64)> = vec![
         ("Dimension", dim),
         ("Samples", u64::from(sh.samples == 4)),
         ("Layout", tiling),
         ("Channels", image.channels),
         ("Type", image.kind),
-        ("Swizzle R", u64::from(image.swizzle[0])),
-        ("Swizzle G", u64::from(image.swizzle[1])),
-        ("Swizzle B", u64::from(image.swizzle[2])),
-        ("Swizzle A", u64::from(image.swizzle[3])),
+        ("Swizzle R", u64::from(pbe[0])),
+        ("Swizzle G", u64::from(pbe[1])),
+        ("Swizzle B", u64::from(pbe[2])),
+        ("Swizzle A", u64::from(pbe[3])),
         ("Width", u64::from(sh.width)),
         ("Height", u64::from(sh.height)),
         ("Unk mipmapped", u64::from(sh.mipmapped)),

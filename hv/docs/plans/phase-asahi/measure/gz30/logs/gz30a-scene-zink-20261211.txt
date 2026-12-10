@@ -1,0 +1,74 @@
+test the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference ... == the framebuffer ==
+gz11-scene: GL_RENDERER zink Vulkan 1.4(Apple M1 (G13G B1) (MESA_HONEYKRISP))
+gz11-scene: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz11-scene: modifier 0xc00000000000001, stride 1024
+gz11-scene: frame 1: draws to glFinish 1787204 us, glReadPixels 140553 us, 0 pixels differ from frame 1
+gz11-scene: frame 2: draws to glFinish 38899 us, glReadPixels 15126 us, 0 pixels differ from frame 1
+gz11-scene: frame 3: draws to glFinish 81837 us, glReadPixels 5010 us, 0 pixels differ from frame 1
+gz11-scene: frame 4: draws to glFinish 22284 us, glReadPixels 24671 us, 0 pixels differ from frame 1
+gz11-scene: frame 5: draws to glFinish 66148 us, glReadPixels 16580 us, 0 pixels differ from frame 1
+gz11-scene: the fastest frame after the first took 22284 us
+gz11-scene: /dev/fb0 is simple, 1024 by 768, 32 bits, stride 4096, red 10 at 20, green 10 at 10, blue 10 at 0
+gz11-scene: the picture is at (384, 288) of /dev/fb0, 256 by 192, copied in 1941 us
+gz11-scene: done
+apple/agx: a compute job of 1 launch(es), 0 of them from the cache of translated kernels: translation 470 us, dispatch and wait 555560 us
+apple/agx: a frame of 4 draw(s): translation 1052 us, conversion 13 us, probe 0 us, render pass 5840 us, write-back 11821 us, 0 draw(s) with a probe
+apple/agx: a compute job of 1 launch(es), 0 of them from the cache of translated kernels: translation 248 us, dispatch and wait 2323 us
+apple/agx: a frame of 4 draw(s): translation 1012 us, conversion 6 us, probe 0 us, render pass 1922 us, write-back 12265 us, 0 draw(s) with a probe
+apple/agx: a compute job of 1 launch(es), 1 of them from the cache of translated kernels: translation 59 us, dispatch and wait 1081 us
+apple/agx: a frame of 4 draw(s): translation 1058 us, conversion 7 us, probe 0 us, render pass 2177 us, write-back 11812 us, 0 draw(s) with a probe
+apple/agx: a compute job of 1 launch(es), 1 of them from the cache of translated kernels: translation 59 us, dispatch and wait 1277 us
+apple/agx: a frame of 4 draw(s): translation 991 us, conversion 6 us, probe 0 us, render pass 1787 us, write-back 11847 us, 0 draw(s) with a probe
+apple/agx: a compute job of 1 launch(es), 1 of them from the cache of translated kernels: translation 59 us, dispatch and wait 1028 us
+apple/agx: a frame of 4 draw(s): translation 1070 us, conversion 7 us, probe 0 us, render pass 2062 us, write-back 11991 us, 0 draw(s) with a probe
+apple/agx: a compute job of 1 launch(es), 1 of them from the cache of translated kernels: translation 60 us, dispatch and wait 1267 us
+GZ11: 48260 pixels compared, 0 off the reference on its edges, 0 elsewhere
+test the_proof_scene_of_gs2_on_mesa_asahi_reaches_the_screen_and_matches_the_reference ... == the framebuffer ==
+gz20-scene: GL_RENDERER zink Vulkan 1.4(Apple M1 (G13G B1) (MESA_HONEYKRISP))
+gz20-scene: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz20-scene: modifier 0xc00000000000001, stride 1024
+gz20-scene: frame 1: draws to glFinish 2122645 us, glReadPixels 115073 us, 0 pixels differ from frame 1
+gz20-scene: frame 2: draws to glFinish 64476 us, glReadPixels 23093 us, 0 pixels differ from frame 1
+gz20-scene: frame 3: draws to glFinish 137223 us, glReadPixels 15893 us, 0 pixels differ from frame 1
+gz20-scene: frame 4: draws to glFinish 133163 us, glReadPixels 6421 us, 0 pixels differ from frame 1
+gz20-scene: frame 5: draws to glFinish 49435 us, glReadPixels 4085 us, 0 pixels differ from frame 1
+gz20-scene: the fastest frame after the first took 49435 us
+gz20-scene: /dev/fb0 is simple, 1024 by 768, 32 bits, stride 4096, red 10 at 20, green 10 at 10, blue 10 at 0
+gz20-scene: the picture is at (384, 288) of /dev/fb0, 256 by 192, copied in 1834 us
+gz20-scene: done
+apple/agx: a compute job of 6 launch(es), 1 of them from the cache of translated kernels: translation 1106 us, dispatch and wait 465398 us
+apple/agx: a frame of 1 draw(s): translation 1405 us, conversion 18 us, probe 0 us, render pass 6070 us, write-back 12887 us, 0 draw(s) with a probe
+apple/agx: a compute job of 6 launch(es), 0 of them from the cache of translated kernels: translation 8102 us, dispatch and wait 4038 us
+apple/agx: a frame of 2 draw(s): translation 769 us, conversion 8 us, probe 0 us, render pass 3050 us, write-back 12740 us, 0 draw(s) with a probe
+apple/agx: a compute job of 2 launch(es), 0 of them from the cache of translated kernels: translation 336 us, dispatch and wait 679 us
+apple/agx: a compute job of 1 launch(es), 0 of them from the cache of translated kernels: translation 355 us, dispatch and wait 2535 us
+apple/agx: a compute job of 1 launch(es), 0 of them from the cache of translated kernels: translation 247 us, dispatch and wait 1177 us
+apple/agx: a compute job of 6 launch(es), 6 of them from the cache of translated kernels: translation 184 us, dispatch and wait 820 us
+apple/agx: a frame of 1 draw(s): translation 1117 us, conversion 21 us, probe 0 us, render pass 2255 us, write-back 11857 us, 0 draw(s) with a probe
+apple/agx: a compute job of 6 launch(es), 6 of them from the cache of translated kernels: translation 1892 us, dispatch and wait 1254 us
+apple/agx: a frame of 2 draw(s): translation 739 us, conversion 7 us, probe 0 us, render pass 2124 us, write-back 11455 us, 0 draw(s) with a probe
+apple/agx: a compute job of 2 launch(es), 2 of them from the cache of translated kernels: translation 96 us, dispatch and wait 568 us
+apple/agx: a compute job of 1 launch(es), 1 of them from the cache of translated kernels: translation 82 us, dispatch and wait 1601 us
+apple/agx: a compute job of 1 launch(es), 1 of them from the cache of translated kernels: translation 49 us, dispatch and wait 1166 us
+apple/agx: a compute job of 6 launch(es), 6 of them from the cache of translated kernels: translation 196 us, dispatch and wait 898 us
+apple/agx: a frame of 1 draw(s): translation 1036 us, conversion 21 us, probe 0 us, render pass 1924 us, write-back 11746 us, 0 draw(s) with a probe
+apple/agx: a compute job of 6 launch(es), 6 of them from the cache of translated kernels: translation 1083 us, dispatch and wait 1081 us
+apple/agx: a frame of 2 draw(s): translation 690 us, conversion 7 us, probe 0 us, render pass 2213 us, write-back 13050 us, 0 draw(s) with a probe
+apple/agx: a compute job of 2 launch(es), 2 of them from the cache of translated kernels: translation 111 us, dispatch and wait 590 us
+apple/agx: a compute job of 1 launch(es), 1 of them from the cache of translated kernels: translation 67 us, dispatch and wait 1269 us
+apple/agx: a compute job of 1 launch(es), 1 of them from the cache of translated kernels: translation 60 us, dispatch and wait 754 us
+apple/agx: a compute job of 6 launch(es), 6 of them from the cache of translated kernels: translation 185 us, dispatch and wait 1099 us
+apple/agx: a frame of 1 draw(s): translation 1086 us, conversion 23 us, probe 0 us, render pass 1998 us, write-back 12423 us, 0 draw(s) with a probe
+apple/agx: a compute job of 6 launch(es), 6 of them from the cache of translated kernels: translation 1119 us, dispatch and wait 1164 us
+apple/agx: a frame of 2 draw(s): translation 739 us, conversion 8 us, probe 0 us, render pass 2181 us, write-back 11777 us, 0 draw(s) with a probe
+apple/agx: a compute job of 2 launch(es), 2 of them from the cache of translated kernels: translation 74 us, dispatch and wait 463 us
+apple/agx: a compute job of 1 launch(es), 1 of them from the cache of translated kernels: translation 64 us, dispatch and wait 1505 us
+apple/agx: a compute job of 1 launch(es), 1 of them from the cache of translated kernels: translation 49 us, dispatch and wait 576 us
+apple/agx: a compute job of 6 launch(es), 6 of them from the cache of translated kernels: translation 197 us, dispatch and wait 764 us
+apple/agx: a frame of 1 draw(s): translation 1013 us, conversion 17 us, probe 0 us, render pass 1583 us, write-back 11578 us, 0 draw(s) with a probe
+apple/agx: a compute job of 6 launch(es), 6 of them from the cache of translated kernels: translation 1026 us, dispatch and wait 1051 us
+apple/agx: a frame of 2 draw(s): translation 673 us, conversion 7 us, probe 0 us, render pass 2715 us, write-back 12275 us, 0 draw(s) with a probe
+apple/agx: a compute job of 2 launch(es), 2 of them from the cache of translated kernels: translation 84 us, dispatch and wait 624 us
+apple/agx: a compute job of 1 launch(es), 1 of them from the cache of translated kernels: translation 52 us, dispatch and wait 1218 us
+GZ20: 48260 pixels compared, 0 off the reference on its edges, 0 elsewhere
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 74 filtered out; finished in 19.63s

@@ -696,11 +696,10 @@ impl VulkanRenderer {
             Pass::Real,
         );
         // GZ26b4: the stores of a spilled render target reach guest RAM
-        // behind the watch of the texture cache, as a kernel's do (GD14).
-        let stores = bg.as_ref().is_some_and(|b| b.push)
-            || plan
-                .as_ref()
-                .is_some_and(|p| p.draws.iter().any(|d| p.shaders[d.fs].stores));
+        // behind the watch of the texture cache, as a kernel's do (GD14);
+        // GZ30a: so do a vertex shader's, the transform feedback.
+        let stores =
+            bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.stores());
         if stores && let Ok(context) = users.ttb0(job.vm_slot) {
             self.cache.suspect(context);
         }
@@ -5157,10 +5156,13 @@ impl Gpu {
                 // GZ26b3: the stores of a spilled render target by address,
                 // the background program's before the draws', and all of
                 // them before the host reads guest memory.
+                // GZ30a: a vertex shader's stores, the transform feedback,
+                // too.
                 let shader_writes = |src: vk::AccessFlags, dst: vk::PipelineStageFlags| {
                     d.cmd_pipeline_barrier(
                         cb,
-                        vk::PipelineStageFlags::FRAGMENT_SHADER,
+                        vk::PipelineStageFlags::VERTEX_SHADER
+                            | vk::PipelineStageFlags::FRAGMENT_SHADER,
                         dst,
                         vk::DependencyFlags::empty(),
                         &[vk::MemoryBarrier::default()
@@ -5171,8 +5173,7 @@ impl Gpu {
                     );
                 };
                 let bg_stores = bg.is_some_and(|(b, _)| b.push);
-                let draw_stores = draws
-                    .is_some_and(|(plan, _)| plan.draws.iter().any(|d| plan.shaders[d.fs].stores));
+                let draw_stores = draws.is_some_and(|(plan, _)| plan.stores());
                 if let Some((plan, buffers)) = draws {
                     d.cmd_end_rendering(cb);
                     if bg_stores {
@@ -5295,6 +5296,15 @@ impl Gpu {
                         } else {
                             None
                         };
+                        // GZ30a: a draw after one whose vertex shader
+                        // stores, Mesa's transform feedback, which the
+                        // GL driver may draw again from the captured
+                        // buffer in the same job.
+                        if plan.resumes_before(n) {
+                            d.cmd_end_rendering(cb);
+                            self.store_barrier(cb);
+                            d.cmd_begin_rendering(cb, &again);
+                        }
                         let query = query_of.get(n).copied().flatten();
                         if let (Some(q), Some(o)) = (query, draw.occlusion) {
                             let flags = if o.counting {
@@ -6536,20 +6546,25 @@ impl Gpu {
     }
 
     /// The barrier between two renderings of the draws when the first
-    /// stores a spilled render target by address (GZ26b4): its stores and
-    /// its attachment writes before the second's reads and writes of both.
+    /// stores a spilled render target by address (GZ26b4), or its last
+    /// draw's vertex shader stores (GZ30a): its stores and its attachment
+    /// writes before the second's reads and writes of both, its vertex
+    /// stage's reads among them.
     unsafe fn store_barrier(&self, cb: vk::CommandBuffer) {
         let fragment = vk::PipelineStageFlags::FRAGMENT_SHADER
             | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
             | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS
             | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+        let vertex = vk::PipelineStageFlags::DRAW_INDIRECT
+            | vk::PipelineStageFlags::VERTEX_INPUT
+            | vk::PipelineStageFlags::VERTEX_SHADER;
         // SAFETY: the function's contract: a command buffer of this device
         // recording outside a rendering.
         unsafe {
             self.device.cmd_pipeline_barrier(
                 cb,
-                fragment,
-                fragment,
+                fragment | vk::PipelineStageFlags::VERTEX_SHADER,
+                fragment | vertex,
                 vk::DependencyFlags::empty(),
                 &[vk::MemoryBarrier::default()
                     .src_access_mask(
@@ -6558,7 +6573,10 @@ impl Gpu {
                             | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
                     )
                     .dst_access_mask(
-                        vk::AccessFlags::SHADER_READ
+                        vk::AccessFlags::INDIRECT_COMMAND_READ
+                            | vk::AccessFlags::INDEX_READ
+                            | vk::AccessFlags::VERTEX_ATTRIBUTE_READ
+                            | vk::AccessFlags::SHADER_READ
                             | vk::AccessFlags::SHADER_WRITE
                             | vk::AccessFlags::COLOR_ATTACHMENT_READ
                             | vk::AccessFlags::COLOR_ATTACHMENT_WRITE

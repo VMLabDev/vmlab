@@ -680,6 +680,26 @@ impl Plan {
         self.reads_tile(d) || self.shaders[d.fs].stores
     }
 
+    /// Whether draw `n` begins a rendering of its own (GZ30a): the draw
+    /// before it has a vertex shader that stores to guest memory, the
+    /// transform feedback that Mesa's GL driver writes in the
+    /// rasterization shader of a draw and may read as the vertices of the
+    /// next draw of the same job. The host orders no store of one draw's
+    /// vertex stage before another draw's reads within one rendering, so
+    /// the rendering ends after the storing draw and a barrier makes its
+    /// stores visible to the draws after it.
+    pub fn resumes_before(&self, n: usize) -> bool {
+        n > 0 && n <= self.draws.len() && self.shaders[self.draws[n - 1].vs].stores
+    }
+
+    /// Whether a draw of the job has a shader that stores to guest memory,
+    /// in either stage.
+    pub fn stores(&self) -> bool {
+        self.draws
+            .iter()
+            .any(|d| self.shaders[d.vs].stores || self.shaders[d.fs].stores)
+    }
+
     /// The input attachments of the job's draws.
     pub fn attachment_count(&self) -> usize {
         self.draws

@@ -94,6 +94,8 @@ mod image_address_tests;
 #[cfg(test)]
 mod image_atomic_tests;
 #[cfg(test)]
+mod image_block_tests;
+#[cfg(test)]
 mod image_compressed_tests;
 #[cfg(test)]
 mod image_ms_tests;
