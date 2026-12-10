@@ -1034,6 +1034,7 @@ Commands (in the checkout of the branch):
 GZ28_DIR=<work folder> GZ28_CASES=<case file> measure/gz28/run.sh compute 0
 GZ28_DIR=<work folder> measure/gz28/run.sh tessellation 0 "" 4
 GZ28_LAVAPIPE=1 GZ28_DIR=<work folder> GZ28_CASES=<case file> measure/gz28/run.sh texture 0
+```
 
 ## GZ28f: the stack ops in the decoder table (S6)
 
