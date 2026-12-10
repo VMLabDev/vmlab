@@ -7004,6 +7004,17 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                 MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images=disable \
                 --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa";
     let mut seen = gpu_lines(&machine).len();
+    // Each case's lines go out as soon as it has its result, so a run that
+    // is ended part-way keeps what it measured.
+    let mut out = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT"))
+        .filter(|out| !out.is_empty())
+        .map(|out| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(PathBuf::from(out))
+                .unwrap()
+        });
     let mut lines: Vec<String> = Vec::new();
     let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
     let mut missing = Vec::new();
@@ -7044,24 +7055,18 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         }
         eprintln!("{}", lines.last().unwrap());
         lines.extend(new.iter().map(|line| format!("@H {name} {line}")));
+        if let Some(file) = out.as_mut() {
+            for line in &lines {
+                writeln!(file, "{line}").unwrap();
+            }
+        }
+        lines.clear();
     }
     eprintln!(
         "{row} baseline {list}: {} of {} cases gave a result: {counts:?}",
         names.len() - missing.len(),
         names.len()
     );
-    if let Some(out) =
-        std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT")).filter(|out| !out.is_empty())
-    {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(PathBuf::from(out))
-            .unwrap();
-        for line in &lines {
-            writeln!(file, "{line}").unwrap();
-        }
-    }
     assert!(
         missing.is_empty(),
         "cases gave no result: {missing:#?}\n{}",
