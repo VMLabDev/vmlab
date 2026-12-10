@@ -108,3 +108,44 @@ fn a_module_that_is_not_instructions_is_refused() {
             .contains("no instruction")
     );
 }
+
+/// GZ28m (F16): a draw whose second Fragment Control word sets `Tag write
+/// disable` runs no fragment shader, whatever the Fragment Shader words of
+/// the state name. Mesa's Vulkan driver writes no such words for a no-op
+/// fragment program (the depth-only clear of `vk_meta`), so the state
+/// still names the previous draw's program, whose varyings the no-op
+/// draw's vertex shader does not write. The first Fragment Control word
+/// changes nothing.
+#[test]
+fn a_draw_with_tag_writes_disabled_runs_no_fragment_shader() {
+    use super::cmdbuf::by_name;
+    use super::draw::drawn_fragment_shader;
+    use super::vdm::{FragmentShader, Part, PppState, ShaderCounts};
+    let previous = FragmentShader {
+        counts: ShaderCounts {
+            uniforms: 0,
+            textures: 0,
+            samplers: 0,
+            preshader: 0,
+        },
+        cf_binding_count: 2,
+        pipeline: 0x380,
+        cf_bindings: 0x400,
+        word3: 0,
+    };
+    let control = |tag: u64| by_name("Fragment control").pack(&[("Tag write disable", tag)]);
+    let mut ppp = PppState {
+        fragment_shader: Some(previous),
+        ..PppState::default()
+    };
+    assert_eq!(drawn_fragment_shader(&ppp), Some(previous));
+    ppp.parts.insert(Part::FragmentControl2, control(0));
+    assert_eq!(drawn_fragment_shader(&ppp), Some(previous));
+    ppp.parts.insert(Part::FragmentControl, control(1));
+    assert_eq!(drawn_fragment_shader(&ppp), Some(previous));
+    ppp.parts.insert(Part::FragmentControl2, control(1));
+    assert_eq!(drawn_fragment_shader(&ppp), None);
+    ppp.fragment_shader = None;
+    ppp.parts.clear();
+    assert_eq!(drawn_fragment_shader(&ppp), None);
+}
