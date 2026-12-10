@@ -1,0 +1,75 @@
+@C 000 200 Pass=200
+@D gz8b done
+@C 001 200 Pass=200
+@C 002 200 Pass=200
+@C 003 200 Pass=200
+@C 004 200 Pass=200
+@C 005 200 Pass=200
+@D gz8b done
+@C 006 200 Pass=200
+@C 007 200 Pass=200
+@C 008 200 Pass=200
+@C 009 200 Pass=200
+@C 010 200 Pass=200
+@D gz8b done
+@C 011 200 Pass=200
+@C 012 200 Pass=200
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_static_write_dynamic_read Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_static_write_dynamic_loop_read Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_dynamic_write_dynamic_read Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_dynamic_write_dynamic_loop_read Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_static_loop_write_dynamic_read Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_static_loop_write_dynamic_loop_read Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_dynamic_loop_write_dynamic_read Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_dynamic_loop_write_dynamic_loop_read Fail
+@C 013 200 Pass=192 Fail=8
+@R Fail dEQP-GLES2.functional.shaders.indexing.tmp_array.vec4_const_write_dynamic_read_vertex Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.tmp_array.vec4_const_write_dynamic_read_fragment Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.tmp_array.vec4_const_write_dynamic_loop_read_vertex Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.tmp_array.vec4_const_write_dynamic_loop_read_fragment Fail
+@C 014 200 Pass=196 Fail=4
+@C 015 200 Pass=200
+@D gz8b done
+@C 016 200 Pass=200
+@C 017 200 Pass=200
+@C 018 200 Pass=200
+@C 019 200 Pass=200
+@C 020 200 Pass=200
+@D gz8b done
+@C 021 200 Pass=200
+@C 022 200 Pass=200
+@C 023 200 Pass=200
+@C 024 200 Pass=200
+@C 025 200 Pass=200
+@D gz8b done
+@C 026 200 Pass=200
+@C 027 200 Pass=200
+@C 028 200 Pass=200
+@C 029 200 Pass=200
+@C 030 200 Pass=200
+@D gz8b done
+@C 031 200 Pass=200
+@C 032 200 Pass=200
+@C 033 200 Pass=200
+@C 034 200 Pass=200
+@C 035 200 Pass=200
+@D gz8b done
+@C 036 200 Pass=200
+@C 037 200 Pass=200
+@R Fail dEQP-GLES2.functional.shaders.builtin_variable.pointcoord Image comparison failed
+@C 038 200 Pass=199 Fail=1
+@C 039 200 Pass=200
+@C 040 200 Pass=200
+@D gz8b done
+@C 041 200 Pass=200
+@C 042 200 Pass=200
+@C 043 200 Pass=200
+@C 044 200 Pass=200
+@C 045 200 Pass=200
+@D gz8b done
+@C 046 200 Pass=200
+@C 047 200 Pass=200
+@C 048 200 Pass=200
+@C 049 200 Pass=200
+@C 050 101 Pass=101
+@D gz8b done
