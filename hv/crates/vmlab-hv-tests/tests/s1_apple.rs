@@ -6932,6 +6932,65 @@ fn the_deqp_vk_cases_of_gz28_each_give_a_result() {
     deqp_vk_cases_each_give_a_result(&list, "GZ28", "the dEQP baseline of apple GZ28");
 }
 
+/// The gate's sample of the GZ28 baseline: cases of each group that pass
+/// on the model, fixed here (`GZ28-REPORT.md` says how they were chosen).
+const GZ28_SAMPLE: &[&str] = &[
+    // SAMPLE
+];
+
+/// The gate's sample of GZ28 (`hv/docs/plans/phase-asahi/GS1-GPU.md`):
+/// every case of [`GZ28_SAMPLE`], each run by a start of `deqp-vk` of its
+/// own in the guest of [`gs3_machine`], passes. On the render node of
+/// [`gz22_machine`], `software` for lavapipe in a container (MD15).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (measure/gz28/run.sh sample)"
+)]
+fn the_deqp_vk_sample_of_gz28_passes() {
+    let Some((_dir, mut machine, mut serial)) = gs3_machine("the dEQP sample of apple GZ28")
+    else {
+        return;
+    };
+    let mut n = 0;
+    let mount = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "mkdir -p /mnt && mount -t ext4 -o ro,noload /dev/nvme0n1 /mnt; echo mount exit $?",
+    );
+    assert!(mount.contains("mount exit 0"), "{mount}\n{}", machine.diagnostics());
+    let deqp = "cd /mnt/deqp-vk && LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib \
+                MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images=disable \
+                --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa";
+    let mut failed = Vec::new();
+    for name in GZ28_SAMPLE {
+        let out = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            &format!("{deqp} --deqp-case={name}; echo deqp-vk exit $?; cd /"),
+        );
+        let result = deqp_results(&out)
+            .into_iter()
+            .find(|(case, _)| case == name)
+            .map(|(_, result)| result);
+        eprintln!("GZ28 sample: {name} {result:?}");
+        if !result.as_deref().is_some_and(|r| r.starts_with("Pass")) {
+            failed.push(format!("{name}: {result:?}\n{out}"));
+        }
+    }
+    print_agx_lines(&machine);
+    assert!(
+        failed.is_empty(),
+        "{} of {} cases of the sample did not pass:\n{}",
+        failed.len(),
+        GZ28_SAMPLE.len(),
+        failed.join("\n")
+    );
+    machine.quit();
+}
+
 /// The cases of the case list `list` of the image of [`gs3_machine`], from
 /// the case `VMLAB_HV_TEST_APPLE_<row>_FROM` (0) for
 /// `VMLAB_HV_TEST_APPLE_<row>_COUNT` cases (all), one in
