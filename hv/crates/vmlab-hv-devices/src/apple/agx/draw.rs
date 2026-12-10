@@ -1101,9 +1101,6 @@ fn one(
                 d.instances,
                 &raw[..raw.len().min(64)]
             );
-            for (n, part) in raw.chunks(512).enumerate() {
-                log::debug!("apple/agx: GZ19e indices at {:#x} part {n}: {}", i.va, hex(part));
-            }
             count = data.count;
             if count == 0 {
                 return Ok(None);
@@ -1500,7 +1497,6 @@ fn build(
     let words = background::usc(users, slot, va, what)?;
     let program = background::program(users, slot, fragment.usc_base, &words, what)?;
     let found = slot_descriptors(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
-    debug_samples(users, slot, &words, &program, &format!("{what} at {va:#x}"), &found);
     let heap_samplers = if fragment.sampler_heap == 0 {
         0
     } else {
@@ -1580,9 +1576,6 @@ fn build(
     if stage == Stage::Fragment {
         bindings.address_images =
             spilled_images(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
-    }
-    if stage == Stage::Vertex && log::log_enabled!(log::Level::Debug) {
-        debug_run_vertex(users, slot, &words, &program, &bindings, &format!("{what} at {va:#x}"));
     }
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
@@ -1980,13 +1973,7 @@ pub fn sampled(
                 image: host,
             })
         };
-        let t = one().map_err(|e| format!("{what}, texture {ts}: {e}"))?;
-        log::debug!(
-            "apple/agx: {what}: GZ19e texture {ts} binding {}: {:?}",
-            t.binding,
-            t.image
-        );
-        textures.push(t);
+        textures.push(one().map_err(|e| format!("{what}, texture {ts}: {e}"))?);
     }
     let mut samplers = Vec::with_capacity(i.samplers.len());
     let stride = if extended {
@@ -2057,10 +2044,6 @@ pub fn sampled(
     for s in &i.samplers {
         let ss = s.slot;
         let sampler = one(users, ss).map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
-        log::debug!(
-            "apple/agx: {what}: GZ19e sampler {ss} (extended {extended}, binding {}): {sampler:?}",
-            s.binding
-        );
         samplers.push(SamplerUse {
             binding: s.binding,
             sampler,
@@ -2090,158 +2073,6 @@ pub fn sampled(
         samplers,
         heap,
     })
-}
-
-/// GZ19e, for the run only: the vertex shader run on the executor over
-/// guest memory, for some vertices of the vary_by cases.
-fn debug_run_vertex(
-    users: &mut UserVm,
-    slot: u32,
-    words: &UscList,
-    program: &vmlab_hv_agx::program::Program,
-    bindings: &Bindings,
-    what: &str,
-) {
-    use std::cell::RefCell;
-    use vmlab_hv_agx::exec;
-    use vmlab_hv_agx::translate::{PAGE, TABLE_SECOND, TABLE_TOP};
-    let t = match translate::translate(program, Stage::Vertex, bindings) {
-        Ok(t) => t,
-        Err(e) => {
-            log::debug!("apple/agx: {what}: GZ19e run: {e}");
-            return;
-        }
-    };
-    let Ok(u) = background::uniforms(users, slot, words, 128) else {
-        return;
-    };
-    let uniforms: Vec<u32> = u
-        .chunks(4)
-        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect();
-    const TABLE: u64 = 0x1000_0000;
-    const ZERO: u64 = 0x4000_0000;
-    const OFFSET: u64 = 1 << 44;
-    const STATUS: u64 = 0x5000_0000;
-    let status = RefCell::new([0u32; 4]);
-    let second = TABLE + 8 * TABLE_TOP;
-    let cell = RefCell::new(users);
-    let memory = |a: u64| -> Option<u32> {
-        if (TABLE..second).contains(&a) {
-            let i = (a - TABLE) / 8;
-            let e = second + i * TABLE_SECOND * 8;
-            return Some(if a.is_multiple_of(8) { e as u32 } else { (e >> 32) as u32 });
-        }
-        if (second..second + TABLE_TOP * TABLE_SECOND * 8).contains(&a) {
-            let k = (a - second) / 8;
-            let e = OFFSET + k * PAGE;
-            return Some(if a.is_multiple_of(8) { e as u32 } else { (e >> 32) as u32 });
-        }
-        if (ZERO..ZERO + 8).contains(&a) {
-            return Some(0);
-        }
-        if (STATUS..STATUS + 16).contains(&a) {
-            return Some(status.borrow()[((a - STATUS) / 4) as usize]);
-        }
-        let va = a.checked_sub(OFFSET)?;
-        let mut b = [0u8; 4];
-        cell.borrow_mut().read(slot, va, &mut b).ok()?;
-        Some(u32::from_le_bytes(b))
-    };
-    let sample = |q: &exec::Sample| {
-        let x = q.coord[0];
-        let i = ((x - x.floor()) * 4.0).floor() as usize % 4;
-        let mut t = [0f32; 4];
-        t[i] = 1.0;
-        log::debug!("apple/agx: {what}: GZ19e run sample {q:?}");
-        t.map(f32::to_bits)
-    };
-    let none = |_, _, _, _| [0u32; 4];
-    let mut push = vec![0u32; 12];
-    push[0] = TABLE as u32;
-    push[2] = ZERO as u32;
-    push[8] = 1 << 20;
-    push[10] = STATUS as u32;
-    log::debug!("apple/agx: {what}: GZ19e run counts steps {}", t.interface.counts_steps);
-    for vid in [0u32, 1, 5, 256, 257, 300, 383, 384, 385, 393] {
-        let env = exec::Env {
-            frag_coord: [0.0; 4],
-            sample_id: 0,
-            invocation: [0; 3],
-            uniforms: &uniforms,
-            fetch: &none,
-            read: &none,
-            inputs: &exec::no_inputs,
-            sample: &sample,
-            vertex: [vid, 0],
-            push: &push,
-            memory: &memory,
-        };
-        let store = |a: u64, v: u32| {
-            if (STATUS..STATUS + 16).contains(&a) {
-                status.borrow_mut()[((a - STATUS) / 4) as usize] = v;
-                true
-            } else {
-                false
-            }
-        };
-        let got = exec::run_device(&t.spirv, &env, &store);
-        log::debug!("apple/agx: {what}: GZ19e run status {:?}", status.borrow());
-        match got {
-            Ok(e) => {
-                let mut v: Vec<_> = e.varyings.iter().map(|(k, x)| (*k, f32::from_bits(*x))).collect();
-                v.sort_by_key(|(k, _)| *k);
-                log::debug!(
-                    "apple/agx: {what}: GZ19e run vertex {vid}: {:?} {v:?}",
-                    e.position.map(|p| p.map(f32::from_bits))
-                );
-            }
-            Err(e) => log::debug!("apple/agx: {what}: GZ19e run vertex {vid}: {e}"),
-        }
-    }
-}
-
-/// GZ19e, for the run only: a program that samples, its descriptors and
-/// its uniforms at the debug level.
-pub fn debug_samples(
-    users: &mut UserVm,
-    slot: u32,
-    words: &UscList,
-    program: &vmlab_hv_agx::program::Program,
-    what: &str,
-    found: &SlotDescriptors,
-) {
-    use vmlab_hv_agx::isa::Op;
-    if !log::log_enabled!(log::Level::Debug) {
-        return;
-    }
-    let samples = program
-        .preamble
-        .iter()
-        .flatten()
-        .chain(program.main.iter())
-        .any(|i| matches!(i.op, Op::Smpf | Op::Smpi));
-    if !samples {
-        log_program(what, "GZ19e program", program);
-        if let Ok(u) = background::uniforms(users, slot, words, 64) {
-            log::debug!("apple/agx: {what}: GZ19e uniforms: {}", hex(&u));
-        }
-        return;
-    }
-    log_program(what, "samples", program);
-    let mut ts: Vec<_> = found.textures.keys().copied().collect();
-    ts.sort_unstable();
-    for t in ts {
-        log::debug!("apple/agx: {what}: GZ19e texture {t}: {}", hex(&found.textures[&t]));
-    }
-    let mut ss: Vec<_> = found.samplers.keys().copied().collect();
-    ss.sort_unstable();
-    for t in ss {
-        log::debug!("apple/agx: {what}: GZ19e sampler {t}: {}", hex(&found.samplers[&t]));
-    }
-    if let Ok(u) = background::uniforms(users, slot, words, 64) {
-        log::debug!("apple/agx: {what}: GZ19e uniforms: {}", hex(&u));
-    }
 }
 
 /// A program at the debug level, in chunks of 24 lines that the log keeps

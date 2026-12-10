@@ -598,7 +598,6 @@ impl Tx<'_> {
             }
         };
 
-        let mut fake_x: Option<Id> = None;
         let texel = if fetch {
             // Integer coordinates, then the layer or the sample.
             let mut parts = Vec::new();
@@ -687,7 +686,6 @@ impl Tx<'_> {
                 parts.push(self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[w]));
             }
             let floats = parts[..s.comps as usize].to_vec();
-            fake_x = Some(floats[0]);
             let n = parts.len() as u16;
             let xy = self
                 .m
@@ -874,25 +872,6 @@ impl Tx<'_> {
             }
         };
 
-        // GZ19e, for the run only: a vertex shader's texel made from its
-        // coordinate, the 4 by 1 texture of the vary_by_texture cases.
-        let texel = match fake_x {
-            Some(x) if self.stage == Stage::Vertex && std::env::var_os("VMLAB_GZ19E_FAKE").is_some() => {
-                let four = self.m.constant_f32(4.0);
-                let x4 = self.m.emit(op::F_MUL, &Type::Float, &[x, four]);
-                let i = self.ext(num::GLSL_FLOOR, &[x4]);
-                let one = self.m.constant_f32(1.0);
-                let zero = self.m.constant_f32(0.0);
-                let mut parts = Vec::new();
-                for c in 0..4 {
-                    let k = self.m.constant_f32(c as f32);
-                    let eq = self.m.emit(op::F_ORD_EQUAL, &Type::Bool, &[i, k]);
-                    parts.push(self.m.emit(op::SELECT, &Type::Float, &[eq, one, zero]));
-                }
-                self.m.emit(op::COMPOSITE_CONSTRUCT, &vec4(Class::Float), &parts)
-            }
-            _ => texel,
-        };
         let texel = match hit {
             Some(h) => {
                 let zero = self.zero_texel(class);

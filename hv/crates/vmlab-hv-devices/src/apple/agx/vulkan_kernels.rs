@@ -679,34 +679,6 @@ impl<'a> Dispatches<'a> {
             guest
         };
         let host = tree.to_host(&guest);
-        if guest.len() <= 65536 {
-            log::debug!(
-                "apple/agx: GZ19e kernel texture at {:#x}: guest {} ({} bytes) host {}",
-                t.texture.address,
-                super::super::draw::hex(&guest[..guest.len().min(64)]), guest.len(),
-                super::super::draw::hex(&host[..host.len().min(64)])
-            );
-        }
-        if host.len() == 256 * 256 * 4 {
-            let mut hist: std::collections::BTreeMap<[u8; 4], (u32, u32, u32, u32, u32)> =
-                std::collections::BTreeMap::new();
-            for (n, px) in host.chunks(4).enumerate() {
-                let (x, y) = ((n % 256) as u32, (n / 256) as u32);
-                let e = hist
-                    .entry([px[0], px[1], px[2], px[3]])
-                    .or_insert((0, x, y, x, y));
-                e.0 += 1;
-                e.1 = e.1.min(x);
-                e.2 = e.2.min(y);
-                e.3 = e.3.max(x);
-                e.4 = e.4.max(y);
-            }
-            log::debug!(
-                "apple/agx: GZ19e kernel texture at {:#x}: pixels (count, x0, y0, x1, y1) {:?}",
-                t.texture.address,
-                hist.iter().take(24).collect::<Vec<_>>()
-            );
-        }
         let host = match t.image.format.etc {
             Some(etc) => super::super::etc::decode_host(&tree, etc, &host),
             None => host,

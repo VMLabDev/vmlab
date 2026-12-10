@@ -807,14 +807,6 @@ impl VulkanRenderer {
                                 at += len as usize;
                             }
                             let host = tree.to_host(&guest);
-                            if guest.len() <= 65536 {
-                                log::debug!(
-                                    "apple/agx: GZ19e draw texture at {:#x}: guest {} ({} bytes) host {}",
-                                    t.texture.address,
-                                    super::draw::hex(&guest[..guest.len().min(64)]), guest.len(),
-                                    super::draw::hex(&host[..host.len().min(64)])
-                                );
-                            }
                             Ok((
                                 match t.image.format.etc {
                                     Some(etc) => super::etc::decode_host(&tree, etc, &host),
