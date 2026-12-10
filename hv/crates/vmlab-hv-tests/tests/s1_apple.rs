@@ -5982,10 +5982,7 @@ fn gs3_machine(what: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
 
 /// The machine of [`gs3_machine`] with the log filter `log`, or `None`
 /// with the skip line when its inputs are not set.
-fn gs3_machine_logged(
-    what: &str,
-    log: &str,
-) -> Option<(tempfile::TempDir, Running, UnixStream)> {
+fn gs3_machine_logged(what: &str, log: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
     let (Some(boot), Some(deqp)) = (
         input("VMLAB_HV_TEST_APPLE_GZ22_LINUX"),
         input("VMLAB_HV_TEST_APPLE_GZ22_DEQP"),
@@ -6786,13 +6783,11 @@ fn eight_multisampled_rgba32f_attachments_on_mesa_honeykrisp_spill_every_sample(
     ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (measure/gz26c/run.sh)"
 )]
 fn a_multisampled_render_pass_on_mesa_honeykrisp_is_suspended_resumed_and_read_back() {
-    let Some((_dir, mut machine, mut serial)) =
-        gs3_machine_logged(
-            "the suspended multisampled render pass of apple GZ26c",
-            "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,\
+    let Some((_dir, mut machine, mut serial)) = gs3_machine_logged(
+        "the suspended multisampled render pass of apple GZ26c",
+        "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,\
              vmlab_hv_devices::apple::agx=info,vmlab_hv_devices::apple::agx::jobs=debug",
-        )
-    else {
+    ) else {
         return;
     };
     let before = render_jobs(&machine);
@@ -6825,7 +6820,10 @@ fn a_multisampled_render_pass_on_mesa_honeykrisp_is_suspended_resumed_and_read_b
     // streams, so two render jobs, each a vertex and a fragment job.
     let after = render_jobs(&machine);
     let jobs = (after.0 - before.0, after.1 - before.1);
-    eprintln!("== render jobs of gs3-vk suspend: {} vertex, {} fragment ==", jobs.0, jobs.1);
+    eprintln!(
+        "== render jobs of gs3-vk suspend: {} vertex, {} fragment ==",
+        jobs.0, jobs.1
+    );
     assert!(
         jobs.0 >= 2 && jobs.1 >= 2,
         "gs3-vk suspend ran {jobs:?} vertex and fragment jobs, not two of each\n{}",
