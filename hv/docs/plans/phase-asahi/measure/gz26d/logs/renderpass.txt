@@ -1,0 +1,14 @@
+@R dEQP-VK.renderpasses.renderpass1.suballocation.simple.color Pass (Pass)
+@H dEQP-VK.renderpasses.renderpass1.suballocation.simple.color {"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796880506438656476,"vcpu":0}
+@H dEQP-VK.renderpasses.renderpass1.suballocation.simple.color {"level":"INFO","message":"apple/agx@206400000: the first compute job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796880506989449939,"vcpu":0}
+@H dEQP-VK.renderpasses.renderpass1.suballocation.simple.color {"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796880507018682017,"vcpu":5}
+@H dEQP-VK.renderpasses.renderpass1.suballocation.simple.color {"level":"INFO","message":"apple/agx@206400000: the first fragment job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796880507018693679,"vcpu":5}
+@R dEQP-VK.renderpasses.renderpass1.suballocation.simple.color_depth NotSupported (Format not supported at vktRenderPassTests.cpp:5668)
+@R dEQP-VK.renderpasses.renderpass1.suballocation.simple.color_depth_stencil NotSupported (Format not supported at vktRenderPassTests.cpp:5668)
+@R dEQP-VK.renderpasses.renderpass1.suballocation.simple.color_stencil Pass (Pass)
+@H dEQP-VK.renderpasses.renderpass1.suballocation.simple.color_stencil {"level":"INFO","message":"apple/agx: a compressed stencil buffer of 64 by 64 is stored with its tiles marked uncompressed (GD6)","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-5","unix_ns":1796880510408178458,"vcpu":5}
+@R dEQP-VK.renderpasses.renderpass1.suballocation.simple.color_unused_omit_blend_state Pass (Pass)
+@R dEQP-VK.renderpasses.renderpass1.suballocation.simple.depth NotSupported (Format not supported at vktRenderPassTests.cpp:5668)
+@R dEQP-VK.renderpasses.renderpass1.suballocation.simple.depth_stencil NotSupported (Format not supported at vktRenderPassTests.cpp:5668)
+@R dEQP-VK.renderpasses.renderpass1.suballocation.simple.no_attachments Pass (Pass)
+@R dEQP-VK.renderpasses.renderpass1.suballocation.simple.stencil Pass (Pass)

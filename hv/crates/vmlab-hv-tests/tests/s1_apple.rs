@@ -6043,6 +6043,27 @@ fn gs3_machine(what: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
     Some(gz22_machine(&boot, &deqp, "hv-s1-apple-gs3-"))
 }
 
+/// The machine of [`gs3_machine`] with the log filter `log`, or `None`
+/// with the skip line when its inputs are not set.
+fn gs3_machine_logged(what: &str, log: &str) -> Option<(tempfile::TempDir, Running, UnixStream)> {
+    let (Some(boot), Some(deqp)) = (
+        input("VMLAB_HV_TEST_APPLE_GZ22_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_GZ22_DEQP"),
+    ) else {
+        eprintln!(
+            "skipping {what}: set VMLAB_HV_TEST_APPLE_GZ22_LINUX and VMLAB_HV_TEST_APPLE_GZ22_DEQP \
+             (just asahi-gz23)"
+        );
+        return None;
+    };
+    Some(gz22_machine_logged(
+        &boot,
+        &deqp,
+        "hv-s1-apple-gs3-",
+        Some(log),
+    ))
+}
+
 /// The machine of the guest seams on the stage gz22: the 16K fork kernel
 /// `boot` with the raw image `disk` as the ANS2's read-only disk, 8 vCPUs,
 /// at its shell with the GPU driver bound, on the render node
@@ -6052,6 +6073,17 @@ fn gz22_machine(
     boot: &Path,
     disk: &Path,
     prefix: &str,
+) -> (tempfile::TempDir, Running, UnixStream) {
+    gz22_machine_logged(boot, disk, prefix, None)
+}
+
+/// The machine of [`gz22_machine`], whose log filter is `log` when it is
+/// given ([`Running::start_logged`]).
+fn gz22_machine_logged(
+    boot: &Path,
+    disk: &Path,
+    prefix: &str,
+    log: Option<&str>,
 ) -> (tempfile::TempDir, Running, UnixStream) {
     let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
         .unwrap_or_else(|_| "/dev/dri/renderD129".into());
@@ -6076,7 +6108,7 @@ fn gz22_machine(
         display["render_node"] = node.into();
     }
     let extra = serde_json::json!({ "display": display });
-    let mut machine = Running::start_with_extra(
+    let mut machine = Running::start_logged(
         dir.path(),
         boot,
         &console,
@@ -6085,6 +6117,7 @@ fn gz22_machine(
         &none,
         Some("apple-m1"),
         &extra,
+        log,
     );
     let log = machine.wait_for("asahi init: shell");
     assert!(
@@ -6813,11 +6846,14 @@ fn eight_multisampled_rgba32f_attachments_on_mesa_honeykrisp_spill_every_sample(
     ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (measure/gz26c/run.sh)"
 )]
 fn a_multisampled_render_pass_on_mesa_honeykrisp_is_suspended_resumed_and_read_back() {
-    let Some((_dir, mut machine, mut serial)) =
-        gs3_machine("the suspended multisampled render pass of apple GZ26c")
-    else {
+    let Some((_dir, mut machine, mut serial)) = gs3_machine_logged(
+        "the suspended multisampled render pass of apple GZ26c",
+        "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,\
+             vmlab_hv_devices::apple::agx=info,vmlab_hv_devices::apple::agx::jobs=debug",
+    ) else {
         return;
     };
+    let before = render_jobs(&machine);
     let mut n = 0;
     let env = "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp";
     let run = shell(
@@ -6843,10 +6879,38 @@ fn a_multisampled_render_pass_on_mesa_honeykrisp_is_suspended_resumed_and_read_b
             machine.diagnostics()
         );
     }
+    // N1 of #1846 (GZ26d): the suspended render pass is two control
+    // streams, so two render jobs, each a vertex and a fragment job, and
+    // the render pass that reads the samples through local read is the
+    // third. A suspended pass run as one job would give two.
+    let after = render_jobs(&machine);
+    let jobs = (after.0 - before.0, after.1 - before.1);
+    eprintln!(
+        "== render jobs of gs3-vk suspend: {} vertex, {} fragment ==",
+        jobs.0, jobs.1
+    );
+    assert!(
+        jobs == (3, 3),
+        "gs3-vk suspend ran {jobs:?} vertex and fragment jobs, not three of each\n{}",
+        machine.diagnostics()
+    );
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");
     machine.quit();
+}
+
+/// The vertex and fragment jobs that vmlab-hv's log says are done so far:
+/// the lines of each job at debug (`vmlab_hv_devices::apple::agx::jobs`).
+fn render_jobs(machine: &Running) -> (usize, usize) {
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let count = |name: &str| {
+        let what = format!(": {name} job ");
+        hv.lines()
+            .filter(|l| l.contains(&what) && l.contains(" is done"))
+            .count()
+    };
+    (count("vertex"), count("fragment"))
 }
 
 /// The dEQP baseline of GZ26c for render passes: the 9 cases of

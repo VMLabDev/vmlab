@@ -496,8 +496,8 @@ fn the_formats_without_a_host_colour_attachment_are_named() {
 
 /// The descriptor's own refusals of what the driver's attachments add: a
 /// compressed target without its acceleration buffer, levels that the
-/// mipmapped flag does not match, layers on a dimension of one layer, and
-/// a sparse one (GZ27).
+/// mipmapped flag does not match, a level past the image's levels, and a
+/// sparse one (GZ27).
 #[test]
 fn a_descriptor_the_renderer_does_not_take_is_refused_by_name() {
     let t = gpu(
@@ -524,14 +524,63 @@ fn a_descriptor_the_renderer_does_not_take_is_refused_by_name() {
     for (pbe, says) in [
         (with(127, 1, 0), "no acceleration buffer"),
         (with(58, 1, 0), "6 levels and the mipmapped flag false"),
-        (with(0, 4, 2), "2 layers on dimension 2"),
         (with(60, 2, 2), "a sparse attachment"),
         (with(100, 4, 6), "level 6 of an image of 6 levels"),
-        (with(0, 4, 4), "2 layers on dimension 4"),
     ] {
         let why = target::decode_pbe(5, &pbe).unwrap_err();
         assert!(why.starts_with("render target 5: "), "{why}");
         assert!(why.contains(says), "{why} does not say {says}");
+    }
+}
+
+/// R2 of GZ26c (GZ26d): Mesa stores a render pass that is not layered
+/// through the view's PBE of dimension 2D, which keeps the view's layer
+/// count. Such a descriptor, plain or multisampled, is the target of its
+/// first layer: the same target as the descriptor of one layer, whose
+/// span, load and store reach the first layer alone.
+#[test]
+fn a_2d_descriptor_of_more_than_one_layer_is_its_first_layer() {
+    for (samples, dimension) in [(1, 2u128), (4, 4)] {
+        for layers in [2u32, 4, 6, 10, 32] {
+            let array = gpu(
+                Format::Rgba8Unorm,
+                64,
+                64,
+                View {
+                    layers,
+                    samples,
+                    ..View::PLAIN
+                },
+            );
+            let first = gpu(
+                Format::Rgba8Unorm,
+                64,
+                64,
+                View {
+                    layers: 1,
+                    samples,
+                    ..View::PLAIN
+                },
+            );
+            let pbe = target::encode_target_pbe(&array);
+            let mut raw = u128::from_le_bytes(pbe[..16].try_into().unwrap());
+            raw = (raw & !0xf) | dimension;
+            let mut flat = pbe;
+            flat[..16].copy_from_slice(&raw.to_le_bytes());
+            let got = target::decode_pbe(0, &flat)
+                .unwrap_or_else(|why| panic!("{layers} layers, {samples} samples: {why}"));
+            assert_eq!(got, first, "{layers} layers, {samples} samples");
+            assert!(got.span() < array.span(), "{layers} layers");
+            assert_eq!(got.packed_size(), array.packed_size() / layers as usize);
+            // A store writes the first layer and nothing past it.
+            let packed: Vec<u8> = (0..got.packed_size()).map(|n| byte(n, 7)).collect();
+            let mut guest = vec![0xa5u8; array.span()];
+            got.store(&packed, &mut guest);
+            assert!(guest[got.span()..].iter().all(|b| *b == 0xa5));
+            let mut back = vec![0u8; got.packed_size()];
+            got.load(&guest, &mut back);
+            assert_eq!(back, packed);
+        }
     }
 }
 
