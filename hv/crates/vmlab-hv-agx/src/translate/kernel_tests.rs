@@ -761,6 +761,8 @@ fn only_a_draw_shader_with_a_loop_counts_its_steps() {
 /// of the invocation's sample, and of `samples_log2` (14) the log2 of the
 /// tile's samples, at `OUT + 4 * x` of the pixel. GZ28: the store of
 /// `is_active_thread` (63) is 1, as the executor runs no helper invocation.
+/// GZ28e: the store of `backfacing` (62) is 0, as the executor draws front
+/// faces.
 #[test]
 fn a_fragment_shader_stores_its_sample_masks_and_the_samples_of_the_tile() {
     for (sr, samples, sample_id, want) in [
@@ -770,6 +772,7 @@ fn a_fragment_shader_stores_its_sample_masks_and_the_samples_of_the_tile() {
         (14, 4, 0, 2),
         (14, 2, 0, 1),
         (63, 1, 0, 1),
+        (62, 1, 0, 0),
     ] {
         let program = from_parts(&kernel(sr, STORE, BASE_LO), None).unwrap();
         let b = Bindings {
@@ -805,6 +808,76 @@ fn a_fragment_shader_stores_its_sample_masks_and_the_samples_of_the_tile() {
             *writes.borrow(),
             vec![(DEVICE_PAGE + 12, want)],
             "sr {sr}, {samples} samples, sample {sample_id}"
+        );
+    }
+}
+
+/// GZ28e: Mesa's background program clears an `rgba8i` target, and a
+/// fragment shader writes an `ivec` output, with a `st_tile` of the integer
+/// format `i32`. Into a signed target ([`Bindings::sint_targets`]) the
+/// output is of the signed class, as the host's attachment is, with the
+/// registers' integers; into any other its class stays unsigned.
+#[test]
+fn an_integer_store_into_a_signed_target_is_a_signed_output() {
+    use crate::translate::Class;
+    // `ldimm r4, -5`, `ldimm r5, 7`, `ldimm r6, 0x80000000`, `ldimm r7, 0`,
+    // `pixwait 12, 0`, `st_tile r4_r5_r6_r7, 0, 255, 0, i32, xyzw`, `stop`.
+    let ldimm = |reg: u8, v: u32| {
+        let mut b = vec![0x62, 0x01 + 4 * reg];
+        b.extend(v.to_le_bytes());
+        b
+    };
+    let mut code = Vec::new();
+    for (reg, v) in [(4, (-5i32) as u32), (5, 7), (6, 0x8000_0000), (7, 0)] {
+        code.extend(ldimm(reg, v));
+    }
+    code.extend([0x48, 0x0c, 0x00, 0x00]);
+    code.extend([0x09, 0x11, 0x00, 0x02, 0xf0, 0xfc, 0x00, 0x03]);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let st = program
+        .main
+        .iter()
+        .find(|i| i.op == crate::isa::Op::StTile)
+        .expect("a st_tile");
+    assert_eq!(
+        enum_name(crate::isa::FORMAT, st.modifier("format").unwrap()),
+        Some("i32")
+    );
+    for (sint, want) in [(vec![], Class::Uint), (vec![0], Class::Sint)] {
+        let b = Bindings {
+            tile: vec![(0, 0)],
+            samples: 1,
+            sint_targets: sint.clone(),
+            ..Bindings::default()
+        };
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        let classes: Vec<_> = t
+            .interface
+            .outputs
+            .iter()
+            .map(|o| (o.rt, o.class))
+            .collect();
+        assert_eq!(classes, [(0, want)], "signed targets {sint:?}");
+        let none = |_: u32, _: u32, _: u32, _: u32| [0u32; 4];
+        let env = exec::Env {
+            frag_coord: [0.5, 0.5, 0.0, 1.0],
+            sample_id: 0,
+            invocation: [0; 3],
+            uniforms: &[0; 4],
+            fetch: &none,
+            read: &none,
+            inputs: &exec::no_inputs,
+            vertex: [0, 0],
+            push: &[],
+            memory: &exec::no_memory,
+            sample: &exec::no_samples,
+        };
+        let fx = exec::run(&t.spirv, &env).unwrap();
+        assert_eq!(
+            fx.outputs[&0],
+            [(-5i32) as u32, 7, 0x8000_0000, 0],
+            "signed targets {sint:?}"
         );
     }
 }

@@ -1184,6 +1184,23 @@ fn a_disconnect_releases_what_the_client_held() {
     server.shutdown();
 }
 
+#[test]
+fn a_disconnect_during_an_led_update_ends_the_session_cleanly() {
+    let (server, _, _) = server();
+    let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+    let serving = server.clone();
+    let worker = std::thread::spawn(move || serving.serve_native(a));
+    let client = vmlab_hv_display::Client::from_stream(b, C(C::INPUT)).unwrap();
+    assert!(matches!(
+        client.receive().unwrap().message,
+        M::LedState { .. }
+    ));
+    // Stop reading while leaving the server's input thread waiting for us.
+    client.stream().shutdown(std::net::Shutdown::Read).unwrap();
+    server.set_leds(1);
+    worker.join().unwrap().unwrap();
+}
+
 /// Review F14 (docs/reviews/display-2.md). A source that has no valid frame
 /// when a client connects does not refuse the client: it gets its Hello
 /// reply and the last valid frame.

@@ -20,6 +20,12 @@
 # b1921/results/<list>-<from>-<time>.log, and the lines by case (`@R` and
 # `@H`) to the .txt beside it. GZ28_DIR is another work folder. GZ28_CASES
 # is a file of case names: only the cases of <list> that it names run.
+# GZ28_LAVAPIPE=1 runs the same cases on lavapipe in a throwaway archlinux
+# container instead, no host GPU and no lock (MD15, card #1958), as
+# measure/gz27c/run.sh lavapipe does; GZ28_LOG is vmlab-hv's log filter
+# (VMLAB_HV_LOG) on either side, GZ28_TIMEOUT the seconds of a lavapipe run;
+# GZ28_VALIDATE=1 adds Khronos validation with GPU-assisted checks to a
+# lavapipe run, its messages in results/vvl-<time>.txt.
 # check-shell-paths: no-errexit the exit status of the run is reported, not acted on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
@@ -57,6 +63,64 @@ sample) test=the_deqp_vk_sample_of_gz28_passes ;;
 *) test=the_deqp_vk_cases_of_gz28_each_give_a_result ;;
 esac
 start=$(date +%s)
+[ -z "${GZ28_LOG:-}" ] || export VMLAB_HV_LOG="$GZ28_LOG"
+if [ "${GZ28_LAVAPIPE:-0}" = 1 ]; then
+	# Lavapipe exists in the container only (MD15): the machine's GPU is
+	# the description's `render_device = "software"`.
+	tests=$(cargo test -q --release -p vmlab-hv-tests --test s1_apple --no-run \
+		--message-format=json | python3 -c '
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"] == "s1_apple":
+        print(m["executable"])
+' | tail -1)
+	[ -x "$tests" ] || exit 1
+	names=/dev/null
+	[ -z "${GZ28_NAMES:-}" ] || names=$(realpath "$GZ28_NAMES")
+	cases=/dev/null
+	[ -z "${GZ28_CASES:-}" ] || cases=$(realpath "$GZ28_CASES")
+	devices=()
+	[ -e /dev/udmabuf ] && devices=(--device /dev/udmabuf)
+	docker run --rm "${devices[@]}" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+		-e LIST="$what" -e FROM="$from" -e COUNT="$count" -e EVERY="$every" \
+		-e TEST="$test" -e GZ28_TIMEOUT="${GZ28_TIMEOUT:-1800}" -e OUT="lavapipe-$what-$from-$stamp.txt" -e STAMP="$stamp" \
+		-e VALIDATE="${GZ28_VALIDATE:-}" -e HVLOG="${VMLAB_HV_LOG:-}" \
+		-e NAMES="${GZ28_NAMES:+/in/names.txt}" -e CASES="${GZ28_CASES:+/in/cases.txt}" \
+		-v "$b/results:/out" -v "$(realpath "$gpu"):/in/linux.macho:ro" \
+		-v "$(realpath "$deqp"):/in/deqp.img:ro" -v "$names:/in/names.txt:ro" \
+		-v "$cases:/in/cases.txt:ro" \
+		-v "$b/target/release/vmlab-hv:/in/vmlab-hv:ro" -v "$tests:/in/s1_apple:ro" \
+		archlinux:latest bash -euc '
+trap "chown -R \"\$HOST_UID:\$HOST_GID\" /out" EXIT
+pacman -Sy --noconfirm --needed vulkan-swrast vulkan-icd-loader libepoxy libdrm mesa \
+	virglrenderer libpulse libpipewire libx11 libva >/out/pacman.log 2>&1
+if ldd /in/vmlab-hv | grep "not found"; then exit 1; fi
+pacman -Q vulkan-swrast vulkan-icd-loader mesa >/out/versions-lavapipe.txt
+icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+if [ -n "$VALIDATE" ]; then
+	pacman -S --noconfirm --needed vulkan-validation-layers >>/out/pacman.log 2>&1
+	export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+	export VK_KHRONOS_VALIDATION_ENABLES=VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT
+	export VK_KHRONOS_VALIDATION_GPUAV_ENABLE=true
+	export VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG
+	export VK_KHRONOS_VALIDATION_REPORT_FLAGS=error,warn
+	export VK_KHRONOS_VALIDATION_LOG_FILENAME=/out/vvl-$STAMP.txt
+fi
+[ -z "$HVLOG" ] || export VMLAB_HV_LOG="$HVLOG"
+cd /tmp
+VK_DRIVER_FILES="$icd" VMLAB_HV_BIN=/in/vmlab-hv \
+	VMLAB_HV_TEST_APPLE_GZ22_LINUX=/in/linux.macho VMLAB_HV_TEST_APPLE_GZ22_DEQP=/in/deqp.img \
+	VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE=software VMLAB_HV_TEST_APPLE_GZ28_LIST="$LIST" \
+	VMLAB_HV_TEST_APPLE_GZ28_FROM="$FROM" VMLAB_HV_TEST_APPLE_GZ28_COUNT="$COUNT" \
+	VMLAB_HV_TEST_APPLE_GZ28_EVERY="$EVERY" VMLAB_HV_TEST_APPLE_GZ28_NAMES="$NAMES" \
+	VMLAB_HV_TEST_APPLE_GZ28_CASES="$CASES" VMLAB_HV_TEST_APPLE_GZ28_OUT="/out/$OUT" \
+	timeout "${GZ28_TIMEOUT:-1800}" /in/s1_apple --nocapture --test-threads 1 --exact "$TEST"
+' >"$log" 2>&1
+	r=$?
+	echo "lavapipe $what $from exit $r in $(($(date +%s) - start)) s, log $log"
+	exit "$r"
+fi
 VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 	VMLAB_HV_TEST_APPLE_GZ22_DEQP="$deqp" \
 	VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE=/dev/dri/renderD129 \

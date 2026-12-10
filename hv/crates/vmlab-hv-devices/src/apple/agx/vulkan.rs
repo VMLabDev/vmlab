@@ -823,7 +823,8 @@ impl VulkanRenderer {
                                 h.extend_from_slice(&texcache::hash(part).to_le_bytes());
                                 at += len as usize;
                             }
-                            tree.resolve_compression(&mut guest, &metadata)?;
+                            let undefined = tree.resolve_compression(&mut guest, &metadata)?;
+                            note_undefined_tiles(t.texture.address, undefined);
                             let host = tree.to_host(&guest);
                             Ok((
                                 match t.image.format.etc {
@@ -938,6 +939,18 @@ pub fn metadata_span(
         (None, _) => Ok(None),
         (Some(m), Some(va)) => Ok(Some((va, m.size))),
         (Some(_), None) => Err("a compressed texture with no acceleration buffer".into()),
+    }
+}
+
+/// GZ28j (F10): one debug line for a compressed texture read with
+/// `undefined` tiles whose metadata is neither plain nor solid, which
+/// `Miptree::resolve_compression` read as plain: memory the image never
+/// wrote, undefined texels.
+pub fn note_undefined_tiles(address: u64, undefined: usize) {
+    if undefined > 0 {
+        log::debug!(
+            "the texture at {address:#x}: {undefined} tiles whose metadata is neither plain nor solid, memory the image never wrote, read as plain (undefined texels, F10)"
+        );
     }
 }
 
@@ -6183,11 +6196,12 @@ impl Gpu {
                 if !fs.is_none() {
                     p.fs = module(&fs.spirv)?;
                 }
-                for ((set, stage), shader) in p
+                for (n, ((set, stage), shader)) in p
                     .sets
                     .iter_mut()
                     .zip([vk::ShaderStageFlags::FRAGMENT, vk::ShaderStageFlags::VERTEX])
                     .zip([fs, vs])
+                    .enumerate()
                 {
                     let binding = |n: u32, ty: vk::DescriptorType| {
                         vk::DescriptorSetLayoutBinding::default()
@@ -6239,6 +6253,11 @@ impl Gpu {
                             )
                         }));
                     }
+                    // #1958: a module that reads a descriptor this set does
+                    // not hold is refused before the host compiles it.
+                    let layout: Vec<u32> = bindings.iter().map(|b| b.binding).collect();
+                    let what = if n == 0 { "fragment" } else { "vertex" };
+                    super::draw::check_layout(&shader.spirv, what, n as u32, &layout)?;
                     *set = self
                         .device
                         .create_descriptor_set_layout(

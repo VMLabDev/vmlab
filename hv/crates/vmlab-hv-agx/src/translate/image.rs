@@ -62,7 +62,9 @@
 //! whose PBE descriptor is from the heap at `2 * rt + 1` descriptors past
 //! the base of the uniform pair the word list fills, the table of
 //! `hk_usc_upload_spilled_rt_descs`. It is stored by address as GZ16e's
-//! is. In a fragment program every other `imgw` is refused by name.
+//! is. GZ28e: so is a storage image that a fragment program writes through
+//! a state slot, which the draw names by address. In a fragment program
+//! every other `imgw` is refused by name.
 
 use super::sample::{Shape, shape};
 use super::{Class, Image, TEXTURE_BINDING, Tx, class_type, descriptor_set, vec4};
@@ -192,9 +194,13 @@ impl Tx<'_> {
         match self.stage {
             super::Stage::Kernel => {}
             super::Stage::Fragment if heap.kind != Kind::None => {}
+            // GZ28e: a storage image the draw names by address.
+            super::Stage::Fragment
+                if texture.kind == Kind::Ts
+                    && self.address_image(texture.value as u32).is_some() => {}
             super::Stage::Fragment => {
                 return Err(
-                    "imgw in a fragment program through a state slot: only a spilled render target's, from the heap (GZ26b3)"
+                    "imgw in a fragment program through a state slot: only a spilled render target's, from the heap (GZ26b3), or a storage image by address (GZ28e)"
                         .into(),
                 );
             }
