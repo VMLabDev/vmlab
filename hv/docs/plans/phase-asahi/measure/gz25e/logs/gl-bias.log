@@ -1,0 +1,10 @@
+# a_gles3_depth_bias_on_a_16_bit_depth_buffer_is_the_hardware_formula, helios, 7405916eb, renderD129 (RADV)
+gz25e-bias: GL_RENDERER Apple M1 (G13G B1)
+gz25e-bias: units 0.00000000: depth 32768 to 32768
+gz25e-bias: units 0.00097656: depth 32895 to 32895
+gz25e-bias: units -0.00097656: depth 32640 to 32640
+gz25e-bias: units 0.00390625: depth 33279 to 33279
+gz25e-bias: units 1.00000000: depth 65535 to 65535
+gz25e-bias: done
+gz25e-bias exit 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 71 filtered out; finished in 7.79s
