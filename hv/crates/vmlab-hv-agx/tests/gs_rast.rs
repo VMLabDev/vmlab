@@ -45,7 +45,11 @@ fn code(disasm: &str) -> Vec<u8> {
     for line in disasm.lines() {
         let mut words = line.split_whitespace();
         let offset = words.next().unwrap().trim_end_matches(':');
-        assert_eq!(usize::from_str_radix(offset, 16).unwrap(), out.len(), "{line}");
+        assert_eq!(
+            usize::from_str_radix(offset, 16).unwrap(),
+            out.len(),
+            "{line}"
+        );
         let hex = words.next().unwrap();
         for i in (0..hex.len()).step_by(2) {
             out.push(u8::from_str_radix(&hex[i..i + 2], 16).unwrap());
@@ -114,7 +118,11 @@ fn device_word(guest: &HashMap<u64, u32>, a: u64) -> Option<u32> {
         } else {
             0
         };
-        return Some(if a.is_multiple_of(8) { e as u32 } else { (e >> 32) as u32 });
+        return Some(if a.is_multiple_of(8) {
+            e as u32
+        } else {
+            (e >> 32) as u32
+        });
     }
     if (ZERO..ZERO + 8).contains(&a) {
         return Some(0);
@@ -242,8 +250,11 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
                 push: &push,
                 memory: &read,
             };
-            let e = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{name} vertex {vid}: {e}"));
-            let pos = e.position.unwrap_or_else(|| panic!("{name} vertex {vid}: no position"));
+            let e =
+                exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{name} vertex {vid}: {e}"));
+            let pos = e
+                .position
+                .unwrap_or_else(|| panic!("{name} vertex {vid}: no position"));
             let mut vary: Vec<_> = e.varyings.iter().map(|(k, v)| (*k, *v)).collect();
             vary.sort_unstable();
             out.push((prim, k, pos, vary.into_iter().map(|(_, v)| v).collect()));
@@ -273,7 +284,12 @@ fn the_rasterization_shader_of_a_geometry_shader_emits_the_vertices_of_its_case(
                 ));
             }
         }
-        assert!(bad.is_empty(), "{name}: {} wrong:\n{}", bad.len(), bad[..bad.len().min(20)].join("\n"));
+        assert!(
+            bad.is_empty(),
+            "{name}: {} wrong:\n{}",
+            bad.len(),
+            bad[..bad.len().min(20)].join("\n")
+        );
     }
 }
 
@@ -311,6 +327,9 @@ fn a_vertex_module_samples_from_its_own_descriptor_set() {
         let sets = descriptor_sets(&t.spirv);
         let want = if name == "vary_by_texture" { 3 } else { 1 };
         assert_eq!(sets.len(), want, "{name}: {sets:?}");
-        assert!(sets.iter().all(|(_, set)| *set == VERTEX_SET), "{name}: {sets:?}");
+        assert!(
+            sets.iter().all(|(_, set)| *set == VERTEX_SET),
+            "{name}: {sets:?}"
+        );
     }
 }
