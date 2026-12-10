@@ -1072,21 +1072,22 @@ fn one(
         None => None,
         Some(i) => {
             let need = u64::from(d.count) * u64::from(i.size);
-            if need > i.bytes {
-                return Err(format!(
-                    "{} indices of {} bytes in an index buffer of {} bytes",
-                    d.count, i.size, i.bytes
-                ));
-            }
             *index_bytes += need;
             if *index_bytes > MAX_INDEX_BYTES {
                 return Err(format!(
                     "index buffers of more than {MAX_INDEX_BYTES} bytes in one job"
                 ));
             }
+            // GZ28: an index past the buffer's size reads 0. Mesa's Vulkan
+            // driver binds a null index buffer as 4 bytes of its zero page
+            // and draws its indices from there (`hk_needs_index_robustness`),
+            // and lowers every draw that robustness asks to keep inside its
+            // buffer in a kernel, so no defined draw sees another value
+            // (*inferred*: what the GPU fetches past the size is not known).
             let mut raw = vec![0u8; need as usize];
+            let have = need.min(i.bytes) as usize;
             users
-                .read(slot, i.va, &mut raw)
+                .read(slot, i.va, &mut raw[..have])
                 .map_err(|f| format!("the index buffer at {:#x}: {f}", i.va))?;
             let data = index_data(topology, i, d.vertex.restart_index, &raw)?;
             // GZ18b: the indices a geometry kernel wrote, for whoever asks
