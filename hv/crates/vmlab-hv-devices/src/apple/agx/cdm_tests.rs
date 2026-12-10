@@ -967,7 +967,7 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
     s.first_barrier().terminate();
     write(stream, &s.words);
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     assert!(r.events.is_empty(), "{:?}", r.events);
 
     // A launch of no threads, two direct launches, and an indirect one
@@ -989,14 +989,21 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
     let launches = compute::launches(&job, &mut users).unwrap();
     assert_eq!(launches.len(), 4);
     let grid = compute::grid(&job, &mut users, &launches[1]).unwrap();
-    let kernel = compute::kernel(&job, &mut users, &launches[1], grid).unwrap();
+    let kernel = compute::kernel(
+        &job,
+        &mut users,
+        &launches[1],
+        grid,
+        &mut Default::default(),
+    )
+    .unwrap();
     assert_eq!(kernel.list.shader, Some((code - fuzzing::UVA) as u32));
     assert!(kernel.program.preamble.is_none());
     let mut r = Recorder {
         at_wait: Some((fuzzing::user_phys(indirect), [3, 5, 1])),
         ..Recorder::default()
     };
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     let at = |n: usize| stream + n as u64;
     assert_eq!(
         r.events,
@@ -1023,7 +1030,7 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
     // nothing: the words are read when the launch runs, not at the walk.
     write(indirect, &[0u8; 12]);
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     assert_eq!(r.events.len(), 3, "{:?}", r.events);
     assert_eq!(r.events[2], "wait");
 
@@ -1032,7 +1039,13 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
         usc_base: fuzzing::UVA + 0x100_0000,
         ..job.clone()
     };
-    let err = compute::run(&far, &mut users, &mut Recorder::default()).unwrap_err();
+    let err = compute::run(
+        &far,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(err.contains("the kernel of the launch at"), "{err}");
 
     // A kernel whose words name textures that it neither samples nor
@@ -1042,7 +1055,7 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
     textured.extend_from_slice(&list);
     write(words, &textured);
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     assert!(
         r.dispatches
             .iter()
@@ -1067,7 +1080,10 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
         shared.extend_from_slice(&list);
         write(words, &shared);
         let mut r = Recorder::default();
-        match (compute::run(&job, &mut users, &mut r), bytes) {
+        match (
+            compute::run(&job, &mut users, &mut r, &mut Default::default()),
+            bytes,
+        ) {
             (Ok(()), Some(b)) => {
                 assert!(!r.dispatches.is_empty());
                 assert!(r.dispatches.iter().all(|d| {
@@ -1083,11 +1099,185 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
 
     // A stream the walk refuses names the stream.
     write(stream, &pack("CDM Stream Return", &[]));
-    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    let err = compute::run(
+        &job,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         err.contains(&format!("the CDM stream at {stream:#x}")),
         "{err}"
     );
+}
+
+/// GZ19b (F3 of `GZ19-REPORT.md`): a kernel translated once is taken from
+/// the cache of translated kernels at the next job of the same code and
+/// bindings, and gives the same dispatch, its program not decoded again.
+/// New code at the same address, the same code at another address,
+/// another local size and another binding of its USC words (the bytes of
+/// local memory) each miss the cache and are translated again; new bytes
+/// at an address are decoded again.
+#[test]
+fn a_translated_kernel_is_taken_from_the_cache_only_for_the_same_code_and_bindings() {
+    use super::compute::{self, KernelCache, KernelCounts};
+    use super::fuzzing::{self, Scene};
+    use super::queue::{Job, pipe};
+    use super::target::usc;
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = words + 0x100;
+    // Another page: the bytes kept of the code run to the end of its page.
+    let other = fuzzing::UVA + 4 * PAGE + 0x100;
+    let list = |at: u64| {
+        let mut list = vec![usc::SHADER, 0];
+        list.extend_from_slice(&((at - fuzzing::UVA) as u32).to_le_bytes());
+        list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+        list
+    };
+    let stop = [0x88, 0x00];
+    // A move and then `stop`: other code of the same length class.
+    let moved = [0x7e, 0x01, 0x84, 0x09, 0x80, 0x00, 0x88, 0x00];
+    write(words, &list(code));
+    write(code, &stop);
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let pipeline = pack("CDM Launch Word 1", &[("Pipeline", words - fuzzing::UVA)]);
+    let launch = |local: [u32; 3]| {
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([16, 1, 1], local).barrier().terminate();
+        s.words[a + 4..a + 8].copy_from_slice(&pipeline);
+        write(stream, &s.words);
+    };
+    launch([8, 1, 1]);
+    let mut cache = KernelCache::default();
+    let run = |users: &mut UserVm, cache: &mut KernelCache| {
+        let mut r = Recorder::default();
+        compute::run(&job, users, &mut r, cache).unwrap();
+        assert_eq!(r.dispatches.len(), 1, "{:?}", r.events);
+        r.dispatches.remove(0)
+    };
+    let counts = |hits, misses, decoded| KernelCounts {
+        hits,
+        misses,
+        decoded,
+    };
+
+    // The first job translates; the second takes the same dispatch from
+    // the cache.
+    let first = run(&mut users, &mut cache);
+    assert_eq!(cache.counts(), counts(0, 1, 1));
+    assert_eq!(cache.len(), 1);
+    let again = run(&mut users, &mut cache);
+    assert_eq!(cache.counts(), counts(1, 1, 1));
+    assert_eq!(again, first);
+
+    // New code at the same address is decoded again and misses, and is a
+    // translation of its own; the old code back at that address is decoded
+    // again and hits the entry of its program.
+    write(code, &moved);
+    let changed = run(&mut users, &mut cache);
+    assert_eq!(cache.counts(), counts(1, 2, 2));
+    assert_ne!(changed.spirv, first.spirv);
+    assert_eq!(run(&mut users, &mut cache), changed);
+    assert_eq!(cache.counts(), counts(2, 2, 2));
+    write(code, &stop);
+    assert_eq!(run(&mut users, &mut cache), first);
+    assert_eq!(cache.counts(), counts(3, 2, 3));
+
+    // The same code at another address misses.
+    write(other, &stop);
+    write(words, &list(other));
+    assert_eq!(run(&mut users, &mut cache).spirv, first.spirv);
+    assert_eq!(cache.counts(), counts(3, 3, 4));
+    write(words, &list(code));
+
+    // Another local size is another binding: a miss and another module.
+    launch([4, 1, 1]);
+    let narrow = run(&mut users, &mut cache);
+    assert_eq!(cache.counts(), counts(3, 4, 4));
+    assert_ne!(narrow.spirv, first.spirv);
+    launch([8, 1, 1]);
+
+    // A `USC Shared` word that gives the kernel local memory changes its
+    // bindings and not its code: a miss.
+    let mut shared = vec![usc::SHARED, 0x01 | (0x24 << 2), 0, 0x11];
+    shared.extend_from_slice(&list(code));
+    write(words, &shared);
+    let local = run(&mut users, &mut cache);
+    assert_eq!(cache.counts(), counts(3, 5, 4));
+    assert_eq!(local.local_bytes, 0x1100);
+    assert_eq!(cache.len(), 5);
+
+    // A reset drops every translation.
+    cache.clear();
+    assert!(cache.is_empty());
+    run(&mut users, &mut cache);
+    assert_eq!(cache.counts(), counts(3, 6, 5));
+}
+
+/// GZ19b, GR8: the cache of translated kernels keeps at most
+/// `MAX_CACHED_KERNELS` translations; the one past it drops the rest.
+#[test]
+fn the_cache_of_translated_kernels_starts_again_past_its_limit() {
+    use super::compute::{KernelCache, MAX_CACHED_KERNELS};
+    use std::sync::Arc;
+    use vmlab_hv_agx::program::{Program, decode_part};
+    use vmlab_hv_agx::translate::Bindings;
+
+    let program = Arc::new(Program {
+        preamble: None,
+        main: decode_part(&[0x88, 0x00], "main").unwrap(),
+    });
+    let mut cache = KernelCache::default();
+    let bindings = |n: usize| Bindings {
+        local_size: [n as u32 + 1, 1, 1],
+        ..Bindings::default()
+    };
+    for n in 0..MAX_CACHED_KERNELS {
+        cache
+            .translate((0x1000, None), &program, &bindings(n))
+            .unwrap();
+    }
+    assert_eq!(cache.len(), MAX_CACHED_KERNELS);
+    cache
+        .translate((0x1000, None), &program, &bindings(0))
+        .unwrap();
+    assert_eq!(cache.counts().hits, 1);
+    cache
+        .translate((0x1000, None), &program, &bindings(MAX_CACHED_KERNELS))
+        .unwrap();
+    assert_eq!(cache.len(), 1);
+    cache
+        .translate((0x1000, None), &program, &bindings(0))
+        .unwrap();
+    assert_eq!(cache.counts().hits, 1);
+    assert_eq!(cache.len(), 2);
 }
 
 /// The code of the kernel `name` of the image corpus (GZ16,
@@ -1241,7 +1431,7 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         ],
     );
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     let d = &r.dispatches[0];
     assert_eq!(d.images.len(), 1, "{:?}", d.images);
     assert_eq!((d.images[0].slot, d.images[0].written), (1, true));
@@ -1260,7 +1450,7 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         ],
     );
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     let mut got: Vec<(u32, bool, u64)> = r.dispatches[0]
         .images
         .iter()
@@ -1276,7 +1466,7 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         &[tex(0x28, 0, 4, image_va), pbe(0x28, 0, 4, image_va, true)],
     );
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     let d = &r.dispatches[0];
     assert!(d.images.is_empty(), "{:?}", d.images);
     assert!(d.by_address && d.stores);
@@ -1295,7 +1485,7 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         unbound: vec![ash::vk::Format::R8G8B8A8_UNORM],
         ..Recorder::default()
     };
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     assert!(r.dispatches[0].images.is_empty() && r.dispatches[0].by_address);
 
     // A format that neither way holds is refused by name and slot: the
@@ -1304,7 +1494,13 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         "store_2d_rgba8",
         &[tex(0x0d, 0, 2, image_va), pbe(0x0d, 0, 2, image_va, false)],
     );
-    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    let err = compute::run(
+        &job,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         err.contains("one-bit alpha") && err.contains("slot 1"),
         "{err}"
@@ -1368,7 +1564,7 @@ fn a_kernel_whose_only_write_is_an_atomic_is_checked_as_one_that_stores() {
     ));
     write(stream, &s.words);
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     assert_eq!(r.dispatches.len(), 1);
     assert!(r.dispatches[0].stores);
 }
@@ -1530,7 +1726,7 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     let kinds: Vec<&str> = r
         .events
         .iter()
@@ -1692,7 +1888,7 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
     write(stream, &s.words);
 
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     assert_eq!(
         r.events,
         [
@@ -1718,7 +1914,13 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
     // A descriptor that does not decode is refused by name, with the
     // kernel.
     write(set + 48, &[0xffu8; 24]);
-    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    let err = compute::run(
+        &job,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         err.contains("the kernel of the launch at") && err.contains("texture 0"),
         "{err}"
@@ -1857,7 +2059,7 @@ fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
 
     kernel("kload_image");
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     let d = &r.dispatches[0];
     let mut got: Vec<(u32, bool, u64)> = d
         .images
@@ -1871,7 +2073,13 @@ fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
     // The load's level is u6l, which the word list fills with 0 and no
     // instruction writes: another value there is refused by name.
     write(uniforms + 24, &1u32.to_le_bytes());
-    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    let err = compute::run(
+        &job,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(err.contains("at level 1, from u6l, not 0"), "{err}");
     write(uniforms + 24, &0u32.to_le_bytes());
 
@@ -1884,7 +2092,7 @@ fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
     write(set + 8512, &encode_texture(&texture(true)));
     write(src, &[0u8; 2048]);
     let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r).unwrap();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     let d = &r.dispatches[0];
     let got: Vec<(u32, bool, u64)> = d
         .images
@@ -1900,7 +2108,13 @@ fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
     // With no state store and no word, the slots are named by nobody:
     // the main part alone, its preamble a `stop`.
     write(code + 0x400, &[0x88, 0x00]);
-    let err = compute::run(&job, &mut users, &mut Recorder::default()).unwrap_err();
+    let err = compute::run(
+        &job,
+        &mut users,
+        &mut Recorder::default(),
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         err.contains("no texture word and no state store names state slot"),
         "{err}"

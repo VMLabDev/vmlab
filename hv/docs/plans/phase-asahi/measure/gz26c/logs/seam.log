@@ -1,0 +1,21 @@
+test a_multisampled_render_pass_on_mesa_honeykrisp_is_suspended_resumed_and_read_back ... == gs3-vk suspend ==
+gs3-vk: device Apple M1 (G13G B1), API 1.4.363
+gs3-vk: driver Honeykrisp (id 26), Mesa 26.3.1 (git-fec8830e9c)
+gs3-vk: suspend: framebufferColorSampleCounts 0x7
+gs3-vk: the device is created
+gs3-vk: suspend: standardSampleLocations 1
+gs3-vk: suspend: the frame of 4 samples is done, 66048 bytes
+gs3-vk: suspend: 0 of 16384 samples are wrong, 16 on an edge
+gs3-vk: suspend: 918 pixels inside, 108 pixels of both colours, 1152 samples of the second triangle
+gs3-vk: suspend: every sample is read back as its location's cover
+gs3-vk: done
+gs3-vk exit 0
+{"level":"INFO","message":"apple/agx@206400000: the power domain is off: the GPU keeps nothing"
+{"level":"INFO","message":"apple/agx@206400000: the power domain is on"
+{"level":"INFO","message":"apple/agx@206400000: the firmware is in the handoff"
+{"level":"INFO","message":"apple/agx@206400000: the init data at 0xffffffa000028400: device control at 0xffffffa00004c500, events at 0xffffffa800001d80"
+{"level":"INFO","message":"apple/agx@206400000: Initialize"
+{"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]"
+{"level":"INFO","message":"apple/agx@206400000: the first vertex job is done"
+{"level":"INFO","message":"apple/agx@206400000: the first fragment job is done"
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 7.36s
