@@ -6537,50 +6537,64 @@ fn a_layered_image_and_eight_attachments_on_mesa_honeykrisp_are_rendered() {
     machine.quit();
 }
 
-/// GZ26b2c (GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`), the seam of
-/// samples on the host: on the machine of [`gs3_machine`], `gs3-vk
-/// samples` clears an RGBA8 image of 4 samples and draws the triangle in
-/// one render pass, then loads it in a second that draws a second
-/// triangle, and the CPU reads every sample from the image's memory in the
-/// GPU-tiled layout. Every sample of every pixel is the triangles' cover
-/// of its standard location, and pixels on the edges hold both colours.
-/// The host draws both render passes into a host image of 4 samples,
-/// uploaded and read back sample by sample, and the second pass's
-/// background program loads the multisampled target.
+/// GZ26b2c and GZ26b2d (GS3 in `hv/docs/plans/phase-asahi/GS1-GPU.md`),
+/// the seam of samples on the host: on the machine of [`gs3_machine`],
+/// `gs3-vk samples` clears an RGBA8 image of 4 samples and draws the
+/// triangle in one render pass, loads it in a second that draws a second
+/// triangle, and loads it in a third whose draw over the image, run once
+/// per sample, reads its sample through local read and stores it into a
+/// storage buffer. Every sample of every pixel is the triangles' cover of
+/// its standard location, pixels on the edges hold both colours, and the
+/// shader's read equals the CPU's read of the image's memory in the
+/// GPU-tiled layout, word for word. `gs3-vk samples2` is the same of 2
+/// samples, read through the shader alone (F5 of `GZ26b2c-REPORT.md`). The
+/// host draws the render passes into a host image of the samples, uploaded
+/// and read back sample by sample; the loads' background programs load
+/// the multisampled target, and the read's fragment program fetches the
+/// samples of a multisampled texture and stores from a fragment shader.
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
-    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (measure/gz26b2c/run.sh)"
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (measure/gz26b2d/run.sh)"
 )]
 fn a_multisampled_image_on_mesa_honeykrisp_is_read_back_sample_by_sample() {
     let Some((_dir, mut machine, mut serial)) =
-        gs3_machine("the multisampled frame of apple GZ26b2c")
+        gs3_machine("the multisampled frames of apple GZ26b2c and GZ26b2d")
     else {
         return;
     };
     let mut n = 0;
     let env = "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp";
-    let run = shell(
-        &mut machine,
-        &mut serial,
-        &mut n,
-        &format!("{env} /bin/gs3-vk samples; echo gs3-vk exit $?"),
-    );
-    eprintln!("== gs3-vk samples ==\n{run}");
-    for line in [
-        "gs3-vk: driver Honeykrisp",
-        "gs3-vk: the device is created",
-        "gs3-vk: samples: the frame of 4 samples is done",
-        "gs3-vk: samples: 0 of 16384 samples are wrong",
-        "gs3-vk: samples: every sample is read back as its location's cover",
-        "gs3-vk: done",
-        "gs3-vk exit 0",
-    ] {
-        assert!(
-            run.contains(line),
-            "gs3-vk samples lacks {line:?}\n{run}\n{}",
-            machine.diagnostics()
+    for (mode, samples, total) in [("samples", 4, 16384), ("samples2", 2, 8192)] {
+        let run = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            &format!("{env} /bin/gs3-vk {mode}; echo gs3-vk exit $?"),
         );
+        eprintln!("== gs3-vk {mode} ==\n{run}");
+        let done = format!("gs3-vk: samples: the frame of {samples} samples is done");
+        let right = format!("gs3-vk: samples: 0 of {total} samples are wrong");
+        let mut lines = vec![
+            "gs3-vk: driver Honeykrisp",
+            "gs3-vk: the device is created",
+            done.as_str(),
+            right.as_str(),
+            " 0 unread",
+            "gs3-vk: samples: every sample is read back as its location's cover",
+            "gs3-vk: done",
+            "gs3-vk exit 0",
+        ];
+        if samples == 4 {
+            lines.push("gs3-vk: samples: 0 samples of the shader's read differ from the memory's");
+        }
+        for line in lines {
+            assert!(
+                run.contains(line),
+                "gs3-vk {mode} lacks {line:?}\n{run}\n{}",
+                machine.diagnostics()
+            );
+        }
     }
     print_agx_lines(&machine);
     let complaints = hv_complaints(&machine);

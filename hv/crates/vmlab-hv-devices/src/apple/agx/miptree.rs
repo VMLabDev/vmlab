@@ -29,9 +29,10 @@
 //! element is all the pixel's samples side by side, sample 0 first
 //! (`layout.c`, `ail_get_block_size_B`, and `libagx/texture.cl`,
 //! `libagx_image_texel_address`: the pixel's index shifted by the log2 of
-//! the samples, plus the sample). Mesa lays out no linear, block-compressed
-//! or multisampled-and-compressed image of samples here (the last only for
-//! a render target, whose metadata `target.rs` lays out in samples).
+//! the samples, plus the sample). Mesa lays out no linear or
+//! block-compressed image of samples. A compressed one (a render target, or
+//! the texture of an input attachment, GZ26b2d) keeps its texels so and has
+//! its metadata laid out in samples.
 //!
 //! Everything here is a value computed from a descriptor's numbers, with
 //! bounds (GR8): an image past [`MAX_IMAGE_BYTES`] in guest RAM or on the
@@ -227,9 +228,9 @@ impl Miptree {
         match shape.samples {
             1 => {}
             2 | 4 => {
-                if shape.tiling == Tiling::Linear || e.is_block() || shape.compressed {
+                if shape.tiling == Tiling::Linear || e.is_block() {
                     return Err(format!(
-                        "an image of {} samples that is linear, of a block format or compressed",
+                        "an image of {} samples that is linear or of a block format",
                         shape.samples
                     ));
                 }
@@ -269,13 +270,29 @@ impl Miptree {
             if uncompressed_tile_word(e.bytes).is_none() {
                 return Err(format!("a compressed image of {}-byte pixels", e.bytes));
             }
-            if shape.width < 16 || shape.height < 16 {
+            // GZ26b2d: the metadata of a multisampled image covers it in
+            // samples, a 4-sample pixel 2 by 2 of them and a 2-sample pixel
+            // 1 by 2 (`ail_effective_width_sa`, `ail_effective_height_sa`),
+            // as `target.rs` lays out a render target's; its texels keep
+            // the layout of their samples side by side.
+            let (sx, sy) = match shape.samples {
+                4 => (2, 2),
+                2 => (1, 2),
+                _ => (1, 1),
+            };
+            let in_samples = Shape {
+                width: shape.width * sx,
+                height: shape.height * sy,
+                samples: 1,
+                ..shape
+            };
+            if in_samples.width < 16 || in_samples.height < 16 {
                 return Err(format!(
                     "a compressed image of {} by {}: small images are never compressed",
-                    shape.width, shape.height
+                    in_samples.width, in_samples.height
                 ));
             }
-            tree.metadata = Some(Self::metadata(shape, count));
+            tree.metadata = Some(Self::metadata(in_samples, count));
         }
         let host = tree.host_size();
         let meta = tree.metadata.as_ref().map_or(0, |m| m.size);
