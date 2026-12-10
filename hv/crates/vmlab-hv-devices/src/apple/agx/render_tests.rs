@@ -5621,3 +5621,226 @@ fn a_multisampled_depth_and_stencil_plan_lays_out_every_sample() {
         assert_eq!((tree.shape.width, tree.shape.height), (64 * sx, 32 * sy));
     }
 }
+
+// GZ26b2e: Mesa's decompress kernel over a multisampled image.
+
+/// The VAs of the decompress test: the image the kernel reads (its texture
+/// descriptor's), the image it writes (its PBE descriptor's), the metadata
+/// buffer, and the page of the descriptor table and the uniforms; all on
+/// one table of the last level, backed from [`DEC_BACKING`] on.
+const DEC_VA: u64 = 0x20_0000_0000;
+const DEC_SRC: u64 = DEC_VA;
+const DEC_DST: u64 = DEC_VA + 0x10_0000;
+const DEC_META: u64 = DEC_VA + 0x20_0000;
+const DEC_TABLE: u64 = DEC_VA + 0x20_4000;
+const DEC_PAGES: u64 = 0x20_8000 / uat::PAGE;
+const DEC_L1: u64 = fuzzing::RAM + 0x1f0_0000;
+const DEC_L0: u64 = DEC_L1 + uat::PAGE;
+const DEC_BACKING: u64 = fuzzing::RAM + 0x200_0000;
+
+fn dec_phys(va: u64) -> u64 {
+    DEC_BACKING + (va - DEC_VA)
+}
+
+/// Component `c` of sample `s` of pixel (`x`, `y`) of the image the kernel
+/// reads (`src`) or of the one it writes before it runs: normal floats,
+/// no two alike.
+fn dec_value(src: bool, x: u32, y: u32, s: u32, c: u32) -> f32 {
+    let v = 1.0 + x as f32 * 1000.0 + y as f32 * 8.0 + s as f32 + c as f32 * 0.125;
+    if src { v } else { -v - 0.5 }
+}
+
+/// GZ26b2e on a device: `libagx_decompress` of Mesa's Vulkan driver
+/// (mesa-26.3.1, fec8830e), as the seam of `gs3-vk samples32` ran it on a
+/// 4-sample RGBA32F attachment of 100 by 70 (`vmlab-hv-agx/tests/corpus/
+/// vk_decompress_ms.jsonl`, cut by `measure/gz26b2e/cut.py`), with its
+/// texture descriptor (`2d_ms_array`, compressed) and the PBE descriptor of
+/// the linear buffer form (GZ16e) moved onto two images of their own. For
+/// each 16 by 16 tile of samples whose metadata is not the uncompressed
+/// word, the kernel loads each sample by address (`smpi ... rw`, the
+/// sample in the low half of the coordinate's third word) and stores it at
+/// the index the PBE's sideband gives, then marks the tile uncompressed.
+/// The reference is the CPU's, by `Miptree::sample_offset`: every sample of
+/// each marked tile's pixels is the read image's, every other byte of the
+/// written image keeps its value, the marked tiles' metadata is the
+/// uncompressed word and the rest of the metadata and the read image do
+/// not change. Run with guest RAM imported and through GD4's copies.
+#[test]
+fn mesas_decompress_kernel_moves_every_sample_of_a_marked_tile_by_address() {
+    use super::cdm_tests::Stream;
+    use super::cmdbuf::set_bits;
+    use super::image_atomic_tests::corpus;
+    use super::miptree::{Miptree, uncompressed_tile_word};
+    use super::texture::decode_texture;
+    let entry = corpus("vk_decompress_ms.jsonl")
+        .into_iter()
+        .find(|p| p["name"] == "decompress_ms4_rgba32f")
+        .expect("the corpus of mesa-26.3.1");
+    let hex = |s: &str| -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let code = hex(entry["code"].as_str().unwrap());
+    let main = entry["main_offset"].as_u64().unwrap();
+    let mut tex = hex(entry["slots"]["0"].as_str().unwrap());
+    let mut pbe = hex(entry["slots"]["1"].as_str().unwrap());
+    let mut uniforms = hex(entry["uniforms"].as_str().unwrap());
+    // The seam's descriptors, each image moved: the texture's body and
+    // its metadata, and the PBE's buffer.
+    set_bits(&mut tex, 66, 36, DEC_SRC >> 4);
+    set_bits(&mut tex, 128, 64, DEC_META >> 4);
+    set_bits(&mut pbe, 64, 36, DEC_DST >> 4);
+    let t = decode_texture(&tex).unwrap();
+    assert_eq!(
+        (t.shape.width, t.shape.height, t.shape.samples, t.shape.compressed),
+        (100, 70, 4, true)
+    );
+    let tree = Miptree::new(t.shape).unwrap();
+    assert!(tree.size <= 0x10_0000);
+    // The uniforms: the descriptor table at du0, the metadata at du2, the
+    // uncompressed word at u4 and u5, the metadata's layer stride and its
+    // width and height in tiles at u6 and u7.
+    uniforms[0..8].copy_from_slice(&DEC_TABLE.to_le_bytes());
+    uniforms[8..16].copy_from_slice(&DEC_META.to_le_bytes());
+    let word = uncompressed_tile_word(16).unwrap();
+    assert_eq!(uniforms[16..24], word.to_le_bytes());
+    let (wt, ht) = (
+        u32::from(u16::from_le_bytes([uniforms[28], uniforms[29]])),
+        u32::from(u16::from_le_bytes([uniforms[30], uniforms[31]])),
+    );
+    assert_eq!((wt, ht), (13, 9), "tiles of 16 by 16 samples");
+    // The tiles the kernel moves: inside the image, so that no sample it
+    // loads is past it.
+    let marked = [(0u32, 0u32), (3, 2), (11, 7), (6, 0), (0, 5)];
+    for mode in [ImportMode::Auto, ImportMode::Copy] {
+        let scene = Scene::with_memory(memfd_memory());
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let index = |va: u64, level: u32| (va >> (14 + 11 * level)) & 0x7ff;
+        let entry_at =
+            |at: u64, value: u64| scene.memory.write_obj(value, GuestAddress(at)).unwrap();
+        entry_at(fuzzing::USER_L2 + index(DEC_VA, 2) * 8, DEC_L1 | 3);
+        entry_at(DEC_L1 + index(DEC_VA, 1) * 8, DEC_L0 | 3);
+        for page in 0..DEC_PAGES {
+            let va = DEC_VA + page * uat::PAGE;
+            entry_at(DEC_L0 + index(va, 0) * 8, dec_phys(va) | 3 | (1 << 10));
+        }
+        let put = |va: u64, bytes: &[u8]| {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(dec_phys(va)))
+                .unwrap()
+        };
+        let get = |va: u64, n: u64| {
+            let mut b = vec![0u8; n as usize];
+            scene
+                .memory
+                .read_slice(&mut b, GuestAddress(dec_phys(va)))
+                .unwrap();
+            b
+        };
+        // The two images, and the metadata with every tile uncompressed
+        // but the marked ones.
+        for (va, src) in [(DEC_SRC, true), (DEC_DST, false)] {
+            let mut body = vec![0u8; tree.size as usize];
+            for y in 0..70 {
+                for x in 0..100 {
+                    for s in 0..4 {
+                        let at = tree.sample_offset(0, 0, x, y, s) as usize;
+                        for c in 0..4 {
+                            let v = dec_value(src, x, y, s, c).to_le_bytes();
+                            body[at + 4 * c as usize..at + 4 * c as usize + 4]
+                                .copy_from_slice(&v);
+                        }
+                    }
+                }
+            }
+            put(va, &body);
+        }
+        let meta_size = tree.metadata.as_ref().unwrap().size;
+        let mut meta = vec![0u8; meta_size as usize];
+        tree.mark_uncompressed(&mut meta);
+        for &(x, y) in &marked {
+            let at = tree.metadata_offset(0, 0, x, y).unwrap() as usize;
+            meta[at..at + 8].copy_from_slice(&0x1234_5678_0000_0000u64.to_le_bytes());
+        }
+        put(DEC_META, &meta);
+        put(DEC_TABLE, &[tex.clone(), pbe.clone()].concat());
+        let uniform_va = DEC_TABLE + 0x100;
+        put(uniform_va, &uniforms);
+        let src_before = get(DEC_SRC, tree.size);
+        let dst_before = get(DEC_DST, 0xc_0000);
+        // The kernel: its word list with the uniforms and its preamble.
+        let code_va = CS_USC + 0x40;
+        let mut list = vec![target::usc::SHADER, 0];
+        list.extend_from_slice(&((code_va + main - fuzzing::UVA) as u32).to_le_bytes());
+        list.extend_from_slice(&target::encode_uniform_word(0, 28, uniform_va));
+        list.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+        list.extend_from_slice(&[target::usc::PRESHADER, 0, 0, 0]);
+        list.extend_from_slice(&((code_va - fuzzing::UVA) as u32).to_le_bytes());
+        for (va, bytes) in [(CS_USC, &list), (code_va, &code)] {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+                .unwrap();
+        }
+        // A work group of 32 for each tile, as the driver launches it.
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([wt * 32, ht, 1], [32, 1, 1]).barrier().terminate();
+        put_stream(&scene, s.words.clone(), &[(a, CS_USC - fuzzing::UVA)]);
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        renderer
+            .run(&compute_job(), &mut users)
+            .unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+
+        // The reference.
+        let mut want = dst_before.clone();
+        for &(tx, ty) in &marked {
+            for y in ty * 8..ty * 8 + 8 {
+                for x in tx * 8..tx * 8 + 8 {
+                    for s in 0..4 {
+                        let at = tree.sample_offset(0, 0, x, y, s) as usize;
+                        want[at..at + 16].copy_from_slice(&src_before[at..at + 16]);
+                    }
+                }
+            }
+        }
+        let got = get(DEC_DST, 0xc_0000);
+        let wrong: Vec<usize> = (0..got.len())
+            .step_by(4)
+            .filter(|&i| got[i..i + 4] != want[i..i + 4])
+            .take(8)
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{mode:?}: words of the written image at {wrong:x?}: {:x?}, not {:x?}",
+            wrong
+                .iter()
+                .map(|&i| u32::from_le_bytes(got[i..i + 4].try_into().unwrap()))
+                .collect::<Vec<_>>(),
+            wrong
+                .iter()
+                .map(|&i| u32::from_le_bytes(want[i..i + 4].try_into().unwrap()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(get(DEC_SRC, tree.size), src_before, "{mode:?}: the read image");
+        let mut meta_want = vec![0u8; meta_size as usize];
+        tree.mark_uncompressed(&mut meta_want);
+        assert_eq!(get(DEC_META, meta_size), meta_want, "{mode:?}: the metadata");
+        // Every sample of the marked tiles changed sign.
+        let moved = got
+            .chunks(16)
+            .zip(dst_before.chunks(16))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(moved, marked.len() * 64 * 4, "{mode:?}: samples moved");
+        eprintln!("{mode:?}: {moved} samples of {} tiles moved", marked.len());
+    }
+}
