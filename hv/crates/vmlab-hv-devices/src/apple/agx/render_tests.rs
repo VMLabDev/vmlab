@@ -4227,8 +4227,9 @@ fn a_job_with_no_draws_stores_its_cleared_or_loaded_depth_buffer() {
 
 /// GZ9c: a compressed depth buffer is stored in the form of GD6, its values
 /// in the GPU tiling and every tile of its metadata marked uncompressed, and
-/// loaded back from that form or from fresh metadata; a tile in another
-/// mode is refused by name.
+/// loaded back from that form or from fresh metadata; a solid tile is
+/// refused by name, and (GZ28l, F10) a tile in another mode, memory the
+/// buffer never wrote, is loaded as plain.
 #[test]
 fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile_is_refused() {
     let scene = no_draw_scene(false, 0.25, true);
@@ -4249,18 +4250,28 @@ fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     assert!(stored_depths(&scene).iter().all(|d| *d == 0.5));
-    // A tile in a compressed mode.
+    // A tile in a mode neither plain nor solid: loaded as plain.
     let scene = no_draw_scene(true, 0.25, true);
     scene
         .memory
         .write_slice(&[0x11u8; 8], GuestAddress(more_phys(META + 8)))
         .unwrap();
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(stored_depths(&scene).iter().all(|d| *d == 0.5));
+    // A solid tile.
+    let scene = no_draw_scene(true, 0.25, true);
+    scene
+        .memory
+        .write_slice(&[0x03u8; 8], GuestAddress(more_phys(META + 8)))
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     let notes = run_job_to(&scene, &mut renderer, false);
     assert!(
         notes
             .iter()
-            .any(|n| n.contains("which the model does not decode")),
+            .any(|n| n.contains("is solid, which the model does not decode")),
         "{notes:?}"
     );
 }
