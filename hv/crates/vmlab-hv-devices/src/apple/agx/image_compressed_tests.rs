@@ -1,0 +1,303 @@
+//! The compressed images a kernel writes and the levels a PBE names (card
+//! GZ28b of `hv/docs/plans/phase-asahi/GS1-GPU.md`, S4 of
+//! `GZ28-REPORT.md`).
+//!
+//! Mesa's Vulkan driver copies into a compressed image with a kernel that
+//! writes it through a PBE descriptor naming its metadata, and loads it
+//! through its compressed texture descriptor (`hk_cmd_meta.c`,
+//! `pack_pbe`). The model decompresses the view's level in guest memory
+//! first: a solid tile's colour fills the tile, a tile marked uncompressed
+//! or zero keeps its texels, any other mode is refused by name, and every
+//! tile of the level is then marked uncompressed (GD6). The PBE names the
+//! image's levels, which a 3D image viewed as a 2D array counts from its
+//! depth: the view's layers are as far apart as the 3D image's.
+
+use super::image::{
+    Compressed, WrittenImage, decode_pbe, decode_written, encode_compressed_pbe, encode_pbe,
+};
+use super::miptree::{self, Element, Miptree, Shape, Tiling};
+use super::target::solid_tile_word;
+use super::texture::Dimension;
+
+const ADDRESS: u64 = 0x12_3456_0000;
+const META: u64 = 0x12_9876_0000;
+
+fn shape(bytes: u32, width: u32, height: u32, layers: u32) -> Shape {
+    Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(bytes),
+        width,
+        height,
+        layers,
+        mipmapped: false,
+        mipmapped_z: false,
+        min_levels: 0,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    }
+}
+
+fn image(dimension: Dimension, shape: Shape, level: u32) -> WrittenImage {
+    WrittenImage {
+        dimension,
+        channels: if shape.element.bytes == 16 {
+            0x38
+        } else {
+            0x28
+        },
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level,
+        address: ADDRESS,
+        shape,
+    }
+}
+
+/// Bytes with no two alike in a run, from a seed.
+fn noise(n: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+fn set_word(tree: &Miptree, meta: &mut [u8], level: usize, z: u32, tx: u32, ty: u32, word: u64) {
+    let at = tree.metadata_offset(level, z, tx, ty).unwrap() as usize;
+    meta[at..at + 8].copy_from_slice(&word.to_le_bytes());
+}
+
+#[test]
+fn a_compressed_pbe_names_its_metadata_and_decode_pbe_refuses_it() {
+    let mut s = shape(4, 64, 64, 2);
+    s.mipmapped = true;
+    let c = Compressed {
+        image: image(Dimension::D2Array, s, 1),
+        meta: META,
+    };
+    let bytes = encode_compressed_pbe(&c);
+    let (got, compressed) = decode_written(&bytes).unwrap();
+    assert_eq!(got, c.image);
+    assert_eq!(compressed, Some(c));
+    assert!(!got.shape.compressed);
+    assert!(decode_pbe(&bytes).unwrap_err().contains("compressed"));
+    // Without its extended word, the metadata is nowhere.
+    let mut short = bytes.clone();
+    super::cmdbuf::set_bits(&mut short, 127, 1, 0);
+    let err = decode_written(&short).unwrap_err();
+    assert!(err.contains("no extended word"), "{err}");
+    // Mesa compresses GPU-tiled images only.
+    let mut t = s;
+    t.tiling = Tiling::Twiddled;
+    let twiddled = encode_compressed_pbe(&Compressed {
+        image: image(Dimension::D2Array, t, 1),
+        meta: META,
+    });
+    let err = decode_written(&twiddled).unwrap_err();
+    assert!(err.contains("not GPU-tiled"), "{err}");
+    // An image too small to be compressed is refused by name.
+    let small = encode_compressed_pbe(&Compressed {
+        image: image(Dimension::D2, shape(4, 8, 8, 1), 0),
+        meta: META,
+    });
+    let err = decode_written(&small).unwrap_err();
+    assert!(err.contains("small images are never compressed"), "{err}");
+}
+
+/// Level 1 (32 by 32, 2 by 2 tiles) of a 64 by 64 mipmapped array of two
+/// layers: a zero tile and a tile marked uncompressed keep their texels,
+/// each solid tile is its colour, and the level's every tile is marked
+/// uncompressed; level 0 and the bytes outside level 1 keep their values.
+#[test]
+fn a_compressed_level_is_decompressed_in_place_and_marked_uncompressed() {
+    let mut s = shape(4, 64, 64, 2);
+    s.mipmapped = true;
+    let c = Compressed {
+        image: image(Dimension::D2Array, s, 1),
+        meta: META,
+    };
+    let tree = c.tree().unwrap();
+    let m = tree.metadata.clone().unwrap();
+    assert_eq!((m.levels[1].1, m.levels[1].2), (2, 2));
+    let plain = miptree::uncompressed_tile_word(4).unwrap();
+    let solid = solid_tile_word(4).unwrap();
+    let mut guest = noise(tree.size as usize, 7);
+    // Every word solid, so that a word the decompression should not touch
+    // would show as changed.
+    let mut meta: Vec<u8> = solid.to_le_bytes().repeat((m.size / 8) as usize);
+    let mut solids = Vec::new();
+    for z in 0..2 {
+        for (tx, ty) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let word = match (z, tx, ty) {
+                (_, 0, 0) => 0,
+                (_, 1, 0) => plain,
+                (0, 1, 1) => plain,
+                _ => solid,
+            };
+            set_word(&tree, &mut meta, 1, z, tx, ty, word);
+            if word == solid {
+                let colour = [z as u8, tx as u8, ty as u8, 0xa5];
+                let from = tree.offset(1, z, tx * 16, ty * 16) as usize;
+                guest[from..from + 32].copy_from_slice(&colour.repeat(8));
+                solids.push((z, tx, ty, colour));
+            }
+        }
+    }
+    let mut want = guest.clone();
+    for &(z, tx, ty, colour) in &solids {
+        for y in ty * 16..ty * 16 + 16 {
+            for x in tx * 16..tx * 16 + 16 {
+                let at = tree.offset(1, z, x, y) as usize;
+                want[at..at + 4].copy_from_slice(&colour);
+            }
+        }
+    }
+    let mut want_meta = meta.clone();
+    for z in 0..2 {
+        for (tx, ty) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            set_word(&tree, &mut want_meta, 1, z, tx, ty, plain);
+        }
+    }
+    let n = c.decompress(&tree, &mut guest, &mut meta).unwrap();
+    assert_eq!(n, solids.len());
+    assert_eq!(n, 3);
+    assert!(guest == want, "the texels of the decompressed level");
+    assert!(meta == want_meta, "the metadata of the decompressed level");
+    // A second pass finds nothing to do.
+    assert_eq!(c.decompress(&tree, &mut guest, &mut meta).unwrap(), 0);
+    assert!(guest == want && meta == want_meta);
+}
+
+#[test]
+fn a_compressed_tile_the_model_does_not_decode_is_refused_by_name() {
+    let c = Compressed {
+        image: image(Dimension::D2, shape(4, 32, 32, 1), 0),
+        meta: META,
+    };
+    let tree = c.tree().unwrap();
+    let size = tree.metadata.as_ref().unwrap().size as usize;
+    let mut guest = noise(tree.size as usize, 3);
+    let mut meta = vec![0u8; size];
+    set_word(&tree, &mut meta, 0, 0, 1, 0, 0x0123_4567_89ab_cdef);
+    let err = c.decompress(&tree, &mut guest, &mut meta).unwrap_err();
+    assert!(
+        err.contains("(1, 0)") && err.contains("does not decode"),
+        "{err}"
+    );
+    // A solid tile whose eight copies differ is not a solid tile.
+    let mut meta = vec![0u8; size];
+    set_word(&tree, &mut meta, 0, 0, 0, 1, solid_tile_word(4).unwrap());
+    let err = c.decompress(&tree, &mut guest, &mut meta).unwrap_err();
+    assert!(err.contains("copies that differ"), "{err}");
+    // A level too small for metadata is never compressed.
+    let mut s = shape(4, 32, 32, 1);
+    s.mipmapped = true;
+    let c = Compressed {
+        image: image(Dimension::D2, s, 2),
+        meta: META,
+    };
+    let tree = c.tree().unwrap();
+    let size = tree.metadata.as_ref().unwrap().size as usize;
+    let mut meta = vec![0xffu8; size];
+    let mut guest = noise(tree.size as usize, 5);
+    let before = (guest.clone(), meta.clone());
+    assert_eq!(c.decompress(&tree, &mut guest, &mut meta).unwrap(), 0);
+    assert!((guest, meta) == before);
+}
+
+/// A 4-sample image's metadata is in samples: a 16 by 16 tile of it holds
+/// 8 by 8 pixels, and its solid colour is that of every sample.
+#[test]
+fn a_solid_tile_of_a_multisampled_image_fills_every_sample_of_its_pixels() {
+    let mut s = shape(4, 16, 16, 1);
+    s.samples = 4;
+    let c = Compressed {
+        image: image(Dimension::D2, s, 0),
+        meta: META,
+    };
+    let tree = c.tree().unwrap();
+    let m = tree.metadata.clone().unwrap();
+    assert_eq!((m.levels[0].1, m.levels[0].2), (2, 2));
+    let mut guest = noise(tree.size as usize, 11);
+    let mut meta = vec![0u8; m.size as usize];
+    set_word(&tree, &mut meta, 0, 0, 1, 1, solid_tile_word(4).unwrap());
+    let colour = [1u8, 2, 3, 4];
+    let from = tree.offset(0, 0, 8, 8) as usize;
+    guest[from..from + 8 * 16].copy_from_slice(&colour.repeat(32));
+    let mut want = guest.clone();
+    for y in 8..16 {
+        for x in 8..16 {
+            let at = tree.offset(0, 0, x, y) as usize;
+            want[at..at + 16].copy_from_slice(&colour.repeat(4));
+        }
+    }
+    assert_eq!(c.decompress(&tree, &mut guest, &mut meta).unwrap(), 1);
+    assert!(guest == want);
+}
+
+/// `pack_pbe` names the image's levels. A 3D image of 1 by 1 by 4 has
+/// three, from its depth; viewed as a 2D array of its four slices
+/// (`hk_cmd_meta.c`'s copies) its layers are as far apart as the 3D
+/// image's, which the sides alone, one level, would not give.
+#[test]
+fn a_view_of_more_layers_than_its_sides_levels_is_laid_out_with_the_levels_it_names() {
+    let mut s3 = shape(4, 1, 1, 4);
+    s3.mipmapped = true;
+    s3.mipmapped_z = true;
+    let three = Miptree::new(s3).unwrap();
+    assert_eq!(three.levels.len(), 3);
+    let mut sv = s3;
+    sv.mipmapped_z = false;
+    assert_eq!(Miptree::new(sv).unwrap().levels.len(), 1);
+    let mut pbe = encode_pbe(&image(Dimension::D2Array, sv, 0));
+    super::cmdbuf::set_bits(&mut pbe, 104, 4, 2);
+    super::cmdbuf::set_bits(&mut pbe, 100, 4, 1);
+    let w = decode_pbe(&pbe).unwrap();
+    assert_eq!((w.level, w.shape.min_levels), (1, 3));
+    let tree = w.miptree().unwrap();
+    assert_eq!(tree.layer_stride, three.layer_stride);
+    assert_ne!(three.layer_stride, Miptree::new(sv).unwrap().layer_stride);
+    for z in 0..2 {
+        assert_eq!(
+            tree.offset(1, z, 0, 0),
+            three.offset(1, z, 0, 0),
+            "slice {z}"
+        );
+    }
+}
+
+/// A view of one layer at a level its sides give, as a view of one level
+/// of a block-compressed image in a format of its blocks is (the level's
+/// sides, level 0), needs no level after its own: its layout is that of
+/// its sides. More levels than one of an image that is not mipmapped are
+/// refused, and so is a layout of more levels than a descriptor names.
+#[test]
+fn a_view_of_one_layer_takes_more_levels_named_than_its_sides_give() {
+    let mut s = shape(16, 4, 3, 1);
+    s.mipmapped = true;
+    let own = Miptree::new(s).unwrap();
+    assert_eq!(own.levels.len(), 3);
+    let mut pbe = encode_pbe(&image(Dimension::D2Array, s, 0));
+    super::cmdbuf::set_bits(&mut pbe, 104, 4, 6);
+    let w = decode_pbe(&pbe).unwrap();
+    assert_eq!(w.shape.min_levels, 0);
+    assert_eq!(w.miptree().unwrap(), own);
+
+    let flat = shape(16, 4, 3, 1);
+    let mut pbe = encode_pbe(&image(Dimension::D2, flat, 0));
+    super::cmdbuf::set_bits(&mut pbe, 104, 4, 2);
+    let err = decode_pbe(&pbe).unwrap_err();
+    assert!(err.contains("not mipmapped"), "{err}");
+
+    let mut many = s;
+    many.min_levels = miptree::MAX_LEVELS + 1;
+    assert!(Miptree::new(many).unwrap_err().contains("levels"));
+}

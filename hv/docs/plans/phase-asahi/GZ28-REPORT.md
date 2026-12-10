@@ -318,6 +318,112 @@ A proposed split for the leader, none of it built here:
   `image_atomic_op_local_size_1`.
 - **S6**: the `stack_*` ops in the decoder's table (1,432 instructions).
 
+## GZ28b: a kernel that writes a compressed image, and the levels a PBE names
+
+Card #1946, S4's first and last causes. Mesa's `hk_image_view.c`
+(`pack_pbe`), `hk_cmd_meta.c` (the copy kernels) and `layout/layout.c`,
+`layout.h` (`ail_make_miptree`, `ail_initialize_compression`) at
+`mesa-26.3.1` were read for facts (D3), nothing was copied. Codes `F8` to
+`F11` continue the list above.
+
+What was built:
+
+- **Decompression before the kernel** (`image.rs`, `Compressed`;
+  `compute.rs`, `decompress`). The copy into an image (`vkCmdCopyBufferToImage`
+  and the like) is a kernel that writes whole tiles with an `imgwblk`
+  through a PBE descriptor whose `Compressed` and `Extended` bits are set
+  and whose extended word is the metadata of the view's first layer, and
+  that loads the tiles it does not cover through the image's compressed
+  texture descriptor. The model now decodes both (`decode_written`), and
+  before the launch, after the launches before it have been waited for and
+  the job's host copies forgotten, decompresses the view's level in guest
+  memory: a tile marked uncompressed, or zero as fresh metadata is, keeps
+  its texels, a solid tile (`libagx_fast_clear`) is filled with its colour,
+  every tile of the level is then marked uncompressed, and any other mode
+  is refused by name (GD8). The kernel then reaches the image as one that
+  is not compressed, which is GD6's form. `decode_pbe` still refuses a
+  compressed PBE for every other caller.
+- **The levels a PBE names** (`miptree.rs`, `Shape::min_levels`). `pack_pbe`
+  writes `Levels` as the image's levels. A 3D image viewed as a 2D array
+  (the copy kernels' view) counts its depth, which its sides alone do not:
+  a 1 by 1 by 4 image has three levels and a layer stride of three levels,
+  not one. A view of more than one layer, or at a level its sides do not
+  give, is now laid out with every level it names (at most 16). A view of
+  one layer at a level its sides give (the one-level view of a level of a
+  block-compressed image in a format of its blocks, whose sides are the
+  level's) takes the levels of its sides. More than one level named of an
+  image that is not mipmapped is refused by name.
+- **The runner** takes `GZ28_CASES` (`VMLAB_HV_TEST_APPLE_GZ28_CASES`), a
+  file of case names: only the cases of the list that it names run.
+
+Unit tests (`image_compressed_tests.rs`, `cdm_tests.rs`):
+`a_compressed_pbe_names_its_metadata_and_decode_pbe_refuses_it`,
+`a_compressed_level_is_decompressed_in_place_and_marked_uncompressed`,
+`a_compressed_tile_the_model_does_not_decode_is_refused_by_name`,
+`a_solid_tile_of_a_multisampled_image_fills_every_sample_of_its_pixels`,
+`a_view_of_more_layers_than_its_sides_levels_is_laid_out_with_the_levels_it_names`,
+`a_view_of_one_layer_takes_more_levels_named_than_its_sides_give` and
+`a_kernel_that_writes_a_compressed_image_has_it_decompressed_before_its_launch`
+(the job at the renderer: forget, the solid tile filled in guest memory,
+the metadata marked, one storage image of the host). The references are
+Mesa's layout functions, not a host driver: no host Vulkan holds the
+model's metadata, so these are not lavapipe tests.
+
+### The rerun
+
+The 104 cases of the baseline with either line (88 with `a written image:
+compressed`, 18 with `N levels named`, 2 with both), rerun on RADV
+`renderD129` at `14dbb4133` with `GZ28_CASES` (`glsl` in 407 s, `texture`
+in 83 s); the lines are in `measure/gz28/rerun-gz28b.txt.gz`. No case logs
+either line now.
+
+| Cause | Cases | Pass before | Pass now | Fail now |
+|---|---|---|---|---|
+| a written image: compressed | 88 | 7 | 57 | 31 |
+| N levels named, N in the layout | 18 | 2 | 7 | 11 |
+
+What the cases that still fail stop on, by their first line now:
+
+| Cases | First line of vmlab-hv now |
+|---|---|
+| 8 | a depth comparison, which samples a depth texture (GZ9b) |
+| 7 | the background program writes a render target as Uint |
+| 7 | the image at X (slot N): no entry at level N (F9) |
+| 6 | (no line of vmlab-hv; image mismatches) |
+| 5 | `smpf`: `query_lod` |
+| 4 | an ASTC texture, which RADV does not sample (GH15) |
+| 2 | the host lost the Vulkan device (F8) |
+| 2 | a compressed tile in a mode the model does not decode (F10) |
+| 1 | `load`: the format rgb9e5 converts |
+
+- **F8. The host lost the Vulkan device twice.**
+  `glsl.texture_functions.texturegrad.sampler2d_float_vertex` and
+  `textureproj.isampler2d_vec4_vertex`: a job of pipe 1 ran 122 s on the
+  host and `vkGetQueryPoolResults` returned a lost device; both cases
+  failed with an image mismatch. Before this card both stopped at the
+  compressed refusal, so their draws never ran. By the card's rule the
+  GPU runs stopped there; the cause is not traced.
+- **F9. A one-level view near the end of an image reads past it.** Seven
+  cases of the level cause, all of `texture.compressed` (five ASTC, one
+  BC1, one EAC), now fault reading the view's span: `no entry at level 0`
+  is a missing leaf of the page table. Not traced on the device. The
+  likely cause: the PBE carries the image's `Page-aligned layers`, so
+  `Miptree::size` of the one-level view is a whole page from the level's
+  address, which runs past the image's last page. A span that ends at the
+  view's last level would not.
+- **F10. Metadata that is not metadata.** In
+  `texture_gather.offset.min_required_offset.2d.rgba8.size_npot` and
+  `.2d.rgba8ui` (and in the two `texturesize` cases of 3D samplers, which
+  pass because they read no texel) the metadata words are texel bytes,
+  ASCII and a user pointer: memory the image never wrote, whose contents
+  Vulkan leaves undefined. The model refuses them by name (GD8). Taking a
+  word that is neither plain nor solid as undefined texels (the model is
+  the only writer of compressed tiles) is a decision for the leader.
+- **F11. A flaky test of the main crate.** The first `just ci::check` at
+  `14dbb4133` failed in `net::nat::tests::forwarded_connections_are_bounded`
+  and `..._across_forwards` while the rerun loaded the machine; both pass
+  alone.
+
 ## Commands
 
 ```
