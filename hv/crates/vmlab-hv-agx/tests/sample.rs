@@ -908,7 +908,14 @@ fn with_offset_from_u7(name: &str, at: usize, mov: [u8; 6]) -> (Value, Program) 
 /// `spirv-val` for Vulkan 1.0 with `maintenance8`'s `Offset` on any
 /// sample (`--allow-offset-texture-operand`).
 fn spirv_val_offsets(words: &[u32], name: &str) -> Result<(), String> {
-    let dir = std::env::temp_dir().join(format!("vmlab-agx-gz28c-{}", std::process::id()));
+    // A folder of each call's own: the tests run in parallel, and each
+    // removes its folder after it.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "vmlab-agx-gz28c-{}-{call}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{name}.spv"));
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
