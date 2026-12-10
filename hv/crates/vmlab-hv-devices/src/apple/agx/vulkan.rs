@@ -1239,6 +1239,12 @@ struct Features {
     provoking_last: bool,
     /// `depthBiasClamp` (GZ9c).
     depth_bias_clamp: bool,
+    /// `VK_EXT_depth_bias_control` with `floatRepresentation`: a depth
+    /// bias whose constant is an offset in depth units, the hardware's
+    /// integer formula of a 16-bit depth buffer (GZ25d); with
+    /// `depthBiasExact`, `exact`.
+    depth_bias_float: bool,
+    depth_bias_exact: bool,
     /// `fragmentStoresAndAtomics`, `shaderBufferInt64Atomics` and
     /// `shaderSampledImageArrayNonUniformIndexing`: a texture at a computed
     /// offset in a fragment shader, its probe and its table (GZ24).
@@ -1398,6 +1404,9 @@ pub struct Gpu {
     guest: HashMap<(Vec<u32>, Vec<vk::Format>, bool, u32), GuestPipeline>,
     /// The pipelines of draws (GZ7c, GD7: a cache).
     draws: HashMap<DrawKey, DrawPipeline>,
+    /// `vkCmdSetDepthBias2EXT`, where the device has the float
+    /// representation of a depth bias (GZ25d).
+    depth_bias2: Option<ash::ext::depth_bias_control::Device>,
     /// The pipelines of kernels, by their SPIR-V, which holds the local
     /// size (GZ14c, GD7: a cache).
     kernels: HashMap<Vec<u32>, kernels::KernelPipeline>,
@@ -1461,6 +1470,18 @@ fn zs_span(
         )
     })?;
     Ok((image, span))
+}
+
+/// The format of the host attachment of a render target that a draw reads
+/// and the job does not store (GZ25d), by the class of its writes: wide
+/// enough for any of the hardware's formats of the class, as it is never
+/// written back.
+fn unstored_format(class: Class) -> vk::Format {
+    match class {
+        Class::Uint => vk::Format::R32G32B32A32_UINT,
+        Class::Sint => vk::Format::R32G32B32A32_SINT,
+        _ => vk::Format::R16G16B16A16_SFLOAT,
+    }
 }
 
 /// The bytes of one value of the depth (`stencil` false) or the stencil
@@ -1955,6 +1976,9 @@ impl Gpu {
                 local_read,
                 features,
             } = selected;
+            let depth_bias2 = features
+                .depth_bias_float
+                .then(|| ash::ext::depth_bias_control::Device::new(&instance, &device));
             let mut gpu = Gpu {
                 _entry: entry,
                 instance,
@@ -1978,6 +2002,7 @@ impl Gpu {
                 ms_layout: vk::PipelineLayout::null(),
                 ms_pipelines: HashMap::new(),
                 guest: HashMap::new(),
+                depth_bias2,
                 draws: HashMap::new(),
                 kernels: HashMap::new(),
                 limits,
@@ -2071,12 +2096,14 @@ impl Gpu {
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
             let mut fborder = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default();
             let mut fprovoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default();
+            let mut fbias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default();
             let (int64, base) = {
                 let mut features = vk::PhysicalDeviceFeatures2::default()
                     .push_next(&mut f12)
                     .push_next(&mut f13)
                     .push_next(&mut fborder)
-                    .push_next(&mut fprovoking);
+                    .push_next(&mut fprovoking)
+                    .push_next(&mut fbias);
                 instance.get_physical_device_features2(physical, &mut features);
                 (features.features.shader_int64, features.features)
             };
@@ -2127,6 +2154,10 @@ impl Gpu {
                 provoking_last: has(ash::ext::provoking_vertex::NAME)
                     && fprovoking.provoking_vertex_last != 0,
                 depth_bias_clamp: base.depth_bias_clamp != 0,
+                depth_bias_float: has(ash::ext::depth_bias_control::NAME)
+                    && fbias.depth_bias_control != 0
+                    && fbias.float_representation != 0,
+                depth_bias_exact: fbias.depth_bias_exact != 0,
                 computed: base.fragment_stores_and_atomics != 0
                     && f12.shader_buffer_int64_atomics != 0
                     && f12.shader_sampled_image_array_non_uniform_indexing != 0,
@@ -2155,6 +2186,9 @@ impl Gpu {
             }
             if features.provoking_last {
                 extensions.push(ash::ext::provoking_vertex::NAME.as_ptr());
+            }
+            if features.depth_bias_float {
+                extensions.push(ash::ext::depth_bias_control::NAME.as_ptr());
             }
             if dmabuf {
                 extensions.push(ash::khr::external_memory_fd::NAME.as_ptr());
@@ -2190,6 +2224,10 @@ impl Gpu {
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
                 .dynamic_rendering_local_read(true);
+            let mut ebias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default()
+                .depth_bias_control(true)
+                .float_representation(true)
+                .depth_bias_exact(features.depth_bias_exact);
             let priorities = [1.0];
             let queues = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(family)
@@ -2208,6 +2246,9 @@ impl Gpu {
             }
             if features.provoking_last {
                 info = info.push_next(&mut eprovoking);
+            }
+            if features.depth_bias_float {
+                info = info.push_next(&mut ebias);
             }
             let device = instance
                 .create_device(physical, &info, None)
@@ -2743,6 +2784,12 @@ impl Gpu {
                     .module(frag)
                     .name(c"main"),
             ];
+            // GZ25d: a null `frag` is a pipeline of the vertex stage alone.
+            let stages = if frag == vk::ShaderModule::null() {
+                &stages[..1]
+            } else {
+                &stages[..]
+            };
             let vertex = vk::PipelineVertexInputStateCreateInfo::default();
             let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
                 .topology(topology)
@@ -2803,7 +2850,7 @@ impl Gpu {
                 .stencil_attachment_format(stencil_format);
             let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
             let info = vk::GraphicsPipelineCreateInfo::default()
-                .stages(&stages)
+                .stages(stages)
                 .vertex_input_state(&vertex)
                 .input_assembly_state(&assembly)
                 .viewport_state(&viewport)
@@ -3154,6 +3201,18 @@ impl Gpu {
                 {
                     Err(format!(
                         "a clamped depth bias, which needs depthBiasClamp, which {} lacks",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.depth_bias_float
+                        && plan
+                            .draws
+                            .iter()
+                            .any(|d| d.depth_bias.is_some_and(|b| b.integer)) =>
+                {
+                    Err(format!(
+                        "a depth bias on a 16-bit depth buffer, an offset in depth units, which needs VK_EXT_depth_bias_control's floatRepresentation, which {} lacks",
                         self.name
                     ))
                 }
@@ -3709,15 +3768,45 @@ impl Gpu {
                 }
             }
             let raw_at = wide_at + if ms { n } else { 0 };
+            // GZ25d: an attachment for each render target a draw reads
+            // that the job does not store (blending into an attachment of
+            // `storeOp` DONT_CARE), of the render area, cleared to zero,
+            // and never written back; the last of the images.
+            let unstored = draws.map_or_else(Vec::new, |(plan, _)| plan.unstored_reads());
+            let unstored_at = images.len();
+            for (_, class) in &unstored {
+                let made = self.image_of(
+                    unstored_format(*class),
+                    extent.0,
+                    extent.1,
+                    layers,
+                    layers > 1,
+                    vk::ImageUsageFlags::COLOR_ATTACHMENT
+                        | vk::ImageUsageFlags::INPUT_ATTACHMENT
+                        | vk::ImageUsageFlags::TRANSFER_DST,
+                    vk::ImageAspectFlags::COLOR,
+                    samples,
+                )?;
+                images.push(made);
+            }
             // The attachments by render target: the output at location
             // `rt` is attachment `rt`, and a render target the job does
-            // not store is no attachment.
-            let slots = targets.iter().map(|t| t.index + 1).max().unwrap_or(0) as usize;
+            // not store is no attachment, unless a draw reads it.
+            let slots = targets
+                .iter()
+                .map(|t| t.index + 1)
+                .chain(unstored.iter().map(|(rt, _)| rt + 1))
+                .max()
+                .unwrap_or(0) as usize;
             let mut formats = vec![vk::Format::UNDEFINED; slots];
             let mut views = vec![vk::ImageView::null(); slots];
             for (target, (_, view, _)) in targets.iter().zip(images.iter()) {
                 formats[target.index as usize] = vk_format(target.format);
                 views[target.index as usize] = *view;
+            }
+            for ((rt, class), (_, view, _)) in unstored.iter().zip(&images[unstored_at..]) {
+                formats[*rt as usize] = unstored_format(*class);
+                views[*rt as usize] = *view;
             }
             // One pool for the job's sets: the background program's, and two
             // for each draw.
@@ -4225,6 +4314,44 @@ impl Gpu {
                             | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
                     );
                 }
+                // GZ25d: the attachments that are not written back, cleared
+                // to zero: what the hardware's tile holds there is what the
+                // background program writes, which reaches the same
+                // attachment when its write of that offset has the same
+                // render target number.
+                let unstored_images = &images[unstored_at..unstored_at + unstored.len()];
+                if !unstored_images.is_empty() {
+                    self.barrier(
+                        cb,
+                        unstored_images,
+                        vk::ImageLayout::UNDEFINED,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        vk::AccessFlags::empty(),
+                        vk::AccessFlags::TRANSFER_WRITE,
+                        vk::PipelineStageFlags::TOP_OF_PIPE,
+                        vk::PipelineStageFlags::TRANSFER,
+                    );
+                    for (image, _, _) in unstored_images {
+                        d.cmd_clear_color_image(
+                            cb,
+                            *image,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            &vk::ClearColorValue::default(),
+                            &[Self::RANGE],
+                        );
+                    }
+                    self.barrier(
+                        cb,
+                        unstored_images,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        vk::AccessFlags::TRANSFER_WRITE,
+                        vk::AccessFlags::COLOR_ATTACHMENT_READ
+                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    );
+                }
                 if !ms {
                     self.barrier(
                         cb,
@@ -4336,6 +4463,19 @@ impl Gpu {
                     self.barrier(
                         cb,
                         &images[..n],
+                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                        draw_layout,
+                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                        vk::AccessFlags::COLOR_ATTACHMENT_READ
+                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                            | vk::AccessFlags::INPUT_ATTACHMENT_READ,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                            | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    );
+                    self.barrier(
+                        cb,
+                        unstored_images,
                         vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                         draw_layout,
                         vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
@@ -5311,7 +5451,11 @@ impl Gpu {
                         .map_err(vkerr("vkCreateShaderModule of a translated shader"))
                 };
                 p.vs = module(&vs.spirv)?;
-                p.fs = module(&fs.spirv)?;
+                // GZ25d: a draw with no fragment shader is the vertex
+                // stage alone.
+                if !fs.is_none() {
+                    p.fs = module(&fs.spirv)?;
+                }
                 for ((set, stage), shader) in p
                     .sets
                     .iter_mut()
@@ -5405,7 +5549,7 @@ impl Gpu {
                     true,
                     Some(zs),
                     provoking_last,
-                    colour_writes,
+                    colour_writes && !fs.is_none(),
                     samples,
                 )?;
                 Ok(())
@@ -5522,14 +5666,35 @@ impl Gpu {
                 d.cmd_set_stencil_reference(cb, face, s.reference.into());
             }
             // GZ9c: the depth bias, the entry of the job's array as the
-            // host's factors (`draw.rs`).
+            // host's factors (`draw.rs`); GZ25d: the hardware's integer
+            // formula as an offset in depth units, the float
+            // representation, whose r is 1. Where the device has it, every
+            // draw names its representation, so none inherits another's.
             d.cmd_set_depth_bias_enable(cb, draw.depth_bias.is_some());
             let b = draw.depth_bias.unwrap_or(zs::DepthBias {
                 constant: 0.0,
                 slope: 0.0,
                 clamp: 0.0,
+                integer: false,
             });
-            d.cmd_set_depth_bias(cb, b.constant, b.clamp, b.slope);
+            match &self.depth_bias2 {
+                Some(ext) => {
+                    let mut representation = vk::DepthBiasRepresentationInfoEXT::default()
+                        .depth_bias_representation(if b.integer {
+                            vk::DepthBiasRepresentationEXT::FLOAT
+                        } else {
+                            vk::DepthBiasRepresentationEXT::LEAST_REPRESENTABLE_VALUE_FORMAT
+                        })
+                        .depth_bias_exact(b.integer && self.features.depth_bias_exact);
+                    let info = vk::DepthBiasInfoEXT::default()
+                        .depth_bias_constant_factor(b.constant)
+                        .depth_bias_clamp(b.clamp)
+                        .depth_bias_slope_factor(b.slope)
+                        .push_next(&mut representation);
+                    (ext.fp().cmd_set_depth_bias2_ext)(cb, &info);
+                }
+                None => d.cmd_set_depth_bias(cb, b.constant, b.clamp, b.slope),
+            }
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, p.layout, 0, sets, &[]);
             if push != 0 {
                 d.cmd_push_constants(
