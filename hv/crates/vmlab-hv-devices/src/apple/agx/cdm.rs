@@ -210,25 +210,62 @@ pub fn next_part(groups: u64, took_ns: u64) -> u64 {
 /// 9 ns a step. #1916: at that rate a thread whose every step is such an
 /// access stops after about 79 ms, under [`SUBMISSION_BOUND_NS`], so that
 /// the first submission of a device, which no rate has sized yet, holds
-/// the bound in its job too (GZ27i: 2^25 steps took about 300 ms of the
-/// 612 ms of RADV's first submission). dEQP's copy of 16 MiB needs about
-/// 300 million steps and is refused.
+/// the bound in its job too (G16 of GZ27i: 2^23 steps took 35 ms on
+/// RADV's device, about 4.2 ns a step, so the 2^25 steps of GZ27h took
+/// about 140 ms of the 612 ms of its first submission on the host).
+/// dEQP's copy of 16 MiB needs about 300 million steps: its thread saves
+/// itself at the budget and goes on in the next submission (#1912).
 pub const MAX_THREAD_STEPS: u64 = 1 << 23;
 
-/// The host time a submission in which a thread ran out of its steps is
-/// held to (#1882): a twentieth of amdgpu's `lockup_timeout` of 2 s.
+/// The time a submission in which a thread ran out of its steps is held
+/// to on the device (#1882, #1928): a twentieth of amdgpu's
+/// `lockup_timeout` of 2 s, which times the job on the device.
 pub const SUBMISSION_BOUND_NS: u64 = 100_000_000;
 
+/// The time of one submission (#1928): on the host, from the call that
+/// submits it to the end of the wait for its fence, and on the device,
+/// between the timestamps at the start and the end of its command buffer,
+/// where the queue writes timestamps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubmissionTime {
+    pub host_ns: u64,
+    pub device_ns: Option<u64>,
+}
+
+impl SubmissionTime {
+    /// The time that sizes the next budget ([`next_budget`]): the
+    /// device's, which is the job's alone, else the host's. The host's
+    /// also holds what the driver does before and after the job: on RADV
+    /// about 340 ms of start-up in the first submission of a device,
+    /// whose job took 35 ms (G16 of GZ27i).
+    pub fn budget_ns(self) -> u64 {
+        self.device_ns.unwrap_or(self.host_ns)
+    }
+}
+
+/// The nanoseconds between two timestamps of the device (#1928, F2 of
+/// #1916's review), `start` and `end` in ticks of `tick_ns` of which the
+/// low `valid_bits` are valid (`timestampValidBits` of the queue's
+/// family): the ticks are masked to those bits before the difference,
+/// which is taken modulo 2^`valid_bits`, so that a counter that wraps
+/// between the two still gives the time between them.
+pub fn device_ns(start: u64, end: u64, valid_bits: u32, tick_ns: f64) -> u64 {
+    let mask = if valid_bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << valid_bits) - 1
+    };
+    let ticks = (end & mask).wrapping_sub(start & mask) & mask;
+    (ticks as f64 * tick_ns) as u64
+}
+
 /// The budget for the next submission, after one under `budget` that took
-/// `took_ns` on the host and in which a thread ran out of steps or not
-/// (`refused`), at most `most` and at least one step (#1882, #1889). The
-/// budget is a thread's steps for a kernel ([`MAX_THREAD_STEPS`]) and the
-/// steps of all the threads of a render for the draws
-/// ([`MAX_RENDER_STEPS`]).
+/// `took_ns` ([`SubmissionTime::budget_ns`]) and in which a thread ran out
+/// of steps or not (`refused`), at most `most` and at least one step
+/// (#1882, #1889). The budget is a thread's steps for a kernel
+/// ([`MAX_THREAD_STEPS`]) and the steps of all the threads of a render for
+/// the draws ([`MAX_RENDER_STEPS`]).
 ///
-/// - The first submission of a device (`first`) says nothing of the rate:
-///   it holds the device's start-up, which took most of the 467 ms of a
-///   refused first submission on RADV (GZ27e). The budget stays.
 /// - A refused submission ran for its whole budget, so the next budget is
 ///   what [`SUBMISSION_BOUND_NS`] holds at that rate.
 /// - A submission with no refusal in less than half the bound doubles the
@@ -238,11 +275,11 @@ pub const SUBMISSION_BOUND_NS: u64 = 100_000_000;
 ///   starts with: a thread that runs its whole budget is refused, which
 ///   sizes the budget again from its rate.
 /// - A submission with no refusal that took longer leaves the budget.
-pub fn next_budget(budget: u64, most: u64, took_ns: u64, refused: bool, first: bool) -> u64 {
+///
+/// The first submission of a device has no rule of its own (#1928): its
+/// time on the device is its job's, as every other's is.
+pub fn next_budget(budget: u64, most: u64, took_ns: u64, refused: bool) -> u64 {
     let budget = budget.clamp(1, most.max(1));
-    if first {
-        return budget;
-    }
     if refused {
         let sized =
             u128::from(budget) * u128::from(SUBMISSION_BOUND_NS) / u128::from(took_ns.max(1));

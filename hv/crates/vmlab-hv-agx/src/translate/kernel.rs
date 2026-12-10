@@ -457,6 +457,15 @@ impl Tx<'_> {
             .emit(OP_ATOMIC_I_ADD, &u, &[carry, scope, relaxed, one]);
         self.m.emit_void(op::BRANCH, &[carried]);
         self.m.label(carried);
+        // F3 of #1916's review (#1928): the read of the carry is volatile
+        // and not an acquire. A carry publishes no other write: a thread
+        // that finds it set only stops, and reads nothing after it that
+        // the thread which carried wrote. Acquire orders later reads after
+        // this one, which no later read here needs. Volatile, under the
+        // GLSL450 memory model, reads the word from memory at each chunk,
+        // so a carry that one read misses is seen at the thread's next
+        // chunk. The thread whose add wrapped stops on `wrapped`, without
+        // this read, and the host reads both words after the fence.
         let high = self
             .m
             .emit(op::LOAD, &u, &[carry, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);

@@ -9,7 +9,9 @@ card: 1846
 
 The verification report of GZ26c, which `GZ26-REPORT.md` split off: the
 seam of the render pass of the Vulkan driver, and the dEQP baselines of
-render passes and multiview, recorded as GZ23's is. Codes `F1` to `F4`
+render passes (`dEQP-VK.renderpasses.renderpass1.suballocation.simple`,
+the name at the pin of the card's `renderpass.suballocation.simple`, F1)
+and multiview (`dEQP-VK.multiview.masks`), recorded as GZ23's is. Codes `F1` to `F4`
 here are new and belong to this report. Mesa (mesa-26.3.1, fec8830e) was
 read for facts only (D3): `asahi/vulkan/hk_cmd_draw.c`
 (`hk_CmdBeginRendering`, `hk_CmdEndRendering`, the layer count of a view
