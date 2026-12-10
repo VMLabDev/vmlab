@@ -55,6 +55,13 @@
 //! whose index the kernel computes from the sideband. That image is an
 //! image by address too, so the launch runs as one with an image atomic.
 //!
+//! GZ26b2e: a kernel that loads a multisampled image (an `smpi ... rw` of a
+//! texture descriptor of dimension 4 or 8, Mesa's `libagx_decompress`)
+//! reaches every image by address, as a launch with an image atomic does:
+//! the host has no storage image of samples. A compressed one is read in
+//! the layout of its samples side by side, which is what a tile the model
+//! marked uncompressed holds (GD6).
+//!
 //! GZ19b (F3 of `GZ19-REPORT.md`): a translated kernel is kept in a
 //! [`KernelCache`] of the renderer, by the guest addresses of its code and
 //! its bindings. The code is read at each launch: the program decoded from
@@ -430,11 +437,25 @@ pub fn translate(
     translate_kernel(job, users, kernel, binds, cache, &what).inspect_err(|_| {
         // The refused kernel as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ18c: which launch of the driver it is).
+        // GZ26b2e: in chunks the log keeps whole, with the descriptors of
+        // its state slots and its uniforms, which a corpus is cut from.
         if log::log_enabled!(log::Level::Debug) {
-            log::debug!(
-                "apple/agx: {what}, refused:\n{}",
-                draw::disassembly(&kernel.program)
-            );
+            draw::log_program(&what, "refused", &kernel.program);
+            if let Ok(slots) =
+                draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)
+            {
+                let mut ts: Vec<_> = slots.textures.keys().copied().collect();
+                ts.sort_unstable();
+                for ts in ts {
+                    log::debug!(
+                        "apple/agx: {what}: state slot {ts}: {}",
+                        draw::hex(&slots.textures[&ts])
+                    );
+                }
+            }
+            if let Ok(u) = background::uniforms(users, job.vm_slot, &kernel.list, 64) {
+                log::debug!("apple/agx: {what}: the uniforms: {}", draw::hex(&u));
+            }
         }
     })
 }
@@ -487,9 +508,19 @@ fn translate_kernel(
         let bytes = descriptor(&slots, ts, &what)?;
         let t = texture::decode_texture(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         if t.shape.samples > 1 {
-            // GZ26b2d: a draw fetches a multisampled texture; a kernel's
-            // load of one is not taken.
-            return Err(format!("{what}: slot {ts}: a multisampled texture"));
+            // GZ26b2e: a kernel loads a multisampled image by address, a
+            // sample at a time (Mesa's `libagx_decompress`). Its texels are
+            // in the layout of its samples side by side when it is
+            // compressed too: the model writes every tile of a compressed
+            // image marked uncompressed (GD6), and only the model renders.
+            let plain = texture::Texture {
+                acceleration: None,
+                ..t
+            };
+            let image = WrittenImage::from_texture(&plain)
+                .map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+            found.push((ts, image, false, t.swizzle));
+            continue;
         }
         if t.sparse {
             // #1890: a sparse image that the kernel loads is a fetch of a
@@ -513,7 +544,10 @@ fn translate_kernel(
             Ok(f) => !binds(f),
             Err(_) => true,
         });
-    let by_address = flush || unbound || !heap.is_empty();
+    // GZ26b2e: a multisampled image has no storage image of the host;
+    // every image of such a kernel is reached by address.
+    let multisampled = found.iter().any(|(_, image, _, _)| image.shape.samples > 1);
+    let by_address = flush || unbound || multisampled || !heap.is_empty();
     // GZ18c: the extent of each written image of a kernel with an
     // imageblock, which its `imgwblk` does not write past.
     if imageblock {
