@@ -1,0 +1,85 @@
+//! #1958 (GZ28i, F8 of GZ28b): a draw's module reads only the descriptors
+//! its pipeline layout gives its stage.
+
+use super::draw::{check_layout, module_bindings};
+use vmlab_hv_agx::spirv::{num, op};
+use vmlab_hv_agx::translate::{SAMPLER_BINDING, TEXTURE_BINDING, UNIFORM_BINDING, VERTEX_SET};
+
+/// A module of the header and one `OpDecorate <id> DescriptorSet` and
+/// `OpDecorate <id> Binding` pair for each `(set, binding)`, ids from 10.
+fn module(descriptors: &[(u32, u32)]) -> Vec<u32> {
+    let decorate = (4 << 16) | u32::from(op::DECORATE);
+    let mut words = vec![0x0723_0203, 0x0001_0000, 0, 100, 0];
+    for (n, (set, binding)) in descriptors.iter().enumerate() {
+        let id = 10 + n as u32;
+        words.extend([decorate, id, num::DEC_DESCRIPTOR_SET, *set]);
+        words.extend([decorate, id, num::DEC_BINDING, *binding]);
+    }
+    words
+}
+
+/// The layout of the vertex set of a draw whose vertex shader samples
+/// texture slot 0 with sampler 0, as `draw_pipeline` builds it.
+fn vertex_layout() -> Vec<u32> {
+    vec![UNIFORM_BINDING, TEXTURE_BINDING, SAMPLER_BINDING]
+}
+
+#[test]
+fn the_bindings_of_a_module_are_read_from_its_decorations() {
+    let words = module(&[(1, SAMPLER_BINDING), (1, UNIFORM_BINDING), (0, TEXTURE_BINDING)]);
+    assert_eq!(
+        module_bindings(&words).unwrap(),
+        vec![(0, TEXTURE_BINDING), (1, UNIFORM_BINDING), (1, SAMPLER_BINDING)]
+    );
+    // A draw with no fragment shader has an empty module.
+    assert_eq!(module_bindings(&[]).unwrap(), vec![]);
+}
+
+/// F8 of GZ28b: before #1941 the vertex shader of
+/// `texturegrad.sampler2d_float_vertex` declared its texture and sampler
+/// in set 0, the fragment shader's, whose layout has only its uniform
+/// buffer there. On RADV the vertex job then ran 122 s on the host and
+/// the device was lost. Such a module is now refused by name before the
+/// host compiles it, and the module of #1941, all in the vertex set, is
+/// taken.
+#[test]
+fn a_vertex_module_that_samples_from_the_fragment_set_is_refused_by_name() {
+    let before = module(&[
+        (VERTEX_SET, UNIFORM_BINDING),
+        (0, TEXTURE_BINDING),
+        (0, SAMPLER_BINDING),
+    ]);
+    let e = check_layout(&before, "vertex", VERTEX_SET, &vertex_layout()).unwrap_err();
+    assert!(
+        e.contains(&format!("set 0 binding {TEXTURE_BINDING}"))
+            && e.contains(&format!("set 0 binding {SAMPLER_BINDING}"))
+            && e.contains("#1958"),
+        "{e}"
+    );
+    let after = module(&[
+        (VERTEX_SET, UNIFORM_BINDING),
+        (VERTEX_SET, TEXTURE_BINDING),
+        (VERTEX_SET, SAMPLER_BINDING),
+    ]);
+    check_layout(&after, "vertex", VERTEX_SET, &vertex_layout()).unwrap();
+}
+
+/// A binding of the module's own set that the layout does not hold (a
+/// texture slot the draw's interface does not name) is refused too.
+#[test]
+fn a_binding_the_layout_does_not_hold_is_refused() {
+    let words = module(&[(0, UNIFORM_BINDING), (0, TEXTURE_BINDING + 3)]);
+    let e = check_layout(&words, "fragment", 0, &[UNIFORM_BINDING, TEXTURE_BINDING]).unwrap_err();
+    assert!(e.contains(&format!("set 0 binding {}", TEXTURE_BINDING + 3)), "{e}");
+    check_layout(&words, "fragment", 0, &[UNIFORM_BINDING, TEXTURE_BINDING + 3]).unwrap();
+}
+
+#[test]
+fn a_module_that_is_not_instructions_is_refused() {
+    let mut words = module(&[(0, UNIFORM_BINDING)]);
+    words.push(9 << 16);
+    assert!(module_bindings(&words).unwrap_err().contains("no instruction"));
+    words.pop();
+    words.push(0);
+    assert!(module_bindings(&words).unwrap_err().contains("no instruction"));
+}
