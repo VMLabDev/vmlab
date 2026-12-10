@@ -99,8 +99,8 @@ pub use texel::{
     TexelLayout, TexelTiling,
 };
 pub use vertex::{
-    INSTANCE_ID_HALF, KEPT_PAGES, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP,
-    UVS_LIMIT, VERTEX_ID_HALF, uvs_place,
+    INSTANCE_ID_HALF, KEPT_PAGES, MAX_VIEWPORTS, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO,
+    TABLE_SECOND, TABLE_TOP, UVS_LIMIT, VERTEX_ID_HALF, uvs_place,
 };
 
 use std::collections::{HashMap, HashSet};

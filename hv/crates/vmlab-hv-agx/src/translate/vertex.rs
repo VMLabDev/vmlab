@@ -95,6 +95,11 @@ const OP_CONVERT_U_TO_PTR: u16 = 120;
 /// the 32 locations of `maxVertexOutputComponents` 128.
 pub const UVS_LIMIT: u32 = 128;
 
+/// The most viewports of a draw, `HK_MAX_VIEWPORTS` of Mesa's Vulkan driver
+/// and `PIPE_MAX_VIEWPORTS` of its GL driver: a vertex shader's viewport at
+/// or past it is viewport 0 (GZ28l).
+pub const MAX_VIEWPORTS: u32 = 16;
+
 /// The location and component of UVS index `index`, where a vertex module
 /// writes it and a fragment module reads it (GZ9b).
 pub fn uvs_place(index: u32) -> (u32, u32) {
@@ -349,6 +354,14 @@ impl Tx<'_> {
     /// The layer and the viewport of the layer and viewport word `bits`,
     /// its low and its high 16 bits, as the signed integers of `Layer` and
     /// `ViewportIndex`.
+    ///
+    /// GZ28l (N3 of #1948): a viewport at or past [`MAX_VIEWPORTS`] is
+    /// viewport 0. Vulkan leaves an index past the draw's count undefined;
+    /// hk passes it to the hardware unchecked and lavapipe's draw module
+    /// reads one past its 16 as 0, and no driver drops the primitive. The
+    /// renderer gives the host [`MAX_VIEWPORTS`] viewports for a draw of
+    /// such a shader, each past the draw's count a copy of its first, so an
+    /// index past the count draws into viewport 0 too.
     fn layer_viewport(&mut self, bits: Id) -> (Id, Id) {
         let int = Type::Int {
             width: 32,
@@ -361,6 +374,10 @@ impl Tx<'_> {
         let high = self
             .m
             .emit(op::SHIFT_RIGHT_LOGICAL, &u32_type(), &[bits, sixteen]);
+        let most = self.m.constant_u32(MAX_VIEWPORTS);
+        let inside = self.m.emit(op::U_LESS_THAN, &Type::Bool, &[high, most]);
+        let zero = self.m.constant_u32(0);
+        let high = self.m.emit(op::SELECT, &u32_type(), &[inside, high, zero]);
         let high = self.m.emit(op::BITCAST, &int, &[high]);
         (low, high)
     }

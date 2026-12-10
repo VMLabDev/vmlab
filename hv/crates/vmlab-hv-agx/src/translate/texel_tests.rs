@@ -108,6 +108,31 @@ fn the_packed_floats_agree_with_their_extensions() {
     assert_eq!(f32::from_bits(e5.decode([w, 0, 0, 0])[0]), 65408.0);
 }
 
+/// GZ28l: Mesa's PBE of a one-channel image names channel 0 for every
+/// component (`pack_pbe` sets red's and leaves the others at 0), and of a
+/// two-channel image channel 0 for blue and alpha: a channel takes the
+/// first component that names it, whatever the later ones hold.
+#[test]
+fn a_channel_named_by_several_components_takes_the_first() {
+    let mut r32 = format(4, chans(ChannelKind::Uint, &[(32, 0)]), false);
+    r32.store_swizzle = [0, 0, 0, 0];
+    r32.check().unwrap();
+    assert_eq!(r32.encode([0, 7, 9, 0x1000_0002])[0], 0);
+    assert_eq!(r32.encode([5, 0, 0, 0])[0], 5);
+    let mut rg16 = format(4, chans(ChannelKind::Uint, &[(16, 0), (16, 16)]), false);
+    rg16.store_swizzle = [0, 1, 0, 0];
+    rg16.check().unwrap();
+    assert_eq!(rg16.encode([1, 2, 0xffff, 0xffff])[0], 0x0002_0001);
+    // A permutation is kept: BGRA's swizzle.
+    let mut bgra = format(
+        4,
+        chans(ChannelKind::Uint, &[(8, 0), (8, 8), (8, 16), (8, 24)]),
+        false,
+    );
+    bgra.store_swizzle = [2, 1, 0, 3];
+    assert_eq!(bgra.encode([1, 2, 3, 4])[0], 0x0401_0203);
+}
+
 #[test]
 fn integer_and_snorm_channels_truncate_and_extend() {
     let rg16i = format(4, chans(ChannelKind::Sint, &[(16, 0), (16, 16)]), false);
@@ -211,4 +236,33 @@ fn a_sample_of_a_multisampled_texel_follows_the_samples_before_it() {
     assert!(lin.check().unwrap_err().contains("linear"));
     let three = TexelLayout { samples: 3, ..l };
     assert!(three.check().unwrap_err().contains("3 samples"));
+}
+
+/// GZ28m (F17): Mesa's `pack_pbe` names the store swizzle of a component
+/// only for the format's channels and leaves the rest 0, so the PBE of an
+/// `R32` float image has the swizzle `[0, 0, 0, 0]`. The store keeps the
+/// first components, as many as the format has channels: the red one
+/// reaches channel 0 and the others, whose swizzle also names it, do not
+/// overwrite it. A two-channel format and BGRA keep their order.
+#[test]
+fn a_store_keeps_only_the_components_of_the_formats_channels() {
+    let mut r32f = format(4, chans(ChannelKind::Float, &[(32, 0)]), false);
+    r32f.store_swizzle = [0, 0, 0, 0];
+    assert_eq!(r32f.encode(f([0.25, 0.0, 0.0, 1.0]))[0], 0.25f32.to_bits());
+    let mut rg16 = format(4, chans(ChannelKind::Uint, &[(16, 0), (16, 16)]), false);
+    rg16.store_swizzle = [0, 1, 0, 0];
+    assert_eq!(rg16.encode([3, 5, 7, 9])[0], 3 | 5 << 16);
+    let mut gr16 = rg16;
+    gr16.store_swizzle = [1, 0, 0, 0];
+    assert_eq!(gr16.encode([3, 5, 7, 9])[0], 5 | 3 << 16);
+    let mut bgra8 = format(
+        4,
+        chans(ChannelKind::Uint, &[(8, 0), (8, 8), (8, 16), (8, 24)]),
+        false,
+    );
+    bgra8.store_swizzle = [2, 1, 0, 3];
+    assert_eq!(
+        bgra8.encode([1, 2, 3, 4])[0],
+        3 | 2 << 8 | 1 << 16 | 4 << 24
+    );
 }

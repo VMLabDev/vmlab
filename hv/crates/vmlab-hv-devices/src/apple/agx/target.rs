@@ -27,6 +27,7 @@
 //! and nothing is written.
 
 use super::cmdbuf::by_name;
+use super::image::Decompressed;
 use super::miptree::{self, Element, Miptree, Shape, Tiling};
 
 /// The longest USC word list the model reads: Mesa's end-of-tile program
@@ -1223,14 +1224,25 @@ impl Target {
     /// a tile of the rendered level marked uncompressed, or zero as fresh
     /// metadata is, holds its texels plainly; a tile whose every subtile is
     /// solid holds one colour, eight copies of it at its start, which fill
-    /// the tile. A tile in any other mode is refused by name: the model
-    /// does not decode a compressed tile (GD8). Gives the solid tiles.
-    pub fn load_meta(&self, guest: &[u8], meta: &[u8], packed: &mut [u8]) -> Result<usize, String> {
+    /// the tile. GZ28l (F10, the rule of GZ28j): a tile in any other mode
+    /// is memory the image never wrote, as the model writes only those
+    /// two, whose texels Vulkan leaves undefined, so it is loaded as a
+    /// plain one and counted, for the caller to log. A solid tile whose
+    /// copies differ, or that lies past the image, and a short metadata
+    /// buffer are still refused by name. Gives the solid and the undefined
+    /// tiles.
+    pub fn load_meta(
+        &self,
+        guest: &[u8],
+        meta: &[u8],
+        packed: &mut [u8],
+    ) -> Result<Decompressed, String> {
+        let mut found = Decompressed::default();
         let Some(mtree) = self.meta_tree()? else {
-            return Ok(0);
+            return Ok(found);
         };
         let Some((n, tw, th)) = self.meta_level(&mtree) else {
-            return Ok(0);
+            return Ok(found);
         };
         let bytes = self.format.bytes();
         let plain = miptree::uncompressed_tile_word(bytes as u32).expect("checked by Miptree::new");
@@ -1239,7 +1251,6 @@ impl Target {
         let element = self.element();
         let (sx, sy) = self.sample_stretch();
         let (pw, ph) = (16 / sx, 16 / sy);
-        let mut solids = 0;
         for z in 0..self.view.layers {
             for ty in 0..th {
                 for tx in 0..tw {
@@ -1256,10 +1267,8 @@ impl Target {
                         continue;
                     }
                     if word != solid {
-                        return Err(format!(
-                            "render target {}: the compressed tile ({tx}, {ty}) of layer {z} is in mode {word:#018x}, which the model does not decode",
-                            self.index
-                        ));
+                        found.undefined += 1;
+                        continue;
                     }
                     let (x0, y0) = (tx * pw, ty * ph);
                     let from = tree.offset(self.view.level, z, x0, y0) as usize;
@@ -1281,11 +1290,11 @@ impl Target {
                             }
                         }
                     }
-                    solids += 1;
+                    found.solid += 1;
                 }
             }
         }
-        Ok(solids)
+        Ok(found)
     }
 
     /// Mark the tiles of the rendered level, every layer of the view,
