@@ -697,8 +697,8 @@ fn a_level_query_is_refused() {
 
 /// The `smpf` of corpus program `name` alone, with the instructions from
 /// `from` up to it (a `mov` of the reference of a shadow sample), its
-/// `wait`, then the `stop` and what follows it: a program of a stage
-/// with no quad.
+/// `wait`, then the `stop` and the eight `nop`s of padding after it: a
+/// program of a stage with no quad (the preamble after them is left out).
 fn sample_alone(name: &str, from: usize) -> Program {
     let corpus = corpus();
     let p = corpus.iter().find(|p| p["name"] == name).unwrap();
@@ -708,7 +708,7 @@ fn sample_alone(name: &str, from: usize) -> Program {
     let code = hex(p["code"].as_str().unwrap());
     let mut alone = code[from..smpf.offset + smpf.len()].to_vec();
     alone.extend([0x38, 0x00]);
-    alone.extend(&code[stop.offset..]);
+    alone.extend(&code[stop.offset..stop.offset + 2 + 16]);
     decode_program(&alone, None, 0).unwrap()
 }
 
@@ -718,6 +718,7 @@ fn sample_alone(name: &str, from: usize) -> Program {
 fn samples_without_a_quad(program: &Program, stage: Stage, uniform: f32, what: &str) -> Vec<Sample> {
     let b = Bindings {
         textures: vec![(0, Class::Float)],
+        local_size: [1, 1, 1],
         ..Bindings::default()
     };
     let t = translate(program, stage, &b).unwrap_or_else(|e| panic!("{what}: {e}"));
