@@ -155,7 +155,7 @@ fn a_kernel_that_spills_to_its_stack_fills_what_each_thread_spilled() {
     assert_eq!(program.main.len(), lines.len());
     for (i, want) in program.main.iter().zip(&lines) {
         let ours = i.disasm(i.offset);
-        assert_eq!(ours[28..].trim_end(), *want);
+        assert_eq!(ours[28..].trim(), *want);
     }
     let local = [8, 1, 1];
     let bindings = Bindings {

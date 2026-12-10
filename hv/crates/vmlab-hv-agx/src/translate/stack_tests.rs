@@ -55,7 +55,7 @@ fn adjust(words: i16) -> [u8; 8] {
 }
 
 fn line(bytes: &[u8]) -> String {
-    decode_one(bytes, 0).unwrap().disasm(0)[28..].trim_end().to_string()
+    decode_one(bytes, 0).unwrap().disasm(0)[28..].trim().to_string()
 }
 
 fn translate_code(parts: &[&[u8]], stage: Stage) -> Result<Vec<u32>, String> {
