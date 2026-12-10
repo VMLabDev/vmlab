@@ -1161,6 +1161,19 @@ const PUSH_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_raw(
 /// `minUniformBufferOffsetAlignment`, which Vulkan caps at 256.
 const UNIFORM_ALIGN: usize = 256;
 
+/// The words of the trace that give a submission's time on the device
+/// (#1916, #1928): empty where the queue writes no timestamps.
+fn on_device(took: super::cdm::SubmissionTime) -> String {
+    took.device_ns
+        .map_or_else(String::new, |ns| format!(", {} us on the device", ns / 1000))
+}
+
+/// The first of the two timestamps of a submission of kernels in the
+/// renderer's pool (#1916), and of a render's (#1928). Each submission is
+/// waited for before the next is recorded, so one pair each is enough.
+const KERNEL_TIMESTAMPS: u32 = 0;
+const RENDER_TIMESTAMPS: u32 = 2;
+
 /// The most draw pipelines the renderer keeps (GR8, GD7): a job that would
 /// pass it drops the cache first, and a job of more distinct pipelines than
 /// this is refused by name.
@@ -1482,16 +1495,17 @@ pub struct Gpu {
     /// The steps all the threads of the draws of one render may take, from
     /// the rate of the renders before (#1889, `cdm::render_thread_budget`).
     render_steps: u64,
-    /// The device has had a submission (#1889): the first holds the
-    /// device's start-up, and its time does not size a budget.
-    submitted: bool,
-    /// #1916: two timestamps that bracket each submission of kernels, and
-    /// the nanoseconds of a tick, where the queue writes timestamps: the
-    /// device's time of a submission beside the host's, which also holds
-    /// what the driver does before and after the job (its start-up on the
+    /// #1916: two timestamps that bracket each submission of kernels
+    /// ([`KERNEL_TIMESTAMPS`]) and two each render's
+    /// ([`RENDER_TIMESTAMPS`], #1928), the nanoseconds of a tick and the
+    /// valid bits of a timestamp, where the queue writes timestamps: the
+    /// device's time of a submission, which sizes the budgets of steps
+    /// (`cdm::SubmissionTime`), beside the host's, which also holds what
+    /// the driver does before and after the job (its start-up on the
     /// device's first). A null pool where the queue has none.
     timestamps: vk::QueryPool,
     timestamp_ns: f64,
+    timestamp_bits: u32,
     /// The RAM the import maps: kept until the device is gone.
     _memory: GuestMemory,
 }
@@ -2145,9 +2159,9 @@ impl Gpu {
                 step_most: super::cdm::MAX_THREAD_STEPS,
                 resumes: 0,
                 render_steps: super::cdm::MAX_RENDER_STEPS,
-                submitted: false,
                 timestamps: vk::QueryPool::null(),
                 timestamp_ns: 0.0,
+                timestamp_bits: 0,
                 _memory: memory.clone(),
             };
             // From here Drop destroys what was made, the instance included.
@@ -2174,9 +2188,10 @@ impl Gpu {
         }
     }
 
-    /// #1916: the pool of the two timestamps of a submission of kernels,
-    /// where the device writes timestamps on compute queues and `family`
-    /// has valid bits.
+    /// #1916: the pool of the two timestamps of a submission of kernels
+    /// and the two of a render's (#1928), where the device writes
+    /// timestamps on compute and graphics queues and `family` has valid
+    /// bits.
     unsafe fn timestamps(&mut self, family: u32) -> VkResult<()> {
         // SAFETY: the function's contract: handles of this live device.
         unsafe {
@@ -2195,13 +2210,88 @@ impl Gpu {
                 .create_query_pool(
                     &vk::QueryPoolCreateInfo::default()
                         .query_type(vk::QueryType::TIMESTAMP)
-                        .query_count(2),
+                        .query_count(4),
                     None,
                 )
                 .map_err(vkerr("vkCreateQueryPool"))?;
             self.timestamp_ns = f64::from(props.limits.timestamp_period);
+            self.timestamp_bits = bits;
             Ok(())
         }
+    }
+
+    /// #1928: reset the two timestamps from `first` and write the first
+    /// of them at the top of `cb`, where the queue writes timestamps.
+    ///
+    /// # Safety
+    ///
+    /// `cb` is a command buffer of this device in the recording state.
+    unsafe fn time_from(&self, cb: vk::CommandBuffer, first: u32) {
+        if self.timestamps == vk::QueryPool::null() {
+            return;
+        }
+        // SAFETY: the function's contract.
+        unsafe {
+            self.device
+                .cmd_reset_query_pool(cb, self.timestamps, first, 2);
+            self.device.cmd_write_timestamp(
+                cb,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                self.timestamps,
+                first,
+            );
+        }
+    }
+
+    /// #1928: write the second of the two timestamps from `first` at the
+    /// end of `cb`, after every command [`Self::time_from`] began.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::time_from`], which recorded the first.
+    unsafe fn time_to(&self, cb: vk::CommandBuffer, first: u32) {
+        if self.timestamps == vk::QueryPool::null() {
+            return;
+        }
+        // SAFETY: the function's contract.
+        unsafe {
+            self.device.cmd_write_timestamp(
+                cb,
+                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                self.timestamps,
+                first + 1,
+            );
+        }
+    }
+
+    /// #1928: the device's nanoseconds between the two timestamps from
+    /// `first`, `None` where the queue writes none.
+    ///
+    /// # Safety
+    ///
+    /// The submission that wrote them has been waited for.
+    unsafe fn timed(&self, first: u32) -> VkResult<Option<u64>> {
+        if self.timestamps == vk::QueryPool::null() {
+            return Ok(None);
+        }
+        let mut ticks = [0u64; 2];
+        // SAFETY: the function's contract.
+        unsafe {
+            self.device
+                .get_query_pool_results(
+                    self.timestamps,
+                    first,
+                    &mut ticks,
+                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                )
+                .map_err(vkerr("vkGetQueryPoolResults"))?;
+        }
+        Ok(Some(super::cdm::device_ns(
+            ticks[0],
+            ticks[1],
+            self.timestamp_bits,
+            self.timestamp_ns,
+        )))
     }
 
     /// The physical device of `node`, checked for GH1 and GH2, and its
@@ -3707,12 +3797,12 @@ impl Gpu {
         Ok(())
     }
 
-    /// After a render whose submission took `took_ns` on the host
-    /// (#1889): the budget of the next render's steps from this one's rate
-    /// (`cdm::next_budget`), and the refusal of the job by name when a
+    /// After a render whose submission took `took` (#1889): the budget of
+    /// the next render's steps from this one's rate on the device (#1928,
+    /// `cdm::next_budget`), and the refusal of the job by name when a
     /// thread of its draws ran past its `thread_steps`, as for a kernel
     /// (#1882). A render with no draw that counts its steps leaves the
-    /// budget, and only marks the device as having had a submission.
+    /// budget.
     ///
     /// # Safety
     ///
@@ -3722,15 +3812,15 @@ impl Gpu {
         plan: Option<&Plan>,
         buffers: &DrawBuffers,
         thread_steps: u64,
-        took_ns: u64,
+        took: super::cdm::SubmissionTime,
     ) -> Result<(), String> {
-        let first = !std::mem::replace(&mut self.submitted, true);
         // #1908: the host time of every render's submission, as a kernel's
-        // is traced (#1882).
+        // is traced (#1882), and #1928 the device's.
         log::debug!(
-            "apple/agx: a render of {} draws took {} us on the host",
+            "apple/agx: a render of {} draws took {} us on the host{}",
             plan.map_or(0, |p| p.draws.len()),
-            took_ns / 1000
+            took.host_ns / 1000,
+            on_device(took)
         );
         let Some((plan, status)) = plan.zip(buffers.steps_status) else {
             return Ok(());
@@ -3749,13 +3839,17 @@ impl Gpu {
             (word != 0, super::cdm::render_count(count, carry), limit)
         };
         let budget = self.render_steps;
-        self.render_steps =
-            super::cdm::next_budget(budget, super::cdm::MAX_RENDER_STEPS, took_ns, over, first);
+        self.render_steps = super::cdm::next_budget(
+            budget,
+            super::cdm::MAX_RENDER_STEPS,
+            took.budget_ns(),
+            over,
+        );
         if self.render_steps != budget {
             log::debug!(
                 "apple/agx: the budget of a render's steps is now {}, after a submission of {} us",
                 self.render_steps,
-                took_ns / 1000
+                took.budget_ns() / 1000
             );
         }
         if !over {
@@ -3800,7 +3894,7 @@ impl Gpu {
         images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
         pool: &mut vk::DescriptorPool,
         queries: &mut vk::QueryPool,
-    ) -> VkResult<u64> {
+    ) -> VkResult<super::cdm::SubmissionTime> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
@@ -4487,7 +4581,7 @@ impl Gpu {
                         .command_buffer_count(1),
                 )
                 .map_err(vkerr("vkAllocateCommandBuffers"))?[0];
-            let result = (|| -> VkResult<u64> {
+            let result = (|| -> VkResult<super::cdm::SubmissionTime> {
                 let d = &self.device;
                 d.begin_command_buffer(
                     cb,
@@ -4495,6 +4589,8 @@ impl Gpu {
                         .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
                 )
                 .map_err(vkerr("vkBeginCommandBuffer"))?;
+                // #1928: the device's time of the render starts here.
+                self.time_from(cb, RENDER_TIMESTAMPS);
                 if query_count != 0 {
                     d.cmd_reset_query_pool(cb, *queries, 0, query_count);
                 }
@@ -5145,6 +5241,7 @@ impl Gpu {
                     &[],
                     &[],
                 );
+                self.time_to(cb, RENDER_TIMESTAMPS);
                 d.end_command_buffer(cb)
                     .map_err(vkerr("vkEndCommandBuffer"))?;
                 let buffers = [cb];
@@ -5158,13 +5255,16 @@ impl Gpu {
                 // A job is done when the call returns (queue.rs): wait for
                 // the device, with no limit of time.
                 let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
-                // #1889: the host time of the submission, which sizes the
-                // budget of the draws' steps.
-                let took = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                // #1889: the host time of the submission, and #1928 the
+                // device's, which sizes the budget of the draws' steps.
+                let host_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 d.reset_fences(&[self.fence])
                     .map_err(vkerr("vkResetFences"))?;
                 waited.map_err(vkerr("vkWaitForFences"))?;
-                Ok(took)
+                Ok(super::cdm::SubmissionTime {
+                    host_ns,
+                    device_ns: self.timed(RENDER_TIMESTAMPS)?,
+                })
             })();
             self.device.free_command_buffers(self.pool, &[cb]);
             result

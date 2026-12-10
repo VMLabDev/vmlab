@@ -373,7 +373,7 @@ fn the_next_part_follows_the_rate_of_the_last() {
 fn the_budget_of_a_thread_in_non_resident_buffer_copy_src_follows_the_rate_of_a_refusal() {
     let bound = cdm::SUBMISSION_BOUND_NS;
     let most = cdm::MAX_THREAD_STEPS;
-    let next = |budget, took, refused| cdm::next_budget(budget, most, took, refused, false);
+    let next = |budget, took, refused| cdm::next_budget(budget, most, took, refused);
     // No thread past its budget in more than half the bound: as it is,
     // however long it took.
     assert_eq!(next(most, 10 * bound, false), most);
@@ -398,7 +398,7 @@ fn the_budget_of_a_thread_in_non_resident_buffer_copy_src_follows_the_rate_of_a_
 fn the_budget_grows_back_after_fast_submissions() {
     let bound = cdm::SUBMISSION_BOUND_NS;
     let most = cdm::MAX_THREAD_STEPS;
-    let next = |budget, took, refused| cdm::next_budget(budget, most, took, refused, false);
+    let next = |budget, took, refused| cdm::next_budget(budget, most, took, refused);
     let fell = next(most, 513_000_000, true);
     assert!((1_600_000..1_700_000).contains(&fell), "{fell}");
     let mut budget = fell;
@@ -418,31 +418,103 @@ fn the_budget_grows_back_after_fast_submissions() {
     // The budget of a render has its own most.
     let render = cdm::MAX_RENDER_STEPS;
     assert_eq!(
-        cdm::next_budget(render / 2, render, 1, false, false),
+        cdm::next_budget(render / 2, render, 1, false),
         render
     );
     assert_eq!(
-        cdm::next_budget(render, render, 2 * bound, true, false),
+        cdm::next_budget(render, render, 2 * bound, true),
         render / 2
     );
 }
 
-/// N1 of #1882's review (#1889): the first submission of a device holds
-/// the device's start-up (GZ27e: 467 ms and 513 ms on RADV for refused
-/// first submissions, 196 ms on lavapipe for 256 passes), so its time does
-/// not size the budget, refused or not; the second submission's does.
+/// #1928: the first submission of a device has no rule of its own. It is
+/// sized by its time on the device, which is its job's: RADV's refused
+/// first submission of case 26 took 376 ms on the host and 35.3 ms on the
+/// device (G16 of GZ27i), so the budget stays at the most, where its host
+/// time would have cut it to about a fifth. Where the queue writes no
+/// timestamps, the host's time sizes it.
 #[test]
-fn the_first_submission_of_a_device_does_not_size_the_budget() {
+fn the_time_of_a_submission_on_the_device_sizes_the_budget() {
+    let most = cdm::MAX_THREAD_STEPS;
+    let first = cdm::SubmissionTime {
+        host_ns: 376_000_000,
+        device_ns: Some(35_300_000),
+    };
+    assert_eq!(first.budget_ns(), 35_300_000);
+    assert_eq!(cdm::next_budget(most, most, first.budget_ns(), true), most);
+    let untimed = cdm::SubmissionTime {
+        host_ns: 376_000_000,
+        device_ns: None,
+    };
+    let cut = cdm::next_budget(most, most, untimed.budget_ns(), true);
+    assert!((2_200_000..2_300_000).contains(&cut), "{cut}");
+    // A budget above the most is taken as the most.
+    assert_eq!(cdm::next_budget(u64::MAX, most, 1, false), most);
+}
+
+/// F2 of #1916's review (#1928): the ticks of two timestamps are masked to
+/// the queue's valid bits before their difference, so that bits past them,
+/// which Vulkan leaves undefined, give no time, and a counter that wraps
+/// between the two gives the ticks between them.
+#[test]
+fn the_ticks_of_two_timestamps_are_masked_to_their_valid_bits() {
+    assert_eq!(cdm::device_ns(100, 1_100, 64, 1.0), 1_000);
+    assert_eq!(cdm::device_ns(100, 1_100, 36, 10.0), 10_000);
+    // Garbage above 36 valid bits is not time.
+    let high = 0xabcd_u64 << 36;
+    assert_eq!(cdm::device_ns(high | 100, 1_100, 36, 1.0), 1_000);
+    assert_eq!(cdm::device_ns(100, high | 1_100, 36, 1.0), 1_000);
+    // A 36-bit counter that wraps between the two.
+    let top = (1u64 << 36) - 10;
+    assert_eq!(cdm::device_ns(top, 20, 36, 1.0), 30);
+    // Unmasked, the wrap would read as almost 2^64 ticks.
+    assert!(20u64.wrapping_sub(top) > 1 << 63);
+    assert_eq!(cdm::device_ns(u64::MAX - 4, 5, 64, 1.0), 10);
+}
+
+/// N2 of #1912's review (#1928): the first submission of a looping launch
+/// took 357 ms on RADV's host, at a budget that fast submissions had grown
+/// back to 2^25 steps. Now the most is 2^23 steps and the device's time
+/// sizes the budget. The test runs the 300 million steps of dEQP's copy of
+/// 16 MiB as one thread that saves itself, on a device of a given time a
+/// step, whose host adds 340 ms of start-up to the first submission (G16
+/// of GZ27i). At GZ27i's 4.2 ns and G2's 9 ns a step every submission,
+/// the first included, holds the bound on the device and the budget stays
+/// at the most. At slower rates the first one is past the bound, and every
+/// one after it holds it, whatever the host's start-up took.
+#[test]
+fn a_looping_launch_holds_the_bound_on_the_device_from_its_first_submission() {
     let bound = cdm::SUBMISSION_BOUND_NS;
     let most = cdm::MAX_THREAD_STEPS;
-    assert_eq!(cdm::next_budget(most, most, 513_000_000, true, true), most);
-    assert_eq!(cdm::next_budget(most / 4, most, 1, false, true), most / 4);
-    assert_eq!(
-        cdm::next_budget(most, most, 2 * bound, true, false),
-        most / 2
-    );
-    // A budget above the most is taken as the most.
-    assert_eq!(cdm::next_budget(u64::MAX, most, 1, false, true), most);
+    // Picoseconds a step: GZ27i's 4.2 ns, G2's 9 ns, and slower ones.
+    for step_ps in [4_200u64, 9_000, 30_000, 120_000] {
+        let mut budget = most;
+        // The loop needs about 300 million steps (dEQP's copy of 16 MiB).
+        let mut left: u64 = 300_000_000;
+        let mut n = 0;
+        while left > 0 {
+            let steps = budget.min(left);
+            let device_ns = steps * step_ps / 1000;
+            let host_ns = device_ns + if n == 0 { 340_000_000 } else { 1_500_000 };
+            if n > 0 || step_ps <= 9_000 {
+                assert!(
+                    device_ns <= bound + bound / 100,
+                    "{step_ps} ps a step: submission {n} took {device_ns} ns on the device"
+                );
+            }
+            let took = cdm::SubmissionTime {
+                host_ns,
+                device_ns: Some(device_ns),
+            };
+            left -= steps;
+            budget = cdm::next_budget(budget, most, took.budget_ns(), left > 0);
+            n += 1;
+        }
+        if step_ps <= 9_000 {
+            // The budget stays at the most: about 36 submissions.
+            assert_eq!(budget, most, "{step_ps} ps a step");
+        }
+    }
 }
 
 /// #1889: each thread of a render's draws that count their steps takes an
