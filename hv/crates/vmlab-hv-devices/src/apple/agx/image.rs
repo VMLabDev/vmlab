@@ -468,8 +468,16 @@ pub fn encode_pbe(image: &WrittenImage) -> Vec<u8> {
         Tiling::Twiddled => 1,
         Tiling::Gpu => 2,
     };
+    // GZ26b4b: a multisampled image is dimension 4 or 8 of the decode,
+    // its count in `Samples`.
+    let dim = match (sh.samples > 1, dim) {
+        (true, 2) => 4,
+        (true, _) => 8,
+        (false, d) => d,
+    };
     let mut fields: Vec<(&str, u64)> = vec![
         ("Dimension", dim),
+        ("Samples", u64::from(sh.samples == 4)),
         ("Layout", tiling),
         ("Channels", image.channels),
         ("Type", image.kind),

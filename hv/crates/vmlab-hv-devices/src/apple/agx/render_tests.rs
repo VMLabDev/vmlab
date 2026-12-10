@@ -1858,7 +1858,14 @@ fn ms_target(samples: u32) -> Target {
 /// with `load_samples`, the load is Mesa's of that many samples.
 fn ms_scene(op: &str, samples: u32, load_samples: u32) -> Scene {
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", op);
-    let write = |va: u64, bytes: &[u8]| write_pages(&scene, va, bytes);
+    ms_programs(&scene, op, samples, load_samples);
+    scene
+}
+
+/// What makes `scene` the multisampled render pass of [`ms_scene`]: render
+/// target 0 and the background and end-of-tile programs.
+fn ms_programs(scene: &Scene, op: &str, samples: u32, load_samples: u32) {
+    let write = |va: u64, bytes: &[u8]| write_pages(scene, va, bytes);
     write(PBE0, &target::encode_target_pbe(&ms_target(samples)));
     let (code, main, preamble) = ms_corpus_program("r8g8b8a8_unorm", op, load_samples);
     write(BG_CODE, &code);
@@ -1874,7 +1881,6 @@ fn ms_scene(op: &str, samples: u32, load_samples: u32) -> Scene {
         EOT_WORDS,
         &program_words(&[pbe_word], EOT_CODE, main, preamble),
     );
-    scene
 }
 
 /// Sample `s` of pixel (`x`, `y`) of the multisampled load's pattern: no
@@ -4980,6 +4986,12 @@ fn spill_pbe() -> Vec<u8> {
 /// with Mesa's vertex shader of the triangle corpus and [`SPILL_FS`] of the
 /// draw's colour; no face is culled.
 fn spill_scene(draws: &[([[f32; 2]; 3], [f32; 4])]) -> Scene {
+    spill_scene_with(draws, &spill_fs_code(), &spill_pbe())
+}
+
+/// [`spill_scene`] with the fragment program `code` and the PBE
+/// descriptor `pbe` of attachment 7 in the table.
+fn spill_scene_with(draws: &[([[f32; 2]; 3], [f32; 4])], code: &[u8], pbe: &[u8]) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -5020,9 +5032,9 @@ fn spill_scene(draws: &[([[f32; 2]; 3], [f32; 4])]) -> Scene {
         .flat_map(|f| f.to_le_bytes())
         .collect();
     write(VERTICES, &floats);
-    write(FS_CODE, &spill_fs_code());
+    write(FS_CODE, code);
     let mut table = vec![0u8; SPILL_PBE_AT as usize + 24];
-    table[SPILL_PBE_AT as usize..].copy_from_slice(&spill_pbe());
+    table[SPILL_PBE_AT as usize..].copy_from_slice(pbe);
     write(SPILL_TABLE, &table);
     write(
         SCISSORS,
@@ -5191,6 +5203,191 @@ fn overlapping_draws_into_a_spilled_render_target_keep_their_order_in_each_impor
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------
+// GZ26b4b (#1938): a draw into a multisampled spilled render target.
+
+/// Where the scenes of GZ26b4b put the multisampled spilled target: the
+/// third page of the GPU-tiled target's, past [`ms_target`] at `TILED`.
+const SPILLED_MS: u64 = TILED + 2 * uat::PAGE;
+/// The sample the fragment program of [`spill_ms_fs_code`] writes.
+const SPILLED_MS_SAMPLE: u32 = 2;
+
+/// The multisampled spilled target: RGBA8, GPU-tiled, 32 by 32, one layer
+/// of 4 samples at [`SPILLED_MS`], a 2D image or a 2D array.
+fn spill_ms_image(dimension: super::texture::Dimension) -> super::image::WrittenImage {
+    use super::miptree::{Element, Shape, Tiling};
+    super::image::WrittenImage {
+        dimension,
+        channels: values::R8G8B8A8.into(),
+        kind: values::UNORM.into(),
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: SPILLED_MS,
+        shape: Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(4),
+            width: 32,
+            height: 32,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples: 4,
+        },
+    }
+}
+
+/// [`SPILL_FS`] with its `imgw` of dimension `dim` (`DIM` of the ISA, in
+/// bits 40 to 42 and 55) and the element of its coordinate after the pixel
+/// `word`, an `ldimm r10` in place of the layer: the sample of a
+/// multisampled dimension in its low 16 bits, and of an array the layer in
+/// its high 16 bits.
+fn spill_ms_fs_code(dim: u8, word: u32) -> Vec<u8> {
+    let hex = |s: &str| -> Vec<u8> {
+        let s: String = s.split_whitespace().collect();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let mut code = hex("f2021004 f2101104 7e2588088000 7e2181088000 6229");
+    code.extend(word.to_le_bytes());
+    code.extend(hex(
+        "7e0196098010 7e059a098010 7e0990098010 7e0d92098010 620568010000",
+    ));
+    let mut imgw = hex("f1819080c24b0001");
+    imgw[5] = (imgw[5] & !7) | (dim & 7);
+    imgw[6] = (imgw[6] & 0x7f) | ((dim >> 3) << 7);
+    code.extend(imgw);
+    code.extend(hex("f5aa f5ae f5a9 f5ad f5aa f5ae f540 f5a9 8800"));
+    let main = vmlab_hv_agx::program::decode_part(&code, "main").unwrap();
+    let store = main
+        .iter()
+        .find(|i| i.op == vmlab_hv_agx::isa::Op::Imgw)
+        .expect("an imgw");
+    assert_eq!(store.modifier("dim"), Some(u32::from(dim)));
+    code
+}
+
+/// The 4-sample render pass of [`ms_scene`]'s clear with the draw of a
+/// triangle over every pixel of [`spill_ms_image`] of `dimension`, whose
+/// fragment program is [`spill_ms_fs_code`] of `dim` and `word`, its colour
+/// `colour`. Every byte of the spilled target is 0xee before the job.
+fn spill_ms_scene(
+    dimension: super::texture::Dimension,
+    dim: u8,
+    word: u32,
+    colour: [f32; 4],
+) -> Scene {
+    use super::image::encode_pbe;
+    // In pixels (0, 0), (75, 0) and (0, 66.5): x / 75 + y / 66.5 is under
+    // 1 at each pixel of the 32 by 32 image.
+    let triangle = [[-1.0, -1.0], [0.5, -1.0], [-1.0, 0.9]];
+    let image = spill_ms_image(dimension);
+    let scene = spill_scene_with(
+        &[(triangle, colour)],
+        &spill_ms_fs_code(dim, word),
+        &encode_pbe(&image),
+    );
+    ms_programs(&scene, "clear", 4, 4);
+    let size = image.miptree().unwrap().size;
+    assert!(size <= uat::PAGE, "{size} bytes");
+    write_pages(&scene, SPILLED_MS, &[0xee; uat::PAGE as usize]);
+    scene
+}
+
+/// Each sample of each pixel of [`spill_ms_image`] in guest memory, by
+/// pixel and then sample, and the page it is in.
+fn spilled_ms_samples(scene: &Scene) -> (Vec<[u8; 4]>, Vec<u8>) {
+    let image = spill_ms_image(super::texture::Dimension::D2);
+    let tree = image.miptree().unwrap();
+    let page = read(scene, SPILLED_MS, uat::PAGE as usize);
+    let mut out = Vec::new();
+    for y in 0..32 {
+        for x in 0..32 {
+            for s in 0..4 {
+                let at = tree.sample_offset(0, 0, x, y, s) as usize;
+                out.push([page[at], page[at + 1], page[at + 2], page[at + 3]]);
+            }
+        }
+    }
+    (out, page)
+}
+
+/// N1 of #1917: a draw whose fragment program writes a spilled render
+/// target whose PBE descriptor is multisampled, in a render pass of 4
+/// samples. Its `imgw` of the multisampled dimension, 2D array or 2D,
+/// writes the sample its coordinate names at that sample's place in the
+/// image, at every pixel the triangle covers, and no other byte: here
+/// sample 2 of every pixel. N2: the element of a 2D one is the sample in
+/// its low 16 bits, as in the array form, so `0x0001_0002` is sample 2
+/// too; the same word of the array form is layer 1, past the image's one
+/// layer, and writes nothing.
+#[test]
+fn a_draw_writes_the_sample_it_names_of_a_multisampled_spilled_render_target() {
+    use super::texture::Dimension;
+    const D2_MS: u8 = 4;
+    const D2_MS_ARRAY: u8 = 8;
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    let s = SPILLED_MS_SAMPLE;
+    for (what, dimension, dim, word, writes) in [
+        ("2d_ms_array", Dimension::D2Array, D2_MS_ARRAY, s, true),
+        ("2d_ms", Dimension::D2, D2_MS, s, true),
+        ("2d_ms, high bits", Dimension::D2, D2_MS, 0x1_0000 | s, true),
+        ("2d_ms_array, layer 1", Dimension::D2Array, D2_MS_ARRAY, 0x1_0000 | s, false),
+    ] {
+        let scene = spill_ms_scene(dimension, dim, word, GREEN);
+        let Some(notes) = run_ms(&scene, 4) else {
+            return;
+        };
+        assert!(notes.is_empty(), "{what}: {notes:?}");
+        let (samples, page) = spilled_ms_samples(&scene);
+        for (n, got) in samples.iter().enumerate() {
+            let (pixel, sample) = (n as u32 / 4, n as u32 % 4);
+            let at = format!("{what}: sample {sample} of pixel {pixel}");
+            if writes && sample == s {
+                assert!(near(*got, GREEN), "{at}: {got:?}");
+            } else {
+                assert_eq!(*got, [0xee; 4], "{at}");
+            }
+        }
+        let size = spill_ms_image(dimension).miptree().unwrap().size as usize;
+        assert!(
+            page[size..].iter().all(|b| *b == 0xee),
+            "{what}: a byte past the image"
+        );
+    }
+}
+
+/// N1 of #1917: Mesa writes a spilled render target as a 2D array
+/// (`store_memory`), and lowers a multisampled store to a 2D store of the
+/// buffer form before it reaches the hardware
+/// (`agx_nir_lower_multisampled_image_store`), whose image is then not
+/// multisampled. A draw whose `imgw` of a dimension that is not
+/// multisampled meets a multisampled spilled target is refused by name,
+/// and writes no byte of it.
+#[test]
+fn a_draw_into_a_multisampled_spilled_render_target_as_a_2d_array_is_refused_by_name() {
+    use super::texture::Dimension;
+    const D2_ARRAY: u8 = 3;
+    let scene = spill_ms_scene(Dimension::D2Array, D2_ARRAY, 0, [0.0, 1.0, 0.0, 1.0]);
+    let (_, before) = spilled_ms_samples(&scene);
+    let Some(notes) = run_ms(&scene, 4) else {
+        return;
+    };
+    assert!(
+        notes.iter().any(|n| n
+            .contains("an image of 4 sample(s) reached with a dimension that is not multisampled")),
+        "{notes:?}"
+    );
+    let (_, after) = spilled_ms_samples(&scene);
+    assert!(after == before, "a byte of the spilled target changed");
 }
 
 // ---------------------------------------------------------------------
