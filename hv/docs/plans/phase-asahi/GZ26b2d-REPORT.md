@@ -45,6 +45,23 @@ in CI (C2). Nothing of Mesa is copied (D3).
   end-of-tile store of a layered multisampled render pass (`imgwblk` of
   `2d_ms_array`) translates to a store into a multisampled storage image of
   layers, which takes the SPIR-V capability `ImageMSArray`.
+- **A multisampled depth and stencil buffer** (GZ26b2c F3; `vulkan.rs`,
+  `draw.rs`, `shaders/zs-*.frag`). The depth and stencil buffers of a
+  render pass of 2 or 4 samples are laid out as a multisampled render
+  target is, a pixel's samples side by side, with the metadata of a
+  compressed one in samples (`ZsPlan::samples`, `ZsPlan::meta_tree`). The
+  host attachment has the render pass's samples. Each aspect moves
+  through a one-sample image of its samples side by side: `R32_SFLOAT` for
+  a float depth, `R16_UNORM` for a 16-bit depth alone and `R8_UINT` for
+  the stencil (`zs_wide_format`). The upload is a rendering of the
+  attachment alone, run once per sample: the depth through `FragDepth`
+  under a depth test that always passes and writes, the stencil through
+  `FragStencilRefARB` (`VK_EXT_shader_stencil_export`) under a stencil
+  test that always passes and replaces. The read-back samples the
+  attachment through a view of each aspect into the one-sample image,
+  which is copied to the job's buffer. A device without stencil export, a
+  buffer wider than the one-sample image can be, and a format with no host
+  image of the samples are refused by name (`Gpu::multisampled_zs`).
 - **The oracle corpus of layered render passes** (`scripts/agx-oracle/
   corpus.c`, `tests/corpus/bg_eot_layered.jsonl`) now holds Mesa's
   programs of 1, 2 and 4 samples: 801 keys, 168 programs. Mesa's layered
@@ -73,9 +90,23 @@ in CI (C2). Nothing of Mesa is copied (D3).
   `smpi ... 2d_ms` of each sample in turn gives back that sample, byte for
   byte), `a_layered_multisampled_render_pass_clears_and_loads_every_sample_of_every_layer`,
   `a_texture_of_the_wrong_samples_for_its_fetch_is_refused_by_name` and
-  `the_fetch_of_a_sample_of_a_multisampled_texture_disassembles_as_mesas`.
-  Lavapipe has no 2 samples, and the tests skip them there by name. All of
-  `apple::agx` on lavapipe: 337 passed, 0 failed.
+  `the_fetch_of_a_sample_of_a_multisampled_texture_disassembles_as_mesas`
+  and `a_multisampled_depth_and_stencil_buffer_is_loaded_drawn_and_stored_sample_by_sample`:
+  a render pass of no render target and the standard locations of its
+  samples loads a float depth buffer and a stencil buffer in which no two
+  samples of a pixel are alike, draws a quad over the left half at depth
+  0.5 that writes the stencil reference 0x5a, and stores both back. Every
+  sample on the left holds 0.5 and 0x5a, every sample on the right keeps
+  its value exactly, and no other byte of either span changes. Lavapipe
+  has no 2 samples, and the tests skip them there by name. All of
+  `apple::agx` on lavapipe at c964a5d4e: 340 passed, 0 failed.
+- `render_tests.rs` on RADV (`measure/gz26b2d/run.sh radv`, renderD129,
+  RADV's ICD alone, under `win3d-gpu-AMD1.lock`, at c964a5d4e): the
+  multisampled render tests, the depth and stencil one included, of 2 and
+  of 4 samples: 5 passed, 0 failed, no test skipped. No Xid and no device
+  lost.
+- `render_tests.rs`, with no device:
+  `a_multisampled_depth_and_stencil_plan_lays_out_every_sample`.
 - `tests/bg_eot.rs`: every layered program of 1, 2 and 4 samples
   translates and does what Mesa's does, 3 passed.
 - The GS3 seam, `s1_apple.rs`:
@@ -102,18 +133,16 @@ in CI (C2). Nothing of Mesa is copied (D3).
   A tile that the guest's own GPU compressed cannot reach the model,
   because only the model renders. The metadata layout is computed so that
   its size is bounded (GR8).
-- **F3. A multisampled depth or stencil buffer is still refused**
-  (GZ26b2c F3), by name: "a multisampled render pass with a depth or
-  stencil buffer, which the renderer does not draw yet". It needs the
-  upload and read-back passes for the depth and stencil aspects: one-sample
-  images of the samples side by side in `R32_SFLOAT` or `R16_UNORM` for the
-  depth and `R8_UINT` for the stencil, a spread pass that writes
-  `FragDepth` and `FragStencilRefARB` (`VK_EXT_shader_stencil_export`), a
-  gather through a view of each aspect, and a test scene small enough for
-  the guest memory of the render tests. Left for a later card.
-- **F4. 2 samples are proven on the host by the seam only.** Lavapipe has
-  no 2 samples, so the render tests skip them by name. `gs3-vk samples2`
-  renders and reads 2 samples on RADV through the guest's Mesa.
+- **F3. The upload of a multisampled depth goes through `FragDepth`,
+  which the viewport's depth range clamps.** A float depth outside [0, 1]
+  in the guest's buffer would come back clamped. Mesa's depth range is
+  [0, 1] unless the program enables `VK_EXT_depth_range_unrestricted`, so
+  the values a guest stores are inside it. The stencil needs
+  `VK_EXT_shader_stencil_export`, which RADV and lavapipe have.
+- **F4. 2 samples are proven on RADV.** Lavapipe has no 2 samples, so the
+  render tests skip them there by name. `run.sh radv` runs them on RADV,
+  and `gs3-vk samples2` renders and reads 2 samples on RADV through the
+  guest's Mesa.
 
 ## Commands
 
@@ -125,6 +154,7 @@ cargo test -q -p vmlab-hv-agx --test bg_eot
 cargo test -q -p vmlab-hv-devices --lib apple::agx::texture_tests
 # apple::agx on lavapipe: the container of measure/gz6/run.sh
 VMLAB_TARGET_ROOT=... bash docs/plans/phase-asahi/measure/gz26b2d/run.sh lavapipe
+bash docs/plans/phase-asahi/measure/gz26b2d/run.sh radv
 bash docs/plans/phase-asahi/measure/gz26b2d/run.sh assets
 bash docs/plans/phase-asahi/measure/gz26b2d/run.sh seam
 ```

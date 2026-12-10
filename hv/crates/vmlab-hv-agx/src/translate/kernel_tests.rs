@@ -299,8 +299,9 @@ fn a_converting_store_is_refused_by_name() {
     assert!(e.why.contains("converts"), "{e}");
 }
 
-/// A store of an end-of-tile program is refused; a fragment shader's
-/// stores, as a draw's (GZ26b2d), and a kernel's are not.
+/// A store of a program of the compute stage that is not a kernel is
+/// refused; a fragment shader's stores, as a draw's (GZ26b2d), and a
+/// kernel's are not.
 #[test]
 fn a_store_outside_a_kernel_a_vertex_or_a_fragment_shader_is_refused() {
     let mut code = BASE_LO.to_vec();

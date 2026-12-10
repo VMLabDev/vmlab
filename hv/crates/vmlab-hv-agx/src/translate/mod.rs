@@ -1153,7 +1153,8 @@ impl<'a> Tx<'a> {
                         // sample's bit, for the same reason.
                         Some(60 | 124) if self.stage == Stage::Fragment => self.sample_bit(),
                         // GZ26b2d: the samples of the tile, a constant
-                        // of the render pass.
+                        // of the render pass, the same in every stage
+                        // that is not a kernel.
                         Some(14) => self
                             .m
                             .constant_u32(self.bindings.samples.max(1).trailing_zeros()),
