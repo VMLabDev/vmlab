@@ -4983,3 +4983,311 @@ fn a_texture_of_the_wrong_samples_for_its_fetch_is_refused_by_name() {
     let why = host_image(&one, &tree, &image(true)).unwrap_err();
     assert!(why.contains("fetched as a multisampled texture"), "{why}");
 }
+
+// ---------------------------------------------------------------------
+// GZ26b2d: a multisampled depth and stencil buffer.
+
+/// Where the depth and the stencil buffer of [`ms_zs_scene`] are: a page
+/// each, of 32 by 32 pixels of up to 4 samples.
+const MS_DEPTH: u64 = TILED;
+const MS_STENCIL: u64 = TILED + uat::PAGE;
+/// The side of the framebuffer of [`ms_zs_scene`].
+const MS_ZS_SIDE: u32 = 32;
+/// The stencil reference that the draw of [`ms_zs_scene`] writes.
+const MS_ZS_REFERENCE: u8 = 0x5a;
+
+/// The depth (`stencil` false) or the stencil buffer of [`ms_zs_scene`]
+/// as an image of `samples` samples, as the renderer lays it out.
+fn ms_zs_image(stencil: bool, samples: u32) -> Target {
+    Target {
+        index: 0,
+        format: if stencil {
+            Format::R8Unorm
+        } else {
+            Format::R32Float
+        },
+        layout: Layout::GpuTiled,
+        width: MS_ZS_SIDE,
+        height: MS_ZS_SIDE,
+        address: if stencil { MS_STENCIL } else { MS_DEPTH },
+        view: target::View {
+            samples,
+            ..target::View::PLAIN
+        },
+    }
+}
+
+/// The depth of sample `s` of pixel (`x`, `y`) before the draw: no two
+/// samples of the buffer alike, each exact in a float and inside [0, 1].
+fn ms_zs_depth(x: u32, y: u32, s: u32) -> f32 {
+    ((y * MS_ZS_SIDE + x) * 4 + s + 1) as f32 / 8192.0
+}
+
+/// The stencil of sample `s` of pixel (`x`, `y`) before the draw: the
+/// samples of a pixel unlike, and never the draw's reference.
+fn ms_zs_stencil(x: u32, y: u32, s: u32) -> u8 {
+    let v = (x * 7 + y * 3 + s * 61) as u8 ^ 0x15;
+    if v == MS_ZS_REFERENCE { v ^ 1 } else { v }
+}
+
+/// The scene of a multisampled render pass of `samples` samples with a
+/// float depth buffer and a stencil buffer, of no render target (R1 of
+/// GZ25b): the framebuffer is [`MS_ZS_SIDE`] square, the sample locations
+/// the standard ones of `samples`, and both buffers are loaded from their
+/// patterns and stored back in place. One draw of the triangle scene's
+/// quad over the left half, at depth 0.5, with a depth test that always
+/// passes and writes and a stencil test that always passes and replaces
+/// with [`MS_ZS_REFERENCE`].
+fn ms_zs_scene(samples: u32) -> Scene {
+    use super::vdm_tests::{Stream, header, pack};
+    let quad = [
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    let side = u64::from(MS_ZS_SIDE);
+    let scene = triangle_scene(&quad, false, [0, 0, side, side]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let rel = |va: u64| va - fuzzing::UVA;
+    // The background program: Mesa's clear of `samples` samples; the
+    // end-of-tile program stores no render target.
+    let (code, main, preamble) = ms_corpus_program("r8g8b8a8_unorm", "clear", samples);
+    write(BG_CODE, &code);
+    write(
+        BG_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(4, 8, CLEAR)],
+            BG_CODE,
+            main,
+            preamble,
+        ),
+    );
+    write(EMPTY_EOT_CODE, &[0x88, 0x00]);
+    write(EOT_WORDS, &program_words(&[], EMPTY_EOT_CODE, 0, None));
+    // The buffers, each sample its own value.
+    for stencil in [false, true] {
+        let image = ms_zs_image(stencil, samples);
+        assert!(image.span() as u64 <= uat::PAGE, "{} bytes", image.span());
+        let mut packed = Vec::with_capacity(image.packed_size());
+        for y in 0..MS_ZS_SIDE {
+            for x in 0..MS_ZS_SIDE {
+                for s in 0..samples {
+                    if stencil {
+                        packed.push(ms_zs_stencil(x, y, s));
+                    } else {
+                        packed.extend(ms_zs_depth(x, y, s).to_le_bytes());
+                    }
+                }
+            }
+        }
+        let mut span = vec![0xeeu8; image.span()];
+        image.store(&packed, &mut span);
+        write(image.address, &span);
+    }
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite32(params + layout::fragment::WIDTH, MS_ZS_SIDE);
+    scene.kwrite32(params + layout::fragment::HEIGHT, MS_ZS_SIDE);
+    scene.kwrite64(
+        params + layout::fragment::PPP_MULTISAMPLECTL,
+        target::default_sample_locations(samples).unwrap(),
+    );
+    let zls = pack(
+        "ZLS Control",
+        &[("Z Store", 1), ("Z Load", 1), ("S Store", 1), ("S Load", 1)],
+    );
+    scene.kwrite64(
+        params + layout::fragment::ZLS_CTRL,
+        u64::from_le_bytes(zls.try_into().unwrap()),
+    );
+    scene.kwrite64(params + layout::fragment::Z_LOAD, MS_DEPTH);
+    scene.kwrite64(params + layout::fragment::Z_STORE, MS_DEPTH);
+    scene.kwrite64(params + layout::fragment::S_LOAD, MS_STENCIL);
+    scene.kwrite64(params + layout::fragment::S_STORE, MS_STENCIL);
+    // The draw's state: the triangle scene's, of the framebuffer of
+    // `MS_ZS_SIDE`, with the depth and stencil tests.
+    let f = |v: f32| u64::from(v.to_bits());
+    let w = MS_ZS_SIDE as f32;
+    let face = pack(
+        "Fragment face",
+        &[
+            ("Depth function", 7),
+            ("Stencil reference", u64::from(MS_ZS_REFERENCE)),
+        ],
+    );
+    let record = [
+        header(&[
+            ("Fragment control", 1),
+            ("Fragment front face", 1),
+            ("Fragment front stencil", 1),
+            ("Fragment back face", 1),
+            ("Depth bias/scissor", 1),
+            ("Viewport", 1),
+            ("Viewport count", 1),
+            ("Cull", 1),
+            ("Fragment shader", 1),
+        ]),
+        pack(
+            "Fragment control",
+            &[("Scissor enable", 1), ("Stencil test enable", 1)],
+        ),
+        face.clone(),
+        pack(
+            "Fragment stencil",
+            &[
+                ("Write mask", 0xff),
+                ("Read mask", 0xff),
+                ("Depth pass", 2),
+                ("Depth fail", 0),
+                ("Stencil fail", 0),
+                ("Compare", 7),
+            ],
+        ),
+        face,
+        pack("Depth bias/Scissor", &[("Scissor", 0)]),
+        pack("Viewport control", &[]),
+        pack(
+            "Viewport",
+            &[
+                ("Translate X", f(w / 2.0)),
+                ("Scale X", f(w / 2.0)),
+                ("Translate Y", f(w / 2.0)),
+                ("Scale Y", f(w / 2.0)),
+                ("Translate Z", f(0.5)),
+                ("Scale Z", f(0.5)),
+            ],
+        ),
+        pack(
+            "Cull",
+            &[("Front face CCW", 0), ("Flat shading vertex", 3)],
+        ),
+        pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
+        pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
+        pack("Fragment Shader Word 2", &[]),
+        pack("Fragment Shader Word 3", &[]),
+    ]
+    .concat();
+    let records = RECORDS + 0x200;
+    write(records, &record);
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(rel(VS_WORDS), 5)
+        .ppp((records, record.len() as u64 / 4))
+        .draw(6, 6, 0)
+        .terminate();
+    write(STREAM, &s.words);
+    scene
+}
+
+/// GZ26b2d on the host (F3 of `GZ26b2c-REPORT.md`): a multisampled render
+/// pass with a depth and a stencil buffer, of 2 and of 4 samples (lavapipe
+/// has 4, and 2 is skipped there by name). Each buffer is a host image of
+/// its samples, uploaded from guest RAM and read back sample by sample
+/// through a one-sample image of its packed form: the upload writes each
+/// sample's depth from a shader and its stencil through the shader's
+/// stencil reference. The draw over the left half writes the depth 0.5
+/// and the stencil reference into every sample there, and every sample on
+/// the right keeps its own value of the pattern, exactly, with no byte of
+/// either buffer's span past its values changed.
+#[test]
+fn a_multisampled_depth_and_stencil_buffer_is_loaded_drawn_and_stored_sample_by_sample() {
+    for samples in [2u32, 4] {
+        let scene = ms_zs_scene(samples);
+        let before: Vec<Vec<u8>> = [false, true]
+            .iter()
+            .map(|&st| {
+                let image = ms_zs_image(st, samples);
+                read(&scene, image.address, image.span())
+            })
+            .collect();
+        let Some(notes) = run_ms(&scene, samples) else {
+            continue;
+        };
+        assert!(notes.is_empty(), "x{samples}: {notes:?}");
+        let mut wrong = Vec::new();
+        let mut drawn = 0;
+        for (stencil, before) in [false, true].into_iter().zip(&before) {
+            let image = ms_zs_image(stencil, samples);
+            let span = read(&scene, image.address, image.span());
+            let mut values = vec![0u8; image.packed_size()];
+            image.load(&span, &mut values);
+            let bytes = if stencil { 1 } else { 4 };
+            for y in 0..MS_ZS_SIDE {
+                for x in 0..MS_ZS_SIDE {
+                    for s in 0..samples {
+                        let at = (((y * MS_ZS_SIDE + x) * samples + s) * bytes) as usize;
+                        let inside = x < MS_ZS_SIDE / 2;
+                        drawn += usize::from(inside);
+                        let (got, want) = if stencil {
+                            let want = if inside {
+                                MS_ZS_REFERENCE
+                            } else {
+                                ms_zs_stencil(x, y, s)
+                            };
+                            (format!("{}", values[at]), format!("{want}"))
+                        } else {
+                            let got = f32::from_le_bytes(values[at..at + 4].try_into().unwrap());
+                            let want = if inside { 0.5 } else { ms_zs_depth(x, y, s) };
+                            (format!("{got}"), format!("{want}"))
+                        };
+                        if got != want && wrong.len() < 12 {
+                            wrong.push(format!(
+                                "x{samples} {}: ({x}, {y}) sample {s}: {got}, not {want}",
+                                if stencil { "stencil" } else { "depth" }
+                            ));
+                        }
+                    }
+                }
+            }
+            // The span is the values and nothing else to change: storing
+            // the values read into the span read before gives the span.
+            let mut kept = before.clone();
+            image.store(&values, &mut kept);
+            assert_eq!(kept, span, "x{samples}: a byte past the values changed");
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert_eq!(drawn, (MS_ZS_SIDE * MS_ZS_SIDE * samples) as usize);
+    }
+}
+
+/// GZ26b2d: the depth and stencil buffer of a multisampled render pass is
+/// laid out as a multisampled render target is, a pixel's samples side by
+/// side, its metadata in samples; and its host buffer holds every sample.
+#[test]
+fn a_multisampled_depth_and_stencil_plan_lays_out_every_sample() {
+    use super::draw::ZsPlan;
+    use super::zs::{Buffers, DepthFormat};
+    for samples in [1u32, 2, 4] {
+        let z = ZsPlan {
+            depth: true,
+            stencil: true,
+            buffers: Buffers {
+                depth_format: DepthFormat::Float32,
+                depth: None,
+                stencil: None,
+                clear_depth: 1.0,
+                clear_stencil: 0,
+            },
+            width: 64,
+            height: 32,
+            samples,
+        };
+        let depth = z.image(false, MS_DEPTH);
+        assert_eq!(depth.packed_size(), (64 * 32 * 4 * samples) as usize);
+        assert_eq!(z.image(true, MS_STENCIL).packed_size(), (64 * 32 * samples) as usize);
+        let (sx, sy) = match samples {
+            4 => (2, 2),
+            2 => (1, 2),
+            _ => (1, 1),
+        };
+        let tree = z.meta_tree(false).unwrap();
+        assert_eq!((tree.shape.width, tree.shape.height), (64 * sx, 32 * sy));
+    }
+}

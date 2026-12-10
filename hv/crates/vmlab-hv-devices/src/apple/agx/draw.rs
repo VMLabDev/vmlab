@@ -426,6 +426,10 @@ pub struct ZsPlan {
     /// The framebuffer, the size of the buffers.
     pub width: u32,
     pub height: u32,
+    /// The samples of the render pass, 1, 2 or 4 (GZ26b2d): a buffer of
+    /// several holds a pixel's samples side by side, as a multisampled
+    /// render target does.
+    pub samples: u32,
 }
 
 impl ZsPlan {
@@ -445,8 +449,34 @@ impl ZsPlan {
             width: self.width,
             height: self.height,
             address,
-            view: target::View::PLAIN,
+            view: target::View {
+                samples: self.samples,
+                ..target::View::PLAIN
+            },
         }
+    }
+
+    /// The bytes of one value of the depth (`stencil` false) or the
+    /// stencil buffer.
+    pub fn value_bytes(&self, stencil: bool) -> u32 {
+        match (stencil, self.buffers.depth_format) {
+            (true, _) => 1,
+            (false, zs::DepthFormat::Float32) => 4,
+            (false, zs::DepthFormat::Unorm16) => 2,
+        }
+    }
+
+    /// The layout of the metadata of the compressed depth (`stencil`
+    /// false) or stencil buffer (GZ9c): of a multisampled one, of the
+    /// buffer in samples, a 4-sample pixel 2 by 2 of them and a 2-sample
+    /// pixel 1 by 2, as a render target's (GZ26b2d).
+    pub fn meta_tree(&self, stencil: bool) -> Result<super::miptree::Miptree, String> {
+        let (sx, sy) = match self.samples {
+            4 => (2, 2),
+            2 => (1, 2),
+            _ => (1, 1),
+        };
+        zs::meta_tree(self.value_bytes(stencil), self.width * sx, self.height * sy)
     }
 }
 
@@ -650,7 +680,7 @@ pub fn plan(
             plan.draws.push(draw);
         }
     }
-    plan.zs = zs_plan(fragment, &plan)?;
+    plan.zs = zs_plan(fragment, &plan, tile.samples.max(1))?;
     plan.occlusion_base = fragment.oclqry_base;
     if fragment.oclqry_base == 0
         && let Some(n) = plan.draws.iter().position(|d| d.occlusion.is_some())
@@ -701,24 +731,27 @@ pub fn plan(
 /// The depth and stencil attachment of the job: the buffers its words name,
 /// and an aspect for each a draw uses. With no draws it is the buffers the
 /// job loads or stores, which the renderer moves without the device (GZ9c).
-pub fn zs_plan(fragment: &Fragment, plan: &Plan) -> Result<Option<ZsPlan>, String> {
+pub fn zs_plan(fragment: &Fragment, plan: &Plan, samples: u32) -> Result<Option<ZsPlan>, String> {
     let buffers = zs::Buffers::of(&fragment.zs)?;
     let depth = buffers.depth.is_some() || plan.draws.iter().any(Draw::uses_depth);
     let stencil = buffers.stencil.is_some() || plan.draws.iter().any(|d| d.zs.stencil.is_some());
     if !depth && !stencil {
         return Ok(None);
     }
+    let z = ZsPlan {
+        depth,
+        stencil,
+        buffers,
+        width: fragment.width,
+        height: fragment.height,
+        samples,
+    };
     for (what, b) in [("depth", buffers.depth), ("stencil", buffers.stencil)] {
         let Some(b) = b else { continue };
         if b.compressed {
             // GZ9c: the layout of its metadata, refused here when it has
             // none (an image under 16 pixels a side is never compressed).
-            let bytes = match (what, buffers.depth_format) {
-                ("stencil", _) => 1,
-                (_, zs::DepthFormat::Float32) => 4,
-                (_, zs::DepthFormat::Unorm16) => 2,
-            };
-            zs::meta_tree(bytes, fragment.width, fragment.height)
+            z.meta_tree(what == "stencil")
                 .map_err(|e| format!("the compressed {what} buffer: {e}"))?;
         }
         if (b.load.is_some() && b.load_tiling != zs::Tiling::Gpu)
@@ -729,13 +762,7 @@ pub fn zs_plan(fragment: &Fragment, plan: &Plan) -> Result<Option<ZsPlan>, Strin
             ));
         }
     }
-    Ok(Some(ZsPlan {
-        depth,
-        stencil,
-        buffers,
-        width: fragment.width,
-        height: fragment.height,
-    }))
+    Ok(Some(z))
 }
 
 /// The bindings by UVS index of the coefficient binding table at `va`, of
