@@ -1187,7 +1187,10 @@ fn a_disconnect_releases_what_the_client_held() {
 #[test]
 fn a_disconnect_during_an_led_update_ends_the_session_cleanly() {
     let (server, _, _) = server();
-    let (client, worker) = client(&server, C::INPUT);
+    let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+    let serving = server.clone();
+    let worker = std::thread::spawn(move || serving.serve_native(a));
+    let client = vmlab_hv_display::Client::from_stream(b, C(C::INPUT)).unwrap();
     assert!(matches!(
         client.receive().unwrap().message,
         M::LedState { .. }
