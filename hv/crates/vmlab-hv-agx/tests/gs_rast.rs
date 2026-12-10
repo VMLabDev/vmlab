@@ -206,6 +206,15 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
         ..Bindings::default()
     };
     let t = translate(&program(p), Stage::Vertex, &b).unwrap_or_else(|e| panic!("{name}: {e}"));
+    if let Some(dir) = std::env::var_os("GZ19E_DUMP") {
+        let mut c = b.clone();
+        c.count_steps = true;
+        let counted = translate(&program(p), Stage::Vertex, &c).unwrap();
+        for (what, words) in [("plain", &t.spirv), ("counted", &counted.spirv)] {
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            std::fs::write(Path::new(&dir).join(format!("{name}-{what}.spv")), bytes).unwrap();
+        }
+    }
     let mut words = uniform_words(p);
     words[0] = CONSTANTS as u32;
     words[1] = (CONSTANTS >> 32) as u32;
