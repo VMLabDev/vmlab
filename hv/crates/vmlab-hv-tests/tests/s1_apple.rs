@@ -7235,7 +7235,7 @@ fn a_gles3_depth_bias_on_a_16_bit_depth_buffer_is_the_hardware_formula() {
             .split(" to ")
             .map(|v| v.trim().parse().unwrap_or(f64::NAN))
             .collect();
-        if got.len() != 2 || got.iter().any(|g| !((g - want).abs() <= 1.0)) {
+        if got.len() != 2 || got.iter().any(|g| g.is_nan() || (g - want).abs() > 1.0) {
             wrong.push(format!("units {u}: depth {line}, not {want:.1}"));
         }
     }
