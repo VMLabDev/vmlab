@@ -140,7 +140,8 @@ fn run(image: &WrittenImage, by_address: bool, guest: &mut Blit) {
         local: [32, 32, 1],
         limit: None,
     };
-    exec::dispatch(&t.spirv, &grid, &uniforms, &push([64, 32, 1]), guest).unwrap();
+    exec::dispatch(&t.spirv, &grid, &uniforms, &push([64, 32, 1]), guest)
+        .unwrap_or_else(|e| panic!("by address {by_address}: {e}"));
 }
 
 #[test]
