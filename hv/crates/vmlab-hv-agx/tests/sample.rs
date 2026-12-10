@@ -716,7 +716,12 @@ fn sample_alone(name: &str, prefix: &[u8]) -> Program {
 /// Translates `program` as `stage`, checks it with `spirv-val` where
 /// present, runs it on the executor with every uniform word `uniform`, and
 /// gives the samples it asked for.
-fn samples_without_a_quad(program: &Program, stage: Stage, uniform: f32, what: &str) -> Vec<Sample> {
+fn samples_without_a_quad(
+    program: &Program,
+    stage: Stage,
+    uniform: f32,
+    what: &str,
+) -> Vec<Sample> {
     let b = Bindings {
         textures: vec![(0, Class::Float)],
         local_size: [1, 1, 1],
