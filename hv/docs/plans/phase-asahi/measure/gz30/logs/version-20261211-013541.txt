@@ -1,0 +1,45 @@
+   Compiling vmlab-hv-vmm v0.1.0 (/home/vmlab/src/stc/b1953/src/hv/crates/vmlab-hv-vmm)
+   Compiling vmlab-hv-tests v0.1.0 (/home/vmlab/src/stc/b1953/src/hv/crates/vmlab-hv-tests)
+    Finished `release` profile [optimized] target(s) in 11.50s
+     Running tests/s1_apple.rs (/home/vmlab/src/stc/b1953/target/release/deps/s1_apple-603803d2253eb3a4)
+
+running 1 test
+test the_gl_versions_of_the_gl_driver_and_of_zink_are_stated_in_the_guest ... == gz30-version on the GL driver ==
+
+[    3.658124] random: crng init done
+gz30-version: EGL_VERSION 1.5
+gz30-version: EGL_CLIENT_APIS OpenGL OpenGL_ES 
+gz30-version: OpenGL ES 3.2: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz30-version: OpenGL ES 3.2: GL_SHADING_LANGUAGE_VERSION OpenGL ES GLSL ES 3.20
+gz30-version: OpenGL ES 3.2: GL_RENDERER Apple M1 (G13G B1)
+gz30-version: OpenGL core 4.6: GL_VERSION 4.6 (Core Profile) Mesa 26.3.1 (git-fec8830e9c)
+gz30-version: OpenGL core 4.6: GL_SHADING_LANGUAGE_VERSION 4.60
+gz30-version: OpenGL core 4.6: GL_RENDERER Apple M1 (G13G B1)
+gz30-version: OpenGL compatibility 4.6: GL_VERSION 4.6 (Compatibility Profile) Mesa 26.3.1 (git-fec8830e9c)
+gz30-version: OpenGL compatibility 4.6: GL_SHADING_LANGUAGE_VERSION 4.60
+gz30-version: OpenGL compatibility 4.6: GL_RENDERER Apple M1 (G13G B1)
+gz30-version: 3 of 3 APIs give a context
+gz30-version: done
+gz30-version exit 0
+
+== gz30-version on zink ==
+
+gz30-version: EGL_VERSION 1.5
+gz30-version: EGL_CLIENT_APIS OpenGL OpenGL_ES 
+gz30-version: OpenGL ES 3.2: GL_VERSION OpenGL ES 3.2 Mesa 26.3.1 (git-fec8830e9c)
+gz30-version: OpenGL ES 3.2: GL_SHADING_LANGUAGE_VERSION OpenGL ES GLSL ES 3.20
+gz30-version: OpenGL ES 3.2: GL_RENDERER zink Vulkan 1.4(Apple M1 (G13G B1) (MESA_HONEYKRISP))
+gz30-version: OpenGL core 4.6: GL_VERSION 4.6 (Core Profile) Mesa 26.3.1 (git-fec8830e9c)
+gz30-version: OpenGL core 4.6: GL_SHADING_LANGUAGE_VERSION 4.60
+gz30-version: OpenGL core 4.6: GL_RENDERER zink Vulkan 1.4(Apple M1 (G13G B1) (MESA_HONEYKRISP))
+gz30-version: OpenGL compatibility 4.6: GL_VERSION 4.6 (Compatibility Profile) Mesa 26.3.1 (git-fec8830e9c)
+gz30-version: OpenGL compatibility 4.6: GL_SHADING_LANGUAGE_VERSION 4.60
+gz30-version: OpenGL compatibility 4.6: GL_RENDERER zink Vulkan 1.4(Apple M1 (G13G B1) (MESA_HONEYKRISP))
+gz30-version: 3 of 3 APIs give a context
+gz30-version: done
+gz30-version exit 0
+
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 75 filtered out; finished in 7.10s
+
