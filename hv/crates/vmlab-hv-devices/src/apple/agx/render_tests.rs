@@ -5694,7 +5694,12 @@ fn mesas_decompress_kernel_moves_every_sample_of_a_marked_tile_by_address() {
     set_bits(&mut pbe, 64, 36, DEC_DST >> 4);
     let t = decode_texture(&tex).unwrap();
     assert_eq!(
-        (t.shape.width, t.shape.height, t.shape.samples, t.shape.compressed),
+        (
+            t.shape.width,
+            t.shape.height,
+            t.shape.samples,
+            t.shape.compressed
+        ),
         (100, 70, 4, true)
     );
     let tree = Miptree::new(t.shape).unwrap();
@@ -5753,8 +5758,7 @@ fn mesas_decompress_kernel_moves_every_sample_of_a_marked_tile_by_address() {
                         let at = tree.sample_offset(0, 0, x, y, s) as usize;
                         for c in 0..4 {
                             let v = dec_value(src, x, y, s, c).to_le_bytes();
-                            body[at + 4 * c as usize..at + 4 * c as usize + 4]
-                                .copy_from_slice(&v);
+                            body[at + 4 * c as usize..at + 4 * c as usize + 4].copy_from_slice(&v);
                         }
                     }
                 }
@@ -5830,10 +5834,18 @@ fn mesas_decompress_kernel_moves_every_sample_of_a_marked_tile_by_address() {
                 .map(|&i| u32::from_le_bytes(want[i..i + 4].try_into().unwrap()))
                 .collect::<Vec<_>>()
         );
-        assert_eq!(get(DEC_SRC, tree.size), src_before, "{mode:?}: the read image");
+        assert_eq!(
+            get(DEC_SRC, tree.size),
+            src_before,
+            "{mode:?}: the read image"
+        );
         let mut meta_want = vec![0u8; meta_size as usize];
         tree.mark_uncompressed(&mut meta_want);
-        assert_eq!(get(DEC_META, meta_size), meta_want, "{mode:?}: the metadata");
+        assert_eq!(
+            get(DEC_META, meta_size),
+            meta_want,
+            "{mode:?}: the metadata"
+        );
         // Every sample of the marked tiles changed sign.
         let moved = got
             .chunks(16)

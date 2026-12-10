@@ -542,9 +542,7 @@ fn translate_kernel(
         });
     // GZ26b2e: a multisampled image has no storage image of the host;
     // every image of such a kernel is reached by address.
-    let multisampled = found
-        .iter()
-        .any(|(_, image, _, _)| image.shape.samples > 1);
+    let multisampled = found.iter().any(|(_, image, _, _)| image.shape.samples > 1);
     let by_address = flush || unbound || multisampled || !heap.is_empty();
     // GZ18c: the extent of each written image of a kernel with an
     // imageblock, which its `imgwblk` does not write past.

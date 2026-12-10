@@ -190,7 +190,15 @@ fn a_sample_of_a_multisampled_texel_follows_the_samples_before_it() {
         let inside = spread(x % 16) | spread(y % 16) << 1;
         (tile * 256 + inside) * 64 + u64::from(s) * 16
     };
-    for (x, y) in [(0, 0), (1, 0), (0, 1), (15, 15), (16, 0), (99, 69), (37, 52)] {
+    for (x, y) in [
+        (0, 0),
+        (1, 0),
+        (0, 1),
+        (15, 15),
+        (16, 0),
+        (99, 69),
+        (37, 52),
+    ] {
         for s in 0..4 {
             assert_eq!(l.sample_offset(x, y, 0, s), want(x, y, s), "({x}, {y}) {s}");
         }
