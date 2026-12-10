@@ -130,6 +130,20 @@ impl Texture {
         }
         Ok(tree)
     }
+
+    /// GZ28l (F9): the layout a reader of the view's texels reads, through
+    /// [`Miptree::through_level`] of the view's last level: the levels
+    /// after it are not sampled, and a one-level view near the end of an
+    /// image, whose padded span is a whole page from the level's address,
+    /// reads no byte past its last element. A sparse texture keeps the
+    /// whole layout, which its page table is of.
+    pub fn read_tree(&self) -> Result<Miptree, String> {
+        let tree = self.miptree()?;
+        Ok(match self.sparse {
+            true => tree,
+            false => tree.through_level(self.last_level),
+        })
+    }
 }
 
 /// Decode a `Texture` descriptor.

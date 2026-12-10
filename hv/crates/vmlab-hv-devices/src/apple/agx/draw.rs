@@ -715,7 +715,39 @@ pub fn viewport(v: &vdm::Viewport) -> Result<Viewport, String> {
 
 /// The most viewports of a draw: `HK_MAX_VIEWPORTS` of Mesa's Vulkan
 /// driver and `PIPE_MAX_VIEWPORTS` of its GL driver (GZ28d).
-pub const MAX_VIEWPORTS: usize = 16;
+pub const MAX_VIEWPORTS: usize = translate::MAX_VIEWPORTS as usize;
+
+/// The viewports and scissors the host takes for `draw` (GZ28l, N3 of
+/// #1948). A vertex shader that writes the viewport (`writes_viewport`)
+/// can name one at or past the draw's count, which Vulkan leaves
+/// undefined; the model draws it into viewport 0. The translation reads an
+/// index at or past [`MAX_VIEWPORTS`] as 0, and on a host with
+/// `multiViewport` (`most`, its `maxViewports`, which Vulkan makes at
+/// least 16) each slot past the draw's count, up to [`MAX_VIEWPORTS`], is
+/// a copy of the first viewport and its scissor. A host without it takes
+/// the draw's own, one viewport, and an index past it stays undefined.
+pub fn host_views(draw: &Draw, writes_viewport: bool, most: Option<u32>) -> Views {
+    pad_views(&draw.viewports, &draw.scissors, writes_viewport, most)
+}
+
+/// [`host_views`] of the viewports `viewports` and their `scissors`.
+pub fn pad_views(
+    viewports: &[Viewport],
+    scissors: &[Rect],
+    writes_viewport: bool,
+    most: Option<u32>,
+) -> Views {
+    let (first, rect) = (viewports.first().copied(), scissors.first().copied());
+    let (mut viewports, mut scissors) = (viewports.to_vec(), scissors.to_vec());
+    if let (true, Some(most), Some(first), Some(rect)) = (writes_viewport, most, first, rect) {
+        let slots = MAX_VIEWPORTS.min(most as usize);
+        while viewports.len() < slots {
+            viewports.push(first);
+            scissors.push(rect);
+        }
+    }
+    (viewports, scissors)
+}
 
 /// The host viewports of a draw and the scissor of each, in order (GZ28d).
 pub type Views = (Vec<Viewport>, Vec<Rect>);
@@ -986,6 +1018,22 @@ fn read_cf_bindings(
     Ok((out, last))
 }
 
+/// The fragment shader a draw runs: none when the PPP state names none,
+/// and none when its second Fragment Control word sets `Tag write
+/// disable` (GZ28m, F16). Mesa's linker marks a fragment program that
+/// writes nothing (`tag_write_disable`, a depth-only clear of `vk_meta`)
+/// a no-op, and its Vulkan driver then writes no Fragment Shader words
+/// (`hk_flush_ppp_state`: `dirty.fragment_shader &= !no_op`), so the words
+/// in the state are the previous draw's program, which the hardware does
+/// not run: the tag write disable skips the fragment program. Read for
+/// facts under D3 (`agx_linker.c`, `hk_cmd_draw.c` at `mesa-26.3.1`).
+pub fn drawn_fragment_shader(ppp: &vdm::PppState) -> Option<vdm::FragmentShader> {
+    let no_op = ppp
+        .part(Part::FragmentControl2)
+        .is_some_and(|c| c.flag("Tag write disable"));
+    if no_op { None } else { ppp.fragment_shader }
+}
+
 /// The key in a plan's `known` shaders of [`Shader::none`]: no program
 /// is at address 0.
 const NO_FRAGMENT_SHADER: (bool, u64, u64) = (false, 0, u64::MAX);
@@ -1067,8 +1115,9 @@ fn one(
         .ok_or("no vertex shader in the VDM state")?;
     let vs_extended = d.vertex.counts.is_some_and(|c| extended(c.samplers));
     // GZ25d: a draw with no fragment shader (a pipeline with no fragment
-    // output: the driver binds none) runs with [`Shader::none`].
-    let fs = d.ppp.fragment_shader;
+    // output: the driver binds none) runs with [`Shader::none`]; GZ28m
+    // (F16): so does a draw whose fragment shader is a no-op.
+    let fs = drawn_fragment_shader(&d.ppp);
     // The point size is the last index of the UVS, after the user
     // varyings, when the shader writes one, as Mesa's GL driver always does.
     let outputs = d
@@ -1138,6 +1187,32 @@ fn one(
         .iter()
         .find(|place| !written.contains(place))
     {
+        // GZ28m: both programs and the Output Select, for whoever asks the
+        // log (F16).
+        if log::log_enabled!(log::Level::Debug) {
+            let fs_list = d.ppp.fragment_shader.map(|f| f.pipeline);
+            log::debug!(
+                "apple/agx: a varying mismatch: Output Select {:02x?}, the vertex shader at {vs_list:#x}, the fragment shader at {fs_list:#x?}",
+                d.ppp.parts.get(&Part::OutputSelect),
+            );
+            for (what, list) in [
+                ("the vertex shader", Some(vs_list)),
+                ("the fragment shader", fs_list),
+            ] {
+                let Some(list) = list else { continue };
+                let va = fragment.usc_base.wrapping_add(list);
+                if let Ok(words) = background::usc(users, slot, va, what)
+                    && let Ok(program) =
+                        background::program(users, slot, fragment.usc_base, &words, what)
+                {
+                    log_program(
+                        &format!("{what} at {va:#x}"),
+                        "of a varying mismatch",
+                        &program,
+                    );
+                }
+            }
+        }
         return Err(format!(
             "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?} and the layer at {layer:?})",
             missing.0, missing.1

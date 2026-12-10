@@ -2583,6 +2583,18 @@ fn a_draw_of_two_viewports_lands_in_the_one_its_vertex_shader_names() {
             vec![right],
             vec![left, right_low, corner],
         ),
+        // GZ28l: viewport 2 of a draw of two, and viewport 64, past the 16
+        // of the guest's drivers, both draw into viewport 0.
+        (
+            Some(0x0002_0000),
+            vec![left],
+            vec![right, right_low, corner],
+        ),
+        (
+            Some(0x0040_0000),
+            vec![left],
+            vec![right, right_low, corner],
+        ),
     ] {
         let scene = two_viewport_scene(word);
         let notes = run_job(&scene, &mut renderer);
@@ -2598,6 +2610,38 @@ fn a_draw_of_two_viewports_lands_in_the_one_its_vertex_shader_names() {
             let got = pixel_at(&scene, x, y);
             assert!(near(got, COLOUR), "{word:?}: clear at ({x}, {y}): {got:?}");
         }
+    }
+}
+
+/// GZ28l (N3 of #1948): the host's viewports of a draw whose vertex shader
+/// writes the viewport are the draw's, then copies of its first viewport
+/// and scissor up to 16, on a host with `multiViewport`; any other draw,
+/// and a host without it, takes the draw's own.
+#[test]
+fn a_draw_that_writes_the_viewport_gives_the_host_its_first_past_its_count() {
+    use super::draw::{MAX_VIEWPORTS, Viewport, pad_views};
+    let vp = |x: f32| Viewport {
+        x,
+        y: 0.0,
+        width: 8.0,
+        height: 8.0,
+        min_depth: 0.0,
+        max_depth: 1.0,
+    };
+    let viewports = [vp(0.0), vp(8.0)];
+    let scissors = [(0, 0, 8, 8), (8, 0, 4, 8)];
+    let (v, s) = pad_views(&viewports, &scissors, true, Some(16));
+    assert_eq!((v.len(), s.len()), (MAX_VIEWPORTS, MAX_VIEWPORTS));
+    assert_eq!(v[..2], viewports);
+    assert_eq!(s[..2], scissors);
+    assert!(v[2..].iter().all(|x| *x == viewports[0]));
+    assert!(s[2..].iter().all(|x| *x == scissors[0]));
+    // A host of more than 16 takes 16, and the draw's count is kept when
+    // it writes no viewport or the host has no multiViewport.
+    assert_eq!(pad_views(&viewports, &scissors, true, Some(32)).0.len(), 16);
+    for (writes, most) in [(false, Some(16)), (true, None)] {
+        let (v, s) = pad_views(&viewports, &scissors, writes, most);
+        assert_eq!((v, s), (viewports.to_vec(), scissors.to_vec()));
     }
 }
 
@@ -4260,8 +4304,9 @@ fn a_job_with_no_draws_stores_its_cleared_or_loaded_depth_buffer() {
 
 /// GZ9c: a compressed depth buffer is stored in the form of GD6, its values
 /// in the GPU tiling and every tile of its metadata marked uncompressed, and
-/// loaded back from that form or from fresh metadata; a tile in another
-/// mode is refused by name.
+/// loaded back from that form or from fresh metadata; a solid tile is
+/// refused by name, and (GZ28l, F10) a tile in another mode, memory the
+/// buffer never wrote, is loaded as plain.
 #[test]
 fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile_is_refused() {
     let scene = no_draw_scene(false, 0.25, true);
@@ -4282,18 +4327,28 @@ fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     assert!(stored_depths(&scene).iter().all(|d| *d == 0.5));
-    // A tile in a compressed mode.
+    // A tile in a mode neither plain nor solid: loaded as plain.
     let scene = no_draw_scene(true, 0.25, true);
     scene
         .memory
         .write_slice(&[0x11u8; 8], GuestAddress(more_phys(META + 8)))
         .unwrap();
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(stored_depths(&scene).iter().all(|d| *d == 0.5));
+    // A solid tile.
+    let scene = no_draw_scene(true, 0.25, true);
+    scene
+        .memory
+        .write_slice(&[0x03u8; 8], GuestAddress(more_phys(META + 8)))
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     let notes = run_job_to(&scene, &mut renderer, false);
     assert!(
         notes
             .iter()
-            .any(|n| n.contains("which the model does not decode")),
+            .any(|n| n.contains("is solid, which the model does not decode")),
         "{notes:?}"
     );
 }
