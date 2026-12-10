@@ -696,14 +696,18 @@ fn a_level_query_is_refused() {
     assert!(e.why.contains("query_lod"), "{e}");
 }
 
-/// The `smpf` of corpus program `name` alone after `prefix`, its `wait`,
+/// The `smpf` (or `smpi`) of corpus program `name` alone after `prefix`, its `wait`,
 /// then the `stop` and the eight `nop`s of padding after it: a program of
 /// a stage with no quad (the preamble after them is left out).
 fn sample_alone(name: &str, prefix: &[u8]) -> Program {
     let corpus = corpus();
     let p = corpus.iter().find(|p| p["name"] == name).unwrap();
     let program = program_of(p).unwrap();
-    let smpf = program.main.iter().find(|i| i.op == Op::Smpf).unwrap();
+    let smpf = program
+        .main
+        .iter()
+        .find(|i| matches!(i.op, Op::Smpf | Op::Smpi))
+        .unwrap();
     let stop = program.main.iter().find(|i| i.op == Op::Stop).unwrap();
     let code = hex(p["code"].as_str().unwrap());
     let mut alone = prefix.to_vec();
