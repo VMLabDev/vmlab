@@ -4989,9 +4989,9 @@ fn spill_scene(draws: &[([[f32; 2]; 3], [f32; 4])]) -> Scene {
     spill_scene_with(draws, &spill_fs_code(), &spill_pbe())
 }
 
-/// [`spill_scene`] with the fragment program `code` and the PBE
+/// [`spill_scene`] with the fragment program `fs_code` and the PBE
 /// descriptor `pbe` of attachment 7 in the table.
-fn spill_scene_with(draws: &[([[f32; 2]; 3], [f32; 4])], code: &[u8], pbe: &[u8]) -> Scene {
+fn spill_scene_with(draws: &[([[f32; 2]; 3], [f32; 4])], fs_code: &[u8], pbe: &[u8]) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -5032,7 +5032,7 @@ fn spill_scene_with(draws: &[([[f32; 2]; 3], [f32; 4])], code: &[u8], pbe: &[u8]
         .flat_map(|f| f.to_le_bytes())
         .collect();
     write(VERTICES, &floats);
-    write(FS_CODE, code);
+    write(FS_CODE, fs_code);
     let mut table = vec![0u8; SPILL_PBE_AT as usize + 24];
     table[SPILL_PBE_AT as usize..].copy_from_slice(pbe);
     write(SPILL_TABLE, &table);

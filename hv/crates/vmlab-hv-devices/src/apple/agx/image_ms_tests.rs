@@ -580,7 +580,7 @@ fn the_sample_of_a_2d_multisampled_store_is_the_low_16_bits_of_its_word() {
         ..Bindings::default()
     };
     for (word, sample) in [
-        (0, Some(0)),
+        (0u32, Some(0)),
         (3, Some(3)),
         (0x0001_0002, Some(2)),
         (0xffff_0001, Some(1)),
