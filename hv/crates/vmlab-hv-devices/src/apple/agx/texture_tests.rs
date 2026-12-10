@@ -690,3 +690,31 @@ fn a_multisampled_texture_decodes_with_its_samples() {
         assert!(tree.size >= u64::from(32 * 16 * 4 * samples * layers));
     }
 }
+
+/// GZ26b2d: Mesa's Vulkan driver gives the input attachment of a
+/// multisampled render target a compressed texture descriptor. Its texels
+/// keep the layout of its samples side by side, as the uncompressed image
+/// has them, and its metadata covers it in samples, as `target.rs` lays out
+/// the render target's.
+#[test]
+fn a_compressed_multisampled_texture_keeps_its_texels_and_has_metadata_in_samples() {
+    for (samples, sx, sy) in [(4, 2, 2), (2, 1, 2)] {
+        let mut sh = shape(Tiling::Gpu, RGBA8, 64, 64);
+        sh.samples = samples;
+        let plain = texture(sh, Dimension::D2).miptree().unwrap();
+        let mut t = texture(sh, Dimension::D2);
+        t.shape.compressed = true;
+        t.acceleration = Some(0x15_0010_0000);
+        let back = decode_texture(&encode_texture(&t)).unwrap();
+        assert_eq!(back, t, "{samples} samples");
+        let tree = back.miptree().unwrap();
+        assert_eq!(tree.levels, plain.levels, "{samples} samples");
+        assert_eq!(tree.size, plain.size, "{samples} samples");
+        let mut in_samples = shape(Tiling::Gpu, RGBA8, 64 * sx, 64 * sy);
+        in_samples.compressed = true;
+        let expect = Miptree::new(in_samples).unwrap().metadata.unwrap();
+        let meta = tree.metadata.unwrap();
+        assert_eq!(meta.levels, expect.levels, "{samples} samples");
+        assert_eq!(meta.size, expect.size, "{samples} samples");
+    }
+}
