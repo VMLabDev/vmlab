@@ -2578,7 +2578,11 @@ fn a_draw_of_two_viewports_lands_in_the_one_its_vertex_shader_names() {
         // Layer 0, viewport 0.
         (Some(0), vec![left], vec![right, right_low, corner]),
         // Layer 0, viewport 1: scissored by entry 1 to the top half.
-        (Some(0x0001_0000), vec![right], vec![left, right_low, corner]),
+        (
+            Some(0x0001_0000),
+            vec![right],
+            vec![left, right_low, corner],
+        ),
     ] {
         let scene = two_viewport_scene(word);
         let notes = run_job(&scene, &mut renderer);
