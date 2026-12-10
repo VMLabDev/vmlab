@@ -7006,7 +7006,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     let mut seen = gpu_lines(&machine).len();
     // Each case's lines go out as soon as it has its result, so a run that
     // is ended part-way keeps what it measured.
-    let mut out = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT"))
+    let mut record = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT"))
         .filter(|out| !out.is_empty())
         .map(|out| {
             std::fs::OpenOptions::new()
@@ -7055,7 +7055,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         }
         eprintln!("{}", lines.last().unwrap());
         lines.extend(new.iter().map(|line| format!("@H {name} {line}")));
-        if let Some(file) = out.as_mut() {
+        if let Some(file) = record.as_mut() {
             for line in &lines {
                 writeln!(file, "{line}").unwrap();
             }
