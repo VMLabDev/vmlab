@@ -12,7 +12,12 @@
 //! The executor runs each as the draw does, over guest memory of four
 //! points whose geometry shader inputs are their index, and the module's
 //! position and varyings of every vertex the index buffer names are
-//! checked against what the GLSL of the case computes.
+//! checked against what the GLSL of the case computes. The executor finds
+//! a binding by its number alone, so the descriptor set of every binding
+//! is checked apart: GZ19e's cause was a vertex module that declared its
+//! texture and sampler in set 0, the fragment shader's, where the draw
+//! binds nothing of the vertex shader, and RADV sampled what it found
+//! there.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -20,7 +25,10 @@ use std::path::Path;
 use serde_json::Value;
 use vmlab_hv_agx::exec::{self, Env, Sample};
 use vmlab_hv_agx::program::{Program, from_parts};
-use vmlab_hv_agx::translate::{Bindings, Class, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate};
+use vmlab_hv_agx::spirv::num;
+use vmlab_hv_agx::translate::{
+    Bindings, Class, PAGE, Stage, TABLE_SECOND, TABLE_TOP, VERTEX_SET, translate,
+};
 
 fn corpus() -> Vec<Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/gs_rast.jsonl");
@@ -206,15 +214,6 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
         ..Bindings::default()
     };
     let t = translate(&program(p), Stage::Vertex, &b).unwrap_or_else(|e| panic!("{name}: {e}"));
-    if let Some(dir) = std::env::var_os("GZ19E_DUMP") {
-        let mut c = b.clone();
-        c.count_steps = true;
-        let counted = translate(&program(p), Stage::Vertex, &c).unwrap();
-        for (what, words) in [("plain", &t.spirv), ("counted", &counted.spirv)] {
-            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-            std::fs::write(Path::new(&dir).join(format!("{name}-{what}.spv")), bytes).unwrap();
-        }
-    }
     let mut words = uniform_words(p);
     words[0] = CONSTANTS as u32;
     words[1] = (CONSTANTS >> 32) as u32;
@@ -223,18 +222,13 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
     words[4] = VERTEX_PARAMS as u32;
     words[5] = (VERTEX_PARAMS >> 32) as u32;
     let mem = memory(uniform_counts);
-    let reads = std::cell::RefCell::new(Vec::new());
-    let read = |a: u64| {
-        reads.borrow_mut().push(a);
-        device_word(&mem, a)
-    };
+    let read = |a: u64| device_word(&mem, a);
     let push = [TABLE as u32, 0, ZERO as u32, 0];
     let none = |_, _, _, _| [0u32; 4];
     let mut out = Vec::new();
     for (prim, count) in COUNTS.iter().enumerate() {
         for k in 0..*count {
             let vid = prim as u32 * STRIDE + k;
-            reads.borrow_mut().clear();
             let env = Env {
                 frag_coord: [0.0; 4],
                 sample_id: 0,
@@ -248,7 +242,7 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
                 push: &push,
                 memory: &read,
             };
-            let e = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{name} vertex {vid}: {e}; reads {:x?}", reads.borrow().iter().filter(|a| **a >= DEVICE).collect::<Vec<_>>()));
+            let e = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{name} vertex {vid}: {e}"));
             let pos = e.position.unwrap_or_else(|| panic!("{name} vertex {vid}: no position"));
             let mut vary: Vec<_> = e.varyings.iter().map(|(k, v)| (*k, *v)).collect();
             vary.sort_unstable();
@@ -280,5 +274,43 @@ fn the_rasterization_shader_of_a_geometry_shader_emits_the_vertices_of_its_case(
             }
         }
         assert!(bad.is_empty(), "{name}: {} wrong:\n{}", bad.len(), bad[..bad.len().min(20)].join("\n"));
+    }
+}
+
+/// The descriptor set of each variable `words` decorates with one
+/// (`OpDecorate <id> DescriptorSet <set>`).
+fn descriptor_sets(words: &[u32]) -> Vec<(u32, u32)> {
+    const OP_DECORATE: u32 = 71;
+    let mut out = Vec::new();
+    let mut at = 5;
+    while at < words.len() {
+        let (count, opcode) = ((words[at] >> 16) as usize, words[at] & 0xffff);
+        assert!(count > 0, "a malformed module at word {at}");
+        if opcode == OP_DECORATE && count >= 4 && words[at + 2] == num::DEC_DESCRIPTOR_SET {
+            out.push((words[at + 1], words[at + 3]));
+        }
+        at += count;
+    }
+    out
+}
+
+/// #1941: every binding of a vertex module, its uniform buffer, texture
+/// and sampler, is in [`VERTEX_SET`], the set the draw binds the vertex
+/// shader's descriptors in; before, the texture and the sampler were in
+/// set 0, the fragment shader's.
+#[test]
+fn a_vertex_module_samples_from_its_own_descriptor_set() {
+    for p in &corpus() {
+        let name = p["name"].as_str().unwrap();
+        let b = Bindings {
+            textures: vec![(0, Class::Float)],
+            uvs_outputs: 8,
+            ..Bindings::default()
+        };
+        let t = translate(&program(p), Stage::Vertex, &b).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let sets = descriptor_sets(&t.spirv);
+        let want = if name == "vary_by_texture" { 3 } else { 1 };
+        assert_eq!(sets.len(), want, "{name}: {sets:?}");
+        assert!(sets.iter().all(|(_, set)| *set == VERTEX_SET), "{name}: {sets:?}");
     }
 }
