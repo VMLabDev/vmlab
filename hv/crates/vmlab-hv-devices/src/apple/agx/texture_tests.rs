@@ -11,7 +11,8 @@
 
 use super::cmdbuf::by_name;
 use super::miptree::{
-    CACHELINE, Element, MAX_IMAGE_BYTES, Miptree, PAGE, Shape, Tiling, uncompressed_tile_word,
+    CACHELINE, Element, MAX_IMAGE_BYTES, Miptree, PAGE, Shape, Tiling, solid_tile_word,
+    uncompressed_tile_word,
 };
 use super::texture::{
     Border, Dimension, Filter, MipFilter, Texture, Wrap, decode_border, decode_sampler,
@@ -315,6 +316,72 @@ fn twiddled_every_form() {
     s.mipmapped_z = true;
     s.layers = 5;
     both_ways(s);
+}
+
+/// GZ28a (#1945, S5 of GZ28): hk clears a compressed render target with
+/// `libagx_fast_clear` (an empty render pass of `indexed_draw`'s
+/// `maintenance6` cases, `hk_optimize_empty_vdm`): it marks every subtile
+/// of each 16 by 16 tile solid and writes the colour into the tile's first
+/// 8 texels. Read as texels, the image held the colour in 8 texels of each
+/// tile and the rest unwritten. Through its metadata, a solid tile is the
+/// colour in every texel; a tile marked uncompressed, or of zero metadata,
+/// keeps its texels; another mode, a mix of modes and a solid tile whose
+/// copies differ are refused by name.
+#[test]
+fn a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel() {
+    let mut s = shape(Tiling::Gpu, RGBA8, 64, 40);
+    s.compressed = true;
+    let t = Miptree::new(s).unwrap();
+    let m = t.metadata.as_ref().unwrap();
+    assert_eq!(solid_tile_word(4), Some(0x0303_0303_0303_0303));
+    let host = pattern(&t);
+    let mut guest = vec![0u8; t.size as usize];
+    t.to_guest(&host, &mut guest);
+    let colour = [0x10u8, 0x20, 0x30, 0xff];
+    // Tile (1, 2) solid, as the clear writes it; tile (2, 0) of zero
+    // metadata; every other tile uncompressed.
+    let mut meta = vec![0u8; m.size as usize];
+    t.mark_uncompressed(&mut meta);
+    let at = |x, y| t.metadata_offset(0, 0, x, y).unwrap() as usize;
+    meta[at(1, 2)..at(1, 2) + 8].copy_from_slice(&solid_tile_word(4).unwrap().to_le_bytes());
+    meta[at(2, 0)..at(2, 0) + 8].fill(0);
+    let first = t.offset(0, 0, 16, 32) as usize;
+    for k in 0..8 {
+        guest[first + 4 * k..first + 4 * k + 4].copy_from_slice(&colour);
+    }
+    let before = guest.clone();
+    let mut read = guest.clone();
+    t.resolve_compression(&mut read, &meta).unwrap();
+    for y in 0..40 {
+        for x in 0..64 {
+            let o = t.offset(0, 0, x, y) as usize;
+            let want = if (16..32).contains(&x) && (32..40).contains(&y) {
+                &colour[..]
+            } else {
+                &before[o..o + 4]
+            };
+            assert_eq!(&read[o..o + 4], want, "({x}, {y})");
+        }
+    }
+    // Another mode, a mix of modes, copies that differ: refused by name.
+    let mut other = meta.clone();
+    other[at(3, 1)..at(3, 1) + 8].fill(0x55);
+    let e = t.resolve_compression(&mut guest.clone(), &other).unwrap_err();
+    assert!(e.contains("tile (3, 1) of level 0") && e.contains("does not decode"), "{e}");
+    let mut mixed = meta.clone();
+    mixed[at(1, 2)] = 0x7f;
+    let e = t.resolve_compression(&mut guest.clone(), &mixed).unwrap_err();
+    assert!(e.contains("tile (1, 2) of level 0"), "{e}");
+    let mut differ = guest.clone();
+    differ[first + 4 * 7] ^= 1;
+    let e = t.resolve_compression(&mut differ, &meta).unwrap_err();
+    assert!(e.contains("8 colours differ"), "{e}");
+    // A short metadata buffer is refused, an uncompressed image is as read.
+    assert!(t.resolve_compression(&mut guest.clone(), &meta[..8]).is_err());
+    let plain = Miptree::new(shape(Tiling::Gpu, RGBA8, 64, 40)).unwrap();
+    let mut same = before.clone();
+    plain.resolve_compression(&mut same, &[]).unwrap();
+    assert_eq!(same, before);
 }
 
 #[test]
