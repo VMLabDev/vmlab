@@ -1972,3 +1972,22 @@ fn a_kernel_longer_than_a_page_is_read_to_its_stop_across_pages() {
     .unwrap_err();
     assert!(e.starts_with("the kernel: the main at"), "{e}");
 }
+
+/// #1916: the render's count with its carry cannot wrap under its limit.
+/// A render of 16384x16384 with 64 layers runs 2^34 invocations; when each
+/// adds one chunk, the 32-bit count alone wraps four times and ends at 0,
+/// under every limit. With the carry the count is 2^34 chunks, past the
+/// highest limit `render_chunk_limit` gives.
+#[test]
+fn a_render_count_with_its_carry_is_past_its_limit_after_a_wrap() {
+    let invocations: u64 = 16384 * 16384 * 64;
+    let (count, carry) = (invocations as u32, (invocations >> 32) as u32);
+    assert_eq!((count, carry), (0, 4));
+    let highest = u64::from(cdm::render_chunk_limit(u64::MAX));
+    assert!(u64::from(count) <= highest, "the low half alone misses it");
+    assert_eq!(cdm::render_count(count, carry), invocations);
+    assert!(cdm::render_count(count, carry) > highest);
+    assert!(cdm::render_count(0, 1) > highest);
+    assert_eq!(cdm::render_count(u32::MAX, 0), highest);
+    assert_eq!(cdm::render_count(7, 0), 7);
+}

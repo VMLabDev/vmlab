@@ -10,7 +10,7 @@ use crate::exec::{self, DeviceMemory, Grid};
 use crate::program::from_parts;
 use crate::spirv::num;
 use crate::translate::{
-    Bindings, DRAW_STATUS_COUNT, PAGE, PUSH_BYTES, RENDER_CHUNK_SHIFT, TABLE_SECOND, TABLE_TOP,
+    Bindings, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, PAGE, PUSH_BYTES, RENDER_CHUNK_SHIFT, TABLE_SECOND, TABLE_TOP,
     translate,
 };
 
@@ -470,9 +470,10 @@ fn run_draw(spirv: &[u32], push: &[u32]) -> Vec<(u64, u32)> {
 }
 
 /// The words of a draw's status buffer (#1908): the status word, the
-/// render's count of chunks and the host's limit of them.
-fn status_buffer(limit: u32) -> [u32; 3] {
-    [0, 0, limit]
+/// render's count of chunks, the host's limit of them and the carry of
+/// the count (#1916).
+fn status_buffer(limit: u32) -> [u32; 4] {
+    [0, 0, limit, 0]
 }
 
 /// Run a draw's module once on the status buffer `status`, as one
@@ -481,11 +482,11 @@ fn status_buffer(limit: u32) -> [u32; 3] {
 fn run_draw_on(
     spirv: &[u32],
     push: &[u32],
-    status: &std::cell::RefCell<[u32; 3]>,
+    status: &std::cell::RefCell<[u32; 4]>,
 ) -> Vec<(u64, u32)> {
     let memory = Memory::new(true);
     let word = |a: u64| {
-        (DRAW_STATUS..DRAW_STATUS + 12)
+        (DRAW_STATUS..DRAW_STATUS + 16)
             .contains(&a)
             .then(|| ((a - DRAW_STATUS) / 4) as usize)
     };
@@ -498,7 +499,7 @@ fn run_draw_on(
         if let Some(i) = word(a) {
             status.borrow_mut()[i] = v;
         }
-        if a != DRAW_STATUS + DRAW_STATUS_COUNT {
+        if a != DRAW_STATUS + DRAW_STATUS_COUNT && a != DRAW_STATUS + DRAW_STATUS_CARRY {
             writes.borrow_mut().push((a, v));
         }
         true
@@ -664,6 +665,46 @@ fn overdraw_of_a_looping_fragment_shader_stops_at_the_steps_of_the_render() {
     }
 }
 
+/// #1916: the render's count cannot wrap. A count two chunks short of
+/// 2^32 under the highest limit: the loop of 101 passes reaches its first
+/// chunk at `u32::MAX`, not past the limit, and its second wraps the 32-bit
+/// count to 0. Before #1916 the sum 0 was under the limit and the thread
+/// ran its loop whole. Now the add carries into the high word, the thread
+/// stops at the end of that pass and sets the status word, and the next
+/// invocation, whose own add leaves the low half far under the limit,
+/// finds the carry and stops at its first chunk. The host reads the two
+/// words as one count past its limit (`cdm::render_count`).
+#[test]
+fn a_render_count_that_would_wrap_carries_and_stops_the_render() {
+    let mut code = loop_101();
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Fragment, &draw_bindings()).unwrap();
+    spirv_valid(&t.spirv, "fragment-wrap");
+    let push = draw_push(u64::MAX);
+    let mut start = status_buffer(u32::MAX);
+    start[1] = u32::MAX - 1;
+    let status = std::cell::RefCell::new(start);
+    assert_eq!(
+        run_draw_on(&t.spirv, &push, &status),
+        vec![(DRAW_STATUS, 1)],
+        "the invocation that wraps the count"
+    );
+    assert_eq!(*status.borrow(), [1, 0, u32::MAX, 1]);
+    status.borrow_mut()[0] = 0;
+    assert_eq!(
+        run_draw_on(&t.spirv, &push, &status),
+        vec![(DRAW_STATUS, 1)],
+        "the invocation after the wrap"
+    );
+    // It added its first chunk and stopped there.
+    assert_eq!(*status.borrow(), [1, 1, u32::MAX, 1]);
+    // Without the carry the same invocation runs whole under that limit.
+    let status = std::cell::RefCell::new(status_buffer(u32::MAX));
+    assert_eq!(run_draw_on(&t.spirv, &push, &status), Vec::new());
+    assert_eq!(*status.borrow(), [0, 3, u32::MAX, 0]);
+}
+
 /// #1908: a draw's status word at address 0 has no render count either: a
 /// thread past no budget of its own then runs its loop whole.
 #[test]
@@ -683,7 +724,7 @@ fn a_draw_without_a_status_word_counts_no_render_steps() {
         run_draw_on(&t.spirv, &push, &status),
         vec![(DEVICE_PAGE, 101)]
     );
-    assert_eq!(*status.borrow(), [0, 0, 0]);
+    assert_eq!(*status.borrow(), [0, 0, 0, 0]);
 }
 
 /// #1889: only a draw's shader with a loop counts its steps. A background

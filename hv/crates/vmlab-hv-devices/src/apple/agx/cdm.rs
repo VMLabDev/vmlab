@@ -279,6 +279,16 @@ pub fn render_chunk_limit(render_steps: u64) -> u32 {
     u32::try_from(chunks).unwrap_or(u32::MAX).max(1)
 }
 
+/// The render's count of chunks (#1916): the 32-bit count at
+/// `translate::DRAW_STATUS_COUNT` and its carry at
+/// `translate::DRAW_STATUS_CARRY`, the high half, as one count. A render
+/// whose threads added 2^32 chunks or more is past every limit
+/// [`render_chunk_limit`] gives, where the low half alone could have
+/// wrapped under it.
+pub fn render_count(count: u32, carry: u32) -> u64 {
+    u64::from(carry) << 32 | u64::from(count)
+}
+
 fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; len];
     read(va, &mut buf).map_err(|e| format!("{what} at {va:#x}: {e}"))?;

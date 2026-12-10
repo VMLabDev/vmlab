@@ -3557,7 +3557,10 @@ impl Gpu {
             let at = |k: u64| status.add(k as usize).cast::<u32>();
             let count = std::ptr::read_volatile(at(vmlab_hv_agx::translate::DRAW_STATUS_COUNT));
             let limit = std::ptr::read_volatile(at(vmlab_hv_agx::translate::DRAW_STATUS_LIMIT));
-            (word != 0, count, limit)
+            // #1916: the carry of the count, so that a wrapped count is
+            // still past its limit.
+            let carry = std::ptr::read_volatile(at(vmlab_hv_agx::translate::DRAW_STATUS_CARRY));
+            (word != 0, super::cdm::render_count(count, carry), limit)
         };
         let budget = self.render_steps;
         self.render_steps =
@@ -3579,7 +3582,7 @@ impl Gpu {
             .filter(|(_, d)| plan.counts_steps(d))
             .map(|(n, _)| n.to_string())
             .collect();
-        if count > limit {
+        if count > u64::from(limit) {
             // #1908: the render's count, which overdraw reaches.
             let chunk = 1u64 << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
             return Err(format!(
