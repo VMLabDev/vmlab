@@ -263,14 +263,17 @@ impl Tx<'_> {
             Target::Address(img) => {
                 // The bits of each component, a float as its pattern, as
                 // an `imgw` by address hands them to the format.
-                let bits = if tile_class == Class::Uint {
-                    texel
-                } else {
-                    self.m.emit(op::BITCAST, &vec4(Class::Uint), &[texel])
-                };
-                let mut comps = [bits; 4];
+                let comp_type = super::class_type(tile_class);
+                let mut comps = [texel; 4];
                 for (c, comp) in comps.iter_mut().enumerate() {
-                    *comp = self.m.emit(op::COMPOSITE_EXTRACT, &u, &[bits, c as u32]);
+                    let v = self
+                        .m
+                        .emit(op::COMPOSITE_EXTRACT, &comp_type, &[texel, c as u32]);
+                    *comp = if tile_class == Class::Uint {
+                        v
+                    } else {
+                        self.m.emit(op::BITCAST, &u, &[v])
+                    };
                 }
                 let layer = match layer {
                     Some(layer) => layer,
