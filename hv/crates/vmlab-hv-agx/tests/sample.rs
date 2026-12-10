@@ -695,39 +695,36 @@ fn a_level_query_is_refused() {
     assert!(e.why.contains("query_lod"), "{e}");
 }
 
-/// #1915 (GZ19b's H3): a vertex shader has no quad to take derivatives
-/// in, and Mesa writes `auto_lod` both for `texture` and for `textureLod`
-/// at level 0. Outside a fragment shader the implicit level is level 0,
-/// so the vertex shader's sample asks for level 0 explicitly. A kernel's
-/// outside the compute blit is still refused by name.
-#[test]
-fn a_vertex_shaders_sample_at_an_implicit_level_reads_level_zero() {
+/// The `smpf` of corpus program `name` alone, with the instructions from
+/// `from` up to it (a `mov` of the reference of a shadow sample), its
+/// `wait`, then the `stop` and what follows it: a program of a stage
+/// with no quad.
+fn sample_alone(name: &str, from: usize) -> Program {
     let corpus = corpus();
-    let p = corpus.iter().find(|p| p["name"] == "tex_2d").unwrap();
+    let p = corpus.iter().find(|p| p["name"] == name).unwrap();
     let program = program_of(p).unwrap();
     let smpf = program.main.iter().find(|i| i.op == Op::Smpf).unwrap();
     let stop = program.main.iter().find(|i| i.op == Op::Stop).unwrap();
     let code = hex(p["code"].as_str().unwrap());
-    // The `smpf` alone, its `wait`, then the `stop` and what follows it.
-    let mut vs = code[smpf.offset..smpf.offset + smpf.len()].to_vec();
-    vs.extend([0x38, 0x00]);
-    vs.extend(&code[stop.offset..]);
-    let program = decode_program(&vs, None, 0).unwrap();
+    let mut alone = code[from..smpf.offset + smpf.len()].to_vec();
+    alone.extend([0x38, 0x00]);
+    alone.extend(&code[stop.offset..]);
+    decode_program(&alone, None, 0).unwrap()
+}
+
+/// Translates `program` as `stage`, checks it with `spirv-val` where
+/// present, runs it on the executor with every uniform word `uniform`, and
+/// gives the samples it asked for.
+fn samples_without_a_quad(program: &Program, stage: Stage, uniform: f32, what: &str) -> Vec<Sample> {
     let b = Bindings {
         textures: vec![(0, Class::Float)],
         ..Bindings::default()
     };
-    let e = translate(&program, Stage::Kernel, &b).unwrap_err();
-    assert!(
-        e.why
-            .contains("an implicit level outside a fragment program"),
-        "{e}"
-    );
-    let t = translate(&program, Stage::Vertex, &b).unwrap();
+    let t = translate(program, stage, &b).unwrap_or_else(|e| panic!("{what}: {e}"));
     if spirv_val_present() {
-        let dir = std::env::temp_dir().join(format!("vmlab-agx-vs-lod-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vmlab-agx-lod0-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        spirv_val(&t.spirv, &dir, "vs_auto_lod").unwrap();
+        spirv_val(&t.spirv, &dir, what).unwrap();
     }
     let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
     let sample = |q: &Sample| {
@@ -736,11 +733,12 @@ fn a_vertex_shaders_sample_at_an_implicit_level_reads_level_zero() {
     };
     let none = |_, _, _, _| [0u32; 4];
     let zero = |_: &InputAt| 0.0;
+    let words = [uniform.to_bits(); 16];
     let env = Env {
         frag_coord: [0.0; 4],
         sample_id: 0,
         invocation: [0; 3],
-        uniforms: &[],
+        uniforms: &words,
         fetch: &none,
         read: &none,
         inputs: &zero,
@@ -749,11 +747,78 @@ fn a_vertex_shaders_sample_at_an_implicit_level_reads_level_zero() {
         push: &[],
         memory: &exec::no_memory,
     };
-    exec::run(&t.spirv, &env).unwrap();
-    let asked = asked.borrow();
-    assert_eq!(asked.len(), 1, "{asked:?}");
-    assert_eq!(asked[0].kind, SampleKind::Explicit, "{asked:?}");
-    assert_eq!(asked[0].lod, Some(0.0), "{asked:?}");
-    assert_eq!(asked[0].grad, None, "{asked:?}");
-    assert_eq!(asked[0].bias, None, "{asked:?}");
+    exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
+    asked.into_inner()
+}
+
+fn assert_level_zero(asked: &[Sample], dref: Option<f32>, what: &str) {
+    assert_eq!(asked.len(), 1, "{what}: {asked:?}");
+    assert_eq!(asked[0].kind, SampleKind::Explicit, "{what}: {asked:?}");
+    assert_eq!(asked[0].lod, Some(0.0), "{what}: {asked:?}");
+    assert_eq!(asked[0].grad, None, "{what}: {asked:?}");
+    assert_eq!(asked[0].bias, None, "{what}: {asked:?}");
+    assert_eq!(asked[0].dref, dref, "{what}: {asked:?}");
+}
+
+/// #1915 (GZ19b's H3) and #1934: a vertex shader and a kernel have no quad
+/// to take derivatives in, and Mesa writes `auto_lod` both for `texture`
+/// and for `textureLod` at level 0. Outside a fragment shader the implicit
+/// level is level 0, so the sample of each asks for level 0 explicitly:
+/// a geometry shader, which Mesa runs as a kernel, samples so in GZ19's
+/// `vary_by_texture` cases.
+#[test]
+fn a_sample_at_an_implicit_level_without_a_quad_reads_level_zero() {
+    let corpus = corpus();
+    let p = corpus.iter().find(|p| p["name"] == "tex_2d").unwrap();
+    let smpf = program_of(p)
+        .unwrap()
+        .main
+        .into_iter()
+        .find(|i| i.op == Op::Smpf)
+        .unwrap();
+    let program = sample_alone("tex_2d", smpf.offset);
+    for (stage, what) in [(Stage::Vertex, "vs_auto_lod"), (Stage::Kernel, "cs_auto_lod")] {
+        let asked = samples_without_a_quad(&program, stage, 0.0, what);
+        assert_level_zero(&asked, None, what);
+    }
+}
+
+/// N1 of #1915: a shadow sample (`Dref`) at an implicit level in a vertex
+/// shader or a kernel is `OpImageSampleDrefExplicitLod` at level 0 with
+/// the reference its register holds (`shadow_2d`'s `mov r2, u4`).
+#[test]
+fn a_shadow_sample_at_an_implicit_level_without_a_quad_reads_level_zero() {
+    let corpus = corpus();
+    let p = corpus.iter().find(|p| p["name"] == "shadow_2d").unwrap();
+    let main = program_of(p).unwrap().main;
+    let mov = main.iter().find(|i| i.op == Op::Mov).unwrap();
+    let smpf = main.iter().find(|i| i.op == Op::Smpf).unwrap();
+    assert_eq!(smpf.modifier("shadow"), Some(1));
+    let program = sample_alone("shadow_2d", mov.offset);
+    for (stage, what) in [(Stage::Vertex, "vs_shadow_lod"), (Stage::Kernel, "cs_shadow_lod")] {
+        let asked = samples_without_a_quad(&program, stage, 0.75, what);
+        assert_level_zero(&asked, Some(0.75), what);
+    }
+}
+
+/// A bias outside a fragment shader has no level to add to: the sample of
+/// `bias` as a vertex shader is still refused by name.
+#[test]
+fn a_bias_without_a_quad_is_refused_by_name() {
+    let corpus = corpus();
+    let p = corpus.iter().find(|p| p["name"] == "bias").unwrap();
+    let main = program_of(p).unwrap().main;
+    let smpf = main.iter().find(|i| i.op == Op::Smpf).unwrap();
+    let program = sample_alone("bias", smpf.offset);
+    let b = Bindings {
+        textures: vec![(0, Class::Float)],
+        ..Bindings::default()
+    };
+    for stage in [Stage::Vertex, Stage::Kernel] {
+        let e = translate(&program, stage, &b).unwrap_err();
+        assert!(
+            e.why.contains("an implicit level outside a fragment program"),
+            "{e}"
+        );
+    }
 }
