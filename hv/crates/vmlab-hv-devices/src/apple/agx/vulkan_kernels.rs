@@ -24,7 +24,11 @@
 //!   of the submissions before (#1889: it grows back after fast ones, and
 //!   the first submission of a device does not count), and a thread past
 //!   it sets a status word,
-//!   by which the job is refused by name after its submission.
+//!   by which the job is refused by name after its submission. #1912: a
+//!   kernel whose threads are independent saves such a thread instead, in
+//!   a save area of the launch (`cdm::save_bytes`), and the part is
+//!   submitted at once and again, resumed, until no thread saved itself,
+//!   at most `cdm::MAX_RESUMES` times.
 //! - **A wait** submits the command buffer and waits for its fence, with no
 //!   limit of time, as a fragment job does. [`compute::run`] waits before an
 //!   indirect launch, whose words it then reads from guest memory, and after
