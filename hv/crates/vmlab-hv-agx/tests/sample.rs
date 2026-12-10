@@ -898,7 +898,10 @@ fn with_offset_from_u7(name: &str, at: usize, mov: [u8; 6]) -> (Value, Program) 
     let program = decode_program(&code, preamble, main).unwrap();
     let new = program.main.iter().find(|i| i.offset == at).unwrap();
     let text = new.disasm(new.offset);
-    assert!(text.contains("mov") && text.contains("u7"), "{name}: {text}");
+    assert!(
+        text.contains("mov") && text.contains("u7"),
+        "{name}: {text}"
+    );
     (p, program)
 }
 
@@ -911,7 +914,11 @@ fn spirv_val_offsets(words: &[u32], name: &str) -> Result<(), String> {
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     let out = Command::new("spirv-val")
-        .args(["--target-env", "vulkan1.0", "--allow-offset-texture-operand"])
+        .args([
+            "--target-env",
+            "vulkan1.0",
+            "--allow-offset-texture-operand",
+        ])
         .arg(&path)
         .output()
         .map_err(|e| e.to_string())?;
