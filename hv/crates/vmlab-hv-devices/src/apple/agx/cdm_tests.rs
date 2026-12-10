@@ -391,15 +391,16 @@ fn the_budget_of_a_thread_in_non_resident_buffer_copy_src_follows_the_rate_of_a_
 /// small grows back when the submissions after it run fast, twice a
 /// submission and never past the most, and a submission that is not fast
 /// leaves it. GZ27e's RADV run: the refused first submission of case 48
-/// took 513 ms, and the budget fell to about 6.5 million steps; three
-/// fast submissions after it bring it back to the most.
+/// took 513 ms, and a budget of 2^25 would fall to about 6.5 million
+/// steps; under the most of #1916, 2^23, it falls to about 1.6 million,
+/// and three fast submissions after it bring it back to the most.
 #[test]
 fn the_budget_grows_back_after_fast_submissions() {
     let bound = cdm::SUBMISSION_BOUND_NS;
     let most = cdm::MAX_THREAD_STEPS;
     let next = |budget, took, refused| cdm::next_budget(budget, most, took, refused, false);
     let fell = next(most, 513_000_000, true);
-    assert!((6_000_000..7_000_000).contains(&fell), "{fell}");
+    assert!((1_600_000..1_700_000).contains(&fell), "{fell}");
     let mut budget = fell;
     let mut grown = 0;
     while budget < most {
@@ -407,7 +408,7 @@ fn the_budget_grows_back_after_fast_submissions() {
         grown += 1;
     }
     assert_eq!(budget, most);
-    assert_eq!(grown, 3, "6.5 million, then twice three times, capped");
+    assert_eq!(grown, 3, "1.6 million, then twice three times, capped");
     // Twice, at most: a fast submission at the most stays there.
     assert_eq!(next(most / 8, 1, false), most / 4);
     assert_eq!(next(most, 1, false), most);
