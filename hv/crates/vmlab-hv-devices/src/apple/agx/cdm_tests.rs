@@ -1530,6 +1530,7 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         layers: 1,
         mipmapped: false,
         mipmapped_z: false,
+        min_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
         page_aligned_layers: false,
@@ -1664,6 +1665,187 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
     );
 }
 
+/// GZ28b: a kernel that loads and writes a compressed image, as the copy
+/// kernels of Mesa's Vulkan driver do, has it decompressed in guest memory
+/// before its launch: the job forgets its host copies, a solid tile is
+/// filled with its colour and every tile of the view's level is marked
+/// uncompressed, and the kernel reaches the image as one that is not
+/// compressed. A tile in a mode the model does not decode fails the job by
+/// name before anything is dispatched.
+#[test]
+fn a_kernel_that_writes_a_compressed_image_has_it_decompressed_before_its_launch() {
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::image::{Compressed, WrittenImage, encode_compressed_pbe};
+    use super::miptree::{self, Element, Shape, Tiling};
+    use super::queue::{Job, pipe};
+    use super::target::{solid_tile_word, usc};
+    use super::texture::{Dimension, Texture, encode_texture};
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let read = |va: u64, n: usize| {
+        let mut out = vec![0u8; n];
+        scene
+            .memory
+            .read_slice(&mut out, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+        out
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = words + 0x100;
+    let heap = fuzzing::UVA + 4 * PAGE;
+    let image_va = fuzzing::UVA + 5 * PAGE;
+    let meta_va = fuzzing::UVA + 6 * PAGE;
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([32, 16, 1], [8, 8, 1]).barrier().terminate();
+    s.words[a + 4..a + 8].copy_from_slice(&pack(
+        "CDM Launch Word 1",
+        &[("Pipeline", words - fuzzing::UVA)],
+    ));
+    write(stream, &s.words);
+
+    // An rgba32f image of 32 by 16: two 16 by 16 tiles of metadata.
+    let shape = Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(16),
+        width: 32,
+        height: 16,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        min_levels: 0,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    };
+    let image = WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x38,
+        kind: 4,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: image_va,
+        shape,
+    };
+    let c = Compressed {
+        image,
+        meta: meta_va,
+    };
+    let tree = c.tree().unwrap();
+    assert!(tree.size <= PAGE && tree.metadata.as_ref().unwrap().size <= PAGE);
+    let tex = encode_texture(&Texture {
+        dimension: Dimension::D2,
+        channels: 0x38,
+        kind: 4,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: image_va,
+        acceleration: Some(meta_va),
+        sparse: false,
+        shape: Shape {
+            compressed: true,
+            ..shape
+        },
+    });
+    let (bytes, main) = img_program("read_write");
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((code + main - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&super::target::encode_texture_word(0, 2, heap));
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(words, &list);
+    write(code, &bytes);
+    write(heap, &[tex, encode_compressed_pbe(&c)].concat());
+
+    // Tile (0, 0) solid, its colour eight times at its start; tile (1, 0)
+    // fresh, its texels kept.
+    let colour: Vec<u8> = [1.0f32, 0.5, 0.25, 1.0]
+        .iter()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+    let mut texels: Vec<u8> = (0..tree.size).map(|i| (i * 7 % 251) as u8).collect();
+    texels[..8 * 16].copy_from_slice(&colour.repeat(8));
+    write(image_va, &texels);
+    let meta_size = tree.metadata.as_ref().unwrap().size as usize;
+    let mut meta = vec![0u8; meta_size];
+    let at = tree.metadata_offset(0, 0, 0, 0).unwrap() as usize;
+    meta[at..at + 8].copy_from_slice(&solid_tile_word(16).unwrap().to_le_bytes());
+    write(meta_va, &meta);
+
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
+    assert_eq!(r.events.len(), 3, "{:?}", r.events);
+    assert_eq!(r.events[0], "forget");
+    assert!(r.events[1].starts_with("dispatch"), "{:?}", r.events);
+    assert_eq!(r.events[2], "wait");
+    let d = &r.dispatches[0];
+    assert_eq!(d.decompress.len(), 2, "{:?}", d.decompress);
+    assert!(
+        d.decompress
+            .iter()
+            .all(|x| x.meta == meta_va && x.image.address == image_va)
+    );
+    assert_eq!(d.images.len(), 1, "{:?}", d.images);
+    assert!(d.images[0].written && !d.images[0].image.shape.compressed);
+    let got = read(image_va, tree.size as usize);
+    for y in 0..16 {
+        for x in 0..32 {
+            let at = tree.offset(0, 0, x, y) as usize;
+            let want = if x < 16 {
+                &colour[..]
+            } else {
+                &texels[at..at + 16]
+            };
+            assert_eq!(&got[at..at + 16], want, "texel ({x}, {y})");
+        }
+    }
+    let plain = miptree::uncompressed_tile_word(16).unwrap().to_le_bytes();
+    let got = read(meta_va, meta_size);
+    for tx in 0..2 {
+        let at = tree.metadata_offset(0, 0, tx, 0).unwrap() as usize;
+        assert_eq!(got[at..at + 8], plain, "tile ({tx}, 0)");
+    }
+
+    // A tile in a mode the model does not decode.
+    let at = tree.metadata_offset(0, 0, 1, 0).unwrap() as usize;
+    let mut meta = got;
+    meta[at..at + 8].copy_from_slice(&0x1111_2222_3333_4444u64.to_le_bytes());
+    write(meta_va, &meta);
+    let mut r = Recorder::default();
+    let err = compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap_err();
+    assert!(err.contains("does not decode"), "{err}");
+    assert!(r.dispatches.is_empty(), "{:?}", r.events);
+}
+
 /// GD14's check follows a kernel that writes device memory by a global
 /// atomic and by nothing else, as it follows one with a `store`: Mesa's
 /// `atomic_noreturn` (`vmlab-hv-agx/tests/corpus/cs.jsonl`) holds an
@@ -1795,6 +1977,7 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
         layers: 1,
         mipmapped: false,
         mipmapped_z: false,
+        min_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
         page_aligned_layers: false,
@@ -2005,6 +2188,7 @@ fn the_drivers_read_back_kernel_is_a_launch_that_samples_its_image() {
             layers: 2,
             mipmapped: false,
             mipmapped_z: false,
+            min_levels: 0,
             linear_stride: 0,
             linear_layer_stride: 0,
             page_aligned_layers: false,
@@ -2152,6 +2336,7 @@ fn a_kernel_loads_and_stores_the_storage_images_its_state_stores_name() {
         layers: 1,
         mipmapped: false,
         mipmapped_z: false,
+        min_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
         page_aligned_layers: false,
