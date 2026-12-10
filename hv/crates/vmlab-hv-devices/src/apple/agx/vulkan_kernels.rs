@@ -654,7 +654,8 @@ impl<'a> Dispatches<'a> {
     /// leaves it ready for the compute stage.
     unsafe fn texture(&mut self, users: &mut UserVm, t: &TextureUse) -> VkResult<vk::ImageView> {
         let what = |e: String| format!("the texture at {:#x}: {e}", t.texture.address);
-        let tree = t.texture.miptree().map_err(what)?;
+        // GZ28l (F9): the span ends at the view's last level.
+        let tree = t.texture.read_tree().map_err(what)?;
         let mut before_read = self.texture_bytes;
         let guest = if t.texture.sparse {
             // GZ27, #1890: a texture in sparse mode, as a draw's: its page

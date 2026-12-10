@@ -345,7 +345,8 @@ impl Compressed {
     }
 }
 
-/// What [`Compressed::decompress`] found in the view's level.
+/// What [`Compressed::decompress`] found in the view's level, and what
+/// `Target::load_meta` found in a render target's (GZ28l).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Decompressed {
     /// Solid tiles, filled with their colour.

@@ -715,7 +715,39 @@ pub fn viewport(v: &vdm::Viewport) -> Result<Viewport, String> {
 
 /// The most viewports of a draw: `HK_MAX_VIEWPORTS` of Mesa's Vulkan
 /// driver and `PIPE_MAX_VIEWPORTS` of its GL driver (GZ28d).
-pub const MAX_VIEWPORTS: usize = 16;
+pub const MAX_VIEWPORTS: usize = translate::MAX_VIEWPORTS as usize;
+
+/// The viewports and scissors the host takes for `draw` (GZ28l, N3 of
+/// #1948). A vertex shader that writes the viewport (`writes_viewport`)
+/// can name one at or past the draw's count, which Vulkan leaves
+/// undefined; the model draws it into viewport 0. The translation reads an
+/// index at or past [`MAX_VIEWPORTS`] as 0, and on a host with
+/// `multiViewport` (`most`, its `maxViewports`, which Vulkan makes at
+/// least 16) each slot past the draw's count, up to [`MAX_VIEWPORTS`], is
+/// a copy of the first viewport and its scissor. A host without it takes
+/// the draw's own, one viewport, and an index past it stays undefined.
+pub fn host_views(draw: &Draw, writes_viewport: bool, most: Option<u32>) -> Views {
+    pad_views(&draw.viewports, &draw.scissors, writes_viewport, most)
+}
+
+/// [`host_views`] of the viewports `viewports` and their `scissors`.
+pub fn pad_views(
+    viewports: &[Viewport],
+    scissors: &[Rect],
+    writes_viewport: bool,
+    most: Option<u32>,
+) -> Views {
+    let (first, rect) = (viewports.first().copied(), scissors.first().copied());
+    let (mut viewports, mut scissors) = (viewports.to_vec(), scissors.to_vec());
+    if let (true, Some(most), Some(first), Some(rect)) = (writes_viewport, most, first, rect) {
+        let slots = MAX_VIEWPORTS.min(most as usize);
+        while viewports.len() < slots {
+            viewports.push(first);
+            scissors.push(rect);
+        }
+    }
+    (viewports, scissors)
+}
 
 /// The host viewports of a draw and the scissor of each, in order (GZ28d).
 pub type Views = (Vec<Viewport>, Vec<Rect>);
