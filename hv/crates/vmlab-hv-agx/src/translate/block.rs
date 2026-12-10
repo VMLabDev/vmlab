@@ -68,17 +68,14 @@ impl Tx<'_> {
         let Some(block) = &self.bindings.imageblock else {
             return class;
         };
-        let signed = block.extents.iter().any(|(slot, _)| {
-            match self.address_image(*slot) {
+        let signed = block
+            .extents
+            .iter()
+            .any(|(slot, _)| match self.address_image(*slot) {
                 Some(img) => img.format.class() == Class::Sint,
                 None => self.image_class(*slot) == Ok(Class::Sint),
-            }
-        });
-        if signed {
-            Class::Sint
-        } else {
-            class
-        }
+            });
+        if signed { Class::Sint } else { class }
     }
 
     /// `st_tile` with explicit coordinates in a kernel with an imageblock:

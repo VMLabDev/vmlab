@@ -235,7 +235,10 @@ fn a_block_written_into_an_image_by_address_lands_where_a_storage_image_puts_it(
             for (a, w) in &ours.0.words {
                 if *w != before.0.words[a] {
                     changed += 1;
-                    assert!(want.contains(a), "{what}: {a:#x} holds no texel of the block");
+                    assert!(
+                        want.contains(a),
+                        "{what}: {a:#x} holds no texel of the block"
+                    );
                 }
                 assert_eq!(
                     *w, theirs.0.words[a],
