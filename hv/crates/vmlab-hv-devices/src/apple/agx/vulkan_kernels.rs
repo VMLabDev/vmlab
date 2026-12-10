@@ -679,6 +679,14 @@ impl<'a> Dispatches<'a> {
             guest
         };
         let host = tree.to_host(&guest);
+        if guest.len() <= 256 {
+            log::debug!(
+                "apple/agx: GZ19e kernel texture at {:#x}: guest {} host {}",
+                t.texture.address,
+                super::super::draw::hex(&guest),
+                super::super::draw::hex(&host)
+            );
+        }
         let host = match t.image.format.etc {
             Some(etc) => super::super::etc::decode_host(&tree, etc, &host),
             None => host,

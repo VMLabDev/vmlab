@@ -1099,7 +1099,7 @@ fn one(
                 i.restart,
                 d.vertex.restart_index,
                 d.instances,
-                &raw[..raw.len().min(64)]
+                &raw[..raw.len().min(4096)]
             );
             count = data.count;
             if count == 0 {
