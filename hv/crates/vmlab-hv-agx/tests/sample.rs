@@ -35,7 +35,7 @@ use vmlab_hv_agx::program::{Program, decode_program};
 use vmlab_hv_agx::spirv::num;
 use vmlab_hv_agx::translate::{
     Bindings, CfBinding, Class, KERNEL_PUSH_BYTES, SAMPLER_BINDING, Stage, TEXTURE_BINDING,
-    translate,
+    descriptor_set, translate,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
@@ -844,6 +844,67 @@ fn a_shadow_sample_at_an_implicit_level_without_a_quad_reads_level_zero() {
     ] {
         let asked = samples_without_a_quad(&program, stage, 0.75, what);
         assert_level_zero(&asked, Some(0.75), what);
+    }
+}
+
+/// The descriptor set and binding of each variable of `spirv` that has
+/// both, by the `OpDecorate`s of the module.
+fn descriptor_bindings(spirv: &[u32]) -> Vec<(u32, u32)> {
+    const OP_DECORATE: u32 = 71;
+    let mut sets = BTreeMap::new();
+    let mut bindings = BTreeMap::new();
+    let mut at = 5;
+    while at < spirv.len() {
+        let (count, op) = ((spirv[at] >> 16) as usize, spirv[at] & 0xffff);
+        assert!(count > 0, "an instruction of no words at {at}");
+        if op == OP_DECORATE && count == 4 {
+            let (target, decoration, value) = (spirv[at + 1], spirv[at + 2], spirv[at + 3]);
+            if decoration == num::DEC_DESCRIPTOR_SET {
+                sets.insert(target, value);
+            } else if decoration == num::DEC_BINDING {
+                bindings.insert(target, value);
+            }
+        }
+        at += count;
+    }
+    sets.iter()
+        .filter_map(|(id, set)| bindings.get(id).map(|binding| (*set, *binding)))
+        .collect()
+}
+
+/// F6 of GZ28 (#1945): a vertex module's textures and samplers are in the
+/// vertex set, beside its uniforms, where the renderer's pipeline layout
+/// puts the vertex shader's bindings; a fragment module's and a kernel's
+/// in set 0. They were in set 0 in every stage, which in a draw's layout
+/// holds the fragment shader's bindings: the host driver crashed building
+/// the pipeline of `glsl.texture_functions.texture.sampler2d_fixed_vertex`
+/// (lavapipe and RADV, in `vkCreateGraphicsPipelines`), or sampled through
+/// a descriptor nothing wrote, and vmlab-hv ended with SIGSEGV.
+#[test]
+fn the_textures_and_samplers_of_a_module_are_in_the_set_of_its_stage() {
+    let program = sample_alone("tex_2d", &shadow_reference());
+    let b = Bindings {
+        textures: vec![(0, Class::Float)],
+        local_size: [1, 1, 1],
+        ..Bindings::default()
+    };
+    assert_eq!(descriptor_set(Stage::Vertex), 1);
+    for stage in [Stage::Vertex, Stage::Fragment, Stage::Kernel] {
+        let t = translate(&program, stage, &b).unwrap_or_else(|e| panic!("{stage:?}: {e}"));
+        let bound = descriptor_bindings(&t.spirv);
+        for (what, base) in [("a texture", TEXTURE_BINDING), ("a sampler", SAMPLER_BINDING)] {
+            assert!(
+                bound.iter().any(|(_, b)| (base..base + 64).contains(b)),
+                "{stage:?}: no binding of {what}: {bound:?}"
+            );
+        }
+        for (set, binding) in &bound {
+            assert_eq!(
+                *set,
+                descriptor_set(stage),
+                "{stage:?}: binding {binding} is in set {set}: {bound:?}"
+            );
+        }
     }
 }
 
