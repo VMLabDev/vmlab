@@ -696,18 +696,18 @@ fn a_level_query_is_refused() {
     assert!(e.why.contains("query_lod"), "{e}");
 }
 
-/// The `smpf` of corpus program `name` alone, with the instructions from
-/// `from` up to it (a `mov` of the reference of a shadow sample), its
-/// `wait`, then the `stop` and the eight `nop`s of padding after it: a
-/// program of a stage with no quad (the preamble after them is left out).
-fn sample_alone(name: &str, from: usize) -> Program {
+/// The `smpf` of corpus program `name` alone after `prefix`, its `wait`,
+/// then the `stop` and the eight `nop`s of padding after it: a program of
+/// a stage with no quad (the preamble after them is left out).
+fn sample_alone(name: &str, prefix: &[u8]) -> Program {
     let corpus = corpus();
     let p = corpus.iter().find(|p| p["name"] == name).unwrap();
     let program = program_of(p).unwrap();
     let smpf = program.main.iter().find(|i| i.op == Op::Smpf).unwrap();
     let stop = program.main.iter().find(|i| i.op == Op::Stop).unwrap();
     let code = hex(p["code"].as_str().unwrap());
-    let mut alone = code[from..smpf.offset + smpf.len()].to_vec();
+    let mut alone = prefix.to_vec();
+    alone.extend(&code[smpf.offset..smpf.offset + smpf.len()]);
     alone.extend([0x38, 0x00]);
     alone.extend(&code[stop.offset..stop.offset + 2 + 16]);
     decode_program(&alone, None, 0).unwrap()
@@ -804,19 +804,27 @@ fn assert_level_zero(asked: &[Sample], dref: Option<f32>, what: &str) {
 /// `vary_by_texture` cases.
 #[test]
 fn a_sample_at_an_implicit_level_without_a_quad_reads_level_zero() {
-    let corpus = corpus();
-    let p = corpus.iter().find(|p| p["name"] == "tex_2d").unwrap();
-    let smpf = program_of(p)
-        .unwrap()
-        .main
-        .into_iter()
-        .find(|i| i.op == Op::Smpf)
-        .unwrap();
-    let program = sample_alone("tex_2d", smpf.offset);
-    for (stage, what) in [(Stage::Vertex, "vs_auto_lod"), (Stage::Kernel, "cs_auto_lod")] {
+    // The `mov r2, u4` writes a register the sample does not read: the
+    // executor refuses a kernel's load of registers nothing has stored to.
+    let program = sample_alone("tex_2d", &shadow_reference());
+    for (stage, what) in [
+        (Stage::Vertex, "vs_auto_lod"),
+        (Stage::Kernel, "cs_auto_lod"),
+    ] {
         let asked = samples_without_a_quad(&program, stage, 0.0, what);
         assert_level_zero(&asked, None, what);
     }
+}
+
+/// The code of `shadow_2d`'s `mov r2, u4`, the reference of its sample.
+fn shadow_reference() -> Vec<u8> {
+    let corpus = corpus();
+    let p = corpus.iter().find(|p| p["name"] == "shadow_2d").unwrap();
+    let main = program_of(p).unwrap().main;
+    let mov = main.iter().find(|i| i.op == Op::Mov).unwrap();
+    let smpf = main.iter().find(|i| i.op == Op::Smpf).unwrap();
+    assert_eq!(smpf.modifier("shadow"), Some(1));
+    hex(p["code"].as_str().unwrap())[mov.offset..mov.offset + mov.len()].to_vec()
 }
 
 /// N1 of #1915: a shadow sample (`Dref`) at an implicit level in a vertex
@@ -824,14 +832,11 @@ fn a_sample_at_an_implicit_level_without_a_quad_reads_level_zero() {
 /// the reference its register holds (`shadow_2d`'s `mov r2, u4`).
 #[test]
 fn a_shadow_sample_at_an_implicit_level_without_a_quad_reads_level_zero() {
-    let corpus = corpus();
-    let p = corpus.iter().find(|p| p["name"] == "shadow_2d").unwrap();
-    let main = program_of(p).unwrap().main;
-    let mov = main.iter().find(|i| i.op == Op::Mov).unwrap();
-    let smpf = main.iter().find(|i| i.op == Op::Smpf).unwrap();
-    assert_eq!(smpf.modifier("shadow"), Some(1));
-    let program = sample_alone("shadow_2d", mov.offset);
-    for (stage, what) in [(Stage::Vertex, "vs_shadow_lod"), (Stage::Kernel, "cs_shadow_lod")] {
+    let program = sample_alone("shadow_2d", &shadow_reference());
+    for (stage, what) in [
+        (Stage::Vertex, "vs_shadow_lod"),
+        (Stage::Kernel, "cs_shadow_lod"),
+    ] {
         let asked = samples_without_a_quad(&program, stage, 0.75, what);
         assert_level_zero(&asked, Some(0.75), what);
     }
@@ -841,11 +846,7 @@ fn a_shadow_sample_at_an_implicit_level_without_a_quad_reads_level_zero() {
 /// `bias` as a vertex shader is still refused by name.
 #[test]
 fn a_bias_without_a_quad_is_refused_by_name() {
-    let corpus = corpus();
-    let p = corpus.iter().find(|p| p["name"] == "bias").unwrap();
-    let main = program_of(p).unwrap().main;
-    let smpf = main.iter().find(|i| i.op == Op::Smpf).unwrap();
-    let program = sample_alone("bias", smpf.offset);
+    let program = sample_alone("bias", &[]);
     let b = Bindings {
         textures: vec![(0, Class::Float)],
         ..Bindings::default()
@@ -853,7 +854,8 @@ fn a_bias_without_a_quad_is_refused_by_name() {
     for stage in [Stage::Vertex, Stage::Kernel] {
         let e = translate(&program, stage, &b).unwrap_err();
         assert!(
-            e.why.contains("an implicit level outside a fragment program"),
+            e.why
+                .contains("an implicit level outside a fragment program"),
             "{e}"
         );
     }
