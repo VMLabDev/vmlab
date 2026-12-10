@@ -10,8 +10,8 @@ use crate::exec::{self, DeviceMemory, Grid};
 use crate::program::from_parts;
 use crate::spirv::num;
 use crate::translate::{
-    Bindings, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, PAGE, PUSH_BYTES, RENDER_CHUNK_SHIFT, TABLE_SECOND, TABLE_TOP,
-    translate,
+    Bindings, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, PAGE, PUSH_BYTES, RENDER_CHUNK_SHIFT,
+    TABLE_SECOND, TABLE_TOP, translate,
 };
 
 /// `mov $r0, thread_in_grid_x`.
