@@ -1426,6 +1426,13 @@ pub struct Gpu {
     /// The device has had a submission (#1889): the first holds the
     /// device's start-up, and its time does not size a budget.
     submitted: bool,
+    /// #1916: two timestamps that bracket each submission of kernels, and
+    /// the nanoseconds of a tick, where the queue writes timestamps: the
+    /// device's time of a submission beside the host's, which also holds
+    /// what the driver does before and after the job (its start-up on the
+    /// device's first). A null pool where the queue has none.
+    timestamps: vk::QueryPool,
+    timestamp_ns: f64,
     /// The RAM the import maps: kept until the device is gone.
     _memory: GuestMemory,
 }
@@ -2012,6 +2019,8 @@ impl Gpu {
                 step_budget: super::cdm::MAX_THREAD_STEPS,
                 render_steps: super::cdm::MAX_RENDER_STEPS,
                 submitted: false,
+                timestamps: vk::QueryPool::null(),
+                timestamp_ns: 0.0,
                 _memory: memory.clone(),
             };
             // From here Drop destroys what was made, the instance included.
@@ -2029,11 +2038,42 @@ impl Gpu {
                     .device
                     .create_fence(&vk::FenceCreateInfo::default(), None)
                     .map_err(vkerr("vkCreateFence"))?;
+                gpu.timestamps(family)?;
                 gpu.shaders()?;
                 gpu.import(memory, mode, dmabuf, host_pointer, host_align, window);
                 Ok(())
             })();
             made.map(|()| gpu)
+        }
+    }
+
+    /// #1916: the pool of the two timestamps of a submission of kernels,
+    /// where the device writes timestamps on compute queues and `family`
+    /// has valid bits.
+    unsafe fn timestamps(&mut self, family: u32) -> VkResult<()> {
+        // SAFETY: the function's contract: handles of this live device.
+        unsafe {
+            let props = self.instance.get_physical_device_properties(self.physical);
+            let families = self
+                .instance
+                .get_physical_device_queue_family_properties(self.physical);
+            let bits = families
+                .get(family as usize)
+                .map_or(0, |f| f.timestamp_valid_bits);
+            if props.limits.timestamp_compute_and_graphics == vk::FALSE || bits == 0 {
+                return Ok(());
+            }
+            self.timestamps = self
+                .device
+                .create_query_pool(
+                    &vk::QueryPoolCreateInfo::default()
+                        .query_type(vk::QueryType::TIMESTAMP)
+                        .query_count(2),
+                    None,
+                )
+                .map_err(vkerr("vkCreateQueryPool"))?;
+            self.timestamp_ns = f64::from(props.limits.timestamp_period);
+            Ok(())
         }
     }
 
@@ -3566,7 +3606,10 @@ impl Gpu {
             let at = |k: u64| status.add(k as usize).cast::<u32>();
             let count = std::ptr::read_volatile(at(vmlab_hv_agx::translate::DRAW_STATUS_COUNT));
             let limit = std::ptr::read_volatile(at(vmlab_hv_agx::translate::DRAW_STATUS_LIMIT));
-            (word != 0, count, limit)
+            // #1916: the carry of the count, so that a wrapped count is
+            // still past its limit.
+            let carry = std::ptr::read_volatile(at(vmlab_hv_agx::translate::DRAW_STATUS_CARRY));
+            (word != 0, super::cdm::render_count(count, carry), limit)
         };
         let budget = self.render_steps;
         self.render_steps =
@@ -3588,7 +3631,7 @@ impl Gpu {
             .filter(|(_, d)| plan.counts_steps(d))
             .map(|(n, _)| n.to_string())
             .collect();
-        if count > limit {
+        if count > u64::from(limit) {
             // #1908: the render's count, which overdraw reaches.
             let chunk = 1u64 << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
             return Err(format!(
@@ -6286,6 +6329,7 @@ impl Drop for Gpu {
             self.device.destroy_shader_module(self.vert_layered, None);
             self.device.destroy_shader_module(self.frag, None);
             self.device.destroy_fence(self.fence, None);
+            self.device.destroy_query_pool(self.timestamps, None);
             self.device.destroy_command_pool(self.pool, None);
             self.device.destroy_device(None);
             self.instance.destroy_instance(None);
