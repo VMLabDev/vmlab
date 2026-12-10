@@ -62,6 +62,14 @@
 //! the layout of its samples side by side, which is what a tile the model
 //! marked uncompressed holds (GD6).
 //!
+//! GZ28b (S4 of `GZ28-REPORT.md`): a kernel that writes or loads a
+//! compressed image, as the copy kernels of Mesa's Vulkan driver do, has
+//! the view's level decompressed in guest memory before its launch
+//! ([`decompress`], `image::Compressed`): the launches before it are waited
+//! for, the job's host copies forgotten, and the kernel then reaches the
+//! image as one that is not compressed. The model writes no compressed
+//! tile (GD6).
+//!
 //! GZ19b (F3 of `GZ19-REPORT.md`): a translated kernel is kept in a
 //! [`KernelCache`] of the renderer, by the guest addresses of its code and
 //! its bindings. The code is read at each launch: the program decoded from
@@ -82,7 +90,7 @@ use vmlab_hv_agx::translate::{self, Bindings, Stage, Translation};
 use super::background;
 use super::cdm::{self, Grid, Launch, Size};
 use super::draw::{self, Sampled};
-use super::image::{self, WrittenImage};
+use super::image::{self, Compressed, WrittenImage};
 use super::queue::Job;
 use super::target::{self, UscList};
 use super::texture::{self, TEXTURE_SIZE};
@@ -140,6 +148,14 @@ pub struct Dispatch {
     /// themselves past their budget and resume in the next submission
     /// (`translate::Interface::resume_bytes`); 0 when they cannot.
     pub resume_bytes: u32,
+    /// The kernel samples at a texel offset it computes, outside a gather
+    /// (GZ28c, `translate::Interface::sample_offsets`): it needs the
+    /// host's `VK_KHR_maintenance8`.
+    pub sample_offsets: bool,
+    /// GZ28b: the compressed images the kernel writes or loads, which
+    /// [`run`] decompresses in guest memory before the launch
+    /// ([`decompress`]).
+    pub decompress: Vec<Compressed>,
 }
 
 impl Dispatch {
@@ -499,9 +515,13 @@ fn translate_kernel(
     // Each image of the kernel: its slot, the image, whether written, and
     // the swizzle of a load.
     let mut found = Vec::new();
+    // GZ28b: the compressed images among them.
+    let mut decompress = Vec::new();
     for &ts in &written {
         let bytes = descriptor(&slots, ts, &what)?;
-        let image = image::decode_pbe(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+        let (image, compressed) =
+            image::decode_written(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+        decompress.extend(compressed);
         found.push((ts, image, true, [0, 1, 2, 3]));
     }
     for &ts in &loaded {
@@ -529,8 +549,24 @@ fn translate_kernel(
             // image of it: a PBE descriptor in sparse mode is refused.
             continue;
         }
+        // GZ28b: a compressed image the kernel loads (the copy kernels of
+        // Mesa's Vulkan driver load the tiles they do not write) is read
+        // plainly after it is decompressed.
+        let plain = texture::Texture {
+            acceleration: None,
+            shape: super::miptree::Shape {
+                compressed: false,
+                ..t.shape
+            },
+            ..t
+        };
         let image =
-            WrittenImage::from_texture(&t).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+            WrittenImage::from_texture(&plain).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+        if let Some(meta) = t.acceleration {
+            let c = Compressed { image, meta };
+            c.tree().map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+            decompress.push(c);
+        }
         found.push((ts, image, false, t.swizzle));
     }
     // GZ16e: each PBE descriptor from the texture table, at the base the
@@ -653,7 +689,59 @@ fn translate_kernel(
         exchange_bytes: i.exchange_bytes,
         sampled,
         resume_bytes: if local_bytes == 0 { i.resume_bytes } else { 0 },
+        sample_offsets: i.sample_offsets,
+        decompress,
     })
+}
+
+/// Decompress the compressed image `c` in guest memory (GZ28b, GD6): the
+/// view's level as [`Compressed::decompress`] makes it, the bytes that
+/// change written back. Gives the solid tiles.
+pub fn decompress(users: &mut UserVm, slot: u32, c: &Compressed) -> Result<usize, String> {
+    let at = c.image.address;
+    let what = |e: String| format!("the compressed image at {at:#x}: {e}");
+    let tree = c.tree().map_err(what)?;
+    let Some(m) = tree.metadata.as_ref() else {
+        return Ok(0);
+    };
+    let mut guest = vec![0u8; tree.size as usize];
+    users
+        .read(slot, at, &mut guest)
+        .map_err(|f| what(f.to_string()))?;
+    let mut meta = vec![0u8; m.size as usize];
+    users
+        .read(slot, c.meta, &mut meta)
+        .map_err(|f| what(format!("its metadata at {:#x}: {f}", c.meta)))?;
+    let (old_guest, old_meta) = (guest.clone(), meta.clone());
+    let solids = c.decompress(&tree, &mut guest, &mut meta).map_err(what)?;
+    write_changed(users, slot, at, &old_guest, &guest).map_err(what)?;
+    write_changed(users, slot, c.meta, &old_meta, &meta).map_err(what)?;
+    Ok(solids)
+}
+
+/// Write the runs of `new` that differ from `old`, the bytes at `at`.
+fn write_changed(
+    users: &mut UserVm,
+    slot: u32,
+    at: u64,
+    old: &[u8],
+    new: &[u8],
+) -> Result<(), String> {
+    let mut i = 0;
+    while i < new.len() {
+        if new[i] == old[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < new.len() && new[i] != old[i] {
+            i += 1;
+        }
+        users
+            .write(slot, at + start as u64, &new[start..i])
+            .map_err(|f| f.to_string())?;
+    }
+    Ok(())
 }
 
 /// The bytes of local memory a kernel's `USC Shared` word names (GF22,
@@ -726,6 +814,20 @@ pub fn run(
         if dispatch.samples() && pending && !by_address {
             device.wait(users)?;
             pending = false;
+        }
+        // GZ28b: a compressed image is decompressed in guest memory before
+        // the launch, after the launches before it wrote it there, and
+        // every host copy of the job is made again from guest memory.
+        if !dispatch.decompress.is_empty() {
+            if pending {
+                device.wait(users)?;
+                pending = false;
+            }
+            device.forget_images();
+            for c in &dispatch.decompress {
+                decompress(users, job.vm_slot, c)
+                    .map_err(|e| format!("the kernel of the launch at {:#x}: {e}", dispatch.at))?;
+            }
         }
         if by_address {
             // The images written back, and GD4's copies taken again from

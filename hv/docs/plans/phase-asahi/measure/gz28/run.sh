@@ -10,13 +10,16 @@
 #                                    in <every> of them
 #   run.sh sample                    the gate's sample (all must pass)
 #
+# GZ28_NAMES=<file> takes only the cases of <list> that the file names, one
+# a line (GZ28c's rerun of the cases of one cause).
 # The assets go to b1921/assets (the Mesa userland, the image of deqp-vk
 # with the case lists of GZ28, m1n1 and the kernel of the stage gz22; a
 # folder of assets of another card may be copied there first, the scripts
 # build on what they find; a run builds only what is missing). Each run is on renderD129 through RADV's ICD
 # alone, under C2's lock for at most 30 minutes. The output goes to
 # b1921/results/<list>-<from>-<time>.log, and the lines by case (`@R` and
-# `@H`) to the .txt beside it. GZ28_DIR is another work folder.
+# `@H`) to the .txt beside it. GZ28_DIR is another work folder. GZ28_CASES
+# is a file of case names: only the cases of <list> that it names run.
 # check-shell-paths: no-errexit the exit status of the run is reported, not acted on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
@@ -59,6 +62,8 @@ VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 	VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE=/dev/dri/renderD129 \
 	VMLAB_HV_TEST_APPLE_GZ28_LIST="$what" VMLAB_HV_TEST_APPLE_GZ28_FROM="$from" \
 	VMLAB_HV_TEST_APPLE_GZ28_COUNT="$count" VMLAB_HV_TEST_APPLE_GZ28_EVERY="$every" \
+	VMLAB_HV_TEST_APPLE_GZ28_NAMES="${GZ28_NAMES:-}" \
+	VMLAB_HV_TEST_APPLE_GZ28_CASES="${GZ28_CASES:-}" \
 	VMLAB_HV_TEST_APPLE_GZ28_OUT="$b/results/$what-$from-$stamp.txt" \
 	VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
 	flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 \

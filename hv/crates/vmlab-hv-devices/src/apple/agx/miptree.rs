@@ -48,6 +48,8 @@ pub const MAX_SIDE: u32 = 16384;
 /// The most layers of one image: the descriptor's 14 bits of depth, times
 /// the six faces of a cube.
 pub const MAX_LAYERS: u32 = 16384 * 6;
+/// The most levels a descriptor names (the 4 bits of a PBE's `Levels`).
+pub const MAX_LEVELS: u32 = 16;
 /// The most bytes one image spans in guest RAM, and the most its host form
 /// takes (GR8).
 pub const MAX_IMAGE_BYTES: u64 = 256 << 20;
@@ -113,6 +115,11 @@ pub struct Shape {
     /// A 3D image: its depth minifies with the levels and counts toward
     /// their number.
     pub mipmapped_z: bool,
+    /// The fewest levels a mipmapped image is laid out with: the levels a
+    /// PBE names (`Levels`) when they are more than its sides give, as a
+    /// 3D image's 2D-array view names its depth's levels (GZ28b). 0 for
+    /// the levels of the sides alone.
+    pub min_levels: u32,
     /// A linear image's row stride in bytes.
     pub linear_stride: u32,
     /// A linear array's layer stride in bytes; 0 for the default, the rows
@@ -263,12 +270,18 @@ impl Miptree {
                 shape.width, shape.height, shape.layers
             ));
         }
+        if shape.min_levels > MAX_LEVELS {
+            return Err(format!(
+                "an image of {} levels, past the {MAX_LEVELS} a descriptor names",
+                shape.min_levels
+            ));
+        }
         let count = if shape.mipmapped {
             let mut major = shape.width.max(shape.height);
             if shape.mipmapped_z {
                 major = major.max(shape.layers);
             }
-            major.ilog2() + 1
+            (major.ilog2() + 1).max(shape.min_levels)
         } else {
             1
         };
