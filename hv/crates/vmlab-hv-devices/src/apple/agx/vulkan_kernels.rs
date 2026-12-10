@@ -373,7 +373,13 @@ impl<'a> Dispatches<'a> {
             )));
         }
         let format = u.image.storage_format().map_err(what)?;
-        let tree = u.image.miptree().map_err(what)?;
+        // GZ28j (F9): the span ends at the view's level, which a one-level
+        // view near the end of an image does not read past.
+        let tree = u
+            .image
+            .miptree()
+            .map_err(what)?
+            .through_level(u.image.level);
         let (extent, layers) = u.image.extent(&tree);
         let (_, len) = u.image.view_range(&tree);
         if self.image_bytes + len > MAX_JOB_IMAGE_BYTES {
@@ -676,6 +682,17 @@ impl<'a> Dispatches<'a> {
             users
                 .read(self.slot, t.texture.address, &mut guest)
                 .map_err(|f| what(f.to_string()))?;
+            // GZ28a (#1945): a compressed texture is read through its
+            // metadata, which `libagx_fast_clear` marks solid.
+            if let Some((va, size)) = super::metadata_span(&t.texture, &tree).map_err(what)? {
+                super::ranges(users, self.slot, va, size).map_err(what)?;
+                let mut meta = vec![0u8; size as usize];
+                users
+                    .read(self.slot, va, &mut meta)
+                    .map_err(|f| what(format!("the metadata at {va:#x}: {f}")))?;
+                let undefined = tree.resolve_compression(&mut guest, &meta).map_err(what)?;
+                super::note_undefined_tiles(t.texture.address, undefined);
+            }
             guest
         };
         let host = tree.to_host(&guest);

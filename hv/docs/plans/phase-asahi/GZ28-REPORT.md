@@ -313,7 +313,7 @@ A proposed split for the leader, none of it built here:
   (81), a non-constant sample offset outside a gather (about 100, check
   whether Mesa emits it for a gather only), more than one viewport (42),
   `smpi` read-write outside a kernel's fetch (20), the level count of a
-  written image (16).
+  written image (16). The viewports are done (GZ28d, #1948).
 - **S5**: F6's SIGSEGV, the 8 `maintenance6` mismatches and
   `image_atomic_op_local_size_1`.
 - **S6**: the `stack_*` ops in the decoder's table (1,432 instructions).
@@ -527,6 +527,68 @@ while other work loaded helios; alone it took 64.6 ms
   slices of `glsl` will rerun them.
 - The 11 shadow cases stay at GZ9b's depth comparison.
 
+## GZ28d: draws of more than one viewport (#1948)
+
+The cause of S4 with 42 cases: `draw N: 2 viewports, of which GZ7c draws
+one`, every one in `tessellation.tess_io` (`level_io` 2, `max_in_out` 40).
+Mesa's `hk_flush_vp_state` and `agx_nir_lower_uvs.c` were read for facts
+(D3), nothing was copied. Codes `V1` to `V4` are new and belong to this
+section.
+
+- **V1. A draw keeps every viewport and a scissor for each**
+  (`draw::views`, `Draw::viewports`, `Draw::scissors`). hk writes one
+  hardware scissor per viewport, in order, and names the first in `Depth
+  bias/Scissor`, so viewport `i` takes entry `index + i` of the job's
+  scissor array. That the hardware picks the entry by the viewport index
+  is *inferred* from that layout. A viewport of no area is given to the
+  host as one pixel under an empty scissor, and a draw whose every
+  scissor is empty draws nothing. A draw of more than 16 viewports
+  (`HK_MAX_VIEWPORTS`) is refused by name.
+- **V2. The viewport index is the high half of the layer and viewport
+  word** (`agx_nir_lower_uvs.c` packs the layer low and the viewport
+  high). The vertex translation now writes `ViewportIndex` from it beside
+  `Layer` (`translate/vertex.rs`, both the immediate and the register
+  index of `st_var`). On AGX the tessellation and geometry stages run as
+  kernels ahead of one hardware vertex shader, so this one word is the
+  index for all three stages. A vertex shader that writes no such word
+  draws into viewport 0, whatever the count, which is what the 42 cases
+  need.
+- **V3. The host takes the count of viewports as dynamic state**
+  (`VIEWPORT_WITH_COUNT` and `SCISSOR_WITH_COUNT`, Vulkan 1.3) in every
+  pipeline of the renderer, and `multiViewport` is enabled where the host
+  has it. A draw of several viewports on a host without it, or past its
+  `maxViewports`, is refused by name.
+- **V4. Tests**:
+  `st_var_of_the_layer_word_writes_the_layer_and_the_viewport_from_its_halves`
+  (`vertex_tests.rs`, on the executor),
+  `the_views_of_a_draw_take_one_scissor_each_from_the_first_entry`, and the
+  host test `a_draw_of_two_viewports_lands_in_the_one_its_vertex_shader_names`
+  (`render_tests.rs`): one triangle, two viewports (the left and the right
+  half) and two scissors, drawn with no word (viewport 0), with viewport
+  0 and with viewport 1, whose scissor (entry 1) cuts the bottom half.
+  It passed on RADV `renderD129` at `85a9165c4`, 6 of 6 with the
+  triangle and layered render tests.
+
+The rerun, on RADV `renderD129` at `85a9165c4` in `/home/vmlab/src/stc/b1948`
+(`flock win3d-gpu-AMD1.lock`, `timeout 1800`), with the baseline's slices:
+
+| Run | Cases | Pass | Fail | NotSupported | Time |
+|---|---|---|---|---|---|
+| `run.sh tessellation 0 "" 4`, baseline | 276 | 55 | 42 | 179 | 272 s |
+| the same, at `85a9165c4` | 276 | 97 | 0 | 179 | 241 s |
+| `run.sh geometry`, baseline | 199 | 156 | 23 | 20 | 195 s |
+| the same, at `85a9165c4` | 199 | 158 | 21 | 20 | 201 s |
+
+Each of the 42 cases of this cause went from Fail to Pass, and no other
+case of `tessellation` changed. `geometry` was rerun for its layered draws,
+whose vertex shaders write the word and now write `ViewportIndex` too:
+none of them changed; `geometry.basic.output_vary_by_texture` and
+`output_vary_by_texture_instancing` went from Fail to Pass, which is #1941's
+fix of a vertex shader's texture bindings, merged since the baseline. The
+`@R` and `@H` lines are in `measure/gz28/gz28d-tessellation.txt.gz` and
+`measure/gz28/gz28d-geometry.txt.gz`. No Xid and no lost device was
+seen.
+
 ## Commands
 
 ```
@@ -537,4 +599,169 @@ measure/gz28/run.sh sample
 GZ28_LAVAPIPE=1 GZ28_NAMES=<file> measure/gz28/run.sh glsl
 python3 measure/gz28/table.py measure/gz28/baseline.txt.gz 1
 just ci::hv-gate-gz11
+```
+
+## GZ28a: F6 and S5
+
+Card #1945 took F6 and S5. Measured on helios on 2026-12-10 in the work
+folder `/home/vmlab/src/stc/b1945`, on RADV `renderD129` (`flock
+win3d-gpu-AMD1.lock`, `timeout 1800` per run) and on lavapipe in the
+container, at `179140167`. Mesa's `hk_cmd_meta.c` and `libagx` were read
+for facts (D3), nothing was copied.
+
+**F6, the SIGSEGV on a vCPU, is fixed** (`57e7a299b`). The draw pipeline
+layout keeps the fragment program's bindings in set 0 and the vertex
+program's in set 1, but the translator put the texture, the sampler and
+the heap of every module in set 0. A vertex module that samples thus read
+the fragment program's descriptors. Under gdb on lavapipe the crash was in
+`vkCreateGraphicsPipelines` (from `draw_pipeline`) or in the JIT code of a
+worker thread. On RADV it was the SIGSEGV after a lost device, the 48 lines
+below. The texture, the sampler and
+the heap now take the set of the module's stage. The test
+`the_textures_and_samplers_of_a_module_are_in_the_set_of_its_stage`
+(`vmlab-hv-agx`, `tests/sample.rs`, `1b7451e53`) failed before the fix
+("Vertex: binding 1 is in set 0") and passes after it.
+
+Correction to "The failures by kind": the baseline does hold lost devices.
+48 lines of `baseline.txt.gz` say the host lost the Vulkan device, in 24
+cases, all `glsl.texture_functions.*_vertex`. That is F6.
+
+**The 8 `maintenance6` mismatches of S5 are fixed** (`0b8c111fd`). Their
+`indexed_draw` render pass draws nothing, which honeykrisp turns into a
+clear of the image. On a compressed image that clear is the kernel
+`libagx_fast_clear`: it writes only the metadata (every subtile solid) and
+8 copies of the colour at the start of each 16x16 tile. The model read the
+image without its metadata, so a copy of it out held the colour in 8
+texels of each tile and 0 in the rest. The texture reader of draws and
+kernels now reads the metadata (`vulkan::metadata_span`) and resolves an
+all-solid tile to its colour (`Miptree::resolve_compression`). A tile in
+any other mode, a short metadata buffer, a solid tile of a multisampled
+image and a solid tile whose 8 copies differ are refused by name (GD6).
+The test `a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel`
+(`vmlab-hv-devices`, `texture_tests.rs`) covers it. The `count` variants
+use a 32x32 image, which is not compressed, and passed before. Splitting
+the launch into parts (#1882) was ruled out: the cases failed the same
+with the split turned off. The 16 `nulldescriptor` cases of the `count`
+variants that fail are not S5 (a null index buffer) and were not run here.
+
+**`image_atomic_op_local_size_1` is not traced.** It fails on RADV and on
+lavapipe with "Comparison failed for pixel 0" (the CTS stops at the first
+mismatch), and `image_atomic_op_local_size_8` passes. It is not the split
+of the launch. The two kernels differ: local_size_1 writes 0 to the image
+through `ts0` under `thread_index_in_threadgroup == 0`, then does a global
+`atomic add`, and its preamble writes 64-bit uniforms at odd indices
+(`mov du15, dr4`) and adds the base uniforms `u20`/`u21` to both the
+thread and the group ids. local_size_8 reduces with `simd iadd` first. The
+translator's `UniformStore` copies the halves one by one, so an odd index
+is not the cause by itself. The next step is the ordering of the image
+write against the atomic, and the values of `u20`/`u21`.
+
+The reruns at `179140167`:
+
+| case | before | RADV | lavapipe |
+| --- | --- | --- | --- |
+| `indexed_draw.*_maintenance6` (10 cases, the 8 of S5 among them) | 8 Fail | 10 Pass | |
+| `texture.sampler2d_fixed_vertex` | Fail, lost device | Fail, image mismatch (S4) | Fail, image mismatch (S4) |
+| `textureoffset.repeat.usampler2d_vertex` | no result (the SIGSEGV) | Pass | Pass |
+| `texture.isamplercubearray_bias_fragment` | Fail | Fail | Fail |
+| `textureoffset.repeat.sparse_sampler2dshadow_vertex` | NotSupported | NotSupported | NotSupported |
+| `image_atomic_op_local_size_1` | Fail | Fail | Fail |
+| `image_atomic_op_local_size_8` | Pass | Pass | Pass |
+
+`sampler2d_fixed_vertex` now fails on a kernel writing a compressed image,
+which is S4's largest cause, and no longer on F6.
+
+A wider run on lavapipe, `glsl 16032 160 24` (160 cases of
+`texture_functions`, one in 24): every case gave a result, with no fatal signal and no lost
+device. 54 passed, 79 failed with an image mismatch and 27 were not
+supported. Those mismatches are lavapipe's and are not compared with the
+RADV baseline here.
+
+What is left of S5: `image_atomic_op_local_size_1`.
+
+Commands (in the work folder of `measure/gz28/run.sh`; set
+`VMLAB_HV_TEST_APPLE_GZ28_IMAGES=1` to have each case's result and
+reference images logged as `@I` lines, the `.qpa`'s `<Image>` elements):
+
+```
+measure/gz28/run.sh draw.dynamic_rendering.primary_cmd_buff.indexed_draw 0 2
+measure/gz28/run.sh draw.dynamic_rendering.primary_cmd_buff.indexed_draw 52 8
+measure/gz28/run.sh compute.pipeline.basic 16 2
+measure/gz28/run.sh glsl 16416 2 24
+measure/gz28/run.sh glsl 19224 2 24
+```
+
+## GZ28j: F9, F10, N2 and N3
+
+Card #1959 took F9 and F10 of GZ28b and the review notes N2 and N3 of
+#1946.
+
+- **F9, a one-level view that reads past its image, is fixed.** A view of
+  one level of a block-compressed image in a format of its blocks starts
+  at the level's address and names the image's `Page-aligned layers`, so
+  `Miptree::size` of its layout is a whole page from that address.
+  `Miptree::through_level` drops the levels after the view's and ends the
+  span at the last byte of an element of the levels it keeps, in the last
+  layer. The kernel's storage image (`vulkan_kernels.rs`) reads and writes
+  back that span. Test: `a_one_level_view_spans_to_its_last_element_and_no_further`
+  (`image_compressed_tests.rs`): 224 bytes of a 4 by 3 level whose layout
+  is a page, read and written back as from the padded span.
+- **N3.** `compute::decompress` reads and writes the same span. Test:
+  `a_compressed_image_whose_level_ends_at_the_last_mapped_page_is_decompressed`
+  (`cdm_tests.rs`): the image of the GZ28b scene placed so that its level
+  ends at the last mapped page, with its layer padded to the page after.
+- **F10, decided by the leader.** A metadata word that is neither plain
+  nor solid is memory the image never wrote (the model writes no other
+  word), whose texels Vulkan leaves undefined. `Miptree::resolve_compression`
+  (the texture reader of draws and kernels) and `Compressed::decompress`
+  read such a tile as a plain one and count it; the caller logs one debug
+  line per image read with its address. A solid tile whose eight copies
+  differ, and a solid tile of a multisampled image, are still refused by
+  name. `Target::load_meta` (a render target's load) and `zs::check_plain`
+  keep their refusal. Tests:
+  `a_tile_neither_plain_nor_solid_is_undefined_texels_and_a_solid_one_is_checked`,
+  `a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel`
+  (changed: another mode and a mix are now read as plain), and the GZ28b
+  job test (an undefined tile dispatches and is marked uncompressed, a
+  solid tile whose copies differ fails the job).
+- **N2.** A compressed image that a kernel only loads is still
+  decompressed in guest memory. Decompressing into host memory only would
+  not serve a kernel that reaches the image by address, which reads guest
+  memory. The change is safe because no reader sees it: every reader of a
+  compressed image's texels is the model and goes through the metadata,
+  which gives the same texels before and after; the texels are written
+  before the metadata (a word read at any time names texels that hold its
+  values); the guest CPU reads no optimally tiled image's memory in a
+  defined way; and Mesa's `libagx_decompress` rewrites an image in place
+  the same way. The reason is in `compute.rs`. Test:
+  `decompressing_an_image_for_a_load_changes_no_texel_any_reader_sees`.
+
+### The rerun
+
+The nine cases, rerun on RADV `renderD129` at `2262badbe` with
+`GZ28_CASES` (`texture` in 37 s, `glsl` in 26 s, work folder `b1959`); the
+lines are in `measure/gz28/rerun-gz28j.txt.gz`. No case logs `no entry at
+level` or a refused metadata mode.
+
+| Case | Before (GZ28b) | Now |
+|---|---|---|
+| `glsl.texture_gather.offset.min_required_offset.2d.rgba8.size_npot.mirrored_repeat_clamp_to_edge` | Fail, F10 | Pass |
+| `glsl.texture_gather.offset.min_required_offset.2d.rgba8ui.size_npot.mirrored_repeat_clamp_to_edge` | Fail, F10 | Pass |
+| `texture.compressed.bc1_rgba_srgb_block_2d_compute_pot_compute` | Fail, F9 | Pass |
+| `texture.compressed.eac_r11g11_unorm_block_2d_compute_npot_compute` | Fail, F9 | Pass |
+| `texture.compressed.astc_10x10_srgb_block_2d_compute_npot_compute` | Fail, F9 | Fail, GH15 |
+| `texture.compressed.astc_10x6_srgb_block_2d_compute_pot_compute` | Fail, F9 | Fail, GH15 |
+| `texture.compressed.astc_4x4_srgb_block_voidextent_2d_npot` | Fail, F9 | Fail, GH15 |
+| `texture.compressed.astc_6x6_srgb_block_voidextent_2d_pot` | Fail, F9 | Fail, GH15 |
+| `texture.compressed.astc_8x6_unorm_block_2d_compute_npot_compute` | Fail, F9 | Fail, GH15 |
+
+The five ASTC cases now pass the kernel that wrote their view and stop at
+the draw that samples it: RADV samples no ASTC texture and the renderer
+decodes none (GH15).
+
+Command (in the checkout of the branch):
+
+```
+GZ28_DIR=<work folder> GZ28_CASES=<file of the nine names> measure/gz28/run.sh texture 0
+GZ28_DIR=<work folder> GZ28_CASES=<file of the nine names> measure/gz28/run.sh glsl 0
 ```

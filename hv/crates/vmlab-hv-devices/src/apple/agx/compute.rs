@@ -551,7 +551,20 @@ fn translate_kernel(
         }
         // GZ28b: a compressed image the kernel loads (the copy kernels of
         // Mesa's Vulkan driver load the tiles they do not write) is read
-        // plainly after it is decompressed.
+        // plainly after it is decompressed. GZ28j (N2): that changes guest
+        // memory for a read, which is safe because no reader sees the
+        // change. The model is the only reader of a compressed image's
+        // texels, and every one of its readers goes through the metadata
+        // (`Miptree::resolve_compression`, `Target::load_meta`,
+        // `Compressed::decompress`), which gives the same texels before
+        // and after: a solid tile's colour is written to its texels before
+        // its word is marked plain, so a word read at any point names
+        // texels that hold that colour, and a plain, zero or undefined
+        // tile keeps its bytes. The guest's CPU cannot read an optimally
+        // tiled image's memory in a defined way, and Mesa's own
+        // `libagx_decompress` rewrites an image in place the same way.
+        // Decompressing into host memory only would not serve a kernel
+        // that reaches the image by address, which reads guest memory.
         let plain = texture::Texture {
             acceleration: None,
             shape: super::miptree::Shape {
@@ -696,11 +709,13 @@ fn translate_kernel(
 
 /// Decompress the compressed image `c` in guest memory (GZ28b, GD6): the
 /// view's level as [`Compressed::decompress`] makes it, the bytes that
-/// change written back. Gives the solid tiles.
+/// change written back, the texels first and then the metadata (N2 of
+/// GZ28j). The span read ends at the view's level (F9, N3). Gives the
+/// solid tiles.
 pub fn decompress(users: &mut UserVm, slot: u32, c: &Compressed) -> Result<usize, String> {
     let at = c.image.address;
     let what = |e: String| format!("the compressed image at {at:#x}: {e}");
-    let tree = c.tree().map_err(what)?;
+    let tree = c.tree().map_err(what)?.through_level(c.image.level);
     let Some(m) = tree.metadata.as_ref() else {
         return Ok(0);
     };
@@ -713,10 +728,17 @@ pub fn decompress(users: &mut UserVm, slot: u32, c: &Compressed) -> Result<usize
         .read(slot, c.meta, &mut meta)
         .map_err(|f| what(format!("its metadata at {:#x}: {f}", c.meta)))?;
     let (old_guest, old_meta) = (guest.clone(), meta.clone());
-    let solids = c.decompress(&tree, &mut guest, &mut meta).map_err(what)?;
+    let found = c.decompress(&tree, &mut guest, &mut meta).map_err(what)?;
+    if found.undefined > 0 {
+        log::debug!(
+            "the compressed image at {at:#x}: {} tiles of level {} whose metadata is neither plain nor solid, memory the image never wrote, read as plain (undefined texels, F10)",
+            found.undefined,
+            c.image.level
+        );
+    }
     write_changed(users, slot, at, &old_guest, &guest).map_err(what)?;
     write_changed(users, slot, c.meta, &old_meta, &meta).map_err(what)?;
-    Ok(solids)
+    Ok(found.solid)
 }
 
 /// Write the runs of `new` that differ from `old`, the bytes at `at`.

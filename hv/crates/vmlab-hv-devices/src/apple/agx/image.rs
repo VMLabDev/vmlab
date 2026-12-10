@@ -245,26 +245,30 @@ impl Compressed {
     }
 
     /// Decompress the view's level, every layer of the view, in `guest`
-    /// (the image's span, [`Miptree::size`] bytes) and `meta` (the
-    /// metadata, its `size` bytes): a tile marked uncompressed, or zero as
-    /// fresh metadata is, holds its texels plainly; a tile whose every
-    /// subtile is solid holds one colour, eight copies of it at its start
-    /// (`libagx_fast_clear`), which are written to every texel of the tile.
-    /// A tile in any other mode is refused by name (GD8). Every tile of
-    /// the level is then marked uncompressed. Gives the solid tiles.
+    /// (the image's span, [`Miptree::size`] bytes of [`Compressed::tree`]
+    /// or of its [`Miptree::through_level`] at the view's level) and `meta`
+    /// (the metadata, its `size` bytes): a tile marked uncompressed, or
+    /// zero as fresh metadata is, holds its texels plainly; a tile whose
+    /// every subtile is solid holds one colour, eight copies of it at its
+    /// start (`libagx_fast_clear`), which are written to every texel of the
+    /// tile, and a solid tile whose copies differ is refused by name (GD8).
+    /// GZ28j (F10): a word that is neither is memory the image never wrote
+    /// (the model writes no other), undefined texels, kept as they are.
+    /// Every tile of the level is then marked uncompressed.
     pub fn decompress(
         &self,
         tree: &Miptree,
         guest: &mut [u8],
         meta: &mut [u8],
-    ) -> Result<usize, String> {
+    ) -> Result<Decompressed, String> {
+        let none = Decompressed::default();
         let Some(m) = tree.metadata.as_ref() else {
-            return Ok(0);
+            return Ok(none);
         };
         let level = self.image.level;
         let Some(&(_, tw, th)) = m.levels.get(level as usize) else {
             // A level too small to have metadata is never compressed.
-            return Ok(0);
+            return Ok(none);
         };
         let bytes = self.image.shape.element.bytes;
         let plain = super::miptree::uncompressed_tile_word(bytes)
@@ -293,7 +297,7 @@ impl Compressed {
             }
             Ok(at)
         };
-        let mut solids = 0;
+        let mut out = none;
         for z in 0..lv.layers {
             for ty in 0..th {
                 for tx in 0..tw {
@@ -303,9 +307,8 @@ impl Compressed {
                         continue;
                     }
                     if word != solid {
-                        return Err(format!(
-                            "a compressed image: the tile ({tx}, {ty}) of layer {z} is in mode {word:#018x}, which the model does not decode"
-                        ));
+                        out.undefined += 1;
+                        continue;
                     }
                     let (x0, y0) = (tx * pw, ty * ph);
                     let from = tree.offset(level, z, x0, y0) as usize;
@@ -326,7 +329,7 @@ impl Compressed {
                             }
                         }
                     }
-                    solids += 1;
+                    out.solid += 1;
                 }
             }
         }
@@ -338,8 +341,18 @@ impl Compressed {
                 }
             }
         }
-        Ok(solids)
+        Ok(out)
     }
+}
+
+/// What [`Compressed::decompress`] found in the view's level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Decompressed {
+    /// Solid tiles, filled with their colour.
+    pub solid: usize,
+    /// Tiles whose metadata is neither plain nor solid (F10): undefined
+    /// texels, kept as they are.
+    pub undefined: usize,
 }
 
 impl WrittenImage {

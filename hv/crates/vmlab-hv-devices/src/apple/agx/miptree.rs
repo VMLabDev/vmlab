@@ -228,6 +228,20 @@ pub fn uncompressed_tile_word(bytes: u32) -> Option<u64> {
     Some(mode * 0x0101_0101_0101_0101)
 }
 
+/// The mode of a solid 8 by 4 subtile, by the bytes of a pixel, replicated
+/// to the 8 bytes of a 16 by 16 tile (`ail_tile_mode_solid`): the tile
+/// that `libagx_fast_clear` writes, Mesa's clear of a compressed image.
+pub fn solid_tile_word(bytes: u32) -> Option<u64> {
+    let mode: u64 = match bytes {
+        1 => 0x60,
+        2 => 0x01,
+        4 => 0x03,
+        8 | 16 => 0x07,
+        _ => return None,
+    };
+    Some(mode * 0x0101_0101_0101_0101)
+}
+
 impl Miptree {
     /// The layout of `shape`, or the reason it is refused.
     pub fn new(shape: Shape) -> Result<Miptree, String> {
@@ -580,6 +594,33 @@ impl Miptree {
         self.offset(level, layer, x, y) + u64::from(sample) * u64::from(self.shape.element.bytes)
     }
 
+    /// GZ28j (F9): the layout of a view whose last level is `level`: the
+    /// levels after it dropped and [`Miptree::size`] ending at the last
+    /// byte an element of the levels kept takes, not at the end of the
+    /// last layer's padding. A view of one level of a block-compressed
+    /// image in a format of its blocks starts at the level's address and
+    /// names the image's `Page-aligned layers`, so its padded span is a
+    /// whole page from that address, which can run past the image's last
+    /// mapped page. The caller keeps `level` inside the tree.
+    pub fn through_level(&self, level: u32) -> Miptree {
+        let mut tree = self.clone();
+        tree.levels.truncate(level as usize + 1);
+        let bytes = u64::from(self.shape.pixel_bytes());
+        let end = tree
+            .levels
+            .iter()
+            .enumerate()
+            .map(|(l, lv)| {
+                // An element's offset grows with each coordinate, so the
+                // last element of the level's last layer is its last byte.
+                self.offset(l as u32, lv.layers - 1, lv.width_el - 1, lv.height_el - 1) + bytes
+            })
+            .max()
+            .unwrap_or(0);
+        tree.size = end.min(self.size);
+        tree
+    }
+
     /// The offset of level `level`'s first layer in the host form.
     pub fn host_offset(&self, level: u32) -> u64 {
         self.levels[..level as usize]
@@ -660,6 +701,80 @@ impl Miptree {
         let mask = (1u32 << bits) - 1;
         let index = (spread(x & mask) | spread(y & mask) << 1) + (u64::from(major & !mask) << bits);
         Some(u64::from(layer) * m.layer_stride + at + index * 8)
+    }
+
+    /// GZ28a (#1945): the texels of a compressed image in `guest` (its span
+    /// from its address) as a reader of it sees them, by its metadata buffer
+    /// `meta`. A tile marked uncompressed holds its texels in the image's
+    /// layout, and so does a tile of zero metadata, that of a fresh buffer.
+    /// A tile marked solid in every subtile, as `libagx_fast_clear` writes
+    /// it, is the colour at its first texel in every texel; the clear
+    /// writes that colour into the first 8 texels of the tile, one for each
+    /// 8 by 4 subtile, and which copy a subtile reads is not known, so a
+    /// solid tile whose copies differ is refused, as is a solid tile of a
+    /// multisampled image, by name: the model does not decode the GPU's
+    /// compression (GD6).
+    ///
+    /// GZ28j (F10): a word that is neither plain nor solid is memory the
+    /// image never wrote, as the model is the only writer of compressed
+    /// tiles and writes only those two. Vulkan leaves such texels
+    /// undefined, so the tile is read as a plain one. Gives the tiles read
+    /// so, for the caller to log once for the image.
+    pub fn resolve_compression(&self, guest: &mut [u8], meta: &[u8]) -> Result<usize, String> {
+        let Some(m) = &self.metadata else {
+            return Ok(0);
+        };
+        if (meta.len() as u64) < m.size {
+            return Err(format!(
+                "a metadata buffer of {} bytes, which needs {}",
+                meta.len(),
+                m.size
+            ));
+        }
+        let bytes = self.shape.element.bytes;
+        let plain = uncompressed_tile_word(bytes)
+            .ok_or_else(|| format!("a compressed image of {bytes}-byte pixels"))?;
+        let solid = solid_tile_word(bytes)
+            .ok_or_else(|| format!("a compressed image of {bytes}-byte pixels"))?;
+        let n = bytes as usize;
+        let mut undefined = 0;
+        for (level, &(_, tw, th)) in m.levels.iter().enumerate() {
+            let lv = &self.levels[level];
+            for z in 0..self.shape.layers {
+                for ty in 0..th {
+                    for tx in 0..tw {
+                        let at = self.metadata_offset(level, z, tx, ty).unwrap() as usize;
+                        let word = u64::from_le_bytes(meta[at..at + 8].try_into().unwrap());
+                        if word == plain || word == 0 {
+                            continue;
+                        }
+                        if word != solid {
+                            undefined += 1;
+                            continue;
+                        }
+                        let tile = format!("tile ({tx}, {ty}) of level {level}, layer {z}");
+                        if self.shape.samples > 1 {
+                            return Err(format!("a solid {tile} of a multisampled image"));
+                        }
+                        let (x0, y0) = (tx * 16, ty * 16);
+                        let first = self.offset(level as u32, z, x0, y0) as usize;
+                        let colour = guest[first..first + n].to_vec();
+                        if (1..8).any(|k| guest[first + k * n..first + (k + 1) * n] != colour[..]) {
+                            return Err(format!(
+                                "a solid {tile} whose 8 colours differ, which the model does not decode (GD6)"
+                            ));
+                        }
+                        for y in y0..(y0 + 16).min(lv.height_el) {
+                            for x in x0..(x0 + 16).min(lv.width_el) {
+                                let o = self.offset(level as u32, z, x, y) as usize;
+                                guest[o..o + n].copy_from_slice(&colour);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(undefined)
     }
 
     /// Mark every tile of the metadata buffer `meta` uncompressed: the form
