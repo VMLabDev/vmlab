@@ -524,3 +524,78 @@ measure/gz28/run.sh compute.pipeline.basic 16 2
 measure/gz28/run.sh glsl 16416 2 24
 measure/gz28/run.sh glsl 19224 2 24
 ```
+
+## GZ28j: F9, F10, N2 and N3
+
+Card #1959 took F9 and F10 of GZ28b and the review notes N2 and N3 of
+#1946.
+
+- **F9, a one-level view that reads past its image, is fixed.** A view of
+  one level of a block-compressed image in a format of its blocks starts
+  at the level's address and names the image's `Page-aligned layers`, so
+  `Miptree::size` of its layout is a whole page from that address.
+  `Miptree::through_level` drops the levels after the view's and ends the
+  span at the last byte of an element of the levels it keeps, in the last
+  layer. The kernel's storage image (`vulkan_kernels.rs`) reads and writes
+  back that span. Test: `a_one_level_view_spans_to_its_last_element_and_no_further`
+  (`image_compressed_tests.rs`): 224 bytes of a 4 by 3 level whose layout
+  is a page, read and written back as from the padded span.
+- **N3.** `compute::decompress` reads and writes the same span. Test:
+  `a_compressed_image_whose_level_ends_at_the_last_mapped_page_is_decompressed`
+  (`cdm_tests.rs`): the image of the GZ28b scene placed so that its level
+  ends at the last mapped page, with its layer padded to the page after.
+- **F10, decided by the leader.** A metadata word that is neither plain
+  nor solid is memory the image never wrote (the model writes no other
+  word), whose texels Vulkan leaves undefined. `Miptree::resolve_compression`
+  (the texture reader of draws and kernels) and `Compressed::decompress`
+  read such a tile as a plain one and count it; the caller logs one debug
+  line per image read with its address. A solid tile whose eight copies
+  differ, and a solid tile of a multisampled image, are still refused by
+  name. `Target::load_meta` (a render target's load) and `zs::check_plain`
+  keep their refusal. Tests:
+  `a_tile_neither_plain_nor_solid_is_undefined_texels_and_a_solid_one_is_checked`,
+  `a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel`
+  (changed: another mode and a mix are now read as plain), and the GZ28b
+  job test (an undefined tile dispatches and is marked uncompressed, a
+  solid tile whose copies differ fails the job).
+- **N2.** A compressed image that a kernel only loads is still
+  decompressed in guest memory. Decompressing into host memory only would
+  not serve a kernel that reaches the image by address, which reads guest
+  memory. The change is safe because no reader sees it: every reader of a
+  compressed image's texels is the model and goes through the metadata,
+  which gives the same texels before and after; the texels are written
+  before the metadata (a word read at any time names texels that hold its
+  values); the guest CPU reads no optimally tiled image's memory in a
+  defined way; and Mesa's `libagx_decompress` rewrites an image in place
+  the same way. The reason is in `compute.rs`. Test:
+  `decompressing_an_image_for_a_load_changes_no_texel_any_reader_sees`.
+
+### The rerun
+
+The nine cases, rerun on RADV `renderD129` at `2262badbe` with
+`GZ28_CASES` (`texture` in 37 s, `glsl` in 26 s, work folder `b1959`); the
+lines are in `measure/gz28/rerun-gz28j.txt.gz`. No case logs `no entry at
+level` or a refused metadata mode.
+
+| Case | Before (GZ28b) | Now |
+|---|---|---|
+| `glsl.texture_gather.offset.min_required_offset.2d.rgba8.size_npot.mirrored_repeat_clamp_to_edge` | Fail, F10 | Pass |
+| `glsl.texture_gather.offset.min_required_offset.2d.rgba8ui.size_npot.mirrored_repeat_clamp_to_edge` | Fail, F10 | Pass |
+| `texture.compressed.bc1_rgba_srgb_block_2d_compute_pot_compute` | Fail, F9 | Pass |
+| `texture.compressed.eac_r11g11_unorm_block_2d_compute_npot_compute` | Fail, F9 | Pass |
+| `texture.compressed.astc_10x10_srgb_block_2d_compute_npot_compute` | Fail, F9 | Fail, GH15 |
+| `texture.compressed.astc_10x6_srgb_block_2d_compute_pot_compute` | Fail, F9 | Fail, GH15 |
+| `texture.compressed.astc_4x4_srgb_block_voidextent_2d_npot` | Fail, F9 | Fail, GH15 |
+| `texture.compressed.astc_6x6_srgb_block_voidextent_2d_pot` | Fail, F9 | Fail, GH15 |
+| `texture.compressed.astc_8x6_unorm_block_2d_compute_npot_compute` | Fail, F9 | Fail, GH15 |
+
+The five ASTC cases now pass the kernel that wrote their view and stop at
+the draw that samples it: RADV samples no ASTC texture and the renderer
+decodes none (GH15).
+
+Command (in the checkout of the branch):
+
+```
+GZ28_DIR=<work folder> GZ28_CASES=<file of the nine names> measure/gz28/run.sh texture 0
+GZ28_DIR=<work folder> GZ28_CASES=<file of the nine names> measure/gz28/run.sh glsl 0
+```
