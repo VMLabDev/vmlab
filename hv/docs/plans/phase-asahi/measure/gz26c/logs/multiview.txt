@@ -1,0 +1,26 @@
+@R dEQP-VK.multiview.masks.no_queries.15 Pass (Pass)
+@H dEQP-VK.multiview.masks.no_queries.15 {"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796859644227301166,"vcpu":0}
+@H dEQP-VK.multiview.masks.no_queries.15 {"level":"INFO","message":"apple/agx@206400000: the first compute job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796859644614659295,"vcpu":0}
+@H dEQP-VK.multiview.masks.no_queries.15 {"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796859644624621778,"vcpu":0}
+@H dEQP-VK.multiview.masks.no_queries.15 {"level":"INFO","message":"apple/agx@206400000: the first fragment job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796859644624631386,"vcpu":0}
+@R dEQP-VK.multiview.masks.no_queries.15_15_15_15 Pass (Pass)
+@R dEQP-VK.multiview.masks.no_queries.1_2_4_8 Fail (Fail)
+@H dEQP-VK.multiview.masks.no_queries.1_2_4_8 {"level":"WARN","message":"apple/agx@206400000: the renderer: render target 0: 4 layers on dimension 2","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796859646391425717,"vcpu":5}
+@H dEQP-VK.multiview.masks.no_queries.1_2_4_8 {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 1 (slot 8, value 0x8000100): the renderer: render target 0: 4 layers on dimension 2","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796859646391436517,"vcpu":5}
+@H dEQP-VK.multiview.masks.no_queries.1_2_4_8 {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 1 at 0xffffffa00005dc80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-2","unix_ns":1796859646447132326,"vcpu":2}
+@R dEQP-VK.multiview.masks.no_queries.1_2_4_8_16_32 Fail (Fail)
+@H dEQP-VK.multiview.masks.no_queries.1_2_4_8_16_32 {"level":"WARN","message":"apple/agx@206400000: the renderer: render target 0: 10 layers on dimension 2","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796859647391469614,"vcpu":5}
+@H dEQP-VK.multiview.masks.no_queries.1_2_4_8_16_32 {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 1 (slot 11, value 0xb000100): the renderer: render target 0: 10 layers on dimension 2","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796859647391481586,"vcpu":5}
+@H dEQP-VK.multiview.masks.no_queries.1_2_4_8_16_32 {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 1 at 0xffffffa00005dc80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796859647400724365,"vcpu":4}
+@R dEQP-VK.multiview.masks.no_queries.5_10_5_10 Pass (Pass)
+@R dEQP-VK.multiview.masks.no_queries.8 Pass (Pass)
+@R dEQP-VK.multiview.masks.no_queries.8_1_1_8 Fail (Fail)
+@H dEQP-VK.multiview.masks.no_queries.8_1_1_8 {"level":"WARN","message":"apple/agx@206400000: the renderer: render target 0: 6 layers on dimension 2","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796859650709952407,"vcpu":7}
+@H dEQP-VK.multiview.masks.no_queries.8_1_1_8 {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 1 (slot 20, value 0x14000200): the renderer: render target 0: 6 layers on dimension 2","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796859650709964109,"vcpu":7}
+@H dEQP-VK.multiview.masks.no_queries.8_1_1_8 {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 1 at 0xffffffa00005dc80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796859650713204318,"vcpu":5}
+@H dEQP-VK.multiview.masks.no_queries.8_1_1_8 {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 1 (slot 20, value 0x14000300): the renderer: render target 0: 6 layers on dimension 2","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796859650713210269,"vcpu":5}
+@H dEQP-VK.multiview.masks.no_queries.8_1_1_8 {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 1 at 0xffffffa00005dc80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796859650721126220,"vcpu":5}
+@R dEQP-VK.multiview.masks.no_queries.max_multi_view_view_count Fail (Fail)
+@H dEQP-VK.multiview.masks.no_queries.max_multi_view_view_count {"level":"WARN","message":"apple/agx@206400000: the renderer: render target 0: 32 layers on dimension 2","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796859651550615941,"vcpu":7}
+@H dEQP-VK.multiview.masks.no_queries.max_multi_view_view_count {"level":"INFO","message":"apple/agx@206400000: a channel error on pipe 1 (slot 23, value 0x17000100): the renderer: render target 0: 32 layers on dimension 2","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-7","unix_ns":1796859651550627643,"vcpu":7}
+@H dEQP-VK.multiview.masks.no_queries.max_multi_view_view_count {"level":"INFO","message":"apple/agx@206400000: RecoverChannel: the queue of pipe 1 at 0xffffffa00005dc80 moves on","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-5","unix_ns":1796859651568965791,"vcpu":5}

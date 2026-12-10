@@ -184,6 +184,7 @@ fn shader(push: bool, computed: bool) -> Shader {
         heap: Vec::new(),
         push,
         attachments: Vec::new(),
+        unstored: Vec::new(),
         varyings: Vec::new(),
         flat_last: false,
         computed_push: computed,
@@ -296,4 +297,33 @@ fn the_probes_plan_holds_the_draws_with_a_computed_texture_and_their_push_consta
     plan.shaders[2].table_blank =
         Some(sampling::blank_image(&table_image(1, false, Class::Float)).unwrap());
     assert_eq!(plan.shaders[2].table_images(), 1);
+}
+
+/// GZ25d: a draw with no fragment shader takes [`Shader::none`], which
+/// pushes nothing, reads no tile, counts no steps and probes nothing; and
+/// the render targets the draws read that the job does not store are each
+/// listed once, with the class of the first shader that reads it.
+#[test]
+fn the_shader_of_no_program_and_the_unstored_reads_of_a_plan() {
+    let none = Shader::none();
+    assert!(none.is_none() && !shader(false, false).is_none());
+    assert!(!none.uniforms.is_empty());
+    let mut blends = shader(false, false);
+    blends.attachments = vec![0, 2];
+    blends.unstored = vec![(2, Class::Float)];
+    let mut again = blends.clone();
+    again.unstored = vec![(2, Class::Uint), (1, Class::Uint)];
+    let plan = Plan {
+        shaders: vec![shader(true, false), none, blends, again],
+        draws: vec![a_draw(0, 1), a_draw(0, 2), a_draw(0, 3)],
+        zs: None,
+        occlusion_base: 0,
+    };
+    let d = &plan.draws[0];
+    assert_eq!(plan.push_bytes(d), PUSH_BYTES);
+    assert!(!plan.reads_tile(d) && !plan.counts_steps(d) && !plan.probes(d));
+    assert_eq!(
+        plan.unstored_reads(),
+        vec![(1, Class::Uint), (2, Class::Float)]
+    );
 }

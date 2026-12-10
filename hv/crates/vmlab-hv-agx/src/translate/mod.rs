@@ -81,7 +81,8 @@ pub use computed::{
 pub use flow::MEMORY_STEPS;
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{
-    KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_STATUS,
+    DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, KERNEL_PUSH_BYTES, PUSH_BUDGET,
+    PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_STATUS, RENDER_CHUNK_SHIFT,
     STEPS_PUSH_BYTES,
 };
 pub use memory::DEVICE_SEQUENCE;
@@ -160,8 +161,10 @@ pub enum Class {
 }
 
 /// What the translation needs to know of the state a program runs with:
-/// the words of GD7 that change the meaning of the code.
-#[derive(Clone, Debug, Default)]
+/// the words of GD7 that change the meaning of the code. Two equal
+/// bindings of one program give the same translation, which the device's
+/// cache of translated kernels keys on (GZ19b).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bindings {
     /// The component type of each texture state slot a program samples.
     pub textures: Vec<(u32, Class)>,

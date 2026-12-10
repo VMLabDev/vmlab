@@ -181,6 +181,12 @@ pub struct DepthBias {
     pub constant: f32,
     pub slope: f32,
     pub clamp: f32,
+    /// The hardware's integer formula (`DRM_ASAHI_RENDER_DBIAS_IS_INT`,
+    /// GZ25d): `constant` is an offset in depth units of 0 to 1, not a
+    /// factor of the depth buffer's least representable value. The entry
+    /// alone does not say; the depth buffer's format does
+    /// ([`super::draw`]).
+    pub integer: bool,
 }
 
 /// The most entries of either array a draw may name: the width of the
@@ -229,6 +235,7 @@ pub fn read_depth_bias(read: &mut Read, base: u64, index: u32) -> Result<DepthBi
         constant: s.float("Depth bias"),
         slope: s.float("Slope scale"),
         clamp: s.float("Clamp"),
+        integer: false,
     })
 }
 
@@ -649,6 +656,7 @@ mod tests {
                 constant: 2.0,
                 slope: 1.5,
                 clamp: -0.5,
+                integer: false,
             }
         );
         assert!(read_depth_bias(&mut read, BASE, 7).is_err());
