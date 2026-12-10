@@ -6802,7 +6802,10 @@ fn capture_scene(triangle: [[f32; 2]; 3], first: [f32; 4], second: [f32; 4]) -> 
     };
     let rel = |va: u64| va - fuzzing::UVA;
     let (pos2, p) = tri_program("pos2");
-    assert_eq!(&pos2[8..16], &[0x05, 0x41, 0x00, 0x0e, 0x00, 0xc4, 0x32, 0x00]);
+    assert_eq!(
+        &pos2[8..16],
+        &[0x05, 0x41, 0x00, 0x0e, 0x00, 0xc4, 0x32, 0x00]
+    );
     // The load and its wait, the store, then the rest of `pos2`.
     let mut capture = pos2[..0x12].to_vec();
     capture.extend(CAPTURE_STORE);
@@ -6981,7 +6984,10 @@ fn a_buffer_that_a_vertex_shader_captures_is_drawn_again_in_the_same_job() {
         }
         for (x, y) in outside {
             let got = pixel_at(&scene, x, y);
-            assert!(near(got, COLOUR), "{mode:?}: outside at ({x}, {y}): {got:?}");
+            assert!(
+                near(got, COLOUR),
+                "{mode:?}: outside at ({x}, {y}): {got:?}"
+            );
         }
     }
 }
