@@ -29,12 +29,13 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
-use vmlab_hv_agx::exec::{self, At, Env, InputAt, Sample, SampleKind};
+use vmlab_hv_agx::exec::{self, At, DeviceMemory, Env, Grid, InputAt, Sample, SampleKind};
 use vmlab_hv_agx::isa::Op;
 use vmlab_hv_agx::program::{Program, decode_program};
 use vmlab_hv_agx::spirv::num;
 use vmlab_hv_agx::translate::{
-    Bindings, CfBinding, Class, SAMPLER_BINDING, Stage, TEXTURE_BINDING, translate,
+    Bindings, CfBinding, Class, KERNEL_PUSH_BYTES, SAMPLER_BINDING, Stage, TEXTURE_BINDING,
+    translate,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
@@ -727,6 +728,23 @@ fn samples_without_a_quad(program: &Program, stage: Stage, uniform: f32, what: &
         std::fs::create_dir_all(&dir).unwrap();
         spirv_val(&t.spirv, &dir, what).unwrap();
     }
+    let words = [uniform.to_bits(); 16];
+    if stage == Stage::Kernel {
+        // One thread in one group: the grid's size in the push constants.
+        let mut device = Asked::default();
+        let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+        for c in 0..3 {
+            push[4 + 2 * c] = 1;
+        }
+        let grid = Grid {
+            groups: [1, 1, 1],
+            local: [1, 1, 1],
+            limit: None,
+        };
+        exec::dispatch(&t.spirv, &grid, &words, &push, &mut device)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        return device.0.into_inner();
+    }
     let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
     let sample = |q: &Sample| {
         asked.borrow_mut().push(q.clone());
@@ -734,7 +752,6 @@ fn samples_without_a_quad(program: &Program, stage: Stage, uniform: f32, what: &
     };
     let none = |_, _, _, _| [0u32; 4];
     let zero = |_: &InputAt| 0.0;
-    let words = [uniform.to_bits(); 16];
     let env = Env {
         frag_coord: [0.0; 4],
         sample_id: 0,
@@ -750,6 +767,24 @@ fn samples_without_a_quad(program: &Program, stage: Stage, uniform: f32, what: &
     };
     exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
     asked.into_inner()
+}
+
+/// A kernel's device: no memory, and a texture unit that keeps what it
+/// was asked.
+#[derive(Default)]
+struct Asked(RefCell<Vec<Sample>>);
+
+impl DeviceMemory for Asked {
+    fn read(&self, _: u64) -> Option<u32> {
+        None
+    }
+    fn write(&mut self, _: u64, _: u32) -> bool {
+        false
+    }
+    fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+        self.0.borrow_mut().push(q.clone());
+        Some([0; 4])
+    }
 }
 
 fn assert_level_zero(asked: &[Sample], dref: Option<f32>, what: &str) {
