@@ -1,0 +1,22 @@
+test a_multisampled_render_pass_on_mesa_honeykrisp_is_suspended_resumed_and_read_back ... == gs3-vk suspend ==
+
+gs3-vk: device Apple M1 (G13G B1), API 1.4.363
+gs3-vk: driver Honeykrisp (id 26), Mesa 26.3.1 (git-fec8830e9c)
+gs3-vk: suspend: sampleRateShading 1, fragmentStoresAndAtomics 1, dynamicRenderingLocalRead 1, framebufferColorSampleCounts 0x7
+gs3-vk: the device is created
+gs3-vk: suspend: 4 samples, standardSampleLocations 1
+gs3-vk: suspend: the frame of 4 samples is done, 66048 bytes
+gs3-vk: suspend: 0 of 16384 samples are wrong, 16 on an edge, 0 unread
+gs3-vk: suspend: 918 pixels inside, 108 pixels of both colours, 1152 samples of the second triangle
+gs3-vk: suspend: 0 samples of the shader's read differ from the memory's
+gs3-vk: suspend: every sample is read back as its location's cover
+gs3-vk: done
+gs3-vk exit 0
+{"level":"DEBUG","message":"apple/agx@206400000: vertex job 1 is done","target":"vmlab_hv_devices::apple::agx::jobs","thread":"vcpu-0","unix_ns":1796878981585100026,"vcpu":0}
+{"level":"DEBUG","message":"apple/agx@206400000: fragment job 1 is done","target":"vmlab_hv_devices::apple::agx::jobs","thread":"vcpu-0","unix_ns":1796878981585105216,"vcpu":0}
+{"level":"DEBUG","message":"apple/agx@206400000: vertex job 2 is done","target":"vmlab_hv_devices::apple::agx::jobs","thread":"vcpu-4","unix_ns":1796878981596341247,"vcpu":4}
+{"level":"DEBUG","message":"apple/agx@206400000: fragment job 2 is done","target":"vmlab_hv_devices::apple::agx::jobs","thread":"vcpu-4","unix_ns":1796878981596351286,"vcpu":4}
+{"level":"DEBUG","message":"apple/agx@206400000: vertex job 3 is done","target":"vmlab_hv_devices::apple::agx::jobs","thread":"vcpu-4","unix_ns":1796878981599687222,"vcpu":4}
+{"level":"DEBUG","message":"apple/agx@206400000: fragment job 3 is done","target":"vmlab_hv_devices::apple::agx::jobs","thread":"vcpu-4","unix_ns":1796878981599694987,"vcpu":4}
+== render jobs of gs3-vk suspend: 3 vertex, 3 fragment ==
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 71 filtered out; finished in 7.80s

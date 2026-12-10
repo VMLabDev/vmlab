@@ -862,9 +862,16 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
             "level {level} of an image of {levels} levels"
         )));
     }
-    if layers > 1 && dimension != pbe::DIM_2D_ARRAY && dimension != pbe::DIM_2D_ARRAY_MS {
-        return Err(name(format!("{layers} layers on dimension {dimension}")));
-    }
+    // GZ26d (R2, F3 of GZ26c): Mesa's Vulkan driver stores a render pass
+    // that is not layered (a view mask of 1) through the view's
+    // end-of-tile PBE, whose dimension is always 2D but whose layer count
+    // is the view's (`pack_pbe`). The hardware renders one layer on a
+    // dimension of one layer, from the address of the view's first layer,
+    // so such a target is its first layer and its layer count is not read.
+    let layers = match dimension {
+        pbe::DIM_2D_ARRAY | pbe::DIM_2D_ARRAY_MS => layers,
+        _ => 1,
+    };
     if meta.is_some() && layout != Layout::GpuTiled {
         return Err(name("a compressed image that is not GPU-tiled".into()));
     }
