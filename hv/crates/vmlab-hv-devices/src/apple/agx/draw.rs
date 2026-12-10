@@ -986,6 +986,22 @@ fn read_cf_bindings(
     Ok((out, last))
 }
 
+/// The fragment shader a draw runs: none when the PPP state names none,
+/// and none when its second Fragment Control word sets `Tag write
+/// disable` (GZ28m, F16). Mesa's linker marks a fragment program that
+/// writes nothing (`tag_write_disable`, a depth-only clear of `vk_meta`)
+/// a no-op, and its Vulkan driver then writes no Fragment Shader words
+/// (`hk_flush_ppp_state`: `dirty.fragment_shader &= !no_op`), so the words
+/// in the state are the previous draw's program, which the hardware does
+/// not run: the tag write disable skips the fragment program. Read for
+/// facts under D3 (`agx_linker.c`, `hk_cmd_draw.c` at `mesa-26.3.1`).
+pub fn drawn_fragment_shader(ppp: &vdm::PppState) -> Option<vdm::FragmentShader> {
+    let no_op = ppp
+        .part(Part::FragmentControl2)
+        .is_some_and(|c| c.flag("Tag write disable"));
+    if no_op { None } else { ppp.fragment_shader }
+}
+
 /// The key in a plan's `known` shaders of [`Shader::none`]: no program
 /// is at address 0.
 const NO_FRAGMENT_SHADER: (bool, u64, u64) = (false, 0, u64::MAX);
@@ -1075,8 +1091,9 @@ fn one(
         .ok_or("no vertex shader in the VDM state")?;
     let vs_extended = d.vertex.counts.is_some_and(|c| extended(c.samplers));
     // GZ25d: a draw with no fragment shader (a pipeline with no fragment
-    // output: the driver binds none) runs with [`Shader::none`].
-    let fs = d.ppp.fragment_shader;
+    // output: the driver binds none) runs with [`Shader::none`]; GZ28m
+    // (F16): so does a draw whose fragment shader is a no-op.
+    let fs = drawn_fragment_shader(&d.ppp);
     // The point size is the last index of the UVS, after the user
     // varyings, when the shader writes one, as Mesa's GL driver always does.
     let outputs = d
@@ -2129,6 +2146,8 @@ pub fn sampled(
             .ok_or_else(|| format!("{what} samples texture {ts}, which no word names"))?;
         let one = || -> Result<TextureUse, String> {
             let texture = texture::decode_texture(&descriptor)?;
+            // GZ28m (F17): each texture a draw samples, for the log.
+            log::debug!("apple/agx: {what}, texture {ts}: {texture:x?}");
             let tree = texture.miptree()?;
             let host = sampling::host_image(&texture, &tree, image)?;
             Ok(TextureUse {
