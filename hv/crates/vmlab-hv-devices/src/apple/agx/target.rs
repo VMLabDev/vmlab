@@ -438,7 +438,12 @@ pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebu
             return Err(name(format!(
                 "a view of {} layer(s) stored with the dimension {}",
                 t.view.layers,
-                if s.layered { "2d_array" } else { "2d" }
+                match (s.layered, s.ms) {
+                    (true, true) => "2d_ms_array",
+                    (true, false) => "2d_array",
+                    (false, true) => "2d_ms",
+                    (false, false) => "2d",
+                }
             )));
         }
         let srgb = s.format == "srgba8";

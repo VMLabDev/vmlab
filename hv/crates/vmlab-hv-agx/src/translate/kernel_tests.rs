@@ -302,21 +302,28 @@ fn a_converting_store_is_refused_by_name() {
     assert!(e.why.contains("converts"), "{e}");
 }
 
+/// A store of a program of the compute stage that is not a kernel is
+/// refused; a fragment shader's stores, as a draw's (GZ26b2d), and a
+/// kernel's are not.
 #[test]
-fn a_store_outside_a_kernel_or_a_vertex_shader_is_refused() {
+fn a_store_outside_a_kernel_a_vertex_or_a_fragment_shader_is_refused() {
     let mut code = BASE_LO.to_vec();
     code.extend(BASE_HI);
     code.extend(STORE);
     code.extend(STOP);
     let program = from_parts(&code, None).unwrap();
-    for stage in [Stage::Fragment, Stage::Compute] {
-        let e = translate(&program, stage, &bindings([8, 1, 1])).unwrap_err();
-        assert_eq!(e.op, "store", "{stage:?}");
-        assert!(
-            e.why.contains("outside a kernel or a vertex shader"),
-            "{stage:?}: {e}"
-        );
-    }
+    let e = translate(&program, Stage::Compute, &bindings([8, 1, 1])).unwrap_err();
+    assert_eq!(e.op, "store");
+    assert!(
+        e.why
+            .contains("outside a kernel, a vertex or a fragment shader"),
+        "{e}"
+    );
+    let t = translate(&program, Stage::Fragment, &bindings([8, 1, 1])).unwrap();
+    assert!(
+        t.interface.stores,
+        "a fragment shader's stores are a draw's"
+    );
     let t = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap();
     assert!(!t.interface.stores, "a kernel's stores are not a draw's");
 }
@@ -746,4 +753,66 @@ fn only_a_draw_shader_with_a_loop_counts_its_steps() {
     let t = translate(&program, Stage::Vertex, &draw_bindings()).unwrap();
     assert!(!t.interface.counts_steps);
     assert_eq!(t.interface.push_bytes, PUSH_BYTES);
+}
+
+/// GZ26b2d: a fragment shader of a draw stores the special registers that
+/// Mesa's read of a multisampled input attachment takes: the store of
+/// `internal_coverage_mask` (60) and `input_sample_mask` (124) is the bit
+/// of the invocation's sample, and of `samples_log2` (14) the log2 of the
+/// tile's samples, at `OUT + 4 * x` of the pixel.
+#[test]
+fn a_fragment_shader_stores_its_sample_masks_and_the_samples_of_the_tile() {
+    for (sr, samples, sample_id, want) in [
+        (60u32, 4u32, 2i32, 4u32),
+        (124, 4, 3, 8),
+        (124, 2, 1, 2),
+        (14, 4, 0, 2),
+        (14, 2, 0, 1),
+    ] {
+        let program = from_parts(&kernel(sr, STORE, BASE_LO), None).unwrap();
+        let b = Bindings {
+            samples,
+            ..Bindings::default()
+        };
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        assert!(t.interface.stores, "sr {sr}");
+        let memory = Memory::new(true);
+        let read = |a: u64| memory.read(a);
+        let writes = std::cell::RefCell::new(Vec::new());
+        let store = |a: u64, v: u32| {
+            writes.borrow_mut().push((a, v));
+            true
+        };
+        let push = [TABLE as u32, 0, ZERO as u32, 0];
+        let none = |_: u32, _: u32, _: u32, _: u32| [0u32; 4];
+        let env = exec::Env {
+            frag_coord: [3.5, 1.5, 0.0, 1.0],
+            sample_id,
+            invocation: [0; 3],
+            uniforms: &[0, 0, 15, 0],
+            fetch: &none,
+            read: &none,
+            inputs: &exec::no_inputs,
+            vertex: [0, 0],
+            push: &push,
+            memory: &read,
+            sample: &exec::no_samples,
+        };
+        exec::run_device(&t.spirv, &env, &store).unwrap();
+        assert_eq!(
+            *writes.borrow(),
+            vec![(DEVICE_PAGE + 12, want)],
+            "sr {sr}, {samples} samples, sample {sample_id}"
+        );
+    }
+}
+
+/// A special register a fragment program does not take is refused by its
+/// name (GZ26b2d).
+#[test]
+fn an_unknown_special_register_of_a_fragment_program_is_refused_by_name() {
+    // 4, threads_per_threadgroup_x.
+    let program = from_parts(&kernel(4, STORE, BASE_LO), None).unwrap();
+    let e = translate(&program, Stage::Fragment, &Bindings::default()).unwrap_err();
+    assert!(e.why.contains("special register"), "{e}");
 }
