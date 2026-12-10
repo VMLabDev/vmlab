@@ -23,7 +23,12 @@ const BLIT: &str = "f2051004 f2091104 0e05c28658000000 0e09c4a658000000 be8d0a24
                     0e09424658000000 620500000000 b1848480024a00000a00 520e00000000 8800";
 
 fn code() -> Vec<u8> {
-    BLIT.split_whitespace()
+    hex(BLIT)
+}
+
+fn hex(program: &str) -> Vec<u8> {
+    program
+        .split_whitespace()
         .flat_map(|w| {
             (0..w.len())
                 .step_by(2)
@@ -146,4 +151,70 @@ fn st_tile_and_imgwblk_need_the_imageblock_in_a_kernel() {
         e.to_string().contains("implicit level") || e.to_string().contains("no imageblock"),
         "{e}"
     );
+}
+
+/// GZ28: the copy kernel of Mesa's Vulkan driver writes its block into a
+/// 2D array, the layer in the third register of the coordinate. The blit
+/// above with its `imgwblk` made `2d_array` and `r4` (the third register
+/// after `r2`, `r3`) set to layer 3 before it writes every texel into that
+/// layer at the places of the 2D blit.
+#[test]
+fn a_block_written_into_a_2d_array_lands_in_the_layer_of_its_third_coordinate() {
+    let code = hex(&BLIT.replace("b1848480024a00000a00", "621103000000 b1848480024b00000a00"));
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings(true)).unwrap();
+    let mut uniforms = vec![0u32; 10];
+    uniforms[2] = AT[0];
+    uniforms[3] = AT[1];
+    uniforms[8] = 1.0f32.to_bits();
+    uniforms[9] = 1.0f32.to_bits();
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    for (c, g) in [64u32, 32, 1].into_iter().enumerate() {
+        push[4 + 2 * c] = g;
+    }
+    let grid = Grid {
+        groups: [2, 1, 1],
+        local: [32, 32, 1],
+        limit: None,
+    };
+    #[derive(Default)]
+    struct Layers {
+        writes: HashMap<[u32; 3], [u32; 4]>,
+    }
+    impl DeviceMemory for Layers {
+        fn read(&self, _: u64) -> Option<u32> {
+            None
+        }
+        fn write(&mut self, _: u64, _: u32) -> bool {
+            false
+        }
+        fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+            Some(answer(q))
+        }
+        fn write_texel(&mut self, _: u32, coord: [u32; 3], texel: [u32; 4]) -> bool {
+            self.writes.insert(coord, texel);
+            true
+        }
+    }
+    let mut device = Layers::default();
+    exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+    assert_eq!(device.writes.len(), 24 * 22, "every write inside the image");
+    assert!(
+        device.writes.keys().all(|c| c[2] == 3),
+        "every texel in layer 3: {:?}",
+        device.writes.keys().find(|c| c[2] != 3)
+    );
+    assert!(device.writes.contains_key(&[AT[0], AT[1], 3]));
+    assert!(device.writes.contains_key(&[EXTENT[0] - 1, EXTENT[1] - 1, 3]));
+}
+
+/// A kernel's block into an image of another dimension is still refused
+/// by name.
+#[test]
+fn a_block_written_into_a_3d_image_is_refused_by_name() {
+    // dim 5 (3d): the low bits of the dimension field are 5.
+    let code = hex(&BLIT.replace("b1848480024a00000a00", "b1848480024d00000a00"));
+    let program = from_parts(&code, None).unwrap();
+    let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
+    assert!(e.to_string().contains("other than 2D or a 2D array"), "{e}");
 }
