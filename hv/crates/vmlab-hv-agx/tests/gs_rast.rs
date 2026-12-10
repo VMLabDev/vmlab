@@ -181,7 +181,11 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
     words[4] = VERTEX_PARAMS as u32;
     words[5] = (VERTEX_PARAMS >> 32) as u32;
     let mem = memory(uniform_counts);
-    let read = |a: u64| mem.get(&a).copied();
+    let reads = std::cell::RefCell::new(Vec::new());
+    let read = |a: u64| {
+        reads.borrow_mut().push(a);
+        mem.get(&a).copied()
+    };
     let none = |_, _, _, _| [0u32; 4];
     let mut out = Vec::new();
     for (prim, count) in COUNTS.iter().enumerate() {
@@ -200,7 +204,7 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
                 push: &[],
                 memory: &read,
             };
-            let e = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{name} vertex {vid}: {e}"));
+            let e = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{name} vertex {vid}: {e}; reads {:x?}", reads.borrow()));
             let pos = e.position.unwrap_or_else(|| panic!("{name} vertex {vid}: no position"));
             let mut vary: Vec<_> = e.varyings.iter().map(|(k, v)| (*k, *v)).collect();
             vary.sort_unstable();
