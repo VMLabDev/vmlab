@@ -285,7 +285,7 @@ fn what_a_written_image_cannot_be_is_refused_by_name() {
     refuse("Samples", 56, 1, 1, "multisampled");
     refuse("Mode", 60, 2, 1, "sparse");
     refuse("Compressed", 59, 1, 1, "compressed");
-    refuse("Dimension", 0, 4, 4, "dimension 4");
+    refuse("Dimension", 0, 4, 6, "dimension 6");
     refuse("Layout", 4, 2, 3, "Interchange");
     let mut s3 = shape(Tiling::Gpu, 4, 16, 16, 4);
     s3.mipmapped = true;
