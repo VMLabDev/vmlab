@@ -23,7 +23,9 @@
 # GZ28_LAVAPIPE=1 runs the same cases on lavapipe in a throwaway archlinux
 # container instead, no host GPU and no lock (MD15, card #1958), as
 # measure/gz27c/run.sh lavapipe does; GZ28_LOG is vmlab-hv's log filter
-# (VMLAB_HV_LOG) on either side, GZ28_TIMEOUT the seconds of a lavapipe run.
+# (VMLAB_HV_LOG) on either side, GZ28_TIMEOUT the seconds of a lavapipe run;
+# GZ28_VALIDATE=1 adds Khronos validation with GPU-assisted checks to a
+# lavapipe run, its messages in results/vvl-<time>.txt.
 # check-shell-paths: no-errexit the exit status of the run is reported, not acted on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
@@ -82,7 +84,8 @@ for line in sys.stdin:
 	[ -e /dev/udmabuf ] && devices=(--device /dev/udmabuf)
 	docker run --rm "${devices[@]}" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
 		-e LIST="$what" -e FROM="$from" -e COUNT="$count" -e EVERY="$every" \
-		-e TEST="$test" -e GZ28_TIMEOUT="${GZ28_TIMEOUT:-1800}" -e OUT="lavapipe-$what-$from-$stamp.txt" -e HVLOG="${VMLAB_HV_LOG:-}" \
+		-e TEST="$test" -e GZ28_TIMEOUT="${GZ28_TIMEOUT:-1800}" -e OUT="lavapipe-$what-$from-$stamp.txt" -e STAMP="$stamp" \
+		-e VALIDATE="${GZ28_VALIDATE:-}" -e HVLOG="${VMLAB_HV_LOG:-}" \
 		-e NAMES="${GZ28_NAMES:+/in/names.txt}" -e CASES="${GZ28_CASES:+/in/cases.txt}" \
 		-v "$b/results:/out" -v "$(realpath "$gpu"):/in/linux.macho:ro" \
 		-v "$(realpath "$deqp"):/in/deqp.img:ro" -v "$names:/in/names.txt:ro" \
@@ -95,6 +98,15 @@ pacman -Sy --noconfirm --needed vulkan-swrast vulkan-icd-loader libepoxy libdrm 
 if ldd /in/vmlab-hv | grep "not found"; then exit 1; fi
 pacman -Q vulkan-swrast vulkan-icd-loader mesa >/out/versions-lavapipe.txt
 icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+if [ -n "$VALIDATE" ]; then
+	pacman -S --noconfirm --needed vulkan-validation-layers >>/out/pacman.log 2>&1
+	export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+	export VK_KHRONOS_VALIDATION_ENABLES=VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT
+	export VK_KHRONOS_VALIDATION_GPUAV_ENABLE=true
+	export VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG
+	export VK_KHRONOS_VALIDATION_REPORT_FLAGS=error,warn
+	export VK_KHRONOS_VALIDATION_LOG_FILENAME=/out/vvl-$STAMP.txt
+fi
 [ -z "$HVLOG" ] || export VMLAB_HV_LOG="$HVLOG"
 cd /tmp
 VK_DRIVER_FILES="$icd" VMLAB_HV_BIN=/in/vmlab-hv \
