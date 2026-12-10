@@ -26,10 +26,18 @@ fn vertex_layout() -> Vec<u32> {
 
 #[test]
 fn the_bindings_of_a_module_are_read_from_its_decorations() {
-    let words = module(&[(1, SAMPLER_BINDING), (1, UNIFORM_BINDING), (0, TEXTURE_BINDING)]);
+    let words = module(&[
+        (1, SAMPLER_BINDING),
+        (1, UNIFORM_BINDING),
+        (0, TEXTURE_BINDING),
+    ]);
     assert_eq!(
         module_bindings(&words).unwrap(),
-        vec![(0, TEXTURE_BINDING), (1, UNIFORM_BINDING), (1, SAMPLER_BINDING)]
+        vec![
+            (0, TEXTURE_BINDING),
+            (1, UNIFORM_BINDING),
+            (1, SAMPLER_BINDING)
+        ]
     );
     // A draw with no fragment shader has an empty module.
     assert_eq!(module_bindings(&[]).unwrap(), vec![]);
@@ -70,16 +78,33 @@ fn a_vertex_module_that_samples_from_the_fragment_set_is_refused_by_name() {
 fn a_binding_the_layout_does_not_hold_is_refused() {
     let words = module(&[(0, UNIFORM_BINDING), (0, TEXTURE_BINDING + 3)]);
     let e = check_layout(&words, "fragment", 0, &[UNIFORM_BINDING, TEXTURE_BINDING]).unwrap_err();
-    assert!(e.contains(&format!("set 0 binding {}", TEXTURE_BINDING + 3)), "{e}");
-    check_layout(&words, "fragment", 0, &[UNIFORM_BINDING, TEXTURE_BINDING + 3]).unwrap();
+    assert!(
+        e.contains(&format!("set 0 binding {}", TEXTURE_BINDING + 3)),
+        "{e}"
+    );
+    check_layout(
+        &words,
+        "fragment",
+        0,
+        &[UNIFORM_BINDING, TEXTURE_BINDING + 3],
+    )
+    .unwrap();
 }
 
 #[test]
 fn a_module_that_is_not_instructions_is_refused() {
     let mut words = module(&[(0, UNIFORM_BINDING)]);
     words.push(9 << 16);
-    assert!(module_bindings(&words).unwrap_err().contains("no instruction"));
+    assert!(
+        module_bindings(&words)
+            .unwrap_err()
+            .contains("no instruction")
+    );
     words.pop();
     words.push(0);
-    assert!(module_bindings(&words).unwrap_err().contains("no instruction"));
+    assert!(
+        module_bindings(&words)
+            .unwrap_err()
+            .contains("no instruction")
+    );
 }
