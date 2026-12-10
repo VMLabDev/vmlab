@@ -16,14 +16,16 @@
 //!   launch sees the stores of the launches before it (GD9). A launch of
 //!   more groups than `cdm::first_part` gives runs in parts, each its own
 //!   submission from its first group (`vkCmdDispatchBase`), sized by the
-//!   host time of the part before it to `cdm::PART_TARGET_NS` (#1882): one
+//!   time of the part before it to `cdm::PART_TARGET_NS` (#1882; #1937:
+//!   the device's time, under `cdm::SUBMISSION_BOUND_NS`): one
 //!   submission that runs past amdgpu's `lockup_timeout` of 2 s resets the
 //!   queue, and the device is lost at the next. A loop of one thread is not
 //!   split: each thread has a budget of steps a submission
 //!   (`translate::PUSH_BUDGET`), sized by `cdm::next_budget` from the rate
-//!   of the submissions before (#1889: it grows back after fast ones, and
-//!   the first submission of a device does not count), and a thread past
-//!   it sets a status word,
+//!   of the submissions before on the device (#1889: it grows back after
+//!   fast ones; #1928: the device's time, so the first submission of a
+//!   device, whose host time holds the driver's start-up, needs no rule of
+//!   its own), and a thread past it sets a status word,
 //!   by which the job is refused by name after its submission. #1912: a
 //!   kernel whose threads are independent saves such a thread instead, in
 //!   a save area of the launch (`cdm::save_bytes`), and the part is
@@ -77,7 +79,7 @@ use super::super::miptree::Miptree;
 use super::super::sampling;
 use super::super::texture::Dimension;
 use super::super::uat::{self, UserVm};
-use super::{Allocation, Gpu, Table, VkResult, vkerr};
+use super::{Allocation, Gpu, KERNEL_TIMESTAMPS, Table, VkResult, on_device, vkerr};
 
 /// The most bytes the storage images of one job take on the host (GR8).
 pub const MAX_JOB_IMAGE_BYTES: usize = 512 << 20;
@@ -344,15 +346,7 @@ impl<'a> Dispatches<'a> {
             )
             .map_err(vkerr("vkBeginCommandBuffer"))?;
             // #1916: the device's time of the submission starts here.
-            if self.gpu.timestamps != vk::QueryPool::null() {
-                d.cmd_reset_query_pool(cb, self.gpu.timestamps, 0, 2);
-                d.cmd_write_timestamp(
-                    cb,
-                    vk::PipelineStageFlags::TOP_OF_PIPE,
-                    self.gpu.timestamps,
-                    0,
-                );
-            }
+            self.gpu.time_from(cb, KERNEL_TIMESTAMPS);
             Ok(cb)
         }
     }
@@ -1132,11 +1126,10 @@ impl<'a> Dispatches<'a> {
 
     /// Run a part of a split launch and what was recorded before it, and
     /// wait (#1882): only the command buffer is freed, the descriptor sets,
-    /// uniforms, images and samplers stay for the next part. The host time
-    /// of the submission in nanoseconds.
-    /// #1912: and whether a thread of it saved itself.
-    unsafe fn submit_part(&mut self) -> VkResult<(u64, bool)> {
-        let started = std::time::Instant::now();
+    /// uniforms, images and samplers stay for the next part. The time of
+    /// the submission (#1937: on the device too, which sizes the next
+    /// part), and whether a thread of it saved itself (#1912).
+    unsafe fn submit_part(&mut self) -> VkResult<(cdm::SubmissionTime, bool)> {
         // SAFETY: the function's contract: a command buffer of this device
         // in the recording state, freed once its submission is waited for.
         unsafe {
@@ -1146,17 +1139,13 @@ impl<'a> Dispatches<'a> {
                 .free_command_buffers(self.gpu.pool, &[self.cb]);
             self.cb = vk::CommandBuffer::null();
             self.recorded = 0;
-            let saved = waited?;
-            Ok((
-                u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
-                saved,
-            ))
+            waited
         }
     }
 
-    /// Submit the command buffer and wait for it; whether a thread saved
-    /// itself (#1912).
-    unsafe fn submit_and_wait(&mut self) -> VkResult<bool> {
+    /// Submit the command buffer and wait for it; the time of the
+    /// submission and whether a thread saved itself (#1912).
+    unsafe fn submit_and_wait(&mut self) -> VkResult<(cdm::SubmissionTime, bool)> {
         // SAFETY: the function's contract: a command buffer of this device
         // in the recording state.
         unsafe {
@@ -1173,15 +1162,7 @@ impl<'a> Dispatches<'a> {
                 &[],
                 &[],
             );
-            let timed = self.gpu.timestamps != vk::QueryPool::null();
-            if timed {
-                d.cmd_write_timestamp(
-                    cb,
-                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                    self.gpu.timestamps,
-                    1,
-                );
-            }
+            self.gpu.time_to(cb, KERNEL_TIMESTAMPS);
             d.end_command_buffer(cb)
                 .map_err(vkerr("vkEndCommandBuffer"))?;
             let buffers = [cb];
@@ -1198,45 +1179,38 @@ impl<'a> Dispatches<'a> {
             let took = started.elapsed();
             d.reset_fences(&[self.gpu.fence])
                 .map_err(vkerr("vkResetFences"))?;
+            waited.map_err(vkerr("vkWaitForFences"))?;
             // #1916: the device's time of the job beside the host's, so
             // that the trace tells the job from what the driver does
-            // around it.
-            let on_device = if timed && waited.is_ok() {
-                let mut ticks = [0u64; 2];
-                d.get_query_pool_results(
-                    self.gpu.timestamps,
-                    0,
-                    &mut ticks,
-                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                )
-                .map_err(vkerr("vkGetQueryPoolResults"))?;
-                let ns = ticks[1].wrapping_sub(ticks[0]) as f64 * self.gpu.timestamp_ns;
-                format!(", {} us on the device", (ns / 1000.0) as u64)
-            } else {
-                String::new()
+            // around it; #1928: the device's sizes the next budget.
+            let took = cdm::SubmissionTime {
+                host_ns: u64::try_from(took.as_nanos()).unwrap_or(u64::MAX),
+                device_ns: self.gpu.timed(KERNEL_TIMESTAMPS)?,
             };
             log::debug!(
-                "apple/agx: a submission of {} dispatches took {} us on the host{on_device}",
+                "apple/agx: a submission of {} dispatches took {} us on the host{}",
                 self.recorded,
-                took.as_micros()
+                took.host_ns / 1000,
+                on_device(took)
             );
-            waited.map_err(vkerr("vkWaitForFences"))?;
             let launches = std::mem::take(&mut self.launches);
-            self.steps_checked(
-                &launches,
-                u64::try_from(took.as_nanos()).unwrap_or(u64::MAX),
-            )
+            let saved = self.steps_checked(&launches, took)?;
+            Ok((took, saved))
         }
     }
 
-    /// After a submission of `launches` that took `took_ns` on the host
-    /// (#1882): the budget of steps for the next, from this one's rate,
-    /// and the refusal of the job when a thread ran past its budget.
+    /// After a submission of `launches` that took `took` (#1882): the
+    /// budget of steps for the next, from this one's rate on the device
+    /// (#1928), and the refusal of the job when a thread ran past its
+    /// budget.
     /// #1912: whether a thread saved itself instead, which ran its whole
     /// budget as a refused one did and sizes the next budget so.
-    unsafe fn steps_checked(&mut self, launches: &[u64], took_ns: u64) -> VkResult<bool> {
+    unsafe fn steps_checked(
+        &mut self,
+        launches: &[u64],
+        took: cdm::SubmissionTime,
+    ) -> VkResult<bool> {
         let Some(status) = &self.status else {
-            self.gpu.submitted = true;
             return Ok(false);
         };
         // SAFETY: the function's contract: the submission that wrote the
@@ -1251,14 +1225,13 @@ impl<'a> Dispatches<'a> {
             (over != 0, saved != 0)
         };
         let budget = self.gpu.step_budget;
-        let first = !std::mem::replace(&mut self.gpu.submitted, true);
         self.gpu.step_budget =
-            cdm::next_budget(budget, self.gpu.step_most, took_ns, over || saved, first);
+            cdm::next_budget(budget, self.gpu.step_most, took.budget_ns(), over || saved);
         if self.gpu.step_budget != budget {
             log::debug!(
                 "apple/agx: the budget of a thread is now {} steps, after a submission of {} us",
                 self.gpu.step_budget,
-                took_ns / 1000
+                took.budget_ns() / 1000
             );
         }
         if !over {
@@ -1290,7 +1263,7 @@ impl compute::Dispatcher for Dispatches<'_> {
             self.drop_recorded();
             // #1912: a launch whose threads save themselves was submitted
             // when it was recorded, so none is left to save here.
-            if waited? {
+            if waited?.1 {
                 return Err(
                     "a thread saved itself in a submission that does not resume it (#1912)".into(),
                 );

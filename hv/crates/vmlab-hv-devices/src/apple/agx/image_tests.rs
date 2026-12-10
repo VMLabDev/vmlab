@@ -293,3 +293,27 @@ fn what_a_written_image_cannot_be_is_refused_by_name() {
     let (pbe3, _) = pair(s3, Dimension::D3, 0x28, 0, 1);
     assert!(decode_pbe(&pbe3).unwrap_err().contains("3D"));
 }
+
+/// GZ26b4b: the PBE descriptor of a multisampled image, as the tests write
+/// it, decodes to the image: dimension 4 or 8 and its count in `Samples`
+/// (2 is 0 and 4 is 1), its layers those of the view.
+#[test]
+fn a_multisampled_pbe_descriptor_decodes_to_its_samples() {
+    for (dimension, layers, field) in [(Dimension::D2, 1, 4), (Dimension::D2Array, 3, 8)] {
+        for samples in [2u32, 4] {
+            let mut s = shape(Tiling::Gpu, 4, 32, 32, layers);
+            s.samples = samples;
+            let (pbe, _) = pair(s, dimension, 0x28, 0, 0);
+            let what = format!("{dimension:?} of {samples} samples");
+            assert_eq!(
+                super::cmdbuf::bits(&pbe, 0, 4),
+                field,
+                "{what}: the dimension"
+            );
+            let w = decode_pbe(&pbe).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(w.dimension, dimension, "{what}");
+            assert_eq!(w.shape.samples, samples, "{what}");
+            assert_eq!(w.shape.layers, layers, "{what}");
+        }
+    }
+}

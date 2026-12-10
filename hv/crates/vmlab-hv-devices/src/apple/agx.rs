@@ -166,6 +166,10 @@ pub const ID_CLUSTERS: u32 = 1 << 12;
 pub const CORE_MASK_0: u32 = 0xff;
 pub const CORE_MASK_1: u32 = 0;
 
+/// The log target of the line of each completed job, at debug (N1 of
+/// #1846): `vmlab_hv_devices::apple::agx::jobs=debug` shows them alone.
+pub const JOB_LOG: &str = "vmlab_hv_devices::apple::agx::jobs";
+
 /// The endpoints of the firmware (GF6).
 pub const EP_FIRMWARE: u8 = 0x20;
 pub const EP_DOORBELL: u8 = 0x21;
@@ -496,6 +500,13 @@ impl Firmware {
             if *total == 0 && new > 0 {
                 let name = ["vertex", "fragment", "compute"][pipe];
                 log::info!("{}: the first {name} job is done", self.id);
+            }
+            // N1 of #1846: every job at debug, under a target of its own,
+            // so that a seam can count the render jobs of a render pass
+            // (a suspended one is two of each).
+            for n in *total + 1..=*total + new {
+                let name = ["vertex", "fragment", "compute"][pipe];
+                log::debug!(target: JOB_LOG, "{}: {name} job {n} is done", self.id);
             }
             *total += new;
         }

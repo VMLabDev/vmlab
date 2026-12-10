@@ -958,6 +958,14 @@ impl Tx<'_> {
         // GZ26b2e: a multisampled image's coordinate holds the sample in
         // the low 16 bits of the element after the pixel and the layer in
         // its high 16 bits, as a draw's fetch reads them (`sample.rs`).
+        // GZ26b4b (N2 of #1917): the sample of a 2D one, with no layer, is
+        // the low 16 bits too. Mesa's high half is 0 there: the sample
+        // index is legalised to 16 bits and widened with a zero extension
+        // (`agx_nir_lower_texture`'s `nir_u2u32`, `agx_emit_image_load`'s
+        // move into a 32-bit register), so the mask changes nothing of
+        // Mesa's. Without it another program's word with a high bit set
+        // would be a sample past the image's, which writes nothing, where
+        // the array form of the same word reaches its low 16 bits.
         if s.ms != (l.samples > 1) {
             return Err(format!(
                 "an image of {} sample(s) reached with a dimension {} multisampled",
@@ -968,11 +976,7 @@ impl Tx<'_> {
         let m16 = self.u(0xffff);
         let (layer, sample) = if s.ms {
             let e = self.read(coord, s.comps, false).ok_or("sample")?;
-            let sample = if s.arrayed {
-                self.uop(op::BITWISE_AND, e, m16)
-            } else {
-                e
-            };
+            let sample = self.uop(op::BITWISE_AND, e, m16);
             let layer = if s.arrayed {
                 let sixteen = self.u(16);
                 self.uop(op::SHIFT_RIGHT_LOGICAL, e, sixteen)

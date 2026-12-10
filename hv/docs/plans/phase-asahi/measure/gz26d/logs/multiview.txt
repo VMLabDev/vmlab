@@ -1,0 +1,12 @@
+@R dEQP-VK.multiview.masks.no_queries.15 Pass (Pass)
+@H dEQP-VK.multiview.masks.no_queries.15 {"level":"INFO","message":"apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]","target":"vmlab_hv_devices::apple::agx::vulkan","thread":"vcpu-0","unix_ns":1796880748979335094,"vcpu":0}
+@H dEQP-VK.multiview.masks.no_queries.15 {"level":"INFO","message":"apple/agx@206400000: the first compute job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-0","unix_ns":1796880749342270639,"vcpu":0}
+@H dEQP-VK.multiview.masks.no_queries.15 {"level":"INFO","message":"apple/agx@206400000: the first vertex job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796880749461127898,"vcpu":4}
+@H dEQP-VK.multiview.masks.no_queries.15 {"level":"INFO","message":"apple/agx@206400000: the first fragment job is done","target":"vmlab_hv_devices::apple::agx","thread":"vcpu-4","unix_ns":1796880749461140352,"vcpu":4}
+@R dEQP-VK.multiview.masks.no_queries.15_15_15_15 Pass (Pass)
+@R dEQP-VK.multiview.masks.no_queries.1_2_4_8 Pass (Pass)
+@R dEQP-VK.multiview.masks.no_queries.1_2_4_8_16_32 Pass (Pass)
+@R dEQP-VK.multiview.masks.no_queries.5_10_5_10 Pass (Pass)
+@R dEQP-VK.multiview.masks.no_queries.8 Pass (Pass)
+@R dEQP-VK.multiview.masks.no_queries.8_1_1_8 Pass (Pass)
+@R dEQP-VK.multiview.masks.no_queries.max_multi_view_view_count Pass (Pass)

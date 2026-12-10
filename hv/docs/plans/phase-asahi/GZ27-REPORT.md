@@ -1314,3 +1314,288 @@ As in GZ27g, with `GZ27C_DIR=/home/vmlab/src/stc/b1912` and
 hv/docs/plans/phase-asahi/measure/gz27c/run.sh lavapipe sparse_resources.buffer.ssbo
 hv/docs/plans/phase-asahi/measure/gz27c/run.sh baseline sparse_resources.buffer.ssbo
 ```
+
+## GZ27j: the budget of steps sized from the device's time (card #1928)
+
+Measured on helios on 2026-12-10 in `/home/vmlab/src/stc/b1928`, at
+`3e675886b`, the assets of `measure/gz27c/run.sh` copied from #1927's
+folder (`m1n1`, `mesa`, `linux-gz22` and `deqp-vk.img`). Lavapipe ran in a
+throwaway `archlinux:latest` container (MD15: `vulkan-swrast 1:26.3.1-3`,
+`vulkan-icd-loader 1.4.363.0-1`). The GPU ran once, on RADV `renderD129`
+(`vulkan-radeon 3:26.2.6-1`) under `flock win3d-gpu-AMD1.lock`, held for
+108 s after a wait of 0 s. Mesa and the CTS were not read for this part.
+No Apple file is in the repo or in CI (C2). The codes go on from G19 of
+GZ27h2. The output is in `measure/gz27c/logs/gz27j-*`.
+
+**No device was lost.** No `radv` or `amdgpu` line was logged. The longest
+submission took 328 ms on the host and 9 us on the device (the device's
+first, G21). The longest job on the device took 240 ms, a part of a split
+launch (G22).
+
+### G20. The device's time sizes the budget
+
+- **The time of a submission** (`cdm.rs`, `SubmissionTime`, `device_ns`).
+  Every submission of kernels and, new here, every render writes a
+  timestamp at the top of its command buffer and one at its end
+  (`vulkan.rs`, `Gpu::time_from`, `time_to`, `timed`; a pool of four
+  queries, two for kernels and two for renders). The debug line of a
+  render now gives both times too: "a render of N draws took H us on the
+  host, D us on the device".
+- **The budget** (`cdm::next_budget`). The time that sizes the next budget
+  of a kernel thread's steps and of a render's steps is the device's
+  (`SubmissionTime::budget_ns`), and the host's only where the queue
+  writes no timestamps. The rules are as in G12, and `SUBMISSION_BOUND_NS`
+  now bounds the job on the device.
+- **The first submission has no rule of its own.** The `first` argument of
+  `next_budget` and the `submitted` flag of the device are gone. The
+  host's time of a first submission holds the driver's start-up, which is
+  outside the job; the device's time of it is its job's, as every other
+  submission's is.
+- **F2 of #1916's review.** The ticks of the two timestamps are masked to
+  the queue's `timestampValidBits` before their difference, which is taken
+  modulo 2 to the power of those bits (`cdm::device_ns`).
+- **F1 of #1916's review and N2 of #1912's.** The doc comment of
+  `MAX_THREAD_STEPS` now says what G16 measured: 2^25 steps took about
+  140 ms of the 612 ms of GZ27h's first submission, not 300 ms. It no
+  longer says that dEQP's copy of 16 MiB is refused: its thread saves
+  itself and goes on (G19).
+- **F3 of #1916's review.** The read of the render count's carry
+  (`translate/kernel.rs`, `render_over`) stays a volatile read, not an
+  acquire. The carry publishes no other write: a thread that finds it set
+  only stops, and reads nothing after it that the carrying thread wrote.
+  The volatile read takes the word from memory at each chunk, so a carry
+  one read misses is seen at the thread's next chunk. The comment at the
+  read gives this reason.
+
+### G21. The device's first submission
+
+On RADV the first submission of the run (case 12, `read_write`, one
+dispatch) took 327.7 ms on the host and 9 us on the device. All of its
+host time is start-up outside the job, as G16 assumed. Its device time
+does not move the budget. On lavapipe the same submission took 1,174 ms on
+the host and 1,174 ms on the device (176 ms in GZ27i; this run shared the
+machine with the `just ci::check` of the branch). Lavapipe counts its
+start-up as device time (G16). The submission was not refused, so its
+time left the budget at the most. Neither run changed the budget of a
+thread's steps: no "the budget of a thread is now" line in either trace.
+
+### G22. N2 of #1912: the first submission of a looping launch
+
+GZ27h2 measured 356 ms on the host for the first submission of each of the
+five looping launches of `buffer.ssbo` on RADV, at a budget that fast
+submissions had grown back to 2^25 steps. Now the most is 2^23 steps
+(#1916) and the budget is sized from the device:
+
+| Case (under `buffer.ssbo.sparse_residency.`) | Submissions | Longest, host | Longest, device |
+| --- | --- | --- | --- |
+| `buffer_size_2_24` | 41 | 90.0 ms | 89.1 ms |
+| `non_resident_buffer_copy_src_alloc_none_16777216` | 41 | 90.7 ms | 89.3 ms |
+| `non_resident_buffer_copy_src_alloc_partial_16777216` | 41 | 90.8 ms | 89.1 ms |
+| `non_resident_buffer_strict_copy_src_alloc_none_16777216` | 41 | 90.3 ms | 88.9 ms |
+| `non_resident_buffer_strict_copy_src_alloc_partial_16777216` | 41 | 90.8 ms | 89.1 ms |
+
+The first submission of each launch is its longest on the host. Each
+submission of these loops ran 2^23 steps in about 89 ms on the device,
+about 10.6 ns a step, under the bound of 100 ms. The budget stayed at the
+most because 89 ms holds 2^23 steps under the bound. On a device slower
+than about 12 ns a step the first submission of a loop would pass the
+bound, and its device time would then size the next one to the bound
+(`a_looping_launch_holds_the_bound_on_the_device_from_its_first_submission`).
+On lavapipe the same submissions took at most 5.6 ms.
+
+The other long jobs on RADV are not loops: the parts of a split launch in
+`sparse_binding_aliased.buffer_size_2_24` took up to 240 ms on the device.
+They aim at `PART_TARGET_NS` (250 ms), as in GZ27h2, and `cdm::next_part`
+still sizes them from the host's time.
+
+### N3 of #1912: the `buffer.ssbo` table at this card's budget
+
+`buffer.ssbo` on RADV, at `3e675886b`, one run of 93 s under the lock
+(`gz27j-radv-buffer-ssbo.txt`):
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| device_group_sparse_binding_aliased | 6 | 0 | 0 | 6 |
+| device_group_sparse_residency | 6 | 0 | 0 | 6 |
+| read_write | 1 | 0 | 1 | 0 |
+| sparse_binding_aliased | 6 | 6 | 0 | 0 |
+| sparse_residency | 50 | 45 | 5 | 0 |
+| **all** | 69 | 51 | 6 | 12 |
+
+Every case has the result it had in GZ27h2's table, and the lavapipe run
+(`gz27j-lavapipe-buffer-ssbo.txt`, 1,399 kernel submissions) has the same
+result for every case as RADV. The six failures are F4 and the five
+`strict_copy_dest` cases of H4.
+
+### Tests
+
+- `the_time_of_a_submission_on_the_device_sizes_the_budget`
+  (`cdm_tests.rs`): RADV's refused first submission of 376 ms on the host
+  and 35.3 ms on the device (G16) leaves the budget at the most. Without
+  timestamps its host time cuts it to about 2.2 million steps.
+- `the_ticks_of_two_timestamps_are_masked_to_their_valid_bits`: bits above
+  36 valid bits give no time, and a 36-bit counter that wraps between the
+  two timestamps gives the ticks between them.
+- `a_looping_launch_holds_the_bound_on_the_device_from_its_first_submission`:
+  the 300 million steps of dEQP's copy of 16 MiB as one thread that saves
+  itself, at 4.2, 9, 30 and 120 ns a step, with 340 ms of start-up on the
+  host in the first submission. At 4.2 and 9 ns every submission holds the
+  bound on the device and the budget stays at the most. At 30 and 120 ns
+  every submission after the first holds it.
+- `the_first_submission_of_a_device_does_not_size_the_budget` is removed
+  with the rule it tested.
+
+### Measurements
+
+- **`just ci::check`** at `3e675886b`: exit 0.
+- **The `apple::agx` tests on lavapipe** at `3e675886b`: 354 passed, 0
+  failed (`gz27j-lavapipe-agx-tests.txt`). The looping draw's jobs took
+  29.3 ms and 3.4 ms (refused), the overdraw test's 10.1 ms (one layer)
+  and 13.4 ms (sixteen layers, refused), and the resumed loop's job
+  73.9 ms with 7 resumed submissions.
+- **The same three render tests on RADV `renderD129`** under the lock
+  (end of `gz27j-radv-buffer-ssbo.txt`): 3 passed. The looping draw's jobs
+  took 7.7 ms and 2.6 ms (refused), the overdraw test's 7.5 ms and
+  15.4 ms, and the resumed loop's job 9.2 ms with 7 resumed submissions.
+
+### What is left
+
+- `cdm::next_part` sizes the parts of a split launch from the host's time,
+  to 250 ms. It could take the device's time as the budget now does.
+- F4 and H4 as GZ27g left them.
+
+### Recipe
+
+The scripts are in the work folder `/home/vmlab/src/stc/b1928` on
+helios, run as vmlab (#1937 moved them there from `/home/vmlab/src/stc`,
+N2 of #1928's review, and `b1928-pack.sh` now finds `b1928-sum.py`
+there): `b1928-setup.sh` (the checkout and the assets), `b1928-prebuild.sh`,
+`b1928-lvp.sh` (`buffer.ssbo` on lavapipe, as `run.sh lavapipe`),
+`b1928-lvp-unit.sh` (through `stc run card-1928`), `b1928-radv.sh` (the
+whole list and the three render tests under the lock), `b1928-sum.py`
+and `b1928-pack.sh` (the short logs).
+
+## GZ27k: the parts of a split launch sized from the device's time (card #1937)
+
+Measured on helios on 2026-12-10 in `/home/vmlab/src/stc/b1937`, at
+`3c35d2008`, the assets of `measure/gz27c/run.sh` copied from #1921's
+folder (`m1n1`, `mesa`, `linux-gz22` and `deqp`). Lavapipe ran in a
+throwaway `archlinux:latest` container (MD15: `vulkan-swrast 1:26.3.1-3`,
+`vulkan-icd-loader 1.4.363.0-1`). The GPU ran once, on RADV `renderD129`
+(`vulkan-radeon 3:26.2.6-1`) under `flock win3d-gpu-AMD1.lock`, held for
+97 s after a wait of 317 s. The CTS source was read for the facts of
+G24 (D3). No Apple file is in the repo or in CI (C2). The codes go on
+from G22 of GZ27j. The output is in `measure/gz27c/logs/gz27k-*`.
+
+**No device was lost.** No `radv` or `amdgpu` complaint was logged. The
+longest job on the device took 89.1 ms, under `SUBMISSION_BOUND_NS`
+(100 ms): a submission of a looping launch (G22). The longest part of a
+split launch took 50.0 ms on the device, where GZ27j measured 240 ms. The
+longest submission on the host took 277 ms, the device's first, whose
+job took 8 us (G21).
+
+### G23. N1 of #1928: the parts of a split launch
+
+- **The rate** (`cdm::next_part`). The next part of a split launch is
+  sized from the time of the part before it on the device
+  (`SubmissionTime::budget_ns`), as the budget of steps is (G20), and from
+  the host's time only where the queue writes no timestamps.
+  `submit_part` (`vulkan_kernels.rs`) now hands back the
+  `SubmissionTime` of `submit_and_wait`, not a time of its own on the
+  host.
+- **The target** (`cdm::PART_TARGET_NS`). A part aims at half of
+  `SUBMISSION_BOUND_NS`, 50 ms on the device, where #1882 aimed at
+  250 ms on the host. Half the bound leaves room for a part whose groups
+  run up to twice as slow as those of the part that sized it.
+- **Tests** (`cdm_tests.rs`).
+  `the_parts_of_a_split_launch_are_sized_from_the_device_under_the_bound`:
+  after GZ27j's part of 240 ms on the device the next part holds a fifth
+  of its groups, 50 ms at that rate. RADV's first submission, 340 ms of
+  start-up on the host around 4 ms on the device, grows the next part to
+  the cap of eight times, where its host time would cut 64 groups to 9.
+  A launch whose groups cost twice as much every second part, up to eight
+  times the first, holds the bound on the device in every part after the
+  first, at 10 us, 62 us, 1 ms and 5 ms a group.
+  `the_16_mib_copy_of_non_resident_buffer_copy_src_runs_in_parts_below_the_host_limit`
+  now runs 43 parts of at most 803 groups (11 parts of up to 4,015 groups
+  before), with 340 ms of start-up on the host in the first.
+  `the_next_part_follows_the_rate_of_the_last` takes a `SubmissionTime`.
+- **On RADV.** `sparse_binding_aliased.buffer_size_2_24` is a launch of
+  4,194,240 groups (`[8388480, 64, 1]` threads in groups of 128). It ran
+  in 24 submissions, 11 in GZ27j. The parts are whole rows of 65,535
+  groups, about 10 ms each, so a part of the 50 ms target took 40.0 ms or
+  50.0 ms on the device. On lavapipe the same launch took 13
+  submissions; one part took 58.6 ms, its groups slower than those of
+  the part before, under the bound.
+
+### G24. F4: `read_write.sparse_residency_non_resident_strict`
+
+The draw is no longer refused: since GZ26b2d (#1903) the fragment
+shader's stores translate, and the render runs (one render, 190 us on
+RADV's device). The case still fails with "Some buffer values were
+incorrect", on RADV and on lavapipe alike. The cause is H4's, and it is
+not a fault of the model.
+
+- What the case checks (the CTS, D3): a fragment shader reads, writes
+  and reads again `ivec4`s of a storage buffer whose second chunk is
+  not bound. In that chunk it wants zero from both reads; a pixel whose
+  checks fail is red.
+- What the mappings give (H3, H4): Mesa's driver maps an unbound range
+  at its RW address to the shared scratch page, readable and writable,
+  whose bytes are `0xCA`. A storage buffer descriptor holds the RW
+  address. So the first read gives `0xCACACACA` and the second the value
+  the shader just stored, and the check fails as the hardware's does.
+- Mesa's CI fails this case on the hardware (`asahi-agx2-fails.txt`, H4).
+  The model does what the mappings say, and F4 needs no change in it.
+  F4 is closed as named, with the five `strict_copy_dest` cases of H4.
+
+### N3 of #1912 after #1912 and #1916: the `buffer.ssbo` table
+
+`buffer.ssbo` on RADV, at `3c35d2008`, one run of 97 s under the lock
+(`gz27k-radv-buffer-ssbo.txt`), the first on RADV since the merges of
+#1912 and #1916:
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| device_group_sparse_binding_aliased | 6 | 0 | 0 | 6 |
+| device_group_sparse_residency | 6 | 0 | 0 | 6 |
+| read_write | 1 | 0 | 1 | 0 |
+| sparse_binding_aliased | 6 | 6 | 0 | 0 |
+| sparse_residency | 50 | 45 | 5 | 0 |
+| **all** | 69 | 51 | 6 | 12 |
+
+Every case has the result it had in GZ27j, and lavapipe
+(`gz27k-lavapipe-buffer-ssbo.txt`, a run of 128 s) has the same result
+for every case. The six failures are F4 (G24) and the five
+`strict_copy_dest` cases of H4. The longest submissions on RADV:
+
+| Submission | Host | Device |
+| --- | --- | --- |
+| the device's first (`read_write`) | 277 ms | 8 us |
+| a looping launch (five 16 MiB cases, 41 submissions each) | 90.6 ms | 89.1 ms |
+| a part of a split launch (`sparse_binding_aliased.buffer_size_2_24`) | 50.2 ms | 50.0 ms |
+
+### Measurements
+
+- **`just ci::check`** at `3c35d2008`: exit 0.
+- **The `apple::agx` tests on lavapipe** at `3c35d2008`: 357 passed, 0
+  failed (`gz27k-lavapipe-agx-tests.txt`).
+- **Four render tests on RADV `renderD129`** under the lock (end of
+  `gz27k-radv-buffer-ssbo.txt`): the looping draw, the overdraw, the
+  resumed loop (7 resumed submissions) and the launch in parts, 4 passed.
+
+### What is left
+
+- The parts of a launch are whole rows or planes when one fits, so a part
+  can come out below the target by up to a row's time (40 ms of 50 ms in
+  G23). Nothing needs it smaller.
+- H4 and F4 stay failed as Mesa's CI fails them on the hardware.
+
+### Recipe
+
+The scripts are in `/home/vmlab/src/stc/b1937` on helios, run as vmlab:
+`b1937-setup.sh` (the checkout and the assets from b1921),
+`b1937-prebuild.sh`, `b1937-lvp.sh` (`buffer.ssbo` on lavapipe, as
+`run.sh lavapipe`), `b1937-lvp-unit.sh` (through `stc run card-1937`),
+`b1937-radv.sh` (the whole list and four render tests under the lock),
+`b1937-sum.py` and `b1937-pack.sh` (the short logs).
