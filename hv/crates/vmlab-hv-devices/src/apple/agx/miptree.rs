@@ -120,6 +120,14 @@ pub struct Shape {
     /// 3D image's 2D-array view names its depth's levels (GZ28b). 0 for
     /// the levels of the sides alone.
     pub min_levels: u32,
+    /// GZ28o: the levels whose chain is the layer stride, when fewer than
+    /// the levels laid out. The hardware strides the layers of a texture
+    /// by the levels its sides give ("Hardware strides are based on the
+    /// maximum number of levels", `ail_make_miptree`), as a texture
+    /// descriptor names no count of levels, so the levels of a view past
+    /// those lie past the stride, in the next layer's span. 0 for every
+    /// level laid out.
+    pub stride_levels: u32,
     /// A linear image's row stride in bytes.
     pub linear_stride: u32,
     /// A linear array's layer stride in bytes; 0 for the default, the rows
@@ -528,12 +536,26 @@ impl Miptree {
             Tiling::Twiddled => true,
             _ => shape.page_aligned_layers,
         };
-        let layer_stride = if page_aligned { align(end, PAGE) } else { end };
+        // GZ28o: the chain of the levels that stride the layers ends where
+        // the next level starts.
+        let chain = match levels.get(shape.stride_levels as usize) {
+            Some(next) if shape.stride_levels > 0 => next.offset,
+            _ => end,
+        };
+        let layer_stride = if page_aligned {
+            align(chain, PAGE)
+        } else {
+            chain
+        };
+        // The last layer takes every level laid out, past the stride when
+        // the levels are more than those that stride the layers.
+        let size = (layer_stride * u64::from(shape.layers - 1) + end)
+            .max(layer_stride * u64::from(shape.layers));
         Miptree {
             shape,
             levels,
             layer_stride,
-            size: layer_stride * u64::from(shape.layers),
+            size,
             metadata: None,
         }
     }

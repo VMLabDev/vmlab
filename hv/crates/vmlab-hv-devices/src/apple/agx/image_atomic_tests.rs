@@ -189,6 +189,7 @@ fn shape(tiling: Tiling, width: u32, height: u32, layers: u32) -> Shape {
         mipmapped: false,
         mipmapped_z: false,
         min_levels: 0,
+        stride_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
         page_aligned_layers: false,

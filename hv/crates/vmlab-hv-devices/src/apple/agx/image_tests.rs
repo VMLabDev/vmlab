@@ -29,6 +29,7 @@ pub(super) fn shape(tiling: Tiling, bytes: u32, width: u32, height: u32, layers:
         mipmapped: false,
         mipmapped_z: false,
         min_levels: 0,
+        stride_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
         page_aligned_layers: false,
