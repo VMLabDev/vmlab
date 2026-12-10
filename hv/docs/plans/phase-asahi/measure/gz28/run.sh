@@ -11,7 +11,7 @@
 # The assets go to b1921/assets (the Mesa userland, the image of deqp-vk
 # with the case lists of GZ28, m1n1 and the kernel of the stage gz22; a
 # folder of assets of another card may be copied there first, the scripts
-# build on what they find). Each run is on renderD129 through RADV's ICD
+# build on what they find; a run builds only what is missing). Each run is on renderD129 through RADV's ICD
 # alone, under C2's lock for at most 30 minutes. The output goes to
 # b1921/results/<list>-<from>-<time>.log, and the lines by case (`@R` and
 # `@H`) to the .txt beside it. GZ28_DIR is another work folder.
@@ -31,12 +31,16 @@ log=$b/results/$what-$from-$stamp.log
 cd hv || exit 1
 d=$b/assets
 mkdir -p "$d"
-src=$(scripts/asahi-m1n1.sh "$d/m1n1") || exit 1
-userland=$(scripts/asahi-mesa.sh "$d/mesa") || exit 1
-deqp=$(scripts/asahi-deqp-vk.sh "$d/deqp") || exit 1
-[ -s "$deqp" ] || exit 1
-gpu=$(scripts/asahi-linux.sh "$d/linux-gz22" "$src/build/m1n1.macho" gz22 "$userland") || exit 1
-[ -s "$gpu" ] || exit 1
+# The asset scripts run with `assets` only: a run takes what is there.
+deqp=$d/deqp/deqp-vk.img
+gpu=$d/linux-gz22/m1n1-linux-gz22.macho
+if [ "$what" = assets ] || [ ! -s "$deqp" ] || [ ! -s "$gpu" ]; then
+	src=$(scripts/asahi-m1n1.sh "$d/m1n1") || exit 1
+	userland=$(scripts/asahi-mesa.sh "$d/mesa") || exit 1
+	deqp=$(scripts/asahi-deqp-vk.sh "$d/deqp") || exit 1
+	gpu=$(scripts/asahi-linux.sh "$d/linux-gz22" "$src/build/m1n1.macho" gz22 "$userland") || exit 1
+fi
+[ -s "$deqp" ] && [ -s "$gpu" ] || exit 1
 export CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8
 cargo build -q --release -p vmlab-hv || exit 1
 cargo test -q --release -p vmlab-hv-tests --test s1_apple --no-run || exit 1
