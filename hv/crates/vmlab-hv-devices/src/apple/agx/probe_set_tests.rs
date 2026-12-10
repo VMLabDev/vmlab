@@ -175,7 +175,7 @@ fn the_blank_image_of_an_empty_table_is_one_zero_texel_of_the_tables_type() {
     );
 }
 
-fn shader(push: bool, computed: bool) -> Shader {
+pub(super) fn shader(push: bool, computed: bool) -> Shader {
     Shader {
         spirv: vec![u32::from(computed)],
         uniforms: Vec::new(),
@@ -198,7 +198,7 @@ fn shader(push: bool, computed: bool) -> Shader {
     }
 }
 
-fn a_draw(vs: usize, fs: usize) -> Draw {
+pub(super) fn a_draw(vs: usize, fs: usize) -> Draw {
     Draw {
         vs,
         fs,

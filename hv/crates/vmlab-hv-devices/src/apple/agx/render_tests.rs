@@ -6770,3 +6770,271 @@ fn mesas_decompress_kernel_moves_every_sample_of_a_marked_tile_by_address() {
         eprintln!("{mode:?}: {moved} samples of {} tiles moved", marked.len());
     }
 }
+
+// ---------------------------------------------------------------------
+// GZ30a: a captured buffer drawn again in the job that captured it.
+
+/// Where the capture scene keeps the buffer that its first draw's vertex
+/// shader writes, and the second draw's vertex shader program.
+const CAPTURED: u64 = USC_PAGE + 0x2400;
+const REPLAY_WORDS: u64 = USC_PAGE + 0x2500;
+const REPLAY_CODE: u64 = USC_PAGE + 0x2600;
+const REPLAY_UNIFORMS: u64 = USC_PAGE + 0x2700;
+/// The half of the capture shader's uniforms where the captured buffer's
+/// address is, past those of the triangle corpus's vertex shader.
+const CAPTURE_HALF: usize = 20;
+
+/// `store r8_r9, du10, r0, lsl 1, i32, xy, a`: the `load` of `pos2` as a
+/// store, its base the uniform pair at half [`CAPTURE_HALF`].
+const CAPTURE_STORE: [u8; 8] = [0x45, 0x41, 0x04, 0x0e, 0x10, 0xc4, 0x32, 0x00];
+
+/// The scene of GZ20's F1 in small: the clear of the RGBA8 linear target,
+/// then in one vertex job two draws of three vertices from vertex 0. The
+/// first draws `triangle` in `first` with a vertex shader that also stores
+/// each vertex's position at [`CAPTURED`] (Mesa's `pos2` with
+/// [`CAPTURE_STORE`] after its load), as the rasterization shader of
+/// Mesa's GL driver writes the transform feedback. The second draws in
+/// `second` with `pos2` reading its vertices from [`CAPTURED`], which
+/// holds zeros before the job: drawn from what the first draw stored it
+/// covers the first, drawn from what was there before it is a point and
+/// covers nothing.
+fn capture_scene(triangle: [[f32; 2]; 3], first: [f32; 4], second: [f32; 4]) -> Scene {
+    use super::vdm_tests::{Stream, header, pack};
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let rel = |va: u64| va - fuzzing::UVA;
+    let (pos2, p) = tri_program("pos2");
+    assert_eq!(
+        &pos2[8..16],
+        &[0x05, 0x41, 0x00, 0x0e, 0x00, 0xc4, 0x32, 0x00]
+    );
+    // The load and its wait, the store, then the rest of `pos2`.
+    let mut capture = pos2[..0x12].to_vec();
+    capture.extend(CAPTURE_STORE);
+    capture.extend(&pos2[0x12..]);
+    let vertex = |code_at: u64, code: &[u8], uniforms: u64, words: u64, vbo: u64| {
+        write(code_at, code);
+        let mut halves = [0u16; 32];
+        let mut put32 = |half: usize, v: u32| {
+            halves[half] = v as u16;
+            halves[half + 1] = (v >> 16) as u16;
+        };
+        let base = p["vbo_base"].as_u64().unwrap() as usize;
+        put32(base, vbo as u32);
+        put32(base + 2, (vbo >> 32) as u32);
+        put32(base + 4, 2);
+        put32(p["clip_z"].as_u64().unwrap() as usize, 0.0f32.to_bits());
+        put32(p["point_size"].as_u64().unwrap() as usize, 1.0f32.to_bits());
+        put32(CAPTURE_HALF, CAPTURED as u32);
+        put32(CAPTURE_HALF + 2, (CAPTURED >> 32) as u32);
+        let bytes: Vec<u8> = halves.iter().flat_map(|h| h.to_le_bytes()).collect();
+        write(uniforms, &bytes);
+        write(
+            words,
+            &program_words(
+                &[target::encode_uniform_word(0, 32, uniforms)],
+                code_at,
+                0,
+                None,
+            ),
+        );
+    };
+    vertex(VS_CODE, &capture, VS_UNIFORMS, VS_WORDS, VERTICES);
+    vertex(REPLAY_CODE, &pos2, REPLAY_UNIFORMS, REPLAY_WORDS, CAPTURED);
+    let floats: Vec<u8> = triangle
+        .iter()
+        .flatten()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+    write(VERTICES, &floats);
+    write(CAPTURED, &[0u8; 24]);
+    let (code, fp) = tri_program("uniform");
+    write(FS_CODE, &code);
+    let start = fp["colour"].as_u64().unwrap() as u32;
+    write(
+        SCISSORS,
+        &pack(
+            "Scissor",
+            &[
+                ("Max X", WIDTH.into()),
+                ("Max Y", HEIGHT.into()),
+                ("Max Z", 1.0f32.to_bits().into()),
+            ],
+        ),
+    );
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite64(params + layout::fragment::SCISSOR_BASE, SCISSORS);
+    let f = |v: f32| u64::from(v.to_bits());
+    let (w, h) = (WIDTH as f32, HEIGHT as f32);
+    let mut s = Stream::new();
+    s.barrier(false);
+    let mut records = RECORDS;
+    for (n, (vs, colour)) in [(VS_WORDS, first), (REPLAY_WORDS, second)]
+        .into_iter()
+        .enumerate()
+    {
+        let uniforms = FS_UNIFORMS + 0x80 * n as u64;
+        let bytes: Vec<u8> = colour.iter().flat_map(|c| c.to_le_bytes()).collect();
+        write(uniforms, &bytes);
+        let words = FS_WORDS + 0x40 * n as u64;
+        write(
+            words,
+            &program_words(
+                &[target::encode_uniform_word(start, 8, uniforms)],
+                FS_CODE,
+                0,
+                None,
+            ),
+        );
+        let record = [
+            header(&[
+                ("Fragment control", 1),
+                ("Fragment front face", 1),
+                ("Fragment back face", 1),
+                ("Depth bias/scissor", 1),
+                ("Viewport", 1),
+                ("Viewport count", 1),
+                ("Cull", 1),
+                ("Fragment shader", 1),
+            ]),
+            pack("Fragment control", &[("Scissor enable", 1)]),
+            pack(
+                "Fragment face",
+                &[("Depth function", 7), ("Disable depth write", 1)],
+            ),
+            pack(
+                "Fragment face",
+                &[("Depth function", 7), ("Disable depth write", 1)],
+            ),
+            pack("Depth bias/Scissor", &[("Scissor", 0)]),
+            pack("Viewport control", &[]),
+            pack(
+                "Viewport",
+                &[
+                    ("Translate X", f(w / 2.0)),
+                    ("Scale X", f(w / 2.0)),
+                    ("Translate Y", f(h / 2.0)),
+                    ("Scale Y", f(h / 2.0)),
+                    ("Translate Z", f(0.5)),
+                    ("Scale Z", f(0.5)),
+                ],
+            ),
+            pack("Cull", &[("Front face CCW", 0), ("Flat shading vertex", 3)]),
+            pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
+            pack("Fragment Shader Word 1", &[("Pipeline", rel(words))]),
+            pack("Fragment Shader Word 2", &[]),
+            pack("Fragment Shader Word 3", &[]),
+        ]
+        .concat();
+        write(records, &record);
+        s.vertex_shader(rel(vs), 5)
+            .ppp((records, record.len() as u64 / 4))
+            .draw(6, 3, 0);
+        records += (record.len() as u64).next_multiple_of(16);
+    }
+    s.terminate();
+    write(STREAM, &s.words);
+    scene.kwrite64(
+        fuzzing::RUN_VERTEX + layout::vertex::JOB_PARAMS1 + layout::vertex::VDM_CTRL_STREAM_BASE,
+        STREAM,
+    );
+    scene
+}
+
+/// F1 of `GZ30-REPORT.md` (GZ20's F1): the GL driver captures a quad by
+/// transform feedback in a draw's vertex shader and draws the captured
+/// buffer again as the vertices of a later draw of the same job. The
+/// second draw covers the first in its own colour, so it read what the
+/// first stored, and the captured buffer holds the positions after the
+/// job; with guest RAM imported and with GD4's fallback. On lavapipe the
+/// draws run one after the other with or without a barrier; on a device
+/// that overlaps them only the barrier of [`draw::Plan::resumes_before`]
+/// gives the order.
+#[test]
+fn a_buffer_that_a_vertex_shader_captures_is_drawn_again_in_the_same_job() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    let triangle = [[-0.8, -0.8], [0.6, -0.8], [-0.1, 0.8]];
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    let inside = [at(-0.1, -0.3), at(-0.5, -0.7), at(0.3, -0.7), at(-0.1, 0.4)];
+    let outside = [at(-0.9, 0.9), at(0.9, 0.9), at(0.8, -0.3)];
+    for mode in [ImportMode::Auto, ImportMode::Copy] {
+        let scene = capture_scene(triangle, RED, GREEN);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+        let Some(imported) = open(&mut renderer) else {
+            return;
+        };
+        if mode == ImportMode::Copy {
+            assert_eq!(imported, [Imported::Copy]);
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{mode:?}: {notes:?}");
+        assert_eq!(renderer.timing().unwrap().draws, 2, "{mode:?}");
+        let captured: Vec<f32> = read(&scene, CAPTURED, 24)
+            .chunks(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(captured, triangle.concat(), "{mode:?}: the captured buffer");
+        for (x, y) in inside {
+            let got = pixel_at(&scene, x, y);
+            assert!(near(got, GREEN), "{mode:?}: inside at ({x}, {y}): {got:?}");
+        }
+        for (x, y) in outside {
+            let got = pixel_at(&scene, x, y);
+            assert!(
+                near(got, COLOUR),
+                "{mode:?}: outside at ({x}, {y}): {got:?}"
+            );
+        }
+    }
+}
+
+/// GZ30a: the draws of a job begin a new rendering after a draw whose
+/// vertex shader stores, and only there; a fragment shader that stores
+/// is split by its primitives instead (GZ26b4).
+#[test]
+fn a_rendering_ends_after_each_draw_whose_vertex_shader_stores() {
+    use super::draw::Plan;
+    use super::probe_set_tests::{a_draw, shader};
+    let mut storing = shader(true, false);
+    storing.stores = true;
+    let plan = Plan {
+        shaders: vec![shader(true, false), storing, shader(false, false)],
+        // A plain draw, the capture, the replay, a fragment shader that
+        // stores, then two captures in a row and a last draw.
+        draws: vec![
+            a_draw(0, 2),
+            a_draw(1, 2),
+            a_draw(0, 2),
+            a_draw(0, 1),
+            a_draw(1, 2),
+            a_draw(1, 2),
+            a_draw(0, 2),
+        ],
+        zs: None,
+        occlusion_base: 0,
+    };
+    let resumes: Vec<usize> = (0..=plan.draws.len())
+        .filter(|&n| plan.resumes_before(n))
+        .collect();
+    assert_eq!(resumes, vec![2, 5, 6]);
+    assert!(plan.stores());
+    let plain = Plan {
+        shaders: vec![shader(true, false), shader(false, false)],
+        draws: vec![a_draw(0, 1), a_draw(0, 1)],
+        zs: None,
+        occlusion_base: 0,
+    };
+    assert!(!(0..=2).any(|n| plain.resumes_before(n)));
+    assert!(!plain.stores());
+}
