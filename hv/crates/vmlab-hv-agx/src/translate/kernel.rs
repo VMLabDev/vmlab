@@ -155,11 +155,11 @@ pub(super) struct KernelState {
 pub(super) struct Resume {
     /// The thread is on its way to the loop it saved itself in: it runs
     /// nothing until that loop's pass starts.
-    resuming: Id,
+    pub(super) resuming: Id,
     /// That loop, by its order in the main part.
-    target: Id,
+    pub(super) target: Id,
     /// The device address of the thread's record.
-    record: Id,
+    pub(super) record: Id,
 }
 
 /// What a special register of GF23 is in a kernel.
