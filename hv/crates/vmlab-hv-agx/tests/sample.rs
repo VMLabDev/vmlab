@@ -694,3 +694,66 @@ fn a_level_query_is_refused() {
     let e = translate(&program, Stage::Fragment, &bindings(p)).unwrap_err();
     assert!(e.why.contains("query_lod"), "{e}");
 }
+
+/// #1915 (GZ19b's H3): a vertex shader has no quad to take derivatives
+/// in, and Mesa writes `auto_lod` both for `texture` and for `textureLod`
+/// at level 0. Outside a fragment shader the implicit level is level 0,
+/// so the vertex shader's sample asks for level 0 explicitly. A kernel's
+/// outside the compute blit is still refused by name.
+#[test]
+fn a_vertex_shaders_sample_at_an_implicit_level_reads_level_zero() {
+    let corpus = corpus();
+    let p = corpus.iter().find(|p| p["name"] == "tex_2d").unwrap();
+    let program = program_of(p).unwrap();
+    let smpf = program.main.iter().find(|i| i.op == Op::Smpf).unwrap();
+    let stop = program.main.iter().find(|i| i.op == Op::Stop).unwrap();
+    let code = hex(p["code"].as_str().unwrap());
+    // The `smpf` alone, its `wait`, then the `stop` and what follows it.
+    let mut vs = code[smpf.offset..smpf.offset + smpf.len()].to_vec();
+    vs.extend([0x38, 0x00]);
+    vs.extend(&code[stop.offset..]);
+    let program = decode_program(&vs, None, 0).unwrap();
+    let b = Bindings {
+        textures: vec![(0, Class::Float)],
+        ..Bindings::default()
+    };
+    let e = translate(&program, Stage::Kernel, &b).unwrap_err();
+    assert!(
+        e.why
+            .contains("an implicit level outside a fragment program"),
+        "{e}"
+    );
+    let t = translate(&program, Stage::Vertex, &b).unwrap();
+    if spirv_val_present() {
+        let dir = std::env::temp_dir().join(format!("vmlab-agx-vs-lod-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        spirv_val(&t.spirv, &dir, "vs_auto_lod").unwrap();
+    }
+    let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+    let sample = |q: &Sample| {
+        asked.borrow_mut().push(q.clone());
+        [0u32; 4]
+    };
+    let none = |_, _, _, _| [0u32; 4];
+    let zero = |_: &InputAt| 0.0;
+    let env = Env {
+        frag_coord: [0.0; 4],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &[],
+        fetch: &none,
+        read: &none,
+        inputs: &zero,
+        sample: &sample,
+        vertex: [0; 2],
+        push: &[],
+        memory: &exec::no_memory,
+    };
+    exec::run(&t.spirv, &env).unwrap();
+    let asked = asked.borrow();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].kind, SampleKind::Explicit, "{asked:?}");
+    assert_eq!(asked[0].lod, Some(0.0), "{asked:?}");
+    assert_eq!(asked[0].grad, None, "{asked:?}");
+    assert_eq!(asked[0].bias, None, "{asked:?}");
+}

@@ -1772,7 +1772,9 @@ subgroup instructions (GD13).
   a swapchain (GX17). GZ30.
 - **GU20.** Whether Fedora has a package of the Vulkan driver for the
   image's Mesa, and how the manual check gets it into the image without a
-  network in the guest. GZ29.
+  network in the guest. GZ29. Answered by `GZ29-REPORT.md`: the image has no Vulkan;
+  `mesa-vulkan-drivers` of its Mesa (26.2.7) comes from Koji, and the
+  packages reach the disk's overlay through guestfish.
 - **GU21.** Whether the first seam program of GZ22 (a clear and a triangle
   through Vulkan) makes the driver write anything that GZ7 and GZ9 refuse.
   GZ22 finds it by running, and names each refusal. Answered by `GZ22-REPORT.md`: the model refused nothing.
