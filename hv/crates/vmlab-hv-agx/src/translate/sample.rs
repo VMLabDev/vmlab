@@ -27,7 +27,9 @@
 //!
 //! - `auto_lod`, `auto_lod_bias`, `auto_lod_bias_min`: `OpImageSample-
 //!   ImplicitLod` with `Bias` and `MinLod`, fragment programs only (a
-//!   gather, which reads level 0, in a kernel too: #1843). In a
+//!   gather, which reads level 0, in a kernel too: #1843). A vertex
+//!   shader's or a kernel's `auto_lod` at level operand 0 reads level 0
+//!   (#1915, #1934). In a
 //!   program with control flow the gradients of the coordinate are taken
 //!   ahead of the selection on the execution flag (GR3, [`super::flow`])
 //!   and the sample is `OpImageSampleExplicitLod` with `Grad`, a bias
@@ -465,6 +467,11 @@ impl Tx<'_> {
         // (`a_sample_at_level_zero_is_the_code_of_an_implicit_level`),
         // whose level outside a fragment shader is 0 in GL and Vulkan; so
         // its `auto_lod` samples level 0.
+        // #1934: a kernel has no quad either. Mesa runs a geometry shader
+        // as a kernel (GZ19's `vary_by_texture` cases sample in one), and
+        // lowers an implicit level outside a fragment shader to level 0
+        // before it writes the `auto_lod`, so any kernel's samples level 0,
+        // a shadow sample's too.
         let level0 = auto
             && !fetch
             && gather == 0
@@ -472,8 +479,7 @@ impl Tx<'_> {
             && lod_type == "auto_lod"
             && lod.kind == Kind::Imm
             && lod.value == 0
-            && ((self.stage == Stage::Kernel && self.bindings.imageblock.is_some() && !shadow)
-                || self.stage == Stage::Vertex);
+            && matches!(self.stage, Stage::Kernel | Stage::Vertex);
         if auto && !fetch && gather == 0 && self.stage != Stage::Fragment && !level0 {
             return Err("an implicit level outside a fragment program".into());
         }
