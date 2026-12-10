@@ -6817,7 +6817,9 @@ fn a_multisampled_render_pass_on_mesa_honeykrisp_is_suspended_resumed_and_read_b
         );
     }
     // N1 of #1846 (GZ26d): the suspended render pass is two control
-    // streams, so two render jobs, each a vertex and a fragment job.
+    // streams, so two render jobs, each a vertex and a fragment job, and
+    // the render pass that reads the samples through local read is the
+    // third. A suspended pass run as one job would give two.
     let after = render_jobs(&machine);
     let jobs = (after.0 - before.0, after.1 - before.1);
     eprintln!(
@@ -6825,8 +6827,8 @@ fn a_multisampled_render_pass_on_mesa_honeykrisp_is_suspended_resumed_and_read_b
         jobs.0, jobs.1
     );
     assert!(
-        jobs.0 >= 2 && jobs.1 >= 2,
-        "gs3-vk suspend ran {jobs:?} vertex and fragment jobs, not two of each\n{}",
+        jobs == (3, 3),
+        "gs3-vk suspend ran {jobs:?} vertex and fragment jobs, not three of each\n{}",
         machine.diagnostics()
     );
     let complaints = hv_complaints(&machine);
