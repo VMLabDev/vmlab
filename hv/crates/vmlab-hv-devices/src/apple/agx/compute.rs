@@ -620,6 +620,12 @@ fn translate_kernel(
         job.sampler_heap,
         &what,
     )?;
+    for t in &sampled.textures {
+        log::debug!("apple/agx: {what} samples {t:?}");
+    }
+    for s in &sampled.samplers {
+        log::debug!("apple/agx: {what} samples with {s:?}");
+    }
     let mut uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
     background::zero_levels(&uniforms, &i.zero_levels).map_err(|e| format!("{what}: {e}"))?;
     // GZ27b, #1890: the residency block of each texture the kernel samples
