@@ -252,7 +252,12 @@ impl Compressed {
     /// (`libagx_fast_clear`), which are written to every texel of the tile.
     /// A tile in any other mode is refused by name (GD8). Every tile of
     /// the level is then marked uncompressed. Gives the solid tiles.
-    pub fn decompress(&self, tree: &Miptree, guest: &mut [u8], meta: &mut [u8]) -> Result<usize, String> {
+    pub fn decompress(
+        &self,
+        tree: &Miptree,
+        guest: &mut [u8],
+        meta: &mut [u8],
+    ) -> Result<usize, String> {
         let Some(m) = tree.metadata.as_ref() else {
             return Ok(0);
         };
@@ -281,7 +286,8 @@ impl Compressed {
         let word_at = |z: u32, tx: u32, ty: u32| -> Result<usize, String> {
             let at = tree
                 .metadata_offset(level as usize, z, tx, ty)
-                .ok_or("a compressed image: a level with no metadata")? as usize;
+                .ok_or("a compressed image: a level with no metadata")?
+                as usize;
             if at + 8 > meta_len {
                 return Err("a compressed image: the metadata is short".into());
             }

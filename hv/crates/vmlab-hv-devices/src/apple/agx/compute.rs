@@ -715,7 +715,13 @@ pub fn decompress(users: &mut UserVm, slot: u32, c: &Compressed) -> Result<usize
 }
 
 /// Write the runs of `new` that differ from `old`, the bytes at `at`.
-fn write_changed(users: &mut UserVm, slot: u32, at: u64, old: &[u8], new: &[u8]) -> Result<(), String> {
+fn write_changed(
+    users: &mut UserVm,
+    slot: u32,
+    at: u64,
+    old: &[u8],
+    new: &[u8],
+) -> Result<(), String> {
     let mut i = 0;
     while i < new.len() {
         if new[i] == old[i] {

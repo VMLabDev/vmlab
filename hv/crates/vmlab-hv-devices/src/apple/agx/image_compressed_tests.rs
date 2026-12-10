@@ -12,7 +12,9 @@
 //! image's levels, which a 3D image viewed as a 2D array counts from its
 //! depth: the view's layers are as far apart as the 3D image's.
 
-use super::image::{Compressed, WrittenImage, decode_pbe, decode_written, encode_compressed_pbe, encode_pbe};
+use super::image::{
+    Compressed, WrittenImage, decode_pbe, decode_written, encode_compressed_pbe, encode_pbe,
+};
 use super::miptree::{self, Element, Miptree, Shape, Tiling};
 use super::target::solid_tile_word;
 use super::texture::Dimension;
@@ -41,7 +43,11 @@ fn shape(bytes: u32, width: u32, height: u32, layers: u32) -> Shape {
 fn image(dimension: Dimension, shape: Shape, level: u32) -> WrittenImage {
     WrittenImage {
         dimension,
-        channels: if shape.element.bytes == 16 { 0x38 } else { 0x28 },
+        channels: if shape.element.bytes == 16 {
+            0x38
+        } else {
+            0x28
+        },
         kind: 0,
         swizzle: [0, 1, 2, 3],
         srgb: false,
@@ -260,7 +266,11 @@ fn a_view_of_more_layers_than_its_sides_levels_is_laid_out_with_the_levels_it_na
     assert_eq!(tree.layer_stride, three.layer_stride);
     assert_ne!(three.layer_stride, Miptree::new(sv).unwrap().layer_stride);
     for z in 0..2 {
-        assert_eq!(tree.offset(1, z, 0, 0), three.offset(1, z, 0, 0), "slice {z}");
+        assert_eq!(
+            tree.offset(1, z, 0, 0),
+            three.offset(1, z, 0, 0),
+            "slice {z}"
+        );
     }
 }
 

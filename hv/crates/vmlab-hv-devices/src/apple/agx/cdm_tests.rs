@@ -1809,14 +1809,22 @@ fn a_kernel_that_writes_a_compressed_image_has_it_decompressed_before_its_launch
     assert_eq!(r.events[2], "wait");
     let d = &r.dispatches[0];
     assert_eq!(d.decompress.len(), 2, "{:?}", d.decompress);
-    assert!(d.decompress.iter().all(|x| x.meta == meta_va && x.image.address == image_va));
+    assert!(
+        d.decompress
+            .iter()
+            .all(|x| x.meta == meta_va && x.image.address == image_va)
+    );
     assert_eq!(d.images.len(), 1, "{:?}", d.images);
     assert!(d.images[0].written && !d.images[0].image.shape.compressed);
     let got = read(image_va, tree.size as usize);
     for y in 0..16 {
         for x in 0..32 {
             let at = tree.offset(0, 0, x, y) as usize;
-            let want = if x < 16 { &colour[..] } else { &texels[at..at + 16] };
+            let want = if x < 16 {
+                &colour[..]
+            } else {
+                &texels[at..at + 16]
+            };
             assert_eq!(&got[at..at + 16], want, "texel ({x}, {y})");
         }
     }
