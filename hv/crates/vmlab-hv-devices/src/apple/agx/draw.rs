@@ -1105,7 +1105,7 @@ fn one(
         .find(|place| !written.contains(place))
     {
         return Err(format!(
-            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write",
+            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?} and the layer at {layer:?})",
             missing.0, missing.1
         ));
     }
