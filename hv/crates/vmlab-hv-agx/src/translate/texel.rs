@@ -102,7 +102,8 @@ pub struct TexelFormat {
     /// The colour channels (0 to 2) of an 8-bit unorm format are sRGB.
     pub srgb: bool,
     /// The memory channel each component of a store goes to; one past the
-    /// format's channels is dropped.
+    /// format's channels is dropped, and so is each component past the
+    /// format's count of channels (GZ28m).
     pub store_swizzle: [u8; 4],
     /// What each component of a load reads: a memory channel (0 to 3),
     /// [`SWIZZLE_ONE`] or [`SWIZZLE_ZERO`]. A channel the format lacks
@@ -400,10 +401,16 @@ impl TexelFormat {
         }
     }
 
-    /// The component of a store each memory channel takes.
+    /// The component of a store each memory channel takes. Only the
+    /// first components, as many as the format has channels, are stored
+    /// (GZ28m, F17): Mesa's `pack_pbe` names the swizzle of a component
+    /// only for the format's channels and leaves the others 0, so the
+    /// `G`, `B` and `A` of an `R32` image name channel 0 too, and a store
+    /// of them would put the last component's value over the first's.
     fn sources(&self) -> [Option<usize>; 4] {
         let mut out = [None; 4];
-        for (c, m) in self.store_swizzle.iter().enumerate() {
+        let n = self.channels().iter().filter(|c| c.is_some()).count();
+        for (c, m) in self.store_swizzle.iter().enumerate().take(n) {
             if let Some(o) = out.get_mut(usize::from(*m)) {
                 *o = Some(c);
             }

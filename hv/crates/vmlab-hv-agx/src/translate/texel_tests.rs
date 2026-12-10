@@ -212,3 +212,29 @@ fn a_sample_of_a_multisampled_texel_follows_the_samples_before_it() {
     let three = TexelLayout { samples: 3, ..l };
     assert!(three.check().unwrap_err().contains("3 samples"));
 }
+
+/// GZ28m (F17): Mesa's `pack_pbe` names the store swizzle of a component
+/// only for the format's channels and leaves the rest 0, so the PBE of an
+/// `R32` float image has the swizzle `[0, 0, 0, 0]`. The store keeps the
+/// first components, as many as the format has channels: the red one
+/// reaches channel 0 and the others, whose swizzle also names it, do not
+/// overwrite it. A two-channel format and BGRA keep their order.
+#[test]
+fn a_store_keeps_only_the_components_of_the_formats_channels() {
+    let mut r32f = format(4, chans(ChannelKind::Float, &[(32, 0)]), false);
+    r32f.store_swizzle = [0, 0, 0, 0];
+    assert_eq!(r32f.encode(f([0.25, 0.0, 0.0, 1.0]))[0], 0.25f32.to_bits());
+    let mut rg16 = format(4, chans(ChannelKind::Uint, &[(16, 0), (16, 16)]), false);
+    rg16.store_swizzle = [0, 1, 0, 0];
+    assert_eq!(rg16.encode([3, 5, 7, 9])[0], 3 | 5 << 16);
+    let mut gr16 = rg16;
+    gr16.store_swizzle = [1, 0, 0, 0];
+    assert_eq!(gr16.encode([3, 5, 7, 9])[0], 5 | 3 << 16);
+    let mut bgra8 = format(
+        4,
+        chans(ChannelKind::Uint, &[(8, 0), (8, 8), (8, 16), (8, 24)]),
+        false,
+    );
+    bgra8.store_swizzle = [2, 1, 0, 3];
+    assert_eq!(bgra8.encode([1, 2, 3, 4])[0], 3 | 2 << 8 | 1 << 16 | 4 << 24);
+}
