@@ -35,6 +35,13 @@
 //! chapter on colour spaces), and of `EXT_packed_float` and
 //! `EXT_texture_shared_exponent` for the two packed formats.
 //!
+//! **A multisampled image** (GZ26b2e) is reached by address only: a pixel
+//! is its samples side by side, sample 0 first ([`TexelLayout::samples`]),
+//! and a coordinate of dimension `2d_ms` or `2d_ms_array` names the sample
+//! in the low 16 bits of the word after the pixel and the layer in its high
+//! 16 bits. A sample past the image's loads zero and stores nothing. Mesa's
+//! `libagx_decompress` loads each sample of a compressed attachment so.
+//!
 //! A texel of fewer than four bytes shares its word with others: its store
 //! is an atomic AND that clears its bits and an atomic OR that sets them,
 //! as GZ15 stores a byte of local memory.

@@ -55,6 +55,13 @@
 //! whose index the kernel computes from the sideband. That image is an
 //! image by address too, so the launch runs as one with an image atomic.
 //!
+//! GZ26b2e: a kernel that loads a multisampled image (an `smpi ... rw` of a
+//! texture descriptor of dimension 4 or 8, Mesa's `libagx_decompress`)
+//! reaches every image by address, as a launch with an image atomic does:
+//! the host has no storage image of samples. A compressed one is read in
+//! the layout of its samples side by side, which is what a tile the model
+//! marked uncompressed holds (GD6).
+//!
 //! GZ19b (F3 of `GZ19-REPORT.md`): a translated kernel is kept in a
 //! [`KernelCache`] of the renderer, by the guest addresses of its code and
 //! its bindings. The code is read at each launch: the program decoded from
