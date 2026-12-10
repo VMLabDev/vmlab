@@ -19,10 +19,14 @@
 //!
 //! - the topology from `Primitive`; line loops, quads and quad strips have no
 //!   host topology and are refused by name;
-//! - the viewport (`Viewport` 0 of the PPP state): framebuffer x is
+//! - the viewport (`Viewport` of the PPP state): framebuffer x is
 //!   `scale * x + translate` of the clip-space x over w, and so for y and z,
 //!   which is a host viewport of origin `translate - scale` and size
-//!   `2 * scale`, negative for a y that runs the other way;
+//!   `2 * scale`, negative for a y that runs the other way. GZ28d: a
+//!   draw of several viewports gives the host each, and the vertex
+//!   shader's viewport index (the high half of the layer and viewport
+//!   word) picks one; a draw whose vertex shader writes no such word draws
+//!   into the first ([`views`]);
 //! - the scissor: the entry of the job's scissor array that `Depth
 //!   bias/Scissor` names when `Scissor enable` is set, its maximum one past
 //!   the last pixel ([`zs::read_scissor`]), else the framebuffer;
@@ -131,7 +135,7 @@
 //!
 //! What GZ9c does not draw is refused by name (GD8): a fragment shader that
 //! writes the stencil reference, what [`sampling`] refuses of a texture or
-//! a sampler, more than one viewport.
+//! a sampler.
 //! Every count has a limit and every guest read goes through the job's
 //! context (GR8).
 //!
@@ -397,8 +401,12 @@ pub struct Draw {
     /// The first vertex of a direct draw, the base vertex of an indexed one.
     pub start: u32,
     pub indices: Option<IndexData>,
-    pub viewport: Viewport,
-    pub scissor: Rect,
+    /// The host viewports, in the guest's order, at least one (GZ28d): a
+    /// vertex shader that writes the layer and viewport word draws into
+    /// the one its high half names, any other into the first.
+    pub viewports: Vec<Viewport>,
+    /// The scissor of each viewport, in the same order.
+    pub scissors: Vec<Rect>,
     /// The depth and stencil state (GZ9b).
     pub zs: zs::State,
     /// The depth bias, when the draw enables it (GZ9c).
@@ -700,6 +708,65 @@ pub fn viewport(v: &vdm::Viewport) -> Result<Viewport, String> {
     })
 }
 
+/// The most viewports of a draw: `HK_MAX_VIEWPORTS` of Mesa's Vulkan
+/// driver and `PIPE_MAX_VIEWPORTS` of its GL driver (GZ28d).
+pub const MAX_VIEWPORTS: usize = 16;
+
+/// The host viewports of the guest's `guest` and the scissor of each, in a
+/// framebuffer of `extent`, or `None` when the draw draws nothing (GZ28d).
+///
+/// With `Scissor enable` (`scissor` is `Some`), viewport `i` takes entry
+/// `index + i` of the job's scissor array, which `read` reads: both of
+/// Mesa's drivers write one scissor for each viewport, in order, and name
+/// the first in `Depth bias/Scissor` (`hk_flush_vp_state`,
+/// `agx_upload_viewport_scissor`), so the hardware's choice of the entry
+/// by the viewport index is *inferred* from that layout. Without it, each
+/// viewport's scissor is the framebuffer.
+///
+/// A viewport of no area draws nothing. The host takes no such viewport,
+/// so in a draw of several it is given as one pixel under an empty
+/// scissor; a draw whose every scissor is empty draws nothing.
+pub fn views(
+    guest: &[vdm::Viewport],
+    scissor: Option<Option<u32>>,
+    mut read: impl FnMut(u32) -> Result<zs::Scissor, String>,
+    extent: (u32, u32),
+) -> Result<Option<(Vec<Viewport>, Vec<Rect>)>, String> {
+    let mut viewports = Vec::with_capacity(guest.len());
+    let mut scissors = Vec::with_capacity(guest.len());
+    for (i, v) in guest.iter().enumerate() {
+        let v = viewport(v)?;
+        if v.width <= 0.0 || v.height == 0.0 {
+            viewports.push(Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            });
+            scissors.push((0, 0, 0, 0));
+            continue;
+        }
+        let rect = match scissor {
+            Some(index) => {
+                let index = index.ok_or("Scissor enable with no scissor index")?;
+                let s = read(index + i as u32)?;
+                let (x, w) = clip(s.min_x, s.max_x, extent.0);
+                let (y, h) = clip(s.min_y, s.max_y, extent.1);
+                (x, y, w, h)
+            }
+            None => (0, 0, extent.0, extent.1),
+        };
+        viewports.push(v);
+        scissors.push(rect);
+    }
+    if scissors.iter().all(|s| s.2 == 0 || s.3 == 0) {
+        return Ok(None);
+    }
+    Ok(Some((viewports, scissors)))
+}
+
 /// The part of `[min, max)` inside `[0, size)`, as an origin and a length.
 fn clip(min: u32, max: u32, size: u32) -> (u32, u32) {
     let min = min.min(size);
@@ -958,31 +1025,32 @@ fn one(
         }
         layered = o.flag("Viewport target") || o.flag("Render target");
     }
-    let viewport = match d.ppp.viewports.as_slice() {
-        [v] => viewport(v)?,
+    // GZ28d: the viewports of the draw. A vertex shader that writes no
+    // layer and viewport word draws into the first, whatever the count.
+    let guest = match d.ppp.viewports.as_slice() {
         [] => return Err("no viewport in the PPP state".into()),
-        more => return Err(format!("{} viewports, of which GZ7c draws one", more.len())),
+        v if v.len() > MAX_VIEWPORTS => {
+            return Err(format!(
+                "{} viewports, more than the {MAX_VIEWPORTS} of the guest's drivers",
+                v.len()
+            ));
+        }
+        v if layered => v,
+        v => &v[..1],
     };
-    if viewport.width <= 0.0 || viewport.height == 0.0 {
-        // A viewport of no area draws nothing.
+    let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
+        users.read(slot, va, buf).map_err(|f| f.to_string())
+    };
+    let Some((viewports, scissors)) = views(
+        guest,
+        state.scissor.then(|| d.ppp.scissor()),
+        |index| zs::read_scissor(&mut read, fragment.zs.scissor_base, index),
+        extent,
+    )?
+    else {
         return Ok(None);
-    }
-    let scissor = if state.scissor {
-        let index = d
-            .ppp
-            .scissor()
-            .ok_or("Scissor enable with no scissor index")?;
-        let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
-            users.read(slot, va, buf).map_err(|f| f.to_string())
-        };
-        let s = zs::read_scissor(&mut read, fragment.zs.scissor_base, index)?;
-        let (x, w) = clip(s.min_x, s.max_x, extent.0);
-        let (y, h) = clip(s.min_y, s.max_y, extent.1);
-        (x, y, w, h)
-    } else {
-        (0, 0, extent.0, extent.1)
     };
-    if d.count == 0 || d.instances == 0 || scissor.2 == 0 || scissor.3 == 0 {
+    if d.count == 0 || d.instances == 0 {
         return Ok(None);
     }
     let vs_list = d
@@ -1126,8 +1194,8 @@ fn one(
         instances: d.instances,
         start: d.start,
         indices,
-        viewport,
-        scissor,
+        viewports,
+        scissors,
         zs: state,
         depth_bias,
         provoking_last: shaders[fs].flat_last,

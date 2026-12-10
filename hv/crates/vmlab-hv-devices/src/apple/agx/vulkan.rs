@@ -1318,6 +1318,9 @@ struct Features {
     /// vertex shader, the background program's of a layered render pass
     /// and a draw's that writes the layer (GZ26b2b).
     output_layer: bool,
+    /// `multiViewport`, with `maxViewports`: a draw of several viewports
+    /// (GZ28d).
+    multi_viewport: Option<u32>,
     /// `maxColorAttachments` (GH14).
     colour_attachments: u32,
     /// `sampleRateShading`: `SampleId` in a fragment shader, which the
@@ -2424,6 +2427,7 @@ impl Gpu {
                 fragment_stores: base.fragment_stores_and_atomics != 0,
                 occlusion_precise: base.occlusion_query_precise != 0,
                 output_layer: f12.shader_output_layer != 0 && f12.shader_output_viewport_index != 0,
+                multi_viewport: (base.multi_viewport != 0).then_some(props.limits.max_viewports),
                 colour_attachments: props.limits.max_color_attachments,
                 sample_rate_shading: base.sample_rate_shading != 0,
                 ms_counts: props.limits.framebuffer_color_sample_counts,
@@ -2482,6 +2486,7 @@ impl Gpu {
                 .fragment_stores_and_atomics(features.computed || features.fragment_stores)
                 .vertex_pipeline_stores_and_atomics(features.vertex_stores)
                 .occlusion_query_precise(features.occlusion_precise)
+                .multi_viewport(features.multi_viewport.is_some())
                 .sample_rate_shading(features.sample_rate_shading);
             let mut eprovoking =
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
@@ -3063,9 +3068,9 @@ impl Gpu {
             let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
                 .topology(topology)
                 .primitive_restart_enable(restart);
-            let viewport = vk::PipelineViewportStateCreateInfo::default()
-                .viewport_count(1)
-                .scissor_count(1);
+            // GZ28d: the count of viewports and scissors is dynamic too,
+            // as a draw gives the host each of its viewports.
+            let viewport = vk::PipelineViewportStateCreateInfo::default();
             let mut provoking =
                 vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT::default()
                     .provoking_vertex_mode(vk::ProvokingVertexModeEXT::LAST_VERTEX);
@@ -3092,7 +3097,10 @@ impl Gpu {
                 })
                 .collect();
             let blending = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend);
-            let mut dynamic = vec![vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+            let mut dynamic = vec![
+                vk::DynamicState::VIEWPORT_WITH_COUNT,
+                vk::DynamicState::SCISSOR_WITH_COUNT,
+            ];
             if cull {
                 dynamic.extend([vk::DynamicState::CULL_MODE, vk::DynamicState::FRONT_FACE]);
             }
@@ -3446,6 +3454,21 @@ impl Gpu {
                     "a layered render pass, which needs shaderOutputLayer, which {} lacks (GZ26b2b)",
                     self.name
                 )),
+                Some(plan)
+                    if plan.draws.iter().any(|d| {
+                        d.viewports.len() > 1
+                            && self
+                                .features
+                                .multi_viewport
+                                .is_none_or(|most| d.viewports.len() > most as usize)
+                    }) =>
+                {
+                    Err(format!(
+                        "a draw of {} viewports, which needs multiViewport and as many maxViewports, which {} lacks (GZ28d)",
+                        plan.draws.iter().map(|d| d.viewports.len()).max().unwrap_or(0),
+                        self.name
+                    ))
+                }
                 Some(plan) if !local_read && plan.draws.iter().any(|d| plan.reads_tile(d)) => {
                     Err(format!(
                         "a fragment shader reads the tile, which needs VK_KHR_dynamic_rendering_local_read, which {} lacks",
@@ -4947,9 +4970,8 @@ impl Gpu {
                 );
                 if let Some((pipeline, layout)) = pipeline {
                     d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                    d.cmd_set_viewport(
+                    d.cmd_set_viewport_with_count(
                         cb,
-                        0,
                         &[vk::Viewport {
                             x: 0.0,
                             y: 0.0,
@@ -4959,7 +4981,7 @@ impl Gpu {
                             max_depth: 1.0,
                         }],
                     );
-                    d.cmd_set_scissor(cb, 0, &[area]);
+                    d.cmd_set_scissor_with_count(cb, &[area]);
                     // The test shader's table and word; a translated
                     // background program's table and zero page (GZ26b3).
                     if let Some((table, second)) = table {
@@ -6194,38 +6216,39 @@ impl Gpu {
         split: Option<&dyn Fn()>,
     ) {
         let d = &self.device;
-        let v = draw.viewport;
-        let (x, y, w, h) = draw.scissor;
+        // GZ28d: every viewport of the draw, and the scissor of each.
+        let viewports: Vec<vk::Viewport> = draw
+            .viewports
+            .iter()
+            .map(|v| vk::Viewport {
+                x: v.x,
+                y: v.y,
+                width: v.width,
+                height: v.height,
+                min_depth: v.min_depth,
+                max_depth: v.max_depth,
+            })
+            .collect();
+        let scissors: Vec<vk::Rect2D> = draw
+            .scissors
+            .iter()
+            .map(|&(x, y, w, h)| vk::Rect2D {
+                offset: vk::Offset2D {
+                    x: x as i32,
+                    y: y as i32,
+                },
+                extent: vk::Extent2D {
+                    width: w,
+                    height: h,
+                },
+            })
+            .collect();
         // SAFETY: the function's contract: a command buffer of this device
         // that is recording inside a render pass, and handles of it.
         unsafe {
             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, p.pipeline);
-            d.cmd_set_viewport(
-                cb,
-                0,
-                &[vk::Viewport {
-                    x: v.x,
-                    y: v.y,
-                    width: v.width,
-                    height: v.height,
-                    min_depth: v.min_depth,
-                    max_depth: v.max_depth,
-                }],
-            );
-            d.cmd_set_scissor(
-                cb,
-                0,
-                &[vk::Rect2D {
-                    offset: vk::Offset2D {
-                        x: x as i32,
-                        y: y as i32,
-                    },
-                    extent: vk::Extent2D {
-                        width: w,
-                        height: h,
-                    },
-                }],
-            );
+            d.cmd_set_viewport_with_count(cb, &viewports);
+            d.cmd_set_scissor_with_count(cb, &scissors);
             let mut cull = vk::CullModeFlags::NONE;
             if draw.cull.front {
                 cull |= vk::CullModeFlags::FRONT;
@@ -6853,9 +6876,8 @@ impl Gpu {
                 info = info.stencil_attachment(&attachment);
             }
             d.cmd_begin_rendering(cb, &info);
-            d.cmd_set_viewport(
+            d.cmd_set_viewport_with_count(
                 cb,
-                0,
                 &[vk::Viewport {
                     x: 0.0,
                     y: 0.0,
@@ -6865,7 +6887,7 @@ impl Gpu {
                     max_depth: 1.0,
                 }],
             );
-            d.cmd_set_scissor(cb, 0, &[area]);
+            d.cmd_set_scissor_with_count(cb, &[area]);
             let both = vk::StencilFaceFlags::FRONT_AND_BACK;
             for &(pipeline, set, stencil) in spreads {
                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
@@ -7049,9 +7071,8 @@ impl Gpu {
                     .color_attachments(&attachment),
             );
             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
-            d.cmd_set_viewport(
+            d.cmd_set_viewport_with_count(
                 cb,
-                0,
                 &[vk::Viewport {
                     x: 0.0,
                     y: 0.0,
@@ -7061,7 +7082,7 @@ impl Gpu {
                     max_depth: 1.0,
                 }],
             );
-            d.cmd_set_scissor(cb, 0, &[area]);
+            d.cmd_set_scissor_with_count(cb, &[area]);
             d.cmd_bind_descriptor_sets(
                 cb,
                 vk::PipelineBindPoint::GRAPHICS,

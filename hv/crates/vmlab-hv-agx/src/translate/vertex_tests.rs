@@ -318,11 +318,11 @@ fn st_var_writes_the_position_and_the_point_size() {
 }
 
 /// GZ26b2b: the layer and viewport word of Mesa's UVS (`enum uvs_group`:
-/// after the point size) is `Layer` from its low half; the viewport in the
-/// high half is not the host's. A program that never writes it leaves the
-/// layer 0, and `Layer` is no output without the binding.
+/// after the point size) is `Layer` from its low half, and (GZ28d)
+/// `ViewportIndex` from its high half. A program that never writes it
+/// leaves both 0, and neither is an output without the binding.
 #[test]
-fn st_var_of_the_layer_word_writes_the_layer_from_its_low_half() {
+fn st_var_of_the_layer_word_writes_the_layer_and_the_viewport_from_its_halves() {
     // r0 = 0x0005_0003: layer 3, viewport 5; then the position's w.
     let mut code = Vec::new();
     code.extend([0x62, 0x01, 0x03, 0x00, 0x05, 0x00]); // ldimm r0, 0x50003
@@ -351,6 +351,7 @@ fn st_var_of_the_layer_word_writes_the_layer_from_its_low_half() {
     let memory = Memory::new(VA, |_| 0);
     let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
     assert_eq!(fx.layer, Some(3));
+    assert_eq!(fx.viewport, Some(5));
     assert_eq!(fx.point_size, Some(1.0f32.to_bits()));
     // Without the binding, index 5 is a user varying and there is no layer.
     let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
@@ -358,6 +359,7 @@ fn st_var_of_the_layer_word_writes_the_layer_from_its_low_half() {
     assert_eq!(t.interface.varyings, vec![5]);
     let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
     assert_eq!(fx.layer, None);
+    assert_eq!(fx.viewport, None);
 }
 
 /// GZ9b: an index other than the position and the point size is a user
