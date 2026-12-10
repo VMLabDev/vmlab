@@ -1040,3 +1040,108 @@ measure/gz21/decode.sh <work> measure/gz21 <checkout>
 GZ28_DIR=<work> GZ28_NAMES=<repo>/hv/docs/plans/phase-asahi/measure/gz28f/cases.txt \
     measure/gz28/run.sh glsl
 ```
+
+## GZ28m: the causes of F16, F17 and T4 (#1969)
+
+Card #1969 traced the three causes that GZ28e (F16, F17) and GZ28g (T4)
+left open. Mesa's `hk_cmd_draw.c`, `hk_cmd_meta.c`, `hk_image_view.c`,
+`agx_linker.c`, `agx_nir_lower_uvs.c` and `agx_compile.c` at `mesa-26.3.1`,
+and dEQP's `vktQueryPoolStatisticsTests.cpp` and
+`vktShaderRenderBuiltinVarTests.cpp`, were read for facts (D3), nothing
+was copied. The causes were found on lavapipe in the container (MD15) with
+vmlab-hv's GPU log at debug, which now prints both programs of a varying
+mismatch, and with `GZ28_PRINT=1`, new in `run.sh`, which puts each
+case's `.qpa` end into the run's log. Measured on helios on 2026-12-11 in
+the work folder `/home/vmlab/src/stc/b1969`.
+
+- **F16. A no-op fragment program keeps the previous one's words**
+  (`draw::drawn_fragment_shader`). The refused draw of the 20
+  `query_pool.statistics_query.*` cases is not the test's: it is the
+  depth-only clear of `vkCmdClearAttachments` (`vk_meta`), whose vertex
+  shader loads the rectangle and writes the layer and viewport word at
+  UVS index 4 (Output Select `Viewport target` and `Render target`, no
+  `Varyings`). Its fragment program writes nothing, so Mesa's linker marks
+  it a no-op (`tag_write_disable`) and the Vulkan driver writes no
+  Fragment Shader words for it (`dirty.fragment_shader &= !no_op`): the
+  PPP state still named the test's fragment shader, which reads its
+  colour at UVS index 4. The second Fragment Control word's `Tag write
+  disable` now gives the draw no fragment shader (`Shader::none` of
+  GZ25d), as the hardware runs none. The three `secondary` cases that
+  failed did so because the clear was refused; the other 17 passed with
+  the refusal logged.
+- **F17. A store by address of a format of fewer than four channels**
+  (`TexelFormat::sources`, `translate/texel.rs`). The depth of pass 1 was
+  right: the depth buffer the job wrote back and the texture pass 2
+  sampled held the 19 values of the marked pixels. Pass 2 stores the
+  sampled depth into an `r32f` storage image by address (F12). Mesa's
+  `pack_pbe` sets the store swizzle of a component only for the format's
+  channels and leaves the others 0, so the PBE of an `R32` image has the
+  swizzle `[0, 0, 0, 0]`, and the store took the last component that
+  names channel 0, the alpha, which the `smpi` of one channel leaves 0:
+  every texel of the validation image was 0. A store now keeps only the
+  first components, as many as the format has channels, which is what
+  the model's host storage images already did (`storage_format`). The
+  case's sibling `fragdepth` cases failed the same way: every
+  `*_no_depth_clamp` case of a supported format and every
+  `*_multisample_4` case; the `depth_clamp` cases expect 0 and passed.
+- **T4. A loaded view past the levels of its sides**
+  (`WrittenImage::from_texture`, `image.rs`). The copy kernel of
+  `hk_cmd_meta.c` that writes a level of a 3D texture loads the 2D array
+  view of the compressed 3D image (63 by 57 by 64 in
+  `texture.filtering.3d.combinations.*`), a layer and a level at a time.
+  At level 6 the view's sides give 6 levels and the image has 7 (its
+  depth), and a texture descriptor, unlike a PBE (GZ28b), names no count
+  of levels, so the load's layout had no level 6. The view's level
+  follows the levels of its sides, as the 3D image's does, so a view of
+  one layer is now laid out with the levels up to its own; a view of more
+  layers past its sides' levels is refused by name, as its layer stride
+  depends on a count the descriptor does not give. The 30 cases passed
+  before because the refused copy wrote the 1 by 1 level, which their
+  filtering does not reach.
+
+Unit tests: `a_draw_with_tag_writes_disabled_runs_no_fragment_shader`
+(`draw_bindings_tests.rs`), `a_store_keeps_only_the_components_of_the_formats_channels`
+(`texel_tests.rs`: `R32` float with `[0, 0, 0, 0]`, two-channel formats in
+both orders and BGRA) and `a_loaded_view_past_its_sides_levels_is_laid_out_up_to_its_level`
+(`image_compressed_tests.rs`: the descriptor the F7 copy kernel loaded,
+laid out at level 6 where a 3D image of 63 by 57 by 64 has it, and the
+refusal of two layers).
+
+### The rerun
+
+The 95 cases of the three causes (`b1969/all.txt`: the 20 `query_pool`
+cases of F16, all 45 `fragdepth` cases, and the 30 `texture` cases of
+T4) ran with `GZ28_NAMES` at `0454bdbf8`, first on lavapipe in the
+container (Mesa 26.3.1) and then on RADV `renderD129` (`flock
+win3d-gpu-AMD1.lock`). The lines are in `measure/gz28/gz28m-lavapipe.txt.gz`
+and `gz28m-radv.txt.gz`. Before is lavapipe at `next` (`1c309e2cb`, and
+`ce113231b`, which only adds the logs, for the 44 `fragdepth` cases not
+in the first run); GZ28e's and GZ28g's RADV reruns gave the same for the
+cases they hold.
+
+| Cause | Cases | Pass before | Pass now (lavapipe) | Pass now (RADV) |
+|---|---|---|---|---|
+| F16: the no-op clear's stale fragment shader | 20 | 17, all 20 refused | 20 | 20 |
+| F17: `fragdepth`, supported | 21 | 9 | 21 | 21 |
+| F17: `fragdepth`, NotSupported | 24 | - | - | - |
+| T4: `texture`, a level past its sides | 30 | 30, all refused | 30 | 30 |
+
+No case logs F16's or T4's refusal now. Each `*_multisample_2` and
+`*_multisample_4` case (6) still logs one refused job and passes: render
+target 0 of a later job has a compressed tile in mode
+`0xff000000ff000000`, which the model does not decode (GD6); the check
+of the case does not read it. On lavapipe the `multisample_2` cases
+instead refuse a render pass of 2 samples, which llvmpipe does not give
+every colour framebuffer (GZ26b2c), so their pass there says nothing of
+F17. No Xid was seen and no device was lost.
+
+Commands (in the checkout of the branch):
+
+```
+GZ28_DIR=<work> GZ28_LAVAPIPE=1 GZ28_NAMES=<names> measure/gz28/run.sh query_pool
+GZ28_DIR=<work> GZ28_NAMES=<names> measure/gz28/run.sh glsl
+GZ28_DIR=<work> GZ28_PRINT=1 GZ28_LOG=warn,vmlab_hv_devices::apple::agx=debug \
+    GZ28_LAVAPIPE=1 GZ28_NAMES=<names> measure/gz28/run.sh texture
+cargo test -p vmlab-hv-agx --lib texel
+cargo test -p vmlab-hv-devices --lib -- tag_writes image_compressed
+```
