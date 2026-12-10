@@ -61,8 +61,11 @@
 //!   index ([`Bindings::uvs_varyings`]), so that the fragment module's
 //!   inputs sit where the vertex module writes its user varyings
 //!   ([`translate::uvs_place`]). A flat binding of another vertex than the
-//!   first, a point coordinate, a primitive ID or a barycentric source is
-//!   refused by name, and so is an input the vertex shader does not write;
+//!   first, a primitive ID or a barycentric source is refused by name, and
+//!   so is an input the vertex shader does not write. GZ30b: a point
+//!   coordinate (source 2) is a binding of [`translate::SLOT_POINT_COORD`],
+//!   the host's `PointCoord`, with its origin at the lower left when the
+//!   draw's object type is `Point sprite UV=10`;
 //! - the point size is the last index of the UVS, after the user varyings
 //!   (`enum uvs_group` of Mesa: position, varyings, point size), so the
 //!   VDM state's output count names it; an `Output Select` of clip
@@ -955,8 +958,16 @@ fn read_cf_bindings(
     users
         .read(slot, va, &mut raw)
         .map_err(|f| format!("the coefficient bindings at {va:#x}: {f}"))?;
-    let mut entries = Vec::with_capacity(count as usize);
-    for at in 1..=count as usize {
+    cf_bindings_of(&raw)
+}
+
+/// The bindings by UVS index of a coefficient binding table, its header
+/// and its entries in `raw`, and whether its flat bindings take the last
+/// vertex.
+pub fn cf_bindings_of(raw: &[u8]) -> Result<(Vec<translate::CfBinding>, bool), String> {
+    let count = (raw.len() / 4).saturating_sub(1);
+    let mut entries = Vec::with_capacity(count);
+    for at in 1..=count {
         let e = cmdbuf::by_name("CF binding").unpack(&raw[4 * at..4 * at + 4])?;
         entries.push((
             e.get("Components") as u32,
@@ -1020,6 +1031,16 @@ fn read_cf_bindings(
         );
     }
     Ok((out, last))
+}
+
+/// Whether the point coordinate of a draw is from the lower left (GZ30b):
+/// its object type is `Point sprite UV=10`, which Mesa's GL driver writes
+/// for `PIPE_SPRITE_COORD_LOWER_LEFT` (`agx_point_object_type`). `UV=01`,
+/// and a state with no such word, is from the upper left, as the host's
+/// `PointCoord` is.
+pub fn point_coord_lower_left(ppp: &vdm::PppState) -> bool {
+    ppp.part(Part::FrontFace2)
+        .is_some_and(|p| p.get("Object type") == 0x2)
 }
 
 /// The fragment shader a draw runs: none when the PPP state names none,
@@ -1178,10 +1199,7 @@ fn one(
                 // GZ30b: Mesa's GL driver writes the object type of a
                 // point draw from `sprite_coord_mode`
                 // (`agx_point_object_type`).
-                lower_left: d
-                    .ppp
-                    .part(Part::FrontFace2)
-                    .is_some_and(|p| p.get("Object type") == 0x2),
+                lower_left: point_coord_lower_left(&d.ppp),
             },
             extended(fs.counts.samplers),
             shaders,

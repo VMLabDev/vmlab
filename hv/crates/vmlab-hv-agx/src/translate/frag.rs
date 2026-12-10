@@ -10,7 +10,12 @@
 //!   is, so it is the input; `iter` of a linear binding is the input too.
 //!   The z and w of the position are `FragCoord`'s. The centroid and the
 //!   sample of the interpolation are `InterpolateAtCentroid` and
-//!   `InterpolateAtSample`.
+//!   `InterpolateAtSample`. GZ30b: a coefficient register named by a
+//!   register (a varying array read at an index the program computes) is
+//!   the bound register whose number the register holds, chosen by
+//!   `OpSelect` among every register the iterator can read. The point
+//!   coordinate (coefficient source 2, [`SLOT_POINT_COORD`]) is
+//!   `PointCoord`.
 //! - `ldcf`: the three plane coefficients `A`, `B`, `C` of a component,
 //!   with `A x + B y + C` its value at the pixel `(x, y)` of the tile. A flat
 //!   component is `(0, v, v)` (Mesa's lowering takes `C`, or `B` for the
