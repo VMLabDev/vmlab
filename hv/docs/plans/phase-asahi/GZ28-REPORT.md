@@ -1,0 +1,330 @@
+---
+slug: phase-asahi-gz28
+kind: verification
+created: 2026-12-10
+card: 1921
+---
+
+# GZ28 of phase asahi GS3: the baseline of the Vulkan tests
+
+The verification report of card #1921: GS3's groups of dEQP-VK run in the
+guest of the `j274` machine under Mesa's honeykrisp, every failure named
+and sorted by kind, the harness count of instructions for the same groups,
+and a fixed sample of passing cases for the gate. Codes `F1` to `F7` are
+new and belong to this report. Mesa's `hk_cmd_meta.c`, `hk_cmd_draw.c` and
+the AGX compiler were read for facts (D3), nothing was copied. No Apple
+file is in the repo or in CI (C1, C2).
+
+Measured on helios on 2026-12-10 in the work folder
+`/home/vmlab/src/stc/b1921`, on RADV `renderD129` (`flock
+win3d-gpu-AMD1.lock`, `timeout 1800` per run, RADV's ICD alone) with
+`measure/gz28/run.sh`. The baseline is of the code at `772e0a84f`; the
+sample was added at `57cc917a3` and changes no code of the model.
+
+## What this card built
+
+- **The runner** (`measure/gz28/run.sh`, `tests/s1_apple.rs`,
+  `the_deqp_vk_cases_of_gz28_each_give_a_result`): one start of deqp-vk
+  per case on GZ22's machine and image, a list from
+  `VMLAB_HV_TEST_APPLE_GZ28_LIST` with `_FROM`, `_COUNT` and `_EVERY` (one
+  case in N), each case's `@R` and `@H` lines written to `_OUT` as it
+  ends, so a run that a timeout cuts keeps what it ran.
+  `measure/gz28/table.py` makes the tables below from those lines.
+- **F1. hk's meta copy writes a block into a 2D array**
+  (`translate/block.rs`). With `.image_array` hk's copy kernel gives
+  `imgwblk` the dimension `2d_array` with the layer in the third
+  coordinate register. It was refused, and every case of `basic_draw`
+  that copies its picture out failed (76 of the first 76). The layer is
+  now read and the write is to a 3-component coordinate; a 3D or other
+  image is still refused by name.
+- **F2. A direct index list of no instances is a draw of nothing**
+  (`agx/vdm.rs`). hk passes `instanceCount = 0` through, and the VDM
+  refused it: about a hundred cases of `indexed_draw` and
+  `indirect_draw`.
+- **F3. `mfsr is_active_thread` in a fragment program** (sr 63,
+  `translate/mod.rs`) is `HelperInvocation` negated. Mesa compiles
+  `load_helper_invocation` to it. 16 cases; they now reach GX15 (see the kinds
+  below), which refuses `total_active_threads_in_simdgroup` by name.
+- **F4. An index past the end of the index buffer reads 0**
+  (`agx/draw.rs`). hk binds a null index buffer as 4 bytes of the zero
+  page (`hk_needs_index_robustness`) and a draw of 3 indices was refused.
+  That 0 is what robustness gives is inferred from hk's binding, not from
+  a document.
+- **F5. A tile offset set before the ifs around an `imgwblk` stays known**
+  (`translate/flow.rs`). The translator cleared its map of constant
+  register halves after every guarded run; `copy_image_to_ssbo` sets the
+  tile offset with an `ldimm` before its ifs. Now, outside loops and at an
+  if depth the walk knows, a guarded run removes only the halves it
+  writes; a loop entry still clears the map.
+- **The gate's sample** (`GZ28_SAMPLE`,
+  `the_deqp_vk_sample_of_gz28_passes`, added to `just ci::hv-gate-gz11`
+  by `hv/scripts/asahi-gz11-lavapipe.sh`, built by `asahi-g1.sh --gz11`).
+- **Unit tests**: `a_block_written_into_a_2d_array_lands_in_the_layer_of_its_third_coordinate`,
+  `a_block_written_into_a_3d_image_is_refused_by_name`,
+  `a_tile_offset_set_before_the_if_around_the_imgwblk_is_known`
+  (`block_tests.rs`), case `(63, 1, 0, 1)` in the sample-mask test of
+  `kernel_tests.rs`, and
+  `an_index_list_of_no_instances_in_line_is_a_draw_of_nothing`
+  (`vdm_tests.rs`).
+
+## The baseline
+
+`measure/gz28/baseline.txt.gz` holds every `@R` (result) and `@H` (line
+of vmlab-hv) of the runs, 2,466 cases. The groups and how much of each ran:
+
+- `api.smoke`: all 6.
+- `draw.dynamic_rendering.primary_cmd_buff` `basic_draw`, `indexed_draw`,
+  `indirect_draw`: all 675.
+- `compute.pipeline.basic`: all 78.
+- `glsl`: one case in 24 of 23,927 (996).
+- `geometry`: all 199 of GS3's list.
+- `tessellation`: one case in 4 (276).
+- `query_pool`: one case in 100 (183).
+- `texture`: one case in 100 was asked; 53 ran before `timeout 1800`
+  ended the run (F7).
+
+By group:
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| api | 6 | 6 | 0 | 0 |
+| compute | 78 | 72 | 1 | 5 |
+| draw | 675 | 651 | 24 | 0 |
+| geometry | 199 | 156 | 23 | 20 |
+| glsl | 996 | 616 | 220 | 160 |
+| query_pool | 183 | 171 | 12 | 0 |
+| tessellation | 276 | 55 | 42 | 179 |
+| texture | 53 | 2 | 39 | 12 |
+| **all** | 2466 | 1729 | 361 | 376 |
+
+By group, two levels deep:
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| api.smoke | 6 | 6 | 0 | 0 |
+| compute.pipeline | 78 | 72 | 1 | 5 |
+| draw.dynamic_rendering | 675 | 651 | 24 | 0 |
+| geometry.basic | 14 | 10 | 2 | 2 |
+| geometry.builtin_variable | 5 | 5 | 0 | 0 |
+| geometry.emit | 23 | 23 | 0 | 0 |
+| geometry.input | 28 | 27 | 1 | 0 |
+| geometry.instanced | 24 | 16 | 0 | 8 |
+| geometry.layered | 100 | 70 | 20 | 10 |
+| geometry.varying | 5 | 5 | 0 | 0 |
+| glsl.440 | 3 | 2 | 1 | 0 |
+| glsl.arrays | 5 | 5 | 0 | 0 |
+| glsl.atomic_operations | 43 | 0 | 3 | 40 |
+| glsl.bfloat16 | 1 | 0 | 0 | 1 |
+| glsl.builtin | 98 | 50 | 0 | 48 |
+| glsl.builtin_var | 4 | 1 | 2 | 1 |
+| glsl.combined_operations | 1 | 1 | 0 | 0 |
+| glsl.constant_expressions | 2 | 2 | 0 | 0 |
+| glsl.constants | 4 | 4 | 0 | 0 |
+| glsl.conversions | 44 | 44 | 0 | 0 |
+| glsl.crash_test | 1 | 0 | 1 | 0 |
+| glsl.demote | 1 | 0 | 1 | 0 |
+| glsl.derivate | 69 | 53 | 16 | 0 |
+| glsl.discard | 1 | 0 | 1 | 0 |
+| glsl.functions | 8 | 8 | 0 | 0 |
+| glsl.indexing | 32 | 31 | 1 | 0 |
+| glsl.invariance | 3 | 3 | 0 | 0 |
+| glsl.limits | 1 | 1 | 0 | 0 |
+| glsl.linkage | 3 | 3 | 0 | 0 |
+| glsl.loops | 26 | 26 | 0 | 0 |
+| glsl.matrix | 73 | 73 | 0 | 0 |
+| glsl.opaque_type_indexing | 16 | 4 | 4 | 8 |
+| glsl.operator | 151 | 151 | 0 | 0 |
+| glsl.precise | 5 | 5 | 0 | 0 |
+| glsl.return | 1 | 1 | 0 | 0 |
+| glsl.scoping | 2 | 2 | 0 | 0 |
+| glsl.shader_expect_assume | 6 | 6 | 0 | 0 |
+| glsl.struct | 3 | 3 | 0 | 0 |
+| glsl.switch | 5 | 5 | 0 | 0 |
+| glsl.swizzles | 27 | 27 | 0 | 0 |
+| glsl.texture_functions | 272 | 88 | 155 | 29 |
+| glsl.texture_gather | 85 | 17 | 35 | 33 |
+| query_pool.concurrent_queries | 1 | 0 | 1 | 0 |
+| query_pool.occlusion_query | 4 | 4 | 0 | 0 |
+| query_pool.statistics_query | 178 | 167 | 11 | 0 |
+| tessellation.common_edge | 3 | 3 | 0 | 0 |
+| tessellation.fractional_spacing | 1 | 0 | 0 | 1 |
+| tessellation.geometry_interaction | 5 | 5 | 0 | 0 |
+| tessellation.invariance | 48 | 0 | 0 | 48 |
+| tessellation.limits | 2 | 2 | 0 | 0 |
+| tessellation.misc_draw | 27 | 26 | 0 | 1 |
+| tessellation.primitive_discard | 11 | 0 | 0 | 11 |
+| tessellation.shader_input_output | 7 | 7 | 0 | 0 |
+| tessellation.tess_io | 142 | 0 | 42 | 100 |
+| tessellation.tesscoord | 5 | 0 | 0 | 5 |
+| tessellation.user_defined_io | 13 | 0 | 0 | 13 |
+| tessellation.winding | 12 | 12 | 0 | 0 |
+| texture.compressed | 10 | 0 | 10 | 0 |
+| texture.compressed_3D | 9 | 0 | 6 | 3 |
+| texture.explicit_lod | 4 | 1 | 3 | 0 |
+| texture.filtering | 30 | 1 | 20 | 9 |
+| **all** | 2466 | 1729 | 361 | 376 |
+
+## The failures by kind
+
+None of the 361 failures is the host driver's (GX5): the same cases were
+not run on lavapipe, and no failure has a line of RADV or a lost device.
+The kinds:
+
+- **GX15** (refused by a GX): 33 cases, a subgroup special register in a
+  fragment or vertex program (`total_active_threads_in_simdgroup`,
+  `thread_index_in_simdgroup` and the like), 16 of them in `draw`.
+- **model**: the rest. The causes, by count of cases:
+  - a kernel writes a compressed image: 81 (texture, glsl, query_pool);
+  - `smpf`/`smpi` with an offset that is not a constant (Vulkan allows it
+    on a gather only, so the model refuses it): about 100 (glsl);
+  - more viewports than the one GZ7c draws: 42 (tessellation);
+  - a job that took too long on the host: 19;
+  - `smpi` read-write outside a kernel's fetch: 20 (geometry);
+  - a written image with a different number of levels named than in its
+    layout: 16;
+  - no line of vmlab-hv: 21, of which the 8 `maintenance6` cases of
+    `indexed_draw` with a non-null buffer (the image differs from the
+    clear, the draw has no indices; cause not traced),
+    `compute.pipeline.basic.image_atomic_op_local_size_1` (pixel 0 differs;
+    `local_size_8` passes; not traced) and glsl image mismatches;
+  - the background program writes a render target as Uint: 8;
+  - smaller ones: `query_lod`, the `backfacing` register, the sparse
+    sample of a cube, a `tex_state_store` offset the preamble computes, no
+    entry at level N, a depth comparison (GZ9b), one `imgw` through a state
+    slot.
+- **NotSupported**: 376 cases whose feature honeykrisp does not state
+  (mostly tessellation's and geometry's), not failures.
+
+Every failure by its first line of vmlab-hv, numbers masked
+(`table.py baseline.txt.gz 1`):
+
+| Kind | Result | Cases | First line of vmlab-hv in the case |
+|---|---|---|---|
+| model | Fail | 47 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: the kernel of the launch at X: slot N: a written image: compressed |
+| model | Fail | 46 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: smpf: an offset that is not a constant, which Vulkan takes on a gather only |
+| model | Fail | 41 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: N viewports, of which GZ7c draws one |
+| model | Fail | 34 | apple/agx@N: the renderer: the kernel of the launch at X: slot N: a written image: compressed |
+| model | Fail | 21 | (no line of vmlab-hv) |
+| model | Fail | 19 | apple/agx@N: a job of pipe N at X took N ns on the host |
+| model | Fail | 19 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: smpf: an offset that is not a constant, which Vulkan takes on a gather only |
+| model | Fail | 16 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the vertex shader at X: main offset X: smpf: an offset that is not a constant, which Vulkan takes on a gather only |
+| model | Fail | 16 | apple/agx@N: the renderer: the kernel of the launch at X: slot N: a written image: N levels named, N in the layout |
+| GX15 | Fail | 14 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register total_active_threads_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask and is_active_thread |
+| model | Fail | 14 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: smpi: rw outside a fetch of a kernel |
+| model | Fail | 10 | apple/agx@N: the renderer: draw N: the vertex shader at X: main offset X: smpf: an offset that is not a constant, which Vulkan takes on a gather only |
+| model | Fail | 8 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: smpi: an offset that is not a constant, which Vulkan takes on a gather only |
+| model | Fail | 6 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: the background program: it writes render target N as Uint, which is Some(Format { channels: N, kind: N, srgb: false, bgra: false }) |
+| model | Fail | 6 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: smpi: rw outside a fetch of a kernel |
+| GX15 | Fail | 6 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register active_thread_index_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask and is_active_thread |
+| GX15 | Fail | 5 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register thread_index_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask and is_active_thread |
+| model | Fail | 4 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: smpi: an offset that is not a constant, which Vulkan takes on a gather only |
+| GX15 | Fail | 3 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register thread_index_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask and is_active_thread |
+| GX15 | Fail | 3 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register active_thread_index_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask and is_active_thread |
+| model | Fail | 3 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader reads the varying at location N, component N, which the vertex shader does not write |
+| GX15 | Fail | 2 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register total_active_threads_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask and is_active_thread |
+| model | Fail | 2 | apple/agx@N: the renderer: the background program: it writes render target N as Uint, which is Some(Format { channels: N, kind: N, srgb: false, bgra: false }) |
+| model | Fail | 2 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: the kernel of the launch at X: the main at X: no entry at level N |
+| model | Fail | 2 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: smpf: the sparse form of a sample of a cube |
+| model | Fail | 1 | apple/agx@N: the renderer: the kernel of the launch at X: the main at X: no entry at level N |
+| model | Fail | 1 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: imgw: imgw in a fragment program through a state slot: only a spilled render target's, from the heap (GZ26b3) |
+| model | Fail | 1 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register backfacing: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask and is_active_thread |
+| model | Fail | 1 | apple/agx@N: the renderer: draw N: the vertex shader: the main at X: no entry at level N |
+| model | Fail | 1 | apple/agx@N: the renderer: draw N: the fragment shader at X, texture N: a depth comparison, which samples a depth texture (GZ9b) |
+| model | Fail | 1 | apple/agx@N: the renderer: the kernel of the launch at X: main offset X: smpf: a texture at an offset the thread computes, and the draw ran no probe (rung N of GD18, GZ24) |
+| model | Fail | 1 | apple/agx@N: the renderer: the kernel of the launch at X: preamble offset X: tex_state_store: a descriptor offset that the preamble computes, which no rung of GD18 takes yet |
+| model | Fail | 1 | apple/agx@N: the renderer: draw N: the fragment shader at X: preamble offset X: tex_state_store: a descriptor offset that the preamble computes, which no rung of GD18 takes yet |
+| model | Fail | 1 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: smpf: query_lod |
+| model | Fail | 1 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: smpf: query_lod |
+| model | Fail | 1 | apple/agx@N: the renderer: draw N: the vertex shader at X: main offset X: smpf: the sparse form of a sample of a cube |
+| model | Fail | 1 | apple/agx@N: the renderer: draw N: N viewports, of which GZ7c draws one |
+
+## Other findings
+
+- **F6. vmlab-hv ended twice with SIGSEGV** on thread `vcpu-7` in
+  `glsl.texture_functions`, after
+  `texture.isamplercubearray_bias_fragment` and
+  `textureoffset.repeat.sparse_sampler2dshadow_vertex`. The crash report
+  holds no backtrace; `sampler2d_fixed_vertex` alone ran to a result. The
+  cause is not known. Those runs went on from the next case.
+- **F7. `texture` is too slow to run.**
+  `texture.filtering.3d.combinations.linear_mipmap_linear.linear.clamp_to_border.repeat.repeat`
+  ran past 20 minutes and the run ended at its 1800 s limit; 53 of the
+  281 cases of the one-in-100 sample ran.
+
+## The time per case (GU18)
+
+Each run includes the build and boot of its first case.
+
+| Group | Cases | Time |
+|---|---|---|
+| api.smoke | 6 | 31 s |
+| compute.pipeline.basic | 78 | 149 s |
+| basic_draw | 163 | about 3 s a case |
+| indexed_draw | 160 | 176 s |
+| indirect_draw | 352 | 505 s (1,223 s before F2) |
+| glsl, 500 cases | 500 | 450 s; `texture_functions` 194 in 1,716 s |
+| geometry | 199 | 195 s |
+| tessellation | 276 | 272 s |
+| query_pool | 183 | 231 s |
+| texture | 53 | the 1800 s limit |
+
+All of `glsl` at about 1 s a case is about 6.6 hours; all of `texture`
+(28,069 cases) and `query_pool` at their rates are days.
+
+## The harness count
+
+GZ21's `decode.sh` over the corpus rebuilt for these groups
+(`measure/gz28/logs/decode.txt`): 498,279 instructions, 496,847 matched to
+Mesa's line, 1,432 refused, all stack ops in `glsl` (`stack_store` 890,
+`stack_load` 520, `stack_adjust` 22). 8,098 of 8,120 distinct parts are
+wholly in the table. GZ21 had 492,369 instructions and 5,910 refused. The
+shim counted 23,927 cases in `glsl` and 28,069 in `texture`.
+
+## The gate's sample
+
+25 passing cases, chosen to cover each group run and the fixes of this
+card: 3 of `api.smoke`; 3 of `basic_draw` (a line list, an indexed strip,
+an indirect strip); 2 of `indexed_draw` including the null-buffer
+`maintenance6` case (F4); 2 of `indirect_draw` including an instanced
+multi draw (F2); 3 of `compute.pipeline.basic` including
+`copy_image_to_ssbo_small` (F5); 8 of `glsl` across linkage, conversions,
+derivatives, indexing, loops, matrices, operators and swizzles; 2 of
+`geometry`; 2 of `tessellation`. A sample case that ever failed or
+crashed in the baseline was not taken.
+
+- On lavapipe in the container: `just ci::hv-gate-gz11` at `57cc917a3`
+  (with `VMLAB_TARGET_ROOT=/home/vmlab/src/stc/b1921/gate`): 4 passed, 0
+  failed in 62.06 s, the sample 25 of 25, `asahi-gz11-lavapipe: exit 0`.
+- On RADV `renderD129` by hand: `measure/gz28/run.sh sample`: 1 passed,
+  25 of 25 Pass, 36.21 s.
+
+No Xid and no lost device was seen in any run.
+
+## What is left
+
+A proposed split for the leader, none of it built here:
+
+- **S1**: all of `glsl` (23,927 cases, about 7 hours on one GPU), in
+  slices of `_FROM`/`_COUNT`.
+- **S2**: `texture` and `query_pool` in full, which first need F7's slow
+  3D filtering made faster or those cases skipped.
+- **S3**: the rest of `tessellation` (three of four cases).
+- **S4**: the model's largest causes: a kernel writing a compressed image
+  (81), a non-constant sample offset outside a gather (about 100, check
+  whether Mesa emits it for a gather only), more than one viewport (42),
+  `smpi` read-write outside a kernel's fetch (20), the level count of a
+  written image (16).
+- **S5**: F6's SIGSEGV, the 8 `maintenance6` mismatches and
+  `image_atomic_op_local_size_1`.
+- **S6**: the `stack_*` ops in the decoder's table (1,432 instructions).
+
+## Commands
+
+```
+measure/gz28/run.sh assets
+measure/gz28/run.sh dEQP-VK.api.smoke 0 6
+measure/gz28/run.sh <list> <from> <count> <every>
+measure/gz28/run.sh sample
+python3 measure/gz28/table.py measure/gz28/baseline.txt.gz 1
+just ci::hv-gate-gz11
+```

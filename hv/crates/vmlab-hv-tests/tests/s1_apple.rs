@@ -6976,9 +6976,116 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
     deqp_vk_cases_each_give_a_result(&list, "GZ27C", "the sparse dEQP baselines of apple GZ27c");
 }
 
+/// The dEQP baseline of GZ28 (`hv/docs/plans/phase-asahi/GS1-GPU.md`):
+/// the cases of one case list of GZ28 on the image of [`gs3_machine`],
+/// `VMLAB_HV_TEST_APPLE_GZ28_LIST` (else `api.smoke`), with
+/// `VMLAB_HV_TEST_APPLE_GZ28_FROM` and `_COUNT` for a part of a long list,
+/// each run by a start of `deqp-vk` of its own. The test records (see
+/// [`deqp_vk_cases_each_give_a_result`], with the inputs
+/// `VMLAB_HV_TEST_APPLE_GZ28_*`); the numbers are in `GZ28-REPORT.md`.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (measure/gz28/run.sh)"
+)]
+fn the_deqp_vk_cases_of_gz28_each_give_a_result() {
+    let list = std::env::var("VMLAB_HV_TEST_APPLE_GZ28_LIST")
+        .ok()
+        .filter(|list| !list.is_empty())
+        .unwrap_or_else(|| "api.smoke".into());
+    deqp_vk_cases_each_give_a_result(&list, "GZ28", "the dEQP baseline of apple GZ28");
+}
+
+/// The gate's sample of the GZ28 baseline: cases of each group that pass
+/// on the model, fixed here (`GZ28-REPORT.md` says how they were chosen).
+const GZ28_SAMPLE: &[&str] = &[
+    "dEQP-VK.api.smoke.triangle",
+    "dEQP-VK.api.smoke.asm_triangle",
+    "dEQP-VK.api.smoke.unused_resolve_attachment",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.basic_draw.draw.line_list.1",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.basic_draw.draw_indexed.triangle_strip.45",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.basic_draw.draw_indirect.line_strip.45_single_command",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.indexed_draw.draw_indexed_triangle_list",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.indexed_draw.draw_indexed_bindindexbuffer2_nulldescriptor_maintenance6",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.indirect_draw.indexed_alloc_offset_16.indirect_draw_count.triangle_strip",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.indirect_draw.indexed_data_from_compute.indirect_draw_instanced.no_first_instance.triangle_list_multi_draw",
+    "dEQP-VK.compute.pipeline.basic.copy_image_to_ssbo_small",
+    "dEQP-VK.compute.pipeline.basic.atomic_barrier_sum_small",
+    "dEQP-VK.compute.pipeline.basic.replicated_composites_vector_constant",
+    "dEQP-VK.glsl.440.linkage.varying.component.frag_out.vec4.as_vec3_float",
+    "dEQP-VK.glsl.conversions.vector_combine.float_float_float_to_uvec3_fragment",
+    "dEQP-VK.glsl.derivate.dfdycoarse.private_store.float_highp",
+    "dEQP-VK.glsl.indexing.matrix_subscript.mat4x2_static_loop_write_dynamic_read_vertex",
+    "dEQP-VK.glsl.loops.special.for_uniform_iterations.single_statement_vertex",
+    "dEQP-VK.glsl.matrix.mul.dynamic.highp_vec4_mat4_vertex",
+    "dEQP-VK.glsl.operator.binary_operator.right_shift_assign_effect.highp_uvec2_int_fragment",
+    "dEQP-VK.glsl.swizzles.vector_swizzles.mediump_ivec3_bbbb_vertex",
+    "dEQP-VK.geometry.input.basic_primitive.lines",
+    "dEQP-VK.geometry.basic.output_0_and_128",
+    "dEQP-VK.tessellation.common_edge.quads_equal_spacing",
+    "dEQP-VK.tessellation.shader_input_output.patch_vertices_5_in_10_out",
+];
+
+/// The gate's sample of GZ28 (`hv/docs/plans/phase-asahi/GS1-GPU.md`):
+/// every case of [`GZ28_SAMPLE`], each run by a start of `deqp-vk` of its
+/// own in the guest of [`gs3_machine`], passes. On the render node of
+/// [`gz22_machine`], `software` for lavapipe in a container (MD15).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (measure/gz28/run.sh sample)"
+)]
+fn the_deqp_vk_sample_of_gz28_passes() {
+    let Some((_dir, mut machine, mut serial)) = gs3_machine("the dEQP sample of apple GZ28") else {
+        return;
+    };
+    let mut n = 0;
+    let mount = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "mkdir -p /mnt && mount -t ext4 -o ro,noload /dev/nvme0n1 /mnt; echo mount exit $?",
+    );
+    assert!(
+        mount.contains("mount exit 0"),
+        "{mount}\n{}",
+        machine.diagnostics()
+    );
+    let deqp = "cd /mnt/deqp-vk && LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib \
+                MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images=disable \
+                --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa";
+    let mut failed = Vec::new();
+    for name in GZ28_SAMPLE {
+        let out = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            &format!("{deqp} --deqp-case={name}; echo deqp-vk exit $?; cd /"),
+        );
+        let result = deqp_results(&out)
+            .into_iter()
+            .find(|(case, _)| case == name)
+            .map(|(_, result)| result);
+        eprintln!("GZ28 sample: {name} {result:?}");
+        if !result.as_deref().is_some_and(|r| r.starts_with("Pass")) {
+            failed.push(format!("{name}: {result:?}\n{out}"));
+        }
+    }
+    print_agx_lines(&machine);
+    assert!(
+        failed.is_empty(),
+        "{} of {} cases of the sample did not pass:\n{}",
+        failed.len(),
+        GZ28_SAMPLE.len(),
+        failed.join("\n")
+    );
+    machine.quit();
+}
+
 /// The cases of the case list `list` of the image of [`gs3_machine`], from
 /// the case `VMLAB_HV_TEST_APPLE_<row>_FROM` (0) for
-/// `VMLAB_HV_TEST_APPLE_<row>_COUNT` cases (all), each run by a start of
+/// `VMLAB_HV_TEST_APPLE_<row>_COUNT` cases (all), one in
+/// `VMLAB_HV_TEST_APPLE_<row>_EVERY` (1) of them, each run by a start of
 /// `deqp-vk` of its own, so that each line vmlab-hv logs about the GPU is
 /// kept with the case that made it. It holds only that every case gave a
 /// result (a crash of `deqp-vk` gives none), and appends `@R <case>
@@ -7001,6 +7108,8 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     };
     let from = number(&format!("VMLAB_HV_TEST_APPLE_{row}_FROM")).unwrap_or(0);
     let take = number(&format!("VMLAB_HV_TEST_APPLE_{row}_COUNT")).unwrap_or(usize::MAX);
+    let every = number(&format!("VMLAB_HV_TEST_APPLE_{row}_EVERY")).unwrap_or(1);
+    assert!(every > 0, "VMLAB_HV_TEST_APPLE_{row}_EVERY is not 0");
     let print =
         std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_PRINT")).is_some_and(|v| !v.is_empty());
     let Some((_dir, mut machine, mut serial)) = gs3_machine(what) else {
@@ -7027,11 +7136,11 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         .filter(|line| line.starts_with("dEQP-VK."))
         .map(String::from)
         .collect();
-    let names: Vec<&String> = all.iter().skip(from).take(take).collect();
+    let names: Vec<&String> = all.iter().skip(from).step_by(every).take(take).collect();
     assert!(!names.is_empty(), "no case of {list} from {from}\n{listed}");
     eprintln!(
-        "== {row} {list}: cases {from} to {} of {} ==",
-        from + names.len(),
+        "== {row} {list}: {} cases from {from}, one in {every}, of {} ==",
+        names.len(),
         all.len()
     );
     // #1882: the host driver's own lines too (RADV prints why it lost a
@@ -7048,6 +7157,17 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                 MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images=disable \
                 --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa";
     let mut seen = gpu_lines(&machine).len();
+    // Each case's lines go out as soon as it has its result, so a run that
+    // is ended part-way keeps what it measured.
+    let mut record = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT"))
+        .filter(|out| !out.is_empty())
+        .map(|out| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(PathBuf::from(out))
+                .unwrap()
+        });
     let mut lines: Vec<String> = Vec::new();
     let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
     let mut missing = Vec::new();
@@ -7088,24 +7208,18 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         }
         eprintln!("{}", lines.last().unwrap());
         lines.extend(new.iter().map(|line| format!("@H {name} {line}")));
+        if let Some(file) = record.as_mut() {
+            for line in &lines {
+                writeln!(file, "{line}").unwrap();
+            }
+        }
+        lines.clear();
     }
     eprintln!(
         "{row} baseline {list}: {} of {} cases gave a result: {counts:?}",
         names.len() - missing.len(),
         names.len()
     );
-    if let Some(out) =
-        std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT")).filter(|out| !out.is_empty())
-    {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(PathBuf::from(out))
-            .unwrap();
-        for line in &lines {
-            writeln!(file, "{line}").unwrap();
-        }
-    }
     assert!(
         missing.is_empty(),
         "cases gave no result: {missing:#?}\n{}",

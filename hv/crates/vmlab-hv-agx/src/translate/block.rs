@@ -4,7 +4,9 @@
 //! pixel of the block its coordinate names with `st_tile` and explicit
 //! coordinates, the group meets at a barrier, and one thread writes the
 //! whole block into an image with `imgwblk` and explicit coordinates, as
-//! the end-of-tile program of a render pass writes its tile.
+//! the end-of-tile program of a render pass writes its tile. The copy
+//! kernel of Mesa's Vulkan driver (`build_image_copy_shader`) has the same
+//! form into a 2D array, the layer the third coordinate (GZ28).
 //!
 //! The block is work group memory of the host: an array of four-component
 //! texels of the class of the tile format, one for each thread of the group
@@ -128,9 +130,17 @@ impl Tx<'_> {
         if ins.modifier("explicit_coords") != Some(1) || ins.modifier("rtz") != Some(0) {
             return Err("an imgwblk of a kernel without explicit coordinates, or rtz".into());
         }
-        if enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) != Some("2d") {
-            return Err("an imgwblk of a kernel into an image other than 2D".into());
-        }
+        // GZ28: the copy kernel of Mesa's Vulkan driver writes its block
+        // into a 2D array always, the layer the third coordinate.
+        let arrayed = match enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) {
+            Some("2d") => false,
+            Some("2d_array") => true,
+            _ => {
+                return Err(
+                    "an imgwblk of a kernel into an image other than 2D or a 2D array".into(),
+                );
+            }
+        };
         if coord.kind != Kind::Reg || coord.size != 32 {
             return Err("the coordinate of a block is not in 32-bit registers".into());
         }
@@ -162,6 +172,11 @@ impl Tx<'_> {
         let (image_var, image_type) = self.storage_image(slot, class, shape)?;
         let x0 = self.read(&coord, 0, false).ok_or("coordinate")?;
         let y0 = self.read(&coord, 1, false).ok_or("coordinate")?;
+        let layer = if arrayed {
+            Some(self.read(&coord, 2, false).ok_or("layer")?)
+        } else {
+            None
+        };
         let texels = self.block_texels()?;
         let [w, _, _] = self.bindings.local_size;
 
@@ -216,8 +231,16 @@ impl Tx<'_> {
         } else {
             self.m.emit(op::BITCAST, &vec4(class), &[texel])
         };
-        let v2 = Type::Vector(Box::new(u.clone()), 2);
-        let xy = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y]);
+        let xy = match layer {
+            Some(layer) => {
+                let v3 = Type::Vector(Box::new(u.clone()), 3);
+                self.m.emit(op::COMPOSITE_CONSTRUCT, &v3, &[x, y, layer])
+            }
+            None => {
+                let v2 = Type::Vector(Box::new(u.clone()), 2);
+                self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y])
+            }
+        };
         let image = self.m.emit(op::LOAD, &image_type, &[image_var]);
         self.m.emit_void(op::IMAGE_WRITE, &[image, xy, texel]);
         self.m.emit_void(op::BRANCH, &[after]);

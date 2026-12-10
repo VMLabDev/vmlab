@@ -38,6 +38,9 @@
 # its scene (gz20-scene, in the same userland), for the seam that the same
 # stage runs after GZ11's, and card GZ29 the reference picture of its
 # Vulkan scene (gz29-scene, scripts/asahi-gz29-reference.sh on lavapipe).
+# Card GZ28 adds the 16K fork kernel of the stage gz22 with that userland
+# and the image of deqp-vk of the same cache, for the gate's sample of the
+# Vulkan baseline on lavapipe.
 # With --gz11 first it builds m1n1 and those only, so that stage runs alone.
 #
 # Usage: hv/scripts/asahi-g1.sh [--gz11] <directory> [linux-aarch64 agent]
@@ -47,11 +50,12 @@
 # linux-z14.macho, linux-z17.macho, linux-z20.macho, linux-z21.macho,
 # linux-z23.macho, linux-z24.macho, linux-z26.macho, linux-gz2.macho,
 # linux-gz11.macho, gz11-reference.ppm, gz20-reference.ppm,
-# gz29-reference.ppm and uboot.macho, and
+# gz29-reference.ppm, linux-gz22.macho, deqp-vk.img and uboot.macho, and
 # with the agent the directory fedora (disk.img, fedora.macho, and
 # fedora-gpu.macho with the fork's tree of gz2 and the DCP: GZ11c's L8).
 # With --gz11 the directory has m1n1.macho, linux-gz11.macho,
-# gz11-reference.ppm, gz20-reference.ppm and gz29-reference.ppm.
+# gz11-reference.ppm, gz20-reference.ppm, gz29-reference.ppm,
+# linux-gz22.macho and deqp-vk.img.
 set -euo pipefail
 
 only=
@@ -83,6 +87,11 @@ gz20ref=$("$here/asahi-gz11-reference.sh" "$dir/gz20-reference" gz20)
 # Card GZ29: the reference of the Vulkan scene, on the host's lavapipe.
 gz29ref=$("$here/asahi-gz29-reference.sh" "$dir/gz29-reference")
 [ -n "$gz29ref" ] && [ -s "$gz29ref" ] || exit 1
+# Card GZ28: the 16K fork kernel of the stage gz22 with the same userland,
+# and the image of deqp-vk of the same cache, for the gate's sample of the
+# Vulkan baseline.
+linuxgz22=$("$here/asahi-linux.sh" "$dir/linux-gz22" "$src/build/m1n1.macho" gz22 "$gs3/mesa/root")
+[ -n "$linuxgz22" ] && [ -s "$linuxgz22" ] && [ -s "$gs3/deqp/deqp-vk.img" ] || exit 1
 inputs=$dir/inputs
 mkdir -p "$inputs"
 ln -sfn "$src/build/m1n1.macho" "$inputs/m1n1.macho"
@@ -90,6 +99,8 @@ ln -sfn "$linuxgz11" "$inputs/linux-gz11.macho"
 ln -sfn "$gz11ref" "$inputs/gz11-reference.ppm"
 ln -sfn "$gz20ref" "$inputs/gz20-reference.ppm"
 ln -sfn "$gz29ref" "$inputs/gz29-reference.ppm"
+ln -sfn "$linuxgz22" "$inputs/linux-gz22.macho"
+ln -sfn "$gs3/deqp/deqp-vk.img" "$inputs/deqp-vk.img"
 if [ "$only" = gz11 ]; then
 	echo "$inputs"
 	exit 0
