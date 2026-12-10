@@ -1,0 +1,7 @@
+# the container half of measure/gz6/run.sh, filter apple::agx::render_tests, at 7405916eb (lavapipe, no host GPU)
+GZ25e: 2510 depths of 4786 biased by 0.125 (16-bit true, integer true) match the reference
+GZ25e: 2510 depths of 4786 biased by 0 (16-bit true, integer false) match the reference
+GZ25e: 2510 depths of 4786 biased by 0.125 (16-bit false, integer true) match the reference
+test result: FAILED. 58 passed; 2 failed; 0 ignored; 0 measured; 1525 filtered out; finished in 4.03s
+# the 2 failures: a_kernel_changes_an_image_by_an_image_atomic_after_a_store and
+# a_kernel_writes_an_image_back_in_its_layout, cdm_tests.rs:1295, a corpus file the container lacks (as at GZ25d)
