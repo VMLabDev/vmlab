@@ -119,13 +119,18 @@ pub struct TexelLayout {
     /// The GPU address of the level's first layer.
     pub base: u64,
     pub layer_stride: u64,
-    /// The bytes of an element (the texel).
+    /// The bytes of an element (the texel): of a multisampled image, of
+    /// one sample.
     pub bytes: u32,
     /// The level in texels, and its layers (a 3D level's slices).
     pub width: u32,
     pub height: u32,
     pub layers: u32,
     pub tiling: TexelTiling,
+    /// The samples of a pixel (GZ26b2e): 1, or 2 or 4 of a multisampled
+    /// image, whose pixel is its samples side by side, sample 0 first
+    /// (`Miptree::sample_offset`).
+    pub samples: u32,
 }
 
 /// An image a kernel reaches by address through a texture state slot.
@@ -149,8 +154,15 @@ impl TexelLayout {
     /// The offset of texel (`x`, `y`) of `layer` from [`TexelLayout::base`]:
     /// what the module computes.
     pub fn offset(&self, x: u32, y: u32, layer: u32) -> u64 {
-        let bytes = u64::from(self.bytes);
-        let base = u64::from(layer) * self.layer_stride;
+        self.sample_offset(x, y, layer, 0)
+    }
+
+    /// The offset of sample `sample` of pixel (`x`, `y`) of `layer` from
+    /// [`TexelLayout::base`] (GZ26b2e): the pixel's place in elements of
+    /// all its samples, then the sample's.
+    pub fn sample_offset(&self, x: u32, y: u32, layer: u32, sample: u32) -> u64 {
+        let bytes = u64::from(self.bytes) * u64::from(self.samples);
+        let base = u64::from(layer) * self.layer_stride + u64::from(sample) * u64::from(self.bytes);
         match self.tiling {
             TexelTiling::Linear { stride } => {
                 base + u64::from(y) * u64::from(stride) + u64::from(x) * bytes
@@ -169,6 +181,12 @@ impl TexelLayout {
     fn check(&self) -> Result<(), String> {
         if !matches!(self.bytes, 1 | 2 | 4 | 8 | 16) {
             return Err(format!("a texel of {} bytes", self.bytes));
+        }
+        if !matches!(self.samples, 1 | 2 | 4) {
+            return Err(format!("an image of {} samples", self.samples));
+        }
+        if self.samples > 1 && !matches!(self.tiling, TexelTiling::Tiled { .. }) {
+            return Err("a linear image of samples, which Mesa does not lay out".into());
         }
         if let TexelTiling::Tiled { tile: (tw, th), .. } = self.tiling
             && (!tw.is_power_of_two() || !th.is_power_of_two() || tw > 1 << 15 || th > 1 << 15)
@@ -930,17 +948,46 @@ impl Tx<'_> {
         let b = Type::Bool;
         let x = self.read(coord, 0, false).ok_or("coordinate")?;
         let y = self.read(coord, 1, false).ok_or("coordinate")?;
-        let layer = if s.arrayed {
+        // GZ26b2e: a multisampled image's coordinate holds the sample in
+        // the low 16 bits of the element after the pixel and the layer in
+        // its high 16 bits, as a draw's fetch reads them (`sample.rs`).
+        if s.ms != (l.samples > 1) {
+            return Err(format!(
+                "an image of {} sample(s) reached with a dimension {} multisampled",
+                l.samples,
+                if s.ms { "that is" } else { "that is not" }
+            ));
+        }
+        let m16 = self.u(0xffff);
+        let (layer, sample) = if s.ms {
+            let e = self.read(coord, s.comps, false).ok_or("sample")?;
+            let sample = if s.arrayed {
+                self.uop(op::BITWISE_AND, e, m16)
+            } else {
+                e
+            };
+            let layer = if s.arrayed {
+                let sixteen = self.u(16);
+                self.uop(op::SHIFT_RIGHT_LOGICAL, e, sixteen)
+            } else {
+                self.u(0)
+            };
+            (layer, sample)
+        } else if s.arrayed {
             let v = self.read(coord, s.comps, false).ok_or("layer")?;
-            let m16 = self.u(0xffff);
-            self.uop(op::BITWISE_AND, v, m16)
+            (self.uop(op::BITWISE_AND, v, m16), self.u(0))
         } else if s.comps == 3 {
-            self.read(coord, 2, false).ok_or("z")?
+            (self.read(coord, 2, false).ok_or("z")?, self.u(0))
         } else {
-            self.u(0)
+            (self.u(0), self.u(0))
         };
         let mut inside = None;
-        for (v, n) in [(x, l.width), (y, l.height), (layer, l.layers)] {
+        for (v, n) in [
+            (x, l.width),
+            (y, l.height),
+            (layer, l.layers),
+            (sample, l.samples),
+        ] {
             let n = self.u(n);
             let lt = self.m.emit(op::U_LESS_THAN, &b, &[v, n]);
             inside = Some(match inside {
@@ -948,14 +995,15 @@ impl Tx<'_> {
                 Some(p) => self.m.emit(op::LOGICAL_AND, &b, &[p, lt]),
             });
         }
-        let inside = inside.expect("three axes");
+        let inside = inside.expect("four axes");
         // Outside the level the coordinates are 0, so the arithmetic stays
         // inside the image.
         let zero = self.u(0);
         let x = self.sel(&u, inside, x, zero);
         let y = self.sel(&u, inside, y, zero);
         let layer = self.sel(&u, inside, layer, zero);
-        let bytes = self.u(l.bytes);
+        let sample = self.sel(&u, inside, sample, zero);
+        let bytes = self.u(l.bytes * l.samples);
         let within = match l.tiling {
             TexelTiling::Linear { stride } => {
                 let st = self.u(stride);
@@ -986,7 +1034,10 @@ impl Tx<'_> {
                 let iy = self.uop(op::SHIFT_LEFT_LOGICAL, iy, one);
                 let morton = self.uop(op::BITWISE_OR, ix, iy);
                 let el = self.uop(op::I_ADD, index, morton);
-                self.uop(op::I_MUL, el, bytes)
+                let at = self.uop(op::I_MUL, el, bytes);
+                let one_sample = self.u(l.bytes);
+                let in_pixel = self.uop(op::I_MUL, sample, one_sample);
+                self.uop(op::I_ADD, at, in_pixel)
             }
         };
         let within = self.m.emit(op::U_CONVERT, &w, &[within]);

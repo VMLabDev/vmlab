@@ -152,6 +152,7 @@ fn a_tiled_texel_is_morton_ordered_inside_its_tile() {
             tile: (64, 64),
             across: 2,
         },
+        samples: 1,
     };
     assert_eq!(l.offset(1, 0, 0), 4);
     assert_eq!(l.offset(0, 1, 0), 8);
@@ -163,4 +164,43 @@ fn a_tiled_texel_is_morton_ordered_inside_its_tile() {
         ..l
     };
     assert_eq!(lin.offset(3, 2, 1), 0x10000 + 1024 + 12);
+}
+
+/// GZ26b2e: a multisampled image's pixel is its samples side by side,
+/// sample 0 first; the tile counts pixels, each of all its samples.
+#[test]
+fn a_sample_of_a_multisampled_texel_follows_the_samples_before_it() {
+    let l = TexelLayout {
+        base: 0,
+        layer_stride: 0x40000,
+        bytes: 16,
+        width: 100,
+        height: 70,
+        layers: 1,
+        tiling: TexelTiling::Tiled {
+            tile: (16, 16),
+            across: 7,
+        },
+        samples: 4,
+    };
+    l.check().unwrap();
+    // The byte `gs3-vk samples32` reads sample `s` of pixel (x, y) at.
+    let want = |x: u32, y: u32, s: u32| {
+        let tile = u64::from((y / 16) * 7 + x / 16);
+        let inside = spread(x % 16) | spread(y % 16) << 1;
+        (tile * 256 + inside) * 64 + u64::from(s) * 16
+    };
+    for (x, y) in [(0, 0), (1, 0), (0, 1), (15, 15), (16, 0), (99, 69), (37, 52)] {
+        for s in 0..4 {
+            assert_eq!(l.sample_offset(x, y, 0, s), want(x, y, s), "({x}, {y}) {s}");
+        }
+        assert_eq!(l.offset(x, y, 0), want(x, y, 0));
+    }
+    let lin = TexelLayout {
+        tiling: TexelTiling::Linear { stride: 6400 },
+        ..l
+    };
+    assert!(lin.check().unwrap_err().contains("linear"));
+    let three = TexelLayout { samples: 3, ..l };
+    assert!(three.check().unwrap_err().contains("3 samples"));
 }

@@ -497,9 +497,19 @@ fn translate_kernel(
         let bytes = descriptor(&slots, ts, &what)?;
         let t = texture::decode_texture(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         if t.shape.samples > 1 {
-            // GZ26b2d: a draw fetches a multisampled texture; a kernel's
-            // load of one is not taken.
-            return Err(format!("{what}: slot {ts}: a multisampled texture"));
+            // GZ26b2e: a kernel loads a multisampled image by address, a
+            // sample at a time (Mesa's `libagx_decompress`). Its texels are
+            // in the layout of its samples side by side when it is
+            // compressed too: the model writes every tile of a compressed
+            // image marked uncompressed (GD6), and only the model renders.
+            let plain = texture::Texture {
+                acceleration: None,
+                ..t
+            };
+            let image = WrittenImage::from_texture(&plain)
+                .map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+            found.push((ts, image, false, t.swizzle));
+            continue;
         }
         if t.sparse {
             // #1890: a sparse image that the kernel loads is a fetch of a
@@ -523,7 +533,12 @@ fn translate_kernel(
             Ok(f) => !binds(f),
             Err(_) => true,
         });
-    let by_address = flush || unbound || !heap.is_empty();
+    // GZ26b2e: a multisampled image has no storage image of the host;
+    // every image of such a kernel is reached by address.
+    let multisampled = found
+        .iter()
+        .any(|(_, image, _, _)| image.shape.samples > 1);
+    let by_address = flush || unbound || multisampled || !heap.is_empty();
     // GZ18c: the extent of each written image of a kernel with an
     // imageblock, which its `imgwblk` does not write past.
     if imageblock {

@@ -83,10 +83,18 @@ impl Tx<'_> {
     /// The dimension of an `imgw` or of the load of a written image: what
     /// a storage image of the host takes.
     pub(super) fn storage_shape(dim: u32) -> Result<Shape, String> {
-        let s = shape(dim)?;
+        let s = Self::address_shape(dim)?;
         if s.ms {
             return Err("a multisampled image, which Mesa writes by address".into());
         }
+        Ok(s)
+    }
+
+    /// The dimension of an `imgw` or of the load of a written image that
+    /// is reached by address: a multisampled one too (GZ26b2e), whose
+    /// samples [`Self::texel_place`] checks against the image's.
+    pub(super) fn address_shape(dim: u32) -> Result<Shape, String> {
+        let s = shape(dim)?;
         if s.dim == num::DIM_CUBE {
             return Err("a cube, which Mesa writes as a 2D array".into());
         }
@@ -204,7 +212,8 @@ impl Tx<'_> {
         if value.kind != Kind::Reg || value.count != 4 {
             return Err("a value not in four registers".into());
         }
-        let s = Self::storage_shape(ins.modifier("dim").unwrap_or(u32::MAX))?;
+        let dim = ins.modifier("dim").unwrap_or(u32::MAX);
+        let s = Self::address_shape(dim)?;
         if heap.kind != Kind::None {
             // GZ16e: the image of a PBE descriptor from the heap is reached
             // by address only.
@@ -223,6 +232,7 @@ impl Tx<'_> {
         if let Some(img) = self.address_image(slot) {
             return self.imgw_by_address(&img, &value, &coord, s);
         }
+        let s = Self::storage_shape(dim)?;
         self.copy_in_by_address()?;
         let class = self.image_class(slot)?;
         let (var, t) = self.storage_image(slot, class, s)?;
@@ -255,6 +265,9 @@ impl Tx<'_> {
     pub(super) fn image_read(&mut self, ins: &Instr, image: u32) -> Result<(), String> {
         self.copy_in_by_address()?;
         let s = self.image_load_shape(ins)?;
+        if s.ms {
+            return Err("a load of a multisampled image, which Mesa reads by address".into());
+        }
         let class = self.image_class(image)?;
         let (var, t) = self.storage_image(image, class, s)?;
         let xy = self.image_coord(&ins.srcs[3], s)?;
@@ -316,6 +329,6 @@ impl Tx<'_> {
         if !zero {
             return Err("a load of a written image at a level not known to be 0".into());
         }
-        Self::storage_shape(ins.modifier("dim").unwrap_or(u32::MAX))
+        Self::address_shape(ins.modifier("dim").unwrap_or(u32::MAX))
     }
 }
