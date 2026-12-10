@@ -722,7 +722,7 @@ impl<'a> Dispatches<'a> {
                     vk::BufferImageCopy::default()
                         .buffer_offset(c.offset)
                         .image_subresource(vk::ImageSubresourceLayers {
-                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            aspect_mask: t.image.aspect(),
                             mip_level: c.level,
                             base_array_layer: 0,
                             layer_count: c.layers,
@@ -735,7 +735,7 @@ impl<'a> Dispatches<'a> {
                 })
                 .collect();
             let range = vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
+                aspect_mask: t.image.aspect(),
                 base_mip_level: 0,
                 level_count: t.image.levels,
                 base_array_layer: 0,

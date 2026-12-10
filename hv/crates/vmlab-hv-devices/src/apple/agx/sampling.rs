@@ -29,9 +29,20 @@
 //! word's `Sampler states` is extended (`agx_upload_samplers`,
 //! `agx_translate_sampler_state_count`).
 //!
+//! The depth comparison (GZ28k). A program that samples with a reference
+//! (the `shadow` form, a SPIR-V `Dref`) samples a host depth image: the
+//! texture's 32-bit float channel is the host's `D32_SFLOAT` and its 16-bit
+//! unorm channel `D16_UNORM`, the forms Mesa gives a depth texture
+//! (`layout/formats.c`), with the bytes of the colour form unchanged. The
+//! view swizzles nothing, so the comparison's one value is the result. The
+//! sampler's `Compare func` is the host sampler's `compareOp`, by name
+//! (`cmdbuf.xml`'s `Compare func`: `Lequal` 0, `Gequal` 1, `Less` 2,
+//! `Greater` 3, `Equal` 4, `Not Equal` 5, `Always` 6, `Never` 7), the
+//! reference compared with the texel as Vulkan and GL both do.
+//!
 //! What the renderer does not sample is refused by name (GD8): a depth
-//! comparison and the depth images it reads (no depth texture is drawn
-//! before GZ9b), unnormalised coordinates, the `XR` type, the 16-bit packed
+//! comparison of a multisampled texture or of a format that is not a depth
+//! format, unnormalised coordinates, the `XR` type, the 16-bit packed
 //! channels with one-bit alpha, the emulated R32G32B32, a custom border on
 //! a shader that samples more than one texture (which texture a sampler
 //! pairs with is not in the interface) or under a swizzle, and a texture
@@ -394,6 +405,16 @@ pub struct HostImage {
 }
 
 impl HostImage {
+    /// The aspect of the image: depth for the depth image of a comparison
+    /// (GZ28k), else colour.
+    pub fn aspect(&self) -> vk::ImageAspectFlags {
+        if is_depth(self.format.format) {
+            vk::ImageAspectFlags::DEPTH
+        } else {
+            vk::ImageAspectFlags::COLOR
+        }
+    }
+
     /// Whether the view swizzles nothing.
     pub fn identity(&self) -> bool {
         self.components
@@ -409,9 +430,6 @@ impl HostImage {
 /// The host image of `t`, whose miptree is `tree`, for a program that
 /// samples it as `image`.
 pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImage, String> {
-    if image.depth {
-        return Err("a depth comparison, which samples a depth texture (GZ9b)".into());
-    }
     // GZ26b2d: a multisampled texture is fetched sample by sample, from a
     // host image of its samples, of its one level.
     let samples = t.shape.samples;
@@ -435,7 +453,13 @@ pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImag
         }
         _ => {}
     }
-    let format = host_format(t)?;
+    let mut format = host_format(t)?;
+    if image.depth {
+        if samples > 1 {
+            return Err("a depth comparison of a multisampled texture".into());
+        }
+        format = depth_format(format)?;
+    }
     if samples > 1 && format.etc.is_some() {
         return Err("a multisampled texture of a block format".into());
     }
@@ -498,9 +522,17 @@ pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImag
             extent.0, extent.1, extent.2
         ));
     }
-    let mut components = [vk::ComponentSwizzle::IDENTITY; 4];
-    for (out, c) in components.iter_mut().zip(t.swizzle) {
-        *out = component(c)?;
+    // GZ28k: the depth image of a comparison swizzles nothing.
+    let mut components = [
+        vk::ComponentSwizzle::R,
+        vk::ComponentSwizzle::G,
+        vk::ComponentSwizzle::B,
+        vk::ComponentSwizzle::A,
+    ];
+    if !image.depth {
+        for (out, c) in components.iter_mut().zip(t.swizzle) {
+            *out = component(c)?;
+        }
     }
     Ok(HostImage {
         format,
@@ -517,6 +549,41 @@ pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImag
     })
 }
 
+/// Whether `f` is one of the depth formats of [`depth_format`].
+pub fn is_depth(f: vk::Format) -> bool {
+    matches!(f, vk::Format::D32_SFLOAT | vk::Format::D16_UNORM)
+}
+
+/// The host depth format a comparison samples a texture of colour format
+/// `f` as (GZ28k): the same bytes, a 32-bit float as `D32_SFLOAT` and a
+/// 16-bit unorm as `D16_UNORM`; any other is refused by name.
+pub fn depth_format(f: HostFormat) -> Result<HostFormat, String> {
+    let format = match (f.format, f.etc) {
+        (vk::Format::R32_SFLOAT, None) => vk::Format::D32_SFLOAT,
+        (vk::Format::R16_UNORM, None) => vk::Format::D16_UNORM,
+        (other, _) => {
+            return Err(format!(
+                "a depth comparison of a texture of {other:?}, which is no depth format"
+            ));
+        }
+    };
+    Ok(HostFormat { format, ..f })
+}
+
+/// The host comparison of a sampler's raw `Compare func` (GZ28k).
+pub fn compare_op(func: u64) -> vk::CompareOp {
+    match func & 7 {
+        0 => vk::CompareOp::LESS_OR_EQUAL,
+        1 => vk::CompareOp::GREATER_OR_EQUAL,
+        2 => vk::CompareOp::LESS,
+        3 => vk::CompareOp::GREATER,
+        4 => vk::CompareOp::EQUAL,
+        5 => vk::CompareOp::NOT_EQUAL,
+        6 => vk::CompareOp::ALWAYS,
+        _ => vk::CompareOp::NEVER,
+    }
+}
+
 /// The bytes of one texel of a [`blank_image`].
 pub const BLANK_TEXEL: u64 = 4;
 
@@ -524,13 +591,12 @@ pub const BLANK_TEXEL: u64 = 4;
 /// `image` (GZ24): the element of a table of computed textures whose probe
 /// found no key, which no sample reaches.
 pub fn blank_image(image: &Image) -> Result<HostImage, String> {
-    if image.depth {
-        return Err("a depth comparison, which samples a depth texture (GZ9b)".into());
-    }
     if image.ms {
         return Err("a multisampled texture".into());
     }
     let (format, chan) = match image.class {
+        // GZ28k: the depth image of a comparison, one texel of 4 bytes.
+        Class::Float if image.depth => (vk::Format::D32_SFLOAT, Chan::Float(32)),
         Class::Float => (vk::Format::R8G8B8A8_UNORM, Chan::Unorm(8)),
         Class::Uint => (vk::Format::R8G8B8A8_UINT, Chan::Uint(8)),
         Class::Sint => (vk::Format::R8G8B8A8_SINT, Chan::Sint(8)),
@@ -675,6 +741,9 @@ pub struct HostSampler {
     pub border: HostBorder,
     /// A wrap of `MirroredClampToEdge`, which needs the device's feature.
     pub mirror_clamp: bool,
+    /// The depth comparison of the sampler (GZ28k), which a `Dref` sample
+    /// of a depth image takes.
+    pub compare: Option<vk::CompareOp>,
 }
 
 fn sign_extend(v: u32, bits: u8) -> i32 {
@@ -764,11 +833,6 @@ pub fn host_sampler(
     class: Class,
     pair: Option<&HostImage>,
 ) -> Result<HostSampler, String> {
-    if s.compare.is_some() {
-        return Err(
-            "a sampler with a depth comparison, which samples a depth texture (GZ9b)".into(),
-        );
-    }
     if s.pixel_coordinates {
         return Err("a sampler of unnormalised coordinates".into());
     }
@@ -819,5 +883,6 @@ pub fn host_sampler(
         anisotropy: (s.max_anisotropy > 1 && !int).then_some(s.max_anisotropy as f32),
         border,
         mirror_clamp: s.wrap.contains(&Wrap::MirroredClampToEdge),
+        compare: s.compare.map(compare_op),
     })
 }

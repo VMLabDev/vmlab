@@ -732,7 +732,10 @@ impl VulkanRenderer {
     /// (GZ10b), keyed by the context's table base (GD7).
     fn textures(&mut self, users: &mut UserVm, slot: u32, plan: &Plan) -> Result<Textures, String> {
         let mut out = Textures::default();
-        let mut known: HashMap<([u8; TEXTURE_SIZE], vk::ImageViewType), usize> = HashMap::new();
+        // GZ28k: the format too, as a comparison samples a texture as a
+        // depth image and another sample the same texture as a colour one.
+        let mut known: HashMap<([u8; TEXTURE_SIZE], vk::ImageViewType, vk::Format), usize> =
+            HashMap::new();
         let context = users
             .ttb0(slot)
             .map_err(|f| format!("the table base of context {slot}: {f}"))?;
@@ -756,7 +759,7 @@ impl VulkanRenderer {
         for shader in &plan.shaders {
             let mut uses = Vec::with_capacity(shader.textures.len() + shader.table.len());
             for t in shader.textures.iter().chain(&shader.table) {
-                let key = (t.descriptor, t.image.view_type);
+                let key = (t.descriptor, t.image.view_type, t.image.format.format);
                 if let Some(at) = known.get(&key) {
                     uses.push(*at);
                     continue;
@@ -1290,6 +1293,8 @@ pub enum Pass<'a> {
 /// the job's texture buffer.
 struct SampledImage {
     image: vk::Image,
+    /// Colour, or depth for the depth image of a comparison (GZ28k).
+    aspect: vk::ImageAspectFlags,
     levels: u32,
     layers: u32,
     copies: Vec<vk::BufferImageCopy>,
@@ -4772,7 +4777,7 @@ impl Gpu {
                     && !buffers.textures.is_empty()
                 {
                     let range = |t: &SampledImage| vk::ImageSubresourceRange {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        aspect_mask: t.aspect,
                         base_mip_level: 0,
                         level_count: t.levels,
                         base_array_layer: 0,
@@ -5661,7 +5666,7 @@ impl Gpu {
                     .format(format)
                     .components(vk::ComponentMapping { r, g, b, a })
                     .subresource_range(vk::ImageSubresourceRange {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        aspect_mask: h.aspect(),
                         base_mip_level: h.first_level,
                         level_count: h.view_levels,
                         base_array_layer: 0,
@@ -5696,6 +5701,10 @@ impl Gpu {
             .address_mode_w(h.address[2])
             .min_lod(h.min_lod)
             .max_lod(h.max_lod);
+        // GZ28k: the depth comparison of a `Dref` sample.
+        if let Some(op) = h.compare {
+            info = info.compare_enable(true).compare_op(op);
+        }
         if let (Some(want), Some(max)) = (h.anisotropy, self.features.anisotropy) {
             info = info.anisotropy_enable(true).max_anisotropy(want.min(max));
         }
@@ -6055,6 +6064,7 @@ impl Gpu {
                 out.textures.push(SampledImage {
                     ms,
                     image: made.0,
+                    aspect: u.image.aspect(),
                     levels: u.image.levels,
                     layers: u.image.layers,
                     copies: u
@@ -6064,7 +6074,7 @@ impl Gpu {
                             vk::BufferImageCopy::default()
                                 .buffer_offset(at + c.offset)
                                 .image_subresource(vk::ImageSubresourceLayers {
-                                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                                    aspect_mask: u.image.aspect(),
                                     mip_level: c.level,
                                     base_array_layer: 0,
                                     layer_count: c.layers,

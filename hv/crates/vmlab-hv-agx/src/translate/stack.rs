@@ -1,0 +1,234 @@
+//! GZ28f (S6 of `GZ28-REPORT.md`): the thread's stack, as Mesa's compiler
+//! writes it (`agx_lower_spill.c`, `agx_compile.c`, `agx_pack.c`, read for
+//! facts under D3).
+//!
+//! - **The stack** is one `Private` array of 16-bit halves of each
+//!   invocation, so no thread sees another's, as the register file is
+//!   (`mod.rs`). Mesa's compiler puts one
+//!   `stack_adjust` of the stack's size in 32-bit words at the start of a
+//!   part that spills or keeps an indexed temporary, and a second one with
+//!   the size negated at the end of a fragment program it runs once for
+//!   each sample. The array is as long as the largest size either part
+//!   asks for, and `stack_adjust` itself is no host code. A stack access in
+//!   a program with no `stack_adjust` is refused by name.
+//! - **`stack_store` and `stack_load`** address the stack by a byte offset:
+//!   an immediate (the spills of `agx_lower_spill`) or a 32-bit register
+//!   (an indexed temporary, `load_scratch` and `store_scratch`). A shift
+//!   of the index, which Mesa's compiler never writes, is refused. Each
+//!   component of the mask is the next element of the format, `i8`, `i16`
+//!   or `i32`, as in local memory (`memory.rs`); a converting format is
+//!   refused. An `i16` or `i32` element is one or two whole halves, so it
+//!   is stored without reading the stack; an `i8` element changes only its
+//!   byte of the half. The halves of an `i16` or `i32` element are those of
+//!   its byte offset with the low bit cleared, which Mesa's compiler always
+//!   aligns. An element past the array reads 0 and is not written.
+//! - A kernel with a stack does not save itself past its budget of steps
+//!   (#1912, `resume.rs`): the record holds the registers, not the stack.
+
+use super::Tx;
+use crate::isa::{Instr, Kind, Op, Operand};
+use crate::program::Program;
+use crate::spirv::{Id, Type, num, op, u16_type, u32_type};
+
+/// The words of the stack that `program` asks for: the largest size of a
+/// `stack_adjust` of either part, 0 where it has none.
+pub(super) fn stack_words(program: &Program) -> u32 {
+    program
+        .preamble
+        .iter()
+        .flatten()
+        .chain(&program.main)
+        .filter(|i| i.op == Op::StackAdjust)
+        .filter_map(|i| i.srcs.first())
+        .filter(|o| o.kind == Kind::Imm && o.value > 0)
+        .map(|o| o.value as u32)
+        .max()
+        .unwrap_or(0)
+}
+
+impl Tx<'_> {
+    fn stack_var(&mut self) -> Result<Id, String> {
+        if let Some(v) = self.stack {
+            return Ok(v);
+        }
+        if self.stack_words == 0 {
+            return Err("a stack access in a program with no stack_adjust".into());
+        }
+        let v = self.m.variable(
+            num::SC_PRIVATE,
+            &Type::Array(Box::new(u16_type()), 2 * self.stack_words),
+        );
+        self.stack = Some(v);
+        Ok(v)
+    }
+
+    /// The byte offset of a stack access.
+    fn stack_address(&mut self, ins: &Instr, index: &Operand) -> Result<Id, String> {
+        if ins.modifier("shift").unwrap_or(0) != 0 {
+            return Err("a shifted stack index, which Mesa's compiler never writes".into());
+        }
+        match index.kind {
+            // A negative offset is past the array.
+            Kind::Imm => Ok(self.m.constant_u32(index.value as u32)),
+            Kind::Reg if index.size == 32 => self
+                .read(index, 0, false)
+                .ok_or_else(|| "index".to_string()),
+            _ => Err("the stack index is not an immediate or a 32-bit register".into()),
+        }
+    }
+
+    /// The half of the stack at half index `half`, and whether the halves
+    /// up to `last` (`half` plus 0 or 1) are inside the array: a pointer to
+    /// it, to half 0 when they are not.
+    fn stack_half(&mut self, half: Id, last: u32) -> Result<(Id, Id), String> {
+        let u = u32_type();
+        let var = self.stack_var()?;
+        let end = match last {
+            0 => half,
+            n => {
+                let n = self.m.constant_u32(n);
+                self.m.emit(op::I_ADD, &u, &[half, n])
+            }
+        };
+        let halves = self.m.constant_u32(2 * self.stack_words);
+        let inside = self.m.emit(op::U_LESS_THAN, &Type::Bool, &[end, halves]);
+        let zero = self.m.constant_u32(0);
+        let at = self.m.emit(op::SELECT, &u, &[inside, half, zero]);
+        let ptr = self.half_at(var, at);
+        Ok((inside, ptr))
+    }
+
+    fn half_at(&mut self, var: Id, half: Id) -> Id {
+        self.m.emit(
+            op::ACCESS_CHAIN,
+            &Type::Pointer(num::SC_PRIVATE, Box::new(u16_type())),
+            &[var, half],
+        )
+    }
+
+    /// The half index of byte offset `at`, and the bit offset of its byte
+    /// in the half.
+    fn stack_split(&mut self, at: Id) -> (Id, Id) {
+        let u = u32_type();
+        let one = self.m.constant_u32(1);
+        let half = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[at, one]);
+        let odd = self.m.emit(op::BITWISE_AND, &u, &[at, one]);
+        let three = self.m.constant_u32(3);
+        let shift = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[odd, three]);
+        (half, shift)
+    }
+
+    pub(super) fn stack_load(&mut self, ins: &Instr) -> Result<(), String> {
+        let (dest, index) = (ins.dests[0], ins.srcs[0]);
+        let size = Self::local_size(ins)?;
+        if dest.kind != Kind::Reg || (dest.size == 16 && size == 4) {
+            return Err("a 32-bit element into 16-bit registers".into());
+        }
+        let n = Self::components(ins, &dest)?;
+        let address = self.stack_address(ins, &index)?;
+        let u = u32_type();
+        let h = u16_type();
+        for c in 0..n {
+            let at = self.element(address, c, size);
+            let (half, shift) = self.stack_split(at);
+            let (inside, ptr) = self.stack_half(half, u32::from(size == 4))?;
+            let lo = self.m.emit(op::LOAD, &h, &[ptr]);
+            let lo = self.m.emit(op::U_CONVERT, &u, &[lo]);
+            let value = match size {
+                4 => {
+                    let var = self.stack_var()?;
+                    let one = self.m.constant_u32(1);
+                    let zero = self.m.constant_u32(0);
+                    let next = self.m.emit(op::I_ADD, &u, &[half, one]);
+                    let next = self.m.emit(op::SELECT, &u, &[inside, next, zero]);
+                    let next = self.half_at(var, next);
+                    let hi = self.m.emit(op::LOAD, &h, &[next]);
+                    let hi = self.m.emit(op::U_CONVERT, &u, &[hi]);
+                    let sixteen = self.m.constant_u32(16);
+                    let hi = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[hi, sixteen]);
+                    self.m.emit(op::BITWISE_OR, &u, &[lo, hi])
+                }
+                2 => lo,
+                _ => {
+                    let v = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[lo, shift]);
+                    let byte = self.m.constant_u32(0xff);
+                    self.m.emit(op::BITWISE_AND, &u, &[v, byte])
+                }
+            };
+            let zero = self.m.constant_u32(0);
+            let value = self.m.emit(op::SELECT, &u, &[inside, value, zero]);
+            self.write(&dest, c as u16, value).ok_or("dest")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn stack_store(&mut self, ins: &Instr) -> Result<(), String> {
+        let (value, index) = (ins.srcs[0], ins.srcs[1]);
+        let size = Self::local_size(ins)?;
+        if value.kind != Kind::Reg || (value.size == 16 && size == 4) {
+            return Err("a 32-bit element from 16-bit registers".into());
+        }
+        let n = Self::components(ins, &value)?;
+        let address = self.stack_address(ins, &index)?;
+        let u = u32_type();
+        let h = u16_type();
+        for c in 0..n {
+            let at = self.element(address, c, size);
+            let (half, shift) = self.stack_split(at);
+            let (inside, ptr) = self.stack_half(half, u32::from(size == 4))?;
+            let v = self.read(&value, c as u16, false).ok_or("value")?;
+            let then = self.m.id();
+            let merge = self.m.id();
+            self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+            self.m
+                .emit_void(op::BRANCH_CONDITIONAL, &[inside, then, merge]);
+            self.m.label(then);
+            match size {
+                4 => {
+                    let var = self.stack_var()?;
+                    let lo = self.m.emit(op::U_CONVERT, &h, &[v]);
+                    self.m.emit_void(op::STORE, &[ptr, lo]);
+                    let sixteen = self.m.constant_u32(16);
+                    let hi = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[v, sixteen]);
+                    let hi = self.m.emit(op::U_CONVERT, &h, &[hi]);
+                    let one = self.m.constant_u32(1);
+                    let next = self.m.emit(op::I_ADD, &u, &[half, one]);
+                    let next = self.half_at(var, next);
+                    self.m.emit_void(op::STORE, &[next, hi]);
+                }
+                2 => {
+                    let lo = self.m.emit(op::U_CONVERT, &h, &[v]);
+                    self.m.emit_void(op::STORE, &[ptr, lo]);
+                }
+                _ => {
+                    // The other byte of the half keeps its value.
+                    let old = self.m.emit(op::LOAD, &h, &[ptr]);
+                    let old = self.m.emit(op::U_CONVERT, &u, &[old]);
+                    let byte = self.m.constant_u32(0xff);
+                    let bits = self.m.emit(op::BITWISE_AND, &u, &[v, byte]);
+                    let bits = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[bits, shift]);
+                    let hole = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[byte, shift]);
+                    let keep = self.m.emit(op::NOT, &u, &[hole]);
+                    let kept = self.m.emit(op::BITWISE_AND, &u, &[old, keep]);
+                    let new = self.m.emit(op::BITWISE_OR, &u, &[kept, bits]);
+                    let new = self.m.emit(op::U_CONVERT, &h, &[new]);
+                    self.m.emit_void(op::STORE, &[ptr, new]);
+                }
+            }
+            self.m.emit_void(op::BRANCH, &[merge]);
+            self.m.label(merge);
+        }
+        Ok(())
+    }
+
+    pub(super) fn stack_adjust(&mut self, ins: &Instr) -> Result<(), String> {
+        match ins.srcs.first() {
+            Some(o) if o.kind == Kind::Imm => Ok(()),
+            _ => Err("a stack size that is not an immediate".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "stack_tests.rs"]
+mod tests;

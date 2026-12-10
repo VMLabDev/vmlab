@@ -317,6 +317,7 @@ A proposed split for the leader, none of it built here:
 - **S5**: F6's SIGSEGV, the 8 `maintenance6` mismatches and
   `image_atomic_op_local_size_1`.
 - **S6**: the `stack_*` ops in the decoder's table (1,432 instructions).
+  Done (GZ28f, #1950).
 
 ## GZ28b: a kernel that writes a compressed image, and the levels a PBE names
 
@@ -1033,4 +1034,94 @@ Commands (in the checkout of the branch):
 GZ28_DIR=<work folder> GZ28_CASES=<case file> measure/gz28/run.sh compute 0
 GZ28_DIR=<work folder> measure/gz28/run.sh tessellation 0 "" 4
 GZ28_LAVAPIPE=1 GZ28_DIR=<work folder> GZ28_CASES=<case file> measure/gz28/run.sh texture 0
+
+## GZ28f: the stack ops in the decoder table (S6)
+
+Card #1950, S6. Mesa's `src/asahi/isa/AGX2.xml`, `agx_pack.c`,
+`agx_compile.c` and `agx_lower_spill.c` at `mesa-26.3.1` (`fec8830e`) were
+read for facts (D3), nothing was copied. No Apple file is in the repo or
+in CI (C1, C2). Measured on helios on 2026-12-10 in the work folder
+`/home/vmlab/src/stc/b1950`.
+
+What was built:
+
+- **The table** (`isa.rs`): `stack_load`, `stack_store` and
+  `stack_adjust`, 6 or 8 bytes, with AGX2's operand fields. The index is a
+  byte offset into the thread's stack: an immediate, or a 32-bit register
+  (`load_scratch` and `store_scratch` of an indexed temporary). In Mesa's
+  GLES2 corpus the offset of a dynamic read is the index shifted left by
+  4, the stride of the `vec4` elements whose constant spills are at 0, 16,
+  32 and so on, so the unit is a byte. `stack_adjust` takes the size in
+  32-bit words, signed: Mesa writes it once at the start of a part that
+  uses the stack, and once more negated at the end of a fragment program
+  that runs once per sample.
+- **The translation** (`translate/stack.rs`): the stack is a `Private`
+  array of 16-bit halves of each invocation, as long as the largest
+  `stack_adjust` of the program. `i16` and `i32` elements are one or two
+  whole halves. An `i8` store changes only its byte. An element past the
+  array reads 0 and is not written. These are refused by name: a stack
+  access in a program with no `stack_adjust`, a shifted index, a
+  converting format, and a 32-bit element in 16-bit registers. Mesa's
+  compiler writes none of them. A kernel with a stack gets no save area
+  of #1912 (`resume.rs`), because the record does not hold the stack.
+- **Tests**: `the_stack_instructions_print_as_mesa_prints_them` (`isa.rs`,
+  lines of the GLES2 corpus and of GZ21's corpus) and the four tests of
+  `translate/stack_tests.rs` (the refusals, and the stack's length);
+  `tests/deqp.rs` and the swept encodings of `tests/alu.rs` now decode
+  their stack lines as Mesa prints them. The program that spills is
+  `linear` of the compute corpus with its value taken through the stack:
+  `stack_adjust 16`, an `i32` spill at byte 4 and an `i16` spill at byte
+  2, both registers overwritten, an `i32` fill with the offset in a
+  register and an `i16` fill from an immediate, then their sum stored.
+  Each of 16 threads must store `4i + 7`.
+  `a_kernel_that_spills_to_its_stack_fills_what_each_thread_spilled`
+  (`tests/stack.rs`) runs it on the executor, and
+  `a_kernel_that_spills_to_its_stack_stores_what_it_filled`
+  (`vmlab-hv-devices`, `render_tests.rs`) runs it as a compute job on the
+  host's Vulkan.
+  With `measure/gz6/run.sh` at `32f817334` the device test passes on
+  lavapipe in the container (Mesa 26.3.1, all 373 tests of `apple::agx`
+  pass) and on RADV `renderD129` under `win3d-gpu-AMD1.lock` (Mesa
+  26.2.6, the 73 of `render_tests` pass).
+
+The harness count, `decode.sh` again over a corpus rebuilt with
+`measure/gz21/build.sh` and `shim.sh glsl` (the same 7,165 distinct
+parts and 251,507 instructions as GZ21), at `32f817334`
+(`measure/gz28f/decode.txt`): every instruction is matched to Mesa's
+line, and none is refused. Before, 1,432 were refused (`stack_store` 890,
+`stack_load` 520, `stack_adjust` 22).
+
+The rerun: the glsl cases whose programs hold a stack instruction in the
+shim run's disassembly, 28 cases (`measure/gz28f/cases.txt`): 12 of
+`indexing.tmp_array` (`*_const_write_dynamic_*read_*`) and 16
+`atomic_operations.*_compute_shared`. The cases ran with
+`GZ28_NAMES=measure/gz28f/cases.txt measure/gz28/run.sh glsl` on RADV
+`renderD129` under `win3d-gpu-AMD1.lock`, once at `next` (`78501f809`)
+and once at `32f817334`:
+
+| Cases | `next` | this card |
+|---|---|---|
+| `indexing.tmp_array` (12) | 12 Fail (image mismatch) | 12 Pass |
+| `atomic_operations.*_compute_shared` (16) | 16 Fail (result value check) | 16 Pass |
+
+The lines are in `measure/gz28f/next.txt.gz` and `radv.txt.gz`. No Xid
+was seen and no device was lost.
+
+Other finding: at `next` these cases did not fail on the refused
+instruction by name. The code reader (`background::program_code`, with
+`read_parsed_bytes`) treats a decode failure as code that goes on past
+the bytes read, reads the next page, and ends at the first page that maps
+nothing: "the main at ...: no entry at level 0". So the decoder's refusal
+never reached the log. This card does not change that.
+
+Commands:
+
+```
+cargo test -p vmlab-hv-agx --test stack
+cargo test -p vmlab-hv-agx --lib stack
+JOBS=12 measure/gz21/build.sh <work>
+JOBS=12 measure/gz21/shim.sh <work> measure/gz21 glsl
+measure/gz21/decode.sh <work> measure/gz21 <checkout>
+GZ28_DIR=<work> GZ28_NAMES=<repo>/hv/docs/plans/phase-asahi/measure/gz28f/cases.txt \
+    measure/gz28/run.sh glsl
 ```
