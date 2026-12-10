@@ -366,18 +366,28 @@ fn a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel() {
     // Another mode, a mix of modes, copies that differ: refused by name.
     let mut other = meta.clone();
     other[at(3, 1)..at(3, 1) + 8].fill(0x55);
-    let e = t.resolve_compression(&mut guest.clone(), &other).unwrap_err();
-    assert!(e.contains("tile (3, 1) of level 0") && e.contains("does not decode"), "{e}");
+    let e = t
+        .resolve_compression(&mut guest.clone(), &other)
+        .unwrap_err();
+    assert!(
+        e.contains("tile (3, 1) of level 0") && e.contains("does not decode"),
+        "{e}"
+    );
     let mut mixed = meta.clone();
     mixed[at(1, 2)] = 0x7f;
-    let e = t.resolve_compression(&mut guest.clone(), &mixed).unwrap_err();
+    let e = t
+        .resolve_compression(&mut guest.clone(), &mixed)
+        .unwrap_err();
     assert!(e.contains("tile (1, 2) of level 0"), "{e}");
     let mut differ = guest.clone();
     differ[first + 4 * 7] ^= 1;
     let e = t.resolve_compression(&mut differ, &meta).unwrap_err();
     assert!(e.contains("8 colours differ"), "{e}");
     // A short metadata buffer is refused, an uncompressed image is as read.
-    assert!(t.resolve_compression(&mut guest.clone(), &meta[..8]).is_err());
+    assert!(
+        t.resolve_compression(&mut guest.clone(), &meta[..8])
+            .is_err()
+    );
     let plain = Miptree::new(shape(Tiling::Gpu, RGBA8, 64, 40)).unwrap();
     let mut same = before.clone();
     plain.resolve_compression(&mut same, &[]).unwrap();

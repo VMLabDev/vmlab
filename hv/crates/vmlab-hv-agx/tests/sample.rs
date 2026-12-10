@@ -892,7 +892,10 @@ fn the_textures_and_samplers_of_a_module_are_in_the_set_of_its_stage() {
     for stage in [Stage::Vertex, Stage::Fragment, Stage::Kernel] {
         let t = translate(&program, stage, &b).unwrap_or_else(|e| panic!("{stage:?}: {e}"));
         let bound = descriptor_bindings(&t.spirv);
-        for (what, base) in [("a texture", TEXTURE_BINDING), ("a sampler", SAMPLER_BINDING)] {
+        for (what, base) in [
+            ("a texture", TEXTURE_BINDING),
+            ("a sampler", SAMPLER_BINDING),
+        ] {
             assert!(
                 bound.iter().any(|(_, b)| (base..base + 64).contains(b)),
                 "{stage:?}: no binding of {what}: {bound:?}"

@@ -7201,7 +7201,11 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                 &mut n,
                 "sed -n '/<Image /,/<\\/Image>/p' /tmp/cases.qpa",
             );
-            lines.extend(logged.lines().map(|line| format!("@I {name} {}", line.trim())));
+            lines.extend(
+                logged
+                    .lines()
+                    .map(|line| format!("@I {name} {}", line.trim())),
+            );
         }
         let result = deqp_results(&out)
             .into_iter()
