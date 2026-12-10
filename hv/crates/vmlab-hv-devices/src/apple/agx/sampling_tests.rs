@@ -21,6 +21,7 @@ fn shape(width: u32, height: u32, layers: u32, mipmapped: bool) -> Shape {
         mipmapped,
         mipmapped_z: false,
         min_levels: 0,
+        stride_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
         page_aligned_layers: false,
