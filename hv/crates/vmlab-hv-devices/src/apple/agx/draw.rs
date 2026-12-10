@@ -2018,6 +2018,8 @@ pub fn fragment_storage_images(
                 "{what}: the storage image of slot {ts}: compressed, which Mesa's Vulkan driver does not make"
             ));
         }
+        // GZ28m (F17): each image a fragment shader stores by address.
+        log::debug!("apple/agx: {what}: the storage image of slot {ts}: {image:x?}");
         out.push(
             image
                 .address_image(ts, [0, 1, 2, 3])
