@@ -1,0 +1,5 @@
+32f817334 test(hv-devices): a kernel that spills to its stack on the host's Vulkan (GZ28f)
+/home/vmlab/src/stc/b1950/gz21/shim/glsl.jsonl: 7165 distinct parts, 7165 wholly in the table, 251507 instructions
+  matched to Mesa's line: 251507 in 75 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 0 {}
