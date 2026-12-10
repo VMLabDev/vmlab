@@ -66,7 +66,7 @@
 //! `kill`, `rw` and `coherent` outside a kernel's fetch,
 //! an offset on a cube, and every operand form Mesa does not write.
 
-use super::{Class, Hoisted, Image, Stage, Tx, class_type, vec4};
+use super::{Class, Hoisted, Image, Stage, Tx, class_type, descriptor_set, vec4};
 use crate::isa::{DIM, Instr, Kind, Op, Operand, enum_name};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -207,7 +207,10 @@ impl Tx<'_> {
         } else {
             super::TEXTURE_BINDING + slot
         };
-        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+        // #1941: in the set of the module's stage, where the draw binds a
+        // vertex shader's textures (`super::VERTEX_SET`).
+        self.m
+            .decorate(var, num::DEC_DESCRIPTOR_SET, &[descriptor_set(self.stage)]);
         self.m.decorate(var, num::DEC_BINDING, &[binding]);
         let depth = matches!(t, Type::Image { depth: true, .. });
         self.textures.insert(slot, (var, t));
@@ -229,7 +232,8 @@ impl Tx<'_> {
         }
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &Type::Sampler);
         let binding = SAMPLER_BINDING + slot;
-        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+        self.m
+            .decorate(var, num::DEC_DESCRIPTOR_SET, &[descriptor_set(self.stage)]);
         self.m.decorate(var, num::DEC_BINDING, &[binding]);
         self.samplers.insert(slot, var);
         self.iface.samplers.push(Sampler { slot, binding });
@@ -251,7 +255,8 @@ impl Tx<'_> {
             Some(v) => v,
             None => {
                 let v = self.m.variable(num::SC_UNIFORM_CONSTANT, &array_t);
-                self.m.decorate(v, num::DEC_DESCRIPTOR_SET, &[0]);
+                self.m
+                    .decorate(v, num::DEC_DESCRIPTOR_SET, &[descriptor_set(self.stage)]);
                 self.m.decorate(v, num::DEC_BINDING, &[super::HEAP_BINDING]);
                 self.heap = Some(v);
                 self.iface.heap_samplers = n;
