@@ -1037,3 +1037,280 @@ then sizes the next budget.
   is in place. No dEQP case of this run draws, so only the test jobs of
   the render tests measured renders.
 - G6, F2 and F5 as GZ27g left them.
+
+## GZ27i: the first submission past the host-time bound, and a render count that cannot wrap (card #1916)
+
+Measured on helios on 2026-12-10 in `/home/vmlab/src/stc/b1916`, the
+assets of `measure/gz27c/run.sh` copied from #1846's folder and checked
+there. Lavapipe ran in a throwaway `archlinux:latest` container (MD15:
+`vulkan-swrast 1:26.3.1-3`, `vulkan-icd-loader 1.4.363.0-1`). The GPU ran
+once, on RADV `renderD129` (`vulkan-radeon 3:26.2.6-1`) under `flock
+win3d-gpu-AMD1.lock`, held for 46 s after a wait of 0 s. Mesa and the CTS
+were not read for this part. No Apple file is in the repo or in CI (C2).
+The codes go on from G15. The output is in `measure/gz27c/logs/gz27i-*`.
+
+**No device was lost.** The longest job on the device took 35.3 ms, and
+the longest submission 376 ms on the host, against amdgpu's
+`lockup_timeout` of 2,000 ms.
+
+### G16. The first submission: the start-up is outside the job, the job was past the bound
+
+- **The trace** (`vulkan_kernels.rs`, `submit_and_wait`; `vulkan.rs`,
+  `Gpu::timestamps`). Each submission of kernels now writes a timestamp at
+  the top of its command buffer and one at its end, where the queue has
+  timestamps, and the debug line gives both times: "a submission of N
+  dispatches took H us on the host, D us on the device". The device's time
+  is the job. The rest of the host's time is what the driver does before
+  and after the job, which no lockup timer of the job counts.
+- **RADV.** The refused first submission of case 26 took 376 ms on the
+  host and 35.3 ms on the device, case 48's 283 ms and 35.2 ms. So
+  about 340 ms and 250 ms of the first submission are start-up outside any
+  GPU job. RADV compiles a kernel when its pipeline is made, before the
+  submission is timed, so this is not a shader compile. The most likely
+  part is the driver's first mapping of the imported guest RAM (8 GiB) for
+  the GPU at the first submission that uses it. That is an assumption: the
+  trace does not split the host time further.
+- **The job of the first submission was past the bound.** A refused first
+  submission runs one thread to its whole budget. 2^23 steps took 35 ms on
+  the device, about 4.2 ns a step, so the 2^25 steps of GZ27h took about
+  140 ms of its 612 ms, past `SUBMISSION_BOUND_NS`. No rate sizes the
+  budget before the first submission, and the first submission's host time
+  holds the start-up and cannot size it either (`next_budget`, `first`).
+- **The fix** (`cdm.rs`, `MAX_THREAD_STEPS`). The most steps of a thread
+  is now 2^23: about 79 ms at G2's rate of a step that walks the address
+  table cold (9 ns), 35 ms at the rate measured here. The first
+  submission's job is under the bound at both rates, and so is every later
+  submission's, because the budget never grows past the most. A draw's
+  thread has the same most (`render_thread_budget`). dEQP's copy of 16 MiB
+  needs about 300 million steps and is refused as before. No case of this
+  run needs more than 2^23 and fewer than 2^25 steps in one thread.
+- **Lavapipe.** The first submission of the run (case 25, a 1 KiB copy)
+  took 176.1 ms on the host and 176.0 ms on the device. The same job in
+  later cases takes 0.8 ms. Lavapipe's start-up is in its device time,
+  most likely its shader compile at the first dispatch. Lavapipe has no
+  lockup timer.
+
+### G17. The render's count of steps cannot wrap
+
+The count of G14 was one 32-bit word. A render of 2^32 chunks or more (for
+example 16384x16384 with 64 layers, 2^34 invocations of at least one chunk
+each) wrapped it, and the thread whose add wrapped it, and every thread
+after it, saw a sum under the limit and went on. The host's check `count >
+limit` missed the overrun.
+
+- **The carry** (`translate/kernel.rs`, `render_over`,
+  `DRAW_STATUS_CARRY`). A thread whose add carries the count past
+  `u32::MAX` adds one to the word at byte 12 of the status buffer, so that
+  the two words are one 64-bit count, and is past. A thread that finds the
+  carry set after its own add is past too. Both stop as one past the limit
+  does. The count needs no 64-bit atomic.
+- **The host** (`cdm.rs`, `render_count`; `vulkan.rs`,
+  `render_steps_checked`) reads the two words as one count and compares it
+  with the limit.
+
+### Tests
+
+- `a_render_count_that_would_wrap_carries_and_stops_the_render`
+  (`translate/kernel_tests.rs`): a count two chunks short of 2^32 under
+  the highest limit. The loop of 101 passes reaches its first chunk at
+  `u32::MAX` and goes on, and its second wraps the count. The thread stops
+  at the end of that pass, sets the status word and the carry. The next
+  invocation stops at its first chunk on the carry. Without a count near
+  the wrap the same invocation runs whole. `spirv-val` accepts the module.
+- `a_render_count_with_its_carry_is_past_its_limit_after_a_wrap`
+  (`cdm_tests.rs`): 2^34 chunks wrap the low word to 0, under every limit,
+  and the count with its carry is past the highest.
+- `the_budget_grows_back_after_fast_submissions` now starts from the most
+  of 2^23: a refusal of 513 ms makes it about 1.6 million steps, and three
+  fast submissions bring it back.
+
+### Measurements
+
+- **The `apple::agx` tests on lavapipe** at `240d97a8e`: 339 passed, 0
+  failed (`gz27i-lavapipe-agx-tests.txt`). The looping draw's jobs took
+  26.0 ms and 2.5 ms (refused), the overdraw test's 10.4 ms (one layer)
+  and 12.7 ms (sixteen layers, refused).
+- **`buffer.ssbo` cases 25 to 49 on lavapipe** at `73331720e` (the code of
+  `240d97a8e` before a format change), one run, vmlab-hv at
+  `warn,vmlab_hv_devices::apple::agx=debug`
+  (`gz27i-lavapipe-cases-25-49.txt`): 53 submissions, 17 Pass and 8 Fail
+  as in GZ27h. The first took 176.1 ms (G16). Every other took at most
+  20.9 ms on the host. The four 16 MiB `copy_src` cases are refused by
+  name at 2^23 steps, in 3.1 ms to 3.3 ms.
+- **RADV `renderD129`**, one check under the lock at `240d97a8e`
+  (`gz27i-radv-cases-26-27-48-49.txt`), with no `radv/amdgpu` line and no
+  lost device:
+
+  | Case or test | Longest submission or job, host | Device | Result |
+  | --- | --- | --- | --- |
+  | 26 `copy_src_alloc_none_16777216` | 376 ms, refused at 2^23 steps, the device's first | 35.3 ms | Pass |
+  | 27 `copy_src_alloc_none_65536` | 7.1 ms | 5.6 ms | Pass |
+  | 48 `strict_copy_src_alloc_partial_16777216` | 283 ms, refused at 2^23 steps, the device's first | 35.2 ms | Fail |
+  | 49 `strict_copy_src_alloc_partial_65536` | 7.2 ms | 5.6 ms | Pass |
+  | the looping draw (#1889) | job 20.0 ms, refused job 2.5 ms | | ok |
+  | overdraw (G14) | job 4.3 ms, sixteen layers refused 4.0 ms | | ok |
+
+  Results as in GZ27h. The longest job on the device, 35.3 ms, is 35 % of
+  `SUBMISSION_BOUND_NS` and 1.8 % of amdgpu's 2,000 ms.
+
+### What is left
+
+- The budget's rate is still the host's time of a submission
+  (`next_budget`). The device's time is now in the trace and could size it
+  instead, and the first submission would then need no rule of its own.
+- Renders are timed on the host only: the timestamps bracket submissions
+  of kernels.
+- N3 of the card: to-do item 9288 of #1908 is not named in this report,
+  and this card's worker may not change #1908's to-do items. It is left to
+  the board.
+- H5, G7 and G8, and G6, F2 and F5, as GZ27h left them.
+
+## GZ27h2: a one-thread loop that goes on in the next submission (card #1912)
+
+The card names this part GZ27h. #1908 merged its own GZ27h first and
+#1916 its GZ27i, so this part is GZ27h2 here. Measured on helios on 2026-12-10 in
+`/home/vmlab/src/stc/b1912`, at `566665953`, the assets of
+`measure/gz27c/run.sh` copied from #1916's folder and built again there.
+Lavapipe ran in a throwaway `archlinux:latest` container (MD15:
+`vulkan-swrast 1:26.3.1-3`, `vulkan-icd-loader 1.4.363.0-1`). The GPU ran
+once, on RADV `renderD129` (`vulkan-radeon 3:26.2.6-1`) under `flock
+win3d-gpu-AMD1.lock` and `timeout 1800`, a run of 98 s. Mesa and the CTS
+were not read for this part. No Apple file is in the repo or in CI (C2).
+The codes go on from G17 of GZ27i. The output is in `measure/gz27c/logs/gz27h2-*`.
+
+**No device was lost.** No `radv` or `amdgpu` complaint was logged. The
+longest submission took 357 ms, against amdgpu's `lockup_timeout` of
+2,000 ms.
+
+### G18. The two `buffer.ssbo` cases lost since GZ27c
+
+GZ27g's 47 Pass against GZ27c's 49 is a net count. By case
+(`logs/buffer-ssbo.txt` against `logs/gz27g-radv-buffer-ssbo.txt`), three
+cases went from Pass to Fail and one from Fail to Pass:
+
+| Case (under `buffer.ssbo.sparse_residency.`) | GZ27c | GZ27g | Cause |
+| --- | --- | --- | --- |
+| `buffer_size_2_24` | Pass | Fail | refused by name at the step budget of GZ27e (#1882) |
+| `non_resident_buffer_copy_src_alloc_partial_16777216` | Pass | Fail | the same |
+| `non_resident_buffer_strict_copy_src_alloc_none_16777216` | Pass | Fail | the same |
+| `non_resident_buffer_strict_copy_src_alloc_partial_65536` | Fail | Pass | F3 gone: no device lost |
+
+The three were not a fault of the model: each is a launch whose one thread
+loops past 2^25 steps, which GZ27e refuses by name (G7), and which GZ27c
+passed only in jobs of more than 2 s that lost the device (F3, F5). G19
+takes them, so all three pass again.
+
+### G19. A thread past its budget saves itself and goes on
+
+- **The translation** (`translate/resume.rs`, `kernel.rs`, `flow.rs`). A
+  kernel whose threads are independent (no thread group barrier, no
+  exchange of GD13, no barrier of GD25) and whose main part loops gets
+  three more push words: the save area of the launch (`PUSH_SAVE`) and the
+  word that says a submission resumes (`PUSH_RESUME`); `KERNEL_PUSH_BYTES`
+  is now 72. At the end of a pass through a loop of the main part, a thread
+  past its budget that is still active writes its record: `SAVED`, the
+  loop by its order in the main part, its 256 register halves and its
+  uniform registers, two halves a word, at its place in the grid. It then
+  sets the word at `STATUS_SAVED` of the status buffer and stops as a
+  refused thread does. A thread that is inactive at the end of the pass
+  leaves the loop anyway, and the loop around it saves it. A thread with no
+  save area is refused as before.
+- **The resumption.** In a submission with `PUSH_RESUME` set, a thread
+  whose record is not `SAVED` returns at once. A saved thread clears its
+  record, runs the preamble, which writes only uniform registers, and then
+  runs no node of the main part that is not a loop. It enters only the
+  loops that hold its loop. At the start of that loop's pass it takes its
+  registers back, sets its flag and runs on with a budget of its own. The
+  saved point is the end of a pass in which the thread was active, where
+  `r0l` is 0, so the restored pass is the one the latch would have started.
+- **What gets no save area.** A kernel with local memory or an imageblock,
+  whose work group memory a later submission does not see as the group
+  left it, names no record size (`Interface::resume_bytes` 0), and its
+  threads are refused as before.
+- **The renderer** (`vulkan_kernels.rs`, `cdm.rs`). A launch whose kernel
+  names a record size gets a zeroed save area, at most `MAX_SAVE_BYTES`
+  (64 MiB, GR8), else none. Each part of such a launch is submitted at
+  once. While a thread of the part saved itself, the part is recorded again
+  with `PUSH_RESUME` set, after a barrier, under the budget the last
+  submission sized, and submitted. A saved submission sizes the next
+  budget as a refused one does (G12), so each resumed submission takes
+  about `SUBMISSION_BOUND_NS`. After `MAX_RESUMES` (4,096) resumed
+  submissions the job is refused by name.
+- Tests: `a_one_thread_loop_past_its_budget_goes_on_in_the_next_submission`
+  (`vmlab-hv-agx/tests/cs.rs`) runs the corpus's `loop` kernel on the
+  executor as the renderer runs it. Under a budget of no step each thread
+  makes one pass a submission and thread 15 goes on over 16 submissions;
+  under 20 steps, 6; with no bound, 1. Every thread computes what its GLSL
+  computes, none is refused, no record is left saved, and `spirv-val`
+  accepts the module. `a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission`
+  (`render_tests.rs`) runs the same kernel on a device under a budget of 9
+  steps that does not grow (`set_step_budget`): seven submissions resume,
+  and each of the 50 places holds what the loop computes.
+
+### Measurements
+
+- **`just ci::check`** at `566665953`: exit 0. The libtest reports count
+  6,869 passed, 0 failed, 395 ignored.
+- **The `apple::agx` tests on lavapipe** at `566665953`: 339 passed, 0
+  failed (`gz27h2-lavapipe-agx-tests.txt`). The new device test's job took
+  81 ms, with 7 resumed submissions.
+- **`buffer.ssbo` on lavapipe** at `566665953`, one run of 80 s
+  (`gz27h2-lavapipe-buffer-ssbo.txt`): 51 Pass, 6 Fail, 12 NotSupported. The
+  five 16 MiB one-thread launches each went on in 9 more submissions, each
+  at most 19 ms.
+- **`buffer.ssbo` on RADV** at `566665953`, one run of 98 s under the lock
+  (`gz27h2-radv-buffer-ssbo.txt`; `@S` lines: the submissions of each case,
+  the longest in microseconds, and the resumed ones):
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| device_group_sparse_binding_aliased | 6 | 0 | 0 | 6 |
+| device_group_sparse_residency | 6 | 0 | 0 | 6 |
+| read_write | 1 | 0 | 1 | 0 |
+| sparse_binding_aliased | 6 | 6 | 0 | 0 |
+| sparse_residency | 50 | 45 | 5 | 0 |
+| **all** | 69 | 51 | 6 | 12 |
+
+  The six failures are F4 (`read_write.sparse_residency_non_resident_strict`,
+  a fragment shader's store) and the five `strict_copy_dest` cases of H4,
+  which Mesa's CI also fails on the hardware. Against GZ27g's 47, the four
+  16 MiB cases of N2 pass, and so does `buffer_size_2_24`, which held the
+  same loop. Against GZ27c's 49 the two more passes are
+  `strict_copy_src_alloc_partial_65536` (F3 gone) and
+  `strict_copy_src_alloc_partial_16777216`, which GZ27c failed.
+
+  Each of the five looping launches went on in 30 more submissions. The
+  first took 356 ms: it ran at the budget that fast submissions before it
+  had grown back to 2^25 steps (G12). It sized the budget to about 9.4
+  million steps, and each resumed submission then took 99.6 ms to
+  100.4 ms. The other long submissions are not loops: 299 ms for the
+  device's first submission (its start-up), and 241 ms and 207 ms for
+  parts of split launches, which aim at `PART_TARGET_NS` (250 ms).
+
+### What is left
+
+- The first submission of a loop runs at the budget the submissions before
+  it grew, up to 2^25 steps: 356 ms on RADV here. It is under amdgpu's
+  limit, not under `SUBMISSION_BOUND_NS`. #1916 (GZ27i, G16) merged before
+  this part and lowered that most to 2^23 steps, about 79 ms at G2's rate.
+  The measurements above were taken at `566665953`, before the merge. With
+  the merge, a thread that reaches 2^23 steps saves itself where GZ27i
+  refused it by name, so the 16 MiB cases GZ27i lists as refused at 2^23
+  steps go on in resumed submissions. `buffer.ssbo` was not run again on
+  RADV after the merge. The device tests were, at `37d2bce22`
+  (`gz27h2-merge-agx-tests.txt`): `apple::agx` on lavapipe 342 passed and
+  0 failed, `apple::agx::render_tests` on RADV `renderD129` under the lock
+  59 passed and 0 failed, the loop test resumed in 7 submissions on both,
+  and no device was lost.
+- F4 and H4 as GZ27g left them. A draw's thread does not save itself: its
+  render cannot be resumed in part, and it is refused by name as in GZ27f.
+
+### Recipe
+
+As in GZ27g, with `GZ27C_DIR=/home/vmlab/src/stc/b1912` and
+`GZ27C_LOG='warn,vmlab_hv_devices::apple::agx=debug'`:
+
+```sh
+hv/docs/plans/phase-asahi/measure/gz27c/run.sh lavapipe sparse_resources.buffer.ssbo
+hv/docs/plans/phase-asahi/measure/gz27c/run.sh baseline sparse_resources.buffer.ssbo
+```

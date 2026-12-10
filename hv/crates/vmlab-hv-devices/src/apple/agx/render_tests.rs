@@ -1040,11 +1040,20 @@ fn ms_corpus_program(format: &str, op: &str, samples: u32) -> (Vec<u8>, usize, O
 
 /// The same from the programs of a layered render pass (GZ26b2b).
 fn layered_corpus_program(format: &str, op: &str) -> (Vec<u8>, usize, Option<usize>) {
+    layered_ms_corpus_program(format, op, 1)
+}
+
+/// The same of `samples` samples (GZ26b2d).
+fn layered_ms_corpus_program(
+    format: &str,
+    op: &str,
+    samples: u32,
+) -> (Vec<u8>, usize, Option<usize>) {
     let text = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../vmlab-hv-agx/tests/corpus/bg_eot_layered.jsonl"
     ));
-    corpus_program_of(text, format, op, 1)
+    corpus_program_of(text, format, op, samples)
 }
 
 fn corpus_program_of(
@@ -1942,6 +1951,101 @@ fn a_multisampled_render_pass_clears_and_loads_every_sample() {
         assert!(notes.is_empty(), "x{samples}: {notes:?}");
         let (pixels, after) = layered_pixels(&scene, &image);
         assert_eq!(pixels.concat(), packed, "x{samples}: every sample kept");
+        assert_eq!(after, span, "x{samples}: no byte of the span changed");
+    }
+}
+
+/// The layered multisampled render target of GZ26b2d: [`layered_target`]
+/// of 3 layers, of `samples` samples.
+fn layered_ms_target(samples: u32) -> Target {
+    let mut t = layered_target(3);
+    t.view.samples = samples;
+    t
+}
+
+/// The scene of a layered multisampled render pass (GZ26b2d): render
+/// target 0 is [`layered_ms_target`], rendered in its 3 layers, and the
+/// background program of `op` and the end-of-tile program's store are
+/// Mesa's for a layered render pass of `samples` samples.
+fn layered_ms_scene(op: &str, samples: u32) -> Scene {
+    let scene = layered_scene(op, 3, 3, false);
+    let write = |va: u64, bytes: &[u8]| write_pages(&scene, va, bytes);
+    write(
+        PBE0,
+        &target::encode_target_pbe(&layered_ms_target(samples)),
+    );
+    let (code, main, preamble) = layered_ms_corpus_program("r8g8b8a8_unorm", op, samples);
+    write(BG_CODE, &code);
+    let before = match op {
+        "clear" => vec![target::encode_uniform_word(4, 8, CLEAR)],
+        _ => vec![target::encode_texture_word(0, 1, USC_PAGE + 0x700)],
+    };
+    write(BG_WORDS, &program_words(&before, BG_CODE, main, preamble));
+    let (code, main, preamble) = layered_ms_corpus_program("r8g8b8a8_unorm", "store", samples);
+    write(EOT_CODE, &code);
+    let pbe_word = target::encode_texture_word(0, 1, PBE0);
+    write(
+        EOT_WORDS,
+        &program_words(&[pbe_word], EOT_CODE, main, preamble),
+    );
+    scene
+}
+
+/// GZ26b2d on the host: a layered multisampled target is uploaded and read
+/// back layer by layer and sample by sample, through a view of each layer
+/// of the host image of its samples and of the one-sample image of its
+/// packed form. Mesa's clear of a layered render pass of 2 and of 4 samples
+/// writes every sample of every pixel of every layer; its load fetches each
+/// sample of the layer of the tile, so a pattern of distinct samples and
+/// layers comes back unchanged, byte for byte.
+#[test]
+fn a_layered_multisampled_render_pass_clears_and_loads_every_sample_of_every_layer() {
+    let [r, g, b, a] = COLOUR.map(|c| (c * 255.0).round() as u8);
+    for samples in [2u32, 4] {
+        let image = layered_ms_target(samples);
+        let scene = layered_ms_scene("clear", samples);
+        let Some(notes) = run_ms(&scene, samples) else {
+            continue;
+        };
+        assert!(notes.is_empty(), "x{samples}: {notes:?}");
+        let (pixels, _) = layered_pixels(&scene, &image);
+        assert_eq!(pixels.len(), (32 * 32 * 3 * samples) as usize);
+        for (n, got) in pixels.iter().enumerate() {
+            for (c, want) in [r, g, b, a].iter().enumerate() {
+                assert!(
+                    got[c].abs_diff(*want) <= 1,
+                    "x{samples}: sample {} of pixel {} of the layers: {got:?}",
+                    n as u32 % samples,
+                    n as u32 / samples
+                );
+            }
+        }
+        let scene = layered_ms_scene("load", samples);
+        let mut span = read(&scene, image.address, image.span());
+        let mut packed = Vec::with_capacity(image.packed_size());
+        for z in 0..3 {
+            for y in 0..image.height {
+                for x in 0..image.width {
+                    for s in 0..samples {
+                        let mut p = sample_pattern(x, y, s);
+                        p[3] = layer_pattern(x, y, z)[2];
+                        packed.extend(p);
+                    }
+                }
+            }
+        }
+        image.store(&packed, &mut span);
+        write_pages(&scene, image.address, &span);
+        let Some(notes) = run_ms(&scene, samples) else {
+            continue;
+        };
+        assert!(notes.is_empty(), "x{samples}: {notes:?}");
+        let (pixels, after) = layered_pixels(&scene, &image);
+        assert_eq!(
+            pixels.concat(),
+            packed,
+            "x{samples}: every sample of every layer kept"
+        );
         assert_eq!(after, span, "x{samples}: no byte of the span changed");
     }
 }
@@ -3378,6 +3482,53 @@ fn a_launch_of_many_groups_runs_in_parts_that_each_start_at_their_own_group() {
     }
 }
 
+/// #1912 on a device: a thread whose loop runs past its budget of steps
+/// saves itself and goes on in the next submission, where before the job
+/// was refused (#1882). Mesa's `loop` of the compute corpus (thread `x`
+/// sums `k ^ x` for `k` below `x & 15`, a pass of 9 steps) over 50 threads
+/// in groups of 16, under a budget of 9 steps that does not grow: a thread
+/// takes two passes a submission, so thread 15's loop of 16 passes, the
+/// last the one that leaves it, goes on over eight submissions. Every place holds what the loop computes, no
+/// place past the global size is written, and no job is refused.
+#[test]
+fn a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission() {
+    use super::cdm_tests::Stream;
+    let (scene, lists) = compute_scene(memfd_memory(), &["loop"]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.set_step_budget(9);
+    const THREADS: u32 = 50;
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([THREADS, 1, 1], [16, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let started = std::time::Instant::now();
+    renderer
+        .run(&compute_job(), &mut users)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let resumed = renderer.resumed_submissions().unwrap();
+    eprintln!(
+        "the job took {:?} on the host, {resumed} submissions resumed",
+        started.elapsed()
+    );
+    assert!(resumed >= 7, "{resumed} submissions resumed");
+    let got = out_words(&scene, 64);
+    for (i, g) in got.iter().enumerate() {
+        let x = i as u32;
+        let want = if x < THREADS {
+            (0..x & 15).map(|k| k ^ x).sum()
+        } else {
+            UNWRITTEN
+        };
+        assert_eq!(*g, want, "OUT[{i}]");
+    }
+}
+
 /// The cache of kernel pipelines has a limit (GR8, GD7): one kernel of as
 /// many local sizes is as many pipelines, and past the limit the cache is
 /// dropped and the job still runs.
@@ -3953,6 +4104,12 @@ const PICK_HANDLE: u16 = 31;
 /// (the driver's programs leave render target 0 in `r4` to `r7`) and
 /// `stop`.
 fn vk_program(name: &str) -> Vec<u8> {
+    vk_program_with(name, None)
+}
+
+/// [`vk_program`] with the main part `main` in place of the corpus's, the
+/// preamble the corpus's (GZ26b2d).
+fn vk_program_with(name: &str, main: Option<&[u8]>) -> Vec<u8> {
     const EPILOG: [u8; 14] = [
         0x48, 0x0c, 0x00, 0x00, 0x09, 0x11, 0x00, 0x04, 0xf0, 0xfc, 0x00, 0x03, 0x88, 0x00,
     ];
@@ -3978,7 +4135,10 @@ fn vk_program(name: &str) -> Vec<u8> {
             let mut out = code(p["preamble"].as_str().unwrap());
             assert!(out.len() <= 0x100, "{name}: a preamble of {}", out.len());
             out.resize(0x100, 0);
-            out.extend(code(p["main"].as_str().unwrap()));
+            match main {
+                Some(main) => out.extend(main),
+                None => out.extend(code(p["main"].as_str().unwrap())),
+            }
             out.extend(EPILOG);
             return out;
         }
@@ -4980,5 +5140,531 @@ fn overlapping_draws_into_a_spilled_render_target_keep_their_order_in_each_impor
                 );
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------
+// GZ26b2d: a multisampled texture in a draw.
+
+/// Where the scene of a multisampled texture puts it: the last page of the
+/// GPU-tiled target's, which the triangle scene does not store, one tile.
+const MS_TEXELS: u64 = TILED + 0xc000;
+/// The side of the multisampled texture, and of the scissor of its draw.
+const MS_SIDE: u32 = 32;
+
+/// The main part of the fetch of sample `sample` of a multisampled texture
+/// at the pixel, by Mesa's encodings (the fetch of `txf_ms` in
+/// `sample.jsonl` and of `fetch` in `vk_sample.jsonl`): the pixel in `r2`
+/// and `r3`, the sample in `r4`, and the fetch of texture state 0 into
+/// `r4` to `r7`, which the epilog of [`vk_program`] stores.
+fn ms_fetch_main(sample: u8) -> Vec<u8> {
+    let mut code = vec![0xf2, 0x09, 0x10, 0x04];
+    code.extend([0xf2, 0x0d, 0x11, 0x04]);
+    code.extend([0x62, 0x11, sample, 0x00, 0x00, 0x00]);
+    code.extend([0x71, 0x11, 0x44, 0x00, 0x00, 0x64, 0x0f, 0x00]);
+    code.extend([0x38, 0x00]);
+    code
+}
+
+/// The multisampled texture of the scene: RGBA8, GPU-tiled, [`MS_SIDE`]
+/// square, of `samples` samples at [`MS_TEXELS`].
+fn ms_texture(samples: u32) -> super::texture::Texture {
+    use super::miptree::{Element, Shape, Tiling};
+    use super::texture::{Dimension, Texture};
+    Texture {
+        dimension: Dimension::D2,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: MS_TEXELS,
+        acceleration: None,
+        sparse: false,
+        shape: Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(4),
+            width: MS_SIDE,
+            height: MS_SIDE,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples,
+        },
+    }
+}
+
+/// The triangle scene with two triangles over the framebuffer, scissored
+/// to [`MS_SIDE`] square, whose fragment shader fetches sample `sample` of
+/// [`ms_texture`] of `samples` samples at the pixel, the texture's samples
+/// [`sample_pattern`]. The descriptor is the set's first element, which
+/// the preamble of `fetch` loads at a constant offset (GZ23, rung 1).
+fn ms_texture_scene(samples: u32, sample: u8) -> Scene {
+    use super::texture::encode_texture;
+    let full = [
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [-1.0, 1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    let side = u64::from(MS_SIDE);
+    let scene = triangle_scene(&full, false, [0, 0, side, side]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let t = ms_texture(samples);
+    let tree = t.miptree().unwrap();
+    assert!(tree.size <= uat::PAGE, "{} bytes", tree.size);
+    let mut packed = Vec::with_capacity(tree.host_size() as usize);
+    for y in 0..MS_SIDE {
+        for x in 0..MS_SIDE {
+            for s in 0..samples {
+                packed.extend(sample_pattern(x, y, s));
+            }
+        }
+    }
+    let mut guest = vec![0u8; tree.size as usize];
+    tree.to_guest(&packed, &mut guest);
+    write(MS_TEXELS, &guest);
+    write(PICK_SET, &encode_texture(&t));
+    let mut u = [0u32; 16];
+    u[8] = PICK_SET as u32;
+    u[9] = (PICK_SET >> 32) as u32;
+    let bytes: Vec<u8> = u.iter().flat_map(|w| w.to_le_bytes()).collect();
+    write(PICK_UNIFORMS, &bytes);
+    write(
+        PICK_CODE,
+        &vk_program_with("fetch", Some(&ms_fetch_main(sample))),
+    );
+    write(
+        FS_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(0, 32, PICK_UNIFORMS)],
+            PICK_CODE,
+            0x100,
+            Some(0),
+        ),
+    );
+    scene
+}
+
+/// The fetch of [`ms_fetch_main`] is the instructions it is said to be.
+#[test]
+fn the_fetch_of_a_sample_of_a_multisampled_texture_disassembles_as_mesas() {
+    let mut code = ms_fetch_main(3);
+    code.extend([0x88, 0x00]);
+    let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
+    let mut at = 0;
+    let lines: Vec<String> = program
+        .main
+        .iter()
+        .map(|i| {
+            let line = i.disasm(at);
+            at += i.len();
+            line
+        })
+        .collect();
+    let text = lines.join("\n");
+    for want in [
+        "mov      $r2, thread_in_grid_x",
+        "mov      $r3, thread_in_grid_y",
+        "ldimm    r4, 3",
+        "smpi     r4_r5_r6_r7, ts0, ss0, ^r2, 0, 2d_ms, xyzw, auto_lod, a",
+        "wait     a",
+    ] {
+        assert!(text.contains(want), "no {want:?} in\n{text}");
+    }
+}
+
+/// GZ26b2d on the host: a draw fetches each sample of a multisampled
+/// texture, of 2 and of 4 samples (lavapipe has 4, and 2 is skipped there
+/// by name). The texture is a host image of its samples, filled sample by
+/// sample from the one-sample image of its packed form (as a multisampled
+/// target is, GZ26b2c), and each pixel of the draw is the fetched sample
+/// of [`sample_pattern`], byte for byte.
+#[test]
+fn a_draw_fetches_every_sample_of_a_multisampled_texture() {
+    for samples in [2u32, 4] {
+        for sample in 0..samples {
+            let scene = ms_texture_scene(samples, sample as u8);
+            let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+            if open(&mut renderer).is_none() {
+                return;
+            }
+            let (notes, _) = run_kicks(&scene, &mut renderer, None);
+            if notes
+                .iter()
+                .any(|n| n.contains(&format!("of {samples} samples, which")))
+            {
+                println!("SKIP x{samples}: {notes:?}");
+                break;
+            }
+            assert!(notes.is_empty(), "x{samples}, sample {sample}: {notes:?}");
+            let bytes = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+            let mut wrong = Vec::new();
+            for y in 0..MS_SIDE {
+                for x in 0..MS_SIDE {
+                    let at = (y * STRIDE + 4 * x) as usize;
+                    let want = sample_pattern(x, y, sample);
+                    if bytes[at..at + 4] != want && wrong.len() < 12 {
+                        wrong.push(format!(
+                            "({x}, {y}): {:?}, want {want:?}",
+                            &bytes[at..at + 4]
+                        ));
+                    }
+                }
+            }
+            assert!(wrong.is_empty(), "x{samples}, sample {sample}: {wrong:#?}");
+        }
+    }
+}
+
+/// GZ26b2d: a multisampled texture that a program fetches as one of one
+/// sample is refused by name, and so is the reverse.
+#[test]
+fn a_texture_of_the_wrong_samples_for_its_fetch_is_refused_by_name() {
+    use super::sampling::host_image;
+    use vmlab_hv_agx::translate::{Class, Image};
+    let image = |ms: bool| Image {
+        binding: 0,
+        slot: 0,
+        class: Class::Float,
+        // SPIR-V Dim2D.
+        dim: 1,
+        arrayed: false,
+        ms,
+        depth: false,
+    };
+    let t = ms_texture(4);
+    let tree = t.miptree().unwrap();
+    let h = host_image(&t, &tree, &image(true)).unwrap();
+    assert_eq!(h.samples, 4);
+    assert_eq!(h.extent, (MS_SIDE, MS_SIDE, 1));
+    let copies = super::sampling::copies(&tree, &h);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].extent, (4 * MS_SIDE, MS_SIDE, 1));
+    let why = host_image(&t, &tree, &image(false)).unwrap_err();
+    assert!(why.contains("multisampled texture of 4 samples"), "{why}");
+    let one = ms_texture(1);
+    let tree = one.miptree().unwrap();
+    let why = host_image(&one, &tree, &image(true)).unwrap_err();
+    assert!(why.contains("fetched as a multisampled texture"), "{why}");
+}
+
+// ---------------------------------------------------------------------
+// GZ26b2d: a multisampled depth and stencil buffer.
+
+/// Where the depth and the stencil buffer of [`ms_zs_scene`] are: a page
+/// each, of 32 by 32 pixels of up to 4 samples.
+const MS_DEPTH: u64 = TILED;
+const MS_STENCIL: u64 = TILED + uat::PAGE;
+/// The side of the framebuffer of [`ms_zs_scene`].
+const MS_ZS_SIDE: u32 = 32;
+/// The stencil reference that the draw of [`ms_zs_scene`] writes.
+const MS_ZS_REFERENCE: u8 = 0x5a;
+
+/// The depth (`stencil` false) or the stencil buffer of [`ms_zs_scene`]
+/// as an image of `samples` samples, as the renderer lays it out.
+fn ms_zs_image(stencil: bool, samples: u32) -> Target {
+    Target {
+        index: 0,
+        format: if stencil {
+            Format::R8Unorm
+        } else {
+            Format::R32Float
+        },
+        layout: Layout::GpuTiled,
+        width: MS_ZS_SIDE,
+        height: MS_ZS_SIDE,
+        address: if stencil { MS_STENCIL } else { MS_DEPTH },
+        view: target::View {
+            samples,
+            ..target::View::PLAIN
+        },
+    }
+}
+
+/// The depth of sample `s` of pixel (`x`, `y`) before the draw: no two
+/// samples of the buffer alike, each exact in a float and inside [0, 1].
+fn ms_zs_depth(x: u32, y: u32, s: u32) -> f32 {
+    ((y * MS_ZS_SIDE + x) * 4 + s + 1) as f32 / 8192.0
+}
+
+/// The stencil of sample `s` of pixel (`x`, `y`) before the draw: the
+/// samples of a pixel unlike, and never the draw's reference.
+fn ms_zs_stencil(x: u32, y: u32, s: u32) -> u8 {
+    let v = (x * 7 + y * 3 + s * 61) as u8 ^ 0x15;
+    if v == MS_ZS_REFERENCE { v ^ 1 } else { v }
+}
+
+/// The scene of a multisampled render pass of `samples` samples with a
+/// float depth buffer and a stencil buffer, of no render target (R1 of
+/// GZ25b): the framebuffer is [`MS_ZS_SIDE`] square, the sample locations
+/// the standard ones of `samples`, and both buffers are loaded from their
+/// patterns and stored back in place. One draw of the triangle scene's
+/// quad over the left half, at depth 0.5, with a depth test that always
+/// passes and writes and a stencil test that always passes and replaces
+/// with [`MS_ZS_REFERENCE`].
+fn ms_zs_scene(samples: u32) -> Scene {
+    use super::vdm_tests::{Stream, header, pack};
+    let quad = [
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    let side = u64::from(MS_ZS_SIDE);
+    let scene = triangle_scene(&quad, false, [0, 0, side, side]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let rel = |va: u64| va - fuzzing::UVA;
+    // The background program: Mesa's clear of `samples` samples; the
+    // end-of-tile program stores no render target.
+    let (code, main, preamble) = ms_corpus_program("r8g8b8a8_unorm", "clear", samples);
+    write(BG_CODE, &code);
+    write(
+        BG_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(4, 8, CLEAR)],
+            BG_CODE,
+            main,
+            preamble,
+        ),
+    );
+    write(EMPTY_EOT_CODE, &[0x88, 0x00]);
+    write(EOT_WORDS, &program_words(&[], EMPTY_EOT_CODE, 0, None));
+    // The buffers, each sample its own value.
+    for stencil in [false, true] {
+        let image = ms_zs_image(stencil, samples);
+        assert!(image.span() as u64 <= uat::PAGE, "{} bytes", image.span());
+        let mut packed = Vec::with_capacity(image.packed_size());
+        for y in 0..MS_ZS_SIDE {
+            for x in 0..MS_ZS_SIDE {
+                for s in 0..samples {
+                    if stencil {
+                        packed.push(ms_zs_stencil(x, y, s));
+                    } else {
+                        packed.extend(ms_zs_depth(x, y, s).to_le_bytes());
+                    }
+                }
+            }
+        }
+        let mut span = vec![0xeeu8; image.span()];
+        image.store(&packed, &mut span);
+        write(image.address, &span);
+    }
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite32(params + layout::fragment::WIDTH, MS_ZS_SIDE);
+    scene.kwrite32(params + layout::fragment::HEIGHT, MS_ZS_SIDE);
+    scene.kwrite64(
+        params + layout::fragment::PPP_MULTISAMPLECTL,
+        target::default_sample_locations(samples).unwrap(),
+    );
+    let zls = pack(
+        "ZLS Control",
+        &[("Z Store", 1), ("Z Load", 1), ("S Store", 1), ("S Load", 1)],
+    );
+    scene.kwrite64(
+        params + layout::fragment::ZLS_CTRL,
+        u64::from_le_bytes(zls.try_into().unwrap()),
+    );
+    scene.kwrite64(params + layout::fragment::Z_LOAD, MS_DEPTH);
+    scene.kwrite64(params + layout::fragment::Z_STORE, MS_DEPTH);
+    scene.kwrite64(params + layout::fragment::S_LOAD, MS_STENCIL);
+    scene.kwrite64(params + layout::fragment::S_STORE, MS_STENCIL);
+    // The draw's state: the triangle scene's, of the framebuffer of
+    // `MS_ZS_SIDE`, with the depth and stencil tests.
+    let f = |v: f32| u64::from(v.to_bits());
+    let w = MS_ZS_SIDE as f32;
+    let face = pack(
+        "Fragment face",
+        &[
+            ("Depth function", 7),
+            ("Stencil reference", u64::from(MS_ZS_REFERENCE)),
+        ],
+    );
+    let record = [
+        header(&[
+            ("Fragment control", 1),
+            ("Fragment front face", 1),
+            ("Fragment front stencil", 1),
+            ("Fragment back face", 1),
+            ("Depth bias/scissor", 1),
+            ("Viewport", 1),
+            ("Viewport count", 1),
+            ("Cull", 1),
+            ("Fragment shader", 1),
+        ]),
+        pack(
+            "Fragment control",
+            &[("Scissor enable", 1), ("Stencil test enable", 1)],
+        ),
+        face.clone(),
+        pack(
+            "Fragment stencil",
+            &[
+                ("Write mask", 0xff),
+                ("Read mask", 0xff),
+                ("Depth pass", 2),
+                ("Depth fail", 0),
+                ("Stencil fail", 0),
+                ("Compare", 7),
+            ],
+        ),
+        face,
+        pack("Depth bias/Scissor", &[("Scissor", 0)]),
+        pack("Viewport control", &[]),
+        pack(
+            "Viewport",
+            &[
+                ("Translate X", f(w / 2.0)),
+                ("Scale X", f(w / 2.0)),
+                ("Translate Y", f(w / 2.0)),
+                ("Scale Y", f(w / 2.0)),
+                ("Translate Z", f(0.5)),
+                ("Scale Z", f(0.5)),
+            ],
+        ),
+        pack("Cull", &[("Front face CCW", 0), ("Flat shading vertex", 3)]),
+        pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
+        pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
+        pack("Fragment Shader Word 2", &[]),
+        pack("Fragment Shader Word 3", &[]),
+    ]
+    .concat();
+    let records = RECORDS + 0x200;
+    write(records, &record);
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(rel(VS_WORDS), 5)
+        .ppp((records, record.len() as u64 / 4))
+        .draw(6, 6, 0)
+        .terminate();
+    write(STREAM, &s.words);
+    scene
+}
+
+/// GZ26b2d on the host (F3 of `GZ26b2c-REPORT.md`): a multisampled render
+/// pass with a depth and a stencil buffer, of 2 and of 4 samples (lavapipe
+/// has 4, and 2 is skipped there by name). Each buffer is a host image of
+/// its samples, uploaded from guest RAM and read back sample by sample
+/// through a one-sample image of its packed form: the upload writes each
+/// sample's depth from a shader and its stencil through the shader's
+/// stencil reference. The draw over the left half writes the depth 0.5
+/// and the stencil reference into every sample there, and every sample on
+/// the right keeps its own value of the pattern, exactly, with no byte of
+/// either buffer's span past its values changed.
+#[test]
+fn a_multisampled_depth_and_stencil_buffer_is_loaded_drawn_and_stored_sample_by_sample() {
+    for samples in [2u32, 4] {
+        let scene = ms_zs_scene(samples);
+        let before: Vec<Vec<u8>> = [false, true]
+            .iter()
+            .map(|&st| {
+                let image = ms_zs_image(st, samples);
+                read(&scene, image.address, image.span())
+            })
+            .collect();
+        let Some(notes) = run_ms(&scene, samples) else {
+            continue;
+        };
+        assert!(notes.is_empty(), "x{samples}: {notes:?}");
+        let mut wrong = Vec::new();
+        let mut drawn = 0;
+        for (stencil, before) in [false, true].into_iter().zip(&before) {
+            let image = ms_zs_image(stencil, samples);
+            let span = read(&scene, image.address, image.span());
+            let mut values = vec![0u8; image.packed_size()];
+            image.load(&span, &mut values);
+            let bytes = if stencil { 1 } else { 4 };
+            for y in 0..MS_ZS_SIDE {
+                for x in 0..MS_ZS_SIDE {
+                    for s in 0..samples {
+                        let at = (((y * MS_ZS_SIDE + x) * samples + s) * bytes) as usize;
+                        let inside = x < MS_ZS_SIDE / 2;
+                        drawn += usize::from(inside);
+                        let (got, want) = if stencil {
+                            let want = if inside {
+                                MS_ZS_REFERENCE
+                            } else {
+                                ms_zs_stencil(x, y, s)
+                            };
+                            (format!("{}", values[at]), format!("{want}"))
+                        } else {
+                            let got = f32::from_le_bytes(values[at..at + 4].try_into().unwrap());
+                            let want = if inside { 0.5 } else { ms_zs_depth(x, y, s) };
+                            (format!("{got}"), format!("{want}"))
+                        };
+                        if got != want && wrong.len() < 12 {
+                            wrong.push(format!(
+                                "x{samples} {}: ({x}, {y}) sample {s}: {got}, not {want}",
+                                if stencil { "stencil" } else { "depth" }
+                            ));
+                        }
+                    }
+                }
+            }
+            // The span is the values and nothing else to change: storing
+            // the values read into the span read before gives the span.
+            let mut kept = before.clone();
+            image.store(&values, &mut kept);
+            assert_eq!(kept, span, "x{samples}: a byte past the values changed");
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert_eq!(drawn, (MS_ZS_SIDE * MS_ZS_SIDE * samples) as usize);
+    }
+}
+
+/// GZ26b2d: the depth and stencil buffer of a multisampled render pass is
+/// laid out as a multisampled render target is, a pixel's samples side by
+/// side, its metadata in samples; and its host buffer holds every sample.
+#[test]
+fn a_multisampled_depth_and_stencil_plan_lays_out_every_sample() {
+    use super::draw::ZsPlan;
+    use super::zs::{Buffers, DepthFormat};
+    for samples in [1u32, 2, 4] {
+        let z = ZsPlan {
+            depth: true,
+            stencil: true,
+            buffers: Buffers {
+                depth_format: DepthFormat::Float32,
+                depth: None,
+                stencil: None,
+                clear_depth: 1.0,
+                clear_stencil: 0,
+            },
+            width: 64,
+            height: 32,
+            samples,
+        };
+        let depth = z.image(false, MS_DEPTH);
+        assert_eq!(depth.packed_size(), (64 * 32 * 4 * samples) as usize);
+        assert_eq!(
+            z.image(true, MS_STENCIL).packed_size(),
+            (64 * 32 * samples) as usize
+        );
+        let (sx, sy) = match samples {
+            4 => (2, 2),
+            2 => (1, 2),
+            _ => (1, 1),
+        };
+        let tree = z.meta_tree(false).unwrap();
+        assert_eq!((tree.shape.width, tree.shape.height), (64 * sx, 32 * sy));
     }
 }

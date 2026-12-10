@@ -129,6 +129,10 @@ pub struct Dispatch {
     /// The textures and samplers the kernel samples, and the job's sampler
     /// heap when it indexes it (#1843).
     pub sampled: Sampled,
+    /// #1912: the bytes of a thread's record when the kernel's threads save
+    /// themselves past their budget and resume in the next submission
+    /// (`translate::Interface::resume_bytes`); 0 when they cannot.
+    pub resume_bytes: u32,
 }
 
 impl Dispatch {
@@ -482,6 +486,11 @@ fn translate_kernel(
     for &ts in &loaded {
         let bytes = descriptor(&slots, ts, &what)?;
         let t = texture::decode_texture(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+        if t.shape.samples > 1 {
+            // GZ26b2d: a draw fetches a multisampled texture; a kernel's
+            // load of one is not taken.
+            return Err(format!("{what}: slot {ts}: a multisampled texture"));
+        }
         if t.sparse {
             // #1890: a sparse image that the kernel loads is a fetch of a
             // sampled texture, read through its page table with its
@@ -609,6 +618,7 @@ fn translate_kernel(
         local_bytes,
         exchange_bytes: i.exchange_bytes,
         sampled,
+        resume_bytes: if local_bytes == 0 { i.resume_bytes } else { 0 },
     })
 }
 

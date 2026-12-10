@@ -387,6 +387,10 @@ pub struct HostImage {
     pub first_level: u32,
     pub view_levels: u32,
     pub components: [vk::ComponentSwizzle; 4],
+    /// The samples of a pixel (GZ26b2d): more than one for a multisampled
+    /// texture, whose host image is filled sample by sample from a
+    /// one-sample image of its packed form.
+    pub samples: u32,
 }
 
 impl HostImage {
@@ -408,10 +412,33 @@ pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImag
     if image.depth {
         return Err("a depth comparison, which samples a depth texture (GZ9b)".into());
     }
-    if image.ms {
-        return Err("a multisampled texture".into());
+    // GZ26b2d: a multisampled texture is fetched sample by sample, from a
+    // host image of its samples, of its one level.
+    let samples = t.shape.samples;
+    match (image.ms, samples > 1) {
+        (true, false) => {
+            return Err("a texture of one sample fetched as a multisampled texture".into());
+        }
+        (false, true) => {
+            return Err(format!(
+                "a multisampled texture of {samples} samples sampled as one of one sample"
+            ));
+        }
+        (true, true) if t.sparse => {
+            return Err("a sparse multisampled texture".into());
+        }
+        (true, true) if tree.levels.len() != 1 || t.first_level != 0 || t.last_level != 0 => {
+            return Err(format!(
+                "a multisampled texture of {} levels",
+                tree.levels.len()
+            ));
+        }
+        _ => {}
     }
     let format = host_format(t)?;
+    if samples > 1 && format.etc.is_some() {
+        return Err("a multisampled texture of a block format".into());
+    }
     if class(t.kind) != image.class {
         return Err(format!(
             "a texture of type {} sampled as {:?}",
@@ -486,6 +513,7 @@ pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImag
         first_level: t.first_level,
         view_levels: t.last_level - t.first_level + 1,
         components,
+        samples,
     })
 }
 
@@ -562,6 +590,7 @@ pub fn blank_image(image: &Image) -> Result<HostImage, String> {
         first_level: 0,
         view_levels: 1,
         components: [vk::ComponentSwizzle::IDENTITY; 4],
+        samples: 1,
     })
 }
 
@@ -608,7 +637,10 @@ pub fn copies(tree: &Miptree, image: &HostImage) -> Vec<Copy> {
                 None => tree.host_offset(n as u32),
             },
             level: n as u32,
-            extent: (lv.width, lv.height, depth),
+            // GZ26b2d: a multisampled texture's packed form, a pixel's
+            // samples side by side, is one row of `samples` texels a pixel
+            // of the one-sample image it is copied into.
+            extent: (lv.width * image.samples, lv.height, depth),
             layers,
         });
         if let Some(etc) = image.format.etc {

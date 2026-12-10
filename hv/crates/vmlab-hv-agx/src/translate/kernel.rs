@@ -59,7 +59,24 @@ pub const PUSH_GLOBAL: u32 = 16;
 /// more sets to 1 ([`OVERRUN`]); a status address of 0 has nothing set.
 pub const PUSH_BUDGET: u32 = 40;
 pub const PUSH_STATUS: u32 = 48;
-pub const KERNEL_PUSH_BYTES: u32 = 56;
+/// #1912: after the status word, the device address of the save area of
+/// the launch, one record of [`Interface::resume_bytes`](super::Interface)
+/// a thread by its place in the grid (0: no thread saves, and one past its
+/// budget is refused as before), then a word that is not 0 when the
+/// submission resumes the threads the one before it saved.
+pub const PUSH_SAVE: u32 = 56;
+pub const PUSH_RESUME: u32 = 64;
+pub const KERNEL_PUSH_BYTES: u32 = 72;
+
+/// #1912: the byte of the status word's buffer that a thread which saved
+/// itself sets to 1, so that the host submits the launch again.
+pub const STATUS_SAVED: u64 = 4;
+/// #1912: a thread's record in the save area, in 32-bit words: whether it
+/// saved itself ([`SAVED`]), the loop it continues in, by its order in the
+/// main part, then its registers and its uniform registers, two halves a
+/// word.
+pub const RECORD_HEADER_WORDS: u32 = 2;
+pub const SAVED: u32 = 1;
 
 /// #1889: the push words of a vertex or fragment shader of a draw that
 /// counts its steps ([`Bindings::count_steps`](super::Bindings) and a loop):
@@ -84,9 +101,17 @@ pub const STEPS_PUSH_BYTES: u32 = 48;
 /// does. The steps a thread takes past its last whole chunk are not
 /// counted, at most a chunk less one step for each invocation, the cost of
 /// a short shader with no loop.
+///
+/// #1916: the count cannot wrap. A thread whose add carries the 32-bit
+/// count past `u32::MAX` adds one to the word at byte
+/// [`DRAW_STATUS_CARRY`], so that the two words are one 64-bit count
+/// (the carry the high half), and is past. A thread that finds the carry
+/// set after its own add is past too, whatever the low half holds, so a
+/// render of 2^32 chunks and more stops as one past its limit does.
 pub const RENDER_CHUNK_SHIFT: u32 = 8;
 pub const DRAW_STATUS_COUNT: u64 = 4;
 pub const DRAW_STATUS_LIMIT: u64 = 8;
+pub const DRAW_STATUS_CARRY: u64 = 12;
 
 /// The `r0l` of a thread that took more steps than its budget: so many
 /// pops from active that no `pop_exec`, `else` or `while` of one pass
@@ -126,6 +151,24 @@ pub(super) struct KernelState {
     pub(super) blocks: std::collections::BTreeMap<u32, (Id, super::Class)>,
     /// The steps the thread has taken in its loops (#1882).
     steps: Option<Id>,
+    /// #1912: a kernel whose thread saves itself at the end of a pass
+    /// through a loop of its main part and continues in the next
+    /// submission.
+    pub(super) resume: Option<Resume>,
+    /// The loops of the main part met so far, in order (#1912).
+    pub(super) next_loop: u32,
+}
+
+/// The variables of a kernel whose threads save themselves (#1912).
+#[derive(Clone, Copy)]
+pub(super) struct Resume {
+    /// The thread is on its way to the loop it saved itself in: it runs
+    /// nothing until that loop's pass starts.
+    pub(super) resuming: Id,
+    /// That loop, by its order in the main part.
+    pub(super) target: Id,
+    /// The device address of the thread's record.
+    pub(super) record: Id,
 }
 
 /// What a special register of GF23 is in a kernel.
@@ -248,7 +291,10 @@ impl Tx<'_> {
     /// ([`PUSH_STATUS`]), by which the host refuses the job. So no thread
     /// of a submission runs more than its budget of steps, whatever its
     /// loops count, and the host's time of the submission is bounded.
-    pub(super) fn count_steps(&mut self, weight: u64) {
+    /// #1912: in the `saves_at`th loop of the main part of a kernel that
+    /// can save its threads, such a thread saves itself instead
+    /// (`resume.rs`).
+    pub(super) fn count_steps(&mut self, weight: u64, saves_at: Option<u32>) {
         let w = u64_type();
         let b = Type::Bool;
         let var = match self.ks.steps {
@@ -284,11 +330,59 @@ impl Tx<'_> {
         self.m
             .emit_void(op::BRANCH_CONDITIONAL, &[over, then, merge]);
         self.m.label(then);
+        match saves_at.filter(|_| kernel && self.ks.resume.is_some()) {
+            // #1912: an active thread with a save area saves itself and
+            // stops; one with none is refused as before; an inactive one
+            // leaves the loop, and the loop around it saves it.
+            Some(loop_index) => {
+                let exec = self.exec.expect("a loop has the flag");
+                let active = self.m.emit(op::LOAD, &b, &[exec]);
+                let save = self.push_word(PUSH_SAVE);
+                let c0 = self.m.constant_u64(0);
+                let has = self.m.emit(op::I_NOT_EQUAL, &b, &[save, c0]);
+                let can = self.m.emit(op::LOGICAL_AND, &b, &[active, has]);
+                let saving = self.m.id();
+                let saved = self.m.id();
+                self.m.emit_void(op::SELECTION_MERGE, &[saved, 0]);
+                self.m
+                    .emit_void(op::BRANCH_CONDITIONAL, &[can, saving, saved]);
+                self.m.label(saving);
+                self.save_thread(loop_index);
+                self.stop_thread();
+                self.m.emit_void(op::BRANCH, &[saved]);
+                self.m.label(saved);
+                let none = self.m.emit(op::LOGICAL_NOT, &b, &[has]);
+                let refusing = self.m.id();
+                let refused = self.m.id();
+                self.m.emit_void(op::SELECTION_MERGE, &[refused, 0]);
+                self.m
+                    .emit_void(op::BRANCH_CONDITIONAL, &[none, refusing, refused]);
+                self.m.label(refusing);
+                self.overrun(status_at);
+                self.m.emit_void(op::BRANCH, &[refused]);
+                self.m.label(refused);
+            }
+            None => self.overrun(status_at),
+        }
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
+    }
+
+    /// A thread that stops in its loops: so many pops from active that it
+    /// leaves every loop and writes nothing more (#1882).
+    fn stop_thread(&mut self) {
         let r0l = self.m.constant_u16(OVERRUN_R0L);
         self.store_half(true, 0, r0l);
         let exec = self.exec.expect("a loop has the flag");
         let off = self.m.constant_bool(false);
         self.m.emit_void(op::STORE, &[exec, off]);
+    }
+
+    /// A thread past its budget that is refused: it stops and sets the
+    /// status word at `status_at`, when it has an address.
+    fn overrun(&mut self, status_at: u32) {
+        let b = Type::Bool;
+        self.stop_thread();
         let status = self.push_word(status_at);
         let c0 = self.m.constant_u64(0);
         let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);
@@ -305,8 +399,6 @@ impl Tx<'_> {
             .emit_void(op::STORE, &[ptr, one, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
         self.m.emit_void(op::BRANCH, &[written]);
         self.m.label(written);
-        self.m.emit_void(op::BRANCH, &[merge]);
-        self.m.label(merge);
     }
 
     /// #1908: whether the render is past its steps, after a pass of a
@@ -314,7 +406,9 @@ impl Tx<'_> {
     /// pass reached a new chunk of [`RENDER_CHUNK_SHIFT`] and the status
     /// word has an address, the thread adds the chunks it reached to the
     /// render's count ([`DRAW_STATUS_COUNT`]) and compares the sum with the
-    /// host's limit ([`DRAW_STATUS_LIMIT`]); else it is not past.
+    /// host's limit ([`DRAW_STATUS_LIMIT`]); else it is not past. An add
+    /// that wraps the count carries into [`DRAW_STATUS_CARRY`], and a
+    /// thread that wraps it or finds the carry set is past (#1916).
     fn render_over(&mut self, before: Id, taken: Id, status_at: u32) -> Id {
         let w = u64_type();
         let u = u32_type();
@@ -347,6 +441,27 @@ impl Tx<'_> {
             .m
             .emit(OP_ATOMIC_I_ADD, &u, &[count, scope, relaxed, chunks]);
         let sum = self.m.emit(op::I_ADD, &u, &[had, chunks]);
+        // #1916: an add that wraps the low half carries into the high one.
+        let wrapped = self.m.emit(op::U_LESS_THAN, &b, &[sum, had]);
+        let at = self.m.constant_u64(DRAW_STATUS_CARRY);
+        let at = self.m.emit(op::I_ADD, &w, &[status, at]);
+        let carry = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
+        let carries = self.m.id();
+        let carried = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[carried, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[wrapped, carries, carried]);
+        self.m.label(carries);
+        let one = self.m.constant_u32(1);
+        self.m
+            .emit(OP_ATOMIC_I_ADD, &u, &[carry, scope, relaxed, one]);
+        self.m.emit_void(op::BRANCH, &[carried]);
+        self.m.label(carried);
+        let high = self
+            .m
+            .emit(op::LOAD, &u, &[carry, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
+        let c0 = self.m.constant_u32(0);
+        let high = self.m.emit(op::I_NOT_EQUAL, &b, &[high, c0]);
         let at = self.m.constant_u64(DRAW_STATUS_LIMIT);
         let at = self.m.emit(op::I_ADD, &w, &[status, at]);
         let limit = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
@@ -354,6 +469,8 @@ impl Tx<'_> {
             .m
             .emit(op::LOAD, &u, &[limit, MEMORY_ACCESS_ALIGNED, 4]);
         let past = self.m.emit(op::U_GREATER_THAN, &b, &[sum, limit]);
+        let past = self.m.emit(op::LOGICAL_OR, &b, &[past, wrapped]);
+        let past = self.m.emit(op::LOGICAL_OR, &b, &[past, high]);
         self.m.emit_void(op::STORE, &[flag, past]);
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
@@ -366,10 +483,15 @@ impl Tx<'_> {
         // there is the same write through the address table of the draw's
         // push constants; the vertex stage may run a vertex more than once,
         // and those stores write the same value at the same address.
+        // GZ26b2d: a fragment shader of a draw stores too, as GLSL's
+        // stores to a storage buffer. A helper invocation's store has no
+        // effect in Vulkan, as on the GPU.
         match self.stage {
             Stage::Kernel => {}
-            Stage::Vertex => self.iface.stores = true,
-            _ => return Err("store outside a kernel or a vertex shader".into()),
+            Stage::Vertex | Stage::Fragment => self.iface.stores = true,
+            Stage::Compute => {
+                return Err("store outside a kernel, a vertex or a fragment shader".into());
+            }
         }
         let (value, base, index) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));

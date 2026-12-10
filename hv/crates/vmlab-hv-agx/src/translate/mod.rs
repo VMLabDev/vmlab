@@ -63,6 +63,7 @@ mod kernel;
 mod memory;
 mod order;
 mod residency;
+mod resume;
 mod sample;
 mod subgroup;
 mod texel;
@@ -81,8 +82,9 @@ pub use computed::{
 pub use flow::MEMORY_STEPS;
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{
-    DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_DRAW_BUDGET,
-    PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_STATUS, RENDER_CHUNK_SHIFT, STEPS_PUSH_BYTES,
+    DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, KERNEL_PUSH_BYTES, PUSH_BUDGET,
+    PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS,
+    RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES,
 };
 pub use memory::DEVICE_SEQUENCE;
 pub use residency::{
@@ -365,6 +367,11 @@ pub struct Interface {
     /// for the order of a SIMD group in a kernel of 2 to 32 threads
     /// (GZ17d): 0 for every other program.
     pub order_barriers: u32,
+    /// #1912: the bytes of a thread's record in the save area of a kernel
+    /// whose threads save themselves past their budget and resume in the
+    /// next submission ([`PUSH_SAVE`], `resume.rs`); 0 for every other
+    /// program, whose threads are refused past their budget.
+    pub resume_bytes: u32,
 }
 
 /// A translated program.
@@ -505,9 +512,15 @@ pub fn translate(
         // The guard of the global size, ahead of everything: a flag where
         // the kernel has a barrier (GZ15), an exchange (GZ17, GD13) or a
         // barrier of GD25 (GZ17d).
-        t.kernel_guard(
-            memory::has_barrier(program) || subgroup::has_exchange(program) || !t.order.is_empty(),
-        );
+        let group =
+            memory::has_barrier(program) || subgroup::has_exchange(program) || !t.order.is_empty();
+        t.kernel_guard(group);
+        // #1912: a kernel whose threads are independent and whose main part
+        // loops saves a thread past its budget and resumes it in the next
+        // submission (`resume.rs`).
+        if !group && t.exec.is_some() && flow::part_has_loop(&program.main) {
+            t.resume_prologue();
+        }
     }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
@@ -519,6 +532,12 @@ pub fn translate(
         t.vertex_prologue();
     }
     t.part(&program.main, "main")?;
+    // #1912: local memory and imageblocks are the group's, which a later
+    // submission does not see as the group left them: such a kernel gets no
+    // save area, and its threads are refused as before.
+    if t.ks.resume.is_some() && t.ks.local.is_none() && t.ks.blocks.is_empty() {
+        t.iface.resume_bytes = resume::record_bytes(t.iface.uniform_halves);
+    }
     Ok(t.finish())
 }
 
@@ -1008,6 +1027,9 @@ impl<'a> Tx<'a> {
         if ms {
             self.m.capability(num::CAP_STORAGE_IMAGE_MULTISAMPLE);
         }
+        if ms && arrayed {
+            self.m.capability(num::CAP_IMAGE_MS_ARRAY);
+        }
         let t = Self::image_type(class, ms, arrayed, true);
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &t);
         let binding = if which == 1 {
@@ -1125,34 +1147,47 @@ impl<'a> Tx<'a> {
                     return self.subgroup(ins).map_err(|w| bad(&w));
                 }
                 let d = ins.dests[0];
-                let v =
-                    if self.stage == Stage::Kernel && matches!(ins.modifier("sr"), Some(52 | 53)) {
-                        self.subgroup_position(ins.modifier("sr").unwrap_or(52))
-                    } else if self.stage == Stage::Kernel {
-                        self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
-                            .map_err(|w| bad(&w))?
-                    } else {
-                        match ins.modifier("sr") {
-                            Some(80) => self.pixel(0),
-                            Some(81) => self.pixel(1),
-                            // GZ26b2b: the layer of the tile, which Mesa's
-                            // background and end-of-tile programs of a
-                            // layered render pass read
-                            // (`load_layer_id`).
-                            Some(2) => self.layer_id(),
-                            // GZ26b4: the coverage of a program that writes
-                            // a multisampled spilled render target by
-                            // address (`internal_coverage_mask`). An
-                            // invocation runs for one sample here, so its
-                            // coverage is that sample's bit.
-                            Some(60) if self.stage == Stage::Fragment => self.sample_bit(),
-                            _ => {
-                                return Err(bad(
-                                    "only thread_in_grid_x and _y and threadgroup_in_grid_z",
-                                ));
-                            }
+                let v = if self.stage == Stage::Kernel
+                    && matches!(ins.modifier("sr"), Some(52 | 53))
+                {
+                    self.subgroup_position(ins.modifier("sr").unwrap_or(52))
+                } else if self.stage == Stage::Kernel {
+                    self.kernel_sr(ins.modifier("sr").unwrap_or(u32::MAX))
+                        .map_err(|w| bad(&w))?
+                } else {
+                    match ins.modifier("sr") {
+                        Some(80) => self.pixel(0),
+                        Some(81) => self.pixel(1),
+                        // GZ26b2b: the layer of the tile, which Mesa's
+                        // background and end-of-tile programs of a
+                        // layered render pass read
+                        // (`load_layer_id`).
+                        Some(2) => self.layer_id(),
+                        // GZ26b4: the coverage of a program that writes
+                        // a multisampled spilled render target by
+                        // address (`internal_coverage_mask`). An
+                        // invocation runs for one sample here, so its
+                        // coverage is that sample's bit.
+                        // GZ26b2d: `input_sample_mask`, the samples the
+                        // invocation covers, which Mesa's read of a
+                        // multisampled input attachment walks: its own
+                        // sample's bit, for the same reason.
+                        Some(60 | 124) if self.stage == Stage::Fragment => self.sample_bit(),
+                        // GZ26b2d: the samples of the tile, a constant
+                        // of the render pass, the same in every stage
+                        // that is not a kernel.
+                        Some(14) => self
+                            .m
+                            .constant_u32(self.bindings.samples.max(1).trailing_zeros()),
+                        sr => {
+                            return Err(bad(&format!(
+                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask and input_sample_mask",
+                                sr.and_then(|v| enum_name(crate::isa::SR, v))
+                                    .map_or_else(|| format!("{sr:?}"), str::to_string)
+                            )));
                         }
-                    };
+                    }
+                };
                 self.write(&d, 0, v).ok_or_else(|| bad("dest"))?;
             }
             Op::Mov | Op::Not => {
@@ -1501,6 +1536,8 @@ impl<'a> Tx<'a> {
             Some("2d") => (false, false),
             Some("2d_ms") => (true, false),
             Some("2d_array") => (false, true),
+            // GZ26b2d: a layered multisampled render pass.
+            Some("2d_ms_array") => (true, true),
             other => return Err(format!("dimension {}", other.unwrap_or("?"))),
         };
         let offset = match offset.kind {

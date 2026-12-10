@@ -391,15 +391,16 @@ fn the_budget_of_a_thread_in_non_resident_buffer_copy_src_follows_the_rate_of_a_
 /// small grows back when the submissions after it run fast, twice a
 /// submission and never past the most, and a submission that is not fast
 /// leaves it. GZ27e's RADV run: the refused first submission of case 48
-/// took 513 ms, and the budget fell to about 6.5 million steps; three
-/// fast submissions after it bring it back to the most.
+/// took 513 ms, and a budget of 2^25 would fall to about 6.5 million
+/// steps; under the most of #1916, 2^23, it falls to about 1.6 million,
+/// and three fast submissions after it bring it back to the most.
 #[test]
 fn the_budget_grows_back_after_fast_submissions() {
     let bound = cdm::SUBMISSION_BOUND_NS;
     let most = cdm::MAX_THREAD_STEPS;
     let next = |budget, took, refused| cdm::next_budget(budget, most, took, refused, false);
     let fell = next(most, 513_000_000, true);
-    assert!((6_000_000..7_000_000).contains(&fell), "{fell}");
+    assert!((1_600_000..1_700_000).contains(&fell), "{fell}");
     let mut budget = fell;
     let mut grown = 0;
     while budget < most {
@@ -407,7 +408,7 @@ fn the_budget_grows_back_after_fast_submissions() {
         grown += 1;
     }
     assert_eq!(budget, most);
-    assert_eq!(grown, 3, "6.5 million, then twice three times, capped");
+    assert_eq!(grown, 3, "1.6 million, then twice three times, capped");
     // Twice, at most: a fast submission at the most stays there.
     assert_eq!(next(most / 8, 1, false), most / 4);
     assert_eq!(next(most, 1, false), most);
@@ -2185,4 +2186,23 @@ fn a_kernel_longer_than_a_page_is_read_to_its_stop_across_pages() {
     )
     .unwrap_err();
     assert!(e.starts_with("the kernel: the main at"), "{e}");
+}
+
+/// #1916: the render's count with its carry cannot wrap under its limit.
+/// A render of 16384x16384 with 64 layers runs 2^34 invocations; when each
+/// adds one chunk, the 32-bit count alone wraps four times and ends at 0,
+/// under every limit. With the carry the count is 2^34 chunks, past the
+/// highest limit `render_chunk_limit` gives.
+#[test]
+fn a_render_count_with_its_carry_is_past_its_limit_after_a_wrap() {
+    let invocations: u64 = 16384 * 16384 * 64;
+    let (count, carry) = (invocations as u32, (invocations >> 32) as u32);
+    assert_eq!((count, carry), (0, 4));
+    let highest = u64::from(cdm::render_chunk_limit(u64::MAX));
+    assert!(u64::from(count) <= highest, "the low half alone misses it");
+    assert_eq!(cdm::render_count(count, carry), invocations);
+    assert!(cdm::render_count(count, carry) > highest);
+    assert!(cdm::render_count(0, 1) > highest);
+    assert_eq!(cdm::render_count(u32::MAX, 0), highest);
+    assert_eq!(cdm::render_count(7, 0), 7);
 }

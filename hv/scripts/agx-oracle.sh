@@ -40,7 +40,8 @@
 # (hv/crates/vmlab-hv-agx/tests/libagx.rs).
 # GZ26b2b adds the background and end-of-tile programs of a layered render
 # pass (corpus.c --layered), written as bg_eot_layered.jsonl
-# (hv/crates/vmlab-hv-devices/src/apple/agx/render_tests.rs).
+# (hv/crates/vmlab-hv-devices/src/apple/agx/render_tests.rs); GZ26b2d
+# those of 2 and 4 samples beside them.
 #
 #   hv/scripts/agx-oracle.sh <work-dir> [<corpus-out>]
 #

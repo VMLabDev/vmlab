@@ -13,7 +13,7 @@
  * agx-oracle.sh runs it and writes the result into the repo.
  *
  * With --layered (GZ26b2b) it prints the programs of a layered render pass
- * instead, one sample each, as the Vulkan driver makes them when the render
+ * instead, of 1, 2 and 4 samples (GZ26b2d), as the Vulkan driver makes them when the render
  * has more than one layer (hk_cmd_draw.c, key.tib.layered): the load reads
  * the layer of the tile from the special register of the layer, and the
  * store writes into that layer of the array image. Each key then carries
@@ -194,7 +194,7 @@ main(int argc, char **argv)
    for (unsigned f = 1; f < PIPE_FORMAT_COUNT; ++f) {
       if (!is_render_target_format(f))
          continue;
-      for (unsigned s = 0; s < (layered ? 1 : 3); ++s)
+      for (unsigned s = 0; s < 3; ++s)
          for (unsigned o = 0; o < 3; ++o)
             emit(&cache, f, ops[o], sample_counts[s], layered);
    }

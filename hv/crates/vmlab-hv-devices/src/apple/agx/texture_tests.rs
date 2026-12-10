@@ -490,7 +490,8 @@ fn texture_refusals() {
         super::cmdbuf::set_bits(&mut b, start, size, v);
         decode_texture(&b).unwrap_err()
     };
-    assert!(with(0, 4, 4).contains("multisampled"));
+    // A dimension that no enum value names.
+    assert!(with(0, 4, 9).contains('9'));
     assert!(with(4, 2, 3).contains("Interchange"));
     assert!(with(6, 7, 0x50).contains("not sampled"));
     assert!(with(6, 7, 0x01).contains("Channels"));
@@ -664,4 +665,56 @@ fn the_texture_readers_take_mutated_descriptors_without_a_panic() {
         texture_fuzzing::one(&input[..(step() as usize) % input.len()]);
     }
     assert!(accepted > 0);
+}
+
+/// GZ26b2d: a multisampled texture is a 2D image or array of 2 or 4
+/// samples, which round-trips and lays out a pixel's samples side by side.
+#[test]
+fn a_multisampled_texture_decodes_with_its_samples() {
+    for (dimension, layers, samples) in [
+        (Dimension::D2, 1, 4),
+        (Dimension::D2, 1, 2),
+        (Dimension::D2Array, 3, 4),
+    ] {
+        let mut sh = shape(Tiling::Gpu, RGBA8, 32, 16);
+        sh.layers = layers;
+        sh.samples = samples;
+        let t = texture(sh, dimension);
+        let raw = encode_texture(&t);
+        let back = decode_texture(&raw).unwrap();
+        assert_eq!(back, t, "{dimension:?} of {samples} samples");
+        let dim = super::cmdbuf::bits(&raw, 0, 4);
+        assert_eq!(dim, if layers > 1 { 8 } else { 4 });
+        let tree = back.miptree().unwrap();
+        assert_eq!(tree.shape.pixel_bytes(), 4 * samples);
+        assert!(tree.size >= u64::from(32 * 16 * 4 * samples * layers));
+    }
+}
+
+/// GZ26b2d: Mesa's Vulkan driver gives the input attachment of a
+/// multisampled render target a compressed texture descriptor. Its texels
+/// keep the layout of its samples side by side, as the uncompressed image
+/// has them, and its metadata covers it in samples, as `target.rs` lays out
+/// the render target's.
+#[test]
+fn a_compressed_multisampled_texture_keeps_its_texels_and_has_metadata_in_samples() {
+    for (samples, sx, sy) in [(4, 2, 2), (2, 1, 2)] {
+        let mut sh = shape(Tiling::Gpu, RGBA8, 64, 64);
+        sh.samples = samples;
+        let plain = texture(sh, Dimension::D2).miptree().unwrap();
+        let mut t = texture(sh, Dimension::D2);
+        t.shape.compressed = true;
+        t.acceleration = Some(0x15_0010_0000);
+        let back = decode_texture(&encode_texture(&t)).unwrap();
+        assert_eq!(back, t, "{samples} samples");
+        let tree = back.miptree().unwrap();
+        assert_eq!(tree.levels, plain.levels, "{samples} samples");
+        assert_eq!(tree.size, plain.size, "{samples} samples");
+        let mut in_samples = shape(Tiling::Gpu, RGBA8, 64 * sx, 64 * sy);
+        in_samples.compressed = true;
+        let expect = Miptree::new(in_samples).unwrap().metadata.unwrap();
+        let meta = tree.metadata.unwrap();
+        assert_eq!(meta.levels, expect.levels, "{samples} samples");
+        assert_eq!(meta.size, expect.size, "{samples} samples");
+    }
 }
