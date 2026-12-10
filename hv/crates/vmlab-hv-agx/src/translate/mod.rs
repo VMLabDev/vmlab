@@ -63,6 +63,7 @@ mod kernel;
 mod memory;
 mod order;
 mod residency;
+mod resume;
 mod sample;
 mod subgroup;
 mod texel;
@@ -82,8 +83,8 @@ pub use flow::MEMORY_STEPS;
 pub use frag::{CfBinding, Input, SLOT_POS};
 pub use kernel::{
     DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, KERNEL_PUSH_BYTES, PUSH_BUDGET,
-    PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_STATUS, RENDER_CHUNK_SHIFT,
-    STEPS_PUSH_BYTES,
+    PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS,
+    RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES,
 };
 pub use memory::DEVICE_SEQUENCE;
 pub use residency::{
@@ -97,8 +98,8 @@ pub use texel::{
     TexelLayout, TexelTiling,
 };
 pub use vertex::{
-    INSTANCE_ID_HALF, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP, UVS_LIMIT,
-    VERTEX_ID_HALF, uvs_place,
+    INSTANCE_ID_HALF, KEPT_PAGES, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO, TABLE_SECOND, TABLE_TOP,
+    UVS_LIMIT, VERTEX_ID_HALF, uvs_place,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -366,6 +367,11 @@ pub struct Interface {
     /// for the order of a SIMD group in a kernel of 2 to 32 threads
     /// (GZ17d): 0 for every other program.
     pub order_barriers: u32,
+    /// #1912: the bytes of a thread's record in the save area of a kernel
+    /// whose threads save themselves past their budget and resume in the
+    /// next submission ([`PUSH_SAVE`], `resume.rs`); 0 for every other
+    /// program, whose threads are refused past their budget.
+    pub resume_bytes: u32,
 }
 
 /// A translated program.
@@ -506,9 +512,15 @@ pub fn translate(
         // The guard of the global size, ahead of everything: a flag where
         // the kernel has a barrier (GZ15), an exchange (GZ17, GD13) or a
         // barrier of GD25 (GZ17d).
-        t.kernel_guard(
-            memory::has_barrier(program) || subgroup::has_exchange(program) || !t.order.is_empty(),
-        );
+        let group =
+            memory::has_barrier(program) || subgroup::has_exchange(program) || !t.order.is_empty();
+        t.kernel_guard(group);
+        // #1912: a kernel whose threads are independent and whose main part
+        // loops saves a thread past its budget and resumes it in the next
+        // submission (`resume.rs`).
+        if !group && t.exec.is_some() && flow::part_has_loop(&program.main) {
+            t.resume_prologue();
+        }
     }
     if let Some(pre) = &program.preamble {
         t.part(pre, "preamble")?;
@@ -520,6 +532,12 @@ pub fn translate(
         t.vertex_prologue();
     }
     t.part(&program.main, "main")?;
+    // #1912: local memory and imageblocks are the group's, which a later
+    // submission does not see as the group left them: such a kernel gets no
+    // save area, and its threads are refused as before.
+    if t.ks.resume.is_some() && t.ks.local.is_none() && t.ks.blocks.is_empty() {
+        t.iface.resume_bytes = resume::record_bytes(t.iface.uniform_halves);
+    }
     Ok(t.finish())
 }
 

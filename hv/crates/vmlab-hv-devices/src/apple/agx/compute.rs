@@ -136,6 +136,10 @@ pub struct Dispatch {
     /// The textures and samplers the kernel samples, and the job's sampler
     /// heap when it indexes it (#1843).
     pub sampled: Sampled,
+    /// #1912: the bytes of a thread's record when the kernel's threads save
+    /// themselves past their budget and resume in the next submission
+    /// (`translate::Interface::resume_bytes`); 0 when they cannot.
+    pub resume_bytes: u32,
 }
 
 impl Dispatch {
@@ -648,6 +652,7 @@ fn translate_kernel(
         local_bytes,
         exchange_bytes: i.exchange_bytes,
         sampled,
+        resume_bytes: if local_bytes == 0 { i.resume_bytes } else { 0 },
     })
 }
 

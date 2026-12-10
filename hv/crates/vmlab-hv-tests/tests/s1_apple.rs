@@ -5606,6 +5606,7 @@ fn the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference(
         lines: &["gz11-scene: frame 5:"],
         log_lines: &["apple/agx: a frame of 4 draw(s)"],
         screenshot: std::env::var_os("VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT"),
+        vulkan: false,
     };
     run.check(&boot, &reference);
 }
@@ -5654,6 +5655,58 @@ fn the_proof_scene_of_gs2_on_mesa_asahi_reaches_the_screen_and_matches_the_refer
         ],
         log_lines: &["apple/agx: a compute job of", "apple/agx: a frame of"],
         screenshot: std::env::var_os("VMLAB_HV_TEST_APPLE_GZ20_SCREENSHOT"),
+        vulkan: false,
+    };
+    run.check(&boot, &reference);
+}
+
+/// The seam of GZ29 (GS1-GPU.md, GS3's proof): the known picture through
+/// Vulkan. The same kernel as GZ11's (`VMLAB_HV_TEST_APPLE_GZ11_LINUX`),
+/// whose initramfs has Mesa's Vulkan driver for the AGX (honeykrisp) and
+/// `gz29-scene` (`hv/scripts/asahi-mesa/gz29-scene.c`). Each of its five
+/// frames is one command buffer: a compute shader fills an image by
+/// imageStore, a render pass draws a quad textured with it, a quad inside
+/// a precise occlusion query that the first hides in part and a blended
+/// quad, `vkCmdCopyQueryPoolResults` writes the count into a uniform
+/// buffer, and a second render pass that loads both attachments draws an
+/// indicator whose colours that count decides; the image is copied into a
+/// buffer the CPU reads. The program itself checks that every frame reads
+/// back the same as the first and that the query reads 5,120 samples.
+/// The screenshot of the native frame protocol must match the reference
+/// (`VMLAB_HV_TEST_APPLE_GZ29_REFERENCE`, `hv/scripts/asahi-gz29-reference.sh`,
+/// the same program on the host's Vulkan, lavapipe) by GZ11's rule of GX5,
+/// and vmlab-hv's log must have a compute job and a frame. The render node
+/// is that of GZ11's seam, and `ci::hv-gate-gz11` runs it on lavapipe
+/// (`render_device = "software"`, MD15). With
+/// `VMLAB_HV_TEST_APPLE_GZ29_SCREENSHOT` the screenshot is written there
+/// as a PPM.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ11, Mesa for aarch64 and the reference picture built from their pinned sources (just asahi-gz29)"
+)]
+fn the_vulkan_picture_of_honeykrisp_reaches_the_screen_and_matches_the_reference() {
+    let (Some(boot), Some(reference)) = (
+        input("VMLAB_HV_TEST_APPLE_GZ11_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_GZ29_REFERENCE"),
+    ) else {
+        eprintln!(
+            "skipping the Vulkan picture of apple GZ29: set VMLAB_HV_TEST_APPLE_GZ11_LINUX and VMLAB_HV_TEST_APPLE_GZ29_REFERENCE (just asahi-gz29)"
+        );
+        return;
+    };
+    let run = SceneSeam {
+        label: "GZ29",
+        program: "gz29-scene",
+        debug: String::new(),
+        lines: &[
+            "gz29-scene: the device is created",
+            "gz29-scene: frame 5:",
+            "the query 5120 samples, 0 bytes unlike frame 1",
+        ],
+        log_lines: &["apple/agx: a compute job of", "apple/agx: a frame of"],
+        screenshot: std::env::var_os("VMLAB_HV_TEST_APPLE_GZ29_SCREENSHOT"),
+        vulkan: true,
     };
     run.check(&boot, &reference);
 }
@@ -5675,6 +5728,9 @@ struct SceneSeam {
     log_lines: &'static [&'static str],
     /// Where to write the screenshot as a PPM.
     screenshot: Option<std::ffi::OsString>,
+    /// A Vulkan program (GZ29): its driver is honeykrisp, and it names no
+    /// GL renderer and no modifier.
+    vulkan: bool,
 }
 
 impl SceneSeam {
@@ -5756,12 +5812,19 @@ impl SceneSeam {
         for line in hv.lines().filter(|line| line.contains("agx")) {
             eprintln!("{line}");
         }
-        let fixed = [
-            format!("{program}: GL_RENDERER Apple M1"),
-            format!("{program}: modifier 0xc00000000000001,"),
-            format!("{program}: done"),
-            format!("{program} exit 0"),
-        ];
+        let mut fixed = if self.vulkan {
+            vec![
+                format!("{program}: device Apple M1"),
+                format!("{program}: driver Honeykrisp"),
+            ]
+        } else {
+            vec![
+                format!("{program}: GL_RENDERER Apple M1"),
+                format!("{program}: modifier 0xc00000000000001,"),
+            ]
+        };
+        fixed.push(format!("{program}: done"));
+        fixed.push(format!("{program} exit 0"));
         for line in fixed
             .iter()
             .map(String::as_str)
@@ -7146,6 +7209,114 @@ fn gles3_occlusion_queries_on_mesa_asahi_are_read_back() {
             machine.diagnostics()
         );
     }
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
+/// GZ25e, a depth bias on a 16-bit depth buffer on the GL driver: the
+/// program `gz25e-bias` of the stage gz22's tree draws a flat quad at
+/// window depth 0.5 into a `GL_DEPTH_COMPONENT16` texture under
+/// `glPolygonOffset(0, units)` for five units, and reads every stored
+/// depth back as an integer of 16 bits. Mesa's GL driver writes GL's units
+/// times two into the depth bias entry (`agx_upload_depth_bias`) and sets
+/// `DRM_ASAHI_RENDER_DBIAS_IS_INT` for a `Z16_UNORM` buffer (`agx_pipe.c`),
+/// the bit under which the hardware adds the entry's constant to the depth
+/// as an offset of 0 to 1 (the meaning Mesa's Vulkan driver relies on,
+/// `hk_depth_bias_factor`). The reference is that formula on the host:
+/// each case stores `clamp(0.5 + 2 * units, 0, 1)` times 65535, within one
+/// step, at every pixel. `nocompress` as [`gles3_occlusion_queries_on_mesa_asahi_are_read_back`]
+/// runs; the render node is `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else
+/// `renderD129` (C2: never `renderD128`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (hv/docs/plans/phase-asahi/measure/gz25b/seam.sh)"
+)]
+fn a_gles3_depth_bias_on_a_16_bit_depth_buffer_is_the_hardware_formula() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ22_LINUX") else {
+        eprintln!(
+            "skipping the GL depth bias of apple GZ25e: set VMLAB_HV_TEST_APPLE_GZ22_LINUX (measure/gz25b/seam.sh)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz25e-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
+         ASAHI_MESA_DEBUG=nocompress /bin/gz25e-bias; echo gz25e-bias exit $?",
+    );
+    eprintln!("== gz25e-bias ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gz25e-bias: GL_RENDERER Apple M1",
+        "gz25e-bias: done",
+        "gz25e-bias exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let units: [f64; 5] = [0.0, 1.0 / 1024.0, -1.0 / 1024.0, 1.0 / 256.0, 1.0];
+    let mut wrong = Vec::new();
+    for u in units {
+        let want = (0.5 + 2.0 * u).clamp(0.0, 1.0) * 65535.0;
+        let prefix = format!("gz25e-bias: units {u:.8}: depth ");
+        let Some(line) = run
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(prefix.as_str()))
+        else {
+            wrong.push(format!("no line for units {u}"));
+            continue;
+        };
+        let got: Vec<f64> = line
+            .split(" to ")
+            .map(|v| v.trim().parse().unwrap_or(f64::NAN))
+            .collect();
+        if got.len() != 2 || got.iter().any(|g| g.is_nan() || (g - want).abs() > 1.0) {
+            wrong.push(format!("units {u}: depth {line}, not {want:.1}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}\n{run}");
     let complaints = hv_complaints(&machine);
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");

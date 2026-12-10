@@ -3482,6 +3482,53 @@ fn a_launch_of_many_groups_runs_in_parts_that_each_start_at_their_own_group() {
     }
 }
 
+/// #1912 on a device: a thread whose loop runs past its budget of steps
+/// saves itself and goes on in the next submission, where before the job
+/// was refused (#1882). Mesa's `loop` of the compute corpus (thread `x`
+/// sums `k ^ x` for `k` below `x & 15`, a pass of 9 steps) over 50 threads
+/// in groups of 16, under a budget of 9 steps that does not grow: a thread
+/// takes two passes a submission, so thread 15's loop of 16 passes, the
+/// last the one that leaves it, goes on over eight submissions. Every place holds what the loop computes, no
+/// place past the global size is written, and no job is refused.
+#[test]
+fn a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission() {
+    use super::cdm_tests::Stream;
+    let (scene, lists) = compute_scene(memfd_memory(), &["loop"]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.set_step_budget(9);
+    const THREADS: u32 = 50;
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([THREADS, 1, 1], [16, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let started = std::time::Instant::now();
+    renderer
+        .run(&compute_job(), &mut users)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let resumed = renderer.resumed_submissions().unwrap();
+    eprintln!(
+        "the job took {:?} on the host, {resumed} submissions resumed",
+        started.elapsed()
+    );
+    assert!(resumed >= 7, "{resumed} submissions resumed");
+    let got = out_words(&scene, 64);
+    for (i, g) in got.iter().enumerate() {
+        let x = i as u32;
+        let want = if x < THREADS {
+            (0..x & 15).map(|k| k ^ x).sum()
+        } else {
+            UNWRITTEN
+        };
+        assert_eq!(*g, want, "OUT[{i}]");
+    }
+}
+
 /// The cache of kernel pipelines has a limit (GR8, GD7): one kernel of as
 /// many local sizes is as many pipelines, and past the limit the cache is
 /// dropped and the job still runs.
@@ -3953,25 +4000,62 @@ fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile
 /// GZ25d (R2 of `GZ25c-REPORT.md`): a depth bias on a 16-bit depth buffer
 /// takes the hardware's integer formula, whose constant is an offset in
 /// depth units (`hk_depth_bias_factor`: Mesa's Vulkan driver writes the
-/// application's constant factor over 2^15). The blended scene into a
-/// 16-bit depth buffer cleared to 1, both draws biased by an entry of
-/// 4096 / 2^15 = 0.125: every sure pixel stores its triangle's depth plus
-/// 0.125, within one step of the 16-bit buffer, and the cleared ones 1.
-/// The reference is the formula: the depth of the flat triangles moved by
-/// the constant, with no slope.
+/// application's constant factor over 2^15, and sets
+/// `DRM_ASAHI_RENDER_DBIAS_IS_INT`, the job's `isp_ctl` bit 18). The
+/// blended scene into a 16-bit depth buffer cleared to 1, both draws biased
+/// by an entry of 4096 / 2^15 = 0.125: every sure pixel stores its
+/// triangle's depth plus 0.125, within one step of the 16-bit buffer, and
+/// the cleared ones 1. The reference is the formula: the depth of the flat
+/// triangles moved by the constant, with no slope. Mesa's GL driver writes
+/// the same entry for `glPolygonOffset(0, 1 / 16)` (GL's units times two,
+/// `agx_upload_depth_bias`) and the same bit (`agx_pipe.c`).
 #[test]
 fn a_depth_bias_on_a_16_bit_depth_buffer_moves_the_depth_by_its_constant() {
+    biased_depth_case(true, true, 0.125, 0.125);
+}
+
+/// GZ25e (N1 of #1911): the bit, not the format, chooses the formula. Mesa's
+/// Vulkan driver sets `DRM_ASAHI_RENDER_DBIAS_IS_INT` for
+/// `LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT` on a float depth buffer and
+/// writes the constant factor over 2^23 (`hk_depth_bias_factor`): an entry
+/// of 0.125 on the 32-bit float buffer is an offset of 0.125 there too.
+#[test]
+fn a_forced_unorm_depth_bias_on_a_float_depth_buffer_moves_the_depth_by_its_constant() {
+    biased_depth_case(false, true, 0.125, 0.125);
+}
+
+/// GZ25e: without the bit a 16-bit depth buffer's entry is a factor of the
+/// format's least representable value, as Vulkan's `vkCmdSetDepthBias`: an
+/// entry of 0.125 moves no depth by a step of 16 bits.
+#[test]
+fn a_depth_bias_without_the_integer_bit_is_a_factor_on_a_16_bit_depth_buffer() {
+    biased_depth_case(true, false, 0.125, 0.0);
+}
+
+/// The blended scene with both draws biased by an entry of constant `entry`
+/// into a 16-bit depth buffer when `unorm16`, else the 32-bit float one,
+/// with `isp_ctl`'s [`super::zs::DBIAS_IS_INT`] when `integer`: every sure pixel
+/// stores its triangle's depth plus `offset` (one step of a 16-bit buffer,
+/// or 2^-20 of a float one, either way), and the cleared ones 1.
+fn biased_depth_case(unorm16: bool, integer: bool, entry: f32, offset: f32) {
     use super::vdm_tests::pack;
-    const BIAS: f32 = 4096.0 / 32768.0;
-    let scene = blend_scene_with(false, false, Some([BIAS, 0.0, 0.0]), true);
+    let scene = blend_scene_with(false, false, Some([entry, 0.0, 0.0]), true);
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
-    let zls = pack("ZLS Control", &[("Z Store", 1), ("Z Format", 2)]);
-    scene.kwrite64(
-        params + layout::fragment::ZLS_CTRL,
-        u64::from_le_bytes(zls.try_into().unwrap()),
-    );
-    // A 16-bit depth's clear is its integer (`agx_pipe.c`).
-    scene.kwrite32(params + 0x348 + layout::fragment::BG_DEPTH, 0xffff);
+    if unorm16 {
+        let zls = pack("ZLS Control", &[("Z Store", 1), ("Z Format", 2)]);
+        scene.kwrite64(
+            params + layout::fragment::ZLS_CTRL,
+            u64::from_le_bytes(zls.try_into().unwrap()),
+        );
+        // A 16-bit depth's clear is its integer (`agx_pipe.c`).
+        scene.kwrite32(params + 0x348 + layout::fragment::BG_DEPTH, 0xffff);
+    }
+    if integer {
+        scene.kwrite32(
+            params + layout::fragment::ISP_CTL,
+            0xc000 | super::zs::DBIAS_IS_INT,
+        );
+    }
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
         return;
@@ -3981,7 +4065,11 @@ fn a_depth_bias_on_a_16_bit_depth_buffer_moves_the_depth_by_its_constant() {
     assert_eq!(renderer.timing().unwrap().draws, 2);
     let image = Target {
         index: 0,
-        format: Format::R8G8Unorm,
+        format: if unorm16 {
+            Format::R8G8Unorm
+        } else {
+            Format::R32Float
+        },
         layout: Layout::GpuTiled,
         width: WIDTH,
         height: HEIGHT,
@@ -4000,15 +4088,22 @@ fn a_depth_bias_on_a_16_bit_depth_buffer_moves_the_depth_by_its_constant() {
             checked += 1;
             let want = if z < 1.0 {
                 biased += 1;
-                z + BIAS
+                (z + offset).min(1.0)
             } else {
                 1.0
             };
-            let want = (want * 65535.0).round() as i32;
             let at = image.offset(x, y);
-            let got = i32::from(u16::from_le_bytes([zs[at], zs[at + 1]]));
-            if got.abs_diff(want) > 1 {
-                wrong.push(format!("depth at ({x}, {y}): {got}, not {want}"));
+            if unorm16 {
+                let want = (want * 65535.0).round() as i32;
+                let got = i32::from(u16::from_le_bytes([zs[at], zs[at + 1]]));
+                if got.abs_diff(want) > 1 {
+                    wrong.push(format!("depth at ({x}, {y}): {got}, not {want}"));
+                }
+            } else {
+                let got = f32::from_le_bytes(zs[at..at + 4].try_into().unwrap());
+                if (got - want).abs() > 1.0 / (1 << 20) as f32 {
+                    wrong.push(format!("depth at ({x}, {y}): {got}, not {want}"));
+                }
             }
         }
     }
@@ -4019,7 +4114,9 @@ fn a_depth_bias_on_a_16_bit_depth_buffer_moves_the_depth_by_its_constant() {
         &wrong[..wrong.len().min(12)]
     );
     assert!(biased > (WIDTH * HEIGHT / 4) as usize, "{biased} pixels");
-    eprintln!("GZ25d: {biased} biased depths of {checked} match the reference");
+    eprintln!(
+        "GZ25e: {biased} depths of {checked} biased by {offset} (16-bit {unorm16}, integer {integer}) match the reference"
+    );
 }
 
 // ---------------------------------------------------------------------

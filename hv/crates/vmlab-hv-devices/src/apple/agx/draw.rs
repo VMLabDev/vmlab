@@ -101,7 +101,13 @@
 //!   2^15, or by 2^16 when exact (`hk_depth_bias_factor`), the least
 //!   representable value of a 16-bit depth or twice it, so the entry's
 //!   constant is an offset in depth units, which the host takes with
-//!   `VK_EXT_depth_bias_control`'s float representation (r = 1);
+//!   `VK_EXT_depth_bias_control`'s float representation (r = 1). GZ25e:
+//!   the formula follows the job's `isp_ctl` bit ([`zs::DBIAS_IS_INT`]),
+//!   which the Vulkan driver also sets for `FORCE_UNORM` on a float depth
+//!   buffer (its constant over 2^23 or 2^24), and the GL driver's entry,
+//!   GL's units times two, is the same hardware word: an offset of two
+//!   depth units of 0 to 1 for each unit of `glPolygonOffset` on a
+//!   `Z16_UNORM` buffer, which the model gives as the hardware would;
 //! - a compressed depth or stencil buffer, loaded and stored in the form of
 //!   GD6 with its metadata ([`zs::check_plain`]).
 //!
@@ -1344,16 +1350,16 @@ pub fn as_list(
 }
 
 /// The depth bias of a draw that enables it (GZ9c): the entry of the job's
-/// array that `Depth bias/Scissor` names, the host's factors for a float
-/// depth buffer, and for a 16-bit one the hardware's integer formula, whose
-/// constant is an offset in depth units (GZ25d).
+/// array that `Depth bias/Scissor` names, the host's factors, or, where the
+/// job's `isp_ctl` has [`zs::DBIAS_IS_INT`], the hardware's integer
+/// formula, whose constant is an offset in depth units (GZ25d, GZ25e).
 fn depth_bias(
     users: &mut UserVm,
     slot: u32,
     fragment: &Fragment,
     d: &vdm::Draw,
 ) -> Result<zs::DepthBias, String> {
-    let integer = zs::Buffers::of(&fragment.zs)?.depth_format == zs::DepthFormat::Unorm16;
+    let integer = fragment.zs.isp_ctl & zs::DBIAS_IS_INT != 0;
     let index = d
         .ppp
         .depth_bias()

@@ -1,0 +1,16 @@
+#version 450
+// The compute shader of gz29-scene (asahi GZ29, ours): it fills the RGBA8
+// image of 32 by 24 texels that the scene samples, 8 by 8 blocks of two
+// tones over ramps of red, green and blue, every value a whole number of
+// 255ths so that any conforming device stores the same bytes.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba8) uniform writeonly image2D fill;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= 32 || p.y >= 24)
+        return;
+    bool odd = (((p.x >> 3) + (p.y >> 3)) & 1) != 0;
+    vec4 c = odd ? vec4(float(p.x * 8), float(p.y * 10), 200.0, 255.0)
+                 : vec4(255.0 - float(p.x * 8), 64.0, float(p.y * 10), 255.0);
+    imageStore(fill, p, c / 255.0);
+}

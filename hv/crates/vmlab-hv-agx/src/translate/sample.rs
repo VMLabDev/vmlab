@@ -460,16 +460,20 @@ impl Tx<'_> {
         // with an implicit level a view of the one level it copies
         // (`asahi_compute_blit`: the view's first and last level are the
         // source's), so its sample reads level 0 of the view.
+        // #1915: a vertex shader has no quad, and Mesa writes `auto_lod`
+        // for `textureLod` at level 0 as for an implicit level
+        // (`a_sample_at_level_zero_is_the_code_of_an_implicit_level`),
+        // whose level outside a fragment shader is 0 in GL and Vulkan; so
+        // its `auto_lod` samples level 0.
         let level0 = auto
             && !fetch
             && gather == 0
             && !sparse
-            && !shadow
             && lod_type == "auto_lod"
             && lod.kind == Kind::Imm
             && lod.value == 0
-            && self.stage == Stage::Kernel
-            && self.bindings.imageblock.is_some();
+            && ((self.stage == Stage::Kernel && self.bindings.imageblock.is_some() && !shadow)
+                || self.stage == Stage::Vertex);
         if auto && !fetch && gather == 0 && self.stage != Stage::Fragment && !level0 {
             return Err("an implicit level outside a fragment program".into());
         }

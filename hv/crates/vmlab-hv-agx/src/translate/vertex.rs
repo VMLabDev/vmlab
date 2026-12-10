@@ -74,6 +74,9 @@ pub const TABLE_TOP: u64 = 1 << (39 - 25);
 pub const TABLE_SECOND: u64 = 2048;
 /// The page of the table.
 pub const PAGE: u64 = 1 << 14;
+/// The places an access in a loop keeps its page in, shared by the accesses
+/// of a module (#1915).
+pub const KEPT_PAGES: usize = 4;
 
 /// `Position` and `PointSize` of SPIR-V.
 const BUILTIN_POSITION: u32 = 0;
@@ -107,6 +110,11 @@ pub(super) struct VertexState {
     push: Option<Id>,
     /// The output of each user varying, by UVS index.
     varyings: std::collections::BTreeMap<u32, Id>,
+    /// The kept pages of the accesses in loops (#1882, #1915): the page
+    /// number and its device address, each a `Private` variable, and the
+    /// accesses that took one so far.
+    kept: Vec<(Id, Id)>,
+    sites: usize,
 }
 
 impl Tx<'_> {
@@ -526,23 +534,41 @@ impl Tx<'_> {
     /// table, and whether it maps; the address of the zero bytes where it
     /// does not.
     ///
-    /// #1882: inside a loop each access keeps the page it found last, in
-    /// two `Private` variables of its own, and walks the table again only
-    /// for another page. A thread that walks a buffer, such as the copy of
-    /// dEQP's `commonPrograms`, then reads the two levels of the table once
-    /// a page and not at every word. The table does not change during a
+    /// #1882: inside a loop an access keeps the page it found last, in two
+    /// `Private` variables, and walks the table again only for another
+    /// page. A thread that walks a buffer, such as the copy of dEQP's
+    /// `commonPrograms`, then reads the two levels of the table once a page
+    /// and not at every word. The table does not change during a
     /// submission, and a page that does not map is kept as 0, which no
     /// page of the table is.
+    ///
+    /// #1915: the accesses of a module share [`KEPT_PAGES`] places, the
+    /// n-th access in a loop the place n modulo [`KEPT_PAGES`], so that
+    /// neighbouring accesses of a pass (the load and the store of a copy)
+    /// keep a page each. A place for each access was two 64-bit values
+    /// live through the loops for each of the up to 81 accesses of Mesa's
+    /// triangle and quad tessellators, and the tessellation cases failed on
+    /// RADV. A key that matches gives the right page whoever wrote it, so
+    /// sharing changes no result.
     pub(super) fn device_address(&mut self, va: Id) -> (Id, Id) {
         if self.loops == 0 {
             return self.table_walk(va);
         }
         let w = u64_type();
         let b = Type::Bool;
-        let never = self.m.constant_u64(u64::MAX);
         let c0 = self.m.constant_u64(0);
-        let key = self.m.variable_init(num::SC_PRIVATE, &w, never);
-        let kept = self.m.variable_init(num::SC_PRIVATE, &w, c0);
+        let place = self.vs.sites % KEPT_PAGES;
+        self.vs.sites += 1;
+        let (key, kept) = match self.vs.kept.get(place) {
+            Some(&k) => k,
+            None => {
+                let never = self.m.constant_u64(u64::MAX);
+                let key = self.m.variable_init(num::SC_PRIVATE, &w, never);
+                let kept = self.m.variable_init(num::SC_PRIVATE, &w, c0);
+                self.vs.kept.push((key, kept));
+                (key, kept)
+            }
+        };
         let k14 = self.m.constant_u64(14);
         let number = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k14]);
         let last = self.m.emit(op::LOAD, &w, &[key]);
