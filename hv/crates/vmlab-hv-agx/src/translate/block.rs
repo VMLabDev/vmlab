@@ -52,6 +52,35 @@ impl Tx<'_> {
         Ok(x * y)
     }
 
+    /// The class of the texels an `st_tile` of `format` puts into a block:
+    /// the format's, but signed for an integer format when an image the
+    /// kernel writes its block into is signed (GZ28n). Mesa's blit into a
+    /// signed image of 8 or 16 bits a channel clamps each value and
+    /// truncates it to 16 bits (`asahi_blit_compute_shader`'s `nir_u2u16`),
+    /// so the register holds the value's low 16 bits, which the block
+    /// widens with their sign, as a fragment program's signed tile does
+    /// (GZ28e).
+    fn block_class(&self, format: u32) -> Class {
+        let class = format_class(format);
+        if class != Class::Uint {
+            return class;
+        }
+        let Some(block) = &self.bindings.imageblock else {
+            return class;
+        };
+        let signed = block.extents.iter().any(|(slot, _)| {
+            match self.address_image(*slot) {
+                Some(img) => img.format.class() == Class::Sint,
+                None => self.image_class(*slot) == Ok(Class::Sint),
+            }
+        });
+        if signed {
+            Class::Sint
+        } else {
+            class
+        }
+    }
+
     /// `st_tile` with explicit coordinates in a kernel with an imageblock:
     /// the texel of the block at the coordinate, its components in the
     /// mask from the value.
@@ -71,7 +100,7 @@ impl Tx<'_> {
             return Err("st_tile into a block for no sample or a computed one".into());
         }
         let offset = ins.immediate("offset").unwrap_or(0) as u32;
-        let class = format_class(ins.modifier("format").unwrap_or(0));
+        let class = self.block_class(ins.modifier("format").unwrap_or(0));
         let var = self.block(offset, class)?;
         let u = u32_type();
         let b = Type::Bool;

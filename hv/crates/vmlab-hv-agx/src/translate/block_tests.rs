@@ -320,3 +320,69 @@ fn an_i16_imgwblk_of_a_block_filled_as_f16_writes_its_floats() {
         }
     }
 }
+
+/// GZ28n: the blit into a signed image of 8 bits a channel, as Mesa writes
+/// it: the texels in 16-bit registers, their low 16 bits
+/// (`asahi_blit_compute_shader`'s `nir_u2u16`), stored by an `st_tile` of
+/// `i8`. The blit of [`BLIT_F16`] with its `st_tile` made `i8`.
+#[test]
+fn a_block_of_16_bit_integers_into_a_signed_image_keeps_their_sign() {
+    let code = BLIT_F16.replace("09100e03f8048000", "09100e00f8048000");
+    let program = from_parts(&hex(&code), None).unwrap();
+    let bindings = Bindings {
+        textures: vec![(0, Class::Sint)],
+        images: vec![(2, Class::Sint)],
+        ..bindings(true)
+    };
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let mut uniforms = vec![0u32; 10];
+    uniforms[2] = AT[0];
+    uniforms[3] = AT[1];
+    uniforms[6] = 0.5f32.to_bits();
+    uniforms[7] = 0.5f32.to_bits();
+    uniforms[8] = 1.0f32.to_bits();
+    uniforms[9] = 1.0f32.to_bits();
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    for (c, g) in [64u32, 32, 1].into_iter().enumerate() {
+        push[4 + 2 * c] = g;
+    }
+    let grid = Grid {
+        groups: [2, 1, 1],
+        local: [32, 32, 1],
+        limit: None,
+    };
+    /// A texel of negative and positive integers from the place asked.
+    fn signed(q: &Sample) -> [i32; 4] {
+        let (x, y) = (q.coord[0] as i32, q.coord[1] as i32);
+        [-x - 1, -y - 100, -128, 127]
+    }
+    #[derive(Default)]
+    struct Signed {
+        writes: HashMap<(u32, u32), [u32; 4]>,
+    }
+    impl DeviceMemory for Signed {
+        fn read(&self, _: u64) -> Option<u32> {
+            None
+        }
+        fn write(&mut self, _: u64, _: u32) -> bool {
+            false
+        }
+        fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+            Some(signed(q).map(|v| v as u32))
+        }
+        fn write_texel(&mut self, _: u32, coord: [u32; 3], texel: [u32; 4]) -> bool {
+            self.writes.insert((coord[0], coord[1]), texel);
+            true
+        }
+    }
+    let mut device = Signed::default();
+    exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+    assert_eq!(device.writes.len(), 24 * 22, "every write inside the image");
+    for y in AT[1]..EXTENT[1] {
+        for x in AT[0]..EXTENT[0] {
+            let (gx, gy) = ((x - AT[0]) as i32, (y - AT[1]) as i32);
+            let want = [-gx - 1, -gy - 100, -128, 127].map(|v| v as u32);
+            assert_eq!(device.writes.get(&(x, y)), Some(&want), "({x}, {y})");
+        }
+    }
+}
