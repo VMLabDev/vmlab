@@ -1,0 +1,162 @@
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_10 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesB
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_12 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesB
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_16 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesB
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_17 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesB
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_20 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesB
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_24 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesB
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_10 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cp
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_12 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cp
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_16 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cp
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_17 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cp
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_20 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cp
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_24 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cp
+@R dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict Fail (Some buffer values were incorrect)
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict apple/agx: the renderer is on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict apple/agx: the fragment shader at 0x11fff982c0 refused (0):
+preamble    0: 0501000d10c0f200       load     r0_r1_r2_r3, du8, 0, i32, xyzw, a
+preamble    8: 3800                   wait     a
+preamble    a: 7e11400a8000           mov      r4, r0
+preamble   10: 7e15420a8000           mov      r5, r1
+pr
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict apple/agx: the fragment shader at 0x11fff982c0 refused (1):
+main   3e: 921148221a48203a       csel     $r4, r4, u17, r4, u17, ult
+main   46: 8e150c4068000000       iadd     $r5, 12, $r2.sx
+main   4e: 92154a221a4a203a       csel     $r5, r5, u17, r5, u17, ult
+main   56: 8e0d463600000000       iadd   
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict apple/agx: the fragment shader at 0x11fff982c0 refused (2):
+main   fe: 0581ac0610f81200       load     r16, dr14, r5, lsl 2, i32, x, coherent, a
+main  106: 0589c04610f01200       load     r17, dr8, r6, i32, x, coherent, b
+main  10e: 0591640610f41200       load     r18, dr10, r3, lsl 1, i32, x, coher
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict apple/agx: the fragment shader at 0x11fff982c0 refused (3):
+main  192: 0e090f4064000000       iadd     r2, 15, r2.sx
+main  19a: 522844821900           if       r2, u12, 1, ult
+main  1a0: 0e0903a066000000       iadd     r2, 3, r21.sx
+main  1a8: 7e1d01088000           mov      r7, 1
+main  1ae: 45394c0
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict apple/agx: the fragment shader at 0x11fff982c0 refused (4):
+main  238: 921e600225010110       csel     $r7h, r16, r8, 1, 0, ieq
+main  240: 92184c02004f0010       csel     $r6l, r6, 0, r7h, 0, ieq
+main  248: 920241000000c104       csel     $r0h, r0h, 0, 0, r6l, ieq
+main  250: 920c462228010110       c
+@H dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict apple/agx: the fragment shader at 0x11fff982c0 refused (5):
+main  2e2: 09110004f0fc0003       st_tile  r4_r5_r6_r7, 0, 255, 0, u8norm, xyzw
+main  2ea: 8800                   stop
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_10 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_12 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_16 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_17 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_20 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_24 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_10 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_12 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_16 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_17 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_20 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 apple/agx: the launch at 0x2ffbf5c400: a part of 1 groups went on in 9 more submissions
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf54400: a part of 1 groups went on in 9 more submissions
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf54400: a part of 1 groups went on in 9 more submissions
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_multi_copy Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_1024 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_16777216 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_65536 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_16777216 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_65536 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf54400: a part of 1 groups went on in 9 more submissions
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 Pass (Passed)
+@H dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf54400: a part of 1 groups went on in 9 more submissions
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_multi_copy Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_65536 Pass (Passed)
+# submissions by case: count, longest us, resumed
+@S dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict 6 529311 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_10 2 15263 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_12 3 134 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_16 6 14758 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_17 6 1424 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_20 8 10084 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_24 11 81305 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_10 2 109508 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_12 2 199 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_16 3 824 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_17 3 1433 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_20 4 10811 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 14 18991 9
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_1024 2 149 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 14 18762 9
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_65536 3 789 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_1024 2 147 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 14 18829 9
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_65536 3 781 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_1024 1 8411 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_16777216 7 1745 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_65536 3 254 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_1024 1 280 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_16777216 7 1303 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_65536 3 218 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_multi_copy 1 14406 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_1024 1 96679 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_16777216 4 1829 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_65536 2 196 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_1024 1 126685 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_16777216 4 1728 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_65536 2 177 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_1024 2 159 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 14 19121 9
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_65536 3 794 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_1024 2 205 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 14 18941 9
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_65536 3 794 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_1024 1 259 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_16777216 7 1819 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_65536 3 228 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_1024 1 212 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_16777216 7 1573 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_65536 3 216 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_multi_copy 1 379 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_1024 1 216 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_16777216 260 1400 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_65536 3 143 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_1024 1 172 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_16777216 260 1639 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_65536 3 145 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_1024 1 185 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_16777216 260 1593 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_65536 3 161 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_1024 1 243 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_16777216 260 1499 0
+@S dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_65536 3 991 0
