@@ -7,6 +7,9 @@
 #                    the archlinux container of measure/gz6/run.sh
 #   run.sh assets    builds the assets of the seam and runs nothing
 #   run.sh seam      the seam, gs3-vk samples (local read)
+#   run.sh radv      the multisampled render tests of apple::agx on RADV,
+#                    renderD129, under the same lock (2 samples, which
+#                    lavapipe lacks)
 #
 # The assets go to b1903/assets (the Mesa userland with gs3-vk, m1n1 and
 # the kernel of the stage gz22; a folder of assets of another card may be
@@ -61,6 +64,20 @@ for line in open(sys.argv[1]):
 	echo "lavapipe log $log"
 	exit 0
 fi
+if [ "$what" = radv ]; then
+	start=$(date +%s)
+	CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8 cargo test -q -p vmlab-hv-devices --lib --no-run || exit 1
+	VMLAB_HV_TEST_AGX_RENDER_NODE=/dev/dri/renderD129 VMLAB_HV_TEST_REQUIRE_VULKAN=1 \
+		VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
+		CARGO_TARGET_DIR=$b/target CARGO_BUILD_JOBS=8 \
+		flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 \
+		cargo test -q -p vmlab-hv-devices --lib -- --nocapture --test-threads 1 \
+		apple::agx::render_tests::a_multisampled apple::agx::render_tests::a_layered_multisampled \
+		apple::agx::render_tests::a_draw_fetches_every_sample >"$log" 2>&1
+	r=$?
+	echo "$what exit $r in $(($(date +%s) - start)) s, log $log"
+	exit 0
+fi
 cd hv || exit 1
 d=$b/assets
 mkdir -p "$d"
@@ -78,7 +95,7 @@ echo "assets: $gpu"
 case "$what" in
 assets) exit 0 ;;
 seam) test=a_multisampled_image_on_mesa_honeykrisp_is_read_back_sample_by_sample ;;
-*) echo "run.sh lavapipe | assets | seam" >&2; exit 2 ;;
+*) echo "run.sh lavapipe | radv | assets | seam" >&2; exit 2 ;;
 esac
 start=$(date +%s)
 VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
