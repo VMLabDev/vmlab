@@ -199,12 +199,16 @@ fn texel(q: &Sample) -> [u32; 4] {
     t.map(f32::to_bits)
 }
 
+/// The constant of the case's GLSL, `3.142`, not `PI`.
+#[allow(clippy::approx_constant)]
+const ANGLE: f32 = 3.142;
+
 /// What the GLSL emits for vertex `k` of primitive `p`.
 fn expected(p: usize, k: u32) -> [f32; 4] {
     let n = COUNTS[p] / 2;
     let i = k / 2;
-    let angle = (i as f32 + 0.5) / n as f32 * 3.142;
-    let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+    let angle = (i as f32 + 0.5) / n as f32 * ANGLE;
+    let sign = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
     let b = POINTS[p];
     [
         b[0] + angle.cos() * 0.15,
