@@ -392,6 +392,71 @@ fn a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel() {
     assert_eq!(same, before);
 }
 
+/// GZ28l (F9): a texture view is read through its last level. A view of
+/// one level of a block-compressed image in a format of its blocks names
+/// the image's `Page-aligned layers`, so its padded span is a page from the
+/// level's address; read through its level it ends at its last element and
+/// gives the same texels. The levels after the view's are dropped from the
+/// layout and from its metadata, which a compressed view is resolved by
+/// without reaching them; a sparse view keeps the whole layout.
+#[test]
+fn a_texture_view_is_read_through_its_last_level() {
+    // A level of 4 by 3 blocks of 16 bytes (an ASTC 4x4 level of 16 by 12
+    // texels) viewed as rgba32ui, mipmapped and page aligned.
+    let mut s = shape(Tiling::Gpu, Element::pixel(16), 4, 3);
+    s.mipmapped = true;
+    s.page_aligned_layers = true;
+    let one = texture(s, Dimension::D2);
+    let padded = one.miptree().unwrap();
+    assert_eq!(padded.size, PAGE);
+    let tree = one.read_tree().unwrap();
+    assert_eq!(tree.levels.len(), 1);
+    assert_eq!(tree.size, padded.offset(0, 0, 3, 2) + 16);
+    assert_eq!(tree.size, 14 * 16, "the last element at Morton index 13");
+    let host = pattern(&tree);
+    let mut guest = vec![0u8; tree.size as usize];
+    tree.to_guest(&host, &mut guest);
+    let mut long = guest.clone();
+    long.resize(padded.size as usize, 0xcd);
+    assert_eq!(tree.to_host(&guest), padded.to_host(&long)[..host.len()]);
+    assert_eq!(tree.to_host(&guest), host);
+
+    // Levels 0 and 1 of a compressed 64 by 40 image of four levels: the
+    // span ends in level 1, and level 2's metadata is not read.
+    let mut c = shape(Tiling::Gpu, RGBA8, 64, 40);
+    c.mipmapped = true;
+    c.compressed = true;
+    let mut two = texture(c, Dimension::D2);
+    two.acceleration = Some(0x15_0010_0000);
+    two.last_level = 1;
+    let full = two.miptree().unwrap();
+    assert!(full.levels.len() > 2);
+    assert_eq!(full.metadata.as_ref().unwrap().levels.len(), 3);
+    let tree = two.read_tree().unwrap();
+    assert_eq!(tree.levels[..], full.levels[..2]);
+    let m = tree.metadata.as_ref().unwrap();
+    assert_eq!(m.levels[..], full.metadata.as_ref().unwrap().levels[..2]);
+    assert_eq!(m.size, full.metadata.as_ref().unwrap().size);
+    assert_eq!(tree.size, full.offset(1, 0, 31, 19) + 4);
+    assert!(tree.size < full.size);
+    let host = pattern(&full);
+    let mut guest = vec![0u8; full.size as usize];
+    full.to_guest(&host, &mut guest);
+    let mut meta = vec![0u8; m.size as usize];
+    full.mark_uncompressed(&mut meta);
+    let mut short = guest[..tree.size as usize].to_vec();
+    assert_eq!(tree.resolve_compression(&mut short, &meta), Ok(0));
+    let kept = full.host_offset(2) as usize;
+    assert_eq!(tree.to_host(&short), host[..kept]);
+
+    // A sparse view's page table is of the whole image.
+    let sparse = Texture {
+        sparse: true,
+        ..two
+    };
+    assert_eq!(sparse.read_tree().unwrap(), sparse.miptree().unwrap());
+}
+
 #[test]
 fn compressed_metadata() {
     // 64 by 40 of 4 bytes, compressed: the metadata of level 0 is 4 by 3

@@ -6,6 +6,7 @@
 //! metadata of a compressed target, and the tilebuffer layout of eight
 //! attachments. None of them needs a device.
 
+use super::image::Decompressed;
 use super::miptree;
 use super::target::{self, Format, Layout, Target, View, values};
 use super::vulkan;
@@ -173,7 +174,7 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
             t.mark_meta(&mut meta);
             assert_eq!(
                 t.load_meta(&guest, &meta, &mut back),
-                Ok(0),
+                Ok(Decompressed::default()),
                 "{format:?} {what}"
             );
             assert!(
@@ -284,7 +285,8 @@ fn a_layer_is_a_layer_stride_on_and_a_level_leaves_the_others_alone() {
 /// The metadata of a compressed target: the model marks the rendered
 /// level's tiles uncompressed and leaves the other levels' tiles alone,
 /// loads a tile marked uncompressed or zero as it is, fills a solid tile
-/// with its colour, and refuses any other mode by name.
+/// with its colour, and loads a tile in any other mode as plain, counting
+/// it (GZ28l, F10).
 #[test]
 fn a_compressed_target_is_marked_uncompressed_and_a_solid_tile_is_filled() {
     let meta_at = Some(0x2_0000_0000);
@@ -349,7 +351,7 @@ fn a_compressed_target_is_marked_uncompressed_and_a_solid_tile_is_filled() {
     meta[at..at + 8].copy_from_slice(&solid.to_le_bytes());
     let mut packed = vec![0u8; base.packed_size()];
     base.load(&guest, &mut packed);
-    assert_eq!(base.load_meta(&guest, &meta, &mut packed), Ok(1));
+    assert_eq!(base.load_meta(&guest, &meta, &mut packed), Ok(solid_tiles(1)));
     let px = |x: usize, y: usize| {
         let at = ((48 * 40) + y * 48 + x) * 4;
         [packed[at], packed[at + 1], packed[at + 2], packed[at + 3]]
@@ -363,17 +365,39 @@ fn a_compressed_target_is_marked_uncompressed_and_a_solid_tile_is_filled() {
     }
     assert_eq!(px(15, 16), [0; 4], "outside the tile");
     assert_eq!(px(32, 16), [0; 4], "outside the tile");
-    // Copies that differ, and a mode the model does not decode.
+    // Copies that differ are refused, and so is a short buffer.
     let mut bad = guest.clone();
     bad[from + 4] ^= 1;
     let why = base.load_meta(&bad, &meta, &mut packed).unwrap_err();
     assert!(why.contains("copies that differ"), "{why}");
+    let why = base.load_meta(&guest, &meta[..8], &mut packed).unwrap_err();
+    assert!(why.contains("the metadata is short"), "{why}");
+    // GZ28l (F10): a mode that is neither plain nor solid is memory the
+    // image never wrote. Its texels load as they are in guest memory, as a
+    // plain tile's do, here with a word of texel bytes beside it.
+    let texels: Vec<u8> = (0..guest.len()).map(|n| byte(n, 7)).collect();
+    let mut plain_packed = vec![0u8; base.packed_size()];
+    base.load(&texels, &mut plain_packed);
+    let mut packed = plain_packed.clone();
     meta[at..at + 8].copy_from_slice(&0x1234u64.to_le_bytes());
-    let why = base.load_meta(&guest, &meta, &mut packed).unwrap_err();
-    assert!(
-        why.starts_with("render target 0: the compressed tile (1, 1) of layer 1 is in mode"),
-        "{why}"
+    let other = mtree.metadata_offset(0, 0, 2, 0).unwrap() as usize;
+    meta[other..other + 8].copy_from_slice(b"texels!\0");
+    assert_eq!(
+        base.load_meta(&texels, &meta, &mut packed),
+        Ok(Decompressed {
+            solid: 0,
+            undefined: 2
+        })
     );
+    assert!(packed == plain_packed, "an undefined tile loads as plain");
+}
+
+/// What [`Target::load_meta`] gives for `n` solid tiles and nothing else.
+fn solid_tiles(n: usize) -> Decompressed {
+    Decompressed {
+        solid: n,
+        undefined: 0,
+    }
 }
 
 /// A solid tile of a multisampled target gives every sample of each of its
@@ -406,7 +430,7 @@ fn a_solid_tile_of_four_samples_covers_eight_by_eight_pixels() {
     meta[at..at + 8].copy_from_slice(&target::solid_tile_word(4).unwrap().to_le_bytes());
     let mut packed = vec![0u8; t.packed_size()];
     t.load(&guest, &mut packed);
-    assert_eq!(t.load_meta(&guest, &meta, &mut packed), Ok(1));
+    assert_eq!(t.load_meta(&guest, &meta, &mut packed), Ok(solid_tiles(1)));
     let sample = |x: usize, y: usize, s: usize| {
         let at = ((y * 20 + x) * 4 + s) * 4;
         f32::from_le_bytes(packed[at..at + 4].try_into().unwrap())

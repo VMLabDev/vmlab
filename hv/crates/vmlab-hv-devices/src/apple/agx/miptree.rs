@@ -601,10 +601,15 @@ impl Miptree {
     /// image in a format of its blocks starts at the level's address and
     /// names the image's `Page-aligned layers`, so its padded span is a
     /// whole page from that address, which can run past the image's last
-    /// mapped page. The caller keeps `level` inside the tree.
+    /// mapped page. The caller keeps `level` inside the tree. GZ28l: the
+    /// metadata keeps the levels kept, so a reader of it reaches no level
+    /// past the span; its buffer's size stays.
     pub fn through_level(&self, level: u32) -> Miptree {
         let mut tree = self.clone();
         tree.levels.truncate(level as usize + 1);
+        if let Some(m) = &mut tree.metadata {
+            m.levels.truncate(level as usize + 1);
+        }
         let bytes = u64::from(self.shape.pixel_bytes());
         let end = tree
             .levels

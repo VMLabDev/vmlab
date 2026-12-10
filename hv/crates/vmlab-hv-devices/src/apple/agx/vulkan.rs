@@ -762,7 +762,8 @@ impl VulkanRenderer {
                     continue;
                 }
                 let what = |e: String| format!("the texture at {:#x}: {e}", t.texture.address);
-                let tree = t.texture.miptree().map_err(what)?;
+                // GZ28l (F9): the span ends at the view's last level.
+                let tree = t.texture.read_tree().map_err(what)?;
                 if t.texture.sparse {
                     let host = self.sparse_texture(users, slot, context, watch.as_ref(), t, &tree);
                     let host = host.map_err(what)?;
@@ -950,6 +951,18 @@ pub fn note_undefined_tiles(address: u64, undefined: usize) {
     if undefined > 0 {
         log::debug!(
             "the texture at {address:#x}: {undefined} tiles whose metadata is neither plain nor solid, memory the image never wrote, read as plain (undefined texels, F10)"
+        );
+    }
+}
+
+/// GZ28l (F10): one debug line for a render target loaded with `undefined`
+/// tiles whose metadata, at `meta`, is neither plain nor solid, which
+/// `Target::load_meta` loaded as plain: memory the image never wrote,
+/// undefined texels.
+fn note_undefined_target_tiles(index: u32, meta: u64, undefined: usize) {
+    if undefined > 0 {
+        log::debug!(
+            "render target {index} (metadata at {meta:#x}): {undefined} tiles whose metadata is neither plain nor solid, memory the image never wrote, loaded as plain (undefined texels, F10)"
         );
     }
 }
@@ -1669,7 +1682,9 @@ fn unstored_format(class: Class) -> vk::Format {
 }
 
 /// GZ9c: the metadata at `meta` of a compressed buffer the job loads, which
-/// must say the buffer holds its values plainly ([`zs::check_plain`]).
+/// must say the buffer holds its values plainly ([`zs::check_plain`]). A
+/// tile neither plain nor solid is read as plain, with one debug line
+/// (GZ28l, F10).
 fn zs_meta_check(
     users: &mut UserVm,
     slot: u32,
@@ -1683,7 +1698,13 @@ fn zs_meta_check(
     users
         .read(slot, meta, &mut bytes)
         .map_err(|f| format!("the {what} buffer's metadata at {meta:#x}: {f}"))?;
-    zs::check_plain(&tree, &bytes, what)
+    let undefined = zs::check_plain(&tree, &bytes, what)?;
+    if undefined > 0 {
+        log::debug!(
+            "the {what} buffer (metadata at {meta:#x}): {undefined} tiles whose metadata is neither plain nor solid, memory the buffer never wrote, read as plain (undefined values, F10)"
+        );
+    }
+    Ok(())
 }
 
 /// GZ9c: mark every tile of a compressed buffer the job stored
@@ -3416,12 +3437,16 @@ impl Gpu {
                 // GZ11e L10: a target the background program overwrites
                 // takes nothing from its metadata, whose modes may be
                 // stale (`Background::overwrites`).
-                if let Some((_, meta)) = meta
+                if let Some((va, meta)) = meta
                     && !bg.is_some_and(|b| b.overwrites(target, extent))
-                    && let Err(why) = target.load_meta(span, meta, packed)
                 {
-                    self.free(&staging);
-                    return Err(why);
+                    match target.load_meta(span, meta, packed) {
+                        Ok(found) => note_undefined_target_tiles(target.index, *va, found.undefined),
+                        Err(why) => {
+                            self.free(&staging);
+                            return Err(why);
+                        }
+                    }
                 }
             }
             let tables = match program {
@@ -5268,7 +5293,12 @@ impl Gpu {
                             };
                             d.cmd_begin_query(cb, *queries, q, flags);
                         }
-                        self.record_draw(cb, draw, p, sets, buffers, n, push, split);
+                        let views = draw::host_views(
+                            draw,
+                            plan.shaders[draw.vs].layer,
+                            self.features.multi_viewport,
+                        );
+                        self.record_draw(cb, draw, &views, p, sets, buffers, n, push, split);
                         if let Some(q) = query {
                             d.cmd_end_query(cb, *queries, q);
                         }
@@ -6311,7 +6341,8 @@ impl Gpu {
         }
     }
 
-    /// Record draw `n` of a job into `cb`, inside the render pass; `push`
+    /// Record draw `n` of a job into `cb`, inside the render pass, with the
+    /// host's viewports and scissors `views` (`draw::host_views`); `push`
     /// when its shaders take the address table, `split` when its fragment
     /// shader reads the tile: each primitive is a draw of its own, after a
     /// barrier by region that makes the writes before it visible to its
@@ -6321,6 +6352,7 @@ impl Gpu {
         &self,
         cb: vk::CommandBuffer,
         draw: &draw::Draw,
+        views: &draw::Views,
         p: &DrawPipeline,
         sets: &[vk::DescriptorSet],
         buffers: &DrawBuffers,
@@ -6329,9 +6361,10 @@ impl Gpu {
         split: Option<&dyn Fn()>,
     ) {
         let d = &self.device;
-        // GZ28d: every viewport of the draw, and the scissor of each.
-        let viewports: Vec<vk::Viewport> = draw
-            .viewports
+        // GZ28d: every viewport of the draw, and the scissor of each, as
+        // the host takes them (GZ28l, `draw::host_views`).
+        let viewports: Vec<vk::Viewport> = views
+            .0
             .iter()
             .map(|v| vk::Viewport {
                 x: v.x,
@@ -6342,8 +6375,8 @@ impl Gpu {
                 max_depth: v.max_depth,
             })
             .collect();
-        let scissors: Vec<vk::Rect2D> = draw
-            .scissors
+        let scissors: Vec<vk::Rect2D> = views
+            .1
             .iter()
             .map(|&(x, y, w, h)| vk::Rect2D {
                 offset: vk::Offset2D {
