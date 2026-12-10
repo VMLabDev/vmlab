@@ -696,13 +696,6 @@ impl<'a> Dispatches<'a> {
             guest
         };
         let host = tree.to_host(&guest);
-        // GZ28m (F17): what a kernel's texture holds.
-        log::debug!(
-            "apple/agx: a kernel's texture at {:#x}: {} of {} words not 0",
-            t.texture.address,
-            host.as_chunks::<4>().0.iter().filter(|w| **w != [0; 4]).count(),
-            host.len() / 4
-        );
         let host = match t.image.format.etc {
             Some(etc) => super::super::etc::decode_host(&tree, etc, &host),
             None => host,

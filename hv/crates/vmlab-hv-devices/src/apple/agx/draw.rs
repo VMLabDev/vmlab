@@ -1020,14 +1020,6 @@ fn one(
     index_bytes: &mut u64,
 ) -> Result<Option<Draw>, String> {
     let topology = Topology::of(d.primitive)?;
-    // GZ28m (F16): the shaders and the Output Select of each draw.
-    log::debug!(
-        "apple/agx: a draw's state: the vertex shader at {:#x?}, outputs {:?}, Output Select {:02x?}, the fragment shader {:x?}",
-        d.vertex.pipeline,
-        d.vertex.outputs,
-        d.ppp.parts.get(&Part::OutputSelect),
-        d.ppp.fragment_shader
-    );
     let cull = d
         .ppp
         .part(Part::Cull)
@@ -1166,12 +1158,11 @@ fn one(
         // GZ28m: both programs and the Output Select, for whoever asks the
         // log (F16).
         if log::log_enabled!(log::Level::Debug) {
-            log::debug!(
-                "apple/agx: a varying mismatch: Output Select {:02x?}, the vertex shader at {vs_list:#x}, the fragment shader at {:#x?}",
-                d.ppp.parts.get(&Part::OutputSelect),
-                d.ppp.fragment_shader.map(|f| f.pipeline)
-            );
             let fs_list = d.ppp.fragment_shader.map(|f| f.pipeline);
+            log::debug!(
+                "apple/agx: a varying mismatch: Output Select {:02x?}, the vertex shader at {vs_list:#x}, the fragment shader at {fs_list:#x?}",
+                d.ppp.parts.get(&Part::OutputSelect),
+            );
             for (what, list) in [("the vertex shader", Some(vs_list)), ("the fragment shader", fs_list)] {
                 let Some(list) = list else { continue };
                 let va = fragment.usc_base.wrapping_add(list);
@@ -2018,8 +2009,6 @@ pub fn fragment_storage_images(
                 "{what}: the storage image of slot {ts}: compressed, which Mesa's Vulkan driver does not make"
             ));
         }
-        // GZ28m (F17): each image a fragment shader stores by address.
-        log::debug!("apple/agx: {what}: the storage image of slot {ts}: {image:x?}");
         out.push(
             image
                 .address_image(ts, [0, 1, 2, 3])
@@ -2148,8 +2137,6 @@ pub fn sampled(
             .ok_or_else(|| format!("{what} samples texture {ts}, which no word names"))?;
         let one = || -> Result<TextureUse, String> {
             let texture = texture::decode_texture(&descriptor)?;
-            // GZ28m (F17): each texture a draw samples, for the log.
-            log::debug!("apple/agx: {what}, texture {ts}: {texture:x?}");
             let tree = texture.miptree()?;
             let host = sampling::host_image(&texture, &tree, image)?;
             Ok(TextureUse {
