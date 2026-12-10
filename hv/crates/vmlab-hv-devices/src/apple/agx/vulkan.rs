@@ -1281,8 +1281,9 @@ struct Features {
     depth_bias_clamp: bool,
     /// `VK_EXT_depth_bias_control` with `floatRepresentation`: a depth
     /// bias whose constant is an offset in depth units, the hardware's
-    /// integer formula of a 16-bit depth buffer (GZ25d); with
-    /// `depthBiasExact`, `exact`.
+    /// integer formula, which any job whose `isp_ctl` has
+    /// [`zs::DBIAS_IS_INT`] takes, whatever its depth format (GZ25d,
+    /// GZ25e); with `depthBiasExact`, `exact`.
     depth_bias_float: bool,
     depth_bias_exact: bool,
     /// `fragmentStoresAndAtomics`, `shaderBufferInt64Atomics` and
