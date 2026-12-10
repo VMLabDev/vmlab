@@ -712,6 +712,9 @@ pub fn viewport(v: &vdm::Viewport) -> Result<Viewport, String> {
 /// driver and `PIPE_MAX_VIEWPORTS` of its GL driver (GZ28d).
 pub const MAX_VIEWPORTS: usize = 16;
 
+/// The host viewports of a draw and the scissor of each, in order (GZ28d).
+pub type Views = (Vec<Viewport>, Vec<Rect>);
+
 /// The host viewports of the guest's `guest` and the scissor of each, in a
 /// framebuffer of `extent`, or `None` when the draw draws nothing (GZ28d).
 ///
@@ -731,7 +734,7 @@ pub fn views(
     scissor: Option<Option<u32>>,
     mut read: impl FnMut(u32) -> Result<zs::Scissor, String>,
     extent: (u32, u32),
-) -> Result<Option<(Vec<Viewport>, Vec<Rect>)>, String> {
+) -> Result<Option<Views>, String> {
     let mut viewports = Vec::with_capacity(guest.len());
     let mut scissors = Vec::with_capacity(guest.len());
     for (i, v) in guest.iter().enumerate() {
