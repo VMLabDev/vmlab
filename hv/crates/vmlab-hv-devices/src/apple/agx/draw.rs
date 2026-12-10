@@ -1099,8 +1099,11 @@ fn one(
                 i.restart,
                 d.vertex.restart_index,
                 d.instances,
-                &raw[..raw.len().min(4096)]
+                &raw[..raw.len().min(64)]
             );
+            for (n, part) in raw.chunks(512).enumerate() {
+                log::debug!("apple/agx: GZ19e indices at {:#x} part {n}: {}", i.va, hex(part));
+            }
             count = data.count;
             if count == 0 {
                 return Ok(None);
