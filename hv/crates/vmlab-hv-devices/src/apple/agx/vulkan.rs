@@ -826,6 +826,14 @@ impl VulkanRenderer {
                             let undefined = tree.resolve_compression(&mut guest, &metadata)?;
                             note_undefined_tiles(t.texture.address, undefined);
                             let host = tree.to_host(&guest);
+                            // GZ28m (F17): what a converted texture holds.
+                            log::debug!(
+                                "apple/agx: the texture at {:#x}: {} of {} words not 0, the metadata {}",
+                                t.texture.address,
+                                host.as_chunks::<4>().0.iter().filter(|w| **w != [0; 4]).count(),
+                                host.len() / 4,
+                                super::draw::hex(&metadata[..metadata.len().min(64)])
+                            );
                             Ok((
                                 match t.image.format.etc {
                                     Some(etc) => super::etc::decode_host(&tree, etc, &host),
