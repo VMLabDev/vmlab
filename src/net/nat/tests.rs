@@ -1036,9 +1036,12 @@ async fn assert_forwarded_connection_limit(ports: &[u16], limit: usize) {
     // while it waits for socket I/O. The guest leaves each SYN unanswered,
     // so every admitted flow holds its slot throughout the test.
     let (keep_clock_paused, guard) = std::sync::mpsc::channel::<()>();
+    let (clock_ready, clock_paused) = tokio::sync::oneshot::channel();
     let clock_guard = tokio::task::spawn_blocking(move || {
+        let _ = clock_ready.send(());
         let _ = guard.recv();
     });
+    clock_paused.await.unwrap();
     let (engine, mut rx) = engine();
     engine.learn_mac(GUEST_IP, GUEST_MAC);
 
