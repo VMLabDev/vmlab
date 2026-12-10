@@ -7152,7 +7152,27 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         .filter(|line| wanted.as_ref().is_none_or(|w| w.contains(*line)))
         .map(String::from)
         .collect();
-    let names: Vec<&String> = all.iter().skip(from).step_by(every).take(take).collect();
+    // GZ28b: `VMLAB_HV_TEST_APPLE_<row>_CASES`, a file of case names on
+    // the host, keeps the cases of the list that it names, for a rerun of
+    // the cases of one cause.
+    let chosen: Option<std::collections::BTreeSet<String>> =
+        std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_CASES"))
+            .filter(|path| !path.is_empty())
+            .map(|path| {
+                std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("the case file {path:?}: {e}"))
+                    .lines()
+                    .map(|line| line.trim().to_string())
+                    .filter(|line| !line.is_empty())
+                    .collect()
+            });
+    let names: Vec<&String> = all
+        .iter()
+        .filter(|name| chosen.as_ref().is_none_or(|c| c.contains(*name)))
+        .skip(from)
+        .step_by(every)
+        .take(take)
+        .collect();
     assert!(!names.is_empty(), "no case of {list} from {from}\n{listed}");
     eprintln!(
         "== {row} {list}: {} cases from {from}, one in {every}, of {} ==",

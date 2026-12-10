@@ -3600,6 +3600,7 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
             layers: 1,
             mipmapped: false,
             mipmapped_z: false,
+            min_levels: 0,
             linear_stride: if tiling == Tiling::Linear {
                 16 * 16 + 64
             } else {
@@ -3749,6 +3750,7 @@ fn a_kernel_changes_an_image_by_an_image_atomic_after_a_store() {
             layers: 1,
             mipmapped: false,
             mipmapped_z: false,
+            min_levels: 0,
             linear_stride: 0,
             linear_layer_stride: 0,
             page_aligned_layers: false,
@@ -4269,6 +4271,7 @@ fn pick_scene(name: &str, fixed: u32) -> Scene {
         layers: 1,
         mipmapped: false,
         mipmapped_z: false,
+        min_levels: 0,
         linear_stride: 16,
         linear_layer_stride: 0,
         page_aligned_layers: false,
@@ -4972,6 +4975,7 @@ fn spill_pbe() -> Vec<u8> {
             layers: 1,
             mipmapped: false,
             mipmapped_z: false,
+            min_levels: 0,
             linear_stride: SPILLED_STRIDE,
             linear_layer_stride: 0,
             page_aligned_layers: false,
@@ -5234,6 +5238,7 @@ fn spill_ms_image(dimension: super::texture::Dimension) -> super::image::Written
             layers: 1,
             mipmapped: false,
             mipmapped_z: false,
+            min_levels: 0,
             linear_stride: 0,
             linear_layer_stride: 0,
             page_aligned_layers: false,
@@ -5443,6 +5448,7 @@ fn ms_texture(samples: u32) -> super::texture::Texture {
             layers: 1,
             mipmapped: false,
             mipmapped_z: false,
+            min_levels: 0,
             linear_stride: 0,
             linear_layer_stride: 0,
             page_aligned_layers: false,
