@@ -1581,6 +1581,11 @@ fn build(
         bindings.address_images =
             spilled_images(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
     }
+    if stage == Stage::Vertex && log::log_enabled!(log::Level::Debug) {
+        let mut b = bindings.clone();
+        b.count_steps = false;
+        debug_run_vertex(users, slot, &words, &program, &b, &format!("{what} at {va:#x}"));
+    }
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ24: the GL driver's seam).
@@ -2087,6 +2092,95 @@ pub fn sampled(
         samplers,
         heap,
     })
+}
+
+/// GZ19e, for the run only: the vertex shader run on the executor over
+/// guest memory, for some vertices of the vary_by cases.
+fn debug_run_vertex(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    program: &vmlab_hv_agx::program::Program,
+    bindings: &Bindings,
+    what: &str,
+) {
+    use std::cell::RefCell;
+    use vmlab_hv_agx::exec;
+    use vmlab_hv_agx::translate::{PAGE, TABLE_SECOND, TABLE_TOP};
+    let t = match translate::translate(program, Stage::Vertex, bindings) {
+        Ok(t) => t,
+        Err(e) => {
+            log::debug!("apple/agx: {what}: GZ19e run: {e}");
+            return;
+        }
+    };
+    let Ok(u) = background::uniforms(users, slot, words, 128) else {
+        return;
+    };
+    let uniforms: Vec<u32> = u
+        .chunks(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    const TABLE: u64 = 0x1000_0000;
+    const ZERO: u64 = 0x2000_0000;
+    const OFFSET: u64 = 1 << 44;
+    let second = TABLE + 8 * TABLE_TOP;
+    let cell = RefCell::new(users);
+    let memory = |a: u64| -> Option<u32> {
+        if (TABLE..second).contains(&a) {
+            let i = (a - TABLE) / 8;
+            let e = second + i * TABLE_SECOND * 8;
+            return Some(if a.is_multiple_of(8) { e as u32 } else { (e >> 32) as u32 });
+        }
+        if (second..second + TABLE_TOP * TABLE_SECOND * 8).contains(&a) {
+            let k = (a - second) / 8;
+            let e = OFFSET + k * PAGE;
+            return Some(if a.is_multiple_of(8) { e as u32 } else { (e >> 32) as u32 });
+        }
+        if (ZERO..ZERO + 8).contains(&a) {
+            return Some(0);
+        }
+        let va = a.checked_sub(OFFSET)?;
+        let mut b = [0u8; 4];
+        cell.borrow_mut().read(slot, va, &mut b).ok()?;
+        Some(u32::from_le_bytes(b))
+    };
+    let sample = |q: &exec::Sample| {
+        let x = q.coord[0];
+        let i = ((x - x.floor()) * 4.0).floor() as usize % 4;
+        let mut t = [0f32; 4];
+        t[i] = 1.0;
+        log::debug!("apple/agx: {what}: GZ19e run sample {q:?}");
+        t.map(f32::to_bits)
+    };
+    let none = |_, _, _, _| [0u32; 4];
+    let push = [TABLE as u32, 0, ZERO as u32, 0];
+    for vid in [0u32, 1, 5, 256, 257, 300, 383, 384, 385, 393] {
+        let env = exec::Env {
+            frag_coord: [0.0; 4],
+            sample_id: 0,
+            invocation: [0; 3],
+            uniforms: &uniforms,
+            fetch: &none,
+            read: &none,
+            inputs: &exec::no_inputs,
+            sample: &sample,
+            vertex: [vid, 0],
+            push: &push,
+            memory: &memory,
+        };
+        match exec::run(&t.spirv, &env) {
+            Ok(e) => {
+                let mut v: Vec<_> = e.varyings.iter().map(|(k, x)| (*k, f32::from_bits(*x))).collect();
+                v.sort_by_key(|(k, _)| *k);
+                log::debug!(
+                    "apple/agx: {what}: GZ19e run vertex {vid}: {:?} {v:?}",
+                    e.position.map(|p| p.map(f32::from_bits))
+                );
+            }
+            Err(e) => log::debug!("apple/agx: {what}: GZ19e run vertex {vid}: {e}"),
+        }
+    }
 }
 
 /// GZ19e, for the run only: a program that samples, its descriptors and
