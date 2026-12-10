@@ -639,6 +639,10 @@ struct Tx<'a> {
     exec: Option<Id>,
     /// The loops around the instruction being translated (#1882).
     loops: u32,
+    /// The `if`s around the instruction outside a loop (GZ28): `Some(0)`
+    /// where every thread that runs is active, `None` once a control flow
+    /// instruction leaves the count unknown.
+    ifs: Option<u32>,
     /// A vertex or fragment shader of a draw whose loops count their steps
     /// (#1889, [`Bindings::count_steps`]): its push constants are
     /// [`STEPS_PUSH_BYTES`].
@@ -779,6 +783,7 @@ impl<'a> Tx<'a> {
             written_uniforms: HashSet::new(),
             exec: None,
             loops: 0,
+            ifs: Some(0),
             draw_steps: false,
             hoisted: None,
             fs: frag::FragState::default(),

@@ -219,3 +219,47 @@ fn a_block_written_into_a_3d_image_is_refused_by_name() {
     let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
     assert!(e.to_string().contains("other than 2D or a 2D array"), "{e}");
 }
+
+/// GZ28: the copy kernel of Mesa's Vulkan driver sets the tile offset of
+/// its `imgwblk` before the `if` around it, where every thread runs. The
+/// blit above with its `ldimm r1, 0` moved before that `if` translates
+/// and writes the same texels; a constant set inside an `if` is not known
+/// after its `pop_exec`.
+#[test]
+fn a_tile_offset_set_before_the_if_around_the_imgwblk_is_known() {
+    let moved = BLIT
+        .replace(" 620500000000 b184", " b184")
+        .replace("62000000 5208c1000000", "62000000 620500000000 5208c1000000");
+    assert_ne!(moved, BLIT);
+    let program = from_parts(&hex(&moved), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings(true)).unwrap();
+    let mut uniforms = vec![0u32; 10];
+    uniforms[2] = AT[0];
+    uniforms[3] = AT[1];
+    uniforms[8] = 1.0f32.to_bits();
+    uniforms[9] = 1.0f32.to_bits();
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    for (c, g) in [64u32, 32, 1].into_iter().enumerate() {
+        push[4 + 2 * c] = g;
+    }
+    let grid = Grid {
+        groups: [2, 1, 1],
+        local: [32, 32, 1],
+        limit: None,
+    };
+    let mut device = Device::default();
+    exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+    assert_eq!(device.twice, 0);
+    assert_eq!(device.writes.len(), 24 * 22);
+
+    // The same constant set inside the `if` of the first part instead:
+    // an `if` and its `pop_exec` around `ldimm r1, 0`, then the blit's
+    // own `if` with the `imgwblk` and no `ldimm` of its own.
+    let inside = BLIT.replace(" 620500000000 b184", " b184").replace(
+        "62000000 5208c1000000",
+        "62000000 5208c1000000 620500000000 520e00000000 5208c1000000",
+    );
+    let program = from_parts(&hex(&inside), None).unwrap();
+    let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
+    assert!(e.to_string().contains("not a known constant"), "{e}");
+}

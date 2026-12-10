@@ -235,6 +235,7 @@ impl Tx<'_> {
         self.m.emit_void(op::STORE, &[exec, set]);
         let nodes = structure(code, part)?;
         self.known.clear();
+        self.ifs = Some(0);
         self.part_end = code.last().map(|i| i.offset);
         self.nodes(&nodes, part)
     }
@@ -304,10 +305,32 @@ impl Tx<'_> {
                         self.hoisted = None;
                     }
                     self.guarded(&piece, part)?;
-                    // A value written under the flag is not known after it.
-                    self.known.clear();
+                    // A value written under the flag is not known after it,
+                    // unless every thread that runs on ran it (GZ28): Mesa's
+                    // copy kernel sets the tile offset of its `imgwblk`
+                    // before the `if`s around both.
+                    if self.loops > 0 || self.ifs != Some(0) {
+                        for ins in run {
+                            for d in ins.dests.iter().filter(|d| d.kind == Kind::Reg) {
+                                for h in d.halves() {
+                                    self.known.remove(&h);
+                                }
+                            }
+                        }
+                    }
                 }
-                Node::Flow(ins) => self.flow(ins).map_err(|w| outside(ins, part, w))?,
+                Node::Flow(ins) => {
+                    self.flow(ins).map_err(|w| outside(ins, part, w))?;
+                    let nest = ins.immediate("nest");
+                    self.ifs = match (ins.op, self.ifs, nest) {
+                        (Op::IfIcmp | Op::IfFcmp, Some(n), Some(1)) => Some(n + 1),
+                        (Op::ElseIcmp | Op::ElseFcmp, Some(n), Some(1)) if n > 0 => Some(n),
+                        (Op::PopExec, Some(n), Some(k)) if k <= u64::from(n) => {
+                            Some(n - k as u32)
+                        }
+                        _ => None,
+                    };
+                }
                 Node::Loop(body) => {
                     // #1912: the loop's order in the main part, and the
                     // selection that enters it on the way to a saved
@@ -331,6 +354,8 @@ impl Tx<'_> {
                     if let Some(k) = index {
                         self.resume_at(k);
                     }
+                    // What the body writes is not known at its top.
+                    self.known.clear();
                     self.loops += 1;
                     let body_done = self.nodes(body, part);
                     self.loops -= 1;
