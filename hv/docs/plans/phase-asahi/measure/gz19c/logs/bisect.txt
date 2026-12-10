@@ -1,0 +1,25 @@
+card #1915, helios, RADV renderD129 under win3d-gpu-AMD1.lock, assets of measure/gz19/run.sh in b1915,
+vmlab-hv at 7a1e330e7 with an experiment patch (not committed): VMLAB_AGX_PAGE_KEEP chose which
+accesses in loops keep their page as #1882 made them (two Private variables of their own); the
+other accesses walk the table. "range:a:b" keeps the page at the accesses a to b-1, counted in
+order inside the loops of each kernel. Five cases, one run each:
+  invariance.primitive_set.triangles_equal_spacing_ccw, invariance.primitive_set.quads_equal_spacing_cw,
+  invariance.outer_edge_division.quads_equal_spacing, winding.triangles_ccw, common_edge.triangles_equal_spacing
+
+mode                 kept at                        Fail of 5
+none                 no access                      0
+kernel               every access of a kernel       5
+range:0:100000       every access of a kernel       5   (3 kernels with loops: accesses 0 to 2 in one, up to 80 in the other two)
+range:3:100000       accesses 3 to 80               5
+range:3:30           accesses 3 to 29               0
+range:30:55          accesses 30 to 54              0
+range:55:81          accesses 55 to 80              0
+range:3:40           accesses 3 to 39               4
+range:3:55           accesses 3 to 54               5
+fix (7f44ccc71's code, at 7a1e330e7 + the fix):
+four shared places   every access of a kernel       0
+
+No access is wrong alone; the failures grow with the number of accesses that keep a place of their own.
+On the executor, tess_tri and tess_quad of the corpus (count, prefix sum, tessellate; 40 patches, 3
+partitionings, index buffer and heap across a page boundary) left the same memory with every access
+keeping its page and with none (0 of about 24,000 written words differ).
