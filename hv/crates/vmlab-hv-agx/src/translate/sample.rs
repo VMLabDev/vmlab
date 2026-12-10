@@ -207,7 +207,7 @@ impl Tx<'_> {
         } else {
             super::TEXTURE_BINDING + slot
         };
-        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[super::descriptor_set(self.stage)]);
         self.m.decorate(var, num::DEC_BINDING, &[binding]);
         let depth = matches!(t, Type::Image { depth: true, .. });
         self.textures.insert(slot, (var, t));
@@ -229,7 +229,7 @@ impl Tx<'_> {
         }
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &Type::Sampler);
         let binding = SAMPLER_BINDING + slot;
-        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[super::descriptor_set(self.stage)]);
         self.m.decorate(var, num::DEC_BINDING, &[binding]);
         self.samplers.insert(slot, var);
         self.iface.samplers.push(Sampler { slot, binding });
@@ -251,7 +251,7 @@ impl Tx<'_> {
             Some(v) => v,
             None => {
                 let v = self.m.variable(num::SC_UNIFORM_CONSTANT, &array_t);
-                self.m.decorate(v, num::DEC_DESCRIPTOR_SET, &[0]);
+                self.m.decorate(v, num::DEC_DESCRIPTOR_SET, &[super::descriptor_set(self.stage)]);
                 self.m.decorate(v, num::DEC_BINDING, &[super::HEAP_BINDING]);
                 self.heap = Some(v);
                 self.iface.heap_samplers = n;
