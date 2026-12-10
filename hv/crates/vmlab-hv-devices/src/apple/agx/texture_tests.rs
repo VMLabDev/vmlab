@@ -458,7 +458,10 @@ fn a_texture_view_is_read_through_its_last_level() {
     let full = t.miptree().unwrap();
     let tree = t.read_tree().unwrap();
     let first = full.offset(0, 0, 48, 32);
-    assert!(full.offset(0, 0, 49, 33) + 4 < first + 32, "the copies pass the last element");
+    assert!(
+        full.offset(0, 0, 49, 33) + 4 < first + 32,
+        "the copies pass the last element"
+    );
     assert_eq!(tree.size, first + 32);
     let host = pattern(&full);
     let mut guest = vec![0u8; full.size as usize];

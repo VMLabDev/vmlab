@@ -351,7 +351,10 @@ fn a_compressed_target_is_marked_uncompressed_and_a_solid_tile_is_filled() {
     meta[at..at + 8].copy_from_slice(&solid.to_le_bytes());
     let mut packed = vec![0u8; base.packed_size()];
     base.load(&guest, &mut packed);
-    assert_eq!(base.load_meta(&guest, &meta, &mut packed), Ok(solid_tiles(1)));
+    assert_eq!(
+        base.load_meta(&guest, &meta, &mut packed),
+        Ok(solid_tiles(1))
+    );
     let px = |x: usize, y: usize| {
         let at = ((48 * 40) + y * 48 + x) * 4;
         [packed[at], packed[at + 1], packed[at + 2], packed[at + 3]]

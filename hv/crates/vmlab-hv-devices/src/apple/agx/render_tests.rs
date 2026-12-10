@@ -2585,8 +2585,16 @@ fn a_draw_of_two_viewports_lands_in_the_one_its_vertex_shader_names() {
         ),
         // GZ28l: viewport 2 of a draw of two, and viewport 64, past the 16
         // of the guest's drivers, both draw into viewport 0.
-        (Some(0x0002_0000), vec![left], vec![right, right_low, corner]),
-        (Some(0x0040_0000), vec![left], vec![right, right_low, corner]),
+        (
+            Some(0x0002_0000),
+            vec![left],
+            vec![right, right_low, corner],
+        ),
+        (
+            Some(0x0040_0000),
+            vec![left],
+            vec![right, right_low, corner],
+        ),
     ] {
         let scene = two_viewport_scene(word);
         let notes = run_job(&scene, &mut renderer);

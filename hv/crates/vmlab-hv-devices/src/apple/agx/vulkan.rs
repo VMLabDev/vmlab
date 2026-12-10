@@ -3441,7 +3441,9 @@ impl Gpu {
                     && !bg.is_some_and(|b| b.overwrites(target, extent))
                 {
                     match target.load_meta(span, meta, packed) {
-                        Ok(found) => note_undefined_target_tiles(target.index, *va, found.undefined),
+                        Ok(found) => {
+                            note_undefined_target_tiles(target.index, *va, found.undefined)
+                        }
                         Err(why) => {
                             self.free(&staging);
                             return Err(why);

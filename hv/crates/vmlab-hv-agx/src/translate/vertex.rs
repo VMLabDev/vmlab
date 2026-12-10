@@ -377,9 +377,7 @@ impl Tx<'_> {
         let most = self.m.constant_u32(MAX_VIEWPORTS);
         let inside = self.m.emit(op::U_LESS_THAN, &Type::Bool, &[high, most]);
         let zero = self.m.constant_u32(0);
-        let high = self
-            .m
-            .emit(op::SELECT, &u32_type(), &[inside, high, zero]);
+        let high = self.m.emit(op::SELECT, &u32_type(), &[inside, high, zero]);
         let high = self.m.emit(op::BITCAST, &int, &[high]);
         (low, high)
     }
