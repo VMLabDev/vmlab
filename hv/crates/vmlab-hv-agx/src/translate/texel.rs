@@ -102,7 +102,8 @@ pub struct TexelFormat {
     /// The colour channels (0 to 2) of an 8-bit unorm format are sRGB.
     pub srgb: bool,
     /// The memory channel each component of a store goes to; one past the
-    /// format's channels is dropped.
+    /// format's channels is dropped, and a channel that several components
+    /// name takes the first of them.
     pub store_swizzle: [u8; 4],
     /// What each component of a load reads: a memory channel (0 to 3),
     /// [`SWIZZLE_ONE`] or [`SWIZZLE_ZERO`]. A channel the format lacks
@@ -400,11 +401,23 @@ impl TexelFormat {
         }
     }
 
-    /// The component of a store each memory channel takes.
+    /// The component of a store each memory channel takes: the first
+    /// that names it.
+    ///
+    /// GZ28l: Mesa's `pack_pbe` (`hk_image_view.c`) sets the swizzle of a
+    /// component from the format's channel that holds it and leaves every
+    /// other component's at 0, so the PBE of an r32 image is `[0, 0, 0,
+    /// 0]`: green, blue and alpha name channel 0 too, and are not stores
+    /// to it. Before, the last component that named a channel took it,
+    /// and an `imgw` of an r32 image by address wrote its alpha register,
+    /// which the store's `uvec4` leaves undefined, in place of red
+    /// (`compute.pipeline.basic.image_atomic_op_local_size_1`).
     fn sources(&self) -> [Option<usize>; 4] {
         let mut out = [None; 4];
         for (c, m) in self.store_swizzle.iter().enumerate() {
-            if let Some(o) = out.get_mut(usize::from(*m)) {
+            if let Some(o) = out.get_mut(usize::from(*m))
+                && o.is_none()
+            {
                 *o = Some(c);
             }
         }

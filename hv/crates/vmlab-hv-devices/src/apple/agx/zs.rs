@@ -417,22 +417,24 @@ pub fn meta_size(tree: &Miptree) -> usize {
 
 /// Whether the buffer whose metadata is `meta` holds its values plainly:
 /// every tile is marked uncompressed, or zero as a fresh buffer is. A tile
-/// in another mode is refused by name: the model does not decode a
-/// compressed tile (GD8).
-pub fn check_plain(tree: &Miptree, meta: &[u8], what: &str) -> Result<(), String> {
+/// marked solid is refused by name: the model does not decode a compressed
+/// tile (GD8). GZ28l (F10, the rule of GZ28j): a tile in any other mode is
+/// memory the buffer never wrote, as the model writes only plain tiles,
+/// whose values Vulkan leaves undefined, so it is read as a plain one and
+/// counted. Gives those tiles, for the caller to log.
+pub fn check_plain(tree: &Miptree, meta: &[u8], what: &str) -> Result<usize, String> {
     let Some(m) = &tree.metadata else {
-        return Ok(());
+        return Ok(0);
     };
-    let plain = miptree::uncompressed_tile_word(tree.shape.element.bytes).ok_or_else(|| {
-        format!(
-            "a compressed {what} buffer of {}-byte values",
-            tree.shape.element.bytes
-        )
-    })?;
+    let bytes = tree.shape.element.bytes;
+    let refused = || format!("a compressed {what} buffer of {bytes}-byte values");
+    let plain = miptree::uncompressed_tile_word(bytes).ok_or_else(refused)?;
+    let solid = miptree::solid_tile_word(bytes).ok_or_else(refused)?;
     let &(_, w, h) = m
         .levels
         .first()
         .ok_or("a compressed buffer with no metadata")?;
+    let mut undefined = 0;
     for y in 0..h {
         for x in 0..w {
             let at = tree.metadata_offset(0, 0, x, y).unwrap() as usize;
@@ -440,14 +442,17 @@ pub fn check_plain(tree: &Miptree, meta: &[u8], what: &str) -> Result<(), String
                 .get(at..at + 8)
                 .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
                 .ok_or_else(|| format!("the {what} buffer's metadata is short"))?;
-            if word != 0 && word != plain {
+            if word == solid {
                 return Err(format!(
-                    "a compressed {what} buffer whose tile ({x}, {y}) is in mode {word:#018x}, which the model does not decode"
+                    "a compressed {what} buffer whose tile ({x}, {y}) is solid, which the model does not decode"
                 ));
+            }
+            if word != 0 && word != plain {
+                undefined += 1;
             }
         }
     }
-    Ok(())
+    Ok(undefined)
 }
 
 #[cfg(test)]
@@ -786,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_marked_uncompressed_or_zero_is_plain_and_another_mode_is_refused() {
+    fn metadata_marked_uncompressed_or_zero_is_plain_another_mode_undefined_and_solid_refused() {
         let tree = meta_tree(4, 128, 64).unwrap();
         let mut meta = vec![0u8; meta_size(&tree)];
         // 8 by 4 tiles of 16 by 16, a cache line at least.
@@ -798,10 +803,19 @@ mod tests {
                 .all(|w| w == 0x7f7f_7f7f_7f7f_7f7fu64.to_le_bytes())
         );
         check_plain(&tree, &meta, "depth").unwrap();
+        assert_eq!(check_plain(&tree, &meta, "depth"), Ok(0));
+        // GZ28l (F10): a word neither plain nor solid is memory the buffer
+        // never wrote, read as plain and counted; a solid one is refused.
         let at = tree.metadata_offset(0, 0, 5, 2).unwrap() as usize;
         meta[at] = 0x01;
+        let other = tree.metadata_offset(0, 0, 1, 3).unwrap() as usize;
+        meta[other..other + 8].copy_from_slice(b"ascii!!\0");
+        assert_eq!(check_plain(&tree, &meta, "depth"), Ok(2));
+        meta[at..at + 8].copy_from_slice(&miptree::solid_tile_word(4).unwrap().to_le_bytes());
         let e = check_plain(&tree, &meta, "depth").unwrap_err();
-        assert!(e.contains("tile (5, 2)"), "{e}");
+        assert!(e.contains("tile (5, 2) is solid"), "{e}");
+        let e = check_plain(&tree, &meta[..16], "depth").unwrap_err();
+        assert!(e.contains("metadata is short"), "{e}");
         // A stencil buffer's values are a byte.
         let s = meta_tree(1, 32, 32).unwrap();
         let mut meta = vec![0u8; meta_size(&s)];

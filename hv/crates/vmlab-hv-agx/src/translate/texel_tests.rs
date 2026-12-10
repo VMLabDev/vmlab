@@ -108,6 +108,31 @@ fn the_packed_floats_agree_with_their_extensions() {
     assert_eq!(f32::from_bits(e5.decode([w, 0, 0, 0])[0]), 65408.0);
 }
 
+/// GZ28l: Mesa's PBE of a one-channel image names channel 0 for every
+/// component (`pack_pbe` sets red's and leaves the others at 0), and of a
+/// two-channel image channel 0 for blue and alpha: a channel takes the
+/// first component that names it, whatever the later ones hold.
+#[test]
+fn a_channel_named_by_several_components_takes_the_first() {
+    let mut r32 = format(4, chans(ChannelKind::Uint, &[(32, 0)]), false);
+    r32.store_swizzle = [0, 0, 0, 0];
+    r32.check().unwrap();
+    assert_eq!(r32.encode([0, 7, 9, 0x1000_0002])[0], 0);
+    assert_eq!(r32.encode([5, 0, 0, 0])[0], 5);
+    let mut rg16 = format(4, chans(ChannelKind::Uint, &[(16, 0), (16, 16)]), false);
+    rg16.store_swizzle = [0, 1, 0, 0];
+    rg16.check().unwrap();
+    assert_eq!(rg16.encode([1, 2, 0xffff, 0xffff])[0], 0x0002_0001);
+    // A permutation is kept: BGRA's swizzle.
+    let mut bgra = format(
+        4,
+        chans(ChannelKind::Uint, &[(8, 0), (8, 8), (8, 16), (8, 24)]),
+        false,
+    );
+    bgra.store_swizzle = [2, 1, 0, 3];
+    assert_eq!(bgra.encode([1, 2, 3, 4])[0], 0x0401_0203);
+}
+
 #[test]
 fn integer_and_snorm_channels_truncate_and_extend() {
     let rg16i = format(4, chans(ChannelKind::Sint, &[(16, 0), (16, 16)]), false);

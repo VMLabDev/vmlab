@@ -362,6 +362,33 @@ fn st_var_of_the_layer_word_writes_the_layer_and_the_viewport_from_its_halves() 
     assert_eq!(fx.viewport, None);
 }
 
+/// GZ28l (N3 of #1948): a viewport at or past the 16 of the guest's
+/// drivers is viewport 0, and one below it is kept; the layer is kept
+/// either way.
+#[test]
+fn a_viewport_at_or_past_sixteen_is_viewport_0() {
+    let layered = Bindings {
+        uvs_layer: Some(5),
+        ..bindings()
+    };
+    let memory = Memory::new(VA, |_| 0);
+    for (viewport, want) in [(15u16, 15u32), (16, 0), (17, 0), (0xffff, 0)] {
+        let word = u32::from(viewport) << 16 | 2;
+        let mut code = vec![0x62, 0x01];
+        code.extend(word.to_le_bytes()); // ldimm r0, word
+        code.extend([0x11, 0x00, 0x85, 0x80]); // st_var r0, 5
+        code.extend(LDIMM_R0_ONE);
+        code.extend([0x11, 0x00, 0x83, 0x80]); // st_var r0, 3
+        code.extend(ST_VAR_R0_4_LAST);
+        code.extend(STOP);
+        let program = from_parts(&code, None).unwrap();
+        let t = translate(&program, Stage::Vertex, &layered).unwrap();
+        let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+        assert_eq!(fx.viewport, Some(want), "viewport {viewport}");
+        assert_eq!(fx.layer, Some(2), "viewport {viewport}");
+    }
+}
+
 /// GZ9b: an index other than the position and the point size is a user
 /// varying, a scalar output at location `index / 4`, component `index % 4`;
 /// one the program never writes is not an output, and one written only on

@@ -950,6 +950,92 @@ GZ28_DIR=<work folder> GZ28_CASES=<file with the F7 case> measure/gz28/run.sh te
 GZ28_DIR=<work folder> measure/gz28/run.sh texture 0 "" 100
 ```
 
+## GZ28l: the rest of F9 and F10, a viewport index past the count, and `image_atomic_op_local_size_1` (#1965)
+
+**F10 for the other readers.** `Target::load_meta` (`agx/target.rs`) and
+`zs::check_plain` (`agx/zs.rs`) now apply GZ28j's rule: a metadata word
+that is neither plain nor solid is read as plain, counted and logged once
+at debug level per target or depth buffer. The refusals GZ28j kept stay:
+metadata shorter than the image, a solid tile whose colour copies differ
+or that lies past the image. A solid tile of a compressed depth or stencil
+buffer is still refused by name ("is solid, which the model does not
+decode"), because the model has no decoder for it. No recorded case had
+stopped on these refusals, so the change is covered by unit tests
+(`target_tests`, `zs` tests, the depth test of `render_tests`) and by no
+rerun.
+
+**F9 for texture paths.** A draw's texture reader (`vulkan.rs`) and
+`vulkan_kernels::texture` read `Texture::read_tree()`: the miptree cut at
+the view's last level, the whole tree for a sparse texture. The first
+rerun of `texture.compressed` crashed vmlab-hv in `resolve_compression`
+(`miptree.rs`, a slice end 4 bytes past the span): a solid last tile keeps
+8 colour copies at its start, and the span ended at the last element of
+the level. `through_level` now also keeps the metadata levels of the kept
+levels and ends at the later of the last element and the last tile's
+copies. `a_texture_view_is_read_through_its_last_level` covers a one-level
+view, a compressed two-level span and a 50x34 image whose solid last tile
+reaches past the last element.
+
+**N3: a viewport index past the count is clamped to viewport 0.** Read
+for facts (D3): Honeykrisp (`hk_flush_vp_state`) programs the draw's
+viewports and scissors and passes the index from the shader unchecked, so
+on the hardware the result is undefined, and gallium's draw module, under
+lavapipe, maps an index outside [0, 16) to 0 (`draw_clamp_viewport_idx`).
+No driver drops the primitive. The translator now clamps an index at or
+past 16 to 0 (`vertex.rs`, `layer_viewport`), and a draw whose vertex
+shader writes the viewport gives the host the most viewports it has
+(`min(16, maxViewports)`) padded with copies of viewport 0 and scissor 0
+(`draw::host_views`), so an index past the draw's count lands on viewport
+0. On a host without `multiViewport` an index past 0 is still undefined.
+Tests: `a_viewport_at_or_past_sixteen_is_viewport_0`,
+`a_draw_that_writes_the_viewport_gives_the_host_its_first_past_its_count`
+and two more words in the two-viewport host test of `render_tests`.
+
+**`compute.pipeline.basic.image_atomic_op_local_size_1`.** Traced with a
+local patch (not committed): every texel was the expected value plus
+0x10000002 (input 0x0ea1f462, texel 0x1ea1f464), the PBE descriptor's word
+3 that the preamble leaves in `r11`. The image is `r32`, and Mesa's
+`pack_pbe` sets the swizzle only for the format's channels, so the PBE
+names memory channel 0 for all four components. `TexelFormat::sources()`
+let the last component (alpha, `r11`) take channel 0. The first component
+that names a channel now takes it (`texel.rs`,
+`a_channel_named_by_several_components_takes_the_first`).
+`local_size_8` passed before because its `r11` held 0.
+
+**Reruns** at 0c45d866f (the code of this card), RADV on renderD129 under
+`run.sh`'s lock, lavapipe in its container, recorded in
+`measure/gz28/rerun-gz28l.txt.gz` (657 cases) and
+`rerun-gz28l-lavapipe.txt.gz` (9 cases):
+
+| group | cases | Pass | Fail | NotSupported | against the baseline |
+|---|---|---|---|---|---|
+| compute.pipeline.basic | 78 | 73 | 0 | 5 | `image_atomic_op_local_size_1` Fail to Pass |
+| texture (GZ28b list) | 39 | 29 | 10 | 0 | no Pass to Fail, no crash |
+| glsl (GZ28b list) | 65 | 52 | 13 | 0 | 8 `*_vertex` cases Fail to Pass |
+| tessellation (first 4 groups) | 276 | 97 | 0 | 179 | no change |
+| geometry | 199 | 179 | 0 | 20 | `input.triangle_strip_adjacency.vertex_count_0` Fail to Pass |
+
+Over texture, glsl and compute: 145 Pass to Pass, 9 Fail to Pass, 23 Fail
+to Fail, 5 NotSupported, none Pass to Fail. The ones that still fail are 9
+ASTC textures (GH15), `2d_array.formats.e5b9g9r9_ufloat`, 5
+`texturequerylod` and 8 `texture_gather` cases on `d32f`. The 8 glsl and
+the geometry case that now pass were not traced, and are not claimed for
+this card: other changes of `next` since GZ28b and GZ28d touch them.
+Under lavapipe both `image_atomic_op` cases pass, `bc1` and `eac` pass and
+the 5 ASTC cases fail image verification as before. No Xid and no lost
+device was seen.
+
+No Apple file is in the repo or the run. Mesa's sources were read for the
+facts above and nothing was copied.
+
+Commands (in the checkout of the branch):
+
+```
+GZ28_DIR=<work folder> GZ28_CASES=<case file> measure/gz28/run.sh compute 0
+GZ28_DIR=<work folder> measure/gz28/run.sh tessellation 0 "" 4
+GZ28_LAVAPIPE=1 GZ28_DIR=<work folder> GZ28_CASES=<case file> measure/gz28/run.sh texture 0
+```
+
 ## GZ28f: the stack ops in the decoder table (S6)
 
 Card #1950, S6. Mesa's `src/asahi/isa/AGX2.xml`, `agx_pack.c`,
