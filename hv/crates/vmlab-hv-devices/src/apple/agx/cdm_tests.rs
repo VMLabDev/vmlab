@@ -1683,8 +1683,8 @@ fn a_kernel_that_writes_a_compressed_image_has_it_decompressed_before_its_launch
     });
 }
 
-/// GZ28j (F9, N3): the image's layout ends a whole tile (here a page) past
-/// its address, but its one level ends half way: an image placed so that
+/// GZ28j (F9, N3): the image's page-aligned layer ends a page past its
+/// address, but its one level ends half way: an image placed so that
 /// its level ends at the last mapped page is decompressed and dispatched,
 /// its span read and written up to the level's last texel and no further.
 #[test]
@@ -1764,7 +1764,9 @@ fn kernel_on_compressed_image(place: impl Fn(&super::miptree::Miptree, u64) -> u
         min_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
-        page_aligned_layers: false,
+        // As the PBE of an image of Mesa's Vulkan driver names it: the
+        // layer a page, half of it past the level.
+        page_aligned_layers: true,
         compressed: false,
         samples: 1,
     };
