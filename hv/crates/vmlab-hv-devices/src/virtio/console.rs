@@ -1866,20 +1866,18 @@ mod tests {
             f.post_ctrl_rx(i);
         }
         f.send_ctrl(BAD_ID_FOR_TEST, EV_DEVICE_READY, 1);
-        wait_for("configured ports only", || f.vqs[3].used_idx(&f.mem) == 1);
-        assert_eq!(
-            f.ctrl_delivered(),
-            vec![
-                (1, EV_PORT_ADD, 1, Vec::new()),
-                (2, EV_PORT_ADD, 1, Vec::new()),
-            ]
-        );
+        // The transmit descriptor is returned before the worker dispatches
+        // the request and publishes the response on the receive queue.
+        f.settle();
+        let mut expected = vec![
+            (1, EV_PORT_ADD, 1, Vec::new()),
+            (2, EV_PORT_ADD, 1, Vec::new()),
+        ];
+        assert_eq!(f.ctrl_delivered(), expected);
         f.send_ctrl(2, EV_PORT_READY, 1);
-        wait_for("named agent port", || f.vqs[3].used_idx(&f.mem) == 2);
-        assert_eq!(
-            f.ctrl_delivered().last().unwrap(),
-            &(2, EV_PORT_NAME, 0, b"vmlab.agent.0".to_vec())
-        );
+        f.settle();
+        expected.push((2, EV_PORT_NAME, 0, b"vmlab.agent.0".to_vec()));
+        assert_eq!(f.ctrl_delivered(), expected);
     }
 
     #[test]
