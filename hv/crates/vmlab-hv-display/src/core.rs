@@ -868,7 +868,18 @@ impl DisplayServer {
         let input = handle
             .join()
             .map_err(|_| io::Error::other("display input thread panicked"))?;
-        result?;
+        // The peer can close while the writer is sending an update, before
+        // the input thread has marked the session closed.
+        match result {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                ) => {}
+            result => result?,
+        }
         match input {
             Err(error)
                 if matches!(
