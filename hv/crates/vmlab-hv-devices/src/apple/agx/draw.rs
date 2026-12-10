@@ -1138,6 +1138,25 @@ fn one(
         .iter()
         .find(|place| !written.contains(place))
     {
+        // GZ28m: both programs and the Output Select, for whoever asks the
+        // log (F16).
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!(
+                "apple/agx: a varying mismatch: Output Select {:02x?}, the vertex shader at {vs_list:#x}, the fragment shader at {:#x?}",
+                d.ppp.parts.get(&Part::OutputSelect),
+                d.ppp.fragment_shader.map(|f| f.pipeline)
+            );
+            let fs_list = d.ppp.fragment_shader.map(|f| f.pipeline);
+            for (what, list) in [("the vertex shader", Some(vs_list)), ("the fragment shader", fs_list)] {
+                let Some(list) = list else { continue };
+                let va = fragment.usc_base.wrapping_add(list);
+                if let Ok(words) = background::usc(users, slot, va, what)
+                    && let Ok(program) = background::program(users, slot, fragment.usc_base, &words, what)
+                {
+                    log_program(&format!("{what} at {va:#x}"), "of a varying mismatch", &program);
+                }
+            }
+        }
         return Err(format!(
             "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?} and the layer at {layer:?})",
             missing.0, missing.1
