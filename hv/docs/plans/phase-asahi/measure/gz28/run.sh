@@ -3,9 +3,11 @@
 # tests). Run as vmlab on helios from the checkout of the branch.
 #
 #   run.sh assets                    builds the assets and runs nothing
-#   run.sh <list> [<from> <count>]   the cases of the case list <list> of
+#   run.sh <list> [<from> <count> [<every>]]
+#                                    the cases of the case list <list> of
 #                                    the image (api.smoke, glsl, ...), from
-#                                    the case <from> for <count> cases
+#                                    the case <from> for <count> cases, one
+#                                    in <every> of them
 #   run.sh sample                    the gate's sample (all must pass)
 #
 # The assets go to b1921/assets (the Mesa userland, the image of deqp-vk
@@ -26,6 +28,7 @@ mkdir -p "$b/results"
 what=${1:-api.smoke}
 from=${2:-0}
 count=${3:-}
+every=${4:-1}
 stamp=$(date +%Y%m%d-%H%M%S)
 log=$b/results/$what-$from-$stamp.log
 cd hv || exit 1
@@ -55,7 +58,7 @@ VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 	VMLAB_HV_TEST_APPLE_GZ22_DEQP="$deqp" \
 	VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE=/dev/dri/renderD129 \
 	VMLAB_HV_TEST_APPLE_GZ28_LIST="$what" VMLAB_HV_TEST_APPLE_GZ28_FROM="$from" \
-	VMLAB_HV_TEST_APPLE_GZ28_COUNT="$count" \
+	VMLAB_HV_TEST_APPLE_GZ28_COUNT="$count" VMLAB_HV_TEST_APPLE_GZ28_EVERY="$every" \
 	VMLAB_HV_TEST_APPLE_GZ28_OUT="$b/results/$what-$from-$stamp.txt" \
 	VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
 	flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 \

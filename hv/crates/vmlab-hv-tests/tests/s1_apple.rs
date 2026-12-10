@@ -6934,7 +6934,8 @@ fn the_deqp_vk_cases_of_gz28_each_give_a_result() {
 
 /// The cases of the case list `list` of the image of [`gs3_machine`], from
 /// the case `VMLAB_HV_TEST_APPLE_<row>_FROM` (0) for
-/// `VMLAB_HV_TEST_APPLE_<row>_COUNT` cases (all), each run by a start of
+/// `VMLAB_HV_TEST_APPLE_<row>_COUNT` cases (all), one in
+/// `VMLAB_HV_TEST_APPLE_<row>_EVERY` (1) of them, each run by a start of
 /// `deqp-vk` of its own, so that each line vmlab-hv logs about the GPU is
 /// kept with the case that made it. It holds only that every case gave a
 /// result (a crash of `deqp-vk` gives none), and appends `@R <case>
@@ -6957,6 +6958,8 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     };
     let from = number(&format!("VMLAB_HV_TEST_APPLE_{row}_FROM")).unwrap_or(0);
     let take = number(&format!("VMLAB_HV_TEST_APPLE_{row}_COUNT")).unwrap_or(usize::MAX);
+    let every = number(&format!("VMLAB_HV_TEST_APPLE_{row}_EVERY")).unwrap_or(1);
+    assert!(every > 0, "VMLAB_HV_TEST_APPLE_{row}_EVERY is not 0");
     let print =
         std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_PRINT")).is_some_and(|v| !v.is_empty());
     let Some((_dir, mut machine, mut serial)) = gs3_machine(what) else {
@@ -6983,11 +6986,11 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         .filter(|line| line.starts_with("dEQP-VK."))
         .map(String::from)
         .collect();
-    let names: Vec<&String> = all.iter().skip(from).take(take).collect();
+    let names: Vec<&String> = all.iter().skip(from).step_by(every).take(take).collect();
     assert!(!names.is_empty(), "no case of {list} from {from}\n{listed}");
     eprintln!(
-        "== {row} {list}: cases {from} to {} of {} ==",
-        from + names.len(),
+        "== {row} {list}: {} cases from {from}, one in {every}, of {} ==",
+        names.len(),
         all.len()
     );
     // #1882: the host driver's own lines too (RADV prints why it lost a
