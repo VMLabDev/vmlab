@@ -1,0 +1,35 @@
+/home/vmlab/src/stc/b1921/gz21/shim/compute.jsonl: 76 distinct parts, 76 wholly in the table, 2612 instructions
+  matched to Mesa's line: 2612 in 55 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 0 {}
+/home/vmlab/src/stc/b1921/gz21/shim/draw.jsonl: 15 distinct parts, 15 wholly in the table, 386 instructions
+  matched to Mesa's line: 386 in 26 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 0 {}
+/home/vmlab/src/stc/b1921/gz21/shim/geometry.jsonl: 176 distinct parts, 176 wholly in the table, 8041 instructions
+  matched to Mesa's line: 8041 in 47 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 0 {}
+/home/vmlab/src/stc/b1921/gz21/shim/glsl.jsonl: 7165 distinct parts, 7143 wholly in the table, 251507 instructions
+  matched to Mesa's line: 250075 in 72 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 1432 {"stack_adjust": 22, "stack_load": 520, "stack_store": 890}
+  first stack_adjust:    4: b500410522800000       stack_adjust 36: offset 0x4: no instruction of the table matches b500
+  first stack_load:  5b8: 3522004500c01200       stack_load r4, 0, i32, x, b: offset 0x5b8: no instruction of the table matches 3522
+  first stack_store:  120: b5c2000500c31200       stack_store r120, 0, i32, x, a: offset 0x120: no instruction of the table matches b5c2
+/home/vmlab/src/stc/b1921/gz21/shim/query_pool.jsonl: 130 distinct parts, 130 wholly in the table, 3526 instructions
+  matched to Mesa's line: 3526 in 35 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 0 {}
+/home/vmlab/src/stc/b1921/gz21/shim/smoke.jsonl: 3 distinct parts, 3 wholly in the table, 19 instructions
+  matched to Mesa's line: 19 in 6 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 0 {}
+/home/vmlab/src/stc/b1921/gz21/shim/tessellation.jsonl: 475 distinct parts, 475 wholly in the table, 230284 instructions
+  matched to Mesa's line: 230284 in 46 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 0 {}
+/home/vmlab/src/stc/b1921/gz21/shim/texture.jsonl: 80 distinct parts, 80 wholly in the table, 1904 instructions
+  matched to Mesa's line: 1904 in 41 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 0 {}

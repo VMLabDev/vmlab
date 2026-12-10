@@ -158,6 +158,7 @@ pub mod num {
     pub const BUILTIN_SAMPLE_ID: u32 = 18;
     pub const BUILTIN_SAMPLE_MASK: u32 = 20;
     pub const BUILTIN_FRAG_DEPTH: u32 = 22;
+    pub const BUILTIN_HELPER_INVOCATION: u32 = 23;
     pub const BUILTIN_FRAG_STENCIL_REF: u32 = 5014;
     pub const DIM_SUBPASS_DATA: u32 = 6;
     pub const BUILTIN_GLOBAL_INVOCATION_ID: u32 = 28;

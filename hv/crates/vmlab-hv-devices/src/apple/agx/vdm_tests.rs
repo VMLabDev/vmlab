@@ -487,7 +487,13 @@ fn what_gs1_does_not_model_is_refused_by_name() {
     refused(&[1, 0, 0, 0xc0], "with other bits set");
     // A bit that no field covers: bit 9 of a barrier.
     refused(&[0, 2, 0, 0x20], "byte 1 set");
-    // Zero instances.
+}
+
+/// GZ28: an index list of no instances in line is a draw of nothing, as an
+/// indirect one is: Mesa's Vulkan driver writes a `vkCmdDraw` of
+/// `instanceCount` 0 as it is (`hk_draw`), which the renderer then skips.
+#[test]
+fn an_index_list_of_no_instances_in_line_is_a_draw_of_nothing() {
     let mut s = Stream::new();
     s.push(
         &[
@@ -504,7 +510,12 @@ fn what_gs1_does_not_model_is_refused_by_name() {
         ]
         .concat(),
     );
-    refused(&s.words, "no instances");
+    s.terminate();
+    let mut m = Memory::new();
+    m.at(BASE, &s.words);
+    let draws = m.walk(BASE).unwrap();
+    assert_eq!(draws.len(), 1);
+    assert_eq!((draws[0].count, draws[0].instances), (3, 0));
 }
 
 #[test]
@@ -775,10 +786,10 @@ fn an_indirect_index_list_reads_its_draw_from_memory() {
 }
 
 /// An indirect draw of no instances is a draw of nothing, which a kernel
-/// may well compute (a transform feedback of no primitives), not a refusal
-/// as an index list of no instances in line is; a first index past the
-/// buffer leaves a range of no bytes, which the renderer then refuses for
-/// any count above zero; and words outside the context are refused by
+/// may well compute (a transform feedback of no primitives), as an index
+/// list of no instances in line is (GZ28); a first index past the
+/// buffer leaves a range of no bytes, whose indices the renderer reads as
+/// 0 (GZ28); and words outside the context are refused by
 /// name.
 #[test]
 fn an_indirect_draw_of_nothing_is_kept_and_unmapped_words_are_refused() {

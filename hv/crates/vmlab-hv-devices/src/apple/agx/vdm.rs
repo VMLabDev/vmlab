@@ -559,9 +559,10 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
             (0..words).map(w).collect::<Vec<_>>(),
             indices.as_ref().map(|i| (i.va, i.bytes, i.size, i.restart))
         );
-    } else if instances == 0 {
-        return Err(format!("an index list at {at:#x} of no instances"));
     }
+    // GZ28: a list of no instances in line, as an indirect one, is a draw
+    // of nothing: Mesa's Vulkan driver writes a draw of `instanceCount` 0
+    // as it is, and the renderer skips it.
     Ok((
         Draw {
             primitive: hdr.get("Primitive") as u32,

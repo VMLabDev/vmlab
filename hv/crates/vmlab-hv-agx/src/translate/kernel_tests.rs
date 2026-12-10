@@ -759,7 +759,8 @@ fn only_a_draw_shader_with_a_loop_counts_its_steps() {
 /// Mesa's read of a multisampled input attachment takes: the store of
 /// `internal_coverage_mask` (60) and `input_sample_mask` (124) is the bit
 /// of the invocation's sample, and of `samples_log2` (14) the log2 of the
-/// tile's samples, at `OUT + 4 * x` of the pixel.
+/// tile's samples, at `OUT + 4 * x` of the pixel. GZ28: the store of
+/// `is_active_thread` (63) is 1, as the executor runs no helper invocation.
 #[test]
 fn a_fragment_shader_stores_its_sample_masks_and_the_samples_of_the_tile() {
     for (sr, samples, sample_id, want) in [
@@ -768,6 +769,7 @@ fn a_fragment_shader_stores_its_sample_masks_and_the_samples_of_the_tile() {
         (124, 2, 1, 2),
         (14, 4, 0, 2),
         (14, 2, 0, 1),
+        (63, 1, 0, 1),
     ] {
         let program = from_parts(&kernel(sr, STORE, BASE_LO), None).unwrap();
         let b = Bindings {

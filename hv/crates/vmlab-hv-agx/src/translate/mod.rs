@@ -596,6 +596,8 @@ struct Tx<'a> {
     frag_coord: Option<Id>,
     /// The fragment program's `Layer` input (GZ26b2b).
     layer_in: Option<Id>,
+    /// The fragment program's `HelperInvocation` input (GZ28).
+    helper_in: Option<Id>,
     sample_id: Option<Id>,
     invocation: Option<Id>,
     outputs: HashMap<u32, (Id, Class)>,
@@ -637,6 +639,10 @@ struct Tx<'a> {
     exec: Option<Id>,
     /// The loops around the instruction being translated (#1882).
     loops: u32,
+    /// The `if`s around the instruction outside a loop (GZ28): `Some(0)`
+    /// where every thread that runs is active, `None` once a control flow
+    /// instruction leaves the count unknown.
+    ifs: Option<u32>,
     /// A vertex or fragment shader of a draw whose loops count their steps
     /// (#1889, [`Bindings::count_steps`]): its push constants are
     /// [`STEPS_PUSH_BYTES`].
@@ -756,6 +762,7 @@ impl<'a> Tx<'a> {
             interface: Vec::new(),
             frag_coord: None,
             layer_in: None,
+            helper_in: None,
             sample_id: None,
             invocation: None,
             outputs: HashMap::new(),
@@ -776,6 +783,7 @@ impl<'a> Tx<'a> {
             written_uniforms: HashSet::new(),
             exec: None,
             loops: 0,
+            ifs: Some(0),
             draw_steps: false,
             hoisted: None,
             fs: frag::FragState::default(),
@@ -990,6 +998,24 @@ impl<'a> Tx<'a> {
         self.m.emit(op::SHIFT_LEFT_LOGICAL, &u32_type(), &[one, id])
     }
 
+    /// `is_active_thread` of a fragment program (GZ28): 1, and 0 in a
+    /// helper invocation, which Mesa's `load_helper_invocation` compares
+    /// with zero. The host's `HelperInvocation` says which.
+    fn active_thread(&mut self) -> Id {
+        let var = match self.helper_in {
+            Some(v) => v,
+            None => {
+                let v = self.input(&Type::Bool, num::BUILTIN_HELPER_INVOCATION);
+                self.helper_in = Some(v);
+                v
+            }
+        };
+        let helper = self.m.emit(op::LOAD, &Type::Bool, &[var]);
+        let zero = self.m.constant_u32(0);
+        let one = self.m.constant_u32(1);
+        self.m.emit(op::SELECT, &u32_type(), &[helper, zero, one])
+    }
+
     /// The invocation's `SampleId`, a signed 32-bit value.
     fn sample_id_value(&mut self) -> Id {
         let int = Type::Int {
@@ -1173,6 +1199,9 @@ impl<'a> Tx<'a> {
                         // multisampled input attachment walks: its own
                         // sample's bit, for the same reason.
                         Some(60 | 124) if self.stage == Stage::Fragment => self.sample_bit(),
+                        // GZ28: whether the invocation is not a helper,
+                        // Mesa's `load_helper_invocation`.
+                        Some(63) if self.stage == Stage::Fragment => self.active_thread(),
                         // GZ26b2d: the samples of the tile, a constant
                         // of the render pass, the same in every stage
                         // that is not a kernel.
@@ -1181,7 +1210,7 @@ impl<'a> Tx<'a> {
                             .constant_u32(self.bindings.samples.max(1).trailing_zeros()),
                         sr => {
                             return Err(bad(&format!(
-                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask and input_sample_mask",
+                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask and is_active_thread",
                                 sr.and_then(|v| enum_name(crate::isa::SR, v))
                                     .map_or_else(|| format!("{sr:?}"), str::to_string)
                             )));
