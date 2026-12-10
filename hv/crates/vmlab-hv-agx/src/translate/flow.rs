@@ -89,6 +89,12 @@ pub(super) fn has_loop(program: &Program) -> bool {
         .any(|i| i.op == Op::JmpAny && jump_target(i) < i.offset as i64)
 }
 
+/// Whether a part has a loop (#1912).
+pub(super) fn part_has_loop(code: &[Instr]) -> bool {
+    code.iter()
+        .any(|i| i.op == Op::JmpAny && jump_target(i) < i.offset as i64)
+}
+
 pub(super) fn jump_target(ins: &Instr) -> i64 {
     ins.offset as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32)
 }
@@ -235,7 +241,16 @@ impl Tx<'_> {
 
     fn nodes(&mut self, nodes: &[Node], part: &'static str) -> Result<(), TranslateError> {
         let exec = self.exec.expect("a structured part has the flag");
+        // #1912: the main part of a kernel whose threads save themselves.
+        let saves = part == "main" && self.ks.resume.is_some();
         for node in nodes {
+            // #1912: a thread on its way to the loop it saved itself in
+            // runs no node that is not a loop.
+            let skip = match node {
+                Node::Loop(_) => None,
+                _ if saves => self.unless_resuming(),
+                _ => None,
+            };
             match node {
                 Node::Run(run) => {
                     // An instruction that needs its quad takes it here,
@@ -294,6 +309,16 @@ impl Tx<'_> {
                 }
                 Node::Flow(ins) => self.flow(ins).map_err(|w| outside(ins, part, w))?,
                 Node::Loop(body) => {
+                    // #1912: the loop's order in the main part, and the
+                    // selection that enters it on the way to a saved
+                    // thread's loop.
+                    let index = saves.then(|| {
+                        let k = self.ks.next_loop;
+                        self.ks.next_loop += 1;
+                        k
+                    });
+                    let entered =
+                        index.and_then(|k| self.enter_on_way(k, k + resume::count_loops(body)));
                     let header = self.m.id();
                     let start = self.m.id();
                     let latch = self.m.id();
@@ -303,6 +328,9 @@ impl Tx<'_> {
                     self.m.emit_void(op::LOOP_MERGE, &[merge, latch, 0]);
                     self.m.emit_void(op::BRANCH, &[start]);
                     self.m.label(start);
+                    if let Some(k) = index {
+                        self.resume_at(k);
+                    }
                     self.loops += 1;
                     let body_done = self.nodes(body, part);
                     self.loops -= 1;
@@ -310,7 +338,7 @@ impl Tx<'_> {
                     // #1882: a kernel's thread counts its steps against the
                     // bound of a submission; #1889: so does a draw's.
                     if self.stage == Stage::Kernel || self.draw_steps {
-                        self.count_steps(steps(body));
+                        self.count_steps(steps(body), index);
                     }
                     self.m.emit_void(op::BRANCH, &[latch]);
                     self.m.label(latch);
@@ -327,9 +355,11 @@ impl Tx<'_> {
                     self.m
                         .emit_void(op::BRANCH_CONDITIONAL, &[active, header, merge]);
                     self.m.label(merge);
+                    self.end_unless(entered);
                     self.known.clear();
                 }
             }
+            self.end_unless(skip);
         }
         Ok(())
     }

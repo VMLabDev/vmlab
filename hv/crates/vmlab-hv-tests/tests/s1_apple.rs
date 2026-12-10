@@ -7215,6 +7215,114 @@ fn gles3_occlusion_queries_on_mesa_asahi_are_read_back() {
     machine.quit();
 }
 
+/// GZ25e, a depth bias on a 16-bit depth buffer on the GL driver: the
+/// program `gz25e-bias` of the stage gz22's tree draws a flat quad at
+/// window depth 0.5 into a `GL_DEPTH_COMPONENT16` texture under
+/// `glPolygonOffset(0, units)` for five units, and reads every stored
+/// depth back as an integer of 16 bits. Mesa's GL driver writes GL's units
+/// times two into the depth bias entry (`agx_upload_depth_bias`) and sets
+/// `DRM_ASAHI_RENDER_DBIAS_IS_INT` for a `Z16_UNORM` buffer (`agx_pipe.c`),
+/// the bit under which the hardware adds the entry's constant to the depth
+/// as an offset of 0 to 1 (the meaning Mesa's Vulkan driver relies on,
+/// `hk_depth_bias_factor`). The reference is that formula on the host:
+/// each case stores `clamp(0.5 + 2 * units, 0, 1)` times 65535, within one
+/// step, at every pixel. `nocompress` as [`gles3_occlusion_queries_on_mesa_asahi_are_read_back`]
+/// runs; the render node is `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else
+/// `renderD129` (C2: never `renderD128`).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22 and Mesa for aarch64 built from their pinned sources (hv/docs/plans/phase-asahi/measure/gz25b/seam.sh)"
+)]
+fn a_gles3_depth_bias_on_a_16_bit_depth_buffer_is_the_hardware_formula() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ22_LINUX") else {
+        eprintln!(
+            "skipping the GL depth bias of apple GZ25e: set VMLAB_HV_TEST_APPLE_GZ22_LINUX (measure/gz25b/seam.sh)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz25e-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let extra = serde_json::json!({
+        "display": {"device": "apple-boot-fb", "gpu": "agx",
+                    "render_node": node,
+                    "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
+    });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    let run = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp \
+         ASAHI_MESA_DEBUG=nocompress /bin/gz25e-bias; echo gz25e-bias exit $?",
+    );
+    eprintln!("== gz25e-bias ==\n{run}");
+    print_agx_lines(&machine);
+    for line in [
+        "gz25e-bias: GL_RENDERER Apple M1",
+        "gz25e-bias: done",
+        "gz25e-bias exit 0",
+    ] {
+        assert!(
+            run.contains(line),
+            "the program lacks {line:?}\n{run}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let units: [f64; 5] = [0.0, 1.0 / 1024.0, -1.0 / 1024.0, 1.0 / 256.0, 1.0];
+    let mut wrong = Vec::new();
+    for u in units {
+        let want = (0.5 + 2.0 * u).clamp(0.0, 1.0) * 65535.0;
+        let prefix = format!("gz25e-bias: units {u:.8}: depth ");
+        let Some(line) = run
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(prefix.as_str()))
+        else {
+            wrong.push(format!("no line for units {u}"));
+            continue;
+        };
+        let got: Vec<f64> = line
+            .split(" to ")
+            .map(|v| v.trim().parse().unwrap_or(f64::NAN))
+            .collect();
+        if got.len() != 2 || got.iter().any(|g| g.is_nan() || (g - want).abs() > 1.0) {
+            wrong.push(format!("units {u}: depth {line}, not {want:.1}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}\n{run}");
+    let complaints = hv_complaints(&machine);
+    eprintln!("== serial ==\n{}", machine.serial());
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
 /// GZ25b, the baseline of `dEQP-VK.query_pool.occlusion_query.*`: the
 /// case list `query_pool.occlusion_query` of the image of
 /// [`gs3_machine`], one start of `deqp-vk` a case, through
