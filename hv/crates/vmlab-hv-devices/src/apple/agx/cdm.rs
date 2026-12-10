@@ -207,10 +207,13 @@ pub fn next_part(groups: u64, took_ns: u64) -> u64 {
 /// launch of one thread that loops cannot be split into parts; this bounds
 /// it. A thread of a draw has the same most (#1889). An access that walks the address table took about 300 ns on RADV
 /// (G2 of `GZ27-REPORT.md`, 570 ns a pass of a load and a store), about
-/// 9 ns a step, so a thread whose every step is such an access stops after
-/// about 300 ms there; dEQP's copy of 16 MiB needs about 300 million steps
-/// and is refused.
-pub const MAX_THREAD_STEPS: u64 = 1 << 25;
+/// 9 ns a step. #1916: at that rate a thread whose every step is such an
+/// access stops after about 79 ms, under [`SUBMISSION_BOUND_NS`], so that
+/// the first submission of a device, which no rate has sized yet, holds
+/// the bound in its job too (GZ27i: 2^25 steps took about 300 ms of the
+/// 612 ms of RADV's first submission). dEQP's copy of 16 MiB needs about
+/// 300 million steps and is refused.
+pub const MAX_THREAD_STEPS: u64 = 1 << 23;
 
 /// The host time a submission in which a thread ran out of its steps is
 /// held to (#1882): a twentieth of amdgpu's `lockup_timeout` of 2 s.
@@ -277,6 +280,16 @@ pub fn render_thread_budget(render_steps: u64, invocations: u64) -> u64 {
 pub fn render_chunk_limit(render_steps: u64) -> u32 {
     let chunks = render_steps >> vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
     u32::try_from(chunks).unwrap_or(u32::MAX).max(1)
+}
+
+/// The render's count of chunks (#1916): the 32-bit count at
+/// `translate::DRAW_STATUS_COUNT` and its carry at
+/// `translate::DRAW_STATUS_CARRY`, the high half, as one count. A render
+/// whose threads added 2^32 chunks or more is past every limit
+/// [`render_chunk_limit`] gives, where the low half alone could have
+/// wrapped under it.
+pub fn render_count(count: u32, carry: u32) -> u64 {
+    u64::from(carry) << 32 | u64::from(count)
 }
 
 fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {

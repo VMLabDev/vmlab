@@ -120,6 +120,8 @@ pub mod num {
     pub const CAP_INT16: u32 = 22;
     pub const CAP_IMAGE_GATHER_EXTENDED: u32 = 25;
     pub const CAP_STORAGE_IMAGE_MULTISAMPLE: u32 = 27;
+    /// A multisampled storage image of layers (GZ26b2d).
+    pub const CAP_IMAGE_MS_ARRAY: u32 = 48;
     pub const CAP_MIN_LOD: u32 = 42;
     pub const CAP_SAMPLED_CUBE_ARRAY: u32 = 45;
     pub const CAP_SAMPLE_RATE_SHADING: u32 = 35;
