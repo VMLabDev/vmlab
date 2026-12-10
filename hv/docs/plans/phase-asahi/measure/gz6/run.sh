@@ -18,6 +18,7 @@
 # minutes.
 set -eu
 
+checkout=$(pwd -P)
 work=${1:?give a work directory}
 [ "$work" != / ] && [ -n "$work" ] || exit 1
 mkdir -p "$work"
@@ -49,9 +50,11 @@ for line in open(sys.argv[1]):
 cp "$bin" "$work/devices-tests"
 git rev-parse HEAD > "$work/commit.txt"
 
-# P3 on lavapipe.
+# Cargo embeds absolute manifest paths in the AGX tests that read corpora.
+# Mount the checkout at the same path so those lookups work on lavapipe.
 docker run --rm --device /dev/udmabuf -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
-    -v "$work:/w" -v "$virgl/lib:/virgl:ro" archlinux:latest bash -c 'set -eu
+    -v "$checkout:$checkout:ro" -v "$work:/w" -v "$virgl/lib:/virgl:ro" \
+    archlinux:latest bash -c 'set -eu
         pacman -Sy --noconfirm --needed vulkan-swrast vulkan-icd-loader libepoxy libdrm mesa > /w/pacman.log
         pacman -Q vulkan-swrast vulkan-icd-loader > /w/versions-arch.txt
         status=0
