@@ -510,9 +510,8 @@ pub fn translate(
         // The guard of the global size, ahead of everything: a flag where
         // the kernel has a barrier (GZ15), an exchange (GZ17, GD13) or a
         // barrier of GD25 (GZ17d).
-        let group = memory::has_barrier(program)
-            || subgroup::has_exchange(program)
-            || !t.order.is_empty();
+        let group =
+            memory::has_barrier(program) || subgroup::has_exchange(program) || !t.order.is_empty();
         t.kernel_guard(group);
         // #1912: a kernel whose threads are independent and whose main part
         // loops saves a thread past its budget and resumes it in the next

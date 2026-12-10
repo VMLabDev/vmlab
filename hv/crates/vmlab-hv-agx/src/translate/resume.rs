@@ -35,11 +35,11 @@
 //! ([`Interface::resume_bytes`](super::Interface)), and a thread with no
 //! save area is refused as before.
 
-use super::{REG_HALVES, Tx, alu::u64_type, flow::Node};
 use super::kernel::{
     PUSH_GLOBAL, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, Resume, SAVED,
     STATUS_SAVED,
 };
+use super::{REG_HALVES, Tx, alu::u64_type, flow::Node};
 use crate::spirv::{Id, Type, num, op, u16_type, u32_type};
 
 const SC_PHYSICAL_STORAGE_BUFFER: u32 = 5349;
@@ -275,9 +275,7 @@ impl Tx<'_> {
         self.store_word(at, saved);
         let status = self.push_word(PUSH_STATUS);
         let c0 = self.m.constant_u64(0);
-        let named = self
-            .m
-            .emit(op::I_NOT_EQUAL, &Type::Bool, &[status, c0]);
+        let named = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[status, c0]);
         let merge = self.open(named);
         let off = self.m.constant_u64(STATUS_SAVED);
         let at = self.m.emit(op::I_ADD, &u64_type(), &[status, off]);

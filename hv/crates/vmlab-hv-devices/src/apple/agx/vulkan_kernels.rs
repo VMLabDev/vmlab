@@ -998,7 +998,11 @@ impl<'a> Dispatches<'a> {
                 dispatch.spirv.len(),
                 dispatch.grid.global,
                 dispatch.grid.local,
-                if save != 0 { ", threads that save themselves" } else { "" },
+                if save != 0 {
+                    ", threads that save themselves"
+                } else {
+                    ""
+                },
             );
             // #1882: a launch of many groups runs as several submissions,
             // each sized to stay far below the host's limit of a
@@ -1089,7 +1093,14 @@ impl<'a> Dispatches<'a> {
                 );
             }
             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, k.pipeline);
-            d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, k.layout, 0, &[set], &[]);
+            d.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::COMPUTE,
+                k.layout,
+                0,
+                &[set],
+                &[],
+            );
             d.cmd_push_constants(cb, k.layout, vk::ShaderStageFlags::COMPUTE, 0, push);
             let [bx, by, bz] = part.base;
             let [cx, cy, cz] = part.count;
@@ -1235,7 +1246,9 @@ impl compute::Dispatcher for Dispatches<'_> {
             // #1912: a launch whose threads save themselves was submitted
             // when it was recorded, so none is left to save here.
             if waited? {
-                return Err("a thread saved itself in a submission that does not resume it (#1912)".into());
+                return Err(
+                    "a thread saved itself in a submission that does not resume it (#1912)".into(),
+                );
             }
             self.write_back(users)?;
         }
