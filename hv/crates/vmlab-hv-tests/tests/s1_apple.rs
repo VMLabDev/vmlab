@@ -6972,8 +6972,7 @@ const GZ28_SAMPLE: &[&str] = &[
     ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (measure/gz28/run.sh sample)"
 )]
 fn the_deqp_vk_sample_of_gz28_passes() {
-    let Some((_dir, mut machine, mut serial)) = gs3_machine("the dEQP sample of apple GZ28")
-    else {
+    let Some((_dir, mut machine, mut serial)) = gs3_machine("the dEQP sample of apple GZ28") else {
         return;
     };
     let mut n = 0;
@@ -6983,7 +6982,11 @@ fn the_deqp_vk_sample_of_gz28_passes() {
         &mut n,
         "mkdir -p /mnt && mount -t ext4 -o ro,noload /dev/nvme0n1 /mnt; echo mount exit $?",
     );
-    assert!(mount.contains("mount exit 0"), "{mount}\n{}", machine.diagnostics());
+    assert!(
+        mount.contains("mount exit 0"),
+        "{mount}\n{}",
+        machine.diagnostics()
+    );
     let deqp = "cd /mnt/deqp-vk && LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib \
                 MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images=disable \
                 --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa";
