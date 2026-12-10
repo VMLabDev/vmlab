@@ -235,8 +235,11 @@ fn parts(groups: [u32; 3], mut sizes: impl FnMut(&cdm::Part) -> u64, first: u64)
 /// Split, its 32,768 groups start with a part of 2,048 threads, 64 groups
 /// (#1889: sized before any rate is known, no longer 1,024 groups); at the
 /// rate RADV gave (2 s for the whole launch) the next is eight times that,
-/// each later part is sized to 250 ms, 4,015 groups, and no part takes
-/// more than an eighth of the limit.
+/// and each later part is sized to [`cdm::PART_TARGET_NS`] on the device,
+/// 803 groups (#1937: half of [`cdm::SUBMISSION_BOUND_NS`], where #1882
+/// aimed at 250 ms on the host). The host's time of the first part holds
+/// 340 ms of the driver's start-up (G16 of GZ27i), which does not shrink
+/// the second.
 #[test]
 fn the_16_mib_copy_of_non_resident_buffer_copy_src_runs_in_parts_below_the_host_limit() {
     let grid = Grid {
@@ -246,20 +249,33 @@ fn the_16_mib_copy_of_non_resident_buffer_copy_src_runs_in_parts_below_the_host_
     assert_eq!(grid.group_count(), 32_768);
     // RADV's rate: 2.04 s for 32,768 groups.
     let ns_per_group = 2_040_000_000 / 32_768;
+    let mut n = 0;
     let got = parts(
         grid.groups(),
-        |p| cdm::next_part(p.groups(), p.groups() * ns_per_group),
+        |p| {
+            let device_ns = p.groups() * ns_per_group;
+            let start_up = if n == 0 { 340_000_000 } else { 1_500_000 };
+            n += 1;
+            cdm::next_part(
+                p.groups(),
+                cdm::SubmissionTime {
+                    host_ns: device_ns + start_up,
+                    device_ns: Some(device_ns),
+                },
+            )
+        },
         cdm::first_part(grid.threads_per_group()),
     );
     assert_eq!(got[0].count, [64, 1, 1]);
     for p in &got {
         assert!(p.groups() * ns_per_group <= cdm::PART_TARGET_NS, "{p:?}");
     }
+    const { assert!(cdm::PART_TARGET_NS < cdm::SUBMISSION_BOUND_NS) };
     assert_eq!(got[1].base, [64, 0, 0]);
     assert_eq!(got[1].count, [512, 1, 1]);
     assert_eq!(got[2].base, [576, 0, 0]);
-    assert_eq!(got[2].count, [4015, 1, 1]);
-    assert_eq!(got.len(), 11, "{got:?}");
+    assert_eq!(got[2].count, [803, 1, 1]);
+    assert_eq!(got.len(), 43, "{got:?}");
     // The 64 KiB case's launch, 128 groups, stays one dispatch.
     let small = Grid {
         global: [4096, 1, 1],
@@ -353,16 +369,88 @@ fn the_first_part_of_a_launch_is_sized_from_a_safe_start() {
 #[test]
 fn the_next_part_follows_the_rate_of_the_last() {
     let target = cdm::PART_TARGET_NS;
+    let on_device = |device_ns| cdm::SubmissionTime {
+        host_ns: device_ns + 1_000_000,
+        device_ns: Some(device_ns),
+    };
     // 1,024 groups in an eighth of the target: eight times as many.
-    assert_eq!(cdm::next_part(1024, target / 8), 8192);
+    assert_eq!(cdm::next_part(1024, on_device(target / 8)), 8192);
     // 1,024 groups in a millisecond: capped at eight times.
-    assert_eq!(cdm::next_part(1024, 1_000_000), 8192);
+    assert_eq!(cdm::next_part(1024, on_device(1_000_000)), 8192);
     // In twice the target: half as many.
-    assert_eq!(cdm::next_part(1024, 2 * target), 512);
+    assert_eq!(cdm::next_part(1024, on_device(2 * target)), 512);
     // One group past any target: still one.
-    assert_eq!(cdm::next_part(1, 100 * target), 1);
+    assert_eq!(cdm::next_part(1, on_device(100 * target)), 1);
     // No time measured: the cap.
-    assert_eq!(cdm::next_part(3, 0), 24);
+    assert_eq!(cdm::next_part(3, on_device(0)), 24);
+}
+
+/// #1937 (N1 of #1928's review): the parts of a split launch are sized
+/// from the device's time, as the budget of steps is, and aim under
+/// [`cdm::SUBMISSION_BOUND_NS`]. GZ27j measured parts of 240 ms on RADV's
+/// device in `sparse_binding_aliased.buffer_size_2_24`, sized from the
+/// host's time to 250 ms: the part after such a part is cut to what half
+/// the bound holds at its rate. A first part whose host time holds the
+/// driver's start-up grows as its device time says, and the host's time
+/// sizes the part only where the queue writes no timestamps.
+#[test]
+fn the_parts_of_a_split_launch_are_sized_from_the_device_under_the_bound() {
+    let bound = cdm::SUBMISSION_BOUND_NS;
+    assert_eq!(cdm::PART_TARGET_NS, bound / 2);
+    // GZ27j's part: 240 ms on the device for 1,000 groups.
+    let slow = cdm::SubmissionTime {
+        host_ns: 241_000_000,
+        device_ns: Some(240_000_000),
+    };
+    let next = cdm::next_part(1000, slow);
+    assert_eq!(next, 208);
+    assert!(next * 240_000_000 / 1000 <= bound / 2);
+    // RADV's first submission: 340 ms of start-up on the host around a
+    // job of 4 ms on the device (G16 of GZ27i). The device's time grows
+    // the part to the cap; the host's would cut it to nine groups.
+    let first = cdm::SubmissionTime {
+        host_ns: 344_000_000,
+        device_ns: Some(4_000_000),
+    };
+    assert_eq!(cdm::next_part(64, first), 512);
+    let untimed = cdm::SubmissionTime {
+        host_ns: 344_000_000,
+        device_ns: None,
+    };
+    assert_eq!(cdm::next_part(64, untimed), 9);
+    // A launch whose groups cost more in each part than in the one before,
+    // up to twice as much, still holds the bound on the device in every
+    // part after the first.
+    for ns_per_group in [10_000u64, 62_255, 1_000_000, 5_000_000] {
+        let mut cost = ns_per_group;
+        let mut max = cdm::first_part(32);
+        let mut n = 0;
+        let mut left: u64 = 1 << 16;
+        while left > 0 {
+            let groups = max.min(left);
+            let device_ns = groups * cost;
+            if n > 0 {
+                assert!(
+                    device_ns <= bound,
+                    "{ns_per_group} ns a group: part {n} of {groups} groups took {device_ns} ns"
+                );
+            }
+            left -= groups;
+            max = cdm::next_part(
+                groups,
+                cdm::SubmissionTime {
+                    host_ns: device_ns + 1_500_000,
+                    device_ns: Some(device_ns),
+                },
+            );
+            // Every second part's groups cost twice as much, up to eight
+            // times the first's.
+            if n % 2 == 1 && cost < ns_per_group * 8 {
+                cost *= 2;
+            }
+            n += 1;
+        }
+    }
 }
 
 /// #1882: the budget of a thread's steps follows the rate of the last

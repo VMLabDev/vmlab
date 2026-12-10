@@ -1466,9 +1466,136 @@ result for every case as RADV. The six failures are F4 and the five
 
 ### Recipe
 
-The scripts are under `/home/vmlab/src/stc` on helios, run as vmlab:
-`b1928-setup.sh` (the checkout and the assets), `b1928-prebuild.sh`,
+The scripts are in the work folder `/home/vmlab/src/stc/b1928` on
+helios, run as vmlab (#1937 moved them there from `/home/vmlab/src/stc`,
+N2 of #1928's review, and `b1928-pack.sh` now finds `b1928-sum.py`
+there): `b1928-setup.sh` (the checkout and the assets), `b1928-prebuild.sh`,
 `b1928-lvp.sh` (`buffer.ssbo` on lavapipe, as `run.sh lavapipe`),
 `b1928-lvp-unit.sh` (through `stc run card-1928`), `b1928-radv.sh` (the
 whole list and the three render tests under the lock), `b1928-sum.py`
 and `b1928-pack.sh` (the short logs).
+
+## GZ27k: the parts of a split launch sized from the device's time (card #1937)
+
+Measured on helios on 2026-12-10 in `/home/vmlab/src/stc/b1937`, at
+`3c35d2008`, the assets of `measure/gz27c/run.sh` copied from #1921's
+folder (`m1n1`, `mesa`, `linux-gz22` and `deqp`). Lavapipe ran in a
+throwaway `archlinux:latest` container (MD15: `vulkan-swrast 1:26.3.1-3`,
+`vulkan-icd-loader 1.4.363.0-1`). The GPU ran once, on RADV `renderD129`
+(`vulkan-radeon 3:26.2.6-1`) under `flock win3d-gpu-AMD1.lock`, held for
+97 s after a wait of 317 s. The CTS source was read for the facts of
+G24 (D3). No Apple file is in the repo or in CI (C2). The codes go on
+from G22 of GZ27j. The output is in `measure/gz27c/logs/gz27k-*`.
+
+**No device was lost.** No `radv` or `amdgpu` complaint was logged. The
+longest job on the device took 89.1 ms, under `SUBMISSION_BOUND_NS`
+(100 ms): a submission of a looping launch (G22). The longest part of a
+split launch took 50.0 ms on the device, where GZ27j measured 240 ms. The
+longest submission on the host took 277 ms, the device's first, whose
+job took 8 us (G21).
+
+### G23. N1 of #1928: the parts of a split launch
+
+- **The rate** (`cdm::next_part`). The next part of a split launch is
+  sized from the time of the part before it on the device
+  (`SubmissionTime::budget_ns`), as the budget of steps is (G20), and from
+  the host's time only where the queue writes no timestamps.
+  `submit_part` (`vulkan_kernels.rs`) now hands back the
+  `SubmissionTime` of `submit_and_wait`, not a time of its own on the
+  host.
+- **The target** (`cdm::PART_TARGET_NS`). A part aims at half of
+  `SUBMISSION_BOUND_NS`, 50 ms on the device, where #1882 aimed at
+  250 ms on the host. Half the bound leaves room for a part whose groups
+  run up to twice as slow as those of the part that sized it.
+- **Tests** (`cdm_tests.rs`).
+  `the_parts_of_a_split_launch_are_sized_from_the_device_under_the_bound`:
+  after GZ27j's part of 240 ms on the device the next part holds a fifth
+  of its groups, 50 ms at that rate. RADV's first submission, 340 ms of
+  start-up on the host around 4 ms on the device, grows the next part to
+  the cap of eight times, where its host time would cut 64 groups to 9.
+  A launch whose groups cost twice as much every second part, up to eight
+  times the first, holds the bound on the device in every part after the
+  first, at 10 us, 62 us, 1 ms and 5 ms a group.
+  `the_16_mib_copy_of_non_resident_buffer_copy_src_runs_in_parts_below_the_host_limit`
+  now runs 43 parts of at most 803 groups (11 parts of up to 4,015 groups
+  before), with 340 ms of start-up on the host in the first.
+  `the_next_part_follows_the_rate_of_the_last` takes a `SubmissionTime`.
+- **On RADV.** `sparse_binding_aliased.buffer_size_2_24` is a launch of
+  4,194,240 groups (`[8388480, 64, 1]` threads in groups of 128). It ran
+  in 24 submissions, 11 in GZ27j. The parts are whole rows of 65,535
+  groups, about 10 ms each, so a part of the 50 ms target took 40.0 ms or
+  50.0 ms on the device. On lavapipe the same launch took 13
+  submissions; one part took 58.6 ms, its groups slower than those of
+  the part before, under the bound.
+
+### G24. F4: `read_write.sparse_residency_non_resident_strict`
+
+The draw is no longer refused: since GZ26b2d (#1903) the fragment
+shader's stores translate, and the render runs (one render, 190 us on
+RADV's device). The case still fails with "Some buffer values were
+incorrect", on RADV and on lavapipe alike. The cause is H4's, and it is
+not a fault of the model.
+
+- What the case checks (the CTS, D3): a fragment shader reads, writes
+  and reads again `ivec4`s of a storage buffer whose second chunk is
+  not bound. In that chunk it wants zero from both reads; a pixel whose
+  checks fail is red.
+- What the mappings give (H3, H4): Mesa's driver maps an unbound range
+  at its RW address to the shared scratch page, readable and writable,
+  whose bytes are `0xCA`. A storage buffer descriptor holds the RW
+  address. So the first read gives `0xCACACACA` and the second the value
+  the shader just stored, and the check fails as the hardware's does.
+- Mesa's CI fails this case on the hardware (`asahi-agx2-fails.txt`, H4).
+  The model does what the mappings say, and F4 needs no change in it.
+  F4 is closed as named, with the five `strict_copy_dest` cases of H4.
+
+### N3 of #1912 after #1912 and #1916: the `buffer.ssbo` table
+
+`buffer.ssbo` on RADV, at `3c35d2008`, one run of 97 s under the lock
+(`gz27k-radv-buffer-ssbo.txt`), the first on RADV since the merges of
+#1912 and #1916:
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| device_group_sparse_binding_aliased | 6 | 0 | 0 | 6 |
+| device_group_sparse_residency | 6 | 0 | 0 | 6 |
+| read_write | 1 | 0 | 1 | 0 |
+| sparse_binding_aliased | 6 | 6 | 0 | 0 |
+| sparse_residency | 50 | 45 | 5 | 0 |
+| **all** | 69 | 51 | 6 | 12 |
+
+Every case has the result it had in GZ27j, and lavapipe
+(`gz27k-lavapipe-buffer-ssbo.txt`, a run of 128 s) has the same result
+for every case. The six failures are F4 (G24) and the five
+`strict_copy_dest` cases of H4. The longest submissions on RADV:
+
+| Submission | Host | Device |
+| --- | --- | --- |
+| the device's first (`read_write`) | 277 ms | 8 us |
+| a looping launch (five 16 MiB cases, 41 submissions each) | 90.6 ms | 89.1 ms |
+| a part of a split launch (`sparse_binding_aliased.buffer_size_2_24`) | 50.2 ms | 50.0 ms |
+
+### Measurements
+
+- **`just ci::check`** at `3c35d2008`: exit 0.
+- **The `apple::agx` tests on lavapipe** at `3c35d2008`: 357 passed, 0
+  failed (`gz27k-lavapipe-agx-tests.txt`).
+- **Four render tests on RADV `renderD129`** under the lock (end of
+  `gz27k-radv-buffer-ssbo.txt`): the looping draw, the overdraw, the
+  resumed loop (7 resumed submissions) and the launch in parts, 4 passed.
+
+### What is left
+
+- The parts of a launch are whole rows or planes when one fits, so a part
+  can come out below the target by up to a row's time (40 ms of 50 ms in
+  G23). Nothing needs it smaller.
+- H4 and F4 stay failed as Mesa's CI fails them on the hardware.
+
+### Recipe
+
+The scripts are in `/home/vmlab/src/stc/b1937` on helios, run as vmlab:
+`b1937-setup.sh` (the checkout and the assets from b1921),
+`b1937-prebuild.sh`, `b1937-lvp.sh` (`buffer.ssbo` on lavapipe, as
+`run.sh lavapipe`), `b1937-lvp-unit.sh` (through `stc run card-1937`),
+`b1937-radv.sh` (the whole list and four render tests under the lock),
+`b1937-sum.py` and `b1937-pack.sh` (the short logs).
