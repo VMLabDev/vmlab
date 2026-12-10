@@ -374,6 +374,23 @@ impl VulkanRenderer {
         }
     }
 
+    /// Set the budget of a kernel thread's steps and the most it grows to
+    /// (#1912), once the device is open: for a test of a loop that goes on
+    /// in the next submission.
+    #[cfg(test)]
+    pub fn set_step_budget(&mut self, steps: u64) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.step_budget = steps;
+            gpu.step_most = steps;
+        }
+    }
+
+    /// The submissions in which a kernel's saved thread went on (#1912),
+    /// once the device is open.
+    pub fn resumed_submissions(&self) -> Option<u64> {
+        self.gpu.as_ref().map(|gpu| gpu.resumes)
+    }
+
     /// Open the device now; the error says why it does not.
     pub fn open(&mut self) -> Result<&Gpu, String> {
         if let Some(why) = &self.failed {
@@ -1411,6 +1428,12 @@ pub struct Gpu {
     /// The steps a thread of a kernel may take in one submission, from the
     /// rate of the submissions before (#1882, `cdm::next_budget`).
     step_budget: u64,
+    /// The most that budget grows to: [`super::cdm::MAX_THREAD_STEPS`],
+    /// less in a test of a loop that continues in the next submission
+    /// (#1912).
+    step_most: u64,
+    /// The submissions in which a saved thread went on (#1912).
+    resumes: u64,
     /// The steps all the threads of the draws of one render may take, from
     /// the rate of the renders before (#1889, `cdm::render_thread_budget`).
     render_steps: u64,
@@ -2001,6 +2024,8 @@ impl Gpu {
                 features,
                 write_back_ns: 0,
                 step_budget: super::cdm::MAX_THREAD_STEPS,
+                step_most: super::cdm::MAX_THREAD_STEPS,
+                resumes: 0,
                 render_steps: super::cdm::MAX_RENDER_STEPS,
                 submitted: false,
                 _memory: memory.clone(),

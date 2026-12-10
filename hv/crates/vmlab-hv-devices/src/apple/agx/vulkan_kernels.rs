@@ -977,14 +977,28 @@ impl<'a> Dispatches<'a> {
             push[40..48].copy_from_slice(&self.gpu.step_budget.to_le_bytes());
             let status = self.status.as_ref().expect("made with the tables").address;
             push[48..56].copy_from_slice(&status.to_le_bytes());
+            // #1912: the save area of a kernel whose threads save
+            // themselves past their budget, zeroed: no thread has saved.
+            let save = match cdm::save_bytes(dispatch.grid.global, dispatch.resume_bytes) {
+                Some(bytes) => {
+                    let area = self.gpu.host_buffer(bytes)?;
+                    std::ptr::write_bytes(area.map, 0, bytes as usize);
+                    let address = area.address;
+                    self.held.push(area);
+                    address
+                }
+                None => 0,
+            };
+            push[56..64].copy_from_slice(&save.to_le_bytes());
             let groups = dispatch.grid.groups();
             let total = dispatch.grid.group_count();
             log::debug!(
-                "apple/agx: the launch at {:#x}: {} SPIR-V words, global {:?}, local {:?}, {total} thread groups",
+                "apple/agx: the launch at {:#x}: {} SPIR-V words, global {:?}, local {:?}, {total} thread groups{}",
                 dispatch.at,
                 dispatch.spirv.len(),
                 dispatch.grid.global,
                 dispatch.grid.local,
+                if save != 0 { ", threads that save themselves" } else { "" },
             );
             // #1882: a launch of many groups runs as several submissions,
             // each sized to stay far below the host's limit of a
@@ -996,38 +1010,102 @@ impl<'a> Dispatches<'a> {
             let mut max = cdm::first_part(dispatch.grid.threads_per_group()).min(total);
             loop {
                 let part = cdm::part(groups, start, max);
-                let cb = self.begin()?;
-                let d = &self.gpu.device;
-                d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, k.pipeline);
-                d.cmd_bind_descriptor_sets(
-                    cb,
-                    vk::PipelineBindPoint::COMPUTE,
-                    k.layout,
-                    0,
-                    &[set],
-                    &[],
-                );
-                d.cmd_push_constants(cb, k.layout, vk::ShaderStageFlags::COMPUTE, 0, &push);
-                let [bx, by, bz] = part.base;
-                let [cx, cy, cz] = part.count;
-                d.cmd_dispatch_base(cb, bx, by, bz, cx, cy, cz);
-                self.recorded += 1;
-                self.launches.push(dispatch.at);
+                push[64..72].copy_from_slice(&0u64.to_le_bytes());
+                self.record_part(k, set, &push, part, dispatch.at, false)?;
                 start += part.groups();
+                if save == 0 {
+                    if start >= total {
+                        return Ok(());
+                    }
+                    let (took, _) = self.submit_part()?;
+                    max = cdm::next_part(part.groups(), took);
+                    continue;
+                }
+                // #1912: the part runs now, and again while a thread of it
+                // saved itself, each time from where the threads stopped.
+                let (mut took, mut saved) = self.submit_part()?;
+                let mut resumes = 0;
+                while saved {
+                    resumes += 1;
+                    if resumes > cdm::MAX_RESUMES {
+                        return Err(format!(
+                            "a thread of the launch at {:#x} still ran after {} submissions (#1912)",
+                            dispatch.at,
+                            cdm::MAX_RESUMES
+                        ));
+                    }
+                    push[64..72].copy_from_slice(&1u64.to_le_bytes());
+                    // The budget the last submission sized.
+                    push[40..48].copy_from_slice(&self.gpu.step_budget.to_le_bytes());
+                    self.record_part(k, set, &push, part, dispatch.at, true)?;
+                    self.gpu.resumes += 1;
+                    (took, saved) = self.submit_part()?;
+                }
+                if resumes != 0 {
+                    log::debug!(
+                        "apple/agx: the launch at {:#x}: a part of {} groups went on in {resumes} more submissions",
+                        dispatch.at,
+                        part.groups()
+                    );
+                }
                 if start >= total {
                     return Ok(());
                 }
-                let took = self.submit_part()?;
                 max = cdm::next_part(part.groups(), took);
             }
         }
+    }
+
+    /// Record `part` of a launch of the pipeline `k` with its set and push
+    /// constants into the command buffer. A part that resumes (#1912)
+    /// starts with a barrier, so that it sees what the submission before it
+    /// stored, the records of the saved threads among it.
+    unsafe fn record_part(
+        &mut self,
+        k: KernelPipeline,
+        set: vk::DescriptorSet,
+        push: &[u8],
+        part: cdm::Part,
+        at: u64,
+        resumes: bool,
+    ) -> VkResult<()> {
+        // SAFETY: the function's contract: handles of this live device.
+        unsafe {
+            let cb = self.begin()?;
+            let d = &self.gpu.device;
+            if resumes {
+                d.cmd_pipeline_barrier(
+                    cb,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                        .dst_access_mask(
+                            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                        )],
+                    &[],
+                    &[],
+                );
+            }
+            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, k.pipeline);
+            d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, k.layout, 0, &[set], &[]);
+            d.cmd_push_constants(cb, k.layout, vk::ShaderStageFlags::COMPUTE, 0, push);
+            let [bx, by, bz] = part.base;
+            let [cx, cy, cz] = part.count;
+            d.cmd_dispatch_base(cb, bx, by, bz, cx, cy, cz);
+            self.recorded += 1;
+            self.launches.push(at);
+        }
+        Ok(())
     }
 
     /// Run a part of a split launch and what was recorded before it, and
     /// wait (#1882): only the command buffer is freed, the descriptor sets,
     /// uniforms, images and samplers stay for the next part. The host time
     /// of the submission in nanoseconds.
-    unsafe fn submit_part(&mut self) -> VkResult<u64> {
+    /// #1912: and whether a thread of it saved itself.
+    unsafe fn submit_part(&mut self) -> VkResult<(u64, bool)> {
         let started = std::time::Instant::now();
         // SAFETY: the function's contract: a command buffer of this device
         // in the recording state, freed once its submission is waited for.
@@ -1038,13 +1116,17 @@ impl<'a> Dispatches<'a> {
                 .free_command_buffers(self.gpu.pool, &[self.cb]);
             self.cb = vk::CommandBuffer::null();
             self.recorded = 0;
-            waited?;
+            let saved = waited?;
+            Ok((
+                u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+                saved,
+            ))
         }
-        Ok(u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX))
     }
 
-    /// Submit the command buffer and wait for it.
-    unsafe fn submit_and_wait(&mut self) -> VkResult<()> {
+    /// Submit the command buffer and wait for it; whether a thread saved
+    /// itself (#1912).
+    unsafe fn submit_and_wait(&mut self) -> VkResult<bool> {
         // SAFETY: the function's contract: a command buffer of this device
         // in the recording state.
         unsafe {
@@ -1094,22 +1176,28 @@ impl<'a> Dispatches<'a> {
     /// After a submission of `launches` that took `took_ns` on the host
     /// (#1882): the budget of steps for the next, from this one's rate,
     /// and the refusal of the job when a thread ran past its budget.
-    unsafe fn steps_checked(&mut self, launches: &[u64], took_ns: u64) -> VkResult<()> {
+    /// #1912: whether a thread saved itself instead, which ran its whole
+    /// budget as a refused one did and sizes the next budget so.
+    unsafe fn steps_checked(&mut self, launches: &[u64], took_ns: u64) -> VkResult<bool> {
         let Some(status) = &self.status else {
             self.gpu.submitted = true;
-            return Ok(());
+            return Ok(false);
         };
         // SAFETY: the function's contract: the submission that wrote the
-        // host-coherent word has been waited for.
-        let over = unsafe {
-            let word = std::ptr::read_volatile(status.map.cast::<u32>());
-            std::ptr::write_volatile(status.map.cast::<u32>(), 0);
-            word != 0
+        // host-coherent words has been waited for.
+        let (over, saved) = unsafe {
+            let words = status.map.cast::<u32>();
+            let saved_at = words.add(vmlab_hv_agx::translate::STATUS_SAVED as usize / 4);
+            let over = std::ptr::read_volatile(words);
+            let saved = std::ptr::read_volatile(saved_at);
+            std::ptr::write_volatile(words, 0);
+            std::ptr::write_volatile(saved_at, 0);
+            (over != 0, saved != 0)
         };
         let budget = self.gpu.step_budget;
         let first = !std::mem::replace(&mut self.gpu.submitted, true);
         self.gpu.step_budget =
-            cdm::next_budget(budget, cdm::MAX_THREAD_STEPS, took_ns, over, first);
+            cdm::next_budget(budget, self.gpu.step_most, took_ns, over || saved, first);
         if self.gpu.step_budget != budget {
             log::debug!(
                 "apple/agx: the budget of a thread is now {} steps, after a submission of {} us",
@@ -1118,7 +1206,7 @@ impl<'a> Dispatches<'a> {
             );
         }
         if !over {
-            return Ok(());
+            return Ok(saved);
         }
         let at: Vec<String> = launches.iter().map(|a| format!("{a:#x}")).collect();
         Err(format!(
@@ -1144,7 +1232,11 @@ impl compute::Dispatcher for Dispatches<'_> {
             self.record_downloads();
             let waited = self.submit_and_wait();
             self.drop_recorded();
-            waited?;
+            // #1912: a launch whose threads save themselves was submitted
+            // when it was recorded, so none is left to save here.
+            if waited? {
+                return Err("a thread saved itself in a submission that does not resume it (#1912)".into());
+            }
             self.write_back(users)?;
         }
         self.write_back_images(users)

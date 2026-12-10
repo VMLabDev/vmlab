@@ -3378,6 +3378,53 @@ fn a_launch_of_many_groups_runs_in_parts_that_each_start_at_their_own_group() {
     }
 }
 
+/// #1912 on a device: a thread whose loop runs past its budget of steps
+/// saves itself and goes on in the next submission, where before the job
+/// was refused (#1882). Mesa's `loop` of the compute corpus (thread `x`
+/// sums `k ^ x` for `k` below `x & 15`, a pass of 9 steps) over 50 threads
+/// in groups of 16, under a budget of 9 steps that does not grow: a thread
+/// takes two passes a submission, so thread 15's loop of 16 passes, the
+/// last the one that leaves it, goes on over eight submissions. Every place holds what the loop computes, no
+/// place past the global size is written, and no job is refused.
+#[test]
+fn a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission() {
+    use super::cdm_tests::Stream;
+    let (scene, lists) = compute_scene(memfd_memory(), &["loop"]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.set_step_budget(9);
+    const THREADS: u32 = 50;
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([THREADS, 1, 1], [16, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let started = std::time::Instant::now();
+    renderer
+        .run(&compute_job(), &mut users)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let resumed = renderer.resumed_submissions().unwrap();
+    eprintln!(
+        "the job took {:?} on the host, {resumed} submissions resumed",
+        started.elapsed()
+    );
+    assert!(resumed >= 7, "{resumed} submissions resumed");
+    let got = out_words(&scene, 64);
+    for (i, g) in got.iter().enumerate() {
+        let x = i as u32;
+        let want = if x < THREADS {
+            (0..x & 15).map(|k| k ^ x).sum()
+        } else {
+            UNWRITTEN
+        };
+        assert_eq!(*g, want, "OUT[{i}]");
+    }
+}
+
 /// The cache of kernel pipelines has a limit (GR8, GD7): one kernel of as
 /// many local sizes is as many pipelines, and past the limit the cache is
 /// dropped and the job still runs.

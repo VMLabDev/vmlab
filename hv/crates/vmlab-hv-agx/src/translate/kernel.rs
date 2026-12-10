@@ -58,7 +58,24 @@ pub const PUSH_GLOBAL: u32 = 16;
 /// more sets to 1 ([`OVERRUN`]); a status address of 0 has nothing set.
 pub const PUSH_BUDGET: u32 = 40;
 pub const PUSH_STATUS: u32 = 48;
-pub const KERNEL_PUSH_BYTES: u32 = 56;
+/// #1912: after the status word, the device address of the save area of
+/// the launch, one record of [`Interface::resume_bytes`](super::Interface)
+/// a thread by its place in the grid (0: no thread saves, and one past its
+/// budget is refused as before), then a word that is not 0 when the
+/// submission resumes the threads the one before it saved.
+pub const PUSH_SAVE: u32 = 56;
+pub const PUSH_RESUME: u32 = 64;
+pub const KERNEL_PUSH_BYTES: u32 = 72;
+
+/// #1912: the byte of the status word's buffer that a thread which saved
+/// itself sets to 1, so that the host submits the launch again.
+pub const STATUS_SAVED: u64 = 4;
+/// #1912: a thread's record in the save area, in 32-bit words: whether it
+/// saved itself ([`SAVED`]), the loop it continues in, by its order in the
+/// main part, then its registers and its uniform registers, two halves a
+/// word.
+pub const RECORD_HEADER_WORDS: u32 = 2;
+pub const SAVED: u32 = 1;
 
 /// #1889: the push words of a vertex or fragment shader of a draw that
 /// counts its steps ([`Bindings::count_steps`](super::Bindings) and a loop):
@@ -125,6 +142,24 @@ pub(super) struct KernelState {
     pub(super) blocks: std::collections::BTreeMap<u32, (Id, super::Class)>,
     /// The steps the thread has taken in its loops (#1882).
     steps: Option<Id>,
+    /// #1912: a kernel whose thread saves itself at the end of a pass
+    /// through a loop of its main part and continues in the next
+    /// submission.
+    pub(super) resume: Option<Resume>,
+    /// The loops of the main part met so far, in order (#1912).
+    pub(super) next_loop: u32,
+}
+
+/// The variables of a kernel whose threads save themselves (#1912).
+#[derive(Clone, Copy)]
+pub(super) struct Resume {
+    /// The thread is on its way to the loop it saved itself in: it runs
+    /// nothing until that loop's pass starts.
+    resuming: Id,
+    /// That loop, by its order in the main part.
+    target: Id,
+    /// The device address of the thread's record.
+    record: Id,
 }
 
 /// What a special register of GF23 is in a kernel.
@@ -247,7 +282,10 @@ impl Tx<'_> {
     /// ([`PUSH_STATUS`]), by which the host refuses the job. So no thread
     /// of a submission runs more than its budget of steps, whatever its
     /// loops count, and the host's time of the submission is bounded.
-    pub(super) fn count_steps(&mut self, weight: u64) {
+    /// #1912: in the `saves_at`th loop of the main part of a kernel that
+    /// can save its threads, such a thread saves itself instead
+    /// (`resume.rs`).
+    pub(super) fn count_steps(&mut self, weight: u64, saves_at: Option<u32>) {
         let w = u64_type();
         let b = Type::Bool;
         let var = match self.ks.steps {
@@ -283,11 +321,59 @@ impl Tx<'_> {
         self.m
             .emit_void(op::BRANCH_CONDITIONAL, &[over, then, merge]);
         self.m.label(then);
+        match saves_at.filter(|_| kernel && self.ks.resume.is_some()) {
+            // #1912: an active thread with a save area saves itself and
+            // stops; one with none is refused as before; an inactive one
+            // leaves the loop, and the loop around it saves it.
+            Some(loop_index) => {
+                let exec = self.exec.expect("a loop has the flag");
+                let active = self.m.emit(op::LOAD, &b, &[exec]);
+                let save = self.push_word(PUSH_SAVE);
+                let c0 = self.m.constant_u64(0);
+                let has = self.m.emit(op::I_NOT_EQUAL, &b, &[save, c0]);
+                let can = self.m.emit(op::LOGICAL_AND, &b, &[active, has]);
+                let saving = self.m.id();
+                let saved = self.m.id();
+                self.m.emit_void(op::SELECTION_MERGE, &[saved, 0]);
+                self.m
+                    .emit_void(op::BRANCH_CONDITIONAL, &[can, saving, saved]);
+                self.m.label(saving);
+                self.save_thread(loop_index);
+                self.stop_thread();
+                self.m.emit_void(op::BRANCH, &[saved]);
+                self.m.label(saved);
+                let none = self.m.emit(op::LOGICAL_NOT, &b, &[has]);
+                let refusing = self.m.id();
+                let refused = self.m.id();
+                self.m.emit_void(op::SELECTION_MERGE, &[refused, 0]);
+                self.m
+                    .emit_void(op::BRANCH_CONDITIONAL, &[none, refusing, refused]);
+                self.m.label(refusing);
+                self.overrun(status_at);
+                self.m.emit_void(op::BRANCH, &[refused]);
+                self.m.label(refused);
+            }
+            None => self.overrun(status_at),
+        }
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
+    }
+
+    /// A thread that stops in its loops: so many pops from active that it
+    /// leaves every loop and writes nothing more (#1882).
+    fn stop_thread(&mut self) {
         let r0l = self.m.constant_u16(OVERRUN_R0L);
         self.store_half(true, 0, r0l);
         let exec = self.exec.expect("a loop has the flag");
         let off = self.m.constant_bool(false);
         self.m.emit_void(op::STORE, &[exec, off]);
+    }
+
+    /// A thread past its budget that is refused: it stops and sets the
+    /// status word at `status_at`, when it has an address.
+    fn overrun(&mut self, status_at: u32) {
+        let b = Type::Bool;
+        self.stop_thread();
         let status = self.push_word(status_at);
         let c0 = self.m.constant_u64(0);
         let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);
@@ -304,8 +390,6 @@ impl Tx<'_> {
             .emit_void(op::STORE, &[ptr, one, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
         self.m.emit_void(op::BRANCH, &[written]);
         self.m.label(written);
-        self.m.emit_void(op::BRANCH, &[merge]);
-        self.m.label(merge);
     }
 
     /// #1908: whether the render is past its steps, after a pass of a

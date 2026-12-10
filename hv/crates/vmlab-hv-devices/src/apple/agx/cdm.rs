@@ -251,6 +251,31 @@ pub fn next_budget(budget: u64, most: u64, took_ns: u64, refused: bool, first: b
     budget
 }
 
+/// The most bytes of the save area of one launch whose threads save
+/// themselves past their budget and resume in the next submission (#1912,
+/// `translate::PUSH_SAVE`, GR8): a record for each thread of the grid.
+pub const MAX_SAVE_BYTES: u64 = 64 << 20;
+
+/// The most submissions one part of a launch may continue in (#1912): a
+/// thread that still loops after them is refused by name. At
+/// [`SUBMISSION_BOUND_NS`] a submission, about seven minutes of the host's
+/// queue. dEQP's copy of 16 MiB needs about ten on lavapipe and thirty on
+/// RADV.
+pub const MAX_RESUMES: u32 = 4096;
+
+/// The bytes of the save area of a launch of `global` threads whose
+/// records are `record_bytes` each (#1912): `None` when the kernel cannot
+/// save its threads or the area would pass [`MAX_SAVE_BYTES`], and its
+/// threads are then refused past their budget as before.
+pub fn save_bytes(global: [u32; 3], record_bytes: u32) -> Option<u64> {
+    if record_bytes == 0 {
+        return None;
+    }
+    let threads: u64 = global.iter().map(|&g| u64::from(g)).product();
+    let bytes = threads.checked_mul(u64::from(record_bytes))?;
+    (bytes != 0 && bytes <= MAX_SAVE_BYTES).then_some(bytes)
+}
+
 /// The most steps all the threads of the draws of one render may take
 /// (#1889): the budget of a render, which [`render_thread_budget`] shares
 /// out among its threads. A draw cannot be split into parts as a launch
