@@ -28,8 +28,8 @@ const PARTS: usize = 5038;
 /// reaches: varyings in and out (slice 4: `iter`, `st_var`), sampling
 /// (slice 4: `smpf`), discard and the wait for the pixel's earlier
 /// fragments (slice 4: `sample_mask`, `pixwait`, GZ9), memory through the
-/// address table (slice 5: `load`) and the spill stack (slice 5:
-/// `stack_adjust`, `stack_load`, `stack_store`).
+/// address table (slice 5: `load`). The stack (`stack_adjust`,
+/// `stack_load`, `stack_store`) is in the table since GZ28f.
 const LATER: &[&str] = &[
     "iter",
     "st_var",
@@ -37,9 +37,6 @@ const LATER: &[&str] = &[
     "sample_mask",
     "pixwait",
     "load",
-    "stack_adjust",
-    "stack_load",
-    "stack_store",
 ];
 
 fn hex(s: &str) -> Vec<u8> {

@@ -65,6 +65,7 @@ mod order;
 mod residency;
 mod resume;
 mod sample;
+mod stack;
 mod subgroup;
 mod texel;
 mod vertex;
@@ -434,6 +435,7 @@ pub fn translate(
     let found = bindless::find(program)?;
     let sparse = residency_slots(program, &found)?;
     let mut t = Tx::new(stage, bindings, uniform_halves, &sparse);
+    t.stack_words = stack::stack_words(program);
     t.written_uniforms = program
         .preamble
         .iter()
@@ -540,8 +542,13 @@ pub fn translate(
     t.part(&program.main, "main")?;
     // #1912: local memory and imageblocks are the group's, which a later
     // submission does not see as the group left them: such a kernel gets no
-    // save area, and its threads are refused as before.
-    if t.ks.resume.is_some() && t.ks.local.is_none() && t.ks.blocks.is_empty() {
+    // save area, and its threads are refused as before. So does a kernel
+    // with a stack (GZ28f): the record holds no stack.
+    if t.ks.resume.is_some()
+        && t.ks.local.is_none()
+        && t.ks.blocks.is_empty()
+        && t.stack.is_none()
+    {
         t.iface.resume_bytes = resume::record_bytes(t.iface.uniform_halves);
     }
     Ok(t.finish())
@@ -662,6 +669,10 @@ struct Tx<'a> {
     ks: kernel::KernelState,
     /// The instructions a barrier of GD25 comes before (GZ17d).
     order: order::Order,
+    /// The words of the thread's stack and its array, once an access
+    /// needs it (GZ28f, [`stack`]).
+    stack_words: u32,
+    stack: Option<Id>,
 }
 
 /// What an instruction that needs a derivative takes from its quad,
@@ -796,6 +807,8 @@ impl<'a> Tx<'a> {
             vs: vertex::VertexState::default(),
             ks: kernel::KernelState::default(),
             order: order::Order::default(),
+            stack_words: 0,
+            stack: None,
             iface: Interface {
                 uniform_halves,
                 residency: blocks,
@@ -1325,6 +1338,9 @@ impl<'a> Tx<'a> {
             Op::Latomic => self.latomic(ins).map_err(|w| bad(&w))?,
             Op::Lload => self.lload(ins).map_err(|w| bad(&w))?,
             Op::Lstore => self.lstore(ins).map_err(|w| bad(&w))?,
+            Op::StackLoad => self.stack_load(ins).map_err(|w| bad(&w))?,
+            Op::StackStore => self.stack_store(ins).map_err(|w| bad(&w))?,
+            Op::StackAdjust => self.stack_adjust(ins).map_err(|w| bad(&w))?,
             Op::Barrier => self.barrier().map_err(|w| bad(&w))?,
             // GX13: the memory barriers order caches the host does not
             // have. `flush_memory_to_texture` is GD14's mark (GZ16b),
