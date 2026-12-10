@@ -424,6 +424,107 @@ What the cases that still fail stop on, by their first line now:
   and `..._across_forwards` while the rerun loaded the machine; both pass
   alone.
 
+## GZ28e: storage images in a fragment shader, signed render targets, and the smaller refusals
+
+Card #1949, S4's `smpi` cause and the smaller causes of the baseline's
+kinds, in the order of their counts. Mesa's `hk_cmd_draw.c`,
+`hk_image.c`, `agx_compile.c`, `agx_nir_lower_texture.c`,
+`agx_tilebuffer.c` and `agx_uvs.h` at `mesa-26.3.1`, and lines of dEQP's
+`vktShaderRenderBuiltinVarTests.cpp`, were read for facts (D3), nothing
+was copied. Codes `F12` to `F17` continue the list above. The causes were found from a run of the cases
+with vmlab-hv's GPU log at debug, which prints each refused program.
+
+What was built:
+
+- **F12. A fragment shader's storage images go by address**
+  (`draw::fragment_storage_images`, `translate/image.rs`). The 20 cases of
+  `geometry.layered.*.secondary_cmd_buffer*` draw with a fragment shader
+  that loads the storage image's texel at its pixel and layer (`smpi`
+  marked `rw`, state slot 0) and stores a texel there (`imgw`, slot 1),
+  the two descriptors its preamble copies from the descriptor set. The
+  draw now decodes both, the texture and the PBE descriptor, into images
+  by address (GZ16c), as a spilled render target's are (GZ26b3): the
+  translation reads and writes guest memory, the draw counts as one that
+  stores, and the texture cache checks the address space after it. Mesa's
+  Vulkan driver never compresses a storage image (`hk_image.c`), so a
+  compressed one is refused by name. The same path takes the case of the
+  `imgw` through a state slot (`fragcoord_msaa_input`).
+- **F13. An integer store into a signed render target is signed**
+  (`Bindings::sint_targets`). A `st_tile` of `i8`, `i16` or `i32` gave a
+  `Uint` output for every integer target, and the renderer refused it on
+  an `rgba8i` or `rg32i` target: Mesa's background program clears such a
+  target so, and a fragment shader writes an `ivec` output so. Into a
+  signed target the output, and a tile load of it, are now of the signed
+  class, a 16-bit register sign-extended.
+- **F14. `backfacing` in a fragment program** (sr 62) is `FrontFacing`
+  negated: Mesa compiles `load_front_face` to the negation of
+  `load_back_face_agx`, which reads it.
+- The refusal of a varying that the vertex shader does not write now
+  names what the vertex shader writes and the UVS of the draw (F16).
+
+Unit tests: `a_fragment_shader_loads_and_stores_a_storage_image_by_address`
+(`spill_tests.rs`: the instructions of the dEQP shader, the refusal
+without images by address, then the texel of each pixel and layer read
+and written at `Miptree::offset` and no other word),
+`an_integer_store_into_a_signed_target_is_a_signed_output` and case
+`(62, 1, 0, 0)` of the special registers (`kernel_tests.rs`).
+
+### The rerun
+
+The 82 cases of the baseline with any line of these causes, rerun on RADV
+`renderD129` with `GZ28_CASES` (`geometry` in 45 s, `glsl` in 91 s,
+`query_pool` in 49 s); the lines are in `measure/gz28/rerun-gz28e.txt.gz`.
+By the cause of the case's first line in the baseline:
+
+| Cause | Cases | Pass before | Pass now | Fail now |
+|---|---|---|---|---|
+| `smpi`: rw outside a fetch of a kernel | 20 | 0 | 20 | 0 |
+| the background program writes a target as Uint | 8 | 0 | 6 | 2 |
+| a varying the vertex shader does not write | 20 | 17 | 17 | 3 |
+| `smpf`: `query_lod` | 2 | 0 | 0 | 2 |
+| the `backfacing` special register | 1 | 0 | 1 | 0 |
+| the sparse form of a sample of a cube | 3 | 0 | 0 | 3 |
+| no entry at level N | 4 | 0 | 0 | 4 |
+| a depth comparison (GZ9b) | 1 | 0 | 0 | 1 |
+| `imgw` in a fragment program through a state slot | 2 | 1 | 1 | 1 |
+
+The other 21 cases had another first line; 7 of them, the `rgba8i`
+gathers that GZ28b's rerun left at the Uint line, pass now.
+
+What the cases that still fail stop on, and why (named, not built):
+
+- **The sparse sample of a cube** (5 cases, the 2 cube `rgba8i` gathers
+  of the Uint cause among them): refused by GZ27b's design, which places
+  no residency code of a cube.
+- **F15. `query_lod`** (2 cases; 5 more `texturequerylod` cases stop on
+  it). The host's `OpImageQueryLod` gives the level and the level of
+  detail, but the model applies hk's sampler bias (the uniform the
+  preamble loads) in the shader, and how the hardware adds that bias and
+  clamps in the two results is shown by no source read. It needs that
+  decision.
+- **No entry at level N** (4 cases): the read of the program runs into a
+  page that is not mapped. The decoder finds no end of the program in the
+  pages read, so the read goes on a page at a time until a page is not
+  mapped. Inferred: these programs hold `stack_*` instructions, which the
+  decoder does not take (S6).
+- **A depth comparison** (1 case; 8 more gathers of `depth32f` stop on
+  it): GZ9b's refusal.
+- **F16. A varying the vertex shader does not write** (3 cases, all of a
+  secondary command buffer). The new message shows the cause: the VDM
+  state gives a UVS of 5 indices with the layer at 4 (an Output Select of
+  a layered pass), while the vertex shader writes no user varying or
+  indices 5 to 7, past that UVS, and the fragment shader reads index 4.
+  The UVS the renderer takes for the draw is not the one the two shaders
+  were linked for. Not traced.
+- **F17. `fragdepth.line_list_d32_sfloat_no_depth_clamp` passed only
+  because its draws were refused.** Its two fragment shaders store one
+  uniform word in all four components of an `imgw` where a sample is
+  covered, as the `imageStore(storageImage, imageCoord, uvec4(1))` of
+  dEQP's source does. Inferred: the check compares the depth only where
+  that image is marked, so a draw that never ran passed. With F12 the
+  draws run, and the check fails with no line of vmlab-hv. The cause is
+  not traced.
+
 ## Commands
 
 ```
