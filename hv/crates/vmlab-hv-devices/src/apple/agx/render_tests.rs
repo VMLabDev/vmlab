@@ -5340,7 +5340,13 @@ fn a_draw_writes_the_sample_it_names_of_a_multisampled_spilled_render_target() {
         ("2d_ms_array", Dimension::D2Array, D2_MS_ARRAY, s, true),
         ("2d_ms", Dimension::D2, D2_MS, s, true),
         ("2d_ms, high bits", Dimension::D2, D2_MS, 0x1_0000 | s, true),
-        ("2d_ms_array, layer 1", Dimension::D2Array, D2_MS_ARRAY, 0x1_0000 | s, false),
+        (
+            "2d_ms_array, layer 1",
+            Dimension::D2Array,
+            D2_MS_ARRAY,
+            0x1_0000 | s,
+            false,
+        ),
     ] {
         let scene = spill_ms_scene(dimension, dim, word, GREEN);
         let Some(notes) = run_ms(&scene, 4) else {

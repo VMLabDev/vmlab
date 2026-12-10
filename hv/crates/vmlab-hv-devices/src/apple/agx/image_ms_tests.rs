@@ -601,8 +601,8 @@ fn the_sample_of_a_2d_multisampled_store_is_the_low_16_bits_of_its_word() {
             vmlab_hv_agx::isa::enum_name(vmlab_hv_agx::isa::DIM, store.modifier("dim").unwrap()),
             Some("2d_ms")
         );
-        let t = translate(&program, Stage::Kernel, &bindings)
-            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let t =
+            translate(&program, Stage::Kernel, &bindings).unwrap_or_else(|e| panic!("{what}: {e}"));
         let words: BTreeMap<u64, u32> = (0..tree.size / 4)
             .map(|i| (IMAGE + 4 * i, 0xeeee_eeee))
             .collect();
