@@ -403,3 +403,50 @@ To run it again, on helios as vmlab with the files of `measure/gz21`
 `JOBS=16 bash <src>/shim.sh <work> <src>`, then `bash <src>/decode.sh
 <work> <src> <checkout>`. A `<work>/mesa` and `<work>/cts` (with its
 fetched sources) at the pins are used when present.
+
+### GZ30d: follow-up (card 1981)
+
+Measured on helios on 2026-12-11 at `e22e9f983`, on `renderD129`
+(RADV of Mesa 26.2.6, under `flock win3d-gpu-AMD1.lock`), and on lavapipe
+(Arch's `vulkan-swrast` 1:26.3.1-3, in the container of
+`measure/gz6/run.sh`). No Xid and no lost device. Nothing of Mesa was read
+or copied (D3). The work folder on helios is `b1981`.
+
+- **The ten-bit and compressed window targets.** The test expected the old
+  behaviour. Its last case loads a compressed window target whose metadata
+  holds the stale modes `0xff000000ff000000`, and it expected the refusal
+  `which the model does not decode`. GZ28l (`c1e0effc4`, F10) changed
+  `Target::load_meta` to load a tile that is neither plain nor solid as a
+  plain tile, so the job runs. The model is right and the test was wrong.
+  The case now writes a pattern into the target, loads it, and checks
+  that every pixel comes back as guest RAM held it and that the metadata
+  is marked uncompressed. Both tests of the pair pass on lavapipe. The
+  merge bar runs no render test on lavapipe: `ci::hv-gate-gz11` runs only
+  the seams of `s1_apple`, outside `ci::check`, and the render tests skip
+  there. So no stage changes.
+- **GZ20's seam again** (`measure/gz30/run.sh scene gl`): GZ11 and GZ20 both
+  0 off the reference (48,260 pixels each).
+- **F2 of GZ20 (the wedge of the ring in Fedora's Mesa 26.2.7).** GU13 was
+  run again with the same steps on the pinned Fedora image: weston 15.0.1,
+  `GL version: OpenGL ES 3.2 Mesa 26.2.7`, `gz20-scene --window`, and a
+  screenshot through the native frame protocol. The window was compared
+  with GZ20's reference (49,152 pixels, a pixel off when a channel differs
+  by more than 2):
+
+  | vmlab-hv | Window against the reference |
+  |---|---|
+  | `e22e9f983` (with GZ30a) | 0 off (`measure/gz30/gz30d-fedora.png`) |
+  | `4fc89475b` (`next` before GZ30a) | 3,072 off: the replayed 64 by 48 quad of F1 is missing, and the ring is whole |
+
+  The wedge did not appear in either run. So GZ30a's cause does not
+  explain it: without GZ30a the ring is drawn whole. A change between GZ20
+  and `4fc89475b` fixed it, or it does not happen every time. This card
+  did not find which. The quad that Fedora's Mesa also lost (the first
+  half of F2) is F1, and GZ30a fixes it. GZ20's L2 (the Fedora window
+  against the reference) is met at `e22e9f983`.
+- **N2 of #1972.** `WrittenImage::from_texture` turned a texture swizzle of
+  one or zero into channel 0, a store to red. It now gives 4 (dropped)
+  (`image.rs`). The test is
+  `image_tests::a_loaded_textures_one_and_zero_are_dropped_from_its_stores`.
+
+![Fedora's window of GZ20 at e22e9f983](measure/gz30/gz30d-fedora.png)
