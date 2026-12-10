@@ -5583,7 +5583,8 @@ fn gz11_compare(
 /// `renderD128`); `software` there is the software Vulkan of the
 /// description's `render_device`, as `ci::hv-gate-gz11` runs it on lavapipe
 /// in a container (card GZ11b, MD15). With `VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT` the screenshot
-/// is written there as a PPM.
+/// is written there as a PPM. With `VMLAB_HV_TEST_APPLE_GZ30_DRIVER=zink`
+/// the program runs through zink on the Vulkan driver (GZ30).
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
@@ -5604,9 +5605,14 @@ fn the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference(
         program: "gz11-scene",
         debug: String::new(),
         lines: &["gz11-scene: frame 5:"],
-        log_lines: &["apple/agx: a frame of 4 draw(s)"],
+        log_lines: if gz30_zink() {
+            &["apple/agx: a frame of"]
+        } else {
+            &["apple/agx: a frame of 4 draw(s)"]
+        },
         screenshot: std::env::var_os("VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT"),
         vulkan: false,
+        zink: gz30_zink(),
     };
     run.check(&boot, &reference);
 }
@@ -5629,7 +5635,8 @@ fn the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference(
 /// else Mesa's default. The render node is that of GZ11's seam, and
 /// `ci::hv-gate-gz11` runs both on lavapipe (`render_device = "software"`).
 /// With `VMLAB_HV_TEST_APPLE_GZ20_SCREENSHOT` the screenshot is written
-/// there as a PPM.
+/// there as a PPM. With `VMLAB_HV_TEST_APPLE_GZ30_DRIVER=zink` the
+/// program runs through zink on the Vulkan driver (GZ30).
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
@@ -5656,6 +5663,7 @@ fn the_proof_scene_of_gs2_on_mesa_asahi_reaches_the_screen_and_matches_the_refer
         log_lines: &["apple/agx: a compute job of", "apple/agx: a frame of"],
         screenshot: std::env::var_os("VMLAB_HV_TEST_APPLE_GZ20_SCREENSHOT"),
         vulkan: false,
+        zink: gz30_zink(),
     };
     run.check(&boot, &reference);
 }
@@ -5707,8 +5715,100 @@ fn the_vulkan_picture_of_honeykrisp_reaches_the_screen_and_matches_the_reference
         log_lines: &["apple/agx: a compute job of", "apple/agx: a frame of"],
         screenshot: std::env::var_os("VMLAB_HV_TEST_APPLE_GZ29_SCREENSHOT"),
         vulkan: true,
+        zink: false,
     };
     run.check(&boot, &reference);
+}
+
+/// GZ30 (GS1-GPU.md, GU19): the OpenGL and OpenGL ES versions that each
+/// driver states in the guest. The same kernel as GZ11's
+/// (`VMLAB_HV_TEST_APPLE_GZ11_LINUX`), whose initramfs has `gz30-version`
+/// (`hv/scripts/asahi-mesa/gz30-version.c`): on EGL's surfaceless platform
+/// it creates the highest context of OpenGL ES, OpenGL core and OpenGL
+/// compatibility that the driver gives and prints its version strings. It
+/// runs on Mesa's GL driver and then with `MESA_LOADER_DRIVER_OVERRIDE=zink`
+/// on the Vulkan driver, in one boot; both must end and the ES context
+/// must be there on both. The versions are a measurement, not a bar. The
+/// render node is that of GZ11's seam.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ11 and Mesa for aarch64 built from their pinned sources (just asahi-gz11)"
+)]
+fn the_gl_versions_of_the_gl_driver_and_of_zink_are_stated_in_the_guest() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ11_LINUX") else {
+        eprintln!(
+            "skipping the versions of apple GZ30: set VMLAB_HV_TEST_APPLE_GZ11_LINUX (just asahi-gz11)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz30-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let mut display = serde_json::json!({
+        "device": "apple-boot-fb", "gpu": "agx",
+        "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
+    });
+    if node == "software" {
+        display["render_device"] = "software".into();
+    } else {
+        display["render_node"] = node.into();
+    }
+    let extra = serde_json::json!({ "display": display });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    for zink in [false, true] {
+        let run = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            &format!(
+                "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp {}/bin/gz30-version; echo gz30-version exit $?",
+                gz30_driver_env(zink)
+            ),
+        );
+        let driver = if zink { "zink" } else { "the GL driver" };
+        eprintln!("== gz30-version on {driver} ==\n{run}");
+        for line in [
+            "gz30-version: OpenGL ES 3.2: GL_VERSION OpenGL ES",
+            "gz30-version: done",
+            "gz30-version exit 0",
+        ] {
+            assert!(
+                run.contains(line),
+                "{driver}: the program lacks {line:?}\n{run}\n{}",
+                machine.diagnostics()
+            );
+        }
+    }
+    let complaints = hv_complaints(&machine);
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
 }
 
 /// A program of the gz11 stage's userland that renders a fixed scene and
@@ -5731,6 +5831,33 @@ struct SceneSeam {
     /// A Vulkan program (GZ29): its driver is honeykrisp, and it names no
     /// GL renderer and no modifier.
     vulkan: bool,
+    /// A GL program run through zink on honeykrisp (GZ30,
+    /// `MESA_LOADER_DRIVER_OVERRIDE=zink`): its renderer is zink's.
+    zink: bool,
+}
+
+/// GZ30 (GS1-GPU.md, GS3): whether the GL programs of the seams of GZ11
+/// and GZ20 and the dEQP GLES 2 cases of GZ8b run through zink on the
+/// Vulkan driver (`VMLAB_HV_TEST_APPLE_GZ30_DRIVER=zink`) and not on
+/// Mesa's GL driver for the AGX (unset or empty).
+fn gz30_zink() -> bool {
+    let driver = std::env::var("VMLAB_HV_TEST_APPLE_GZ30_DRIVER").unwrap_or_default();
+    assert!(
+        driver.is_empty() || driver == "zink",
+        "VMLAB_HV_TEST_APPLE_GZ30_DRIVER is zink or empty: {driver:?}"
+    );
+    driver == "zink"
+}
+
+/// The words before a GL program in the guest's shell that pick its
+/// driver: none for Mesa's GL driver, the loader's override for zink
+/// (GZ30).
+fn gz30_driver_env(zink: bool) -> &'static str {
+    if zink {
+        "MESA_LOADER_DRIVER_OVERRIDE=zink "
+    } else {
+        ""
+    }
 }
 
 impl SceneSeam {
@@ -5803,7 +5930,8 @@ impl SceneSeam {
             &mut serial,
             &mut n,
             &format!(
-                "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp {debug}/bin/{program}; echo {program} exit $?"
+                "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp {debug}{}/bin/{program}; echo {program} exit $?",
+                gz30_driver_env(self.zink)
             ),
         );
         eprintln!("== {program} ==\n{run}");
@@ -5816,6 +5944,11 @@ impl SceneSeam {
             vec![
                 format!("{program}: device Apple M1"),
                 format!("{program}: driver Honeykrisp"),
+            ]
+        } else if self.zink {
+            vec![
+                format!("{program}: GL_RENDERER zink"),
+                format!("{program}: modifier 0xc00000000000001,"),
             ]
         } else {
             vec![
@@ -8133,7 +8266,8 @@ fn gz15b_counts(results: &[&str]) -> std::collections::BTreeMap<String, u64> {
 /// `VMLAB_HV_TEST_APPLE_GZ8B_OUT` when it is set, with vmlab-hv's GPU lines
 /// beside it (`<out>.hv.log`). The render node is
 /// `VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE`, else `renderD129` (C2: never
-/// `renderD128`).
+/// `renderD128`). With `VMLAB_HV_TEST_APPLE_GZ30_DRIVER=zink` the cases
+/// run through zink on the Vulkan driver (GZ30).
 #[test]
 #[cfg_attr(
     vmlab_ci_no_host_assets,
@@ -8217,7 +8351,10 @@ fn the_deqp_gles2_shader_cases_run_on_mesa_asahi_in_the_guest() {
         &mut machine,
         &mut serial,
         &mut n,
-        &format!("ASAHI_MESA_DEBUG={debug} sh /mnt/run-gles2.sh {files}"),
+        &format!(
+            "ASAHI_MESA_DEBUG={debug} {}sh /mnt/run-gles2.sh {files}",
+            gz30_driver_env(gz30_zink())
+        ),
     );
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
     let results: Vec<&str> = run

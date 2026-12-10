@@ -654,9 +654,11 @@ impl VulkanRenderer {
         let mut plan = plan;
         let mut textures = textures;
         let mut probe_ns = 0;
+        let mut probed_draws = 0;
         if let Some(p) = plan.as_mut()
             && let Some((probe_plan, at)) = p.probe_plan()
         {
+            probed_draws = at.len();
             let mut probed = Vec::new();
             self.gpu.as_mut().unwrap().render(
                 users,
@@ -711,15 +713,17 @@ impl VulkanRenderer {
             write_back_ns: gpu.write_back_ns,
             probe_ns,
         };
-        // GU3 (GZ11): the frame by part, for whoever asks the log for it.
+        // GU3 (GZ11): the frame by part, for whoever asks the log for it,
+        // and how many of its draws ran a probe first (GU15 of GZ30).
         log::debug!(
-            "apple/agx: a frame of {} draw(s): translation {} us, conversion {} us, probe {} us, render pass {} us, write-back {} us",
+            "apple/agx: a frame of {} draw(s): translation {} us, conversion {} us, probe {} us, render pass {} us, write-back {} us, {} draw(s) with a probe",
             timing.draws,
             timing.translate_ns / 1000,
             timing.convert_ns / 1000,
             timing.probe_ns / 1000,
             (timing.render_ns - timing.write_back_ns.min(timing.render_ns)) / 1000,
-            timing.write_back_ns / 1000
+            timing.write_back_ns / 1000,
+            probed_draws
         );
         self.timing = Some(timing);
         result
