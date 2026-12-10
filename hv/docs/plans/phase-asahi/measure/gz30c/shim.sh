@@ -93,18 +93,28 @@ if [ ! -x "$deqp" ]; then
 	ninja -j "$JOBS" -C /w/cts-build deqp-gles2 >/w/cts-ninja.log 2>&1
 fi
 cc -shared -fPIC -O2 -o /w/shim/fence-shim.so /w/shim/fence-shim.c
-mustpass=/w/cts/external/openglcts/data/gl_cts/data/mustpass/gles/aosp_mustpass/main
+# The list alone: src/ beside it holds the lists of the cases left out.
+mkdir -p /w/shim/mustpass
+cp /w/cts/external/openglcts/data/gl_cts/data/mustpass/gles/aosp_mustpass/main/gles2-main.txt /w/shim/mustpass/
+mustpass=/w/shim/mustpass
 export EGL_PLATFORM=surfaceless LD_LIBRARY_PATH=/w/inst/lib
 export LD_PRELOAD="/w/shim/fence-shim.so /w/inst/lib/libasahi_noop_drm_shim.so"
 export VK_DRIVER_FILES=$(ls /w/inst/share/vulkan/icd.d/asahi_icd.*.json | head -1)
 export MESA_SHADER_CACHE_DISABLE=true
 export DEQP_ARGS="--deqp-surface-type=pbuffer --deqp-surface-width=256 --deqp-surface-height=256"
+: >/w/shim/renderer.txt
+: >/w/shim/times.txt
 for d in $DRIVERS; do
 	case "$d" in
 	gl) export MESA_LOADER_DRIVER_OVERRIDE=asahi ;;
 	zink) export MESA_LOADER_DRIVER_OVERRIDE=zink ;;
 	*) echo "the driver is gl or zink, not $d" >&2; exit 2 ;;
 	esac
+	# The renderer that the run of the driver gets.
+	(cd /w/cts-build/modules/gles2 && ./deqp-gles2 --deqp-case=dEQP-GLES2.info.renderer \
+		$DEQP_ARGS --deqp-log-filename=/w/shim/renderer-"$d".qpa >/dev/null 2>&1) || true
+	grep -m1 -A1 "<Text>" /w/shim/renderer-"$d".qpa | tr -d "\n" | sed "s/^/$d: /" >>/w/shim/renderer.txt
+	echo >>/w/shim/renderer.txt
 	start=$(date +%s)
 	AGX_MESA_DEBUG=shaders python3 /w/shim/shimrun.py "$deqp" "$mustpass" \
 		/w/shim/programs "$JOBS" "$d=dEQP-GLES2.functional.shaders."
