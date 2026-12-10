@@ -1977,7 +1977,13 @@ pub fn sampled(
                 image: host,
             })
         };
-        textures.push(one().map_err(|e| format!("{what}, texture {ts}: {e}"))?);
+        let t = one().map_err(|e| format!("{what}, texture {ts}: {e}"))?;
+        log::debug!(
+            "apple/agx: {what}: GZ19e texture {ts} binding {}: {:?}",
+            t.binding,
+            t.image
+        );
+        textures.push(t);
     }
     let mut samplers = Vec::with_capacity(i.samplers.len());
     let stride = if extended {
@@ -2048,6 +2054,10 @@ pub fn sampled(
     for s in &i.samplers {
         let ss = s.slot;
         let sampler = one(users, ss).map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
+        log::debug!(
+            "apple/agx: {what}: GZ19e sampler {ss} (extended {extended}, binding {}): {sampler:?}",
+            s.binding
+        );
         samplers.push(SamplerUse {
             binding: s.binding,
             sampler,
