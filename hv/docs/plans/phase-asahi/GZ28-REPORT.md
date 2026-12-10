@@ -866,3 +866,85 @@ Command (in the checkout of the branch):
 GZ28_DIR=<work folder> GZ28_CASES=<file of the nine names> measure/gz28/run.sh texture 0
 GZ28_DIR=<work folder> GZ28_CASES=<file of the nine names> measure/gz28/run.sh glsl 0
 ```
+
+## GZ28g: F7, the slow 3D filtering of `texture` (#1951)
+
+Card #1951 took F7. Measured on helios on 2026-12-10 and 11 in the work
+folder `/home/vmlab/src/stc/b1951`, on RADV `renderD129` (`flock
+win3d-gpu-AMD1.lock`, `timeout 1800` per run) with `measure/gz28/run.sh`.
+Codes `T1` to `T4` are new and belong to this section.
+
+- **T1. The host time of F7 was the guest's CPU, not the model.** At the
+  baseline's `772e0a84f` the case
+  (`texture 5300 1`) logged `a written image: compressed` for hk's copy
+  kernel into the 3D texture 1.3 s after its first compute job, and its
+  first fragment job was done 0.2 s later. After that vmlab-hv logged no
+  GPU line, and one vCPU thread (`vcpu-7`) used 287 s of CPU in 292 s
+  (per-thread CPU time from `/proc`, every 10 s), while the model's
+  threads were idle. The case ran more than 8 minutes and was stopped by
+  hand. The copy was refused, so the texture held no texels, the
+  rendered image was wrong, and deqp-vk's check of a wrong trilinear 3D
+  image on the emulated CPU is what took the time. That this check is
+  slow only when the image is wrong is *inferred* from the timing (the
+  same draws pass in 1.7 s, T2); deqp-vk's source was not read.
+- **T2. GZ28b fixed it.** The decompression before a kernel that
+  writes a compressed image (GZ28b, #1946) lets the copy run. At
+  `363abc368` (`next`) the F7 case alone passes; the whole test,
+  boot included, took 14.71 s. No change of the model was needed, so this
+  card has no fix of the model and no case to skip.
+- **T3. The runner names a slow case.** `deqp_vk_cases_each_give_a_result`
+  (`tests/s1_apple.rs`) now writes `@T <case> <seconds>`, the host time of
+  each case, beside its `@R` line, so a slow case is named by the run and
+  not only by the timeout that ends it. `table.py` ignores the line. This
+  is a measurement, not a limit.
+- **T4. A refusal that changes no result.** 30 cases of the sample log
+  `a written image: level N of an image of N` for a kernel (F7 among
+  them: `level 6 of an image of 6`); all 30 pass. The cause is not
+  traced. It is left for the leader.
+
+### The rerun
+
+The one-in-100 sample of `texture` (`run.sh texture 0 "" 100`, 281
+cases), at `9bafab106`: every case gave a result in 314 s (the test
+329.84 s, the run 342 s with the build), against the baseline's 53 cases
+in the 1800 s limit. The slowest case took 9.8 s
+(`explicit_lod.2d.sizes.57x35_linear_linear_mipmap_linear_clamp`), F7
+1.7 s. A run at `363abc368` before T3 gave the same result for each of
+the 281 cases. The lines are in `measure/gz28/gz28g-texture.txt.gz`.
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| texture.compressed | 10 | 3 | 7 | 0 |
+| texture.compressed_3D | 9 | 4 | 2 | 3 |
+| texture.explicit_lod | 4 | 4 | 0 | 0 |
+| texture.filtering | 75 | 61 | 4 | 10 |
+| texture.filtering_anisotropy | 1 | 1 | 0 | 0 |
+| texture.mipmap | 5 | 3 | 0 | 2 |
+| texture.shadow | 62 | 4 | 7 | 51 |
+| texture.swizzle | 115 | 0 | 0 | 115 |
+| **all** | 281 | 80 | 20 | 181 |
+
+Of the baseline's 53 cases, 29 went from Fail to Pass (every `filtering`
+case but one, the BC, EAC and ETC2 cases of `compressed` and
+`compressed_3D`, and three of `explicit_lod`), 10 still fail (nine ASTC
+cases and `2d_array.formats.e5b9g9r9_ufloat`) and 14 are as before (2
+Pass, 12 NotSupported). The 20 that fail, by their first line of
+vmlab-hv: 9 ASTC textures that RADV does not sample (GH15), 7 `shadow`
+cases with a depth comparison (GZ9b), 2 kernel loads of a format that
+converts (`rgb9e5` in `2d_array.formats.e5b9g9r9_ufloat`, `rg11b10f` in
+`3d.formats.b10g11r11_ufloat_linear`), 1 `imgwblk` of a block in two
+classes (`cube.formats.a4b4g4r4_unorm.linear.seamless`) and 1 sampler of
+unnormalised coordinates (`unnormal.formats.r8g8b8a8_unorm.linear`). The
+115 `swizzle` cases are NotSupported. No Xid and no lost device was
+seen.
+
+At this rate all of `texture` (28,069 cases) is about 9 hours on one GPU,
+which S2 can run in slices of `_FROM`/`_COUNT`. A case whose image is
+wrong can still be slow in deqp-vk's check (T1); `@T` names it.
+
+Commands (in the checkout of the branch):
+
+```
+GZ28_DIR=<work folder> GZ28_CASES=<file with the F7 case> measure/gz28/run.sh texture 0
+GZ28_DIR=<work folder> measure/gz28/run.sh texture 0 "" 100
+```
