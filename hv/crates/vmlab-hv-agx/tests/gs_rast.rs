@@ -93,7 +93,8 @@ const ZERO: u64 = 0x2000_0000;
 const DEVICE: u64 = 0x5000_0000;
 
 /// The word at device address `a`: the table that maps the first 32 MiB
-/// of GPU addresses onto [`DEVICE`], its zero bytes, and `guest`'s words.
+/// of GPU addresses onto [`DEVICE`], its zero bytes, and `guest`'s words,
+/// zero where it holds none.
 fn device_word(guest: &HashMap<u64, u32>, a: u64) -> Option<u32> {
     let second = TABLE + 8 * TABLE_TOP;
     if (TABLE..second + 8 * TABLE_SECOND).contains(&a) {
@@ -110,7 +111,11 @@ fn device_word(guest: &HashMap<u64, u32>, a: u64) -> Option<u32> {
     if (ZERO..ZERO + 8).contains(&a) {
         return Some(0);
     }
-    guest.get(&a.checked_sub(DEVICE)?).copied()
+    // A load reads the word after each component too (a component at an
+    // address that is not a multiple of four is put together from two):
+    // the words of a mapped page that `guest` does not hold are zero.
+    let va = a.checked_sub(DEVICE)?;
+    (va < TABLE_SECOND * PAGE).then(|| guest.get(&va).copied().unwrap_or(0))
 }
 
 const CONSTANTS: u64 = 0x10_0000;
