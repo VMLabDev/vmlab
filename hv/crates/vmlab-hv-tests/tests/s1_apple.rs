@@ -6912,6 +6912,26 @@ fn the_deqp_vk_sparse_cases_of_gz27c_each_give_a_result() {
     deqp_vk_cases_each_give_a_result(&list, "GZ27C", "the sparse dEQP baselines of apple GZ27c");
 }
 
+/// The dEQP baseline of GZ28 (`hv/docs/plans/phase-asahi/GS1-GPU.md`):
+/// the cases of one case list of GZ28 on the image of [`gs3_machine`],
+/// `VMLAB_HV_TEST_APPLE_GZ28_LIST` (else `api.smoke`), with
+/// `VMLAB_HV_TEST_APPLE_GZ28_FROM` and `_COUNT` for a part of a long list,
+/// each run by a start of `deqp-vk` of its own. The test records (see
+/// [`deqp_vk_cases_each_give_a_result`], with the inputs
+/// `VMLAB_HV_TEST_APPLE_GZ28_*`); the numbers are in `GZ28-REPORT.md`.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ22, Mesa for aarch64 and deqp-vk built from their pinned sources (measure/gz28/run.sh)"
+)]
+fn the_deqp_vk_cases_of_gz28_each_give_a_result() {
+    let list = std::env::var("VMLAB_HV_TEST_APPLE_GZ28_LIST")
+        .ok()
+        .filter(|list| !list.is_empty())
+        .unwrap_or_else(|| "api.smoke".into());
+    deqp_vk_cases_each_give_a_result(&list, "GZ28", "the dEQP baseline of apple GZ28");
+}
+
 /// The cases of the case list `list` of the image of [`gs3_machine`], from
 /// the case `VMLAB_HV_TEST_APPLE_<row>_FROM` (0) for
 /// `VMLAB_HV_TEST_APPLE_<row>_COUNT` cases (all), each run by a start of
