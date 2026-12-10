@@ -3519,6 +3519,18 @@ fn compute_scene(memory: GuestMemory, names: &[&str]) -> (Scene, Vec<u64>) {
 
 /// [`compute_scene`]'s `OUT` and kernels in `scene`; the word lists.
 fn compute_into(scene: &Scene, names: &[&str]) -> Vec<u64> {
+    let kernels: Vec<(String, Vec<u8>, u64)> = names
+        .iter()
+        .map(|name| {
+            let (code, main) = cs_program(name);
+            (name.to_string(), code, main)
+        })
+        .collect();
+    compute_code_into(scene, &kernels)
+}
+
+/// [`compute_into`] of kernels given by their code and main offset.
+fn compute_code_into(scene: &Scene, kernels: &[(String, Vec<u8>, u64)]) -> Vec<u64> {
     let index = |va: u64, level: u32| (va >> (14 + 11 * level)) & 0x7ff;
     let entry = |at: u64, value: u64| scene.memory.write_obj(value, GuestAddress(at)).unwrap();
     entry(fuzzing::USER_L2 + index(OUT_VA, 2) * 8, OUT_L1 | 3);
@@ -3538,8 +3550,8 @@ fn compute_into(scene: &Scene, names: &[&str]) -> Vec<u64> {
             .unwrap();
     }
     let mut lists = Vec::new();
-    for (n, name) in names.iter().enumerate() {
-        let (code, main) = cs_program(name);
+    for (n, (name, code, main)) in kernels.iter().enumerate() {
+        let (code, main) = (code.clone(), *main);
         let list_va = CS_USC + n as u64 * CS_KERNEL;
         let code_va = list_va + 0x40;
         assert!(code.len() as u64 <= CS_KERNEL - 0x40, "{name}");
@@ -3673,6 +3685,63 @@ fn a_ragged_launch_stores_nothing_past_its_global_size() {
     let got = out_words(&scene, 300);
     for (i, g) in got.iter().enumerate() {
         let want = if i < 200 { 3 * i as u32 + 7 } else { UNWRITTEN };
+        assert_eq!(*g, want, "OUT[{i}]");
+    }
+}
+
+/// GZ28f on a device: Mesa's `linear` (`OUT[i] = 3i + 7`) with its value
+/// taken through the thread's stack, the kernel of `vmlab-hv-agx`'s
+/// `tests/stack.rs` in the encoding of Mesa's `agx_pack.c`: `stack_adjust
+/// 16`, the value spilled as an `i32` at byte 4 and the place as an `i16`
+/// at byte 2, both registers overwritten, the value filled from the offset
+/// in a register and the place from the immediate, and their sum stored.
+/// 16 threads in groups of 8 each store `4i + 7` only if their fills read
+/// what their own spills wrote, in the stack of the host's private memory.
+#[test]
+fn a_kernel_that_spills_to_its_stack_stores_what_it_filled() {
+    use super::cdm_tests::Stream;
+    let code: Vec<u8> = [
+        "b500010521800000", // stack_adjust 16
+        "f2011004",         // mov $r0, thread_in_grid_x
+        "f2051104",         // mov $r1, thread_in_grid_y
+        "f2091204",         // mov $r2, thread_in_grid_z
+        "8e05c2466c000000", // iadd $r1, ^r1.sx, ^r2.sx
+        "9e01c28600c00603", // imadd $r0, ^r1.sx, 200, ^r0.sx
+        "1e05403600070000", // imadd r1, r0.sx, 3, 7
+        "b50a400500c01200", // stack_store r1, 4, i32, x, a
+        "b501200500c01000", // stack_store r0l, 2, i16, x, a
+        "620500000000",     // ldimm r1, 0
+        "620904000000",     // ldimm r2, 4
+        "350a400400c01200", // stack_load r1, r2.sx, i32, x, a
+        "3511200500c01000", // stack_load r2l, 2, i16, x, a
+        "8e05c2466c000000", // iadd $r1, ^r1.sx, ^r2.sx
+        "620900000000",     // ldimm r2, 0
+        "620d10000000",     // ldimm r3, 16
+        "4509040400c01200", // store r1, dr2, r0.sx, i32, x, a
+        "8800",             // stop
+    ]
+    .concat()
+    .as_bytes()
+    .chunks(2)
+    .map(|h| u8::from_str_radix(std::str::from_utf8(h).unwrap(), 16).unwrap())
+    .collect();
+    let scene = Scene::with_memory(memfd_memory());
+    let lists = compute_code_into(&scene, &[("spill".to_string(), code, 0)]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([16, 1, 1], [8, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    renderer.run(&compute_job(), &mut users).unwrap();
+    let got = out_words(&scene, 64);
+    for (i, g) in got.iter().enumerate() {
+        let want = if i < 16 { 4 * i as u32 + 7 } else { UNWRITTEN };
         assert_eq!(*g, want, "OUT[{i}]");
     }
 }
