@@ -2070,6 +2070,17 @@ fn tri_program(name: &str) -> (Vec<u8>, serde_json::Value) {
 /// FBO, and the scissor `scissor`
 /// (min x, min y, max x, max y).
 fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> Scene {
+    triangle_scene_drawn(vertices, cull_back, scissor, false)
+}
+
+/// The triangle scene, its triangles in one draw of every vertex when
+/// `one_draw` holds, else in a draw each (#1908).
+fn triangle_scene_drawn(
+    vertices: &[[f32; 2]],
+    cull_back: bool,
+    scissor: [u64; 4],
+    one_draw: bool,
+) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -2207,8 +2218,12 @@ fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> 
     s.barrier(false)
         .vertex_shader(rel(VS_WORDS), 5)
         .ppp((RECORDS, record.len() as u64 / 4));
-    for n in 0..vertices.len() as u64 / 3 {
-        s.draw(6, 3, 3 * n);
+    if one_draw {
+        s.draw(6, vertices.len() as u64 / 3 * 3, 0);
+    } else {
+        for n in 0..vertices.len() as u64 / 3 {
+            s.draw(6, 3, 3 * n);
+        }
     }
     s.terminate();
     write(STREAM, &s.words);
@@ -2331,8 +2346,15 @@ const LOOP_101: [&[u8]; 12] = [
 /// The triangle scene with [`LOOP_101`] ahead of Mesa's fragment shader of
 /// the uniform colour, which then writes its colour as before.
 fn looping_triangle_scene() -> Scene {
-    let vertices = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]];
-    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    looping_layers_scene(1)
+}
+
+/// The looping triangle drawn `layers` times over the same pixels in one
+/// draw (#1908): overdraw of `layers` that the share of the render's
+/// budget, which counts each pixel once a draw, does not see.
+fn looping_layers_scene(layers: usize) -> Scene {
+    let vertices: Vec<[f32; 2]> = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]].repeat(layers);
+    let scene = triangle_scene_drawn(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()], true);
     let (code, _) = tri_program("uniform");
     let mut looped = LOOP_101.concat();
     looped.extend(code);
@@ -2356,7 +2378,12 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     if open(&mut renderer).is_none() {
         return;
     }
+    let started = std::time::Instant::now();
     let notes = run_job(&scene, &mut renderer);
+    eprintln!(
+        "the looping draw's job took {:?} on the host",
+        started.elapsed()
+    );
     assert!(notes.is_empty(), "{notes:?}");
     let (x, y) = (
         ((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32,
@@ -2366,12 +2393,57 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
     renderer.set_render_steps(u64::from(WIDTH * HEIGHT) * 500);
     let scene = looping_triangle_scene();
+    let started = std::time::Instant::now();
     let notes = run_job_to(&scene, &mut renderer, false);
+    eprintln!("the refused job took {:?} on the host", started.elapsed());
     assert!(
         notes
             .iter()
             .any(|n| n
                 .contains("a thread of draw 0 ran past its 500 steps of one submission (#1889)")),
+        "{notes:?}"
+    );
+}
+
+/// #1908 on a device: overdraw. Under a render budget of 1,000 steps a
+/// pixel, a thread's share is past the loop's 909 steps, so no thread
+/// stops by its own budget. One layer of the looping triangle (about 1,100
+/// of the 7,000 pixels, 768 counted steps each) is drawn in its colour.
+/// Sixteen layers over the same pixels in one draw count about 13.8
+/// million steps, past the render's 7 million, and the job is refused by
+/// the render's count.
+#[test]
+fn overdraw_of_a_looping_draw_is_refused_by_the_steps_of_its_render() {
+    let scene = looping_layers_scene(1);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let budget = u64::from(WIDTH * HEIGHT) * 1000;
+    renderer.set_render_steps(budget);
+    let started = std::time::Instant::now();
+    let notes = run_job(&scene, &mut renderer);
+    eprintln!("one layer took {:?} on the host", started.elapsed());
+    assert!(notes.is_empty(), "{notes:?}");
+    let (x, y) = (
+        ((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32,
+        ((-0.3f32 + 1.0) / 2.0 * HEIGHT as f32) as u32,
+    );
+    let got = pixel_at(&scene, x, y);
+    assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
+    // The renderer reads the memory it was made with: the sixteen layers
+    // have a renderer of their own.
+    let scene = looping_layers_scene(16);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer).expect("the device opened once");
+    renderer.set_render_steps(budget);
+    let started = std::time::Instant::now();
+    let notes = run_job_to(&scene, &mut renderer, false);
+    eprintln!("sixteen layers took {:?} on the host", started.elapsed());
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("the threads of draw 0 ran past the") && n.contains("(#1908)")),
         "{notes:?}"
     );
 }
@@ -2621,6 +2693,19 @@ fn blend_scene(load: bool) -> Scene {
 /// [`blend_scene`] with draw A as the triangle strip [`A_STRIP`] when
 /// `strip`.
 fn blend_scene_of(load: bool, strip: bool) -> Scene {
+    blend_scene_with(load, strip, None, true)
+}
+
+/// [`blend_scene_of`] with, when `bias` is given, a depth bias on both
+/// draws: the one entry of the job's array, at [`SCISSORS`], whose
+/// constant, slope scale and clamp `bias` gives (GZ25d); and with no
+/// fragment shader in the PPP state unless `fragment_shader`.
+fn blend_scene_with(
+    load: bool,
+    strip: bool,
+    bias: Option<[f32; 3]>,
+    fragment_shader: bool,
+) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -2750,19 +2835,40 @@ fn blend_scene_of(load: bool, strip: bool) -> Scene {
     let f = |v: f32| u64::from(v.to_bits());
     let (w, h) = (WIDTH as f32, HEIGHT as f32);
     let face = pack("Fragment face", &[("Depth function", 3)]);
+    if let Some([constant, slope, clamp]) = bias {
+        write(
+            SCISSORS,
+            &pack(
+                "Depth bias",
+                &[
+                    ("Depth bias", f(constant)),
+                    ("Slope scale", f(slope)),
+                    ("Clamp", f(clamp)),
+                ],
+            ),
+        );
+        scene.kwrite64(params + layout::fragment::DBIAS_BASE, SCISSORS);
+    }
+    let biased = u64::from(bias.is_some());
     let record = [
         header(&[
             ("Fragment control", 1),
             ("Fragment front face", 1),
             ("Fragment back face", 1),
+            ("Depth bias/scissor", biased),
             ("Viewport", 1),
             ("Viewport count", 1),
             ("Cull", 1),
-            ("Fragment shader", 1),
+            ("Fragment shader", u64::from(fragment_shader)),
         ]),
-        pack("Fragment control", &[]),
+        pack("Fragment control", &[("Depth bias enable", biased)]),
         face.clone(),
         face,
+        if bias.is_some() {
+            pack("Depth bias/Scissor", &[("Depth bias", 0)])
+        } else {
+            Vec::new()
+        },
         pack("Viewport control", &[]),
         pack(
             "Viewport",
@@ -2776,6 +2882,9 @@ fn blend_scene_of(load: bool, strip: bool) -> Scene {
             ],
         ),
         pack("Cull", &[("Flat shading vertex", 3)]),
+    ]
+    .concat();
+    let fragment_words = [
         pack(
             "Fragment Shader Word 0",
             &[
@@ -2788,6 +2897,11 @@ fn blend_scene_of(load: bool, strip: bool) -> Scene {
         pack("Fragment Shader Word 3", &[]),
     ]
     .concat();
+    let record = if fragment_shader {
+        [record, fragment_words].concat()
+    } else {
+        record
+    };
     write(RECORDS, &record);
     let outputs = p_uvs_size();
     let mut s = Stream::new();
@@ -3732,32 +3846,76 @@ fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile
     );
 }
 
-/// GZ9c: a depth bias on a 16-bit depth buffer is refused by name before
-/// the device opens: the hardware takes it as an integer (GD8).
+/// GZ25d (R2 of `GZ25c-REPORT.md`): a depth bias on a 16-bit depth buffer
+/// takes the hardware's integer formula, whose constant is an offset in
+/// depth units (`hk_depth_bias_factor`: Mesa's Vulkan driver writes the
+/// application's constant factor over 2^15). The blended scene into a
+/// 16-bit depth buffer cleared to 1, both draws biased by an entry of
+/// 4096 / 2^15 = 0.125: every sure pixel stores its triangle's depth plus
+/// 0.125, within one step of the 16-bit buffer, and the cleared ones 1.
+/// The reference is the formula: the depth of the flat triangles moved by
+/// the constant, with no slope.
 #[test]
-fn a_depth_bias_on_a_16_bit_depth_buffer_is_refused_by_name() {
+fn a_depth_bias_on_a_16_bit_depth_buffer_moves_the_depth_by_its_constant() {
     use super::vdm_tests::pack;
-    let scene = blend_scene(false);
+    const BIAS: f32 = 4096.0 / 32768.0;
+    let scene = blend_scene_with(false, false, Some([BIAS, 0.0, 0.0]), true);
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     let zls = pack("ZLS Control", &[("Z Store", 1), ("Z Format", 2)]);
     scene.kwrite64(
         params + layout::fragment::ZLS_CTRL,
         u64::from_le_bytes(zls.try_into().unwrap()),
     );
-    // The fragment control word of the one PPP record, with the bias on.
-    let control = pack("Fragment control", &[("Depth bias enable", 1)]);
-    scene
-        .memory
-        .write_slice(&control, GuestAddress(more_phys(RECORDS + 4)))
-        .unwrap();
+    // A 16-bit depth's clear is its integer (`agx_pipe.c`).
+    scene.kwrite32(params + 0x348 + layout::fragment::BG_DEPTH, 0xffff);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    let notes = run_job_to(&scene, &mut renderer, false);
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.timing().unwrap().draws, 2);
+    let image = Target {
+        index: 0,
+        format: Format::R8G8Unorm,
+        layout: Layout::GpuTiled,
+        width: WIDTH,
+        height: HEIGHT,
+        address: DEPTH,
+        view: target::View::PLAIN,
+    };
+    let zs = read(&scene, DEPTH, image.span());
+    let reference = blend_reference(1.0, false);
+    let (mut checked, mut biased) = (0, 0);
+    let mut wrong = Vec::new();
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let Some((_, z)) = reference[(y * WIDTH + x) as usize] else {
+                continue;
+            };
+            checked += 1;
+            let want = if z < 1.0 {
+                biased += 1;
+                z + BIAS
+            } else {
+                1.0
+            };
+            let want = (want * 65535.0).round() as i32;
+            let at = image.offset(x, y);
+            let got = i32::from(u16::from_le_bytes([zs[at], zs[at + 1]]));
+            if got.abs_diff(want) > 1 {
+                wrong.push(format!("depth at ({x}, {y}): {got}, not {want}"));
+            }
+        }
+    }
     assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("a depth bias on a 16-bit depth buffer")),
-        "{notes:?}"
+        wrong.is_empty(),
+        "{} of {checked} pixels wrong, the first: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(12)]
     );
+    assert!(biased > (WIDTH * HEIGHT / 4) as usize, "{biased} pixels");
+    eprintln!("GZ25d: {biased} biased depths of {checked} match the reference");
 }
 
 // ---------------------------------------------------------------------
@@ -4205,6 +4363,178 @@ fn a_job_that_stores_no_render_target_runs_its_draws_and_counts_their_samples() 
         read(&scene, LINEAR, (STRIDE * HEIGHT) as usize) == before,
         "the target's memory is not written"
     );
+}
+
+/// GZ25d: a draw that blends into an attachment the job does not store,
+/// as dEQP's passes whose colour attachment has `storeOp` DONT_CARE. The
+/// blended scene with an end-of-tile program that is a `stop` alone: the
+/// fragment shader's `ld_tile` of render target 0's offset reads a host
+/// attachment that is not written back. The job runs both draws, the
+/// depth buffer it stores holds each front triangle's depth, and no byte
+/// of the target's memory changes.
+#[test]
+fn a_draw_that_blends_into_an_unstored_attachment_runs_and_stores_its_depth() {
+    let scene = blend_scene(false);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    write(EMPTY_EOT_CODE, &[0x88, 0x00]);
+    write(EOT_WORDS, &program_words(&[], EMPTY_EOT_CODE, 0, None));
+    let before = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.timing().unwrap().draws, 2);
+    let reference = blend_reference(1.0, false);
+    let stored = stored_depths(&scene);
+    let (mut checked, mut wrong) = (0, Vec::new());
+    for (at, r) in reference.iter().enumerate() {
+        let Some((_, z)) = r else { continue };
+        checked += 1;
+        if stored[at] != *z {
+            wrong.push(format!("depth at {at}: {}, not {z}", stored[at]));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {checked} wrong: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(12)]
+    );
+    assert!(
+        read(&scene, LINEAR, (STRIDE * HEIGHT) as usize) == before,
+        "the target's memory is not written"
+    );
+}
+
+/// The triangle scene's stream with the PPP record of its state written
+/// again with no fragment shader (GZ25d): its header without the
+/// `Fragment shader` bit and the record without the four words of it,
+/// which are last. The stream up to its draws: the barrier, the vertex
+/// shader and that record.
+fn without_fragment_shader(scene: &Scene) -> super::vdm_tests::Stream {
+    use super::vdm_tests::{Stream, header};
+    let bytes = read(scene, RECORDS, 0x100);
+    let mut h = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+    let fs = u32::from_le_bytes(header(&[("Fragment shader", 1)]).try_into().unwrap());
+    assert_ne!(h & fs, 0);
+    h &= !fs;
+    // Header, fragment control, two faces, depth bias/scissor, viewport
+    // control, six words of viewport, cull: then the shader's four.
+    let len = 4 * (1 + 1 + 2 + 1 + 1 + 6 + 1);
+    let mut record = h.to_le_bytes().to_vec();
+    record.extend_from_slice(&bytes[4..len]);
+    let records = RECORDS + 0x200;
+    scene
+        .memory
+        .write_slice(&record, GuestAddress(more_phys(records)))
+        .unwrap();
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(VS_WORDS - fuzzing::UVA, 5)
+        .ppp((records, record.len() as u64 / 4));
+    s
+}
+
+/// R3 of `GZ25c-REPORT.md` on the host (GZ25d): dEQP's
+/// `draw_points_no_color_attachments` and `no_attachments_*` draw with no
+/// fragment shader in the PPP state. The draw runs as a host pipeline of
+/// the vertex stage alone: the counting query of the quad on the left half
+/// adds its 3,500 samples, the triangle outside the frame adds none, and
+/// the draws write no colour, so the target holds the clear colour.
+#[test]
+fn a_draw_with_no_fragment_shader_counts_its_samples_and_writes_no_colour() {
+    let vertices = [
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [2.0, 2.0],
+        [3.0, 2.0],
+        [2.0, 3.0],
+    ];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
+    scene
+        .memory
+        .write_slice(&[0u8; 16], GuestAddress(more_phys(QUERIES)))
+        .unwrap();
+    let mut s = without_fragment_shader(&scene);
+    let records = RECORDS + 0x100;
+    s.ppp(query_record(&scene, records, 2, 0)).draw(6, 6, 0);
+    s.ppp(query_record(&scene, records + 0x20, 2, 1))
+        .draw(6, 3, 6);
+    s.terminate();
+    scene
+        .memory
+        .write_slice(&s.words, GuestAddress(more_phys(STREAM)))
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.timing().unwrap().draws, 2);
+    assert_eq!(query_slot(&scene, 0), u64::from(WIDTH / 2 * HEIGHT));
+    assert_eq!(query_slot(&scene, 1), 0);
+    for (x, y) in [(10, 10), (40, 60), (90, 10)] {
+        assert!(near(pixel_at(&scene, x, y), COLOUR), "({x}, {y})");
+    }
+}
+
+/// R3 with the depth test (GZ25d): the blended scene with no fragment
+/// shader. The depth buffer stored in guest memory holds each front
+/// triangle's depth where the reference is sure of it, exactly, as with
+/// the fragment shader, and every pixel keeps the clear colour.
+#[test]
+fn a_draw_with_no_fragment_shader_writes_its_depth() {
+    let scene = blend_scene_with(false, false, None, false);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.timing().unwrap().draws, 2);
+    let reference = blend_reference(1.0, false);
+    let stored = stored_depths(&scene);
+    let mut wrong = Vec::new();
+    let mut drawn = 0;
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            if !near(pixel_at(&scene, x, y), COLOUR) {
+                wrong.push(format!(
+                    "colour at ({x}, {y}): {:?}",
+                    pixel_at(&scene, x, y)
+                ));
+            }
+            let Some((_, z)) = reference[(y * WIDTH + x) as usize] else {
+                continue;
+            };
+            drawn += usize::from(z < 1.0);
+            let got = stored[(y * WIDTH + x) as usize];
+            if got != z {
+                wrong.push(format!("depth at ({x}, {y}): {got}, not {z}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong, the first: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(12)]
+    );
+    assert!(drawn > (WIDTH * HEIGHT / 4) as usize, "{drawn} pixels");
 }
 
 /// A visibility mode in a job that names no result buffer is refused by
