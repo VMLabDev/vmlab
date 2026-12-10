@@ -417,10 +417,7 @@ fn the_budget_grows_back_after_fast_submissions() {
     assert_eq!(next(most / 8, bound / 2 + 1, false), most / 8);
     // The budget of a render has its own most.
     let render = cdm::MAX_RENDER_STEPS;
-    assert_eq!(
-        cdm::next_budget(render / 2, render, 1, false),
-        render
-    );
+    assert_eq!(cdm::next_budget(render / 2, render, 1, false), render);
     assert_eq!(
         cdm::next_budget(render, render, 2 * bound, true),
         render / 2

@@ -1164,8 +1164,9 @@ const UNIFORM_ALIGN: usize = 256;
 /// The words of the trace that give a submission's time on the device
 /// (#1916, #1928): empty where the queue writes no timestamps.
 fn on_device(took: super::cdm::SubmissionTime) -> String {
-    took.device_ns
-        .map_or_else(String::new, |ns| format!(", {} us on the device", ns / 1000))
+    took.device_ns.map_or_else(String::new, |ns| {
+        format!(", {} us on the device", ns / 1000)
+    })
 }
 
 /// The first of the two timestamps of a submission of kernels in the
@@ -3839,12 +3840,8 @@ impl Gpu {
             (word != 0, super::cdm::render_count(count, carry), limit)
         };
         let budget = self.render_steps;
-        self.render_steps = super::cdm::next_budget(
-            budget,
-            super::cdm::MAX_RENDER_STEPS,
-            took.budget_ns(),
-            over,
-        );
+        self.render_steps =
+            super::cdm::next_budget(budget, super::cdm::MAX_RENDER_STEPS, took.budget_ns(), over);
         if self.render_steps != budget {
             log::debug!(
                 "apple/agx: the budget of a render's steps is now {}, after a submission of {} us",

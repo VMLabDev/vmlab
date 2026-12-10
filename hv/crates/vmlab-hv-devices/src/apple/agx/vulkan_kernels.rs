@@ -1208,7 +1208,11 @@ impl<'a> Dispatches<'a> {
     /// budget.
     /// #1912: whether a thread saved itself instead, which ran its whole
     /// budget as a refused one did and sizes the next budget so.
-    unsafe fn steps_checked(&mut self, launches: &[u64], took: cdm::SubmissionTime) -> VkResult<bool> {
+    unsafe fn steps_checked(
+        &mut self,
+        launches: &[u64],
+        took: cdm::SubmissionTime,
+    ) -> VkResult<bool> {
         let Some(status) = &self.status else {
             return Ok(false);
         };
