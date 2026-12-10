@@ -725,7 +725,7 @@ pub fn plan(
         vdm::walk(&mut read, stream).map_err(|e| format!("the VDM stream at {stream:#x}: {e}"))?
     };
     let mut plan = Plan::default();
-    let mut known: HashMap<ShaderKey, usize> = HashMap::new();
+    let mut known: HashMap<(bool, u64, u64), usize> = HashMap::new();
     let mut index_bytes = 0u64;
     for (n, d) in walked.iter().enumerate() {
         let what = |why: String| format!("draw {n}: {why}");
@@ -913,12 +913,7 @@ fn read_cf_bindings(
 
 /// The key in a plan's `known` shaders of [`Shader::none`]: no program
 /// is at address 0.
-const NO_FRAGMENT_SHADER: ShaderKey = (false, 0, u64::MAX, 0);
-
-/// The key of a translated shader in a plan's `known` shaders: whether it
-/// is a vertex shader, its USC word list, its [`Link`] packed, and the UVS
-/// indices it writes 0 to for its fragment shader (GZ28e).
-type ShaderKey = (bool, u64, u64, u128);
+const NO_FRAGMENT_SHADER: (bool, u64, u64) = (false, 0, u64::MAX);
 
 #[allow(clippy::too_many_arguments)]
 fn one(
@@ -930,7 +925,7 @@ fn one(
     tile: &Tilebuffer,
     d: &vdm::Draw,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<ShaderKey, usize>,
+    known: &mut HashMap<(bool, u64, u64), usize>,
     index_bytes: &mut u64,
 ) -> Result<Option<Draw>, String> {
     let topology = Topology::of(d.primitive)?;
@@ -1034,7 +1029,6 @@ fn one(
             point_size,
             layer,
             outputs,
-            unwritten: 0,
         },
         vs_extended,
         shaders,
@@ -1061,42 +1055,6 @@ fn one(
             shaders.push(Shader::none());
             shaders.len() - 1
         }),
-    };
-    // GZ28e: a varying the fragment shader reads and the vertex shader
-    // does not write (dEQP's statistics queries draw so) is undefined in
-    // Vulkan: the vertex shader is translated again with an output of 0
-    // there. Only a user varying's index is taken so, not the position's,
-    // the point size's or the layer's.
-    let unwritten: u128 = shaders[fs]
-        .varyings
-        .iter()
-        .filter(|place| !shaders[vs].varyings.contains(place))
-        .map(|&(location, component)| location * 4 + component)
-        .filter(|&i| {
-            (4..translate::UVS_LIMIT).contains(&i) && Some(i) != point_size && Some(i) != layer
-        })
-        .fold(0, |m, i| m | 1u128 << i);
-    let vs = if unwritten == 0 {
-        vs
-    } else {
-        shader(
-            users,
-            slot,
-            fragment,
-            targets,
-            tile,
-            Stage::Vertex,
-            vs_list,
-            Link::Vertex {
-                point_size,
-                layer,
-                outputs,
-                unwritten,
-            },
-            vs_extended,
-            shaders,
-            known,
-        )?
     };
     let written = &shaders[vs].varyings;
     if let Some(missing) = shaders[fs]
@@ -1426,17 +1384,10 @@ enum Link {
     /// and viewport word, where it writes them, and `outputs`, the size of
     /// the UVS in the VDM state, the indices a `st_var` whose index is a
     /// register may write (GZ18b).
-    ///
-    /// GZ28e: `unwritten`, one bit for each UVS index that its fragment
-    /// shader reads and no `st_var` of it writes, which the module declares
-    /// and writes 0 to (Vulkan leaves the value undefined, and a host
-    /// pipeline must have each input of the fragment stage declared as an
-    /// output before it).
     Vertex {
         point_size: Option<u32>,
         layer: Option<u32>,
         outputs: u32,
-        unwritten: u128,
     },
     Fragment {
         cf_bindings: u64,
@@ -1487,7 +1438,7 @@ fn shader(
     link: Link,
     extended: bool,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<ShaderKey, usize>,
+    known: &mut HashMap<(bool, u64, u64), usize>,
 ) -> Result<usize, String> {
     let key = (
         stage == Stage::Vertex,
@@ -1497,17 +1448,12 @@ fn shader(
                 point_size,
                 layer,
                 outputs,
-                ..
             } => {
                 u64::from(outputs) << 32
                     | layer.map_or(0xffff, u64::from) << 16
                     | point_size.map_or(0xffff, u64::from)
             }
             Link::Fragment { cf_bindings, count } => cf_bindings << 8 | u64::from(count),
-        },
-        match link {
-            Link::Vertex { unwritten, .. } => unwritten,
-            Link::Fragment { .. } => 0,
         },
     );
     if let Some(at) = known.get(&key) {
@@ -1598,12 +1544,10 @@ fn build(
             point_size,
             layer,
             outputs,
-            unwritten,
         } => Bindings {
             uvs_point_size: point_size,
             uvs_layer: layer,
             uvs_outputs: outputs,
-            uvs_unwritten: (0..u128::BITS).filter(|i| unwritten >> i & 1 != 0).collect(),
             textures: found.classes.clone(),
             heap_samplers,
             ..Bindings::default()

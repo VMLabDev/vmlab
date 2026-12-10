@@ -208,11 +208,6 @@ pub struct Bindings {
     /// indices a `st_var` whose index is a register may write (GZ18b); 0
     /// when it is not known.
     pub uvs_outputs: u32,
-    /// The UVS indices of user varyings that the fragment shader of the
-    /// draw reads and no `st_var` of this vertex program writes (GZ28e):
-    /// the module declares their outputs and writes 0, as it does for a
-    /// varying a path leaves unwritten.
-    pub uvs_unwritten: Vec<u32>,
     /// The local size of a kernel, from its CDM launch (GF21).
     pub local_size: [u32; 3],
     /// The samplers of the job's sampler heap (GD19, GZ23): the size of
