@@ -782,7 +782,13 @@ impl VulkanRenderer {
                     uses.push(out.uploads.len() - 1);
                     continue;
                 }
-                let ranges = ranges(users, slot, t.texture.address, tree.size).map_err(what)?;
+                let mut ranges = ranges(users, slot, t.texture.address, tree.size).map_err(what)?;
+                // GZ28a: a compressed texture's metadata is read and watched
+                // beside its texels, which it says how to read.
+                let meta = metadata_span(&t.texture, &tree).map_err(what)?;
+                if let Some((va, size)) = meta {
+                    ranges.extend(self::ranges(users, slot, va, size).map_err(what)?);
+                }
                 let host = self
                     .cache
                     .get_or_convert_hashed(
@@ -797,15 +803,27 @@ impl VulkanRenderer {
                             users
                                 .read(slot, t.texture.address, &mut guest)
                                 .map_err(|f| f.to_string())?;
+                            let metadata = match meta {
+                                Some((va, size)) => {
+                                    let mut m = vec![0u8; size as usize];
+                                    users
+                                        .read(slot, va, &mut m)
+                                        .map_err(|f| format!("the metadata at {va:#x}: {f}"))?;
+                                    m
+                                }
+                                None => Vec::new(),
+                            };
                             // The hash of GD14's check, range by range as
                             // the check reads them.
                             let mut h = Vec::new();
                             let mut at = 0usize;
+                            let read = [&guest[..], &metadata[..]].concat();
                             for &(_, len) in &ranges {
-                                let part = &guest[at..at + len as usize];
+                                let part = &read[at..at + len as usize];
                                 h.extend_from_slice(&texcache::hash(part).to_le_bytes());
                                 at += len as usize;
                             }
+                            tree.resolve_compression(&mut guest, &metadata)?;
                             let host = tree.to_host(&guest);
                             Ok((
                                 match t.image.format.etc {
@@ -907,6 +925,19 @@ impl VulkanRenderer {
                 None => host,
             })
         })
+    }
+}
+
+/// The VA and the size of the metadata buffer of a compressed texture
+/// (GZ28a, #1945), or `None` for one that is not compressed.
+pub fn metadata_span(
+    texture: &super::texture::Texture,
+    tree: &super::miptree::Miptree,
+) -> Result<Option<(u64, u64)>, String> {
+    match (&tree.metadata, texture.acceleration) {
+        (None, _) => Ok(None),
+        (Some(m), Some(va)) => Ok(Some((va, m.size))),
+        (Some(_), None) => Err("a compressed texture with no acceleration buffer".into()),
     }
 }
 
