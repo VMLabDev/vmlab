@@ -530,3 +530,103 @@ fn a_multisampled_layout_is_the_layout_of_its_pixels_with_the_samples_side_by_si
         assert!(Miptree::new(shape).is_err(), "{why}");
     }
 }
+
+/// GZ26b4b (N2 of #1917): the element of a 2D multisampled coordinate is
+/// the sample in its low 16 bits, as in the array form. A kernel of one
+/// thread stores `(1, 0, 0.5, 1)` by `imgw` of dimension `2d_ms` into pixel
+/// (0, 0) of an RGBA8 image of 4 samples by address, the element after the
+/// pixel `word`: sample `word & 0xffff` of the pixel is written and no
+/// other word; a sample past the 4, high bits or not, writes nothing.
+/// Mesa's high half is 0 (`agx_emit_image_load`, `agx_nir_lower_texture`),
+/// so the mask is for other programs.
+#[test]
+fn the_sample_of_a_2d_multisampled_store_is_the_low_16_bits_of_its_word() {
+    let hex = |s: &str| -> Vec<u8> {
+        let s: String = s.split_whitespace().collect();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let shape = Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(4),
+        width: 16,
+        height: 16,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 4,
+    };
+    let image = WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: IMAGE,
+        shape,
+    };
+    let tree = Miptree::new(shape).unwrap();
+    let a = image.address_image(3, [0, 1, 2, 3]).unwrap();
+    let bindings = Bindings {
+        local_size: [1, 1, 1],
+        address_images: vec![a],
+        ..Bindings::default()
+    };
+    for (word, sample) in [
+        (0u32, Some(0)),
+        (3, Some(3)),
+        (0x0001_0002, Some(2)),
+        (0xffff_0001, Some(1)),
+        (4, None),
+        (0x0001_0004, None),
+    ] {
+        let what = format!("word {word:#x}");
+        // The pixel's coordinate in r4 and r5, `word` in r6, the colour's
+        // bits in r8 to r11, and `imgw r8_r9_r10_r11, ts3, r4, 0, 2d_ms`.
+        let mut code = hex("f2091004 f20d1104 7e11840a8000 7e15860a8000 6219");
+        code.extend(word.to_le_bytes());
+        code.extend(hex(
+            "6221 0000803f 6225 00000000 6229 0000003f 622d 0000803f f121c880034c 8800",
+        ));
+        let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
+        let store = program.main.iter().find(|i| i.op == Op::Imgw).unwrap();
+        assert_eq!(
+            vmlab_hv_agx::isa::enum_name(vmlab_hv_agx::isa::DIM, store.modifier("dim").unwrap()),
+            Some("2d_ms")
+        );
+        let t =
+            translate(&program, Stage::Kernel, &bindings).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let words: BTreeMap<u64, u32> = (0..tree.size / 4)
+            .map(|i| (IMAGE + 4 * i, 0xeeee_eeee))
+            .collect();
+        let mut guest = Guest {
+            words: words.clone(),
+            images: Vec::new(),
+            texels: RefCell::default(),
+        };
+        exec::dispatch(
+            &t.spirv,
+            &Grid {
+                groups: [1, 1, 1],
+                local: [1, 1, 1],
+                limit: None,
+            },
+            &[],
+            &push([1, 1, 1]),
+            &mut guest,
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let mut want = words;
+        if let Some(s) = sample {
+            want.insert(IMAGE + tree.sample_offset(0, 0, 0, 0, s), 0xff80_00ff);
+        }
+        assert!(guest.words == want, "{what}: the words of the image");
+    }
+}
