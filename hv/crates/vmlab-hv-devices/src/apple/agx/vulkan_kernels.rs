@@ -343,6 +343,16 @@ impl<'a> Dispatches<'a> {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )
             .map_err(vkerr("vkBeginCommandBuffer"))?;
+            // #1916: the device's time of the submission starts here.
+            if self.gpu.timestamps != vk::QueryPool::null() {
+                d.cmd_reset_query_pool(cb, self.gpu.timestamps, 0, 2);
+                d.cmd_write_timestamp(
+                    cb,
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    self.gpu.timestamps,
+                    0,
+                );
+            }
             Ok(cb)
         }
     }
@@ -1158,6 +1168,15 @@ impl<'a> Dispatches<'a> {
                 &[],
                 &[],
             );
+            let timed = self.gpu.timestamps != vk::QueryPool::null();
+            if timed {
+                d.cmd_write_timestamp(
+                    cb,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    self.gpu.timestamps,
+                    1,
+                );
+            }
             d.end_command_buffer(cb)
                 .map_err(vkerr("vkEndCommandBuffer"))?;
             let buffers = [cb];
@@ -1172,13 +1191,30 @@ impl<'a> Dispatches<'a> {
             // device, with no limit of time.
             let waited = d.wait_for_fences(&[self.gpu.fence], true, u64::MAX);
             let took = started.elapsed();
+            d.reset_fences(&[self.gpu.fence])
+                .map_err(vkerr("vkResetFences"))?;
+            // #1916: the device's time of the job beside the host's, so
+            // that the trace tells the job from what the driver does
+            // around it.
+            let on_device = if timed && waited.is_ok() {
+                let mut ticks = [0u64; 2];
+                d.get_query_pool_results(
+                    self.gpu.timestamps,
+                    0,
+                    &mut ticks,
+                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                )
+                .map_err(vkerr("vkGetQueryPoolResults"))?;
+                let ns = ticks[1].wrapping_sub(ticks[0]) as f64 * self.gpu.timestamp_ns;
+                format!(", {} us on the device", (ns / 1000.0) as u64)
+            } else {
+                String::new()
+            };
             log::debug!(
-                "apple/agx: a submission of {} dispatches took {} us on the host",
+                "apple/agx: a submission of {} dispatches took {} us on the host{on_device}",
                 self.recorded,
                 took.as_micros()
             );
-            d.reset_fences(&[self.gpu.fence])
-                .map_err(vkerr("vkResetFences"))?;
             waited.map_err(vkerr("vkWaitForFences"))?;
             let launches = std::mem::take(&mut self.launches);
             self.steps_checked(

@@ -100,9 +100,17 @@ pub const STEPS_PUSH_BYTES: u32 = 48;
 /// does. The steps a thread takes past its last whole chunk are not
 /// counted, at most a chunk less one step for each invocation, the cost of
 /// a short shader with no loop.
+///
+/// #1916: the count cannot wrap. A thread whose add carries the 32-bit
+/// count past `u32::MAX` adds one to the word at byte
+/// [`DRAW_STATUS_CARRY`], so that the two words are one 64-bit count
+/// (the carry the high half), and is past. A thread that finds the carry
+/// set after its own add is past too, whatever the low half holds, so a
+/// render of 2^32 chunks and more stops as one past its limit does.
 pub const RENDER_CHUNK_SHIFT: u32 = 8;
 pub const DRAW_STATUS_COUNT: u64 = 4;
 pub const DRAW_STATUS_LIMIT: u64 = 8;
+pub const DRAW_STATUS_CARRY: u64 = 12;
 
 /// The `r0l` of a thread that took more steps than its budget: so many
 /// pops from active that no `pop_exec`, `else` or `while` of one pass
@@ -397,7 +405,9 @@ impl Tx<'_> {
     /// pass reached a new chunk of [`RENDER_CHUNK_SHIFT`] and the status
     /// word has an address, the thread adds the chunks it reached to the
     /// render's count ([`DRAW_STATUS_COUNT`]) and compares the sum with the
-    /// host's limit ([`DRAW_STATUS_LIMIT`]); else it is not past.
+    /// host's limit ([`DRAW_STATUS_LIMIT`]); else it is not past. An add
+    /// that wraps the count carries into [`DRAW_STATUS_CARRY`], and a
+    /// thread that wraps it or finds the carry set is past (#1916).
     fn render_over(&mut self, before: Id, taken: Id, status_at: u32) -> Id {
         let w = u64_type();
         let u = u32_type();
@@ -430,6 +440,27 @@ impl Tx<'_> {
             .m
             .emit(OP_ATOMIC_I_ADD, &u, &[count, scope, relaxed, chunks]);
         let sum = self.m.emit(op::I_ADD, &u, &[had, chunks]);
+        // #1916: an add that wraps the low half carries into the high one.
+        let wrapped = self.m.emit(op::U_LESS_THAN, &b, &[sum, had]);
+        let at = self.m.constant_u64(DRAW_STATUS_CARRY);
+        let at = self.m.emit(op::I_ADD, &w, &[status, at]);
+        let carry = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
+        let carries = self.m.id();
+        let carried = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[carried, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[wrapped, carries, carried]);
+        self.m.label(carries);
+        let one = self.m.constant_u32(1);
+        self.m
+            .emit(OP_ATOMIC_I_ADD, &u, &[carry, scope, relaxed, one]);
+        self.m.emit_void(op::BRANCH, &[carried]);
+        self.m.label(carried);
+        let high = self
+            .m
+            .emit(op::LOAD, &u, &[carry, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
+        let c0 = self.m.constant_u32(0);
+        let high = self.m.emit(op::I_NOT_EQUAL, &b, &[high, c0]);
         let at = self.m.constant_u64(DRAW_STATUS_LIMIT);
         let at = self.m.emit(op::I_ADD, &w, &[status, at]);
         let limit = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
@@ -437,6 +468,8 @@ impl Tx<'_> {
             .m
             .emit(op::LOAD, &u, &[limit, MEMORY_ACCESS_ALIGNED, 4]);
         let past = self.m.emit(op::U_GREATER_THAN, &b, &[sum, limit]);
+        let past = self.m.emit(op::LOGICAL_OR, &b, &[past, wrapped]);
+        let past = self.m.emit(op::LOGICAL_OR, &b, &[past, high]);
         self.m.emit_void(op::STORE, &[flag, past]);
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);

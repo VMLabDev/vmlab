@@ -1,8 +1,9 @@
-commit 5666659531193099065b4e140dbef886a37cc406
+240d97a8ef9fd1e3db4dd8423b7253186465e0fb
 vulkan-swrast 1:26.3.1-3
 vulkan-icd-loader 1.4.363.0-1
-test apple::agx::render_tests::a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission ... agx render test on llvmpipe (LLVM 23.1.5, 256 bits), guest RAM [Udmabuf]
-the job took 81.242465ms on the host, 7 submissions resumed
-ok
-test result: ok. 339 passed; 0 failed; 0 ignored; 0 measured; 1243 filtered out; finished in 109.72s
+the looping draw's job took 25.961803ms on the host
+the refused job took 2.489795ms on the host
+one layer took 10.42147ms on the host
+sixteen layers took 12.68002ms on the host
+test result: ok. 339 passed; 0 failed; 0 ignored; 0 measured; 1243 filtered out; finished in 110.64s
 exit 0
