@@ -1139,7 +1139,7 @@ fn one(
         .find(|place| !written.contains(place))
     {
         return Err(format!(
-            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write",
+            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?} and the layer at {layer:?})",
             missing.0, missing.1
         ));
     }
@@ -1639,6 +1639,12 @@ fn build(
                 .filter(|t| background::class(t.format) == Class::Float)
                 .map(|t| t.index)
                 .collect(),
+            // GZ28e: an integer store into a signed target writes signed.
+            sint_targets: targets
+                .iter()
+                .filter(|t| background::class(t.format) == Class::Sint)
+                .map(|t| t.index)
+                .collect(),
             textures: found.classes.clone(),
             heap_samplers,
             ..Bindings::default()
@@ -1653,6 +1659,13 @@ fn build(
     if stage == Stage::Fragment {
         bindings.address_images =
             spilled_images(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
+        // GZ28e: the storage images it loads and writes through state
+        // slots, by address too.
+        bindings.address_images.extend(fragment_storage_images(
+            &found,
+            &program,
+            &format!("{what} at {va:#x}"),
+        )?);
     }
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
@@ -1925,6 +1938,53 @@ pub fn spilled_images(
         }) {
             out.push(named(d.slot)?);
         }
+    }
+    Ok(out)
+}
+
+/// The storage images a fragment shader loads (an `smpi` marked `rw`) and
+/// writes (an `imgw`) through a state slot (GZ28e): Vulkan's
+/// `fragmentStoresAndAtomics`, which dEQP's layered rendering of
+/// `secondary_cmd_buffer` takes, an image load and store of the pixel in
+/// the layer. The preamble copies each descriptor from the descriptor set
+/// into its slot (`found`, GZ23): a texture descriptor for the load and a
+/// PBE descriptor for the store. Each is an image by address (GZ16c), as a
+/// spilled render target's is (GZ26b3), so a load reads what the stores
+/// before it wrote, and the draw's stores reach guest memory behind the
+/// watch of the texture cache. Mesa's Vulkan driver never compresses a
+/// storage image (`hk_image.c`), so a compressed one is refused by name, as
+/// is one in sparse mode.
+pub fn fragment_storage_images(
+    found: &SlotDescriptors,
+    program: &vmlab_hv_agx::program::Program,
+    what: &str,
+) -> Result<Vec<translate::AddressImage>, String> {
+    let (written, loaded) = super::compute::image_slots(program);
+    let bytes = |ts: u32| {
+        found.textures.get(&ts).ok_or_else(|| {
+            format!("{what}: a storage image of state slot {ts}, which no state store fills")
+        })
+    };
+    let mut out = Vec::new();
+    for ts in written {
+        let (image, compressed) = image::decode_written(bytes(ts)?)
+            .map_err(|e| format!("{what}: the storage image of slot {ts}: {e}"))?;
+        if compressed.is_some() {
+            return Err(format!(
+                "{what}: the storage image of slot {ts}: compressed, which Mesa's Vulkan driver does not make"
+            ));
+        }
+        out.push(
+            image
+                .address_image(ts, [0, 1, 2, 3])
+                .map_err(|e| format!("{what}: the storage image of slot {ts}: {e}"))?,
+        );
+    }
+    for ts in loaded {
+        let named = |e: String| format!("{what}: the loaded image of slot {ts}: {e}");
+        let t = texture::decode_texture(bytes(ts)?).map_err(named)?;
+        let image = WrittenImage::from_texture(&t).map_err(named)?;
+        out.push(image.address_image(ts, t.swizzle).map_err(named)?);
     }
     Ok(out)
 }
@@ -2372,4 +2432,64 @@ pub fn heap(
             format!("the sampler heap at {va:#x} holds no sampler the model takes")
         })?;
     Ok(out.into_iter().map(|s| s.unwrap_or(first)).collect())
+}
+
+/// The descriptor bindings a translated module declares (#1958): the
+/// `(set, binding)` of each variable that carries a `DescriptorSet` and a
+/// `Binding` decoration, sorted. A module whose words do not parse as
+/// instructions is refused by name.
+pub fn module_bindings(spirv: &[u32]) -> Result<Vec<(u32, u32)>, String> {
+    use vmlab_hv_agx::spirv::{num, op};
+    let mut sets: HashMap<u32, u32> = HashMap::new();
+    let mut bindings: HashMap<u32, u32> = HashMap::new();
+    let mut at = 5;
+    while at < spirv.len() {
+        let count = (spirv[at] >> 16) as usize;
+        if count == 0 || at + count > spirv.len() {
+            return Err(format!(
+                "a translated module of {} words: no instruction at word {at}",
+                spirv.len()
+            ));
+        }
+        if spirv[at] & 0xffff == u32::from(op::DECORATE) && count >= 4 {
+            let (id, decoration, value) = (spirv[at + 1], spirv[at + 2], spirv[at + 3]);
+            if decoration == num::DEC_DESCRIPTOR_SET {
+                sets.insert(id, value);
+            } else if decoration == num::DEC_BINDING {
+                bindings.insert(id, value);
+            }
+        }
+        at += count;
+    }
+    let mut out: Vec<(u32, u32)> = sets
+        .iter()
+        .filter_map(|(id, set)| bindings.get(id).map(|b| (*set, *b)))
+        .collect();
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// #1958: a draw's module of `stage` (`"vertex"` or `"fragment"`) reads
+/// only the bindings that the draw's pipeline layout gives that stage,
+/// the `layout` bindings of set `set`. A module that names any other
+/// descriptor is refused by name before the host compiles it. Before
+/// #1941 a vertex shader's texture and sampler were in set 0, the
+/// fragment shader's: RADV read whatever that set held at their place as
+/// a texture descriptor, the vertex job ran on until the host's GPU reset
+/// it (122 s, F8 of GZ28b) and the device was lost. A job's step budget
+/// (#1889) cannot bound that: the shader has no loop, and the time is the
+/// texture unit's on a descriptor that is not one.
+pub fn check_layout(spirv: &[u32], stage: &str, set: u32, layout: &[u32]) -> Result<(), String> {
+    let outside: Vec<String> = module_bindings(spirv)?
+        .into_iter()
+        .filter(|(s, b)| *s != set || !layout.contains(b))
+        .map(|(s, b)| format!("set {s} binding {b}"))
+        .collect();
+    if outside.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "the {stage} shader reads {}, which the draw's layout does not give it (set {set}, bindings {layout:?}) (#1958): the host GPU would read a descriptor that is not there",
+        outside.join(", ")
+    ))
 }

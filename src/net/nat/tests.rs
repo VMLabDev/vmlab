@@ -1013,37 +1013,8 @@ async fn tcp_port_forward_end_to_end() {
 #[tokio::test]
 async fn forwarded_connections_are_bounded() {
     use super::forward::MAX_TCP_PER_FORWARD;
-    use crate::sync::LockRecover;
 
-    let (engine, mut rx) = engine();
-    engine.learn_mac(GUEST_IP, GUEST_MAC);
-    // The guest never answers: read its SYNs away, so that each flow lasts
-    // for as long as the engine keeps trying.
-    tokio::spawn(async move { while rx.recv().await.is_some() {} });
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fwd_addr = listener.local_addr().unwrap();
-    tokio::spawn(PortForwarder::serve_tcp(
-        listener,
-        engine.clone(),
-        GUEST_IP,
-        80,
-    ));
-
-    let mut peak = 0;
-    for _ in 0..2_000 {
-        // The client end is closed at once, which keeps this process under
-        // its own descriptor limit. The forward does not look at the host
-        // socket before the guest has answered, so its flow stays.
-        drop(TcpStream::connect(fwd_addr).await.unwrap());
-        tokio::task::yield_now().await;
-        peak = peak.max(engine.tcp_flows.lock_recover().len());
-    }
-    assert!(
-        peak <= MAX_TCP_PER_FORWARD,
-        "one forward held {peak} connections, over its limit of {MAX_TCP_PER_FORWARD}"
-    );
-    assert!(peak > 0, "the forward took no connection at all");
+    assert_forwarded_connection_limit(&[80], MAX_TCP_PER_FORWARD).await;
 }
 
 /// The forwards of one engine share its limit: three of them, whose own
@@ -1053,17 +1024,31 @@ async fn forwarded_connections_are_bounded() {
 async fn forwarded_connections_are_bounded_across_forwards() {
     use super::MAX_FORWARDED_TCP;
     use super::forward::MAX_TCP_PER_FORWARD;
+    const { assert!(3 * MAX_TCP_PER_FORWARD > MAX_FORWARDED_TCP) };
+    assert_forwarded_connection_limit(&[80, 81, 82], MAX_FORWARDED_TCP).await;
+}
+
+async fn assert_forwarded_connection_limit(ports: &[u16], limit: usize) {
     use crate::sync::LockRecover;
 
-    const { assert!(3 * MAX_TCP_PER_FORWARD > MAX_FORWARDED_TCP) };
+    tokio::time::pause();
+    // A blocking task prevents Tokio from auto-advancing the paused clock
+    // while it waits for socket I/O. The guest leaves each SYN unanswered,
+    // so every admitted flow holds its slot throughout the test.
+    let (keep_clock_paused, guard) = std::sync::mpsc::channel::<()>();
+    let (clock_ready, clock_paused) = tokio::sync::oneshot::channel();
+    let clock_guard = tokio::task::spawn_blocking(move || {
+        let _ = clock_ready.send(());
+        let _ = guard.recv();
+    });
+    clock_paused.await.unwrap();
     let (engine, mut rx) = engine();
     engine.learn_mac(GUEST_IP, GUEST_MAC);
-    tokio::spawn(async move { while rx.recv().await.is_some() {} });
 
     let mut addrs = Vec::new();
-    for port in [80, 81, 82] {
+    for &port in ports {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        addrs.push(listener.local_addr().unwrap());
+        addrs.push((listener.local_addr().unwrap(), port));
         tokio::spawn(PortForwarder::serve_tcp(
             listener,
             engine.clone(),
@@ -1071,18 +1056,33 @@ async fn forwarded_connections_are_bounded_across_forwards() {
             port,
         ));
     }
-    let mut peak = 0;
-    for _ in 0..400 {
-        for addr in &addrs {
-            drop(TcpStream::connect(addr).await.unwrap());
-            tokio::task::yield_now().await;
-            peak = peak.max(engine.tcp_flows.lock_recover().len());
+    for (attempt, &(addr, port)) in addrs.iter().cycle().take(limit + ports.len()).enumerate() {
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let mut byte = [0];
+        tokio::select! {
+            frame = rx.recv() => {
+                let frame = frame.expect("engine output channel closed");
+                let ethernet = EthView::parse(&frame).unwrap();
+                let ip = Ipv4View::parse(ethernet.payload()).unwrap();
+                let tcp = TcpView::parse(ip.payload()).unwrap();
+                assert_eq!(tcp.flags(), TCP_SYN);
+                assert_eq!(tcp.dst_port(), port);
+                assert!(attempt < limit, "forward on port {port} exceeded the limit of {limit}");
+            }
+            result = client.read(&mut byte) => {
+                assert_eq!(result.unwrap(), 0, "the forward should close the socket");
+                assert!(attempt >= limit, "forward on port {port} closed before reaching {limit}");
+            }
         }
+        // The forward does not read the client socket until the guest
+        // answers, so dropping it here leaves the admitted flow in place.
+        assert_eq!(
+            engine.tcp_flows.lock_recover().len(),
+            (attempt + 1).min(limit)
+        );
     }
-    assert!(
-        peak <= MAX_FORWARDED_TCP,
-        "the forwards held {peak} connections, over the engine's limit of {MAX_FORWARDED_TCP}"
-    );
+    drop(keep_clock_paused);
+    clock_guard.await.unwrap();
 }
 
 #[tokio::test]

@@ -180,6 +180,13 @@ pub struct Bindings {
     /// `r32g32b32a32_float` copies the clear colour's words), so the
     /// output is the target's float class with those bits.
     pub float_targets: Vec<u32>,
+    /// The render targets whose format holds signed integers (GZ28e): a
+    /// `st_tile` of an integer format (`i8`, `i16`, `i32`) into one writes
+    /// the integers that the target holds, so the output is of the signed
+    /// class, as the host's attachment of the target is. Mesa's background
+    /// program clears an `rgba8i` or `rg32i` target so, and a fragment
+    /// shader writes an `ivec` output so.
+    pub sint_targets: Vec<u32>,
     /// The coefficient register bindings of a fragment program (GF15).
     pub varyings: Vec<CfBinding>,
     /// The `slot` of a binding of [`Bindings::varyings`] is a UVS index,
@@ -604,6 +611,8 @@ struct Tx<'a> {
     layer_in: Option<Id>,
     /// The fragment program's `HelperInvocation` input (GZ28).
     helper_in: Option<Id>,
+    /// The fragment program's `FrontFacing` input (GZ28e).
+    front_in: Option<Id>,
     sample_id: Option<Id>,
     invocation: Option<Id>,
     outputs: HashMap<u32, (Id, Class)>,
@@ -769,6 +778,7 @@ impl<'a> Tx<'a> {
             frag_coord: None,
             layer_in: None,
             helper_in: None,
+            front_in: None,
             sample_id: None,
             invocation: None,
             outputs: HashMap::new(),
@@ -1022,6 +1032,25 @@ impl<'a> Tx<'a> {
         self.m.emit(op::SELECT, &u32_type(), &[helper, zero, one])
     }
 
+    /// `backfacing` of a fragment program (GZ28e): 1 for a back face and 0
+    /// for a front one. Mesa's `load_front_face` is its negation
+    /// (`agx_compile.c`, `load_back_face_agx`). The host's `FrontFacing`
+    /// says which, under the winding the renderer gave the host.
+    fn back_facing(&mut self) -> Id {
+        let var = match self.front_in {
+            Some(v) => v,
+            None => {
+                let v = self.input(&Type::Bool, num::BUILTIN_FRONT_FACING);
+                self.front_in = Some(v);
+                v
+            }
+        };
+        let front = self.m.emit(op::LOAD, &Type::Bool, &[var]);
+        let zero = self.m.constant_u32(0);
+        let one = self.m.constant_u32(1);
+        self.m.emit(op::SELECT, &u32_type(), &[front, zero, one])
+    }
+
     /// The invocation's `SampleId`, a signed 32-bit value.
     fn sample_id_value(&mut self) -> Id {
         let int = Type::Int {
@@ -1208,6 +1237,9 @@ impl<'a> Tx<'a> {
                         // GZ28: whether the invocation is not a helper,
                         // Mesa's `load_helper_invocation`.
                         Some(63) if self.stage == Stage::Fragment => self.active_thread(),
+                        // GZ28e: whether the primitive is a back face,
+                        // Mesa's `load_front_face` negated.
+                        Some(62) if self.stage == Stage::Fragment => self.back_facing(),
                         // GZ26b2d: the samples of the tile, a constant
                         // of the render pass, the same in every stage
                         // that is not a kernel.
@@ -1216,7 +1248,7 @@ impl<'a> Tx<'a> {
                             .constant_u32(self.bindings.samples.max(1).trailing_zeros()),
                         sr => {
                             return Err(bad(&format!(
-                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask and is_active_thread",
+                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread and backfacing",
                                 sr.and_then(|v| enum_name(crate::isa::SR, v))
                                     .map_or_else(|| format!("{sr:?}"), str::to_string)
                             )));
@@ -1495,7 +1527,11 @@ impl<'a> Tx<'a> {
             if mask & (1 << ch) == 0 {
                 continue;
             }
-            let bits = self.read(value, element, false).ok_or("value")?;
+            // GZ28e: a signed tile takes a 16-bit register's integer
+            // sign-extended.
+            let bits = self
+                .read(value, element, class == Class::Sint)
+                .ok_or("value")?;
             element += 1;
             let comp = match class {
                 Class::Uint => bits,
@@ -1520,13 +1556,25 @@ impl<'a> Tx<'a> {
     /// The class of the output a `st_tile` of `format` into render target
     /// `rt` writes: the format's, but a float target's for `i32`, whose
     /// words are the floats' bits (GZ26b3, [`Bindings::float_targets`]).
+    /// GZ28e: an integer format into a signed target
+    /// ([`Bindings::sint_targets`]) writes the signed class.
     pub(super) fn store_class(&self, format: u32, rt: u32) -> Class {
         if enum_name(crate::isa::FORMAT, format) == Some("i32")
             && self.bindings.float_targets.contains(&rt)
         {
             return Class::Float;
         }
-        format_class(format)
+        self.integer_class(format, rt)
+    }
+
+    /// The class of the tile of `format` of render target `rt`: the
+    /// format's, but the signed class for an integer format of a signed
+    /// target (GZ28e, [`Bindings::sint_targets`]).
+    pub(super) fn integer_class(&self, format: u32, rt: u32) -> Class {
+        match format_class(format) {
+            Class::Uint if self.bindings.sint_targets.contains(&rt) => Class::Sint,
+            class => class,
+        }
     }
 
     fn output(&mut self, rt: u32, class: Class) -> Result<Id, String> {

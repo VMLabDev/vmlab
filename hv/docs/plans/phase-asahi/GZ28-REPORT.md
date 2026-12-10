@@ -424,6 +424,109 @@ What the cases that still fail stop on, by their first line now:
   and `..._across_forwards` while the rerun loaded the machine; both pass
   alone.
 
+## GZ28i: F8 traced, the vertex jobs that lost the device
+
+Card #1958. Measured on helios on 2026-12-10 in `/home/vmlab/src/stc/b1958`,
+the assets copied from #1949's folder. Lavapipe ran in a throwaway
+`archlinux:latest` container (MD15, Mesa 26.3.1), through the new
+`GZ28_LAVAPIPE=1` of `measure/gz28/run.sh`, with Khronos validation where
+`GZ28_VALIDATE=1` says so. The GPU ran twice, on RADV `renderD129` under
+`win3d-gpu-AMD1.lock` (26 s and 66 s). Mesa was not read for this part. No
+Apple file is in the repo or in CI (C2). The lines are in `measure/gz28i/`.
+
+### The cause
+
+- **F12. The runs that lost the device predate #1941.** The GZ28b rerun
+  (`14dbb4133`), the GZ28c rerun (`dad044f0c`) and the baseline
+  (`772e0a84f`) all ran before `8523da677` (#1941), which moved a vertex
+  shader's texture and sampler from set 0 to the vertex set
+  (`translate::VERTEX_SET`). Before it, the vertex module named set 0
+  bindings that the draw's layout gives only to the fragment shader, and
+  that set 0 of these draws does not hold at all. Proof on lavapipe at this branch with only #1941's change to
+  `sample.rs` undone: validation reports
+  `VUID-VkGraphicsPipelineCreateInfo-layout-07988`, "the vertex stage uses
+  descriptor [Set 0, Binding 256]" and "[Set 0, Binding 4096]", which
+  `pSetLayouts[0]` does not declare, and its GPU-assisted check then aborts
+  vmlab-hv on the same lookup (`vvl-before-1941.txt.gz`,
+  `f8-lavapipe-before-1941-tail.log.gz`).
+- **Why no bound held.** The vertex shaders of both cases have no loop,
+  so they count no steps (#1889) and no budget applies, and a draw is not
+  split. The job was not long in steps: RADV read whatever lay at a
+  binding that is not there as a texture descriptor, the texture unit did
+  not finish, and the job ran until the kernel reset the GPU (122 s). The
+  step budget and `SUBMISSION_BOUND_NS` bound the work a shader does; they
+  cannot bound a descriptor that is not one. That all 24 lost devices of
+  the baseline are vertex jobs of `texture_functions` fits this cause; it
+  is inferred, not rerun case by case.
+
+### What this card built
+
+- **A module that reads outside its layout is refused by name**
+  (`draw::module_bindings`, `draw::check_layout`, called by
+  `Gpu::draw_pipeline`). Before a draw's pipeline is made, the
+  `(set, binding)` of every descriptor its vertex and fragment modules
+  declare must be one that the draw's layout gives that stage: set 1 for
+  the vertex shader, set 0 for the fragment shader, each with the bindings
+  that `draw_pipeline` builds. Anything else is refused before the host
+  compiles the module, with the bindings named. A bug like the one #1941
+  fixed is then a channel error, not a lost device.
+- **The runner on lavapipe** (`measure/gz28/run.sh`): `GZ28_LAVAPIPE=1`
+  runs the same cases in the container, `GZ28_VALIDATE=1` adds Khronos
+  validation with GPU-assisted checks, `GZ28_LOG` is vmlab-hv's log filter
+  and `GZ28_TIMEOUT` the seconds of a lavapipe run.
+- **Tests** (`draw_bindings_tests.rs`):
+  `a_vertex_module_that_samples_from_the_fragment_set_is_refused_by_name`
+  (the module of before #1941, its texture and sampler in set 0, against
+  the layout of set 1: refused naming both bindings; the module of #1941
+  taken), `a_binding_the_layout_does_not_hold_is_refused`,
+  `the_bindings_of_a_module_are_read_from_its_decorations` and
+  `a_module_that_is_not_instructions_is_refused`. The same check on the
+  device: lavapipe at `27d3ac271` with #1941 undone refuses both F8 cases
+  by name ("the vertex shader reads set 0 binding 256, set 0 binding 4096,
+  which the draw's layout does not give it (set 1, bindings [0, 256,
+  4096]) (#1958)"), where without the check validation aborted
+  (`f8-lavapipe-1941-undone-guard.txt.gz`).
+
+### The two cases of F8
+
+| Run, at `27d3ac271` | `texturegrad.sampler2d_float_vertex` | `textureproj.isampler2d_vec4_vertex` | Longest render, device | Longest dispatch, device |
+|---|---|---|---|---|
+| lavapipe | Pass | Pass | 78.3 ms | 244.4 ms (the run's first), then 44.1 ms |
+| RADV | Pass | Pass | 359 us | 599 us |
+
+On lavapipe every submission was under 100 ms but the first of the run, a
+dispatch of 244.4 ms that is lavapipe's start-up counted as device time
+(G21 of GZ27j); the same launch first in the second case took 40.2 ms.
+The RADV run followed. No device was lost, and no `lost` or `amdgpu` line
+was logged (`f8-lavapipe.txt.gz`, `f8-radv.txt.gz`).
+
+### The 23 cases of GZ28c
+
+The 23 `_vertex` cases of `measure/gz28c/not-run.txt`, at `27d3ac271`:
+
+| Run | Pass | Fail | Lost device |
+|---|---|---|---|
+| lavapipe | 19 | 4 | 0 |
+| RADV | 19 | 4 | 0 |
+
+The four failures are the shadow cases
+(`textureprojgradoffset.mirrored.sampler2dshadow_vertex`,
+`textureprojgradoffset_pcoffset.mirrored_repeat.sampler2dshadow_vertex`,
+`textureprojlodoffset.mirrored_repeat.sampler2dshadow_vertex`,
+`textureprojlodoffset_pcoffset.repeat.sampler2dshadow_vertex`), refused
+by name at "a depth comparison, which samples a depth texture (GZ9b)",
+as GZ28c's other shadow cases are. Both runs give every case the same
+result. On RADV the longest render took 360 us on the device. On lavapipe
+one render took 1,873 ms (`textureprojgradoffset_pcoffset.mirrored.isampler1d_vec2_vertex`)
+while other work loaded helios; alone it took 64.6 ms
+(`not-run-lavapipe.txt.gz`, `not-run-radv.txt.gz`).
+
+### What is left
+
+- The other 22 lost devices of the baseline are not rerun here; S1's
+  slices of `glsl` will rerun them.
+- The 11 shadow cases stay at GZ9b's depth comparison.
+
 ## GZ28d: draws of more than one viewport (#1948)
 
 The cause of S4 with 42 cases: `draw N: 2 viewports, of which GZ7c draws
@@ -486,6 +589,107 @@ fix of a vertex shader's texture bindings, merged since the baseline. The
 `measure/gz28/gz28d-geometry.txt.gz`. No Xid and no lost device was
 seen.
 
+## GZ28e: storage images in a fragment shader, signed render targets, and the smaller refusals
+
+Card #1949, S4's `smpi` cause and the smaller causes of the baseline's
+kinds, in the order of their counts. Mesa's `hk_cmd_draw.c`,
+`hk_image.c`, `agx_compile.c`, `agx_nir_lower_texture.c`,
+`agx_tilebuffer.c` and `agx_uvs.h` at `mesa-26.3.1`, and lines of dEQP's
+`vktShaderRenderBuiltinVarTests.cpp`, were read for facts (D3), nothing
+was copied. Codes `F12` to `F17` continue the list above. The causes were found from a run of the cases
+with vmlab-hv's GPU log at debug, which prints each refused program.
+
+What was built:
+
+- **F12. A fragment shader's storage images go by address**
+  (`draw::fragment_storage_images`, `translate/image.rs`). The 20 cases of
+  `geometry.layered.*.secondary_cmd_buffer*` draw with a fragment shader
+  that loads the storage image's texel at its pixel and layer (`smpi`
+  marked `rw`, state slot 0) and stores a texel there (`imgw`, slot 1),
+  the two descriptors its preamble copies from the descriptor set. The
+  draw now decodes both, the texture and the PBE descriptor, into images
+  by address (GZ16c), as a spilled render target's are (GZ26b3): the
+  translation reads and writes guest memory, the draw counts as one that
+  stores, and the texture cache checks the address space after it. Mesa's
+  Vulkan driver never compresses a storage image (`hk_image.c`), so a
+  compressed one is refused by name. The same path takes the case of the
+  `imgw` through a state slot (`fragcoord_msaa_input`).
+- **F13. An integer store into a signed render target is signed**
+  (`Bindings::sint_targets`). A `st_tile` of `i8`, `i16` or `i32` gave a
+  `Uint` output for every integer target, and the renderer refused it on
+  an `rgba8i` or `rg32i` target: Mesa's background program clears such a
+  target so, and a fragment shader writes an `ivec` output so. Into a
+  signed target the output, and a tile load of it, are now of the signed
+  class, a 16-bit register sign-extended.
+- **F14. `backfacing` in a fragment program** (sr 62) is `FrontFacing`
+  negated: Mesa compiles `load_front_face` to the negation of
+  `load_back_face_agx`, which reads it.
+- The refusal of a varying that the vertex shader does not write now
+  names what the vertex shader writes and the UVS of the draw (F16).
+
+Unit tests: `a_fragment_shader_loads_and_stores_a_storage_image_by_address`
+(`spill_tests.rs`: the instructions of the dEQP shader, the refusal
+without images by address, then the texel of each pixel and layer read
+and written at `Miptree::offset` and no other word),
+`an_integer_store_into_a_signed_target_is_a_signed_output` and case
+`(62, 1, 0, 0)` of the special registers (`kernel_tests.rs`).
+
+### The rerun
+
+The 82 cases of the baseline with any line of these causes, rerun on RADV
+`renderD129` with `GZ28_CASES` (`geometry` in 45 s, `glsl` in 91 s,
+`query_pool` in 49 s); the lines are in `measure/gz28/rerun-gz28e.txt.gz`.
+By the cause of the case's first line in the baseline:
+
+| Cause | Cases | Pass before | Pass now | Fail now |
+|---|---|---|---|---|
+| `smpi`: rw outside a fetch of a kernel | 20 | 0 | 20 | 0 |
+| the background program writes a target as Uint | 8 | 0 | 6 | 2 |
+| a varying the vertex shader does not write | 20 | 17 | 17 | 3 |
+| `smpf`: `query_lod` | 2 | 0 | 0 | 2 |
+| the `backfacing` special register | 1 | 0 | 1 | 0 |
+| the sparse form of a sample of a cube | 3 | 0 | 0 | 3 |
+| no entry at level N | 4 | 0 | 0 | 4 |
+| a depth comparison (GZ9b) | 1 | 0 | 0 | 1 |
+| `imgw` in a fragment program through a state slot | 2 | 1 | 1 | 1 |
+
+The other 21 cases had another first line; 7 of them, the `rgba8i`
+gathers that GZ28b's rerun left at the Uint line, pass now.
+
+What the cases that still fail stop on, and why (named, not built):
+
+- **The sparse sample of a cube** (5 cases, the 2 cube `rgba8i` gathers
+  of the Uint cause among them): refused by GZ27b's design, which places
+  no residency code of a cube.
+- **F15. `query_lod`** (2 cases; 5 more `texturequerylod` cases stop on
+  it). The host's `OpImageQueryLod` gives the level and the level of
+  detail, but the model applies hk's sampler bias (the uniform the
+  preamble loads) in the shader, and how the hardware adds that bias and
+  clamps in the two results is shown by no source read. It needs that
+  decision.
+- **No entry at level N** (4 cases): the read of the program runs into a
+  page that is not mapped. The decoder finds no end of the program in the
+  pages read, so the read goes on a page at a time until a page is not
+  mapped. Inferred: these programs hold `stack_*` instructions, which the
+  decoder does not take (S6).
+- **A depth comparison** (1 case; 8 more gathers of `depth32f` stop on
+  it): GZ9b's refusal.
+- **F16. A varying the vertex shader does not write** (3 cases, all of a
+  secondary command buffer). The new message shows the cause: the VDM
+  state gives a UVS of 5 indices with the layer at 4 (an Output Select of
+  a layered pass), while the vertex shader writes no user varying or
+  indices 5 to 7, past that UVS, and the fragment shader reads index 4.
+  The UVS the renderer takes for the draw is not the one the two shaders
+  were linked for. Not traced.
+- **F17. `fragdepth.line_list_d32_sfloat_no_depth_clamp` passed only
+  because its draws were refused.** Its two fragment shaders store one
+  uniform word in all four components of an `imgw` where a sample is
+  covered, as the `imageStore(storageImage, imageCoord, uvec4(1))` of
+  dEQP's source does. Inferred: the check compares the depth only where
+  that image is marked, so a draw that never ran passed. With F12 the
+  draws run, and the check fails with no line of vmlab-hv. The cause is
+  not traced.
+
 ## Commands
 
 ```
@@ -493,6 +697,7 @@ measure/gz28/run.sh assets
 measure/gz28/run.sh dEQP-VK.api.smoke 0 6
 measure/gz28/run.sh <list> <from> <count> <every>
 measure/gz28/run.sh sample
+GZ28_LAVAPIPE=1 GZ28_NAMES=<file> measure/gz28/run.sh glsl
 python3 measure/gz28/table.py measure/gz28/baseline.txt.gz 1
 just ci::hv-gate-gz11
 ```
