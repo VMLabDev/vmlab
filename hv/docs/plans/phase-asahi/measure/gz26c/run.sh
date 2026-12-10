@@ -5,7 +5,7 @@
 #
 #   run.sh assets      builds the assets and runs nothing
 #   run.sh seam        the seam, gs3-vk suspend
-#   run.sh renderpass  the baseline of renderpass.suballocation.simple
+#   run.sh renderpass  the baseline of renderpasses.renderpass1.suballocation.simple
 #   run.sh multiview   the baseline of multiview.masks
 #
 # The assets go to b1846/assets (the Mesa userland with gs3-vk, the image
