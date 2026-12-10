@@ -594,6 +594,33 @@ impl Miptree {
         self.offset(level, layer, x, y) + u64::from(sample) * u64::from(self.shape.element.bytes)
     }
 
+    /// GZ28j (F9): the layout of a view whose last level is `level`: the
+    /// levels after it dropped and [`Miptree::size`] ending at the last
+    /// byte an element of the levels kept takes, not at the end of the
+    /// last layer's padding. A view of one level of a block-compressed
+    /// image in a format of its blocks starts at the level's address and
+    /// names the image's `Page-aligned layers`, so its padded span is a
+    /// whole page from that address, which can run past the image's last
+    /// mapped page. The caller keeps `level` inside the tree.
+    pub fn through_level(&self, level: u32) -> Miptree {
+        let mut tree = self.clone();
+        tree.levels.truncate(level as usize + 1);
+        let bytes = u64::from(self.shape.pixel_bytes());
+        let end = tree
+            .levels
+            .iter()
+            .enumerate()
+            .map(|(l, lv)| {
+                // An element's offset grows with each coordinate, so the
+                // last element of the level's last layer is its last byte.
+                self.offset(l as u32, lv.layers - 1, lv.width_el - 1, lv.height_el - 1) + bytes
+            })
+            .max()
+            .unwrap_or(0);
+        tree.size = end.min(self.size);
+        tree
+    }
+
     /// The offset of level `level`'s first layer in the host form.
     pub fn host_offset(&self, level: u32) -> u64 {
         self.levels[..level as usize]
@@ -684,12 +711,18 @@ impl Miptree {
     /// it, is the colour at its first texel in every texel; the clear
     /// writes that colour into the first 8 texels of the tile, one for each
     /// 8 by 4 subtile, and which copy a subtile reads is not known, so a
-    /// solid tile whose copies differ is refused, as is a tile in any other
-    /// mode or a mix of modes, and a solid tile of a multisampled image, by
-    /// name: the model does not decode the GPU's compression (GD6).
-    pub fn resolve_compression(&self, guest: &mut [u8], meta: &[u8]) -> Result<(), String> {
+    /// solid tile whose copies differ is refused, as is a solid tile of a
+    /// multisampled image, by name: the model does not decode the GPU's
+    /// compression (GD6).
+    ///
+    /// GZ28j (F10): a word that is neither plain nor solid is memory the
+    /// image never wrote, as the model is the only writer of compressed
+    /// tiles and writes only those two. Vulkan leaves such texels
+    /// undefined, so the tile is read as a plain one. Gives the tiles read
+    /// so, for the caller to log once for the image.
+    pub fn resolve_compression(&self, guest: &mut [u8], meta: &[u8]) -> Result<usize, String> {
         let Some(m) = &self.metadata else {
-            return Ok(());
+            return Ok(0);
         };
         if (meta.len() as u64) < m.size {
             return Err(format!(
@@ -704,6 +737,7 @@ impl Miptree {
         let solid = solid_tile_word(bytes)
             .ok_or_else(|| format!("a compressed image of {bytes}-byte pixels"))?;
         let n = bytes as usize;
+        let mut undefined = 0;
         for (level, &(_, tw, th)) in m.levels.iter().enumerate() {
             let lv = &self.levels[level];
             for z in 0..self.shape.layers {
@@ -714,12 +748,11 @@ impl Miptree {
                         if word == plain || word == 0 {
                             continue;
                         }
-                        let tile = format!("tile ({tx}, {ty}) of level {level}, layer {z}");
                         if word != solid {
-                            return Err(format!(
-                                "a compressed {tile} in the modes {word:#018x}, which the model does not decode (GD6)"
-                            ));
+                            undefined += 1;
+                            continue;
                         }
+                        let tile = format!("tile ({tx}, {ty}) of level {level}, layer {z}");
                         if self.shape.samples > 1 {
                             return Err(format!("a solid {tile} of a multisampled image"));
                         }
@@ -741,7 +774,7 @@ impl Miptree {
                 }
             }
         }
-        Ok(())
+        Ok(undefined)
     }
 
     /// Mark every tile of the metadata buffer `meta` uncompressed: the form

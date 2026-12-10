@@ -326,8 +326,9 @@ fn twiddled_every_form() {
 /// 8 texels. Read as texels, the image held the colour in 8 texels of each
 /// tile and the rest unwritten. Through its metadata, a solid tile is the
 /// colour in every texel; a tile marked uncompressed, or of zero metadata,
-/// keeps its texels; another mode, a mix of modes and a solid tile whose
-/// copies differ are refused by name.
+/// keeps its texels; another mode and a mix of modes are undefined texels
+/// read as plain (GZ28j, F10); a solid tile whose copies differ is refused
+/// by name.
 #[test]
 fn a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel() {
     let mut s = shape(Tiling::Gpu, RGBA8, 64, 40);
@@ -364,22 +365,18 @@ fn a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel() {
             assert_eq!(&read[o..o + 4], want, "({x}, {y})");
         }
     }
-    // Another mode, a mix of modes, copies that differ: refused by name.
+    // GZ28j (F10): another mode and a mix of modes are memory the image
+    // never wrote, read as plain; copies that differ are refused by name.
     let mut other = meta.clone();
     other[at(3, 1)..at(3, 1) + 8].fill(0x55);
-    let e = t
-        .resolve_compression(&mut guest.clone(), &other)
-        .unwrap_err();
-    assert!(
-        e.contains("tile (3, 1) of level 0") && e.contains("does not decode"),
-        "{e}"
-    );
-    let mut mixed = meta.clone();
+    let mut mixed = other.clone();
     mixed[at(1, 2)] = 0x7f;
-    let e = t
-        .resolve_compression(&mut guest.clone(), &mixed)
-        .unwrap_err();
-    assert!(e.contains("tile (1, 2) of level 0"), "{e}");
+    let mut undefined = guest.clone();
+    assert_eq!(t.resolve_compression(&mut undefined, &mixed), Ok(2));
+    assert_eq!(undefined, before, "both tiles as their texels are");
+    let mut one = guest.clone();
+    assert_eq!(t.resolve_compression(&mut one, &other), Ok(1));
+    assert_eq!(one, read);
     let mut differ = guest.clone();
     differ[first + 4 * 7] ^= 1;
     let e = t.resolve_compression(&mut differ, &meta).unwrap_err();
