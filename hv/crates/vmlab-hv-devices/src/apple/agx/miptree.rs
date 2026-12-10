@@ -228,6 +228,20 @@ pub fn uncompressed_tile_word(bytes: u32) -> Option<u64> {
     Some(mode * 0x0101_0101_0101_0101)
 }
 
+/// The mode of a solid 8 by 4 subtile, by the bytes of a pixel, replicated
+/// to the 8 bytes of a 16 by 16 tile (`ail_tile_mode_solid`): the tile
+/// that `libagx_fast_clear` writes, Mesa's clear of a compressed image.
+pub fn solid_tile_word(bytes: u32) -> Option<u64> {
+    let mode: u64 = match bytes {
+        1 => 0x60,
+        2 => 0x01,
+        4 => 0x03,
+        8 | 16 => 0x07,
+        _ => return None,
+    };
+    Some(mode * 0x0101_0101_0101_0101)
+}
+
 impl Miptree {
     /// The layout of `shape`, or the reason it is refused.
     pub fn new(shape: Shape) -> Result<Miptree, String> {
@@ -660,6 +674,74 @@ impl Miptree {
         let mask = (1u32 << bits) - 1;
         let index = (spread(x & mask) | spread(y & mask) << 1) + (u64::from(major & !mask) << bits);
         Some(u64::from(layer) * m.layer_stride + at + index * 8)
+    }
+
+    /// GZ28a (#1945): the texels of a compressed image in `guest` (its span
+    /// from its address) as a reader of it sees them, by its metadata buffer
+    /// `meta`. A tile marked uncompressed holds its texels in the image's
+    /// layout, and so does a tile of zero metadata, that of a fresh buffer.
+    /// A tile marked solid in every subtile, as `libagx_fast_clear` writes
+    /// it, is the colour at its first texel in every texel; the clear
+    /// writes that colour into the first 8 texels of the tile, one for each
+    /// 8 by 4 subtile, and which copy a subtile reads is not known, so a
+    /// solid tile whose copies differ is refused, as is a tile in any other
+    /// mode or a mix of modes, and a solid tile of a multisampled image, by
+    /// name: the model does not decode the GPU's compression (GD6).
+    pub fn resolve_compression(&self, guest: &mut [u8], meta: &[u8]) -> Result<(), String> {
+        let Some(m) = &self.metadata else {
+            return Ok(());
+        };
+        if (meta.len() as u64) < m.size {
+            return Err(format!(
+                "a metadata buffer of {} bytes, which needs {}",
+                meta.len(),
+                m.size
+            ));
+        }
+        let bytes = self.shape.element.bytes;
+        let plain = uncompressed_tile_word(bytes)
+            .ok_or_else(|| format!("a compressed image of {bytes}-byte pixels"))?;
+        let solid = solid_tile_word(bytes)
+            .ok_or_else(|| format!("a compressed image of {bytes}-byte pixels"))?;
+        let n = bytes as usize;
+        for (level, &(_, tw, th)) in m.levels.iter().enumerate() {
+            let lv = &self.levels[level];
+            for z in 0..self.shape.layers {
+                for ty in 0..th {
+                    for tx in 0..tw {
+                        let at = self.metadata_offset(level, z, tx, ty).unwrap() as usize;
+                        let word = u64::from_le_bytes(meta[at..at + 8].try_into().unwrap());
+                        if word == plain || word == 0 {
+                            continue;
+                        }
+                        let tile = format!("tile ({tx}, {ty}) of level {level}, layer {z}");
+                        if word != solid {
+                            return Err(format!(
+                                "a compressed {tile} in the modes {word:#018x}, which the model does not decode (GD6)"
+                            ));
+                        }
+                        if self.shape.samples > 1 {
+                            return Err(format!("a solid {tile} of a multisampled image"));
+                        }
+                        let (x0, y0) = (tx * 16, ty * 16);
+                        let first = self.offset(level as u32, z, x0, y0) as usize;
+                        let colour = guest[first..first + n].to_vec();
+                        if (1..8).any(|k| guest[first + k * n..first + (k + 1) * n] != colour[..]) {
+                            return Err(format!(
+                                "a solid {tile} whose 8 colours differ, which the model does not decode (GD6)"
+                            ));
+                        }
+                        for y in y0..(y0 + 16).min(lv.height_el) {
+                            for x in x0..(x0 + 16).min(lv.width_el) {
+                                let o = self.offset(level as u32, z, x, y) as usize;
+                                guest[o..o + n].copy_from_slice(&colour);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Mark every tile of the metadata buffer `meta` uncompressed: the form
