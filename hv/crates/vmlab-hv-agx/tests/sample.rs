@@ -848,7 +848,7 @@ fn a_shadow_sample_at_an_implicit_level_without_a_quad_reads_level_zero() {
 }
 
 /// A bias outside a fragment shader has no level to add to: the sample of
-/// `bias` as a vertex shader is still refused by name.
+/// `bias` as a vertex shader and as a kernel is still refused by name.
 #[test]
 fn a_bias_without_a_quad_is_refused_by_name() {
     let program = sample_alone("bias", &[]);
