@@ -405,9 +405,11 @@ impl WrittenImage {
             }
             shape.min_levels = shape.min_levels.max(t.first_level + 1);
         }
-        // A storage image reads the format's channels and gives zero and
-        // one for the rest, which is the swizzle Mesa writes for them.
-        let swizzle = t.swizzle.map(|c| if c < 4 { c } else { 0 });
+        // A component the texture reads as one or zero (4 or 5) has no
+        // memory channel: a store of it is dropped (4), as `swizzle` reads
+        // it (GZ28n). Channel 0 in its place made it a store to red, where
+        // it could take red from the component that holds it (GZ30d).
+        let swizzle = t.swizzle.map(|c| if c < 4 { c } else { 4 });
         let image = WrittenImage {
             dimension,
             channels: t.channels,
