@@ -866,6 +866,7 @@ Command (in the checkout of the branch):
 ```
 GZ28_DIR=<work folder> GZ28_CASES=<file of the nine names> measure/gz28/run.sh texture 0
 GZ28_DIR=<work folder> GZ28_CASES=<file of the nine names> measure/gz28/run.sh glsl 0
+```
 
 ## GZ28f: the stack ops in the decoder table (S6)
 
