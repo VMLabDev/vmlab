@@ -184,7 +184,7 @@ impl Tx<'_> {
     }
 
     /// The element size of a local memory format.
-    fn local_size(ins: &Instr) -> Result<u32, String> {
+    pub(super) fn local_size(ins: &Instr) -> Result<u32, String> {
         match enum_name(FORMAT, ins.modifier("format").unwrap_or(0)) {
             Some("i8") => Ok(1),
             Some("i16") => Ok(2),
@@ -198,7 +198,7 @@ impl Tx<'_> {
 
     /// The bit offset in its word of the element at byte `address`, and the
     /// mask of an element of `size` bytes.
-    fn lane(&mut self, address: Id, size: u32) -> (Id, Id) {
+    pub(super) fn lane(&mut self, address: Id, size: u32) -> (Id, Id) {
         let u = u32_type();
         let low = self.m.constant_u32(4 - size);
         let off = self.m.emit(op::BITWISE_AND, &u, &[address, low]);
@@ -209,7 +209,7 @@ impl Tx<'_> {
     }
 
     /// The address of component `n` of a local access.
-    fn element(&mut self, address: Id, n: u32, size: u32) -> Id {
+    pub(super) fn element(&mut self, address: Id, n: u32, size: u32) -> Id {
         if n == 0 {
             return address;
         }
@@ -217,7 +217,7 @@ impl Tx<'_> {
         self.m.emit(op::I_ADD, &u32_type(), &[address, k])
     }
 
-    fn components(ins: &Instr, regs: &Operand) -> Result<u32, String> {
+    pub(super) fn components(ins: &Instr, regs: &Operand) -> Result<u32, String> {
         let mask = ins.modifier("mask").unwrap_or(0);
         if mask == 0 || mask & (mask + 1) != 0 {
             return Err(format!("the mask {mask:#x} is not the first components"));
