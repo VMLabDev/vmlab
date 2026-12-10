@@ -471,7 +471,13 @@ fn a_loaded_view_past_its_sides_levels_is_laid_out_up_to_its_level() {
     ];
     let t = decode_texture(&bytes).unwrap();
     assert_eq!(
-        (t.shape.width, t.shape.height, t.shape.layers, t.first_level, t.last_level),
+        (
+            t.shape.width,
+            t.shape.height,
+            t.shape.layers,
+            t.first_level,
+            t.last_level
+        ),
         (63, 57, 1, 6, 6)
     );
     assert!(t.shape.mipmapped && t.acceleration.is_some());

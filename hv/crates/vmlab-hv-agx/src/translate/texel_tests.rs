@@ -236,5 +236,8 @@ fn a_store_keeps_only_the_components_of_the_formats_channels() {
         false,
     );
     bgra8.store_swizzle = [2, 1, 0, 3];
-    assert_eq!(bgra8.encode([1, 2, 3, 4])[0], 3 | 2 << 8 | 1 << 16 | 4 << 24);
+    assert_eq!(
+        bgra8.encode([1, 2, 3, 4])[0],
+        3 | 2 << 8 | 1 << 16 | 4 << 24
+    );
 }

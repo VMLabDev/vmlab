@@ -1163,13 +1163,21 @@ fn one(
                 "apple/agx: a varying mismatch: Output Select {:02x?}, the vertex shader at {vs_list:#x}, the fragment shader at {fs_list:#x?}",
                 d.ppp.parts.get(&Part::OutputSelect),
             );
-            for (what, list) in [("the vertex shader", Some(vs_list)), ("the fragment shader", fs_list)] {
+            for (what, list) in [
+                ("the vertex shader", Some(vs_list)),
+                ("the fragment shader", fs_list),
+            ] {
                 let Some(list) = list else { continue };
                 let va = fragment.usc_base.wrapping_add(list);
                 if let Ok(words) = background::usc(users, slot, va, what)
-                    && let Ok(program) = background::program(users, slot, fragment.usc_base, &words, what)
+                    && let Ok(program) =
+                        background::program(users, slot, fragment.usc_base, &words, what)
                 {
-                    log_program(&format!("{what} at {va:#x}"), "of a varying mismatch", &program);
+                    log_program(
+                        &format!("{what} at {va:#x}"),
+                        "of a varying mismatch",
+                        &program,
+                    );
                 }
             }
         }
