@@ -346,5 +346,8 @@ fn a_loaded_textures_one_and_zero_are_dropped_from_its_stores() {
     let shifted = WrittenImage::from_texture(&texture([SWIZZLE_ZERO, 0, 1, 2])).unwrap();
     assert_eq!(shifted.swizzle, [4, 0, 1, 2]);
     let image = shifted.address_image(0, [SWIZZLE_ZERO, 0, 1, 2]).unwrap();
-    assert_eq!(image.format.encode([9, 1, 2, 3])[0], u32::from_le_bytes([1, 2, 3, 0]));
+    assert_eq!(
+        image.format.encode([9, 1, 2, 3])[0],
+        u32::from_le_bytes([1, 2, 3, 0])
+    );
 }
