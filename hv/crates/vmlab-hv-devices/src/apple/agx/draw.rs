@@ -1004,6 +1004,14 @@ fn one(
     index_bytes: &mut u64,
 ) -> Result<Option<Draw>, String> {
     let topology = Topology::of(d.primitive)?;
+    // GZ28m (F16): the shaders and the Output Select of each draw.
+    log::debug!(
+        "apple/agx: a draw's state: the vertex shader at {:#x?}, outputs {:?}, Output Select {:02x?}, the fragment shader {:x?}",
+        d.vertex.pipeline,
+        d.vertex.outputs,
+        d.ppp.parts.get(&Part::OutputSelect),
+        d.ppp.fragment_shader
+    );
     let cull = d
         .ppp
         .part(Part::Cull)

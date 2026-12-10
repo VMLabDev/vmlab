@@ -1800,6 +1800,26 @@ unsafe fn zs_store(
             } else {
                 values[..image.packed_size()].to_vec()
             };
+        if log::log_enabled!(log::Level::Debug) && host.depth_texel == 4 {
+            // GZ28m (F17): what the job's draws left in the depth buffer.
+            let words: Vec<f32> = values[..image.packed_size().min(values.len())]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|v| f32::from_le_bytes(*v))
+                .collect();
+            let set = words.iter().filter(|d| **d != 0.0).count();
+            log::debug!(
+                "apple/agx: the depth buffer at {address:#x}: {set} of {} values not 0, the first: {:?}",
+                words.len(),
+                words
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| **d != 0.0)
+                    .take(8)
+                    .collect::<Vec<_>>()
+            );
+        }
         image.store(&packed, &mut span);
         users
             .write(slot, address, &span)

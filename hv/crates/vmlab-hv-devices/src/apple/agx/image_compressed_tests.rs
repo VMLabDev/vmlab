@@ -18,7 +18,7 @@ use super::image::{
 };
 use super::miptree::{self, Element, Miptree, Shape, Tiling};
 use super::target::solid_tile_word;
-use super::texture::Dimension;
+use super::texture::{Dimension, Texture, decode_texture};
 
 const ADDRESS: u64 = 0x12_3456_0000;
 const META: u64 = 0x12_9876_0000;
@@ -454,4 +454,63 @@ fn decompressing_an_image_for_a_load_changes_no_texel_any_reader_sees() {
     let (at1, _, _) = m.levels[1];
     let end1 = m.levels.get(2).map_or(m.layer_stride, |l| l.0);
     assert!(after_meta[at1 as usize..end1 as usize] == meta[at1 as usize..end1 as usize]);
+}
+
+/// GZ28m (T4): the texture descriptor that the copy kernel of
+/// `texture.filtering.3d.combinations.*` loads, logged on lavapipe: the 2D
+/// array view of a compressed 3D image of 63 by 57 by 64 at level 6, one
+/// layer. Its sides give 6 levels, the image has 7 (its depth), and the
+/// descriptor names no count. The view's level follows the levels of its
+/// sides, where the 3D image's is; a view of more layers past its sides'
+/// levels has a layer stride the descriptor does not give, and is refused.
+#[test]
+fn a_loaded_view_past_its_sides_levels_is_laid_out_up_to_its_level() {
+    let bytes = [
+        0x23, 0x4a, 0x88, 0xe6, 0x03, 0xe0, 0x00, 0x66, 0x00, 0x80, 0xf4, 0xff, 0xcb, 0x00, 0x00,
+        0xc0, 0x00, 0x38, 0xff, 0xff, 0x02, 0x00, 0x00, 0x00,
+    ];
+    let t = decode_texture(&bytes).unwrap();
+    assert_eq!(
+        (t.shape.width, t.shape.height, t.shape.layers, t.first_level, t.last_level),
+        (63, 57, 1, 6, 6)
+    );
+    assert!(t.shape.mipmapped && t.acceleration.is_some());
+    assert_eq!(Miptree::new(t.shape).unwrap().levels.len(), 6);
+    let plain = Texture {
+        acceleration: None,
+        shape: Shape {
+            compressed: false,
+            ..t.shape
+        },
+        ..t
+    };
+    let w = WrittenImage::from_texture(&plain).unwrap();
+    assert_eq!((w.level, w.shape.min_levels), (6, 7));
+    let tree = w.miptree().unwrap();
+    let mut s3 = Shape {
+        layers: 64,
+        mipmapped_z: true,
+        ..plain.shape
+    };
+    s3.min_levels = 0;
+    let three = Miptree::new(s3).unwrap();
+    assert_eq!(three.levels.len(), 7);
+    assert_eq!(tree.offset(6, 0, 0, 0), three.offset(6, 0, 0, 0));
+    assert_eq!(tree.offset(5, 0, 0, 0), three.offset(5, 0, 0, 0));
+    // Its metadata is laid out so too.
+    let c = Compressed {
+        image: w,
+        meta: META,
+    };
+    assert_eq!(c.tree().unwrap().levels.len(), 7);
+
+    let two = Texture {
+        shape: Shape {
+            layers: 2,
+            ..plain.shape
+        },
+        ..plain
+    };
+    let err = WrittenImage::from_texture(&two).unwrap_err();
+    assert!(err.contains("level 6 of 2 layers"), "{err}");
 }
