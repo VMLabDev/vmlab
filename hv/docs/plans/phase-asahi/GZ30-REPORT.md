@@ -160,7 +160,8 @@ draws on the GL driver and 29,597 jobs of 29,672 draws through zink.
 No program of these runs samples a texture at an offset the thread
 computes. GR17's cost of the probe does not arise for GLES 2 through
 zink. The other half of GU15, the instructions reached by zink's shaders
-in the harness, was not measured (L3).
+in the harness, was not measured here (L3). GZ30c counted it below: the
+table decodes every one.
 
 ## The time of the proof scenes both ways
 
@@ -249,6 +250,7 @@ after the first:
 - **L3.** GU15's first half for zink: the instructions that zink's GLES 2
   shaders reach in the harness of GZ8, as GZ21 counted them for the
   Vulkan tests.
+  Counted by GZ30c (below): 189,804 instructions, none refused.
 - **L4.** dEQP's time by driver on a quiet host: the GL boots of files 16
   to 40 overlapped a `ci::check`.
 
@@ -328,6 +330,79 @@ To run it again: `measure/gz30/run.sh assets`, then `run.sh scene gl`
 (`run.sh assets` also builds the image of dEQP, whose download was
 refused with HTTP 429 in this run; this card built only the scene's
 assets with the same scripts).
+
+## GZ30c: L3, the instructions that zink's GLES 2 shaders reach (card 1978)
+
+Measured on helios on 2026-12-10 at `3ccfeaf20`, Mesa at `mesa-26.3.1`
+(`fec8830e`) and VK-GL-CTS at `opengl-es-cts-3.2.14.1` (`067e8832`), the
+same pins as above, in an archlinux container given no device of the
+host (LLVM 23.1.5, `measure/gz30c/logs/versions.txt`). No GPU was opened
+and no software Vulkan ran (MD15). Nothing of Mesa was read or copied
+(D3). The work folder on helios is `b1978`.
+
+- **The harness** is GZ8's (`hv/scripts/agx-deqp.sh`): deqp-gles2 for the
+  surfaceless platform on Mesa's noop asahi drm-shim with
+  `AGX_MESA_DEBUG=shaders` and our fence preload, a pbuffer of 256 by 256.
+  `measure/gz30c/shim.sh` builds one Mesa with the GL driver, zink and the
+  Vulkan driver, and runs the 10,101 cases of
+  `dEQP-GLES2.functional.shaders` of `gles2-main.txt` (the cases of
+  GZ30's guest runs) twice: with `MESA_LOADER_DRIVER_OVERRIDE=zink` on the
+  Vulkan driver's ICD, and with `asahi`, the GL driver, for the count
+  beside it. `dEQP-GLES2.info.renderer` states
+  `zink Vulkan 1.4(Apple M1 (G13G A0) (MESA_HONEYKRISP))` and
+  `Apple M1 (G13G A0)` (`renderer.txt`). `shimrun.py` and
+  `count.py` of GZ21 cut the runs into cases and the output into distinct
+  parts; `decode.sh` and `decode.rs` of GZ21 put each part through the
+  table of `vmlab-hv-agx` at this commit. The drm-shim executes nothing,
+  so the pass rate of these runs means nothing. Each run took 19 s at 16
+  processes.
+- **The count** (`measure/gz30c/logs/`: `decode.txt`, `zink.json`, `gl.json`):
+
+  | | zink | GL driver |
+  |---|---|---|
+  | Cases that compiled a program | 10,101 | 10,101 |
+  | Shaders compiled | 18,514 (9,257 vertex, 9,257 fragment) | 27,841 (9,283 vertex, 18,558 fragment) |
+  | Distinct parts | 5,195, of them 1,002 preambles | 5,096, of them 935 preambles |
+  | Instructions | 189,804 | 106,673 |
+  | Mnemonics | 54 | 50 |
+  | Decoded and printed as Mesa prints them | 189,804 | 106,673 |
+  | Printed in other words | 0 | 0 |
+  | Refused | 0 | 0 |
+  | Parts wholly in the table | 5,195 of 5,195 | 5,096 of 5,096 |
+
+  **The table refuses no instruction that zink's GLES 2 shaders reach**,
+  so no decoder entry is added and none is listed. zink reaches four
+  mnemonics that the GL driver's programs do not: `ldcf` (33), `f_to_s16`
+  (1,231), `s16_to_f` (503) and `shr` (172). Every one decodes. zink's
+  programs are 1.8 times the GL driver's in instructions, 4.2 times in
+  `discard` and about the same in `invariance`; `mov` is 36 % of them
+  against 9.5 % (`measure/gz30c/logs/groups.md` has the parts and the
+  instructions by group, each part under the first case that made it).
+- **The texture forms** (`texture_instructions` of `measure/gz30c/logs/zink.json`):
+  332 `smpf`, 124 with a texture and a sampler state register, 124 with a
+  texture state register and a sampler by register, 84 with the texture
+  from memory and a sampler by register, and 58 state stores of a
+  preamble each for a texture and a sampler. The GL driver's 182 `smpf`
+  all use two state registers. Of zink's shaders 197 have a texture
+  handle: 157 a constant offset in the preamble and 43 an offset in the
+  main part read from a uniform register that the preamble wrote (class
+  C of GZ21), none an offset that the thread computes (class D). This is
+  the reason that no draw took the probe above.
+- **Decoding is the check D of GD5 only.** Whether each form translates
+  is for the cards that own it. GZ30's guest runs passed every
+  `texture_functions` case and every `struct.uniform.sampler*` case
+  through zink, so the three `smpf` forms run there; the four
+  `varying_array` failures of F3 are `iterproj`'s, not the decoder's.
+- **L4 was not run.** helios was not quiet during this card (a load
+  average of about 7 from other users' containers), so dEQP's time by
+  driver in the guest was not measured again.
+
+To run it again, on helios as vmlab with the files of `measure/gz21`
+(`shimrun.py`, `count.py`, `decode.rs`, `decode.sh`), `shim.sh` and
+`hv/scripts/agx-oracle/fence-shim.c` in `<src>`:
+`JOBS=16 bash <src>/shim.sh <work> <src>`, then `bash <src>/decode.sh
+<work> <src> <checkout>`. A `<work>/mesa` and `<work>/cts` (with its
+fetched sources) at the pins are used when present.
 
 ### GZ30d: follow-up (card 1981)
 
