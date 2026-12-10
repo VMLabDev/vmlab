@@ -1,0 +1,53 @@
+# RADV renderD129 under win3d-gpu-AMD1.lock at 240d97a8e (#1916), one check: buffer.ssbo cases 26-27 and 48-49 (b1916-sum.py of the results), then the two looping-draw tests of apple::agx::render_tests
+lock after 0 s at 2026-12-10T10:52:48+10:00
+cases 26 to 27: exit 0 at 2026-12-10T10:53:11+10:00
+cases 48 to 49: exit 0 at 2026-12-10T10:53:34+10:00
+render tests: exit 0 at 2026-12-10T10:53:34+10:00, lock held 46 s
+mesa 3:26.2.6-1
+vulkan-radeon 3:26.2.6-1
+vulkan-icd-loader 1.4.363.0-1.1
+R copy_src_alloc_none_16777216 Pass (Passed)
+copy_src_alloc_none_16777216 apple/agx: RAM at 0x800000000, 0x200000000 bytes: Udmabuf
+copy_src_alloc_none_16777216 apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf54400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+copy_src_alloc_none_16777216 apple/agx: the launch at 0x2ffcf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+copy_src_alloc_none_16777216 apple/agx: a submission of 2 dispatches took 376284 us on the host, 35339 us on the device
+copy_src_alloc_none_16777216 apple/agx@206400000: the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 8388608 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission
+copy_src_alloc_none_16777216 apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x100): the renderer: a thread of the launch at 0x2ffcf54400, 0x2ffcf30000 ran past its 8388608 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission
+copy_src_alloc_none_16777216 apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000060900 moves on
+R copy_src_alloc_none_65536 Pass (Passed)
+copy_src_alloc_none_65536 apple/agx@206400000: DestroyContext None
+copy_src_alloc_none_65536 apple/agx@206400000: DestroyContext None
+copy_src_alloc_none_65536 apple/agx: the launch at 0x2ffff24400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+copy_src_alloc_none_65536 apple/agx: the launch at 0x2ffff00000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+copy_src_alloc_none_65536 apple/agx: a submission of 2 dispatches took 7103 us on the host, 5614 us on the device
+copy_src_alloc_none_65536 apple/agx: a submission of 1 dispatches took 81 us on the host, 7 us on the device
+copy_src_alloc_none_65536 apple/agx: a compute job of 2 launch(es): translation 277 us, dispatch and wait 7680 us
+copy_src_alloc_none_65536 apple/agx@206400000: the first compute job is done
+R strict_copy_src_alloc_partial_16777216 Fail (Failed)
+strict_copy_src_alloc_partial_16777216 apple/agx: RAM at 0x800000000, 0x200000000 bytes: Udmabuf
+strict_copy_src_alloc_partial_16777216 apple/agx: the renderer is on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+strict_copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf54400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_src_alloc_partial_16777216 apple/agx: the launch at 0x2ffbf30000: 3335 SPIR-V words, global [1048576, 1, 1], local [32, 1, 1], 32768 thread groups
+strict_copy_src_alloc_partial_16777216 apple/agx: a submission of 2 dispatches took 283007 us on the host, 35161 us on the device
+strict_copy_src_alloc_partial_16777216 apple/agx@206400000: the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 8388608 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission
+strict_copy_src_alloc_partial_16777216 apple/agx@206400000: a channel error on pipe 2 (slot 0, value 0x100): the renderer: a thread of the launch at 0x2ffbf54400, 0x2ffbf30000 ran past its 8388608 steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission
+strict_copy_src_alloc_partial_16777216 apple/agx@206400000: RecoverChannel: the queue of pipe 2 at 0xffffffa000060900 moves on
+R strict_copy_src_alloc_partial_65536 Pass (Passed)
+strict_copy_src_alloc_partial_65536 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_partial_65536 apple/agx@206400000: DestroyContext None
+strict_copy_src_alloc_partial_65536 apple/agx: the launch at 0x2ffff14400: 7553 SPIR-V words, global [1, 1, 1], local [1, 1, 1], 1 thread groups
+strict_copy_src_alloc_partial_65536 apple/agx: the launch at 0x2fffef0000: 3335 SPIR-V words, global [4096, 1, 1], local [32, 1, 1], 128 thread groups
+strict_copy_src_alloc_partial_65536 apple/agx: a submission of 2 dispatches took 7240 us on the host, 5597 us on the device
+strict_copy_src_alloc_partial_65536 apple/agx: a submission of 1 dispatches took 78 us on the host, 7 us on the device
+strict_copy_src_alloc_partial_65536 apple/agx: a compute job of 2 launch(es): translation 293 us, dispatch and wait 7839 us
+strict_copy_src_alloc_partial_65536 apple/agx@206400000: the first compute job is done
+
+test apple::agx::render_tests::a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name ... agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+the looping draw's job took 20.001446ms on the host
+the refused job took 2.534489ms on the host
+test apple::agx::render_tests::overdraw_of_a_looping_draw_is_refused_by_the_steps_of_its_render ... agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+one layer took 4.274614ms on the host
+agx render test on AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO), guest RAM [Udmabuf]
+sixteen layers took 3.979248ms on the host
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1580 filtered out; finished in 0.12s
