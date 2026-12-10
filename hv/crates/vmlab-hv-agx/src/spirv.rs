@@ -154,6 +154,7 @@ pub mod num {
     pub const DEC_OFFSET: u32 = 35;
     pub const BUILTIN_FRAG_COORD: u32 = 15;
     pub const BUILTIN_LAYER: u32 = 9;
+    pub const BUILTIN_VIEWPORT_INDEX: u32 = 10;
     pub const CAP_SHADER_VIEWPORT_INDEX_LAYER: u32 = 5254;
     pub const BUILTIN_SAMPLE_ID: u32 = 18;
     pub const BUILTIN_SAMPLE_MASK: u32 = 20;

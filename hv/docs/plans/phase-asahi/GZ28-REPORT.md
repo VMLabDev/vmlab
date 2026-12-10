@@ -313,7 +313,7 @@ A proposed split for the leader, none of it built here:
   (81), a non-constant sample offset outside a gather (about 100, check
   whether Mesa emits it for a gather only), more than one viewport (42),
   `smpi` read-write outside a kernel's fetch (20), the level count of a
-  written image (16).
+  written image (16). The viewports are done (GZ28d, #1948).
 - **S5**: F6's SIGSEGV, the 8 `maintenance6` mismatches and
   `image_atomic_op_local_size_1`.
 - **S6**: the `stack_*` ops in the decoder's table (1,432 instructions).
@@ -423,6 +423,68 @@ What the cases that still fail stop on, by their first line now:
   `14dbb4133` failed in `net::nat::tests::forwarded_connections_are_bounded`
   and `..._across_forwards` while the rerun loaded the machine; both pass
   alone.
+
+## GZ28d: draws of more than one viewport (#1948)
+
+The cause of S4 with 42 cases: `draw N: 2 viewports, of which GZ7c draws
+one`, every one in `tessellation.tess_io` (`level_io` 2, `max_in_out` 40).
+Mesa's `hk_flush_vp_state` and `agx_nir_lower_uvs.c` were read for facts
+(D3), nothing was copied. Codes `V1` to `V4` are new and belong to this
+section.
+
+- **V1. A draw keeps every viewport and a scissor for each**
+  (`draw::views`, `Draw::viewports`, `Draw::scissors`). hk writes one
+  hardware scissor per viewport, in order, and names the first in `Depth
+  bias/Scissor`, so viewport `i` takes entry `index + i` of the job's
+  scissor array. That the hardware picks the entry by the viewport index
+  is *inferred* from that layout. A viewport of no area is given to the
+  host as one pixel under an empty scissor, and a draw whose every
+  scissor is empty draws nothing. A draw of more than 16 viewports
+  (`HK_MAX_VIEWPORTS`) is refused by name.
+- **V2. The viewport index is the high half of the layer and viewport
+  word** (`agx_nir_lower_uvs.c` packs the layer low and the viewport
+  high). The vertex translation now writes `ViewportIndex` from it beside
+  `Layer` (`translate/vertex.rs`, both the immediate and the register
+  index of `st_var`). On AGX the tessellation and geometry stages run as
+  kernels ahead of one hardware vertex shader, so this one word is the
+  index for all three stages. A vertex shader that writes no such word
+  draws into viewport 0, whatever the count, which is what the 42 cases
+  need.
+- **V3. The host takes the count of viewports as dynamic state**
+  (`VIEWPORT_WITH_COUNT` and `SCISSOR_WITH_COUNT`, Vulkan 1.3) in every
+  pipeline of the renderer, and `multiViewport` is enabled where the host
+  has it. A draw of several viewports on a host without it, or past its
+  `maxViewports`, is refused by name.
+- **V4. Tests**:
+  `st_var_of_the_layer_word_writes_the_layer_and_the_viewport_from_its_halves`
+  (`vertex_tests.rs`, on the executor),
+  `the_views_of_a_draw_take_one_scissor_each_from_the_first_entry`, and the
+  host test `a_draw_of_two_viewports_lands_in_the_one_its_vertex_shader_names`
+  (`render_tests.rs`): one triangle, two viewports (the left and the right
+  half) and two scissors, drawn with no word (viewport 0), with viewport
+  0 and with viewport 1, whose scissor (entry 1) cuts the bottom half.
+  It passed on RADV `renderD129` at `85a9165c4`, 6 of 6 with the
+  triangle and layered render tests.
+
+The rerun, on RADV `renderD129` at `85a9165c4` in `/home/vmlab/src/stc/b1948`
+(`flock win3d-gpu-AMD1.lock`, `timeout 1800`), with the baseline's slices:
+
+| Run | Cases | Pass | Fail | NotSupported | Time |
+|---|---|---|---|---|---|
+| `run.sh tessellation 0 "" 4`, baseline | 276 | 55 | 42 | 179 | 272 s |
+| the same, at `85a9165c4` | 276 | 97 | 0 | 179 | 241 s |
+| `run.sh geometry`, baseline | 199 | 156 | 23 | 20 | 195 s |
+| the same, at `85a9165c4` | 199 | 158 | 21 | 20 | 201 s |
+
+Each of the 42 cases of this cause went from Fail to Pass, and no other
+case of `tessellation` changed. `geometry` was rerun for its layered draws,
+whose vertex shaders write the word and now write `ViewportIndex` too:
+none of them changed; `geometry.basic.output_vary_by_texture` and
+`output_vary_by_texture_instancing` went from Fail to Pass, which is #1941's
+fix of a vertex shader's texture bindings, merged since the baseline. The
+`@R` and `@H` lines are in `measure/gz28/gz28d-tessellation.txt.gz` and
+`measure/gz28/gz28d-geometry.txt.gz`. No Xid and no lost device was
+seen.
 
 ## GZ28e: storage images in a fragment shader, signed render targets, and the smaller refusals
 
@@ -534,4 +596,94 @@ measure/gz28/run.sh <list> <from> <count> <every>
 measure/gz28/run.sh sample
 python3 measure/gz28/table.py measure/gz28/baseline.txt.gz 1
 just ci::hv-gate-gz11
+```
+
+## GZ28a: F6 and S5
+
+Card #1945 took F6 and S5. Measured on helios on 2026-12-10 in the work
+folder `/home/vmlab/src/stc/b1945`, on RADV `renderD129` (`flock
+win3d-gpu-AMD1.lock`, `timeout 1800` per run) and on lavapipe in the
+container, at `179140167`. Mesa's `hk_cmd_meta.c` and `libagx` were read
+for facts (D3), nothing was copied.
+
+**F6, the SIGSEGV on a vCPU, is fixed** (`57e7a299b`). The draw pipeline
+layout keeps the fragment program's bindings in set 0 and the vertex
+program's in set 1, but the translator put the texture, the sampler and
+the heap of every module in set 0. A vertex module that samples thus read
+the fragment program's descriptors. Under gdb on lavapipe the crash was in
+`vkCreateGraphicsPipelines` (from `draw_pipeline`) or in the JIT code of a
+worker thread. On RADV it was the SIGSEGV after a lost device, the 48 lines
+below. The texture, the sampler and
+the heap now take the set of the module's stage. The test
+`the_textures_and_samplers_of_a_module_are_in_the_set_of_its_stage`
+(`vmlab-hv-agx`, `tests/sample.rs`, `1b7451e53`) failed before the fix
+("Vertex: binding 1 is in set 0") and passes after it.
+
+Correction to "The failures by kind": the baseline does hold lost devices.
+48 lines of `baseline.txt.gz` say the host lost the Vulkan device, in 24
+cases, all `glsl.texture_functions.*_vertex`. That is F6.
+
+**The 8 `maintenance6` mismatches of S5 are fixed** (`0b8c111fd`). Their
+`indexed_draw` render pass draws nothing, which honeykrisp turns into a
+clear of the image. On a compressed image that clear is the kernel
+`libagx_fast_clear`: it writes only the metadata (every subtile solid) and
+8 copies of the colour at the start of each 16x16 tile. The model read the
+image without its metadata, so a copy of it out held the colour in 8
+texels of each tile and 0 in the rest. The texture reader of draws and
+kernels now reads the metadata (`vulkan::metadata_span`) and resolves an
+all-solid tile to its colour (`Miptree::resolve_compression`). A tile in
+any other mode, a short metadata buffer, a solid tile of a multisampled
+image and a solid tile whose 8 copies differ are refused by name (GD6).
+The test `a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel`
+(`vmlab-hv-devices`, `texture_tests.rs`) covers it. The `count` variants
+use a 32x32 image, which is not compressed, and passed before. Splitting
+the launch into parts (#1882) was ruled out: the cases failed the same
+with the split turned off. The 16 `nulldescriptor` cases of the `count`
+variants that fail are not S5 (a null index buffer) and were not run here.
+
+**`image_atomic_op_local_size_1` is not traced.** It fails on RADV and on
+lavapipe with "Comparison failed for pixel 0" (the CTS stops at the first
+mismatch), and `image_atomic_op_local_size_8` passes. It is not the split
+of the launch. The two kernels differ: local_size_1 writes 0 to the image
+through `ts0` under `thread_index_in_threadgroup == 0`, then does a global
+`atomic add`, and its preamble writes 64-bit uniforms at odd indices
+(`mov du15, dr4`) and adds the base uniforms `u20`/`u21` to both the
+thread and the group ids. local_size_8 reduces with `simd iadd` first. The
+translator's `UniformStore` copies the halves one by one, so an odd index
+is not the cause by itself. The next step is the ordering of the image
+write against the atomic, and the values of `u20`/`u21`.
+
+The reruns at `179140167`:
+
+| case | before | RADV | lavapipe |
+| --- | --- | --- | --- |
+| `indexed_draw.*_maintenance6` (10 cases, the 8 of S5 among them) | 8 Fail | 10 Pass | |
+| `texture.sampler2d_fixed_vertex` | Fail, lost device | Fail, image mismatch (S4) | Fail, image mismatch (S4) |
+| `textureoffset.repeat.usampler2d_vertex` | no result (the SIGSEGV) | Pass | Pass |
+| `texture.isamplercubearray_bias_fragment` | Fail | Fail | Fail |
+| `textureoffset.repeat.sparse_sampler2dshadow_vertex` | NotSupported | NotSupported | NotSupported |
+| `image_atomic_op_local_size_1` | Fail | Fail | Fail |
+| `image_atomic_op_local_size_8` | Pass | Pass | Pass |
+
+`sampler2d_fixed_vertex` now fails on a kernel writing a compressed image,
+which is S4's largest cause, and no longer on F6.
+
+A wider run on lavapipe, `glsl 16032 160 24` (160 cases of
+`texture_functions`, one in 24): every case gave a result, with no fatal signal and no lost
+device. 54 passed, 79 failed with an image mismatch and 27 were not
+supported. Those mismatches are lavapipe's and are not compared with the
+RADV baseline here.
+
+What is left of S5: `image_atomic_op_local_size_1`.
+
+Commands (in the work folder of `measure/gz28/run.sh`; set
+`VMLAB_HV_TEST_APPLE_GZ28_IMAGES=1` to have each case's result and
+reference images logged as `@I` lines, the `.qpa`'s `<Image>` elements):
+
+```
+measure/gz28/run.sh draw.dynamic_rendering.primary_cmd_buff.indexed_draw 0 2
+measure/gz28/run.sh draw.dynamic_rendering.primary_cmd_buff.indexed_draw 52 8
+measure/gz28/run.sh compute.pipeline.basic 16 2
+measure/gz28/run.sh glsl 16416 2 24
+measure/gz28/run.sh glsl 19224 2 24
 ```

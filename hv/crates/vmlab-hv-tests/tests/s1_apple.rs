@@ -7092,7 +7092,10 @@ fn the_deqp_vk_sample_of_gz28_passes() {
 /// <result>` and `@H <case> <line of vmlab-hv>` for each case to
 /// `VMLAB_HV_TEST_APPLE_<row>_OUT` when it is set. With
 /// `VMLAB_HV_TEST_APPLE_<row>_PRINT` set it prints the output of each case
-/// and the end of its log (the `.qpa` file). `what` names the run
+/// and the end of its log (the `.qpa` file). With
+/// `VMLAB_HV_TEST_APPLE_<row>_NAMES`, a file of the host with one case a
+/// line, only the cases of the list it names are taken, in the list's
+/// order (GZ28c: a rerun of the cases of one cause). `what` names the run
 /// when the inputs of [`gs3_machine`] are not set.
 fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     assert!(
@@ -7112,6 +7115,22 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     assert!(every > 0, "VMLAB_HV_TEST_APPLE_{row}_EVERY is not 0");
     let print =
         std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_PRINT")).is_some_and(|v| !v.is_empty());
+    // #1945: the images a case logs (a result that differs from its
+    // reference), each base64 line of the log as an `@I` line.
+    let images = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_IMAGES"))
+        .is_some_and(|v| !v.is_empty());
+    let wanted: Option<std::collections::HashSet<String>> =
+        std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_NAMES"))
+            .filter(|path| !path.is_empty())
+            .map(|path| {
+                std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.to_string_lossy()))
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(String::from)
+                    .collect()
+            });
     let Some((_dir, mut machine, mut serial)) = gs3_machine(what) else {
         return;
     };
@@ -7134,6 +7153,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         .lines()
         .map(str::trim)
         .filter(|line| line.starts_with("dEQP-VK."))
+        .filter(|line| wanted.as_ref().is_none_or(|w| w.contains(*line)))
         .map(String::from)
         .collect();
     // GZ28b: `VMLAB_HV_TEST_APPLE_<row>_CASES`, a file of case names on
@@ -7173,9 +7193,12 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
             .map(String::from)
             .collect()
     };
-    let deqp = "cd /mnt/deqp-vk && LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib \
-                MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images=disable \
-                --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa";
+    let deqp = format!(
+        "cd /mnt/deqp-vk && LD_LIBRARY_PATH=/mnt/deqp-vk/lib:/lib:/usr/lib \
+         MESA_SHADER_CACHE_DISABLE=true HOME=/tmp ./deqp-vk --deqp-log-images={} \
+         --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa",
+        if images { "enable" } else { "disable" }
+    );
     let mut seen = gpu_lines(&machine).len();
     // Each case's lines go out as soon as it has its result, so a run that
     // is ended part-way keeps what it measured.
@@ -7206,6 +7229,19 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                 "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 80",
             );
             eprintln!("== {name} ==\n{out}\n{log}");
+        }
+        if images {
+            let logged = shell(
+                &mut machine,
+                &mut serial,
+                &mut n,
+                "sed -n '/<Image /,/<\\/Image>/p' /tmp/cases.qpa",
+            );
+            lines.extend(
+                logged
+                    .lines()
+                    .map(|line| format!("@I {name} {}", line.trim())),
+            );
         }
         let result = deqp_results(&out)
             .into_iter()

@@ -323,6 +323,12 @@ pub struct Interface {
     /// are [`COMPUTED_PUSH_BYTES`], with the table's keys and the probe's
     /// buffer, and a draw of it runs the probe first (GZ24).
     pub computed: bool,
+    /// GZ28c: a sample that is not a gather takes a texel offset the
+    /// program computes (`Offset`, as Mesa writes it for a Vulkan program
+    /// of `maintenance8`): the host needs `VK_KHR_maintenance8` and
+    /// `shaderImageGatherExtended`. A fetch adds such an offset to its
+    /// coordinate instead, and needs neither.
+    pub sample_offsets: bool,
     /// #1889: the module counts the steps of its loops: its push constants
     /// are [`STEPS_PUSH_BYTES`], with the budget at [`PUSH_DRAW_BUDGET`]
     /// and the status word's address at [`PUSH_DRAW_STATUS`], and a draw

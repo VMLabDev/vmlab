@@ -35,7 +35,7 @@ use vmlab_hv_agx::program::{Program, decode_program};
 use vmlab_hv_agx::spirv::num;
 use vmlab_hv_agx::translate::{
     Bindings, CfBinding, Class, KERNEL_PUSH_BYTES, SAMPLER_BINDING, Stage, TEXTURE_BINDING,
-    translate,
+    descriptor_set, translate,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
@@ -697,14 +697,18 @@ fn a_level_query_is_refused() {
     assert!(e.why.contains("query_lod"), "{e}");
 }
 
-/// The `smpf` of corpus program `name` alone after `prefix`, its `wait`,
+/// The `smpf` (or `smpi`) of corpus program `name` alone after `prefix`, its `wait`,
 /// then the `stop` and the eight `nop`s of padding after it: a program of
 /// a stage with no quad (the preamble after them is left out).
 fn sample_alone(name: &str, prefix: &[u8]) -> Program {
     let corpus = corpus();
     let p = corpus.iter().find(|p| p["name"] == name).unwrap();
     let program = program_of(p).unwrap();
-    let smpf = program.main.iter().find(|i| i.op == Op::Smpf).unwrap();
+    let smpf = program
+        .main
+        .iter()
+        .find(|i| matches!(i.op, Op::Smpf | Op::Smpi))
+        .unwrap();
     let stop = program.main.iter().find(|i| i.op == Op::Stop).unwrap();
     let code = hex(p["code"].as_str().unwrap());
     let mut alone = prefix.to_vec();
@@ -848,6 +852,70 @@ fn a_shadow_sample_at_an_implicit_level_without_a_quad_reads_level_zero() {
     }
 }
 
+/// The descriptor set and binding of each variable of `spirv` that has
+/// both, by the `OpDecorate`s of the module.
+fn descriptor_bindings(spirv: &[u32]) -> Vec<(u32, u32)> {
+    const OP_DECORATE: u32 = 71;
+    let mut sets = BTreeMap::new();
+    let mut bindings = BTreeMap::new();
+    let mut at = 5;
+    while at < spirv.len() {
+        let (count, op) = ((spirv[at] >> 16) as usize, spirv[at] & 0xffff);
+        assert!(count > 0, "an instruction of no words at {at}");
+        if op == OP_DECORATE && count == 4 {
+            let (target, decoration, value) = (spirv[at + 1], spirv[at + 2], spirv[at + 3]);
+            if decoration == num::DEC_DESCRIPTOR_SET {
+                sets.insert(target, value);
+            } else if decoration == num::DEC_BINDING {
+                bindings.insert(target, value);
+            }
+        }
+        at += count;
+    }
+    sets.iter()
+        .filter_map(|(id, set)| bindings.get(id).map(|binding| (*set, *binding)))
+        .collect()
+}
+
+/// F6 of GZ28 (#1945): a vertex module's textures and samplers are in the
+/// vertex set, beside its uniforms, where the renderer's pipeline layout
+/// puts the vertex shader's bindings; a fragment module's and a kernel's
+/// in set 0. They were in set 0 in every stage, which in a draw's layout
+/// holds the fragment shader's bindings: the host driver crashed building
+/// the pipeline of `glsl.texture_functions.texture.sampler2d_fixed_vertex`
+/// (lavapipe and RADV, in `vkCreateGraphicsPipelines`), or sampled through
+/// a descriptor nothing wrote, and vmlab-hv ended with SIGSEGV.
+#[test]
+fn the_textures_and_samplers_of_a_module_are_in_the_set_of_its_stage() {
+    let program = sample_alone("tex_2d", &shadow_reference());
+    let b = Bindings {
+        textures: vec![(0, Class::Float)],
+        local_size: [1, 1, 1],
+        ..Bindings::default()
+    };
+    assert_eq!(descriptor_set(Stage::Vertex), 1);
+    for stage in [Stage::Vertex, Stage::Fragment, Stage::Kernel] {
+        let t = translate(&program, stage, &b).unwrap_or_else(|e| panic!("{stage:?}: {e}"));
+        let bound = descriptor_bindings(&t.spirv);
+        for (what, base) in [
+            ("a texture", TEXTURE_BINDING),
+            ("a sampler", SAMPLER_BINDING),
+        ] {
+            assert!(
+                bound.iter().any(|(_, b)| (base..base + 64).contains(b)),
+                "{stage:?}: no binding of {what}: {bound:?}"
+            );
+        }
+        for (set, binding) in &bound {
+            assert_eq!(
+                *set,
+                descriptor_set(stage),
+                "{stage:?}: binding {binding} is in set {set}: {bound:?}"
+            );
+        }
+    }
+}
+
 /// A bias outside a fragment shader has no level to add to: the sample of
 /// `bias` as a vertex shader and as a kernel is still refused by name.
 #[test]
@@ -864,5 +932,231 @@ fn a_bias_without_a_quad_is_refused_by_name() {
                 .contains("an implicit level outside a fragment program"),
             "{e}"
         );
+    }
+}
+
+/// `mov rN, u7`: the 32-bit uniform word 7 into register `n`, the encoding
+/// of `offset_gather_u`'s `mov r2, u6` with the uniform and the register
+/// changed (GZ28c).
+fn mov_from_u7(n: u8) -> [u8; 6] {
+    [0x7e, (n << 2) | 1, 0x8e, 0x09, 0x80, 0x00]
+}
+
+/// Corpus program `name` with the instruction at main offset `at` (the
+/// `ldimm` or `mov` that gives the texel offset operand its constant)
+/// replaced by `mov`, so the offset is uniform word 7, which the
+/// translation cannot know: a `maintenance8` offset that is not a
+/// constant, as Mesa's Vulkan driver writes it (GZ28c).
+fn with_offset_from_u7(name: &str, at: usize, mov: [u8; 6]) -> (Value, Program) {
+    let corpus = corpus();
+    let p = corpus.iter().find(|p| p["name"] == name).unwrap().clone();
+    let program = program_of(&p).unwrap();
+    let main = num(&p, "main_offset") as usize;
+    let old = program.main.iter().find(|i| i.offset == at).unwrap();
+    assert_eq!(old.len(), 6, "{name}: {}", old.disasm(old.offset));
+    let mut code = hex(p["code"].as_str().unwrap());
+    code[main + at..main + at + 6].copy_from_slice(&mov);
+    let preamble = p["has_preamble"]
+        .as_bool()
+        .unwrap()
+        .then(|| num(&p, "preamble_offset") as usize);
+    let program = decode_program(&code, preamble, main).unwrap();
+    let new = program.main.iter().find(|i| i.offset == at).unwrap();
+    let text = new.disasm(new.offset);
+    assert!(
+        text.contains("mov") && text.contains("u7"),
+        "{name}: {text}"
+    );
+    (p, program)
+}
+
+/// `spirv-val` for Vulkan 1.0 with `maintenance8`'s `Offset` on any
+/// sample (`--allow-offset-texture-operand`).
+fn spirv_val_offsets(words: &[u32], name: &str) -> Result<(), String> {
+    // A folder of each call's own: the tests run in parallel, and each
+    // removes its folder after it.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("vmlab-agx-gz28c-{}-{call}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{name}.spv"));
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let out = Command::new("spirv-val")
+        .args([
+            "--target-env",
+            "vulkan1.0",
+            "--allow-offset-texture-operand",
+        ])
+        .arg(&path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(&dir);
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    }
+}
+
+/// The texel offsets of the GZ28c tests, x then y, and the word that
+/// packs them as the chip reads the operand (4-bit fields, x lowest).
+const COMPUTED_OFFSETS: [(i32, i32); 4] = [(-8, 7), (3, -1), (0, 0), (7, -8)];
+
+fn packed(dx: i32, dy: i32) -> u32 {
+    ((dx & 0xf) | ((dy & 0xf) << 4)) as u32
+}
+
+/// GZ28c (S4 of GZ28-REPORT.md): the compare/offset operand is a register
+/// for every form, and Mesa's Vulkan driver writes an offset there that
+/// the program computes for `maintenance8`'s `textureOffset` and the like
+/// (dEQP's `*_pcoffset` cases). A sample at an explicit level, a shadow
+/// sample and a fetch in a fragment shader, their offsets in uniform word
+/// 7, each ask the texture unit for the sample their GLSL means: a sample
+/// at the offset the word packs (`Offset`, which the interface marks as
+/// the host's `maintenance8`), and a fetch of the coordinate plus the
+/// offset (no host feature).
+#[test]
+fn a_computed_offset_outside_a_gather_samples_at_that_offset_in_a_fragment_shader() {
+    let val = spirv_val_present();
+    for (name, at, mov) in [
+        ("offset_lod", 0x8, mov_from_u7(2)),
+        ("offset_shadow", 0x14, mov_from_u7(5)),
+        ("txf_offset", 0x14, mov_from_u7(0)),
+    ] {
+        let (p, program) = with_offset_from_u7(name, at, mov);
+        let t = translate(&program, Stage::Fragment, &bindings(&p))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let fetch = name == "txf_offset";
+        assert_eq!(t.interface.sample_offsets, !fetch, "{name}");
+        if val {
+            spirv_val_offsets(&t.spirv, name).unwrap_or_else(|e| panic!("{name}: V: {e}"));
+        }
+        for u in UNIFORMS {
+            for (dx, dy) in COMPUTED_OFFSETS {
+                let mut words = u.words();
+                words[7] = packed(dx, dy);
+                for &(x, y) in &PIXELS {
+                    let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+                    let sample = |q: &Sample| {
+                        if !q.neighbour {
+                            asked.borrow_mut().push(q.clone());
+                        }
+                        answer(q)
+                    };
+                    let plain = |binding: u32, fx: u32, fy: u32, level: u32| {
+                        let mut q = Sample::new(SampleKind::Fetch, binding, num::DIM_2D, false);
+                        q.texel = vec![fx as i32, fy as i32];
+                        q.level = Some(level as i32);
+                        sample(&q)
+                    };
+                    let none = |_, _, _, _| [0u32; 4];
+                    let env = Env {
+                        frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, RHW],
+                        sample_id: 0,
+                        invocation: [x, y, 0],
+                        uniforms: &words,
+                        fetch: &plain,
+                        read: &none,
+                        inputs: &input,
+                        sample: &sample,
+                        vertex: [0; 2],
+                        push: &[],
+                        memory: &exec::no_memory,
+                    };
+                    let e = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{name}: {e}"));
+                    let mut want = reference(name, x, y, u).samples;
+                    if fetch {
+                        want[0].offset = None;
+                        want[0].texel[0] += dx;
+                        want[0].texel[1] += dy;
+                    } else {
+                        want[0].offset = Some(vec![dx, dy]);
+                    }
+                    let what = format!("{name} at ({x}, {y}) offset ({dx}, {dy}) {u:?}");
+                    assert_eq!(*asked.borrow(), want, "{what}");
+                    let a = answer(&want[0]);
+                    let colour = if name == "offset_shadow" {
+                        [a[0], 0, 0, 0]
+                    } else {
+                        a
+                    };
+                    assert_eq!(e.outputs.get(&0).copied(), Some(colour), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// GZ28c: the same in a vertex shader (dEQP's `*_pcoffset.*_vertex`
+/// cases): `offset_lod`'s sample and `txf_offset`'s fetch alone, after the
+/// `mov` of the offset from uniform word 7, ask for level 1.5 at that
+/// offset, and for the texel at the offset from the coordinate, which no
+/// instruction writes and the executor reads as zero.
+#[test]
+fn a_computed_offset_outside_a_gather_samples_at_that_offset_in_a_vertex_shader() {
+    let val = spirv_val_present();
+    for (name, reg) in [("offset_lod", 2), ("txf_offset", 0)] {
+        let program = sample_alone(name, &mov_from_u7(reg));
+        let b = Bindings {
+            textures: vec![(0, Class::Float)],
+            ..Bindings::default()
+        };
+        let t = translate(&program, Stage::Vertex, &b).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let fetch = name == "txf_offset";
+        assert_eq!(t.interface.sample_offsets, !fetch, "{name}");
+        if val {
+            spirv_val_offsets(&t.spirv, name).unwrap_or_else(|e| panic!("{name}: V: {e}"));
+        }
+        for (dx, dy) in COMPUTED_OFFSETS {
+            // Word 6's low half is the level of `offset_lod` (1.5 as a
+            // 16-bit float), word 7 the offset.
+            let mut words = [0u32; 16];
+            words[6] = 0x3e00;
+            words[7] = packed(dx, dy);
+            let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+            let sample = |q: &Sample| {
+                asked.borrow_mut().push(q.clone());
+                [0u32; 4]
+            };
+            let plain = |binding: u32, fx: u32, fy: u32, level: u32| {
+                let mut q = Sample::new(SampleKind::Fetch, binding, num::DIM_2D, false);
+                q.texel = vec![fx as i32, fy as i32];
+                q.level = Some(level as i32);
+                sample(&q)
+            };
+            let none = |_, _, _, _| [0u32; 4];
+            let zero = |_: &InputAt| 0.0;
+            let env = Env {
+                frag_coord: [0.0; 4],
+                sample_id: 0,
+                invocation: [0; 3],
+                uniforms: &words,
+                fetch: &plain,
+                read: &none,
+                inputs: &zero,
+                sample: &sample,
+                vertex: [0; 2],
+                push: &[],
+                memory: &exec::no_memory,
+            };
+            exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let asked = asked.into_inner();
+            let what = format!("{name} offset ({dx}, {dy}): {asked:?}");
+            assert_eq!(asked.len(), 1, "{what}");
+            if fetch {
+                assert_eq!(asked[0].kind, SampleKind::Fetch, "{what}");
+                assert_eq!(asked[0].texel, vec![dx, dy], "{what}");
+                assert_eq!(asked[0].offset, None, "{what}");
+            } else {
+                assert_eq!(asked[0].kind, SampleKind::Explicit, "{what}");
+                assert_eq!(asked[0].lod, Some(1.5), "{what}");
+                assert_eq!(asked[0].offset, Some(vec![dx, dy]), "{what}");
+            }
+        }
     }
 }

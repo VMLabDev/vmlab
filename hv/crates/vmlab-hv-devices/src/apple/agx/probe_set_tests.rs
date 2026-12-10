@@ -194,6 +194,7 @@ fn shader(push: bool, computed: bool) -> Shader {
         table: Vec::new(),
         table_blank: None,
         layer: false,
+        sample_offsets: false,
     }
 }
 
@@ -211,15 +212,15 @@ fn a_draw(vs: usize, fs: usize) -> Draw {
         instances: 1,
         start: 0,
         indices: None,
-        viewport: Viewport {
+        viewports: vec![Viewport {
             x: 0.0,
             y: 0.0,
             width: 1.0,
             height: 1.0,
             min_depth: 0.0,
             max_depth: 1.0,
-        },
-        scissor: (0, 0, 1, 1),
+        }],
+        scissors: vec![(0, 0, 1, 1)],
         zs: zs::State {
             depth_compare: zs::Compare::Always,
             depth_write: false,

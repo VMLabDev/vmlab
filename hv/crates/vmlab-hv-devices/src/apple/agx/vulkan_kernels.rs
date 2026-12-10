@@ -676,6 +676,16 @@ impl<'a> Dispatches<'a> {
             users
                 .read(self.slot, t.texture.address, &mut guest)
                 .map_err(|f| what(f.to_string()))?;
+            // GZ28a (#1945): a compressed texture is read through its
+            // metadata, which `libagx_fast_clear` marks solid.
+            if let Some((va, size)) = super::metadata_span(&t.texture, &tree).map_err(what)? {
+                super::ranges(users, self.slot, va, size).map_err(what)?;
+                let mut meta = vec![0u8; size as usize];
+                users
+                    .read(self.slot, va, &mut meta)
+                    .map_err(|f| what(format!("the metadata at {va:#x}: {f}")))?;
+                tree.resolve_compression(&mut guest, &meta).map_err(what)?;
+            }
             guest
         };
         let host = tree.to_host(&guest);
@@ -1247,6 +1257,12 @@ impl<'a> Dispatches<'a> {
 
 impl compute::Dispatcher for Dispatches<'_> {
     fn dispatch(&mut self, users: &mut UserVm, dispatch: Dispatch) -> Result<(), String> {
+        if dispatch.sample_offsets && !self.gpu.features.sample_offsets {
+            return Err(format!(
+                "the launch at {:#x}: a sample at a texel offset the kernel computes, outside a gather, which needs VK_KHR_maintenance8 and shaderImageGatherExtended, which {} lacks (GZ28c)",
+                dispatch.at, self.gpu.name
+            ));
+        }
         // SAFETY: see `record`.
         unsafe { self.record(users, &dispatch) }
     }
