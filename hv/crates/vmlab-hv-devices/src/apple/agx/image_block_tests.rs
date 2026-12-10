@@ -23,7 +23,7 @@ use vmlab_hv_agx::exec::{self, DeviceMemory, Grid, Sample};
 use vmlab_hv_agx::program::from_parts;
 use vmlab_hv_agx::translate::{Bindings, Class, Imageblock, Stage, TEXTURE_BINDING, translate};
 
-use super::image::WrittenImage;
+use super::image::{WrittenImage, decode_written, store_swizzle};
 use super::image_atomic_tests::{Guest, GuestImage, Pack, noise, push};
 use super::miptree::{Element, Miptree, Shape, Tiling};
 use super::texture::Dimension;
@@ -144,17 +144,55 @@ fn run(image: &WrittenImage, by_address: bool, guest: &mut Blit) {
         .unwrap_or_else(|e| panic!("by address {by_address}: {e}"));
 }
 
+/// The PBE of state slot 2 of the blit that `texture.vertex` of dEQP's
+/// GLES 3 cases launched (`GZ28n` of `phase-asahi`): a GPU-tiled 128 by 128
+/// rgba8 unorm image of 8 levels, level 0, whose swizzle is that of
+/// `R8G8B8X8_UNORM`: R, G, B into memory channels 0 to 2, and channel 3, the
+/// X, left at component R.
+const RGBX_PBE: &str = "220a247fc01f0004000cffff020700100000003003180000";
+
+#[test]
+fn the_pbe_swizzle_names_the_component_each_memory_channel_takes() {
+    assert_eq!(store_swizzle([0, 1, 2, 3]), [0, 1, 2, 3]);
+    assert_eq!(store_swizzle([2, 1, 0, 3]), [2, 1, 0, 3], "BGRA");
+    // A rotation tells the two readings apart: channel 0 takes A.
+    assert_eq!(store_swizzle([3, 0, 1, 2]), [1, 2, 3, 0]);
+    assert_eq!(store_swizzle([0, 1, 2, 0]), [0, 1, 2, 4], "RGBX drops A");
+    assert_eq!(store_swizzle([0, 0, 0, 0]), [0, 4, 4, 4], "R8");
+
+    let (image, compressed) = decode_written(&hex(RGBX_PBE)).unwrap();
+    assert!(compressed.is_none());
+    assert_eq!(image.swizzle, [0, 1, 2, 4]);
+    assert_eq!((image.channels, image.kind, image.srgb), (0x28, 0, false));
+    assert_eq!((image.shape.width, image.shape.height), (128, 128));
+    assert_eq!(image.shape.tiling, Tiling::Gpu);
+    // No host storage image takes the swizzle, so the device names the
+    // slot by address (GZ16c), which is what `imgwblk` refused.
+    let e = image.storage_format().unwrap_err();
+    assert!(e.contains("swizzle"), "{e}");
+    let a = image.address_image(2, [0, 1, 2, 3]).unwrap();
+    // A store puts R, G and B into their channels and leaves the X.
+    let one = 1.0f32.to_bits();
+    let words = a.format.encode([one, 0, one, 0x3f00_0000]);
+    assert_eq!(words[0] & 0x00ff_ffff, 0x00ff_00ff);
+}
+
 #[test]
 fn a_block_written_into_an_image_by_address_lands_where_a_storage_image_puts_it() {
-    // rgba8 sRGB, which no host storage image holds (GH10), and rgba8.
-    for (what, srgb) in [("rgba8 sRGB", true), ("rgba8", false)] {
+    // rgba8 sRGB, which no host storage image holds (GH10), rgba8, and
+    // the RGBX of `texture.vertex`, whose X the block leaves.
+    for (what, srgb, swizzle) in [
+        ("rgba8 sRGB", true, [0, 1, 2, 3]),
+        ("rgba8", false, [0, 1, 2, 3]),
+        ("rgbx8", false, [0, 1, 2, 4]),
+    ] {
         for tiling in [Tiling::Linear, Tiling::Twiddled, Tiling::Gpu] {
             let what = format!("{what}, {tiling:?}");
             let image = WrittenImage {
                 dimension: Dimension::D2,
                 channels: 0x28,
                 kind: 0,
-                swizzle: [0, 1, 2, 3],
+                swizzle,
                 srgb,
                 level: 0,
                 address: IMAGE,
@@ -206,6 +244,15 @@ fn a_block_written_into_an_image_by_address_lands_where_a_storage_image_puts_it(
                 );
             }
             assert!(changed > 0, "{what}: the block wrote nothing");
+            if swizzle[3] == 4 {
+                for a in &want {
+                    assert_eq!(
+                        ours.0.words[a] >> 24,
+                        before.0.words[a] >> 24,
+                        "{what}: the X of the texel at {a:#x}"
+                    );
+                }
+            }
         }
     }
 }
