@@ -1110,6 +1110,9 @@ pub enum Op {
     Latomic,
     Lload,
     Lstore,
+    StackLoad,
+    StackStore,
+    StackAdjust,
     Barrier,
     MemoryBarrier,
     ImageBarrier1,
@@ -1267,6 +1270,9 @@ impl Op {
             Op::Latomic => "latomic",
             Op::Lload => "lload",
             Op::Lstore => "lstore",
+            Op::StackLoad => "stack_load",
+            Op::StackStore => "stack_store",
+            Op::StackAdjust => "stack_adjust",
             Op::Barrier => "barrier",
             Op::Ballot => "ballot",
             Op::IcmpBallot => "icmp_ballot",
@@ -2030,6 +2036,45 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .enumerated("format", FORMAT, "24:27")
             .enumerated("mask", MASK, "36:39")
             .done(),
+        // GZ28f: the thread's stack, where Mesa's compiler spills
+        // registers (`agx_lower_spill`) and keeps a function's temporaries
+        // that it indexes (`load_scratch`, `store_scratch`). The index is a
+        // byte offset into the stack. `stack_adjust` takes its size in
+        // 32-bit words (`agx_compile.c`), an immediate of the index field.
+        Spec::new(Op::StackLoad, "stack_load", (6, 8))
+            .exact("0:7", "00110101")
+            .exact("26", "1")
+            .zero("36:38")
+            .exact("44:46", "100")
+            .dest(Memory, "10:15 40:41 49 52:55")
+            .src(Memindex, "20:23 32:35 56:63 24 25")
+            .length(47)
+            .enumerated("shift", SHIFT, "42:43")
+            .enumerated("format", FORMAT, "8:9 50:51")
+            .enumerated("mask", MASK, "52:55")
+            .enumerated("group", GROUP, "30")
+            .done(),
+        Spec::new(Op::StackAdjust, "stack_adjust", (6, 8))
+            .exact("0:7", "10110101")
+            .exact("16 26", "11")
+            .exact("36:38", "010")
+            .zero("44:46")
+            .src(Memindex, "20:23 32:35 56:63 24 25")
+            .length(47)
+            .done(),
+        Spec::new(Op::StackStore, "stack_store", (6, 8))
+            .exact("0:7", "10110101")
+            .exact("26", "1")
+            .zero("36:38")
+            .exact("44:46", "100")
+            .src(Memory, "10:15 40:41 49 52:55")
+            .src(Memindex, "20:23 32:35 56:63 24 25")
+            .length(47)
+            .enumerated("shift", SHIFT, "42:43")
+            .enumerated("format", FORMAT, "8:9 50:51")
+            .enumerated("mask", MASK, "52:55")
+            .enumerated("group", GROUP, "30")
+            .done(),
         // The thread group barrier.
         Spec::new(Op::Barrier, "barrier", (2, 2))
             .exact("0:7", "01101000")
@@ -2352,10 +2397,28 @@ mod tests {
     }
 
     #[test]
+    fn the_stack_instructions_print_as_mesa_prints_them() {
+        // GZ28f: lines of the GLES2 corpus and of GZ21's Vulkan corpus.
+        assert_eq!(line("b500c1052a800000"), " stack_adjust 172");
+        assert_eq!(line("b500410522800000"), " stack_adjust 36");
+        assert_eq!(
+            line("b501004501c0f000"),
+            " stack_store r0l_r0h_r1l_r1h, 16, i16, xyzw, b"
+        );
+        assert_eq!(line("b5c2000500c31200"), " stack_store r120, 0, i32, x, a");
+        assert_eq!(
+            line("3511400400c0f000"),
+            " stack_load r2l_r2h_r3l_r3h, r2.sx, i16, xyzw, a"
+        );
+        assert_eq!(line("3522004500c01200"), " stack_load r4, 0, i32, x, b");
+        // A negative adjustment, which gives the stack back.
+        assert_eq!(line("b5004105258000ff"), " stack_adjust -172");
+    }
+
+    #[test]
     fn an_instruction_outside_the_table_is_an_error() {
-        // stack_load, a stack instruction of AGX2 that no corpus reaches
-        // (GU10).
-        let e = decode_one(&hex("350000040040"), 0).unwrap_err();
+        // stack_unmap, an instruction of AGX2 that no corpus reaches.
+        let e = decode_one(&hex("7500000000000000"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
     }
 

@@ -2433,3 +2433,63 @@ pub fn heap(
         })?;
     Ok(out.into_iter().map(|s| s.unwrap_or(first)).collect())
 }
+
+/// The descriptor bindings a translated module declares (#1958): the
+/// `(set, binding)` of each variable that carries a `DescriptorSet` and a
+/// `Binding` decoration, sorted. A module whose words do not parse as
+/// instructions is refused by name.
+pub fn module_bindings(spirv: &[u32]) -> Result<Vec<(u32, u32)>, String> {
+    use vmlab_hv_agx::spirv::{num, op};
+    let mut sets: HashMap<u32, u32> = HashMap::new();
+    let mut bindings: HashMap<u32, u32> = HashMap::new();
+    let mut at = 5;
+    while at < spirv.len() {
+        let count = (spirv[at] >> 16) as usize;
+        if count == 0 || at + count > spirv.len() {
+            return Err(format!(
+                "a translated module of {} words: no instruction at word {at}",
+                spirv.len()
+            ));
+        }
+        if spirv[at] & 0xffff == u32::from(op::DECORATE) && count >= 4 {
+            let (id, decoration, value) = (spirv[at + 1], spirv[at + 2], spirv[at + 3]);
+            if decoration == num::DEC_DESCRIPTOR_SET {
+                sets.insert(id, value);
+            } else if decoration == num::DEC_BINDING {
+                bindings.insert(id, value);
+            }
+        }
+        at += count;
+    }
+    let mut out: Vec<(u32, u32)> = sets
+        .iter()
+        .filter_map(|(id, set)| bindings.get(id).map(|b| (*set, *b)))
+        .collect();
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// #1958: a draw's module of `stage` (`"vertex"` or `"fragment"`) reads
+/// only the bindings that the draw's pipeline layout gives that stage,
+/// the `layout` bindings of set `set`. A module that names any other
+/// descriptor is refused by name before the host compiles it. Before
+/// #1941 a vertex shader's texture and sampler were in set 0, the
+/// fragment shader's: RADV read whatever that set held at their place as
+/// a texture descriptor, the vertex job ran on until the host's GPU reset
+/// it (122 s, F8 of GZ28b) and the device was lost. A job's step budget
+/// (#1889) cannot bound that: the shader has no loop, and the time is the
+/// texture unit's on a descriptor that is not one.
+pub fn check_layout(spirv: &[u32], stage: &str, set: u32, layout: &[u32]) -> Result<(), String> {
+    let outside: Vec<String> = module_bindings(spirv)?
+        .into_iter()
+        .filter(|(s, b)| *s != set || !layout.contains(b))
+        .map(|(s, b)| format!("set {s} binding {b}"))
+        .collect();
+    if outside.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "the {stage} shader reads {}, which the draw's layout does not give it (set {set}, bindings {layout:?}) (#1958): the host GPU would read a descriptor that is not there",
+        outside.join(", ")
+    ))
+}

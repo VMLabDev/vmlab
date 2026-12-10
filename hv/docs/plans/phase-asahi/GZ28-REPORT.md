@@ -317,6 +317,7 @@ A proposed split for the leader, none of it built here:
 - **S5**: F6's SIGSEGV, the 8 `maintenance6` mismatches and
   `image_atomic_op_local_size_1`.
 - **S6**: the `stack_*` ops in the decoder's table (1,432 instructions).
+  Done (GZ28f, #1950).
 
 ## GZ28b: a kernel that writes a compressed image, and the levels a PBE names
 
@@ -423,6 +424,109 @@ What the cases that still fail stop on, by their first line now:
   `14dbb4133` failed in `net::nat::tests::forwarded_connections_are_bounded`
   and `..._across_forwards` while the rerun loaded the machine; both pass
   alone.
+
+## GZ28i: F8 traced, the vertex jobs that lost the device
+
+Card #1958. Measured on helios on 2026-12-10 in `/home/vmlab/src/stc/b1958`,
+the assets copied from #1949's folder. Lavapipe ran in a throwaway
+`archlinux:latest` container (MD15, Mesa 26.3.1), through the new
+`GZ28_LAVAPIPE=1` of `measure/gz28/run.sh`, with Khronos validation where
+`GZ28_VALIDATE=1` says so. The GPU ran twice, on RADV `renderD129` under
+`win3d-gpu-AMD1.lock` (26 s and 66 s). Mesa was not read for this part. No
+Apple file is in the repo or in CI (C2). The lines are in `measure/gz28i/`.
+
+### The cause
+
+- **F12. The runs that lost the device predate #1941.** The GZ28b rerun
+  (`14dbb4133`), the GZ28c rerun (`dad044f0c`) and the baseline
+  (`772e0a84f`) all ran before `8523da677` (#1941), which moved a vertex
+  shader's texture and sampler from set 0 to the vertex set
+  (`translate::VERTEX_SET`). Before it, the vertex module named set 0
+  bindings that the draw's layout gives only to the fragment shader, and
+  that set 0 of these draws does not hold at all. Proof on lavapipe at this branch with only #1941's change to
+  `sample.rs` undone: validation reports
+  `VUID-VkGraphicsPipelineCreateInfo-layout-07988`, "the vertex stage uses
+  descriptor [Set 0, Binding 256]" and "[Set 0, Binding 4096]", which
+  `pSetLayouts[0]` does not declare, and its GPU-assisted check then aborts
+  vmlab-hv on the same lookup (`vvl-before-1941.txt.gz`,
+  `f8-lavapipe-before-1941-tail.log.gz`).
+- **Why no bound held.** The vertex shaders of both cases have no loop,
+  so they count no steps (#1889) and no budget applies, and a draw is not
+  split. The job was not long in steps: RADV read whatever lay at a
+  binding that is not there as a texture descriptor, the texture unit did
+  not finish, and the job ran until the kernel reset the GPU (122 s). The
+  step budget and `SUBMISSION_BOUND_NS` bound the work a shader does; they
+  cannot bound a descriptor that is not one. That all 24 lost devices of
+  the baseline are vertex jobs of `texture_functions` fits this cause; it
+  is inferred, not rerun case by case.
+
+### What this card built
+
+- **A module that reads outside its layout is refused by name**
+  (`draw::module_bindings`, `draw::check_layout`, called by
+  `Gpu::draw_pipeline`). Before a draw's pipeline is made, the
+  `(set, binding)` of every descriptor its vertex and fragment modules
+  declare must be one that the draw's layout gives that stage: set 1 for
+  the vertex shader, set 0 for the fragment shader, each with the bindings
+  that `draw_pipeline` builds. Anything else is refused before the host
+  compiles the module, with the bindings named. A bug like the one #1941
+  fixed is then a channel error, not a lost device.
+- **The runner on lavapipe** (`measure/gz28/run.sh`): `GZ28_LAVAPIPE=1`
+  runs the same cases in the container, `GZ28_VALIDATE=1` adds Khronos
+  validation with GPU-assisted checks, `GZ28_LOG` is vmlab-hv's log filter
+  and `GZ28_TIMEOUT` the seconds of a lavapipe run.
+- **Tests** (`draw_bindings_tests.rs`):
+  `a_vertex_module_that_samples_from_the_fragment_set_is_refused_by_name`
+  (the module of before #1941, its texture and sampler in set 0, against
+  the layout of set 1: refused naming both bindings; the module of #1941
+  taken), `a_binding_the_layout_does_not_hold_is_refused`,
+  `the_bindings_of_a_module_are_read_from_its_decorations` and
+  `a_module_that_is_not_instructions_is_refused`. The same check on the
+  device: lavapipe at `27d3ac271` with #1941 undone refuses both F8 cases
+  by name ("the vertex shader reads set 0 binding 256, set 0 binding 4096,
+  which the draw's layout does not give it (set 1, bindings [0, 256,
+  4096]) (#1958)"), where without the check validation aborted
+  (`f8-lavapipe-1941-undone-guard.txt.gz`).
+
+### The two cases of F8
+
+| Run, at `27d3ac271` | `texturegrad.sampler2d_float_vertex` | `textureproj.isampler2d_vec4_vertex` | Longest render, device | Longest dispatch, device |
+|---|---|---|---|---|
+| lavapipe | Pass | Pass | 78.3 ms | 244.4 ms (the run's first), then 44.1 ms |
+| RADV | Pass | Pass | 359 us | 599 us |
+
+On lavapipe every submission was under 100 ms but the first of the run, a
+dispatch of 244.4 ms that is lavapipe's start-up counted as device time
+(G21 of GZ27j); the same launch first in the second case took 40.2 ms.
+The RADV run followed. No device was lost, and no `lost` or `amdgpu` line
+was logged (`f8-lavapipe.txt.gz`, `f8-radv.txt.gz`).
+
+### The 23 cases of GZ28c
+
+The 23 `_vertex` cases of `measure/gz28c/not-run.txt`, at `27d3ac271`:
+
+| Run | Pass | Fail | Lost device |
+|---|---|---|---|
+| lavapipe | 19 | 4 | 0 |
+| RADV | 19 | 4 | 0 |
+
+The four failures are the shadow cases
+(`textureprojgradoffset.mirrored.sampler2dshadow_vertex`,
+`textureprojgradoffset_pcoffset.mirrored_repeat.sampler2dshadow_vertex`,
+`textureprojlodoffset.mirrored_repeat.sampler2dshadow_vertex`,
+`textureprojlodoffset_pcoffset.repeat.sampler2dshadow_vertex`), refused
+by name at "a depth comparison, which samples a depth texture (GZ9b)",
+as GZ28c's other shadow cases are. Both runs give every case the same
+result. On RADV the longest render took 360 us on the device. On lavapipe
+one render took 1,873 ms (`textureprojgradoffset_pcoffset.mirrored.isampler1d_vec2_vertex`)
+while other work loaded helios; alone it took 64.6 ms
+(`not-run-lavapipe.txt.gz`, `not-run-radv.txt.gz`).
+
+### What is left
+
+- The other 22 lost devices of the baseline are not rerun here; S1's
+  slices of `glsl` will rerun them.
+- The 11 shadow cases stay at GZ9b's depth comparison.
 
 ## GZ28d: draws of more than one viewport (#1948)
 
@@ -594,6 +698,7 @@ measure/gz28/run.sh assets
 measure/gz28/run.sh dEQP-VK.api.smoke 0 6
 measure/gz28/run.sh <list> <from> <count> <every>
 measure/gz28/run.sh sample
+GZ28_LAVAPIPE=1 GZ28_NAMES=<file> measure/gz28/run.sh glsl
 python3 measure/gz28/table.py measure/gz28/baseline.txt.gz 1
 just ci::hv-gate-gz11
 ```
@@ -761,4 +866,177 @@ Command (in the checkout of the branch):
 ```
 GZ28_DIR=<work folder> GZ28_CASES=<file of the nine names> measure/gz28/run.sh texture 0
 GZ28_DIR=<work folder> GZ28_CASES=<file of the nine names> measure/gz28/run.sh glsl 0
+```
+
+## GZ28g: F7, the slow 3D filtering of `texture` (#1951)
+
+Card #1951 took F7. Measured on helios on 2026-12-10 and 11 in the work
+folder `/home/vmlab/src/stc/b1951`, on RADV `renderD129` (`flock
+win3d-gpu-AMD1.lock`, `timeout 1800` per run) with `measure/gz28/run.sh`.
+Codes `T1` to `T4` are new and belong to this section.
+
+- **T1. The host time of F7 was the guest's CPU, not the model.** At the
+  baseline's `772e0a84f` the case
+  (`texture 5300 1`) logged `a written image: compressed` for hk's copy
+  kernel into the 3D texture 1.3 s after its first compute job, and its
+  first fragment job was done 0.2 s later. After that vmlab-hv logged no
+  GPU line, and one vCPU thread (`vcpu-7`) used 287 s of CPU in 292 s
+  (per-thread CPU time from `/proc`, every 10 s), while the model's
+  threads were idle. The case ran more than 8 minutes and was stopped by
+  hand. The copy was refused, so the texture held no texels, the
+  rendered image was wrong, and deqp-vk's check of a wrong trilinear 3D
+  image on the emulated CPU is what took the time. That this check is
+  slow only when the image is wrong is *inferred* from the timing (the
+  same draws pass in 1.7 s, T2); deqp-vk's source was not read.
+- **T2. GZ28b fixed it.** The decompression before a kernel that
+  writes a compressed image (GZ28b, #1946) lets the copy run. At
+  `363abc368` (`next`) the F7 case alone passes; the whole test,
+  boot included, took 14.71 s. No change of the model was needed, so this
+  card has no fix of the model and no case to skip.
+- **T3. The runner names a slow case.** `deqp_vk_cases_each_give_a_result`
+  (`tests/s1_apple.rs`) now writes `@T <case> <seconds>`, the host time of
+  each case, beside its `@R` line, so a slow case is named by the run and
+  not only by the timeout that ends it. `table.py` ignores the line. This
+  is a measurement, not a limit.
+- **T4. A refusal that changes no result.** 30 cases of the sample log
+  `a written image: level N of an image of N` for a kernel (F7 among
+  them: `level 6 of an image of 6`); all 30 pass. The cause is not
+  traced. It is left for the leader.
+
+### The rerun
+
+The one-in-100 sample of `texture` (`run.sh texture 0 "" 100`, 281
+cases), at `9bafab106`: every case gave a result in 314 s (the test
+329.84 s, the run 342 s with the build), against the baseline's 53 cases
+in the 1800 s limit. The slowest case took 9.8 s
+(`explicit_lod.2d.sizes.57x35_linear_linear_mipmap_linear_clamp`), F7
+1.7 s. A run at `363abc368` before T3 gave the same result for each of
+the 281 cases. The lines are in `measure/gz28/gz28g-texture.txt.gz`.
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| texture.compressed | 10 | 3 | 7 | 0 |
+| texture.compressed_3D | 9 | 4 | 2 | 3 |
+| texture.explicit_lod | 4 | 4 | 0 | 0 |
+| texture.filtering | 75 | 61 | 4 | 10 |
+| texture.filtering_anisotropy | 1 | 1 | 0 | 0 |
+| texture.mipmap | 5 | 3 | 0 | 2 |
+| texture.shadow | 62 | 4 | 7 | 51 |
+| texture.swizzle | 115 | 0 | 0 | 115 |
+| **all** | 281 | 80 | 20 | 181 |
+
+Of the baseline's 53 cases, 29 went from Fail to Pass (every `filtering`
+case but one, the BC, EAC and ETC2 cases of `compressed` and
+`compressed_3D`, and three of `explicit_lod`), 10 still fail (nine ASTC
+cases and `2d_array.formats.e5b9g9r9_ufloat`) and 14 are as before (2
+Pass, 12 NotSupported). The 20 that fail, by their first line of
+vmlab-hv: 9 ASTC textures that RADV does not sample (GH15), 7 `shadow`
+cases with a depth comparison (GZ9b), 2 kernel loads of a format that
+converts (`rgb9e5` in `2d_array.formats.e5b9g9r9_ufloat`, `rg11b10f` in
+`3d.formats.b10g11r11_ufloat_linear`), 1 `imgwblk` of a block in two
+classes (`cube.formats.a4b4g4r4_unorm.linear.seamless`) and 1 sampler of
+unnormalised coordinates (`unnormal.formats.r8g8b8a8_unorm.linear`). The
+115 `swizzle` cases are NotSupported. No Xid and no lost device was
+seen.
+
+At this rate all of `texture` (28,069 cases) is about 9 hours on one GPU,
+which S2 can run in slices of `_FROM`/`_COUNT`. A case whose image is
+wrong can still be slow in deqp-vk's check (T1); `@T` names it.
+
+Commands (in the checkout of the branch):
+
+```
+GZ28_DIR=<work folder> GZ28_CASES=<file with the F7 case> measure/gz28/run.sh texture 0
+GZ28_DIR=<work folder> measure/gz28/run.sh texture 0 "" 100
+```
+
+## GZ28f: the stack ops in the decoder table (S6)
+
+Card #1950, S6. Mesa's `src/asahi/isa/AGX2.xml`, `agx_pack.c`,
+`agx_compile.c` and `agx_lower_spill.c` at `mesa-26.3.1` (`fec8830e`) were
+read for facts (D3), nothing was copied. No Apple file is in the repo or
+in CI (C1, C2). Measured on helios on 2026-12-10 in the work folder
+`/home/vmlab/src/stc/b1950`.
+
+What was built:
+
+- **The table** (`isa.rs`): `stack_load`, `stack_store` and
+  `stack_adjust`, 6 or 8 bytes, with AGX2's operand fields. The index is a
+  byte offset into the thread's stack: an immediate, or a 32-bit register
+  (`load_scratch` and `store_scratch` of an indexed temporary). In Mesa's
+  GLES2 corpus the offset of a dynamic read is the index shifted left by
+  4, the stride of the `vec4` elements whose constant spills are at 0, 16,
+  32 and so on, so the unit is a byte. `stack_adjust` takes the size in
+  32-bit words, signed: Mesa writes it once at the start of a part that
+  uses the stack, and once more negated at the end of a fragment program
+  that runs once per sample.
+- **The translation** (`translate/stack.rs`): the stack is a `Private`
+  array of 16-bit halves of each invocation, as long as the largest
+  `stack_adjust` of the program. `i16` and `i32` elements are one or two
+  whole halves. An `i8` store changes only its byte. An element past the
+  array reads 0 and is not written. These are refused by name: a stack
+  access in a program with no `stack_adjust`, a shifted index, a
+  converting format, and a 32-bit element in 16-bit registers. Mesa's
+  compiler writes none of them. A kernel with a stack gets no save area
+  of #1912 (`resume.rs`), because the record does not hold the stack.
+- **Tests**: `the_stack_instructions_print_as_mesa_prints_them` (`isa.rs`,
+  lines of the GLES2 corpus and of GZ21's corpus) and the four tests of
+  `translate/stack_tests.rs` (the refusals, and the stack's length);
+  `tests/deqp.rs` and the swept encodings of `tests/alu.rs` now decode
+  their stack lines as Mesa prints them. The program that spills is
+  `linear` of the compute corpus with its value taken through the stack:
+  `stack_adjust 16`, an `i32` spill at byte 4 and an `i16` spill at byte
+  2, both registers overwritten, an `i32` fill with the offset in a
+  register and an `i16` fill from an immediate, then their sum stored.
+  Each of 16 threads must store `4i + 7`.
+  `a_kernel_that_spills_to_its_stack_fills_what_each_thread_spilled`
+  (`tests/stack.rs`) runs it on the executor, and
+  `a_kernel_that_spills_to_its_stack_stores_what_it_filled`
+  (`vmlab-hv-devices`, `render_tests.rs`) runs it as a compute job on the
+  host's Vulkan.
+  With `measure/gz6/run.sh` at `32f817334` the device test passes on
+  lavapipe in the container (Mesa 26.3.1, all 373 tests of `apple::agx`
+  pass) and on RADV `renderD129` under `win3d-gpu-AMD1.lock` (Mesa
+  26.2.6, the 73 of `render_tests` pass).
+
+The harness count, `decode.sh` again over a corpus rebuilt with
+`measure/gz21/build.sh` and `shim.sh glsl` (the same 7,165 distinct
+parts and 251,507 instructions as GZ21), at `32f817334`
+(`measure/gz28f/decode.txt`): every instruction is matched to Mesa's
+line, and none is refused. Before, 1,432 were refused (`stack_store` 890,
+`stack_load` 520, `stack_adjust` 22).
+
+The rerun: the glsl cases whose programs hold a stack instruction in the
+shim run's disassembly, 28 cases (`measure/gz28f/cases.txt`): 12 of
+`indexing.tmp_array` (`*_const_write_dynamic_*read_*`) and 16
+`atomic_operations.*_compute_shared`. The cases ran with
+`GZ28_NAMES=measure/gz28f/cases.txt measure/gz28/run.sh glsl` on RADV
+`renderD129` under `win3d-gpu-AMD1.lock`, once at `next` (`78501f809`)
+and once at `32f817334`:
+
+| Cases | `next` | this card |
+|---|---|---|
+| `indexing.tmp_array` (12) | 12 Fail (image mismatch) | 12 Pass |
+| `atomic_operations.*_compute_shared` (16) | 16 Fail (result value check) | 16 Pass |
+
+The lines are in `measure/gz28f/next.txt.gz` and `radv.txt.gz`. No Xid
+was seen and no device was lost.
+
+Other finding: at `next` these cases did not fail on the refused
+instruction by name. The code reader (`background::program_code`, with
+`read_parsed_bytes`) treats a decode failure as code that goes on past
+the bytes read, reads the next page, and ends at the first page that maps
+nothing: "the main at ...: no entry at level 0". So the decoder's refusal
+never reached the log. This card does not change that.
+
+Commands:
+
+```
+cargo test -p vmlab-hv-agx --test stack
+cargo test -p vmlab-hv-agx --lib stack
+JOBS=12 measure/gz21/build.sh <work>
+JOBS=12 measure/gz21/shim.sh <work> measure/gz21 glsl
+measure/gz21/decode.sh <work> measure/gz21 <checkout>
+GZ28_DIR=<work> GZ28_NAMES=<repo>/hv/docs/plans/phase-asahi/measure/gz28f/cases.txt \
+    measure/gz28/run.sh glsl
 ```

@@ -110,8 +110,8 @@ No Xid was seen.
 
 ## What is left
 
-- The 23 `_vertex` cases of `not-run.txt`, after the vertex shader's lost
-  devices and F6's crash (#1945) are fixed.
+- The 23 `_vertex` cases of `not-run.txt`: rerun by GZ28i (#1958, the
+  GZ28 report), 19 Pass and the 4 shadow cases Fail, no lost device.
 - The 11 shadow cases: the depth comparison of GZ9b.
 - The two `usampler1d_vertex` mismatches, which may be the same cause as
   the vertex shader's lost devices.

@@ -7222,7 +7222,8 @@ fn the_deqp_vk_sample_of_gz28_passes() {
 /// `deqp-vk` of its own, so that each line vmlab-hv logs about the GPU is
 /// kept with the case that made it. It holds only that every case gave a
 /// result (a crash of `deqp-vk` gives none), and appends `@R <case>
-/// <result>` and `@H <case> <line of vmlab-hv>` for each case to
+/// <result>`, `@T <case> <seconds the case took on the host>` and `@H
+/// <case> <line of vmlab-hv>` for each case to
 /// `VMLAB_HV_TEST_APPLE_<row>_OUT` when it is set. With
 /// `VMLAB_HV_TEST_APPLE_<row>_PRINT` set it prints the output of each case
 /// and the end of its log (the `.qpa` file). With
@@ -7348,12 +7349,16 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
     let mut missing = Vec::new();
     for name in &names {
+        // #1951 (F7 of GZ28): the host time of each case, so that a slow
+        // case is named by the run rather than by the timeout that ends it.
+        let started = std::time::Instant::now();
         let out = shell(
             &mut machine,
             &mut serial,
             &mut n,
             &format!("{deqp} --deqp-case={name}; echo deqp-vk exit $?; cd /"),
         );
+        let took = started.elapsed();
         if print {
             let log = shell(
                 &mut machine,
@@ -7396,6 +7401,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
             }
         }
         eprintln!("{}", lines.last().unwrap());
+        lines.push(format!("@T {name} {:.1}", took.as_secs_f64()));
         lines.extend(new.iter().map(|line| format!("@H {name} {line}")));
         if let Some(file) = record.as_mut() {
             for line in &lines {

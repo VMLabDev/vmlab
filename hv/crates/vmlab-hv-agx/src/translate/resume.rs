@@ -30,7 +30,8 @@
 //! Only a kernel whose threads are independent saves itself: no thread
 //! group barrier, no exchange of GD13, no barrier of GD25, no local memory
 //! and no imageblock, which a later submission would not see as the
-//! thread's group left them. The renderer gives a save area only to a
+//! thread's group left them. Nor does a kernel with a stack (GZ28f),
+//! which the record does not hold. The renderer gives a save area only to a
 //! kernel whose translation names its record's size
 //! ([`Interface::resume_bytes`](super::Interface)), and a thread with no
 //! save area is refused as before.
