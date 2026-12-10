@@ -275,8 +275,9 @@ fn push(global: [u32; 3]) -> Vec<u32> {
     for g in global {
         p.extend([g, 0]);
     }
-    // No bound of the steps of a thread, and no status word (#1882).
-    p.extend([u32::MAX, u32::MAX, 0, 0]);
+    // No bound of the steps of a thread, and no status word (#1882); no
+    // save area, and no resumption (#1912).
+    p.extend([u32::MAX, u32::MAX, 0, 0, 0, 0, 0, 0]);
     assert_eq!(p.len() * 4, KERNEL_PUSH_BYTES as usize);
     p
 }
@@ -499,6 +500,101 @@ fn the_one_thread_loop_of_non_resident_buffer_copy_src_stops_at_its_budget_of_st
             } else {
                 assert_eq!(ours[&a], want, "budget {budget}: thread {x}");
             }
+        }
+    }
+}
+
+/// #1912: a thread past its budget of steps saves itself at the end of a
+/// pass and goes on in the next submission. The corpus's `loop` kernel
+/// (thread `x` makes `(x & 15) + 1` passes) runs on the executor as the
+/// renderer runs it: submissions of the whole grid, each after the first
+/// resuming the threads the one before it saved, until no thread saved.
+/// Under a budget of no step each thread makes one pass a submission, so
+/// thread 15 goes on over 16; under larger budgets fewer. Every thread
+/// computes what its GLSL computes, and no thread is refused.
+#[test]
+fn a_one_thread_loop_past_its_budget_goes_on_in_the_next_submission() {
+    const STATUS: u64 = 0x3000_0000;
+    const SAVE: u64 = 0x3100_0000;
+    let corpus = lines("cs.jsonl");
+    let p = corpus.iter().find(|p| p["name"] == "loop").unwrap();
+    let program = program_of(p);
+    let local = [16, 1, 1];
+    let global = global(p["glsl"].as_str().unwrap());
+    let groups = [0, 1, 2].map(|c| global[c].div_ceil(local[c]));
+    let bindings = Bindings {
+        local_size: local,
+        ..Bindings::default()
+    };
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let record = t.interface.resume_bytes;
+    assert!(record > 0, "the loop kernel saves its threads");
+    if let Some(r) = spirv_val(&t.spirv, "resume") {
+        r.unwrap();
+    }
+    let mut flat = Flat(buffers());
+    exec::dispatch(
+        &words(p["spirv"].as_str().unwrap()),
+        &Grid {
+            groups,
+            local,
+            limit: Some(global),
+        },
+        &[],
+        &[],
+        &mut flat,
+    )
+    .unwrap();
+    let threads = u64::from(global[0] * global[1] * global[2]);
+    for (budget, most) in [(0u64, 16), (20, 6), (u64::MAX, 1)] {
+        let start = buffers();
+        let mut paged = Paged::new(&start);
+        paged.words.insert(STATUS, 0);
+        paged.words.insert(STATUS + 4, 0);
+        for w in 0..threads * u64::from(record) / 4 {
+            paged.words.insert(SAVE + 4 * w, 0);
+        }
+        let grid = Grid {
+            groups,
+            local,
+            limit: None,
+        };
+        let mut submissions = 0;
+        let mut resume = 0u32;
+        loop {
+            let mut constants = push(global);
+            constants[10..18].copy_from_slice(&[
+                budget as u32,
+                (budget >> 32) as u32,
+                STATUS as u32,
+                (STATUS >> 32) as u32,
+                SAVE as u32,
+                (SAVE >> 32) as u32,
+                resume,
+                0,
+            ]);
+            exec::dispatch(&t.spirv, &grid, &[], &constants, &mut paged).unwrap();
+            submissions += 1;
+            assert_eq!(paged.words[&STATUS], 0, "budget {budget}: refused");
+            if paged.words[&(STATUS + 4)] == 0 {
+                break;
+            }
+            paged.words.insert(STATUS + 4, 0);
+            resume = 1;
+            assert!(submissions <= 32, "budget {budget}: no end");
+        }
+        assert_eq!(submissions, most, "budget {budget}: submissions");
+        let ours = paged.buffers(&start);
+        for x in 0..u64::from(global[0]) {
+            let a = OUT + 4 * x;
+            assert_eq!(ours[&a], flat.0[&a], "budget {budget}: thread {x}");
+        }
+        for w in 0..threads {
+            assert_eq!(
+                paged.words[&(SAVE + w * u64::from(record))],
+                0,
+                "budget {budget}: thread {w} left saved"
+            );
         }
     }
 }
