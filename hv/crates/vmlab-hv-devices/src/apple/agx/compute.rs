@@ -474,6 +474,7 @@ fn translate_kernel(
     let imageblock = imageblock(&kernel.list);
     // #1843: the textures it may sample, by the words and by state stores.
     let slots = draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
+    draw::debug_samples(users, job.vm_slot, &kernel.list, &kernel.program, &what, &slots);
     let mut bindings = Bindings {
         local_size: kernel.grid.local,
         local_bytes,

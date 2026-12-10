@@ -1497,6 +1497,7 @@ fn build(
     let words = background::usc(users, slot, va, what)?;
     let program = background::program(users, slot, fragment.usc_base, &words, what)?;
     let found = slot_descriptors(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
+    debug_samples(users, slot, &words, &program, &format!("{what} at {va:#x}"), &found);
     let heap_samplers = if fragment.sampler_heap == 0 {
         0
     } else {
@@ -2073,6 +2074,45 @@ pub fn sampled(
         samplers,
         heap,
     })
+}
+
+/// GZ19e, for the run only: a program that samples, its descriptors and
+/// its uniforms at the debug level.
+pub fn debug_samples(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    program: &vmlab_hv_agx::program::Program,
+    what: &str,
+    found: &SlotDescriptors,
+) {
+    use vmlab_hv_agx::isa::Op;
+    if !log::log_enabled!(log::Level::Debug) {
+        return;
+    }
+    let samples = program
+        .preamble
+        .iter()
+        .flatten()
+        .chain(program.main.iter())
+        .any(|i| matches!(i.op, Op::Smpf | Op::Smpi));
+    if !samples {
+        return;
+    }
+    log_program(what, "samples", program);
+    let mut ts: Vec<_> = found.textures.keys().copied().collect();
+    ts.sort_unstable();
+    for t in ts {
+        log::debug!("apple/agx: {what}: GZ19e texture {t}: {}", hex(&found.textures[&t]));
+    }
+    let mut ss: Vec<_> = found.samplers.keys().copied().collect();
+    ss.sort_unstable();
+    for t in ss {
+        log::debug!("apple/agx: {what}: GZ19e sampler {t}: {}", hex(&found.samplers[&t]));
+    }
+    if let Ok(u) = background::uniforms(users, slot, words, 64) {
+        log::debug!("apple/agx: {what}: GZ19e uniforms: {}", hex(&u));
+    }
 }
 
 /// A program at the debug level, in chunks of 24 lines that the log keeps
