@@ -732,7 +732,10 @@ fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
     let t = translate(&program, Stage::Fragment, &bindings).unwrap();
     let i = &t.interface;
     assert!(i.stores, "it writes guest memory");
-    assert!(i.images.is_empty() && i.textures.is_empty(), "no host image");
+    assert!(
+        i.images.is_empty() && i.textures.is_empty(),
+        "no host image"
+    );
     assert_eq!(i.push_bytes, PUSH_BYTES, "the address table only");
 
     let pages: HashSet<u64> = (ADDRESS..ADDRESS + tree.size)

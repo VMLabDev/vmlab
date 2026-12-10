@@ -196,7 +196,8 @@ impl Tx<'_> {
             super::Stage::Fragment if heap.kind != Kind::None => {}
             // GZ28e: a storage image the draw names by address.
             super::Stage::Fragment
-                if texture.kind == Kind::Ts && self.address_image(texture.value as u32).is_some() => {}
+                if texture.kind == Kind::Ts
+                    && self.address_image(texture.value as u32).is_some() => {}
             super::Stage::Fragment => {
                 return Err(
                     "imgw in a fragment program through a state slot: only a spilled render target's, from the heap (GZ26b3), or a storage image by address (GZ28e)"

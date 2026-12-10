@@ -852,7 +852,12 @@ fn an_integer_store_into_a_signed_target_is_a_signed_output() {
             ..Bindings::default()
         };
         let t = translate(&program, Stage::Fragment, &b).unwrap();
-        let classes: Vec<_> = t.interface.outputs.iter().map(|o| (o.rt, o.class)).collect();
+        let classes: Vec<_> = t
+            .interface
+            .outputs
+            .iter()
+            .map(|o| (o.rt, o.class))
+            .collect();
         assert_eq!(classes, [(0, want)], "signed targets {sint:?}");
         let none = |_: u32, _: u32, _: u32, _: u32| [0u32; 4];
         let env = exec::Env {
