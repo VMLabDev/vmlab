@@ -426,11 +426,25 @@ pub fn translate(
     translate_kernel(job, users, kernel, binds, cache, &what).inspect_err(|_| {
         // The refused kernel as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ18c: which launch of the driver it is).
+        // GZ26b2e: in chunks the log keeps whole, with the descriptors of
+        // its state slots and its uniforms, which a corpus is cut from.
         if log::log_enabled!(log::Level::Debug) {
-            log::debug!(
-                "apple/agx: {what}, refused:\n{}",
-                draw::disassembly(&kernel.program)
-            );
+            draw::log_program(&what, "refused", &kernel.program);
+            if let Ok(slots) =
+                draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)
+            {
+                let mut ts: Vec<_> = slots.textures.keys().copied().collect();
+                ts.sort_unstable();
+                for ts in ts {
+                    log::debug!(
+                        "apple/agx: {what}: state slot {ts}: {}",
+                        draw::hex(&slots.textures[&ts])
+                    );
+                }
+            }
+            if let Ok(u) = background::uniforms(users, job.vm_slot, &kernel.list, 64) {
+                log::debug!("apple/agx: {what}: the uniforms: {}", draw::hex(&u));
+            }
         }
     })
 }
