@@ -239,6 +239,10 @@ pub struct Shader {
     pub table_blank: Option<HostImage>,
     /// A vertex shader that writes `Layer` (GZ26b2b).
     pub layer: bool,
+    /// The shader samples at a texel offset it computes, outside a gather
+    /// (GZ28c, `translate::Interface::sample_offsets`): its draw needs
+    /// the host's `VK_KHR_maintenance8`.
+    pub sample_offsets: bool,
 }
 
 impl Shader {
@@ -267,6 +271,7 @@ impl Shader {
             table: Vec::new(),
             table_blank: None,
             layer: false,
+            sample_offsets: false,
         }
     }
 
@@ -1725,6 +1730,7 @@ fn build(
         table: table_uses,
         table_blank,
         layer: i.layer,
+        sample_offsets: i.sample_offsets,
     })
 }
 

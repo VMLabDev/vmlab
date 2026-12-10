@@ -1338,7 +1338,43 @@ struct Features {
     /// `maxPerStageDescriptorInputAttachments` and
     /// `maxDescriptorSetInputAttachments` (GH3, GH14).
     input_attachments: u32,
+    /// `VK_KHR_maintenance8` and `shaderImageGatherExtended`: `Offset`, a
+    /// texel offset the shader computes, on a sample that is not a gather
+    /// (GZ28c, `translate::Interface::sample_offsets`).
+    sample_offsets: bool,
 }
+
+/// `VkPhysicalDeviceMaintenance8FeaturesKHR` (GZ28c), which the `ash` of
+/// the workspace (Vulkan 1.3.281) predates: the structure as the Vulkan
+/// headers declare it, chained as `ash` chains its own.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Maintenance8Features {
+    s_type: vk::StructureType,
+    p_next: *mut c_void,
+    maintenance8: vk::Bool32,
+}
+
+/// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR`.
+const MAINTENANCE_8_FEATURES: vk::StructureType = vk::StructureType::from_raw(1_000_574_000);
+/// `VK_KHR_MAINTENANCE_8_EXTENSION_NAME`.
+const MAINTENANCE_8_NAME: &CStr = c"VK_KHR_maintenance8";
+
+impl Maintenance8Features {
+    fn new(maintenance8: bool) -> Self {
+        Maintenance8Features {
+            s_type: MAINTENANCE_8_FEATURES,
+            p_next: std::ptr::null_mut(),
+            maintenance8: maintenance8.into(),
+        }
+    }
+}
+
+// SAFETY: the layout of `VkPhysicalDeviceMaintenance8FeaturesKHR`, an
+// `sType` and a `pNext` first as every structure of a chain has.
+unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for Maintenance8Features {}
+// SAFETY: as above.
+unsafe impl vk::ExtendsDeviceCreateInfo for Maintenance8Features {}
 
 /// The layers a fragment job's render pass draws (GZ26b2b): those of its
 /// vertex job's tiling parameters (`vertex`, [`super::queue::layers_of`]),
@@ -2399,6 +2435,13 @@ impl Gpu {
                 instance.get_physical_device_features2(physical, &mut features);
                 lr.dynamic_rendering_local_read != 0
             };
+            // GZ28c: `Offset` outside a gather.
+            let maintenance8 = has(MAINTENANCE_8_NAME) && {
+                let mut m8 = Maintenance8Features::new(false);
+                let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut m8);
+                instance.get_physical_device_features2(physical, &mut features);
+                m8.maintenance8 != 0
+            };
             let features = Features {
                 anisotropy: (base.sampler_anisotropy != 0)
                     .then_some(props.limits.max_sampler_anisotropy),
@@ -2436,6 +2479,7 @@ impl Gpu {
                     .limits
                     .max_per_stage_descriptor_input_attachments
                     .min(props.limits.max_descriptor_set_input_attachments),
+                sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
             };
             let mut extensions = Vec::new();
             if local_read {
@@ -2460,6 +2504,9 @@ impl Gpu {
             if features.stencil_export {
                 extensions.push(ash::ext::shader_stencil_export::NAME.as_ptr());
             }
+            if features.sample_offsets {
+                extensions.push(MAINTENANCE_8_NAME.as_ptr());
+            }
             let mut e12 = vk::PhysicalDeviceVulkan12Features::default()
                 .buffer_device_address(true)
                 .sampler_mirror_clamp_to_edge(features.mirror_clamp)
@@ -2482,7 +2529,8 @@ impl Gpu {
                 .fragment_stores_and_atomics(features.computed || features.fragment_stores)
                 .vertex_pipeline_stores_and_atomics(features.vertex_stores)
                 .occlusion_query_precise(features.occlusion_precise)
-                .sample_rate_shading(features.sample_rate_shading);
+                .sample_rate_shading(features.sample_rate_shading)
+                .shader_image_gather_extended(base.shader_image_gather_extended != 0);
             let mut eprovoking =
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
@@ -2512,6 +2560,10 @@ impl Gpu {
             }
             if features.depth_bias_float {
                 info = info.push_next(&mut ebias);
+            }
+            let mut em8 = Maintenance8Features::new(true);
+            if features.sample_offsets {
+                info = info.push_next(&mut em8);
             }
             let device = instance
                 .create_device(physical, &info, None)
@@ -3503,6 +3555,17 @@ impl Gpu {
                 {
                     Err(format!(
                         "a counting occlusion query, which needs occlusionQueryPrecise, which {} lacks (GZ25)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.sample_offsets
+                        && plan.draws.iter().any(|d| {
+                            plan.shaders[d.vs].sample_offsets || plan.shaders[d.fs].sample_offsets
+                        }) =>
+                {
+                    Err(format!(
+                        "a sample at a texel offset the shader computes, outside a gather, which needs VK_KHR_maintenance8 and shaderImageGatherExtended, which {} lacks (GZ28c)",
                         self.name
                     ))
                 }

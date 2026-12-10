@@ -194,6 +194,7 @@ fn shader(push: bool, computed: bool) -> Shader {
         table: Vec::new(),
         table_blank: None,
         layer: false,
+        sample_offsets: false,
     }
 }
 
