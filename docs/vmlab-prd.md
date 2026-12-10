@@ -3433,8 +3433,16 @@ m1n1, U-Boot and Linux.
   (the dEQP baselines of the phase's reports name them, among them Mesa's
   compute blit and layered render passes). One fault is silent: on a
   hardware host GPU a draw from a buffer that transform feedback filled
-  shows nothing (GZ20-REPORT.md, F1). Mesa's Vulkan driver runs in
-  part (GS3) and is not yet a supported surface.
+  shows nothing (GZ20-REPORT.md, F1). A `gpu {}` of an Apple M1 machine
+  runs Vulkan as well (card GZ29, GS3): Mesa's Vulkan driver for the AGX
+  (honeykrisp) up to Vulkan 1.3 with dynamic rendering, its textures and
+  samplers read by descriptor from guest memory, compute shaders that
+  write images, occlusion queries (the count copied into a buffer by the
+  driver's kernel), and render passes of several attachments, layers and
+  samples, suspended and resumed. What the model does not run yet is
+  refused by name in the same way. The proof is GZ29's known picture
+  through Vulkan, which `ci::hv-gate` compares on lavapipe with the
+  picture of the same program on the host's Vulkan.
 - **Profile.** `asahi` sets `agent_transport = "board-uart"`, four vCPUs,
   8 GiB and `acpi_shutdown = false`. It declares no GPU: the VM's `gpu {
   mode = "agx" }` adds it.

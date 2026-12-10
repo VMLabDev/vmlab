@@ -46,6 +46,9 @@
 # OpenGL ES 3.2 context), linked as gz11-scene is. Card GZ25e adds its
 # GLES 3.0 depth bias program (asahi-mesa/gz25e-bias.c, ours), linked
 # against Mesa's EGL and GLES.
+# Card GZ29 adds the known picture through Vulkan, gz29-scene
+# (asahi-mesa/gz29-scene.c, ours, with its shaders gz29-scene.vert, .frag
+# and .comp compiled the same way), linked as gs3-vk is.
 #
 #   hv/scripts/asahi-mesa.sh <work-dir>
 #
@@ -100,6 +103,9 @@ cp "$here/asahi-mesa/gs3-vk-eight.frag" "$work/gs3-vk-eight.frag"
 cp "$here/asahi-mesa/gs3-vk-samples-tri.frag" "$work/gs3-vk-samples-tri.frag"
 cp "$here/asahi-mesa/gs3-vk-samples-two.frag" "$work/gs3-vk-samples-two.frag"
 cp "$here/asahi-mesa/gs3-vk-samples.frag" "$work/gs3-vk-samples.frag"
+for file in gz29-scene.c gz29-scene.vert gz29-scene.frag gz29-scene.comp; do
+	cp "$here/asahi-mesa/$file" "$work/$file"
+done
 
 docker run --rm --network host \
 	-e MESA_TAG="$MESA_TAG" -e MESA_COMMIT="$MESA_COMMIT" \
@@ -244,11 +250,16 @@ glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_samples_two_frag -o /w/gs
 glslangValidator -V --target-env vulkan1.1 --vn gs3_vk_samples_frag -o /w/gs3-vk-samples.frag.h /w/gs3-vk-samples.frag >/dev/null
 aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gs3-vk /w/gs3-vk.c \
 	-I/w -I/w/mesa/include /usr/lib/aarch64-linux-gnu/libvulkan.so.1
+for stage in vert frag comp; do
+	glslangValidator -V --target-env vulkan1.1 --vn "gz29_scene_$stage" -o "/w/gz29-scene.$stage.h" "/w/gz29-scene.$stage" >/dev/null
+done
+aarch64-linux-gnu-gcc -O2 -Wall -Werror -o /w/root/bin/gz29-scene /w/gz29-scene.c \
+	-I/w -I/w/mesa/include /usr/lib/aarch64-linux-gnu/libvulkan.so.1
 # glibc and every library that the program and Mesa need, by their
 # DT_NEEDED entries, from the arm64 libraries of the distribution.
 python3 - <<"PY"
 import os, shutil, subprocess
-roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz24-pick", "/w/root/bin/gz9-blend", "/w/root/bin/gz14-cs", "/w/root/bin/gz18-xfb", "/w/root/bin/gz19-gst", "/w/root/bin/gz25-oq", "/w/root/bin/gz25e-bias", "/w/root/bin/gz16-img", "/w/root/bin/gz11-scene", "/w/root/bin/gz20-scene", "/w/root/bin/gs3-vk"]
+roots = ["/w/root/bin/gz3-gl", "/w/root/bin/gz4-fault", "/w/root/bin/gz6-clear", "/w/root/bin/gz7-tri", "/w/root/bin/gz10-tex", "/w/root/bin/gz24-pick", "/w/root/bin/gz9-blend", "/w/root/bin/gz14-cs", "/w/root/bin/gz18-xfb", "/w/root/bin/gz19-gst", "/w/root/bin/gz25-oq", "/w/root/bin/gz25e-bias", "/w/root/bin/gz16-img", "/w/root/bin/gz11-scene", "/w/root/bin/gz20-scene", "/w/root/bin/gs3-vk", "/w/root/bin/gz29-scene"]
 for d, _, files in os.walk("/w/root/usr/lib"):
     roots += [os.path.join(d, f) for f in files if ".so" in f and not os.path.islink(os.path.join(d, f))]
 search = ["/w/root/usr/lib", "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu", "/usr/aarch64-linux-gnu/lib"]

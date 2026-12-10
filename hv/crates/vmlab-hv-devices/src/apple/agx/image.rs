@@ -78,8 +78,13 @@ pub fn decode_pbe(bytes: &[u8]) -> Result<WrittenImage, String> {
         0 | 2 => Dimension::D2,
         1 | 3 => Dimension::D2Array,
         5 => Dimension::D3,
+        // GZ26b2e: a multisampled image, written by address only (the
+        // store of `libagx_decompress`), its count in `Samples`.
+        4 => Dimension::D2,
+        8 => Dimension::D2Array,
         d => return Err(name(format!("dimension {d}, which Mesa does not write"))),
     };
+    let ms = matches!(s.get("Dimension"), 4 | 8);
     let tiling = match s.get("Layout") {
         0 => Tiling::Linear,
         1 => Tiling::Twiddled,
@@ -89,9 +94,18 @@ pub fn decode_pbe(bytes: &[u8]) -> Result<WrittenImage, String> {
     let channels = s.get("Channels");
     let element = texture::element(channels)
         .ok_or_else(|| name(format!("channels {channels:#x}, which Mesa does not name")))?;
-    if s.get("Samples") != 0 {
-        return Err(name("multisampled, which Mesa writes by address".into()));
-    }
+    // `Samples` is 2 (0) or 4 (1) samples of a multisampled image, and 0
+    // for every other.
+    let samples = match (ms, s.get("Samples")) {
+        (false, 0) => 1,
+        (false, _) => {
+            return Err(name(
+                "a sample count of an image that is not multisampled".into(),
+            ));
+        }
+        (true, 0) => 2,
+        (true, _) => 4,
+    };
     if s.get("Mode") != 0 {
         return Err(name(format!("image mode {} (sparse)", s.get("Mode"))));
     }
@@ -111,7 +125,7 @@ pub fn decode_pbe(bytes: &[u8]) -> Result<WrittenImage, String> {
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
-        samples: 1,
+        samples,
     };
     let mut levels = 1;
     if tiling == Tiling::Linear {
@@ -420,6 +434,7 @@ impl WrittenImage {
             height: lv.height,
             layers: lv.layers,
             tiling,
+            samples: self.shape.samples,
         };
         if layout.bytes != format.bytes {
             return Err(format!(
