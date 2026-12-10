@@ -1757,6 +1757,9 @@ subgroup instructions (GD13).
 - **GU15.** For the first test groups of GZ28 and for zink's GL programs:
   the instructions reached (as GU6 and GU8), and how many programs take a
   texture at a computed offset. GZ21 for the Vulkan tests, GZ30 for zink.
+  For zink answered in part by `GZ30-REPORT.md`: no draw of the dEQP
+  GLES 2 shader groups or of the proof scenes took the probe (0 of
+  29,672); the instructions reached were not counted.
 - **GU16.** GH12 to GH16 on helios's RADV under C2 and on lavapipe in the
   container. GZ21.
 - **GU17.** What the GPU writes into an occlusion slot: added or set, a
@@ -1769,7 +1772,9 @@ subgroup instructions (GD13).
   of 128 MiB.
 - **GU19.** Which OpenGL and GLES versions zink states on the Vulkan driver
   in the guest, and whether a surfaceless EGL context of zink draws without
-  a swapchain (GX17). GZ30.
+  a swapchain (GX17). GZ30. Answered by `GZ30-REPORT.md`: OpenGL ES 3.2,
+  OpenGL 4.6 core and compatibility, the same as the GL driver, and a
+  surfaceless context with no surface draws.
 - **GU20.** Whether Fedora has a package of the Vulkan driver for the
   image's Mesa, and how the manual check gets it into the image without a
   network in the guest. GZ29. Answered by `GZ29-REPORT.md`: the image has no Vulkan;

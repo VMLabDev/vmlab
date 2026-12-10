@@ -5914,6 +5914,259 @@ fn a_texture_of_the_wrong_samples_for_its_fetch_is_refused_by_name() {
 }
 
 // ---------------------------------------------------------------------
+// GZ28k: the depth comparison of a shadow sample.
+
+/// The side of the depth texture of [`shadow_scene`], whose texel `i` (x
+/// plus [`SHADOW_SIDE`] times y) is [`shadow_texel`]; the scene's pixel
+/// (x, y) of the [`SHADOW_SIDE`] * 2 square samples texel (x / 2, y / 2).
+const SHADOW_SIDE: u32 = 32;
+
+/// The main part of [`shadow_scene`]'s fragment shader: the coordinate of
+/// [`tex2d`'s corpus program](vk_program) (the pixel's centre over 64) in
+/// `r0` and `r1`, the reference from uniform word 4 in `r2`, the shadow
+/// sample of `shadow_2d` in `sample.jsonl` (texture state 0, sampler
+/// state 1, an implicit level), and its one value in `r4` to `r7`, which
+/// the epilog of [`vk_program`] stores as unorm 8.
+fn shadow_main() -> Vec<u8> {
+    let mut code = Vec::new();
+    for hex in [
+        "72021004",
+        "72041104",
+        "be8906140c00",
+        "aa89c4020200",
+        "be8d06240c00",
+        "aa85c6020200",
+        "1a09c412",
+        "1a0dc212",
+        "7e01440a8000",
+        "7e05460a8000",
+        "7e0988098000",
+        "3181c0000062010100000400",
+        "3800",
+        "7e11400a8000",
+        "7e15400a8000",
+        "7e19400a8000",
+        "7e1d400a8000",
+    ] {
+        code.extend(
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()),
+        );
+    }
+    code
+}
+
+/// The depth texture of [`shadow_scene`]: [`SHADOW_SIDE`] square,
+/// GPU-tiled, a 32-bit float (`d16` false) or a 16-bit unorm channel.
+fn shadow_texture(d16: bool) -> super::texture::Texture {
+    use super::miptree::{Element, Shape, Tiling};
+    use super::texture::{Dimension, Texture};
+    Texture {
+        dimension: Dimension::D2,
+        channels: if d16 { 0x09 } else { 0x21 },
+        kind: if d16 { 0 } else { 4 },
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: MS_TEXELS,
+        acceleration: None,
+        sparse: false,
+        shape: Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(if d16 { 2 } else { 4 }),
+            width: SHADOW_SIDE,
+            height: SHADOW_SIDE,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            min_levels: 0,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples: 1,
+        },
+    }
+}
+
+/// The depth of texel `i` of [`shadow_texture`]: `(i + 0.5) / 1024` as a
+/// float, or `64 i + 32` as a 16-bit unorm, so that no reference of
+/// [`a_shadow_sample_compares_its_reference_with_the_depth_texel`] but
+/// the one meant to is near a texel.
+fn shadow_texel(i: u32, d16: bool) -> f64 {
+    if d16 {
+        f64::from(64 * i + 32) / 65535.0
+    } else {
+        f64::from((i as f32 + 0.5) / 1024.0)
+    }
+}
+
+/// The triangle scene with two triangles over the framebuffer, scissored
+/// to [`SHADOW_SIDE`] * 2 square, whose fragment shader is
+/// [`shadow_main`] with the preamble of `tex2d` of the Vulkan driver's
+/// corpus: the depth texture of the set's first element, its sampler at
+/// 24 with `Compare func` `func`, nearest and clamped, and the reference
+/// `reference` in uniform word 4.
+fn shadow_scene(d16: bool, func: u64, reference: f32) -> Scene {
+    use super::cmdbuf::by_name;
+    use super::texture::encode_texture;
+    let full = [
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [-1.0, 1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    let side = u64::from(2 * SHADOW_SIDE);
+    let scene = triangle_scene(&full, false, [0, 0, side, side]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let t = shadow_texture(d16);
+    let tree = t.miptree().unwrap();
+    assert!(tree.size <= uat::PAGE, "{} bytes", tree.size);
+    let mut packed = Vec::with_capacity(tree.host_size() as usize);
+    for i in 0..SHADOW_SIDE * SHADOW_SIDE {
+        if d16 {
+            packed.extend(((64 * i + 32) as u16).to_le_bytes());
+        } else {
+            packed.extend((shadow_texel(i, false) as f32).to_le_bytes());
+        }
+    }
+    let mut guest = vec![0u8; tree.size as usize];
+    tree.to_guest(&packed, &mut guest);
+    write(MS_TEXELS, &guest);
+    write(PICK_SET, &encode_texture(&t));
+    let sampler = by_name("Sampler").pack(&[
+        ("Maximum anisotropy", 1),
+        ("Compare func", func),
+        ("Compare enable", 1),
+    ]);
+    write(PICK_SET + 24, &sampler);
+    let mut u = [0u32; 16];
+    u[4] = reference.to_bits();
+    u[8] = PICK_SET as u32;
+    u[9] = (PICK_SET >> 32) as u32;
+    let bytes: Vec<u8> = u.iter().flat_map(|w| w.to_le_bytes()).collect();
+    write(PICK_UNIFORMS, &bytes);
+    write(PICK_CODE, &vk_program_with("tex2d", Some(&shadow_main())));
+    write(
+        FS_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(0, 32, PICK_UNIFORMS)],
+            PICK_CODE,
+            0x100,
+            Some(0),
+        ),
+    );
+    scene
+}
+
+/// The main part of [`shadow_scene`] is the instructions it is said to be.
+#[test]
+fn the_shadow_sample_of_the_depth_comparison_scene_disassembles_as_mesas() {
+    let mut code = shadow_main();
+    code.extend([0x88, 0x00]);
+    let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
+    let mut at = 0;
+    let lines: Vec<String> = program
+        .main
+        .iter()
+        .map(|i| {
+            let line = i.disasm(at);
+            at += i.len();
+            line
+        })
+        .collect();
+    let text = lines.join("\n");
+    for want in [
+        "fmul     r3, ^r1, 0.015625",
+        "mov      r0, r2",
+        "mov      r1, r3",
+        "mov      r2, u4",
+        "smpf     r0, ts0, ss1, ^r0, 0, r2, shadow, 2d, x, auto_lod, a",
+        "mov      r4, r0",
+        "mov      r7, r0",
+    ] {
+        assert!(text.contains(want), "no {want:?} in\n{text}");
+    }
+}
+
+/// GZ28k on the host: a shadow sample of a depth texture, of a 32-bit
+/// float and of a 16-bit unorm channel, through a sampler of each compare
+/// function. Each pixel is 255 where the reference passes the function
+/// against its texel (the reference on the left, as Vulkan and GL compare)
+/// and 0 where it fails, byte for byte; `Equal` and `Not Equal` of the
+/// float texture at a reference that equals one texel exactly too.
+#[test]
+fn a_shadow_sample_compares_its_reference_with_the_depth_texel() {
+    let half = |d16: bool| -> f32 {
+        if d16 {
+            // Between texels 511 and 512.
+            (512.0 * 64.0 / 65535.0) as f32
+        } else {
+            0.5
+        }
+    };
+    let mut cases = Vec::new();
+    for d16 in [false, true] {
+        for func in 0..8u64 {
+            cases.push((d16, func, half(d16)));
+        }
+    }
+    // A 16-bit unorm texel is a float only within the host's precision.
+    cases.push((false, 4, shadow_texel(300, false) as f32));
+    cases.push((false, 5, shadow_texel(300, false) as f32));
+    for (d16, func, reference) in cases {
+        let what = format!("d16 {d16}, func {func}, reference {reference}");
+        let scene = shadow_scene(d16, func, reference);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let (notes, _) = run_kicks(&scene, &mut renderer, None);
+        assert!(notes.is_empty(), "{what}: {notes:?}");
+        let bytes = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+        let mut wrong = Vec::new();
+        let mut passed = 0;
+        for y in 0..2 * SHADOW_SIDE {
+            for x in 0..2 * SHADOW_SIDE {
+                let i = x / 2 + SHADOW_SIDE * (y / 2);
+                let r = f64::from(reference);
+                let d = shadow_texel(i, d16);
+                let pass = match func {
+                    0 => r <= d,
+                    1 => r >= d,
+                    2 => r < d,
+                    3 => r > d,
+                    4 => r == d,
+                    5 => r != d,
+                    6 => true,
+                    _ => false,
+                };
+                passed += usize::from(pass);
+                let want = if pass { [255u8; 4] } else { [0u8; 4] };
+                let at = (y * STRIDE + 4 * x) as usize;
+                if bytes[at..at + 4] != want && wrong.len() < 12 {
+                    wrong.push(format!(
+                        "({x}, {y}), texel {i}: {:?}, want {want:?}",
+                        &bytes[at..at + 4]
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{what}: {wrong:#?}");
+        eprintln!("GZ28k: {what}: {passed} pixels pass, all match");
+    }
+}
+
+// ---------------------------------------------------------------------
 // GZ26b2d: a multisampled depth and stencil buffer.
 
 /// Where the depth and the stencil buffer of [`ms_zs_scene`] are: a page

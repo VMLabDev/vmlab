@@ -353,15 +353,83 @@ fn a_custom_border_is_unpacked_for_the_one_texture_it_pairs_with() {
     assert!(why.contains("swizzle"), "{why}");
 }
 
+/// GZ28k: each `Compare func` is the host's compare op by name, and a
+/// sampler without compare enabled has none.
 #[test]
-fn a_comparison_and_unnormalised_coordinates_are_refused_by_name() {
-    let mut s = sampler();
-    s.compare = Some(2);
-    assert!(
-        host_sampler(&s, None, Class::Float, None)
-            .unwrap_err()
-            .contains("depth comparison")
+fn a_comparison_is_the_hosts_compare_op_of_its_function() {
+    let ops = [
+        vk::CompareOp::LESS_OR_EQUAL,
+        vk::CompareOp::GREATER_OR_EQUAL,
+        vk::CompareOp::LESS,
+        vk::CompareOp::GREATER,
+        vk::CompareOp::EQUAL,
+        vk::CompareOp::NOT_EQUAL,
+        vk::CompareOp::ALWAYS,
+        vk::CompareOp::NEVER,
+    ];
+    for (func, op) in ops.into_iter().enumerate() {
+        let mut s = sampler();
+        s.compare = Some(func as u64);
+        let h = host_sampler(&s, None, Class::Float, None).unwrap();
+        assert_eq!(h.compare, Some(op), "func {func}");
+    }
+    assert_eq!(
+        host_sampler(&sampler(), None, Class::Float, None)
+            .unwrap()
+            .compare,
+        None
     );
+}
+
+/// GZ28k: the depth image of a comparison is the host's depth format of
+/// the same bytes, of the depth aspect and with no swizzle; a texture of
+/// another format, a multisampled one, and a colour sample of the same
+/// texture keep or refuse by name.
+#[test]
+fn the_depth_image_of_a_comparison_is_a_host_depth_format() {
+    let depth = |dim, arrayed| Image {
+        depth: true,
+        ..image(dim, arrayed, Class::Float)
+    };
+    let mut t = texture(shape(8, 8, 1, false), Dimension::D2, 0x21, 4);
+    t.swizzle = [0, 0, 0, 5];
+    let tree = t.miptree().unwrap();
+    let h = host_image(&t, &tree, &depth(1, false)).unwrap();
+    assert_eq!(h.format.format, vk::Format::D32_SFLOAT);
+    assert_eq!(h.aspect(), vk::ImageAspectFlags::DEPTH);
+    assert!(h.identity());
+    let colour = host_image(&t, &tree, &image(1, false, Class::Float)).unwrap();
+    assert_eq!(colour.format.format, vk::Format::R32_SFLOAT);
+    assert_eq!(colour.aspect(), vk::ImageAspectFlags::COLOR);
+    // A 1D array, which Mesa lowers to a 2D array.
+    let mut a = texture(shape(8, 1, 3, false), Dimension::D1Array, 0x09, 0);
+    a.shape.element = Element::pixel(2);
+    let tree = a.miptree().unwrap();
+    let h = host_image(&a, &tree, &depth(1, true)).unwrap();
+    assert_eq!(h.format.format, vk::Format::D16_UNORM);
+    assert_eq!(h.view_type, vk::ImageViewType::TYPE_2D_ARRAY);
+    // An RGBA8 texture is no depth format.
+    let rgba = texture(shape(8, 8, 1, false), Dimension::D2, 0x28, 0);
+    let tree = rgba.miptree().unwrap();
+    let why = host_image(&rgba, &tree, &depth(1, false)).unwrap_err();
+    assert!(why.contains("no depth format"), "{why}");
+    let mut ms = texture(shape(8, 8, 1, false), Dimension::D2, 0x21, 4);
+    ms.shape.samples = 4;
+    let tree = ms.miptree().unwrap();
+    let why = host_image(
+        &ms,
+        &tree,
+        &Image {
+            ms: true,
+            ..depth(1, false)
+        },
+    )
+    .unwrap_err();
+    assert!(why.contains("depth comparison of a multisampled"), "{why}");
+}
+
+#[test]
+fn unnormalised_coordinates_are_refused_by_name() {
     let mut s = sampler();
     s.pixel_coordinates = true;
     assert!(
