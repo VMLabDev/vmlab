@@ -392,11 +392,18 @@ pub fn background(
         uvs_point_size: None,
         uvs_layer: None,
         uvs_outputs: 0,
+        uvs_unwritten: Vec::new(),
         uvs_varyings: false,
         // GZ26b3: a clear of a 32-bit float target copies the words.
         float_targets: targets
             .iter()
             .filter(|t| class(t.format) == Class::Float)
+            .map(|t| t.index)
+            .collect(),
+        // GZ28e: the clear of a signed integer target writes signed.
+        sint_targets: targets
+            .iter()
+            .filter(|t| class(t.format) == Class::Sint)
             .map(|t| t.index)
             .collect(),
         local_size: [0; 3],
@@ -520,8 +527,10 @@ pub fn end_of_tile(
         uvs_point_size: None,
         uvs_layer: None,
         uvs_outputs: 0,
+        uvs_unwritten: Vec::new(),
         uvs_varyings: false,
         float_targets: Vec::new(),
+        sint_targets: Vec::new(),
         heap_samplers: 0,
         bound_samplers: 0,
         local_size: [0; 3],

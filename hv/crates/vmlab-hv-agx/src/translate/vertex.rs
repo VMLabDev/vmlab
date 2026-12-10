@@ -184,6 +184,16 @@ impl Tx<'_> {
                 user.insert(at);
             }
         }
+        // GZ28e: the user varyings the fragment shader reads and the
+        // program does not write, 0 for the whole draw.
+        for &at in &self.bindings.uvs_unwritten {
+            if (4..UVS_LIMIT).contains(&at)
+                && Some(at) != self.bindings.uvs_point_size
+                && Some(at) != self.bindings.uvs_layer
+            {
+                user.insert(at);
+            }
+        }
         for index in user {
             let v = self.m.variable(num::SC_OUTPUT, &Type::Float);
             let (location, component) = uvs_place(index);

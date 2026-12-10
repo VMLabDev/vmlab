@@ -725,7 +725,7 @@ pub fn plan(
         vdm::walk(&mut read, stream).map_err(|e| format!("the VDM stream at {stream:#x}: {e}"))?
     };
     let mut plan = Plan::default();
-    let mut known: HashMap<(bool, u64, u64), usize> = HashMap::new();
+    let mut known: HashMap<ShaderKey, usize> = HashMap::new();
     let mut index_bytes = 0u64;
     for (n, d) in walked.iter().enumerate() {
         let what = |why: String| format!("draw {n}: {why}");
@@ -913,7 +913,12 @@ fn read_cf_bindings(
 
 /// The key in a plan's `known` shaders of [`Shader::none`]: no program
 /// is at address 0.
-const NO_FRAGMENT_SHADER: (bool, u64, u64) = (false, 0, u64::MAX);
+const NO_FRAGMENT_SHADER: ShaderKey = (false, 0, u64::MAX, 0);
+
+/// The key of a translated shader in a plan's `known` shaders: whether it
+/// is a vertex shader, its USC word list, its [`Link`] packed, and the UVS
+/// indices it writes 0 to for its fragment shader (GZ28e).
+type ShaderKey = (bool, u64, u64, u128);
 
 #[allow(clippy::too_many_arguments)]
 fn one(
@@ -925,7 +930,7 @@ fn one(
     tile: &Tilebuffer,
     d: &vdm::Draw,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<(bool, u64, u64), usize>,
+    known: &mut HashMap<ShaderKey, usize>,
     index_bytes: &mut u64,
 ) -> Result<Option<Draw>, String> {
     let topology = Topology::of(d.primitive)?;
@@ -1029,6 +1034,7 @@ fn one(
             point_size,
             layer,
             outputs,
+            unwritten: 0,
         },
         vs_extended,
         shaders,
@@ -1055,6 +1061,42 @@ fn one(
             shaders.push(Shader::none());
             shaders.len() - 1
         }),
+    };
+    // GZ28e: a varying the fragment shader reads and the vertex shader
+    // does not write (dEQP's statistics queries draw so) is undefined in
+    // Vulkan: the vertex shader is translated again with an output of 0
+    // there. Only a user varying's index is taken so, not the position's,
+    // the point size's or the layer's.
+    let unwritten: u128 = shaders[fs]
+        .varyings
+        .iter()
+        .filter(|place| !shaders[vs].varyings.contains(place))
+        .map(|&(location, component)| location * 4 + component)
+        .filter(|&i| {
+            (4..translate::UVS_LIMIT).contains(&i) && Some(i) != point_size && Some(i) != layer
+        })
+        .fold(0, |m, i| m | 1u128 << i);
+    let vs = if unwritten == 0 {
+        vs
+    } else {
+        shader(
+            users,
+            slot,
+            fragment,
+            targets,
+            tile,
+            Stage::Vertex,
+            vs_list,
+            Link::Vertex {
+                point_size,
+                layer,
+                outputs,
+                unwritten,
+            },
+            vs_extended,
+            shaders,
+            known,
+        )?
     };
     let written = &shaders[vs].varyings;
     if let Some(missing) = shaders[fs]
@@ -1384,10 +1426,17 @@ enum Link {
     /// and viewport word, where it writes them, and `outputs`, the size of
     /// the UVS in the VDM state, the indices a `st_var` whose index is a
     /// register may write (GZ18b).
+    ///
+    /// GZ28e: `unwritten`, one bit for each UVS index that its fragment
+    /// shader reads and no `st_var` of it writes, which the module declares
+    /// and writes 0 to (Vulkan leaves the value undefined, and a host
+    /// pipeline must have each input of the fragment stage declared as an
+    /// output before it).
     Vertex {
         point_size: Option<u32>,
         layer: Option<u32>,
         outputs: u32,
+        unwritten: u128,
     },
     Fragment {
         cf_bindings: u64,
@@ -1438,7 +1487,7 @@ fn shader(
     link: Link,
     extended: bool,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<(bool, u64, u64), usize>,
+    known: &mut HashMap<ShaderKey, usize>,
 ) -> Result<usize, String> {
     let key = (
         stage == Stage::Vertex,
@@ -1448,12 +1497,17 @@ fn shader(
                 point_size,
                 layer,
                 outputs,
+                ..
             } => {
                 u64::from(outputs) << 32
                     | layer.map_or(0xffff, u64::from) << 16
                     | point_size.map_or(0xffff, u64::from)
             }
             Link::Fragment { cf_bindings, count } => cf_bindings << 8 | u64::from(count),
+        },
+        match link {
+            Link::Vertex { unwritten, .. } => unwritten,
+            Link::Fragment { .. } => 0,
         },
     );
     if let Some(at) = known.get(&key) {
@@ -1544,10 +1598,12 @@ fn build(
             point_size,
             layer,
             outputs,
+            unwritten,
         } => Bindings {
             uvs_point_size: point_size,
             uvs_layer: layer,
             uvs_outputs: outputs,
+            uvs_unwritten: (0..u128::BITS).filter(|i| unwritten >> i & 1 != 0).collect(),
             textures: found.classes.clone(),
             heap_samplers,
             ..Bindings::default()
@@ -1561,6 +1617,12 @@ fn build(
             float_targets: targets
                 .iter()
                 .filter(|t| background::class(t.format) == Class::Float)
+                .map(|t| t.index)
+                .collect(),
+            // GZ28e: an integer store into a signed target writes signed.
+            sint_targets: targets
+                .iter()
+                .filter(|t| background::class(t.format) == Class::Sint)
                 .map(|t| t.index)
                 .collect(),
             textures: found.classes.clone(),
@@ -1577,6 +1639,13 @@ fn build(
     if stage == Stage::Fragment {
         bindings.address_images =
             spilled_images(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
+        // GZ28e: the storage images it loads and writes through state
+        // slots, by address too.
+        bindings.address_images.extend(fragment_storage_images(
+            &found,
+            &program,
+            &format!("{what} at {va:#x}"),
+        )?);
     }
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
@@ -1848,6 +1917,53 @@ pub fn spilled_images(
         }) {
             out.push(named(d.slot)?);
         }
+    }
+    Ok(out)
+}
+
+/// The storage images a fragment shader loads (an `smpi` marked `rw`) and
+/// writes (an `imgw`) through a state slot (GZ28e): Vulkan's
+/// `fragmentStoresAndAtomics`, which dEQP's layered rendering of
+/// `secondary_cmd_buffer` takes, an image load and store of the pixel in
+/// the layer. The preamble copies each descriptor from the descriptor set
+/// into its slot (`found`, GZ23): a texture descriptor for the load and a
+/// PBE descriptor for the store. Each is an image by address (GZ16c), as a
+/// spilled render target's is (GZ26b3), so a load reads what the stores
+/// before it wrote, and the draw's stores reach guest memory behind the
+/// watch of the texture cache. Mesa's Vulkan driver never compresses a
+/// storage image (`hk_image.c`), so a compressed one is refused by name, as
+/// is one in sparse mode.
+pub fn fragment_storage_images(
+    found: &SlotDescriptors,
+    program: &vmlab_hv_agx::program::Program,
+    what: &str,
+) -> Result<Vec<translate::AddressImage>, String> {
+    let (written, loaded) = super::compute::image_slots(program);
+    let bytes = |ts: u32| {
+        found.textures.get(&ts).ok_or_else(|| {
+            format!("{what}: a storage image of state slot {ts}, which no state store fills")
+        })
+    };
+    let mut out = Vec::new();
+    for ts in written {
+        let (image, compressed) = image::decode_written(bytes(ts)?)
+            .map_err(|e| format!("{what}: the storage image of slot {ts}: {e}"))?;
+        if compressed.is_some() {
+            return Err(format!(
+                "{what}: the storage image of slot {ts}: compressed, which Mesa's Vulkan driver does not make"
+            ));
+        }
+        out.push(
+            image
+                .address_image(ts, [0, 1, 2, 3])
+                .map_err(|e| format!("{what}: the storage image of slot {ts}: {e}"))?,
+        );
+    }
+    for ts in loaded {
+        let named = |e: String| format!("{what}: the loaded image of slot {ts}: {e}");
+        let t = texture::decode_texture(bytes(ts)?).map_err(named)?;
+        let image = WrittenImage::from_texture(&t).map_err(named)?;
+        out.push(image.address_image(ts, t.swizzle).map_err(named)?);
     }
     Ok(out)
 }

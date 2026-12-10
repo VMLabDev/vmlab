@@ -658,3 +658,148 @@ fn mesas_multisampled_spilled_render_targets_are_written_a_sample_at_a_time() {
         }
     }
 }
+
+/// GZ28e: the fragment shader of dEQP's `geometry.layered.*.
+/// secondary_cmd_buffer` loads the storage image's texel at its pixel and
+/// layer through state slot 0 (an `smpi` marked `rw`) and stores a texel
+/// there through slot 1 (an `imgw`), the two descriptors its preamble
+/// copies from the descriptor set. Its instructions as Mesa wrote them
+/// (the log of the debug run of GZ28e), the colour arithmetic shortened
+/// to halving blue and alpha. Without an image by address it is refused
+/// by name; with the images `draw::fragment_storage_images` makes of the
+/// two descriptors, the pixel's texel of its layer is read and written in
+/// guest memory, at the place `Miptree::offset` gives, and no other word.
+#[test]
+fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
+    use super::draw::{SlotDescriptors, fragment_storage_images};
+    use super::image_tests::{pair, shape};
+    use super::miptree::{Miptree, Tiling};
+    use vmlab_hv_agx::program::from_parts;
+
+    const ADDRESS: u64 = 0x12_3456_0000;
+    let main: Vec<u8> = [
+        "f2001004",         // mov $r0l, thread_in_grid_x
+        "f2021104",         // mov $r0h, thread_in_grid_y
+        "fe11c0088000",     // mov $r4, ^r0l
+        "fe15c1088000",     // mov $r5, ^r0h
+        "f2190200",         // mov $r6, threadgroup_in_grid_z
+        "7e21c80a8000",     // mov r8, ^r4
+        "7e258a0a8000",     // mov r9, $r5
+        "7e298c0a8000",     // mov r10, $r6
+        "71015018006b2f00", // smpi r0_r1_r2_r3, ts0, ss0, ^r8, u12l, rw, 2d_array, xyzw, lod_min, a
+        "3800",             // wait a
+        "9a9dc6020200",     // fmul $r7, ^r3, 0.5
+        "9a89c4020200",     // fmul $r2, ^r2, 0.5
+        "7e31800a8000",     // mov r12, $r0
+        "7e35820a8000",     // mov r13, $r1
+        "7e39840a8000",     // mov r14, $r2
+        "7e3d4e0a8000",     // mov r15, r7
+        "f131d080014b",     // imgw r12_r13_r14_r15, ts1, ^r8, 0, 2d_array
+        "8800",             // stop
+    ]
+    .iter()
+    .flat_map(|s| bytes(s))
+    .collect();
+    let program = from_parts(&main, None).unwrap();
+    let image_shape = shape(Tiling::Gpu, 4, 8, 8, 3);
+    let (pbe, texture) = pair(image_shape, Dimension::D2Array, 0x28, 0, 0);
+    let tree = Miptree::new(image_shape).unwrap();
+
+    // R: no image by address, a refusal by name.
+    let mut bindings = Bindings {
+        samples: 1,
+        ..Bindings::default()
+    };
+    let e = translate(&program, Stage::Fragment, &bindings).expect_err("no image by address");
+    assert!(e.to_string().contains("rw outside a fetch"), "{e}");
+
+    // The device's part: the two descriptors of the state slots.
+    let found = SlotDescriptors {
+        textures: HashMap::from([
+            (0, texture[..].try_into().unwrap()),
+            (1, pbe[..].try_into().unwrap()),
+        ]),
+        classes: Vec::new(),
+        samplers: HashMap::new(),
+    };
+    let images = fragment_storage_images(&found, &program, "the test").unwrap();
+    assert_eq!(
+        images.iter().map(|a| a.slot).collect::<Vec<_>>(),
+        [1, 0],
+        "the written image, then the loaded one"
+    );
+    bindings.address_images = images;
+    let t = translate(&program, Stage::Fragment, &bindings).unwrap();
+    let i = &t.interface;
+    assert!(i.stores, "it writes guest memory");
+    assert!(i.images.is_empty() && i.textures.is_empty(), "no host image");
+    assert_eq!(i.push_bytes, PUSH_BYTES, "the address table only");
+
+    let pages: HashSet<u64> = (ADDRESS..ADDRESS + tree.size)
+        .step_by(PAGE as usize)
+        .collect();
+    let memory = Memory::new(pages);
+    // Each texel distinct, blue and alpha even so that half is exact.
+    let texel = |x: u32, y: u32, layer: u32| -> u32 {
+        u32::from_le_bytes([
+            (x * 16 + y) as u8,
+            (layer * 40 + 7) as u8,
+            (2 * (x + y) + 100) as u8,
+            (2 * layer + 200) as u8,
+        ])
+    };
+    for layer in 0..3 {
+        for y in 0..8 {
+            for x in 0..8 {
+                let at = tree.offset(0, layer, x, y);
+                memory.put(ADDRESS + at, &texel(x, y, layer).to_le_bytes());
+            }
+        }
+    }
+    let before = memory.words.borrow().clone();
+    let uniforms = vec![0u32; (i.uniform_halves as usize).div_ceil(2).max(8)];
+    let push = [TABLE as u32, 0, ZERO as u32, 0];
+    let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("no host image access") };
+    for (x, y, layer) in [(0, 0, 0), (3, 5, 1), (7, 7, 2)] {
+        let what = format!("({x}, {y}) of layer {layer}");
+        let written: RefCell<Vec<u64>> = RefCell::default();
+        let read = |a: u64| memory.word(a);
+        let store = |a: u64, v: u32| {
+            if !memory.mapped(a) {
+                return false;
+            }
+            written.borrow_mut().push(a);
+            memory.words.borrow_mut().insert(a, v);
+            true
+        };
+        let env = Env {
+            frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+            sample_id: 0,
+            invocation: [x, y, layer],
+            uniforms: &uniforms,
+            fetch: &none,
+            read: &none,
+            inputs: &exec::no_inputs,
+            sample: &exec::no_samples,
+            vertex: [0; 2],
+            push: &push,
+            memory: &read,
+        };
+        exec::run_device(&t.spirv, &env, &store).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let at = DEVICE + ADDRESS + tree.offset(0, layer, x, y);
+        assert_eq!(*written.borrow(), [at], "{what}: the one word of the texel");
+        let [r, g, b, a] = texel(x, y, layer).to_le_bytes();
+        assert_eq!(
+            memory.word(at).unwrap().to_le_bytes(),
+            [r, g, b / 2, a / 2],
+            "{what}: the texel loaded, blue and alpha halved"
+        );
+    }
+    // No other word changed.
+    let after = memory.words.borrow();
+    let changed = after
+        .iter()
+        .filter(|(a, w)| before.get(a) != Some(w))
+        .count();
+    assert_eq!(changed, 3, "the three texels only");
+}

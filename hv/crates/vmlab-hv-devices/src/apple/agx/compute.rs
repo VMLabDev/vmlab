@@ -379,7 +379,7 @@ fn code_address(base: u64, list: &UscList) -> CodeAddress {
 /// The slots of the images of `program`: those an `imgw` writes, and
 /// those an `smpi` marked `rw` loads (GZ16). Any other sampling samples a
 /// texture (#1843), which [`draw::slot_descriptors`] finds.
-fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>) {
+pub(super) fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>) {
     let (mut written, mut loaded) = (Vec::new(), Vec::new());
     for ins in program.preamble.iter().flatten().chain(&program.main) {
         let slot = |o: &Operand| (o.kind == Kind::Ts).then_some(o.value as u32);

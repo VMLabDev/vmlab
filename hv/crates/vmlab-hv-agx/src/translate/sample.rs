@@ -410,6 +410,8 @@ impl Tx<'_> {
         // it blends into, by a fetch of the texture descriptor of the
         // table of `hk_usc_upload_spilled_rt_descs`: the device names an
         // image by address for its slot, which the draws before it wrote.
+        // GZ28e: so does a storage image it loads through a state slot,
+        // which the draw names by address too.
         if fetch && self.stage == Stage::Fragment && self.address_image(slot).is_some() {
             return self.image_read_address(ins, slot);
         }

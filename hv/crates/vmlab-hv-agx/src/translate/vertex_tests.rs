@@ -317,6 +317,33 @@ fn st_var_writes_the_position_and_the_point_size() {
     assert_eq!(fx.point_size, Some(one));
 }
 
+/// GZ28e: a user varying that the draw's fragment shader reads and no
+/// `st_var` writes (`Bindings::uvs_unwritten`) is an output of 0 at its
+/// place; an index of the position or the point size there is not.
+#[test]
+fn a_varying_the_fragment_shader_reads_and_no_st_var_writes_is_zero() {
+    let mut code = Vec::new();
+    code.extend(LDIMM_R0_ONE);
+    code.extend([0x11, 0x00, 0x83, 0x80]); // st_var r0, 3
+    code.extend(ST_VAR_R0_4_LAST);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    assert!(t.interface.varyings.is_empty(), "no user varying");
+    let b = Bindings {
+        uvs_unwritten: vec![2, 4, 9],
+        ..bindings()
+    };
+    let t = translate(&program, Stage::Vertex, &b).unwrap();
+    assert_eq!(t.interface.varyings, vec![9], "the user varying only");
+    let memory = Memory::new(VA, |_| 0);
+    let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+    assert_eq!(fx.varyings.get(&uvs_place(9)), Some(&0), "{:?}", fx.varyings);
+    let one = 1.0f32.to_bits();
+    assert_eq!(fx.position, Some([0, 0, 0, one]));
+    assert_eq!(fx.point_size, Some(one));
+}
+
 /// GZ26b2b: the layer and viewport word of Mesa's UVS (`enum uvs_group`:
 /// after the point size) is `Layer` from its low half; the viewport in the
 /// high half is not the host's. A program that never writes it leaves the
