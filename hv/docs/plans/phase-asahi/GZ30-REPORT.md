@@ -241,6 +241,7 @@ after the first:
 
 - **L1.** F1: why the GL driver's replay of the captured buffer reads
   other values on RADV, now that zink's order of jobs draws it right.
+  Found and fixed by GZ30a (below).
 - **L2.** The model's gaps that these runs name: F2's sampler path of the
   GL driver, F3's `iterproj` with a register-named coefficient, the
   point coordinate of F4, the `tmp_array` dynamic reads, and the two
@@ -260,3 +261,70 @@ On helios as vmlab from a checkout of the branch:
 <results>/gles2-gl.txt <results>/gles2-zink.txt
 <assets>/deqp-gles2/root/caselists/groups.txt`. Each boot takes C2's lock
 for at most 30 minutes.
+
+## GZ30a: F1, the order within the GL driver's job (card 1975)
+
+Measured on helios on 2026-12-11 at `946447339`, the same pins and
+host GPU as above (`renderD129`, RADV of Mesa 26.2.6, under
+`flock win3d-gpu-AMD1.lock`). No Xid and no lost device. Nothing of Mesa
+was read or copied (D3). The work folder on helios is `b1975`.
+
+- **The cause.** The GL driver writes GZ20's frame as one fragment job of
+  three draws: the capture, whose vertex shader is the rasterization
+  shader of Mesa's geometry shader path and stores the transform
+  feedback to guest RAM (GZ18b), then the replay, whose vertex shader
+  reads the captured buffer as its vertices, then the patch. The model
+  recorded every draw of a fragment job in one Vulkan rendering with no
+  barrier between draws (`vulkan.rs`). Vulkan orders no vertex stage
+  store of one draw before the reads of a later draw in the same
+  rendering. lavapipe runs the draws one after the other, so the replay
+  saw the stores there. RADV may overlap the draws and does not make the
+  stores visible, so the replay read the zeros or the last frame's
+  values. zink writes the capture and the replay into different jobs,
+  and the barrier between the jobs gave the order (F1).
+- **The fix.** A draw after a draw whose vertex shader stores begins a
+  rendering of its own (`draw::Plan::resumes_before`): the rendering
+  ends, `store_barrier` makes the vertex stage's stores and the
+  attachment writes visible to the vertex input, vertex shader, indirect
+  and fragment stages, and a rendering that loads every attachment
+  begins. The end of the job's barrier before the host reads guest RAM,
+  and the suspicion of the texture cache after the job (GD14), now count
+  a vertex shader's stores as they count a fragment shader's.
+- **The tests.** `render_tests.rs`:
+  `a_buffer_that_a_vertex_shader_captures_is_drawn_again_in_the_same_job`
+  draws a triangle with Mesa's `pos2` vertex shader and a store of each
+  vertex's position, then in the same job draws the captured buffer with
+  `pos2` in another colour, with guest RAM imported and with GD4's copy
+  fallback. On lavapipe (Arch's `vulkan-swrast` 26.3.1, in the container
+  of `measure/gz6/run.sh`) it passes with the fix and without it. On
+  `renderD129`, without the fix the replay is missing (`inside at (45,
+  24): [255, 0, 0, 255]`, the capture's colour), with the fix it passes
+  in both modes. `a_rendering_ends_after_each_draw_whose_vertex_shader_stores`
+  checks the plan without a device: a new rendering after each storing
+  draw and nowhere else.
+- **GZ20's scene again** (`logs/gz30a-scene-gl-20261211.txt`,
+  `logs/gz30a-scene-zink-20261211.txt`):
+
+  | Scene | GL driver | zink |
+  |---|---|---|
+  | GZ11 | 0 off the reference | 0 off the reference |
+  | GZ20 | 0 off the reference (2,352 before) | 0 off the reference |
+  | GZ20, fastest frame after the first | 19.3 ms | 49.4 ms |
+  | GZ20, render pass of a fragment job, frames 2 to 5 | 1.6 to 1.8 ms (one job) | 1.6 to 2.7 ms (two jobs) |
+
+  The GL driver's frame is still one fragment job of 3 draws; the second
+  rendering costs no measurable time (render pass 1.6 to 1.8 ms against
+  1.7 to 2.0 ms in GZ30).
+- **Not done here.** GZ20's L2 (the Fedora window against the reference)
+  and L3 (`just e2e::run --only asahi`) were not run. Whether F2 of GZ20,
+  the wedge of the ring in Fedora's Mesa 26.2.7, has the same cause was
+  not checked.
+- **Seen on the way.** On lavapipe 26.3.1
+  `the_gl_drivers_ten_bit_and_compressed_window_targets_are_written_back`
+  fails (its last case expects a refused fragment job, and the job runs).
+  It fails the same on `next` at `9ca258718`, without this change.
+
+To run it again: `measure/gz30/run.sh assets`, then `run.sh scene gl`
+(`run.sh assets` also builds the image of dEQP, whose download was
+refused with HTTP 429 in this run; this card built only the scene's
+assets with the same scripts).
