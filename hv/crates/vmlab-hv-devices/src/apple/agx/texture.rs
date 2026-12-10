@@ -29,7 +29,8 @@ pub const SAMPLER_SIZE: usize = 8;
 pub const BORDER_SIZE: usize = 16;
 
 /// The `Texture dimension` of a descriptor that Mesa's GL driver samples,
-/// multisampled ones aside.
+/// a multisampled one a 2D image or array whose shape has its samples
+/// (GZ26b2d).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dimension {
     D1,
@@ -143,8 +144,14 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         5 => Dimension::D3,
         6 => Dimension::Cube,
         7 => Dimension::CubeArray,
-        d => return Err(name(format!("dimension {d}, multisampled"))),
+        // GZ26b2d: a multisampled image is a 2D image or array of samples,
+        // its count in `Samples` (`Miptree`'s pixels of samples side by
+        // side, GZ16e).
+        4 => Dimension::D2,
+        8 => Dimension::D2Array,
+        d => return Err(name(format!("dimension {d}"))),
     };
+    let ms = matches!(s.get("Dimension"), 4 | 8);
     let tiling = match s.get("Layout") {
         0 => Tiling::Linear,
         1 => Tiling::Twiddled,
@@ -154,9 +161,18 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     let channels = s.get("Channels");
     let element = element(channels)
         .ok_or_else(|| name(format!("channels {channels:#x}, not sampled by Mesa")))?;
-    if s.get("Samples") != 0 {
-        return Err(name("a sample count".into()));
-    }
+    // `Samples` is 2 (0) or 4 (1) samples of a multisampled image, and 0
+    // for every other.
+    let samples = match (ms, s.get("Samples")) {
+        (false, 0) => 1,
+        (false, _) => {
+            return Err(name(
+                "a sample count of an image that is not multisampled".into(),
+            ));
+        }
+        (true, 0) => 2,
+        (true, _) => 4,
+    };
     // Mode 3 is the sparse mode Mesa's Vulkan driver writes (GZ27); the
     // two modes between, which no driver writes, are refused.
     let sparse = match s.get("Mode") {
@@ -192,7 +208,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed,
-        samples: 1,
+        samples,
     };
     if tiling == Tiling::Linear {
         // The stride shares bits 126 and 127 with the two flags of a
@@ -247,9 +263,12 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
 /// A texture descriptor of the forms [`decode_texture`] takes, for the
 /// tests and the scenes that stand in for Mesa.
 pub fn encode_texture(t: &Texture) -> Vec<u8> {
+    let ms = t.shape.samples > 1;
     let dim = match t.dimension {
         Dimension::D1 => 0,
         Dimension::D1Array => 1,
+        Dimension::D2 if ms => 4,
+        Dimension::D2Array if ms => 8,
         Dimension::D2 => 2,
         Dimension::D2Array => 3,
         Dimension::D3 => 5,
@@ -279,6 +298,9 @@ pub fn encode_texture(t: &Texture) -> Vec<u8> {
         ("Unk mipmapped", u64::from(sh.mipmapped)),
         ("sRGB", u64::from(t.srgb)),
     ];
+    if ms {
+        fields.push(("Samples", u64::from(sh.samples == 4)));
+    }
     let cube = matches!(t.dimension, Dimension::Cube | Dimension::CubeArray);
     if sh.tiling == Tiling::Linear {
         if sh.layers > 1 || sh.linear_layer_stride != 0 {

@@ -685,6 +685,11 @@ impl<'a> Dispatches<'a> {
             Some(etc) => super::super::etc::decode_host(&tree, etc, &host),
             None => host,
         };
+        if t.image.samples > 1 {
+            // GZ26b2d: a draw's multisampled texture is filled by a pass
+            // of a render pass, which a kernel's job does not record.
+            return Err(what("a multisampled texture in a kernel".into()));
+        }
         sampling::charge_texture_bytes(&mut self.texture_bytes, host.len() as u64).map_err(what)?;
         // SAFETY: the function's contract: handles of this live device; the
         // command buffer is waited for before any object it uses is freed.
