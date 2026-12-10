@@ -5606,6 +5606,7 @@ fn the_known_picture_of_mesa_asahi_reaches_the_screen_and_matches_the_reference(
         lines: &["gz11-scene: frame 5:"],
         log_lines: &["apple/agx: a frame of 4 draw(s)"],
         screenshot: std::env::var_os("VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT"),
+        vulkan: false,
     };
     run.check(&boot, &reference);
 }
@@ -5654,6 +5655,59 @@ fn the_proof_scene_of_gs2_on_mesa_asahi_reaches_the_screen_and_matches_the_refer
         ],
         log_lines: &["apple/agx: a compute job of", "apple/agx: a frame of"],
         screenshot: std::env::var_os("VMLAB_HV_TEST_APPLE_GZ20_SCREENSHOT"),
+        vulkan: false,
+    };
+    run.check(&boot, &reference);
+}
+
+/// The seam of GZ29 (GS1-GPU.md, GS3's proof): the known picture through
+/// Vulkan. The same kernel as GZ11's (`VMLAB_HV_TEST_APPLE_GZ11_LINUX`),
+/// whose initramfs has Mesa's Vulkan driver for the AGX (honeykrisp) and
+/// `gz29-scene` (`hv/scripts/asahi-mesa/gz29-scene.c`). Each of its five
+/// frames is one command buffer: a compute shader fills an image by
+/// imageStore, a render pass draws a quad textured with it, a quad inside
+/// a precise occlusion query that the first hides in part and a blended
+/// quad, `vkCmdCopyQueryPoolResults` writes the count into a uniform
+/// buffer, and a second render pass that loads both attachments draws an
+/// indicator whose colours that count decides; the image is copied into a
+/// buffer the CPU reads. The program itself checks that every frame reads
+/// back the same as the first and that the query reads 5,120 samples.
+/// The screenshot of the native frame protocol must match the reference
+/// (`VMLAB_HV_TEST_APPLE_GZ29_REFERENCE`, `hv/scripts/asahi-gz29-reference.sh`,
+/// the same program on the host's Vulkan, lavapipe) by GZ11's rule of GX5,
+/// and vmlab-hv's log must have a compute job and a frame. The render node
+/// is that of GZ11's seam, and `ci::hv-gate-gz11` runs it on lavapipe
+/// (`render_device = "software"`, MD15). With
+/// `VMLAB_HV_TEST_APPLE_GZ29_SCREENSHOT` the screenshot is written there
+/// as a PPM.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ11, Mesa for aarch64 and the reference picture built from their pinned sources (just asahi-gz29)"
+)]
+fn the_known_picture_through_vulkan_on_mesa_honeykrisp_reaches_the_screen_and_matches_the_reference()
+{
+    let (Some(boot), Some(reference)) = (
+        input("VMLAB_HV_TEST_APPLE_GZ11_LINUX"),
+        input("VMLAB_HV_TEST_APPLE_GZ29_REFERENCE"),
+    ) else {
+        eprintln!(
+            "skipping the Vulkan picture of apple GZ29: set VMLAB_HV_TEST_APPLE_GZ11_LINUX and VMLAB_HV_TEST_APPLE_GZ29_REFERENCE (just asahi-gz29)"
+        );
+        return;
+    };
+    let run = SceneSeam {
+        label: "GZ29",
+        program: "gz29-scene",
+        debug: String::new(),
+        lines: &[
+            "gz29-scene: the device is created",
+            "gz29-scene: frame 5:",
+            "the query 5120 samples, 0 bytes unlike frame 1",
+        ],
+        log_lines: &["apple/agx: a compute job of", "apple/agx: a frame of"],
+        screenshot: std::env::var_os("VMLAB_HV_TEST_APPLE_GZ29_SCREENSHOT"),
+        vulkan: true,
     };
     run.check(&boot, &reference);
 }
@@ -5675,6 +5729,9 @@ struct SceneSeam {
     log_lines: &'static [&'static str],
     /// Where to write the screenshot as a PPM.
     screenshot: Option<std::ffi::OsString>,
+    /// A Vulkan program (GZ29): its driver is honeykrisp, and it names no
+    /// GL renderer and no modifier.
+    vulkan: bool,
 }
 
 impl SceneSeam {
@@ -5756,12 +5813,19 @@ impl SceneSeam {
         for line in hv.lines().filter(|line| line.contains("agx")) {
             eprintln!("{line}");
         }
-        let fixed = [
-            format!("{program}: GL_RENDERER Apple M1"),
-            format!("{program}: modifier 0xc00000000000001,"),
-            format!("{program}: done"),
-            format!("{program} exit 0"),
-        ];
+        let mut fixed = if self.vulkan {
+            vec![
+                format!("{program}: device Apple M1"),
+                format!("{program}: driver Honeykrisp"),
+            ]
+        } else {
+            vec![
+                format!("{program}: GL_RENDERER Apple M1"),
+                format!("{program}: modifier 0xc00000000000001,"),
+            ]
+        };
+        fixed.push(format!("{program}: done"));
+        fixed.push(format!("{program} exit 0"));
         for line in fixed
             .iter()
             .map(String::as_str)

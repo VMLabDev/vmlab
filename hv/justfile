@@ -709,6 +709,23 @@ asahi-gz20 dir='target/asahi-gz3':
 	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
 	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ11_LINUX="$gpu" VMLAB_HV_TEST_APPLE_GZ20_REFERENCE="$reference" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 the_proof_scene_of_gs2
 
+# Run the seam of asahi GZ29, the proof of GS3 (the known picture through Vulkan): the same userland, kernel and comparison as asahi-gz11, with the Vulkan program gz29-scene (a compute shader that fills a texture, textured and blended quads, and a precise occlusion query that the picture's colours depend on, on Mesa's honeykrisp) and its reference (scripts/asahi-gz29-reference.sh, lavapipe in a container), on the render node VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE (else renderD129)
+[group('test')]
+asahi-gz29 dir='target/asahi-gz3':
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=$(scripts/asahi-m1n1.sh "{{dir}}/m1n1")
+	[ -n "$src" ] && [ -d "$src" ] || exit 1
+	userland=$(scripts/asahi-mesa.sh "{{dir}}/mesa")
+	[ -n "$userland" ] && [ -x "$userland/bin/gz29-scene" ] || exit 1
+	gpu=$(scripts/asahi-linux.sh "{{dir}}/linux-gz11" "$src/build/m1n1.macho" gz11 "$userland")
+	[ -n "$gpu" ] && [ -s "$gpu" ] || exit 1
+	reference=$(scripts/asahi-gz29-reference.sh "{{dir}}/gz29-reference")
+	[ -n "$reference" ] && [ -s "$reference" ] || exit 1
+	cargo build --release -p vmlab-hv
+	hv="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/release/vmlab-hv"
+	VMLAB_HV_BIN="$hv" VMLAB_HV_TEST_APPLE_GZ11_LINUX="$gpu" VMLAB_HV_TEST_APPLE_GZ29_REFERENCE="$reference" cargo test --release -p vmlab-hv-tests --test s1_apple -- --nocapture --test-threads 1 the_known_picture_through_vulkan
+
 # Run the proof of asahi Z24: m1n1 v1.9.9 and the Asahi fork of Linux at asahi-7.3.4-2 with the fork's tree that keeps the DCP, built from their pinned sources in dir (P7); m1n1 writes the display memory of the ADT into /reserved-memory and apple,firmware-compat 13.5.0, Linux finds disp0_dart locked, binds apple-dcp and boots its RTKit
 [group('test')]
 asahi-z24 dir='target/asahi-z24':
