@@ -395,6 +395,78 @@ fn a_compressed_target_is_marked_uncompressed_and_a_solid_tile_is_filled() {
     assert!(packed == plain_packed, "an undefined tile loads as plain");
 }
 
+/// GZ28o: the tile mode `0xff000000ff000000` that render target 0 of a
+/// later job had in the six `fragdepth.*_d32_sfloat_multisample_{2,4}`
+/// cases (GZ28m). It is no mode: it is two texels of opaque black. The case
+/// renders a 16 by 16 rgba8 image of four samples at an address, its body
+/// the 4096 bytes up to its metadata, and later makes a 16 by 16 rgba8
+/// image of one sample at the same address, whose metadata starts at 1024
+/// bytes, inside the first image's body. Mesa writes no metadata when it
+/// makes an image, and the render pass loads the new image before anything
+/// stored it, so the tile's word is the first image's black texels: memory
+/// the image never wrote, whose texels Vulkan leaves undefined (GZ28l,
+/// F10). The tile loads as a plain one, and the store marks it so.
+#[test]
+fn the_mode_of_the_multisample_cases_is_the_texels_of_the_image_before() {
+    let at = 0x2f_fff3_0000;
+    let four = Target {
+        address: at,
+        ..gpu(
+            Format::Rgba8Unorm,
+            16,
+            16,
+            View {
+                samples: 4,
+                meta: Some(at + 0x1000),
+                ..View::PLAIN
+            },
+        )
+    };
+    let one = Target {
+        address: at,
+        ..gpu(
+            Format::Rgba8Unorm,
+            16,
+            16,
+            View {
+                meta: Some(at + 0x400),
+                ..View::PLAIN
+            },
+        )
+    };
+    // The addresses the log of the cases gives (lavapipe, `b1977`).
+    assert_eq!(four.span(), 0x1000);
+    assert_eq!(one.span(), 0x400);
+    let mut guest = vec![0u8; four.span()];
+    let mut black = vec![0u8; four.packed_size()];
+    for texel in black.as_chunks_mut::<4>().0 {
+        *texel = [0, 0, 0, 0xff];
+    }
+    four.store(&black, &mut guest);
+    let (body, meta) = guest.split_at(one.span());
+    let meta = &meta[..one.meta_bytes()];
+    let mtree = one.meta_tree().unwrap().unwrap();
+    let word = |meta: &[u8]| {
+        let w = mtree.metadata_offset(0, 0, 0, 0).unwrap() as usize;
+        u64::from_le_bytes(meta[w..w + 8].try_into().unwrap())
+    };
+    assert_eq!(word(meta), 0xff00_0000_ff00_0000);
+    let mut plain = vec![0u8; one.packed_size()];
+    one.load(body, &mut plain);
+    let mut packed = plain.clone();
+    assert_eq!(
+        one.load_meta(body, meta, &mut packed),
+        Ok(Decompressed {
+            solid: 0,
+            undefined: 1
+        })
+    );
+    assert!(packed == plain, "the undefined tile loads as plain");
+    let mut stored = meta.to_vec();
+    one.mark_meta(&mut stored);
+    assert_eq!(word(&stored), miptree::uncompressed_tile_word(4).unwrap());
+}
+
 /// What [`Target::load_meta`] gives for `n` solid tiles and nothing else.
 fn solid_tiles(n: usize) -> Decompressed {
     Decompressed {
