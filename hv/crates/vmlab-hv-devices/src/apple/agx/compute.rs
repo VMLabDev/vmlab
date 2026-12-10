@@ -148,6 +148,10 @@ pub struct Dispatch {
     /// themselves past their budget and resume in the next submission
     /// (`translate::Interface::resume_bytes`); 0 when they cannot.
     pub resume_bytes: u32,
+    /// The kernel samples at a texel offset it computes, outside a gather
+    /// (GZ28c, `translate::Interface::sample_offsets`): it needs the
+    /// host's `VK_KHR_maintenance8`.
+    pub sample_offsets: bool,
     /// GZ28b: the compressed images the kernel writes or loads, which
     /// [`run`] decompresses in guest memory before the launch
     /// ([`decompress`]).
@@ -685,6 +689,7 @@ fn translate_kernel(
         exchange_bytes: i.exchange_bytes,
         sampled,
         resume_bytes: if local_bytes == 0 { i.resume_bytes } else { 0 },
+        sample_offsets: i.sample_offsets,
         decompress,
     })
 }

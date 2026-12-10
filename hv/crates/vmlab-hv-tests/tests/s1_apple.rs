@@ -7092,7 +7092,10 @@ fn the_deqp_vk_sample_of_gz28_passes() {
 /// <result>` and `@H <case> <line of vmlab-hv>` for each case to
 /// `VMLAB_HV_TEST_APPLE_<row>_OUT` when it is set. With
 /// `VMLAB_HV_TEST_APPLE_<row>_PRINT` set it prints the output of each case
-/// and the end of its log (the `.qpa` file). `what` names the run
+/// and the end of its log (the `.qpa` file). With
+/// `VMLAB_HV_TEST_APPLE_<row>_NAMES`, a file of the host with one case a
+/// line, only the cases of the list it names are taken, in the list's
+/// order (GZ28c: a rerun of the cases of one cause). `what` names the run
 /// when the inputs of [`gs3_machine`] are not set.
 fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     assert!(
@@ -7112,6 +7115,18 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     assert!(every > 0, "VMLAB_HV_TEST_APPLE_{row}_EVERY is not 0");
     let print =
         std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_PRINT")).is_some_and(|v| !v.is_empty());
+    let wanted: Option<std::collections::HashSet<String>> =
+        std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_NAMES"))
+            .filter(|path| !path.is_empty())
+            .map(|path| {
+                std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.to_string_lossy()))
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(String::from)
+                    .collect()
+            });
     let Some((_dir, mut machine, mut serial)) = gs3_machine(what) else {
         return;
     };
@@ -7134,6 +7149,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         .lines()
         .map(str::trim)
         .filter(|line| line.starts_with("dEQP-VK."))
+        .filter(|line| wanted.as_ref().is_none_or(|w| w.contains(*line)))
         .map(String::from)
         .collect();
     // GZ28b: `VMLAB_HV_TEST_APPLE_<row>_CASES`, a file of case names on
