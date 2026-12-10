@@ -632,6 +632,10 @@ What was built:
   `a_kernel_that_spills_to_its_stack_stores_what_it_filled`
   (`vmlab-hv-devices`, `render_tests.rs`) runs it as a compute job on the
   host's Vulkan.
+  With `measure/gz6/run.sh` at `32f817334` the device test passes on
+  lavapipe in the container (Mesa 26.3.1, all 373 tests of `apple::agx`
+  pass) and on RADV `renderD129` under `win3d-gpu-AMD1.lock` (Mesa
+  26.2.6, the 73 of `render_tests` pass).
 
 The harness count, `decode.sh` again over a corpus rebuilt with
 `measure/gz21/build.sh` and `shim.sh glsl` (the same 7,165 distinct
