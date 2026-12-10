@@ -142,11 +142,16 @@ pub fn first_part(threads_per_group: u32) -> u64 {
     (FIRST_PART_THREADS / u64::from(threads_per_group.max(1))).max(1)
 }
 
-/// The host time one submission of a split launch aims at: an eighth of
-/// the 2 s after which amdgpu, at its default `lockup_timeout`, resets the
-/// queue and loses the device of the submission after it (#1882, B4 of
-/// `GZ8-REPORT.md`, F3 of `GZ27-REPORT.md`).
-pub const PART_TARGET_NS: u64 = 250_000_000;
+/// The time one submission of a split launch aims at (#1882, #1937): half
+/// of [`SUBMISSION_BOUND_NS`], on the device where the queue writes
+/// timestamps ([`SubmissionTime::budget_ns`]). amdgpu, at its default
+/// `lockup_timeout`, resets the queue after 2 s of a job and loses the
+/// device of the submission after it (B4 of `GZ8-REPORT.md`, F3 of
+/// `GZ27-REPORT.md`). #1882 aimed at 250 ms on the host, and parts ran
+/// 241 ms on RADV's device (GZ27h2, GZ27j), past the bound. Half the bound
+/// leaves room for a part whose groups run up to twice as slow as the
+/// groups of the part that sized it.
+pub const PART_TARGET_NS: u64 = SUBMISSION_BOUND_NS / 2;
 
 /// One part of a split launch: the first thread group and the groups on
 /// each axis, as `vkCmdDispatchBase` takes them.
@@ -190,11 +195,15 @@ pub fn part(groups: [u32; 3], start: u64, max: u64) -> Part {
 }
 
 /// The most groups of the next part of a split launch, after a part of
-/// `groups` groups whose submission took `took_ns` on the host: as many
-/// as [`PART_TARGET_NS`] holds at that rate, at least one and at most
-/// eight times `groups`, so that one fast part does not size a part that
-/// runs far past the target.
-pub fn next_part(groups: u64, took_ns: u64) -> u64 {
+/// `groups` groups whose submission took `took`: as many as
+/// [`PART_TARGET_NS`] holds at that rate, at least one and at most eight
+/// times `groups`, so that one fast part does not size a part that runs
+/// far past the target. #1937: the rate is the device's
+/// ([`SubmissionTime::budget_ns`]), as for the budget of steps, and the
+/// host's only where the queue writes no timestamps: the host's time also
+/// holds the driver's start-up, which is outside the job.
+pub fn next_part(groups: u64, took: SubmissionTime) -> u64 {
+    let took_ns = took.budget_ns();
     let rate = u128::from(groups) * u128::from(PART_TARGET_NS) / u128::from(took_ns.max(1));
     (rate.min(u128::from(groups) * 8) as u64).max(1)
 }
@@ -233,8 +242,8 @@ pub struct SubmissionTime {
 }
 
 impl SubmissionTime {
-    /// The time that sizes the next budget ([`next_budget`]): the
-    /// device's, which is the job's alone, else the host's. The host's
+    /// The time that sizes the next budget ([`next_budget`]) and the next
+    /// part of a split launch ([`next_part`], #1937): the device's, which is the job's alone, else the host's. The host's
     /// also holds what the driver does before and after the job: on RADV
     /// about 340 ms of start-up in the first submission of a device,
     /// whose job took 35 ms (G16 of GZ27i).

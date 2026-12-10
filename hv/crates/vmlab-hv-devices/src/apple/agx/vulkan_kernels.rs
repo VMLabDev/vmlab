@@ -16,7 +16,8 @@
 //!   launch sees the stores of the launches before it (GD9). A launch of
 //!   more groups than `cdm::first_part` gives runs in parts, each its own
 //!   submission from its first group (`vkCmdDispatchBase`), sized by the
-//!   host time of the part before it to `cdm::PART_TARGET_NS` (#1882): one
+//!   time of the part before it to `cdm::PART_TARGET_NS` (#1882; #1937:
+//!   the device's time, under `cdm::SUBMISSION_BOUND_NS`): one
 //!   submission that runs past amdgpu's `lockup_timeout` of 2 s resets the
 //!   queue, and the device is lost at the next. A loop of one thread is not
 //!   split: each thread has a budget of steps a submission
@@ -1125,11 +1126,10 @@ impl<'a> Dispatches<'a> {
 
     /// Run a part of a split launch and what was recorded before it, and
     /// wait (#1882): only the command buffer is freed, the descriptor sets,
-    /// uniforms, images and samplers stay for the next part. The host time
-    /// of the submission in nanoseconds.
-    /// #1912: and whether a thread of it saved itself.
-    unsafe fn submit_part(&mut self) -> VkResult<(u64, bool)> {
-        let started = std::time::Instant::now();
+    /// uniforms, images and samplers stay for the next part. The time of
+    /// the submission (#1937: on the device too, which sizes the next
+    /// part), and whether a thread of it saved itself (#1912).
+    unsafe fn submit_part(&mut self) -> VkResult<(cdm::SubmissionTime, bool)> {
         // SAFETY: the function's contract: a command buffer of this device
         // in the recording state, freed once its submission is waited for.
         unsafe {
@@ -1139,17 +1139,13 @@ impl<'a> Dispatches<'a> {
                 .free_command_buffers(self.gpu.pool, &[self.cb]);
             self.cb = vk::CommandBuffer::null();
             self.recorded = 0;
-            let saved = waited?;
-            Ok((
-                u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
-                saved,
-            ))
+            waited
         }
     }
 
-    /// Submit the command buffer and wait for it; whether a thread saved
-    /// itself (#1912).
-    unsafe fn submit_and_wait(&mut self) -> VkResult<bool> {
+    /// Submit the command buffer and wait for it; the time of the
+    /// submission and whether a thread saved itself (#1912).
+    unsafe fn submit_and_wait(&mut self) -> VkResult<(cdm::SubmissionTime, bool)> {
         // SAFETY: the function's contract: a command buffer of this device
         // in the recording state.
         unsafe {
@@ -1198,7 +1194,8 @@ impl<'a> Dispatches<'a> {
                 on_device(took)
             );
             let launches = std::mem::take(&mut self.launches);
-            self.steps_checked(&launches, took)
+            let saved = self.steps_checked(&launches, took)?;
+            Ok((took, saved))
         }
     }
 
@@ -1266,7 +1263,7 @@ impl compute::Dispatcher for Dispatches<'_> {
             self.drop_recorded();
             // #1912: a launch whose threads save themselves was submitted
             // when it was recorded, so none is left to save here.
-            if waited? {
+            if waited?.1 {
                 return Err(
                     "a thread saved itself in a submission that does not resume it (#1912)".into(),
                 );
