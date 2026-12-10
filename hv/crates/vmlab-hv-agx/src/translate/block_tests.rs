@@ -205,7 +205,8 @@ fn a_block_written_into_a_2d_array_lands_in_the_layer_of_its_third_coordinate() 
         device.writes.keys().find(|c| c[2] != 3)
     );
     assert!(device.writes.contains_key(&[AT[0], AT[1], 3]));
-    assert!(device.writes.contains_key(&[EXTENT[0] - 1, EXTENT[1] - 1, 3]));
+    let last = [EXTENT[0] - 1, EXTENT[1] - 1, 3];
+    assert!(device.writes.contains_key(&last));
 }
 
 /// A kernel's block into an image of another dimension is still refused
