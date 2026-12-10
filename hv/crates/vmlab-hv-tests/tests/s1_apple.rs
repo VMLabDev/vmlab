@@ -5720,6 +5720,97 @@ fn the_vulkan_picture_of_honeykrisp_reaches_the_screen_and_matches_the_reference
     run.check(&boot, &reference);
 }
 
+/// GZ30 (GS1-GPU.md, GU19): the OpenGL and OpenGL ES versions that each
+/// driver states in the guest. The same kernel as GZ11's
+/// (`VMLAB_HV_TEST_APPLE_GZ11_LINUX`), whose initramfs has `gz30-version`
+/// (`hv/scripts/asahi-mesa/gz30-version.c`): on EGL's surfaceless platform
+/// it creates the highest context of OpenGL ES, OpenGL core and OpenGL
+/// compatibility that the driver gives and prints its version strings. It
+/// runs on Mesa's GL driver and then with `MESA_LOADER_DRIVER_OVERRIDE=zink`
+/// on the Vulkan driver, in one boot; both must end and the ES context
+/// must be there on both. The versions are a measurement, not a bar. The
+/// render node is that of GZ11's seam.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel of GZ11 and Mesa for aarch64 built from their pinned sources (just asahi-gz11)"
+)]
+fn the_gl_versions_of_the_gl_driver_and_of_zink_are_stated_in_the_guest() {
+    let Some(boot) = input("VMLAB_HV_TEST_APPLE_GZ11_LINUX") else {
+        eprintln!(
+            "skipping the versions of apple GZ30: set VMLAB_HV_TEST_APPLE_GZ11_LINUX (just asahi-gz11)"
+        );
+        return;
+    };
+    let node = std::env::var("VMLAB_HV_TEST_APPLE_GZ6_RENDER_NODE")
+        .unwrap_or_else(|_| "/dev/dri/renderD129".into());
+    assert_ne!(
+        node, "/dev/dri/renderD128",
+        "C2: the tests never take renderD128"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-gz30-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let mut display = serde_json::json!({
+        "device": "apple-boot-fb", "gpu": "agx",
+        "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
+    });
+    if node == "software" {
+        display["render_device"] = "software".into();
+    } else {
+        display["render_node"] = node.into();
+    }
+    let extra = serde_json::json!({ "display": display });
+    let mut machine = Running::start_with_extra(
+        dir.path(),
+        &boot,
+        &console,
+        8,
+        &none,
+        &none,
+        Some("apple-m1"),
+        &extra,
+    );
+    let log = machine.wait_for("asahi init: shell");
+    assert!(
+        log.contains("Initialized asahi"),
+        "{}",
+        machine.diagnostics()
+    );
+    let mut serial = console_client(&console);
+    let mut n = 0;
+    for zink in [false, true] {
+        let run = shell(
+            &mut machine,
+            &mut serial,
+            &mut n,
+            &format!(
+                "LD_LIBRARY_PATH=/lib:/usr/lib MESA_SHADER_CACHE_DISABLE=true HOME=/tmp {}/bin/gz30-version; echo gz30-version exit $?",
+                gz30_driver_env(zink)
+            ),
+        );
+        let driver = if zink { "zink" } else { "the GL driver" };
+        eprintln!("== gz30-version on {driver} ==\n{run}");
+        for line in [
+            "gz30-version: OpenGL ES 3.2: GL_VERSION OpenGL ES",
+            "gz30-version: done",
+            "gz30-version exit 0",
+        ] {
+            assert!(
+                run.contains(line),
+                "{driver}: the program lacks {line:?}\n{run}\n{}",
+                machine.diagnostics()
+            );
+        }
+    }
+    let complaints = hv_complaints(&machine);
+    assert!(complaints.is_empty(), "{complaints:#?}");
+    machine.quit();
+}
+
 /// A program of the gz11 stage's userland that renders a fixed scene and
 /// copies it into the middle of /dev/fb0, and what its seam asserts beside
 /// the picture.

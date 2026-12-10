@@ -5,6 +5,8 @@
 #
 #   run.sh assets                      builds the assets and runs nothing
 #   run.sh scene <gl|zink>             the seams of GZ11 and GZ20
+#   run.sh version                     the versions that both drivers
+#                                      state (gz30-version, GU19)
 #   run.sh gles2 <gl|zink> <first> <last> [<per>]
 #                                      the dEQP GLES 2 case files of GZ8b
 #                                      <first> to <last>, <per> files a boot
@@ -45,7 +47,9 @@ deqp=$d/deqp-gles2/deqp-gles2.img
 gz22=$d/linux-gz22/m1n1-linux-gz22.macho
 [ -s "$gz22" ] || gz22=$(scripts/asahi-linux.sh "$d/linux-gz22" "$src/build/m1n1.macho" gz22 "$userland") || exit 1
 gz11=$d/linux-gz11/m1n1-linux-gz11.macho
-[ -s "$gz11" ] || gz11=$(scripts/asahi-linux.sh "$d/linux-gz11" "$src/build/m1n1.macho" gz11 "$userland") || exit 1
+# The kernel of gz11 is built again when its initramfs lacks gz30-version.
+[ -s "$gz11" ] && [ -e "$d/linux-gz11/initramfs/bin/gz30-version" ] ||
+	gz11=$(scripts/asahi-linux.sh "$d/linux-gz11" "$src/build/m1n1.macho" gz11 "$userland") || exit 1
 ref11=$d/gz11-reference/reference.ppm
 [ -s "$ref11" ] || ref11=$(scripts/asahi-gz11-reference.sh "$d/gz11-reference") || exit 1
 ref20=$d/gz20-reference/reference.ppm
@@ -68,6 +72,11 @@ run() {
 }
 case "$what" in
 assets) exit 0 ;;
+version)
+	log=$b/results/version-$stamp.log
+	VMLAB_HV_TEST_APPLE_GZ11_LINUX="$gz11" run the_gl_versions_of_the_gl_driver_and_of_zink >"$log" 2>&1
+	echo "version exit $? log $log"
+	;;
 scene)
 	log=$b/results/scene-$driver-$stamp.log
 	start=$(date +%s)
@@ -99,5 +108,5 @@ gles2)
 		n=$((n + per))
 	done
 	;;
-*) echo "run.sh assets | scene <gl|zink> | gles2 <gl|zink> <first> <last> [<per>]" >&2; exit 2 ;;
+*) echo "run.sh assets | version | scene <gl|zink> | gles2 <gl|zink> <first> <last> [<per>]" >&2; exit 2 ;;
 esac
