@@ -2100,6 +2100,10 @@ pub fn debug_samples(
         .chain(program.main.iter())
         .any(|i| matches!(i.op, Op::Smpf | Op::Smpi));
     if !samples {
+        log_program(what, "GZ19e program", program);
+        if let Ok(u) = background::uniforms(users, slot, words, 64) {
+            log::debug!("apple/agx: {what}: GZ19e uniforms: {}", hex(&u));
+        }
         return;
     }
     log_program(what, "samples", program);
