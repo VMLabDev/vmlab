@@ -159,17 +159,31 @@ impl Tx<'_> {
             .find(|(s, _)| *s == slot)
             .map(|(_, e)| *e)
             .ok_or_else(|| format!("no extent of the image of ts{slot}"))?;
-        self.copy_in_by_address()?;
         let tile_class = format_class(ins.modifier("format").unwrap_or(0));
         let var = self.block(u32::from(offset), tile_class)?;
-        let class = self.image_class(slot)?;
+        // GZ28n: the image of a slot the device names by address (a format
+        // with no host storage image, GZ16c) is written in guest memory.
+        let address = self.address_image(slot);
+        let class = match &address {
+            Some(img) => img.format.class(),
+            None => {
+                self.copy_in_by_address()?;
+                self.image_class(slot)?
+            }
+        };
         if (class == Class::Float) != (tile_class == Class::Float) {
             return Err(format!(
                 "a block of {tile_class:?} texels into an image of {class:?} ones"
             ));
         }
-        let shape = Self::storage_shape(ins.modifier("dim").unwrap_or(0))?;
-        let (image_var, image_type) = self.storage_image(slot, class, shape)?;
+        let target = match address {
+            Some(img) => Target::Address(img),
+            None => {
+                let shape = Self::storage_shape(ins.modifier("dim").unwrap_or(0))?;
+                let (var, t) = self.storage_image(slot, class, shape)?;
+                Target::Storage(var, t)
+            }
+        };
         let x0 = self.read(&coord, 0, false).ok_or("coordinate")?;
         let y0 = self.read(&coord, 1, false).ok_or("coordinate")?;
         let layer = if arrayed {
@@ -226,23 +240,46 @@ impl Tx<'_> {
             &[var, i],
         );
         let texel = self.m.emit(op::LOAD, &t, &[ptr]);
-        let texel = if class == tile_class {
-            texel
-        } else {
-            self.m.emit(op::BITCAST, &vec4(class), &[texel])
-        };
-        let xy = match layer {
-            Some(layer) => {
-                let v3 = Type::Vector(Box::new(u.clone()), 3);
-                self.m.emit(op::COMPOSITE_CONSTRUCT, &v3, &[x, y, layer])
+        match &target {
+            Target::Storage(image_var, image_type) => {
+                let texel = if class == tile_class {
+                    texel
+                } else {
+                    self.m.emit(op::BITCAST, &vec4(class), &[texel])
+                };
+                let xy = match layer {
+                    Some(layer) => {
+                        let v3 = Type::Vector(Box::new(u.clone()), 3);
+                        self.m.emit(op::COMPOSITE_CONSTRUCT, &v3, &[x, y, layer])
+                    }
+                    None => {
+                        let v2 = Type::Vector(Box::new(u.clone()), 2);
+                        self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y])
+                    }
+                };
+                let image = self.m.emit(op::LOAD, image_type, &[*image_var]);
+                self.m.emit_void(op::IMAGE_WRITE, &[image, xy, texel]);
             }
-            None => {
-                let v2 = Type::Vector(Box::new(u.clone()), 2);
-                self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y])
+            Target::Address(img) => {
+                // The bits of each component, a float as its pattern, as
+                // an `imgw` by address hands them to the format.
+                let bits = if tile_class == Class::Uint {
+                    texel
+                } else {
+                    self.m.emit(op::BITCAST, &vec4(Class::Uint), &[texel])
+                };
+                let mut comps = [bits; 4];
+                for (c, comp) in comps.iter_mut().enumerate() {
+                    *comp = self.m.emit(op::COMPOSITE_EXTRACT, &u, &[bits, c as u32]);
+                }
+                let layer = match layer {
+                    Some(layer) => layer,
+                    None => self.m.constant_u32(0),
+                };
+                let (va, inside) = self.texel_place_of(img, x, y, layer)?;
+                self.store_texel(img, comps, va, inside);
             }
-        };
-        let image = self.m.emit(op::LOAD, &image_type, &[image_var]);
-        self.m.emit_void(op::IMAGE_WRITE, &[image, xy, texel]);
+        }
         self.m.emit_void(op::BRANCH, &[after]);
         self.m.label(after);
         self.m.emit_void(op::BRANCH, &[latch]);
@@ -254,6 +291,13 @@ impl Tx<'_> {
         self.m.label(merge);
         Ok(())
     }
+}
+
+/// Where an `imgwblk` writes its block: a storage image of the host, or
+/// the image's bytes in guest memory (GZ28n).
+enum Target {
+    Storage(Id, Type),
+    Address(super::texel::AddressImage),
 }
 
 #[cfg(test)]

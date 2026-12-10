@@ -950,9 +950,6 @@ impl Tx<'_> {
         }
         let l = img.layout;
         l.check()?;
-        let u = u32_type();
-        let w = u64_type();
-        let b = Type::Bool;
         let x = self.read(coord, 0, false).ok_or("coordinate")?;
         let y = self.read(coord, 1, false).ok_or("coordinate")?;
         // GZ26b2e: a multisampled image's coordinate holds the sample in
@@ -992,6 +989,42 @@ impl Tx<'_> {
         } else {
             (self.u(0), self.u(0))
         };
+        Ok(self.texel_place_at(img, [x, y, layer, sample]))
+    }
+
+    /// The GPU address of texel (`x`, `y`) of `layer` of the image by
+    /// address `img`, which has one sample, and whether it is inside the
+    /// level: the place an `imgwblk` writes each texel of its block
+    /// (GZ28n).
+    pub(super) fn texel_place_of(
+        &mut self,
+        img: &AddressImage,
+        x: Id,
+        y: Id,
+        layer: Id,
+    ) -> Result<(Id, Id), String> {
+        kernel_or_fragment(self)?;
+        img.format.check()?;
+        img.layout.check()?;
+        if img.layout.samples > 1 {
+            return Err(format!(
+                "an image of {} samples written as a block",
+                img.layout.samples
+            ));
+        }
+        let sample = self.u(0);
+        Ok(self.texel_place_at(img, [x, y, layer, sample]))
+    }
+
+    /// The GPU address of the texel of `img` at `x`, `y`, `layer` and
+    /// `sample`, and whether it is inside the level: the arithmetic of
+    /// [`TexelLayout::sample_offset`] on the module's values.
+    fn texel_place_at(&mut self, img: &AddressImage, at: [Id; 4]) -> (Id, Id) {
+        let l = img.layout;
+        let u = u32_type();
+        let w = u64_type();
+        let b = Type::Bool;
+        let [x, y, layer, sample] = at;
         let mut inside = None;
         for (v, n) in [
             (x, l.width),
@@ -1058,7 +1091,7 @@ impl Tx<'_> {
         let base = self.m.constant_u64(l.base);
         let va = self.m.emit(op::I_ADD, &w, &[base, layer_off]);
         let va = self.m.emit(op::I_ADD, &w, &[va, within]);
-        Ok((va, inside))
+        (va, inside)
     }
 
     /// The bits of the 16-bit `v` spread to the even positions.
@@ -1108,6 +1141,14 @@ impl Tx<'_> {
             };
         }
         let (va, inside) = self.texel_place(img, coord, s)?;
+        self.store_texel(img, comps, va, inside);
+        Ok(())
+    }
+
+    /// The store of the texel `comps` (the bits of each component, a float
+    /// as its 32-bit pattern) into `img` at the GPU address `va`, when
+    /// `inside` and the kernel's thread is active.
+    pub(super) fn store_texel(&mut self, img: &AddressImage, comps: [Id; 4], va: Id, inside: Id) {
         let words = self.encode_texel(&img.format, comps);
         let cond = self.and_active_flag(inside);
         let w = u64_type();
@@ -1128,7 +1169,6 @@ impl Tx<'_> {
         }
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
-        Ok(())
     }
 
     /// `cond`, and the flag of the guard of the global size where the
