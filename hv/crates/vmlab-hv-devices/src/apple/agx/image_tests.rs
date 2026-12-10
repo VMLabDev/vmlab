@@ -19,7 +19,7 @@ use super::texture::{Dimension, Texture, decode_texture, encode_texture};
 
 const ADDRESS: u64 = 0x12_3456_0000;
 
-fn shape(tiling: Tiling, bytes: u32, width: u32, height: u32, layers: u32) -> Shape {
+pub(super) fn shape(tiling: Tiling, bytes: u32, width: u32, height: u32, layers: u32) -> Shape {
     Shape {
         tiling,
         element: Element::pixel(bytes),
@@ -52,7 +52,7 @@ fn noise(n: usize, seed: u64) -> Vec<u8> {
 
 /// The image as Mesa's two descriptors name it: the PBE of `level` and the
 /// texture descriptor of the same view.
-fn pair(
+pub(super) fn pair(
     shape: Shape,
     dimension: Dimension,
     channels: u64,
