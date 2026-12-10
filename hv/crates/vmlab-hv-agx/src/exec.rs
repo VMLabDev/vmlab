@@ -1119,6 +1119,8 @@ fn run_parsed(
                     bits: env.sample_id as u32 as u64,
                     width: 32,
                 },
+                // GZ28: the executor runs no helper invocation.
+                Some(num::BUILTIN_HELPER_INVOCATION) => Val::Bool(false),
                 // GZ26b2b: the layer of a fragment invocation is the third
                 // of its invocation numbers.
                 Some(num::BUILTIN_LAYER) => Val::Int {
