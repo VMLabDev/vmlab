@@ -912,10 +912,7 @@ fn spirv_val_offsets(words: &[u32], name: &str) -> Result<(), String> {
     // removes its folder after it.
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "vmlab-agx-gz28c-{}-{call}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("vmlab-agx-gz28c-{}-{call}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{name}.spv"));
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
