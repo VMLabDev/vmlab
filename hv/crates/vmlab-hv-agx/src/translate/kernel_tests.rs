@@ -819,6 +819,7 @@ fn a_fragment_shader_stores_its_sample_masks_and_the_samples_of_the_tile() {
 /// registers' integers; into any other its class stays unsigned.
 #[test]
 fn an_integer_store_into_a_signed_target_is_a_signed_output() {
+    use crate::translate::Class;
     // `ldimm r4, -5`, `ldimm r5, 7`, `ldimm r6, 0x80000000`, `ldimm r7, 0`,
     // `pixwait 12, 0`, `st_tile r4_r5_r6_r7, 0, 255, 0, i32, xyzw`, `stop`.
     let ldimm = |reg: u8, v: u32| {
@@ -837,7 +838,7 @@ fn an_integer_store_into_a_signed_target_is_a_signed_output() {
     let st = program
         .main
         .iter()
-        .find(|i| i.op == Op::StTile)
+        .find(|i| i.op == crate::isa::Op::StTile)
         .expect("a st_tile");
     assert_eq!(
         enum_name(crate::isa::FORMAT, st.modifier("format").unwrap()),
