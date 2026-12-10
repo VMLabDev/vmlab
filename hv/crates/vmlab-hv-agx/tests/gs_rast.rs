@@ -20,7 +20,7 @@ use std::path::Path;
 use serde_json::Value;
 use vmlab_hv_agx::exec::{self, Env, Sample};
 use vmlab_hv_agx::program::{Program, from_parts};
-use vmlab_hv_agx::translate::{Bindings, Class, Stage, translate};
+use vmlab_hv_agx::translate::{Bindings, Class, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate};
 
 fn corpus() -> Vec<Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/gs_rast.jsonl");
@@ -84,6 +84,34 @@ const COLORS: [[f32; 4]; 4] = [
     [0.0, 0.0, 1.0, 1.0],
     [1.0, 1.0, 0.0, 1.0],
 ];
+
+/// The device addresses of the address table of GD4, of its eight zero
+/// bytes and of the guest memory below 32 MiB, page for page
+/// (`translate::vertex`).
+const TABLE: u64 = 0x1000_0000;
+const ZERO: u64 = 0x2000_0000;
+const DEVICE: u64 = 0x5000_0000;
+
+/// The word at device address `a`: the table that maps the first 32 MiB
+/// of GPU addresses onto [`DEVICE`], its zero bytes, and `guest`'s words.
+fn device_word(guest: &HashMap<u64, u32>, a: u64) -> Option<u32> {
+    let second = TABLE + 8 * TABLE_TOP;
+    if (TABLE..second + 8 * TABLE_SECOND).contains(&a) {
+        let i = (a - TABLE) / 8;
+        let e = if i == 0 {
+            second
+        } else if i >= TABLE_TOP {
+            DEVICE + (i - TABLE_TOP) * PAGE
+        } else {
+            0
+        };
+        return Some(if a.is_multiple_of(8) { e as u32 } else { (e >> 32) as u32 });
+    }
+    if (ZERO..ZERO + 8).contains(&a) {
+        return Some(0);
+    }
+    guest.get(&a.checked_sub(DEVICE)?).copied()
+}
 
 const CONSTANTS: u64 = 0x10_0000;
 const PARAMS: u64 = 0x20_0000;
@@ -184,8 +212,9 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
     let reads = std::cell::RefCell::new(Vec::new());
     let read = |a: u64| {
         reads.borrow_mut().push(a);
-        mem.get(&a).copied()
+        device_word(&mem, a)
     };
+    let push = [TABLE as u32, 0, ZERO as u32, 0];
     let none = |_, _, _, _| [0u32; 4];
     let mut out = Vec::new();
     for (prim, count) in COUNTS.iter().enumerate() {
@@ -201,7 +230,7 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
                 inputs: &exec::no_inputs,
                 sample: &texel,
                 vertex: [vid, 0],
-                push: &[],
+                push: &push,
                 memory: &read,
             };
             let e = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{name} vertex {vid}: {e}; reads {:x?}", reads.borrow()));
