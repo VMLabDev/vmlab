@@ -1296,8 +1296,12 @@ takes them, so all three pass again.
   The measurements above were taken at `566665953`, before the merge. With
   the merge, a thread that reaches 2^23 steps saves itself where GZ27i
   refused it by name, so the 16 MiB cases GZ27i lists as refused at 2^23
-  steps go on in resumed submissions. A RADV run was not done after the
-  merge.
+  steps go on in resumed submissions. `buffer.ssbo` was not run again on
+  RADV after the merge. The device tests were, at `37d2bce22`
+  (`gz27h2-merge-agx-tests.txt`): `apple::agx` on lavapipe 342 passed and
+  0 failed, `apple::agx::render_tests` on RADV `renderD129` under the lock
+  59 passed and 0 failed, the loop test resumed in 7 submissions on both,
+  and no device was lost.
 - F4 and H4 as GZ27g left them. A draw's thread does not save itself: its
   render cannot be resumed in part, and it is refused by name as in GZ27f.
 
