@@ -375,7 +375,11 @@ impl<'a> Dispatches<'a> {
         let format = u.image.storage_format().map_err(what)?;
         // GZ28j (F9): the span ends at the view's level, which a one-level
         // view near the end of an image does not read past.
-        let tree = u.image.miptree().map_err(what)?.through_level(u.image.level);
+        let tree = u
+            .image
+            .miptree()
+            .map_err(what)?
+            .through_level(u.image.level);
         let (extent, layers) = u.image.extent(&tree);
         let (_, len) = u.image.view_range(&tree);
         if self.image_bytes + len > MAX_JOB_IMAGE_BYTES {

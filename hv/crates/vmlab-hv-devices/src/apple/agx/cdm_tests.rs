@@ -1887,7 +1887,10 @@ fn kernel_on_compressed_image(place: impl Fn(&super::miptree::Miptree, u64) -> u
     let mut r = Recorder::default();
     compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     assert_eq!(r.dispatches.len(), 1, "{:?}", r.events);
-    assert!(read(image_va, tree.size as usize) == before, "the texels kept");
+    assert!(
+        read(image_va, tree.size as usize) == before,
+        "the texels kept"
+    );
     assert_eq!(read(meta_va, meta_size)[at..at + 8], plain, "tile (1, 0)");
 
     // A solid tile whose copies differ is refused by name.

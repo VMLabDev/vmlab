@@ -169,11 +169,20 @@ fn a_compressed_level_is_decompressed_in_place_and_marked_uncompressed() {
     }
     let n = c.decompress(&tree, &mut guest, &mut meta).unwrap();
     assert_eq!(n.solid, solids.len());
-    assert_eq!(n, Decompressed { solid: 3, undefined: 0 });
+    assert_eq!(
+        n,
+        Decompressed {
+            solid: 3,
+            undefined: 0
+        }
+    );
     assert!(guest == want, "the texels of the decompressed level");
     assert!(meta == want_meta, "the metadata of the decompressed level");
     // A second pass finds nothing to do.
-    assert_eq!(c.decompress(&tree, &mut guest, &mut meta).unwrap(), Decompressed::default());
+    assert_eq!(
+        c.decompress(&tree, &mut guest, &mut meta).unwrap(),
+        Decompressed::default()
+    );
     assert!(guest == want && meta == want_meta);
 }
 
@@ -199,7 +208,13 @@ fn a_tile_neither_plain_nor_solid_is_undefined_texels_and_a_solid_one_is_checked
     set_word(&tree, &mut meta, 0, 0, 1, 1, mixed);
     let texels = guest.clone();
     let n = c.decompress(&tree, &mut guest, &mut meta).unwrap();
-    assert_eq!(n, Decompressed { solid: 0, undefined: 2 });
+    assert_eq!(
+        n,
+        Decompressed {
+            solid: 0,
+            undefined: 2
+        }
+    );
     assert!(guest == texels, "the texels kept");
     let mut want = vec![0u8; size];
     tree.mark_uncompressed(&mut want);
@@ -228,7 +243,10 @@ fn a_tile_neither_plain_nor_solid_is_undefined_texels_and_a_solid_one_is_checked
     let mut meta = vec![0xffu8; size];
     let mut guest = noise(tree.size as usize, 5);
     let before = (guest.clone(), meta.clone());
-    assert_eq!(c.decompress(&tree, &mut guest, &mut meta).unwrap(), Decompressed::default());
+    assert_eq!(
+        c.decompress(&tree, &mut guest, &mut meta).unwrap(),
+        Decompressed::default()
+    );
     assert!((guest, meta) == before);
 }
 
@@ -412,15 +430,27 @@ fn decompressing_an_image_for_a_load_changes_no_texel_any_reader_sees() {
     let (mut after, mut after_meta) = (guest.clone(), meta.clone());
     c.decompress(&tree, &mut after, &mut after_meta).unwrap();
     let mut seen_after = after.clone();
-    assert_eq!(tree.resolve_compression(&mut seen_after, &after_meta), Ok(0));
+    assert_eq!(
+        tree.resolve_compression(&mut seen_after, &after_meta),
+        Ok(0)
+    );
     let level0 = |g: &[u8]| -> Vec<u8> {
         let host = tree.to_host(g);
         host[..tree.host_offset(1) as usize].to_vec()
     };
-    assert!(level0(&seen_after) == level0(&seen), "a reader sees the same texels");
-    assert!(level0(&after) == level0(&seen), "the texels are those plainly");
+    assert!(
+        level0(&seen_after) == level0(&seen),
+        "a reader sees the same texels"
+    );
+    assert!(
+        level0(&after) == level0(&seen),
+        "the texels are those plainly"
+    );
     // Level 1, which the view does not name, keeps its bytes and its words.
-    assert!(tree.to_host(&after)[tree.host_offset(1) as usize..] == tree.to_host(&guest)[tree.host_offset(1) as usize..]);
+    assert!(
+        tree.to_host(&after)[tree.host_offset(1) as usize..]
+            == tree.to_host(&guest)[tree.host_offset(1) as usize..]
+    );
     let (at1, _, _) = m.levels[1];
     let end1 = m.levels.get(2).map_or(m.layer_stride, |l| l.0);
     assert!(after_meta[at1 as usize..end1 as usize] == meta[at1 as usize..end1 as usize]);
