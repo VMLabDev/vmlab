@@ -1247,6 +1247,12 @@ impl<'a> Dispatches<'a> {
 
 impl compute::Dispatcher for Dispatches<'_> {
     fn dispatch(&mut self, users: &mut UserVm, dispatch: Dispatch) -> Result<(), String> {
+        if dispatch.sample_offsets && !self.gpu.features.sample_offsets {
+            return Err(format!(
+                "the launch at {:#x}: a sample at a texel offset the kernel computes, outside a gather, which needs VK_KHR_maintenance8 and shaderImageGatherExtended, which {} lacks (GZ28c)",
+                dispatch.at, self.gpu.name
+            ));
+        }
         // SAFETY: see `record`.
         unsafe { self.record(users, &dispatch) }
     }

@@ -40,10 +40,15 @@
 //! - `gather_*`: `OpImageGather` of the component, `OpImageDrefGather`
 //!   with `shadow` (which takes no component).
 //! - An offset: `ConstOffset` when the register holds a constant the
-//!   translation knows, which is how Mesa writes it; a gather also takes a
-//!   computed one (`Offset`, `ImageGatherExtended`). Vulkan allows `Offset`
-//!   on gathers only, so any other computed offset is refused.
-//! - `smpi`: `OpImageFetch` with its level (or sample) and offset.
+//!   translation knows, which is how Mesa writes it. The operand is a
+//!   register for every form, so the chip takes a computed offset on any
+//!   sample, and Mesa's Vulkan driver writes one for `maintenance8`'s
+//!   offsets that are not constants (GZ28c). A sample takes it as `Offset`
+//!   (`ImageGatherExtended`), which outside a gather is the host's
+//!   `maintenance8` ([`super::Interface::sample_offsets`]).
+//! - `smpi`: `OpImageFetch` with its level (or sample) and offset; a
+//!   computed offset is added to the integer coordinate, which is what
+//!   `texelFetchOffset` means.
 //!
 //! `rw` (with or without `coherent`) is the load of an image in a kernel
 //! (GZ16): a fetch, of the storage image of a written image when the slot
@@ -544,21 +549,24 @@ impl Tx<'_> {
             return Err("a comparison without its reference, or the reverse".into());
         }
         let mut ops = Operands::default();
+        // GZ28c: a fetch's computed offset, added to its coordinate.
+        let mut fetch_offset = None;
         if let Some(k) = offset_at {
             if s.dim == num::DIM_CUBE {
                 return Err("an offset on a cube".into());
             }
             match self.offset(&zs, k, s.comps)? {
                 (Some(c), _) => ops.add(num::IMAGE_OPERANDS_CONST_OFFSET, &[c]),
-                (None, v) if gather != 0 => {
+                (None, v) if fetch => fetch_offset = Some(v),
+                (None, v) => {
+                    // GZ28c: outside a gather `Offset` is the host's
+                    // `maintenance8` (the interface says so, and the
+                    // renderer refuses the module where the host lacks it).
+                    if gather == 0 {
+                        self.iface.sample_offsets = true;
+                    }
                     self.m.capability(num::CAP_IMAGE_GATHER_EXTENDED);
                     ops.add(num::IMAGE_OPERANDS_OFFSET, &[v]);
-                }
-                (None, _) => {
-                    return Err(
-                        "an offset that is not a constant, which Vulkan takes on a gather only"
-                            .into(),
-                    );
                 }
             }
         }
@@ -602,7 +610,22 @@ impl Tx<'_> {
             // Integer coordinates, then the layer or the sample.
             let mut parts = Vec::new();
             for i in 0..s.comps {
-                parts.push(self.read(&coord, i, false).ok_or("coordinate")?);
+                let mut c = self.read(&coord, i, false).ok_or("coordinate")?;
+                // GZ28c: `texelFetchOffset` is the fetch of the coordinate
+                // plus the offset, so a computed offset is added to it here
+                // rather than taken as `Offset`, which Vulkan allows on a
+                // gather only without `maintenance8`.
+                if let Some(v) = fetch_offset {
+                    let o = if s.comps == 1 {
+                        v
+                    } else {
+                        self.m
+                            .emit(op::COMPOSITE_EXTRACT, &int_type(), &[v, u32::from(i)])
+                    };
+                    let o = self.m.emit(op::BITCAST, &u32_type(), &[o]);
+                    c = self.m.emit(op::I_ADD, &u32_type(), &[c, o]);
+                }
+                parts.push(c);
             }
             let extra = if s.arrayed || s.ms {
                 Some(self.read(&coord, s.comps, false).ok_or("coordinate")?)
