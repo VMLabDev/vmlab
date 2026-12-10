@@ -5164,10 +5164,7 @@ fn ms_zs_scene(samples: u32) -> Scene {
                 ("Scale Z", f(0.5)),
             ],
         ),
-        pack(
-            "Cull",
-            &[("Front face CCW", 0), ("Flat shading vertex", 3)],
-        ),
+        pack("Cull", &[("Front face CCW", 0), ("Flat shading vertex", 3)]),
         pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
         pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
         pack("Fragment Shader Word 2", &[]),
@@ -5281,7 +5278,10 @@ fn a_multisampled_depth_and_stencil_plan_lays_out_every_sample() {
         };
         let depth = z.image(false, MS_DEPTH);
         assert_eq!(depth.packed_size(), (64 * 32 * 4 * samples) as usize);
-        assert_eq!(z.image(true, MS_STENCIL).packed_size(), (64 * 32 * samples) as usize);
+        assert_eq!(
+            z.image(true, MS_STENCIL).packed_size(),
+            (64 * 32 * samples) as usize
+        );
         let (sx, sy) = match samples {
             4 => (2, 2),
             2 => (1, 2),

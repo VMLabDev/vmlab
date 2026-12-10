@@ -583,8 +583,12 @@ impl VulkanRenderer {
             _ => 1,
         };
         if layers > 1
-            && draw::zs_plan(&fragment, plan.as_ref().unwrap_or(&Plan::default()), samples)?
-                .is_some()
+            && draw::zs_plan(
+                &fragment,
+                plan.as_ref().unwrap_or(&Plan::default()),
+                samples,
+            )?
+            .is_some()
         {
             return Err(format!(
                 "a render of {layers} layers with a depth or stencil buffer, which the renderer does not draw yet (GZ26b2b)"
@@ -4521,7 +4525,17 @@ impl Gpu {
                 if let (Some((z, host, buffer)), Some((image, view, _))) = (&zs, zs_image)
                     && ms
                 {
-                    self.zs_ms_upload(cb, z, host, buffer, image, view, &zs_ms, &zs_spreads, samples);
+                    self.zs_ms_upload(
+                        cb,
+                        z,
+                        host,
+                        buffer,
+                        image,
+                        view,
+                        &zs_ms,
+                        &zs_spreads,
+                        samples,
+                    );
                 } else if let (Some((z, host, buffer)), Some((image, _, _))) = (&zs, zs_image) {
                     let loads = [
                         (
