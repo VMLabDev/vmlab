@@ -5879,7 +5879,11 @@ fn shadow_main() -> Vec<u8> {
         "7e19400a8000",
         "7e1d400a8000",
     ] {
-        code.extend((0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()));
+        code.extend(
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()),
+        );
     }
     code
 }

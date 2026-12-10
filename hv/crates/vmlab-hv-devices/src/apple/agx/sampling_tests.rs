@@ -416,7 +416,15 @@ fn the_depth_image_of_a_comparison_is_a_host_depth_format() {
     let mut ms = texture(shape(8, 8, 1, false), Dimension::D2, 0x21, 4);
     ms.shape.samples = 4;
     let tree = ms.miptree().unwrap();
-    let why = host_image(&ms, &tree, &Image { ms: true, ..depth(1, false) }).unwrap_err();
+    let why = host_image(
+        &ms,
+        &tree,
+        &Image {
+            ms: true,
+            ..depth(1, false)
+        },
+    )
+    .unwrap_err();
     assert!(why.contains("depth comparison of a multisampled"), "{why}");
 }
 
