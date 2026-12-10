@@ -13,7 +13,8 @@
 //! depth: the view's layers are as far apart as the 3D image's.
 
 use super::image::{
-    Compressed, WrittenImage, decode_pbe, decode_written, encode_compressed_pbe, encode_pbe,
+    Compressed, Decompressed, WrittenImage, decode_pbe, decode_written, encode_compressed_pbe,
+    encode_pbe,
 };
 use super::miptree::{self, Element, Miptree, Shape, Tiling};
 use super::target::solid_tile_word;
@@ -167,17 +168,22 @@ fn a_compressed_level_is_decompressed_in_place_and_marked_uncompressed() {
         }
     }
     let n = c.decompress(&tree, &mut guest, &mut meta).unwrap();
-    assert_eq!(n, solids.len());
-    assert_eq!(n, 3);
+    assert_eq!(n.solid, solids.len());
+    assert_eq!(n, Decompressed { solid: 3, undefined: 0 });
     assert!(guest == want, "the texels of the decompressed level");
     assert!(meta == want_meta, "the metadata of the decompressed level");
     // A second pass finds nothing to do.
-    assert_eq!(c.decompress(&tree, &mut guest, &mut meta).unwrap(), 0);
+    assert_eq!(c.decompress(&tree, &mut guest, &mut meta).unwrap(), Decompressed::default());
     assert!(guest == want && meta == want_meta);
 }
 
+/// GZ28j (F10): a metadata word that is neither plain nor solid is memory
+/// the image never wrote (the model writes no other word): its tile keeps
+/// its texels, undefined ones, and is marked uncompressed with the rest.
+/// A solid tile, which the model wrote, whose eight copies differ is still
+/// refused by name.
 #[test]
-fn a_compressed_tile_the_model_does_not_decode_is_refused_by_name() {
+fn a_tile_neither_plain_nor_solid_is_undefined_texels_and_a_solid_one_is_checked() {
     let c = Compressed {
         image: image(Dimension::D2, shape(4, 32, 32, 1), 0),
         meta: META,
@@ -187,11 +193,24 @@ fn a_compressed_tile_the_model_does_not_decode_is_refused_by_name() {
     let mut guest = noise(tree.size as usize, 3);
     let mut meta = vec![0u8; size];
     set_word(&tree, &mut meta, 0, 0, 1, 0, 0x0123_4567_89ab_cdef);
-    let err = c.decompress(&tree, &mut guest, &mut meta).unwrap_err();
-    assert!(
-        err.contains("(1, 0)") && err.contains("does not decode"),
-        "{err}"
-    );
+    // A mix: one subtile solid, the rest plain.
+    let plain = miptree::uncompressed_tile_word(4).unwrap();
+    let mixed = (plain & !0xff) | (solid_tile_word(4).unwrap() & 0xff);
+    set_word(&tree, &mut meta, 0, 0, 1, 1, mixed);
+    let texels = guest.clone();
+    let n = c.decompress(&tree, &mut guest, &mut meta).unwrap();
+    assert_eq!(n, Decompressed { solid: 0, undefined: 2 });
+    assert!(guest == texels, "the texels kept");
+    let mut want = vec![0u8; size];
+    tree.mark_uncompressed(&mut want);
+    assert!(meta == want, "every tile marked uncompressed");
+    // The reader of a texture takes the same tiles as plain.
+    let mut meta = vec![0u8; size];
+    set_word(&tree, &mut meta, 0, 0, 1, 0, 0x0123_4567_89ab_cdef);
+    set_word(&tree, &mut meta, 0, 0, 1, 1, mixed);
+    let mut read = texels.clone();
+    assert_eq!(tree.resolve_compression(&mut read, &meta), Ok(2));
+    assert!(read == texels);
     // A solid tile whose eight copies differ is not a solid tile.
     let mut meta = vec![0u8; size];
     set_word(&tree, &mut meta, 0, 0, 0, 1, solid_tile_word(4).unwrap());
@@ -209,7 +228,7 @@ fn a_compressed_tile_the_model_does_not_decode_is_refused_by_name() {
     let mut meta = vec![0xffu8; size];
     let mut guest = noise(tree.size as usize, 5);
     let before = (guest.clone(), meta.clone());
-    assert_eq!(c.decompress(&tree, &mut guest, &mut meta).unwrap(), 0);
+    assert_eq!(c.decompress(&tree, &mut guest, &mut meta).unwrap(), Decompressed::default());
     assert!((guest, meta) == before);
 }
 
@@ -239,7 +258,7 @@ fn a_solid_tile_of_a_multisampled_image_fills_every_sample_of_its_pixels() {
             want[at..at + 16].copy_from_slice(&colour.repeat(4));
         }
     }
-    assert_eq!(c.decompress(&tree, &mut guest, &mut meta).unwrap(), 1);
+    assert_eq!(c.decompress(&tree, &mut guest, &mut meta).unwrap().solid, 1);
     assert!(guest == want);
 }
 
@@ -300,4 +319,109 @@ fn a_view_of_one_layer_takes_more_levels_named_than_its_sides_give() {
     let mut many = s;
     many.min_levels = miptree::MAX_LEVELS + 1;
     assert!(Miptree::new(many).unwrap_err().contains("levels"));
+}
+
+/// GZ28j (F9): a view of one level of a block-compressed image in a format
+/// of its blocks starts at the level's address and names the image's
+/// `Page-aligned layers`, so its layout is a whole page long, which runs
+/// past the image when the level is near its end. Through its level, the
+/// span ends at the level's last element: the view is read and written
+/// back from exactly those bytes, as from the padded span.
+#[test]
+fn a_one_level_view_spans_to_its_last_element_and_no_further() {
+    // A level of 4 by 3 blocks of 16 bytes (an ASTC 4x4 level of 16 by 12
+    // texels) viewed as rgba32ui, mipmapped and page aligned as the PBE
+    // names it.
+    let mut s = shape(16, 4, 3, 1);
+    s.mipmapped = true;
+    s.page_aligned_layers = true;
+    let w = image(Dimension::D2, s, 0);
+    let padded = w.miptree().unwrap();
+    assert_eq!(padded.size, miptree::PAGE);
+    let tree = padded.through_level(0);
+    assert_eq!(tree.levels.len(), 1);
+    assert_eq!(tree.levels[0], padded.levels[0]);
+    // The level is its own 4 by 4 tile: its last element, (3, 2), is at
+    // Morton index 13.
+    assert_eq!(tree.size, 14 * 16);
+    assert_eq!(tree.size, padded.offset(0, 0, 3, 2) + 16);
+    let guest = noise(tree.size as usize, 9);
+    let mut long = guest.clone();
+    long.resize(padded.size as usize, 0xcd);
+    let view = w.view_from(&tree, &guest);
+    assert_eq!(view, w.view_from(&padded, &long));
+    let new = noise(view.len(), 10);
+    let mut short = guest.clone();
+    w.write_back(&tree, &mut short, &new);
+    w.write_back(&padded, &mut long, &new);
+    assert!(short[..] == long[..short.len()]);
+    assert!(long[short.len()..].iter().all(|&b| b == 0xcd));
+
+    // Every level up to the view's is kept, and of an array the span ends
+    // in the last layer: level 1 of a 64 by 64 array of two layers.
+    let mut s = shape(4, 64, 64, 2);
+    s.mipmapped = true;
+    s.page_aligned_layers = true;
+    let full = Miptree::new(s).unwrap();
+    let tree = full.through_level(1);
+    assert_eq!(tree.levels[..], full.levels[..2]);
+    assert_eq!(tree.layer_stride, full.layer_stride);
+    assert_eq!(tree.size, full.offset(1, 1, 31, 31) + 4);
+    assert!(tree.size < full.size);
+}
+
+/// GZ28j (N2): decompressing a compressed image a kernel only loads
+/// changes guest memory, and no reader of it sees the change: the texels
+/// every tile gives through its metadata (`resolve_compression`) are the
+/// same before and after, and after it the texels are those plainly.
+#[test]
+fn decompressing_an_image_for_a_load_changes_no_texel_any_reader_sees() {
+    let mut s = shape(4, 64, 32, 2);
+    s.mipmapped = true;
+    let c = Compressed {
+        image: image(Dimension::D2Array, s, 0),
+        meta: META,
+    };
+    let tree = c.tree().unwrap();
+    let m = tree.metadata.clone().unwrap();
+    let plain = miptree::uncompressed_tile_word(4).unwrap();
+    let solid = solid_tile_word(4).unwrap();
+    let mut guest = noise(tree.size as usize, 13);
+    let mut meta = vec![0u8; m.size as usize];
+    for z in 0..2 {
+        for ty in 0..2 {
+            for tx in 0..4 {
+                let word = match (tx + ty + z) % 4 {
+                    0 => 0,
+                    1 => plain,
+                    2 => 0x5555_5555_5555_5555,
+                    _ => solid,
+                };
+                set_word(&tree, &mut meta, 0, z, tx, ty, word);
+                if word == solid {
+                    let colour = [tx as u8, ty as u8, z as u8, 0x77];
+                    let from = tree.offset(0, z, tx * 16, ty * 16) as usize;
+                    guest[from..from + 32].copy_from_slice(&colour.repeat(8));
+                }
+            }
+        }
+    }
+    // What a reader saw before: the texels through the metadata.
+    let mut seen = guest.clone();
+    tree.resolve_compression(&mut seen, &meta).unwrap();
+    let (mut after, mut after_meta) = (guest.clone(), meta.clone());
+    c.decompress(&tree, &mut after, &mut after_meta).unwrap();
+    let mut seen_after = after.clone();
+    assert_eq!(tree.resolve_compression(&mut seen_after, &after_meta), Ok(0));
+    let level0 = |g: &[u8]| -> Vec<u8> {
+        let host = tree.to_host(g);
+        host[..tree.host_offset(1) as usize].to_vec()
+    };
+    assert!(level0(&seen_after) == level0(&seen), "a reader sees the same texels");
+    assert!(level0(&after) == level0(&seen), "the texels are those plainly");
+    // Level 1, which the view does not name, keeps its bytes and its words.
+    assert!(tree.to_host(&after)[tree.host_offset(1) as usize..] == tree.to_host(&guest)[tree.host_offset(1) as usize..]);
+    let (at1, _, _) = m.levels[1];
+    let end1 = m.levels.get(2).map_or(m.layer_stride, |l| l.0);
+    assert!(after_meta[at1 as usize..end1 as usize] == meta[at1 as usize..end1 as usize]);
 }

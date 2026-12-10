@@ -1670,10 +1670,34 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
 /// before its launch: the job forgets its host copies, a solid tile is
 /// filled with its colour and every tile of the view's level is marked
 /// uncompressed, and the kernel reaches the image as one that is not
-/// compressed. A tile in a mode the model does not decode fails the job by
-/// name before anything is dispatched.
+/// compressed. GZ28j (F10): a tile whose metadata is neither plain nor
+/// solid is memory the image never wrote; its texels are kept, it is
+/// marked uncompressed and the job runs. A solid tile whose copies differ
+/// still fails the job by name before anything is dispatched.
 #[test]
 fn a_kernel_that_writes_a_compressed_image_has_it_decompressed_before_its_launch() {
+    kernel_on_compressed_image(|tree, _| {
+        let span = tree.size;
+        assert!(span <= super::uat::PAGE);
+        super::fuzzing::UVA + 5 * super::uat::PAGE
+    });
+}
+
+/// GZ28j (F9, N3): the image's layout ends a whole tile (here a page) past
+/// its address, but its one level ends half way: an image placed so that
+/// its level ends at the last mapped page is decompressed and dispatched,
+/// its span read and written up to the level's last texel and no further.
+#[test]
+fn a_compressed_image_whose_level_ends_at_the_last_mapped_page_is_decompressed() {
+    kernel_on_compressed_image(|tree, padded| {
+        assert!(tree.size < padded, "{} of {padded}", tree.size);
+        super::fuzzing::UVA + super::fuzzing::USER_PAGES * super::uat::PAGE - tree.size
+    });
+}
+
+/// The scene of the two tests above: the image at the address `place`
+/// gives for its span (the layout through its level) and its padded size.
+fn kernel_on_compressed_image(place: impl Fn(&super::miptree::Miptree, u64) -> u64) {
     use super::compute;
     use super::fuzzing::{self, Scene};
     use super::image::{Compressed, WrittenImage, encode_compressed_pbe};
@@ -1703,7 +1727,6 @@ fn a_kernel_that_writes_a_compressed_image_has_it_decompressed_before_its_launch
     let words = fuzzing::UVA + 3 * PAGE;
     let code = words + 0x100;
     let heap = fuzzing::UVA + 4 * PAGE;
-    let image_va = fuzzing::UVA + 5 * PAGE;
     let meta_va = fuzzing::UVA + 6 * PAGE;
     let job = Job {
         pipe: pipe::COMPUTE,
@@ -1745,6 +1768,23 @@ fn a_kernel_that_writes_a_compressed_image_has_it_decompressed_before_its_launch
         compressed: false,
         samples: 1,
     };
+    let padded = Compressed {
+        image: WrittenImage {
+            dimension: Dimension::D2,
+            channels: 0x38,
+            kind: 4,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            level: 0,
+            address: 0,
+            shape,
+        },
+        meta: meta_va,
+    }
+    .tree()
+    .unwrap();
+    let span = padded.through_level(0);
+    let image_va = place(&span, padded.size);
     let image = WrittenImage {
         dimension: Dimension::D2,
         channels: 0x38,
@@ -1759,8 +1799,9 @@ fn a_kernel_that_writes_a_compressed_image_has_it_decompressed_before_its_launch
         image,
         meta: meta_va,
     };
-    let tree = c.tree().unwrap();
-    assert!(tree.size <= PAGE && tree.metadata.as_ref().unwrap().size <= PAGE);
+    let tree = c.tree().unwrap().through_level(0);
+    assert_eq!(tree, span);
+    assert!(tree.metadata.as_ref().unwrap().size <= PAGE);
     let tex = encode_texture(&Texture {
         dimension: Dimension::D2,
         channels: 0x38,
@@ -1835,14 +1876,27 @@ fn a_kernel_that_writes_a_compressed_image_has_it_decompressed_before_its_launch
         assert_eq!(got[at..at + 8], plain, "tile ({tx}, 0)");
     }
 
-    // A tile in a mode the model does not decode.
+    // F10: a tile in neither mode is undefined texels, kept and marked.
     let at = tree.metadata_offset(0, 0, 1, 0).unwrap() as usize;
     let mut meta = got;
     meta[at..at + 8].copy_from_slice(&0x1111_2222_3333_4444u64.to_le_bytes());
     write(meta_va, &meta);
+    let before = read(image_va, tree.size as usize);
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
+    assert_eq!(r.dispatches.len(), 1, "{:?}", r.events);
+    assert!(read(image_va, tree.size as usize) == before, "the texels kept");
+    assert_eq!(read(meta_va, meta_size)[at..at + 8], plain, "tile (1, 0)");
+
+    // A solid tile whose copies differ is refused by name.
+    let mut meta = read(meta_va, meta_size);
+    let first = tree.metadata_offset(0, 0, 0, 0).unwrap() as usize;
+    meta[first..first + 8].copy_from_slice(&solid_tile_word(16).unwrap().to_le_bytes());
+    write(meta_va, &meta);
+    write(image_va + 16, &[0xee; 16]);
     let mut r = Recorder::default();
     let err = compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap_err();
-    assert!(err.contains("does not decode"), "{err}");
+    assert!(err.contains("copies that differ"), "{err}");
     assert!(r.dispatches.is_empty(), "{:?}", r.events);
 }
 
