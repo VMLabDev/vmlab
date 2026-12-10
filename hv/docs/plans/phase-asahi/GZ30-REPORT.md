@@ -378,7 +378,7 @@ and no software Vulkan ran (MD15). Nothing of Mesa was read or copied
   `discard` and about the same in `invariance`; `mov` is 36 % of them
   against 9.5 % (`measure/gz30c/logs/groups.md` has the parts and the
   instructions by group, each part under the first case that made it).
-- **The texture forms** (`texture_instructions` of `logs/zink.json`):
+- **The texture forms** (`texture_instructions` of `measure/gz30c/logs/zink.json`):
   332 `smpf`, 124 with a texture and a sampler state register, 124 with a
   texture state register and a sampler by register, 84 with the texture
   from memory and a sampler by register, and 58 state stores of a
