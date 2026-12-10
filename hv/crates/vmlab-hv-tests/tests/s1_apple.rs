@@ -6935,7 +6935,31 @@ fn the_deqp_vk_cases_of_gz28_each_give_a_result() {
 /// The gate's sample of the GZ28 baseline: cases of each group that pass
 /// on the model, fixed here (`GZ28-REPORT.md` says how they were chosen).
 const GZ28_SAMPLE: &[&str] = &[
-    // SAMPLE
+    "dEQP-VK.api.smoke.triangle",
+    "dEQP-VK.api.smoke.asm_triangle",
+    "dEQP-VK.api.smoke.unused_resolve_attachment",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.basic_draw.draw.line_list.1",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.basic_draw.draw_indexed.triangle_strip.45",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.basic_draw.draw_indirect.line_strip.45_single_command",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.indexed_draw.draw_indexed_triangle_list",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.indexed_draw.draw_indexed_bindindexbuffer2_nulldescriptor_maintenance6",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.indirect_draw.indexed_alloc_offset_16.indirect_draw_count.triangle_strip",
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.indirect_draw.indexed_data_from_compute.indirect_draw_instanced.no_first_instance.triangle_list_multi_draw",
+    "dEQP-VK.compute.pipeline.basic.copy_image_to_ssbo_small",
+    "dEQP-VK.compute.pipeline.basic.atomic_barrier_sum_small",
+    "dEQP-VK.compute.pipeline.basic.replicated_composites_vector_constant",
+    "dEQP-VK.glsl.440.linkage.varying.component.frag_out.vec4.as_vec3_float",
+    "dEQP-VK.glsl.conversions.vector_combine.float_float_float_to_uvec3_fragment",
+    "dEQP-VK.glsl.derivate.dfdycoarse.private_store.float_highp",
+    "dEQP-VK.glsl.indexing.matrix_subscript.mat4x2_static_loop_write_dynamic_read_vertex",
+    "dEQP-VK.glsl.loops.special.for_uniform_iterations.single_statement_vertex",
+    "dEQP-VK.glsl.matrix.mul.dynamic.highp_vec4_mat4_vertex",
+    "dEQP-VK.glsl.operator.binary_operator.right_shift_assign_effect.highp_uvec2_int_fragment",
+    "dEQP-VK.glsl.swizzles.vector_swizzles.mediump_ivec3_bbbb_vertex",
+    "dEQP-VK.geometry.input.basic_primitive.lines",
+    "dEQP-VK.geometry.basic.output_0_and_128",
+    "dEQP-VK.tessellation.common_edge.quads_equal_spacing",
+    "dEQP-VK.tessellation.shader_input_output.patch_vertices_5_in_10_out",
 ];
 
 /// The gate's sample of GZ28 (`hv/docs/plans/phase-asahi/GS1-GPU.md`):
