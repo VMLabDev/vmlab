@@ -82,6 +82,7 @@ pub const KEPT_PAGES: usize = 4;
 const BUILTIN_POSITION: u32 = 0;
 const BUILTIN_POINT_SIZE: u32 = 1;
 const BUILTIN_LAYER: u32 = num::BUILTIN_LAYER;
+const BUILTIN_VIEWPORT_INDEX: u32 = num::BUILTIN_VIEWPORT_INDEX;
 const BUILTIN_VERTEX_INDEX: u32 = 42;
 const BUILTIN_INSTANCE_INDEX: u32 = 43;
 const SC_PUSH_CONSTANT: u32 = 9;
@@ -107,6 +108,8 @@ pub(super) struct VertexState {
     point_size: Option<Id>,
     /// `Layer`, from the low half of the layer and viewport word (GZ26b2b).
     layer: Option<Id>,
+    /// `ViewportIndex`, from the high half of that word (GZ28d).
+    viewport: Option<Id>,
     push: Option<Id>,
     /// The output of each user varying, by UVS index.
     varyings: std::collections::BTreeMap<u32, Id>,
@@ -219,11 +222,16 @@ impl Tx<'_> {
                 signed: true,
             };
             self.layer_capability();
-            let v = self.builtin_output(&int, BUILTIN_LAYER);
             let zero = self.m.constant_u32(0);
             let zero = self.m.emit(op::BITCAST, &int, &[zero]);
+            let v = self.builtin_output(&int, BUILTIN_LAYER);
             self.m.emit_void(op::STORE, &[v, zero]);
             self.vs.layer = Some(v);
+            // GZ28d: the viewport of the word, which the renderer gives the
+            // host as the index into the draw's viewports.
+            let v = self.builtin_output(&int, BUILTIN_VIEWPORT_INDEX);
+            self.m.emit_void(op::STORE, &[v, zero]);
+            self.vs.viewport = Some(v);
             self.iface.layer = true;
         }
     }
@@ -255,20 +263,15 @@ impl Tx<'_> {
             self.m.emit_void(op::STORE, &[var, f]);
             return Ok(());
         }
-        // GZ26b2b: the layer is the low half of the word, and the viewport
-        // the high half, which the host's one viewport does not take: the
-        // renderer refuses more than one viewport, so a guest index other
-        // than 0 names none of the guest's own.
+        // GZ26b2b: the layer is the low half of the word. GZ28d: the
+        // viewport is the high half (`agx_nir_lower_uvs`), an index into
+        // the draw's viewports, which the renderer gives the host in order.
         if Some(index) == self.bindings.uvs_layer {
+            let (layer, viewport) = self.layer_viewport(bits);
             let var = self.vs.layer.ok_or("no layer output")?;
-            let mask = self.m.constant_u32(0xffff);
-            let low = self.m.emit(op::BITWISE_AND, &u32_type(), &[bits, mask]);
-            let int = Type::Int {
-                width: 32,
-                signed: true,
-            };
-            let low = self.m.emit(op::BITCAST, &int, &[low]);
-            self.m.emit_void(op::STORE, &[var, low]);
+            self.m.emit_void(op::STORE, &[var, layer]);
+            let var = self.vs.viewport.ok_or("no viewport output")?;
+            self.m.emit_void(op::STORE, &[var, viewport]);
             return Ok(());
         }
         match self.vs.varyings.get(&index) {
@@ -322,22 +325,44 @@ impl Tx<'_> {
             let new = self.m.emit(op::SELECT, &Type::Float, &[hit, f, old]);
             self.m.emit_void(op::STORE, &[var, new]);
         }
-        // GZ26b2b: the layer word's index writes the layer from its low half.
-        if let (Some(k), Some(var)) = (self.bindings.uvs_layer, self.vs.layer) {
+        // GZ26b2b: the layer word's index writes the layer from its low
+        // half, and (GZ28d) the viewport from its high half.
+        if let (Some(k), Some(layer), Some(viewport)) =
+            (self.bindings.uvs_layer, self.vs.layer, self.vs.viewport)
+        {
             let int = Type::Int {
                 width: 32,
                 signed: true,
             };
-            let mask = self.m.constant_u32(0xffff);
-            let low = self.m.emit(op::BITWISE_AND, &u32_type(), &[bits, mask]);
-            let low = self.m.emit(op::BITCAST, &int, &[low]);
+            let (low, high) = self.layer_viewport(bits);
             let kc = self.m.constant_u32(k);
             let hit = self.m.emit(op::I_EQUAL, &b, &[at, kc]);
-            let old = self.m.emit(op::LOAD, &int, &[var]);
-            let new = self.m.emit(op::SELECT, &int, &[hit, low, old]);
-            self.m.emit_void(op::STORE, &[var, new]);
+            for (var, value) in [(layer, low), (viewport, high)] {
+                let old = self.m.emit(op::LOAD, &int, &[var]);
+                let new = self.m.emit(op::SELECT, &int, &[hit, value, old]);
+                self.m.emit_void(op::STORE, &[var, new]);
+            }
         }
         Ok(())
+    }
+
+    /// The layer and the viewport of the layer and viewport word `bits`,
+    /// its low and its high 16 bits, as the signed integers of `Layer` and
+    /// `ViewportIndex`.
+    fn layer_viewport(&mut self, bits: Id) -> (Id, Id) {
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        let mask = self.m.constant_u32(0xffff);
+        let low = self.m.emit(op::BITWISE_AND, &u32_type(), &[bits, mask]);
+        let low = self.m.emit(op::BITCAST, &int, &[low]);
+        let sixteen = self.m.constant_u32(16);
+        let high = self
+            .m
+            .emit(op::SHIFT_RIGHT_LOGICAL, &u32_type(), &[bits, sixteen]);
+        let high = self.m.emit(op::BITCAST, &int, &[high]);
+        (low, high)
     }
 
     fn builtin_output(&mut self, t: &Type, builtin: u32) -> Id {
