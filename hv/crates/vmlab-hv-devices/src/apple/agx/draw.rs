@@ -1582,9 +1582,7 @@ fn build(
             spilled_images(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
     }
     if stage == Stage::Vertex && log::log_enabled!(log::Level::Debug) {
-        let mut b = bindings.clone();
-        b.count_steps = false;
-        debug_run_vertex(users, slot, &words, &program, &b, &format!("{what} at {va:#x}"));
+        debug_run_vertex(users, slot, &words, &program, &bindings, &format!("{what} at {va:#x}"));
     }
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
@@ -2122,8 +2120,10 @@ fn debug_run_vertex(
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
     const TABLE: u64 = 0x1000_0000;
-    const ZERO: u64 = 0x2000_0000;
+    const ZERO: u64 = 0x4000_0000;
     const OFFSET: u64 = 1 << 44;
+    const STATUS: u64 = 0x5000_0000;
+    let status = RefCell::new([0u32; 4]);
     let second = TABLE + 8 * TABLE_TOP;
     let cell = RefCell::new(users);
     let memory = |a: u64| -> Option<u32> {
@@ -2140,6 +2140,9 @@ fn debug_run_vertex(
         if (ZERO..ZERO + 8).contains(&a) {
             return Some(0);
         }
+        if (STATUS..STATUS + 16).contains(&a) {
+            return Some(status.borrow()[((a - STATUS) / 4) as usize]);
+        }
         let va = a.checked_sub(OFFSET)?;
         let mut b = [0u8; 4];
         cell.borrow_mut().read(slot, va, &mut b).ok()?;
@@ -2154,7 +2157,12 @@ fn debug_run_vertex(
         t.map(f32::to_bits)
     };
     let none = |_, _, _, _| [0u32; 4];
-    let push = [TABLE as u32, 0, ZERO as u32, 0];
+    let mut push = vec![0u32; 12];
+    push[0] = TABLE as u32;
+    push[2] = ZERO as u32;
+    push[8] = 1 << 20;
+    push[10] = STATUS as u32;
+    log::debug!("apple/agx: {what}: GZ19e run counts steps {}", t.interface.counts_steps);
     for vid in [0u32, 1, 5, 256, 257, 300, 383, 384, 385, 393] {
         let env = exec::Env {
             frag_coord: [0.0; 4],
@@ -2169,7 +2177,17 @@ fn debug_run_vertex(
             push: &push,
             memory: &memory,
         };
-        match exec::run(&t.spirv, &env) {
+        let store = |a: u64, v: u32| {
+            if (STATUS..STATUS + 16).contains(&a) {
+                status.borrow_mut()[((a - STATUS) / 4) as usize] = v;
+                true
+            } else {
+                false
+            }
+        };
+        let got = exec::run_device(&t.spirv, &env, &store);
+        log::debug!("apple/agx: {what}: GZ19e run status {:?}", status.borrow());
+        match got {
             Ok(e) => {
                 let mut v: Vec<_> = e.varyings.iter().map(|(k, x)| (*k, f32::from_bits(*x))).collect();
                 v.sort_by_key(|(k, _)| *k);
