@@ -7224,7 +7224,10 @@ fn a_gles3_depth_bias_on_a_16_bit_depth_buffer_is_the_hardware_formula() {
     for u in units {
         let want = (0.5 + 2.0 * u).clamp(0.0, 1.0) * 65535.0;
         let prefix = format!("gz25e-bias: units {u:.8}: depth ");
-        let Some(line) = run.lines().find_map(|l| l.trim().strip_prefix(prefix.as_str())) else {
+        let Some(line) = run
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(prefix.as_str()))
+        else {
             wrong.push(format!("no line for units {u}"));
             continue;
         };

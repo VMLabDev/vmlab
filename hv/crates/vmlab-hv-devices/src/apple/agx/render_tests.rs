@@ -3900,7 +3900,10 @@ fn biased_depth_case(unorm16: bool, integer: bool, entry: f32, offset: f32) {
         scene.kwrite32(params + 0x348 + layout::fragment::BG_DEPTH, 0xffff);
     }
     if integer {
-        scene.kwrite32(params + layout::fragment::ISP_CTL, 0xc000 | super::zs::DBIAS_IS_INT);
+        scene.kwrite32(
+            params + layout::fragment::ISP_CTL,
+            0xc000 | super::zs::DBIAS_IS_INT,
+        );
     }
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
