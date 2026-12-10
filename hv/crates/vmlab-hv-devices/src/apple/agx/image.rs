@@ -70,8 +70,18 @@ pub struct WrittenImage {
     pub shape: Shape,
 }
 
-/// Decode a PBE descriptor of a written image.
+/// Decode a PBE descriptor of a written image that is not compressed.
 pub fn decode_pbe(bytes: &[u8]) -> Result<WrittenImage, String> {
+    match decode_written(bytes)? {
+        (image, None) => Ok(image),
+        (_, Some(_)) => Err("a written image: compressed".into()),
+    }
+}
+
+/// Decode a PBE descriptor of a written image, and of a compressed one the
+/// metadata it names (GZ28b): the image's texels are in the layout of one
+/// that is not compressed, which a tile marked uncompressed holds.
+pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>), String> {
     let s = by_name("PBE").unpack(bytes)?;
     let name = |what: String| format!("a written image: {what}");
     let dimension = match s.get("Dimension") {
@@ -109,9 +119,14 @@ pub fn decode_pbe(bytes: &[u8]) -> Result<WrittenImage, String> {
     if s.get("Mode") != 0 {
         return Err(name(format!("image mode {} (sparse)", s.get("Mode"))));
     }
-    if s.flag("Compressed") {
-        return Err(name("compressed".into()));
-    }
+    // `pack_pbe` of Mesa's Vulkan driver names a compressed image's
+    // metadata at the view's first layer in the extended word.
+    let meta = match (s.flag("Compressed"), s.flag("Extended")) {
+        (false, _) => None,
+        (true, true) if tiling == Tiling::Gpu => Some(s.get("Acceleration buffer")),
+        (true, true) => return Err(name("compressed and not GPU-tiled".into())),
+        (true, false) => return Err(name("compressed with no extended word".into())),
+    };
     let level = s.get("Level") as u32;
     let mut shape = Shape {
         tiling,
@@ -121,6 +136,7 @@ pub fn decode_pbe(bytes: &[u8]) -> Result<WrittenImage, String> {
         layers: 1,
         mipmapped: s.flag("Unk mipmapped"),
         mipmapped_z: dimension == Dimension::D3,
+        min_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
         page_aligned_layers: false,
@@ -162,14 +178,162 @@ pub fn decode_pbe(bytes: &[u8]) -> Result<WrittenImage, String> {
         address: s.get("Buffer"),
         shape,
     };
-    let tree = image.miptree()?;
-    if tree.levels.len() < levels as usize {
-        return Err(name(format!(
-            "{levels} levels named, {} in the layout",
-            tree.levels.len()
-        )));
+    let mut image = image;
+    let own = Miptree::new(image.shape).map(|t| t.levels.len() as u32);
+    if let Ok(own) = own
+        && levels > own
+    {
+        // GZ28b: Mesa's Vulkan driver names the image's levels, which can
+        // be more than the view's sides give: a 3D image viewed as a 2D
+        // array counts its depth (the copy kernels of `hk_cmd_meta.c`),
+        // and a view of one level of a block-compressed image in a format
+        // of its blocks has the level's sides (`pack_pbe`). Its layers
+        // are as far apart as the image's levels make them, so a view of
+        // more than one layer, or past the levels of its sides, is laid
+        // out with every level named; a view of one layer at a level its
+        // sides give needs no level after its own.
+        if !image.shape.mipmapped {
+            return Err(name(format!(
+                "{levels} levels named of an image that is not mipmapped"
+            )));
+        }
+        if image.shape.layers > 1 || image.level >= own {
+            image.shape.min_levels = levels;
+        }
     }
-    Ok(image)
+    image.miptree()?;
+    let compressed = match meta {
+        Some(meta) => {
+            let c = Compressed { image, meta };
+            c.tree()?;
+            Some(c)
+        }
+        None => None,
+    };
+    Ok((image, compressed))
+}
+
+/// A compressed image a kernel writes or loads, and its metadata (GZ28b):
+/// the model writes no compressed tile (GD6), so before the kernel runs
+/// the view's level is decompressed in guest memory, every tile of it
+/// marked uncompressed, and the kernel reaches the image as one that is
+/// not compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Compressed {
+    /// The image, its shape not compressed.
+    pub image: WrittenImage,
+    /// A VA of the context: the metadata of the view's first layer.
+    pub meta: u64,
+}
+
+impl Compressed {
+    /// The layout of the image with its metadata.
+    pub fn tree(&self) -> Result<Miptree, String> {
+        let tree = Miptree::new(Shape {
+            compressed: true,
+            ..self.image.shape
+        })
+        .map_err(|e| format!("a compressed image: {e}"))?;
+        if self.image.level as usize >= tree.levels.len() {
+            return Err(format!(
+                "a compressed image: level {} of an image of {}",
+                self.image.level,
+                tree.levels.len()
+            ));
+        }
+        Ok(tree)
+    }
+
+    /// Decompress the view's level, every layer of the view, in `guest`
+    /// (the image's span, [`Miptree::size`] bytes) and `meta` (the
+    /// metadata, its `size` bytes): a tile marked uncompressed, or zero as
+    /// fresh metadata is, holds its texels plainly; a tile whose every
+    /// subtile is solid holds one colour, eight copies of it at its start
+    /// (`libagx_fast_clear`), which are written to every texel of the tile.
+    /// A tile in any other mode is refused by name (GD8). Every tile of
+    /// the level is then marked uncompressed. Gives the solid tiles.
+    pub fn decompress(&self, tree: &Miptree, guest: &mut [u8], meta: &mut [u8]) -> Result<usize, String> {
+        let Some(m) = tree.metadata.as_ref() else {
+            return Ok(0);
+        };
+        let level = self.image.level;
+        let Some(&(_, tw, th)) = m.levels.get(level as usize) else {
+            // A level too small to have metadata is never compressed.
+            return Ok(0);
+        };
+        let bytes = self.image.shape.element.bytes;
+        let plain = super::miptree::uncompressed_tile_word(bytes)
+            .ok_or_else(|| format!("a compressed image of {bytes}-byte texels"))?;
+        let solid = super::target::solid_tile_word(bytes)
+            .ok_or_else(|| format!("a compressed image of {bytes}-byte texels"))?;
+        let element = self.image.shape.pixel_bytes() as usize;
+        let samples = self.image.shape.samples;
+        // The metadata is in samples: a 4-sample pixel is 2 by 2 of them
+        // and a 2-sample pixel 1 by 2 (`Miptree::new`).
+        let (sx, sy) = match samples {
+            4 => (2, 2),
+            2 => (1, 2),
+            _ => (1, 1),
+        };
+        let (pw, ph) = (16 / sx, 16 / sy);
+        let lv = &tree.levels[level as usize];
+        let meta_len = meta.len();
+        let word_at = |z: u32, tx: u32, ty: u32| -> Result<usize, String> {
+            let at = tree
+                .metadata_offset(level as usize, z, tx, ty)
+                .ok_or("a compressed image: a level with no metadata")? as usize;
+            if at + 8 > meta_len {
+                return Err("a compressed image: the metadata is short".into());
+            }
+            Ok(at)
+        };
+        let mut solids = 0;
+        for z in 0..lv.layers {
+            for ty in 0..th {
+                for tx in 0..tw {
+                    let at = word_at(z, tx, ty)?;
+                    let word = u64::from_le_bytes(meta[at..at + 8].try_into().unwrap());
+                    if word == 0 || word == plain {
+                        continue;
+                    }
+                    if word != solid {
+                        return Err(format!(
+                            "a compressed image: the tile ({tx}, {ty}) of layer {z} is in mode {word:#018x}, which the model does not decode"
+                        ));
+                    }
+                    let (x0, y0) = (tx * pw, ty * ph);
+                    let from = tree.offset(level, z, x0, y0) as usize;
+                    let copies = guest
+                        .get(from..from + 8 * element)
+                        .ok_or("a compressed image: a solid tile past the image")?;
+                    let colour = copies[..bytes as usize].to_vec();
+                    if copies.chunks_exact(bytes as usize).any(|c| c != colour) {
+                        return Err(format!(
+                            "a compressed image: the solid tile ({tx}, {ty}) of layer {z} holds copies that differ"
+                        ));
+                    }
+                    for y in y0..(y0 + ph).min(lv.height) {
+                        for x in x0..(x0 + pw).min(lv.width) {
+                            let at = tree.offset(level, z, x, y) as usize;
+                            for s in guest[at..at + element].chunks_exact_mut(bytes as usize) {
+                                s.copy_from_slice(&colour);
+                            }
+                        }
+                    }
+                    solids += 1;
+                }
+            }
+        }
+        for z in 0..lv.layers {
+            for ty in 0..th {
+                for tx in 0..tw {
+                    let at = word_at(z, tx, ty)?;
+                    meta[at..at + 8].copy_from_slice(&plain.to_le_bytes());
+                }
+            }
+        }
+        Ok(solids)
+    }
 }
 
 impl WrittenImage {
@@ -514,4 +678,16 @@ pub fn encode_pbe(image: &WrittenImage) -> Vec<u8> {
         }
     }
     by_name("PBE").pack(&fields)
+}
+
+/// A PBE descriptor of a compressed image as Mesa's Vulkan driver writes
+/// it (`pack_pbe`), for the tests: [`encode_pbe`]'s, `Compressed` and
+/// `Extended` set and the extended word the metadata's address in place of
+/// the sideband.
+pub fn encode_compressed_pbe(c: &Compressed) -> Vec<u8> {
+    let mut out = encode_pbe(&c.image);
+    super::cmdbuf::set_bits(&mut out, 59, 1, 1);
+    super::cmdbuf::set_bits(&mut out, 127, 1, 1);
+    out[16..24].copy_from_slice(&(c.meta >> 4).to_le_bytes());
+    out
 }
