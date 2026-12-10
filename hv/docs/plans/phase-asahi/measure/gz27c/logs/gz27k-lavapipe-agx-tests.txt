@@ -1,0 +1,11 @@
+3c35d200816425af24a4f04a666f3897946ab653
+vulkan-swrast 1:26.3.1-3
+vulkan-icd-loader 1.4.363.0-1
+the looping draw's job took 25.294336ms on the host
+the refused job took 2.50952ms on the host
+the job took 72.6676ms on the host, 7 submissions resumed
+one layer took 10.093065ms on the host
+sixteen layers took 12.921283ms on the host
+test apple::agx::texcache_tests::the_cost_of_the_hash_of_gd14 ... GU11: the hash of 64 MiB took 26.2 ms (2.56 GB/s) = 0x126d0fa91cb0c2ac
+test result: ok. 357 passed; 0 failed; 0 ignored; 0 measured; 1243 filtered out; finished in 104.99s
+exit 0

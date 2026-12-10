@@ -1,0 +1,135 @@
+3c35d200816425af24a4f04a666f3897946ab653
+vulkan-swrast 1:26.3.1-3
+vulkan-icd-loader 1.4.363.0-1
+mesa 1:26.3.1-3
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_10 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_12 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_16 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_17 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_20 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_binding_aliased.buffer_size_2_24 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_10 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_12 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_16 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_17 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_20 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.device_group_sparse_residency.buffer_size_2_24 NotSupported (Sparse binding device group tests not supported with 1 physical device at vktSparseResourcesBase.cpp:124)
+@R dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict Fail (Some buffer values were incorrect)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_10 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_12 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_16 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_17 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_20 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_binding_aliased.buffer_size_2_24 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_10 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_12 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_16 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_17 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_20 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.buffer_size_2_24 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_copy_src_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_fill_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_multi_copy Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_1024 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_16777216 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_65536 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_16777216 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_65536 Fail (Failed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_fill_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_multi_copy Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_strict_update_alloc_partial_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_none_65536 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_1024 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_16777216 Pass (Passed)
+@R dEQP-VK.sparse_resources.buffer.ssbo.sparse_residency.non_resident_buffer_update_alloc_partial_65536 Pass (Passed)
+# per case: kernel submissions, the longest on the host and on the device (us), renders
+12 read_write.sparse_residency_non_resident_strict Fail subs 7 host<=849721 dev<=849548 renders 1 host<=157272 dev<=157193 long(host,dev)=[(849721, 849548)]
+13 sparse_binding_aliased.buffer_size_2_10 Pass subs 3 host<=15494 dev<=15381 renders 0 host<=0 dev<=0
+14 sparse_binding_aliased.buffer_size_2_12 Pass subs 3 host<=764 dev<=679 renders 0 host<=0 dev<=0
+15 sparse_binding_aliased.buffer_size_2_16 Pass subs 6 host<=16870 dev<=16767 renders 0 host<=0 dev<=0
+16 sparse_binding_aliased.buffer_size_2_17 Pass subs 6 host<=955 dev<=908 renders 0 host<=0 dev<=0
+17 sparse_binding_aliased.buffer_size_2_20 Pass subs 8 host<=6771 dev<=6726 renders 0 host<=0 dev<=0
+18 sparse_binding_aliased.buffer_size_2_24 Pass subs 13 host<=58722 dev<=58611 renders 0 host<=0 dev<=0 long(host,dev)=[(58722, 58611)]
+19 sparse_residency.buffer_size_2_10 Pass subs 2 host<=151314 dev<=151165 renders 0 host<=0 dev<=0 long(host,dev)=[(151314, 151165)]
+20 sparse_residency.buffer_size_2_12 Pass subs 2 host<=359 dev<=239 renders 0 host<=0 dev<=0
+21 sparse_residency.buffer_size_2_16 Pass subs 3 host<=1517 dev<=1340 renders 0 host<=0 dev<=0
+22 sparse_residency.buffer_size_2_17 Pass subs 3 host<=2010 dev<=1803 renders 0 host<=0 dev<=0
+23 sparse_residency.buffer_size_2_20 Pass subs 6 host<=5354 dev<=4951 renders 0 host<=0 dev<=0
+24 sparse_residency.buffer_size_2_24 Pass subs 41 host<=6252 dev<=6142 renders 0 host<=0 dev<=0
+25 sparse_residency.non_resident_buffer_copy_src_alloc_none_1024 Pass subs 2 host<=345 dev<=203 renders 0 host<=0 dev<=0
+26 sparse_residency.non_resident_buffer_copy_src_alloc_none_16777216 Pass subs 41 host<=8627 dev<=7955 renders 0 host<=0 dev<=0
+27 sparse_residency.non_resident_buffer_copy_src_alloc_none_65536 Pass subs 3 host<=4001 dev<=1164 renders 0 host<=0 dev<=0
+28 sparse_residency.non_resident_buffer_copy_src_alloc_partial_1024 Pass subs 2 host<=1203 dev<=678 renders 0 host<=0 dev<=0
+29 sparse_residency.non_resident_buffer_copy_src_alloc_partial_16777216 Pass subs 41 host<=6701 dev<=6620 renders 0 host<=0 dev<=0
+30 sparse_residency.non_resident_buffer_copy_src_alloc_partial_65536 Pass subs 3 host<=904 dev<=804 renders 0 host<=0 dev<=0
+31 sparse_residency.non_resident_buffer_fill_alloc_none_1024 Pass subs 1 host<=9217 dev<=9090 renders 0 host<=0 dev<=0
+32 sparse_residency.non_resident_buffer_fill_alloc_none_16777216 Pass subs 7 host<=2434 dev<=2345 renders 0 host<=0 dev<=0
+33 sparse_residency.non_resident_buffer_fill_alloc_none_65536 Pass subs 3 host<=298 dev<=199 renders 0 host<=0 dev<=0
+34 sparse_residency.non_resident_buffer_fill_alloc_partial_1024 Pass subs 1 host<=393 dev<=268 renders 0 host<=0 dev<=0
+35 sparse_residency.non_resident_buffer_fill_alloc_partial_16777216 Pass subs 7 host<=1659 dev<=1590 renders 0 host<=0 dev<=0
+36 sparse_residency.non_resident_buffer_fill_alloc_partial_65536 Pass subs 3 host<=305 dev<=206 renders 0 host<=0 dev<=0
+37 sparse_residency.non_resident_buffer_multi_copy Pass subs 1 host<=14568 dev<=14453 renders 0 host<=0 dev<=0
+38 sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_1024 Fail subs 1 host<=94981 dev<=94858 renders 0 host<=0 dev<=0 long(host,dev)=[(94981, 94858)]
+39 sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_16777216 Fail subs 4 host<=5227 dev<=5002 renders 0 host<=0 dev<=0
+40 sparse_residency.non_resident_buffer_strict_copy_dest_alloc_none_65536 Fail subs 2 host<=731 dev<=205 renders 0 host<=0 dev<=0
+41 sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_1024 Pass subs 1 host<=116431 dev<=116287 renders 0 host<=0 dev<=0 long(host,dev)=[(116431, 116287)]
+42 sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_16777216 Fail subs 4 host<=1939 dev<=1881 renders 0 host<=0 dev<=0
+43 sparse_residency.non_resident_buffer_strict_copy_dest_alloc_partial_65536 Fail subs 2 host<=253 dev<=161 renders 0 host<=0 dev<=0
+44 sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_1024 Pass subs 2 host<=503 dev<=335 renders 0 host<=0 dev<=0
+45 sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_16777216 Pass subs 41 host<=5685 dev<=5313 renders 0 host<=0 dev<=0
+46 sparse_residency.non_resident_buffer_strict_copy_src_alloc_none_65536 Pass subs 3 host<=1098 dev<=978 renders 0 host<=0 dev<=0
+47 sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_1024 Pass subs 2 host<=295 dev<=164 renders 0 host<=0 dev<=0
+48 sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_16777216 Pass subs 41 host<=5028 dev<=4946 renders 0 host<=0 dev<=0
+49 sparse_residency.non_resident_buffer_strict_copy_src_alloc_partial_65536 Pass subs 3 host<=976 dev<=827 renders 0 host<=0 dev<=0
+50 sparse_residency.non_resident_buffer_strict_fill_alloc_none_1024 Pass subs 1 host<=382 dev<=267 renders 0 host<=0 dev<=0
+51 sparse_residency.non_resident_buffer_strict_fill_alloc_none_16777216 Pass subs 7 host<=1980 dev<=1882 renders 0 host<=0 dev<=0
+52 sparse_residency.non_resident_buffer_strict_fill_alloc_none_65536 Pass subs 3 host<=298 dev<=190 renders 0 host<=0 dev<=0
+53 sparse_residency.non_resident_buffer_strict_fill_alloc_partial_1024 Pass subs 1 host<=317 dev<=192 renders 0 host<=0 dev<=0
+54 sparse_residency.non_resident_buffer_strict_fill_alloc_partial_16777216 Pass subs 7 host<=1552 dev<=1465 renders 0 host<=0 dev<=0
+55 sparse_residency.non_resident_buffer_strict_fill_alloc_partial_65536 Pass subs 3 host<=1022 dev<=249 renders 0 host<=0 dev<=0
+56 sparse_residency.non_resident_buffer_strict_multi_copy Pass subs 1 host<=378 dev<=263 renders 0 host<=0 dev<=0
+57 sparse_residency.non_resident_buffer_strict_update_alloc_none_1024 Pass subs 1 host<=380 dev<=238 renders 0 host<=0 dev<=0
+58 sparse_residency.non_resident_buffer_strict_update_alloc_none_16777216 Pass subs 260 host<=1707 dev<=1637 renders 0 host<=0 dev<=0
+59 sparse_residency.non_resident_buffer_strict_update_alloc_none_65536 Pass subs 3 host<=868 dev<=783 renders 0 host<=0 dev<=0
+60 sparse_residency.non_resident_buffer_strict_update_alloc_partial_1024 Pass subs 1 host<=364 dev<=262 renders 0 host<=0 dev<=0
+61 sparse_residency.non_resident_buffer_strict_update_alloc_partial_16777216 Pass subs 260 host<=1652 dev<=1587 renders 0 host<=0 dev<=0
+62 sparse_residency.non_resident_buffer_strict_update_alloc_partial_65536 Pass subs 3 host<=364 dev<=265 renders 0 host<=0 dev<=0
+63 sparse_residency.non_resident_buffer_update_alloc_none_1024 Pass subs 1 host<=325 dev<=215 renders 0 host<=0 dev<=0
+64 sparse_residency.non_resident_buffer_update_alloc_none_16777216 Pass subs 260 host<=2317 dev<=1659 renders 0 host<=0 dev<=0
+65 sparse_residency.non_resident_buffer_update_alloc_none_65536 Pass subs 3 host<=423 dev<=329 renders 0 host<=0 dev<=0
+66 sparse_residency.non_resident_buffer_update_alloc_partial_1024 Pass subs 1 host<=337 dev<=236 renders 0 host<=0 dev<=0
+67 sparse_residency.non_resident_buffer_update_alloc_partial_16777216 Pass subs 260 host<=1657 dev<=1596 renders 0 host<=0 dev<=0
+68 sparse_residency.non_resident_buffer_update_alloc_partial_65536 Pass subs 3 host<=349 dev<=232 renders 0 host<=0 dev<=0
+results Counter({'Pass': 51, 'NotSupported': 12, 'Fail': 6}) cases 69
+first submission of the run ('dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict', 849721, 849548)
+longest kernel submission host 849721 device 849548
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 72 filtered out; finished in 86.73s
