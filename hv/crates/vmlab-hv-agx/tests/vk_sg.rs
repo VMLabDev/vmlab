@@ -235,8 +235,6 @@ fn uniforms(name: &str) -> Vec<u32> {
     }
     u
 }
-    u
-}
 
 /// What a fragment program's GLSL makes at (x, y): red, green, blue and,
 /// for the programs of GZ28x2, alpha. Each subgroup is the thread alone
