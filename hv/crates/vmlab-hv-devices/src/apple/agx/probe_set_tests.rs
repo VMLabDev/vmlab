@@ -195,6 +195,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         table_blank: None,
         layer: false,
         sample_offsets: false,
+        primitive_id: false,
     }
 }
 
