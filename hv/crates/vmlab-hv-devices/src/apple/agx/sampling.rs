@@ -744,6 +744,22 @@ pub struct HostSampler {
     /// The depth comparison of the sampler (GZ28k), which a `Dref` sample
     /// of a depth image takes.
     pub compare: Option<vk::CompareOp>,
+    /// A cube sampled without seamless filtering (the sampler's `Seamful
+    /// cube maps`, Vulkan's `VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT`),
+    /// which needs the device's `VK_EXT_non_seamless_cube_map` (GZ28q).
+    pub non_seamless: bool,
+}
+
+/// The create flags of the host sampler `h`: a cube filtered within one
+/// face where the guest's sampler says `Seamful cube maps` (GZ28q). Without
+/// the flag the host filters across the faces' edges, which a linear filter
+/// or a mipmap level of a `non_seamless` case reaches.
+pub fn sampler_flags(h: &HostSampler) -> vk::SamplerCreateFlags {
+    if h.non_seamless {
+        vk::SamplerCreateFlags::NON_SEAMLESS_CUBE_MAP_EXT
+    } else {
+        vk::SamplerCreateFlags::empty()
+    }
 }
 
 fn sign_extend(v: u32, bits: u8) -> i32 {
@@ -884,5 +900,6 @@ pub fn host_sampler(
         border,
         mirror_clamp: s.wrap.contains(&Wrap::MirroredClampToEdge),
         compare: s.compare.map(compare_op),
+        non_seamless: s.seamful_cubes,
     })
 }

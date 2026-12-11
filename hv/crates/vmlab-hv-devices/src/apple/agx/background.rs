@@ -417,6 +417,7 @@ pub fn background(
         computed: Default::default(),
         count_steps: false,
         imageblock: None,
+        point_coord_lower_left: false,
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings).map_err(|e| {
         super::draw::log_program(what, "refused", &program);
@@ -539,6 +540,7 @@ pub fn end_of_tile(
         computed: Default::default(),
         count_steps: false,
         imageblock: None,
+        point_coord_lower_left: false,
     };
     let t = translate::translate(&program, Stage::Compute, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;

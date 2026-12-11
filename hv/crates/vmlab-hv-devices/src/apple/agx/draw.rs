@@ -61,8 +61,11 @@
 //!   index ([`Bindings::uvs_varyings`]), so that the fragment module's
 //!   inputs sit where the vertex module writes its user varyings
 //!   ([`translate::uvs_place`]). A flat binding of another vertex than the
-//!   first, a point coordinate, a primitive ID or a barycentric source is
-//!   refused by name, and so is an input the vertex shader does not write;
+//!   first, a primitive ID or a barycentric source is refused by name, and
+//!   so is an input the vertex shader does not write. GZ30b: a point
+//!   coordinate (source 2) is a binding of [`translate::SLOT_POINT_COORD`],
+//!   the host's `PointCoord`, with its origin at the lower left when the
+//!   draw's object type is `Point sprite UV=10`;
 //! - the point size is the last index of the UVS, after the user varyings
 //!   (`enum uvs_group` of Mesa: position, varyings, point size), so the
 //!   VDM state's output count names it; an `Output Select` of clip
@@ -316,6 +319,7 @@ impl Source {
             link: Link::Fragment {
                 cf_bindings: 0,
                 count: 0,
+                lower_left: false,
             },
             extended: false,
         }
@@ -974,8 +978,16 @@ fn read_cf_bindings(
     users
         .read(slot, va, &mut raw)
         .map_err(|f| format!("the coefficient bindings at {va:#x}: {f}"))?;
-    let mut entries = Vec::with_capacity(count as usize);
-    for at in 1..=count as usize {
+    cf_bindings_of(&raw)
+}
+
+/// The bindings by UVS index of a coefficient binding table, its header
+/// and its entries in `raw`, and whether its flat bindings take the last
+/// vertex.
+pub fn cf_bindings_of(raw: &[u8]) -> Result<(Vec<translate::CfBinding>, bool), String> {
+    let count = (raw.len() / 4).saturating_sub(1);
+    let mut entries = Vec::with_capacity(count);
+    for at in 1..=count {
         let e = cmdbuf::by_name("CF binding").unpack(&raw[4 * at..4 * at + 4])?;
         entries.push((
             e.get("Components") as u32,
@@ -1014,9 +1026,12 @@ fn read_cf_bindings(
             0 if base >= user_base => (base - user_base + 4, 0),
             0 => return Err(format!("a varying of slot {base}, under the user varyings")),
             1 => (translate::SLOT_POS, 2),
+            // GZ30b: `gl_PointCoord`, or a texture coordinate that
+            // `sprite_coord_enable` replaces (`agx_link_varyings_vs_fs`).
+            2 => (translate::SLOT_POINT_COORD, 0),
             other => {
                 return Err(format!(
-                    "a coefficient source {other} (a point coordinate, a primitive ID or barycentrics), which GZ9b does not bind"
+                    "a coefficient source {other} (a primitive ID or barycentrics), which GZ9b does not bind"
                 ));
             }
         };
@@ -1036,6 +1051,16 @@ fn read_cf_bindings(
         );
     }
     Ok((out, last))
+}
+
+/// Whether the point coordinate of a draw is from the lower left (GZ30b):
+/// its object type is `Point sprite UV=10`, which Mesa's GL driver writes
+/// for `PIPE_SPRITE_COORD_LOWER_LEFT` (`agx_point_object_type`). `UV=01`,
+/// and a state with no such word, is from the upper left, as the host's
+/// `PointCoord` is.
+pub fn point_coord_lower_left(ppp: &vdm::PppState) -> bool {
+    ppp.part(Part::FrontFace2)
+        .is_some_and(|p| p.get("Object type") == 0x2)
 }
 
 /// The fragment shader a draw runs: none when the PPP state names none,
@@ -1191,6 +1216,10 @@ fn one(
             Link::Fragment {
                 cf_bindings: fs.cf_bindings,
                 count: fs.cf_binding_count,
+                // GZ30b: Mesa's GL driver writes the object type of a
+                // point draw from `sprite_coord_mode`
+                // (`agx_point_object_type`).
+                lower_left: point_coord_lower_left(&d.ppp),
             },
             extended(fs.counts.samplers),
             shaders,
@@ -1560,9 +1589,13 @@ enum Link {
         layer: Option<u32>,
         outputs: u32,
     },
+    /// A fragment shader: its coefficient binding table and its entries,
+    /// and whether the draw's point coordinate is from the lower left
+    /// (GZ30b: the object type `Point sprite UV=10`).
     Fragment {
         cf_bindings: u64,
         count: u32,
+        lower_left: bool,
     },
 }
 
@@ -1624,7 +1657,11 @@ fn shader(
                     | layer.map_or(0xffff, u64::from) << 16
                     | point_size.map_or(0xffff, u64::from)
             }
-            Link::Fragment { cf_bindings, count } => cf_bindings << 8 | u64::from(count),
+            Link::Fragment {
+                cf_bindings,
+                count,
+                lower_left,
+            } => cf_bindings << 9 | u64::from(lower_left) << 8 | u64::from(count),
         },
     );
     if let Some(at) = known.get(&key) {
@@ -1675,7 +1712,9 @@ fn build(
         fragment.sampler_count
     };
     let cf = match link {
-        Link::Fragment { cf_bindings, count } if count != 0 => read_cf_bindings(
+        Link::Fragment {
+            cf_bindings, count, ..
+        } if count != 0 => read_cf_bindings(
             users,
             slot,
             fragment.usc_base.wrapping_add(cf_bindings),
@@ -1723,7 +1762,8 @@ fn build(
             heap_samplers,
             ..Bindings::default()
         },
-        Link::Fragment { .. } => Bindings {
+        Link::Fragment { lower_left, .. } => Bindings {
+            point_coord_lower_left: lower_left,
             tile: tile_map,
             samples: tile.samples,
             varyings: cf.0.clone(),

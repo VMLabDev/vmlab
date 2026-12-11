@@ -157,6 +157,7 @@ fn bindings(p: &Value) -> Bindings {
         computed: Default::default(),
         count_steps: false,
         imageblock: None,
+        point_coord_lower_left: false,
     }
 }
 
