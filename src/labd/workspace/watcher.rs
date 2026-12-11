@@ -151,9 +151,19 @@ impl HostWatch {
         while let Ok(event) = self.events.try_recv() {
             out.push(event);
         }
-        // Non-blocking: an empty queue is `EAGAIN`, which is the answer.
-        if let Ok(events) = self.inotify.read_events() {
-            out.extend(decode(events, &self.registry));
+        // A single read takes only one buffer. A burst can leave saves made
+        // before the flush behind that buffer while the pump waits on this lock.
+        use nix::errno::Errno;
+        loop {
+            match self.inotify.read_events() {
+                Ok(events) => out.extend(decode(events, &self.registry)),
+                Err(Errno::EAGAIN) => break,
+                Err(Errno::EINTR) => continue,
+                Err(_) => {
+                    out.push(HostEvent::Rescan);
+                    break;
+                }
+            }
         }
         out
     }
@@ -505,6 +515,28 @@ mod tests {
         assert_eq!(watch.registered(), 2);
         watch.register(dir.path(), &["".to_string()]);
         assert_eq!(watch.registered(), 1);
+    }
+
+    #[test]
+    fn settling_reads_the_whole_kernel_backlog() {
+        let dir = tempfile::tempdir().unwrap();
+        // Leave the queue to the synchronous drain, as when the pump has
+        // been descheduled through a burst.
+        let (_tx, events) = mpsc::unbounded_channel();
+        let mut watch = HostWatch {
+            inotify: Arc::new(Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC).unwrap()),
+            registry: Arc::default(),
+            stop: Arc::default(),
+            reading: Arc::default(),
+            events,
+        };
+        assert!(watch.register(dir.path(), &[String::new()]).is_empty());
+        for i in 0..256 {
+            std::fs::write(dir.path().join(format!("edit-{i}")), "x").unwrap();
+        }
+        let events = watch.settle();
+        assert!(events.contains(&HostEvent::Touched("edit-255".into())));
+        assert!(watch.settle().is_empty());
     }
 
     /// The kernel drops a watch with its directory, so a directory deleted
