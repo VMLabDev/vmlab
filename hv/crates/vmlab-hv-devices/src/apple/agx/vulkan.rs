@@ -834,20 +834,10 @@ impl VulkanRenderer {
                             note_undefined_tiles(t.texture.address, undefined);
                             let host = tree.to_host(&guest);
                             Ok((
-{if let Some(sampling::Decoded::Astc(a)) = t.image.format.decoded {
-                                    let mut one = vec![0u8; a.texels() * a.pixel_bytes()];
-                                    for (i, blk) in host.chunks_exact(16).enumerate().take(4096) {
-                                        a.decode_block(blk, &mut one);
-                                        if i < 99 || one.chunks(a.pixel_bytes()).all(|p| p[0] == 0xff && p[a.pixel_bytes() / 4] == 0 && p[a.pixel_bytes() - 1] == 0xff) {
-                                            let hex: String = blk.iter().map(|b| format!("{b:02x}")).collect();
-                                            log::warn!("apple/agx DEBUG astc block {i} tiling {:?} compressed {} of {}x{} {}x{}: {hex}", tree.shape.tiling, tree.metadata.is_some(), tree.levels[0].width, tree.levels[0].height, a.width, a.height);
-                                        }
-                                    }
-                                }
                                 match t.image.format.decoded {
                                     Some(d) => d.decode_host(&tree, &host),
                                     None => host,
-                                }},
+                                },
                                 Some(texcache::hash(&h)),
                             ))
                         },
