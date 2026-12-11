@@ -778,9 +778,11 @@ fn a_level_query_asks_the_host_for_the_level_at_the_coordinate() {
                         })
                     })
                     .collect();
+                // `bias` takes its bias from u0, `bias_in_branch` from u1.
                 let biased = name.starts_with("bias");
+                let b = if name == "bias" { u.u0 } else { u.u1 };
                 let scale = if biased && want_dim != cube {
-                    u.u0.exp2()
+                    b.exp2()
                 } else {
                     1.0
                 };
@@ -788,7 +790,7 @@ fn a_level_query_asks_the_host_for_the_level_at_the_coordinate() {
                 q.sampler = Some(SAMPLER_BINDING + 1);
                 q.coord = v[..comps].iter().map(|c| c * scale).collect();
                 let a = answer(&q);
-                let add = if biased && want_dim == cube { u.u0 } else { 0.0 };
+                let add = if biased && want_dim == cube { b } else { 0.0 };
                 let lod = [
                     (f32::from_bits(a[0]) + add).to_bits(),
                     (f32::from_bits(a[1]) + add).to_bits(),
@@ -796,7 +798,7 @@ fn a_level_query_asks_the_host_for_the_level_at_the_coordinate() {
                     0,
                 ];
                 // `bias_in_branch` queries where its coordinate's x is
-                // below u2, and else writes u4 (its reference).
+                // below u0, and else writes u2 (its reference).
                 let colour = if name == "bias_in_branch" {
                     let taken = reference(name, x, y, u);
                     if taken.samples.is_empty() {
