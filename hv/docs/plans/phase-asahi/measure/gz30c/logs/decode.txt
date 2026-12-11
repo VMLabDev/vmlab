@@ -1,0 +1,8 @@
+/home/vmlab/src/stc/b1978/w/shim/gl.jsonl: 5096 distinct parts, 5096 wholly in the table, 106673 instructions
+  matched to Mesa's line: 106673 in 50 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 0 {}
+/home/vmlab/src/stc/b1978/w/shim/zink.jsonl: 5195 distinct parts, 5195 wholly in the table, 189804 instructions
+  matched to Mesa's line: 189804 in 54 mnemonics
+  decoded, printed in other words: 0 {}
+  refused: 0 {}

@@ -14,6 +14,9 @@ case is recorded as Crash or Timeout and the piece goes on with the cases
 that have not started. deqp-vk itself ends a run after a case that lost
 the device (DeviceLost): the piece goes on in the same way.
 <out-dir>/<group>.results has one `<case> <status>` line for each case.
+The program may be another dEQP module (GZ30c runs deqp-gles2): the lists
+are read for every name that starts with `dEQP-`, and DEQP_ARGS adds its
+words to each run.
 """
 
 import concurrent.futures
@@ -74,6 +77,7 @@ def run_piece(deqp, out, number, cases):
                     "--deqp-log-images=disable",
                     "--deqp-log-shader-sources=disable",
                     "--deqp-watchdog=disable",
+                    *os.environ.get("DEQP_ARGS", "").split(),
                 ],
                 cwd=os.path.dirname(deqp),
                 preexec_fn=no_core,
@@ -116,7 +120,7 @@ def main(deqp, mustpass, out, jobs, groups):
         for name in sorted(files):
             if name.endswith(".txt"):
                 with open(os.path.join(root, name)) as f:
-                    names += [ln.strip() for ln in f if ln.startswith("dEQP-VK.")]
+                    names += [ln.strip() for ln in f if ln.startswith("dEQP-")]
     for spec in groups:
         group, prefixes = spec.split("=")
         prefixes = tuple(prefixes.split(","))
