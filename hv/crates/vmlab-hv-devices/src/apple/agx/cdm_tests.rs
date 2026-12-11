@@ -1648,10 +1648,10 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
     assert!(r.dispatches[0].images.is_empty() && r.dispatches[0].by_address);
 
     // A format that neither way holds is refused by name and slot: the
-    // 16-bit packed channels with a one-bit alpha.
+    // 16-bit packed channels with a one-bit alpha as unsigned integers.
     kernel(
         "store_2d_rgba8",
-        &[tex(0x0d, 0, 2, image_va), pbe(0x0d, 0, 2, image_va, false)],
+        &[tex(0x0d, 2, 2, image_va), pbe(0x0d, 2, 2, image_va, false)],
     );
     let err = compute::run(
         &job,
@@ -1661,7 +1661,7 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
     )
     .unwrap_err();
     assert!(
-        err.contains("one-bit alpha") && err.contains("slot 1"),
+        err.contains("does not convert") && err.contains("slot 1"),
         "{err}"
     );
 }
