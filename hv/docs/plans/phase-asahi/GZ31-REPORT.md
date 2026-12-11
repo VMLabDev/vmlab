@@ -315,15 +315,15 @@ Codes `F1` to `F4` belong to this section.
 
 | Run | Code | Cases | Pass | Fail |
 |---|---|---|---|---|
-| RADV, `api` | `b001e32a4` | 12 | 12 | 0 |
+| RADV, `api` | `08b9d0557` | 12 | 12 | 0 |
 | lavapipe, `api` | `08b9d0557` | 12 | 9 | 3 |
 | RADV, `pipeline.monolithic` | `08b9d0557` | 203 | 199 | 4 |
 | lavapipe, `pipeline.monolithic` | `08b9d0557` | 203 | 199 | 4 |
 
 The 12 of `api` are the six blits of E1 of GZ31d (no line of C3 now) and
 the six of F1. All pass on RADV. On lavapipe the three of them that blit
-into `E5B9G9R9_UFLOAT_PACK32` are E3 of GZ31d, refused by name. F3 does
-not change a kernel, so the RADV run of `api` before it stands.
+into `E5B9G9R9_UFLOAT_PACK32` are E3 of GZ31d, refused by name. The 12
+passed on RADV at `b001e32a4` too, before F3.
 
 The 203 of `pipeline.monolithic` are every case of GZ31's 403 that was
 not NotSupported, E2 among them, so that the change of every draw's write
