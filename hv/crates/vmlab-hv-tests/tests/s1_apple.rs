@@ -7130,7 +7130,8 @@ fn the_deqp_vk_cases_of_gz28_each_give_a_result() {
 }
 
 /// The gate's sample of the GZ28 baseline: cases of each group that pass
-/// on the model, fixed here (`GZ28-REPORT.md` says how they were chosen).
+/// on the model, and one case of each cause that GZ28a to GZ28z fixed,
+/// fixed here (`GZ28-REPORT.md` says how they were chosen).
 const GZ28_SAMPLE: &[&str] = &[
     "dEQP-VK.api.smoke.triangle",
     "dEQP-VK.api.smoke.asm_triangle",
@@ -7157,6 +7158,81 @@ const GZ28_SAMPLE: &[&str] = &[
     "dEQP-VK.geometry.basic.output_0_and_128",
     "dEQP-VK.tessellation.common_edge.quads_equal_spacing",
     "dEQP-VK.tessellation.shader_input_output.patch_vertices_5_in_10_out",
+    // Card GZ28g2 (#2072): one case of each cause that GZ28a to GZ28z fixed.
+    // #1945 (GZ28a): F6, a vertex module's texture in the set of its stage
+    "dEQP-VK.glsl.texture_functions.textureoffset.repeat.usampler2d_vertex",
+    // #1945 (GZ28a): S5, the fast clear of a compressed image read through its metadata
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.indexed_draw.draw_indexed_bindindexbuffer2_maintenance6",
+    // #1946 (GZ28b): a kernel that writes a compressed image
+    "dEQP-VK.glsl.texture_functions.texturegradclamp.usampler2d_fragment",
+    // #1946 (GZ28b): the levels a PBE names
+    "dEQP-VK.texture.compressed_3D.etc2_r8g8b8a8_unorm_block_3d_npot",
+    // #1947 (GZ28c): a texel offset that is not a constant, outside a gather
+    "dEQP-VK.glsl.texture_functions.textureprojoffset_pcoffset.mirrored_repeat.isampler2d_vec4_bias_fragment",
+    // #1948 (GZ28d): a draw of more than one viewport
+    "dEQP-VK.tessellation.tess_io.max_in_out.32_bits_only.permutation_0.tcs_patch_writes_reads_tes_reads",
+    // #1949 (GZ28e): F12, a fragment shader's storage images by address
+    "dEQP-VK.geometry.layered.1d_array.12_1_6.secondary_cmd_buffer",
+    // #1949 (GZ28e): F13, an integer store into a signed render target
+    "dEQP-VK.glsl.440.linkage.varying.component.frag_out.ivec2.as_int_int",
+    // #1949 (GZ28e): F14, `backfacing` in a fragment program
+    "dEQP-VK.glsl.builtin_var.frontfacing.add_ubo_load.triangle_list.front_and_back",
+    // #1950 (GZ28f): the stack ops, a temporary array
+    "dEQP-VK.glsl.indexing.tmp_array.vec3_const_write_dynamic_read_fragment",
+    // #1950 (GZ28f): the stack ops, a shared atomic
+    "dEQP-VK.glsl.atomic_operations.add_signed_compute_shared",
+    // #1951 (GZ28g) and #1969 (GZ28m, T4): F7's 3D filtering, a loaded view past its sides' levels
+    "dEQP-VK.texture.filtering.3d.combinations.linear_mipmap_linear.linear.clamp_to_border.repeat.repeat",
+    // #1958 (GZ28i): F8, the vertex jobs that lost the device
+    "dEQP-VK.glsl.texture_functions.texturegrad.sampler2d_float_vertex",
+    // #1959 (GZ28j) and #1965 (GZ28l): F9, a one-level view that reads past its image
+    "dEQP-VK.texture.compressed.bc1_rgba_srgb_block_2d_compute_pot_compute",
+    // #1959 (GZ28j): F10, metadata that is not metadata
+    "dEQP-VK.glsl.texture_gather.offset.min_required_offset.2d.rgba8.size_npot.mirrored_repeat_clamp_to_edge",
+    // #1960 (GZ28k): the depth comparison of a shadow sample
+    "dEQP-VK.glsl.texture_functions.textureoffset.clamp_to_edge.sampler2dshadow_fragment",
+    // #1965 (GZ28l): the channel a component takes in a store
+    "dEQP-VK.compute.pipeline.basic.image_atomic_op_local_size_1",
+    // #1969 (GZ28m): F16, a no-op fragment program
+    "dEQP-VK.query_pool.statistics_query.vertex_shader_invocations.secondary.32bits_triangle_strip",
+    // #1969 (GZ28m): F17, a store by address of fewer than four channels
+    "dEQP-VK.glsl.builtin_var.fragdepth.line_list_d32_sfloat_no_depth_clamp",
+    // #1977 (GZ28o): the tile mode of the multisample cases
+    "dEQP-VK.glsl.builtin_var.fragdepth.triangle_list_d32_sfloat_multisample_4",
+    // #1993 (GZ28q): a cube sampled without seamless filtering
+    "dEQP-VK.texture.filtering.cube.combinations.linear.linear.clamp_to_edge.repeat.non_seamless",
+    // #1994 (GZ28r): R1, a load of rg11b10f
+    "dEQP-VK.texture.filtering.2d.formats.b10g11r11_ufloat.linear",
+    // #1994 (GZ28r): R1, a load of rgb9e5
+    "dEQP-VK.texture.filtering.2d.formats.e5b9g9r9_ufloat.nearest_mipmap_linear",
+    // #1994 (GZ28r): R2, the packed channels with a one-bit alpha
+    "dEQP-VK.texture.filtering.2d.formats.a1r5g5b5_unorm.linear_mipmap_linear",
+    // #1994 (GZ28r): R3, a sampler of unnormalised coordinates
+    "dEQP-VK.texture.filtering.unnormal.formats.r8g8b8a8_unorm.linear",
+    // #1994 (GZ28r): R4, a texel buffer read to its last element
+    "dEQP-VK.texture.texel_buffer.uniform.packed.a8b8g8r8-unorm-pack32",
+    // #1995 (GZ28s) and #2055 (GZ28z): ASTC LDR decoded at upload
+    "dEQP-VK.texture.compressed.astc_10x10_unorm_block_2d_npot",
+    // #2004 (GZ28t): the level query `query_lod`
+    "dEQP-VK.glsl.texture_functions.query.texturequerylod.sampler2d_float_fragment",
+    // #2005 (GZ28u): the sparse form of a sample of a cube
+    "dEQP-VK.glsl.texture_functions.texture.sparse_isamplercube_fragment",
+    // #2006 (GZ28v): a state store at an offset the preamble computes
+    "dEQP-VK.glsl.opaque_type_indexing.sampler.uniform.fragment.sampler2d",
+    // #2006 (GZ28v): a kernel that runs the probe
+    "dEQP-VK.glsl.opaque_type_indexing.sampler.dynamically_uniform.compute.sampler2d",
+    // #2007 (GZ28w, W3): a device atomic in a fragment shader
+    "dEQP-VK.glsl.opaque_type_indexing.atomic_counter.dynamically_uniform_fragment",
+    // #2048 (GZ28x): the two subgroup registers in a vertex or fragment program
+    "dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.indexed_draw.draw_indexed_count_nulldescriptor_maintenance6",
+    // #2053 (GZ28y): Y1, a launch past 65,535 thread groups on an axis
+    "dEQP-VK.glsl.builtin.precision_fconvert.f16_to_f32_size_1",
+    // #2053 (GZ28y): Y2, fp16 conversions
+    "dEQP-VK.glsl.builtin.precision_fp16_storage16b.inverse.compute.mat4",
+    // #2053 (GZ28y): Y3, coefficient registers bound past the UVS
+    "dEQP-VK.glsl.indexing.varying_array.float_dynamic_write_dynamic_read",
+    // #2053 (GZ28y): Y4, a level under a tile is not compressed
+    "dEQP-VK.glsl.texture_gather.offset.min_required_offset.2d.rgba8i.size_npot.mirrored_repeat_clamp_to_edge",
 ];
 
 /// The gate's sample of GZ28 (`hv/docs/plans/phase-asahi/GS1-GPU.md`):
@@ -7189,6 +7265,8 @@ fn the_deqp_vk_sample_of_gz28_passes() {
                 --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa";
     let mut failed = Vec::new();
     for name in GZ28_SAMPLE {
+        // The host time of each case is printed, a measurement and not a limit.
+        let started = Instant::now();
         let out = shell(
             &mut machine,
             &mut serial,
@@ -7199,7 +7277,10 @@ fn the_deqp_vk_sample_of_gz28_passes() {
             .into_iter()
             .find(|(case, _)| case == name)
             .map(|(_, result)| result);
-        eprintln!("GZ28 sample: {name} {result:?}");
+        eprintln!(
+            "GZ28 sample: {name} {result:?} {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
         if !result.as_deref().is_some_and(|r| r.starts_with("Pass")) {
             failed.push(format!("{name}: {result:?}\n{out}"));
         }
