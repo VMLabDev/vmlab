@@ -583,6 +583,7 @@ impl WorkspaceSyncers {
             sessions.clone(),
             events.clone(),
             halted,
+            HostWatch::start,
         ));
         self.running.lock().await.insert(
             machine,
@@ -1024,6 +1025,7 @@ async fn run(
     sessions: Arc<dyn GuestSessions>,
     events: Arc<EventLog>,
     mut stop: watch::Receiver<bool>,
+    mut start_host_watch: impl FnMut(&Path) -> Result<HostWatch>,
 ) {
     let workspace = syncer.workspace.clone();
     let mut ledger = Ledger::load(
@@ -1046,7 +1048,7 @@ async fn run(
     // The watcher outlives individual passes: stopping it would guarantee a
     // full rescan on the next one, and the pending set is what keeps the
     // window small.
-    let host_watch = match HostWatch::start() {
+    let host_watch = match start_host_watch(&workspace.host_root) {
         Ok(watch) => watch,
         Err(e) => {
             events.emit(
@@ -1148,6 +1150,41 @@ async fn run(
     loop {
         if *stop.borrow() {
             return;
+        }
+        // Like a guest watch disconnect, a dead host pump leaves a gap in
+        // coverage. Replace the watch and discard the scan cache on the next
+        // pass so edits missed during the gap can be found.
+        if host_watch.events.is_closed() {
+            match start_host_watch(&workspace.host_root) {
+                Ok(watch) => {
+                    host_watch = watch;
+                    rescan = true;
+                    due = true;
+                    events.emit(
+                        "workspace.rescan",
+                        json!({"machine": workspace.machine, "reason": "the host watch was reopened after its pump failed"}),
+                    );
+                }
+                Err(error) => {
+                    let reason = format!(
+                        "reopening the host watch for {}: {error:#}",
+                        workspace.host_root.display()
+                    );
+                    syncer.publish(Report {
+                        trouble: Some(reason.clone()),
+                        ..syncer.report()
+                    });
+                    events.emit(
+                        "workspace.deferred",
+                        json!({"machine": workspace.machine, "reason": reason, "retry_in_s": RETRY.as_secs()}),
+                    );
+                    tokio::select! {
+                        _ = tokio::time::sleep(RETRY) => {}
+                        _ = stop.changed() => return,
+                    }
+                    continue;
+                }
+            }
         }
         // **The re-seed completes before the watch reopens**, or the syncer's
         // own writes fill a fresh dirty set with tens of thousands of
@@ -1568,7 +1605,7 @@ async fn run(
                 rescan = true;
                 due = true;
             }
-            Woke::Host(None) => return,
+            Woke::Host(None) => continue,
             Woke::Guest(Some(report)) => {
                 match report {
                     // The set went empty → non-empty. Draining now is what
@@ -3323,7 +3360,7 @@ mod tests {
         sessions: Arc<dyn GuestSessions>,
         events: Arc<EventLog>,
     ) -> Passed {
-        let watch = HostWatch::start().unwrap();
+        let watch = HostWatch::start(&ws.host_root).unwrap();
         let mut ledger = Ledger::load(&ws.ledger_path, &ws.host_root, &ws.guest_root);
         let mut learned = Learned::from(ws.preconditions);
         pass(
@@ -3756,7 +3793,7 @@ mod tests {
             guest.fail_pull("/src/new.rs");
             let sessions = OneFake::new(guest);
             let (events, _rx) = EventLog::recording("lab", state.path().join("events.jsonl"));
-            let watch = HostWatch::start().unwrap();
+            let watch = HostWatch::start(&ws.host_root).unwrap();
             let mut ledger = Ledger::load(&ws.ledger_path, &ws.host_root, &ws.guest_root);
             let mut learned = Learned::from(ws.preconditions);
             let dirty = if rescan {
@@ -3865,6 +3902,38 @@ mod tests {
         .await
         .expect("the failed pull must retry without another event or flush");
         syncers.stop("dev01").await;
+    }
+
+    #[tokio::test]
+    async fn fatal_host_watch_read_error_reopens_and_rescans() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let guest = Arc::new(FakeGuest::new());
+        let sessions = OneFake::new(guest.clone());
+        let (events, _rx) = EventLog::recording("lab", state.path().join("events.jsonl"));
+        let syncer = Arc::new(Syncer::new(workspace(dir.path(), state.path()), SETTLE));
+        let (stop, halted) = watch::channel(false);
+        let mut first = true;
+        let task = tokio::spawn(run(syncer.clone(), sessions, events, halted, move |root| {
+            if std::mem::take(&mut first) {
+                HostWatch::start_with_reader(root, |_| Err(nix::errno::Errno::EIO))
+            } else {
+                HostWatch::start(root)
+            }
+        }));
+        assert!(eventually(|| syncer.report().rescans > 0).await);
+        let rescans = syncer.report().rescans;
+
+        std::fs::write(dir.path().join("missed.txt"), "missed edit").unwrap();
+        assert!(eventually(|| syncer.report().rescans > rescans).await);
+        assert!(
+            eventually(|| guest.text("/src/missed.txt").as_deref() == Some("missed edit")).await
+        );
+
+        std::fs::write(dir.path().join("later.txt"), "later edit").unwrap();
+        assert!(eventually(|| guest.text("/src/later.txt").as_deref() == Some("later edit")).await);
+        stop.send(true).unwrap();
+        task.await.unwrap();
     }
 
     #[tokio::test]
@@ -4193,7 +4262,7 @@ mod tests {
         );
         std::fs::write(dir.path().join(".gitignore"), "build/\n").unwrap();
         let agreed_rules = ledger.ignore_digest.clone();
-        let watch = HostWatch::start().unwrap();
+        let watch = HostWatch::start(&ws.host_root).unwrap();
         let mut pending = Pending {
             guest_dirty: &BTreeSet::new(),
             host_dirty: &BTreeSet::new(),
