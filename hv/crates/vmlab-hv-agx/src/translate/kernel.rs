@@ -64,9 +64,13 @@ pub const PUSH_STATUS: u32 = 48;
 /// a thread by its place in the grid (0: no thread saves, and one past its
 /// budget is refused as before), then a word that is not 0 when the
 /// submission resumes the threads the one before it saved.
+/// GZ28v: then the two words of a computed texture
+/// ([`PUSH_KERNEL_LOOKUP`](super::PUSH_KERNEL_LOOKUP) and
+/// [`PUSH_KERNEL_PROBE`](super::PUSH_KERNEL_PROBE)), which a kernel
+/// without one leaves unread.
 pub const PUSH_SAVE: u32 = 56;
 pub const PUSH_RESUME: u32 = 64;
-pub const KERNEL_PUSH_BYTES: u32 = 72;
+pub const KERNEL_PUSH_BYTES: u32 = 88;
 
 /// #1912: the byte of the status word's buffer that a thread which saved
 /// itself sets to 1, so that the host submits the launch again.

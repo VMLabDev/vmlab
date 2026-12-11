@@ -1875,6 +1875,93 @@ GZ28_DIR=<work folder> GZ28_NAMES=<the 30 names> measure/gz28/run.sh texture
 python3 measure/gz28/table.py measure/gz28/gz28r-texture.txt.gz 2
 ```
 
+## GZ28v: a descriptor offset that the preamble computes, and a texture at an offset a kernel thread computes (#2006)
+
+Two causes of GZ28h's `glsl` failures, 69 cases of
+`glsl.opaque_type_indexing.sampler`. Codes `V1` to `V4` are new and
+belong to this section.
+
+- **V1. The programs.** A run of the cases with the debug log of the
+  model on lavapipe printed them. In `sampler.uniform.compute` and
+  `sampler.uniform.fragment` (46 cases, class B of GZ21) the index of the
+  array of combined image samplers is a uniform, and the preamble
+  computes the offset into the set (`shl r4, r2, 6`) and copies both
+  halves of the element: `load ts0, du4, r4` and, after
+  `iadd r4, r4, 24`, `load ss1, du4, r4`. So a sampler state store at a
+  computed offset is as common as a texture one; GZ28h's line named only
+  the first. In `sampler.dynamically_uniform.compute` (23 cases, class D)
+  a kernel samples in the memory form at an offset the thread computes
+  (`smpf ..., du4, r9, r10l`), its sampler a heap index, which is rung 2
+  of GZ24 in a kernel, and no kernel ran a probe.
+- **V2. A state store at an offset the preamble computes takes rung 2**
+  (GZ21's O2, not O1: the probe exists, and it takes the samplers by the
+  same path). `bindless::find` keeps such a store's slot
+  (`Found::computed_slots`) instead of refusing it. The translated
+  preamble keeps the store's key, the base plus the offset, in a private
+  variable of its slot, and each sample of that texture slot, or with that
+  sampler slot, is a computed sample by that key. A sampler's key carries
+  `SAMPLER_KEY` (bit 63): the probe puts it into the same set, the
+  renderer reads 8 bytes there (`draw::read_table`), and the sorted keys
+  hold the textures first and then the samplers. The real form looks a
+  sampler up among the second and samples element `i` of a host sampler
+  array at `SAMPLER_TABLE_BINDING`; a miss of either counts in GX16 and
+  gives zero. A probe that found no sampler gets one default sampler, as
+  one that found no texture gets the blank image. A second store into
+  the same slot is refused by name. Draws bind the sampler array in
+  `vulkan.rs`. Tests (`computed_tests.rs`):
+  `a_state_store_at_an_offset_the_preamble_computes_takes_the_probe`,
+  `the_real_draw_samples_the_texture_and_the_sampler_of_their_keys`,
+  `a_second_store_into_a_computed_slot_is_refused`.
+- **V3. A kernel runs the probe.** A kernel's push constants are now 88
+  bytes: the table's keys at `PUSH_KERNEL_LOOKUP` (72) and the probe's
+  buffer at `PUSH_KERNEL_PROBE` (80). `compute::run` translates a kernel
+  with a computed descriptor in the probe form, waits for the launches
+  before it, runs the probe (`Dispatcher::probe`, a dispatch and a wait
+  that gives back the set), reads the descriptors at its keys and runs the
+  real form with the table (`KernelComputed::Table`), whose images,
+  blank image and samplers `vulkan_kernels.rs` binds as arrays beside the
+  kernel's own textures. A lost key and the real launch's misses are
+  logged as GX16. The device must have the features of GZ24, else the
+  launch is refused by name. Tests:
+  `a_kernel_probes_and_takes_its_table_at_the_words_of_a_kernel`,
+  `a_kernel_takes_a_state_store_at_an_offset_the_preamble_computes`
+  (`computed_tests.rs`, run by the executor) and
+  `a_kernel_with_a_descriptor_at_a_computed_offset_runs_its_probe_first`
+  (`cdm_tests.rs`).
+- **V4. The shared table code.** `draw::table_parts` makes the images,
+  the blank image and the samplers of a table for a draw's shader and a
+  kernel alike, and `Computed::Table` names the count of texture keys and
+  of sampler keys.
+
+The 69 cases (every GZ28h failure with one of the two lines,
+`GZ28_NAMES`) were rerun on helios on 2026-12-11 in the work folder
+`/home/vmlab/src/stc/b2006`, with the assets of `b1952` copied (through
+`b1995`) and not rebuilt: on lavapipe at `e3e88c8ff`, 69 Pass, and on
+RADV `renderD129` under `win3d-gpu-AMD1.lock` at `d94a407d1` (the same
+code, formatted), 69 Pass in 76.7 s of case time, the slowest case 4.0 s.
+No case logs a line of vmlab-hv now, no Xid and no lost device. The lines
+are in `measure/gz28/gz28v-glsl.txt.gz`.
+
+| Group | Cases | Pass | Fail |
+|---|---|---|---|
+| opaque_type_indexing.sampler.uniform.compute | 23 | 23 | 0 |
+| opaque_type_indexing.sampler.uniform.fragment | 23 | 23 | 0 |
+| opaque_type_indexing.sampler.dynamically_uniform.compute | 23 | 23 | 0 |
+| **all** | 69 | 69 | 0 |
+
+The whole group `glsl.opaque_type_indexing` (372 cases) ran on RADV
+after it, at `d94a407d1`, as a check of its other cases
+(`measure/gz28/gz28v-opaque_type_indexing.txt.gz`): 212 Pass, 4 Fail, 156
+NotSupported, against 143, 73 and 156 in GZ28h. The 4 failures are the
+`atomic_counter` fragment cases that failed in GZ28h too, on GX15
+(`total_active_threads_in_simdgroup`) and `atomic outside a kernel`.
+
+```
+GZ28_DIR=<work folder> GZ28_NAMES=<the 69 names> measure/gz28/run.sh glsl
+GZ28_LAVAPIPE=1 GZ28_DIR=<work folder> GZ28_NAMES=<the 69 names> measure/gz28/run.sh glsl
+python3 measure/gz28/table.py measure/gz28/gz28v-glsl.txt.gz 3
+```
+
 ## GZ28s: ASTC LDR decoded on the host at upload (#1995)
 
 GH15 of `GS1-GPU.md`, for the 100 `texture` cases of GZ28p that stopped at

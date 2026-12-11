@@ -57,6 +57,22 @@ pub const COMPUTED_PUSH_BYTES: u32 = 32;
 /// The binding of the array of the table's images: element `i` is
 /// reported by the executor as binding `TABLE_BINDING + i`.
 pub const TABLE_BINDING: u32 = 8192;
+/// GZ28v: the binding of the array of the table's samplers, the host
+/// samplers of the sampler descriptors that a preamble copies from an
+/// offset it computes: element `i` is reported by the executor as
+/// binding `SAMPLER_TABLE_BINDING + i`.
+pub const SAMPLER_TABLE_BINDING: u32 = 12288;
+/// GZ28v: the bit that marks the key of a sampler descriptor (8 bytes) in
+/// the probe's set and the table, beside the keys of texture descriptors
+/// (24 bytes). A GPU address has 48 bits, so no texture's key has it, and
+/// the sorted keys hold the textures first and then the samplers.
+pub const SAMPLER_KEY: u64 = 1 << 63;
+/// GZ28v: the push words of a kernel with a computed texture, after
+/// [`KERNEL_PUSH_BYTES`](super::KERNEL_PUSH_BYTES)'s earlier words: the
+/// device address of the sorted keys of the table and that of the
+/// probe's buffer.
+pub const PUSH_KERNEL_LOOKUP: u32 = 72;
+pub const PUSH_KERNEL_PROBE: u32 = 80;
 /// The most images a table holds (GR8, GH12).
 pub const MAX_TABLE_IMAGES: u32 = 4096;
 /// The probe's buffer: the misses of the real draw (a 32-bit count), the
@@ -78,8 +94,15 @@ pub enum Computed {
     Refused,
     /// The probe form of the program.
     Probe,
-    /// The real draw, with a table of `images` host images of `class`.
-    Table { images: u32, class: super::Class },
+    /// The real draw, with a table of `images` host images of `class`
+    /// and `samplers` host samplers (GZ28v): the sorted keys hold the
+    /// `images` keys of textures, then the `samplers` keys of samplers.
+    /// The arrays have at least one element each.
+    Table {
+        images: u32,
+        samplers: u32,
+        class: super::Class,
+    },
 }
 
 /// The entries of the sorted keys of a table of `images` images: the
@@ -104,7 +127,26 @@ const CAP_SHADER_NON_UNIFORM: u32 = 5301;
 const CAP_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING: u32 = 5307;
 const DEC_NON_UNIFORM: u32 = 5300;
 
+/// Where a computed sample's key comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeyFrom {
+    /// The memory form: the uniform pair at this half plus the sample's
+    /// offset register (GZ24).
+    Memory(u16),
+    /// A texture state slot that a state store filled at an offset the
+    /// preamble computes: the key the store kept (GZ28v).
+    Slot(u32),
+}
+
 impl Tx<'_> {
+    /// The key of a computed sample whose texture operand is `texture`.
+    pub(super) fn key_of(&mut self, from: KeyFrom, texture: &Operand) -> Result<Id, String> {
+        match from {
+            KeyFrom::Memory(base) => self.computed_key(base, texture),
+            KeyFrom::Slot(ts) => self.slot_key(false, ts),
+        }
+    }
+
     /// The key of a computed sample: the 64-bit base in the uniform pair
     /// at `base` plus the offset register.
     pub(super) fn computed_key(&mut self, base: u16, offset: &Operand) -> Result<Id, String> {
@@ -129,7 +171,7 @@ impl Tx<'_> {
 
     /// The device address of byte `k` of the probe's buffer.
     fn probe_at(&mut self, k: Id) -> Id {
-        let probe = self.push_word(PUSH_PROBE);
+        let probe = self.computed_word(true);
         self.m.emit(op::I_ADD, &u64_type(), &[probe, k])
     }
 
@@ -207,14 +249,36 @@ impl Tx<'_> {
         self.count_if(lost, PROBE_LOST);
     }
 
+    /// The push word of the table's keys, or of the probe's buffer: after
+    /// the address table in a draw's shader, after the words of a kernel
+    /// in a kernel (GZ28v).
+    fn computed_word(&mut self, probe: bool) -> Id {
+        let at = match (self.stage == Stage::Kernel, probe) {
+            (true, true) => PUSH_KERNEL_PROBE,
+            (true, false) => PUSH_KERNEL_LOOKUP,
+            (false, true) => PUSH_PROBE,
+            (false, false) => PUSH_LOOKUP,
+        };
+        self.push_word(at)
+    }
+
     /// The element of the table that holds `key`, and whether it does: a
-    /// search of fixed steps of the sorted keys at [`PUSH_LOOKUP`].
-    pub(super) fn table_lookup(&mut self, key: Id, images: u32) -> (Id, Id) {
+    /// search of fixed steps of the sorted keys at [`PUSH_LOOKUP`]. The
+    /// keys hold `images` keys of textures and then `samplers` keys of
+    /// samplers (GZ28v); a texture's element is its place among the
+    /// first, a sampler's (`sampler`) its place among the second.
+    pub(super) fn table_lookup(
+        &mut self,
+        key: Id,
+        images: u32,
+        samplers: u32,
+        sampler: bool,
+    ) -> (Id, Id) {
         let w = u64_type();
         let u = u32_type();
         let b = Type::Bool;
-        let keys = self.push_word(PUSH_LOOKUP);
-        let entries = table_entries(images);
+        let keys = self.computed_word(false);
+        let entries = table_entries(images + samplers);
         let eight = self.m.constant_u32(8);
         let key_at = |t: &mut Self, i: Id| {
             let off = t.m.emit(op::I_MUL, &u, &[i, eight]);
@@ -234,16 +298,31 @@ impl Tx<'_> {
         }
         let v = key_at(self, pos);
         let hit = self.m.emit(op::I_EQUAL, &b, &[v, key]);
-        // A padding entry holds no image: past the images, element 0.
-        let last = self.m.constant_u32(images.max(1) - 1);
-        let past = self.m.emit(op::U_GREATER_THAN, &b, &[pos, last]);
-        let zero = self.m.constant_u32(0);
-        let pos = self.m.emit(op::SELECT, &u, &[past, zero, pos]);
-        let hit = {
-            let inside = self.m.emit(op::LOGICAL_NOT, &b, &[past]);
-            self.m.emit(op::LOGICAL_AND, &b, &[hit, inside])
+        // The element among its kind; outside its kind, element 0, and no
+        // hit. A padding entry holds no element.
+        let (first, count) = if sampler {
+            (images, samplers)
+        } else {
+            (0, images)
         };
-        (pos, hit)
+        let first_id = self.m.constant_u32(first);
+        let index = self.m.emit(op::I_SUB, &u, &[pos, first_id]);
+        let below = self.m.emit(op::U_LESS_THAN, &b, &[pos, first_id]);
+        let last = self.m.constant_u32(count.max(1) - 1);
+        let past = self.m.emit(op::U_GREATER_THAN, &b, &[index, last]);
+        let outside = self.m.emit(op::LOGICAL_OR, &b, &[below, past]);
+        let zero = self.m.constant_u32(0);
+        let index = self.m.emit(op::SELECT, &u, &[outside, zero, index]);
+        let hit = {
+            let inside = self.m.emit(op::LOGICAL_NOT, &b, &[outside]);
+            let hit = self.m.emit(op::LOGICAL_AND, &b, &[hit, inside]);
+            if count == 0 {
+                self.m.constant_bool(false)
+            } else {
+                hit
+            }
+        };
+        (index, hit)
     }
 
     /// Count a miss of the table (GX16) where `hit` does not hold.
@@ -268,7 +347,8 @@ impl Tx<'_> {
                 return Err("the table of computed textures sampled as two kinds of image".into());
             }
             None => {
-                if images == 0 || images > MAX_TABLE_IMAGES {
+                let images = images.max(1);
+                if images > MAX_TABLE_IMAGES {
                     return Err(format!(
                         "a table of {images} images, outside 1 to {MAX_TABLE_IMAGES}"
                     ));
@@ -321,9 +401,80 @@ impl Tx<'_> {
         Ok(image)
     }
 
+    /// The sampler of element `index` of the table's array of `samplers`
+    /// samplers, declared at its first use (GZ28v).
+    pub(super) fn table_sampler(&mut self, samplers: u32, index: Id) -> Result<Id, String> {
+        let n = samplers.max(1);
+        if n > MAX_TABLE_IMAGES {
+            return Err(format!(
+                "a table of {n} samplers, outside 1 to {MAX_TABLE_IMAGES}"
+            ));
+        }
+        let var = match self.sampler_table {
+            Some(v) => v,
+            None => {
+                self.m
+                    .capability(CAP_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING);
+                let array_t = Type::Array(Box::new(Type::Sampler), n);
+                let v = self.m.variable(num::SC_UNIFORM_CONSTANT, &array_t);
+                self.m
+                    .decorate(v, num::DEC_DESCRIPTOR_SET, &[descriptor_set(self.stage)]);
+                self.m
+                    .decorate(v, num::DEC_BINDING, &[SAMPLER_TABLE_BINDING]);
+                self.sampler_table = Some(v);
+                self.iface.table_samplers = n;
+                v
+            }
+        };
+        let ptr_t = Type::Pointer(num::SC_UNIFORM_CONSTANT, Box::new(Type::Sampler));
+        let ptr = self.m.emit(op::ACCESS_CHAIN, &ptr_t, &[var, index]);
+        self.non_uniform(ptr);
+        let smp = self.m.emit(op::LOAD, &Type::Sampler, &[ptr]);
+        self.non_uniform(smp);
+        Ok(smp)
+    }
+
+    /// GZ28v: a state store whose offset the preamble computes keeps its
+    /// key, the base in the uniform pair at `base` plus the offset, with
+    /// [`SAMPLER_KEY`] for a sampler, in a variable of its slot, which the
+    /// samples of the slot read as a computed sample's key.
+    pub(super) fn store_slot_key(
+        &mut self,
+        sampler: bool,
+        slot: u32,
+        base: u16,
+        offset: &Operand,
+    ) -> Result<(), String> {
+        let w = u64_type();
+        let mut key = self.computed_key(base, offset)?;
+        if sampler {
+            let tag = self.m.constant_u64(SAMPLER_KEY);
+            key = self.m.emit(op::BITWISE_OR, &w, &[key, tag]);
+        }
+        let var = match self.slot_keys.get(&(sampler, slot)) {
+            Some(v) => *v,
+            None => {
+                let v = self.m.variable(num::SC_PRIVATE, &w);
+                self.slot_keys.insert((sampler, slot), v);
+                v
+            }
+        };
+        self.m.emit_void(op::STORE, &[var, key]);
+        Ok(())
+    }
+
+    /// The key that the state store of `slot` kept (GZ28v).
+    pub(super) fn slot_key(&mut self, sampler: bool, slot: u32) -> Result<Id, String> {
+        let var = *self
+            .slot_keys
+            .get(&(sampler, slot))
+            .ok_or("a sample of a state slot whose computed state store has not run")?;
+        Ok(self.m.emit(op::LOAD, &u64_type(), &[var]))
+    }
+
     /// Whether the module takes the push words of a computed texture.
     pub(super) fn takes_computed_push(&self) -> bool {
-        !self.found.computed.is_empty() && matches!(self.stage, Stage::Fragment | Stage::Vertex)
+        self.found.has_computed() && matches!(self.stage, Stage::Fragment | Stage::Vertex)
     }
 }
 
