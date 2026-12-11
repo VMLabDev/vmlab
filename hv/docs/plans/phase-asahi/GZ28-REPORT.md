@@ -1883,3 +1883,95 @@ GZ28_DIR=<work folder> GZ28_NAMES=<the 100 names> measure/gz28/run.sh texture
 cargo test -p vmlab-hv-devices --lib astc
 uv run --no-project --with astc-encoder-py --with numpy python -I hv/scripts/agx-oracle/astc_vectors.py
 ```
+
+## GZ28x (design row GZ28r of GX15 narrowed): the two subgroup registers of Mesa's rewrite (#2048)
+
+Part 1 of row GZ28r of "GX15 narrowed" (GS1-GPU.md): GD26 for the two
+registers of GF46, `active_thread_index_in_simdgroup` (58) and
+`total_active_threads_in_simdgroup` (59), in a vertex or fragment program.
+Codes `X1` to `X5` are new and belong to this section.
+
+- **X1. What is built.** In a vertex or fragment program the thread alone
+  is its SIMD group (`subgroup::alone_sr`, `Tx::thread_alone`): register 58
+  is 0, and register 59 is 1, or in a fragment program `is_active_thread`
+  as GZ28 built it (0 in a helper invocation). The execution flag guards
+  the write as for any instruction. A vertex program reads these two and
+  no other special register. `thread_index_in_simdgroup`,
+  `simdgroup_index_in_threadgroup`, the two quad registers and every
+  `ballot`, `shuffle`, `simd` and `quad` stay refused outside a kernel by
+  name (GQ13, card GZ28x2).
+- **X2. The harness.** `tests/vk_sg.rs` over `tests/corpus/vk_sg.jsonl`:
+  the shaders of `hv/scripts/agx-oracle/vk-sg/`, compiled by Mesa's Vulkan
+  driver at mesa-26.3.1 on the drm-shim (`SHADERS=vk-sg
+  hv/scripts/agx-vk-oracle.sh`, which now also takes a vertex shader,
+  `vs_*.vert`, in a pipeline of its own). `elect.frag` and `vs_elect.vert`
+  read register 58, straight and in a branch, `count.frag` and
+  `vs_count.vert` register 59. `atomic_count.frag` is K2's form
+  (`atomicAdd(counter, 1)`): after one run at each of four pixels the
+  counter is 4. 6 programs, 20 points, each against the GLSL's meaning.
+  `atomic_samples.frag` is K1's form in GLSL (the covered samples of an
+  invocation that is not a helper, added to one word, as
+  `agx_nir_lower_stats_fs` does): the test holds that it is refused at its
+  `simd`, see X3. In a branch Mesa writes `ballot(true)` as a ballot of the
+  branch's condition, so register 59 is tested straight only.
+- **X3. K1 is not cleared: its operand differs by thread.** The statistic
+  adds `bit_count(sample_mask_in)`, which differs by thread, so
+  `nir_opt_uniform_atomics` leaves `reduce(iadd)`, which Mesa writes as
+  `simd r1, r1, iadd` after register 58 (GF46 says so for an operand that
+  differs, and the oracle's `atomic_samples` shows the same form). The
+  estimate of GX15 narrowed that the two registers clear the 82 cases is
+  wrong for the 66 of K1. Under GD26 `simd` without `prefix` is its
+  operand (the table of GX15 narrowed), but this card leaves a `simd` of a
+  fragment program refused, and the translator cannot tell Mesa's from
+  the guest's. Clearing K1 needs that row, which is GQ13's (card GZ28x2).
+- **X4. The fragment atomic.** K2 and `atomic_count` need an atomic in a
+  fragment shader, GZ28w's (#2007, `b80253177` and `b97d48610`), which
+  was not on `next` when this card started. The two commits are
+  cherry-picked unchanged onto this branch.
+- **X5. GU22 is not settled here.** No program of the driver's dump of K1
+  or K2 was taken. In the oracle's K2 form Mesa puts the whole rewrite
+  under `if is_active_thread`, so a helper invocation reaches neither
+  register.
+
+### The rerun
+
+At `03f21e9b3`, in the work folder `/home/vmlab/src/stc/b2048`, with the
+assets of `b2007` copied. The 82 cases are the 66 of K1 (the failures of
+`gz28p-query_pool.txt.gz` whose first line is register 58) and the 16 of
+K2 (those of `baseline.txt.gz` whose first line is register 59). First in
+the lavapipe container (`GZ28_LAVAPIPE=1`, Mesa 26.3.1), then on RADV
+`renderD129` under `flock win3d-gpu-AMD1.lock`. The lines are in
+`measure/gz28/gz28x-lavapipe.txt.gz` and `gz28x-radv.txt.gz`.
+
+| Kind | Cases | lavapipe | RADV | New first line of the failures |
+|---|---|---|---|---|
+| K2, `draw...indexed_draw.*nulldescriptor*` | 16 | 16 Pass | 16 Pass | none |
+| K1, `query_pool` | 66 | 66 Fail | 66 Fail | `simd: a subgroup instruction outside a kernel (GD13)` (X3) |
+
+No case took more than 4.2 s, and no Xid and no lost device was seen.
+
+**The GZ28h glsl table (N2 of #1996).** Of its 296 GX15 failures, 35 had
+register 59 as their first line and 261 `thread_index_in_simdgroup`
+(`table.py measure/gz28h/glsl.txt.gz`). The sample of 50 is all 35 and
+every 17th of the 261 (15), on lavapipe (in `gz28x-lavapipe.txt.gz`):
+
+| Cases | Count | Pass | New first line |
+|---|---|---|---|
+| `atomic_operations.*_fragment*` and `opaque_type_indexing.atomic_counter.*` | 35 | 0 | `icmp_ballot: a subgroup instruction outside a kernel (GD13)` |
+| `derivate.*` | 15 | 0 | `thread_index_in_simdgroup`, unchanged |
+
+This card clears none of the 296. The 35 use the atomic's result, so
+Mesa also reads the first invocation and an exclusive scan (GF46), which
+need `ballot` and `simd` with `prefix`. The 261 read register 52, which
+stays refused (K3's register).
+
+Commands (in the checkout of the branch):
+
+```
+SHADERS=vk-sg hv/scripts/agx-vk-oracle.sh <work folder>
+cargo test -p vmlab-hv-agx --test vk_sg
+GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_CASES=<the 66 names> measure/gz28/run.sh query_pool
+GZ28_DIR=<work folder> GZ28_CASES=<the 16 names> measure/gz28/run.sh draw.dynamic_rendering.primary_cmd_buff.indexed_draw
+GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_CASES=<the 50 names> measure/gz28/run.sh glsl
+python3 measure/gz28/table.py measure/gz28/gz28x-radv.txt.gz 3
+```
