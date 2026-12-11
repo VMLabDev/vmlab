@@ -1463,13 +1463,18 @@ unsafe impl vk::ExtendsDeviceCreateInfo for Maintenance8Features {}
 /// every layer of the render, each no more than every view holds; one
 /// that stores one layer draws one, and a render of more layers is
 /// refused by name. The layers of a view past the render's are loaded and
-/// stored back unchanged.
+/// stored back unchanged. GZ31e: a render that stores no render target
+/// (a depth or stencil buffer alone) has no store to be of one layer or of
+/// layers, so it draws the layers of its vertex job.
 pub fn render_layers(
     targets: &[Target],
     layered: bool,
     vertex: Option<u32>,
 ) -> Result<u32, String> {
     let fewest = targets.iter().map(|t| t.view.layers).min().unwrap_or(1);
+    if targets.is_empty() {
+        return Ok(vertex.unwrap_or(1).max(1));
+    }
     if !layered {
         return match vertex {
             Some(n) if n > 1 => Err(format!(
@@ -3727,6 +3732,15 @@ impl Gpu {
                 {
                     Err(format!(
                         "a fragment shader that reads the primitive ID, which needs geometryShader, which {} lacks (GZ30e)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.stencil_export
+                        && plan.draws.iter().any(|d| plan.shaders[d.fs].stencil_ref) =>
+                {
+                    Err(format!(
+                        "a fragment shader that writes the stencil reference, which needs VK_EXT_shader_stencil_export, which {} lacks (GZ31e)",
                         self.name
                     ))
                 }

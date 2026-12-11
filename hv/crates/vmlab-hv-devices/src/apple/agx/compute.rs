@@ -636,12 +636,18 @@ fn translate_kernel(
     for (ts, image) in &heap {
         found.push((*ts, *image, true, [0, 1, 2, 3]));
     }
-    let unbound = found
-        .iter()
-        .any(|(_, image, _, _)| match image.storage_format() {
-            Ok(f) => !binds(f),
-            Err(_) => true,
-        });
+    // GZ31e: a written image of the packed float R11G11B10 is reached by
+    // address too, its texels encoded in the kernel bit for bit
+    // (`translate::TexelFormat::encode`): Mesa's copy into it is a bitwise
+    // copy of the source's bits through floats, which a host storage
+    // image's conversion does not keep (a NaN's payload, a denormal).
+    let unbound = found.iter().any(|(_, image, written, _)| {
+        (*written && image.channels == u64::from(target::values::R11G11B10))
+            || match image.storage_format() {
+                Ok(f) => !binds(f),
+                Err(_) => true,
+            }
+    });
     // GZ26b2e: a multisampled image has no storage image of the host;
     // every image of such a kernel is reached by address.
     let multisampled = found.iter().any(|(_, image, _, _)| image.shape.samples > 1);
