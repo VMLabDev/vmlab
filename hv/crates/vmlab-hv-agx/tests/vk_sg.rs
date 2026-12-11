@@ -252,7 +252,7 @@ fn colour(name: &str, x: u32, y: u32) -> Vec<f32> {
         // in the low 16 bits.
         "sg_index" => vec![0.0, 1.0, 0.0, 0xfffe as f32],
         // The integer ballot, the two votes, the float ballot.
-        "ballot" => vec![b(x & 1 == 1), b(y & 1 == 1), b(x > 20), b(y as f32 + 0.5 > 10.0)],
+        "ballot" => vec![b(x & 1 == 1), b(y & 1 == 1), b(x > 20), b(y > x)],
         "reduce" => vec![x as f32, y as f32, x as f32 + 0.5, (x * 3) as f32],
         // The identities of `iadd`, `umin` (its high half) and `fmul`; the
         // inclusive scan is the operand.
