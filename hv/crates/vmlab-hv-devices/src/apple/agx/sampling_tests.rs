@@ -8,8 +8,12 @@ use vmlab_hv_agx::translate::{Class, Image};
 
 use super::etc::Etc;
 use super::miptree::{Element, Miptree, Shape, Tiling};
-use super::sampling::{Chan, HostBorder, custom_border, host_format, host_image, host_sampler};
-use super::texture::{Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap};
+use super::sampling::{
+    Chan, HostBorder, custom_border, host_format, host_image, host_sampler, sampler_flags,
+};
+use super::texture::{
+    Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap, decode_sampler,
+};
 
 fn shape(width: u32, height: u32, layers: u32, mipmapped: bool) -> Shape {
     Shape {
@@ -537,4 +541,36 @@ fn a_batch_of_many_large_textures_is_refused_by_name_at_the_sum() {
     let mut held = 0;
     super::sampling::charge_texture_bytes(&mut held, super::sampling::MAX_JOB_TEXTURE_BYTES)
         .unwrap();
+}
+
+/// GZ28q: the guest's `Seamful cube maps` reaches the host sampler as
+/// `NON_SEAMLESS_CUBE_MAP_EXT`, from the descriptor's bytes; a sampler
+/// without it keeps the host's seamless filtering.
+#[test]
+fn a_seamful_sampler_filters_a_cube_within_one_face() {
+    let raw = |seamful| {
+        super::cmdbuf::by_name("Sampler").pack(&[
+            ("Magnify", 1),
+            ("Minify", 1),
+            ("Mip filter", 2),
+            ("Seamful cube maps", seamful),
+        ])
+    };
+    for (seamful, want) in [
+        (0, vk::SamplerCreateFlags::empty()),
+        (1, vk::SamplerCreateFlags::NON_SEAMLESS_CUBE_MAP_EXT),
+    ] {
+        let s = decode_sampler(&raw(seamful)).unwrap();
+        for class in [Class::Float, Class::Uint] {
+            let h = host_sampler(&s, None, class, None).unwrap();
+            assert_eq!(h.non_seamless, seamful == 1);
+            assert_eq!(sampler_flags(&h), want);
+        }
+        // A depth comparison (the `shadow.cube` cases) keeps it too.
+        let mut c = s;
+        c.compare = Some(1);
+        let h = host_sampler(&c, None, Class::Float, None).unwrap();
+        assert_eq!(sampler_flags(&h), want);
+        assert!(h.compare.is_some());
+    }
 }

@@ -1351,6 +1351,9 @@ struct Features {
     cube_array: bool,
     /// `VK_EXT_custom_border_color` with `customBorderColorWithoutFormat`.
     custom_border: bool,
+    /// `VK_EXT_non_seamless_cube_map`: a sampler of a cube that filters
+    /// within one face (GZ28q).
+    non_seamless: bool,
     /// `shaderSampledImageArrayDynamicIndexing`: the array of the sampler
     /// heap (GD19, GZ23).
     dynamic_indexing: bool,
@@ -1413,6 +1416,9 @@ struct Features {
     /// texel offset the shader computes, on a sample that is not a gather
     /// (GZ28c, `translate::Interface::sample_offsets`).
     sample_offsets: bool,
+    /// `geometryShader`: `PrimitiveId` in a fragment shader, a binding of
+    /// coefficient source 3 (GZ30e, `translate::Interface::primitive_id`).
+    primitive_id: bool,
 }
 
 /// `VkPhysicalDeviceMaintenance8FeaturesKHR` (GZ28c), which the `ash` of
@@ -2471,13 +2477,15 @@ impl Gpu {
             let mut fborder = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default();
             let mut fprovoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default();
             let mut fbias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default();
+            let mut fseam = vk::PhysicalDeviceNonSeamlessCubeMapFeaturesEXT::default();
             let (int64, base) = {
                 let mut features = vk::PhysicalDeviceFeatures2::default()
                     .push_next(&mut f12)
                     .push_next(&mut f13)
                     .push_next(&mut fborder)
                     .push_next(&mut fprovoking)
-                    .push_next(&mut fbias);
+                    .push_next(&mut fbias)
+                    .push_next(&mut fseam);
                 instance.get_physical_device_features2(physical, &mut features);
                 (features.features.shader_int64, features.features)
             };
@@ -2530,6 +2538,8 @@ impl Gpu {
                 custom_border: has(ash::ext::custom_border_color::NAME)
                     && fborder.custom_border_colors != 0
                     && fborder.custom_border_color_without_format != 0,
+                non_seamless: has(ash::ext::non_seamless_cube_map::NAME)
+                    && fseam.non_seamless_cube_map != 0,
                 storage_without_format: base.shader_storage_image_read_without_format != 0
                     && base.shader_storage_image_write_without_format != 0,
                 provoking_last: has(ash::ext::provoking_vertex::NAME)
@@ -2560,6 +2570,7 @@ impl Gpu {
                     .max_per_stage_descriptor_input_attachments
                     .min(props.limits.max_descriptor_set_input_attachments),
                 sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
+                primitive_id: base.geometry_shader != 0,
             };
             let mut extensions = Vec::new();
             if local_read {
@@ -2567,6 +2578,9 @@ impl Gpu {
             }
             if features.custom_border {
                 extensions.push(ash::ext::custom_border_color::NAME.as_ptr());
+            }
+            if features.non_seamless {
+                extensions.push(ash::ext::non_seamless_cube_map::NAME.as_ptr());
             }
             if features.provoking_last {
                 extensions.push(ash::ext::provoking_vertex::NAME.as_ptr());
@@ -2611,7 +2625,10 @@ impl Gpu {
                 .occlusion_query_precise(features.occlusion_precise)
                 .multi_viewport(features.multi_viewport.is_some())
                 .sample_rate_shading(features.sample_rate_shading)
-                .shader_image_gather_extended(base.shader_image_gather_extended != 0);
+                .shader_image_gather_extended(base.shader_image_gather_extended != 0)
+                .geometry_shader(features.primitive_id);
+            let mut eseam = vk::PhysicalDeviceNonSeamlessCubeMapFeaturesEXT::default()
+                .non_seamless_cube_map(true);
             let mut eprovoking =
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
@@ -2635,6 +2652,9 @@ impl Gpu {
             }
             if features.custom_border {
                 info = info.push_next(&mut eborder);
+            }
+            if features.non_seamless {
+                info = info.push_next(&mut eseam);
             }
             if features.provoking_last {
                 info = info.push_next(&mut eprovoking);
@@ -3671,6 +3691,15 @@ impl Gpu {
                 {
                     Err(format!(
                         "a sample at a texel offset the shader computes, outside a gather, which needs VK_KHR_maintenance8 and shaderImageGatherExtended, which {} lacks (GZ28c)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.primitive_id
+                        && plan.draws.iter().any(|d| plan.shaders[d.fs].primitive_id) =>
+                {
+                    Err(format!(
+                        "a fragment shader that reads the primitive ID, which needs geometryShader, which {} lacks (GZ30e)",
                         self.name
                     ))
                 }
@@ -5709,7 +5738,14 @@ impl Gpu {
                 self.name
             ));
         }
+        if h.non_seamless && !self.features.non_seamless {
+            return Err(format!(
+                "{} has no cube sampled without seamless filtering (VK_EXT_non_seamless_cube_map)",
+                self.name
+            ));
+        }
         let mut info = vk::SamplerCreateInfo::default()
+            .flags(sampling::sampler_flags(h))
             .mag_filter(h.mag)
             .min_filter(h.min)
             .mipmap_mode(h.mipmap)

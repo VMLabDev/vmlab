@@ -61,11 +61,16 @@
 //!   index ([`Bindings::uvs_varyings`]), so that the fragment module's
 //!   inputs sit where the vertex module writes its user varyings
 //!   ([`translate::uvs_place`]). A flat binding of another vertex than the
-//!   first, a primitive ID or a barycentric source is refused by name, and
-//!   so is an input the vertex shader does not write. GZ30b: a point
-//!   coordinate (source 2) is a binding of [`translate::SLOT_POINT_COORD`],
-//!   the host's `PointCoord`, with its origin at the lower left when the
-//!   draw's object type is `Point sprite UV=10`;
+//!   first or the last, a barycentric source and a source the hardware
+//!   state does not name are refused by name, and so is an input the
+//!   vertex shader does not write. GZ30b: a point coordinate (source 2)
+//!   is a binding of [`translate::SLOT_POINT_COORD`], the host's
+//!   `PointCoord`, with its origin at the lower left when the draw's
+//!   object type is `Point sprite UV=10`; GZ30e: in a draw of points only
+//!   ([`point_coord`]). A primitive ID (source 3) is a binding of
+//!   [`translate::SLOT_PRIMITIVE_ID`], the host's `PrimitiveId`. Neither
+//!   is a varying of a vertex, so neither counts toward the provoking
+//!   vertex of the flat varyings;
 //! - the point size is the last index of the UVS, after the user varyings
 //!   (`enum uvs_group` of Mesa: position, varyings, point size), so the
 //!   VDM state's output count names it; an `Output Select` of clip
@@ -250,6 +255,10 @@ pub struct Shader {
     /// (GZ28c, `translate::Interface::sample_offsets`): its draw needs
     /// the host's `VK_KHR_maintenance8`.
     pub sample_offsets: bool,
+    /// A fragment shader that reads `PrimitiveId` (GZ30e,
+    /// `translate::Interface::primitive_id`): its draw needs the host's
+    /// `geometryShader`.
+    pub primitive_id: bool,
 }
 
 impl Shader {
@@ -279,6 +288,7 @@ impl Shader {
             table_blank: None,
             layer: false,
             sample_offsets: false,
+            primitive_id: false,
         }
     }
 
@@ -319,7 +329,7 @@ impl Source {
             link: Link::Fragment {
                 cf_bindings: 0,
                 count: 0,
-                lower_left: false,
+                point_coord: translate::PointCoord::NotPoints,
             },
             extended: false,
         }
@@ -1003,24 +1013,6 @@ pub fn cf_bindings_of(raw: &[u8]) -> Result<(Vec<translate::CfBinding>, bool), S
     let mut out = Vec::with_capacity(entries.len());
     let (mut first, mut last) = (false, false);
     for (components, shade, source, base, cf_base) in entries {
-        let (smooth, perspective) = match shade {
-            0x7 => (true, true),
-            0x3 => (true, false),
-            0x0 => {
-                first = true;
-                (false, false)
-            }
-            // GZ9c: GL's provoking vertex, the last of the primitive.
-            0x2 => {
-                last = true;
-                (false, false)
-            }
-            other => {
-                return Err(format!(
-                    "a flat varying of the provoking vertex of shade model {other:#x}, which is neither the host's first vertex nor its last"
-                ));
-            }
-        };
         let (slot, offset) = match source {
             0 if base == 0 => (translate::SLOT_POS, 3),
             0 if base >= user_base => (base - user_base + 4, 0),
@@ -1029,9 +1021,42 @@ pub fn cf_bindings_of(raw: &[u8]) -> Result<(Vec<translate::CfBinding>, bool), S
             // GZ30b: `gl_PointCoord`, or a texture coordinate that
             // `sprite_coord_enable` replaces (`agx_link_varyings_vs_fs`).
             2 => (translate::SLOT_POINT_COORD, 0),
+            // GZ30e: `VARYING_SLOT_PRIMITIVE_ID` that the vertex stage
+            // does not write, which the hardware generates
+            // (`agx_link_varyings_vs_fs`).
+            3 => (translate::SLOT_PRIMITIVE_ID, 0),
+            5 => {
+                return Err(
+                    "a coefficient source 5 (barycentrics), which no driver of Mesa writes, so no source names its components, and which the host gives only through VK_KHR_fragment_shader_barycentric, which lavapipe lacks (GH4)"
+                        .into(),
+                );
+            }
             other => {
                 return Err(format!(
-                    "a coefficient source {other} (a primitive ID or barycentrics), which GZ9b does not bind"
+                    "a coefficient source {other}, which the hardware state does not name"
+                ));
+            }
+        };
+        // GZ30e (N2 of #1976): the point coordinate and the primitive ID
+        // are no varyings of a vertex, so their shade model names no
+        // provoking vertex the host must take.
+        let of_a_vertex = source == 0;
+        let (smooth, perspective) = match shade {
+            0x7 => (true, true),
+            0x3 => (true, false),
+            0x0 => {
+                first |= of_a_vertex;
+                (false, false)
+            }
+            // GZ9c: GL's provoking vertex, the last of the primitive.
+            0x2 => {
+                last |= of_a_vertex;
+                (false, false)
+            }
+            _ if !of_a_vertex => (false, false),
+            other => {
+                return Err(format!(
+                    "a flat varying of the provoking vertex of shade model {other:#x}, which is neither the host's first vertex nor its last"
                 ));
             }
         };
@@ -1053,14 +1078,27 @@ pub fn cf_bindings_of(raw: &[u8]) -> Result<(Vec<translate::CfBinding>, bool), S
     Ok((out, last))
 }
 
-/// Whether the point coordinate of a draw is from the lower left (GZ30b):
-/// its object type is `Point sprite UV=10`, which Mesa's GL driver writes
-/// for `PIPE_SPRITE_COORD_LOWER_LEFT` (`agx_point_object_type`). `UV=01`,
-/// and a state with no such word, is from the upper left, as the host's
-/// `PointCoord` is.
-pub fn point_coord_lower_left(ppp: &vdm::PppState) -> bool {
-    ppp.part(Part::FrontFace2)
+/// What the point coordinate of a draw of `topology` reads (GZ30b,
+/// GZ30e): in a draw of points, the host's `PointCoord`, from the lower
+/// left when the object type is `Point sprite UV=10`, which Mesa's GL
+/// driver writes for `PIPE_SPRITE_COORD_LOWER_LEFT`
+/// (`agx_point_object_type`), and from the upper left for `UV=01` and a
+/// state with no such word, as the host's `PointCoord` is. In any other
+/// draw nothing: the host rasterizes points only in a draw of points (its
+/// polygon mode is always fill), and its `PointCoord` is undefined
+/// outside one ([`translate::PointCoord`]).
+pub fn point_coord(topology: Topology, ppp: &vdm::PppState) -> translate::PointCoord {
+    if topology != Topology::Points {
+        return translate::PointCoord::NotPoints;
+    }
+    if ppp
+        .part(Part::FrontFace2)
         .is_some_and(|p| p.get("Object type") == 0x2)
+    {
+        translate::PointCoord::LowerLeft
+    } else {
+        translate::PointCoord::UpperLeft
+    }
 }
 
 /// The fragment shader a draw runs: none when the PPP state names none,
@@ -1219,7 +1257,7 @@ fn one(
                 // GZ30b: Mesa's GL driver writes the object type of a
                 // point draw from `sprite_coord_mode`
                 // (`agx_point_object_type`).
-                lower_left: point_coord_lower_left(&d.ppp),
+                point_coord: point_coord(topology, &d.ppp),
             },
             extended(fs.counts.samplers),
             shaders,
@@ -1590,12 +1628,11 @@ enum Link {
         outputs: u32,
     },
     /// A fragment shader: its coefficient binding table and its entries,
-    /// and whether the draw's point coordinate is from the lower left
-    /// (GZ30b: the object type `Point sprite UV=10`).
+    /// and what the draw's point coordinate reads ([`point_coord`]).
     Fragment {
         cf_bindings: u64,
         count: u32,
-        lower_left: bool,
+        point_coord: translate::PointCoord,
     },
 }
 
@@ -1660,8 +1697,8 @@ fn shader(
             Link::Fragment {
                 cf_bindings,
                 count,
-                lower_left,
-            } => cf_bindings << 9 | u64::from(lower_left) << 8 | u64::from(count),
+                point_coord,
+            } => cf_bindings << 10 | (point_coord as u64) << 8 | u64::from(count),
         },
     );
     if let Some(at) = known.get(&key) {
@@ -1762,8 +1799,8 @@ fn build(
             heap_samplers,
             ..Bindings::default()
         },
-        Link::Fragment { lower_left, .. } => Bindings {
-            point_coord_lower_left: lower_left,
+        Link::Fragment { point_coord, .. } => Bindings {
+            point_coord,
             tile: tile_map,
             samples: tile.samples,
             varyings: cf.0.clone(),
@@ -1950,6 +1987,7 @@ fn build(
         table_blank,
         layer: i.layer,
         sample_offsets: i.sample_offsets,
+        primitive_id: i.primitive_id,
     })
 }
 

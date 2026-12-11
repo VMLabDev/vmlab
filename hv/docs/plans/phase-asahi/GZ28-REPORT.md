@@ -1389,7 +1389,7 @@ value X): ` is dropped, so a line with and without it is one row:
 - **P1. A cube sampled without seamless filtering gives a wrong image
   when it filters.** 59 of the 72 failures with no line of vmlab-hv are
   `filtering.cube.*.non_seamless` cases (`Image verification failed`).
-  Of the 80 `non_seamless` cases 63 fail (the 59, and 4 with the format
+  Of the 82 `non_seamless` cases 63 fail (the 59, and 4 with the format
   lines of P3), 2 are NotSupported and 17 pass. In `combinations` (the
   minification filter, then the magnification filter) every case with a
   `linear` filter of either fails and every case of `nearest` and
@@ -1466,6 +1466,59 @@ GZ28_DIR=<work folder> measure/gz28/run.sh texture <from> 600 10
 GZ28_DIR=<work folder> measure/gz28/run.sh query_pool <from> 600 10
 python3 measure/gz28/table.py measure/gz28/gz28p-texture.txt.gz 2
 python3 measure/gz28/table.py measure/gz28/gz28p-query_pool.txt.gz 1
+```
+
+## GZ28q: a cube sampled without seamless filtering (#1993)
+
+P1 and P2 of GZ28p, one cause. Measured on helios on 2026-12-11 in the
+work folder `/home/vmlab/src/stc/b1993`, on RADV `renderD129` (`flock
+win3d-gpu-AMD1.lock`) with `measure/gz28/run.sh`, at `b940cd645`, with the
+assets of `b1952` copied and not rebuilt. Codes `Q1` to `Q3` are new and
+belong to this section.
+
+- **Q1. The cause.** `decode_sampler` reads the sampler's `Seamful cube
+  maps` bit into `Sampler::seamful_cubes` (`texture.rs`), and nothing read
+  it after that: `host_sampler` built every host sampler without
+  `VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT`, so the host filtered
+  every cube across its faces' edges (GZ10's F9 named this for GLES 2 and
+  left it). A `non_seamless` case whose filter, or whose mipmap level,
+  reads a texel next to an edge then sees the neighbouring face where the
+  reference clamps to its own face. `nearest` with `nearest` on level 0
+  reads no neighbour, which is why those cases passed.
+- **Q2. P2 is the same cause.** All 13 failing `shadow.cube` and
+  `shadow.cube_array` cases of GZ28p are `non_seamless` ones; no case
+  without `non_seamless` in those groups failed.
+- **Q3. The fix.** `HostSampler` carries `non_seamless` from the guest's
+  bit, `sampling::sampler_flags` turns it into the create flag, and the
+  renderer enables `VK_EXT_non_seamless_cube_map` where the device states
+  `nonSeamlessCubeMap`; a device without it refuses such a sampler by name
+  rather than sample it seamless. The test is
+  `sampling_tests::a_seamful_sampler_filters_a_cube_within_one_face`
+  (the descriptor's bytes to the create flag, with and without a depth
+  comparison).
+
+The rerun: every sampled case of GZ28p in `filtering.cube` (165) and every
+sampled case of `shadow.cube` and `shadow.cube_array` that GZ28p did not
+find NotSupported (46), 211 cases (`GZ28_NAMES`), one run of 1,031 s.
+The lines are in `measure/gz28/gz28q-cube.txt.gz`.
+
+| Cases | GZ28p Pass | GZ28p Fail | GZ28q Pass | GZ28q Fail | NotSupported |
+|---|---|---|---|---|---|
+| `filtering.cube`, `non_seamless` | 17 | 63 | 76 | 4 | 2 |
+| `filtering.cube`, the rest | 77 | 3 | 77 | 3 | 3 |
+| `shadow.cube` and `cube_array`, `non_seamless` | 10 | 13 | 23 | 0 | 0 |
+| `shadow.cube` and `cube_array`, the rest | 23 | 0 | 23 | 0 | 0 |
+| **all** | 127 | 79 | 199 | 7 | 5 |
+
+72 cases went from Fail to Pass, none from Pass to Fail. The 7 that still
+fail are P3's formats (`a1r5g5b5_unorm`, `b10g11r11_ufloat`,
+`e5b9g9r9_ufloat`), with the same lines of vmlab-hv as in GZ28p. No case
+took more than 4.0 s; no Xid and no lost device was seen.
+
+Command (in the checkout of the branch; the names file is the 211 cases):
+
+```
+GZ28_DIR=<work folder> GZ28_NAMES=<names file> measure/gz28/run.sh texture
 ```
 
 ## GZ28r: the packed float and one-bit alpha formats, unnormalised samplers and a texel buffer (#1994)
