@@ -514,7 +514,7 @@ impl WrittenImage {
             shape: self.shape,
         };
         let host = sampling::host_format(&t)?;
-        if host.etc.is_some() || self.shape.element.is_block() {
+        if host.decoded.is_some() || self.shape.element.is_block() {
             return Err("a written image of a block format".into());
         }
         let n = host

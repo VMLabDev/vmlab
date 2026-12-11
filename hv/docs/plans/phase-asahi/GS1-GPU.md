@@ -1690,6 +1690,8 @@ Beyond GH1 to GH11:
   CPU at upload, as GH6 does for ETC2. That is a decoder of ours of *est.*
   1,500 lines, and GZ26 may leave ASTC refused by name if no test group of
   GZ28 names it.
+  GZ28s built it (`agx/astc.rs`, about 800 lines): it decodes on every
+  host, because no measured host samples ASTC (`GZ28-REPORT.md`, GZ28s).
 - **GH16.** `VK_EXT_sample_locations`. Lavapipe lacks it (*from memory*).
   Without it a program that sets sample locations is refused by name
   (GX18).
