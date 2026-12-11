@@ -677,11 +677,14 @@ impl<'a> Dispatches<'a> {
             // GR8: the guest bytes are mapped and fit the batch's budget
             // before any is allocated, and the host bytes are what the
             // batch holds.
-            super::ranges(users, self.slot, t.texture.address, tree.size).map_err(what)?;
+            // GZ28r: a texel buffer's last row past its elements reads
+            // zero.
+            let span = super::super::texture::read_span(&t.descriptor, &t.texture, &tree);
+            super::ranges(users, self.slot, t.texture.address, span).map_err(what)?;
             sampling::charge_texture_bytes(&mut before_read, tree.size).map_err(what)?;
             let mut guest = vec![0u8; tree.size as usize];
             users
-                .read(self.slot, t.texture.address, &mut guest)
+                .read(self.slot, t.texture.address, &mut guest[..span as usize])
                 .map_err(|f| what(f.to_string()))?;
             // GZ28a (#1945): a compressed texture is read through its
             // metadata, which `libagx_fast_clear` marks solid.

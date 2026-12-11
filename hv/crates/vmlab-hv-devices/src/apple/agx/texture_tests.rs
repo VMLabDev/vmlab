@@ -891,3 +891,53 @@ fn a_compressed_multisampled_texture_keeps_its_texels_and_has_metadata_in_sample
         assert_eq!(meta.size, expect.size, "{samples} samples");
     }
 }
+
+/// GZ28r: a texel buffer, the linear 2D image of `TEXTURE_BUFFER_WIDTH`
+/// elements a row Mesa's Vulkan driver makes of one, is read up to its
+/// last element and its offset, not through the end of its last row; any
+/// other texture is read whole.
+#[test]
+fn a_texel_buffer_is_read_to_its_last_element() {
+    use super::texture::{TEXTURE_BUFFER_WIDTH, read_span};
+    let el = element(0x28).unwrap();
+    let mut sh = shape(Tiling::Linear, el, TEXTURE_BUFFER_WIDTH, 1);
+    sh.linear_stride = 4 * TEXTURE_BUFFER_WIDTH;
+    let t = Texture {
+        dimension: Dimension::D2,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: 0x2fff_e940_00,
+        acceleration: None,
+        sparse: false,
+        shape: sh,
+    };
+    let with = |size: u64, offset: u64| {
+        let mut bytes = encode_texture(&t);
+        super::cmdbuf::set_bits(&mut bytes, 128, 32, size);
+        super::cmdbuf::set_bits(&mut bytes, 160, 32, offset);
+        let d = decode_texture(&bytes).unwrap();
+        assert_eq!(d, t);
+        let tree = d.read_tree().unwrap();
+        (read_span(&bytes, &d, &tree), tree.size)
+    };
+    let (span, whole) = with(100, 2);
+    assert_eq!(whole, 4 * u64::from(TEXTURE_BUFFER_WIDTH));
+    assert_eq!(span, 4 * 102);
+    // No count of elements, or one that another height would hold: the
+    // whole image.
+    assert_eq!(with(0, 0).0, whole);
+    assert_eq!(with(u64::from(TEXTURE_BUFFER_WIDTH) + 1, 0).0, whole);
+    // A full last row reads all of it.
+    assert_eq!(with(u64::from(TEXTURE_BUFFER_WIDTH), 0).0, whole);
+    // Any other linear image is read whole.
+    let mut other = t;
+    other.shape.width = 64;
+    other.shape.linear_stride = 256;
+    let bytes = encode_texture(&other);
+    let tree = other.read_tree().unwrap();
+    assert_eq!(read_span(&bytes, &other, &tree), tree.size);
+}

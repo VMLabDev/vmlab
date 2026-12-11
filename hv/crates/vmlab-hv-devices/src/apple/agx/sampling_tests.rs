@@ -477,15 +477,32 @@ fn the_depth_image_of_a_comparison_is_a_host_depth_format() {
     assert!(why.contains("depth comparison of a multisampled"), "{why}");
 }
 
+/// GZ28r: a sampler of `Pixel coordinates` is the host's of unnormalised
+/// coordinates, in the form Vulkan allows: one filter, the base level, no
+/// anisotropy. A wrap past the edge or the border and a comparison, which
+/// Vulkan does not allow with it, are refused by name.
 #[test]
-fn unnormalised_coordinates_are_refused_by_name() {
+fn unnormalised_coordinates_are_the_hosts_on_the_base_level() {
     let mut s = sampler();
     s.pixel_coordinates = true;
-    assert!(
-        host_sampler(&s, None, Class::Float, None)
-            .unwrap_err()
-            .contains("unnormalised")
-    );
+    s.magnify = Filter::Linear;
+    s.minify = Filter::Linear;
+    s.max_anisotropy = 4;
+    s.wrap = [Wrap::ClampToEdge, Wrap::ClampToBorder, Wrap::Repeat];
+    let h = host_sampler(&s, None, Class::Float, None).unwrap();
+    assert!(h.unnormalised);
+    assert_eq!((h.mag, h.min), (vk::Filter::LINEAR, vk::Filter::LINEAR));
+    assert_eq!(h.mipmap, vk::SamplerMipmapMode::NEAREST);
+    assert_eq!((h.min_lod, h.max_lod, h.anisotropy), (0.0, 0.0, None));
+    assert!(!host_sampler(&sampler(), None, Class::Float, None).unwrap().unnormalised);
+    let mut wrapped = s;
+    wrapped.wrap[1] = Wrap::Repeat;
+    let why = host_sampler(&wrapped, None, Class::Float, None).unwrap_err();
+    assert!(why.contains("unnormalised") && why.contains("Repeat"), "{why}");
+    let mut compared = s;
+    compared.compare = Some(0);
+    let why = host_sampler(&compared, None, Class::Float, None).unwrap_err();
+    assert!(why.contains("unnormalised") && why.contains("comparison"), "{why}");
 }
 
 #[test]

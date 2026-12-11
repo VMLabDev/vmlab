@@ -42,7 +42,8 @@
 //!
 //! What the renderer does not sample is refused by name (GD8): a depth
 //! comparison of a multisampled texture or of a format that is not a depth
-//! format, unnormalised coordinates, the `XR` type, the 16-bit packed
+//! format, unnormalised coordinates off the edge or the border wrap or
+//! with a comparison, the `XR` type, the 16-bit packed
 //! channels with one-bit alpha of a type other than unorm, the emulated R32G32B32, a custom border on
 //! a shader that samples more than one texture (which texture a sampler
 //! pairs with is not in the interface) or under a swizzle, and a texture
@@ -776,6 +777,9 @@ pub struct HostSampler {
     /// The depth comparison of the sampler (GZ28k), which a `Dref` sample
     /// of a depth image takes.
     pub compare: Option<vk::CompareOp>,
+    /// Unnormalised coordinates (GZ28r): the host's
+    /// `unnormalizedCoordinates`, the sampler's `Pixel coordinates`.
+    pub unnormalised: bool,
 }
 
 fn sign_extend(v: u32, bits: u8) -> i32 {
@@ -882,8 +886,26 @@ pub fn host_sampler(
     class: Class,
     pair: Option<&HostImage>,
 ) -> Result<HostSampler, String> {
+    // GZ28r: a sampler of `Pixel coordinates` is Vulkan's of unnormalised
+    // coordinates, which Mesa's Vulkan driver packs so
+    // (`hk_sampler.c`, `pack_sampler`). Vulkan allows it only on the base
+    // level, with one filter, a wrap of the edge or the border on the two
+    // axes it reads and no comparison; the guest's own driver held the
+    // guest to those rules, and a sampler that breaks them is refused by
+    // name rather than given to the host. Its host form reads the base
+    // level alone: no anisotropy and a level of detail of 0.
     if s.pixel_coordinates {
-        return Err("a sampler of unnormalised coordinates".into());
+        if let Some(w) = s.wrap[..2]
+            .iter()
+            .find(|w| !matches!(w, Wrap::ClampToEdge | Wrap::ClampToBorder))
+        {
+            return Err(format!(
+                "a sampler of unnormalised coordinates with a wrap of {w:?}"
+            ));
+        }
+        if s.compare.is_some() {
+            return Err("a sampler of unnormalised coordinates with a depth comparison".into());
+        }
     }
     let address = [
         address(s.wrap[0])?,
@@ -923,6 +945,22 @@ pub fn host_sampler(
     } else {
         mipmap
     };
+    if s.pixel_coordinates {
+        let f = filter(s.magnify, class);
+        return Ok(HostSampler {
+            mag: f,
+            min: f,
+            mipmap: vk::SamplerMipmapMode::NEAREST,
+            address,
+            min_lod: 0.0,
+            max_lod: 0.0,
+            anisotropy: None,
+            border,
+            mirror_clamp: false,
+            compare: None,
+            unnormalised: true,
+        });
+    }
     Ok(HostSampler {
         mag: filter(s.magnify, class),
         min: filter(s.minify, class),
@@ -934,5 +972,6 @@ pub fn host_sampler(
         border,
         mirror_clamp: s.wrap.contains(&Wrap::MirroredClampToEdge),
         compare: s.compare.map(compare_op),
+        unnormalised: false,
     })
 }

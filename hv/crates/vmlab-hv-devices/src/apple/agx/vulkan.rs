@@ -789,7 +789,10 @@ impl VulkanRenderer {
                     uses.push(out.uploads.len() - 1);
                     continue;
                 }
-                let mut ranges = ranges(users, slot, t.texture.address, tree.size).map_err(what)?;
+                // GZ28r: a texel buffer's last row past its elements reads
+                // zero.
+                let span = super::texture::read_span(&t.descriptor, &t.texture, &tree);
+                let mut ranges = ranges(users, slot, t.texture.address, span).map_err(what)?;
                 // GZ28a: a compressed texture's metadata is read and watched
                 // beside its texels, which it says how to read.
                 let meta = metadata_span(&t.texture, &tree).map_err(what)?;
@@ -808,7 +811,7 @@ impl VulkanRenderer {
                         || {
                             let mut guest = vec![0u8; tree.size as usize];
                             users
-                                .read(slot, t.texture.address, &mut guest)
+                                .read(slot, t.texture.address, &mut guest[..span as usize])
                                 .map_err(|f| f.to_string())?;
                             let metadata = match meta {
                                 Some((va, size)) => {
@@ -824,7 +827,7 @@ impl VulkanRenderer {
                             // the check reads them.
                             let mut h = Vec::new();
                             let mut at = 0usize;
-                            let read = [&guest[..], &metadata[..]].concat();
+                            let read = [&guest[..span as usize], &metadata[..]].concat();
                             for &(_, len) in &ranges {
                                 let part = &read[at..at + len as usize];
                                 h.extend_from_slice(&texcache::hash(part).to_le_bytes());
@@ -5714,7 +5717,9 @@ impl Gpu {
             .address_mode_v(h.address[1])
             .address_mode_w(h.address[2])
             .min_lod(h.min_lod)
-            .max_lod(h.max_lod);
+            .max_lod(h.max_lod)
+            // GZ28r: a sampler of `Pixel coordinates`.
+            .unnormalized_coordinates(h.unnormalised);
         // GZ28k: the depth comparison of a `Dref` sample.
         if let Some(op) = h.compare {
             info = info.compare_enable(true).compare_op(op);
