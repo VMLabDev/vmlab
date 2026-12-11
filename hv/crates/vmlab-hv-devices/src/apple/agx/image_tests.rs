@@ -29,6 +29,7 @@ pub(super) fn shape(tiling: Tiling, bytes: u32, width: u32, height: u32, layers:
         mipmapped: false,
         mipmapped_z: false,
         min_levels: 0,
+        stride_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
         page_aligned_layers: false,
@@ -317,4 +318,37 @@ fn a_multisampled_pbe_descriptor_decodes_to_its_samples() {
             assert_eq!(w.shape.layers, layers, "{what}");
         }
     }
+}
+
+/// GZ30d (N2 of #1972): a component that a loaded texture reads as one or
+/// zero has no memory channel, so the written image drops a store of it
+/// (4) and does not make it a store to red. A view that reads red as zero
+/// and green to alpha from the first three channels stores green to
+/// channel 0, not red.
+#[test]
+fn a_loaded_textures_one_and_zero_are_dropped_from_its_stores() {
+    use vmlab_hv_agx::translate::{SWIZZLE_ONE, SWIZZLE_ZERO};
+    let s = shape(Tiling::Gpu, 4, 16, 16, 1);
+    let texture = |swizzle| Texture {
+        dimension: Dimension::D2,
+        channels: 0x28,
+        kind: 2,
+        swizzle,
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: ADDRESS,
+        acceleration: None,
+        sparse: false,
+        shape: s,
+    };
+    let rgbx = WrittenImage::from_texture(&texture([0, 1, 2, SWIZZLE_ONE])).unwrap();
+    assert_eq!(rgbx.swizzle, [0, 1, 2, 4]);
+    let shifted = WrittenImage::from_texture(&texture([SWIZZLE_ZERO, 0, 1, 2])).unwrap();
+    assert_eq!(shifted.swizzle, [4, 0, 1, 2]);
+    let image = shifted.address_image(0, [SWIZZLE_ZERO, 0, 1, 2]).unwrap();
+    assert_eq!(
+        image.format.encode([9, 1, 2, 3])[0],
+        u32::from_le_bytes([1, 2, 3, 0])
+    );
 }

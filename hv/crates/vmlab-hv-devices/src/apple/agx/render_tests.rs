@@ -576,6 +576,20 @@ fn read(scene: &Scene, va: u64, len: usize) -> Vec<u8> {
     out
 }
 
+fn write(scene: &Scene, va: u64, bytes: &[u8]) {
+    // Page by page, through the scene's own mapping.
+    let mut done = 0;
+    while done < bytes.len() {
+        let at = va + done as u64;
+        let take = ((uat::PAGE - (at & (uat::PAGE - 1))) as usize).min(bytes.len() - done);
+        scene
+            .memory
+            .write_slice(&bytes[done..done + take], GuestAddress(more_phys(at)))
+            .unwrap();
+        done += take;
+    }
+}
+
 /// The device of the render tests, or `None` with a `SKIP` line.
 fn node() -> Node {
     match std::env::var_os("VMLAB_HV_TEST_AGX_RENDER_NODE") {
@@ -1350,8 +1364,11 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_are_written_back() {
         }
         eprintln!("GZ11e: {format}, meta {meta:?}: every pixel written back");
     }
-    // A background program that loads the target reads its metadata, and
-    // the stale modes are refused by name.
+    // A background program that loads the target reads its metadata. The
+    // stale modes are neither plain nor solid: memory the image never
+    // wrote, loaded as plain (GZ28l, F10), so every pixel comes back as
+    // guest RAM holds it and the metadata is marked uncompressed. GZ30d:
+    // this case expected the refusal GZ28l removed.
     let scene = guest_scene(PBE1, "b8g8r8a8_unorm", "load");
     let pbe = gl_window_pbe(values::R8G8B8A8, BGRA, Some(GL_META));
     let t = target::decode_pbe(0, &pbe).unwrap();
@@ -1359,23 +1376,38 @@ fn the_gl_drivers_ten_bit_and_compressed_window_targets_are_written_back() {
         .memory
         .write_slice(&pbe, GuestAddress(more_phys(PBE1)))
         .unwrap();
+    let stale = STALE_MODES.to_le_bytes().repeat(t.meta_bytes() / 8);
     scene
         .memory
-        .write_slice(
-            &STALE_MODES.to_le_bytes().repeat(t.meta_bytes() / 8),
-            GuestAddress(more_phys(GL_META)),
-        )
+        .write_slice(&stale, GuestAddress(more_phys(GL_META)))
         .unwrap();
+    let pattern = |x: u32, y: u32| [x as u8, y as u8 ^ 0x5a, (x * y) as u8, 0xc3];
+    let mut bytes = read(&scene, t.address, t.span());
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = t.offset(x, y);
+            bytes[at..at + 4].copy_from_slice(&pattern(x, y));
+        }
+    }
+    write(&scene, t.address, &bytes);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
         return;
     }
-    let notes = run_job_to(&scene, &mut renderer, false);
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let back = read(&scene, t.address, t.span());
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = t.offset(x, y);
+            assert_eq!(back[at..at + 4], pattern(x, y), "({x}, {y})");
+        }
+    }
+    let mut marked = stale;
+    t.mark_meta(&mut marked);
     assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("which the model does not decode")),
-        "{notes:?}"
+        read(&scene, GL_META, t.meta_bytes()) == marked,
+        "the loaded target's metadata is not marked uncompressed"
     );
 }
 
@@ -3938,6 +3970,7 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
             mipmapped: false,
             mipmapped_z: false,
             min_levels: 0,
+            stride_levels: 0,
             linear_stride: if tiling == Tiling::Linear {
                 16 * 16 + 64
             } else {
@@ -4088,6 +4121,7 @@ fn a_kernel_changes_an_image_by_an_image_atomic_after_a_store() {
             mipmapped: false,
             mipmapped_z: false,
             min_levels: 0,
+            stride_levels: 0,
             linear_stride: 0,
             linear_layer_stride: 0,
             page_aligned_layers: false,
@@ -4620,6 +4654,7 @@ fn pick_scene(name: &str, fixed: u32) -> Scene {
         mipmapped: false,
         mipmapped_z: false,
         min_levels: 0,
+        stride_levels: 0,
         linear_stride: 16,
         linear_layer_stride: 0,
         page_aligned_layers: false,
@@ -5324,6 +5359,7 @@ fn spill_pbe() -> Vec<u8> {
             mipmapped: false,
             mipmapped_z: false,
             min_levels: 0,
+            stride_levels: 0,
             linear_stride: SPILLED_STRIDE,
             linear_layer_stride: 0,
             page_aligned_layers: false,
@@ -5587,6 +5623,7 @@ fn spill_ms_image(dimension: super::texture::Dimension) -> super::image::Written
             mipmapped: false,
             mipmapped_z: false,
             min_levels: 0,
+            stride_levels: 0,
             linear_stride: 0,
             linear_layer_stride: 0,
             page_aligned_layers: false,
@@ -5797,6 +5834,7 @@ fn ms_texture(samples: u32) -> super::texture::Texture {
             mipmapped: false,
             mipmapped_z: false,
             min_levels: 0,
+            stride_levels: 0,
             linear_stride: 0,
             linear_layer_stride: 0,
             page_aligned_layers: false,
@@ -6037,6 +6075,7 @@ fn shadow_texture(d16: bool) -> super::texture::Texture {
             mipmapped: false,
             mipmapped_z: false,
             min_levels: 0,
+            stride_levels: 0,
             linear_stride: 0,
             linear_layer_stride: 0,
             page_aligned_layers: false,

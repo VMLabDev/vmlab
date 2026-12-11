@@ -1231,3 +1231,106 @@ GZ28_DIR=<work> GZ28_PRINT=1 GZ28_LOG=warn,vmlab_hv_devices::apple::agx=debug \
 cargo test -p vmlab-hv-agx --lib texel
 cargo test -p vmlab-hv-devices --lib -- tag_writes image_compressed
 ```
+
+## GZ28o: the tile mode of the multisample cases, the layer stride of a view past its sides' levels, and a one-channel store (#1977)
+
+Card #1977 took the two leftovers of GZ28m (N2 of #1969) and its review
+note N1. Mesa's `layout.c`, `layout.h`, `compression.cl`,
+`hk_image_view.c`, `hk_image.c`, `hk_cmd_clear.c`, `layout/formats.c`
+and the GL driver's `agx_state.c` at `mesa-26.3.1` were read for facts
+(D3), nothing was copied. Measured on helios on 2026-12-11 in the work
+folder `/home/vmlab/src/stc/b1977`.
+
+- **The tile mode `0xff000000ff000000` of the six multisample cases is no
+  mode.** A temporary debug line (not committed) printed each render
+  target the model loads with its metadata words, on lavapipe, for
+  `line_list_d32_sfloat_multisample_2` and
+  `triangle_list_d32_sfloat_multisample_4`. In the second case the first
+  job renders a 16 by 16 rgba8 image of four samples at `0x2ffff30000`,
+  its body the 4096 bytes up to its metadata at `0x2ffff31000`. A later
+  job loads a 16 by 16 rgba8 image of one sample at the same address,
+  whose metadata is at `0x2ffff30400`, inside the first image's body, and
+  whose tile (0, 0) holds `0xff000000ff000000`: two texels of opaque
+  black, the first image's. Mesa initialises no metadata when it makes an
+  image (its kernels write it only to clear or decompress one), and
+  the render pass of the later job loads the new image (no background
+  clear covers it) before anything stored it, so its contents are
+  undefined in Vulkan. That is the rule of F10 (GZ28l), which was not in
+  the commit GZ28m measured (`0454bdbf8`): the tile loads as a plain one,
+  logged at debug, and the store marks it plain. At `next`
+  (`4fc89475b`) on RADV each of the six cases logs that debug line once
+  and no refused job. Nothing in the model changes; the test
+  `the_mode_of_the_multisample_cases_is_the_texels_of_the_image_before`
+  (`target_tests.rs`) builds the two images at those addresses and checks
+  the word, the undefined tile, its plain texels and the plain mark.
+- **The layer stride of a loaded view past its sides' levels**
+  (`Shape::stride_levels`, `miptree.rs`; `WrittenImage::from_texture`,
+  `image.rs`). GZ28m refused a texture view of more than one layer at a
+  level past those its sides give, because a texture descriptor names no
+  count of levels. `ail_make_miptree` gives the hardware's rule: "Hardware
+  strides are based on the maximum number of levels", the levels of the
+  sides (and of the depth of a 3D image). So the hardware strides the
+  layers of such a view by the chain of the levels of its sides, page
+  aligned when the descriptor says so, and the view's level lies after
+  that chain in each layer, past the stride. The model lays the view out
+  so: the levels up to the view's, the layer stride from the sides'
+  levels, and the span to the last layer's last level. A view of one
+  layer is laid out as before. Mesa's copy kernels load one layer at a
+  time, so no case reaches a view of more.
+- **N1 of #1969: the store swizzle of a one-channel format**
+  (`TexelFormat::sources`, `translate/texel.rs`). `pack_pbe` (and the GL
+  driver's `agx_batch_upload_pbe`) loops over the format's count of
+  channels and sets the field of the memory channel each of those
+  components names. For a one-channel format that is component 0, or
+  nothing for an alpha-only one, whose component 0 is a constant: its PBE
+  is `[0, 0, 0, 0]` either way, which the device inverts (GZ28n,
+  `store_swizzle`) to `[0, 4, 4, 4]`, red into channel 0. No alpha-,
+  luminance- or intensity-only format is written through a PBE at all:
+  they are texture-only in `formats.c`, and the Vulkan driver hides
+  `VK_FORMAT_A8_UNORM_KHR`. The model's rule kept only the first
+  components, as many as the format has channels. Since GZ28n inverts the
+  PBE's swizzle before the store, that cut only dropped what the PBE
+  names: a PBE whose channel 0 takes alpha (`[3, 0, 0, 0]`, inverted
+  `[1, 4, 4, 0]`) stored 0, not alpha. The cut is gone. A channel still
+  takes the first component that names it, which keeps the cases of F17
+  and GZ28l.
+
+Unit tests: `the_mode_of_the_multisample_cases_is_the_texels_of_the_image_before`
+(`target_tests.rs`),
+`a_loaded_view_past_its_sides_levels_is_laid_out_up_to_its_level`
+(`image_compressed_tests.rs`: the refusal of two layers replaced by their
+layout, layer 1's level 6 at one stride of the sides' 6 levels from
+layer 0's) and `a_one_channel_store_takes_the_component_its_channel_names`
+(`texel_tests.rs`).
+
+### The rerun
+
+The 95 cases of GZ28m (`b1977/all.txt`, the names of
+`gz28m-lavapipe.txt.gz`) ran with `GZ28_NAMES` at `5a0208f40`, first on
+lavapipe in the container (Mesa 26.3.1) and then on RADV `renderD129`
+(`flock win3d-gpu-AMD1.lock`). The lines are in
+`measure/gz28/gz28o-lavapipe.txt.gz` and `gz28o-radv.txt.gz`. Before is
+GZ28m's rerun.
+
+| Cases | Count | Pass GZ28m (RADV) | Pass now (lavapipe) | Pass now (RADV) |
+|---|---|---|---|---|
+| `query_pool.statistics_query.*` | 20 | 20 | 20 | 20 |
+| `fragdepth`, supported | 21 | 21, 6 with a refused job | 21 | 21, no refused job |
+| `fragdepth`, NotSupported | 24 | - | - | - |
+| `texture.filtering.3d.combinations.*` | 30 | 30 | 30 | 30 |
+
+On RADV no case logs a refused job or a channel error. On lavapipe the
+`multisample_2` cases still refuse a render pass and a texture of 2
+samples, which llvmpipe does not give (GZ26b2c), so their pass there says
+nothing of this card. No Xid was seen and no device was lost.
+
+Commands (in the checkout of the branch):
+
+```
+GZ28_DIR=<work> GZ28_LAVAPIPE=1 GZ28_NAMES=<names> measure/gz28/run.sh query_pool
+GZ28_DIR=<work> GZ28_LAVAPIPE=1 GZ28_NAMES=<names> measure/gz28/run.sh glsl
+GZ28_DIR=<work> GZ28_LAVAPIPE=1 GZ28_NAMES=<names> measure/gz28/run.sh texture
+GZ28_DIR=<work> GZ28_NAMES=<names> measure/gz28/run.sh glsl     # RADV, and the other two lists
+cargo test -p vmlab-hv-agx --lib texel
+cargo test -p vmlab-hv-devices --lib -- target_tests image_compressed
+```

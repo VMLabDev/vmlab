@@ -138,6 +138,7 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
         mipmapped: s.flag("Unk mipmapped"),
         mipmapped_z: dimension == Dimension::D3,
         min_levels: 0,
+        stride_levels: 0,
         linear_stride: 0,
         linear_layer_stride: 0,
         page_aligned_layers: false,
@@ -387,27 +388,28 @@ impl WrittenImage {
         // view of a level past those its sides give is of an image that
         // has more: the copy kernels of `hk_cmd_meta.c` load the 2D array
         // view of a 3D image, whose levels count its depth, a level and a
-        // layer at a time. Its level follows the levels of its sides, so a
-        // view of one layer is laid out with the levels up to its own; the
-        // layers of a view of more are as far apart as the image's count
-        // of levels makes them, which the descriptor does not give.
+        // layer at a time. Its level follows the levels of its sides, so
+        // the view is laid out with the levels up to its own. GZ28o: the
+        // hardware strides the layers by the levels of the sides alone
+        // (`ail_make_miptree`), so the layers of a view of more than one
+        // are as far apart as those levels make them, and its level lies
+        // past that stride.
         let mut shape = t.shape;
         if dimension != Dimension::D3
             && shape.mipmapped
             && let Ok(own) = Miptree::new(shape).map(|tree| tree.levels.len() as u32)
             && t.first_level >= own
         {
-            if shape.layers > 1 {
-                return Err(format!(
-                    "a loaded image: level {} of {} layers, past the {own} levels of its sides, whose layers are as far apart as a count of levels the descriptor does not name",
-                    t.first_level, shape.layers
-                ));
-            }
             shape.min_levels = shape.min_levels.max(t.first_level + 1);
+            if shape.layers > 1 {
+                shape.stride_levels = own;
+            }
         }
-        // A storage image reads the format's channels and gives zero and
-        // one for the rest, which is the swizzle Mesa writes for them.
-        let swizzle = t.swizzle.map(|c| if c < 4 { c } else { 0 });
+        // A component the texture reads as one or zero (4 or 5) has no
+        // memory channel: a store of it is dropped (4), as `swizzle` reads
+        // it (GZ28n). Channel 0 in its place made it a store to red, where
+        // it could take red from the component that holds it (GZ30d).
+        let swizzle = t.swizzle.map(|c| if c < 4 { c } else { 4 });
         let image = WrittenImage {
             dimension,
             channels: t.channels,

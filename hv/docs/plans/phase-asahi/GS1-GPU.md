@@ -1759,7 +1759,11 @@ subgroup instructions (GD13).
   texture at a computed offset. GZ21 for the Vulkan tests, GZ30 for zink.
   For zink answered in part by `GZ30-REPORT.md`: no draw of the dEQP
   GLES 2 shader groups or of the proof scenes took the probe (0 of
-  29,672); the instructions reached were not counted.
+  29,672). The instructions reached are counted by GZ30c (the section
+  GZ30c of `GZ30-REPORT.md`): zink's programs for the 10,101 cases are
+  189,804 instructions in 5,195 distinct parts and 54 mnemonics, and the
+  table of `vmlab-hv-agx` decodes every one as Mesa prints it, none
+  refused. No texture handle has an offset that the thread computes.
 - **GU16.** GH12 to GH16 on helios's RADV under C2 and on lavapipe in the
   container. GZ21.
 - **GU17.** What the GPU writes into an occlusion slot: added or set, a

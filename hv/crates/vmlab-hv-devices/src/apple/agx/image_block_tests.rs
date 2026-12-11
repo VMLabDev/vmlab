@@ -95,6 +95,7 @@ fn shape(tiling: Tiling) -> Shape {
         mipmapped: false,
         mipmapped_z: false,
         min_levels: 0,
+        stride_levels: 0,
         linear_stride: if tiling == Tiling::Linear { 192 } else { 0 },
         linear_layer_stride: 0,
         page_aligned_layers: false,
