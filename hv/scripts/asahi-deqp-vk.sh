@@ -20,7 +20,8 @@
 # baselines (`sparse_resources.image_sparse_residency.2d` and
 # `sparse_resources.buffer.ssbo`), and card GZ26c the render pass and
 # multiview groups of its baselines
-# (`renderpasses.renderpass1.suballocation.simple` and `multiview.masks`).
+# (`renderpasses.renderpass1.suballocation.simple` and `multiview.masks`),
+# and card GZ31 the fifteen groups of its sample baseline.
 # Everything runs in a Debian container (docker)
 # with the arm64 cross compiler, as asahi-mesa.sh's build does; the
 # container is given no device of the host. Nothing of the tests enters
@@ -113,6 +114,16 @@ for group in api.smoke \
 	descriptor_indexing query_pool.occlusion_query \
 	renderpasses.renderpass1.suballocation.simple multiview.masks; do
 	cat "$mustpass"/*.txt | grep -F "dEQP-VK.$group." >"/w/root/caselists/$group.txt" || true
+	[ -s "/w/root/caselists/$group.txt" ] || { echo "no cases of $group" >&2; exit 1; }
+done
+# The groups of GZ31 (the sample baseline of the groups GZ28 left out):
+# `api` without `api.smoke`, which GZ28 ran, and `renderpasses` the name at
+# the pin of the group the card calls `renderpass`.
+for group in api pipeline image memory ssbo ubo binding_model synchronization \
+	spirv_assembly renderpasses dynamic_rendering robustness rasterization \
+	fragment_operations clipping; do
+	cat "$mustpass"/*.txt | grep -F "dEQP-VK.$group." | grep -v -F "dEQP-VK.api.smoke." \
+		>"/w/root/caselists/$group.txt" || true
 	[ -s "/w/root/caselists/$group.txt" ] || { echo "no cases of $group" >&2; exit 1; }
 done
 # The image: ext4 in blocks of 4096 bytes, the logical block of the ANS2
