@@ -1467,3 +1467,80 @@ GZ28_DIR=<work folder> measure/gz28/run.sh query_pool <from> 600 10
 python3 measure/gz28/table.py measure/gz28/gz28p-texture.txt.gz 2
 python3 measure/gz28/table.py measure/gz28/gz28p-query_pool.txt.gz 1
 ```
+
+## GZ28r: the packed float and one-bit alpha formats, unnormalised samplers and a texel buffer (#1994)
+
+P3 and P4 of GZ28p. Codes `R1` to `R4` are new and belong to this section.
+
+- **R1. A `load` and a `store` of `rg11b10f` and `rgb9e5`.** Mesa's
+  Vulkan driver copies an image of these formats to and from a buffer
+  with the ISA's own conversion (`hk_cmd_meta.c`, `load_store_formatted`):
+  a load of four 32-bit components with a mask of all four, the element one
+  32-bit word. The translator now converts them (`vertex.rs` `load`,
+  `kernel.rs` `store_packed`) with the conversions `texel.rs` already
+  had for images by address: R in the low bits, a 16-bit register taking
+  the half float. The fourth component of a load reads 1.0, an
+  assumption: no source says what the chip gives there, and the copy drops
+  it. The `_rtz` forms, which Mesa never writes, are still refused.
+  Tests: `a_load_of_a_packed_float_format_converts_its_three_channels`
+  (`vertex_tests.rs`) and
+  `a_store_of_a_packed_float_format_converts_three_components_into_one_word`
+  (`kernel_tests.rs`).
+- **R2. The bit order of the 16-bit packed channels with a one-bit
+  alpha** is in the Mesa sources (D3): the meta copy gives each `Channels`
+  a format of its bits (`hk_cmd_meta.c`, `canonical_format_pipe`),
+  `B5G5R5A1_UNORM` to `R5G5B5A1` (0x0e) and `A1R5G5B5_UNORM` to
+  `A1R5G5B5` (0x0d), whose channels `u_format.yaml` lists from the low
+  bits as `UN5 UN5 UN5 UN1` and `UN1 UN5 UN5 UN5`. An image by address
+  takes that order (`image.rs` `texel_format`). A sampled texture is the
+  host's `A1R5G5B5_UNORM_PACK16` (B in the low bits) or
+  `R5G5B5A1_UNORM_PACK16` (A in the low bits), and the view and a custom
+  border take each memory channel from the host component that holds it
+  (`HostFormat::host_channel`). Vulkan's `a1r5g5b5_unorm_pack16` is
+  0x0e with the swizzle B, G, R, A, so its host view swizzles nothing.
+  Tests: `the_packed_channels_with_a_one_bit_alpha_put_their_first_channel_in_the_low_bits`,
+  the two formats added to the store and load runs of
+  `image_address_tests.rs`, and
+  `a_texture_of_a_one_bit_alpha_takes_each_channel_from_its_host_component`.
+- **R3. A sampler of `Pixel coordinates`** is the host's of
+  unnormalised coordinates, as Mesa packs Vulkan's (`hk_sampler.c`): one
+  filter (the magnification one), the base level (a level of detail of
+  0, mip filter nearest) and no anisotropy, the forms Vulkan allows. A wrap
+  other than the edge or the border on its two axes and a depth comparison
+  are refused by name. Test:
+  `unnormalised_coordinates_are_the_hosts_on_the_base_level`.
+- **R4. The `no entry at level 0` of the texel buffer** was the read of the
+  last row of the buffer's image. Mesa's Vulkan driver makes a texel buffer
+  a linear 2D image 16384 elements wide (`AGX_TEXTURE_BUFFER_WIDTH`), the
+  height its elements fill, and puts the count in `Buffer size (sw)` and
+  the elements before the first in `Buffer offset (sw)`
+  (`hk_buffer_view.c`); a shader reads no element at or past the count
+  (`lower_buffer_texture`). The renderer read the whole row, 64 KiB for
+  this case's four-byte elements, past the end of the buffer's 16 KiB
+  page. It now reads such a texture to its last element and zeroes the
+  rest (`texture::read_span`, in the draw's and the kernel's reads). Test:
+  `a_texel_buffer_is_read_to_its_last_element`.
+
+The 30 cases of P3 and P4 (the 29 failures by these lines and the
+texel buffer case, `GZ28_NAMES`) were rerun on helios on 2026-12-11 in the
+work folder `/home/vmlab/src/stc/b1994`, on RADV `renderD129` under
+`win3d-gpu-AMD1.lock`, at `4e4a3bd29`, with the assets of `b1952`
+copied and not rebuilt. The lines are in `measure/gz28/gz28r-texture.txt.gz`.
+51.3 s of case time, the slowest case 5.0 s. No Xid and no lost device.
+
+| Group | Cases | Pass | Fail |
+|---|---|---|---|
+| texture.explicit_lod | 1 | 1 | 0 |
+| texture.filtering | 28 | 24 | 4 |
+| texture.texel_buffer | 1 | 1 | 0 |
+| **all** | 30 | 26 | 4 |
+
+No case logs a line of vmlab-hv now. The 4 failures are `cube` cases of
+`non_seamless` (`Image verification failed`): P1 of GZ28p, which this
+card does not change. Their `seamless` neighbours of the same formats
+pass.
+
+```
+GZ28_DIR=<work folder> GZ28_NAMES=<the 30 names> measure/gz28/run.sh texture
+python3 measure/gz28/table.py measure/gz28/gz28r-texture.txt.gz 2
+```
