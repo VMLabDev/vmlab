@@ -194,7 +194,7 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 56 * 9);
+    assert_eq!(checked, 58 * 9);
 }
 
 /// A sample of a multisampled pixel is beside the pixel's others, and the
