@@ -279,10 +279,15 @@ fn a_level_whose_smaller_side_is_under_a_tile_is_not_compressed() {
     let mut guest = noise(tree.size as usize, 7);
     let before = (guest.clone(), meta.clone());
     assert_eq!(
-        at_level(1).decompress(&tree, &mut guest, &mut meta).unwrap(),
+        at_level(1)
+            .decompress(&tree, &mut guest, &mut meta)
+            .unwrap(),
         Decompressed::default()
     );
-    assert!((guest.clone(), meta.clone()) == before, "level 1 is left as it is");
+    assert!(
+        (guest.clone(), meta.clone()) == before,
+        "level 1 is left as it is"
+    );
     let mut read = guest.clone();
     assert_eq!(tree.resolve_compression(&mut read, &meta), Ok(0));
     assert!(read == guest, "the reader takes level 1 plain");
