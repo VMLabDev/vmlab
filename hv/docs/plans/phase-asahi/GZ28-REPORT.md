@@ -1734,6 +1734,7 @@ cases, the oracle's work folder a folder of its own):
 GZ28_DIR=<work folder> GZ28_NAMES=<names file> measure/gz28/run.sh glsl
 python3 measure/gz28/table.py measure/gz28/rerun-gz28u.txt.gz 2
 SHADERS=vk-sparse hv/scripts/agx-vk-oracle.sh <oracle work folder>
+```
 
 ## GZ28r: the packed float and one-bit alpha formats, unnormalised samplers and a texel buffer (#1994)
 
