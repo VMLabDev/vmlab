@@ -153,6 +153,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 todo = "warn"
 dbg_macro = "warn"
 
+# The AGX reference tests interpret SPIR-V on the CPU, including 1,024
+# invocations per unroll_restart workgroup. Keep the test profile's debug
+# assertions and overflow checks while optimizing that interpreter.
+[profile.test.package.vmlab-hv-agx]
+opt-level = 2
+
 # Cross-crate ThinLTO for the release profile (card #1216): the hot paths of
 # the TCG CPUs cross the crates of the hypervisor (the executor, the JIT, the
 # guest bus), and inlining across them is measured in the 3e design.

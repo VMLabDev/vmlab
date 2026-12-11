@@ -2129,6 +2129,28 @@ cargo test -p vmlab-hv-devices --lib astc
 uv run --no-project --with astc-encoder-py --with numpy python -I hv/scripts/agx-oracle/astc_vectors.py
 ```
 
+### GZ28z: the decode time (N4 of the review, #2055)
+
+`endpoints` collected the values of each partition of each block into a
+`Vec`; it copies them into a fixed array of 8 now (`18f51dea4`), and the
+decoder allocates nothing per block (the one allocation is the level's
+output). The ignored test `astc_decode_time` decodes a 2048x2048 texture of
+each footprint, its blocks the decodable vectors of that footprint repeated,
+five times, on the CPU of helios in a release build:
+
+| Footprint | Blocks | Before (`f73f2d35c`), best / median | After (`18f51dea4`), best / median |
+|---|---|---|---|
+| 4x4 | 262,144 | 81.2 ms / 81.7 ms | 77.0 ms / 79.8 ms |
+| 12x12 | 29,241 | 45.6 ms / 46.1 ms | 43.4 ms / 45.3 ms |
+
+The output digests are the same before and after (`910ea1c81b3787d5`,
+`66bfe64695ac8d67`), and the decoder's tests pass. The gain is about 5%:
+the time is in the per-texel infill and partition hash, not the allocation.
+
+```
+cargo test -p vmlab-hv-devices --release --lib astc_decode_time -- --ignored --nocapture
+```
+
 ## GZ28x (design row GZ28r of GX15 narrowed): the two subgroup registers of Mesa's rewrite (#2048)
 
 Part 1 of row GZ28r of "GX15 narrowed" (GS1-GPU.md): GD26 for the two
