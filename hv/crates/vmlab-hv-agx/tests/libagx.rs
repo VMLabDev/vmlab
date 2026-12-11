@@ -1964,7 +1964,7 @@ type Reference = fn(&Value) -> usize;
 /// Register GZ17b's reference checks as separate libtest cases.
 macro_rules! reference_tests {
     ($(($name:ident, $reference:ident)),* $(,)?) => {
-        const REFERENCES: &[&str] = &[$(stringify!($name)),*];
+        const REFERENCES: &[&str] = &["unroll_restart", $(stringify!($name)),*];
 
         mod kernels_compute_what_their_references_compute {
             use super::*;
@@ -1972,9 +1972,27 @@ macro_rules! reference_tests {
             $(
                 #[test]
                 fn $name() {
-                    check_reference(stringify!($name), $reference);
+                    check_reference(stringify!($name), $reference, |_| true);
                 }
             )*
+
+            // Each variant dispatches a group of 1,024 invocations. Check
+            // the first separately because it also dispatches the case that
+            // searches a second window. Split the remaining variants by ID.
+            #[test]
+            fn unroll_restart_first() {
+                check_unroll_restart(|id| id == 0);
+            }
+
+            #[test]
+            fn unroll_restart_odd() {
+                check_unroll_restart(|id| id % 2 == 1);
+            }
+
+            #[test]
+            fn unroll_restart_nonzero_even() {
+                check_unroll_restart(|id| id != 0 && id.is_multiple_of(2));
+            }
         }
     };
 }
@@ -2002,7 +2020,6 @@ reference_tests![
     (tess_setup_indirect, ref_tess_setup_indirect),
     (copy_uchar, ref_copy_uchar),
     (draw_robust_index, ref_draw_robust_index),
-    (unroll_restart, ref_unroll_restart),
     (fast_clear, ref_fast_clear),
     (decompress, ref_decompress),
 ];
@@ -2013,11 +2030,15 @@ fn later_variant(p: &Value) -> bool {
     p["name"] == "decompress" && decompress_samples(p) > 1
 }
 
-fn check_reference(name: &str, reference: Reference) {
+fn check_unroll_restart(select: impl Fn(u64) -> bool) {
+    check_reference("unroll_restart", ref_unroll_restart, |p| select(num(p, "variant")));
+}
+
+fn check_reference(name: &str, reference: Reference, select: impl Fn(&Value) -> bool) {
     let mut variants = 0;
     for p in corpus()
         .iter()
-        .filter(|p| p["name"] == name && !later_variant(p))
+        .filter(|p| p["name"] == name && !later_variant(p) && select(p))
     {
         let begun = std::time::Instant::now();
         let changed = reference(p);
