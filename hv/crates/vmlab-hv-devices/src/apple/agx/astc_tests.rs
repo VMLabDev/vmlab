@@ -250,3 +250,48 @@ fn a_mipmapped_array_decodes_level_by_level() {
     assert_eq!(out.len(), want);
     assert!(out.chunks(4).all(|p| p == [0x40, 0x80, 0xc0, 0xff]));
 }
+
+/// GZ28z: the time to decode a 2048x2048 texture of the 4x4 and the 12x12
+/// footprint, its blocks the vectors' decodable blocks (no void extent, no
+/// error, no HDR mode) repeated. It prints the times and asserts only that
+/// the decode is the same each run. By hand, in release:
+/// `cargo test -p vmlab-hv-devices --release --lib astc_decode_time -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn astc_decode_time() {
+    for (w, h) in [(4u8, 4u8), (12, 12)] {
+        let f = Astc {
+            width: w,
+            height: h,
+            srgb: false,
+        };
+        let fp = format!("{w}x{h} ");
+        let pool: Vec<Vec<u8>> = VECTORS
+            .lines()
+            .filter(|l| l.starts_with(&fp) && !l.contains("error") && !l.contains("hdr"))
+            .map(|l| hex(l.split(' ').nth(1).unwrap()))
+            .filter(|b| u16::from_le_bytes([b[0], b[1]]) & 0x1ff != 0x1fc)
+            .collect();
+        let size = 2048u32;
+        let n = size.div_ceil(u32::from(w)) as usize * size.div_ceil(u32::from(h)) as usize;
+        let blocks: Vec<u8> = (0..n).flat_map(|i| pool[i % pool.len()].clone()).collect();
+        let mut times = Vec::new();
+        let mut first = None;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let out = f.decode_level(&blocks, size, size);
+            times.push(t.elapsed());
+            let digest = fnv(out.iter().copied());
+            assert_eq!(*first.get_or_insert(digest), digest);
+        }
+        times.sort();
+        println!(
+            "astc {w}x{h} 2048x2048: {} blocks of {} distinct, best {:?}, median {:?}, digest {:016x}",
+            n,
+            pool.len(),
+            times[0],
+            times[2],
+            first.unwrap()
+        );
+    }
+}
