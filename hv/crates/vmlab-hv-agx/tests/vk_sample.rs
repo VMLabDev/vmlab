@@ -937,6 +937,7 @@ fn a_pick_of_64_textures_takes_the_probe_then_the_table() {
             let real = Bindings {
                 computed: Computed::Table {
                     images,
+                    samplers: 0,
                     class: Class::Float,
                 },
                 ..base.clone()
