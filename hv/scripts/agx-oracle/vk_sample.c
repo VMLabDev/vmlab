@@ -13,6 +13,8 @@
  *
  * prints "=== <name>" on stderr before each pipeline is made, and flushes,
  * so the compiler's output that follows on the same stream belongs to it.
+ * A name that starts with "vs_" names a vertex shader instead (GZ28x): its
+ * pipeline has that vertex stage alone, with the rasterizer discarding.
  *
  * The one set layout: binding 0 and 1 a combined image sampler each,
  * binding 2 a sampled image, binding 3 a sampler; for GZ24, binding 4 an
@@ -21,6 +23,7 @@
  * of sampled images on (VK_EXT_descriptor_indexing, core in 1.2).
  */
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -182,10 +185,11 @@ main(int argc, char **argv)
    for (int i = 2; i + 1 < argc; i += 2) {
       fprintf(stderr, "=== %s\n", argv[i]);
       fflush(stderr);
+      bool vertex = strncmp(argv[i], "vs_", 3) == 0;
       VkShaderModule fs = module(dev, argv[i + 1]);
       VkPipelineShaderStageCreateInfo stages[2] = {
          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0,
-          VK_SHADER_STAGE_VERTEX_BIT, vs, "main", NULL},
+          VK_SHADER_STAGE_VERTEX_BIT, vertex ? fs : vs, "main", NULL},
          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0,
           VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", NULL},
       };
@@ -207,6 +211,7 @@ main(int argc, char **argv)
       };
       VkPipelineRasterizationStateCreateInfo rs = {
          .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+         .rasterizerDiscardEnable = vertex,
          .lineWidth = 1.0f,
       };
       VkPipelineMultisampleStateCreateInfo ms = {
@@ -230,7 +235,7 @@ main(int argc, char **argv)
       VkGraphicsPipelineCreateInfo gpi = {
          .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
          .pNext = &ri,
-         .stageCount = 2,
+         .stageCount = vertex ? 1 : 2,
          .pStages = stages,
          .pVertexInputState = &vi,
          .pInputAssemblyState = &ia,

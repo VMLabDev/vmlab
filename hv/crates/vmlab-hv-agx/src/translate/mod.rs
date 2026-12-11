@@ -1235,7 +1235,12 @@ impl<'a> Tx<'a> {
                 self.know(&d, value);
             }
             Op::Mfsr => {
-                if self.stage == Stage::Vertex {
+                // GD26 (GZ28x): the two registers of the active threads
+                // that Mesa's rewrite of a uniform atomic writes (GF46)
+                // are the thread's own in a vertex program too.
+                if self.stage == Stage::Vertex
+                    && !ins.modifier("sr").is_some_and(subgroup::alone_sr)
+                {
                     return Err(bad("a special register in a vertex program"));
                 }
                 if self.stage == Stage::Kernel && subgroup::is_exchange(ins) {
@@ -1251,6 +1256,14 @@ impl<'a> Tx<'a> {
                         .map_err(|w| bad(&w))?
                 } else {
                     match ins.modifier("sr") {
+                        // GD26 (GZ28x): the thread alone is its SIMD
+                        // group, at lane 0.
+                        Some(code)
+                            if subgroup::alone_sr(code)
+                                && matches!(self.stage, Stage::Vertex | Stage::Fragment) =>
+                        {
+                            self.thread_alone(code)
+                        }
                         Some(80) => self.pixel(0),
                         Some(81) => self.pixel(1),
                         // GZ26b2b: the layer of the tile, which Mesa's
@@ -1282,7 +1295,7 @@ impl<'a> Tx<'a> {
                             .constant_u32(self.bindings.samples.max(1).trailing_zeros()),
                         sr => {
                             return Err(bad(&format!(
-                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread and backfacing",
+                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread, backfacing, active_thread_index_in_simdgroup and total_active_threads_in_simdgroup",
                                 sr.and_then(|v| enum_name(crate::isa::SR, v))
                                     .map_or_else(|| format!("{sr:?}"), str::to_string)
                             )));

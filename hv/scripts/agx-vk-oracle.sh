@@ -10,8 +10,9 @@
 #   hv/scripts/agx-vk-oracle.sh <work-dir> [<corpus-out>]
 #
 # SHADERS names the folder of agx-oracle/ that holds the fragment shaders:
-# vk (the default, GZ23 and GZ24) or vk-sparse (GZ27b, whose corpus is
-# tests/corpus/vk_sparse.jsonl).
+# vk (the default, GZ23 and GZ24), vk-sparse (GZ27b, whose corpus is
+# tests/corpus/vk_sparse.jsonl) or vk-sg (GZ28x, tests/corpus/vk_sg.jsonl,
+# whose vs_*.vert are vertex shaders).
 #
 # Everything runs in an archlinux container (docker) that is given no
 # device of the host: no GPU is opened and no software Vulkan runs (MD15).
@@ -30,8 +31,9 @@ repo=$(cd "$here/../.." && pwd)
 case "$SHADERS" in
 vk) corpus=vk_sample.jsonl ;;
 vk-sparse) corpus=vk_sparse.jsonl ;;
+vk-sg) corpus=vk_sg.jsonl ;;
 *)
-	echo "SHADERS is vk or vk-sparse" >&2
+	echo "SHADERS is vk, vk-sparse or vk-sg" >&2
 	exit 2
 	;;
 esac
@@ -91,6 +93,12 @@ glslangValidator -V --target-env vulkan1.3 -o /w/spv/quad.vert.spv /w/vk/quad.ve
 set --
 for f in /w/vk/*.frag; do
 	n=$(basename "$f" .frag)
+	glslangValidator -V --target-env vulkan1.3 -o "/w/spv/$n.spv" "$f" >>/w/spv/log
+	set -- "$@" "$n" "/w/spv/$n.spv"
+done
+for f in /w/vk/vs_*.vert; do
+	[ -e "$f" ] || continue
+	n=$(basename "$f" .vert)
 	glslangValidator -V --target-env vulkan1.3 -o "/w/spv/$n.spv" "$f" >>/w/spv/log
 	set -- "$@" "$n" "/w/spv/$n.spv"
 done
