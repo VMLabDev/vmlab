@@ -30,7 +30,7 @@ use serde_json::Value;
 use vmlab_hv_agx::exec::{self, Env};
 use vmlab_hv_agx::isa::Op;
 use vmlab_hv_agx::program::{Program, from_parts};
-use vmlab_hv_agx::translate::{Bindings, Stage, TABLE_SECOND, TABLE_TOP, translate};
+use vmlab_hv_agx::translate::{Bindings, CfBinding, Stage, TABLE_SECOND, TABLE_TOP, translate};
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
 const PROGRAMS: usize = 6;
@@ -125,9 +125,19 @@ fn bindings(p: &Value) -> Bindings {
             ..Bindings::default()
         }
     } else {
+        // The atomic programs interpolate one value at `cf0` that no
+        // output takes: a binding of a user varying for it.
         Bindings {
             tile: vec![(0, 0)],
             samples: 1,
+            varyings: vec![CfBinding {
+                cf_base: 0,
+                slot: 32,
+                offset: 0,
+                count: 1,
+                smooth: true,
+                perspective: false,
+            }],
             ..Bindings::default()
         }
     }
