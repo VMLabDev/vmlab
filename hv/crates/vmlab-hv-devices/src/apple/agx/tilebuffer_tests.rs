@@ -292,3 +292,30 @@ fn eight_attachments_with_the_local_read_of_all_eight_fit_the_host_check() {
     let why = host_attachments("host", 8, [2, 8], 8, 7).unwrap_err();
     assert!(why.starts_with("draw 1 reads the tile of 8"), "{why}");
 }
+
+/// GZ31e: the layers a render draws. A render that stores no render
+/// target (the depth-only clears of GZ31's `multiple_layers` and
+/// `cube_layers` cases) has no end-of-tile store of one layer, so it
+/// draws its vertex job's layers; a render whose end-of-tile program
+/// stores one layer of a target is still refused past one.
+#[test]
+fn a_render_of_no_render_target_draws_the_layers_of_its_vertex_job() {
+    use super::vulkan::render_layers;
+    assert_eq!(render_layers(&[], false, Some(12)), Ok(12));
+    assert_eq!(render_layers(&[], false, None), Ok(1));
+    assert_eq!(render_layers(&[], false, Some(0)), Ok(1));
+    let one = Target::plain(
+        0,
+        Format::Rgba8Unorm,
+        Layout::Linear { stride: 64 },
+        16,
+        16,
+        0x1_0000_0000,
+    );
+    let why = render_layers(&[one], false, Some(6)).unwrap_err();
+    assert_eq!(
+        why,
+        "a render of 6 layers whose end-of-tile program stores one layer"
+    );
+    assert_eq!(render_layers(&[one], false, Some(1)), Ok(1));
+}
