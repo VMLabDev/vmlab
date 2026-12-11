@@ -10,7 +10,10 @@
 //! address is that of the view's first layer, a cube's depth counts cubes,
 //! a linear stride is written less 16 and a linear array's layer stride
 //! less 128 in the extended word, `Unk mipmapped` is the resource's having
-//! levels; `agx_create_sampler_state`), `agx_pipe.c` (`mipmapped`,
+//! levels; `agx_create_sampler_state`), `vulkan/hk_image_view.c`
+//! (`pack_texture`: the view of one level of a block-compressed image in a
+//! format of its blocks, levels 0 to 1 at the level's address, GZ31a),
+//! `agx_pipe.c` (`mipmapped`,
 //! `mipmapped_z` of a 3D image) and `layout/formats.c` (the channels of
 //! each format Mesa samples). Read for facts under D3, nothing copied.
 //!
@@ -294,6 +297,21 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     }
     if matches!(dimension, Dimension::Cube | Dimension::CubeArray) && width != height {
         return Err(name(format!("a cube of {width} by {height}")));
+    }
+    // GZ31a (C1): Mesa's Vulkan driver views one level of a block-
+    // compressed image in a format of its blocks (`view_denominator` of
+    // `hk_image_view.c`, `pack_texture`) at that level's address, with
+    // that level's sides in blocks and the image's `Unk mipmapped`, and
+    // names it levels 0 to 1. Its one level is the view's level 0: the
+    // sides of a level of 1 by 1 blocks, or an image of one level, give
+    // no level 1, which nothing samples. Such a view is levels 0 to 0.
+    // Any other view past the levels of its sides is still refused (by
+    // `Texture::miptree`).
+    let mut last_level = last_level;
+    if (first_level, last_level) == (0, 1)
+        && Miptree::new(shape).is_ok_and(|tree| tree.levels.len() == 1)
+    {
+        last_level = 0;
     }
     let acceleration = compressed.then(|| s.get("Acceleration buffer"));
     Ok(Texture {
