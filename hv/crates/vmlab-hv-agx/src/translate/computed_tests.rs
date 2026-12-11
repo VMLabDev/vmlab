@@ -10,7 +10,8 @@ use super::*;
 use crate::exec::{self, Env, Sample};
 use crate::program::from_parts;
 use crate::translate::{
-    Bindings, Class, HEAP_BINDING, Stage, computed_samples, descriptors, translate,
+    Bindings, Class, HEAP_BINDING, KERNEL_PUSH_BYTES, Stage, computed_samples, descriptors,
+    translate,
 };
 
 const SMPF_MEMORY: &str = "31814000c8620f4a01000000";
@@ -131,8 +132,10 @@ fn a_computed_offset_without_a_probe_is_refused_by_name() {
     assert!(e.why.contains("ran no probe"), "{e}");
     assert_eq!(computed_samples(&program()).unwrap(), 1);
     assert!(descriptors(&program()).unwrap().is_empty());
-    let e = translate(&program(), Stage::Kernel, &bindings(Computed::Probe)).unwrap_err();
-    assert!(e.why.contains("outside a draw"), "{e}");
+    // GZ28v: a kernel takes the probe too, with the words of a kernel.
+    let t = translate(&program(), Stage::Kernel, &bindings(Computed::Probe)).unwrap();
+    assert!(t.interface.computed);
+    assert_eq!(t.interface.push_bytes, KERNEL_PUSH_BYTES);
 }
 
 #[test]
@@ -179,10 +182,12 @@ fn the_real_draw_samples_the_element_of_its_key_and_counts_a_miss() {
     let images = 5;
     let computed = Computed::Table {
         images,
+        samplers: 0,
         class: Class::Float,
     };
     let t = translate(&program(), Stage::Fragment, &bindings(computed)).unwrap();
     assert_eq!(t.interface.table_images, images);
+    assert_eq!(t.interface.table_samplers, 0);
     let table = t.interface.table_image.expect("the table's image type");
     assert_eq!(
         (table.binding, table.class, table.dim, table.arrayed),
@@ -218,14 +223,22 @@ fn the_real_draw_samples_the_element_of_its_key_and_counts_a_miss() {
 
 #[test]
 fn a_table_outside_its_limits_is_refused() {
-    for images in [0, MAX_TABLE_IMAGES + 1] {
-        let computed = Computed::Table {
-            images,
-            class: Class::Float,
-        };
-        let e = translate(&program(), Stage::Fragment, &bindings(computed)).unwrap_err();
-        assert!(e.why.contains("a table of"), "{e}");
-    }
+    let computed = Computed::Table {
+        images: MAX_TABLE_IMAGES + 1,
+        samplers: 0,
+        class: Class::Float,
+    };
+    let e = translate(&program(), Stage::Fragment, &bindings(computed)).unwrap_err();
+    assert!(e.why.contains("a table of"), "{e}");
+    // GZ28v: a table of no texture keys (the probe saw only samplers, or
+    // nothing) has one element, which no key reaches.
+    let computed = Computed::Table {
+        images: 0,
+        samplers: 0,
+        class: Class::Float,
+    };
+    let t = translate(&program(), Stage::Fragment, &bindings(computed)).unwrap();
+    assert_eq!(t.interface.table_images, 1);
 }
 
 #[test]
@@ -235,4 +248,276 @@ fn the_entries_of_a_table_are_a_power_of_two() {
     assert_eq!(table_entries(5), 8);
     assert_eq!(table_entries(64), 64);
     assert!(probe_slot(u64::MAX) < PROBE_SLOTS);
+}
+
+// GZ28v: a state store at an offset the preamble computes (class B of
+// GZ21), as Mesa's Vulkan driver writes it for an array of combined image
+// samplers indexed by a uniform (`opaque_type_indexing.sampler.uniform`):
+// the texture's descriptor at the base in `du4` plus a register, and the
+// sampler's 24 bytes after it.
+
+/// `mov r4, u10` in the preamble: the index the word list gives.
+const PRE_MOV_R4: &str = "7e1194098000";
+/// `load ts0, du4, r4, a`.
+const TS0_R4: &str = "ed00102000000010";
+/// `iadd r4, ^r4.sx, 24`.
+const IADD_R4_24: &str = "0e11c88601000000";
+/// `load ss1, du4, r4, b`.
+const SS1_R4: &str = "ad01112000000010";
+/// `smpf r0_r1_r2_r3, ts0, ss1, ^r0, 0, 2d, xyzw, auto_lod, a`.
+const SMPF_TS0_SS1: &str = "3101400000620f01";
+
+fn bytes(parts: &[&str]) -> Vec<u8> {
+    let s: String = parts.concat();
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn class_b() -> crate::program::Program {
+    let pre = bytes(&[PRE_MOV_R4, TS0_R4, IADD_R4_24, SS1_R4, STOP]);
+    let main = bytes(&[SMPF_TS0_SS1, STOP]);
+    from_parts(&main, Some(&pre)).unwrap()
+}
+
+/// The uniform words of a class B run: the set in `du4`, the index in
+/// `u10`.
+fn class_b_uniforms(offset: u32) -> Vec<u32> {
+    let mut uniforms = vec![0u32; 12];
+    uniforms[4] = SET as u32;
+    uniforms[5] = (SET >> 32) as u32;
+    uniforms[10] = offset;
+    uniforms
+}
+
+/// Run the fragment module of class B with `u10` = `offset`.
+fn run_class_b(spirv: &[u32], device: &Device, offset: u32) -> Vec<Sample> {
+    let uniforms = class_b_uniforms(offset);
+    let push = [
+        0,
+        0,
+        0,
+        0,
+        LOOKUP as u32,
+        (LOOKUP >> 32) as u32,
+        PROBE as u32,
+        (PROBE >> 32) as u32,
+    ];
+    let read = |a: u64| device.words.borrow().get(&a).copied();
+    let store = |a: u64, v: u32| match device.words.borrow_mut().get_mut(&a) {
+        Some(slot) => {
+            *slot = v;
+            true
+        }
+        None => false,
+    };
+    let asked = RefCell::new(Vec::new());
+    let sample = |s: &Sample| {
+        asked.borrow_mut().push(s.clone());
+        [0; 4]
+    };
+    let none = |_: u32, _: u32, _: u32, _: u32| [0u32; 4];
+    let env = Env {
+        frag_coord: [0.5, 0.5, 0.0, 1.0],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &uniforms,
+        fetch: &none,
+        read: &none,
+        inputs: &exec::no_inputs,
+        vertex: [0; 2],
+        push: &push,
+        memory: &read,
+        sample: &sample,
+    };
+    exec::run_device(spirv, &env, &store).unwrap();
+    asked.into_inner()
+}
+
+#[test]
+fn a_state_store_at_an_offset_the_preamble_computes_takes_the_probe() {
+    let p = class_b();
+    assert!(descriptors(&p).unwrap().is_empty());
+    assert_eq!(computed_samples(&p).unwrap(), 2);
+    let e = translate(&p, Stage::Fragment, &bindings(Computed::Refused)).unwrap_err();
+    assert!(e.why.contains("ran no probe"), "{e}");
+    assert_eq!((e.part, e.op), ("preamble", "tex_state_store"));
+    let t = translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+    assert!(t.interface.computed);
+    assert_eq!(t.interface.push_bytes, COMPUTED_PUSH_BYTES);
+    let device = Device::new(&[]);
+    for i in 0..4 {
+        let asked = run_class_b(&t.spirv, &device, 64 * i);
+        assert!(asked.is_empty(), "the probe sampled");
+    }
+    let mut keys = device.slots();
+    keys.sort_unstable();
+    let mut want: Vec<u64> = (0..4).map(|i| SET + 64 * i).collect();
+    want.extend((0..4).map(|i| (SET + 64 * i + 24) | SAMPLER_KEY));
+    assert_eq!(keys, want);
+    assert_eq!(device.word(PROBE + PROBE_LOST), 0);
+}
+
+#[test]
+fn the_real_draw_samples_the_texture_and_the_sampler_of_their_keys() {
+    let p = class_b();
+    let computed = Computed::Table {
+        images: 2,
+        samplers: 2,
+        class: Class::Float,
+    };
+    let t = translate(&p, Stage::Fragment, &bindings(computed)).unwrap();
+    assert_eq!(t.interface.table_images, 2);
+    assert_eq!(t.interface.table_samplers, 2);
+    // The textures first, then the samplers, as the renderer sorts them.
+    let keys = vec![
+        SET + 64,
+        SET + 128,
+        (SET + 64 + 24) | SAMPLER_KEY,
+        (SET + 128 + 24) | SAMPLER_KEY,
+    ];
+    let device = Device::new(&keys);
+    for (i, offset) in [64u32, 128].into_iter().enumerate() {
+        let asked = run_class_b(&t.spirv, &device, offset);
+        assert_eq!(asked.len(), 1, "offset {offset}");
+        assert_eq!(asked[0].image, TABLE_BINDING + i as u32);
+        assert_eq!(asked[0].sampler, Some(SAMPLER_TABLE_BINDING + i as u32));
+    }
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+    // A key the probe did not see misses twice: its texture and its
+    // sampler (GX16).
+    run_class_b(&t.spirv, &device, 192);
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 2);
+}
+
+#[test]
+fn a_second_store_into_a_computed_slot_is_refused() {
+    let pre = bytes(&[PRE_MOV_R4, TS0_R4, TS0_R4, STOP]);
+    let main = bytes(&[SMPF_TS0_SS1, STOP]);
+    let p = from_parts(&main, Some(&pre)).unwrap();
+    let e = descriptors(&p).unwrap_err();
+    assert!(e.why.contains("two descriptors"), "{e}");
+}
+
+/// The device of a kernel's run: the words of [`Device`], and the samples
+/// the kernel asked for.
+struct KernelDevice<'a> {
+    device: &'a Device,
+    asked: RefCell<Vec<Sample>>,
+}
+
+impl exec::DeviceMemory for KernelDevice<'_> {
+    fn read(&self, address: u64) -> Option<u32> {
+        self.device.words.borrow().get(&address).copied()
+    }
+
+    fn write(&mut self, address: u64, value: u32) -> bool {
+        match self.device.words.borrow_mut().get_mut(&address) {
+            Some(w) => {
+                *w = value;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+        self.asked.borrow_mut().push(q.clone());
+        Some([0; 4])
+    }
+}
+
+/// Run a kernel module of one thread with `uniforms`, its computed push
+/// words after the words of a kernel.
+fn run_kernel(spirv: &[u32], device: &Device, uniforms: &[u32]) -> Vec<Sample> {
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    // A global size of one thread, no bound of its steps.
+    push[4] = 1;
+    push[6] = 1;
+    push[8] = 1;
+    push[10] = u32::MAX;
+    push[11] = u32::MAX;
+    let at = |w: u32| (w / 4) as usize;
+    push[at(PUSH_KERNEL_LOOKUP)] = LOOKUP as u32;
+    push[at(PUSH_KERNEL_LOOKUP) + 1] = (LOOKUP >> 32) as u32;
+    push[at(PUSH_KERNEL_PROBE)] = PROBE as u32;
+    push[at(PUSH_KERNEL_PROBE) + 1] = (PROBE >> 32) as u32;
+    let grid = exec::Grid {
+        groups: [1, 1, 1],
+        local: [1, 1, 1],
+        limit: None,
+    };
+    let mut memory = KernelDevice {
+        device,
+        asked: RefCell::new(Vec::new()),
+    };
+    exec::dispatch(spirv, &grid, uniforms, &push, &mut memory).unwrap();
+    memory.asked.into_inner()
+}
+
+fn kernel_bindings(computed: Computed) -> Bindings {
+    Bindings {
+        local_size: [1, 1, 1],
+        heap_samplers: 16,
+        computed,
+        ..Bindings::default()
+    }
+}
+
+#[test]
+fn a_kernel_probes_and_takes_its_table_at_the_words_of_a_kernel() {
+    // Rung 2 in a kernel (`opaque_type_indexing.sampler.dynamically_uniform
+    // .compute`): the memory form at an offset the thread computes.
+    let e = translate(
+        &program(),
+        Stage::Kernel,
+        &kernel_bindings(Computed::Refused),
+    )
+    .unwrap_err();
+    assert!(e.why.contains("ran no probe"), "{e}");
+    let t = translate(&program(), Stage::Kernel, &kernel_bindings(Computed::Probe)).unwrap();
+    assert_eq!(t.interface.push_bytes, KERNEL_PUSH_BYTES);
+    let device = Device::new(&[]);
+    let mut uniforms = vec![0u32; 12];
+    uniforms[2] = SET as u32;
+    uniforms[3] = (SET >> 32) as u32;
+    uniforms[10] = 0x60;
+    assert!(run_kernel(&t.spirv, &device, &uniforms).is_empty());
+    assert_eq!(device.slots(), vec![SET + 0x60]);
+    let computed = Computed::Table {
+        images: 1,
+        samplers: 0,
+        class: Class::Float,
+    };
+    let t = translate(&program(), Stage::Kernel, &kernel_bindings(computed)).unwrap();
+    let device = Device::new(&[SET + 0x60]);
+    let asked = run_kernel(&t.spirv, &device, &uniforms);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].image, TABLE_BINDING);
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+}
+
+#[test]
+fn a_kernel_takes_a_state_store_at_an_offset_the_preamble_computes() {
+    // Class B in a kernel (`opaque_type_indexing.sampler.uniform.compute`).
+    let p = class_b();
+    let t = translate(&p, Stage::Kernel, &kernel_bindings(Computed::Probe)).unwrap();
+    let device = Device::new(&[]);
+    assert!(run_kernel(&t.spirv, &device, &class_b_uniforms(128)).is_empty());
+    let mut keys = device.slots();
+    keys.sort_unstable();
+    assert_eq!(keys, vec![SET + 128, (SET + 152) | SAMPLER_KEY]);
+    let computed = Computed::Table {
+        images: 1,
+        samplers: 1,
+        class: Class::Float,
+    };
+    let t = translate(&p, Stage::Kernel, &kernel_bindings(computed)).unwrap();
+    let device = Device::new(&keys);
+    let asked = run_kernel(&t.spirv, &device, &class_b_uniforms(128));
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].image, TABLE_BINDING);
+    assert_eq!(asked[0].sampler, Some(SAMPLER_TABLE_BINDING));
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
 }
