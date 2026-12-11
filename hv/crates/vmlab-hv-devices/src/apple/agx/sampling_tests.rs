@@ -131,8 +131,20 @@ fn the_host_format_of_each_kind_of_descriptor() {
         t(0x64, 0, false).unwrap().format,
         vk::Format::ASTC_6X6_UNORM_BLOCK
     );
+    // GZ28r: the 16-bit packed channels with a one-bit alpha, in the host
+    // format whose bits match, each memory channel in its host component.
+    let a1 = t(0x0e, 0, false).unwrap();
+    assert_eq!(
+        (a1.format, a1.host_channel),
+        (vk::Format::A1R5G5B5_UNORM_PACK16, [2, 1, 0, 3])
+    );
+    let a1 = t(0x0d, 0, false).unwrap();
+    assert_eq!(
+        (a1.format, a1.host_channel),
+        (vk::Format::R5G5B5A1_UNORM_PACK16, [3, 2, 1, 0])
+    );
     // Refused by name.
-    assert!(t(0x0d, 0, false).unwrap_err().contains("one-bit alpha"));
+    assert!(t(0x0d, 2, false).unwrap_err().contains("no host format"));
     assert!(t(0x36, 4, false).unwrap_err().contains("R32G32B32"));
     assert!(t(0x28, 5, false).unwrap_err().contains("XR"));
     assert!(t(0x21, 0, false).unwrap_err().contains("no host format"));
@@ -352,6 +364,42 @@ fn a_custom_border_is_unpacked_for_the_one_texture_it_pairs_with() {
     let pair = host_image(&swizzled, &tree, &image(1, false, Class::Float)).unwrap();
     let why = host_sampler(&s, Some([0; 4]), Class::Float, Some(&pair)).unwrap_err();
     assert!(why.contains("swizzle"), "{why}");
+}
+
+/// GZ28r: a texture of the 16-bit packed channels with a one-bit alpha
+/// takes each memory channel from the host component that holds it. Mesa
+/// views `A1R5G5B5_UNORM_PACK16` (B in the low bits) as 0x0e with the
+/// swizzle B, G, R, A of memory channels, which is the host's
+/// `A1R5G5B5` unswizzled; a custom border, packed in memory channels, goes
+/// to the same host components.
+#[test]
+fn a_texture_of_a_one_bit_alpha_takes_each_channel_from_its_host_component() {
+    let mut t = texture(shape(8, 8, 1, false), Dimension::D2, 0x0e, 0);
+    t.shape.element = Element::pixel(2);
+    t.swizzle = [2, 1, 0, 3];
+    let tree = t.miptree().unwrap();
+    let h = host_image(&t, &tree, &image(1, false, Class::Float)).unwrap();
+    assert_eq!(h.format.format, vk::Format::A1R5G5B5_UNORM_PACK16);
+    assert!(h.identity(), "{:?}", h.components);
+    let mut s = sampler();
+    s.border = Border::Custom;
+    s.wrap = [Wrap::ClampToBorder; 3];
+    // Memory channel 0 (the view's B) full, channel 3 (alpha) set.
+    let b = host_sampler(&s, Some([31, 0, 0, 1]), Class::Float, Some(&h)).unwrap();
+    assert_eq!(b.border, HostBorder::Float([0.0, 0.0, 1.0, 1.0]));
+    // The identity swizzle of memory channels reads them through the host
+    // components that hold them.
+    t.swizzle = [0, 1, 2, 4];
+    let h = host_image(&t, &tree, &image(1, false, Class::Float)).unwrap();
+    assert_eq!(
+        h.components,
+        [
+            vk::ComponentSwizzle::B,
+            vk::ComponentSwizzle::G,
+            vk::ComponentSwizzle::R,
+            vk::ComponentSwizzle::ONE,
+        ]
+    );
 }
 
 /// GZ28k: each `Compare func` is the host's compare op by name, and a

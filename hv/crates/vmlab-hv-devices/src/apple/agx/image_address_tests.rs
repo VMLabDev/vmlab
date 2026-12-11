@@ -63,12 +63,14 @@ const fn fmt(what: &'static str, channels: u64, kind: u64, srgb: bool, bytes: u3
 }
 
 /// The float formats: those of GH10, then formats the host binds.
-const FLOAT_FORMATS: [Format; 12] = [
+const FLOAT_FORMATS: [Format; 14] = [
     fmt("rgba8 sRGB", 0x28, 0, true, 4),
     fmt("rg8 sRGB", 0x0a, 0, true, 2),
     fmt("r8 sRGB", 0x00, 0, true, 1),
     fmt("r5g6b5", 0x0b, 0, false, 2),
     fmt("r4g4b4a4", 0x0c, 0, false, 2),
+    fmt("r5g5b5a1", 0x0e, 0, false, 2),
+    fmt("a1r5g5b5", 0x0d, 0, false, 2),
     fmt("e5b9g9r9", 0x27, 4, false, 4),
     fmt("r11g11b10f", 0x25, 4, false, 4),
     fmt("rgba8", 0x28, 0, false, 4),
@@ -278,4 +280,30 @@ fn a_load_by_address_reads_each_format_from_its_miptree_offset() {
         run("read_write", f, &mut table);
     }
     eprintln!("GZ16c loads by address:\n{}", table.join("\n"));
+}
+
+/// GZ28r: the bit order of the 16-bit packed channels with a one-bit
+/// alpha, from the low bits up, as Mesa's meta copy formats give it
+/// (`B5G5R5A1_UNORM` for 0x0e, `A1R5G5B5_UNORM` for 0x0d): a store of
+/// opaque red, then of transparent blue, and the loads of both words.
+#[test]
+fn the_packed_channels_with_a_one_bit_alpha_put_their_first_channel_in_the_low_bits() {
+    let one = 1.0f32.to_bits();
+    let ident = [0, 1, 2, 3];
+    for (channels, red_opaque, blue_clear) in [(0x0e, 0x801f, 0x7c00), (0x0d, 0x003f, 0xf800)] {
+        let f = super::image::texel_format(channels, 0, false, ident, ident).unwrap();
+        assert_eq!(f.bytes, 2, "{channels:#x}");
+        // Components as memory channels: 0x0e's channel 3 and 0x0d's
+        // channel 0 are the one-bit channel.
+        let (a, c) = if channels == 0x0e { (3, [0, 1, 2]) } else { (0, [1, 2, 3]) };
+        let mut red = [0u32; 4];
+        red[c[0]] = one;
+        red[a] = one;
+        let mut blue = [0u32; 4];
+        blue[c[2]] = one;
+        assert_eq!(f.encode(red)[0], red_opaque, "{channels:#x}: red");
+        assert_eq!(f.encode(blue)[0], blue_clear, "{channels:#x}: blue");
+        assert_eq!(f.decode([red_opaque, 0, 0, 0]), red, "{channels:#x}");
+        assert_eq!(f.decode([blue_clear, 0, 0, 0]), blue, "{channels:#x}");
+    }
 }
