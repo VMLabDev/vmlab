@@ -300,6 +300,89 @@ crashed in the baseline was not taken.
 
 No Xid and no lost device was seen in any run.
 
+### GZ28g2: one case of each cause GZ28a to GZ28z fixed (#2072)
+
+The 25 cases above were chosen before any fix of GZ28a to GZ28z, so the
+gate held none of them. Card #2072 added 37 cases, one for each cause
+those cards fixed, each named in `GZ28_SAMPLE` with its card. Each was
+taken from the rerun of its card (the `@R` lines under `measure/`), where it
+went from Fail, or from a refused job, to Pass, and preferably from a
+lavapipe run. The sample is now 62 cases.
+
+| Card | Cause | Case (`dEQP-VK.`) |
+|---|---|---|
+| #1945 (GZ28a) | F6, a vertex module's texture in the set of its stage | `glsl.texture_functions.textureoffset.repeat.usampler2d_vertex` |
+| #1945 (GZ28a) | S5, a fast clear read through its metadata | `draw...indexed_draw.draw_indexed_bindindexbuffer2_maintenance6` |
+| #1946 (GZ28b) | a kernel writes a compressed image | `glsl.texture_functions.texturegradclamp.usampler2d_fragment` |
+| #1946 (GZ28b) | the levels a PBE names | `texture.compressed_3D.etc2_r8g8b8a8_unorm_block_3d_npot` |
+| #1947 (GZ28c) | an offset that is not a constant, outside a gather | `glsl.texture_functions.textureprojoffset_pcoffset.mirrored_repeat.isampler2d_vec4_bias_fragment` |
+| #1948 (GZ28d) | more than one viewport | `tessellation.tess_io.max_in_out.32_bits_only.permutation_0.tcs_patch_writes_reads_tes_reads` |
+| #1949 (GZ28e) | F12, storage images of a fragment shader by address | `geometry.layered.1d_array.12_1_6.secondary_cmd_buffer` |
+| #1949 (GZ28e) | F13, an integer store into a signed target | `glsl.440.linkage.varying.component.frag_out.ivec2.as_int_int` |
+| #1949 (GZ28e) | F14, `backfacing` | `glsl.builtin_var.frontfacing.add_ubo_load.triangle_list.front_and_back` |
+| #1950 (GZ28f) | the stack ops, a temporary array | `glsl.indexing.tmp_array.vec3_const_write_dynamic_read_fragment` |
+| #1950 (GZ28f) | the stack ops, a shared atomic | `glsl.atomic_operations.add_signed_compute_shared` |
+| #1951 (GZ28g), #1969 (GZ28m, T4) | F7's 3D filtering, a loaded view past its sides' levels | `texture.filtering.3d.combinations.linear_mipmap_linear.linear.clamp_to_border.repeat.repeat` |
+| #1958 (GZ28i) | F8, the vertex jobs that lost the device | `glsl.texture_functions.texturegrad.sampler2d_float_vertex` |
+| #1959 (GZ28j), #1965 (GZ28l) | F9, a one-level view that reads past its image | `texture.compressed.bc1_rgba_srgb_block_2d_compute_pot_compute` |
+| #1959 (GZ28j) | F10, metadata that is not metadata | `glsl.texture_gather.offset.min_required_offset.2d.rgba8.size_npot.mirrored_repeat_clamp_to_edge` |
+| #1960 (GZ28k) | the depth comparison of a shadow sample | `glsl.texture_functions.textureoffset.clamp_to_edge.sampler2dshadow_fragment` |
+| #1965 (GZ28l) | the channel a component of a store takes | `compute.pipeline.basic.image_atomic_op_local_size_1` |
+| #1969 (GZ28m) | F16, a no-op fragment program | `query_pool.statistics_query.vertex_shader_invocations.secondary.32bits_triangle_strip` |
+| #1969 (GZ28m) | F17, a store by address of fewer than four channels | `glsl.builtin_var.fragdepth.line_list_d32_sfloat_no_depth_clamp` |
+| #1977 (GZ28o) | the tile mode of the multisample cases | `glsl.builtin_var.fragdepth.triangle_list_d32_sfloat_multisample_4` |
+| #1993 (GZ28q) | a cube without seamless filtering | `texture.filtering.cube.combinations.linear.linear.clamp_to_edge.repeat.non_seamless` |
+| #1994 (GZ28r) | R1, a load of `rg11b10f` | `texture.filtering.2d.formats.b10g11r11_ufloat.linear` |
+| #1994 (GZ28r) | R1, a load of `rgb9e5` | `texture.filtering.2d.formats.e5b9g9r9_ufloat.nearest_mipmap_linear` |
+| #1994 (GZ28r) | R2, the packed channels with a one-bit alpha | `texture.filtering.2d.formats.a1r5g5b5_unorm.linear_mipmap_linear` |
+| #1994 (GZ28r) | R3, unnormalised coordinates | `texture.filtering.unnormal.formats.r8g8b8a8_unorm.linear` |
+| #1994 (GZ28r) | R4, a texel buffer read to its last element | `texture.texel_buffer.uniform.packed.a8b8g8r8-unorm-pack32` |
+| #1995 (GZ28s), #2055 (GZ28z) | ASTC LDR decoded at upload | `texture.compressed.astc_10x10_unorm_block_2d_npot` |
+| #2004 (GZ28t) | `query_lod` | `glsl.texture_functions.query.texturequerylod.sampler2d_float_fragment` |
+| #2005 (GZ28u) | the sparse form of a sample of a cube | `glsl.texture_functions.texture.sparse_isamplercube_fragment` |
+| #2006 (GZ28v) | a state store at an offset the preamble computes | `glsl.opaque_type_indexing.sampler.uniform.fragment.sampler2d` |
+| #2006 (GZ28v) | a kernel runs the probe | `glsl.opaque_type_indexing.sampler.dynamically_uniform.compute.sampler2d` |
+| #2007 (GZ28w, W3) | a device atomic in a fragment shader | `glsl.opaque_type_indexing.atomic_counter.dynamically_uniform_fragment` |
+| #2048 (GZ28x) | registers 58 and 59 outside a kernel | `draw...indexed_draw.draw_indexed_count_nulldescriptor_maintenance6` |
+| #2053 (GZ28y) | Y1, more than 65,535 groups on an axis | `glsl.builtin.precision_fconvert.f16_to_f32_size_1` |
+| #2053 (GZ28y) | Y2, fp16 conversions | `glsl.builtin.precision_fp16_storage16b.inverse.compute.mat4` |
+| #2053 (GZ28y) | Y3, registers bound past the UVS | `glsl.indexing.varying_array.float_dynamic_write_dynamic_read` |
+| #2053 (GZ28y) | Y4, a level under a tile is not compressed | `glsl.texture_gather.offset.min_required_offset.2d.rgba8i.size_npot.mirrored_repeat_clamp_to_edge` |
+
+`draw...` is `draw.dynamic_rendering.primary_cmd_buff`. Not in the
+sample, because no case shows them: GZ28h, GZ28p and GZ28w's W1 measured
+and fixed nothing; GZ28l's viewport index past the count and F10 for
+render targets and depth buffers, and GZ28o's layer stride of a view of
+more than one layer, are reached by no recorded case (their reports say
+so); GZ28n (#1972) is of GLES 3, not of `deqp-vk`; GZ28z changed only the
+decode time. Y4 depends on what memory Mesa's allocator gives the image
+again, so its case passes with the fix whatever that memory holds, but
+reaches the fix only when the memory is stale.
+
+Measured on helios on 2026-12-11 in the work folder
+`/home/vmlab/src/stc/b2072`, at `b838929e8`. No assets were left on
+helios (the folder of #2053 is gone), so `run.sh assets` built them again
+there. Lavapipe in the container (Mesa 26.3.1), with
+`GZ28_LAVAPIPE=1 measure/gz28/run.sh sample` three times: 62 of 62 Pass
+each time, the test 91.41 s, 88.92 s and 88.49 s (the runs 112 s, 111 s
+and 105 s with the container's start). The test now prints the host time
+of each case beside its result, a measurement and not a limit. No case
+took more than 3.7 s; the slowest are
+`tessellation.common_edge.quads_equal_spacing` and the `max_in_out` case
+(3.6 to 3.7 s), `api.smoke.triangle` (the first case, 3.5 to 3.6 s) and
+`a1r5g5b5_unorm.linear_mipmap_linear` (3.4 s). The 37 new cases took
+51.6 to 52.8 s of each run, the first 25 30.4 to 34.3 s.
+
+The gate, `just ci::hv-gate-gz11` at `b838929e8` with
+`VMLAB_TARGET_ROOT=/home/vmlab/src/stc/b2072/gate` (its cache of Mesa,
+`deqp-vk`, m1n1 and the gz22 kernel copied from `run.sh`'s assets; the
+gz11 kernel, the references and virglrenderer built): 4 passed, 0 failed
+in 123.58 s, the sample 62 of 62 in 92.4 s of case time,
+`asahi-gz11-lavapipe: exit 0`. Before, the four tests took 62.06 s. The
+recipe took 846 s with its builds.
+
+No Xid and no lost device was seen. The GPU of helios was not used.
+
 ## What is left
 
 A proposed split for the leader, none of it built here:
@@ -2349,4 +2432,105 @@ GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_CASES=<the 66 names> measure/gz28/ru
 GZ28_DIR=<work folder> GZ28_CASES=<the 16 names> measure/gz28/run.sh draw.dynamic_rendering.primary_cmd_buff.indexed_draw
 GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_CASES=<the 50 names> measure/gz28/run.sh glsl
 python3 measure/gz28/table.py measure/gz28/gz28x-radv.txt.gz 3
+```
+
+## GZ28x2 (design row GZ28r of GX15 narrowed): ballot, shuffle, simd and quad of a draw program (#2049)
+
+Part 2 of row GZ28r of "GX15 narrowed" (GS1-GPU.md), under the operator's
+answer to GQ13 (MD18: O1, GD26 as written, the quad stays refused). Codes
+`Y1` to `Y7` are new and belong to this section.
+
+- **Y1. What is built.** The translator chooses the SIMD group of a
+  program before it translates (`subgroup::group`, a value): GD13's
+  exchange in a kernel, GD26's thread alone in a vertex program and in a
+  fragment program without an instruction of the quad, none in an
+  end-of-tile program. Under GD26 (`Tx::alone`, `Tx::thread_alone`), by the
+  table of GX15 narrowed: `thread_index_in_simdgroup` (52) is 0, register
+  58 is 0 and 59 is 1 for an active thread (as in GZ28x); a ballot gives
+  bit 0, the condition (`ballot`, `icmp_ballot`, `fcmp_ballot`); `simd` and
+  `quad` without `prefix` give the operand and with `prefix` the identity
+  of the operation; `shuffle` gives the operand. In a vertex program the
+  quad forms and the quad's two registers (56, 57) are the thread's own as
+  well. No exchange, no barrier and no host feature is used.
+- **Y2. What stays refused, by name.** A fragment program with an
+  instruction of the quad (`quad`, the quad forms of the ballots and of
+  `shuffle`, registers 56 and 57) is refused at that instruction, before
+  translation: `an instruction of the quad in a fragment program, refused
+  (GX15, MD18: GQ13 O1)`. `simdgroup_index_in_threadgroup` (53) outside a
+  kernel is refused as having no thread group to index. `table.py` counts
+  both as GX15: its pattern now also takes `GX15`.
+- **Y3. The harness.** `tests/vk_sg.rs` over `tests/corpus/vk_sg.jsonl`,
+  now 19 programs of Mesa's Vulkan driver at mesa-26.3.1 on the drm-shim
+  (`SHADERS=vk-sg hv/scripts/agx-vk-oracle.sh`): for each row of the table
+  a fragment and a vertex program (`sg_index`, `ballot`, `reduce`, `scan`,
+  `shuffle`, with `elect` and `count` of GZ28x), `vs_quad` with the quad
+  forms in a vertex program, `quad`, a fragment program with a quad
+  `shuffle` that the test holds refused, the two programs of GF47
+  (`atomic_count`, `atomic_samples`) and `atomic_result`, an atomic whose
+  result is used (GF46's ballot, first invocation and exclusive count).
+  Each line equals Mesa's, each program but `quad` translates with no
+  exchange, and the executor's result equals a reference written in the
+  test: 73 points, and the sum of each atomic after one run at each of
+  four pixels is 4. Mesa lowers `subgroupMin` of a float, a clustered OR
+  and `subgroupShuffleXor` to loops of plain `shuffle`s with a ballot of
+  `true` compared with the full mask; under GD26 those loops give the
+  operand too.
+- **Y4. `fcmp_ballot` with an 8-bit immediate past 6 bits.** Mesa packs
+  the immediate's two high bits where AGX2 reads `abs` and `neg` of a
+  float source (Mesa's own disassembler prints `9.5` as `0.59375.abs`).
+  The translator refuses an `fcmp_ballot` source with `abs` or `neg` by
+  name, as it did in a kernel since GZ17. `ballot.frag` compares two
+  registers. Not seen in any rerun below.
+- **Y5. GU22 settled for K1 and K2.** The driver's programs of one K1 case
+  and one K2 case, dumped at the debug level in the lavapipe container
+  (`gz28x2-gu22.txt.gz`): both read `is_active_thread` first and then
+  registers 58 and 59, and neither has a `sample_mask`, a `zs_emit` or a
+  discard before them, so no sample is killed when the registers are read.
+  The 82 cases do not depend on GU22. Whether `is_active_thread` is clear
+  for a thread whose samples `sample_mask` killed earlier stays open in
+  general; no program of the reruns reaches that order.
+- **Y6. K1's last case.** `query_pool.concurrent_queries.primary_command_buffer`
+  passes the subgroup instructions now and stops at GZ26b4's line: an
+  occlusion query of a draw that writes a spilled render target by
+  address. It is a model case, not GX15.
+- **Y7. The quad cases.** Every case that fails in the reruns fails at a
+  quad `shuffle` of a fragment program: `dfdxsubgroup` and `dfdysubgroup`
+  build a derivative with `subgroupQuadBroadcast` (GF48). They stay
+  refused under MD18.
+
+### The rerun
+
+At `cf6e4fb04`, in the work folder `/home/vmlab/src/stc/b2049`, with the
+assets of `b2071` copied, in the lavapipe container (`GZ28_LAVAPIPE=1`,
+`vulkan-swrast 1:26.3.1-3`). The 82 cases of K1 and K2 are those of
+`gz28x-lavapipe.txt.gz`; the 8 of K3 the GX15 failures of `glsl` in
+`baseline.txt.gz`; the 296 the GX15 failures of `gz28h/glsl.txt.gz`. The
+lines are in `measure/gz28/gz28x2-lavapipe.txt.gz`. No case took more than
+4.3 s. Nothing ran on a host GPU.
+
+| Kind | Cases | Pass | Fail | First line of the failures |
+|---|---|---|---|---|
+| K2, `draw...indexed_draw.*nulldescriptor*` | 16 | 16 | 0 | none |
+| K1, `query_pool` | 66 | 65 | 1 | GZ26b4's spilled render target under an occlusion query (Y6) |
+| K3, the 6 `dynamic_*` | 6 | 6 | 0 | none |
+| K3, `dfdxsubgroup`, `dfdysubgroup` | 2 | 0 | 2 | the quad `shuffle` (Y2) |
+| GZ28h's 296 GX15 failures of `glsl` | 296 | 233 | 63 | the quad `shuffle` (Y2), all 63 |
+
+Of the 296: the 32 `atomic_operations.*_fragment*` and the 3
+`opaque_type_indexing.atomic_counter.*` pass, and of the 261 `derivate`
+cases the 198 `dynamic_*` pass and the 63 `*subgroup` stay refused. With
+GZ28x, 87 of the design's 90 cases pass (16 K2, 65 K1, 6 K3), 2 stay
+refused under MD18, and 1 stops at GZ26b4.
+
+Commands (in the checkout of the branch):
+
+```
+SHADERS=vk-sg hv/scripts/agx-vk-oracle.sh <work folder>
+cargo test -p vmlab-hv-agx --test vk_sg
+cargo test -p vmlab-hv-agx --lib translate::subgroup
+GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_PRINT=1 GZ28_LOG=info,vmlab_hv_devices::apple::agx::draw=debug GZ28_CASES=<one K1 case> measure/gz28/run.sh query_pool
+GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_CASES=<the 66 names> measure/gz28/run.sh query_pool
+GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_CASES=<the 16 names> measure/gz28/run.sh draw.dynamic_rendering.primary_cmd_buff.indexed_draw
+GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_CASES=<the 8 or the 296 names> measure/gz28/run.sh glsl
+python3 measure/gz28/table.py measure/gz28/gz28x2-lavapipe.txt.gz 3
 ```

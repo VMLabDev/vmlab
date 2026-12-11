@@ -11,7 +11,8 @@ the first warning or channel error that vmlab-hv logged in it, grouped by
 that text with the numbers masked.
 
 The kinds: `GX15` for a subgroup instruction outside a kernel (refused by
-name, GS3's GX15), `model` for any other line of vmlab-hv or none, and
+name, GS3's GX15, and since GZ28x2 an instruction of the quad in a fragment
+program, whose line names GX15), `model` for any other line of vmlab-hv or none, and
 `NotSupported` for a case whose feature the driver does not state.
 """
 
@@ -21,7 +22,7 @@ import json
 import re
 import sys
 
-GX15 = re.compile(r"simdgroup|subgroup|ballot|shuffle|quad_")
+GX15 = re.compile(r"simdgroup|subgroup|ballot|shuffle|quad_|GX15")
 
 
 def read(path):

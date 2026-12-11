@@ -58,8 +58,17 @@
 //!   the active threads of its subgroup or quad, and their count.
 //!   `thread_index_in_simdgroup` and `simdgroup_index_in_threadgroup` need
 //!   no exchange: they are the thread's index modulo 32 and divided by 32.
+//!
+//! Outside a kernel ("GX15 narrowed" of GS1-GPU.md, GD26, MD18) the SIMD
+//! group of a vertex program's thread, and of a fragment program's thread
+//! where the program has no instruction of the quad, is the thread alone at
+//! lane 0: every value comes from the thread's own registers
+//! ([`Tx::alone`], [`Tx::thread_alone`]), with no exchange and no barrier.
+//! The group is chosen before translation ([`group`]); a fragment program
+//! with an instruction of the quad and `simdgroup_index_in_threadgroup`
+//! outside a kernel are refused by name.
 
-use super::{Hoisted, Stage, Tx};
+use super::{Hoisted, Stage, TranslateError, Tx, outside};
 use crate::isa::{FCOND, ICOND, Instr, Kind, Op, Operand, QUAD, SHUFFLE_OP, SUBOP, enum_name};
 use crate::program::Program;
 use crate::spirv::{Id, Type, num, op, u32_type};
@@ -76,17 +85,65 @@ fn active_sr(code: u32) -> bool {
     (56..=59).contains(&code)
 }
 
-/// GD26 (GZ28x, "GX15 narrowed" of GS1-GPU.md): the special registers a
-/// vertex or fragment program reads with its thread alone as the SIMD
-/// group, at lane 0. They are the two that Mesa's rewrite of an atomic on
-/// one address writes into every stage (GF46): `elect` as
-/// `active_thread_index_in_simdgroup == 0`, and the count of a ballot of
-/// `true` as `total_active_threads_in_simdgroup`. Each thread then does its
-/// own atomic with its own operand, which is the program before the
-/// rewrite. `thread_index_in_simdgroup`, the quad's two and every
-/// instruction of the subgroup stay refused outside a kernel.
+/// GD26 ("GX15 narrowed" of GS1-GPU.md, GZ28x and GZ28x2): the special
+/// registers a vertex or fragment program reads with its thread alone as the
+/// SIMD group, at lane 0: `thread_index_in_simdgroup` (52), the index among
+/// the active threads (58) and their count (59), and in a vertex program the
+/// quad's two (56, 57), which a fragment program does not reach ([`group`]).
+/// The two that Mesa's rewrite of an atomic on one address writes into every
+/// stage (GF46) are 58, `elect` as `active_thread_index_in_simdgroup == 0`,
+/// and 59, the count of a ballot of `true`: each thread then does its own
+/// atomic with its own operand, which is the program before the rewrite.
+/// `simdgroup_index_in_threadgroup` (53) stays refused outside a kernel.
 pub(super) fn alone_sr(code: u32) -> bool {
-    matches!(code, 58 | 59)
+    matches!(code, 52 | 56..=59)
+}
+
+/// The SIMD group of a program's threads ("GX15 narrowed"), chosen before
+/// translation (ADR-0003).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Group {
+    /// A kernel: 32 threads in the order of the thread index, and their
+    /// quads, through the exchange of GD13.
+    Exchange,
+    /// GD26: the thread alone, at lane 0, in a vertex program and in a
+    /// fragment program without an instruction of the quad.
+    Alone,
+}
+
+/// Whether `ins` is an instruction of the quad: `quad`, the quad forms of
+/// the ballots and of `shuffle`, and the quad's two registers.
+fn is_quad(ins: &Instr) -> bool {
+    is_exchange(ins) && Tx::quad_window(ins)
+}
+
+/// The group of `program`'s threads for `stage`: GD13's exchange in a
+/// kernel, GD26's thread alone in a vertex or fragment program. A fragment
+/// program with an instruction of the quad is refused at that instruction
+/// by name: GD27 would read the quad through derivatives, which the
+/// operator did not take (MD18: GQ13 O1). An end-of-tile program has no
+/// group, and its subgroup instructions are refused where they stand.
+pub(super) fn group(program: &Program, stage: Stage) -> Result<Option<Group>, TranslateError> {
+    match stage {
+        Stage::Kernel => Ok(Some(Group::Exchange)),
+        Stage::Vertex => Ok(Some(Group::Alone)),
+        Stage::Compute => Ok(None),
+        Stage::Fragment => {
+            for (code, part) in [
+                (program.preamble.as_deref(), "preamble"),
+                (Some(&program.main[..]), "main"),
+            ] {
+                if let Some(ins) = code.unwrap_or_default().iter().find(|i| is_quad(i)) {
+                    return Err(outside(
+                        ins,
+                        part,
+                        "an instruction of the quad in a fragment program, refused (GX15, MD18: GQ13 O1)",
+                    ));
+                }
+            }
+            Ok(Some(Group::Alone))
+        }
+    }
 }
 
 /// Whether an instruction is an exchange of GD13: it needs the values of
@@ -386,6 +443,65 @@ impl Tx<'_> {
         }
     }
 
+    /// The forms of `shuffle` that Mesa's compiler writes: no `rotate`, and
+    /// the plain form, or `xor` in the quad.
+    fn shuffle_form(ins: &Instr) -> Result<(), String> {
+        if ins.op != Op::Shuffle {
+            return Ok(());
+        }
+        let mode = enum_name(SHUFFLE_OP, ins.modifier("op").unwrap_or(0)).unwrap_or("?");
+        let quad = Self::quad_window(ins);
+        if ins.modifier("rotate") != Some(0) {
+            return Err("a shuffle with rotate, which Mesa's compiler does not write".into());
+        }
+        if !(mode.is_empty() || (quad && mode == "xor")) {
+            return Err(format!(
+                "a {} shuffle {mode}, which Mesa lowers to the plain shuffle",
+                if quad { "quad" } else { "SIMD" }
+            ));
+        }
+        Ok(())
+    }
+
+    /// A subgroup instruction of GD26, the thread alone at lane 0, by the
+    /// table of "GX15 narrowed": no exchange, no barrier and no host
+    /// feature. Active is the execution flag, which guards the write, so
+    /// the thread is active wherever this result is written:
+    ///
+    /// - a ballot gives bit 0, the thread's condition (1 for the alias
+    ///   without sources, the mask of the active threads);
+    /// - `simd` and `quad` without `prefix` give the operand, the fold of
+    ///   one lane, and with `prefix` the identity of the operation, the
+    ///   exclusive scan of no lane below;
+    /// - `shuffle` gives the operand: the only lane is the thread's own, and
+    ///   Vulkan leaves a read of a lane that is not active undefined.
+    ///
+    /// The quad forms are the same in a vertex program; a fragment program
+    /// with one does not reach here ([`group`]).
+    fn alone(&mut self, ins: &Instr) -> Result<Id, String> {
+        Ok(match ins.op {
+            Op::Ballot => self.m.constant_u32(1),
+            Op::IcmpBallot | Op::FcmpBallot => self.operands(ins)?.a,
+            Op::Shuffle => {
+                Self::shuffle_form(ins)?;
+                // The index is read for its form only, as the exchange's.
+                self.exchange_read(&ins.srcs[1], false)?;
+                self.exchange_read(&ins.srcs[0], false)?
+            }
+            Op::Quad | Op::Simd => {
+                let fold = self.fold(ins)?;
+                if ins.modifier("prefix").unwrap_or(0) != 0 {
+                    let size = ins.srcs[0].size.min(32);
+                    self.m.constant_u32(fold.identity(size))
+                } else {
+                    let signed = matches!(fold, Fold::Smin | Fold::Smax);
+                    self.exchange_read(&ins.srcs[0], signed)?
+                }
+            }
+            _ => return Err("not a subgroup instruction".into()),
+        })
+    }
+
     /// The exchange of `ins` (GD13): every thread of the group writes its
     /// slot, passes a barrier, computes the result from the slots of its
     /// window and passes a second barrier. Gives the result as 32 bits, for
@@ -394,19 +510,7 @@ impl Tx<'_> {
         if self.stage != Stage::Kernel {
             return Err("a subgroup instruction outside a kernel (GD13)".into());
         }
-        if ins.op == Op::Shuffle {
-            let mode = enum_name(SHUFFLE_OP, ins.modifier("op").unwrap_or(0)).unwrap_or("?");
-            let quad = Self::quad_window(ins);
-            if ins.modifier("rotate") != Some(0) {
-                return Err("a shuffle with rotate, which Mesa's compiler does not write".into());
-            }
-            if !(mode.is_empty() || (quad && mode == "xor")) {
-                return Err(format!(
-                    "a {} shuffle {mode}, which Mesa lowers to the plain shuffle",
-                    if quad { "quad" } else { "SIMD" }
-                ));
-            }
-        }
+        Self::shuffle_form(ins)?;
         let u = u32_type();
         let b = Type::Bool;
         let threads = group_threads(self.bindings.local_size);
@@ -679,6 +783,7 @@ impl Tx<'_> {
                 self.hoisted = Some(other);
                 return Err("an exchange with the derivatives of a sample".into());
             }
+            None if self.group == Some(Group::Alone) => self.alone(ins)?,
             None => self.exchange(ins)?,
         };
         let d = ins.dests[0];
@@ -690,16 +795,17 @@ impl Tx<'_> {
     }
 
     /// A register of [`alone_sr`] in a vertex or fragment program (GD26):
-    /// `active_thread_index_in_simdgroup` (58) is 0, the thread being the
-    /// only lane, and `total_active_threads_in_simdgroup` (59) is 1 for an
-    /// active thread and 0 for one that is not. The execution flag guards
+    /// `thread_index_in_simdgroup` (52) and the indices among the active
+    /// threads (58, and the quad's 56 in a vertex program) are 0, the thread
+    /// being the only lane, and the counts of the active threads (59, and the
+    /// quad's 57) are 1 for an active thread and 0 for one that is not. The execution flag guards
     /// the write as any instruction's. What is left of "active" is the
     /// coverage form Mesa reads both in (`agx_validate.c`), as it reads
     /// `is_active_thread`: a helper invocation of a fragment program counts
     /// 0. A vertex program has none.
     pub(super) fn thread_alone(&mut self, code: u32) -> Id {
         match code {
-            58 => self.m.constant_u32(0),
+            52 | 56 | 58 => self.m.constant_u32(0),
             _ if self.stage == Stage::Fragment => self.active_thread(),
             _ => self.m.constant_u32(1),
         }
