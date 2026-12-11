@@ -17,7 +17,8 @@
 //!   in work group scope, and **`atomic`** the atomic on the word of a
 //!   64-bit address through the address table of GD4 (GD12), in device
 //!   scope; the index of `atomic` counts 32-bit elements. Both are 32 bits
-//!   (GF24). Where `atomic`'s address maps nothing or is not a multiple of
+//!   (GF24). `atomic` runs in a fragment shader too (GZ28w), as the
+//!   stores of a draw do. Where `atomic`'s address maps nothing or is not a multiple of
 //!   four, nothing is written and the old value reads 0. A compare and
 //!   exchange takes two registers: the new value, then the value compared
 //!   (`agx_emit_atomic`).
@@ -375,7 +376,20 @@ impl Tx<'_> {
     }
 
     pub(super) fn atomic(&mut self, ins: &Instr) -> Result<(), String> {
-        self.kernel_only("atomic")?;
+        // GZ28w: a fragment shader of a draw takes atomics on a storage
+        // buffer too (GLSL's `atomicAdd` on a buffer), written as its
+        // stores are (GZ26b2d): a draw that writes guest memory. A helper
+        // invocation's atomic has no effect in Vulkan, as on the GPU. A
+        // vertex shader's stays refused: the vertex stage may run a vertex
+        // more than once, which repeats a store's value but not an
+        // atomic's.
+        match self.stage {
+            Stage::Kernel => {}
+            Stage::Fragment => self.iface.stores = true,
+            Stage::Vertex | Stage::Compute => {
+                return Err("atomic outside a kernel or a fragment shader".into());
+            }
+        }
         let (dest, src, base, index) = (ins.dests[0], ins.srcs[0], ins.srcs[1], ins.srcs[2]);
         let (opcode, operands) = self.atomic_operands(ins, &src)?;
         if !matches!(base.kind, Kind::Reg | Kind::Uniform) || base.size != 64 {
