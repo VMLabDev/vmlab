@@ -1334,3 +1334,109 @@ GZ28_DIR=<work> GZ28_NAMES=<names> measure/gz28/run.sh glsl     # RADV, and the 
 cargo test -p vmlab-hv-agx --lib texel
 cargo test -p vmlab-hv-devices --lib -- target_tests image_compressed
 ```
+
+## GZ28h: the full `tessellation` and `glsl` baselines (#1952)
+
+S1 and S3 of What is left above; S2 (`texture` and `query_pool`) moved to
+a card of its own. No code changed. Measured on helios on 2026-12-11 in
+the work folder `/home/vmlab/src/stc/b1952`, all of it on the code at
+`de8884d81` (the first run's checkout, kept for the second so that the
+table is of one code), on RADV `renderD129` (`flock
+win3d-gpu-AMD1.lock`, `timeout 1800` per run) with `measure/gz28/run.sh`
+in slices of 400 cases (`tessellation` in two of 600). The lines are in
+`measure/gz28h/`; `measure/gz28/table.py <file> 2` makes the tables.
+
+### `tessellation`
+
+All 1,103 cases (`measure/gz28h/tessellation.txt.gz`), in about 15
+minutes: 390 Pass, 713 NotSupported, no failure. GZ28d's 42 failures of
+`tess_io` are gone with its viewports.
+
+| Group | Cases | Pass | NotSupported |
+|---|---|---|---|
+| tessellation.common_edge | 12 | 12 | 0 |
+| tessellation.fractional_spacing | 4 | 0 | 4 |
+| tessellation.geometry_interaction | 18 | 18 | 0 |
+| tessellation.invariance | 192 | 0 | 192 |
+| tessellation.limits | 8 | 8 | 0 |
+| tessellation.matrix_multiplication | 2 | 2 | 0 |
+| tessellation.misc_draw | 107 | 106 | 1 |
+| tessellation.primitive_discard | 44 | 0 | 44 |
+| tessellation.shader_input_output | 28 | 28 | 0 |
+| tessellation.tess_io | 568 | 168 | 400 |
+| tessellation.tesscoord | 18 | 0 | 18 |
+| tessellation.user_defined_io | 54 | 0 | 54 |
+| tessellation.winding | 48 | 48 | 0 |
+| **all** | 1103 | 390 | 713 |
+
+### `glsl`
+
+In progress: the cases 0 to 14,399 of 23,927 (36 slices, the first run;
+`measure/gz28h/glsl.txt.gz`). The rest is run in the same slices and
+added here. One case reads NoResult with an empty column in the table:
+the guest kernel's `random: crng init done` was printed into the middle
+of the `@R` line of
+`glsl.loops.special.do_while_uniform_iterations.conditional_break_vertex`,
+so the runner could not read it (the run of that slice exited 101). It is
+rerun alone below.
+
+| Group | Cases | Pass | Fail | NotSupported |  |
+|---|---|---|---|---|---|
+| glsl.440 | 68 | 68 | 0 | 0 | 0 |
+| glsl.arrays | 106 | 106 | 0 | 0 | 0 |
+| glsl.atomic_operations | 1040 | 48 | 32 | 960 | 0 |
+| glsl.bfloat16 | 16 | 0 | 0 | 16 | 0 |
+| glsl.builtin | 2355 | 1428 | 9 | 918 | 0 |
+| glsl.builtin_var | 111 | 53 | 18 | 40 | 0 |
+| glsl.combined_operations | 2 | 2 | 0 | 0 | 0 |
+| glsl.conditionals | 18 | 18 | 0 | 0 | 0 |
+| glsl.constant_expressions | 42 | 42 | 0 | 0 | 0 |
+| glsl.constants | 98 | 98 | 0 | 0 | 0 |
+| glsl.conversions | 1060 | 1060 | 0 | 0 | 0 |
+| glsl.crash_test | 6 | 6 | 0 | 0 | 0 |
+| glsl.demote | 30 | 30 | 0 | 0 | 0 |
+| glsl.derivate | 1656 | 1395 | 261 | 0 | 0 |
+| glsl.discard | 25 | 25 | 0 | 0 | 0 |
+| glsl.functions | 198 | 198 | 0 | 0 | 0 |
+| glsl.helper_invocations | 6 | 6 | 0 | 0 | 0 |
+| glsl.indexing | 760 | 744 | 16 | 0 | 0 |
+| glsl.invariance | 72 | 72 | 0 | 0 | 0 |
+| glsl.limits | 15 | 5 | 0 | 10 | 0 |
+| glsl.linkage | 69 | 69 | 0 | 0 | 0 |
+| glsl.loops | 624 | 623 | 0 | 0 | 1 |
+| glsl.matrix | 1764 | 1764 | 0 | 0 | 0 |
+| glsl.opaque_type_indexing | 372 | 143 | 73 | 156 | 0 |
+| glsl.operator | 3630 | 3630 | 0 | 0 | 0 |
+| glsl.precise | 117 | 117 | 0 | 0 | 0 |
+| glsl.return | 38 | 38 | 0 | 0 | 0 |
+| glsl.scoping | 34 | 34 | 0 | 0 | 0 |
+| glsl.shader_clock | 12 | 0 | 0 | 12 | 0 |
+| glsl.shader_expect_assume | 56 | 56 | 0 | 0 | 0 |
+| **all** | 14400 | 11878 | 409 | 2112 | 1 |
+
+Every failure by its first line of vmlab-hv, numbers masked, sorted by count:
+
+| Kind | Result | Cases | First line of vmlab-hv in the case |
+|---|---|---|---|
+| GX15 | Fail | 251 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register thread_index_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread and backfacing |
+| GX15 | Fail | 30 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register total_active_threads_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread and backfacing |
+| model | Fail | 17 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: the kernel of the launch at X: preamble offset X: tex_state_store: a descriptor offset that the preamble computes, which no rung of GD18 takes yet |
+| model | Fail | 17 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: preamble offset X: tex_state_store: a descriptor offset that the preamble computes, which no rung of GD18 takes yet |
+| model | Fail | 15 | (no line of vmlab-hv) |
+| model | Fail | 14 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: iterproj: a coefficient register named by a register |
+| model | Fail | 13 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: the kernel of the launch at X: main offset X: smpf: a texture at an offset the thread computes, and the draw ran no probe (rung N of GD18, GZ24) |
+| GX15 | Fail | 10 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register thread_index_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread and backfacing |
+| model | Fail | 10 | apple/agx@N: the renderer: the kernel of the launch at X: main offset X: smpf: a texture at an offset the thread computes, and the draw ran no probe (rung N of GD18, GZ24) |
+| model | Fail | 6 | apple/agx@N: the renderer: the kernel of the launch at X: preamble offset X: tex_state_store: a descriptor offset that the preamble computes, which no rung of GD18 takes yet |
+| model | Fail | 6 | apple/agx@N: the renderer: draw N: the fragment shader at X: preamble offset X: tex_state_store: a descriptor offset that the preamble computes, which no rung of GD18 takes yet |
+| GX15 | Fail | 5 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register total_active_threads_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread and backfacing |
+| model | Fail | 5 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: render target N: the compressed tile (N, N) of layer N is in mode X, which the model does not decode |
+| model | Fail | 2 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: the CDM stream at X: the launch at X: N thread groups on axis N, more than N |
+| model | Fail | 2 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: a coefficient source N (a point coordinate, a primitive ID or barycentrics), which GZ9b does not bind |
+| model | Fail | 2 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: iterproj: a coefficient register named by a register |
+| model | Fail | 1 | apple/agx@N: the renderer: the CDM stream at X: the launch at X: N thread groups on axis N, more than N |
+| model | Fail | 1 | apple/agx@N: the renderer: render target N: the compressed tile (N, N) of layer N is in mode X, which the model does not decode |
+| model | Fail | 1 | apple/agx@N: the renderer: draw N: a coefficient source N (a point coordinate, a primitive ID or barycentrics), which GZ9b does not bind |
+| model |  | 1 | (no line of vmlab-hv) |
+| model | Fail | 1 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: atomic: atomic outside a kernel |
+
