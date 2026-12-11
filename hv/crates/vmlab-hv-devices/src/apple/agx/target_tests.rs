@@ -633,8 +633,10 @@ fn red_in_the_low_bits_of_r5g5b5a1_is_swapped_with_blue_at_store_and_load() {
     let mut guest = vec![0u8; t.span()];
     t.store(&host, &mut guest);
     let words: Vec<u16> = guest
-        .chunks_exact(2)
-        .map(|w| u16::from_le_bytes([w[0], w[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|w| u16::from_le_bytes(*w))
         .collect();
     // Guest: red at bits 0 to 4, blue at 10 to 14.
     assert_eq!(words, vec![0x001f, 0x8000 | 0x03e0 | 0x1400]);
