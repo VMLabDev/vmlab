@@ -2386,7 +2386,9 @@ fn a_launch_that_stores_follows_the_write_back_of_the_images_before_it() {
         .collect();
     assert_eq!(
         kinds,
-        ["dispatch", "wait", "forget", "dispatch", "wait", "dispatch", "wait"],
+        [
+            "dispatch", "wait", "forget", "dispatch", "wait", "dispatch", "wait"
+        ],
         "{:?}",
         r.events
     );
