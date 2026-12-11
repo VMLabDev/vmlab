@@ -412,6 +412,12 @@ no line), on the code at `514ade510`, on RADV `renderD129` under
 | E6 `dual_source` | 1 | 0 | 1 | not found |
 | **all** | 74 | 64 | 10 | |
 
+The tests of `apple::agx` ran on lavapipe in the container of MD15
+(llvmpipe, LLVM 23.1.5, guest RAM by udmabuf, `VMLAB_HV_TEST_REQUIRE_VULKAN`
+set) on `9123e5663`: 419 passed, 0 failed, 1 ignored; the stencil
+reference test drew there, and the four tests skipped are those of 2
+samples, which llvmpipe does not render.
+
 The case time was 72 s for the 74 cases. No device was lost and no line
 names one or an Xid. The lines by case are in `measure/gz31/c6-rerun.txt.gz`
 (the `@H` lines at INFO that are not channel errors left out).
