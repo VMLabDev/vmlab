@@ -149,3 +149,61 @@ fn a_draw_with_tag_writes_disabled_runs_no_fragment_shader() {
     ppp.parts.clear();
     assert_eq!(drawn_fragment_shader(&ppp), None);
 }
+
+/// GZ30b (F4 of GZ30): coefficient source 2 is the point coordinate, a
+/// binding of `SLOT_POINT_COORD` beside the W and the user varyings, as
+/// Mesa's GL driver links `gl_PointCoord` (`agx_link_varyings_vs_fs`).
+/// Sources 3 and up are still refused by name.
+#[test]
+fn coefficient_source_2_binds_the_point_coordinate() {
+    use super::cmdbuf::by_name;
+    use super::draw::cf_bindings_of;
+    use vmlab_hv_agx::translate::{SLOT_POINT_COORD, SLOT_POS};
+    let entry = |source: u64, base: u64, cf: u64, components: u64, shade: u64| {
+        by_name("CF binding").pack(&[
+            ("Components", components),
+            ("Shade model", shade),
+            ("Source", source),
+            ("Base slot", base),
+            ("Base coefficient register", cf),
+        ])
+    };
+    let mut raw = vec![0u8; 4];
+    raw.extend(entry(0, 0, 0, 1, 0x3));
+    raw.extend(entry(2, 0, 1, 2, 0x3));
+    raw.extend(entry(0, 1, 3, 4, 0x7));
+    let (bindings, last) = cf_bindings_of(&raw).unwrap();
+    assert!(!last);
+    let slots: Vec<(u32, u32, u32, u32)> = bindings
+        .iter()
+        .map(|b| (b.cf_base, b.slot, b.offset, b.count))
+        .collect();
+    assert_eq!(
+        slots,
+        vec![
+            (0, SLOT_POS, 3, 1),
+            (1, SLOT_POINT_COORD, 0, 2),
+            (3, 4, 0, 4)
+        ]
+    );
+    let mut raw = vec![0u8; 4];
+    raw.extend(entry(3, 0, 0, 1, 0x3));
+    let e = cf_bindings_of(&raw).unwrap_err();
+    assert!(e.contains("coefficient source 3"), "{e}");
+}
+
+/// GZ30b: the object type `Point sprite UV=10` puts the point coordinate's
+/// origin at the lower left; `UV=01` and no word at the upper left.
+#[test]
+fn the_object_type_names_the_origin_of_the_point_coordinate() {
+    use super::cmdbuf::by_name;
+    use super::draw::point_coord_lower_left;
+    use super::vdm::{Part, PppState};
+    let face = |object: u64| by_name("Fragment face 2").pack(&[("Object type", object)]);
+    let mut ppp = PppState::default();
+    assert!(!point_coord_lower_left(&ppp));
+    ppp.parts.insert(Part::FrontFace2, face(0x4));
+    assert!(!point_coord_lower_left(&ppp));
+    ppp.parts.insert(Part::FrontFace2, face(0x2));
+    assert!(point_coord_lower_left(&ppp));
+}

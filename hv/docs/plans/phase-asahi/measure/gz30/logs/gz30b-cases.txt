@@ -1,0 +1,41 @@
+# GZ30b (card 1976): the 28 cases of F2 to F4 alone, the runner's lines and vmlab-hv's warn lines (addresses as 0x_).
+# 900: discard.*_texture and struct.uniform.sampler* (15); 901: varying_array and tmp_array dynamic reads (12); 902: builtin_variable.pointcoord.
+# gl-dbg: GL driver, next at 5ff723da7. gl2, zink2: the branch at 86290e520. gl1972: GL driver, #1972's head d352e507c.
+# gl-dbg, gl2 and zink2 ran with a scratch patch that logs every translated program at debug level.
+== gl-dbg
+@R Fail dEQP-GLES2.functional.shaders.discard.basic_texture Fail
+@R Fail dEQP-GLES2.functional.shaders.discard.function_texture Fail
+@R Fail dEQP-GLES2.functional.shaders.discard.static_loop_texture Fail
+@R Fail dEQP-GLES2.functional.shaders.discard.dynamic_loop_texture Fail
+@R Fail dEQP-GLES2.functional.shaders.discard.function_static_loop_texture Fail
+@R Fail dEQP-GLES2.functional.shaders.struct.uniform.sampler_vertex Fail
+@R Fail dEQP-GLES2.functional.shaders.struct.uniform.sampler_fragment Fail
+@R Fail dEQP-GLES2.functional.shaders.struct.uniform.sampler_nested_vertex Fail
+@R Fail dEQP-GLES2.functional.shaders.struct.uniform.sampler_nested_fragment Fail
+@R Fail dEQP-GLES2.functional.shaders.struct.uniform.sampler_array_vertex Fail
+@R Fail dEQP-GLES2.functional.shaders.struct.uniform.sampler_array_fragment Fail
+@R Fail dEQP-GLES2.functional.shaders.struct.uniform.sampler_in_function_arg_vertex Fail
+@R Fail dEQP-GLES2.functional.shaders.struct.uniform.sampler_in_function_arg_fragment Fail
+@R Fail dEQP-GLES2.functional.shaders.struct.uniform.sampler_in_array_function_arg_vertex Fail
+@R Fail dEQP-GLES2.functional.shaders.struct.uniform.sampler_in_array_function_arg_fragment Fail
+@C 900 15 Fail=15
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_static_write_dynamic_read Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_dynamic_write_dynamic_read Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_static_loop_write_dynamic_read Fail
+@R Fail dEQP-GLES2.functional.shaders.indexing.varying_array.vec4_dynamic_loop_write_dynamic_read Fail
+@C 901 12 Pass=8 Fail=4
+@R Fail dEQP-GLES2.functional.shaders.builtin_variable.pointcoord Image comparison failed
+@C 902 1 Fail=1
+      1 apple/agx@206400000: the renderer: draw 0: a coefficient source 2 (a point coordinate, a primitive ID or barycentrics), which GZ9b does not bind
+      1 apple/agx@206400000: the renderer: draw 0: the fragment shader at 0x_: main offset 0x_: iterproj: a coefficient register named by a register
+      1 apple/agx@206400000: the renderer: draw 1: the fragment shader at 0x_: main offset 0x_: iterproj: a coefficient register named by a register
+      3 apple/agx@206400000: the renderer: the kernel of the launch at 0x_: main offset 0x_: imgwblk: no image binding for ts2
+== gl2
+@C 901 12 Pass=12
+@C 902 1 Pass=1
+== zink2
+@C 900 15 Pass=15
+@C 901 12 Pass=12
+@C 902 1 Pass=1
+== gl1972
+@C 900 15 Pass=15
