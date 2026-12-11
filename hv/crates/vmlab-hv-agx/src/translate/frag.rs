@@ -181,6 +181,20 @@ impl Tx<'_> {
         }
     }
 
+    /// GZ28y: component `i` of binding `b` is past the vertex shader's UVS
+    /// ([`super::Bindings::uvs_outputs`] of a linked draw): Mesa binds the
+    /// registers of a varying array read at a computed index four to each
+    /// element (`agx_link_varyings_vs_fs`), and a vertex shader that writes
+    /// fewer components an element packs them closer, so the last
+    /// element's registers reach past what it wrote. The hardware reads
+    /// what no shader wrote there, which the program never chooses; the
+    /// model reads 0, and the host's fragment shader has no input for it.
+    fn unwritten(&self, b: CfBinding, i: u32) -> bool {
+        self.bindings.uvs_varyings
+            && self.bindings.uvs_outputs != 0
+            && b.slot + b.offset + i >= self.bindings.uvs_outputs
+    }
+
     fn input_var(&mut self, b: CfBinding, i: u32) -> Id {
         let (location, component) = self.place(b, i);
         if let Some(v) = self.fs.inputs.get(&(location, component)) {
@@ -301,6 +315,9 @@ impl Tx<'_> {
                     "does not project"
                 }
             ));
+        }
+        if self.unwritten(b, i) {
+            return Ok(self.m.constant_f32(0.0));
         }
         let var = self.input_var(b, i);
         Ok(match at {
@@ -530,8 +547,12 @@ impl Tx<'_> {
             let zero = self.m.constant_f32(0.0);
             return Ok([zero, v, v]);
         } else {
-            let var = self.input_var(b, i);
-            let v = self.m.emit(op::LOAD, &Type::Float, &[var]);
+            let v = if self.unwritten(b, i) {
+                self.m.constant_f32(0.0)
+            } else {
+                let var = self.input_var(b, i);
+                self.m.emit(op::LOAD, &Type::Float, &[var])
+            };
             if !b.smooth {
                 let zero = self.m.constant_f32(0.0);
                 return Ok([zero, v, v]);

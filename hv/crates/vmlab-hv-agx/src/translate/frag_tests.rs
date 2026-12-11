@@ -206,6 +206,48 @@ fn the_gl_drivers_varying_array_read_at_uniform_indices_sums_the_elements_named(
     }
 }
 
+/// GZ28y: `indexing.varying_array.float_*_dynamic_read` of dEQP-VK. The
+/// vertex shader writes `float v[4]` one component an element, so its UVS
+/// is the position and UVS indices 4 to 7 (`agx_assign_uvs`); Mesa binds
+/// the fragment shader's array read at a computed index four registers an
+/// element (`agx_link_varyings_vs_fs`), element `e` from UVS index `4 + e`,
+/// so the last three registers of the last element are past the UVS. They
+/// read 0 and have no input of the host, and every element the program
+/// names reads what the vertex shader wrote for it.
+#[test]
+fn registers_bound_past_the_vertex_shaders_uvs_read_zero_and_have_no_input() {
+    let b = Bindings {
+        uvs_varyings: true,
+        uvs_outputs: 8,
+        ..bindings((0..4).map(|e| linear(4 * e, 4 + e, 4)).collect())
+    };
+    let program = from_parts(&hex(&[MOV_R4, ITER_R4L, STORE]), None).unwrap();
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    let places: Vec<(u32, u32)> = t
+        .interface
+        .inputs
+        .iter()
+        .map(|i| (i.location, i.component))
+        .collect();
+    assert_eq!(places.len(), 4, "{places:?}");
+    assert!(places.iter().all(|&(l, c)| l == 1 && c < 4), "{places:?}");
+    for (x, y) in [(0, 0), (9, 4)] {
+        let fx = 0.25 * (x as f32 + 0.5);
+        for e in 0..4u32 {
+            let got = run(&b, &[MOV_R4, ITER_R4L, STORE], 4 * e, x, y);
+            let want = [0, 1, 2, 3].map(|c| {
+                let uvs = 4 + e + c;
+                if uvs < 8 {
+                    1.0 + 10.0 * (uvs / 4) as f32 + (uvs % 4) as f32 + fx
+                } else {
+                    0.0
+                }
+            });
+            assert_eq!(got, want, "element {e} at ({x}, {y})");
+        }
+    }
+}
+
 #[test]
 fn an_iterator_named_by_a_register_with_no_register_it_can_read_is_refused() {
     // A perspective binding is not read by `iter`, only by `iterproj`.
