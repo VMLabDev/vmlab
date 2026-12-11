@@ -838,9 +838,9 @@ impl VulkanRenderer {
                                     let mut one = vec![0u8; a.texels() * a.pixel_bytes()];
                                     for (i, blk) in host.chunks_exact(16).enumerate().take(4096) {
                                         a.decode_block(blk, &mut one);
-                                        if one.chunks(a.pixel_bytes()).all(|p| p[0] == 0xff && p[a.pixel_bytes() / 4] == 0 && p[a.pixel_bytes() - 1] == 0xff) {
+                                        if i < 99 || one.chunks(a.pixel_bytes()).all(|p| p[0] == 0xff && p[a.pixel_bytes() / 4] == 0 && p[a.pixel_bytes() - 1] == 0xff) {
                                             let hex: String = blk.iter().map(|b| format!("{b:02x}")).collect();
-                                            log::warn!("apple/agx DEBUG astc error block {i} of {}x{} {}x{}: {hex}", tree.levels[0].width, tree.levels[0].height, a.width, a.height);
+                                            log::warn!("apple/agx DEBUG astc block {i} tiling {:?} compressed {} of {}x{} {}x{}: {hex}", tree.levels[0].width, tree.levels[0].height, a.width, a.height, tree.shape.tiling, tree.metadata.is_some());
                                         }
                                     }
                                 }
