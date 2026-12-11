@@ -419,7 +419,8 @@ impl Tx<'_> {
                 let v = self.m.variable(num::SC_UNIFORM_CONSTANT, &array_t);
                 self.m
                     .decorate(v, num::DEC_DESCRIPTOR_SET, &[descriptor_set(self.stage)]);
-                self.m.decorate(v, num::DEC_BINDING, &[SAMPLER_TABLE_BINDING]);
+                self.m
+                    .decorate(v, num::DEC_BINDING, &[SAMPLER_TABLE_BINDING]);
                 self.sampler_table = Some(v);
                 self.iface.table_samplers = n;
                 v

@@ -731,8 +731,8 @@ fn translate_kernel(
     )
     .map_err(|e| format!("{what}: {e}"))?;
     // The probe leaves out every store, atomic and image write.
-    let stores = !probe
-        && (writes_by_address || all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic)));
+    let stores =
+        !probe && (writes_by_address || all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic)));
     let computed = match table {
         _ if probe => KernelComputed::Probe,
         Some((t, keys)) => KernelComputed::Table {
@@ -883,8 +883,14 @@ pub fn run(
         }
         let before = std::time::Instant::now();
         let kernel = kernel(job, users, &launch, grid, cache)?;
-        let mut dispatch =
-            translate(job, users, &kernel, &|f| device.binds_storage(f), cache, None)?;
+        let mut dispatch = translate(
+            job,
+            users,
+            &kernel,
+            &|f| device.binds_storage(f),
+            cache,
+            None,
+        )?;
         translating += before.elapsed();
         dispatched += 1;
         // GZ28v: a kernel that takes a descriptor at an offset it computes

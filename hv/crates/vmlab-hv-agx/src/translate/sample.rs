@@ -400,7 +400,9 @@ impl Tx<'_> {
                 .map(KeyFrom::Memory),
             (Kind::None, Kind::Ts) if self.found.computed_slot(false, texture.value as u32) => {
                 if self.in_preamble {
-                    return Err("a sample in the preamble of a slot filled at a computed offset".into());
+                    return Err(
+                        "a sample in the preamble of a slot filled at a computed offset".into(),
+                    );
                 }
                 Some(KeyFrom::Slot(texture.value as u32))
             }
@@ -411,7 +413,9 @@ impl Tx<'_> {
             && self.found.computed_slot(true, sampler.value as u32))
         .then_some(sampler.value as u32);
         if computed_sampler.is_some() && self.in_preamble {
-            return Err("a sample in the preamble with a sampler filled at a computed offset".into());
+            return Err(
+                "a sample in the preamble with a sampler filled at a computed offset".into(),
+            );
         }
         let slot = match (heap.kind, texture.kind) {
             _ if computed.is_some() => u32::MAX,
@@ -631,9 +635,12 @@ impl Tx<'_> {
                 self.m.emit(op::LOAD, &image_t, &[var])
             }
             (Some(_), super::Computed::Probe) => unreachable!("the probe returned above"),
-            (Some(from), super::Computed::Table {
-                images, samplers, ..
-            }) => {
+            (
+                Some(from),
+                super::Computed::Table {
+                    images, samplers, ..
+                },
+            ) => {
                 let key = self.key_of(from, &texture)?;
                 let (index, h) = self.table_lookup(key, images, samplers, false);
                 self.count_miss(h);

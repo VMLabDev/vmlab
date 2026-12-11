@@ -2494,9 +2494,9 @@ pub fn table_parts(
     if table.textures.is_empty() && i.table_image.is_none() {
         return Ok(out);
     }
-    let image = i.table_image.ok_or_else(|| {
-        format!("{what}: the real form of a computed texture declares no table")
-    })?;
+    let image = i
+        .table_image
+        .ok_or_else(|| format!("{what}: the real form of a computed texture declares no table"))?;
     if table.textures.is_empty() {
         out.blank = Some(
             sampling::blank_image(&image)

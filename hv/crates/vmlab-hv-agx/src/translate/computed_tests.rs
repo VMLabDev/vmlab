@@ -469,8 +469,12 @@ fn kernel_bindings(computed: Computed) -> Bindings {
 fn a_kernel_probes_and_takes_its_table_at_the_words_of_a_kernel() {
     // Rung 2 in a kernel (`opaque_type_indexing.sampler.dynamically_uniform
     // .compute`): the memory form at an offset the thread computes.
-    let e = translate(&program(), Stage::Kernel, &kernel_bindings(Computed::Refused))
-        .unwrap_err();
+    let e = translate(
+        &program(),
+        Stage::Kernel,
+        &kernel_bindings(Computed::Refused),
+    )
+    .unwrap_err();
     assert!(e.why.contains("ran no probe"), "{e}");
     let t = translate(&program(), Stage::Kernel, &kernel_bindings(Computed::Probe)).unwrap();
     assert_eq!(t.interface.push_bytes, KERNEL_PUSH_BYTES);
