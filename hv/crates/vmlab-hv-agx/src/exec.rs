@@ -95,6 +95,10 @@ pub struct ExecError(pub String);
 /// The side of the point whose `PointCoord` a fragment invocation reads
 /// (GZ30b): the coordinate is `FragCoord`'s x and y over it.
 pub const POINT_SIDE: f32 = 64.0;
+/// The `PrimitiveId` of every fragment invocation (GZ30e): the executor
+/// draws one primitive, and a number other than 0 tells a read of it from
+/// a read of nothing.
+pub const PRIMITIVE_ID: u32 = 5;
 /// `Position`, `PointSize`, `VertexIndex` and `InstanceIndex` of SPIR-V.
 const BUILTIN_POSITION: u32 = 0;
 const BUILTIN_POINT_SIZE: u32 = 1;
@@ -1133,6 +1137,10 @@ fn run_parsed(
                         .map(|f| Val::Float(*f / POINT_SIDE))
                         .collect(),
                 ),
+                Some(num::BUILTIN_PRIMITIVE_ID) => Val::Int {
+                    bits: u64::from(PRIMITIVE_ID),
+                    width: 32,
+                },
                 // GZ28: the executor runs no helper invocation.
                 Some(num::BUILTIN_HELPER_INVOCATION) => Val::Bool(false),
                 // GZ28e: the executor draws front faces.

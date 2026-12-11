@@ -150,24 +150,27 @@ fn a_draw_with_tag_writes_disabled_runs_no_fragment_shader() {
     assert_eq!(drawn_fragment_shader(&ppp), None);
 }
 
+/// A CF binding entry.
+fn cf_entry(source: u64, base: u64, cf: u64, components: u64, shade: u64) -> Vec<u8> {
+    super::cmdbuf::by_name("CF binding").pack(&[
+        ("Components", components),
+        ("Shade model", shade),
+        ("Source", source),
+        ("Base slot", base),
+        ("Base coefficient register", cf),
+    ])
+}
+
 /// GZ30b (F4 of GZ30): coefficient source 2 is the point coordinate, a
 /// binding of `SLOT_POINT_COORD` beside the W and the user varyings, as
 /// Mesa's GL driver links `gl_PointCoord` (`agx_link_varyings_vs_fs`).
-/// Sources 3 and up are still refused by name.
+/// GZ30e: source 3 is the primitive ID, source 5 (barycentrics) and the
+/// sources the hardware state does not name are refused by name.
 #[test]
 fn coefficient_source_2_binds_the_point_coordinate() {
-    use super::cmdbuf::by_name;
     use super::draw::cf_bindings_of;
-    use vmlab_hv_agx::translate::{SLOT_POINT_COORD, SLOT_POS};
-    let entry = |source: u64, base: u64, cf: u64, components: u64, shade: u64| {
-        by_name("CF binding").pack(&[
-            ("Components", components),
-            ("Shade model", shade),
-            ("Source", source),
-            ("Base slot", base),
-            ("Base coefficient register", cf),
-        ])
-    };
+    use vmlab_hv_agx::translate::{SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
+    let entry = cf_entry;
     let mut raw = vec![0u8; 4];
     raw.extend(entry(0, 0, 0, 1, 0x3));
     raw.extend(entry(2, 0, 1, 2, 0x3));
@@ -187,23 +190,84 @@ fn coefficient_source_2_binds_the_point_coordinate() {
         ]
     );
     let mut raw = vec![0u8; 4];
-    raw.extend(entry(3, 0, 0, 1, 0x3));
+    raw.extend(entry(3, 0, 0, 1, 0x0));
+    let (bindings, _) = cf_bindings_of(&raw).unwrap();
+    assert_eq!(
+        (bindings[0].slot, bindings[0].offset, bindings[0].count),
+        (SLOT_PRIMITIVE_ID, 0, 1)
+    );
+    let mut raw = vec![0u8; 4];
+    raw.extend(entry(5, 0, 0, 1, 0x3));
     let e = cf_bindings_of(&raw).unwrap_err();
-    assert!(e.contains("coefficient source 3"), "{e}");
+    assert!(e.contains("coefficient source 5 (barycentrics)"), "{e}");
+    // The sources with no name in the hardware state are refused as the
+    // entry is read.
+    for source in [4, 6, 7] {
+        let mut raw = vec![0u8; 4];
+        raw.extend(entry(source, 0, 0, 1, 0x3));
+        let e = cf_bindings_of(&raw).unwrap_err();
+        assert!(e.contains(&format!("Source is {source:#x}, which has no name")), "{e}");
+    }
+}
+
+/// GZ30e (N2 of #1976): a flat point coordinate or primitive ID names no
+/// provoking vertex, so it counts toward neither the first vertex nor the
+/// last, and a shade model of another vertex is no refusal for it. Flat
+/// varyings of both vertices are still refused.
+#[test]
+fn a_flat_point_coordinate_or_primitive_id_counts_toward_no_provoking_vertex() {
+    use super::draw::cf_bindings_of;
+    for (source, shade) in [(2, 0x2), (3, 0x2), (2, 0x6), (3, 0x6), (2, 0x0), (3, 0x0)] {
+        // A varying of the first vertex beside it.
+        let mut raw = vec![0u8; 4];
+        raw.extend(cf_entry(0, 1, 0, 1, 0x0));
+        raw.extend(cf_entry(source, 0, 1, 1, shade));
+        let (_, last) = cf_bindings_of(&raw).unwrap();
+        assert!(!last, "source {source}, shade {shade:#x}");
+        // Of the last vertex.
+        let mut raw = vec![0u8; 4];
+        raw.extend(cf_entry(0, 1, 0, 1, 0x2));
+        raw.extend(cf_entry(source, 0, 1, 1, shade));
+        let (_, last) = cf_bindings_of(&raw).unwrap();
+        assert!(last, "source {source}, shade {shade:#x}");
+    }
+    let mut raw = vec![0u8; 4];
+    raw.extend(cf_entry(0, 1, 0, 1, 0x0));
+    raw.extend(cf_entry(0, 2, 1, 1, 0x2));
+    let e = cf_bindings_of(&raw).unwrap_err();
+    assert!(e.contains("both the first and the last"), "{e}");
+    let mut raw = vec![0u8; 4];
+    raw.extend(cf_entry(0, 1, 0, 1, 0x6));
+    let e = cf_bindings_of(&raw).unwrap_err();
+    assert!(e.contains("shade model 0x6"), "{e}");
 }
 
 /// GZ30b: the object type `Point sprite UV=10` puts the point coordinate's
 /// origin at the lower left; `UV=01` and no word at the upper left.
+/// GZ30e: in a draw that is not of points there is no point coordinate.
 #[test]
 fn the_object_type_names_the_origin_of_the_point_coordinate() {
     use super::cmdbuf::by_name;
-    use super::draw::point_coord_lower_left;
+    use super::draw::{Topology, point_coord};
     use super::vdm::{Part, PppState};
+    use vmlab_hv_agx::translate::PointCoord;
     let face = |object: u64| by_name("Fragment face 2").pack(&[("Object type", object)]);
     let mut ppp = PppState::default();
-    assert!(!point_coord_lower_left(&ppp));
+    assert_eq!(point_coord(Topology::Points, &ppp), PointCoord::UpperLeft);
     ppp.parts.insert(Part::FrontFace2, face(0x4));
-    assert!(!point_coord_lower_left(&ppp));
+    assert_eq!(point_coord(Topology::Points, &ppp), PointCoord::UpperLeft);
     ppp.parts.insert(Part::FrontFace2, face(0x2));
-    assert!(point_coord_lower_left(&ppp));
+    assert_eq!(point_coord(Topology::Points, &ppp), PointCoord::LowerLeft);
+    for topology in [
+        Topology::Lines,
+        Topology::LineStrip,
+        Topology::Triangles,
+        Topology::TriangleStrip,
+        Topology::TriangleFan,
+    ] {
+        for object in [0x0, 0x1, 0x2, 0x4] {
+            ppp.parts.insert(Part::FrontFace2, face(object));
+            assert_eq!(point_coord(topology, &ppp), PointCoord::NotPoints);
+        }
+    }
 }

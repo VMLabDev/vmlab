@@ -1410,6 +1410,9 @@ struct Features {
     /// texel offset the shader computes, on a sample that is not a gather
     /// (GZ28c, `translate::Interface::sample_offsets`).
     sample_offsets: bool,
+    /// `geometryShader`: `PrimitiveId` in a fragment shader, a binding of
+    /// coefficient source 3 (GZ30e, `translate::Interface::primitive_id`).
+    primitive_id: bool,
 }
 
 /// `VkPhysicalDeviceMaintenance8FeaturesKHR` (GZ28c), which the `ash` of
@@ -2557,6 +2560,7 @@ impl Gpu {
                     .max_per_stage_descriptor_input_attachments
                     .min(props.limits.max_descriptor_set_input_attachments),
                 sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
+                primitive_id: base.geometry_shader != 0,
             };
             let mut extensions = Vec::new();
             if local_read {
@@ -2608,7 +2612,8 @@ impl Gpu {
                 .occlusion_query_precise(features.occlusion_precise)
                 .multi_viewport(features.multi_viewport.is_some())
                 .sample_rate_shading(features.sample_rate_shading)
-                .shader_image_gather_extended(base.shader_image_gather_extended != 0);
+                .shader_image_gather_extended(base.shader_image_gather_extended != 0)
+                .geometry_shader(features.primitive_id);
             let mut eprovoking =
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
@@ -3668,6 +3673,15 @@ impl Gpu {
                 {
                     Err(format!(
                         "a sample at a texel offset the shader computes, outside a gather, which needs VK_KHR_maintenance8 and shaderImageGatherExtended, which {} lacks (GZ28c)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.primitive_id
+                        && plan.draws.iter().any(|d| plan.shaders[d.fs].primitive_id) =>
+                {
+                    Err(format!(
+                        "a fragment shader that reads the primitive ID, which needs geometryShader, which {} lacks (GZ30e)",
                         self.name
                     ))
                 }
