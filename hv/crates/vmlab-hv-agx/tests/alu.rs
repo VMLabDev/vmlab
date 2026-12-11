@@ -955,7 +955,13 @@ fn a_half_converts_exactly_and_a_float_to_the_nearest_even_half() {
         }
         for shift in 1..24 {
             let tie = 1u32 << (shift - 1);
-            for m in [tie, tie - 1, tie + 1, (1 << shift) | tie, (3 << shift) | tie] {
+            for m in [
+                tie,
+                tie - 1,
+                tie + 1,
+                (1 << shift) | tie,
+                (3 << shift) | tie,
+            ] {
                 floats.push((e << 23) | (m & 0x7f_ffff));
             }
         }
@@ -974,7 +980,10 @@ fn a_half_converts_exactly_and_a_float_to_the_nearest_even_half() {
             let got = run(&narrow, [v, 0, 0, 0], 0, 0).unwrap()[0];
             let value = f32::from_bits(v);
             if value.is_nan() {
-                assert!(got >> 16 == 0 && f16_value(got as u16).is_nan(), "{v:#x}: {got:#x}");
+                assert!(
+                    got >> 16 == 0 && f16_value(got as u16).is_nan(),
+                    "{v:#x}: {got:#x}"
+                );
             } else {
                 let want = u32::from(f16_bits(value));
                 assert_eq!(got, want, "{v:#x} ({value:e})");

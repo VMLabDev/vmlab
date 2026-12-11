@@ -59,7 +59,13 @@ impl Tx<'_> {
         let u = u32_type();
         let b = Type::Bool;
         let c = |tx: &mut Self, v: u32| tx.m.constant_u32(v);
-        let (c10, c13, c16, c31, c112) = (c(self, 10), c(self, 13), c(self, 16), c(self, 31), c(self, 112));
+        let (c10, c13, c16, c31, c112) = (
+            c(self, 10),
+            c(self, 13),
+            c(self, 16),
+            c(self, 31),
+            c(self, 112),
+        );
         let (c23, x8000, x3ff, x1f) = (c(self, 23), c(self, 0x8000), c(self, 0x3ff), c(self, 0x1f));
         let zero = c(self, 0);
         let sign = self.m.emit(op::BITWISE_AND, &u, &[bits, x8000]);
@@ -100,8 +106,13 @@ impl Tx<'_> {
         let x = self.m.emit(op::BITCAST, &u, &[f]);
         let c = |tx: &mut Self, v: u32| tx.m.constant_u32(v);
         let (one, c13, c16, c23) = (c(self, 1), c(self, 13), c(self, 16), c(self, 23));
-        let (x8000, xff, x7fffff, x1fff, x1000) =
-            (c(self, 0x8000), c(self, 0xff), c(self, 0x7f_ffff), c(self, 0x1fff), c(self, 0x1000));
+        let (x8000, xff, x7fffff, x1fff, x1000) = (
+            c(self, 0x8000),
+            c(self, 0xff),
+            c(self, 0x7f_ffff),
+            c(self, 0x1fff),
+            c(self, 0x1000),
+        );
         let sign = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[x, c16]);
         let sign = self.m.emit(op::BITWISE_AND, &u, &[sign, x8000]);
         let e = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[x, c23]);
