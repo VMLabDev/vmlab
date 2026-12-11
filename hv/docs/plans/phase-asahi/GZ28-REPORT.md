@@ -1670,6 +1670,72 @@ Command (in the checkout of the branch; the names file is the 211 cases):
 GZ28_DIR=<work folder> GZ28_NAMES=<names file> measure/gz28/run.sh texture
 ```
 
+## GZ28u: the sparse form of a sample of a cube (#2005)
+
+The cause `smpf: the sparse form of a sample of a cube` of GZ28h's `glsl`
+failures, 103 cases (91 fragment, 12 vertex; 120 lines of
+`measure/gz28h/glsl.txt.gz`, some cases twice). Measured on helios on
+2026-12-11 in the work folder `/home/vmlab/src/stc/b2005`, on RADV
+`renderD129` with `measure/gz28/run.sh`, at `ecd3a4efe`, with the assets
+of `b1952` copied (through `b1995`) and not rebuilt. Codes `U1` to `U4`
+are new and belong to this section.
+
+- **U1. What Mesa writes.** The vk-sparse oracle at mesa-26.3.1 with a new
+  shader (`hv/scripts/agx-oracle/vk-sparse/sparse_cube.frag`) shows that
+  the driver keeps a cube's sparse sample a native `smpf ... sparse, cube`
+  (and `cube_array`) with the direction as three floats and, for an array,
+  the cube's index (not times six) in the next element, clamped in the
+  preamble to the cubes of the descriptor; a gather is `auto_lod,
+  gather_r`; `textureGrad` on a cube becomes an explicit level
+  (`lower_txd_cube_map`) that the program computes. A fetch of a cube is
+  not written, and stays refused by name.
+- **U2. The model.** The translator refused the sparse form on a cube
+  (GZ27b). Its residency lookup (`translate/residency.rs`) now treats a
+  cube as a 2D array of six layers a cube, which is how the renderer's
+  residency block of a cube already counts its layers: the direction
+  selects the face by Vulkan's cube map face selection (a tie to z over y
+  over x), the face's coordinate takes the place of a 2D coordinate, the
+  layer is `6 cube + face`, and the gradients of an implicit level (a
+  fragment shader's `texture` of a cube, with or without bias) are carried
+  onto the face by Vulkan's cube map derivative transformation. Like the
+  2D lookup it does not follow a filter across a tile's edge, nor here
+  across a face's.
+- **U3. The tests.** `residency_tests::a_direction_selects_the_face_and_the_coordinate_of_vulkans_table`
+  (the centre and an off-centre point of each face against the
+  specification's table, and the ties),
+  `residency_tests::the_gradient_on_a_face_is_the_derivative_of_its_coordinate`
+  (the transformed gradients against a difference on each face), and in
+  `tests/vk_sample.rs`
+  `the_sparse_forms_of_a_cube_give_the_residency_of_the_face_they_read`:
+  Mesa's program of `sparse_cube` decoded against its disassembly,
+  translated, validated, and run at four pixels of three descriptor sets
+  with residency blocks whose faces -x and +z are not resident and whose
+  other faces have one tile that is not. Each of the four samples (explicit
+  level, gather, lowered gradients, cube array at cube 1, whose cube 0 is
+  not resident) reads a resident and a non-resident tile, five faces in
+  all, and each code picks the colour the GLSL says. The corpus
+  `tests/corpus/vk_sparse.jsonl` holds the two programs; the first is
+  unchanged.
+- **U4. The rerun.** The 103 cases by name (`GZ28_NAMES`), one run of
+  218 s (194 s in cases, none longer than 5.1 s): **103 Pass**, from 103
+  Fail. No line of vmlab-hv above INFO, no Xid and no lost device. The
+  lines are in `measure/gz28/rerun-gz28u.txt.gz`.
+
+| Group | Cases | GZ28h Fail | GZ28u Pass |
+|---|---|---|---|
+| glsl.texture_functions (`texture`, `textureclamp`, `texturegrad`, `texturegradclamp`, `texturelod`) | 36 | 36 | 36 |
+| glsl.texture_gather (`basic.cube`) | 67 | 67 | 67 |
+| **all** | 103 | 103 | 103 |
+
+Commands (in the checkout of the branch; the names file is the 103
+cases, the oracle's work folder a folder of its own):
+
+```
+GZ28_DIR=<work folder> GZ28_NAMES=<names file> measure/gz28/run.sh glsl
+python3 measure/gz28/table.py measure/gz28/rerun-gz28u.txt.gz 2
+SHADERS=vk-sparse hv/scripts/agx-vk-oracle.sh <oracle work folder>
+```
+
 ## GZ28t: the level query `smpf: query_lod` (#2004)
 
 The second largest cause of GZ28h: 183 of the 190 cases of
@@ -1899,4 +1965,79 @@ no lost device was seen, and no log of a run names one. Codes `W1` to
 GZ28_DIR=<work folder> measure/gz28/run.sh glsl 20000 400   # and 20400, 20800, 21200; 21600 267
 GZ28_DIR=<work folder> GZ28_NAMES=measure/gz28w/names.txt measure/gz28/run.sh glsl
 python3 measure/gz28/table.py measure/gz28w/glsl-20000.txt.gz 3
+```
+
+## GZ28s: ASTC LDR decoded on the host at upload (#1995)
+
+GH15 of `GS1-GPU.md`, for the 100 `texture` cases of GZ28p that stopped at
+`an ASTC texture (ASTC_*), which ... does not sample and the renderer does
+not decode (GH15)`. Codes `S1` to `S4` are new and belong to this section.
+
+- **S1. The decoder.** `agx/astc.rs` decodes ASTC LDR from the Khronos
+  Data Format Specification: the block modes, the integer sequence
+  encoding, the unquantization of endpoints and weights, the partition
+  hash, the weight infill, dual planes, the LDR endpoint modes and the void
+  extent. A UNORM texture becomes `R16G16B16A16_UNORM` (the 16-bit value of
+  the interpolation) and an sRGB one `R8G8B8A8_SRGB` (its top 8 bits),
+  which `sampling::host_format` names with `Decoded::Astc` beside GH6's
+  `Decoded::Etc`; the three upload paths (a draw's texture, a sparse
+  texture, a kernel's texture) call `Decoded::decode_host`. The decode
+  runs on every host and is not conditional on the device: GZ1 measured
+  that neither RADV nor lavapipe samples ASTC, and a native path would be
+  a branch that no host here can test. The AGX descriptor names only the
+  14 two-dimensional footprints, so the `compressed_3D` cases are 3D
+  textures of 2D blocks; the cases of Vulkan's 3D
+  footprints (`VK_EXT_texture_compression_astc_3d`) were NotSupported in
+  GZ28p.
+- **S2. The tests.** `astc_tests.rs` holds the decoder to ARM's astcenc
+  (`astc-encoder-py` 0.1.12) through `astc_vectors.txt`, which
+  `hv/scripts/agx-oracle/astc_vectors.py` generates: for each footprint one
+  block of every block mode that astcenc decodes for it (with a random
+  partition count), 48 more multi-partition blocks, 16 error blocks, 4
+  blocks with an HDR endpoint mode and 12 void extents, 6,195 lines. Each
+  line is compared in both the UNORM and the sRGB decode. astcenc gives an
+  LDR UNORM value as float16 truncated from the 16-bit value, which the
+  script checked for all 65,536 values and the test repeats; the sRGB
+  bytes compare exactly. Beside the vectors, 23,468 random blocks without
+  an HDR endpoint mode matched astcenc in a run by hand. The fuzz target
+  `apple_agx_texture` decodes its input as ASTC blocks and an ASTC miptree.
+- **S3. An HDR endpoint mode in the LDR profile.** The first rerun (at
+  `f09950d2d`) passed 48 of the 100; each of the 52 failures had one
+  magenta block in the result (`ErrorMask`: one 6x6 block of 36 texels in
+  `astc_6x6_unorm_block_2d_npot`). The block (`13d580b05b00619b3e38bb04518fca2e`)
+  has three partitions, the second with endpoint mode 2 (HDR luminance),
+  and that partition holds no texel. The conformance tests' reference
+  makes only the texels of an HDR partition the error colour, so to it the
+  block is valid and decodes in full; the decoder had made the whole block
+  magenta. astcenc decodes an HDR mode in the LDR profile, so the vectors'
+  `hdr` lines carry a digest per texel and a texel passes as either the
+  oracle's or the error colour. The fix is `3ea3de628`; the test is
+  `an_hdr_partition_without_a_texel_leaves_the_block_whole`, on that block.
+- **S4. What is not built.** HDR (`*_SFLOAT_BLOCK`, GH15 names LDR only)
+  and the decode-mode extension `VK_EXT_astc_decode_mode`.
+
+The rerun: the 100 cases (`GZ28_NAMES`, the names of the GH15 line in
+`gz28p-texture.txt.gz`) at `3ea3de628` on RADV `renderD129` under
+`flock win3d-gpu-AMD1.lock`, with the assets of `b1952` copied, in the
+work folder `/home/vmlab/src/stc/b1995`. The lines are in
+`measure/gz28/gz28s-radv.txt.gz`.
+
+| Cases | Count | Pass GZ28p | Pass at `f09950d2d` | Pass at `3ea3de628` |
+|---|---|---|---|---|
+| `compressed`, void extent | 34 | 0 | 34 | 34 |
+| `compressed`, the rest | 34 | 0 | 6 | 34 |
+| `compressed_3D` | 32 | 0 | 8 | 32 |
+| **all** | 100 | 0 | 48 | 100 |
+
+No case logs a line of vmlab-hv past `INFO`, no case took more than 3.3 s,
+and no Xid and no lost device was seen. The same 100 then ran on lavapipe in the
+container (`GZ28_LAVAPIPE=1`, Mesa 26.3.1): 100 passed
+(`measure/gz28/gz28s-lavapipe.txt.gz`).
+
+Commands (in the checkout of the branch):
+
+```
+GZ28_DIR=<work folder> GZ28_NAMES=<the 100 names> measure/gz28/run.sh texture
+cargo test -p vmlab-hv-devices --lib astc
+uv run --no-project --with astc-encoder-py --with numpy python -I hv/scripts/agx-oracle/astc_vectors.py
 ```
