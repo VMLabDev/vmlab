@@ -324,7 +324,10 @@ impl Tx<'_> {
     fn cube_parts(&mut self, sel: (Id, Id, Id), v: &[Id]) -> [Id; 3] {
         let (xmaj, ymaj, positive) = sel;
         let f = Type::Float;
-        let neg: Vec<Id> = v.iter().map(|c| self.m.emit(op::F_NEGATE, &f, &[*c])).collect();
+        let neg: Vec<Id> = v
+            .iter()
+            .map(|c| self.m.emit(op::F_NEGATE, &f, &[*c]))
+            .collect();
         let signed = |t: &mut Self, i: usize| t.m.emit(op::SELECT, &f, &[positive, v[i], neg[i]]);
         let sx = signed(self, 0);
         let sy = signed(self, 1);
@@ -362,7 +365,8 @@ impl Tx<'_> {
         let t = on_face(self, tc);
         let (xmaj, ymaj, positive) = sel;
         let c = |t: &mut Self, v: u32| t.m.constant_u32(v);
-        let (zero, one, two, four, six) = (c(self, 0), c(self, 1), c(self, 2), c(self, 4), c(self, 6));
+        let (zero, one, two, four, six) =
+            (c(self, 0), c(self, 1), c(self, 2), c(self, 4), c(self, 6));
         let axis = self.m.emit(op::SELECT, &u, &[ymaj, two, four]);
         let axis = self.m.emit(op::SELECT, &u, &[xmaj, zero, axis]);
         let back = self.m.emit(op::SELECT, &u, &[positive, zero, one]);
