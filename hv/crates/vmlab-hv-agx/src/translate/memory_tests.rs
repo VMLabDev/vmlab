@@ -20,6 +20,11 @@ const SEQUENCE: [[u8; 2]; 7] = [
 ];
 /// `latomic _, r2, r4l, 0, add` of `latomic_add`.
 const LATOMIC: [u8; 10] = [0x19, 0x80, 0x08, 0x00, 0x14, 0x80, 0x00, 0x00, 0x04, 0x00];
+/// `atomic _, r0, dr2, r1.sx, add, coherent1, a` of `atomic_noreturn`.
+const ATOMIC: [u8; 8] = [0x15, 0x00, 0x24, 0x84, 0x00, 0x50, 0x00, 0x00];
+/// `ldimm r2, 0` and `ldimm r3, 16`: the base `0x10_0000_0000` in `dr2`.
+const BASE_LO: [u8; 6] = [0x62, 0x09, 0x00, 0x00, 0x00, 0x00];
+const BASE_HI: [u8; 6] = [0x62, 0x0d, 0x10, 0x00, 0x00, 0x00];
 /// `lload r2, r2l, 0, i32, x` of `barrier_ragged`.
 const LLOAD: [u8; 8] = [0x69, 0x89, 0x04, 0x02, 0x14, 0x00, 0x00, 0x00];
 
@@ -94,6 +99,35 @@ fn local_memory_atomics_and_barriers_are_refused_outside_a_kernel() {
     for part in [&BARRIER[..], &LATOMIC[..], &LLOAD[..], &SEQUENCE[0][..]] {
         let e = translate_code(&code(&[part, &STOP]), Stage::Fragment).unwrap_err();
         assert!(e.contains("outside a kernel"), "{e}");
+    }
+}
+
+/// GZ28w: a fragment shader's atomic on a storage buffer is a draw's
+/// write, as its stores are; a vertex shader's and a compute program's
+/// stay refused by name.
+#[test]
+fn a_device_atomic_runs_in_a_kernel_and_a_fragment_shader() {
+    let program = from_parts(&code(&[&BASE_LO, &BASE_HI, &ATOMIC, &STOP]), None).unwrap();
+    let bindings = Bindings {
+        local_size: [64, 1, 1],
+        ..Bindings::default()
+    };
+    let t = translate(&program, Stage::Fragment, &bindings).unwrap();
+    assert_eq!(count(&t.spirv, 234), 1, "one OpAtomicIAdd");
+    assert!(
+        t.interface.stores,
+        "a fragment shader's atomics are a draw's writes"
+    );
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    assert_eq!(count(&t.spirv, 234), 1, "one OpAtomicIAdd");
+    assert!(!t.interface.stores, "a kernel's atomics are not a draw's");
+    for stage in [Stage::Vertex, Stage::Compute] {
+        let e = translate(&program, stage, &bindings).unwrap_err();
+        assert_eq!(e.op, "atomic", "{stage:?}");
+        assert!(
+            e.why.contains("outside a kernel or a fragment shader"),
+            "{stage:?}: {e}"
+        );
     }
 }
 

@@ -16,6 +16,9 @@ after it: its functions (`decl_function`, the preamble's name holds
 `preamble`) and the disassembly of each, every line with its offset and
 bytes, cut at the first `stop`. One line per program: the name, the GLSL,
 and the preamble's and the main part's disassembly as Mesa prints them.
+A name that starts with `vs_` is a vertex shader (GZ28x): the vertex
+program printed after it, its GLSL `<name>.vert`, and `"stage":"vertex"`
+in its line.
 """
 
 import json
@@ -43,7 +46,8 @@ def main(output, glsl_dir, corpus, mode="fragment"):
         if seg:
             parts.append(seg)
         seg = None
-        if name and stage == want and parts:
+        vertex = bool(name) and name.startswith("vs_") and not compute
+        if name and stage == ("VERTEX" if vertex else want) and parts:
             cut = []
             for lines in parts:
                 out = []
@@ -74,7 +78,7 @@ def main(output, glsl_dir, corpus, mode="fragment"):
                     "main": main_[0],
                 }
             else:
-                with open(f"{glsl_dir}/{name}.frag") as g:
+                with open(f"{glsl_dir}/{name}.{'vert' if vertex else 'frag'}") as g:
                     glsl = g.read()
                 entry = {
                     "name": name,
@@ -82,6 +86,8 @@ def main(output, glsl_dir, corpus, mode="fragment"):
                     "preamble": pre[0] if pre else None,
                     "main": main_[0],
                 }
+                if vertex:
+                    entry["stage"] = "vertex"
             programs.append(entry)
         funcs, parts = [], []
         local = None
