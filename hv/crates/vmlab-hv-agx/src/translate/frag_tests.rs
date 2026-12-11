@@ -6,10 +6,16 @@
 //! register form of its coefficient source; and the main part of the
 //! fragment shader of `indexing.varying_array.vec4_static_write_dynamic_read`
 //! as Mesa's GL driver wrote it in the guest (GZ30b, `b1976` on helios).
+//! GZ30e adds `ldcf` whose coefficient register is named by a register,
+//! the primitive ID (coefficient source 3) and the point coordinate of a
+//! draw that is not of points.
 
-use crate::exec::{self, Env, InputAt, POINT_SIDE};
+use crate::exec::{self, Env, InputAt, POINT_SIDE, PRIMITIVE_ID};
 use crate::program::from_parts;
-use crate::translate::{Bindings, CfBinding, SLOT_POINT_COORD, Stage, translate};
+use crate::spirv::{num, op};
+use crate::translate::{
+    Bindings, CfBinding, PointCoord, SLOT_POINT_COORD, SLOT_PRIMITIVE_ID, Stage, translate,
+};
 
 /// `mov r4, u10`.
 const MOV_R4: &str = "7e1194098000";
@@ -18,6 +24,18 @@ const MOV_R4: &str = "7e1194098000";
 const ITER_R4L: &str = "2181880000000000";
 /// `iter r0_r1_r2_r3, cf0`.
 const ITER_CF0: &str = "2181000000000000";
+/// `ldcf r0_r1_r2, r4l` (GZ30e): the coefficient register is the one
+/// whose number `r4l` holds (bit 23 of the source).
+const LDCF_R4L: &str = "a181884000000000";
+/// `ldcf r0_r1_r2, cfN` for N from 0 to 5.
+const LDCF_CF: [&str; 6] = [
+    "a181004000000000",
+    "a181014000000000",
+    "a181024000000000",
+    "a181034000000000",
+    "a181044000000000",
+    "a181054000000000",
+];
 /// `pixwait 12, 0`, `st_tile r0_r1_r2_r3, 0, 255, 0, i32, xyzw`, `stop`.
 const STORE: &str = "480c000009010002f0fc00038800";
 
@@ -80,6 +98,24 @@ fn bindings(varyings: Vec<CfBinding>) -> Bindings {
         varyings,
         ..Bindings::default()
     }
+}
+
+/// Whether `spirv` decorates a variable with the built-in `builtin`.
+fn declares_builtin(spirv: &[u32], builtin: u32) -> bool {
+    let mut at = 5;
+    while at < spirv.len() {
+        let count = (spirv[at] >> 16) as usize;
+        let opcode = (spirv[at] & 0xffff) as u16;
+        if opcode == op::DECORATE
+            && count == 4
+            && spirv[at + 2] == num::DEC_BUILTIN
+            && spirv[at + 3] == builtin
+        {
+            return true;
+        }
+        at += count.max(1);
+    }
+    false
 }
 
 /// Every input: apart for each location and component, and a plane in
@@ -185,8 +221,9 @@ fn the_point_coordinate_is_point_coord_with_zero_and_one_after_it() {
     // A texture coordinate that `sprite_coord_enable` replaces: four
     // components of coefficient source 2.
     let mut b = bindings(vec![linear(0, SLOT_POINT_COORD, 4)]);
-    for lower_left in [false, true] {
-        b.point_coord_lower_left = lower_left;
+    for origin in [PointCoord::UpperLeft, PointCoord::LowerLeft] {
+        let lower_left = origin == PointCoord::LowerLeft;
+        b.point_coord = origin;
         let program = from_parts(&hex(&[ITER_CF0, STORE]), None).unwrap();
         let t = translate(&program, Stage::Fragment, &b).unwrap();
         // No input of a location: nothing for the vertex stage to write.
@@ -201,10 +238,139 @@ fn the_point_coordinate_is_point_coord_with_zero_and_one_after_it() {
     }
 }
 
+/// GZ30e (L6 of GZ30b): in a draw that is not of points the point
+/// coordinate is `(0, 0, 0, 1)`, and the module reads no `PointCoord`,
+/// which the host leaves undefined outside a point; by `iter` and by
+/// `ldcf` alike.
+#[test]
+fn the_point_coordinate_of_a_draw_that_is_not_of_points_reads_no_point_coord() {
+    let b = bindings(vec![linear(0, SLOT_POINT_COORD, 4)]);
+    assert_eq!(b.point_coord, PointCoord::NotPoints);
+    for main in [&[ITER_CF0, STORE][..], &[LDCF_CF[1], STORE][..]] {
+        let program = from_parts(&hex(main), None).unwrap();
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        assert!(!declares_builtin(&t.spirv, num::BUILTIN_POINT_COORD));
+    }
+    for (x, y) in [(0, 0), (5, 3), (31, 17)] {
+        assert_eq!(run(&b, &[ITER_CF0, STORE], 0, x, y), [0.0, 0.0, 0.0, 1.0]);
+        // The plane of component 1 is 0 everywhere.
+        let got = run(&b, &[LDCF_CF[1], STORE], 0, x, y);
+        assert_eq!(&got[..3], &[0.0; 3], "({x}, {y})");
+    }
+    // In a draw of points the same program reads it.
+    let points = Bindings {
+        point_coord: PointCoord::UpperLeft,
+        ..b
+    };
+    let program = from_parts(&hex(&[ITER_CF0, STORE]), None).unwrap();
+    let t = translate(&program, Stage::Fragment, &points).unwrap();
+    assert!(declares_builtin(&t.spirv, num::BUILTIN_POINT_COORD));
+}
+
+/// The bindings of the `ldcf` tests: a flat vec2, a linear vec2 and a
+/// perspective scalar.
+fn ldcf_bindings() -> Bindings {
+    bindings(vec![
+        CfBinding {
+            smooth: false,
+            ..linear(0, VAR0, 2)
+        },
+        linear(2, VAR0 + 1, 2),
+        CfBinding {
+            perspective: true,
+            ..linear(4, VAR0 + 2, 1)
+        },
+    ])
+}
+
+/// GZ30e (L5 of GZ30b): `ldcf` whose coefficient register is named by a
+/// register reads the coefficients of the bound register whose number the
+/// register holds, the same as `ldcf` of that number; a number that names
+/// none reads 0.
+#[test]
+fn an_ldcf_reads_the_coefficient_register_whose_number_a_register_holds() {
+    let b = ldcf_bindings();
+    for (x, y) in [(0, 0), (5, 3), (31, 17), (40, 33)] {
+        for cf in 0..5u32 {
+            let by_number = run(&b, &[LDCF_CF[cf as usize], STORE], 0, x, y);
+            let by_register = run(&b, &[MOV_R4, LDCF_R4L, STORE], cf, x, y);
+            assert_eq!(by_register, by_number, "cf{cf} at ({x}, {y})");
+            assert_ne!(&by_number[..3], &[0.0; 3], "cf{cf} at ({x}, {y})");
+        }
+        // The flat cf1: no slope, its value in B and C.
+        let flat = run(&b, &[LDCF_CF[1], STORE], 0, x, y);
+        assert_eq!(flat[0], 0.0);
+        assert_eq!(flat[1], flat[2]);
+        // Past the bindings.
+        let got = run(&b, &[MOV_R4, LDCF_R4L, STORE], 9, x, y);
+        assert_eq!(&got[..3], &[0.0; 3], "({x}, {y})");
+    }
+}
+
+#[test]
+fn an_ldcf_named_by_a_register_with_no_register_bound_is_refused() {
+    // The position's x, which has no coefficients to give.
+    let b = bindings(vec![CfBinding {
+        offset: 0,
+        ..linear(0, crate::translate::SLOT_POS, 1)
+    }]);
+    let program = from_parts(&hex(&[MOV_R4, LDCF_R4L, STORE]), None).unwrap();
+    let e = translate(&program, Stage::Fragment, &b).unwrap_err();
+    assert!(e.why.contains("none bound"), "{e}");
+}
+
+/// GZ30e (L6 of GZ30b): coefficient source 3 is the primitive ID, flat:
+/// `ldcf` gives `(0, id, id)` in the bits of `PrimitiveId`, whatever its
+/// shade model, and the module asks for `geometryShader`. `iter` of it is
+/// refused, as Mesa reads it with `ldcf`.
+#[test]
+fn the_primitive_id_is_primitive_id_by_ldcf() {
+    for smooth in [false, true] {
+        let b = bindings(vec![
+            linear(0, VAR0, 2),
+            CfBinding {
+                smooth,
+                ..linear(2, SLOT_PRIMITIVE_ID, 1)
+            },
+        ]);
+        let program = from_parts(&hex(&[LDCF_CF[2], STORE]), None).unwrap();
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        assert!(t.interface.primitive_id);
+        assert!(declares_builtin(&t.spirv, num::BUILTIN_PRIMITIVE_ID));
+        // No input of a location: nothing for the vertex stage to write.
+        assert!(t.interface.inputs.is_empty());
+        for (x, y) in [(0, 0), (17, 9)] {
+            let got = run(&b, &[LDCF_CF[2], STORE], 0, x, y);
+            assert_eq!(
+                got.map(f32::to_bits)[..3],
+                [0, PRIMITIVE_ID, PRIMITIVE_ID],
+                "smooth {smooth}"
+            );
+            // And by a register.
+            let got = run(&b, &[MOV_R4, LDCF_R4L, STORE], 2, x, y);
+            assert_eq!(got.map(f32::to_bits)[..3], [0, PRIMITIVE_ID, PRIMITIVE_ID]);
+        }
+        // A program that does not read it asks for nothing.
+        let program = from_parts(&hex(&[LDCF_CF[0], STORE]), None).unwrap();
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        assert!(!t.interface.primitive_id);
+    }
+    let b = bindings(vec![CfBinding {
+        smooth: false,
+        ..linear(0, SLOT_PRIMITIVE_ID, 1)
+    }]);
+    let program = from_parts(&hex(&[ITER_CF0, STORE]), None).unwrap();
+    let e = translate(&program, Stage::Fragment, &b).unwrap_err();
+    assert!(e.why.contains("primitive ID"), "{e}");
+}
+
 #[test]
 fn a_point_coordinate_read_at_an_index_is_one_of_the_candidates() {
     // `gl_PointCoord` beside a varying, the index naming each.
-    let b = bindings(vec![linear(0, SLOT_POINT_COORD, 2), linear(2, VAR0, 4)]);
+    let b = Bindings {
+        point_coord: PointCoord::UpperLeft,
+        ..bindings(vec![linear(0, SLOT_POINT_COORD, 2), linear(2, VAR0, 4)])
+    };
     let got = run(&b, &[MOV_R4, ITER_R4L, STORE], 0, 32, 16);
     let fx = 0.25 * 32.5;
     assert_eq!(

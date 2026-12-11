@@ -603,7 +603,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 computed: Default::default(),
                 count_steps: data.get(1).is_some_and(|b| b & 1 != 0),
                 imageblock: None,
-                point_coord_lower_left: false,
+                point_coord: Default::default(),
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
         }

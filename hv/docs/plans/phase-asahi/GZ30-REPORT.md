@@ -571,3 +571,104 @@ or copied (D3). The work folder on helios is `b1981`.
   `image_tests::a_loaded_textures_one_and_zero_are_dropped_from_its_stores`.
 
 ![Fedora's window of GZ20 at e22e9f983](measure/gz30/gz30d-fedora.png)
+
+## GZ30e: L5 and L6 of GZ30b, and review notes N1 and N2 of #1976 (card 1990)
+
+Measured on helios on 2026-12-11, the same pins and host GPU as above
+(`renderD129`, RADV of Mesa 26.2.6, under `flock win3d-gpu-AMD1.lock`).
+No Xid and no lost device. Mesa's sources at `mesa-26.3.1` were read for
+facts (D3: `agx_link_varyings_vs_fs` of `agx_nir_lower_uvs.c`,
+`agx_encode_state` and `agx_point_object_type` of `agx_state.c`,
+`translate_object_type` of `hk_cmd_draw.c`); nothing was copied. The
+work folder on helios is `b1990`.
+
+- **L5, `ldcf` named by a register: modelled.** As `iter` in GZ30b: the
+  prologue computes the coefficients of every bound register it can
+  (the position's w, every varying, the point coordinate, the primitive
+  ID), and the instruction takes the three of the register whose number
+  the register holds, by `OpSelect` among them; a number that names none
+  reads 0, and an `ldcf` with no register it can read is refused by name
+  (`frag.rs`, `ldcf_prologue`, `ldcf`).
+- **L6, coefficient source 3: modelled.** Mesa's linker gives source 3,
+  `AGX_COEFFICIENT_SOURCE_PRIMITIVE_ID`, to `VARYING_SLOT_PRIMITIVE_ID`
+  when the vertex stage writes none, and the hardware generates it. It is
+  now a binding of `SLOT_PRIMITIVE_ID`: the host's `PrimitiveId`, flat
+  whatever its shade model, its bits read by `ldcf` as `(0, id, id)` as
+  Mesa reads an integer varying; `iter` of it is refused by name. A module
+  that reads it declares the `Geometry` capability, and a draw of it needs
+  the host's `geometryShader` (`Interface::primitive_id`, refused by name
+  on a host without it). That the AGX counts primitives as Vulkan does,
+  from 0 in each draw and again in each instance, is *assumed*: no case
+  of this card reads it.
+- **L6, sources 4 and up: refused by name.** Source 5,
+  `AGX_COEFFICIENT_SOURCE_BARYCENTRIC_COORD`, is written by no driver of
+  Mesa, so no source names its components or their order, and the host
+  would give it only through `VK_KHR_fragment_shader_barycentric`, which
+  lavapipe lacks (GH4). It stays refused, now with that reason. Sources
+  4, 6 and 7 have no name in the hardware state, and the entry is refused
+  as it is read.
+- **The point coordinate of a draw that is not of points: no longer
+  read.** Mesa's GL driver gives a texture coordinate the point
+  coordinate only in a draw of points (`sprite_coord_enable` is 0
+  otherwise), GL leaves `gl_PointCoord` undefined in any other draw, and
+  Vulkan leaves `PointCoord` undefined outside a point. The host
+  rasterizes points only in a draw of points (its polygon mode is always
+  fill). So a draw of another topology now reads `(0, 0, 0, 1)` for a
+  binding of source 2 and declares no `PointCoord`; a draw of points
+  reads it from the origin the object type gives
+  (`translate::PointCoord`, `draw::point_coord`, part of the fragment
+  shader's key). Both of Mesa's drivers write the object type and the
+  primitive from one primitive (`reduced_prim` in `agx_encode_state`,
+  `hk_rast_prim` in `hk_cmd_draw.c`), so a point sprite object type comes
+  with a primitive of points.
+- **N2: modelled.** A flat point coordinate or primitive ID names no
+  provoking vertex, so it counts toward neither the first vertex nor the
+  last, and a shade model of another vertex is no refusal for it
+  (`cf_bindings_of`). Flat varyings of both vertices are still refused.
+- **N1:** the doc comment of `POINT_SIDE` is above it again, and that of
+  the built-ins above them (`exec.rs`).
+
+### What this card built
+
+- `vmlab-hv-agx`: `translate/frag.rs` as above; `exec.rs` gives every
+  fragment invocation `PrimitiveId` 5 (`PRIMITIVE_ID`), so a read of it
+  is told from a read of nothing.
+- `vmlab-hv-devices`: `draw.rs` binds source 3, keeps sources 2 and 3 out
+  of the provoking vertex and keys the point coordinate on the topology;
+  `vulkan.rs` enables `geometryShader` where the host has it.
+- Tests: `translate/frag_tests.rs` runs `ldcf` by a register against
+  `ldcf` by number for every bound register of a flat, a linear and a
+  perspective binding, and past them, the refusal, the primitive ID by
+  number and by register with both shade models and the refusal of
+  `iter` of it, and the point coordinate of a draw that is not of points
+  by `iter` and `ldcf`; `draw_bindings_tests.rs` checks source 3, the
+  refusals of sources 4 to 7, N2, and the point coordinate by topology
+  and object type.
+
+### The rerun
+
+`run.sh gles2 gl 0 50 5` and `run.sh gles2 zink 0 50 5` at `71f1893a3`
+(this card's code on `next` at `c13322884`): every case of the 51 files
+got a result on both drivers, none crashed and none failed
+(`logs/gz30e-results-gl.txt`, `logs/gz30e-results-zink.txt`,
+`logs/gz30e-table.md`).
+
+| | GL driver | zink |
+|---|---|---|
+| Pass | 10,101 of 10,101 (GZ30b: 10,101) | 10,101 of 10,101 (GZ30b: 10,101) |
+| vmlab-hv lines at warn or error level | 0 | 0 |
+| Draws with a probe | 0 of 22,169 | 0 of 29,685 |
+
+So no case changed: no GLES 2 shader case reaches `ldcf` by a register,
+the primitive ID or barycentrics, and the point-coordinate cases are draws
+of points (`builtin_variable.pointcoord` passes both ways). The GL
+driver's draw count is its own: GZ30b's counted files 0 to 4 twice. The
+time of a boot is not given: the GPU lock was shared with another card's
+runs throughout, so each boot of five files took 95 to 1,305 s, most of
+it waiting for the lock.
+
+### What is left
+
+- Barycentrics (coefficient source 5), above: refused until a driver
+  writes it and the host has `VK_KHR_fragment_shader_barycentric`.
+- The primitive ID's numbering across instances is assumed, above.

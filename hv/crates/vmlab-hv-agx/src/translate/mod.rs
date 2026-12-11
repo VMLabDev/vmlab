@@ -81,7 +81,7 @@ pub use computed::{
     probe_slot, table_entries,
 };
 pub use flow::MEMORY_STEPS;
-pub use frag::{CfBinding, Input, SLOT_POINT_COORD, SLOT_POS};
+pub use frag::{CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
 pub use kernel::{
     DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, KERNEL_PUSH_BYTES, PUSH_BUDGET,
     PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS,
@@ -254,12 +254,10 @@ pub struct Bindings {
     /// GZ18c: the imageblock of a kernel whose `USC Shared` word has an
     /// imageblock layout (`block.rs`); `None` for any other program.
     pub imageblock: Option<Imageblock>,
-    /// GZ30b: the point coordinate of a binding of [`SLOT_POINT_COORD`]
-    /// has its origin at the lower left, the draw's object type `Point
-    /// sprite UV=10`, which Mesa's GL driver writes for
-    /// `PIPE_SPRITE_COORD_LOWER_LEFT` (`agx_point_object_type`). The host's
-    /// `PointCoord` is at the upper left, `UV=01`.
-    pub point_coord_lower_left: bool,
+    /// GZ30b, GZ30e: what a binding of [`SLOT_POINT_COORD`] reads: the
+    /// host's `PointCoord` from the upper left or the lower left in a draw
+    /// of points, and fixed values in any other draw ([`PointCoord`]).
+    pub point_coord: PointCoord,
 }
 
 /// The imageblock of a kernel (GZ18c): the extent of level 0 of the view
@@ -373,6 +371,10 @@ pub struct Interface {
     /// it: the host's `shaderOutputLayer`, through
     /// `SPV_EXT_shader_viewport_index_layer`.
     pub layer: bool,
+    /// A fragment program reads `PrimitiveId` (GZ30e: coefficient source
+    /// 3, [`SLOT_PRIMITIVE_ID`]): the `Geometry` capability, which needs
+    /// the host's `geometryShader`.
+    pub primitive_id: bool,
     /// The bytes of push constants a module that reads guest memory takes:
     /// the address table's device address and that of eight zero bytes
     /// ([`PUSH_TABLE`], [`PUSH_ZERO`]); 0 for one that reads none. A kernel
@@ -432,6 +434,7 @@ pub fn translate(
         && let Some(b) = bindings.varyings.iter().find(|b| {
             b.slot != SLOT_POS
                 && b.slot != SLOT_POINT_COORD
+                && b.slot != SLOT_PRIMITIVE_ID
                 && b.slot + b.offset + b.count > UVS_LIMIT
         })
     {
