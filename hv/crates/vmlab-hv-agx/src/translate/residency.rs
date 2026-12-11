@@ -233,7 +233,13 @@ fn cube_pick(r: [f32; 3], v: [f32; 3]) -> (CubeSel, [f32; 3]) {
         1 => [x, sg * z, sg * y],
         _ => [sg * x, -y, sg * z],
     };
-    (CubeSel { axis, positive }, parts)
+    (
+        CubeSel {
+            axis: axis as u32,
+            positive,
+        },
+        parts,
+    )
 }
 
 impl Tx<'_> {
@@ -375,7 +381,7 @@ impl Tx<'_> {
                 }
                 let mm = self.m.emit(op::F_MUL, &f, &[m, m]);
                 let k = self.m.emit(op::F_DIV, &f, &[half, mm]);
-                let mut face_grad = |t: &mut Self, d: &[Id]| {
+                let face_grad = |t: &mut Self, d: &[Id]| {
                     let [dsc, dtc, dm] = t.cube_parts(sel, d);
                     [(dsc, sc), (dtc, tc)]
                         .into_iter()
