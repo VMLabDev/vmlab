@@ -1386,17 +1386,21 @@ value X): ` is dropped, so a line with and without it is one row:
 | model | Fail | 6 | apple/agx@N: the renderer: the kernel of the launch at X: main offset X: load: the format rgb9e5 converts, which only i8, i16 and i32 do not |
 | model | Fail | 1 | apple/agx@N: the renderer: the texture at X: at X: no entry at level N |
 
-- **P1. A cube sampled without seamless filtering and with a linear
-  filter gives a wrong image.** 63 of the 72 failures with no line of
-  vmlab-hv are `filtering.cube.*.non_seamless` cases (`Image
-  verification failed`). Of the 80 `non_seamless` cases, 63 fail and 15
-  pass, and every one that passes uses `nearest` filtering only. Of the
-  82 `seamless` cases 76 pass, and the 3 that fail are the format causes
-  below. That the model or the host sampler filters across the cube's
-  faces where the sampler asks it not to is *inferred* from this split,
-  not traced.
+- **P1. A cube sampled without seamless filtering gives a wrong image
+  when it filters.** 59 of the 72 failures with no line of vmlab-hv are
+  `filtering.cube.*.non_seamless` cases (`Image verification failed`).
+  Of the 80 `non_seamless` cases 63 fail (the 59, and 4 with the format
+  lines of P3), 2 are NotSupported and 17 pass. In `combinations` (the
+  minification filter, then the magnification filter) every case with a
+  `linear` filter of either fails and every case of `nearest` and
+  `nearest` passes, whatever its mipmap mode. In `formats` and `sizes`
+  the cases of the filter `nearest` pass and those of a mipmap or
+  `linear` filter fail. Of the 82 `seamless` cases 76 pass, 3 fail with
+  the format lines of P3 and 3 are NotSupported. That the model or the
+  host sampler reads across the cube's faces where the sampler asks it
+  not to is *inferred* from this split, not traced.
 - **P2. 13 `shadow.cube` and `shadow.cube_array` cases give a wrong
-  image** (`Image verification failed`, no line of vmlab-hv), the other 9
+  image** (`Image verification failed`, no line of vmlab-hv), the other 13
   failures with no line. 33 cases of those two groups pass. Not traced.
 - **P3. The formats a kernel cannot load or write.** `b10g11r11_ufloat`
   (9 cases) and `e5b9g9r9_ufloat` (6) are loads of a format that
