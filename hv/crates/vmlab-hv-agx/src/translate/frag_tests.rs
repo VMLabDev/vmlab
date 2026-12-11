@@ -447,7 +447,10 @@ fn an_output_writes_the_components_of_its_stores_or_all_when_it_reads_the_tile()
         t.interface.outputs.iter().map(|o| (o.rt, o.mask)).collect()
     };
     assert_eq!(masks(&["480c0000", STORE_YZ, "8800"]), [(0, 0b0110)]);
-    assert_eq!(masks(&[LOAD_YZ, "480c0000", STORE_YZ, "8800"]), [(0, 0b1111)]);
+    assert_eq!(
+        masks(&[LOAD_YZ, "480c0000", STORE_YZ, "8800"]),
+        [(0, 0b1111)]
+    );
     // A store of every channel writes all four.
     let program = from_parts(&hex(&[STORE]), None).unwrap();
     let t = translate(&program, Stage::Fragment, &b).unwrap();

@@ -269,7 +269,12 @@ fn a_sampled_a2b10g10r10_sint_texture_is_widened_to_r16g16b16a16_sint() {
     );
     assert_eq!(
         h.format.chans,
-        [Chan::Sint(10), Chan::Sint(10), Chan::Sint(10), Chan::Sint(2)],
+        [
+            Chan::Sint(10),
+            Chan::Sint(10),
+            Chan::Sint(10),
+            Chan::Sint(2)
+        ],
         "a custom border is packed in the guest's channels"
     );
     // Levels of 4, 2 and 1 pixels a side, two layers, 8 bytes a pixel.
