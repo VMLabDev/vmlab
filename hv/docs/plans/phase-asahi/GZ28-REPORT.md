@@ -300,6 +300,89 @@ crashed in the baseline was not taken.
 
 No Xid and no lost device was seen in any run.
 
+### GZ28g2: one case of each cause GZ28a to GZ28z fixed (#2072)
+
+The 25 cases above were chosen before any fix of GZ28a to GZ28z, so the
+gate held none of them. Card #2072 added 37 cases, one for each cause
+those cards fixed, each named in `GZ28_SAMPLE` with its card. Each was
+taken from the rerun of its card (the `@R` lines under `measure/`), where it
+went from Fail, or from a refused job, to Pass, and preferably from a
+lavapipe run. The sample is now 62 cases.
+
+| Card | Cause | Case (`dEQP-VK.`) |
+|---|---|---|
+| #1945 (GZ28a) | F6, a vertex module's texture in the set of its stage | `glsl.texture_functions.textureoffset.repeat.usampler2d_vertex` |
+| #1945 (GZ28a) | S5, a fast clear read through its metadata | `draw...indexed_draw.draw_indexed_bindindexbuffer2_maintenance6` |
+| #1946 (GZ28b) | a kernel writes a compressed image | `glsl.texture_functions.texturegradclamp.usampler2d_fragment` |
+| #1946 (GZ28b) | the levels a PBE names | `texture.compressed_3D.etc2_r8g8b8a8_unorm_block_3d_npot` |
+| #1947 (GZ28c) | an offset that is not a constant, outside a gather | `glsl.texture_functions.textureprojoffset_pcoffset.mirrored_repeat.isampler2d_vec4_bias_fragment` |
+| #1948 (GZ28d) | more than one viewport | `tessellation.tess_io.max_in_out.32_bits_only.permutation_0.tcs_patch_writes_reads_tes_reads` |
+| #1949 (GZ28e) | F12, storage images of a fragment shader by address | `geometry.layered.1d_array.12_1_6.secondary_cmd_buffer` |
+| #1949 (GZ28e) | F13, an integer store into a signed target | `glsl.440.linkage.varying.component.frag_out.ivec2.as_int_int` |
+| #1949 (GZ28e) | F14, `backfacing` | `glsl.builtin_var.frontfacing.add_ubo_load.triangle_list.front_and_back` |
+| #1950 (GZ28f) | the stack ops, a temporary array | `glsl.indexing.tmp_array.vec3_const_write_dynamic_read_fragment` |
+| #1950 (GZ28f) | the stack ops, a shared atomic | `glsl.atomic_operations.add_signed_compute_shared` |
+| #1951 (GZ28g), #1969 (GZ28m, T4) | F7's 3D filtering, a loaded view past its sides' levels | `texture.filtering.3d.combinations.linear_mipmap_linear.linear.clamp_to_border.repeat.repeat` |
+| #1958 (GZ28i) | F8, the vertex jobs that lost the device | `glsl.texture_functions.texturegrad.sampler2d_float_vertex` |
+| #1959 (GZ28j), #1965 (GZ28l) | F9, a one-level view that reads past its image | `texture.compressed.bc1_rgba_srgb_block_2d_compute_pot_compute` |
+| #1959 (GZ28j) | F10, metadata that is not metadata | `glsl.texture_gather.offset.min_required_offset.2d.rgba8.size_npot.mirrored_repeat_clamp_to_edge` |
+| #1960 (GZ28k) | the depth comparison of a shadow sample | `glsl.texture_functions.textureoffset.clamp_to_edge.sampler2dshadow_fragment` |
+| #1965 (GZ28l) | the channel a component of a store takes | `compute.pipeline.basic.image_atomic_op_local_size_1` |
+| #1969 (GZ28m) | F16, a no-op fragment program | `query_pool.statistics_query.vertex_shader_invocations.secondary.32bits_triangle_strip` |
+| #1969 (GZ28m) | F17, a store by address of fewer than four channels | `glsl.builtin_var.fragdepth.line_list_d32_sfloat_no_depth_clamp` |
+| #1977 (GZ28o) | the tile mode of the multisample cases | `glsl.builtin_var.fragdepth.triangle_list_d32_sfloat_multisample_4` |
+| #1993 (GZ28q) | a cube without seamless filtering | `texture.filtering.cube.combinations.linear.linear.clamp_to_edge.repeat.non_seamless` |
+| #1994 (GZ28r) | R1, a load of `rg11b10f` | `texture.filtering.2d.formats.b10g11r11_ufloat.linear` |
+| #1994 (GZ28r) | R1, a load of `rgb9e5` | `texture.filtering.2d.formats.e5b9g9r9_ufloat.nearest_mipmap_linear` |
+| #1994 (GZ28r) | R2, the packed channels with a one-bit alpha | `texture.filtering.2d.formats.a1r5g5b5_unorm.linear_mipmap_linear` |
+| #1994 (GZ28r) | R3, unnormalised coordinates | `texture.filtering.unnormal.formats.r8g8b8a8_unorm.linear` |
+| #1994 (GZ28r) | R4, a texel buffer read to its last element | `texture.texel_buffer.uniform.packed.a8b8g8r8-unorm-pack32` |
+| #1995 (GZ28s), #2055 (GZ28z) | ASTC LDR decoded at upload | `texture.compressed.astc_10x10_unorm_block_2d_npot` |
+| #2004 (GZ28t) | `query_lod` | `glsl.texture_functions.query.texturequerylod.sampler2d_float_fragment` |
+| #2005 (GZ28u) | the sparse form of a sample of a cube | `glsl.texture_functions.texture.sparse_isamplercube_fragment` |
+| #2006 (GZ28v) | a state store at an offset the preamble computes | `glsl.opaque_type_indexing.sampler.uniform.fragment.sampler2d` |
+| #2006 (GZ28v) | a kernel runs the probe | `glsl.opaque_type_indexing.sampler.dynamically_uniform.compute.sampler2d` |
+| #2007 (GZ28w, W3) | a device atomic in a fragment shader | `glsl.opaque_type_indexing.atomic_counter.dynamically_uniform_fragment` |
+| #2048 (GZ28x) | registers 58 and 59 outside a kernel | `draw...indexed_draw.draw_indexed_count_nulldescriptor_maintenance6` |
+| #2053 (GZ28y) | Y1, more than 65,535 groups on an axis | `glsl.builtin.precision_fconvert.f16_to_f32_size_1` |
+| #2053 (GZ28y) | Y2, fp16 conversions | `glsl.builtin.precision_fp16_storage16b.inverse.compute.mat4` |
+| #2053 (GZ28y) | Y3, registers bound past the UVS | `glsl.indexing.varying_array.float_dynamic_write_dynamic_read` |
+| #2053 (GZ28y) | Y4, a level under a tile is not compressed | `glsl.texture_gather.offset.min_required_offset.2d.rgba8i.size_npot.mirrored_repeat_clamp_to_edge` |
+
+`draw...` is `draw.dynamic_rendering.primary_cmd_buff`. Not in the
+sample, because no case shows them: GZ28h, GZ28p and GZ28w's W1 measured
+and fixed nothing; GZ28l's viewport index past the count and F10 for
+render targets and depth buffers, and GZ28o's layer stride of a view of
+more than one layer, are reached by no recorded case (their reports say
+so); GZ28n (#1972) is of GLES 3, not of `deqp-vk`; GZ28z changed only the
+decode time. Y4 depends on what memory Mesa's allocator gives the image
+again, so its case passes with the fix whatever that memory holds, but
+reaches the fix only when the memory is stale.
+
+Measured on helios on 2026-12-11 in the work folder
+`/home/vmlab/src/stc/b2072`, at `b838929e8`. No assets were left on
+helios (the folder of #2053 is gone), so `run.sh assets` built them again
+there. Lavapipe in the container (Mesa 26.3.1), with
+`GZ28_LAVAPIPE=1 measure/gz28/run.sh sample` three times: 62 of 62 Pass
+each time, the test 91.41 s, 88.92 s and 88.49 s (the runs 112 s, 111 s
+and 105 s with the container's start). The test now prints the host time
+of each case beside its result, a measurement and not a limit. No case
+took more than 3.7 s; the slowest are
+`tessellation.common_edge.quads_equal_spacing` and the `max_in_out` case
+(3.6 to 3.7 s), `api.smoke.triangle` (the first case, 3.5 to 3.6 s) and
+`a1r5g5b5_unorm.linear_mipmap_linear` (3.4 s). The 37 new cases took
+51.6 to 52.8 s of each run, the first 25 30.4 to 34.3 s.
+
+The gate, `just ci::hv-gate-gz11` at `b838929e8` with
+`VMLAB_TARGET_ROOT=/home/vmlab/src/stc/b2072/gate` (its cache of Mesa,
+`deqp-vk`, m1n1 and the gz22 kernel copied from `run.sh`'s assets; the
+gz11 kernel, the references and virglrenderer built): 4 passed, 0 failed
+in 123.58 s, the sample 62 of 62 in 92.4 s of case time,
+`asahi-gz11-lavapipe: exit 0`. Before, the four tests took 62.06 s. The
+recipe took 846 s with its builds.
+
+No Xid and no lost device was seen. The GPU of helios was not used.
+
 ## What is left
 
 A proposed split for the leader, none of it built here:
