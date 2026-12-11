@@ -349,7 +349,10 @@ impl TexelFormat {
                         shift,
                     })
                 };
-                (Encoding::Channels([c(10, 0), c(10, 10), c(10, 20), c(2, 30)]), 3)
+                (
+                    Encoding::Channels([c(10, 0), c(10, 10), c(10, 20), c(2, 30)]),
+                    3,
+                )
             }
             _ => return None,
         };
