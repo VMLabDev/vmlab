@@ -910,7 +910,7 @@ fn a_texel_buffer_is_read_to_its_last_element() {
         srgb: false,
         first_level: 0,
         last_level: 0,
-        address: 0x2fff_e940_00,
+        address: 0x2f_ffe9_4000,
         acceleration: None,
         sparse: false,
         shape: sh,

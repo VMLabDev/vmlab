@@ -305,7 +305,7 @@ fn a_converting_store_is_refused_by_name() {
 /// `ldimm r<n>, <bits>`.
 fn ldimm(n: u8, bits: u32) -> [u8; 6] {
     let b = bits.to_le_bytes();
-    [0x62, 1 | 4 * n, b[0], b[1], b[2], b[3]]
+    [0x62, 1 | (4 * n), b[0], b[1], b[2], b[3]]
 }
 
 /// GZ28r: a store of `r4_r5_r6` as one element of a packed float format
