@@ -25,8 +25,10 @@
 //! too. The base must be a uniform pair that the program never writes: its
 //! value is the word list's, which the renderer reads. An offset of the
 //! memory form that the main part computes is rung 2 ([`super::computed`],
-//! GZ24). Anything else is refused by name (GD8): a state store whose
-//! offset the preamble computes (class B of GZ21) has no rung yet.
+//! GZ24). A state store whose offset the preamble computes (class B of
+//! GZ21) keeps the key of its descriptor, and the samples of its slot take
+//! the same table (GZ28v, [`Found::computed_slots`]). Anything else is
+//! refused by name (GD8).
 //!
 //! A texture sampled in the memory form gets a slot of its own from
 //! [`MEMORY_SLOT`], one per distinct base and offset, and its binding is
@@ -141,6 +143,11 @@ pub(super) struct Found {
     /// thread computes (rung 2, GZ24), by offset: the uniform half of the
     /// base.
     pub computed: HashMap<usize, u16>,
+    /// GZ28v: the state stores of the preamble whose offset the preamble
+    /// computes (class B of GZ21), by whether a sampler and the slot, with
+    /// the offset of the first: the samples of such a slot take the
+    /// descriptor at the key the store kept, by the table of rung 2.
+    pub computed_slots: HashMap<(bool, u32), usize>,
     /// The PBE descriptors the `imgw`s take from the heap (GZ16e), and the
     /// slot of each such `imgw` by its part and offset.
     pub heap_images: Vec<HeapImage>,
@@ -157,6 +164,37 @@ pub(super) struct Found {
 }
 
 impl Found {
+    /// Whether the program takes a descriptor at an offset that it
+    /// computes: a draw or a launch of it runs the probe first (GZ24,
+    /// GZ28v).
+    pub fn has_computed(&self) -> bool {
+        !self.computed.is_empty() || !self.computed_slots.is_empty()
+    }
+
+    /// Whether the state slot `slot` (a sampler's when `sampler`) is
+    /// filled at an offset the preamble computes (GZ28v).
+    pub fn computed_slot(&self, sampler: bool, slot: u32) -> bool {
+        self.computed_slots.contains_key(&(sampler, slot))
+    }
+
+    /// The first instruction that takes a descriptor at a computed offset,
+    /// for a refusal by name: its part, its offset and its name.
+    pub fn first_computed(&self) -> Option<(&'static str, usize, &'static str)> {
+        if let Some(store) = self.computed_slots.values().min() {
+            let op = if self
+                .computed_slots
+                .iter()
+                .any(|((sampler, _), at)| at == store && !*sampler)
+            {
+                "tex_state_store"
+            } else {
+                "sampler_state_store"
+            };
+            return Some(("preamble", *store, op));
+        }
+        self.computed.keys().min().map(|at| ("main", *at, "smpf"))
+    }
+
     /// The value of the halves of `o` where the instruction at `offset` of
     /// its part reads them, when the trace knows it: the translation asks
     /// for a texel offset that control flow hides from its own record.
@@ -182,10 +220,11 @@ pub fn heap_images(program: &Program) -> Result<Vec<HeapImage>, TranslateError> 
 }
 
 /// The number of samples of `program` that take a texture at an offset
-/// the thread computes (rung 2 of GD18, GZ24): a draw of such a program
-/// runs its probe first.
+/// the thread computes (rung 2 of GD18, GZ24), and of state stores at an
+/// offset the preamble computes (GZ28v): a draw or a launch of such a
+/// program runs its probe first.
 pub fn computed_samples(program: &Program) -> Result<usize, TranslateError> {
-    find(program).map(|f| f.computed.len())
+    find(program).map(|f| f.computed.len() + f.computed_slots.len())
 }
 
 /// Whether `op` is a control flow instruction, after which the trace knows
@@ -560,11 +599,23 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 Some(v) => v,
                 // A texture sampled at an offset that the thread computes
                 // is rung 2 (GZ24, [`super::computed`]): the main part
-                // takes it from the table of the draw. A state store's
-                // offset that the preamble computes (class B of GZ21) has
-                // no rung yet.
+                // takes it from the table of the draw.
                 None if slot.is_none() && !preamble => {
                     found.computed.insert(ins.offset, base.value as u16);
+                    continue;
+                }
+                // GZ28v: a state store whose offset the preamble computes
+                // (class B of GZ21) keeps its key, and the samples of its
+                // slot take the table of rung 2 too.
+                None if slot.is_some() && matches!(offset.kind, Kind::Reg | Kind::Uniform) => {
+                    let s = slot.expect("checked");
+                    let sampler = kind == DescriptorKind::Sampler;
+                    if slots.contains_key(&(kind, s))
+                        || found.computed_slots.contains_key(&(sampler, s))
+                    {
+                        return Err(bad(format!("two descriptors for the {kind:?} slot {s}")));
+                    }
+                    found.computed_slots.insert((sampler, s), ins.offset);
                     continue;
                 }
                 None => {
@@ -597,6 +648,12 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 base,
                 offset,
             };
+            if found
+                .computed_slots
+                .contains_key(&(kind == DescriptorKind::Sampler, slot))
+            {
+                return Err(bad(format!("two descriptors for the {kind:?} slot {slot}")));
+            }
             match slots.get(&(kind, slot)) {
                 Some(known) if *known != d => {
                     return Err(bad(format!("two descriptors for the {kind:?} slot {slot}")));

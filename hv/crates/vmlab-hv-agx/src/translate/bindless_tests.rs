@@ -185,12 +185,10 @@ fn an_offset_the_thread_computes_is_rung_2() {
 }
 
 #[test]
-fn a_state_store_at_an_offset_the_preamble_computes_is_refused() {
-    // `load ts0, du2, r4`-like: the offset of a state store in a register
-    // the preamble never wrote (class B of GZ21) has no rung yet. The
-    // trace refuses it by name; the immediate form is the one Mesa writes
-    // for class A, so this is checked through the memory form in the
-    // preamble, which is not rung 2.
+fn a_sample_in_memory_at_an_offset_the_preamble_computes_is_refused() {
+    // The memory form in the preamble at an offset in a register the
+    // preamble never wrote: no rung takes it (a state store at such an
+    // offset takes the probe, GZ28v, `computed_tests.rs`).
     let p = program(&[SMPF_MEMORY, STOP], &[STOP]);
     let e = descriptors(&p).unwrap_err();
     assert!(e.why.contains("no rung of GD18"), "{e}");

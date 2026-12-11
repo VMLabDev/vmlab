@@ -1271,6 +1271,9 @@ struct DrawBuffers {
     /// GZ24: for each shader the view of each element of its table of
     /// computed textures, or nothing.
     shader_tables: Vec<Vec<vk::ImageView>>,
+    /// GZ28v: for each shader the host sampler of each element of its
+    /// table of computed samplers, or nothing.
+    shader_table_samplers: Vec<Vec<vk::Sampler>>,
     /// GZ24: each draw's push constants: the address table's two words,
     /// then for a draw with a computed texture the device address of its
     /// table's keys and that of its probe's buffer, then for a draw that
@@ -4400,6 +4403,7 @@ impl Gpu {
                         }
                         for sh in [d.vs, d.fs] {
                             images_n += plan.shaders[sh].table_images();
+                            samplers_n += plan.shaders[sh].table_samplers.len() as u32;
                         }
                     }
                 }
@@ -4573,6 +4577,32 @@ impl Gpu {
                                 .dst_set(*set)
                                 .dst_binding(vmlab_hv_agx::translate::TABLE_BINDING)
                                 .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                                .image_info(infos),
+                        );
+                    }
+                    // GZ28v: the array of the table's samplers.
+                    let mut table_sampler_infos: Vec<(
+                        vk::DescriptorSet,
+                        Vec<vk::DescriptorImageInfo>,
+                    )> = Vec::new();
+                    for (set, sh) in sets.iter().zip([d.fs, d.vs]) {
+                        let table = &buffers.shader_table_samplers[sh];
+                        if !table.is_empty() {
+                            table_sampler_infos.push((
+                                *set,
+                                table
+                                    .iter()
+                                    .map(|s| vk::DescriptorImageInfo::default().sampler(*s))
+                                    .collect(),
+                            ));
+                        }
+                    }
+                    for (set, infos) in &table_sampler_infos {
+                        writes.push(
+                            vk::WriteDescriptorSet::default()
+                                .dst_set(*set)
+                                .dst_binding(vmlab_hv_agx::translate::SAMPLER_TABLE_BINDING)
+                                .descriptor_type(vk::DescriptorType::SAMPLER)
                                 .image_info(infos),
                         );
                     }
@@ -6174,6 +6204,14 @@ impl Gpu {
                     heap.push(made);
                 }
                 out.shader_heaps.push(heap);
+                // GZ28v: the samplers of its table of computed samplers.
+                let mut table = Vec::with_capacity(shader.table_samplers.len());
+                for h in &shader.table_samplers {
+                    let made = self.sampler(h)?;
+                    samplers.push(made);
+                    table.push(made);
+                }
+                out.shader_table_samplers.push(table);
             }
             Ok(out)
         }
@@ -6340,6 +6378,16 @@ impl Gpu {
                                 vk::DescriptorType::SAMPLED_IMAGE,
                             )
                             .descriptor_count(shader.table_images()),
+                        );
+                    }
+                    // GZ28v: and of computed samplers.
+                    if !shader.table_samplers.is_empty() {
+                        bindings.push(
+                            binding(
+                                vmlab_hv_agx::translate::SAMPLER_TABLE_BINDING,
+                                vk::DescriptorType::SAMPLER,
+                            )
+                            .descriptor_count(shader.table_samplers.len() as u32),
                         );
                     }
                     if stage == vk::ShaderStageFlags::FRAGMENT {

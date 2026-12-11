@@ -156,13 +156,35 @@ pub struct Dispatch {
     /// [`run`] decompresses in guest memory before the launch
     /// ([`decompress`]).
     pub decompress: Vec<Compressed>,
+    /// GZ28v: the kernel takes a descriptor at an offset that it computes
+    /// (rung 2 of GD18): this is its probe, or its real form with the
+    /// table of what the probe found.
+    pub computed: KernelComputed,
+}
+
+/// How a launch takes the descriptors at offsets its kernel computes
+/// (GZ28v, rung 2 of GD18 as GZ24 built it for draws).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum KernelComputed {
+    /// The kernel takes none.
+    #[default]
+    None,
+    /// The probe form: its buffer of [`translate::PROBE_BYTES`] is read
+    /// back after the launch ([`Dispatcher::probe`]).
+    Probe,
+    /// The real form: the sorted keys of its table, padded
+    /// ([`draw::padded_keys`]), and what the table binds.
+    Table {
+        keys: Vec<u64>,
+        parts: draw::TableParts,
+    },
 }
 
 impl Dispatch {
     /// The kernel samples a texture (#1843): its texture is read from
     /// guest memory when it is recorded.
     pub fn samples(&self) -> bool {
-        !self.sampled.textures.is_empty()
+        !self.sampled.textures.is_empty() || matches!(self.computed, KernelComputed::Table { .. })
     }
 
     /// The push constants of the kernel after the address table's two
@@ -186,6 +208,10 @@ pub trait Dispatcher {
     /// Run what is recorded and wait for it: guest memory then holds every
     /// store of the dispatches so far.
     fn wait(&mut self, users: &mut UserVm) -> Result<(), String>;
+    /// GZ28v: record `dispatch`, a kernel in the probe form, run it with
+    /// what is recorded and wait, and give the bytes of its probe's buffer
+    /// ([`translate::PROBE_BYTES`]).
+    fn probe(&mut self, users: &mut UserVm, dispatch: Dispatch) -> Result<Vec<u8>, String>;
     /// Drop every host copy of an image and of guest memory the job holds,
     /// so that the next dispatch reads them from guest memory again (GD14,
     /// GZ16b). Called after a wait, with nothing recorded.
@@ -442,15 +468,20 @@ fn descriptor(
 /// the translation refuses, and an image neither way holds, are refused by
 /// name. The translation is taken from `cache` when it holds the same
 /// program with the same bindings at the same code address (GZ19b).
+///
+/// GZ28v: a kernel that takes a descriptor at an offset it computes is
+/// translated in the probe form while `table` is `None`, and in its real
+/// form with the table of the sorted keys its probe found.
 pub fn translate(
     job: &Job,
     users: &mut UserVm,
     kernel: &Kernel,
     binds: &dyn Fn(ash::vk::Format) -> bool,
     cache: &mut KernelCache,
+    table: Option<(&draw::Table, &[u64])>,
 ) -> Result<Dispatch, String> {
     let what = format!("the kernel of the launch at {:#x}", kernel.launch.at);
-    translate_kernel(job, users, kernel, binds, cache, &what).inspect_err(|_| {
+    translate_kernel(job, users, kernel, binds, cache, &what, table).inspect_err(|_| {
         // The refused kernel as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ18c: which launch of the driver it is).
         // GZ26b2e: in chunks the log keeps whole, with the descriptors of
@@ -483,6 +514,7 @@ fn translate_kernel(
     binds: &dyn Fn(ash::vk::Format) -> bool,
     cache: &mut KernelCache,
     what: &str,
+    table: Option<(&draw::Table, &[u64])>,
 ) -> Result<Dispatch, String> {
     let what = what.to_string();
     let (written, loaded) = image_slots(&kernel.program);
@@ -502,6 +534,23 @@ fn translate_kernel(
         bound_samplers: draw::bound_samplers(&kernel.list),
         ..Bindings::default()
     };
+    // GZ28v: the probe form until the launch's probe has run, then the
+    // table of the descriptors it found.
+    bindings.computed = match table {
+        None if translate::computed_samples(&kernel.program)
+            .map_err(|e| format!("{what}: {e}"))?
+            != 0 =>
+        {
+            translate::Computed::Probe
+        }
+        None => translate::Computed::Refused,
+        Some((t, _)) => translate::Computed::Table {
+            images: t.textures.len() as u32,
+            samplers: t.samplers.len() as u32,
+            class: draw::table_class(&t.textures).map_err(|e| format!("{what}: {e}"))?,
+        },
+    };
+    let probe = bindings.computed == translate::Computed::Probe;
     let all = || {
         kernel
             .program
@@ -681,7 +730,17 @@ fn translate_kernel(
         &sampled.textures,
     )
     .map_err(|e| format!("{what}: {e}"))?;
-    let stores = writes_by_address || all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic));
+    // The probe leaves out every store, atomic and image write.
+    let stores =
+        !probe && (writes_by_address || all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic)));
+    let computed = match table {
+        _ if probe => KernelComputed::Probe,
+        Some((t, keys)) => KernelComputed::Table {
+            keys: draw::padded_keys(keys.to_vec()),
+            parts: draw::table_parts(i, t, &what)?,
+        },
+        None => KernelComputed::None,
+    };
     // GZ18c: the block of an imageblock is work group memory of the host,
     // a texel of 16 bytes a thread, counted against the device's limit.
     let local_bytes = if imageblock {
@@ -704,6 +763,7 @@ fn translate_kernel(
         resume_bytes: if local_bytes == 0 { i.resume_bytes } else { 0 },
         sample_offsets: i.sample_offsets,
         decompress,
+        computed,
     })
 }
 
@@ -823,9 +883,55 @@ pub fn run(
         }
         let before = std::time::Instant::now();
         let kernel = kernel(job, users, &launch, grid, cache)?;
-        let dispatch = translate(job, users, &kernel, &|f| device.binds_storage(f), cache)?;
+        let mut dispatch = translate(
+            job,
+            users,
+            &kernel,
+            &|f| device.binds_storage(f),
+            cache,
+            None,
+        )?;
         translating += before.elapsed();
         dispatched += 1;
+        // GZ28v: a kernel that takes a descriptor at an offset it computes
+        // runs its probe first, after the launches before it, and then
+        // its real form with the table of what the probe found.
+        if dispatch.computed == KernelComputed::Probe {
+            if pending {
+                device.wait(users)?;
+                pending = false;
+            }
+            let at = dispatch.at;
+            let what = |e: String| format!("the kernel of the launch at {at:#x}: {e}");
+            let by_address = dispatch.by_address;
+            for c in &dispatch.decompress {
+                decompress(users, job.vm_slot, c).map_err(what)?;
+            }
+            if by_address || !dispatch.decompress.is_empty() {
+                device.forget_images();
+            }
+            let bytes = device.probe(users, dispatch)?;
+            if by_address {
+                device.forget_images();
+            }
+            let (keys, lost) = super::probe_set::read_set(&bytes).map_err(what)?;
+            if lost != 0 {
+                log::warn!(
+                    "apple/agx: GX16: the probe of the launch at {at:#x} lost {lost} key(s) of descriptors at computed offsets (rung 3 of GD18): their samples give zero"
+                );
+            }
+            let table = draw::read_table(users, job.vm_slot, &keys).map_err(what)?;
+            let before = std::time::Instant::now();
+            dispatch = translate(
+                job,
+                users,
+                &kernel,
+                &|f| device.binds_storage(f),
+                cache,
+                Some((&table, &keys)),
+            )?;
+            translating += before.elapsed();
+        }
         // GD14: a launch that reaches images by address sees the images
         // the launches before it wrote, in guest memory, and the launches
         // after it see its atomics there.
@@ -889,6 +995,11 @@ pub struct NoDevice;
 impl Dispatcher for NoDevice {
     fn dispatch(&mut self, _: &mut UserVm, _: Dispatch) -> Result<(), String> {
         Ok(())
+    }
+
+    /// An empty set: the real form is translated with an empty table.
+    fn probe(&mut self, _: &mut UserVm, _: Dispatch) -> Result<Vec<u8>, String> {
+        Ok(vec![0; translate::PROBE_BYTES as usize])
     }
 
     fn wait(&mut self, _: &mut UserVm) -> Result<(), String> {
