@@ -328,3 +328,124 @@ To run it again: `measure/gz30/run.sh assets`, then `run.sh scene gl`
 (`run.sh assets` also builds the image of dEQP, whose download was
 refused with HTTP 429 in this run; this card built only the scene's
 assets with the same scripts).
+
+## GZ30b: the model gaps of F2 to F4 and L2 (card 1976)
+
+Measured on helios on 2026-12-11, the same pins and host GPU as above
+(`renderD129`, RADV of Mesa 26.2.6, under `flock win3d-gpu-AMD1.lock`).
+No Xid and no lost device. Mesa's asahi sources at `mesa-26.3.1` were
+read for facts (D3: `agx_link_varyings_vs_fs` of `agx_nir_lower_uvs.c`,
+`agx_point_object_type` of `agx_state.c`); nothing was copied. The work
+folder on helios is `b1976`. The 28 cases of F2 to F4 were run alone
+from three case files written into the work folder's copy of the image
+(`900.txt`, `901.txt`, `902.txt`), with a scratch build that logs every
+program it translates; the rerun of the whole set is `run.sh gles2` as
+above.
+
+- **F2 is not the sampler path.** In the run of the 15 cases on `next`
+  at `5ff723da7` (GL driver) no draw was refused and no program held a
+  sampler in a register. What vmlab-hv refused were three launches of
+  the GL driver's compute blit (`smpf` of `ts0`, then `imgwblk` into
+  `ts2`): `imgwblk: no image binding for ts2`, the second line of L2.
+  So the textures these cases sample were never written by the blit,
+  and the picture was wrong with no draw refused. GZ30's guess (GZ24's
+  F5) was wrong. #1972 (GZ28n, merged as `4fc89475b`) writes such a
+  block into its image by address: the same 15 cases on its head
+  `d352e507c` pass 15 of 15 on the GL driver, and so in the rerun
+  below. No change of this card is in that path.
+- **F3: modelled.** The GL driver's fragment shader of
+  `varying_array.vec4_static_write_dynamic_read` reads `v[u]` with
+  `iadd r0l, 1, u12.sx, lsl 2` and `iter r0l_r0h_r1l_r1h, r0l, cf0`
+  (`iterproj` whose coefficient register is the number `r0l` holds:
+  bit 23 of the source). An iterator whose coefficient register is named
+  by a register now reads, for each of its components, the bound
+  register whose number the register holds plus the component, chosen
+  by `OpSelect` among every bound register the iterator can read (the
+  perspective ones for `iterproj`, the linear ones and the position's z
+  and w for `iter`); a number that names none reads 0, and an iterator
+  with no register it can read is refused by name (`frag.rs`, `iter`).
+  `ldcf` named by a register is still refused: no case of this card
+  reaches it.
+- **F4, the point coordinate: modelled.** Coefficient source 2 is
+  `AGX_COEFFICIENT_SOURCE_POINT_COORD`, which Mesa's linker gives
+  `gl_PointCoord` and a texture coordinate that `sprite_coord_enable`
+  replaces. It is now a binding of `SLOT_POINT_COORD`: components 0 and
+  1 are the host's `PointCoord`, 2 and 3 are 0 and 1, by `iter` and
+  `iterproj` alike and by `ldcf` through its derivatives, and no input
+  of the vertex stage. The GL driver writes the origin as the draw's
+  object type (`Point sprite UV=01` for the upper left, `UV=10` for the
+  lower left); `UV=10` takes `1 - y` (`Bindings::point_coord_lower_left`,
+  from `Fragment face 2` in `draw.rs`). Sources 3 and up (a primitive
+  ID, barycentrics) are still refused by name.
+- **F4, `tmp_array`: fixed before this card.** The four dynamic reads
+  pass on both drivers at `5ff723da7`, before any change of this card.
+  The programs of that run hold `stack_store` and `stack_load`
+  (scratch), which GZ28f (`489bf1ff7`) put in the decoder after GZ30's
+  run at `56406c85b`; that these are the `tmp_array` programs, and that
+  the two `no entry at level 0` lines of L2 were the decode of those
+  ops running past the program, is *inferred*: the log does not name a
+  program's case, and neither line is in any run of this card.
+- **L2.** `imgwblk ... ts2` is F2's cause and #1972's fix (above). The
+  two `no entry at level 0` lines are not seen again (above).
+
+### What this card built
+
+- `vmlab-hv-agx`, `translate/frag.rs`: the register-named coefficient
+  register and `SLOT_POINT_COORD`; `exec.rs` gives `PointCoord` as
+  `FragCoord`'s x and y over `POINT_SIDE` (64).
+- `vmlab-hv-devices`, `draw.rs`: coefficient source 2 binds the point
+  coordinate (`cf_bindings_of`), and the object type gives its origin
+  (`point_coord_lower_left`), which is part of the fragment shader's key.
+- Tests: `translate/frag_tests.rs` runs the GL driver's program of F3
+  above and three encoded programs in the executor (every element of a
+  three-element array, a read from the middle and past the end, the
+  refusal, the point coordinate from both origins and as one candidate
+  of a register-named read); `draw_bindings_tests.rs` checks the
+  binding table with source 2 and the origin from the object type.
+
+### The 28 cases alone
+
+| Cases | Before (`5ff723da7`), GL | Branch (`86290e520`), GL | Branch, zink | #1972 (`d352e507c`), GL |
+|---|---|---|---|---|
+| F2: `discard.*_texture`, `struct.uniform.sampler*` (15) | 0 | not run | 15 | 15 |
+| F3, F4: `varying_array` dynamic reads (8) | 4 | 8 | 8 | not run |
+| F4: `tmp_array` dynamic reads (4) | 4 | 4 | 4 | not run |
+| F4: `builtin_variable.pointcoord` (1) | 0 | 1 | 1 | not run |
+
+The branch's runs logged no line at warn level (`logs/gz30b-cases.txt`).
+
+### The rerun
+
+`run.sh gles2 gl 0 50 5` and `run.sh gles2 zink 0 50 5` at `bb176275a`
+(this card's changes on `next` at `e9b8e9bbb`, which holds #1972 and
+#1975): every case of the 51 files got a result on both drivers, none
+crashed and none failed (`logs/gz30b-results-gl.txt`,
+`logs/gz30b-results-zink.txt`, `logs/gz30b-table.md`).
+
+| | GL driver | zink |
+|---|---|---|
+| Pass | 10,101 of 10,101 (GZ30: 10,077) | 10,101 of 10,101 (GZ30: 10,088) |
+| vmlab-hv lines at warn level | 0 | 0 |
+| Draws with a probe | 0 | 0 of 29,685 |
+| The test's time of a boot of five files | 64 to 186 s | 83 to 205 s |
+
+So each of the 19 differences of GZ30 and each of its 9 common
+failures is gone, and the two stacks agree on every case. The GL
+driver's results file held files 0 to 4 twice, from a run of this card
+that was stopped and restarted; both blocks pass every case, and the
+table counts the last. Its frame lines count those files twice too, so
+its draw count is not given here.
+
+### What is left
+
+- **L5.** `ldcf` whose coefficient register is named by a register, and
+  coefficient sources 3 and up (a primitive ID, barycentrics), are
+  still refused by name: no GLES 2 case reaches them.
+- **L6.** The point coordinate of a draw that is not of points: Mesa's
+  linker binds it only for points, and the model reads `PointCoord`
+  whatever the draw.
+
+To run the 28 cases alone again: write their names into new case files
+of the image (`debugfs -w -R "write <list> caselists/900.txt" <image>`)
+and give their numbers to `the_deqp_gles2_shader_cases_run_on_mesa_asahi`
+(`VMLAB_HV_TEST_APPLE_GZ8B_FILES`), as `run.sh gles2` does.
