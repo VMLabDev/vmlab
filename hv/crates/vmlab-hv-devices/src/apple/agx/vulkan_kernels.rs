@@ -1408,7 +1408,6 @@ impl compute::Dispatcher for Dispatches<'_> {
     }
 
     fn probe(&mut self, users: &mut UserVm, dispatch: Dispatch) -> Result<Vec<u8>, String> {
-        use compute::Dispatcher;
         self.probe_bytes = None;
         self.dispatch(users, dispatch)?;
         self.wait(users)?;
