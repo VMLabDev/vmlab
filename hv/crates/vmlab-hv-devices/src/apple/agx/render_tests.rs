@@ -6261,6 +6261,234 @@ fn a_shadow_sample_compares_its_reference_with_the_depth_texel() {
 }
 
 // ---------------------------------------------------------------------
+// GZ28t: the level query of `textureQueryLod`.
+
+/// The main part of [`lod_scene`]'s fragment shader: the coordinate of
+/// [`tex2d`'s corpus program](vk_program) with half a pixel's step (the
+/// pixel's centre over 2) in `r2` and `r3`, for a cube 1.0 in `r4`, and
+/// the level query (`query_lod`) of the corpus's `smpf` at its
+/// `auto_lod_bias` (the sampler's LOD bias of the descriptor, `u10l`) of
+/// dimension `dim` (2 for 2D, 3 for a 2D array, 6 for a cube) into `r4`
+/// to `r7`, which the epilog stores as unorm 8: the level the sample would
+/// use in red and the level it computed in green.
+fn lod_main(dim: u8) -> Vec<u8> {
+    let mut lines = vec![
+        "72021004",
+        "72041104",
+        "be8906140c00",
+        "aa89c4020200",
+        "be8d06240c00",
+        "aa85c6020200",
+        "9a89c4020200",
+        "9a8dc2020200",
+    ];
+    if dim == 6 {
+        lines.push("62110000803f");
+    }
+    let smpf = format!("31110494006{dim:x}1f01");
+    let mut code = Vec::new();
+    for hex in lines.into_iter().chain([smpf.as_str(), "3800"]) {
+        code.extend(
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()),
+        );
+    }
+    code
+}
+
+/// The R8 texture of [`lod_scene`], GPU-tiled and mipmapped down to 1 by
+/// 1: 3 by 3 (2 levels) for 2D, the same of 2 layers for a 2D array, and
+/// faces of 6 by 6 (3 levels) for a cube. Its texels are not read.
+fn lod_texture(dim: u8) -> super::texture::Texture {
+    use super::miptree::{Element, Shape, Tiling};
+    use super::texture::{Dimension, Texture};
+    let (dimension, side, layers, levels) = match dim {
+        2 => (Dimension::D2, 3, 1, 2),
+        3 => (Dimension::D2Array, 3, 2, 2),
+        _ => (Dimension::Cube, 6, 6, 3),
+    };
+    Texture {
+        dimension,
+        channels: 0x00,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: levels - 1,
+        address: MS_TEXELS,
+        acceleration: None,
+        sparse: false,
+        shape: Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(1),
+            width: side,
+            height: side,
+            layers,
+            mipmapped: true,
+            mipmapped_z: false,
+            min_levels: 0,
+            stride_levels: 0,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples: 1,
+        },
+    }
+}
+
+/// The triangle scene scissored to one quad, 2 by 2 pixels, whose fragment
+/// shader is [`lod_main`] with the preamble of `tex2d` of the Vulkan
+/// driver's corpus: [`lod_texture`] as the set's first element, its
+/// sampler at 24, linear in every filter, of minimum level `min_lod` and
+/// maximum 15, and the sampler's LOD bias, the half `bias`, at 36, where
+/// the driver's descriptor keeps it.
+fn lod_scene(dim: u8, min_lod: f32, bias: u16) -> Scene {
+    use super::cmdbuf::by_name;
+    use super::texture::encode_texture;
+    let full = [
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [-1.0, 1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    let scene = triangle_scene(&full, false, [0, 0, 2, 2]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let t = lod_texture(dim);
+    let tree = t.miptree().unwrap();
+    assert!(tree.size <= uat::PAGE, "{} bytes", tree.size);
+    write(MS_TEXELS, &vec![0x80u8; tree.size as usize]);
+    let mut set = encode_texture(&t);
+    let sampler = by_name("Sampler").pack(&[
+        ("Minimum LOD", (min_lod * 64.0) as u64),
+        ("Maximum LOD", 15 * 64),
+        ("Maximum anisotropy", 1),
+        ("Magnify", 1),
+        ("Minify", 1),
+        ("Mip filter", 2),
+    ]);
+    set.resize(24, 0);
+    set.extend(sampler);
+    set.resize(64, 0);
+    set[36..38].copy_from_slice(&bias.to_le_bytes());
+    write(PICK_SET, &set);
+    let mut u = [0u32; 16];
+    u[8] = PICK_SET as u32;
+    u[9] = (PICK_SET >> 32) as u32;
+    let bytes: Vec<u8> = u.iter().flat_map(|w| w.to_le_bytes()).collect();
+    write(PICK_UNIFORMS, &bytes);
+    write(PICK_CODE, &vk_program_with("tex2d", Some(&lod_main(dim))));
+    write(
+        FS_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(0, 32, PICK_UNIFORMS)],
+            PICK_CODE,
+            0x100,
+            Some(0),
+        ),
+    );
+    scene
+}
+
+/// The main part of [`lod_scene`] is the instructions it is said to be.
+#[test]
+fn the_level_query_of_the_lod_scene_disassembles_as_meant() {
+    for (dim, name) in [(2, "2d"), (3, "2d_array"), (6, "cube")] {
+        let mut code = lod_main(dim);
+        code.extend([0x88, 0x00]);
+        let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
+        let mut at = 0;
+        let lines: Vec<String> = program
+            .main
+            .iter()
+            .map(|i| {
+                let line = i.disasm(at);
+                at += i.len();
+                line
+            })
+            .collect();
+        let text = lines.join("\n");
+        let dims = format!(", {name}, xyzw, auto_lod_bias");
+        let mut want = vec![
+            "fmul     $r2, ^r2, 0.5",
+            "fmul     $r3, ^r1, 0.5",
+            "smpf     r4_r5_r6_r7, ts0, ss1, r2, u10l",
+            "query_lod",
+            dims.as_str(),
+        ];
+        if dim == 6 {
+            want.push("ldimm    r4, 1065353216");
+        }
+        for w in want {
+            assert!(text.contains(w), "no {w:?} in\n{text}");
+        }
+    }
+}
+
+/// GZ28t on the host: `textureQueryLod` of a mipmapped 2D, 2D array and
+/// cube texture in one quad whose coordinate steps half a unit a pixel
+/// (a quarter of a unit of a cube's face, whose coordinate is the step
+/// over a major axis of 1 mapped to 0 to 1). The level the host computes
+/// is log2 of the step in texels, 0.585 for each texture: the side 3 by
+/// 0.5, and the face's 6 by 0.25. Each pixel's green is that level plus
+/// the sampler's LOD bias, and its red the same clamped to the sampler's
+/// minimum level and to the last level, each within 3 of 255 times it
+/// (the host's precision of a level is its own).
+#[test]
+fn a_level_query_gives_the_level_the_host_computes_from_the_derivatives() {
+    let computed = 1.5f32.log2();
+    let mut cases = Vec::new();
+    for dim in [2u8, 3, 6] {
+        cases.push((dim, 0.0, 0.0, 0x0000u16));
+        cases.push((dim, 0.0, -0.5, 0xb800));
+        cases.push((dim, 0.75, 0.0, 0x0000));
+    }
+    for (dim, min_lod, bias, bits) in cases {
+        let what = format!("dim {dim}, minimum level {min_lod}, bias {bias}");
+        let last = if dim == 6 { 2.0 } else { 1.0 };
+        let y = computed + bias;
+        let x = y.clamp(min_lod, last);
+        let unorm = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
+        let scene = lod_scene(dim, min_lod, bits);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let (notes, _) = run_kicks(&scene, &mut renderer, None);
+        assert!(notes.is_empty(), "{what}: {notes:?}");
+        let bytes = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+        for py in 0..2u32 {
+            for px in 0..2u32 {
+                let at = (py * STRIDE + 4 * px) as usize;
+                let got = &bytes[at..at + 4];
+                let near = |b: u8, v: f32| (i32::from(b) - unorm(v)).abs() <= 3;
+                assert!(
+                    near(got[0], x) && near(got[1], y),
+                    "{what}: ({px}, {py}) is {got:?}, want about [{}, {}, ..]",
+                    unorm(x),
+                    unorm(y)
+                );
+            }
+        }
+        eprintln!(
+            "GZ28t: {what}: [{}, {}], want about [{}, {}]",
+            bytes[0],
+            bytes[1],
+            unorm(x),
+            unorm(y)
+        );
+    }
+}
+
+// ---------------------------------------------------------------------
 // GZ26b2d: a multisampled depth and stencil buffer.
 
 /// Where the depth and the stencil buffer of [`ms_zs_scene`] are: a page
