@@ -6,15 +6,18 @@
 //! samples the pixels.
 //!
 //! A block is 128 bits for every footprint, of which the AGX descriptor
-//! names the 14 two-dimensional ones (`Channels` 0x60 to 0x6d); Vulkan has
-//! no three-dimensional footprint, so a 3D texture is slices of 2D blocks.
+//! names the 14 two-dimensional ones (`Channels` 0x60 to 0x6d) and no
+//! three-dimensional one, so a 3D texture is slices of 2D blocks.
 //! The output is what the host samples instead: the 16-bit value of the
 //! interpolation (`R16G16B16A16_UNORM`) for a UNORM texture, and its top 8
 //! bits (`R8G8B8A8_SRGB`) for an sRGB one, which is the specification's
 //! decode of each. A block that the LDR profile cannot decode (a reserved
 //! block mode, a weight grid past the footprint or past 64 weights, too
-//! few or too many bits, an HDR endpoint mode, an HDR or malformed void
-//! extent) is the error colour, opaque magenta, in every texel.
+//! few or too many bits, an HDR or malformed void extent) is the error
+//! colour, opaque magenta, in every texel. An HDR endpoint mode, which the
+//! LDR profile does not decode, makes the error colour of the texels of its
+//! partition only: a block whose HDR partition holds no texel decodes in
+//! full, and the conformance tests' random blocks have such (GZ28s).
 //!
 //! Sources: the Khronos Data Format Specification 1.3, section "ASTC
 //! Compressed Texture Image Formats" (the block mode table, the integer
@@ -84,7 +87,7 @@ impl Astc {
         let mut texels = [[0u16; 4]; 144];
         let n = self.texels();
         if decode(self, v, &mut texels[..n]).is_none() {
-            texels[..n].fill([0xffff, 0, 0xffff, 0xffff]);
+            texels[..n].fill(ERROR);
         }
         let px = self.pixel_bytes();
         for (i, t) in texels[..n].iter().enumerate() {
@@ -556,6 +559,9 @@ fn contract(c: [i32; 4]) -> [i32; 4] {
     [(c[0] + c[2]) >> 1, (c[1] + c[2]) >> 1, c[2], c[3]]
 }
 
+/// The error colour: opaque magenta.
+pub const ERROR: [u16; 4] = [0xffff, 0, 0xffff, 0xffff];
+
 /// The two endpoints of LDR endpoint mode `mode` from its values, or
 /// `None` for an HDR mode, which the LDR profile does not decode.
 fn endpoints(mode: u32, v: &[u32]) -> Option<[[i32; 4]; 2]> {
@@ -699,11 +705,11 @@ fn decode(f: Astc, v: u128, out: &mut [[u16; 4]]) -> Option<()> {
     for x in values.iter_mut() {
         *x = unquantize_colour(cr, *x);
     }
-    let mut ends = [[[0i32; 4]; 2]; 4];
+    let mut ends = [None; 4];
     let mut at = 0;
     for (i, &m) in modes.iter().enumerate() {
         let n = (2 * ((m >> 2) + 1)) as usize;
-        ends[i] = endpoints(m, &values[at..at + n])?;
+        ends[i] = endpoints(m, &values[at..at + n]);
         at += n;
     }
     let mut weights = [0u32; 64];
@@ -757,8 +763,11 @@ fn decode(f: Astc, v: u128, out: &mut [[u16; 4]]) -> Option<()> {
             } else {
                 0
             };
-            let [e0, e1] = ends[part];
             let texel = &mut out[(y * fw + x) as usize];
+            let Some([e0, e1]) = ends[part] else {
+                *texel = ERROR;
+                continue;
+            };
             for c in 0..4 {
                 let w = if ccs == Some(c) { p1 } else { p0 };
                 let (c0, c1) = (expand(e0[c], c), expand(e1[c], c));

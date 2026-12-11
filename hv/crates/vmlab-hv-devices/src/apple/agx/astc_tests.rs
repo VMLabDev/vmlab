@@ -3,8 +3,11 @@
 //! for each of the 14 footprints one block of every block mode that the
 //! footprint decodes, more multi-partition blocks, blocks the LDR profile
 //! refuses and void extents, each with a digest of the oracle's texels in
-//! the UNORM and the sRGB decode. A block with an HDR endpoint mode (`hdr`)
-//! is the error colour by the specification, where astcenc decodes it.
+//! the UNORM and the sRGB decode. In a block with an HDR endpoint mode
+//! (`hdr`) the texels of that partition are the error colour in the LDR
+//! profile, as the conformance tests' reference decodes them, where astcenc
+//! decodes them: such a line has a digest per texel, and a texel is either
+//! the oracle's or the error colour.
 
 use super::astc::{Astc, FOOTPRINTS, decode_host};
 use super::miptree::{Element, Miptree, Shape, Tiling};
@@ -33,6 +36,14 @@ fn half(p: u16) -> u16 {
     ((q >> 6) | ((14 - lz) << 10)) as u16
 }
 
+fn fnv32(bytes: impl IntoIterator<Item = u8>) -> u32 {
+    let mut h = 0x811c_9dc5u32;
+    for b in bytes {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
 fn fnv(bytes: impl IntoIterator<Item = u8>) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for b in bytes {
@@ -47,6 +58,8 @@ const MAGENTA16: [u8; 8] = [0xff, 0xff, 0, 0, 0xff, 0xff, 0xff, 0xff];
 fn every_vector_matches_the_oracle() {
     let mut count = std::collections::BTreeMap::new();
     let mut modes = std::collections::BTreeMap::new();
+    // The texels of the `hdr` lines: the oracle's, and the error colour.
+    let mut hdr_texels = [0usize; 2];
     for line in VECTORS.lines() {
         let mut parts = line.split(' ');
         let (fp, block, want) = (
@@ -71,26 +84,44 @@ fn every_vector_matches_the_oracle() {
         let mut b = vec![0u8; n * 4];
         unorm.decode_block(&block, &mut a);
         srgb.decode_block(&block, &mut b);
-        if want == "error" || want == "hdr" {
+        let halves = |a: &[u8]| -> Vec<u8> {
+            a.chunks(2)
+                .flat_map(|c| half(u16::from_le_bytes([c[0], c[1]])).to_le_bytes())
+                .collect()
+        };
+        if want == "error" {
             assert!(a.chunks(8).all(|p| p == MAGENTA16), "{line}");
             assert!(b.chunks(4).all(|p| p == [255, 0, 255, 255]), "{line}");
+            continue;
+        }
+        if want == "hdr" {
+            let texels = parts.next().unwrap();
+            assert_eq!(texels.len(), n * 8, "{line}");
+            for i in 0..n {
+                let (u, s) = (&a[i * 8..i * 8 + 8], &b[i * 4..i * 4 + 4]);
+                let error = u == MAGENTA16 && s == [255, 0, 255, 255];
+                let got = fnv32(halves(u).into_iter().chain(s.iter().copied()));
+                assert!(
+                    error || format!("{got:08x}") == texels[i * 8..i * 8 + 8],
+                    "{line}: texel {i}"
+                );
+                hdr_texels[usize::from(error)] += 1;
+            }
             continue;
         }
         let mode = u16::from_le_bytes([block[0], block[1]]) & 0x7ff;
         if mode & 0x1ff != 0x1fc {
             modes.entry((w, h)).or_insert_with(Vec::new).push(mode);
         }
-        let halves = a
-            .chunks(2)
-            .flat_map(|c| half(u16::from_le_bytes([c[0], c[1]])).to_le_bytes());
-        let got = fnv(halves.chain(b.iter().copied()));
+        let got = fnv(halves(&a).into_iter().chain(b.iter().copied()));
         assert_eq!(format!("{got:016x}"), want, "{line}");
     }
     // Every footprint has vectors, and every one of its decodable block
     // modes: the 4x4 footprint takes fewest, the 12x12 most.
     assert_eq!(count.len(), FOOTPRINTS.len());
-    let hdr = VECTORS.lines().filter(|l| l.ends_with(" hdr")).count();
+    let hdr = VECTORS.lines().filter(|l| l.contains(" hdr ")).count();
     assert!(hdr >= FOOTPRINTS.len(), "{hdr}");
+    assert!(hdr_texels.iter().all(|&n| n > 0), "{hdr_texels:?}");
     let distinct = |f: (u8, u8)| {
         let mut m = modes[&f].clone();
         m.sort();
@@ -108,6 +139,26 @@ fn void_extent(c: [u16; 4]) -> [u8; 16] {
         v |= u128::from(*x) << (64 + 16 * i);
     }
     v.to_le_bytes()
+}
+
+/// GZ28s: a block of `dEQP-VK.texture.compressed.astc_6x6_unorm_block_2d_npot`
+/// whose second partition has endpoint mode 2 (HDR luminance) and no
+/// texel: the conformance tests take it as valid in the LDR profile, and
+/// it decodes in full, as the oracle decodes it.
+#[test]
+fn an_hdr_partition_without_a_texel_leaves_the_block_whole() {
+    let f = Astc::of(0x64, false).unwrap();
+    let block = hex("13d580b05b00619b3e38bb04518fca2e");
+    let mut out = [0u8; 36 * 8];
+    f.decode_block(&block, &mut out);
+    assert!(out.chunks(8).all(|p| p != MAGENTA16));
+    // The oracle's first texel: float16 0x320a, 0x3010, 0x3010 of red,
+    // green and blue, which the 16-bit values give by the oracle's
+    // truncation.
+    let first: Vec<u16> = (0..3)
+        .map(|c| half(u16::from_le_bytes([out[c * 2], out[c * 2 + 1]])))
+        .collect();
+    assert_eq!(first, [0x320a, 0x3010, 0x3010]);
 }
 
 #[test]

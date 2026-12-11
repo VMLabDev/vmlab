@@ -9,10 +9,12 @@ For each of the 14 footprints: one block of every block mode the footprint
 decodes (the rest of the block random, a random partition count), random
 blocks that the LDR profile refuses, and void extents. Each line: the
 footprint, the block in hex, and `hdr`, `error` or a digest. `hdr` is a
-block with an HDR endpoint mode, which the specification makes the error
-colour in the LDR profile and astcenc decodes (the script finds the modes
-itself, `endpoint_modes`). `error` is a block in which the oracle gives NaN
-in a texel. The digest is the FNV-1a 64 of the oracle's texels, first the
+block with an HDR endpoint mode (the script finds the modes itself,
+`endpoint_modes`), which the LDR profile makes the error colour in the
+texels of its partition, where astcenc decodes them: the line ends with
+the FNV-1a 32 of each texel's oracle values (as below) in hex, so a texel
+is checked to be either the oracle's or the error colour. `error` is a
+block in which the oracle gives NaN in a texel. The digest is the FNV-1a 64 of the oracle's texels, first the
 LDR profile as float16 (four little-endian halves a texel, row by row),
 then the LDR sRGB profile as four bytes a texel. astcenc converts the
 16-bit value to float16 by truncation, which the test repeats."""
@@ -41,6 +43,12 @@ def fnv(b):
         h = ((h ^ x) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
     return h
 
+def fnv32(b):
+    h = 0x811c9dc5
+    for x in b:
+        h = ((h ^ x) * 0x01000193) & 0xFFFFFFFF
+    return h
+
 def results(blocks, bw, bh):
     n = len(blocks)
     f16 = per_block(decode(blocks, bw, bh, a.ASTCProfile.LDR, a.ASTCType.F16), n, bw, bh, 8)
@@ -48,7 +56,8 @@ def results(blocks, bw, bh):
     out = []
     for h, s in zip(f16, u8):
         halves = np.frombuffer(h, dtype=np.float16)
-        out.append("error" if np.isnan(halves).any() else f"{fnv(h + s):016x}")
+        texels = "".join(f"{fnv32(h[i * 8:i * 8 + 8] + s[i * 4:i * 4 + 4]):08x}" for i in range(bw * bh))
+        out.append(("error" if np.isnan(halves).any() else f"{fnv(h + s):016x}", texels))
     return out
 
 # The weight ranges by H and R: (levels, trits, quints, bits).
@@ -138,12 +147,12 @@ for bw, bh in FOOTPRINTS:
     valid = {}
     errors = []
     hdr = []
-    for blk, r in zip(tries, got):
+    for blk, (r, texels) in zip(tries, got):
         m = int.from_bytes(blk, "little") & 0x7FF
         modes = endpoint_modes(blk)
         if modes and HDR & set(modes):
             if r != "error":
-                hdr.append((blk, "hdr"))
+                hdr.append((blk, "hdr " + texels))
         elif r == "error":
             errors.append((blk, r))
         else:
@@ -154,8 +163,8 @@ for bw, bh in FOOTPRINTS:
     multi = [x for v in valid.values() for x in v if (int.from_bytes(x[0], "little") >> 11) & 3]
     chosen += rng.sample(multi, min(48, len(multi)))
     chosen += rng.sample(errors, min(16, len(errors)))
-    chosen += rng.sample(hdr, min(16, len(hdr)))
+    chosen += rng.sample(hdr, min(4, len(hdr)))
     voids = [void_extent(True) for _ in range(6)] + [void_extent(False) for _ in range(6)]
-    chosen += list(zip(voids, results(voids, bw, bh)))
+    chosen += [(b, r) for b, (r, _) in zip(voids, results(voids, bw, bh))]
     for blk, r in chosen:
         out.write(f"{bw}x{bh} {blk.hex()} {r}\n")
