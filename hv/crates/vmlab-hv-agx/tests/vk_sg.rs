@@ -312,7 +312,11 @@ fn the_two_registers_of_mesas_rewrite_are_the_thread_alone() {
         let name = p["name"].as_str().unwrap();
         let prog = program(p);
         // D: every line is Mesa's.
-        let ours: Vec<String> = prog.main.iter().map(|i| text(&i.disasm(i.offset))).collect();
+        let ours: Vec<String> = prog
+            .main
+            .iter()
+            .map(|i| text(&i.disasm(i.offset)))
+            .collect();
         let theirs: Vec<String> = p["main"].as_str().unwrap().lines().map(text).collect();
         assert_eq!(ours[..theirs.len()], theirs[..], "{name}: D");
         let read = registers(&prog);
@@ -327,7 +331,10 @@ fn the_two_registers_of_mesas_rewrite_are_the_thread_alone() {
         if name == "atomic_samples" {
             // K1's form: the operand differs by thread, so Mesa keeps a
             // `simd` reduction, which the card leaves refused (GQ13).
-            assert!(reads("active_thread_index_in_simdgroup"), "{name}: {read:?}");
+            assert!(
+                reads("active_thread_index_in_simdgroup"),
+                "{name}: {read:?}"
+            );
             let e = t.err().expect("refused");
             assert_eq!(e.op, "simd", "{name}: {e}");
             assert!(e.why.contains("outside a kernel"), "{name}: {e}");
@@ -337,9 +344,15 @@ fn the_two_registers_of_mesas_rewrite_are_the_thread_alone() {
         // E.
         match name {
             "elect" | "vs_elect" => {
-                assert!(reads("active_thread_index_in_simdgroup"), "{name}: {read:?}")
+                assert!(
+                    reads("active_thread_index_in_simdgroup"),
+                    "{name}: {read:?}"
+                )
             }
-            _ => assert!(reads("total_active_threads_in_simdgroup"), "{name}: {read:?}"),
+            _ => assert!(
+                reads("total_active_threads_in_simdgroup"),
+                "{name}: {read:?}"
+            ),
         }
         if is_vertex(p) {
             for v in VERTICES {

@@ -1224,7 +1224,8 @@ impl<'a> Tx<'a> {
                 // GD26 (GZ28x): the two registers of the active threads
                 // that Mesa's rewrite of a uniform atomic writes (GF46)
                 // are the thread's own in a vertex program too.
-                if self.stage == Stage::Vertex && !ins.modifier("sr").is_some_and(subgroup::alone_sr)
+                if self.stage == Stage::Vertex
+                    && !ins.modifier("sr").is_some_and(subgroup::alone_sr)
                 {
                     return Err(bad("a special register in a vertex program"));
                 }
