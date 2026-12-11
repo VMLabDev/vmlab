@@ -92,10 +92,10 @@ impl Val {
 #[error("spirv execution: {0}")]
 pub struct ExecError(pub String);
 
-/// `Position`, `PointSize`, `VertexIndex` and `InstanceIndex` of SPIR-V.
 /// The side of the point whose `PointCoord` a fragment invocation reads
 /// (GZ30b): the coordinate is `FragCoord`'s x and y over it.
 pub const POINT_SIDE: f32 = 64.0;
+/// `Position`, `PointSize`, `VertexIndex` and `InstanceIndex` of SPIR-V.
 const BUILTIN_POSITION: u32 = 0;
 const BUILTIN_POINT_SIZE: u32 = 1;
 const BUILTIN_VERTEX_INDEX: u32 = 42;
