@@ -146,6 +146,41 @@ impl Texture {
     }
 }
 
+/// The width of the linear 2D image Mesa's Vulkan driver makes of a
+/// texel buffer (`AGX_TEXTURE_BUFFER_WIDTH`).
+pub const TEXTURE_BUFFER_WIDTH: u32 = 16384;
+
+/// GZ28r: the bytes from the texture's address that a reader of `t`, whose
+/// descriptor is `descriptor` and the layout it reads `tree`, takes from
+/// guest memory; the rest of `tree.size` reads zero. That is all of it but
+/// for a texel buffer: Mesa's Vulkan driver gives one a linear 2D image of
+/// [`TEXTURE_BUFFER_WIDTH`] elements a row and the rows its elements fill,
+/// with its count of elements in `Buffer size (sw)` and the elements before
+/// its first in `Buffer offset (sw)` (`hk_buffer_view.c`), and a shader
+/// reads no element at or past the count (`agx_nir_lower_texture.c`,
+/// `lower_buffer_texture`, which sends such an index out of the image). The
+/// last row runs past the buffer, into memory that need not map.
+pub fn read_span(descriptor: &[u8], t: &Texture, tree: &Miptree) -> u64 {
+    let Ok(s) = by_name("Texture").unpack(descriptor) else {
+        return tree.size;
+    };
+    let size = s.get("Buffer size (sw)");
+    let buffer = t.dimension == Dimension::D2
+        && t.shape.tiling == Tiling::Linear
+        && !s.flag("Extended")
+        && t.shape.width == TEXTURE_BUFFER_WIDTH
+        && t.shape.samples == 1
+        && !t.shape.element.is_block()
+        && (t.first_level, t.last_level) == (0, 0)
+        && size != 0
+        && u64::from(t.shape.height) == size.div_ceil(u64::from(TEXTURE_BUFFER_WIDTH));
+    if !buffer {
+        return tree.size;
+    }
+    let elements = size + s.get("Buffer offset (sw)");
+    (elements * u64::from(t.shape.element.bytes)).min(tree.size)
+}
+
 /// Decode a `Texture` descriptor.
 pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     let s = by_name("Texture").unpack(bytes)?;

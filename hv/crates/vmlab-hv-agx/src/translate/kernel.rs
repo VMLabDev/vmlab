@@ -47,7 +47,7 @@
 //!   `device_address`, #1915).
 
 use super::{Stage, Tx, alu::u64_type};
-use crate::isa::{Instr, Kind, enum_name};
+use crate::isa::{Instr, Kind, Operand, enum_name};
 use crate::spirv::{Id, Type, op, u32_type};
 
 /// The push constants of a kernel: the address table's two device
@@ -504,10 +504,15 @@ impl Tx<'_> {
         }
         let (value, base, index) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
+        // GZ28r: a packed float format converts the first three components,
+        // floats of 32 or 16 bits as the registers are, into one 32-bit
+        // element.
+        let packed = format.and_then(super::TexelFormat::packed_float);
         let size: u64 = match format {
             Some("i8") => 1,
             Some("i16") => 2,
             Some("i32") => 4,
+            _ if packed.is_some() => 4,
             other => {
                 return Err(format!(
                     "the format {} converts, which only i8, i16 and i32 do not",
@@ -515,7 +520,7 @@ impl Tx<'_> {
                 ));
             }
         };
-        if value.kind != Kind::Reg || (value.size != 32 && size == 4) {
+        if value.kind != Kind::Reg || (value.size != 32 && size == 4 && packed.is_none()) {
             return Err("a 32-bit element from 16-bit registers".into());
         }
         if !matches!(base.kind, Kind::Reg | Kind::Uniform) || base.size != 64 {
@@ -541,6 +546,9 @@ impl Tx<'_> {
         let offset = self.m.emit(op::I_MUL, &w, &[index, scale]);
         let element = self.m.emit(op::I_ADD, &w, &[base, offset]);
         let mask = ins.modifier("mask").unwrap_or(0);
+        if let Some(f) = packed {
+            return self.store_packed(&f, &value, element, mask);
+        }
         let mut n: u16 = 0;
         for c in 0..4u64 {
             if mask & (1 << c) == 0 {
@@ -555,6 +563,40 @@ impl Tx<'_> {
         if n != u16::from(value.count) {
             return Err("the mask and the registers differ".into());
         }
+        Ok(())
+    }
+
+    /// GZ28r: the store of the components of `mask` in `value` as one
+    /// element of the packed float format `f` at the GPU address `element`.
+    /// A component the mask leaves out is zero.
+    fn store_packed(
+        &mut self,
+        f: &super::TexelFormat,
+        value: &Operand,
+        element: Id,
+        mask: u32,
+    ) -> Result<(), String> {
+        let zero = self.m.constant_u32(0);
+        let mut comps = [zero; 4];
+        let mut n: u16 = 0;
+        for (c, comp) in comps.iter_mut().enumerate() {
+            if mask & (1 << c) == 0 {
+                continue;
+            }
+            let v = self.read(value, n, false).ok_or("value")?;
+            *comp = if value.size == 16 {
+                let h = self.unhalf(v);
+                self.m.emit(op::BITCAST, &u32_type(), &[h])
+            } else {
+                v
+            };
+            n += 1;
+        }
+        if n != u16::from(value.count) {
+            return Err("the mask and the registers differ".into());
+        }
+        let word = self.encode_texel(f, comps)[0];
+        self.device_store(element, word, 4);
         Ok(())
     }
 

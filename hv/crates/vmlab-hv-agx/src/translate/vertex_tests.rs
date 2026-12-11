@@ -6,7 +6,7 @@ use super::*;
 use crate::exec::{self, Effects, Env};
 use crate::isa::{DecodeError, decode_one};
 use crate::program::from_parts;
-use crate::translate::{Bindings, Stage, translate};
+use crate::translate::{Bindings, Stage, TexelFormat, translate};
 
 /// `load r8_r9_r10_r11, du0, r0, lsl 2, i32, xyzw, a`, the vertex fetch of
 /// the VS prolog for an attribute of four floats with a stride of 16.
@@ -289,6 +289,62 @@ fn a_load_of_a_format_that_converts_is_refused_by_name() {
     let e = translate(&program, Stage::Vertex, &bindings()).unwrap_err();
     assert_eq!(e.op, "load");
     assert!(e.why.contains("u8norm"), "{e}");
+}
+
+/// GZ28r: the words of three vertices, each of the format's three
+/// channels exact in both packed float formats: `rg11b10f` (R and G of 6
+/// mantissa bits, B of 5, all with an exponent bias of 15) and `rgb9e5`
+/// (mantissas of 9 bits, scaled by 2 to the shared exponent minus 24).
+const RG11B10F_WORDS: [(u32, [f32; 3]); 3] = [
+    (0x3c0 | 0x380 << 11 | 0x200 << 22, [1.0, 0.5, 2.0]),
+    (0x3e0 << 11 | 0x1d0 << 22, [0.0, 1.5, 0.75]),
+    (0x440 | 0x3c0 << 11 | 0x208 << 22, [4.0, 1.0, 2.5]),
+];
+const RGB9E5_WORDS: [(u32, [f32; 3]); 3] = [
+    (256 | 128 << 9 | 384 << 18 | 16 << 27, [1.0, 0.5, 1.5]),
+    (
+        511 << 9 | 1 << 18 | 15 << 27,
+        [0.0, 511.0 / 512.0, 1.0 / 512.0],
+    ),
+    (256 | 384 << 9 | 64 << 18 | 18 << 27, [4.0, 6.0, 1.0]),
+];
+
+#[test]
+fn a_load_of_a_packed_float_format_converts_its_three_channels() {
+    // Formats 12 (rg11b10f) and 13 (rgb9e5) in the field "7:9 48"; the
+    // fourth component, which neither format has, reads 1.0.
+    for (format, words) in [(12u32, RG11B10F_WORDS), (13, RGB9E5_WORDS)] {
+        let mut bytes = LOAD4;
+        for (k, bit) in [7usize, 8, 9, 48].into_iter().enumerate() {
+            set_bit(&mut bytes, bit, format & (1 << k) != 0);
+        }
+        let name = if format == 12 { "rg11b10f" } else { "rgb9e5" };
+        let ins = decode_one(&bytes, 0).unwrap();
+        assert!(
+            ins.disasm(0).contains(&format!("lsl 2, {name}, xyzw")),
+            "{}",
+            ins.disasm(0)
+        );
+        let f = TexelFormat::packed_float(name).unwrap();
+        // Vertex v is the word at v * 16 bytes; the words after it are not
+        // read.
+        let memory = Memory::new(VA, |i| {
+            if i % 4 == 0 {
+                words[(i / 4) % 3].0
+            } else {
+                0xdead_beef
+            }
+        });
+        let program = from_parts(&fetch_program(&bytes), None).unwrap();
+        let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+        for v in 0..3u32 {
+            let (word, want) = words[v as usize];
+            let fx = run(&t.spirv, &uniforms(VA), &memory, v).unwrap();
+            let want = [want[0], want[1], want[2], 1.0].map(f32::to_bits);
+            assert_eq!(fx.position, Some(want), "{name}, vertex {v}");
+            assert_eq!(f.decode([word, 0, 0, 0]), want, "{name}, the model");
+        }
+    }
 }
 
 #[test]

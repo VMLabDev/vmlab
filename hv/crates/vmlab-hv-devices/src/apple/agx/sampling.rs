@@ -42,8 +42,9 @@
 //!
 //! What the renderer does not sample is refused by name (GD8): a depth
 //! comparison of a multisampled texture or of a format that is not a depth
-//! format, unnormalised coordinates, the `XR` type, the 16-bit packed
-//! channels with one-bit alpha, the emulated R32G32B32, a custom border on
+//! format, unnormalised coordinates off the edge or the border wrap or
+//! with a comparison, the `XR` type, the 16-bit packed
+//! channels with one-bit alpha of a type other than unorm, the emulated R32G32B32, a custom border on
 //! a shader that samples more than one texture (which texture a sampler
 //! pairs with is not in the interface) or under a swizzle, and a texture
 //! whose dimension is not the one the program declares.
@@ -113,7 +114,14 @@ pub struct HostFormat {
     pub etc: Option<Etc>,
     /// The channels of a custom border.
     pub chans: [Chan; 4],
+    /// The host component that holds each memory channel (GZ28r): R, G, B
+    /// and A in order but for the 16-bit packed channels with a one-bit
+    /// alpha, which no host format holds in the order of the low bits up.
+    pub host_channel: [u8; 4],
 }
+
+/// Memory channel `i` in host component `i`.
+pub const HOST_CHANNEL_IDENTITY: [u8; 4] = [0, 1, 2, 3];
 
 impl HostFormat {
     /// The class of the values the format gives a shader.
@@ -170,6 +178,7 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
             format,
             etc: Option::None,
             chans,
+            host_channel: HOST_CHANNEL_IDENTITY,
         })
     };
     let u = F::UNDEFINED;
@@ -264,12 +273,29 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
             [Unorm(5), Unorm(6), Unorm(5), None],
         ),
         0x0c if k == 0 => plain(Some(F::A4B4G4R4_UNORM_PACK16), [Unorm(4); 4]),
-        0x0d | 0x0e => {
-            return Err(format!(
-                "a texture of channels {:#x}, the 16-bit packed channels with a one-bit alpha, whose bit order no source gives",
-                t.channels
-            ));
-        }
+        // GZ28r: the 16-bit packed channels with a one-bit alpha, from the
+        // low bits up: `R5G5B5A1` (0x0e) three of 5 bits and the one-bit
+        // channel at bit 15, `A1R5G5B5` (0x0d) the one-bit channel at bit 0
+        // and three of 5 bits. The order is Mesa's: the Vulkan driver's
+        // meta copy gives each `Channels` a format of its bits
+        // (`hk_cmd_meta.c`, `canonical_format_pipe`), `B5G5R5A1_UNORM`
+        // to 0x0e and `A1R5G5B5_UNORM` to 0x0d, whose channels
+        // `u_format.yaml` lists from the low bits as `UN5 UN5 UN5 UN1` and
+        // `UN1 UN5 UN5 UN5`. The host holds them as `A1R5G5B5` (B in the
+        // low bits) and `R5G5B5A1` (A in the low bits), the view taking
+        // each memory channel from its host component.
+        0x0e if k == 0 => Some(HostFormat {
+            format: F::A1R5G5B5_UNORM_PACK16,
+            etc: Option::None,
+            chans: [Unorm(5), Unorm(5), Unorm(5), Unorm(1)],
+            host_channel: [2, 1, 0, 3],
+        }),
+        0x0d if k == 0 => Some(HostFormat {
+            format: F::R5G5B5A1_UNORM_PACK16,
+            etc: Option::None,
+            chans: [Unorm(1), Unorm(5), Unorm(5), Unorm(5)],
+            host_channel: [3, 2, 1, 0],
+        }),
         0x36 => return Err("a texture of the emulated R32G32B32".into()),
         0x58..=0x5c => {
             let etc = Etc::of(t.channels, k).ok_or("an ETC texture")?;
@@ -290,6 +316,7 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
                 format,
                 etc: Some(etc),
                 chans,
+                host_channel: HOST_CHANNEL_IDENTITY,
             })
         }
         0x60..=0x6d => {
@@ -314,6 +341,7 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
                 format: ASTC[(t.channels - 0x60) as usize][usize::from(srgb)],
                 etc: Option::None,
                 chans: [c, c, c, Unorm(8)],
+                host_channel: HOST_CHANNEL_IDENTITY,
             })
         }
         0x74..=0x7b => {
@@ -340,6 +368,7 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
                 format,
                 etc: Option::None,
                 chans,
+                host_channel: HOST_CHANNEL_IDENTITY,
             })
         }
         _ => Option::None,
@@ -531,7 +560,10 @@ pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImag
     ];
     if !image.depth {
         for (out, c) in components.iter_mut().zip(t.swizzle) {
-            *out = component(c)?;
+            *out = match format.host_channel.get(usize::from(c)) {
+                Some(&h) => component(h)?,
+                None => component(c)?,
+            };
         }
     }
     Ok(HostImage {
@@ -646,6 +678,7 @@ pub fn blank_image(image: &Image) -> Result<HostImage, String> {
             format,
             etc: None,
             chans: [chan; 4],
+            host_channel: HOST_CHANNEL_IDENTITY,
         },
         image_type,
         view_type,
@@ -744,6 +777,9 @@ pub struct HostSampler {
     /// The depth comparison of the sampler (GZ28k), which a `Dref` sample
     /// of a depth image takes.
     pub compare: Option<vk::CompareOp>,
+    /// Unnormalised coordinates (GZ28r): the host's
+    /// `unnormalizedCoordinates`, the sampler's `Pixel coordinates`.
+    pub unnormalised: bool,
     /// A cube sampled without seamless filtering (the sampler's `Seamful
     /// cube maps`, Vulkan's `VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT`),
     /// which needs the device's `VK_EXT_non_seamless_cube_map` (GZ28q).
@@ -820,6 +856,23 @@ pub fn custom_border(
     Ok(HostBorder::Int(out))
 }
 
+/// A custom border of memory channels as the host components that hold
+/// them (GZ28r): a border replaces the texel before the view's swizzle.
+fn to_host_components(border: HostBorder, host_channel: [u8; 4]) -> HostBorder {
+    fn put<T: std::marker::Copy + Default>(v: [T; 4], host_channel: [u8; 4]) -> [T; 4] {
+        let mut out = [T::default(); 4];
+        for (m, h) in host_channel.into_iter().enumerate() {
+            out[usize::from(h)] = v[m];
+        }
+        out
+    }
+    match border {
+        HostBorder::Float(v) => HostBorder::Float(put(v, host_channel)),
+        HostBorder::Int(v) => HostBorder::Int(put(v, host_channel)),
+        fixed => fixed,
+    }
+}
+
 fn filter(f: Filter, class: Class) -> vk::Filter {
     // The host filters no integer texture linearly; GL leaves one that asks
     // for it incomplete, so nothing is lost.
@@ -849,8 +902,26 @@ pub fn host_sampler(
     class: Class,
     pair: Option<&HostImage>,
 ) -> Result<HostSampler, String> {
+    // GZ28r: a sampler of `Pixel coordinates` is Vulkan's of unnormalised
+    // coordinates, which Mesa's Vulkan driver packs so
+    // (`hk_sampler.c`, `pack_sampler`). Vulkan allows it only on the base
+    // level, with one filter, a wrap of the edge or the border on the two
+    // axes it reads and no comparison; the guest's own driver held the
+    // guest to those rules, and a sampler that breaks them is refused by
+    // name rather than given to the host. Its host form reads the base
+    // level alone: no anisotropy and a level of detail of 0.
     if s.pixel_coordinates {
-        return Err("a sampler of unnormalised coordinates".into());
+        if let Some(w) = s.wrap[..2]
+            .iter()
+            .find(|w| !matches!(w, Wrap::ClampToEdge | Wrap::ClampToBorder))
+        {
+            return Err(format!(
+                "a sampler of unnormalised coordinates with a wrap of {w:?}"
+            ));
+        }
+        if s.compare.is_some() {
+            return Err("a sampler of unnormalised coordinates with a depth comparison".into());
+        }
     }
     let address = [
         address(s.wrap[0])?,
@@ -876,7 +947,8 @@ pub fn host_sampler(
             if !image.identity() {
                 return Err("a custom border under a swizzle".into());
             }
-            custom_border(words, image.format.chans, class)?
+            let border = custom_border(words, image.format.chans, class)?;
+            to_host_components(border, image.format.host_channel)
         }
     };
     let (mipmap, min_lod, max_lod) = match s.mip {
@@ -889,6 +961,23 @@ pub fn host_sampler(
     } else {
         mipmap
     };
+    if s.pixel_coordinates {
+        let f = filter(s.magnify, class);
+        return Ok(HostSampler {
+            mag: f,
+            min: f,
+            mipmap: vk::SamplerMipmapMode::NEAREST,
+            address,
+            min_lod: 0.0,
+            max_lod: 0.0,
+            anisotropy: None,
+            border,
+            mirror_clamp: false,
+            compare: None,
+            unnormalised: true,
+            non_seamless: s.seamful_cubes,
+        });
+    }
     Ok(HostSampler {
         mag: filter(s.magnify, class),
         min: filter(s.minify, class),
@@ -900,6 +989,7 @@ pub fn host_sampler(
         border,
         mirror_clamp: s.wrap.contains(&Wrap::MirroredClampToEdge),
         compare: s.compare.map(compare_op),
+        unnormalised: false,
         non_seamless: s.seamful_cubes,
     })
 }

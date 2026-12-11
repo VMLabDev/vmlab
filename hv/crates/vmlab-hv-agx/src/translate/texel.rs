@@ -316,6 +316,29 @@ mod model {
 }
 
 impl TexelFormat {
+    /// GZ28r: the packed float format of a `load` or a `store` of the ISA
+    /// (`rg11b10f`, `rgb9e5`), or `None` for another. One 32-bit element
+    /// holds the three channels, R in the low bits. Mesa's meta copy of an
+    /// image and a buffer (`hk_cmd_meta.c`, `load_store_formatted`) loads
+    /// and stores these formats natively, four 32-bit components with a
+    /// mask of all four; the fourth component of a load, which the format
+    /// lacks, reads one, as a missing alpha does in Vulkan (an assumption:
+    /// no source says what the chip gives there, and the copy drops it).
+    pub fn packed_float(isa_format: &str) -> Option<TexelFormat> {
+        let encoding = match isa_format {
+            "rg11b10f" => Encoding::Rg11B10F,
+            "rgb9e5" => Encoding::Rgb9E5,
+            _ => return None,
+        };
+        Some(TexelFormat {
+            bytes: 4,
+            encoding,
+            srgb: false,
+            store_swizzle: [0, 1, 2, 3],
+            load_swizzle: [0, 1, 2, SWIZZLE_ONE],
+        })
+    }
+
     /// The class of the values the shader holds.
     pub fn class(&self) -> Class {
         match self.encoding {
@@ -658,7 +681,7 @@ impl Tx<'_> {
     }
 
     /// The half float of `f`, in the low 16 bits.
-    fn half(&mut self, f: Id) -> Id {
+    pub(super) fn half(&mut self, f: Id) -> Id {
         let zero = self.f(0.0);
         let v2 = Type::Vector(Box::new(Type::Float), 2);
         let pair = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[f, zero]);
@@ -671,7 +694,7 @@ impl Tx<'_> {
     }
 
     /// The float of the half float in the low 16 bits of `h`.
-    fn unhalf(&mut self, h: Id) -> Id {
+    pub(super) fn unhalf(&mut self, h: Id) -> Id {
         let glsl = self.m.glsl();
         let v2 = Type::Vector(Box::new(Type::Float), 2);
         let pair = self
@@ -801,7 +824,7 @@ impl Tx<'_> {
 
     /// The words of a texel of `format` from the components `comps` (u32
     /// bits as the registers hold them): [`TexelFormat::encode`].
-    fn encode_texel(&mut self, format: &TexelFormat, comps: [Id; 4]) -> Vec<Id> {
+    pub(super) fn encode_texel(&mut self, format: &TexelFormat, comps: [Id; 4]) -> Vec<Id> {
         let u = u32_type();
         let src = format.sources();
         let zero = self.u(0);
@@ -869,7 +892,7 @@ impl Tx<'_> {
     }
 
     /// The components a load of the texel `words` gives: [`TexelFormat::decode`].
-    fn decode_texel(&mut self, format: &TexelFormat, words: &[Id]) -> [Id; 4] {
+    pub(super) fn decode_texel(&mut self, format: &TexelFormat, words: &[Id]) -> [Id; 4] {
         let mut mem: [Option<Id>; 4] = [None; 4];
         let bits_of = |t: &mut Self, f: Id| t.m.emit(op::BITCAST, &u32_type(), &[f]);
         match format.encoding {
