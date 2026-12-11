@@ -870,12 +870,18 @@ pub fn run(
     let mut translating = std::time::Duration::ZERO;
     let mut dispatched = 0usize;
     let mut pending = false;
+    // GZ31b (C2 of `GZ31-REPORT.md`): the job holds host storage images
+    // since the last `forget_images`, and a dispatch since the last wait
+    // stores by address.
+    let mut held = false;
+    let mut stored = false;
     for launch in launches(job, users)? {
         // GD10: an indirect launch's words may be the stores of the
         // dispatches before it.
         if pending && !matches!(launch.size, Size::Direct { .. }) {
             device.wait(users)?;
             pending = false;
+            stored = false;
         }
         let grid = grid(job, users, &launch)?;
         if grid.is_empty() {
@@ -900,7 +906,9 @@ pub fn run(
             if pending {
                 device.wait(users)?;
                 pending = false;
+                stored = false;
             }
+            held |= !dispatch.images.is_empty();
             let at = dispatch.at;
             let what = |e: String| format!("the kernel of the launch at {at:#x}: {e}");
             let by_address = dispatch.by_address;
@@ -909,10 +917,12 @@ pub fn run(
             }
             if by_address || !dispatch.decompress.is_empty() {
                 device.forget_images();
+                held = false;
             }
             let bytes = device.probe(users, dispatch)?;
             if by_address {
                 device.forget_images();
+                held = false;
             }
             let (keys, lost) = super::probe_set::read_set(&bytes).map_err(what)?;
             if lost != 0 {
@@ -942,6 +952,30 @@ pub fn run(
         if dispatch.samples() && pending && !by_address {
             device.wait(users)?;
             pending = false;
+            stored = false;
+        }
+        // GZ31b (C2): a launch that stores by address, as Mesa's clear of
+        // an image (`libagx_fill_uint4`, `libagx_fast_clear`) does, may
+        // write the bytes of an image the job holds as a host storage
+        // image. That image is written back at the wait after it, over
+        // the stores, and a later load of it would read the copy taken
+        // before them. So the images are written back and forgotten first.
+        if dispatch.stores && held && !by_address {
+            if pending {
+                device.wait(users)?;
+                pending = false;
+                stored = false;
+            }
+            device.forget_images();
+            held = false;
+        }
+        // GZ31b (C2): a storage image is read from guest memory when the
+        // launch is recorded, so a launch with one waits for the stores of
+        // the launches before it, as a launch that samples does.
+        if !dispatch.images.is_empty() && stored && pending {
+            device.wait(users)?;
+            pending = false;
+            stored = false;
         }
         // GZ28b: a compressed image is decompressed in guest memory before
         // the launch, after the launches before it wrote it there, and
@@ -950,8 +984,10 @@ pub fn run(
             if pending {
                 device.wait(users)?;
                 pending = false;
+                stored = false;
             }
             device.forget_images();
+            held = false;
             for c in &dispatch.decompress {
                 decompress(users, job.vm_slot, c)
                     .map_err(|e| format!("the kernel of the launch at {:#x}: {e}", dispatch.at))?;
@@ -964,13 +1000,18 @@ pub fn run(
                 device.wait(users)?;
             }
             device.forget_images();
+            held = false;
         }
+        held |= !dispatch.images.is_empty();
+        stored |= dispatch.stores;
         device.dispatch(users, dispatch)?;
         pending = true;
         if by_address {
             device.wait(users)?;
             device.forget_images();
             pending = false;
+            held = false;
+            stored = false;
         }
     }
     if pending {
