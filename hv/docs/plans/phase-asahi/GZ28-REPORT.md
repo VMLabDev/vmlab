@@ -1584,7 +1584,9 @@ work folder `/home/vmlab/src/stc/b1995`. The lines are in
 | **all** | 100 | 0 | 48 | 100 |
 
 No case logs a line of vmlab-hv past `INFO`, no case took more than 3.3 s,
-and no Xid and no lost device was seen.
+and no Xid and no lost device was seen. The same 100 then ran on lavapipe in the
+container (`GZ28_LAVAPIPE=1`, Mesa 26.3.1): 100 passed
+(`measure/gz28/gz28s-lavapipe.txt.gz`).
 
 Commands (in the checkout of the branch):
 
