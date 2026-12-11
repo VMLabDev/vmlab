@@ -1,27 +1,34 @@
-//! The harness of GZ28x (GD26 of "GX15 narrowed", asahi
-//! `hv/docs/plans/phase-asahi/GS1-GPU.md`): the two subgroup registers that
-//! Mesa's rewrite of an atomic on one address writes into a vertex or
-//! fragment program (GF46), `active_thread_index_in_simdgroup` and
-//! `total_active_threads_in_simdgroup`, each with the thread alone as its
-//! SIMD group.
+//! The harness of GZ28x and GZ28x2 (GD26 of "GX15 narrowed", asahi
+//! `hv/docs/plans/phase-asahi/GS1-GPU.md`, MD18: GQ13 O1): the subgroup
+//! registers and instructions of a vertex program, and of a fragment
+//! program without an instruction of the quad, each with the thread alone
+//! as its SIMD group, at lane 0.
 //!
 //! The corpus is `tests/corpus/vk_sg.jsonl`: the shaders of
 //! `hv/scripts/agx-oracle/vk-sg/`, each made into a graphics pipeline on
 //! Mesa's Vulkan driver for the AGX at the pin of GW2, on Mesa's drm-shim,
 //! by `hv/scripts/agx-vk-oracle.sh` (`SHADERS=vk-sg`). A shader whose name
-//! starts with `vs_` is a vertex shader. `elect` and `count` read one
-//! register each in a fragment program, `vs_elect` and `vs_count` in a
-//! vertex program; `atomic_count` and `atomic_samples` are the two programs
-//! of GF47 in GLSL: K2's atomic add of 1, and K1's add of the covered
-//! samples under "not a helper", which Mesa leaves a `simd` reduction
-//! because its operand differs by thread.
+//! starts with `vs_` is a vertex shader. A fragment and a vertex program
+//! for each row of the table of "GX15 narrowed": `elect` (register 58),
+//! `count` (59), `sg_index` (52 and the masks Mesa makes from it),
+//! `ballot` (`ballot`, `icmp_ballot`, `fcmp_ballot` and the votes),
+//! `reduce` (`simd` without `prefix`), `scan` (with `prefix`) and
+//! `shuffle` (`shuffle`, the first invocation, a broadcast); `vs_quad` has
+//! the quad forms, which are the thread's own in a vertex program, and
+//! `quad` is a fragment program with one, which stays refused by name.
+//! `atomic_count` and `atomic_samples` are the two programs of GF47 in GLSL:
+//! K2's atomic add of 1, and K1's add of the covered samples under "not a
+//! helper", which Mesa leaves a `simd` reduction because its operand
+//! differs by thread; `atomic_result` uses the atomic's result, which Mesa
+//! rewrites with a ballot, the first invocation and an exclusive count.
 //!
 //! For each program: D, every instruction's line equals Mesa's; T, it
-//! translates, but for `atomic_samples`, which is refused at its `simd` by
-//! name; E, the module, run by the executor, computes what the GLSL means
-//! by a reference written here: the colour of a fragment program at four
-//! pixels, the position of a vertex program at four vertices, and the word
-//! that `atomic_count` adds to, after one run at each of the four pixels.
+//! translates with no exchange, but for `quad`, which is refused at its
+//! quad `shuffle` by name; E, the module, run by the executor, computes
+//! what the GLSL means by a reference written here: the colour of a
+//! fragment program at four pixels, the position of a vertex program at
+//! four vertices, and the word the atomic programs add to, after one run at
+//! each of the four pixels.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -33,7 +40,7 @@ use vmlab_hv_agx::program::{Program, from_parts};
 use vmlab_hv_agx::translate::{Bindings, CfBinding, Stage, TABLE_SECOND, TABLE_TOP, translate};
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e).
-const PROGRAMS: usize = 6;
+const PROGRAMS: usize = 19;
 
 /// `st_tile r4_r5_r6_r7, 0, 255, 0, i32, xyzw` and `stop`: the epilog the
 /// driver links behind a fragment program's main part, as in
@@ -206,18 +213,56 @@ fn uniforms(name: &str) -> Vec<u32> {
     for (i, c) in constants.iter().enumerate() {
         u[10 + i] = c.to_bits();
     }
+    // GZ28x2: the words of the other programs, read from the NIR constant
+    // each promoted uniform replaced (`AGX_MESA_DEBUG=shaders`).
+    let words: &[(usize, u32)] = match name {
+        // The value of a true vote, 1.0.
+        "ballot" | "vs_ballot" => &[(10, 1f32.to_bits())],
+        // The mask of a whole subgroup, which the lowered reductions
+        // compare a ballot of `true` with, and the mask without lane 0.
+        "reduce" | "vs_sg_index" => &[(10, u32::MAX)],
+        "vs_quad" => &[(10, u32::MAX), (11, 0xffff_fffe)],
+        // The masks `gl_SubgroupLtMask` and `gl_SubgroupGtMask` shift.
+        "sg_index" => &[(10, u32::MAX), (11, 0xffff_fffe)],
+        // The identity of `smax`, which the GLSL compares with, and 1.0.
+        "vs_scan" => &[(10, 0x8000_0000), (11, 1f32.to_bits())],
+        // The colour's blue, and the mask the exclusive count shifts.
+        "atomic_result" => &[(13, 0), (14, u32::MAX)],
+        _ => &[],
+    };
+    for &(i, w) in words {
+        u[i] = w;
+    }
     u
 }
 
-/// What a fragment program's GLSL makes at (x, y), red, green and blue.
-fn colour(name: &str, x: u32, y: u32) -> [f32; 3] {
-    let _ = y;
+/// What a fragment program's GLSL makes at (x, y): red, green, blue and,
+/// for the programs of GZ28x2, alpha. Each subgroup is the thread alone
+/// (GD26): a ballot is bit 0, a reduction the operand, an exclusive scan
+/// the identity, a shuffle the operand.
+fn colour(name: &str, x: u32, y: u32) -> Vec<f32> {
+    let b = |c: bool| f32::from(u8::from(c));
     match name {
         // The thread is its group's only member, so it is elected,
         // straight and in the branch of odd x.
-        "elect" => [1.0, if x & 1 == 1 { 0.75 } else { 0.0 }, 0.0],
+        "elect" => vec![1.0, if x & 1 == 1 { 0.75 } else { 0.0 }, 0.0],
         // One active thread.
-        "count" => [0.25, (x as f32 + 0.5) / 64.0, 0.0],
+        "count" => vec![0.25, (x as f32 + 0.5) / 64.0, 0.0],
+        // Lane 0: the index, `1 << 0`, no lane below, and the lanes above
+        // in the low 16 bits.
+        "sg_index" => vec![0.0, 1.0, 0.0, 0xfffe as f32],
+        // The integer ballot, the two votes, the float ballot.
+        "ballot" => vec![b(x & 1 == 1), b(y & 1 == 1), b(x > 20), b(y > x)],
+        "reduce" => vec![x as f32, y as f32, x as f32 + 0.5, (x * 3) as f32],
+        // The identities of `iadd`, `umin` (its high half) and `fmul`; the
+        // inclusive scan is the operand.
+        "scan" => vec![0.0, y as f32, 65535.0, 1.0],
+        "shuffle" => vec![
+            (x * 2) as f32,
+            (x + y) as f32,
+            (y * 5) as f32,
+            (x + 9) as f32,
+        ],
         _ => panic!("no colour for {name}"),
     }
 }
@@ -225,9 +270,37 @@ fn colour(name: &str, x: u32, y: u32) -> [f32; 3] {
 /// What a vertex program's GLSL makes at vertex `v`.
 fn position(name: &str, v: u32) -> [f32; 4] {
     let (x, y) = ((v & 1) as f32 * 2.0 - 1.0, (v >> 1) as f32 * 2.0 - 1.0);
+    let b = |c: bool| f32::from(u8::from(c));
+    let i = v as i32;
     match name {
         "vs_elect" => [x, y, 0.5, if v & 1 == 1 { 2.0 } else { 1.0 }],
         "vs_count" => [x, y, 0.5, 1.0],
+        // The index plus v, `1 << 0`, no lane below, and every lane from
+        // the thread's in the low 16 bits.
+        "vs_sg_index" => [v as f32, 1.0, 0.0, 65535.0],
+        "vs_ballot" => [b(v & 1 == 1), b(v > 1), b(v == 2), b(v != 3)],
+        "vs_reduce" => [
+            (i + 5) as f32,
+            (i - 2) as f32,
+            v as f32 + 1.5,
+            (v << 3) as f32,
+        ],
+        // The identities of `iadd` and of `smax` (compared with i32::MIN)
+        // and of `fadd`; the inclusive `smax` is the operand.
+        "vs_scan" => [0.0, (2 * i) as f32, 1.0, 0.0],
+        "vs_shuffle" => [
+            (2 * v) as f32,
+            (v + 4) as f32,
+            (5 * v) as f32,
+            (v + 9) as f32,
+        ],
+        // The quad forms are the thread's own in a vertex program.
+        "vs_quad" => [
+            (2 * v) as f32,
+            (v + 7) as f32,
+            (v + 3) as f32,
+            (v << 2) as f32,
+        ],
         _ => panic!("no position for {name}"),
     }
 }
@@ -304,7 +377,7 @@ fn registers(prog: &Program) -> Vec<String> {
 }
 
 #[test]
-fn the_two_registers_of_mesas_rewrite_are_the_thread_alone() {
+fn the_subgroup_programs_of_a_draw_are_the_thread_alone() {
     let corpus = corpus();
     assert_eq!(corpus.len(), PROGRAMS, "the corpus of mesa-26.3.1");
     let mut points = 0;
@@ -328,34 +401,42 @@ fn the_two_registers_of_mesas_rewrite_are_the_thread_alone() {
         };
         // T.
         let t = translate(&prog, stage, &bindings(p));
-        if name == "atomic_samples" {
-            // K1's form: the operand differs by thread, so Mesa keeps a
-            // `simd` reduction, which the card leaves refused (GQ13).
-            assert!(
-                reads("active_thread_index_in_simdgroup"),
-                "{name}: {read:?}"
-            );
+        if name == "quad" {
+            // A fragment program with an instruction of the quad stays
+            // refused at it by name (GX15, MD18: GQ13 O1).
             let Err(e) = t else {
-                panic!("{name}: translated, not refused at its simd");
+                panic!("{name}: translated, not refused at its quad shuffle");
             };
-            assert_eq!(e.op, "simd", "{name}: {e}");
-            assert!(e.why.contains("outside a kernel"), "{name}: {e}");
+            assert_eq!(e.op, "shuffle", "{name}: {e}");
+            assert!(
+                e.why.contains("quad") && e.why.contains("GX15"),
+                "{name}: {e}"
+            );
+            points += 1;
             continue;
         }
         let t = t.unwrap_or_else(|e| panic!("{name}: T: {e}"));
-        // E.
-        match name {
-            "elect" | "vs_elect" => {
-                assert!(
-                    reads("active_thread_index_in_simdgroup"),
-                    "{name}: {read:?}"
-                )
+        assert_eq!(t.interface.exchange_bytes, 0, "{name}: no exchange");
+        // The register or instruction each program is about.
+        let about = match name {
+            "elect" | "vs_elect" | "atomic_samples" => reads("active_thread_index_in_simdgroup"),
+            "count" | "vs_count" | "atomic_count" | "atomic_result" => {
+                reads("total_active_threads_in_simdgroup")
             }
-            _ => assert!(
-                reads("total_active_threads_in_simdgroup"),
-                "{name}: {read:?}"
-            ),
-        }
+            "sg_index" | "vs_sg_index" => reads("thread_index_in_simdgroup"),
+            "ballot" | "vs_ballot" => prog
+                .main
+                .iter()
+                .any(|i| matches!(i.op, Op::IcmpBallot | Op::FcmpBallot)),
+            "reduce" | "vs_reduce" | "scan" | "vs_scan" => {
+                prog.main.iter().any(|i| i.op == Op::Simd)
+            }
+            "shuffle" | "vs_shuffle" => prog.main.iter().any(|i| i.op == Op::Shuffle),
+            "vs_quad" => prog.main.iter().any(|i| i.op == Op::Quad),
+            _ => panic!("{name}: not in the corpus's list"),
+        };
+        assert!(about, "{name}: {read:?}");
+        // E.
         if is_vertex(p) {
             for v in VERTICES {
                 let got = run_vertex(&t.spirv, name, v);
@@ -363,12 +444,17 @@ fn the_two_registers_of_mesas_rewrite_are_the_thread_alone() {
                 assert_eq!(got, want, "{name} at vertex {v}: E");
                 points += 1;
             }
-        } else if name == "atomic_count" {
-            // K2's form: one run at each pixel adds 1 to the counter, as
-            // the GLSL does, whatever Mesa made of the subgroup.
+        } else if name.starts_with("atomic_") {
+            // GF47: K2's form adds 1 and K1's the covered samples (1 at one
+            // sample) at each pixel, as the GLSL does, whatever Mesa made of
+            // the subgroup; the form that uses the result reads the counter
+            // before its own add, one run after another.
             let bytes = RefCell::new(page());
-            for &(x, y) in &PIXELS {
-                run_fragment(&t.spirv, name, &bytes, x, y);
+            for (k, &(x, y)) in PIXELS.iter().enumerate() {
+                let got = run_fragment(&t.spirv, name, &bytes, x, y);
+                if name == "atomic_result" {
+                    assert_eq!(got[0], (k as f32).to_bits(), "{name} at ({x}, {y}): E");
+                }
                 points += 1;
             }
             let counter = device_word(&bytes.borrow(), DEVICE_PAGE + BUFFER as u64);
@@ -377,12 +463,12 @@ fn the_two_registers_of_mesas_rewrite_are_the_thread_alone() {
             let bytes = RefCell::new(page());
             for &(x, y) in &PIXELS {
                 let got = run_fragment(&t.spirv, name, &bytes, x, y);
-                let want = colour(name, x, y).map(f32::to_bits);
-                assert_eq!(got[..3], want[..], "{name} at ({x}, {y}): E");
+                let want: Vec<u32> = colour(name, x, y).iter().map(|c| c.to_bits()).collect();
+                assert_eq!(got[..want.len()], want[..], "{name} at ({x}, {y}): E");
                 points += 1;
             }
         }
     }
-    println!("GZ28x E: {PROGRAMS} programs, {points} points checked");
-    assert_eq!(points, 5 * 4);
+    println!("GZ28x2 E: {PROGRAMS} programs, {points} points checked");
+    assert_eq!(points, 18 * 4 + 1);
 }
