@@ -1875,6 +1875,98 @@ GZ28_DIR=<work folder> GZ28_NAMES=<the 30 names> measure/gz28/run.sh texture
 python3 measure/gz28/table.py measure/gz28/gz28r-texture.txt.gz 2
 ```
 
+## GZ28w: the `glsl` range GZ28h did not run, and a rerun of its smaller causes (#2007)
+
+Measured on helios on 2026-12-11 in the work folder
+`/home/vmlab/src/stc/b2007`, on RADV `renderD129` (`flock
+win3d-gpu-AMD1.lock`) with `measure/gz28/run.sh`, with the assets of
+`b1952` copied (from `b2005`, which holds a copy of them) and not
+rebuilt. The range and the first rerun are of the code of `next` at
+`4ce32afd4`; the rerun of W3 is of this card's `b97d48610`. No Xid and
+no lost device was seen, and no log of a run names one. Codes `W1` to
+`W5` are new and belong to this section.
+
+- **W1. `texture_functions` from 20,000 to 21,866.** All 1,867 cases
+  in five slices (four of 400 and one of 267), 639 to 679 s each:
+  1,842 Pass, 25 NotSupported, no failure. The lines are in
+  `measure/gz28w/glsl-20000.txt.gz`. With GZ28h's 22,076 cases (16 of
+  them in this range, run by name there) all 23,927 cases of `glsl` have
+  a result.
+
+  | Group | Cases | Pass | NotSupported |
+  |---|---|---|---|
+  | texture_functions.textureoffsetclamp_pcoffset | 173 | 148 | 25 |
+  | texture_functions.textureproj | 66 | 66 | 0 |
+  | texture_functions.textureprojgrad | 44 | 44 | 0 |
+  | texture_functions.textureprojgradoffset | 220 | 220 | 0 |
+  | texture_functions.textureprojgradoffset_pcoffset | 220 | 220 | 0 |
+  | texture_functions.textureprojlod | 44 | 44 | 0 |
+  | texture_functions.textureprojlodoffset | 220 | 220 | 0 |
+  | texture_functions.textureprojlodoffset_pcoffset | 220 | 220 | 0 |
+  | texture_functions.textureprojoffset | 330 | 330 | 0 |
+  | texture_functions.textureprojoffset_pcoffset | 330 | 330 | 0 |
+  | **all** | 1867 | 1842 | 25 |
+
+- **W2. The rerun by name.** Every failure of GZ28h's table except GX15,
+  `query_lod` (GZ28t), the sparse sample of a cube (GZ28u) and the rungs
+  of GD18 (GZ28v): 48 cases (`measure/gz28w/names.txt`), one run of
+  103 s at `4ce32afd4`, lines in `measure/gz28w/rerun-names.txt.gz`.
+  22 pass now, fixed by GZ30b, GZ30e and GZ28o to GZ28q:
+
+  | GZ28h cause | Cases | Pass now | Fail now, and its first line now |
+  |---|---|---|---|
+  | `iterproj`: a coefficient register named by a register | 16 | 4 | 12: the fragment shader reads a varying the vertex shader does not write (W4) |
+  | no line of vmlab-hv | 15 | 9 | 6: no line (W4) |
+  | a compressed tile in a mode the model does not decode | 6 | 6 | 0 |
+  | a solid tile whose copies differ | 4 | 0 | 4: the same |
+  | more thread groups on an axis than 65,535 | 3 | 0 | 3: the same |
+  | a coefficient source GZ9b does not bind | 3 | 3 | 0 |
+  | an atomic outside a kernel | 1 | 0 | 1: the same, fixed by W3 |
+  | **all** | 48 | 22 | 26 |
+
+- **W3. An atomic on a storage buffer in a fragment shader.**
+  `opaque_type_indexing.atomic_counter.dynamically_uniform_fragment`
+  writes GLSL's `atomicAdd` on a buffer in a fragment shader, which Mesa
+  writes as the device `atomic` (`agx_emit_atomic`). The translator took
+  it in a kernel only. It now takes it in a fragment shader too, as the
+  stores of a draw (GZ26b2d): the same atomic through the address table,
+  and the draw marked as one that writes guest memory
+  (`Interface::stores`). A vertex shader's stays refused by name, as the
+  vertex stage may run a vertex more than once, which repeats a store's
+  value but not an atomic's. Test:
+  `a_device_atomic_runs_in_a_kernel_and_a_fragment_shader`
+  (`memory_tests.rs`). The case, rerun at `b97d48610`: Pass
+  (`measure/gz28w/rerun-atomic.txt.gz`).
+- **W4. What is left, for the leader**, 25 cases in four causes, none of
+  them small:
+  - 12 `indexing.varying_array.*_dynamic_read` (`float`, `vec2`, `vec3`;
+    the `iterproj` of GZ28h): the fragment shader reads location 2,
+    component 0, where the vertex shader writes location 1, components 0
+    to 3 of a UVS of 8 (`draw.rs`, the check of GZ9b). The fragment
+    shader's inputs of a register-named coefficient are every bound
+    coefficient register (GZ30e), so the binding table names a place
+    that the vertex shader's UVS places differently: a follow-up of
+    GZ30b's dynamic index, in the placing of an array of varyings.
+  - 6 `builtin.precision_fp16_storage16b`, `atan2_y_subnormal.compute`
+    (4) and `inverse.compute.mat3` and `mat4`: wrong values, no line of
+    vmlab-hv; the precision of 16-bit arithmetic in a kernel.
+  - 4 `texture_gather.offset.*.2d.rgba8i.size_npot.*`: the decompression
+    of GZ28b refuses a solid tile whose eight copies differ, tile (0, 0)
+    of an `rgba8i` image.
+  - 3 `builtin.precision_fconvert.f16_to_{f32,i32,u32}_size_1`: 66,264
+    thread groups on axis 0, past the host's 65,535. The guest's
+    driver launches it as one, and `vkCmdDispatchBase` cannot split it on
+    the host (its base counts toward the limit): the translation would
+    need a base of its own in the work group ID.
+- **W5. The time.** The five slices took 3,251 s with the build and
+  the boot, about 1.7 s a case.
+
+```
+GZ28_DIR=<work folder> measure/gz28/run.sh glsl 20000 400   # and 20400, 20800, 21200; 21600 267
+GZ28_DIR=<work folder> GZ28_NAMES=measure/gz28w/names.txt measure/gz28/run.sh glsl
+python3 measure/gz28/table.py measure/gz28w/glsl-20000.txt.gz 3
+```
+
 ## GZ28v: a descriptor offset that the preamble computes, and a texture at an offset a kernel thread computes (#2006)
 
 Two causes of GZ28h's `glsl` failures, 69 cases of
