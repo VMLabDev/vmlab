@@ -286,7 +286,10 @@ fn a_linear_layered_target_stores_each_layer_a_layer_stride_on() {
     assert_eq!(target::decode_pbe(0, &pbe), Ok(t));
     let tree = t.tree().unwrap();
     assert_eq!(tree.layer_stride, layer_stride);
-    assert_eq!(t.span() as u64, 3 * layer_stride + u64::from(stride) * 8 + 16 * 4);
+    assert_eq!(
+        t.span() as u64,
+        3 * layer_stride + u64::from(stride) * 8 + 16 * 4
+    );
     let mut guest = vec![0u8; t.span()];
     let packed: Vec<u8> = (0..t.packed_size()).map(|i| byte(i, 3)).collect();
     t.store(&packed, &mut guest);
