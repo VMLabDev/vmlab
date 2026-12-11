@@ -2031,7 +2031,9 @@ fn later_variant(p: &Value) -> bool {
 }
 
 fn check_unroll_restart(select: impl Fn(u64) -> bool) {
-    check_reference("unroll_restart", ref_unroll_restart, |p| select(num(p, "variant")));
+    check_reference("unroll_restart", ref_unroll_restart, |p| {
+        select(num(p, "variant"))
+    });
 }
 
 fn check_reference(name: &str, reference: Reference, select: impl Fn(&Value) -> bool) {
