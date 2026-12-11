@@ -2433,3 +2433,104 @@ GZ28_DIR=<work folder> GZ28_CASES=<the 16 names> measure/gz28/run.sh draw.dynami
 GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_CASES=<the 50 names> measure/gz28/run.sh glsl
 python3 measure/gz28/table.py measure/gz28/gz28x-radv.txt.gz 3
 ```
+
+## GZ28x2 (design row GZ28r of GX15 narrowed): ballot, shuffle, simd and quad of a draw program (#2049)
+
+Part 2 of row GZ28r of "GX15 narrowed" (GS1-GPU.md), under the operator's
+answer to GQ13 (MD18: O1, GD26 as written, the quad stays refused). Codes
+`Y1` to `Y7` are new and belong to this section.
+
+- **Y1. What is built.** The translator chooses the SIMD group of a
+  program before it translates (`subgroup::group`, a value): GD13's
+  exchange in a kernel, GD26's thread alone in a vertex program and in a
+  fragment program without an instruction of the quad, none in an
+  end-of-tile program. Under GD26 (`Tx::alone`, `Tx::thread_alone`), by the
+  table of GX15 narrowed: `thread_index_in_simdgroup` (52) is 0, register
+  58 is 0 and 59 is 1 for an active thread (as in GZ28x); a ballot gives
+  bit 0, the condition (`ballot`, `icmp_ballot`, `fcmp_ballot`); `simd` and
+  `quad` without `prefix` give the operand and with `prefix` the identity
+  of the operation; `shuffle` gives the operand. In a vertex program the
+  quad forms and the quad's two registers (56, 57) are the thread's own as
+  well. No exchange, no barrier and no host feature is used.
+- **Y2. What stays refused, by name.** A fragment program with an
+  instruction of the quad (`quad`, the quad forms of the ballots and of
+  `shuffle`, registers 56 and 57) is refused at that instruction, before
+  translation: `an instruction of the quad in a fragment program, refused
+  (GX15, MD18: GQ13 O1)`. `simdgroup_index_in_threadgroup` (53) outside a
+  kernel is refused as having no thread group to index. `table.py` counts
+  both as GX15: its pattern now also takes `GX15`.
+- **Y3. The harness.** `tests/vk_sg.rs` over `tests/corpus/vk_sg.jsonl`,
+  now 19 programs of Mesa's Vulkan driver at mesa-26.3.1 on the drm-shim
+  (`SHADERS=vk-sg hv/scripts/agx-vk-oracle.sh`): for each row of the table
+  a fragment and a vertex program (`sg_index`, `ballot`, `reduce`, `scan`,
+  `shuffle`, with `elect` and `count` of GZ28x), `vs_quad` with the quad
+  forms in a vertex program, `quad`, a fragment program with a quad
+  `shuffle` that the test holds refused, the two programs of GF47
+  (`atomic_count`, `atomic_samples`) and `atomic_result`, an atomic whose
+  result is used (GF46's ballot, first invocation and exclusive count).
+  Each line equals Mesa's, each program but `quad` translates with no
+  exchange, and the executor's result equals a reference written in the
+  test: 73 points, and the sum of each atomic after one run at each of
+  four pixels is 4. Mesa lowers `subgroupMin` of a float, a clustered OR
+  and `subgroupShuffleXor` to loops of plain `shuffle`s with a ballot of
+  `true` compared with the full mask; under GD26 those loops give the
+  operand too.
+- **Y4. `fcmp_ballot` with an 8-bit immediate past 6 bits.** Mesa packs
+  the immediate's two high bits where AGX2 reads `abs` and `neg` of a
+  float source (Mesa's own disassembler prints `9.5` as `0.59375.abs`).
+  The translator refuses an `fcmp_ballot` source with `abs` or `neg` by
+  name, as it did in a kernel since GZ17. `ballot.frag` compares two
+  registers. Not seen in any rerun below.
+- **Y5. GU22 settled for K1 and K2.** The driver's programs of one K1 case
+  and one K2 case, dumped at the debug level in the lavapipe container
+  (`gz28x2-gu22.txt.gz`): both read `is_active_thread` first and then
+  registers 58 and 59, and neither has a `sample_mask`, a `zs_emit` or a
+  discard before them, so no sample is killed when the registers are read.
+  The 82 cases do not depend on GU22. Whether `is_active_thread` is clear
+  for a thread whose samples `sample_mask` killed earlier stays open in
+  general; no program of the reruns reaches that order.
+- **Y6. K1's last case.** `query_pool.concurrent_queries.primary_command_buffer`
+  passes the subgroup instructions now and stops at GZ26b4's line: an
+  occlusion query of a draw that writes a spilled render target by
+  address. It is a model case, not GX15.
+- **Y7. The quad cases.** Every case that fails in the reruns fails at a
+  quad `shuffle` of a fragment program: `dfdxsubgroup` and `dfdysubgroup`
+  build a derivative with `subgroupQuadBroadcast` (GF48). They stay
+  refused under MD18.
+
+### The rerun
+
+At `cf6e4fb04`, in the work folder `/home/vmlab/src/stc/b2049`, with the
+assets of `b2071` copied, in the lavapipe container (`GZ28_LAVAPIPE=1`,
+`vulkan-swrast 1:26.3.1-3`). The 82 cases of K1 and K2 are those of
+`gz28x-lavapipe.txt.gz`; the 8 of K3 the GX15 failures of `glsl` in
+`baseline.txt.gz`; the 296 the GX15 failures of `gz28h/glsl.txt.gz`. The
+lines are in `measure/gz28/gz28x2-lavapipe.txt.gz`. No case took more than
+4.3 s. Nothing ran on a host GPU.
+
+| Kind | Cases | Pass | Fail | First line of the failures |
+|---|---|---|---|---|
+| K2, `draw...indexed_draw.*nulldescriptor*` | 16 | 16 | 0 | none |
+| K1, `query_pool` | 66 | 65 | 1 | GZ26b4's spilled render target under an occlusion query (Y6) |
+| K3, the 6 `dynamic_*` | 6 | 6 | 0 | none |
+| K3, `dfdxsubgroup`, `dfdysubgroup` | 2 | 0 | 2 | the quad `shuffle` (Y2) |
+| GZ28h's 296 GX15 failures of `glsl` | 296 | 233 | 63 | the quad `shuffle` (Y2), all 63 |
+
+Of the 296: the 32 `atomic_operations.*_fragment*` and the 3
+`opaque_type_indexing.atomic_counter.*` pass, and of the 261 `derivate`
+cases the 198 `dynamic_*` pass and the 63 `*subgroup` stay refused. With
+GZ28x, 87 of the design's 90 cases pass (16 K2, 65 K1, 6 K3), 2 stay
+refused under MD18, and 1 stops at GZ26b4.
+
+Commands (in the checkout of the branch):
+
+```
+SHADERS=vk-sg hv/scripts/agx-vk-oracle.sh <work folder>
+cargo test -p vmlab-hv-agx --test vk_sg
+cargo test -p vmlab-hv-agx --lib translate::subgroup
+GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_PRINT=1 GZ28_LOG=info,vmlab_hv_devices::apple::agx::draw=debug GZ28_CASES=<one K1 case> measure/gz28/run.sh query_pool
+GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_CASES=<the 66 names> measure/gz28/run.sh query_pool
+GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_CASES=<the 16 names> measure/gz28/run.sh draw.dynamic_rendering.primary_cmd_buff.indexed_draw
+GZ28_DIR=<work folder> GZ28_LAVAPIPE=1 GZ28_CASES=<the 8 or the 296 names> measure/gz28/run.sh glsl
+python3 measure/gz28/table.py measure/gz28/gz28x2-lavapipe.txt.gz 3
+```

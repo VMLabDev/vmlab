@@ -1709,8 +1709,8 @@ subgroup instructions (GD13).
   subgroup instruction by name (GD8). Card #1996 narrows it ("GX15
   narrowed" below, GD26 and GD27): what stays refused is
   `simdgroup_index_in_threadgroup` outside a kernel, which has no thread
-  group to index, and, until GZ28s is built, a fragment program with an
-  instruction of the quad. The group `subgroups` of the Vulkan tests is
+  group to index, and a fragment program with an instruction of the quad
+  (MD18: GQ13 O1). Card #2049 (GZ28x2) built the rest of GD26. The group `subgroups` of the Vulkan tests is
   not in any baseline of GS3.
 - **GX16. A texture that the probe did not see** (GD18, rung 3): zero, a
   count and a log line.
@@ -1914,6 +1914,10 @@ property of the host (GU23), and clears 2 cases of the baselines.
   gives the guest's own count the value 1. Recommended: O1. Only the
   operator can weigh a small risk of a wrong ballot (GR24) against a
   refused program.
+
+  **Answered (MD18: GQ13 O1).** The operator, 2026-12-11: O1, GD26 as
+  written, and the quad instructions stay refused. GZ28s is not carded.
+  Card #2049 (GZ28x2) builds the rest of row GZ28r.
 
 ### Risks of GS3
 

@@ -61,11 +61,67 @@ fn the_forms_mesa_lowers_are_refused_by_name() {
 }
 
 #[test]
-fn a_subgroup_instruction_outside_a_kernel_is_refused_by_name() {
-    for stage in [Stage::Fragment, Stage::Compute] {
-        let e = translate_code(&BALLOT, stage).unwrap_err();
-        assert!(e.why.contains("outside a kernel"), "{stage:?}: {e}");
+fn a_subgroup_instruction_of_an_end_of_tile_program_is_refused_by_name() {
+    let e = translate_code(&BALLOT, Stage::Compute).unwrap_err();
+    assert!(e.why.contains("outside a kernel"), "{e}");
+}
+
+/// The quad forms of [`SHUFFLE`] (bit 26 clear) and of [`BALLOT`] (bit 48
+/// clear).
+fn quad_shuffle() -> [u8; 6] {
+    let mut code = SHUFFLE;
+    code[3] &= !0x04;
+    code
+}
+
+fn quad_ballot() -> [u8; 8] {
+    let mut code = BALLOT;
+    code[6] &= !1;
+    code
+}
+
+#[test]
+fn the_subgroup_instructions_of_the_thread_alone_translate_without_an_exchange() {
+    // GD26: a vertex program and a fragment program without an instruction
+    // of the quad. What each computes is the harness of `tests/vk_sg.rs`.
+    let mut fcmp = BALLOT;
+    fcmp[0] = 0xa2;
+    let mut simd = QUAD;
+    simd[3] |= 0x20;
+    assert_eq!(line(&simd), " simd     $r2, r2, iadd");
+    for code in [&SHUFFLE[..], &BALLOT, &fcmp, &simd, &SIMD_PREFIX] {
+        for stage in [Stage::Vertex, Stage::Fragment] {
+            let t = translate_code(code, stage)
+                .unwrap_or_else(|e| panic!("{stage:?} {code:02x?}: {e}"));
+            assert_eq!(t.interface.exchange_bytes, 0, "{stage:?} {code:02x?}");
+        }
     }
+    // The forms Mesa lowers stay refused by name.
+    let mut up = SHUFFLE;
+    up[4] |= 0x80;
+    let e = translate_code(&up, Stage::Fragment).unwrap_err();
+    assert!(e.why.contains("lowers"), "{e}");
+}
+
+#[test]
+fn an_instruction_of_the_quad_is_the_threads_own_in_a_vertex_program_and_refused_in_a_fragment_program()
+ {
+    assert_eq!(line(&quad_shuffle()), " shuffle  $r2, r2, r0h, quad");
+    let mut swap = quad_shuffle();
+    swap[4] |= 0x40;
+    let quad: [&[u8]; 4] = [&QUAD, &quad_shuffle(), &swap, &quad_ballot()];
+    for code in quad {
+        let t = translate_code(code, Stage::Vertex).unwrap_or_else(|e| panic!("{code:02x?}: {e}"));
+        assert_eq!(t.interface.exchange_bytes, 0);
+        let e = translate_code(code, Stage::Fragment).unwrap_err();
+        assert!(e.why.contains("quad") && e.why.contains("GX15"), "{e}");
+    }
+    // The refusal is the program's, ahead of any other instruction: a
+    // fragment program whose quad instruction follows a plain ballot.
+    let mut code = BALLOT.to_vec();
+    code.extend(QUAD);
+    let e = translate_code(&code, Stage::Fragment).unwrap_err();
+    assert_eq!((e.op, e.offset), ("quad", BALLOT.len()), "{e}");
 }
 
 #[test]
@@ -117,15 +173,29 @@ fn the_two_registers_of_mesas_rewrite_translate_in_a_vertex_or_fragment_program(
 }
 
 #[test]
-fn the_other_subgroup_registers_stay_refused_outside_a_kernel() {
-    // thread_index_in_simdgroup (52), simdgroup_index_in_threadgroup (53)
-    // and the quad's two (56, 57): the register field's low bits, 16 to 21.
-    for sr in [52u8, 53, 56, 57] {
+fn the_subgroup_registers_of_the_thread_alone_translate_and_the_group_index_is_refused() {
+    // The register field's low bits, 16 to 21.
+    let with = |sr: u8| {
         let mut code = TOTAL;
         code[2] = sr;
-        for stage in [Stage::Vertex, Stage::Fragment] {
-            let e = translate_code(&code, stage).unwrap_err();
-            assert_eq!(e.op, "mfsr", "{sr} {stage:?}: {e}");
-        }
+        code
+    };
+    // thread_index_in_simdgroup (52) in both stages.
+    for stage in [Stage::Vertex, Stage::Fragment] {
+        translate_code(&with(52), stage).unwrap_or_else(|e| panic!("{stage:?}: {e}"));
+    }
+    // simdgroup_index_in_threadgroup (53): no thread group to index.
+    for stage in [Stage::Vertex, Stage::Fragment] {
+        let e = translate_code(&with(53), stage).unwrap_err();
+        assert_eq!(e.op, "mfsr", "{stage:?}: {e}");
+        assert!(e.why.contains("simdgroup_index_in_threadgroup"), "{e}");
+    }
+    // The quad's two (56, 57): the thread's own in a vertex program, an
+    // instruction of the quad in a fragment program.
+    for sr in [56u8, 57] {
+        translate_code(&with(sr), Stage::Vertex).unwrap_or_else(|e| panic!("{sr}: {e}"));
+        let e = translate_code(&with(sr), Stage::Fragment).unwrap_err();
+        assert_eq!(e.op, "mfsr", "{sr}: {e}");
+        assert!(e.why.contains("quad"), "{e}");
     }
 }
