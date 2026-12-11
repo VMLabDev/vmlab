@@ -787,6 +787,9 @@ pub struct View {
     /// target's own width and height are those of its level.
     pub base: Option<(u32, u32)>,
     pub page_aligned_layers: bool,
+    /// A linear array's layer stride in bytes (`Layer stride (linear)` of
+    /// the extended word, GZ31e); 0 for the default of [`Miptree`].
+    pub linear_layer_stride: u64,
     /// The metadata of a compressed image (`Acceleration buffer`), at the
     /// view's first layer.
     pub meta: Option<u64>,
@@ -802,6 +805,7 @@ impl View {
         samples: 1,
         base: None,
         page_aligned_layers: false,
+        linear_layer_stride: 0,
         meta: None,
     };
 }
@@ -892,20 +896,31 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
             ));
         }
     };
+    let mut linear_layer_stride = 0;
     let (layout, levels, layers) = match layout {
         pbe::LINEAR => {
-            if extended && meta.is_none() {
-                return Err(name("a linear layered target".into()));
-            }
             if mipmapped {
                 return Err(name("a linear image with mipmaps".into()));
             }
+            // GZ31e: Mesa's Vulkan driver gives the view of a linear image
+            // whose view type is an array (`pack_pbe`) the extended word
+            // of a linear 2D array, its layers (`Depth (linear)`, less 1)
+            // and its layer stride (`Layer stride (linear)`, less 128 and
+            // in 128 bytes), whatever the dimension: a 2D end-of-tile
+            // store of it is its first layer, as of a GPU-tiled one.
+            let layers = if extended && meta.is_none() {
+                let word = u128::from(extended_word);
+                linear_layer_stride = (u64::from(bits(word, 11, 27)) << 7) + 0x80;
+                bits(word, 0, 11) + 1
+            } else {
+                1
+            };
             (
                 Layout::Linear {
                     stride: bits(raw, 104, 21) + 4,
                 },
                 1,
-                1,
+                layers,
             )
         }
         pbe::GPU => (
@@ -989,6 +1004,7 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         samples,
         base: (level != 0).then_some((image_width, image_height)),
         page_aligned_layers,
+        linear_layer_stride,
         meta,
     };
     let target = Target {
@@ -1111,7 +1127,7 @@ impl Target {
                 Layout::Linear { stride } => stride,
                 Layout::GpuTiled => 0,
             },
-            linear_layer_stride: 0,
+            linear_layer_stride: self.view.linear_layer_stride,
             page_aligned_layers: self.view.page_aligned_layers,
             compressed: false,
             samples: self.view.samples,
@@ -1485,6 +1501,12 @@ pub fn encode_target_pbe(target: &Target) -> [u8; PBE_SIZE as usize] {
         Layout::Linear { stride } => {
             fields.push(("Layout", u64::from(pbe::LINEAR)));
             fields.push(("Stride", u64::from(stride - 4)));
+            if v.layers > 1 || v.linear_layer_stride != 0 {
+                fields.push(("Extended", 1));
+                fields.push(("Depth (linear)", u64::from(v.layers)));
+                let stride = target.tree().expect("a linear array").layer_stride;
+                fields.push(("Layer stride (linear)", stride - 0x80));
+            }
         }
         Layout::GpuTiled => {
             fields.push(("Layout", u64::from(pbe::GPU)));

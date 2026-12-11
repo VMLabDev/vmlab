@@ -6879,6 +6879,78 @@ fn a_multisampled_depth_and_stencil_buffer_is_loaded_drawn_and_stored_sample_by_
     }
 }
 
+/// GZ31e: a fragment shader that writes the stencil reference (the 4
+/// `attachment_feedback_loop_layout` cases of GZ31, which GZ9b refused).
+/// The scene of [`ms_zs_scene`] of one sample, its fragment shader Mesa's
+/// `zs_emit` of the stencil from the uniform `u5l` (the program `stencil`
+/// of `vmlab-hv-agx/tests/corpus/vary.jsonl`) ahead of the uniform colour.
+/// The stencil test replaces with the reference, so every pixel of the
+/// left half takes the value the shader writes and not the draw's
+/// [`MS_ZS_REFERENCE`], and every pixel on the right keeps its own.
+#[test]
+fn a_fragment_shader_that_writes_the_stencil_reference_replaces_with_its_value() {
+    const WRITTEN: u8 = 0xc3;
+    let scene = ms_zs_scene(1);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    // mov r0l, u5l; pixwait 1, 0; zs_emit 255, r0l (Mesa's, as above).
+    let mut code = vec![
+        0x7e, 0x00, 0x0a, 0x09, 0x80, 0x00, 0x48, 0x01, 0x00, 0x00, 0x41, 0x7f, 0x00, 0x43,
+    ];
+    let (colour, p) = tri_program("uniform");
+    code.extend_from_slice(&colour);
+    write(FS_CODE, &code);
+    let reference = FS_UNIFORMS + 0x80;
+    write(reference, &u32::from(WRITTEN).to_le_bytes());
+    let start = p["colour"].as_u64().unwrap() as u32;
+    write(
+        FS_WORDS,
+        &program_words(
+            &[
+                target::encode_uniform_word(start, 8, FS_UNIFORMS),
+                target::encode_uniform_word(10, 2, reference),
+            ],
+            FS_CODE,
+            0,
+            None,
+        ),
+    );
+    let Some(notes) = run_ms(&scene, 1) else {
+        return;
+    };
+    if notes
+        .iter()
+        .any(|n| n.contains("needs VK_EXT_shader_stencil_export"))
+    {
+        println!("SKIP: {notes:?}");
+        return;
+    }
+    assert!(notes.is_empty(), "{notes:?}");
+    let image = ms_zs_image(true, 1);
+    let span = read(&scene, image.address, image.span());
+    let mut values = vec![0u8; image.packed_size()];
+    image.load(&span, &mut values);
+    let mut wrong = Vec::new();
+    for y in 0..MS_ZS_SIDE {
+        for x in 0..MS_ZS_SIDE {
+            let got = values[(y * MS_ZS_SIDE + x) as usize];
+            let want = if x < MS_ZS_SIDE / 2 {
+                WRITTEN
+            } else {
+                ms_zs_stencil(x, y, 0)
+            };
+            if got != want && wrong.len() < 12 {
+                wrong.push(format!("({x}, {y}): {got:#x}, not {want:#x}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// GZ26b2d: the depth and stencil buffer of a multisampled render pass is
 /// laid out as a multisampled render target is, a pixel's samples side by
 /// side, its metadata in samples; and its host buffer holds every sample.

@@ -223,11 +223,7 @@ fn snorm_max(bits: u32) -> f32 {
     mask(bits - 1) as f32
 }
 
-/// The largest finite values of the 11-bit and 10-bit unsigned floats, and
-/// of the shared exponent format.
-fn ufloat_max(k: u32) -> f32 {
-    if k == 4 { 65024.0 } else { 64512.0 }
-}
+/// The largest finite value of the shared exponent format.
 const RGB9E5_MAX: f32 = 65408.0;
 const SRGB_LINEAR_TOP: f32 = 0.003_130_8;
 const SRGB_ENCODED_TOP: f32 = 0.040_45;
@@ -265,22 +261,46 @@ mod model {
         if c <= SRGB_ENCODED_TOP { lo } else { hi }
     }
 
-    /// The 11-bit unsigned float for `k` 4 and the 10-bit one for `k` 5:
-    /// the half float less its sign and its `k` low mantissa bits, rounded
-    /// to the nearest even.
+    /// The 11-bit unsigned float for `k` 4 and the 10-bit one for `k` 5,
+    /// from the float's bits in integer steps (GZ31e): its exponent
+    /// rebiased and its mantissa rounded to the nearest even once, a value
+    /// past the largest finite one that largest, one below the least
+    /// denormal half of it or less 0, a negative value or zero 0, and an
+    /// infinity an infinity. A NaN keeps the top bits of its mantissa (1
+    /// when they are 0), so a value that came from the format goes back to
+    /// the same bits, a NaN and a denormal included: Mesa's copy of an
+    /// image into this format unpacks the source's bits to floats and
+    /// stores them, and the copy is bitwise (`hk_cmd_meta.c`).
     pub fn ufloat(f: f32, k: u32) -> u32 {
-        let x = if f > 0.0 { f } else { 0.0 };
-        let x = if x < ufloat_max(k) { x } else { ufloat_max(k) };
-        let h = u32::from(f32_to_f16(x));
-        let v = (h + (1 << (k - 1)) - 1 + ((h >> k) & 1)) >> k;
-        let inf = 0x1f << (10 - k);
-        if f.is_nan() {
-            inf | 1
-        } else if f.is_infinite() && f > 0.0 {
-            inf
-        } else {
-            v
+        let mb = 10 - k;
+        let b = f.to_bits();
+        let e = (b >> 23) & 0xff;
+        let m = b & 0x7f_ffff;
+        let inf = 0x1f << mb;
+        if e == 0xff && m != 0 {
+            let top = m >> (23 - mb);
+            return inf | if top == 0 { 1 } else { top };
         }
+        if b >> 31 != 0 || b == 0 {
+            return 0;
+        }
+        if e == 0xff {
+            return inf;
+        }
+        let (v, s, base) = if e > 112 {
+            (m, 23 - mb, (e - 112) << mb)
+        } else {
+            ((1 << 23) | m, 136 - mb - e, 0)
+        };
+        if s > 31 {
+            return 0;
+        }
+        let q = v >> s;
+        let rem = v & ((1 << s) - 1);
+        let half = 1 << (s - 1);
+        let up = u32::from(rem > half || (rem == half && q & 1 == 1));
+        let r = base + q + up;
+        if r >= inf { inf - 1 } else { r }
     }
 
     pub fn ufloat_back(v: u32, k: u32) -> f32 {
@@ -729,28 +749,71 @@ impl Tx<'_> {
         self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, 0])
     }
 
+    /// [`model::ufloat`], step for step on the float's bits.
     fn ufloat(&mut self, f: Id, k: u32) -> Id {
-        let zero = self.f(0.0);
-        let x = self.fmax_to(f, zero);
-        let max = self.f(ufloat_max(k));
-        let x = self.fmin_to(x, max);
-        let h = self.half(x);
-        let kk = self.u(k);
-        let bias = self.u((1 << (k - 1)) - 1);
+        let u = u32_type();
+        let bool_ = Type::Bool;
+        let mb = 10 - k;
+        let b = self.m.emit(op::BITCAST, &u, &[f]);
+        let c23 = self.u(23);
+        let cff = self.u(0xff);
+        let e = self.uop(op::SHIFT_RIGHT_LOGICAL, b, c23);
+        let e = self.uop(op::BITWISE_AND, e, cff);
+        let mmask = self.u(0x7f_ffff);
+        let m = self.uop(op::BITWISE_AND, b, mmask);
+        let inf = self.u(0x1f << mb);
+        let zero = self.u(0);
         let one = self.u(1);
-        let odd = self.uop(op::SHIFT_RIGHT_LOGICAL, h, kk);
-        let odd = self.uop(op::BITWISE_AND, odd, one);
-        let v = self.uop(op::I_ADD, h, bias);
-        let v = self.uop(op::I_ADD, v, odd);
-        let v = self.uop(op::SHIFT_RIGHT_LOGICAL, v, kk);
-        let inf = self.u(0x1f << (10 - k));
-        let nan_v = self.u((0x1f << (10 - k)) | 1);
-        let is_inf = self.m.emit(op::IS_INF, &Type::Bool, &[f]);
-        let pos = self.m.emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[f, zero]);
-        let pos_inf = self.m.emit(op::LOGICAL_AND, &Type::Bool, &[is_inf, pos]);
-        let v = self.sel(&u32_type(), pos_inf, inf, v);
-        let nan = self.m.emit(op::IS_NAN, &Type::Bool, &[f]);
-        self.sel(&u32_type(), nan, nan_v, v)
+        // A NaN: the top bits of its mantissa, 1 for none.
+        let ts = self.u(23 - mb);
+        let top = self.uop(op::SHIFT_RIGHT_LOGICAL, m, ts);
+        let top_zero = self.m.emit(op::I_EQUAL, &bool_, &[top, zero]);
+        let top = self.sel(&u, top_zero, one, top);
+        let nan_v = self.uop(op::BITWISE_OR, inf, top);
+        let e_max = self.m.emit(op::I_EQUAL, &bool_, &[e, cff]);
+        let m_some = self.m.emit(op::I_NOT_EQUAL, &bool_, &[m, zero]);
+        let nan = self.m.emit(op::LOGICAL_AND, &bool_, &[e_max, m_some]);
+        // A finite positive value: rebiased and rounded to the nearest even.
+        let c112 = self.u(112);
+        let normal = self.m.emit(op::U_GREATER_THAN, &bool_, &[e, c112]);
+        let implicit = self.u(1 << 23);
+        let full = self.uop(op::BITWISE_OR, m, implicit);
+        let v = self.sel(&u, normal, m, full);
+        let rebiased = self.uop(op::I_SUB, e, c112);
+        let mbs = self.u(mb);
+        let base = self.uop(op::SHIFT_LEFT_LOGICAL, rebiased, mbs);
+        let base = self.sel(&u, normal, base, zero);
+        let c136 = self.u(136 - mb);
+        let ds = self.uop(op::I_SUB, c136, e);
+        let s = self.sel(&u, normal, ts, ds);
+        let c31 = self.u(31);
+        let far = self.m.emit(op::U_GREATER_THAN, &bool_, &[s, c31]);
+        let s = self.sel(&u, far, c31, s);
+        let q = self.uop(op::SHIFT_RIGHT_LOGICAL, v, s);
+        let low = self.uop(op::SHIFT_LEFT_LOGICAL, one, s);
+        let low = self.uop(op::I_SUB, low, one);
+        let rem = self.uop(op::BITWISE_AND, v, low);
+        let s1 = self.uop(op::I_SUB, s, one);
+        let half = self.uop(op::SHIFT_LEFT_LOGICAL, one, s1);
+        let above = self.m.emit(op::U_GREATER_THAN, &bool_, &[rem, half]);
+        let tie = self.m.emit(op::I_EQUAL, &bool_, &[rem, half]);
+        let odd = self.uop(op::BITWISE_AND, q, one);
+        let odd = self.m.emit(op::I_EQUAL, &bool_, &[odd, one]);
+        let tie_odd = self.m.emit(op::LOGICAL_AND, &bool_, &[tie, odd]);
+        let up = self.m.emit(op::LOGICAL_OR, &bool_, &[above, tie_odd]);
+        let up = self.sel(&u, up, one, zero);
+        let r = self.uop(op::I_ADD, base, q);
+        let r = self.uop(op::I_ADD, r, up);
+        let r = self.sel(&u, far, zero, r);
+        let past = self.m.emit(op::U_GREATER_THAN_EQUAL, &bool_, &[r, inf]);
+        let largest = self.u((0x1f << mb) - 1);
+        let r = self.sel(&u, past, largest, r);
+        // An infinity, a negative value or zero, then a NaN.
+        let r = self.sel(&u, e_max, inf, r);
+        let sign = self.uop(op::SHIFT_RIGHT_LOGICAL, b, c31);
+        let negative = self.m.emit(op::I_NOT_EQUAL, &bool_, &[sign, zero]);
+        let r = self.sel(&u, negative, zero, r);
+        self.sel(&u, nan, nan_v, r)
     }
 
     fn ufloat_back(&mut self, v: Id, k: u32) -> Id {
