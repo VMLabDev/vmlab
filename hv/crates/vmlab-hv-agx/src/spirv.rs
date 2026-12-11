@@ -116,6 +116,8 @@ pub mod op {
 #[allow(missing_docs)]
 pub mod num {
     pub const CAP_SHADER: u32 = 1;
+    /// `PrimitiveId` in a fragment shader (GZ30e).
+    pub const CAP_GEOMETRY: u32 = 2;
     pub const CAP_INT64: u32 = 11;
     pub const CAP_INT16: u32 = 22;
     pub const CAP_IMAGE_GATHER_EXTENDED: u32 = 25;
@@ -154,6 +156,7 @@ pub mod num {
     pub const DEC_OFFSET: u32 = 35;
     pub const BUILTIN_FRAG_COORD: u32 = 15;
     pub const BUILTIN_POINT_COORD: u32 = 16;
+    pub const BUILTIN_PRIMITIVE_ID: u32 = 7;
     pub const BUILTIN_LAYER: u32 = 9;
     pub const BUILTIN_VIEWPORT_INDEX: u32 = 10;
     pub const CAP_SHADER_VIEWPORT_INDEX_LAYER: u32 = 5254;
