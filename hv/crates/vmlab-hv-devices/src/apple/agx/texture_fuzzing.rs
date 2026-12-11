@@ -42,7 +42,7 @@ pub fn one(data: &[u8]) -> Option<texture::Texture> {
     for (n, srgb) in [(0, false), (7, true), (13, false)] {
         let astc = Astc::of(0x60 + n, srgb).unwrap();
         let mut out = [0u8; 144 * 8];
-        for block in data.chunks_exact(16).take(64) {
+        for block in data.as_chunks::<16>().0.iter().take(64) {
             astc.decode_block(block, &mut out);
         }
     }
