@@ -39,6 +39,13 @@
 //! that reaches into a neighbouring tile or level, the sampler's own bias
 //! and its level clamp are not looked up (the first approximation of GD20,
 //! for GZ27c's baseline to measure).
+//!
+//! A sample of a cube (GZ28u) looks up as a 2D array of six layers a cube:
+//! the face that the direction selects ([`cube_face`], Vulkan's cube map
+//! face selection) is the layer after `6 cube`, its coordinate the face's,
+//! and the gradients of an implicit level are carried onto the face
+//! ([`cube_gradient`], Vulkan's cube map derivative transformation). The
+//! renderer's block of a cube is that of its layers, six a cube.
 
 use super::Tx;
 use crate::spirv::{Id, Type, num, op, u32_type};

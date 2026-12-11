@@ -1449,6 +1449,9 @@ fn the_sparse_forms_of_a_cube_give_the_residency_of_the_face_they_read() {
     );
     assert_eq!(points, SETS.len() * PIXELS.len());
     assert!(resident > 0 && not_resident > 0);
-    assert_eq!(seen, [[true; 2]; 4], "a sample that reads only one kind of tile");
+    assert_eq!(
+        seen, [[true; 2]; 4],
+        "a sample that reads only one kind of tile"
+    );
     assert!(faces.iter().filter(|f| **f).count() >= 4, "{faces:?}");
 }
