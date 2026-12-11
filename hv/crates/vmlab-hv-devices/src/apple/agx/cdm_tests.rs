@@ -1029,6 +1029,8 @@ struct Recorder {
     at_wait: Option<(u64, [u32; 3])>,
     /// The formats the recorder binds no storage image of (GH10).
     unbound: Vec<ash::vk::Format>,
+    /// GZ28v: the keys a probe of the recorder finds.
+    probe_keys: Vec<u64>,
 }
 
 impl super::compute::Dispatcher for Recorder {
@@ -1045,6 +1047,22 @@ impl super::compute::Dispatcher for Recorder {
         ));
         self.dispatches.push(d);
         Ok(())
+    }
+
+    fn probe(
+        &mut self,
+        _: &mut super::uat::UserVm,
+        d: super::compute::Dispatch,
+    ) -> Result<Vec<u8>, String> {
+        use vmlab_hv_agx::translate::{PROBE_BYTES, PROBE_SLOTS_AT};
+        self.events.push(format!("probe {:#x}", d.at));
+        self.dispatches.push(d);
+        let mut b = vec![0u8; PROBE_BYTES as usize];
+        for (i, k) in self.probe_keys.iter().enumerate() {
+            let at = PROBE_SLOTS_AT as usize + 8 * i;
+            b[at..at + 8].copy_from_slice(&k.to_le_bytes());
+        }
+        Ok(b)
     }
 
     fn wait(&mut self, users: &mut super::uat::UserVm) -> Result<(), String> {
@@ -2611,4 +2629,176 @@ fn a_render_count_with_its_carry_is_past_its_limit_after_a_wrap() {
     assert!(cdm::render_count(0, 1) > highest);
     assert_eq!(cdm::render_count(u32::MAX, 0), highest);
     assert_eq!(cdm::render_count(7, 0), 7);
+}
+
+/// GZ28v: a kernel whose preamble copies a texture and its sampler from an
+/// offset it computes (class B of GZ21, `opaque_type_indexing.sampler
+/// .uniform.compute`: `load ts0, du4, r4` and `load ss1, du4, r4` after
+/// `iadd r4, r4, 24`) runs its probe first, after the launches before it,
+/// and then its real form with the table of what the probe found: the
+/// texture descriptor at the texture's key, decoded, and the host sampler
+/// of the sampler descriptor at the sampler's key. A probe that found
+/// nothing gives a table of one blank image and one default sampler.
+#[test]
+fn a_kernel_with_a_descriptor_at_a_computed_offset_runs_its_probe_first() {
+    use super::compute::{self, KernelComputed};
+    use super::fuzzing::{self, Scene};
+    use super::miptree::{Element, Shape, Tiling};
+    use super::queue::{Job, pipe};
+    use super::target::{encode_uniform_word, usc};
+    use super::texture::{Dimension, Texture, encode_texture};
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_agx::translate::SAMPLER_KEY;
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = words + 0x100;
+    let set = fuzzing::UVA + 4 * PAGE;
+    let uniforms = set + 0x2000;
+    let image_va = fuzzing::UVA + 5 * PAGE;
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+
+    let tex = encode_texture(&Texture {
+        dimension: Dimension::D2,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: image_va,
+        acceleration: None,
+        sparse: false,
+        shape: Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(4),
+            width: 16,
+            height: 16,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            min_levels: 0,
+            stride_levels: 0,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples: 1,
+        },
+    });
+    // Element 2 of an array of combined image samplers of 64 bytes: the
+    // texture at 128 of the set and its sampler 24 bytes after it.
+    let offset = 128u64;
+    write(set + offset, &tex);
+    write(set + offset + 24, &[0u8; 8]);
+    // u4 and u5 the set, u10 the offset.
+    let mut u = vec![0u8; 32];
+    u[..8].copy_from_slice(&set.to_le_bytes());
+    u[24..28].copy_from_slice(&(offset as u32).to_le_bytes());
+    write(uniforms, &u);
+
+    let hex = |parts: &[&str]| -> Vec<u8> {
+        let s: String = parts.concat();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    // `mov r4, u10`, `load ts0, du4, r4`, `iadd r4, ^r4.sx, 24`,
+    // `load ss1, du4, r4`, `stop`; the main part
+    // `smpf r0_r1_r2_r3, ts0, ss1, ^r0, 0, 2d, xyzw, auto_lod` and `stop`.
+    let preamble = hex(&[
+        "7e1194098000",
+        "ed00102000000010",
+        "0e11c88601000000",
+        "ad01112000000010",
+        "8800",
+    ]);
+    let main = hex(&["3101400000620f01", "8800"]);
+    let preamble_code = code + 0x400;
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((code - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&encode_uniform_word(8, 16, uniforms));
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0]);
+    list.extend_from_slice(&[usc::PRESHADER, 0, 0, 0]);
+    list.extend_from_slice(&((preamble_code - fuzzing::UVA) as u32).to_le_bytes());
+    write(words, &list);
+    write(code, &main);
+    write(preamble_code, &preamble);
+
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([32, 1, 1], [32, 1, 1]).barrier().terminate();
+    s.words[a + 4..a + 8].copy_from_slice(&pack(
+        "CDM Launch Word 1",
+        &[("Pipeline", words - fuzzing::UVA)],
+    ));
+    write(stream, &s.words);
+
+    let at = stream + a as u64;
+    let texture_key = set + offset;
+    let sampler_key = (set + offset + 24) | SAMPLER_KEY;
+    let mut r = Recorder {
+        probe_keys: vec![sampler_key, texture_key],
+        ..Recorder::default()
+    };
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
+    assert_eq!(
+        r.events,
+        [
+            format!("probe {at:#x}"),
+            format!("dispatch {at:#x} [1, 1, 1] of [32, 1, 1]"),
+            "wait".to_string(),
+        ]
+    );
+    let probe = &r.dispatches[0];
+    assert_eq!(probe.computed, KernelComputed::Probe);
+    assert!(!probe.stores && !probe.samples());
+    let real = &r.dispatches[1];
+    assert!(real.samples());
+    let KernelComputed::Table { keys, parts } = &real.computed else {
+        panic!("{:?}", real.computed);
+    };
+    // The texture first, then the sampler, as the table sorts them.
+    assert_eq!(keys, &vec![texture_key, sampler_key]);
+    assert_eq!(parts.textures.len(), 1);
+    assert_eq!(parts.textures[0].texture.address, image_va);
+    assert_eq!(
+        parts.textures[0].binding,
+        vmlab_hv_agx::translate::TABLE_BINDING
+    );
+    assert!(parts.blank.is_none());
+    assert_eq!(parts.samplers.len(), 1);
+
+    // A probe that found nothing: one blank image, one default sampler.
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
+    let KernelComputed::Table { keys, parts } = &r.dispatches[1].computed else {
+        panic!("{:?}", r.dispatches[1].computed);
+    };
+    assert_eq!(keys, &vec![vmlab_hv_agx::translate::EMPTY_KEY]);
+    assert!(parts.textures.is_empty() && parts.blank.is_some());
+    assert_eq!(parts.samplers.len(), 1);
 }

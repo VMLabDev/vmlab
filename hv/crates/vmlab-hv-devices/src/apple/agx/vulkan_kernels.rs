@@ -69,10 +69,14 @@
 use std::collections::HashMap;
 
 use ash::vk;
-use vmlab_hv_agx::translate::{HEAP_BINDING, KERNEL_PUSH_BYTES, TEXTURE_BINDING, UNIFORM_BINDING};
+use vmlab_hv_agx::translate::{
+    HEAP_BINDING, KERNEL_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT,
+    PUSH_KERNEL_LOOKUP, PUSH_KERNEL_PROBE, SAMPLER_TABLE_BINDING, TABLE_BINDING, TEXTURE_BINDING,
+    UNIFORM_BINDING,
+};
 
 use super::super::cdm;
-use super::super::compute::{self, Dispatch, ImageUse};
+use super::super::compute::{self, Dispatch, ImageUse, KernelComputed};
 use super::super::draw::TextureUse;
 use super::super::image::WrittenImage;
 use super::super::miptree::Miptree;
@@ -153,6 +157,13 @@ pub(super) struct Dispatches<'a> {
     pub(super) written: Vec<(u64, u64)>,
     /// A dispatch of the job held a `store` (GD14).
     pub(super) stores: bool,
+    /// GZ28v: the probe's buffer of the probe recorded since the last
+    /// wait, mapped, and its bytes once the wait has run; and the miss
+    /// count of each real launch with a table since the last wait, by its
+    /// address.
+    probe_map: Option<*mut u8>,
+    probe_bytes: Option<Vec<u8>>,
+    misses: Vec<(u64, *mut u8)>,
 }
 
 impl<'a> Dispatches<'a> {
@@ -176,6 +187,9 @@ impl<'a> Dispatches<'a> {
             image_bytes: 0,
             written: Vec::new(),
             stores: false,
+            probe_map: None,
+            probe_bytes: None,
+            misses: Vec::new(),
         }
     }
 
@@ -231,6 +245,8 @@ impl<'a> Dispatches<'a> {
             self.texture_bytes = 0;
             self.recorded = 0;
             self.launches.clear();
+            self.probe_map = None;
+            self.misses.clear();
         }
     }
 
@@ -315,6 +331,16 @@ impl<'a> Dispatches<'a> {
                 .map(|s| s.binding)
                 .collect::<Vec<_>>(),
             heap: sampled.heap.len() as u32,
+            table_images: match &dispatch.computed {
+                KernelComputed::Table { parts, .. } => {
+                    (parts.textures.len() + usize::from(parts.blank.is_some())) as u32
+                }
+                _ => 0,
+            },
+            table_samplers: match &dispatch.computed {
+                KernelComputed::Table { parts, .. } => parts.samplers.len() as u32,
+                _ => 0,
+            },
         };
         // SAFETY: the function's contract.
         let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &layout)? };
@@ -710,6 +736,19 @@ impl<'a> Dispatches<'a> {
             return Err(what("a multisampled texture in a kernel".into()));
         }
         sampling::charge_texture_bytes(&mut self.texture_bytes, host.len() as u64).map_err(what)?;
+        // SAFETY: the function's contract.
+        unsafe { self.upload(&t.image, &host, &sampling::copies(&tree, &t.image)) }
+    }
+
+    /// A sampled image of `image` made from the host bytes `host` by a copy
+    /// recorded into the command buffer, which leaves it ready for the
+    /// compute stage; freed after the wait.
+    unsafe fn upload(
+        &mut self,
+        image: &sampling::HostImage,
+        host: &[u8],
+        copies: &[sampling::Copy],
+    ) -> VkResult<vk::ImageView> {
         // SAFETY: the function's contract: handles of this live device; the
         // command buffer is waited for before any object it uses is freed.
         unsafe {
@@ -717,15 +756,15 @@ impl<'a> Dispatches<'a> {
             std::ptr::copy_nonoverlapping(host.as_ptr(), staging.map, host.len());
             let buffer = staging.buffer;
             self.held.push(staging);
-            let made = self.gpu.sampled_image(&t.image)?;
+            let made = self.gpu.sampled_image(image)?;
             self.textures.push(made);
-            let copies: Vec<vk::BufferImageCopy> = super::super::sampling::copies(&tree, &t.image)
+            let copies: Vec<vk::BufferImageCopy> = copies
                 .iter()
                 .map(|c| {
                     vk::BufferImageCopy::default()
                         .buffer_offset(c.offset)
                         .image_subresource(vk::ImageSubresourceLayers {
-                            aspect_mask: t.image.aspect(),
+                            aspect_mask: image.aspect(),
                             mip_level: c.level,
                             base_array_layer: 0,
                             layer_count: c.layers,
@@ -738,11 +777,11 @@ impl<'a> Dispatches<'a> {
                 })
                 .collect();
             let range = vk::ImageSubresourceRange {
-                aspect_mask: t.image.aspect(),
+                aspect_mask: image.aspect(),
                 base_mip_level: 0,
-                level_count: t.image.levels,
+                level_count: image.levels,
                 base_array_layer: 0,
-                layer_count: t.image.layers,
+                layer_count: image.layers,
             };
             let cb = self.begin()?;
             let d = &self.gpu.device;
@@ -810,6 +849,12 @@ impl<'a> Dispatches<'a> {
             ));
         }
         self.stores |= dispatch.stores;
+        if dispatch.computed != KernelComputed::None && !self.gpu.features.computed {
+            return Err(format!(
+                "the launch at {:#x}: a descriptor at an offset the kernel computes, which needs shaderBufferInt64Atomics and shaderSampledImageArrayNonUniformIndexing, which {} lacks (GZ28v)",
+                dispatch.at, self.gpu.name
+            ));
+        }
         // GD11, O2 of GZ13: a kernel whose local memory the device does not
         // have is refused by name; GU8 found none in the corpus
         // (`GZ15-REPORT.md`).
@@ -878,6 +923,25 @@ impl<'a> Dispatches<'a> {
                 };
                 heap.push(made);
             }
+            // GZ28v: the table of a real launch of a kernel that computes a
+            // descriptor's offset: its images, or one blank one, and its
+            // samplers.
+            let mut table_views = Vec::new();
+            let mut table_samplers = Vec::new();
+            if let KernelComputed::Table { parts, .. } = &dispatch.computed {
+                for t in &parts.textures {
+                    table_views.push(self.texture(users, t)?);
+                }
+                if let Some(blank) = &parts.blank {
+                    let (host, copies) = sampling::blank_upload(blank);
+                    table_views.push(self.upload(blank, &host, &copies)?);
+                }
+                for h in &parts.samplers {
+                    let made = self.gpu.sampler(h)?;
+                    self.samplers.push(made);
+                    table_samplers.push(made);
+                }
+            }
             let uniforms = self.gpu.host_buffer(dispatch.uniforms.len() as u64)?;
             std::ptr::copy_nonoverlapping(
                 dispatch.uniforms.as_ptr(),
@@ -899,18 +963,19 @@ impl<'a> Dispatches<'a> {
                         .descriptor_count(views.len() as u32),
                 );
             }
-            if !texture_views.is_empty() {
+            if !texture_views.is_empty() || !table_views.is_empty() {
                 sizes.push(
                     vk::DescriptorPoolSize::default()
                         .ty(vk::DescriptorType::SAMPLED_IMAGE)
-                        .descriptor_count(texture_views.len() as u32),
+                        .descriptor_count((texture_views.len() + table_views.len()) as u32),
                 );
             }
-            if !samplers.is_empty() || !heap.is_empty() {
+            let sampler_count = samplers.len() + heap.len() + table_samplers.len();
+            if sampler_count != 0 {
                 sizes.push(
                     vk::DescriptorPoolSize::default()
                         .ty(vk::DescriptorType::SAMPLER)
-                        .descriptor_count((samplers.len() + heap.len()) as u32),
+                        .descriptor_count(sampler_count as u32),
                 );
             }
             let pool = d
@@ -1001,8 +1066,72 @@ impl<'a> Dispatches<'a> {
                         .image_info(&heap_infos),
                 );
             }
+            let table_infos: Vec<vk::DescriptorImageInfo> = table_views
+                .iter()
+                .map(|view| {
+                    vk::DescriptorImageInfo::default()
+                        .image_view(*view)
+                        .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                })
+                .collect();
+            if !table_infos.is_empty() {
+                writes.push(
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(TABLE_BINDING)
+                        .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                        .image_info(&table_infos),
+                );
+            }
+            let table_sampler_infos: Vec<vk::DescriptorImageInfo> = table_samplers
+                .iter()
+                .map(|s| vk::DescriptorImageInfo::default().sampler(*s))
+                .collect();
+            if !table_sampler_infos.is_empty() {
+                writes.push(
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(SAMPLER_TABLE_BINDING)
+                        .descriptor_type(vk::DescriptorType::SAMPLER)
+                        .image_info(&table_sampler_infos),
+                );
+            }
             d.update_descriptor_sets(&writes, &[]);
             let mut push = [0u8; KERNEL_PUSH_BYTES as usize];
+            // GZ28v: the probe's buffer, zeroed, of a probe (its set) or of
+            // a real launch with a table (its misses), and the table's
+            // sorted keys.
+            let word = |push: &mut [u8], at: u32, v: u64| {
+                push[at as usize..at as usize + 8].copy_from_slice(&v.to_le_bytes());
+            };
+            match &dispatch.computed {
+                KernelComputed::None => {}
+                KernelComputed::Probe => {
+                    let buffer = self.gpu.host_buffer(PROBE_BYTES)?;
+                    std::ptr::write_bytes(buffer.map, 0, PROBE_BYTES as usize);
+                    word(&mut push, PUSH_KERNEL_PROBE, buffer.address);
+                    self.probe_map = Some(buffer.map);
+                    self.held.push(buffer);
+                }
+                KernelComputed::Table { keys, .. } => {
+                    let buffer = self.gpu.host_buffer(PROBE_SLOTS_AT)?;
+                    std::ptr::write_bytes(buffer.map, 0, PROBE_SLOTS_AT as usize);
+                    word(&mut push, PUSH_KERNEL_PROBE, buffer.address);
+                    self.misses.push((dispatch.at, buffer.map));
+                    self.held.push(buffer);
+                    let bytes = 8 * keys.len().max(1);
+                    let table = self.gpu.host_buffer(bytes as u64)?;
+                    for (i, k) in keys.iter().enumerate() {
+                        std::ptr::copy_nonoverlapping(
+                            k.to_le_bytes().as_ptr(),
+                            table.map.add(8 * i),
+                            8,
+                        );
+                    }
+                    word(&mut push, PUSH_KERNEL_LOOKUP, table.address);
+                    self.held.push(table);
+                }
+            }
             push[..8].copy_from_slice(&table.to_le_bytes());
             push[8..16].copy_from_slice(&zero.to_le_bytes());
             push[16..40].copy_from_slice(&dispatch.global_words());
@@ -1278,6 +1407,26 @@ impl compute::Dispatcher for Dispatches<'_> {
         unsafe { self.record(users, &dispatch) }
     }
 
+    fn probe(&mut self, users: &mut UserVm, dispatch: Dispatch) -> Result<Vec<u8>, String> {
+        use compute::Dispatcher;
+        self.probe_bytes = None;
+        self.dispatch(users, dispatch)?;
+        self.wait(users)?;
+        // A launch whose threads save themselves was submitted and waited
+        // for as it was recorded (#1912), and the wait had nothing to run.
+        if self.probe_bytes.is_none()
+            && let Some(map) = self.probe_map.take()
+        {
+            // SAFETY: the buffer is held until the next wait, and its
+            // submission was waited for.
+            self.probe_bytes =
+                Some(unsafe { std::slice::from_raw_parts(map, PROBE_BYTES as usize) }.to_vec());
+        }
+        self.probe_bytes
+            .take()
+            .ok_or_else(|| "the probe of a launch read back no set (GZ28v)".to_string())
+    }
+
     fn wait(&mut self, users: &mut UserVm) -> Result<(), String> {
         if self.cb == vk::CommandBuffer::null() {
             return Ok(());
@@ -1287,6 +1436,27 @@ impl compute::Dispatcher for Dispatches<'_> {
         unsafe {
             self.record_downloads();
             let waited = self.submit_and_wait();
+            // GZ28v: the probe's set, and the misses of the real launches,
+            // before their buffers are freed.
+            if waited.is_ok() {
+                if let Some(map) = self.probe_map {
+                    self.probe_bytes =
+                        Some(std::slice::from_raw_parts(map, PROBE_BYTES as usize).to_vec());
+                }
+                for (at, map) in &self.misses {
+                    let m = PROBE_MISSES as usize;
+                    let misses = u32::from_le_bytes(
+                        std::slice::from_raw_parts(map.add(m), 4)
+                            .try_into()
+                            .expect("4 bytes"),
+                    );
+                    if misses != 0 {
+                        log::warn!(
+                            "apple/agx: GX16: the launch at {at:#x} took {misses} sample(s) of descriptors at computed offsets its probe did not see (rung 3 of GD18): they gave zero"
+                        );
+                    }
+                }
+            }
             self.drop_recorded();
             // #1912: a launch whose threads save themselves was submitted
             // when it was recorded, so none is left to save here.
@@ -1348,6 +1518,10 @@ pub(super) struct KernelLayout<'a> {
     pub(super) textures: &'a [u32],
     pub(super) samplers: &'a [u32],
     pub(super) heap: u32,
+    /// GZ28v: the sizes of the arrays of a table of computed textures and
+    /// samplers, 0 for none.
+    pub(super) table_images: u32,
+    pub(super) table_samplers: u32,
 }
 
 impl Gpu {
@@ -1403,6 +1577,21 @@ impl Gpu {
                         HEAP_BINDING,
                         vk::DescriptorType::SAMPLER,
                         layout.heap,
+                    ));
+                }
+                // GZ28v: the arrays of the table of computed descriptors.
+                if layout.table_images != 0 {
+                    bindings.push(binding(
+                        TABLE_BINDING,
+                        vk::DescriptorType::SAMPLED_IMAGE,
+                        layout.table_images,
+                    ));
+                }
+                if layout.table_samplers != 0 {
+                    bindings.push(binding(
+                        SAMPLER_TABLE_BINDING,
+                        vk::DescriptorType::SAMPLER,
+                        layout.table_samplers,
                     ));
                 }
                 k.set_layout = self

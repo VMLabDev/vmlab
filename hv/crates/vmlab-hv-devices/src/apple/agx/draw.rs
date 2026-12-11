@@ -249,6 +249,11 @@ pub struct Shader {
     pub table: Vec<TextureUse>,
     /// The one blank image of a table whose probe found no key.
     pub table_blank: Option<HostImage>,
+    /// GZ28v: the real form's samplers of the table, element `i` at
+    /// binding [`translate::SAMPLER_TABLE_BINDING`] `+ i`: the sampler of
+    /// the draw's sampler key `i`, or one default sampler where the probe
+    /// found none and the program declares the array.
+    pub table_samplers: Vec<HostSampler>,
     /// A vertex shader that writes `Layer` (GZ26b2b).
     pub layer: bool,
     /// The shader samples at a texel offset it computes, outside a gather
@@ -286,6 +291,7 @@ impl Shader {
             probe: None,
             table: Vec::new(),
             table_blank: None,
+            table_samplers: Vec::new(),
             layer: false,
             sample_offsets: false,
             primitive_id: false,
@@ -1727,7 +1733,7 @@ fn build(
     targets: &[Target],
     tile: &Tilebuffer,
     source: Source,
-    table: Option<&[[u8; TEXTURE_SIZE]]>,
+    table: Option<&Table>,
 ) -> Result<Shader, String> {
     let Source {
         stage,
@@ -1769,9 +1775,10 @@ fn build(
             Computed::Probe
         }
         None => Computed::Refused,
-        Some(descriptors) => Computed::Table {
-            images: (descriptors.len() as u32).max(1),
-            class: table_class(descriptors).map_err(|e| format!("{what} at {va:#x}: {e}"))?,
+        Some(table) => Computed::Table {
+            images: table.textures.len() as u32,
+            samplers: table.samplers.len() as u32,
+            class: table_class(&table.textures).map_err(|e| format!("{what} at {va:#x}: {e}"))?,
         },
     };
     // R1 of GZ25b: a fragment shader's write of a tile offset that no
@@ -1917,38 +1924,14 @@ fn build(
         &format!("{what} at {va:#x}"),
     )?;
     // GZ24: the table's images, element `i` the texture of key `i`.
-    let mut table_uses = Vec::new();
-    let mut table_blank = None;
-    if let Some(descriptors) = table {
-        let image = i.table_image.ok_or_else(|| {
-            format!("{what} at {va:#x}: the real form of a computed texture declares no table")
-        })?;
-        if descriptors.is_empty() {
-            table_blank = Some(
-                sampling::blank_image(&image)
-                    .map_err(|e| format!("{what} at {va:#x}, the blank table image: {e}"))?,
-            );
-        }
-        for (n, descriptor) in descriptors.iter().enumerate() {
-            let element = translate::Image {
-                binding: translate::TABLE_BINDING + n as u32,
-                ..image
-            };
-            let one = || -> Result<TextureUse, String> {
-                let texture = texture::decode_texture(descriptor)?;
-                let tree = texture.miptree()?;
-                let host = sampling::host_image(&texture, &tree, &element)?;
-                Ok(TextureUse {
-                    binding: element.binding,
-                    descriptor: *descriptor,
-                    texture,
-                    image: host,
-                })
-            };
-            table_uses
-                .push(one().map_err(|e| format!("{what} at {va:#x}, computed texture {n}: {e}"))?);
-        }
-    }
+    let TableParts {
+        textures: table_uses,
+        blank: table_blank,
+        samplers: table_samplers,
+    } = match table {
+        Some(table) => table_parts(i, table, &format!("{what} at {va:#x}"))?,
+        None => TableParts::default(),
+    };
     let mut uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
     background::zero_levels(&uniforms, &i.zero_levels)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
@@ -1985,6 +1968,7 @@ fn build(
         probe: (computed == Computed::Probe).then_some(source),
         table: table_uses,
         table_blank,
+        table_samplers,
         layer: i.layer,
         sample_offsets: i.sample_offsets,
         primitive_id: i.primitive_id,
@@ -2409,6 +2393,138 @@ pub fn log_program(what: &str, how: &str, program: &vmlab_hv_agx::program::Progr
     }
 }
 
+/// The descriptors of a table of computed textures (GZ24): the texture
+/// descriptor at each texture key, and the sampler descriptor at each
+/// sampler key (GZ28v), each in the order of the sorted keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Table {
+    pub textures: Vec<[u8; TEXTURE_SIZE]>,
+    pub samplers: Vec<[u8; SAMPLER_SIZE]>,
+}
+
+/// The table of the sorted `keys` of a probe's set (GZ24, GZ28v): the 24
+/// bytes of a texture descriptor at each key, and the 8 of a sampler
+/// descriptor at each key with [`translate::SAMPLER_KEY`], which sort
+/// after every texture's.
+pub fn read_table(users: &mut UserVm, slot: u32, keys: &[u64]) -> Result<Table, String> {
+    let mut table = Table::default();
+    for key in keys {
+        if key & translate::SAMPLER_KEY != 0 {
+            let at = key & !translate::SAMPLER_KEY;
+            let mut bytes = [0u8; SAMPLER_SIZE];
+            users.read(slot, at, &mut bytes).map_err(|f| {
+                format!("the descriptor of a sampler at a computed offset at {at:#x}: {f}")
+            })?;
+            table.samplers.push(bytes);
+        } else {
+            if !table.samplers.is_empty() {
+                return Err(format!("the key {key:#x} of a texture after a sampler's"));
+            }
+            let mut bytes = [0u8; TEXTURE_SIZE];
+            users.read(slot, *key, &mut bytes).map_err(|f| {
+                format!("the descriptor of a texture at a computed offset at {key:#x}: {f}")
+            })?;
+            table.textures.push(bytes);
+        }
+    }
+    Ok(table)
+}
+
+/// The sorted keys of a table padded with [`translate::EMPTY_KEY`] to
+/// [`translate::table_entries`], at least one (GZ24).
+pub fn padded_keys(mut keys: Vec<u64>) -> Vec<u64> {
+    if keys.is_empty() {
+        keys.push(translate::EMPTY_KEY);
+    }
+    keys.resize(
+        translate::table_entries(keys.len() as u32) as usize,
+        translate::EMPTY_KEY,
+    );
+    keys
+}
+
+/// The host samplers of a table's sampler descriptors (GZ28v), for a
+/// program that declares an array of `declared` of them: a sampler of a
+/// state store is 8 bytes with no border (GZ23), taken for the class of
+/// the table's textures; where the probe found none, one default sampler
+/// that no key reaches.
+pub fn table_samplers_of(table: &Table, declared: u32) -> Result<Vec<HostSampler>, String> {
+    if declared == 0 {
+        return Ok(Vec::new());
+    }
+    let class = table_class(&table.textures)?;
+    let mut out = Vec::with_capacity(table.samplers.len().max(1));
+    for (n, bytes) in table.samplers.iter().enumerate() {
+        let one = || -> Result<HostSampler, String> {
+            let sampler = texture::decode_sampler(bytes)?;
+            sampling::host_sampler(&sampler, None, class, None)
+        };
+        out.push(one().map_err(|e| format!("computed sampler {n}: {e}"))?);
+    }
+    if out.is_empty() {
+        let sampler = texture::decode_sampler(&[0u8; SAMPLER_SIZE])?;
+        out.push(sampling::host_sampler(&sampler, None, class, None)?);
+    }
+    Ok(out)
+}
+
+/// What a translation's table binds (GZ24, GZ28v): element `i` of the
+/// image array the texture of key `i`, or one blank image where the probe
+/// found no texture, and the samplers of the sampler array.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableParts {
+    pub textures: Vec<TextureUse>,
+    pub blank: Option<HostImage>,
+    pub samplers: Vec<HostSampler>,
+}
+
+/// The [`TableParts`] of `table` for a translation whose interface is
+/// `i`. Shared by draws and kernels (GZ28v).
+pub fn table_parts(
+    i: &translate::Interface,
+    table: &Table,
+    what: &str,
+) -> Result<TableParts, String> {
+    let mut out = TableParts {
+        samplers: table_samplers_of(table, i.table_samplers).map_err(|e| format!("{what}: {e}"))?,
+        ..TableParts::default()
+    };
+    // GZ28v: a program whose computed state stores are all samplers
+    // declares no image table.
+    if table.textures.is_empty() && i.table_image.is_none() {
+        return Ok(out);
+    }
+    let image = i.table_image.ok_or_else(|| {
+        format!("{what}: the real form of a computed texture declares no table")
+    })?;
+    if table.textures.is_empty() {
+        out.blank = Some(
+            sampling::blank_image(&image)
+                .map_err(|e| format!("{what}, the blank table image: {e}"))?,
+        );
+    }
+    for (n, descriptor) in table.textures.iter().enumerate() {
+        let element = translate::Image {
+            binding: translate::TABLE_BINDING + n as u32,
+            ..image
+        };
+        let one = || -> Result<TextureUse, String> {
+            let texture = texture::decode_texture(descriptor)?;
+            let tree = texture.miptree()?;
+            let host = sampling::host_image(&texture, &tree, &element)?;
+            Ok(TextureUse {
+                binding: element.binding,
+                descriptor: *descriptor,
+                texture,
+                image: host,
+            })
+        };
+        out.textures
+            .push(one().map_err(|e| format!("{what}, computed texture {n}: {e}"))?);
+    }
+    Ok(out)
+}
+
 /// The class of the textures of a draw's table (GZ24): one class, as the
 /// table is one array of one image type; `Float` for an empty table.
 pub fn table_class(descriptors: &[[u8; TEXTURE_SIZE]]) -> Result<Class, String> {
@@ -2451,16 +2567,7 @@ pub fn resolve(
                 p.lost
             );
         }
-        let mut descriptors = Vec::with_capacity(keys.len());
-        for key in &keys {
-            let mut bytes = [0u8; TEXTURE_SIZE];
-            users.read(slot, *key, &mut bytes).map_err(|f| {
-                what(format!(
-                    "the descriptor of a texture at a computed offset at {key:#x}: {f}"
-                ))
-            })?;
-            descriptors.push(bytes);
-        }
+        let descriptors = read_table(users, slot, &keys).map_err(what)?;
         let d = plan.draws[n].clone();
         let mut ends = [d.vs, d.fs];
         for end in &mut ends {
@@ -2480,14 +2587,7 @@ pub fn resolve(
             plan.shaders.push(made);
             *end = plan.shaders.len() - 1;
         }
-        let mut padded = keys;
-        if padded.is_empty() {
-            padded.push(translate::EMPTY_KEY);
-        }
-        padded.resize(
-            translate::table_entries(padded.len() as u32) as usize,
-            translate::EMPTY_KEY,
-        );
+        let padded = padded_keys(keys);
         let draw = &mut plan.draws[n];
         draw.vs = ends[0];
         draw.fs = ends[1];

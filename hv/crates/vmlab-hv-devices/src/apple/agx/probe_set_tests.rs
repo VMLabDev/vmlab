@@ -193,6 +193,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         probe: None,
         table: Vec::new(),
         table_blank: None,
+        table_samplers: Vec::new(),
         layer: false,
         sample_offsets: false,
         primitive_id: false,
