@@ -1797,6 +1797,7 @@ Command (in the checkout of the branch; the names file is the 190 cases):
 
 ```
 GZ28_DIR=<work folder> GZ28_NAMES=<names file> measure/gz28/run.sh glsl
+```
 
 ## GZ28r: the packed float and one-bit alpha formats, unnormalised samplers and a texel buffer (#1994)
 
