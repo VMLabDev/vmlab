@@ -336,6 +336,7 @@ impl Source {
                 cf_bindings: 0,
                 count: 0,
                 point_coord: translate::PointCoord::NotPoints,
+                outputs: 0,
             },
             extended: false,
         }
@@ -872,7 +873,7 @@ pub fn plan(
         vdm::walk(&mut read, stream).map_err(|e| format!("the VDM stream at {stream:#x}: {e}"))?
     };
     let mut plan = Plan::default();
-    let mut known: HashMap<(bool, u64, u64), usize> = HashMap::new();
+    let mut known: HashMap<(bool, u64, u64, u32), usize> = HashMap::new();
     let mut index_bytes = 0u64;
     for (n, d) in walked.iter().enumerate() {
         let what = |why: String| format!("draw {n}: {why}");
@@ -1125,7 +1126,7 @@ pub fn drawn_fragment_shader(ppp: &vdm::PppState) -> Option<vdm::FragmentShader>
 
 /// The key in a plan's `known` shaders of [`Shader::none`]: no program
 /// is at address 0.
-const NO_FRAGMENT_SHADER: (bool, u64, u64) = (false, 0, u64::MAX);
+const NO_FRAGMENT_SHADER: (bool, u64, u64, u32) = (false, 0, u64::MAX, 0);
 
 #[allow(clippy::too_many_arguments)]
 fn one(
@@ -1137,7 +1138,7 @@ fn one(
     tile: &Tilebuffer,
     d: &vdm::Draw,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<(bool, u64, u64), usize>,
+    known: &mut HashMap<(bool, u64, u64, u32), usize>,
     index_bytes: &mut u64,
 ) -> Result<Option<Draw>, String> {
     let topology = Topology::of(d.primitive)?;
@@ -1260,6 +1261,7 @@ fn one(
             Link::Fragment {
                 cf_bindings: fs.cf_bindings,
                 count: fs.cf_binding_count,
+                outputs,
                 // GZ30b: Mesa's GL driver writes the object type of a
                 // point draw from `sprite_coord_mode`
                 // (`agx_point_object_type`).
@@ -1635,10 +1637,13 @@ enum Link {
     },
     /// A fragment shader: its coefficient binding table and its entries,
     /// and what the draw's point coordinate reads ([`point_coord`]).
+    /// GZ28y: `outputs`, the size of the vertex shader's UVS, past which a
+    /// binding reads what no vertex shader wrote.
     Fragment {
         cf_bindings: u64,
         count: u32,
         point_coord: translate::PointCoord,
+        outputs: u32,
     },
 }
 
@@ -1685,7 +1690,7 @@ fn shader(
     link: Link,
     extended: bool,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<(bool, u64, u64), usize>,
+    known: &mut HashMap<(bool, u64, u64, u32), usize>,
 ) -> Result<usize, String> {
     let key = (
         stage == Stage::Vertex,
@@ -1704,7 +1709,12 @@ fn shader(
                 cf_bindings,
                 count,
                 point_coord,
+                ..
             } => cf_bindings << 10 | (point_coord as u64) << 8 | u64::from(count),
+        },
+        match link {
+            Link::Fragment { outputs, .. } => outputs,
+            Link::Vertex { .. } => 0,
         },
     );
     if let Some(at) = known.get(&key) {
@@ -1806,8 +1816,14 @@ fn build(
             heap_samplers,
             ..Bindings::default()
         },
-        Link::Fragment { point_coord, .. } => Bindings {
+        Link::Fragment {
             point_coord,
+            outputs,
+            ..
+        } => Bindings {
+            point_coord,
+            // GZ28y: a binding past the vertex shader's UVS reads 0.
+            uvs_outputs: outputs,
             tile: tile_map,
             samples: tile.samples,
             varyings: cf.0.clone(),

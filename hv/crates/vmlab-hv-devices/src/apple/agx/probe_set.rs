@@ -13,8 +13,22 @@
 //! path.
 
 use vmlab_hv_agx::translate::{
-    EMPTY_KEY, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST, PROBE_SLOTS_AT,
+    EMPTY_KEY, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST, PROBE_MISSES, PROBE_SLOTS_AT,
 };
+
+/// The miss count (GX16) in the buffer `bytes` of a real launch or draw
+/// with a table, taken: the count is read and set back to 0, so that each
+/// submission of a launch run in parts gives the misses of that
+/// submission only (N1 of #2006). 0 for a buffer too short to hold it.
+pub fn take_misses(bytes: &mut [u8]) -> u32 {
+    let at = PROBE_MISSES as usize;
+    let Some(word) = bytes.get_mut(at..at + 4) else {
+        return 0;
+    };
+    let misses = u32::from_le_bytes(word.try_into().expect("4 bytes"));
+    word.fill(0);
+    misses
+}
 
 /// The keys of a probe's set as a table: sorted, each once, without the
 /// empty slot's 0 or [`EMPTY_KEY`], refused past [`MAX_TABLE_IMAGES`].

@@ -70,7 +70,16 @@ pub const PUSH_STATUS: u32 = 48;
 /// without one leaves unread.
 pub const PUSH_SAVE: u32 = 56;
 pub const PUSH_RESUME: u32 = 64;
-pub const KERNEL_PUSH_BYTES: u32 = 88;
+/// GZ28y: after the two words of a computed texture, the first thread
+/// group of the part of the launch that the submission runs, one 64-bit
+/// word an axis. The host dispatches each part from group 0 and the
+/// kernel adds this base to `WorkgroupId`, and the base times the local
+/// size to `GlobalInvocationId`: so a launch of more thread groups on an
+/// axis than the host's `maxComputeWorkGroupCount` runs in parts of at
+/// most that many, which `vkCmdDispatchBase` cannot do, as its base
+/// counts toward the same limit (VUID-vkCmdDispatchBase-groupCountX-00421).
+pub const PUSH_GROUP_BASE: u32 = 88;
+pub const KERNEL_PUSH_BYTES: u32 = 112;
 
 /// #1912: the byte of the status word's buffer that a thread which saved
 /// itself sets to 1, so that the host submits the launch again.
@@ -231,7 +240,9 @@ impl Tx<'_> {
             Sr::Grid(c) => self.pixel(c),
             Sr::Group(c) => {
                 let var = self.uvec3_input(0, BUILTIN_WORKGROUP_ID);
-                self.uvec3_component(var, c)
+                let group = self.uvec3_component(var, c);
+                let base = self.group_base(c);
+                self.m.emit(op::I_ADD, &u32_type(), &[group, base])
             }
             Sr::Local(c) => {
                 let var = self.uvec3_input(1, BUILTIN_LOCAL_INVOCATION_ID);
@@ -252,6 +263,23 @@ impl Tx<'_> {
         })
     }
 
+    /// GZ28y: axis `c` of the first thread group of the part of the
+    /// launch ([`PUSH_GROUP_BASE`]).
+    fn group_base(&mut self, c: u32) -> Id {
+        let base = self.push_word(PUSH_GROUP_BASE + 8 * c);
+        self.m.emit(op::U_CONVERT, &u32_type(), &[base])
+    }
+
+    /// GZ28y: the place in the launch on axis `c` of the thread whose
+    /// place in the host's dispatch is `id`: `id` and the part's first
+    /// group times the local size.
+    pub(super) fn in_launch(&mut self, c: u32, id: Id) -> Id {
+        let base = self.group_base(c);
+        let local = self.m.constant_u32(self.bindings.local_size[c as usize]);
+        let first = self.m.emit(op::I_MUL, &u32_type(), &[base, local]);
+        self.m.emit(op::I_ADD, &u32_type(), &[first, id])
+    }
+
     /// The guard of the global size, at the start of a kernel: an
     /// invocation past the global size on any axis returns, or, in a kernel
     /// with a barrier, has its flag cleared (GZ15).
@@ -260,8 +288,16 @@ impl Tx<'_> {
         let b = Type::Bool;
         let mut inside = None;
         for c in 0..3 {
-            let id = self.pixel(c);
+            // GZ28y: in 64 bits, as the last group of a launch of nearly
+            // 2^32 threads on an axis has places past 32 bits.
+            let id = self.host_invocation(c);
             let id = self.m.emit(op::U_CONVERT, &w, &[id]);
+            let base = self.push_word(PUSH_GROUP_BASE + 8 * c);
+            let local = self
+                .m
+                .constant_u64(u64::from(self.bindings.local_size[c as usize]));
+            let first = self.m.emit(op::I_MUL, &w, &[base, local]);
+            let id = self.m.emit(op::I_ADD, &w, &[first, id]);
             let size = self.push_word(PUSH_GLOBAL + 8 * c);
             let lt = self.m.emit(op::U_LESS_THAN, &b, &[id, size]);
             inside = Some(match inside {

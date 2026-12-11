@@ -912,3 +912,82 @@ fn the_result_check_catches_a_program_of_another_operation() {
         assert!(caught.is_err(), "{real} passed as {other}");
     }
 }
+
+/// GZ28y: the conversions between a half and a float are exact on every
+/// half and round a float to nearest even, subnormal halves included: the
+/// translator writes them in integer operations, where `unpackHalf2x16`
+/// and `packHalf2x16` left the rounding and the subnormals to the host
+/// (dEQP's `precision_fp16_storage16b`, `atan2_y_subnormal` and
+/// `inverse`). Mesa's `f2f32` of 16 bits on all 65,536 halves, and its
+/// `f2f16` of 32 bits on the floats about every edge of the half: the
+/// subnormal halves and the boundary of the normal ones, the ties of
+/// each, and the largest finite half and the step to the infinity.
+#[test]
+fn a_half_converts_exactly_and_a_float_to_the_nearest_even_half() {
+    let program = |name: &str, bits: u64| {
+        let p = lines("alu.jsonl")
+            .into_iter()
+            .find(|p| p["name"] == name && num(p, "bits") == bits)
+            .unwrap_or_else(|| panic!("no {name} of {bits} bits"));
+        let program = program_of(&p).unwrap();
+        translate(&program, Stage::Fragment, &bindings()).unwrap()
+    };
+    let widen = program("f2f32", 16);
+    for h in 0..=u16::MAX {
+        let got = run(&widen, [u32::from(h), 0, 0, 0], 0, 0).unwrap()[0];
+        let want = f16_value(h);
+        if want.is_nan() {
+            assert!(f32::from_bits(got).is_nan(), "{h:#06x}: {got:#x}");
+        } else {
+            assert_eq!(got, want.to_bits(), "{h:#06x}");
+        }
+    }
+    let narrow = program("f2f16", 32);
+    let mut floats = Vec::new();
+    // Every exponent about the halves', each with mantissas at the ties
+    // of every shift and beside them.
+    for e in 95u32..=145 {
+        for m in [
+            0u32, 1, 0xfff, 0x1000, 0x1001, 0x2000, 0x3000, 0x40_0000, 0x40_0001, 0x3f_ffff,
+            0x7f_ffff, 0x7f_e000, 0x7f_f000, 0x7f_efff,
+        ] {
+            floats.push((e << 23) | m);
+        }
+        for shift in 1..24 {
+            let tie = 1u32 << (shift - 1);
+            for m in [
+                tie,
+                tie - 1,
+                tie + 1,
+                (1 << shift) | tie,
+                (3 << shift) | tie,
+            ] {
+                floats.push((e << 23) | (m & 0x7f_ffff));
+            }
+        }
+    }
+    // The largest finite half (65504), the last float that rounds to it
+    // and the first that rounds to the infinity (65520).
+    floats.extend([65504f32, 65519.996, 65520.0, 1e9, f32::INFINITY].map(f32::to_bits));
+    // And floats spread over every exponent.
+    let mut x = 0x1234_5678u32;
+    for _ in 0..20_000 {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        floats.push(x);
+    }
+    for f in floats {
+        for v in [f, f | 0x8000_0000] {
+            let got = run(&narrow, [v, 0, 0, 0], 0, 0).unwrap()[0];
+            let value = f32::from_bits(v);
+            if value.is_nan() {
+                assert!(
+                    got >> 16 == 0 && f16_value(got as u16).is_nan(),
+                    "{v:#x}: {got:#x}"
+                );
+            } else {
+                let want = u32::from(f16_bits(value));
+                assert_eq!(got, want, "{v:#x} ({value:e})");
+            }
+        }
+    }
+}

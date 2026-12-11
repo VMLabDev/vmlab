@@ -34,7 +34,7 @@ pub fn one(data: &[u8]) -> Option<Vec<(cdm::Launch, cdm::Grid)>> {
     for launch in launches {
         let grid = cdm::grid(&mut read, &launch).ok()?;
         assert!(grid.threads_per_group() <= cdm::MAX_LOCAL);
-        assert!(grid.groups().iter().all(|&g| g <= cdm::MAX_GROUPS));
+        assert!(grid.group_count() <= cdm::MAX_LAUNCH_GROUPS);
         out.push((launch, grid));
     }
     Some(out)

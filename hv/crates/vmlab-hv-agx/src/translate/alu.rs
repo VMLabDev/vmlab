@@ -50,25 +50,131 @@ impl Tx<'_> {
         self.m.emit(op::EXT_INST, &Type::Float, &operands)
     }
 
+    /// The half in the low 16 bits of `bits` as a 32-bit float, exactly.
+    /// GZ28y: in integer operations, not `unpackHalf2x16`, whose
+    /// treatment of a subnormal half the host chooses: the AGX keeps
+    /// subnormal halves (Mesa's `hk` names 16-bit denormals preserved),
+    /// and a host that flushed one made `atan2` of a subnormal `y` zero.
     pub(super) fn half_to_float(&mut self, bits: Id) -> Id {
-        let glsl = self.m.glsl();
-        let v2 = Type::Vector(Box::new(Type::Float), 2);
-        let pair = self
-            .m
-            .emit(op::EXT_INST, &v2, &[glsl, num::GLSL_UNPACK_HALF_2X16, bits]);
-        self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, 0])
+        let u = u32_type();
+        let b = Type::Bool;
+        let c = |tx: &mut Self, v: u32| tx.m.constant_u32(v);
+        let (c10, c13, c16, c31, c112) = (
+            c(self, 10),
+            c(self, 13),
+            c(self, 16),
+            c(self, 31),
+            c(self, 112),
+        );
+        let (c23, x8000, x3ff, x1f) = (c(self, 23), c(self, 0x8000), c(self, 0x3ff), c(self, 0x1f));
+        let zero = c(self, 0);
+        let sign = self.m.emit(op::BITWISE_AND, &u, &[bits, x8000]);
+        let sign = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[sign, c16]);
+        let e = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[bits, c10]);
+        let e = self.m.emit(op::BITWISE_AND, &u, &[e, x1f]);
+        let m = self.m.emit(op::BITWISE_AND, &u, &[bits, x3ff]);
+        let m13 = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[m, c13]);
+        // A normal half: the exponent rebiased by 112.
+        let e32 = self.m.emit(op::I_ADD, &u, &[e, c112]);
+        let e32 = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[e32, c23]);
+        let normal = self.m.emit(op::BITWISE_OR, &u, &[e32, m13]);
+        // An infinity or a NaN: the exponent all ones, the payload kept.
+        let x7f8 = c(self, 0x7f80_0000);
+        let special = self.m.emit(op::BITWISE_OR, &u, &[x7f8, m13]);
+        let top = self.m.emit(op::I_EQUAL, &b, &[e, c31]);
+        let value = self.m.emit(op::SELECT, &u, &[top, special, normal]);
+        // A zero or a subnormal half, m times 2^-24: a normal float, and
+        // the product exact.
+        let mf = self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[m]);
+        let scale = self.m.constant_f32(f32::from_bits(0x3380_0000));
+        let small = self.m.emit(op::F_MUL, &Type::Float, &[mf, scale]);
+        let small = self.m.emit(op::BITCAST, &u, &[small]);
+        let low = self.m.emit(op::I_EQUAL, &b, &[e, zero]);
+        let value = self.m.emit(op::SELECT, &u, &[low, small, value]);
+        let value = self.m.emit(op::BITWISE_OR, &u, &[value, sign]);
+        self.m.emit(op::BITCAST, &Type::Float, &[value])
     }
 
-    fn float_to_half(&mut self, f: Id) -> Id {
-        let glsl = self.m.glsl();
-        let zero = self.m.constant_f32(0.0);
-        let v2 = Type::Vector(Box::new(Type::Float), 2);
-        let pair = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[f, zero]);
-        self.m.emit(
-            op::EXT_INST,
-            &u32_type(),
-            &[glsl, num::GLSL_PACK_HALF_2X16, pair],
-        )
+    /// The 32-bit float `f` as a half in the low 16 bits, rounded to
+    /// nearest even, a result under the smallest normal half a subnormal
+    /// half and one past the largest an infinity. GZ28y: in integer
+    /// operations, not `packHalf2x16`, whose rounding and subnormal results
+    /// the host chooses. A NaN is a quiet NaN of its sign and payload.
+    pub(super) fn float_to_half(&mut self, f: Id) -> Id {
+        let u = u32_type();
+        let b = Type::Bool;
+        let x = self.m.emit(op::BITCAST, &u, &[f]);
+        let c = |tx: &mut Self, v: u32| tx.m.constant_u32(v);
+        let (one, c13, c16, c23) = (c(self, 1), c(self, 13), c(self, 16), c(self, 23));
+        let (x8000, xff, x7fffff, x1fff, x1000) = (
+            c(self, 0x8000),
+            c(self, 0xff),
+            c(self, 0x7f_ffff),
+            c(self, 0x1fff),
+            c(self, 0x1000),
+        );
+        let sign = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[x, c16]);
+        let sign = self.m.emit(op::BITWISE_AND, &u, &[sign, x8000]);
+        let e = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[x, c23]);
+        let e = self.m.emit(op::BITWISE_AND, &u, &[e, xff]);
+        let m = self.m.emit(op::BITWISE_AND, &u, &[x, x7fffff]);
+        // A rounding to nearest even of `kept`, whose dropped bits are
+        // `rest` of a half way `halfway`.
+        let round = |tx: &mut Self, kept: Id, rest: Id, halfway: Id| -> Id {
+            let above = tx.m.emit(op::U_GREATER_THAN, &b, &[rest, halfway]);
+            let tie = tx.m.emit(op::I_EQUAL, &b, &[rest, halfway]);
+            let odd = tx.m.emit(op::BITWISE_AND, &u, &[kept, one]);
+            let odd = tx.m.emit(op::I_EQUAL, &b, &[odd, one]);
+            let tie_up = tx.m.emit(op::LOGICAL_AND, &b, &[tie, odd]);
+            let up = tx.m.emit(op::LOGICAL_OR, &b, &[above, tie_up]);
+            let zero = tx.m.constant_u32(0);
+            let add = tx.m.emit(op::SELECT, &u, &[up, one, zero]);
+            tx.m.emit(op::I_ADD, &u, &[kept, add])
+        };
+        // A normal half (an exponent of 113 and more): a carry of the
+        // rounding goes into the exponent, up to the infinity 0x7c00.
+        let c112 = c(self, 112);
+        let eh = self.m.emit(op::I_SUB, &u, &[e, c112]);
+        let c10 = c(self, 10);
+        let eh = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[eh, c10]);
+        let top = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[m, c13]);
+        let kept = self.m.emit(op::BITWISE_OR, &u, &[eh, top]);
+        let rest = self.m.emit(op::BITWISE_AND, &u, &[m, x1fff]);
+        let normal = round(self, kept, rest, x1000);
+        let inf = c(self, 0x7c00);
+        let c143 = c(self, 143);
+        let over = self.m.emit(op::U_GREATER_THAN_EQUAL, &b, &[e, c143]);
+        let normal = self.m.emit(op::SELECT, &u, &[over, inf, normal]);
+        // A subnormal half or zero (an exponent under 113): the whole
+        // significand shifted right by 126 - e, at most 31; under 2^-25 it
+        // rounds to zero (an exponent under 102).
+        let x800000 = c(self, 0x80_0000);
+        let whole = self.m.emit(op::BITWISE_OR, &u, &[m, x800000]);
+        let c126 = c(self, 126);
+        let c102 = c(self, 102);
+        let floor = self.m.emit(op::U_LESS_THAN, &b, &[e, c102]);
+        let e_low = self.m.emit(op::SELECT, &u, &[floor, c102, e]);
+        let shift = self.m.emit(op::I_SUB, &u, &[c126, e_low]);
+        let kept = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[whole, shift]);
+        let mask = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[one, shift]);
+        let halfway = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[mask, one]);
+        let mask = self.m.emit(op::I_SUB, &u, &[mask, one]);
+        let rest = self.m.emit(op::BITWISE_AND, &u, &[whole, mask]);
+        let small = round(self, kept, rest, halfway);
+        let zero = c(self, 0);
+        let small = self.m.emit(op::SELECT, &u, &[floor, zero, small]);
+        let c113 = c(self, 113);
+        let is_small = self.m.emit(op::U_LESS_THAN, &b, &[e, c113]);
+        let value = self.m.emit(op::SELECT, &u, &[is_small, small, normal]);
+        // An infinity, or a NaN made quiet.
+        let payload = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[m, c13]);
+        let nan = c(self, 0x7e00);
+        let nan = self.m.emit(op::BITWISE_OR, &u, &[nan, payload]);
+        let is_nan = self.m.emit(op::I_NOT_EQUAL, &b, &[m, zero]);
+        let special = self.m.emit(op::SELECT, &u, &[is_nan, nan, inf]);
+        let all = self.m.emit(op::I_EQUAL, &b, &[e, xff]);
+        let value = self.m.emit(op::SELECT, &u, &[all, special, value]);
+        self.m.emit(op::BITWISE_OR, &u, &[value, sign])
     }
 
     /// A float source as a 32-bit float: a half widened, a minifloat
