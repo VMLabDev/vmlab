@@ -316,18 +316,44 @@ mod model {
 }
 
 impl TexelFormat {
-    /// GZ28r: the packed float format of a `load` or a `store` of the ISA
-    /// (`rg11b10f`, `rgb9e5`), or `None` for another. One 32-bit element
-    /// holds the three channels, R in the low bits. Mesa's meta copy of an
-    /// image and a buffer (`hk_cmd_meta.c`, `load_store_formatted`) loads
-    /// and stores these formats natively, four 32-bit components with a
-    /// mask of all four; the fourth component of a load, which the format
-    /// lacks, reads one, as a missing alpha does in Vulkan (an assumption:
-    /// no source says what the chip gives there, and the copy drops it).
-    pub fn packed_float(isa_format: &str) -> Option<TexelFormat> {
-        let encoding = match isa_format {
-            "rg11b10f" => Encoding::Rg11B10F,
-            "rgb9e5" => Encoding::Rgb9E5,
+    /// The packed format of a `load` or a `store` of the ISA, or `None`
+    /// for another: one 32-bit element holds every channel, R in the low
+    /// bits, and a mask leaves a component out but does not move the
+    /// others (Mesa's `ail_isa_format_supports_mask` is false for the
+    /// three).
+    ///
+    /// GZ28r: the packed floats `rg11b10f` and `rgb9e5`. Mesa's meta copy
+    /// of an image and a buffer (`hk_cmd_meta.c`, `load_store_formatted`)
+    /// loads and stores these formats natively, four 32-bit components
+    /// with a mask of all four; the fourth component of a load, which the
+    /// format lacks, reads one, as a missing alpha does in Vulkan (an
+    /// assumption: no source says what the chip gives there, and the copy
+    /// drops it).
+    ///
+    /// GZ31c: `rgb10a2` is `R10G10B10A2_UNORM` and nothing else
+    /// (`AIL_ISA_FORMAT_RGB10A2` of Mesa's `layout.h`): three 10-bit unorm
+    /// channels and a 2-bit unorm alpha. The ISA names no uint or snorm
+    /// form of it. The meta copy takes every format of those channels,
+    /// the uint and sint ones too, through `R10G10B10A2_UNORM`
+    /// (`canonical_format_pipe`), whose conversion to a float and back
+    /// gives each channel's bits again.
+    pub fn isa_packed(isa_format: &str) -> Option<TexelFormat> {
+        let (encoding, alpha) = match isa_format {
+            "rg11b10f" => (Encoding::Rg11B10F, SWIZZLE_ONE),
+            "rgb9e5" => (Encoding::Rgb9E5, SWIZZLE_ONE),
+            "rgb10a2" => {
+                let c = |bits, shift| {
+                    Some(Channel {
+                        kind: ChannelKind::Unorm,
+                        bits,
+                        shift,
+                    })
+                };
+                (
+                    Encoding::Channels([c(10, 0), c(10, 10), c(10, 20), c(2, 30)]),
+                    3,
+                )
+            }
             _ => return None,
         };
         Some(TexelFormat {
@@ -335,7 +361,7 @@ impl TexelFormat {
             encoding,
             srgb: false,
             store_swizzle: [0, 1, 2, 3],
-            load_swizzle: [0, 1, 2, SWIZZLE_ONE],
+            load_swizzle: [0, 1, 2, alpha],
         })
     }
 

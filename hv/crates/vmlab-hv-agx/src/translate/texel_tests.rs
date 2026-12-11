@@ -108,6 +108,20 @@ fn the_packed_floats_agree_with_their_extensions() {
     assert_eq!(f32::from_bits(e5.decode([w, 0, 0, 0])[0]), 65408.0);
 }
 
+/// GZ31c: Mesa's meta copy moves every format of 10, 10, 10 and 2 bits,
+/// its uint and sint ones too, through `rgb10a2`'s unorm conversion
+/// (`canonical_format_pipe`): a load and a store give each word back.
+#[test]
+fn rgb10a2_gives_every_word_back_through_its_floats() {
+    let f = TexelFormat::isa_packed("rgb10a2").unwrap();
+    f.check().unwrap();
+    assert_eq!(f.class(), Class::Float);
+    for v in 0..1024u32 {
+        let w = v | (1023 - v) << 10 | (v * 7 % 1024) << 20 | (v % 4) << 30;
+        assert_eq!(f.encode(f.decode([w, 0, 0, 0]))[0], w, "{w:#x}");
+    }
+}
+
 /// GZ28l: Mesa's PBE of a one-channel image names channel 0 for every
 /// component (`pack_pbe` sets red's and leaves the others at 0), and of a
 /// two-channel image channel 0 for blue and alpha: a channel takes the
