@@ -1482,6 +1482,7 @@ measure/gz28/run.sh tessellation 0 600
 measure/gz28/run.sh glsl <from> 400
 GZ28_NAMES=<names> measure/gz28/run.sh glsl
 python3 measure/gz28/table.py measure/gz28h/glsl.txt.gz 2
+```
 
 ## GZ28p: the `texture` and `query_pool` baselines (#1988)
 
