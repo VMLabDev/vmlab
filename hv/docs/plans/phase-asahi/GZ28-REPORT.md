@@ -1968,6 +1968,113 @@ GZ28_DIR=<work folder> GZ28_NAMES=measure/gz28w/names.txt measure/gz28/run.sh gl
 python3 measure/gz28/table.py measure/gz28w/glsl-20000.txt.gz 3
 ```
 
+## GZ28y: the 25 cases GZ28w left, and N1 of #2005 and #2006 (#2053)
+
+Measured on helios on 2026-12-11 in the work folder
+`/home/vmlab/src/stc/b2053`, on RADV `renderD129` (`flock
+win3d-gpu-AMD1.lock`) with `measure/gz28/run.sh` and `GZ28_NAMES` of the
+25 cases of W4 (`measure/gz28y/names.txt`). No assets were left on
+helios, so the Mesa userland, `deqp-vk`, m1n1 and the kernel of the stage
+gz22 were built again there (`run.sh assets`). Mesa's
+`agx_nir_lower_uvs.c`, `layout.h`, `layout.c`, `compression.cl` and
+`hk_cmd_clear.c` at `mesa-26.3.1` were read for facts (D3), nothing was
+copied. No Xid and no lost device was seen. Codes `Y1` to `Y7` are new and
+belong to this section.
+
+- **Y1. Launches past 65,535 thread groups on an axis** (3
+  `precision_fconvert.f16_to_*_size_1`, 66,264 groups on axis 0). The
+  M1 runs such a launch, so the model now does too (`cdm::check` refuses
+  only a launch of more than 2^32 groups, so a count of the grid fits 64
+  bits). A part of a split launch has at most `cdm::MAX_GROUPS` (65,535,
+  the Vulkan minimum of `maxComputeWorkGroupCount`) groups on each axis
+  (`cdm::part`), and its first group is in the kernel's push constants
+  (`translate::PUSH_GROUP_BASE`, `KERNEL_PUSH_BYTES` now 112): the host
+  dispatches each part from group 0 with `vkCmdDispatch`, and the kernel
+  adds the base to `WorkgroupId` and the base times the local size to
+  `GlobalInvocationId` (the guard of the global size in 64 bits). The
+  pipelines no longer take `DISPATCH_BASE`. W4 of GZ28w read the spec of
+  `vkCmdDispatchBase` (its base counts toward the limit,
+  VUID-vkCmdDispatchBase-groupCountX-00421); this design does not use a
+  base at all, so it was not probed on the host. The 66,264 groups ran
+  on RADV in these parts and the three cases pass. Tests:
+  `a_part_has_at_most_the_hosts_groups_on_each_axis` (`cdm_tests.rs`),
+  `the_grid_limits_are_held`,
+  `a_part_of_a_launch_reads_its_place_from_its_first_group`
+  (`kernel_tests.rs`, the executor) and, on a device,
+  `a_launch_of_more_groups_on_an_axis_than_the_host_runs_in_parts`
+  (`render_tests.rs`: 66,300 groups on x, and 2 by 66,000).
+- **Y2. fp16 precision** (4 `atan2_y_subnormal.compute` and
+  `inverse.compute.mat3`, `mat4`). The translator widened a half with
+  `unpackHalf2x16` and narrowed a result with `packHalf2x16`, whose
+  rounding and treatment of subnormal halves the host chooses; the AGX
+  keeps subnormal halves. Both are now integer operations (`alu.rs`,
+  `half_to_float` and `float_to_half`): a half widens exactly, and a float
+  narrows to the nearest even half, subnormal halves and the step to the
+  infinity included, a NaN to a quiet NaN of its sign and payload. Test:
+  `a_half_converts_exactly_and_a_float_to_the_nearest_even_half`
+  (`tests/alu.rs`: Mesa's `f2f32` of 16 bits on all 65,536 halves, and
+  its `f2f16` of 32 bits on the floats about every edge of the half, both
+  signs). The six cases pass.
+- **Y3. `varying_array.{float,vec2,vec3}_*_dynamic_read`** (12). Mesa
+  binds the fragment shader's array read at a computed index four
+  coefficient registers an element (`agx_link_varyings_vs_fs`, from each
+  element's UVS index), and the vertex shader packs each element into
+  only the components it writes (`agx_assign_uvs`). So the registers of
+  the last element reach past the UVS: UVS index 8 of a UVS of 8 for
+  `float`, 12 of 12 for `vec2`; `vec4` fits, which is why it passed. The
+  program never chooses those registers; since GZ30e the translation reads
+  every bound register, and the model refused the draw because no vertex
+  shader writes those places. A register bound past the vertex shader's
+  UVS now reads 0 and has no input of the host (`frag.rs`, `unwritten`;
+  `draw.rs` gives the fragment link the vertex shader's UVS size, and
+  keys the shader by it). Test:
+  `registers_bound_past_the_vertex_shaders_uvs_read_zero_and_have_no_input`
+  (`frag_tests.rs`). The twelve cases pass.
+- **Y4. The solid tiles whose copies differ**
+  (`texture_gather.offset.*.2d.rgba8i.size_npot.*`, 4). Neither the guest
+  nor the model wrote them. The debug line this card adds
+  (`image.rs`) gave: level 1 of a mipmapped 17 by 23 image, 8 by 11
+  pixels, metadata `0x0303030303030303` (solid) over texels
+  `00 42 42 00 42 42 42 42 ...`, the image's data. Level 1 has metadata
+  because its larger side, padded to 16, is 16
+  (`ail_is_level_allocated_compressed`), but it is not compressed, as its
+  smaller side is under 16 (`ail_is_level_logically_compressed`): the GPU
+  reads its texels plainly and never reads its metadata, which holds what
+  a buffer Mesa's allocator gave again held: no code of `hk` at the pin
+  writes the metadata of a new image. The model now keeps, for each compressed image, the levels
+  that are compressed (`miptree::Metadata::compressed`) and leaves the
+  others plain in the decompression before a kernel, in the reader of a
+  texture and in a render target. Test:
+  `a_level_whose_smaller_side_is_under_a_tile_is_not_compressed`
+  (`image_compressed_tests.rs`). The four cases pass.
+- **Y5. N1 of #2006.** A real launch with a table logged its GX16 misses
+  only in `wait()`, so a launch whose last part was submitted as it was
+  recorded (#1912) lost them. The misses are now taken after every
+  submission (`probe_set::take_misses`: read and set back to 0) and logged
+  for that launch (`Dispatches::log_misses`), so each is logged once.
+  Test: `the_misses_of_a_launch_are_taken_at_each_submission`
+  (`probe_set_tests.rs`).
+- **Y6. N1 of #2005.** The command block of GZ28t was not closed, so
+  every later block of this report was off by one; it is closed.
+- **Y7. The rerun.** The 25 cases at `80c42eb21` (Y1 to Y3, Y5):
+  21 Pass, the 4 of Y4 Fail on its debug line
+  (`measure/gz28y/rerun-80c42eb21.txt.gz`); at `b09ba7213` (Y4 too):
+  25 Pass, no case over 3.2 s, no warning
+  (`measure/gz28y/rerun-b09ba7213.txt.gz`).
+
+| GZ28w cause (W4) | Cases | Pass now |
+|---|---|---|
+| `varying_array` dynamic reads | 12 | 12 |
+| fp16 precision | 6 | 6 |
+| a solid tile whose copies differ | 4 | 4 |
+| more thread groups on an axis than 65,535 | 3 | 3 |
+| **all** | 25 | 25 |
+
+```
+GZ28_DIR=<work folder> measure/gz28/run.sh assets
+GZ28_DIR=<work folder> GZ28_NAMES=measure/gz28y/names.txt GZ28_LOG=info,vmlab_hv_devices::apple::agx::image=debug measure/gz28/run.sh glsl
+```
+
 ## GZ28v: a descriptor offset that the preamble computes, and a texture at an offset a kernel thread computes (#2006)
 
 Two causes of GZ28h's `glsl` failures, 69 cases of
