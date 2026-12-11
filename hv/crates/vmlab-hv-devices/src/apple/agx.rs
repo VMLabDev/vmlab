@@ -77,6 +77,7 @@
 //! name until kernels are dispatched, where the job completed with nothing
 //! done before (GF31).
 
+pub mod astc;
 pub mod background;
 pub mod cdm;
 #[cfg(test)]
@@ -84,7 +85,6 @@ pub mod cdm_fuzzing;
 pub mod cmdbuf;
 pub mod cmdbuf_table;
 pub mod compute;
-pub mod astc;
 pub mod draw;
 pub mod etc;
 #[cfg(test)]
