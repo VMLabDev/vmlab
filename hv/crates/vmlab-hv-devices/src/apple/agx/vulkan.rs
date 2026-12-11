@@ -1112,6 +1112,16 @@ type DrawKey = (
     u32,
 );
 
+/// The host write mask of render target `rt` (GZ31i): the components of
+/// `writes` (bit `c` for component `c`, `translate::Output::mask`) where
+/// the fragment shader names `rt`, else every component.
+pub fn write_mask(writes: &[(u32, u32)], rt: u32) -> vk::ColorComponentFlags {
+    match writes.iter().find(|(r, _)| *r == rt) {
+        Some((_, mask)) => vk::ColorComponentFlags::from_raw(mask & 0xf),
+        None => vk::ColorComponentFlags::RGBA,
+    }
+}
+
 /// The host form of a job's depth and stencil attachment (GZ9b): its format
 /// and aspects, and where each aspect's values are in the job's buffer of
 /// them, tightly packed rows.
@@ -3191,6 +3201,7 @@ impl Gpu {
                 None,
                 false,
                 true,
+                &[],
                 samples,
             )
         }
@@ -3202,7 +3213,8 @@ impl Gpu {
     /// when `cull` is set. With `zs`, the depth and stencil attachment
     /// formats (`UNDEFINED` for none), the depth and stencil state is
     /// dynamic too (GZ9b). The attachments have `samples` samples
-    /// (GZ26b2c).
+    /// (GZ26b2c). `writes` are the components `frag` writes into each
+    /// render target it names ([`write_mask`]).
     #[allow(clippy::too_many_arguments)]
     unsafe fn pipeline_of(
         &self,
@@ -3216,6 +3228,7 @@ impl Gpu {
         zs: Option<(vk::Format, vk::Format)>,
         provoking_last: bool,
         colour_writes: bool,
+        writes: &[(u32, u32)],
         samples: u32,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
@@ -3257,12 +3270,15 @@ impl Gpu {
             }
             let multisample = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(sample_count(samples));
-            let blend: Vec<_> = formats
-                .iter()
-                .map(|_| {
+            // GZ31i: a target takes only the components the fragment
+            // shader writes into it, as a `st_tile` keeps the others in
+            // the tile.
+            let blend: Vec<_> = (0u32..)
+                .zip(formats)
+                .map(|(rt, _)| {
                     vk::PipelineColorBlendAttachmentState::default().color_write_mask(
                         if colour_writes {
-                            vk::ColorComponentFlags::RGBA
+                            write_mask(writes, rt)
                         } else {
                             vk::ColorComponentFlags::empty()
                         },
@@ -6465,6 +6481,7 @@ impl Gpu {
                     Some(zs),
                     provoking_last,
                     colour_writes && !fs.is_none(),
+                    &fs.writes,
                     samples,
                 )?;
                 Ok(())
@@ -7080,6 +7097,7 @@ impl Gpu {
                     Some(formats),
                     false,
                     true,
+                    &[],
                     samples,
                 )?,
                 ZsPass::GatherDepth => {

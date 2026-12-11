@@ -420,3 +420,36 @@ fn a_point_coordinate_read_at_an_index_is_one_of_the_candidates() {
         [32.5 / POINT_SIDE, 16.5 / POINT_SIDE, 1.0 + fx, 2.0 + fx]
     );
 }
+
+/// `st_tile r4l_r4h, 0, 255, 0, u8norm, yz` (GZ31i): a store of the green
+/// and blue channels alone, as Mesa stores a colour write mask of G and B
+/// into a tile whose format masks natively, with no load of the tile.
+const STORE_YZ: &str = "0910000460fc0003";
+/// `ld_tile r4l_r4h, 0, 255, 0, u8norm, yz`.
+const LOAD_YZ: &str = "4910000468fc0003";
+
+/// GZ31i (E2 of GZ31d): an output takes the components of its `st_tile`s,
+/// so the host attachment keeps the others as the tile does, or all four
+/// when the program reads the tile, whose output then holds all of it.
+#[test]
+fn an_output_writes_the_components_of_its_stores_or_all_when_it_reads_the_tile() {
+    let b = bindings(Vec::new());
+    let masks = |main: &[&str]| -> Vec<(u32, u32)> {
+        let program = from_parts(&hex(main), None).unwrap();
+        let stores: Vec<_> = program
+            .main
+            .iter()
+            .filter(|i| i.op == crate::isa::Op::StTile)
+            .map(|i| i.modifier("mask"))
+            .collect();
+        assert_eq!(stores, [Some(0b0110)], "{main:?}");
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        t.interface.outputs.iter().map(|o| (o.rt, o.mask)).collect()
+    };
+    assert_eq!(masks(&["480c0000", STORE_YZ, "8800"]), [(0, 0b0110)]);
+    assert_eq!(masks(&[LOAD_YZ, "480c0000", STORE_YZ, "8800"]), [(0, 0b1111)]);
+    // A store of every channel writes all four.
+    let program = from_parts(&hex(&[STORE]), None).unwrap();
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    assert_eq!(t.interface.outputs[0].mask, 0b1111);
+}

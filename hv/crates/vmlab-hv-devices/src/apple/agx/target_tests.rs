@@ -796,3 +796,15 @@ fn the_4_bit_formats_with_alpha_in_the_low_bits_are_stored() {
     }
     assert!(Format::Rgba8Unorm.with_alpha_first().is_err());
 }
+
+/// GZ31i: a render target takes the components the fragment shader writes
+/// into it, and one the shader does not name every component.
+#[test]
+fn a_render_target_takes_only_the_components_its_shader_writes() {
+    use ash::vk::ColorComponentFlags as C;
+    let writes = [(0, 0b0110), (2, 0b1111)];
+    assert_eq!(vulkan::write_mask(&writes, 0), C::G | C::B);
+    assert_eq!(vulkan::write_mask(&writes, 1), C::RGBA);
+    assert_eq!(vulkan::write_mask(&writes, 2), C::RGBA);
+    assert_eq!(vulkan::write_mask(&[(0, 0)], 0), C::empty());
+}

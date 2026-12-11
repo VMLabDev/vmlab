@@ -184,6 +184,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         heap: Vec::new(),
         push,
         attachments: Vec::new(),
+        writes: Vec::new(),
         unstored: Vec::new(),
         varyings: Vec::new(),
         flat_last: false,
