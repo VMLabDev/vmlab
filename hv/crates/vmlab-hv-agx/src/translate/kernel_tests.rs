@@ -344,7 +344,7 @@ fn a_store_of_a_packed_float_format_converts_three_components_into_one_word() {
         let store = store_packed(format);
         let ins = crate::isa::decode_one(&store, 0).unwrap();
         assert!(
-            ins.disasm(0).starts_with("store")
+            ins.disasm(0).contains(" store ")
                 && ins.disasm(0).contains(&format!("{name}, xyz")),
             "{}",
             ins.disasm(0)
