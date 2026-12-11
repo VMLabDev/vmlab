@@ -179,6 +179,11 @@ pub enum SampleKind {
     Gather,
     /// `OpImageFetch` (other than the plain 2D fetch [`Env::fetch`] takes).
     Fetch,
+    /// `OpImageQueryLod` (GZ28t): the host computes the level of detail
+    /// of a sample at the coordinate from its derivatives, and answers
+    /// the level it would use and the level it computed in the first two
+    /// words.
+    QueryLod,
 }
 
 /// What an image instruction asks of the host's texture unit (GZ10c):
@@ -2158,6 +2163,17 @@ fn run_parsed(
                 image_operands(&mut q, &w[rest..], &|id| get(&values, id))?;
                 let texel = (env.sample)(&q);
                 texel_value(types, w[0], texel)
+            }
+            op::IMAGE_QUERY_LOD => {
+                let Val::SampledImage(image, sampler) = get(&values, w[2])? else {
+                    return Err(ExecError("a level query of a non-sampled image".into()));
+                };
+                let (dim, arrayed) = image_kinds.get(&image).copied().unwrap_or((0, false));
+                let mut q = Sample::new(SampleKind::QueryLod, image, dim, arrayed);
+                q.neighbour = probe.is_some();
+                q.sampler = Some(sampler);
+                q.coord = floats(&get(&values, w[3])?)?;
+                texel_value(types, w[0], (env.sample)(&q))
             }
             op::IMAGE_FETCH | op::IMAGE_READ => {
                 let Val::Image(binding) = get(&values, w[2])? else {

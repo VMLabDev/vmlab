@@ -53,6 +53,8 @@ pub mod op {
     pub const IMAGE_DREF_GATHER: u16 = 97;
     pub const IMAGE_READ: u16 = 98;
     pub const IMAGE_WRITE: u16 = 99;
+    /// The level of detail a sample would use (GZ28t).
+    pub const IMAGE_QUERY_LOD: u16 = 105;
     pub const CONVERT_F_TO_U: u16 = 109;
     pub const CONVERT_F_TO_S: u16 = 110;
     pub const CONVERT_S_TO_F: u16 = 111;
@@ -126,6 +128,8 @@ pub mod num {
     pub const CAP_IMAGE_MS_ARRAY: u32 = 48;
     pub const CAP_MIN_LOD: u32 = 42;
     pub const CAP_SAMPLED_CUBE_ARRAY: u32 = 45;
+    /// `OpImageQueryLod` (GZ28t).
+    pub const CAP_IMAGE_QUERY: u32 = 50;
     pub const CAP_SAMPLE_RATE_SHADING: u32 = 35;
     pub const CAP_INPUT_ATTACHMENT: u32 = 40;
     pub const CAP_INTERPOLATION_FUNCTION: u32 = 52;

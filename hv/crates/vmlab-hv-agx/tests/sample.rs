@@ -683,19 +683,147 @@ fn a_sample_at_level_zero_is_the_code_of_an_implicit_level() {
     assert_eq!(code("tex_2d"), code("lod_zero"));
 }
 
-/// A level query (`query_lod`, bit 31) is outside slice 4 and refused by
-/// name.
-#[test]
-fn a_level_query_is_refused() {
+/// Corpus program `name` with the `query_lod` bit (31) set on its `smpf`,
+/// and its dimension made `dim` where one is given: Mesa's form of
+/// `textureQueryLod` (`agx_emit_tex`, GZ28t).
+fn level_query(name: &str, dim: Option<u8>) -> (Value, Program) {
     let corpus = corpus();
-    let p = corpus.iter().find(|p| p["name"] == "tex_2d").unwrap();
-    let program = program_of(p).unwrap();
-    let smpf = program.main.iter().find(|i| i.op == Op::Smpf).unwrap();
+    let mut p = corpus.into_iter().find(|p| p["name"] == name).unwrap();
+    let program = program_of(&p).unwrap();
+    let at = program
+        .main
+        .iter()
+        .find(|i| i.op == Op::Smpf)
+        .unwrap()
+        .offset
+        + num(&p, "main_offset") as usize;
     let mut code = hex(p["code"].as_str().unwrap());
-    code[smpf.offset + 3] |= 0x80;
-    let program = decode_program(&code, None, 0).unwrap();
-    let e = translate(&program, Stage::Fragment, &bindings(p)).unwrap_err();
-    assert!(e.why.contains("query_lod"), "{e}");
+    code[at + 3] |= 0x80;
+    if let Some(d) = dim {
+        code[at + 5] = (code[at + 5] & !7) | d;
+    }
+    let text: String = code.iter().map(|b| format!("{b:02x}")).collect();
+    p["code"] = Value::String(text);
+    let program = program_of(&p).unwrap();
+    let smpf = program.main.iter().find(|i| i.op == Op::Smpf).unwrap();
+    assert!(smpf.disasm(smpf.offset).contains("query_lod"), "{name}");
+    (p, program)
+}
+
+/// GZ28t: a level query (`query_lod`) is `OpImageQueryLod` at the
+/// coordinate, without the layer of an array, through the sampler of the
+/// sample, and its first two components are the host's answer, the level
+/// the sample would use and the level it computed. A bias (`bias`, the
+/// sampler's LOD bias of the Vulkan driver) scales the coordinate by
+/// 2^bias, which adds the bias to the level the host computes from its
+/// derivatives, and is added to both components of a cube's answer. In a
+/// structured part (`bias_in_branch`) the query is taken ahead of the
+/// selection, at every pixel, and only its write runs under the flag.
+#[test]
+fn a_level_query_asks_the_host_for_the_level_at_the_coordinate() {
+    let val = spirv_val_present();
+    let dir = std::env::temp_dir().join(format!("vmlab-agx-qlod-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (d2, d3, cube) = (num::DIM_2D, num::DIM_3D, num::DIM_CUBE);
+    // The program, the dimension it is made, and the image it queries.
+    let cases: [(&str, Option<u8>, u32, bool, usize); 7] = [
+        ("tex_2d", None, d2, false, 2),
+        ("tex_2d_array", None, d2, true, 2),
+        ("tex_3d", None, d3, false, 3),
+        ("tex_cube", None, cube, false, 3),
+        ("bias", None, d2, false, 2),
+        ("bias", Some(6), cube, false, 3),
+        ("bias_in_branch", None, d2, false, 2),
+    ];
+    let mut points = 0;
+    for (name, dim, want_dim, arrayed, comps) in cases {
+        let what = format!("{name} as dim {want_dim}");
+        let (p, program) = level_query(name, dim);
+        let t = translate(&program, Stage::Fragment, &bindings(&p))
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        if val {
+            spirv_val(&t.spirv, &dir, &format!("qlod_{name}_{want_dim}"))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+        for u in UNIFORMS {
+            let words = u.words();
+            for &(x, y) in &PIXELS {
+                let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+                let sample = |q: &Sample| {
+                    if !q.neighbour {
+                        asked.borrow_mut().push(q.clone());
+                    }
+                    answer(q)
+                };
+                let none = |_, _, _, _| [0u32; 4];
+                let fc = [x as f32 + 0.5, y as f32 + 0.5, 0.0, RHW];
+                let env = Env {
+                    frag_coord: fc,
+                    sample_id: 0,
+                    invocation: [x, y, 0],
+                    uniforms: &words,
+                    fetch: &none,
+                    read: &none,
+                    inputs: &input,
+                    sample: &sample,
+                    vertex: [0; 2],
+                    push: &[],
+                    memory: &exec::no_memory,
+                };
+                let e = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let v: Vec<f32> = (0..4)
+                    .map(|c| {
+                        input(&InputAt {
+                            location: 0,
+                            component: c,
+                            flat: false,
+                            noperspective: false,
+                            at: At::Center,
+                            frag_coord: fc,
+                        })
+                    })
+                    .collect();
+                // `bias` takes its bias from u0, `bias_in_branch` from u1.
+                let biased = name.starts_with("bias");
+                let b = if name == "bias" { u.u0 } else { u.u1 };
+                let scale = if biased && want_dim != cube {
+                    b.exp2()
+                } else {
+                    1.0
+                };
+                let mut q = Sample::new(SampleKind::QueryLod, TEXTURE_BINDING, want_dim, arrayed);
+                q.sampler = Some(SAMPLER_BINDING + 1);
+                q.coord = v[..comps].iter().map(|c| c * scale).collect();
+                let a = answer(&q);
+                let add = if biased && want_dim == cube { b } else { 0.0 };
+                let lod = [
+                    (f32::from_bits(a[0]) + add).to_bits(),
+                    (f32::from_bits(a[1]) + add).to_bits(),
+                    0,
+                    0,
+                ];
+                // `bias_in_branch` queries where its coordinate's x is
+                // below u0, and else writes u2 (its reference).
+                let colour = if name == "bias_in_branch" {
+                    let taken = reference(name, x, y, u);
+                    if taken.samples.is_empty() {
+                        taken.colour
+                    } else {
+                        lod
+                    }
+                } else {
+                    lod
+                };
+                let at = format!("{what} at ({x}, {y}) {u:?}");
+                assert_eq!(*asked.borrow(), vec![q], "{at}");
+                let out = e.outputs.get(&0).copied().unwrap_or([0; 4]);
+                assert_eq!(out, colour, "{at}");
+                points += 1;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("GZ28t level queries: {points} points checked, spirv-val {val}");
 }
 
 /// The `smpf` (or `smpi`) of corpus program `name` alone after `prefix`, its `wait`,

@@ -1670,6 +1670,68 @@ Command (in the checkout of the branch; the names file is the 211 cases):
 GZ28_DIR=<work folder> GZ28_NAMES=<names file> measure/gz28/run.sh texture
 ```
 
+## GZ28t: the level query `smpf: query_lod` (#2004)
+
+The second largest cause of GZ28h: 183 of the 190 cases of
+`glsl.texture_functions.query.texturequerylod` failed on `smpf:
+query_lod`, which the translation refused. Measured on helios on
+2026-12-11 in the work folder `/home/vmlab/src/stc/b2004`, on RADV
+`renderD129` (`flock win3d-gpu-AMD1.lock`) with `measure/gz28/run.sh`, at
+`089d616d0`, with the assets of `b1952` copied (from `b1994`, which holds
+a copy of them, as `b1952` is gone) and not rebuilt. Codes `T1` to `T4`
+are new and belong to this section.
+
+- **T1. The form (D3, Mesa 26.3.1).** `textureQueryLod` is NIR's
+  `nir_texop_lod`, which `agx_emit_tex` writes as an `smpf` with
+  `query_lod` (bit 31) at `auto_lod`, or at `auto_lod_bias` where the
+  Vulkan driver adds the sampler's LOD bias from its descriptor
+  (`lower_sampler_lod_bias`, the half at byte 36 of the sampled image
+  descriptor). The coordinate has no layer (`agx_coordinate_registers`:
+  "LOD queries do not take a layer"; `lower_regular_texture` leaves the
+  array index out for it). The result is NIR's two components in the
+  first two registers: the level the sample would use, clamped, and the
+  level it computed, unclamped. 1D is 2D with a constant `t`, as for a
+  sample.
+- **T2. The model.** The query is `OpImageQueryLod` (capability
+  `ImageQuery`) at the coordinate, through the same sampler, which the
+  host computes from the coordinate's derivatives in the quad; the
+  host's sampler carries the guest's minimum and maximum level. A bias
+  `b` scales the coordinate by 2^b, which adds `b` to the level of 2D, 2D
+  array and 3D exactly. A cube's face coordinates do not change with the
+  scale, so for a cube `b` is added to both components of the answer,
+  which is exact unless the clamp of the first applies (not traced by a
+  case: the dEQP samplers have no bias). In a structured part the query
+  is taken whole ahead of the selection, where the quad runs (GR3), and
+  only its write runs under the flag. The SPIR-V executor answers
+  `OpImageQueryLod` through its texture unit (`SampleKind::QueryLod`).
+- **T3. The tests.**
+  `sample::a_level_query_asks_the_host_for_the_level_at_the_coordinate`
+  (vmlab-hv-agx): `tex_2d`, `tex_2d_array`, `tex_3d`, `tex_cube`, `bias`,
+  `bias` made a cube and `bias_in_branch` of the corpus with the query bit
+  set translate, pass `spirv-val`, and ask the host for the query at the
+  coordinate without its layer (scaled by the bias), at 112 points.
+  `render_tests::a_level_query_gives_the_level_the_host_computes_from_the_derivatives`
+  (vmlab-hv-devices) runs the query of `tex2d`'s preamble on a mipmapped
+  2D, 2D array and cube texture, with a bias of 0 and -0.5 and a minimum
+  level of 0.75: all nine within 1/255 of the level computed by hand
+  (0.585, the clamp to 0.75 in red) on lavapipe (the container of
+  `measure/gz6/run.sh`) and on RADV `renderD129`;
+  `the_level_query_of_the_lod_scene_disassembles_as_meant` checks its
+  code.
+- **T4. The rerun.** All 190 `texturequerylod` cases (`GZ28_NAMES`), one
+  run of 287 s: 190 Pass. The 183 that failed pass, and the 7 that
+  passed still pass. No case took more than 4.1 s; no Xid and no lost
+  device was seen. The lines are in `measure/gz28/gz28t-querylod.txt.gz`.
+
+| Cases | GZ28h Pass | GZ28h Fail | GZ28t Pass | GZ28t Fail |
+|---|---|---|---|---|
+| `texture_functions.query.texturequerylod` | 7 | 183 | 190 | 0 |
+
+Command (in the checkout of the branch; the names file is the 190 cases):
+
+```
+GZ28_DIR=<work folder> GZ28_NAMES=<names file> measure/gz28/run.sh glsl
+
 ## GZ28r: the packed float and one-bit alpha formats, unnormalised samplers and a texel buffer (#1994)
 
 P3 and P4 of GZ28p. Codes `R1` to `R4` are new and belong to this section.
