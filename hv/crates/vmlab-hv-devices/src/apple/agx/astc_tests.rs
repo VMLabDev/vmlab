@@ -3,7 +3,8 @@
 //! for each of the 14 footprints one block of every block mode that the
 //! footprint decodes, more multi-partition blocks, blocks the LDR profile
 //! refuses and void extents, each with a digest of the oracle's texels in
-//! the UNORM and the sRGB decode.
+//! the UNORM and the sRGB decode. A block with an HDR endpoint mode (`hdr`)
+//! is the error colour by the specification, where astcenc decodes it.
 
 use super::astc::{Astc, FOOTPRINTS, decode_host};
 use super::miptree::{Element, Miptree, Shape, Tiling};
@@ -67,7 +68,7 @@ fn every_vector_matches_the_oracle() {
         let mut b = vec![0u8; n * 4];
         unorm.decode_block(&block, &mut a);
         srgb.decode_block(&block, &mut b);
-        if want == "error" {
+        if want == "error" || want == "hdr" {
             assert!(a.chunks(8).all(|p| p == MAGENTA16), "{line}");
             assert!(b.chunks(4).all(|p| p == [255, 0, 255, 255]), "{line}");
             continue;
@@ -83,6 +84,8 @@ fn every_vector_matches_the_oracle() {
     // Every footprint has vectors, and every one of its decodable block
     // modes: the 4x4 footprint takes fewest, the 12x12 most.
     assert_eq!(count.len(), FOOTPRINTS.len());
+    let hdr = VECTORS.lines().filter(|l| l.ends_with(" hdr")).count();
+    assert!(hdr >= FOOTPRINTS.len(), "{hdr}");
     let distinct = |f: (u8, u8)| {
         let mut m = modes[&f].clone();
         m.sort();
