@@ -1256,14 +1256,15 @@ fn the_sparse_forms_give_the_residency_of_the_tile_they_read() {
 // sample of a cube array at an explicit level, each picking its colour by
 // its residency code. The block of each texture is a 2D array of six
 // layers a cube, each level in two tiles across and down, so the code
-// depends on the face and the tile and on no level: faces -x, +y and -z
-// are not resident, and on the others the tile of s >= 0.5, t < 0.5 is
-// not either. In the cube array, cube 0 is not resident at all and the
+// depends on the face and the tile and on no level: faces -x and +z are
+// not resident, and on the others the tile of s < 0.5, t < 0.5 is not
+// either. At the pixels of the harness each of the four samples reads a
+// tile that is resident and one that is not. In the cube array, cube 0 is not resident at all and the
 // program samples cube 1.
 
 /// The code of face `face` and tile (`tx`, `ty`) of a cube.
 fn cube_code(face: u32, tx: u32, ty: u32) -> u8 {
-    u8::from(matches!(face, 1 | 2 | 5) || (tx == 1 && ty == 0))
+    u8::from(matches!(face, 1 | 4) || (tx == 0 && ty == 0))
 }
 
 /// The block of a cube texture of `cubes` cubes, the levels of `set`;
@@ -1340,6 +1341,7 @@ fn the_sparse_forms_of_a_cube_give_the_residency_of_the_face_they_read() {
     }
     // E.
     let (mut points, mut not_resident, mut resident) = (0, 0, 0);
+    let mut seen = [[false; 2]; 4];
     let mut faces = [false; 6];
     let mut failures = Vec::new();
     for set in SETS {
@@ -1397,7 +1399,12 @@ fn the_sparse_forms_of_a_cube_give_the_residency_of_the_face_they_read() {
             let what = format!("({x}, {y}) {set:?}");
             match exec::run(&t.spirv, &env) {
                 Ok(run) => {
-                    let out = run.outputs.get(&0).copied().unwrap_or([0; 4]).map(f32::from_bits);
+                    let out = run
+                        .outputs
+                        .get(&0)
+                        .copied()
+                        .unwrap_or([0; 4])
+                        .map(f32::from_bits);
                     // The cube array is sampled at cube 1, its layer last.
                     let arrays: Vec<f32> = asked
                         .borrow()
@@ -1409,7 +1416,12 @@ fn the_sparse_forms_of_a_cube_give_the_residency_of_the_face_they_read() {
                         failures.push(format!("{what}: cube array layers {arrays:?}"));
                     }
                     for (i, (&c, &o)) in want.iter().zip(&out).enumerate() {
-                        let ok = if c == 0 { o >= 0.0 } else { o == -(i as f32 + 1.0) };
+                        let ok = if c == 0 {
+                            o >= 0.0
+                        } else {
+                            o == -(i as f32 + 1.0)
+                        };
+                        seen[i][usize::from(c)] = true;
                         if !ok {
                             failures.push(format!("{what}: component {i} {o}, want code {c}"));
                         } else if c == 0 {
@@ -1437,5 +1449,6 @@ fn the_sparse_forms_of_a_cube_give_the_residency_of_the_face_they_read() {
     );
     assert_eq!(points, SETS.len() * PIXELS.len());
     assert!(resident > 0 && not_resident > 0);
+    assert_eq!(seen, [[true; 2]; 4], "a sample that reads only one kind of tile");
     assert!(faces.iter().filter(|f| **f).count() >= 4, "{faces:?}");
 }
