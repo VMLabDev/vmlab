@@ -524,7 +524,9 @@ mod tests {
         // been descheduled through a burst.
         let (_tx, events) = mpsc::unbounded_channel();
         let mut watch = HostWatch {
-            inotify: Arc::new(Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC).unwrap()),
+            inotify: Arc::new(
+                Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC).unwrap(),
+            ),
             registry: Arc::default(),
             stop: Arc::default(),
             reading: Arc::default(),
