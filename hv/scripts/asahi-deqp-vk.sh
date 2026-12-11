@@ -116,14 +116,23 @@ for group in api.smoke \
 	cat "$mustpass"/*.txt | grep -F "dEQP-VK.$group." >"/w/root/caselists/$group.txt" || true
 	[ -s "/w/root/caselists/$group.txt" ] || { echo "no cases of $group" >&2; exit 1; }
 done
-# The groups of GZ31 (the sample baseline of the groups GZ28 left out):
-# `api` without `api.smoke`, which GZ28 ran, and `renderpasses` the name at
-# the pin of the group the card calls `renderpass`.
-for group in api pipeline image memory ssbo ubo binding_model synchronization \
-	spirv_assembly renderpasses dynamic_rendering robustness rasterization \
+# The groups of GZ31 (the sample baseline of the groups GZ28 left out), by
+# their names at the pin and from the folders of vk-default too (`pipeline`
+# and `image` are lists in folders): `api` without `api.smoke`, which GZ28
+# ran; `pipeline.monolithic` alone, the other seven folders of `pipeline`
+# running the same tests with another way of building the pipeline;
+# `renderpasses` (named `renderpass` on the card) without its `dynamic_rendering`,
+# which is the list `renderpasses.dynamic_rendering` (the
+# `dynamic_rendering` of the card).
+for group in api pipeline.monolithic image memory ssbo ubo binding_model synchronization \
+	spirv_assembly renderpasses renderpasses.dynamic_rendering robustness rasterization \
 	fragment_operations clipping; do
-	cat "$mustpass"/*.txt | grep -F "dEQP-VK.$group." | grep -v -F "dEQP-VK.api.smoke." \
-		>"/w/root/caselists/$group.txt" || true
+	cat "$mustpass"/*.txt "$mustpass"/*/*.txt | grep -F "dEQP-VK.$group." |
+		grep -v -F -e "dEQP-VK.api.smoke." -e "dEQP-VK.renderpasses.dynamic_rendering." |
+		awk "!seen[\$0]++" >"/w/root/caselists/$group.txt" || true
+	if [ "$group" = renderpasses.dynamic_rendering ]; then
+		cat "$mustpass"/*.txt | grep -F "dEQP-VK.$group." >"/w/root/caselists/$group.txt" || true
+	fi
 	[ -s "/w/root/caselists/$group.txt" ] || { echo "no cases of $group" >&2; exit 1; }
 done
 # The image: ext4 in blocks of 4096 bytes, the logical block of the ANS2
