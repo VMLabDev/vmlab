@@ -3872,9 +3872,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("main.rs"), "seed").unwrap();
-        let (syncers, guest, sessions) = seeded_lab(dir.path(), state.path(), "/src/main.rs").await;
+        let guest = Arc::new(FakeGuest::new());
+        let sessions = OneFake::new(guest.clone());
+        let (events, _rx) = EventLog::recording("lab", state.path().join("events.jsonl"));
+        let syncers = WorkspaceSyncers::default();
+        syncers
+            .start(
+                workspace(dir.path(), state.path()),
+                sessions.clone(),
+                events,
+            )
+            .await;
         let syncer = syncers.get("dev01").await.unwrap();
         syncer.pass_now().await.unwrap();
+        assert_eq!(guest.text("/src/main.rs").as_deref(), Some("seed"));
         // Written and flushed at once: the path is still inside its quiet
         // period when the flush's pass is computed.
         for round in 0..5 {
