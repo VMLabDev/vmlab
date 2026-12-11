@@ -1915,6 +1915,10 @@ property of the host (GU23), and clears 2 cases of the baselines.
   operator can weigh a small risk of a wrong ballot (GR24) against a
   refused program.
 
+  **Answered (MD18: GQ13 O1).** The operator, 2026-12-11: O1, GD26 as
+  written, and the quad instructions stay refused. GZ28s is not carded.
+  Card #2049 (GZ28x2) builds the rest of row GZ28r.
+
 ### Risks of GS3
 
 - **GR17. The probe is wrong or slow** (GD18). It is wrong where a texture

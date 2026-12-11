@@ -457,6 +457,7 @@ pub fn translate(
     let found = bindless::find(program)?;
     let sparse = residency_slots(program, &found)?;
     let mut t = Tx::new(stage, bindings, uniform_halves, &sparse);
+    t.group = subgroup::group(program, stage)?;
     t.stack_words = stack::stack_words(program);
     t.written_uniforms = program
         .preamble
@@ -615,6 +616,9 @@ struct Tx<'a> {
     ubo: Id,
     residency: HashMap<u32, u32>,
     stage: Stage,
+    /// The SIMD group of the program's threads, chosen before translation
+    /// ("GX15 narrowed", [`subgroup::group`]).
+    group: Option<subgroup::Group>,
     bindings: &'a Bindings,
     regs: Id,
     unis: Id,
@@ -793,6 +797,7 @@ impl<'a> Tx<'a> {
             ubo,
             residency: blocks.iter().map(|b| (b.slot, b.word)).collect(),
             stage,
+            group: None,
             bindings,
             regs,
             unis,
@@ -1244,12 +1249,17 @@ impl<'a> Tx<'a> {
                 self.know(&d, value);
             }
             Op::Mfsr => {
-                // GD26 (GZ28x): the two registers of the active threads
-                // that Mesa's rewrite of a uniform atomic writes (GF46)
-                // are the thread's own in a vertex program too.
-                if self.stage == Stage::Vertex
-                    && !ins.modifier("sr").is_some_and(subgroup::alone_sr)
-                {
+                // GD26 (GZ28x, GZ28x2): the subgroup registers of a thread
+                // alone, in a vertex program too. `gl_SubgroupID` has no
+                // thread group to index outside a kernel (GX15).
+                let alone = self.group == Some(subgroup::Group::Alone)
+                    && ins.modifier("sr").is_some_and(subgroup::alone_sr);
+                if self.stage != Stage::Kernel && ins.modifier("sr") == Some(53) {
+                    return Err(bad(
+                        "simdgroup_index_in_threadgroup outside a kernel, which has no thread group to index (GX15)",
+                    ));
+                }
+                if self.stage == Stage::Vertex && !alone {
                     return Err(bad("a special register in a vertex program"));
                 }
                 if self.stage == Stage::Kernel && subgroup::is_exchange(ins) {
@@ -1267,12 +1277,7 @@ impl<'a> Tx<'a> {
                     match ins.modifier("sr") {
                         // GD26 (GZ28x): the thread alone is its SIMD
                         // group, at lane 0.
-                        Some(code)
-                            if subgroup::alone_sr(code)
-                                && matches!(self.stage, Stage::Vertex | Stage::Fragment) =>
-                        {
-                            self.thread_alone(code)
-                        }
+                        Some(code) if alone => self.thread_alone(code),
                         Some(80) => self.pixel(0),
                         Some(81) => self.pixel(1),
                         // GZ26b2b: the layer of the tile, which Mesa's
@@ -1304,7 +1309,7 @@ impl<'a> Tx<'a> {
                             .constant_u32(self.bindings.samples.max(1).trailing_zeros()),
                         sr => {
                             return Err(bad(&format!(
-                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread, backfacing, active_thread_index_in_simdgroup and total_active_threads_in_simdgroup",
+                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread, backfacing and the subgroup registers of GD26",
                                 sr.and_then(|v| enum_name(crate::isa::SR, v))
                                     .map_or_else(|| format!("{sr:?}"), str::to_string)
                             )));
