@@ -114,14 +114,20 @@ fn a_device_atomic_runs_in_a_kernel_and_a_fragment_shader() {
     };
     let t = translate(&program, Stage::Fragment, &bindings).unwrap();
     assert_eq!(count(&t.spirv, 234), 1, "one OpAtomicIAdd");
-    assert!(t.interface.stores, "a fragment shader's atomics are a draw's writes");
+    assert!(
+        t.interface.stores,
+        "a fragment shader's atomics are a draw's writes"
+    );
     let t = translate(&program, Stage::Kernel, &bindings).unwrap();
     assert_eq!(count(&t.spirv, 234), 1, "one OpAtomicIAdd");
     assert!(!t.interface.stores, "a kernel's atomics are not a draw's");
     for stage in [Stage::Vertex, Stage::Compute] {
         let e = translate(&program, stage, &bindings).unwrap_err();
         assert_eq!(e.op, "atomic", "{stage:?}");
-        assert!(e.why.contains("outside a kernel or a fragment shader"), "{stage:?}: {e}");
+        assert!(
+            e.why.contains("outside a kernel or a fragment shader"),
+            "{stage:?}: {e}"
+        );
     }
 }
 
