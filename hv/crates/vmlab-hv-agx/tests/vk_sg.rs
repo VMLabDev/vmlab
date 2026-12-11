@@ -335,7 +335,9 @@ fn the_two_registers_of_mesas_rewrite_are_the_thread_alone() {
                 reads("active_thread_index_in_simdgroup"),
                 "{name}: {read:?}"
             );
-            let e = t.err().expect("refused");
+            let Err(e) = t else {
+                panic!("{name}: translated, not refused at its simd");
+            };
             assert_eq!(e.op, "simd", "{name}: {e}");
             assert!(e.why.contains("outside a kernel"), "{name}: {e}");
             continue;
