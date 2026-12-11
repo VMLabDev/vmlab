@@ -565,7 +565,13 @@ pub const ERROR: [u16; 4] = [0xffff, 0, 0xffff, 0xffff];
 /// The two endpoints of LDR endpoint mode `mode` from its values, or
 /// `None` for an HDR mode, which the LDR profile does not decode.
 fn endpoints(mode: u32, v: &[u32]) -> Option<[[i32; 4]; 2]> {
-    let v: Vec<i32> = v.iter().map(|&x| x as i32).collect();
+    // At most 8 values (modes 12 and 13), copied to a fixed array: no
+    // allocation per partition (GZ28z).
+    let mut a = [0i32; 8];
+    for (d, &x) in a.iter_mut().zip(v) {
+        *d = x as i32;
+    }
+    let v = a;
     let clamp = |c: [i32; 4]| c.map(|x| x.clamp(0, 255));
     Some(match mode {
         0 => [[v[0], v[0], v[0], 255], [v[1], v[1], v[1], 255]],
