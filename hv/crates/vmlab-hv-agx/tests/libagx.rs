@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
+use std::sync::OnceLock;
 
 use serde_json::Value;
 use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
@@ -52,15 +53,18 @@ const PAGES: u64 = 0x4000_0000;
 /// The uniform file of a launch: 512 halves.
 const UNIFORM_HALVES: usize = 512;
 
-fn corpus() -> Vec<Value> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/libagx.jsonl.gz");
-    let mut text = String::new();
-    flate2::read::GzDecoder::new(std::fs::File::open(path).expect(path))
-        .read_to_string(&mut text)
-        .expect("the corpus");
-    text.lines()
-        .map(|l| serde_json::from_str(l).expect("a JSON line"))
-        .collect()
+fn corpus() -> &'static [Value] {
+    static CORPUS: OnceLock<Vec<Value>> = OnceLock::new();
+    CORPUS.get_or_init(|| {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/libagx.jsonl.gz");
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(path).expect(path))
+            .read_to_string(&mut text)
+            .expect("the corpus");
+        text.lines()
+            .map(|l| serde_json::from_str(l).expect("a JSON line"))
+            .collect()
+    })
 }
 
 fn hex(s: &str) -> Vec<u8> {
@@ -1957,33 +1961,67 @@ fn decompress_multisampled_writes_every_thread_and_marks_its_tiles() {
 
 type Reference = fn(&Value) -> usize;
 
-/// The kernels of GF26 with a reference of ours; each runs every variant.
-const REFERENCES: &[(&str, Reference)] = &[
-    ("fill", ref_fill),
-    ("copy_uint4", ref_copy_uint4),
-    ("fill_uint4", ref_fill_uint4),
-    ("predicate_indirect", ref_predicate_indirect),
-    ("draw_without_adj", ref_draw_without_adj),
-    ("increment_ia", ref_increment_ia),
-    ("increment_ia_restart", ref_increment_ia_restart),
-    ("gs_setup_indirect", ref_gs_setup_indirect),
-    ("prefix_sum_geom", ref_prefix_sum_geom),
-    ("prefix_sum_tess", ref_prefix_sum_tess),
-    ("copy_query", ref_copy_query),
-    ("reset_query", ref_reset_query),
-    ("copy_query_gl", ref_copy_query_gl),
-    ("copy_xfb_counters", ref_copy_xfb_counters),
-    ("increment_statistic", ref_increment_statistic),
-    ("increment_cs_invocations", ref_increment_cs_invocations),
-    ("write_u32s", ref_write_u32s),
-    ("copy_timestamp", ref_copy_timestamp),
-    ("write_u32", ref_write_u32),
-    ("tess_setup_indirect", ref_tess_setup_indirect),
-    ("copy_uchar", ref_copy_uchar),
-    ("draw_robust_index", ref_draw_robust_index),
-    ("unroll_restart", ref_unroll_restart),
-    ("fast_clear", ref_fast_clear),
-    ("decompress", ref_decompress),
+/// Register GZ17b's reference checks as separate libtest cases.
+macro_rules! reference_tests {
+    ($(($name:ident, $reference:ident)),* $(,)?) => {
+        const REFERENCES: &[&str] = &["unroll_restart", $(stringify!($name)),*];
+
+        mod kernels_compute_what_their_references_compute {
+            use super::*;
+
+            $(
+                #[test]
+                fn $name() {
+                    check_reference(stringify!($name), $reference, |_| true);
+                }
+            )*
+
+            // Each variant dispatches a group of 1,024 invocations. Check
+            // the first separately because it also dispatches the case that
+            // searches a second window. Split the remaining variants by ID.
+            #[test]
+            fn unroll_restart_first() {
+                check_unroll_restart(|id| id == 0);
+            }
+
+            #[test]
+            fn unroll_restart_odd() {
+                check_unroll_restart(|id| id % 2 == 1);
+            }
+
+            #[test]
+            fn unroll_restart_nonzero_even() {
+                check_unroll_restart(|id| id != 0 && id.is_multiple_of(2));
+            }
+        }
+    };
+}
+
+reference_tests![
+    (fill, ref_fill),
+    (copy_uint4, ref_copy_uint4),
+    (fill_uint4, ref_fill_uint4),
+    (predicate_indirect, ref_predicate_indirect),
+    (draw_without_adj, ref_draw_without_adj),
+    (increment_ia, ref_increment_ia),
+    (increment_ia_restart, ref_increment_ia_restart),
+    (gs_setup_indirect, ref_gs_setup_indirect),
+    (prefix_sum_geom, ref_prefix_sum_geom),
+    (prefix_sum_tess, ref_prefix_sum_tess),
+    (copy_query, ref_copy_query),
+    (reset_query, ref_reset_query),
+    (copy_query_gl, ref_copy_query_gl),
+    (copy_xfb_counters, ref_copy_xfb_counters),
+    (increment_statistic, ref_increment_statistic),
+    (increment_cs_invocations, ref_increment_cs_invocations),
+    (write_u32s, ref_write_u32s),
+    (copy_timestamp, ref_copy_timestamp),
+    (write_u32, ref_write_u32),
+    (tess_setup_indirect, ref_tess_setup_indirect),
+    (copy_uchar, ref_copy_uchar),
+    (draw_robust_index, ref_draw_robust_index),
+    (fast_clear, ref_fast_clear),
+    (decompress, ref_decompress),
 ];
 
 /// The variants of a kernel of [`REFERENCES`] left to a later card: the
@@ -1992,36 +2030,28 @@ fn later_variant(p: &Value) -> bool {
     p["name"] == "decompress" && decompress_samples(p) > 1
 }
 
-/// GZ17b's proof: E for every variant of each kernel of [`REFERENCES`].
-#[test]
-fn kernels_compute_what_their_references_compute() {
-    let corpus = corpus();
-    let started = std::time::Instant::now();
-    let mut table = Vec::new();
+fn check_unroll_restart(select: impl Fn(u64) -> bool) {
+    check_reference("unroll_restart", ref_unroll_restart, |p| {
+        select(num(p, "variant"))
+    });
+}
+
+fn check_reference(name: &str, reference: Reference, select: impl Fn(&Value) -> bool) {
     let mut variants = 0;
-    for (name, reference) in REFERENCES {
-        let of: Vec<&Value> = corpus
-            .iter()
-            .filter(|p| p["name"] == *name && !later_variant(p))
-            .collect();
-        assert!(!of.is_empty(), "no kernel {name} in the corpus");
-        for p in of {
-            let begun = std::time::Instant::now();
-            let changed = reference(p);
-            variants += 1;
-            table.push(format!(
-                "{}: {changed} words as the reference, {:.1} s",
-                label(p),
-                begun.elapsed().as_secs_f64()
-            ));
-        }
+    for p in corpus()
+        .iter()
+        .filter(|p| p["name"] == name && !later_variant(p) && select(p))
+    {
+        let begun = std::time::Instant::now();
+        let changed = reference(p);
+        variants += 1;
+        println!(
+            "{}: {changed} words as the reference, {:.1} s",
+            label(p),
+            begun.elapsed().as_secs_f64()
+        );
     }
-    println!("{}", table.join("\n"));
-    println!(
-        "libagx: {} kernels of {KERNELS}, {variants} variants, against their references, in {:.1} s",
-        REFERENCES.len(),
-        started.elapsed().as_secs_f64()
-    );
+    assert!(variants > 0, "no kernel {name} in the corpus");
 }
 
 /// D and T for every variant of the corpus, and GU8 for the kernels: the
@@ -2037,7 +2067,7 @@ fn every_variant_decodes_as_mesa_prints_it() {
     let mut table = Vec::new();
     let mut translated = 0;
     let mut ordered = 0;
-    for p in &corpus {
+    for p in corpus {
         let name = label(p);
         for part in ["preamble_disasm", "main_disasm"] {
             for line in p[part].as_str().unwrap_or("").lines() {
@@ -2086,7 +2116,7 @@ fn every_variant_decodes_as_mesa_prints_it() {
         }
     }
     assert_eq!(translated, TRANSLATED, "the variants that translate");
-    for (name, _) in REFERENCES {
+    for name in REFERENCES {
         assert!(
             !REFUSED.iter().any(|(n, _)| n == name),
             "{name} has a reference but is refused"
