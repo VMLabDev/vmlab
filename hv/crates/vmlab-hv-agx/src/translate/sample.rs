@@ -498,8 +498,12 @@ impl Tx<'_> {
         let q = self.m.emit(op::IMAGE_QUERY_LOD, &v2, &[si, xy]);
         Ok(match bias {
             Some(b) if cube => {
-                let bb = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[b, b]);
-                self.m.emit(op::F_ADD, &v2, &[q, bb])
+                let f = Type::Float;
+                let x = self.m.emit(op::COMPOSITE_EXTRACT, &f, &[q, 0]);
+                let y = self.m.emit(op::COMPOSITE_EXTRACT, &f, &[q, 1]);
+                let x = self.m.emit(op::F_ADD, &f, &[x, b]);
+                let y = self.m.emit(op::F_ADD, &f, &[y, b]);
+                self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y])
             }
             _ => q,
         })
