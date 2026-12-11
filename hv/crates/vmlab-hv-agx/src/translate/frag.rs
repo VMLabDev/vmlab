@@ -10,7 +10,12 @@
 //!   is, so it is the input; `iter` of a linear binding is the input too.
 //!   The z and w of the position are `FragCoord`'s. The centroid and the
 //!   sample of the interpolation are `InterpolateAtCentroid` and
-//!   `InterpolateAtSample`.
+//!   `InterpolateAtSample`. GZ30b: a coefficient register named by a
+//!   register (a varying array read at an index the program computes) is
+//!   the bound register whose number the register holds, chosen by
+//!   `OpSelect` among every register the iterator can read. The point
+//!   coordinate (coefficient source 2, [`SLOT_POINT_COORD`]) is
+//!   `PointCoord`.
 //! - `ldcf`: the three plane coefficients `A`, `B`, `C` of a component,
 //!   with `A x + B y + C` its value at the pixel `(x, y)` of the tile. A flat
 //!   component is `(0, v, v)` (Mesa's lowering takes `C`, or `B` for the
@@ -46,6 +51,13 @@ use crate::spirv::{Id, Type, num, op, u32_type};
 /// `VARYING_SLOT_POS` of Mesa's `gl_varying_slot`.
 pub const SLOT_POS: u32 = 0;
 
+/// The `slot` of a binding of the point coordinate (GZ30b): coefficient
+/// source 2 of the CF binding (`AGX_COEFFICIENT_SOURCE_POINT_COORD`),
+/// which Mesa's linker gives `gl_PointCoord` and a texture coordinate that
+/// `sprite_coord_enable` replaces. It is no varying of the vertex stage:
+/// component 0 and 1 are `PointCoord`'s, 2 and 3 are 0 and 1.
+pub const SLOT_POINT_COORD: u32 = u32::MAX;
+
 /// One coefficient register binding of a fragment program, as Mesa's
 /// compiler reports it (`agx_cf_binding`): `count` components of `slot`
 /// from component `offset`, in coefficient registers from `cf_base`.
@@ -77,6 +89,8 @@ pub(super) struct FragState {
     inputs: HashMap<(u32, u32), Id>,
     /// The coefficients of each `ldcf` register, computed at the start.
     coefficients: HashMap<u32, [Id; 3]>,
+    /// The `PointCoord` input (GZ30b).
+    point_coord: Option<Id>,
     /// The private mask of killed samples.
     killed: Option<Id>,
     sample_mask: Option<Id>,
@@ -111,7 +125,7 @@ impl Tx<'_> {
             .varyings
             .iter()
             .map(|b| b.slot)
-            .filter(|s| *s != SLOT_POS)
+            .filter(|s| *s != SLOT_POS && *s != SLOT_POINT_COORD)
             .collect();
         slots.sort_unstable();
         slots.dedup();
@@ -173,6 +187,35 @@ impl Tx<'_> {
             .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[coord, c])
     }
 
+    /// Component `c` of the point coordinate (GZ30b): `PointCoord`'s x and
+    /// y, its y from the lower left when the draw says so, and 0 and 1
+    /// after them, as Mesa's lowering fills a texture coordinate.
+    fn point_coord_component(&mut self, c: u32) -> Id {
+        match c {
+            0 | 1 => {}
+            2 => return self.m.constant_f32(0.0),
+            _ => return self.m.constant_f32(1.0),
+        }
+        let v2 = Type::Vector(Box::new(Type::Float), 2);
+        let var = match self.fs.point_coord {
+            Some(v) => v,
+            None => {
+                let v = self.input(&v2, num::BUILTIN_POINT_COORD);
+                self.fs.point_coord = Some(v);
+                v
+            }
+        };
+        let coord = self.m.emit(op::LOAD, &v2, &[var]);
+        let v = self
+            .m
+            .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[coord, c]);
+        if c == 1 && self.bindings.point_coord_lower_left {
+            let one = self.m.constant_f32(1.0);
+            return self.m.emit(op::F_SUB, &Type::Float, &[one, v]);
+        }
+        v
+    }
+
     /// The value of coefficient register `cf` at `at`.
     fn interpolate(&mut self, cf: u32, at: &Where, projected: bool) -> Result<Id, String> {
         let (b, i) = self
@@ -187,6 +230,12 @@ impl Tx<'_> {
                 return Err("the position away from the centre".into());
             }
             return Ok(self.frag_coord_component(c));
+        }
+        if b.slot == SLOT_POINT_COORD {
+            // The coordinate within the point: the same at the centroid
+            // and at any sample of the pixel, and linear, so projected
+            // or not alike.
+            return Ok(self.point_coord_component(b.offset + i));
         }
         if !b.smooth {
             return Err(format!("cf{cf} is flat: Mesa reads it with ldcf"));
@@ -272,8 +321,8 @@ impl Tx<'_> {
         } else {
             ins.srcs[1]
         };
-        if cf.kind != Kind::Cf {
-            return Err("a coefficient register named by a register".into());
+        if !matches!(cf.kind, Kind::Cf | Kind::Reg) {
+            return Err("a coefficient register named by neither a number nor a register".into());
         }
         let at = match ins.modifier("interpolation") {
             Some(0) => Where::Center,
@@ -295,8 +344,43 @@ impl Tx<'_> {
             }
         };
         let mut values = Vec::new();
-        for k in 0..u32::from(d.count) {
-            values.push(self.interpolate(cf.value as u32 + k, &at, projected)?);
+        if cf.kind == Kind::Reg {
+            // GZ30b (F3): a varying array read at an index the program
+            // computes. Mesa's compiler adds the index, in components, to
+            // the first coefficient register of the array
+            // (`cf_for_intrinsic`), so the register names the first of
+            // `count` consecutive ones. Each is the one of the bound
+            // registers whose number it holds, chosen by `OpSelect` among
+            // every register the iterator can read; a number that names
+            // none reads 0.
+            let index = self.read(&cf, 0, false).ok_or("the coefficient register")?;
+            let mut bound = Vec::new();
+            for b in self.bindings.varyings.clone() {
+                for i in 0..b.count {
+                    let n = b.cf_base + i;
+                    if let Ok(v) = self.interpolate(n, &at, projected) {
+                        bound.push((n, v));
+                    }
+                }
+            }
+            if bound.is_empty() {
+                return Err("a coefficient register named by a register, and none bound".into());
+            }
+            for k in 0..u32::from(d.count) {
+                let kc = self.m.constant_u32(k);
+                let n = self.m.emit(op::I_ADD, &u32_type(), &[index, kc]);
+                let mut value = self.m.constant_f32(0.0);
+                for (cf, v) in &bound {
+                    let c = self.m.constant_u32(*cf);
+                    let hit = self.m.emit(op::I_EQUAL, &Type::Bool, &[n, c]);
+                    value = self.m.emit(op::SELECT, &Type::Float, &[hit, *v, value]);
+                }
+                values.push(value);
+            }
+        } else {
+            for k in 0..u32::from(d.count) {
+                values.push(self.interpolate(cf.value as u32 + k, &at, projected)?);
+            }
         }
         self.write_floats(&d, &values)
     }
@@ -344,6 +428,8 @@ impl Tx<'_> {
                 return Err(format!("ldcf of component {c} of the position"));
             }
             self.frag_coord_component(3)
+        } else if b.slot == SLOT_POINT_COORD {
+            self.point_coord_component(b.offset + i)
         } else {
             let var = self.input_var(b, i);
             let v = self.m.emit(op::LOAD, &Type::Float, &[var]);
@@ -709,3 +795,7 @@ fn zs_parts(zs: &Operand) -> Option<(Option<u16>, Option<u16>)> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "frag_tests.rs"]
+mod tests;
