@@ -839,7 +839,7 @@ pub fn custom_border(
 /// A custom border of memory channels as the host components that hold
 /// them (GZ28r): a border replaces the texel before the view's swizzle.
 fn to_host_components(border: HostBorder, host_channel: [u8; 4]) -> HostBorder {
-    fn put<T: Copy + Default>(v: [T; 4], host_channel: [u8; 4]) -> [T; 4] {
+    fn put<T: std::marker::Copy + Default>(v: [T; 4], host_channel: [u8; 4]) -> [T; 4] {
         let mut out = [T::default(); 4];
         for (m, h) in host_channel.into_iter().enumerate() {
             out[usize::from(h)] = v[m];
