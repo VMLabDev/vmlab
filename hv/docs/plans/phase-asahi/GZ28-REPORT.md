@@ -1341,5 +1341,125 @@ S2 of the list above, split from GZ28h (#1952). Measured on helios on
 2026-12-11 in the work folder `/home/vmlab/src/stc/b1988`, on RADV
 `renderD129` (`flock win3d-gpu-AMD1.lock`, `timeout 1800` per run) with
 `measure/gz28/run.sh`, at `40305c21e`, with the assets of `b1952` copied
-and not rebuilt. In progress: the slices measured so far are in
-`measure/gz28/gz28p-texture.txt.gz`.
+and not rebuilt. This card changes no code. Codes `P1` to `P4` are new and
+belong to this section.
+
+Both lists ran as a fixed sample of one case in 10 (every tenth case of
+the list from case 0, `_EVERY=10`), in slices of 600 sampled cases. In
+full, `texture` (28,069 cases) and `query_pool` (18,256 cases) are about
+8.3 and 5.4 hours of case time on one GPU, which does not fit one run of
+this card. Every sampled case gave a result: 2,807 of `texture` and 1,826
+of `query_pool`, no case skipped and no case twice. No run ended at its
+timeout. No Xid and no lost device was seen. The lines are in
+`measure/gz28/gz28p-texture.txt.gz` and `gz28p-query_pool.txt.gz`.
+
+### `texture`
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| texture.compressed | 99 | 31 | 68 | 0 |
+| texture.compressed_3D | 83 | 32 | 32 | 19 |
+| texture.conversion | 4 | 1 | 0 | 3 |
+| texture.explicit_lod | 38 | 37 | 1 | 0 |
+| texture.filtering | 751 | 563 | 87 | 101 |
+| texture.filtering_anisotropy | 12 | 12 | 0 | 0 |
+| texture.mipmap | 52 | 39 | 0 | 13 |
+| texture.multisample | 1 | 0 | 0 | 1 |
+| texture.shadow | 614 | 81 | 13 | 520 |
+| texture.subgroup_lod | 1 | 1 | 0 | 0 |
+| texture.swizzle | 1150 | 0 | 0 | 1150 |
+| texture.texel_buffer | 2 | 0 | 1 | 1 |
+| **all** | 2807 | 797 | 202 | 1808 |
+
+The 202 failures by their first line of vmlab-hv. `table.py` gives each
+ASTC format a row of its own (`table.py gz28p-texture.txt.gz 1`); here
+those rows are one, and the prefix `a channel error on pipe N (slot N,
+value X): ` is dropped, so a line with and without it is one row:
+
+| Kind | Result | Cases | First line of vmlab-hv in the case |
+|---|---|---|---|
+| model | Fail | 100 | apple/agx@N: the renderer: an ASTC texture (ASTC_*), which AMD Ryzen N 9950X N-Core Processor (RADV RAPHAEL_MENDOCINO) does not sample and the renderer does not decode (GH15) |
+| model | Fail | 72 | (no line of vmlab-hv) |
+| model | Fail | 9 | apple/agx@N: the renderer: the kernel of the launch at X: main offset X: load: the format rg11b10f converts, which only i8, i16 and i32 do not |
+| model | Fail | 7 | apple/agx@N: the renderer: draw N: the fragment shader at X, sampler N: a sampler of unnormalised coordinates |
+| model | Fail | 7 | apple/agx@N: the renderer: the kernel of the launch at X: slot N: an image by address of channels X, the N-bit packed channels with a one-bit alpha, whose bit order no source gives |
+| model | Fail | 6 | apple/agx@N: the renderer: the kernel of the launch at X: main offset X: load: the format rgb9e5 converts, which only i8, i16 and i32 do not |
+| model | Fail | 1 | apple/agx@N: the renderer: the texture at X: at X: no entry at level N |
+
+- **P1. A cube sampled without seamless filtering and with a linear
+  filter gives a wrong image.** 63 of the 72 failures with no line of
+  vmlab-hv are `filtering.cube.*.non_seamless` cases (`Image
+  verification failed`). Of the 80 `non_seamless` cases, 63 fail and 15
+  pass, and every one that passes uses `nearest` filtering only. Of the
+  82 `seamless` cases 76 pass, and the 3 that fail are the format causes
+  below. That the model or the host sampler filters across the cube's
+  faces where the sampler asks it not to is *inferred* from this split,
+  not traced.
+- **P2. 13 `shadow.cube` and `shadow.cube_array` cases give a wrong
+  image** (`Image verification failed`, no line of vmlab-hv), the other 9
+  failures with no line. 33 cases of those two groups pass. Not traced.
+- **P3. The formats a kernel cannot load or write.** `b10g11r11_ufloat`
+  (9 cases) and `e5b9g9r9_ufloat` (6) are loads of a format that
+  converts, `a1r5g5b5_unorm` (7) an image by address whose bit order no
+  source gives, across `2d`, `2d_array`, `3d`, `cube`, `unnormal` and
+  `explicit_lod`. These are the causes GZ28g named for one case each.
+- **P4. The smaller ones.** 7 `filtering.unnormal` cases refuse a
+  sampler of unnormalised coordinates; one `texel_buffer.uniform.packed.a8b8g8r8-unorm-pack32`
+  logs `no entry at level N`. The 100 ASTC cases are RADV's: the host
+  does not sample ASTC and the renderer does not decode it (GH15), so
+  their kind `model` is `table.py`'s word, not a fault of the model.
+
+The NotSupported cases are all 1,150 of `swizzle` and 520 of `shadow`,
+features that honeykrisp does not state.
+
+GZ28g's one-in-100 sample (281 cases) is a part of this one. Its cases
+gave the same result here but 7, which went from Fail to Pass: 6 `shadow`
+cases of `d32_sfloat` (GZ28g's depth comparison, GZ9b) and
+`cube.formats.a4b4g4r4_unorm.linear.seamless` (GZ28g's `imgwblk` of a
+block in two classes).
+
+### `query_pool`
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| query_pool.concurrent_queries | 1 | 0 | 1 | 0 |
+| query_pool.discard | 3 | 2 | 0 | 1 |
+| query_pool.frag_invocations | 1 | 1 | 0 | 0 |
+| query_pool.occlusion_query | 43 | 43 | 0 | 0 |
+| query_pool.performance_query | 2 | 0 | 0 | 2 |
+| query_pool.statistics_query | 1776 | 1711 | 65 | 0 |
+| **all** | 1826 | 1757 | 66 | 3 |
+
+Every failure by its first line of vmlab-hv (`table.py
+gz28p-query_pool.txt.gz 1`):
+
+| Kind | Result | Cases | First line of vmlab-hv in the case |
+|---|---|---|---|
+| GX15 | Fail | 55 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register active_thread_index_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread and backfacing |
+| GX15 | Fail | 11 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register active_thread_index_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread and backfacing |
+
+All 66 are one cause: the fragment shader that counts fragment shader
+invocations reads `active_thread_index_in_simdgroup`, which GX15 refuses.
+64 are `statistics_query` cases of `fragment_shader_invocations` (24 of
+those pass), one is `multiple_queries.input_assembly_vertex_fragment_wait_cmdcopy`
+and one `concurrent_queries.primary_command_buffer`.
+
+### The time per case
+
+| List | Cases | Runs | Time of the runs | Host time of the cases | Slowest case |
+|---|---|---|---|---|---|
+| texture | 2807 | 5 | 4,799 s | 2,971 s, 1.06 s a case | 59.1 s, `explicit_lod.2d.sizes.128x128_nearest_linear_mipmap_linear_clamp` |
+| query_pool | 1826 | 4 | 4,467 s | 1,948 s, 1.07 s a case | 3.4 s |
+
+The time of the runs includes the build, the boot of each run and the
+wait for the lock, which other cards held too.
+
+Commands (in the checkout of the branch; `<from>` is ten times the
+sampled case a slice starts at):
+
+```
+GZ28_DIR=<work folder> measure/gz28/run.sh texture <from> 600 10
+GZ28_DIR=<work folder> measure/gz28/run.sh query_pool <from> 600 10
+python3 measure/gz28/table.py measure/gz28/gz28p-texture.txt.gz 2
+python3 measure/gz28/table.py measure/gz28/gz28p-query_pool.txt.gz 1
+```
