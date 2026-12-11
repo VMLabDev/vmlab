@@ -388,9 +388,11 @@ are new and belong to this section.
 - **E7.** `api.external.memory.opaque_fd...send_over_socket` (no line,
   "Failed to create socket pair") is the guest's environment, not the
   model, and was not rerun.
-- **E8. The cause of E5 is also C2's.** The 385 cases of C2 (373
+- **E8. The cause of E5 is also C2's.** `hk_CmdClearColorImage` is the
+  same fast clear (`hk_cmd_clear.c`). The 385 cases of C2 (373
   `clear_color_image` and 12 `clear_depth_stencil_image`) were run once on
-  the same code; see the table below. They are left to C2's card.
+  the same code, and all 385 pass (the table at the end of this section).
+  Whether a card for C2 is still needed is the leader's call.
 
 Rerun of the 74 cases of C6 (`c6-names.txt` on helios: the cases of
 `api.txt.gz` and `pipeline.monolithic.txt.gz` whose first line names one of
