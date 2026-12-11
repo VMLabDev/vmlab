@@ -103,3 +103,62 @@ fn a_block_refuses_what_it_cannot_hold() {
     let b = encode(&full, 1, &codes).unwrap();
     assert_eq!(b[RESIDENCY_WORDS as usize - 1], 1 << 31);
 }
+
+#[test]
+fn a_direction_selects_the_face_and_the_coordinate_of_vulkans_table() {
+    // The centre of each face, then a point off the centre of each, whose
+    // coordinate follows the table of Vulkan's cube map face selection.
+    let centres = [
+        ([1.0, 0.0, 0.0], 0),
+        ([-1.0, 0.0, 0.0], 1),
+        ([0.0, 1.0, 0.0], 2),
+        ([0.0, -1.0, 0.0], 3),
+        ([0.0, 0.0, 1.0], 4),
+        ([0.0, 0.0, -1.0], 5),
+    ];
+    for (r, face) in centres {
+        assert_eq!(cube_face(r), (face, 0.5, 0.5), "{r:?}");
+    }
+    // (sc, tc) at |ma| = 2: +x (-rz, -ry), -x (rz, -ry), +y (rx, rz),
+    // -y (rx, -rz), +z (rx, -ry), -z (-rx, -ry); s = 0.5 sc / 2 + 0.5.
+    let at = |sc: f32, tc: f32| (0.25 * sc + 0.5, 0.25 * tc + 0.5);
+    for (r, face, (s, t)) in [
+        ([2.0, 0.5, -1.0], 0, at(1.0, -0.5)),
+        ([-2.0, 0.5, -1.0], 1, at(-1.0, -0.5)),
+        ([1.0, 2.0, -0.5], 2, at(1.0, -0.5)),
+        ([1.0, -2.0, -0.5], 3, at(1.0, 0.5)),
+        ([1.0, -0.5, 2.0], 4, at(1.0, 0.5)),
+        ([1.0, -0.5, -2.0], 5, at(-1.0, 0.5)),
+    ] {
+        assert_eq!(cube_face(r), (face, s, t), "{r:?}");
+    }
+    // A tie goes to z over y over x, and a zero to the positive face.
+    assert_eq!(cube_face([1.0, 1.0, 1.0]).0, 4);
+    assert_eq!(cube_face([1.0, -1.0, 0.5]).0, 3);
+    assert_eq!(cube_face([0.0, 0.0, 0.0]).0, 4);
+}
+
+#[test]
+fn the_gradient_on_a_face_is_the_derivative_of_its_coordinate() {
+    // The transformed gradient against a difference of the face's
+    // coordinate a small step along the gradient, on each face.
+    let h = 1.0e-3f32;
+    for r in [
+        [2.0f32, 0.5, -1.0],
+        [-2.0, 0.3, 0.7],
+        [0.4, 1.5, -0.2],
+        [0.4, -1.5, 0.6],
+        [-0.3, 0.8, 1.7],
+        [0.9, -0.1, -1.4],
+    ] {
+        for dr in [[0.3f32, 0.0, 0.0], [0.0, 0.2, 0.1], [0.1, -0.2, 0.25]] {
+            let (face, s0, t0) = cube_face(r);
+            let r1 = [r[0] + h * dr[0], r[1] + h * dr[1], r[2] + h * dr[2]];
+            let (face1, s1, t1) = cube_face(r1);
+            assert_eq!(face, face1);
+            let (ds, dt) = cube_gradient(r, dr);
+            assert!(((s1 - s0) / h - ds).abs() < 2.0e-3, "{r:?} {dr:?} s");
+            assert!(((t1 - t0) / h - dt).abs() < 2.0e-3, "{r:?} {dr:?} t");
+        }
+    }
+}

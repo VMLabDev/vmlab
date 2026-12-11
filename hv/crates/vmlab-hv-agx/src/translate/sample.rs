@@ -63,9 +63,10 @@
 //! GZ27b adds the sparse form (`sparse`): the sample or fetch as before,
 //! and the residency code of the tile it reads in the register element
 //! after the four components, looked up in the slot's residency block of
-//! the uniform buffer ([`super::residency`]). It is refused on a cube, a 3D
-//! or multisampled image, a computed texture, a comparison and a mask other
-//! than `xyzw`.
+//! the uniform buffer ([`super::residency`]). It is refused on a fetch of a
+//! cube, a 3D or multisampled image, a computed texture, a comparison and a
+//! mask other than `xyzw`. GZ28u adds the sample of a cube, whose lookup is
+//! that of the face the direction selects.
 //!
 //! GZ28t adds the level query (`query_lod`), Mesa's `nir_texop_lod`
 //! (`textureQueryLod`): an `smpf` at `auto_lod`, or at `auto_lod_bias`
@@ -676,16 +677,17 @@ impl Tx<'_> {
         if sparse {
             // Refused by name (GD8): what the Vulkan driver states no
             // sparse residency for (no sparse 3D or multisampled image,
-            // GF34), a cube, a computed texture, and a comparison, whose
-            // place of the code Mesa does not show.
+            // GF34), a fetch of a cube (which Mesa does not write), a
+            // computed texture, and a comparison, whose place of the code
+            // Mesa does not show.
             let why = if computed.is_some() {
                 Some("a texture at a computed offset")
             } else if s.ms {
                 Some("a multisampled image")
             } else if s.dim == num::DIM_3D {
                 Some("a 3D image")
-            } else if s.dim == num::DIM_CUBE {
-                Some("a cube")
+            } else if s.dim == num::DIM_CUBE && fetch {
+                Some("a fetch of a cube")
             } else if shadow {
                 Some("a comparison")
             } else if ins.modifier("mask") != Some(0xf) {
@@ -835,6 +837,7 @@ impl Tx<'_> {
                         coord: parts[..s.comps as usize].to_vec(),
                         texels: true,
                         layer: s.arrayed.then(|| parts[s.comps as usize]),
+                        cube: s.dim == num::DIM_CUBE,
                     });
                 }
             }
@@ -925,6 +928,7 @@ impl Tx<'_> {
                         coord: floats.clone(),
                         texels: false,
                         layer,
+                        cube: s.dim == num::DIM_CUBE,
                     });
                 }
             } else {
@@ -1016,6 +1020,7 @@ impl Tx<'_> {
                         coord: floats.clone(),
                         texels: false,
                         layer,
+                        cube: s.dim == num::DIM_CUBE,
                     });
                 }
             }
