@@ -2619,8 +2619,8 @@ impl Gpu {
                 .multi_viewport(features.multi_viewport.is_some())
                 .sample_rate_shading(features.sample_rate_shading)
                 .shader_image_gather_extended(base.shader_image_gather_extended != 0);
-            let mut eseam =
-                vk::PhysicalDeviceNonSeamlessCubeMapFeaturesEXT::default().non_seamless_cube_map(true);
+            let mut eseam = vk::PhysicalDeviceNonSeamlessCubeMapFeaturesEXT::default()
+                .non_seamless_cube_map(true);
             let mut eprovoking =
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
