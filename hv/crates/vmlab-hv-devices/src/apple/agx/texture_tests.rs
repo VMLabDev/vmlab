@@ -683,15 +683,18 @@ fn texture_refusals() {
             .unwrap_err()
             .contains("cube")
     );
-    // A view past the image's levels.
-    let mut v = base;
-    v.last_level = 1;
-    assert!(
-        decode_texture(&encode_texture(&v))
+    // A view past the image's levels, other than Mesa's view of one level
+    // in a format of its blocks (GZ31a): levels 0 to 2, and 1 to 1, of an
+    // image of one level.
+    for (first, last) in [(0, 2), (1, 1), (1, 2)] {
+        let mut v = base;
+        (v.first_level, v.last_level) = (first, last);
+        let err = decode_texture(&encode_texture(&v))
             .unwrap()
             .miptree()
-            .is_err()
-    );
+            .unwrap_err();
+        assert!(err.contains("a view of levels"), "{first} to {last}: {err}");
+    }
     // Compressed with no extended word.
     let mut b = good.clone();
     super::cmdbuf::set_bits(&mut b, 103, 1, 1);
@@ -940,4 +943,47 @@ fn a_texel_buffer_is_read_to_its_last_element() {
     let bytes = encode_texture(&other);
     let tree = other.read_tree().unwrap();
     assert_eq!(read_span(&bytes, &other, &tree), tree.size);
+}
+
+/// GZ31a (C1): Mesa's Vulkan driver views one level of a block-compressed
+/// image in a format of its blocks (`pack_texture` of `hk_image_view.c`)
+/// at the level's address, with the level's sides in blocks and the
+/// image's `Unk mipmapped`, as levels 0 to 1. Where those sides give one
+/// level (a level of 1 by 1 blocks of a mipmapped image, or an image of
+/// one level), the view decodes as its one level, 0 to 0, and its layout
+/// and the span read are those of a one-level texture. Where they give
+/// more, the view keeps levels 0 to 1, as before.
+#[test]
+fn a_view_of_one_level_in_a_format_of_its_blocks_is_its_level_0() {
+    // ASTC 10x8 of 64 by 192 viewed at its last level, 1 by 1 pixels: one
+    // 16-byte block, mipmapped; and a single-level BC1 image of 64 by 64
+    // viewed as 16 by 16 blocks of 8 bytes.
+    let mut last = shape(Tiling::Gpu, Element::pixel(16), 1, 1);
+    last.mipmapped = true;
+    let single = shape(Tiling::Twiddled, Element::pixel(8), 16, 16);
+    for (what, s, channels) in [("mipmapped", last, 0x38), ("one level", single, 0x31)] {
+        let mut t = texture(s, Dimension::D2);
+        t.channels = channels;
+        t.last_level = 1;
+        let got = decode_texture(&encode_texture(&t)).unwrap();
+        assert_eq!((got.first_level, got.last_level), (0, 0), "{what}");
+        let plain = Texture { last_level: 0, ..t };
+        assert_eq!(
+            got,
+            decode_texture(&encode_texture(&plain)).unwrap(),
+            "{what}"
+        );
+        let tree = got.read_tree().unwrap();
+        assert_eq!(tree.levels.len(), 1, "{what}");
+        assert_eq!(tree, plain.read_tree().unwrap(), "{what}");
+    }
+    // A level whose sides give more than one: levels 0 to 1 stay.
+    let mut wide = shape(Tiling::Gpu, Element::pixel(16), 7, 24);
+    wide.mipmapped = true;
+    let mut t = texture(wide, Dimension::D2);
+    t.channels = 0x38;
+    t.last_level = 1;
+    let got = decode_texture(&encode_texture(&t)).unwrap();
+    assert_eq!((got.first_level, got.last_level), (0, 1));
+    assert!(got.miptree().unwrap().levels.len() > 1);
 }
