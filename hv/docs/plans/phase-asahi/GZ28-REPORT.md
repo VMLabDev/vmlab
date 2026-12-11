@@ -1334,3 +1334,12 @@ GZ28_DIR=<work> GZ28_NAMES=<names> measure/gz28/run.sh glsl     # RADV, and the 
 cargo test -p vmlab-hv-agx --lib texel
 cargo test -p vmlab-hv-devices --lib -- target_tests image_compressed
 ```
+
+## GZ28p: the `texture` and `query_pool` baselines (#1988)
+
+S2 of the list above, split from GZ28h (#1952). Measured on helios on
+2026-12-11 in the work folder `/home/vmlab/src/stc/b1988`, on RADV
+`renderD129` (`flock win3d-gpu-AMD1.lock`, `timeout 1800` per run) with
+`measure/gz28/run.sh`, at `40305c21e`, with the assets of `b1952` copied
+and not rebuilt. In progress: the slices measured so far are in
+`measure/gz28/gz28p-texture.txt.gz`.
