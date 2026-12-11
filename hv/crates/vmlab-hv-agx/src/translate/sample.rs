@@ -67,9 +67,23 @@
 //! or multisampled image, a computed texture, a comparison and a mask other
 //! than `xyzw`.
 //!
-//! Refused (GD8): a texture in a register, `query_lod` (a level query),
-//! `kill`, `rw` and `coherent` outside a kernel's fetch,
-//! an offset on a cube, and every operand form Mesa does not write.
+//! GZ28t adds the level query (`query_lod`), Mesa's `nir_texop_lod`
+//! (`textureQueryLod`): an `smpf` at `auto_lod`, or at `auto_lod_bias`
+//! with the sampler's LOD bias of the Vulkan driver's descriptor, whose
+//! coordinate has no layer (`agx_coordinate_registers`), and whose first
+//! two components are NIR's: the level the sample would use, clamped, and
+//! the level it computed, unclamped, both relative to the view's first
+//! level. It is `OpImageQueryLod` at the coordinate, which the host
+//! computes from its derivatives through the same sampler. A bias `b`
+//! scales the coordinate by 2^b, which adds `b` to the level of every
+//! dimension but a cube, whose face coordinates the scale leaves as they
+//! were: there `b` is added to both components (exact where the clamp of
+//! the first does not apply). In a structured part the query is taken
+//! ahead of the selection, where the whole quad runs (GR3, [`Tx::hoist`]).
+//!
+//! Refused (GD8): a texture in a register, `kill`, `rw` and `coherent`
+//! outside a kernel's fetch, an offset on a cube, and every operand form
+//! Mesa does not write.
 
 use super::{Class, Hoisted, Image, Stage, Tx, class_type, descriptor_set, vec4};
 use crate::isa::{DIM, Instr, Kind, Op, Operand, enum_name};
@@ -372,10 +386,145 @@ impl Tx<'_> {
         Ok((dx, dy))
     }
 
+    /// `smpf` with `query_lod` (GZ28t): the level of detail of a sample
+    /// at the coordinate, as a vector of two floats, the level the sample
+    /// would use and the level it computed.
+    pub(super) fn query_lod(&mut self, ins: &Instr) -> Result<Id, String> {
+        let (heap, texture, sampler, coord, lod, zs) = (
+            ins.srcs[0],
+            ins.srcs[1],
+            ins.srcs[2],
+            ins.srcs[3],
+            ins.srcs[4],
+            ins.srcs[5],
+        );
+        if ins.op != Op::Smpf {
+            return Err("a level query of a fetch".into());
+        }
+        if self.stage != Stage::Fragment {
+            return Err("a level query outside a fragment program".into());
+        }
+        for flag in ["shadow", "sparse", "kill", "rw", "coherent"] {
+            if ins.modifier(flag) != Some(0) {
+                return Err(format!("a level query with {flag}"));
+            }
+        }
+        if ins.modifier("gather").unwrap_or(0) != 0 {
+            return Err("a level query of a gather".into());
+        }
+        if zs.kind != Kind::None {
+            return Err("a level query with a compare or offset operand".into());
+        }
+        let slot = match (heap.kind, texture.kind) {
+            (Kind::None, Kind::Ts) => texture.value as u32,
+            (Kind::Uniform, Kind::Reg)
+                if !self.in_preamble && self.found.computed.contains_key(&ins.offset) =>
+            {
+                return Err("a level query of a texture at an offset the thread computes".into());
+            }
+            (Kind::Uniform, Kind::Reg) => *self
+                .memory
+                .get(&(self.in_preamble, ins.offset))
+                .ok_or("a texture in memory with no traced descriptor")?,
+            _ => return Err("a level query of a texture in a register".into()),
+        };
+        let s = shape(ins.modifier("dim").unwrap_or(0))?;
+        if s.ms {
+            return Err("a level query of a multisampled image".into());
+        }
+        let lod_type = enum_name(crate::isa::LOD_TYPE, ins.modifier("lod_type").unwrap_or(0))
+            .ok_or("lod type")?;
+        let bias = match (lod_type, lod.kind) {
+            ("auto_lod", Kind::Imm) if lod.value == 0 => None,
+            ("auto_lod_bias", Kind::Reg | Kind::Uniform) if lod.count == 1 => {
+                Some(self.half_float(&lod, 0)?)
+            }
+            _ => return Err(format!("a level query at {lod_type}")),
+        };
+        if coord.kind != Kind::Reg || coord.size != 32 {
+            return Err("coordinates of a level query not in 32-bit registers".into());
+        }
+        let class = self
+            .bindings
+            .textures
+            .iter()
+            .find(|(ts, _)| *ts == slot)
+            .map(|(_, c)| *c)
+            .ok_or_else(|| format!("no binding for ts{slot}"))?;
+        // The query reads any image the slot is sampled as, a depth image
+        // of a comparison too.
+        let image_t = match self.textures.get(&slot) {
+            Some((_, t @ Type::Image { .. })) => t.clone(),
+            _ => Type::Image {
+                sampled_type: Box::new(class_type(class)),
+                dim: s.dim,
+                depth: false,
+                arrayed: s.arrayed,
+                ms: false,
+                storage: false,
+            },
+        };
+        let var = self.texture(slot, image_t.clone(), class, s)?;
+        let image = self.m.emit(op::LOAD, &image_t, &[var]);
+        let smp = if sampler.kind == Kind::Reg {
+            self.heap_sampler(&sampler)?
+        } else if sampler.kind == Kind::Ss {
+            let v = self.sampler(sampler.value as u32);
+            self.m.emit(op::LOAD, &Type::Sampler, &[v])
+        } else {
+            return Err("a sampler that is not a state slot or a register".into());
+        };
+        let si_t = Type::SampledImage(Box::new(image_t));
+        let si = self.m.emit(op::SAMPLED_IMAGE, &si_t, &[image, smp]);
+        let cube = s.dim == num::DIM_CUBE;
+        let scale = match bias {
+            Some(b) if !cube => Some(self.ext(num::GLSL_EXP2, &[b])),
+            _ => None,
+        };
+        let mut parts = Vec::new();
+        for i in 0..s.comps {
+            let w = self.read(&coord, i, false).ok_or("coordinate")?;
+            let f = self.m.emit(op::BITCAST, &Type::Float, &[w]);
+            parts.push(match scale {
+                Some(k) => self.m.emit(op::F_MUL, &Type::Float, &[f, k]),
+                None => f,
+            });
+        }
+        let xy = self
+            .m
+            .emit(op::COMPOSITE_CONSTRUCT, &vector(Type::Float, s.comps), &parts);
+        self.m.capability(num::CAP_IMAGE_QUERY);
+        let v2 = vector(Type::Float, 2);
+        let q = self.m.emit(op::IMAGE_QUERY_LOD, &v2, &[si, xy]);
+        Ok(match bias {
+            Some(b) if cube => {
+                let bb = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[b, b]);
+                self.m.emit(op::F_ADD, &v2, &[q, bb])
+            }
+            _ => q,
+        })
+    }
+
     /// `smpf` and `smpi`.
     pub(super) fn sample(&mut self, ins: &Instr) -> Result<(), String> {
         let fetch = ins.op == Op::Smpi;
         let dest = ins.dests[0];
+        // GZ28t: a level query, taken here or ahead of the selection.
+        if ins.modifier("query_lod") == Some(1) {
+            let q = match self.hoisted.take() {
+                Some(super::Hoisted::Value(q)) => q,
+                Some(_) => return Err("gradients for a level query".into()),
+                None => self.query_lod(ins)?,
+            };
+            let f = Type::Float;
+            let x = self.m.emit(op::COMPOSITE_EXTRACT, &f, &[q, 0]);
+            let y = self.m.emit(op::COMPOSITE_EXTRACT, &f, &[q, 1]);
+            let zero = self.m.constant_f32(0.0);
+            let t = self
+                .m
+                .emit(op::COMPOSITE_CONSTRUCT, &vec4(Class::Float), &[x, y, zero, zero]);
+            return self.put_texel(&dest, ins.modifier("mask").unwrap_or(0), Class::Float, t);
+        }
         let (heap, texture, sampler, coord, lod, zs) = (
             ins.srcs[0],
             ins.srcs[1],
@@ -438,10 +587,8 @@ impl Tx<'_> {
         {
             return self.image_read(ins, image);
         }
-        for flag in ["query_lod", "kill"] {
-            if ins.modifier(flag) != Some(0) {
-                return Err(flag.to_string());
-            }
+        if ins.modifier("kill") != Some(0) {
+            return Err("kill".into());
         }
         // GZ27b: the sparse form, which writes a residency code after the
         // four components (`residency.rs`).
