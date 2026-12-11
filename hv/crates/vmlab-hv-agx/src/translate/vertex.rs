@@ -403,10 +403,14 @@ impl Tx<'_> {
         }
         let (dest, base, index) = (ins.dests[0], ins.srcs[0], ins.srcs[1]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
+        // GZ28r: a packed float format is one 32-bit element whose three
+        // channels convert to floats, of 32 or 16 bits as the registers are.
+        let packed = format.and_then(super::TexelFormat::packed_float);
         let size: u64 = match format {
             Some("i8") => 1,
             Some("i16") => 2,
             Some("i32") => 4,
+            _ if packed.is_some() => 4,
             other => {
                 return Err(format!(
                     "the format {} converts, which only i8, i16 and i32 do not",
@@ -414,7 +418,7 @@ impl Tx<'_> {
                 ));
             }
         };
-        if dest.kind != Kind::Reg || (dest.size == 16 && size == 4) {
+        if dest.kind != Kind::Reg || (dest.size == 16 && size == 4 && packed.is_none()) {
             return Err("a 32-bit element into 16-bit registers".into());
         }
         if !matches!(base.kind, Kind::Reg | Kind::Uniform) || base.size != 64 {
@@ -440,14 +444,31 @@ impl Tx<'_> {
         let offset = self.m.emit(op::I_MUL, &w, &[index, scale]);
         let element = self.m.emit(op::I_ADD, &w, &[base, offset]);
         let mask = ins.modifier("mask").unwrap_or(0);
+        // Every component of a packed format is a channel of one element.
+        let decoded = match &packed {
+            Some(f) => {
+                let word = self.read_bytes(element, 4);
+                Some(self.decode_texel(f, &[word]))
+            }
+            None => None,
+        };
         let mut n: u16 = 0;
         for c in 0..4u64 {
             if mask & (1 << c) == 0 {
                 continue;
             }
-            let k = self.m.constant_u64(c * size);
-            let at = self.m.emit(op::I_ADD, &w, &[element, k]);
-            let v = self.read_bytes(at, size);
+            let v = match decoded {
+                Some(d) if dest.size == 16 => {
+                    let f = self.m.emit(op::BITCAST, &Type::Float, &[d[c as usize]]);
+                    self.half(f)
+                }
+                Some(d) => d[c as usize],
+                None => {
+                    let k = self.m.constant_u64(c * size);
+                    let at = self.m.emit(op::I_ADD, &w, &[element, k]);
+                    self.read_bytes(at, size)
+                }
+            };
             self.write(&dest, n, v).ok_or("dest")?;
             n += 1;
         }

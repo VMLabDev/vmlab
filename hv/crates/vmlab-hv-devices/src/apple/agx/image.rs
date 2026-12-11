@@ -600,11 +600,10 @@ pub fn texel_format(
         (0x27, 4) => (4, Encoding::Rgb9E5),
         (0x0b, 0) => (2, ch(&[5, 6, 5])),
         (0x0c, 0) => (2, ch(&[4, 4, 4, 4])),
-        (0x0d | 0x0e, _) => {
-            return Err(format!(
-                "an image by address of channels {channels:#x}, the 16-bit packed channels with a one-bit alpha, whose bit order no source gives"
-            ));
-        }
+        // GZ28r: the bit order of `sampling::host_format`'s, from Mesa's
+        // meta copy formats.
+        (0x0e, 0) => (2, ch(&[5, 5, 5, 1])),
+        (0x0d, 0) => (2, ch(&[1, 5, 5, 5])),
         _ => {
             return Err(format!(
                 "an image by address of channels {channels:#x} and type {kind}, which the shader does not convert"
