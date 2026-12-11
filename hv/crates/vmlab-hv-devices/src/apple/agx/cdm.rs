@@ -551,10 +551,7 @@ fn check(global: [u32; 3], local: [u32; 3]) -> Result<Grid, String> {
     }
     let grid = Grid { global, local };
     // GZ28y: more than the host's groups on an axis run in parts (`part`).
-    let groups = grid
-        .groups()
-        .iter()
-        .fold(1u128, |n, &g| n * u128::from(g));
+    let groups = grid.groups().iter().fold(1u128, |n, &g| n * u128::from(g));
     if groups > u128::from(MAX_LAUNCH_GROUPS) {
         return Err(format!(
             "{groups} thread groups ({:?}), more than {MAX_LAUNCH_GROUPS}",

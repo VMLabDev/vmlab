@@ -198,7 +198,10 @@ fn a_part_of_a_launch_reads_its_place_from_its_first_group() {
             [1000, 0, 0],
             &mut m,
         );
-        assert_eq!(m.writes, 10, "sr {sr}: the guard stops threads 4010 and 4011");
+        assert_eq!(
+            m.writes, 10,
+            "sr {sr}: the guard stops threads 4010 and 4011"
+        );
         for x in 3990..4012u64 {
             let want = if (4000..4010).contains(&x) {
                 want(x) as u32
