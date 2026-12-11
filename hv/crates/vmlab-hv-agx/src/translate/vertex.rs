@@ -403,9 +403,10 @@ impl Tx<'_> {
         }
         let (dest, base, index) = (ins.dests[0], ins.srcs[0], ins.srcs[1]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
-        // GZ28r: a packed float format is one 32-bit element whose three
-        // channels convert to floats, of 32 or 16 bits as the registers are.
-        let packed = format.and_then(super::TexelFormat::packed_float);
+        // GZ28r, GZ31c: a packed format (the two packed floats and
+        // rgb10a2) is one 32-bit element whose channels convert to floats,
+        // of 32 or 16 bits as the registers are.
+        let packed = format.and_then(super::TexelFormat::isa_packed);
         let size: u64 = match format {
             Some("i8") => 1,
             Some("i16") => 2,
