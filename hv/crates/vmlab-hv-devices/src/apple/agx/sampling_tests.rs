@@ -293,8 +293,10 @@ fn a_sampled_a2b10g10r10_sint_texture_is_widened_to_r16g16b16a16_sint() {
     .concat();
     let wide = Decoded::Rgb10a2Sint.decode_host(&tree, &host);
     let values: Vec<i16> = wide
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
         .collect();
     assert_eq!(
         values,

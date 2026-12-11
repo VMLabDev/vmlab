@@ -151,8 +151,8 @@ impl Decoded {
 /// levels and layers stay in their order.
 pub fn widen_rgb10a2_sint(host: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(host.len() * 2);
-    for w in host.chunks_exact(4) {
-        let w = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+    for w in host.as_chunks::<4>().0 {
+        let w = u32::from_le_bytes(*w);
         for (shift, bits) in [(0, 10), (10, 10), (20, 10), (30, 2)] {
             let v = ((w >> shift) << (32 - bits)) as i32 >> (32 - bits);
             out.extend_from_slice(&(v as i16).to_le_bytes());
