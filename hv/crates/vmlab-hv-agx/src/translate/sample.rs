@@ -71,6 +71,7 @@
 //! `kill`, `rw` and `coherent` outside a kernel's fetch,
 //! an offset on a cube, and every operand form Mesa does not write.
 
+use super::computed::KeyFrom;
 use super::{Class, Hoisted, Image, Stage, Tx, class_type, descriptor_set, vec4};
 use crate::isa::{DIM, Instr, Kind, Op, Operand, enum_name};
 use crate::spirv::{Id, Type, num, op, u32_type};
@@ -286,7 +287,7 @@ impl Tx<'_> {
         let smp = self.m.emit(op::LOAD, &Type::Sampler, &[ptr]);
         // In a program with a computed texture the handle is the thread's
         // too (GZ24).
-        if !self.found.computed.is_empty() {
+        if self.found.has_computed() {
             self.non_uniform(ptr);
             self.non_uniform(smp);
         }
@@ -388,12 +389,30 @@ impl Tx<'_> {
         // `bindless::find` traced to a slot of its own (GZ23).
         // GZ24: a texture at an offset the thread computes is found by
         // its key (`computed.rs`); it has no slot.
+        // GZ28v: so is a state slot that a state store filled at an
+        // offset the preamble computes, by the key the store kept.
         let computed = match (heap.kind, texture.kind) {
-            (Kind::Uniform, Kind::Reg) if !self.in_preamble => {
-                self.found.computed.get(&ins.offset).copied()
+            (Kind::Uniform, Kind::Reg) if !self.in_preamble => self
+                .found
+                .computed
+                .get(&ins.offset)
+                .copied()
+                .map(KeyFrom::Memory),
+            (Kind::None, Kind::Ts) if self.found.computed_slot(false, texture.value as u32) => {
+                if self.in_preamble {
+                    return Err("a sample in the preamble of a slot filled at a computed offset".into());
+                }
+                Some(KeyFrom::Slot(texture.value as u32))
             }
             _ => None,
         };
+        let computed_sampler = (!fetch
+            && sampler.kind == Kind::Ss
+            && self.found.computed_slot(true, sampler.value as u32))
+        .then_some(sampler.value as u32);
+        if computed_sampler.is_some() && self.in_preamble {
+            return Err("a sample in the preamble with a sampler filled at a computed offset".into());
+        }
         let slot = match (heap.kind, texture.kind) {
             _ if computed.is_some() => u32::MAX,
             (Kind::None, Kind::Ts) => texture.value as u32,
@@ -590,20 +609,33 @@ impl Tx<'_> {
         // real draw samples the element of the table that holds the key,
         // and zero where none does (GX16).
         let mut hit = None;
+        // GZ28v: the probe puts the key of a computed sampler into its set
+        // too, and gives zero as well.
+        if self.bindings.computed == super::Computed::Probe
+            && (computed.is_some() || computed_sampler.is_some())
+        {
+            if let Some(from) = computed {
+                let key = self.key_of(from, &texture)?;
+                self.probe_key(key);
+            }
+            if let Some(ss) = computed_sampler {
+                let key = self.slot_key(true, ss)?;
+                self.probe_key(key);
+            }
+            let zero = self.zero_texel(class);
+            return self.put_texel(&dest, ins.modifier("mask").unwrap_or(0), class, zero);
+        }
         let image = match (computed, self.bindings.computed) {
             (None, _) => {
                 let var = self.texture(slot, image_t.clone(), class, s)?;
                 self.m.emit(op::LOAD, &image_t, &[var])
             }
-            (Some(base), super::Computed::Probe) => {
-                let key = self.computed_key(base, &texture)?;
-                self.probe_key(key);
-                let zero = self.zero_texel(class);
-                return self.put_texel(&dest, ins.modifier("mask").unwrap_or(0), class, zero);
-            }
-            (Some(base), super::Computed::Table { images, .. }) => {
-                let key = self.computed_key(base, &texture)?;
-                let (index, h) = self.table_lookup(key, images);
+            (Some(_), super::Computed::Probe) => unreachable!("the probe returned above"),
+            (Some(from), super::Computed::Table {
+                images, samplers, ..
+            }) => {
+                let key = self.key_of(from, &texture)?;
+                let (index, h) = self.table_lookup(key, images, samplers, false);
                 self.count_miss(h);
                 hit = Some(h);
                 self.table_image(&image_t, images, index)?
@@ -689,13 +721,29 @@ impl Tx<'_> {
         } else {
             let smp = if sampler.kind == Kind::Reg {
                 self.heap_sampler(&sampler)?
+            } else if let Some(ss) = computed_sampler {
+                // GZ28v: the sampler of the table that holds its key.
+                let super::Computed::Table {
+                    images, samplers, ..
+                } = self.bindings.computed
+                else {
+                    return Err("a sampler at a computed offset, and no probe".into());
+                };
+                let key = self.slot_key(true, ss)?;
+                let (index, h) = self.table_lookup(key, images, samplers, true);
+                self.count_miss(h);
+                hit = Some(match hit {
+                    Some(t) => self.m.emit(op::LOGICAL_AND, &Type::Bool, &[t, h]),
+                    None => h,
+                });
+                self.table_sampler(samplers, index)?
             } else {
                 let sampler_var = self.sampler(sampler.value as u32);
                 self.m.emit(op::LOAD, &Type::Sampler, &[sampler_var])
             };
             let si_t = Type::SampledImage(Box::new(image_t));
             let si = self.m.emit(op::SAMPLED_IMAGE, &si_t, &[image, smp]);
-            if computed.is_some() {
+            if computed.is_some() || computed_sampler.is_some() {
                 self.non_uniform(si);
             }
             // Float coordinates, then the layer as a float.

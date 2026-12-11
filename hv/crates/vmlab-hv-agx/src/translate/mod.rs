@@ -77,8 +77,9 @@ pub use bindless::{
 };
 pub use computed::{
     COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
-    PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, PROBE_TRIES, PUSH_LOOKUP, PUSH_PROBE, TABLE_BINDING,
-    probe_slot, table_entries,
+    PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, PROBE_TRIES, PUSH_KERNEL_LOOKUP, PUSH_KERNEL_PROBE,
+    PUSH_LOOKUP, PUSH_PROBE, SAMPLER_KEY, SAMPLER_TABLE_BINDING, TABLE_BINDING, probe_slot,
+    table_entries,
 };
 pub use flow::MEMORY_STEPS;
 pub use frag::{CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
@@ -324,6 +325,9 @@ pub struct Interface {
     /// The image type of every element of that table, its binding
     /// [`TABLE_BINDING`] (GZ24); `None` when the module declares none.
     pub table_image: Option<Image>,
+    /// The size of the array of the table's samplers at
+    /// [`SAMPLER_TABLE_BINDING`] (GZ28v); 0 when the module declares none.
+    pub table_samplers: u32,
     /// The module has samples at a computed offset: its push constants
     /// are [`COMPUTED_PUSH_BYTES`], with the table's keys and the probe's
     /// buffer, and a draw of it runs the probe first (GZ24).
@@ -462,28 +466,22 @@ pub fn translate(
         .filter(|o| o.kind == Kind::Uniform)
         .flat_map(|o| o.halves())
         .collect();
-    if !found.computed.is_empty() {
-        let offset = *found.computed.keys().min().expect("not empty");
-        let refuse = |why: String| TranslateError {
-            part: "main",
-            offset,
-            op: "smpf",
-            why,
+    if bindings.computed == Computed::Refused
+        && let Some((part, offset, op)) = found.first_computed()
+    {
+        let why = if op == "smpf" {
+            "a texture at an offset the thread computes, and the draw ran no probe (rung 2 of GD18, GZ24)"
+        } else {
+            "a descriptor offset that the preamble computes, and the draw ran no probe (rung 2 of GD18, GZ28v)"
         };
-        if bindings.computed == Computed::Refused {
-            return Err(refuse(
-                "a texture at an offset the thread computes, and the draw ran no probe (rung 2 of GD18, GZ24)"
-                    .into(),
-            ));
-        }
-        if !matches!(stage, Stage::Fragment | Stage::Vertex) {
-            return Err(refuse(
-                "a texture at an offset the thread computes outside a draw, which has no probe"
-                    .into(),
-            ));
-        }
+        return Err(TranslateError {
+            part,
+            offset,
+            op,
+            why: why.into(),
+        });
     }
-    t.iface.computed = !found.computed.is_empty();
+    t.iface.computed = found.has_computed();
     t.iface.descriptors = found.descriptors.clone();
     t.memory = found.memory.clone();
     t.found = found;
@@ -638,6 +636,11 @@ struct Tx<'a> {
     /// The array of the table of computed textures and its image type
     /// (GZ24).
     table: Option<(Id, Type)>,
+    /// The array of the table's samplers (GZ28v).
+    sampler_table: Option<Id>,
+    /// The key that each state store at a computed offset kept, by
+    /// whether a sampler and its slot (GZ28v).
+    slot_keys: HashMap<(bool, u32), Id>,
     /// The slot of each sample in the memory form, by its part (whether
     /// the preamble) and offset (GZ23).
     memory: HashMap<(bool, usize), u32>,
@@ -804,6 +807,8 @@ impl<'a> Tx<'a> {
             samplers: HashMap::new(),
             heap: None,
             table: None,
+            sampler_table: None,
+            slot_keys: HashMap::new(),
             memory: HashMap::new(),
             in_preamble: false,
             current: 0,
@@ -1208,9 +1213,17 @@ impl<'a> Tx<'a> {
             }
             // The renderer fills the slot from the descriptor that
             // `bindless::find` names (GZ23); the module has nothing to do.
+            // GZ28v: one at an offset the preamble computes keeps its key
+            // for the samples of the slot.
             Op::TexStateStore | Op::SamplerStateStore => {
                 if part != "preamble" {
                     return Err(bad("a state store outside the preamble"));
+                }
+                let sampler = ins.op == Op::SamplerStateStore;
+                let slot = ins.dests[0].value as u32;
+                if self.found.computed_slot(sampler, slot) {
+                    self.store_slot_key(sampler, slot, ins.srcs[0].value as u16, &ins.srcs[1])
+                        .map_err(|w| bad(&w))?;
                 }
             }
             Op::Ldimm16 | Op::Ldimm32 => {
