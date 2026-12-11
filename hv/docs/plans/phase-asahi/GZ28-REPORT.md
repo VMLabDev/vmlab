@@ -1521,8 +1521,8 @@ P3 and P4 of GZ28p. Codes `R1` to `R4` are new and belong to this section.
   rest (`texture::read_span`, in the draw's and the kernel's reads). Test:
   `a_texel_buffer_is_read_to_its_last_element`.
 
-The 30 cases of P3 and P4 (the 29 failures by these lines and the
-texel buffer case, `GZ28_NAMES`) were rerun on helios on 2026-12-11 in the
+The 30 cases of P3 and P4 (every failure of GZ28p with one of their
+lines, `GZ28_NAMES`) were rerun on helios on 2026-12-11 in the
 work folder `/home/vmlab/src/stc/b1994`, on RADV `renderD129` under
 `win3d-gpu-AMD1.lock`, at `4e4a3bd29`, with the assets of `b1952`
 copied and not rebuilt. The lines are in `measure/gz28/gz28r-texture.txt.gz`.
