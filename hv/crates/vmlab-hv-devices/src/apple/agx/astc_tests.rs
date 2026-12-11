@@ -122,6 +122,13 @@ fn blocks_by_hand() {
     // An all-zero block is a reserved block mode: the error colour.
     f.decode_block(&[0; 16], &mut out);
     assert!(out.chunks(8).all(|p| p == MAGENTA16));
+    // Block mode 0x42: a 4x4 grid of 2-bit weights, one partition. Endpoint
+    // mode 0 (luminance) decodes; mode 15 (HDR RGBA) is the error colour.
+    for (cem, error) in [(0u128, false), (15, true)] {
+        let v: u128 = 0x42 | cem << 13 | 0x1234_5678 << 17;
+        f.decode_block(&v.to_le_bytes(), &mut out);
+        assert_eq!(out.chunks(8).all(|p| p == MAGENTA16), error, "{cem}");
+    }
     // An HDR void extent is an error in the LDR profile.
     let mut hdr = void_extent([0; 4]);
     hdr[1] |= 2;

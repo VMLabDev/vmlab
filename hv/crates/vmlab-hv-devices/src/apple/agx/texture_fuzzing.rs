@@ -1,13 +1,15 @@
 //! The body of the fuzz target `apple_agx_texture` (card GZ10, GR8): the
 //! texture, sampler and border descriptors (`texture.rs`), the layout of
 //! the image a texture names and its conversion both ways (`miptree.rs`),
-//! the ETC2 and EAC decoder (`etc.rs`), and the sparse page table of
+//! the ETC2 and EAC decoder (`etc.rs`), the ASTC LDR decoder (`astc.rs`),
+//! and the sparse page table of
 //! GZ27 (`sparse.rs`), on a guest's bytes.
 //! `fuzz/fuzz_targets/apple_agx_texture.rs` compiles the files by their
 //! paths and calls [`one`]. The tests of `texture_tests.rs` run it over a
 //! seeded mutator of a descriptor in the form of Mesa's, so the merge bar
 //! fuzzes the readers too, with no wall-clock limit.
 
+use super::astc::Astc;
 use super::etc::Etc;
 use super::sparse;
 use super::texture;
@@ -18,10 +20,10 @@ pub const MAX_CONVERT: u64 = 1 << 20;
 
 /// Run one input: the input as a texture descriptor, and, when it is one,
 /// its miptree, converted from the input's bytes after the descriptor to
-/// the host form and back, decoded when its format is ETC2 or EAC; the
-/// input as a sampler and a border; and the input as blocks of each ETC2
-/// and EAC format. It must neither panic nor hang. The texture, when the
-/// descriptor is one.
+/// the host form and back, decoded when its format is ETC2, EAC or ASTC;
+/// the input as a sampler and a border; and the input as blocks of each
+/// ETC2 and EAC format and of three ASTC footprints. It must neither panic
+/// nor hang. The texture, when the descriptor is one.
 pub fn one(data: &[u8]) -> Option<texture::Texture> {
     let _ = texture::decode_sampler(data);
     let _ = texture::decode_border(data);
@@ -35,6 +37,13 @@ pub fn one(data: &[u8]) -> Option<texture::Texture> {
         let mut out = [0u8; 64];
         for block in data.chunks_exact(etc.block_bytes()).take(64) {
             etc.decode_block(block, &mut out);
+        }
+    }
+    for (n, srgb) in [(0, false), (7, true), (13, false)] {
+        let astc = Astc::of(0x60 + n, srgb).unwrap();
+        let mut out = [0u8; 144 * 8];
+        for block in data.chunks_exact(16).take(64) {
+            astc.decode_block(block, &mut out);
         }
     }
     let t = texture::decode_texture(data).ok()?;
@@ -54,6 +63,9 @@ pub fn one(data: &[u8]) -> Option<texture::Texture> {
         assert_eq!(tree.to_host(&guest), host);
         if let Some(etc) = Etc::of(t.channels, t.kind) {
             let _ = super::etc::decode_host(&tree, etc, &host);
+        }
+        if let Some(astc) = Astc::of(t.channels, t.srgb) {
+            let _ = super::astc::decode_host(&tree, astc, &host);
         }
         if let Some(m) = &tree.metadata {
             let mut meta = vec![0u8; m.size as usize];

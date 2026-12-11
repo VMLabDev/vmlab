@@ -14,8 +14,9 @@
 //! channels and tells them apart by the swizzle (`layout/formats.c`), so
 //! the channels are in the order of the low bits up, the host's `B5G6R5` and
 //! `A4B4G4R4`. ETC2 and EAC are decoded on the host's CPU by GH6 to RGBA8
-//! and to 16-bit channels; BC and ASTC are the host's block formats where
-//! the device samples them, else refused by name.
+//! and to 16-bit channels, and ASTC LDR by GH15 to 16-bit UNORM or sRGB
+//! RGBA8; BC is the host's block format where the device samples it, else
+//! refused by name.
 //!
 //! The sampler. Filters, the mip filter, wraps and the level-of-detail range
 //! as the host's; `Mip filter` none is the host's base level only (a
@@ -57,6 +58,7 @@
 use ash::vk;
 use vmlab_hv_agx::translate::{Class, Image};
 
+use super::astc::Astc;
 use super::etc::Etc;
 use super::miptree::Miptree;
 use super::texture::{Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap};
@@ -105,12 +107,41 @@ pub enum Chan {
     Float(u8),
 }
 
+/// A block format that no host samples, decoded on the host CPU before
+/// the upload: ETC2 and EAC by GH6 (`etc.rs`), ASTC LDR by GH15
+/// (`astc.rs`). GZ1 measured that neither RADV nor lavapipe samples
+/// either, so the decode is not conditional on the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Decoded {
+    Etc(Etc),
+    Astc(Astc),
+}
+
+impl Decoded {
+    /// Bytes of a decoded pixel.
+    pub fn pixel_bytes(self) -> usize {
+        match self {
+            Decoded::Etc(e) => e.pixel_bytes(),
+            Decoded::Astc(a) => a.pixel_bytes(),
+        }
+    }
+
+    /// The host form of an image of this format (`Miptree::to_host`,
+    /// blocks) decoded to pixels, level by level and layer by layer.
+    pub fn decode_host(self, tree: &Miptree, host: &[u8]) -> Vec<u8> {
+        match self {
+            Decoded::Etc(e) => super::etc::decode_host(tree, e, host),
+            Decoded::Astc(a) => super::astc::decode_host(tree, a, host),
+        }
+    }
+}
+
 /// The host format of a texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostFormat {
     pub format: vk::Format,
-    /// An ETC2 or EAC texture, decoded by GH6 before the upload.
-    pub etc: Option<Etc>,
+    /// A block format decoded before the upload (GH6, GH15).
+    pub decoded: Option<Decoded>,
     /// The channels of a custom border.
     pub chans: [Chan; 4],
 }
@@ -168,7 +199,7 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
     let plain = |format: Option<F>, chans: [Chan; 4]| {
         format.map(|format| HostFormat {
             format,
-            etc: Option::None,
+            decoded: Option::None,
             chans,
         })
     };
@@ -288,31 +319,22 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
             };
             Some(HostFormat {
                 format,
-                etc: Some(etc),
+                decoded: Some(Decoded::Etc(etc)),
                 chans,
             })
         }
         0x60..=0x6d => {
-            const ASTC: [[F; 2]; 14] = [
-                [F::ASTC_4X4_UNORM_BLOCK, F::ASTC_4X4_SRGB_BLOCK],
-                [F::ASTC_5X4_UNORM_BLOCK, F::ASTC_5X4_SRGB_BLOCK],
-                [F::ASTC_5X5_UNORM_BLOCK, F::ASTC_5X5_SRGB_BLOCK],
-                [F::ASTC_6X5_UNORM_BLOCK, F::ASTC_6X5_SRGB_BLOCK],
-                [F::ASTC_6X6_UNORM_BLOCK, F::ASTC_6X6_SRGB_BLOCK],
-                [F::ASTC_8X5_UNORM_BLOCK, F::ASTC_8X5_SRGB_BLOCK],
-                [F::ASTC_8X6_UNORM_BLOCK, F::ASTC_8X6_SRGB_BLOCK],
-                [F::ASTC_8X8_UNORM_BLOCK, F::ASTC_8X8_SRGB_BLOCK],
-                [F::ASTC_10X5_UNORM_BLOCK, F::ASTC_10X5_SRGB_BLOCK],
-                [F::ASTC_10X6_UNORM_BLOCK, F::ASTC_10X6_SRGB_BLOCK],
-                [F::ASTC_10X8_UNORM_BLOCK, F::ASTC_10X8_SRGB_BLOCK],
-                [F::ASTC_10X10_UNORM_BLOCK, F::ASTC_10X10_SRGB_BLOCK],
-                [F::ASTC_12X10_UNORM_BLOCK, F::ASTC_12X10_SRGB_BLOCK],
-                [F::ASTC_12X12_UNORM_BLOCK, F::ASTC_12X12_SRGB_BLOCK],
-            ];
+            // GH15: decoded to the 16-bit values of the interpolation, or
+            // their top 8 bits for sRGB, the specification's decode of each.
+            let astc = Astc::of(t.channels, srgb).ok_or("an ASTC texture")?;
             let c = if srgb { Unorm(12) } else { Unorm(8) };
             Some(HostFormat {
-                format: ASTC[(t.channels - 0x60) as usize][usize::from(srgb)],
-                etc: Option::None,
+                format: if srgb {
+                    F::R8G8B8A8_SRGB
+                } else {
+                    F::R16G16B16A16_UNORM
+                },
+                decoded: Some(Decoded::Astc(astc)),
                 chans: [c, c, c, Unorm(8)],
             })
         }
@@ -338,7 +360,7 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
             };
             Some(HostFormat {
                 format,
-                etc: Option::None,
+                decoded: Option::None,
                 chans,
             })
         }
@@ -354,20 +376,10 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
 }
 
 /// Why the host device `device` cannot take a texture of host format
-/// `format`. An ASTC texture is refused by name (GH15): the model decodes
-/// ETC2 on the host CPU (GH6) but no ASTC, which only a device that
-/// samples it takes.
+/// `format`. ETC2 and ASTC never reach a device: they are decoded on the
+/// host CPU (GH6, GH15).
 pub fn not_sampled(device: &str, format: vk::Format) -> String {
-    let astc = (vk::Format::ASTC_4X4_UNORM_BLOCK.as_raw()
-        ..=vk::Format::ASTC_12X12_SRGB_BLOCK.as_raw())
-        .contains(&format.as_raw());
-    if astc {
-        format!(
-            "an ASTC texture ({format:?}), which {device} does not sample and the renderer does not decode (GH15)"
-        )
-    } else {
-        format!("{device} samples no image of {format:?}")
-    }
+    format!("{device} samples no image of {format:?}")
 }
 
 /// The host component of a descriptor's `Channel`.
@@ -460,7 +472,7 @@ pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImag
         }
         format = depth_format(format)?;
     }
-    if samples > 1 && format.etc.is_some() {
+    if samples > 1 && format.decoded.is_some() {
         return Err("a multisampled texture of a block format".into());
     }
     if class(t.kind) != image.class {
@@ -558,7 +570,7 @@ pub fn is_depth(f: vk::Format) -> bool {
 /// `f` as (GZ28k): the same bytes, a 32-bit float as `D32_SFLOAT` and a
 /// 16-bit unorm as `D16_UNORM`; any other is refused by name.
 pub fn depth_format(f: HostFormat) -> Result<HostFormat, String> {
-    let format = match (f.format, f.etc) {
+    let format = match (f.format, f.decoded) {
         (vk::Format::R32_SFLOAT, None) => vk::Format::D32_SFLOAT,
         (vk::Format::R16_UNORM, None) => vk::Format::D16_UNORM,
         (other, _) => {
@@ -644,7 +656,7 @@ pub fn blank_image(image: &Image) -> Result<HostImage, String> {
     Ok(HostImage {
         format: HostFormat {
             format,
-            etc: None,
+            decoded: None,
             chans: [chan; 4],
         },
         image_type,
@@ -698,7 +710,7 @@ pub fn copies(tree: &Miptree, image: &HostImage) -> Vec<Copy> {
             (1, lv.layers)
         };
         out.push(Copy {
-            offset: match image.format.etc {
+            offset: match image.format.decoded {
                 Some(_) => at,
                 None => tree.host_offset(n as u32),
             },
@@ -709,11 +721,11 @@ pub fn copies(tree: &Miptree, image: &HostImage) -> Vec<Copy> {
             extent: (lv.width * image.samples, lv.height, depth),
             layers,
         });
-        if let Some(etc) = image.format.etc {
+        if let Some(d) = image.format.decoded {
             at += u64::from(lv.width)
                 * u64::from(lv.height)
                 * u64::from(lv.layers)
-                * etc.pixel_bytes() as u64;
+                * d.pixel_bytes() as u64;
         }
     }
     out

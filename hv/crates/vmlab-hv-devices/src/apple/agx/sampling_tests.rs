@@ -9,7 +9,7 @@ use vmlab_hv_agx::translate::{Class, Image};
 use super::etc::Etc;
 use super::miptree::{Element, Miptree, Shape, Tiling};
 use super::sampling::{
-    Chan, HostBorder, custom_border, host_format, host_image, host_sampler, sampler_flags,
+    Chan, Decoded, HostBorder, custom_border, host_format, host_image, host_sampler, sampler_flags,
 };
 use super::texture::{
     Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap, decode_sampler,
@@ -115,13 +115,13 @@ fn the_host_format_of_each_kind_of_descriptor() {
     );
     let etc = t(0x58, 0, true).unwrap();
     assert_eq!(
-        (etc.format, etc.etc),
-        (vk::Format::R8G8B8A8_SRGB, Some(Etc::Rgb8))
+        (etc.format, etc.decoded),
+        (vk::Format::R8G8B8A8_SRGB, Some(Decoded::Etc(Etc::Rgb8)))
     );
     let r11 = t(0x5b, 1, false).unwrap();
     assert_eq!(
-        (r11.format, r11.etc),
-        (vk::Format::R16_SNORM, Some(Etc::R11 { signed: true }))
+        (r11.format, r11.decoded),
+        (vk::Format::R16_SNORM, Some(Decoded::Etc(Etc::R11 { signed: true })))
     );
     assert_eq!(
         t(0x74, 0, true).unwrap().format,
@@ -131,10 +131,19 @@ fn the_host_format_of_each_kind_of_descriptor() {
         t(0x77, 1, false).unwrap().format,
         vk::Format::BC4_SNORM_BLOCK
     );
-    assert_eq!(
-        t(0x64, 0, false).unwrap().format,
-        vk::Format::ASTC_6X6_UNORM_BLOCK
-    );
+    // GH15: ASTC is decoded on the host, to 16-bit UNORM or sRGB bytes.
+    let astc = t(0x64, 0, false).unwrap();
+    assert_eq!(astc.format, vk::Format::R16G16B16A16_UNORM);
+    assert!(matches!(
+        astc.decoded,
+        Some(Decoded::Astc(a)) if (a.width, a.height, a.srgb) == (6, 6, false)
+    ));
+    let astc = t(0x6d, 0, true).unwrap();
+    assert_eq!(astc.format, vk::Format::R8G8B8A8_SRGB);
+    assert!(matches!(
+        astc.decoded,
+        Some(Decoded::Astc(a)) if (a.width, a.height, a.srgb) == (12, 12, true)
+    ));
     // Refused by name.
     assert!(t(0x0d, 0, false).unwrap_err().contains("one-bit alpha"));
     assert!(t(0x36, 4, false).unwrap_err().contains("R32G32B32"));
