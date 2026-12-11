@@ -1702,9 +1702,14 @@ subgroup instructions (GD13).
 
 - **GX15. Subgroup instructions outside a kernel.** The driver states
   subgroup operations in every stage (GF40). GD13 needs a barrier, which
-  only a compute shader has. A vertex or fragment program with a subgroup
-  instruction is refused by name (GD8). The group `subgroups` of the Vulkan
-  tests is not in any baseline of GS3.
+  only a compute shader has, so GD13 is not used outside a kernel. As
+  first written, GX15 refused every vertex or fragment program with a
+  subgroup instruction by name (GD8). Card #1996 narrows it ("GX15
+  narrowed" below, GD26 and GD27): what stays refused is
+  `simdgroup_index_in_threadgroup` outside a kernel, which has no thread
+  group to index, and, until GZ28s is built, a fragment program with an
+  instruction of the quad. The group `subgroups` of the Vulkan tests is
+  not in any baseline of GS3.
 - **GX16. A texture that the probe did not see** (GD18, rung 3): zero, a
   count and a log line.
 - **GX17. The window system.** The machine has no display driver before
@@ -1716,6 +1721,197 @@ subgroup instructions (GD13).
 - **GX19. Conformance.** A baseline of the Vulkan tests is a list of what
   passes on the model. It is not a conformance submission, and GX5 holds
   for every picture test in it.
+
+### GX15 narrowed: subgroup instructions in the programs of a draw
+
+This subsection is the design addition of card #1996. It is a design: it
+adds no model code and creates no card. The codes continue those of this
+document: `GF46` to `GF49`, `GD26` and `GD27`, `GH17`, `GR24`, `GU22` and
+`GU23`, `GZ28r` and `GZ28s`, `GQ13`. Read for facts under D3, nothing
+copied: of GW2, `agx_compile.c`, `agx_nir_lower_subgroups.c`,
+`agx_opcodes.py` and `agx_validate.c` of `src/asahi/compiler`,
+`agx_nir_prolog_epilog.c` and `agx_nir_lower_sample_intrinsics.c` of
+`src/asahi/lib`, `hk_physical_device.c`, and of Mesa's common compiler
+`nir_opt_uniform_atomics.c` and `nir_opt_uniform_subgroup.c`
+(`src/compiler/nir`, MIT). Of GW8, two test sources beside the lists:
+`vktShaderRenderDerivateTests.cpp`, `vktDrawIndexedTest.cpp` and the
+shader `data/vulkan/draw/VertexFetchCount.frag` (Apache-2.0). *Measured*
+here is counted from the logs of `measure/gz28` on 2026-12-11. Nothing
+was run on a device for this card, so every count of cases that a card
+"clears" below is *est.* from the sources.
+
+**The cases.** The card names 99 cases. They are 90 distinct cases: the 9
+`query_pool` cases of GZ28's baseline are among the 66 of GZ28p
+(*measured*). All 90 are fragment programs. No vertex program of any log
+of `measure/gz28` reaches GX15. By the first line of vmlab-hv
+(*measured*):
+
+| Kind | Cases | First register refused | Test group |
+|---|---|---|---|
+| K1 | 66 | `active_thread_index_in_simdgroup` | `query_pool`: the statistic of fragment shader invocations |
+| K2 | 16 | `total_active_threads_in_simdgroup` | `draw.dynamic_rendering.primary_cmd_buff`, the cases with `nulldescriptor` |
+| K3 | 8 | `thread_index_in_simdgroup` | `glsl.derivate`: 6 `dynamic_if`, `dynamic_loop` and `dynamic_switch` cases, and `dfdxsubgroup` and `dfdysubgroup` |
+
+The translator stops at the first instruction that it refuses, so what
+follows that register in each program was not seen. It is known from the
+sources only (GF46 to GF48).
+
+**The facts.**
+
+- **GF46. Mesa writes subgroup instructions into programs whose source
+  has none.** `agx_optimize_nir` runs `nir_opt_uniform_atomics` on every
+  stage. That pass rewrites an atomic whose address is the same in every
+  thread into one atomic for a subgroup: the operand becomes a reduction
+  over the subgroup, and the atomic runs under `elect`. Then
+  `nir_opt_uniform_subgroup` turns the reduction of a uniform operand into
+  the operand times the count of a ballot of `true`, and
+  `agx_nir_lower_subgroups` turns that count into the register
+  `total_active_threads_in_simdgroup` and `elect` into
+  `active_thread_index_in_simdgroup == 0`. An operand that differs by
+  thread stays a `simd` reduction. When the result of the atomic is used,
+  the pass adds a read of the first invocation and an exclusive scan.
+  Whatever the subgroups are, the sum that reaches memory is the same:
+  each active thread is counted one time in one subgroup. The driver
+  relies on nothing else here.
+- **GF47. K1 and K2 are that rewrite.** K2: the fragment shader of the
+  test is `atomicAdd(ssbo.counter, 1)` (`VertexFetchCount.frag`). K1: the
+  fragment prolog of the driver adds the count of covered samples to the
+  statistic with one atomic, under "not a helper"
+  (`agx_nir_lower_stats_fs`). 82 of the 90 cases have no subgroup
+  operation in any source that a person wrote.
+- **GF48. K3 is the test's own subgroup code.** The three `dynamic_*`
+  forms compute `subgroupBallot(non_uniform)` and compare it with the
+  four bits of the thread's quad, `0xf << (gl_SubgroupInvocationID &
+  0x1c)`. Both branches of the test give the same picture, so either
+  answer passes. `dfdxsubgroup` and `dfdysubgroup` build a derivative from
+  `subgroupQuadBroadcast` of the four lanes and need the values of the
+  other three threads of the quad.
+- **GF49. Which registers and instructions exist, and what "active"
+  means.** Mesa reads four subgroup registers: `thread_index_in_simdgroup`
+  (`gl_SubgroupInvocationID` and the masks made from it),
+  `simdgroup_index_in_threadgroup` (`gl_SubgroupID`, which Vulkan has in
+  compute only), and the two of GF46, which it reads in the coverage form
+  of `get_sr` (`agx_validate.c`), as it reads `is_active_thread`. It
+  writes no read of the two quad registers (56 and 57). The instructions
+  are those of GZ17: `ballot` with its two compare forms, `shuffle`,
+  `simd` and `quad`, and the quad forms of the ballots and of `shuffle`.
+  The driver states `subgroupSize` 32, every graphics stage, and
+  `subgroupQuadOperationsInAllStages`. It states
+  `fragmentStoresAndAtomics`, and `vertexPipelineStoresAndAtomics` only
+  under a driver option, so the rewrite of GF46 is rare in a vertex
+  program.
+
+**The decisions.** The translator picks one of two groups for a program
+before it translates (a value, ADR-0003). No host subgroup instruction is
+used in either, as in GD13: GZ13 measured a subgroup of 64 on RADV and of
+8 on lavapipe, in an order that no host states.
+
+- **GD26. The thread alone.** In a vertex program, and in a fragment
+  program without an instruction of the quad, the SIMD group of a thread
+  is that thread, at lane 0. Every value is then computed from the
+  thread's own registers, with no barrier and no host feature. This is
+  exact for GF46: each thread does its own atomic with its own operand,
+  which is the program before Mesa's rewrite. For a ballot that the guest
+  program wrote, the value says that no other thread is in the subgroup.
+  Vulkan lets a subgroup of a graphics stage hold fewer invocations than
+  `subgroupSize`, and a program cannot name the other members except
+  through its quad (GQ13).
+- **GD27. The quad, read through derivatives.** In a fragment program
+  with an instruction of the quad, the SIMD group of a thread is its 2x2
+  quad: four lanes, lane = x + 2y inside the quad, which is the order of
+  Vulkan's quad operations and of the GPU's (`quad_swap_horizontal` is
+  the lane XOR 1). A thread reads the value of another lane without a
+  barrier, through the host's fine derivative: a value `w` of at most 16
+  bits is converted to a float, and the neighbour's is `w + dPdxFine(w)`
+  for the left thread and `w - dPdxFine(w)` for the right one. The same
+  holds for y, and the diagonal is the y step of the x result. A 32-bit
+  value goes as two halves. Which thread is the left one comes from the
+  derivative of the parity of its own x, so no alignment of the host's
+  quads is assumed. The transport is taken where the whole quad runs, as
+  a derivative is today (`translate/flow.rs`), and a loop that holds one
+  repeats while any thread of the quad is active, which is one more
+  transport. A helper invocation of the host is a lane that is not
+  active.
+
+Each register and instruction under the two groups. "Active" for an
+instruction is the execution flag, as in GZ17. For the two coverage
+registers it is the execution flag and `is_active_thread` as GZ28 built
+it (GU22).
+
+| Item | Mesa writes it for | GD26, the thread alone | GD27, the quad |
+|---|---|---|---|
+| `thread_index_in_simdgroup` (52) | `gl_SubgroupInvocationID`, the subgroup masks | 0 | the lane, 0 to 3, no transport |
+| `simdgroup_index_in_threadgroup` (53) | `gl_SubgroupID`, compute only | refused by name: no thread group | refused by name |
+| `active_thread_index_in_simdgroup` (58), `..._quadgroup` (56) | `elect`, the first invocation | 0 | the count of active lanes below the thread's |
+| `total_active_threads_in_simdgroup` (59), `..._quadgroup` (57) | the count of a ballot of `true` | 1 for an active thread, else 0 | the count of active lanes |
+| `ballot`, `icmp_ballot`, `fcmp_ballot` | ballots, votes | bit 0 is the condition | bits 0 to 3, a lane that is not active gives 0 |
+| `simd` and `quad` without `prefix` | reductions | the operand | the fold over the active lanes, in lane order |
+| `simd` and `quad` with `prefix` | exclusive scans | the identity of the operation | the fold over the active lanes below the thread's |
+| `shuffle` | a read of another invocation, a broadcast | the operand: no other lane is active, and Vulkan leaves a read of one undefined | the operand of the chosen lane, by GZ17's rule for the lane |
+| the quad forms of the ballots and of `shuffle` | quad votes, `subgroupQuadBroadcast`, the quad swaps | in a vertex program bit 0 is the condition, and the operand is the thread's own. A fragment program with one takes GD27 | bits 0 to 3, and the operand of the chosen lane |
+
+**What it costs.**
+
+- GD26: *est.* 250 lines in `translate/` with tests, and nothing on the
+  host. A program of GF46 runs one atomic for each fragment, not one for
+  each 32 fragments, which is what the same program costs without Mesa's
+  pass. No new host feature (GH17).
+- GD27: *est.* 700 lines with tests. A read of one lane is one or two
+  derivative instructions for each 16 bits, and the three other lanes
+  together are three, so a `quad` fold of a 32-bit value is six
+  derivatives. It stands on GU23.
+- **GH17.** GD27 needs `OpDPdxFine` and `OpDPdyFine`, the SPIR-V
+  capability `DerivativeControl`, which Vulkan asks of every
+  implementation (*from memory*). The translator uses `OpDPdx` and
+  `OpDPdy` only today. GD26 needs nothing.
+- **GR24. A ballot under GD26 is not the quad's.** A fragment program
+  that the guest wrote with a ballot and no quad instruction sees itself
+  alone, where the GPU would show the other threads. The test forms of
+  GF48 take either answer. A program that draws a wrong picture from it
+  would have to rely on which fragments share a subgroup, which Vulkan
+  does not promise beyond the quad. GQ13 asks.
+
+**The unknowns.**
+
+- **GU22.** Whether `is_active_thread`, as GZ28 built it (the host's
+  `HelperInvocation` negated), is also clear for a thread whose samples
+  `sample_mask` killed earlier in the program, which the model keeps in a
+  private mask (`translate/frag.rs`). The statistic of K1 runs at the
+  start of the program, so the 82 cases do not depend on it. GZ28r reads
+  the programs of K1 and K2 from the driver's dump and settles it.
+- **GU23.** Whether the fine derivative of lavapipe and of RADV is the
+  exact difference of the two values of the quad for every 16-bit integer
+  as a float, also where three of the four are helper invocations, and
+  with one invocation for each sample. GZ28s measures it first, in the
+  lavapipe container and by hand on `renderD129`. If it is not exact on
+  one host, GD27 falls and the quad instructions stay refused.
+
+**The cards**, in the form of the GZ table. The rules of the GZ table
+hold, with the lines of GR9 and MD15.
+
+| Card | Title | What to do | Proof | Size | After | With |
+|---|---|---|---|---|---|---|
+| GZ28r | asahi GPU: the subgroup registers of a draw's programs, the thread alone | GD26: the choice of the group as a value before translation, the four registers and `ballot`, `shuffle`, `simd` and `quad` in a vertex or fragment program without a quad instruction in a fragment program, each by the table of "GX15 narrowed". `simdgroup_index_in_threadgroup` and a fragment program with a quad instruction stay refused by name. GU22 from the dumped programs of K1 and K2. `table.py` counts a refused quad instruction as GX15 still. | Harness: a fragment and a vertex program for each row of the table, compiled by Mesa's compiler, against a reference of ours, and the two programs of GF47 with the sum of the atomic checked. The 82 cases of K1 and K2 and the 6 `dynamic_*` cases of K3 run again in the lavapipe container, each pass or its new first line named. | S | GZ28p | none |
+| GZ28s | asahi GPU: the quad of a fragment program through derivatives | Only if GQ13 says so. GU23 first, as a measured spike with a test program of ours. Then GD27: the lane, the transport of 16 bits, the fold and the ballot of four lanes, the loop rule. | The report of GU23 for both hosts. Harness: each quad row of the table against a reference. `dEQP-VK.glsl.derivate.dfdxsubgroup.*` and `dfdysubgroup.*` (2 cases of the baseline) and the quad cases of `dEQP-VK.subgroups.*` for the fragment stage, counted. | M | GZ28r | none |
+
+**Recommendation.** Card GZ28r now. It is small, needs no host feature
+and no measurement before it starts, is exact for the 82 cases that come
+from Mesa's own rewrite (GF46), and by GF48 should clear 6 more: 88 of
+the 90 (*est.*). Do not card GZ28s yet: it is M, rests on an unmeasured
+property of the host (GU23), and clears 2 cases of the baselines.
+
+- **GQ13. May a fragment program see its thread alone in a ballot?**
+  O1: yes, GD26 as written, and the quad instructions stay refused until
+  someone needs them. O2: GD26 for now, and GZ28s carded after GZ28r, so
+  that the two quad cases pass. If GU23 says yes, every fragment program
+  with a subgroup instruction can then move to the quad, which ends GR24.
+  O3: no, a fragment program with a ballot that the guest wrote stays
+  refused, and GD26 is limited to the two registers of GF46. That clears
+  the 82 cases and leaves the 8 of K3. The translator cannot tell a count
+  that Mesa's rewrite made from one that the guest wrote, so O3 still
+  gives the guest's own count the value 1. Recommended: O1. Only the
+  operator can weigh a small risk of a wrong ballot (GR24) against a
+  refused program.
 
 ### Risks of GS3
 
@@ -1873,8 +2069,9 @@ which are the proof that the card asks for (8.5). The render pass items
 by test group.
 
 **After GS3**, as before: the DCP path, snapshots, speed. And new: a
-Vulkan swapchain on the DCP (GX17), subgroup instructions outside kernels
-(GX15), and the Vulkan conformance tests at a release tag.
+Vulkan swapchain on the DCP (GX17), the quad instructions of a fragment
+program (GX15 as narrowed, GZ28s), and the Vulkan conformance tests at a
+release tag.
 
 ### Questions of GS3 for the operator
 
@@ -1953,6 +2150,18 @@ grep -n 'HONEYKRISP' gallium/drivers/zink/zink_screen.c
 grep -n 'EXT_conditional_rendering\|Lines =\|vertexPipelineStores' \
   asahi/vulkan/hk_physical_device.c
 grep -n 'have_EXT_conditional_rendering' gallium/drivers/zink/zink_query.c
+# GF46 to GF49 (GX15 narrowed), with src/compiler/nir added to the
+# sparse checkout
+grep -n 'nir_opt_uniform_atomics\|nir_opt_uniform_subgroup' \
+  asahi/compiler/agx_compile.c
+grep -n -A8 'nir_def \*cond = nir_elect' compiler/nir/nir_opt_uniform_atomics.c
+grep -n -A12 'case nir_intrinsic_elect\|case nir_intrinsic_ballot: {' \
+  asahi/compiler/agx_nir_lower_subgroups.c
+grep -n -A16 '^agx_nir_lower_stats_fs' asahi/lib/agx_nir_prolog_epilog.c
+grep -n -B1 -A2 'IN_SUBGROUP\|IN_QUAD' asahi/compiler/agx_compile.c \
+  asahi/compiler/agx_validate.c
+grep -n 'subgroupQuadOperationsInAllStages\|StoresAndAtomics' \
+  asahi/vulkan/hk_physical_device.c
 cd ../..
 
 # GF44: the lists of the pinned test tree, by blob, without a checkout

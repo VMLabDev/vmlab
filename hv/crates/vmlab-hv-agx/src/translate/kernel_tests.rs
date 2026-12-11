@@ -302,6 +302,74 @@ fn a_converting_store_is_refused_by_name() {
     assert!(e.why.contains("converts"), "{e}");
 }
 
+/// `ldimm r<n>, <bits>`.
+fn ldimm(n: u8, bits: u32) -> [u8; 6] {
+    let b = bits.to_le_bytes();
+    [0x62, 1 | (4 * n), b[0], b[1], b[2], b[3]]
+}
+
+/// GZ28r: a store of `r4_r5_r6` as one element of a packed float format
+/// (12 `rg11b10f`, 13 `rgb9e5`, in the format field "7:9 48"), mask `xyz`,
+/// at `OUT + 4 * r0`.
+fn store_packed(format: u32) -> [u8; 8] {
+    let mut store = STORE;
+    // The registers r4 (half 8) in bits 10:15, the mask xyz in 52:55.
+    store[1] = (store[1] & 0x03) | (8 << 2);
+    store[6] = (store[6] & 0x0f) | (7 << 4);
+    for (k, bit) in [7usize, 8, 9, 48].into_iter().enumerate() {
+        let (byte, mask) = (bit / 8, 1u8 << (bit % 8));
+        if format & (1 << k) != 0 {
+            store[byte] |= mask;
+        } else {
+            store[byte] &= !mask;
+        }
+    }
+    store
+}
+
+#[test]
+fn a_store_of_a_packed_float_format_converts_three_components_into_one_word() {
+    // Each thread stores the same three floats; thread x at OUT + 4 * x.
+    let floats = [1.0f32, 0.5, 2.0];
+    let model = |name: &str| {
+        crate::translate::TexelFormat::packed_float(name)
+            .unwrap()
+            .encode([
+                floats[0].to_bits(),
+                floats[1].to_bits(),
+                floats[2].to_bits(),
+                0,
+            ])[0]
+    };
+    for (format, name, want) in [
+        (12u32, "rg11b10f", 0x3c0 | 0x380 << 11 | 0x200 << 22),
+        (13, "rgb9e5", 128 | 64 << 9 | 256 << 18 | 17 << 27),
+    ] {
+        assert_eq!(model(name), want, "{name}, the model");
+        let store = store_packed(format);
+        let ins = crate::isa::decode_one(&store, 0).unwrap();
+        assert!(
+            ins.disasm(0).contains(" store ") && ins.disasm(0).contains(&format!("{name}, xyz")),
+            "{}",
+            ins.disasm(0)
+        );
+        let mut code = GRID_X.to_vec();
+        for (r, f) in floats.iter().enumerate() {
+            code.extend(ldimm(4 + r as u8, f.to_bits()));
+        }
+        code.extend(BASE_LO);
+        code.extend(BASE_HI);
+        code.extend(store);
+        code.extend(STOP);
+        let mut m = Memory::new(true);
+        run(&code, [4, 1, 1], [1, 1, 1], [3, 1, 1], &mut m);
+        for x in 0..4u64 {
+            let want = if x < 3 { want } else { 0 };
+            assert_eq!(m.page[&(DEVICE_PAGE + 4 * x)], want, "{name}, thread {x}");
+        }
+    }
+}
+
 /// A store of a program of the compute stage that is not a kernel is
 /// refused; a fragment shader's stores, as a draw's (GZ26b2d), and a
 /// kernel's are not.
