@@ -62,7 +62,10 @@ fn every_vector_matches_the_oracle() {
             height: h,
             srgb: false,
         };
-        let srgb = Astc { srgb: true, ..unorm };
+        let srgb = Astc {
+            srgb: true,
+            ..unorm
+        };
         let n = unorm.texels();
         let mut a = vec![0u8; n * 8];
         let mut b = vec![0u8; n * 4];
@@ -77,7 +80,9 @@ fn every_vector_matches_the_oracle() {
         if mode & 0x1ff != 0x1fc {
             modes.entry((w, h)).or_insert_with(Vec::new).push(mode);
         }
-        let halves = a.chunks(2).flat_map(|c| half(u16::from_le_bytes([c[0], c[1]])).to_le_bytes());
+        let halves = a
+            .chunks(2)
+            .flat_map(|c| half(u16::from_le_bytes([c[0], c[1]])).to_le_bytes());
         let got = fnv(halves.chain(b.iter().copied()));
         assert_eq!(format!("{got:016x}"), want, "{line}");
     }
@@ -109,12 +114,18 @@ fn void_extent(c: [u16; 4]) -> [u8; 16] {
 fn blocks_by_hand() {
     let f = Astc::of(0x60, false).unwrap();
     assert_eq!((f.width, f.height), (4, 4));
-    assert_eq!(Astc::of(0x6d, true).map(|a| (a.width, a.height)), Some((12, 12)));
+    assert_eq!(
+        Astc::of(0x6d, true).map(|a| (a.width, a.height)),
+        Some((12, 12))
+    );
     assert_eq!(Astc::of(0x6e, false), None);
     // A void extent is its 16-bit colour, and its top 8 bits in sRGB.
     let mut out = [0u8; 16 * 8];
     f.decode_block(&void_extent([0x1234, 0x8081, 0xffff, 1]), &mut out);
-    let want: Vec<u8> = [0x1234u16, 0x8081, 0xffff, 1].iter().flat_map(|x| x.to_le_bytes()).collect();
+    let want: Vec<u8> = [0x1234u16, 0x8081, 0xffff, 1]
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
     assert!(out.chunks(8).all(|p| p == want));
     let s = Astc { srgb: true, ..f };
     s.decode_block(&void_extent([0x1234, 0x8081, 0xffff, 1]), &mut out);
@@ -147,7 +158,8 @@ fn a_level_is_cropped_to_its_pixels() {
     }
     let out = f.decode_level(&blocks, 7, 6);
     assert_eq!(out.len(), 7 * 6 * 8);
-    let red = |x: usize, y: usize| u16::from_le_bytes([out[(y * 7 + x) * 8], out[(y * 7 + x) * 8 + 1]]);
+    let red =
+        |x: usize, y: usize| u16::from_le_bytes([out[(y * 7 + x) * 8], out[(y * 7 + x) * 8 + 1]]);
     assert_eq!(red(5, 4), 0);
     assert_eq!(red(6, 0), 1000);
     assert_eq!(red(0, 5), 2000);

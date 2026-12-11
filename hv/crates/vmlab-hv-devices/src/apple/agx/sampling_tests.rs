@@ -121,7 +121,10 @@ fn the_host_format_of_each_kind_of_descriptor() {
     let r11 = t(0x5b, 1, false).unwrap();
     assert_eq!(
         (r11.format, r11.decoded),
-        (vk::Format::R16_SNORM, Some(Decoded::Etc(Etc::R11 { signed: true })))
+        (
+            vk::Format::R16_SNORM,
+            Some(Decoded::Etc(Etc::R11 { signed: true }))
+        )
     );
     assert_eq!(
         t(0x74, 0, true).unwrap().format,

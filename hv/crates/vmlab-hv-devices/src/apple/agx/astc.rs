@@ -498,7 +498,7 @@ fn partition(seed: u32, x: u32, y: u32, z: u32, count: u32, small: bool) -> usiz
         s(22),
         s(26),
         {
-            let v = (rnum >> 30 | rnum << 2) & 0xf;
+            let v = rnum.rotate_left(2) & 0xf;
             v * v
         },
     ];
@@ -572,10 +572,7 @@ fn endpoints(mode: u32, v: &[u32]) -> Option<[[i32; 4]; 2]> {
         5 => {
             let (l, dl) = transfer(v[0], v[1]);
             let (a, da) = transfer(v[2], v[3]);
-            [
-                [l, l, l, a],
-                clamp([l + dl, l + dl, l + dl, a + da]),
-            ]
+            [[l, l, l, a], clamp([l + dl, l + dl, l + dl, a + da])]
         }
         6 | 10 => {
             let (a0, a1) = if mode == 10 { (v[4], v[5]) } else { (255, 255) };
@@ -722,7 +719,11 @@ fn decode(f: Astc, v: u128, out: &mut [[u16; 4]]) -> Option<()> {
     let small = fw * fh < 31;
     let expand = |e: i32, c: usize| -> u32 {
         let e = e as u32;
-        if f.srgb && c < 3 { e << 8 | 0x80 } else { e * 257 }
+        if f.srgb && c < 3 {
+            e << 8 | 0x80
+        } else {
+            e * 257
+        }
     };
     for y in 0..fh {
         for x in 0..fw {
