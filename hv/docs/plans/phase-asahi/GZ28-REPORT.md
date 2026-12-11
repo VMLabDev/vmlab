@@ -1371,54 +1371,71 @@ minutes: 390 Pass, 713 NotSupported, no failure. GZ28d's 42 failures of
 
 ### `glsl`
 
-In progress: the cases 0 to 14,399 of 23,927 (36 slices, the first run;
-`measure/gz28h/glsl.txt.gz`). The rest is run in the same slices and
-added here. One case reads NoResult with an empty column in the table:
-the guest kernel's `random: crng init done` was printed into the middle
-of the `@R` line of
-`glsl.loops.special.do_while_uniform_iterations.conditional_break_vertex`,
-so the runner could not read it (the run of that slice exited 101). It is
-rerun alone below.
+In progress: 17,684 of the 23,927 cases (`measure/gz28h/glsl.txt.gz`):
+the cases 0 to 15,599, `texture_gather` in full (21,867 to 23,926), and
+by name the 25 cases below. `texture_functions` (15,335 to 21,866, 6,532
+cases) runs at about 2.6 s a case and shares the GPU lock with the run of
+`texture`, so it is run last, from 15,600, as far as this run's time
+goes.
 
-| Group | Cases | Pass | Fail | NotSupported |  |
-|---|---|---|---|---|---|
-| glsl.440 | 68 | 68 | 0 | 0 | 0 |
-| glsl.arrays | 106 | 106 | 0 | 0 | 0 |
-| glsl.atomic_operations | 1040 | 48 | 32 | 960 | 0 |
-| glsl.bfloat16 | 16 | 0 | 0 | 16 | 0 |
-| glsl.builtin | 2355 | 1428 | 9 | 918 | 0 |
-| glsl.builtin_var | 111 | 53 | 18 | 40 | 0 |
-| glsl.combined_operations | 2 | 2 | 0 | 0 | 0 |
-| glsl.conditionals | 18 | 18 | 0 | 0 | 0 |
-| glsl.constant_expressions | 42 | 42 | 0 | 0 | 0 |
-| glsl.constants | 98 | 98 | 0 | 0 | 0 |
-| glsl.conversions | 1060 | 1060 | 0 | 0 | 0 |
-| glsl.crash_test | 6 | 6 | 0 | 0 | 0 |
-| glsl.demote | 30 | 30 | 0 | 0 | 0 |
-| glsl.derivate | 1656 | 1395 | 261 | 0 | 0 |
-| glsl.discard | 25 | 25 | 0 | 0 | 0 |
-| glsl.functions | 198 | 198 | 0 | 0 | 0 |
-| glsl.helper_invocations | 6 | 6 | 0 | 0 | 0 |
-| glsl.indexing | 760 | 744 | 16 | 0 | 0 |
-| glsl.invariance | 72 | 72 | 0 | 0 | 0 |
-| glsl.limits | 15 | 5 | 0 | 10 | 0 |
-| glsl.linkage | 69 | 69 | 0 | 0 | 0 |
-| glsl.loops | 624 | 623 | 0 | 0 | 1 |
-| glsl.matrix | 1764 | 1764 | 0 | 0 | 0 |
-| glsl.opaque_type_indexing | 372 | 143 | 73 | 156 | 0 |
-| glsl.operator | 3630 | 3630 | 0 | 0 | 0 |
-| glsl.precise | 117 | 117 | 0 | 0 | 0 |
-| glsl.return | 38 | 38 | 0 | 0 | 0 |
-| glsl.scoping | 34 | 34 | 0 | 0 | 0 |
-| glsl.shader_clock | 12 | 0 | 0 | 12 | 0 |
-| glsl.shader_expect_assume | 56 | 56 | 0 | 0 | 0 |
-| **all** | 14400 | 11878 | 409 | 2112 | 1 |
+- **The lost devices of the baseline.** Its 24 lost devices, all
+  `_vertex` cases of `texture_functions` (GZ28i), ran alone with
+  `GZ28_NAMES` (`b1952/names.txt`): 24 of 24 Pass, and no device was
+  lost in any run of this card. Their lines are the last in the file, so
+  their results are the ones counted.
+- **One case the runner could not read.** In the first run the guest
+  kernel printed `random: crng init done` into the middle of the `@R`
+  line of
+  `glsl.loops.special.do_while_uniform_iterations.conditional_break_vertex`
+  (that slice's run exited 101). The cut line is left out of the file and
+  the case ran again with the 24 above: Pass.
+
+| Group | Cases | Pass | Fail | NotSupported |
+|---|---|---|---|---|
+| glsl.440 | 68 | 68 | 0 | 0 |
+| glsl.arrays | 106 | 106 | 0 | 0 |
+| glsl.atomic_operations | 1040 | 48 | 32 | 960 |
+| glsl.bfloat16 | 16 | 0 | 0 | 16 |
+| glsl.builtin | 2355 | 1428 | 9 | 918 |
+| glsl.builtin_var | 111 | 53 | 18 | 40 |
+| glsl.combined_operations | 2 | 2 | 0 | 0 |
+| glsl.conditionals | 18 | 18 | 0 | 0 |
+| glsl.constant_expressions | 42 | 42 | 0 | 0 |
+| glsl.constants | 98 | 98 | 0 | 0 |
+| glsl.conversions | 1060 | 1060 | 0 | 0 |
+| glsl.crash_test | 6 | 6 | 0 | 0 |
+| glsl.demote | 30 | 30 | 0 | 0 |
+| glsl.derivate | 1656 | 1395 | 261 | 0 |
+| glsl.discard | 25 | 25 | 0 | 0 |
+| glsl.functions | 198 | 198 | 0 | 0 |
+| glsl.helper_invocations | 6 | 6 | 0 | 0 |
+| glsl.indexing | 760 | 744 | 16 | 0 |
+| glsl.invariance | 72 | 72 | 0 | 0 |
+| glsl.limits | 15 | 5 | 0 | 10 |
+| glsl.linkage | 69 | 69 | 0 | 0 |
+| glsl.loops | 624 | 624 | 0 | 0 |
+| glsl.matrix | 1764 | 1764 | 0 | 0 |
+| glsl.opaque_type_indexing | 372 | 143 | 73 | 156 |
+| glsl.operator | 3630 | 3630 | 0 | 0 |
+| glsl.precise | 117 | 117 | 0 | 0 |
+| glsl.return | 38 | 38 | 0 | 0 |
+| glsl.scoping | 34 | 34 | 0 | 0 |
+| glsl.shader_clock | 12 | 0 | 0 | 12 |
+| glsl.shader_expect_assume | 141 | 141 | 0 | 0 |
+| glsl.struct | 80 | 80 | 0 | 0 |
+| glsl.switch | 122 | 122 | 0 | 0 |
+| glsl.swizzles | 648 | 648 | 0 | 0 |
+| glsl.texture_functions | 289 | 106 | 183 | 0 |
+| glsl.texture_gather | 2060 | 1222 | 71 | 767 |
+| **all** | 17684 | 14142 | 663 | 2879 |
 
 Every failure by its first line of vmlab-hv, numbers masked, sorted by count:
 
 | Kind | Result | Cases | First line of vmlab-hv in the case |
 |---|---|---|---|
 | GX15 | Fail | 251 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register thread_index_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread and backfacing |
+| model | Fail | 181 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: smpf: query_lod |
+| model | Fail | 65 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: smpf: the sparse form of a sample of a cube |
 | GX15 | Fail | 30 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: main offset X: mfsr: special register total_active_threads_in_simdgroup: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread and backfacing |
 | model | Fail | 17 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: the kernel of the launch at X: preamble offset X: tex_state_store: a descriptor offset that the preamble computes, which no rung of GD18 takes yet |
 | model | Fail | 17 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: the fragment shader at X: preamble offset X: tex_state_store: a descriptor offset that the preamble computes, which no rung of GD18 takes yet |
@@ -1434,9 +1451,12 @@ Every failure by its first line of vmlab-hv, numbers masked, sorted by count:
 | model | Fail | 2 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: the CDM stream at X: the launch at X: N thread groups on axis N, more than N |
 | model | Fail | 2 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: draw N: a coefficient source N (a point coordinate, a primitive ID or barycentrics), which GZ9b does not bind |
 | model | Fail | 2 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: iterproj: a coefficient register named by a register |
+| model | Fail | 2 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: smpf: query_lod |
+| model | Fail | 2 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: smpf: the sparse form of a sample of a cube |
+| model | Fail | 2 | apple/agx@N: the renderer: the kernel of the launch at X: the compressed image at X: a compressed image: the solid tile (N, N) of layer N holds copies that differ |
+| model | Fail | 2 | apple/agx@N: a channel error on pipe N (slot N, value X): the renderer: the kernel of the launch at X: the compressed image at X: a compressed image: the solid tile (N, N) of layer N holds copies that differ |
 | model | Fail | 1 | apple/agx@N: the renderer: the CDM stream at X: the launch at X: N thread groups on axis N, more than N |
 | model | Fail | 1 | apple/agx@N: the renderer: render target N: the compressed tile (N, N) of layer N is in mode X, which the model does not decode |
 | model | Fail | 1 | apple/agx@N: the renderer: draw N: a coefficient source N (a point coordinate, a primitive ID or barycentrics), which GZ9b does not bind |
-| model |  | 1 | (no line of vmlab-hv) |
 | model | Fail | 1 | apple/agx@N: the renderer: draw N: the fragment shader at X: main offset X: atomic: atomic outside a kernel |
 
