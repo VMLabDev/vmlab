@@ -147,8 +147,20 @@ fn the_host_format_of_each_kind_of_descriptor() {
         astc.decoded,
         Some(Decoded::Astc(a)) if (a.width, a.height, a.srgb) == (12, 12, true)
     ));
+    // GZ28r: the 16-bit packed channels with a one-bit alpha, in the host
+    // format whose bits match, each memory channel in its host component.
+    let a1 = t(0x0e, 0, false).unwrap();
+    assert_eq!(
+        (a1.format, a1.host_channel),
+        (vk::Format::A1R5G5B5_UNORM_PACK16, [2, 1, 0, 3])
+    );
+    let a1 = t(0x0d, 0, false).unwrap();
+    assert_eq!(
+        (a1.format, a1.host_channel),
+        (vk::Format::R5G5B5A1_UNORM_PACK16, [3, 2, 1, 0])
+    );
     // Refused by name.
-    assert!(t(0x0d, 0, false).unwrap_err().contains("one-bit alpha"));
+    assert!(t(0x0d, 2, false).unwrap_err().contains("no host format"));
     assert!(t(0x36, 4, false).unwrap_err().contains("R32G32B32"));
     assert!(t(0x28, 5, false).unwrap_err().contains("XR"));
     assert!(t(0x21, 0, false).unwrap_err().contains("no host format"));
@@ -370,6 +382,42 @@ fn a_custom_border_is_unpacked_for_the_one_texture_it_pairs_with() {
     assert!(why.contains("swizzle"), "{why}");
 }
 
+/// GZ28r: a texture of the 16-bit packed channels with a one-bit alpha
+/// takes each memory channel from the host component that holds it. Mesa
+/// views `A1R5G5B5_UNORM_PACK16` (B in the low bits) as 0x0e with the
+/// swizzle B, G, R, A of memory channels, which is the host's
+/// `A1R5G5B5` unswizzled; a custom border, packed in memory channels, goes
+/// to the same host components.
+#[test]
+fn a_texture_of_a_one_bit_alpha_takes_each_channel_from_its_host_component() {
+    let mut t = texture(shape(8, 8, 1, false), Dimension::D2, 0x0e, 0);
+    t.shape.element = Element::pixel(2);
+    t.swizzle = [2, 1, 0, 3];
+    let tree = t.miptree().unwrap();
+    let h = host_image(&t, &tree, &image(1, false, Class::Float)).unwrap();
+    assert_eq!(h.format.format, vk::Format::A1R5G5B5_UNORM_PACK16);
+    assert!(h.identity(), "{:?}", h.components);
+    let mut s = sampler();
+    s.border = Border::Custom;
+    s.wrap = [Wrap::ClampToBorder; 3];
+    // Memory channel 0 (the view's B) full, channel 3 (alpha) set.
+    let b = host_sampler(&s, Some([31, 0, 0, 1]), Class::Float, Some(&h)).unwrap();
+    assert_eq!(b.border, HostBorder::Float([0.0, 0.0, 1.0, 1.0]));
+    // The identity swizzle of memory channels reads them through the host
+    // components that hold them.
+    t.swizzle = [0, 1, 2, 4];
+    let h = host_image(&t, &tree, &image(1, false, Class::Float)).unwrap();
+    assert_eq!(
+        h.components,
+        [
+            vk::ComponentSwizzle::B,
+            vk::ComponentSwizzle::G,
+            vk::ComponentSwizzle::R,
+            vk::ComponentSwizzle::ONE,
+        ]
+    );
+}
+
 /// GZ28k: each `Compare func` is the host's compare op by name, and a
 /// sampler without compare enabled has none.
 #[test]
@@ -445,14 +493,41 @@ fn the_depth_image_of_a_comparison_is_a_host_depth_format() {
     assert!(why.contains("depth comparison of a multisampled"), "{why}");
 }
 
+/// GZ28r: a sampler of `Pixel coordinates` is the host's of unnormalised
+/// coordinates, in the form Vulkan allows: one filter, the base level, no
+/// anisotropy. A wrap past the edge or the border and a comparison, which
+/// Vulkan does not allow with it, are refused by name.
 #[test]
-fn unnormalised_coordinates_are_refused_by_name() {
+fn unnormalised_coordinates_are_the_hosts_on_the_base_level() {
     let mut s = sampler();
     s.pixel_coordinates = true;
+    s.magnify = Filter::Linear;
+    s.minify = Filter::Linear;
+    s.max_anisotropy = 4;
+    s.wrap = [Wrap::ClampToEdge, Wrap::ClampToBorder, Wrap::Repeat];
+    let h = host_sampler(&s, None, Class::Float, None).unwrap();
+    assert!(h.unnormalised);
+    assert_eq!((h.mag, h.min), (vk::Filter::LINEAR, vk::Filter::LINEAR));
+    assert_eq!(h.mipmap, vk::SamplerMipmapMode::NEAREST);
+    assert_eq!((h.min_lod, h.max_lod, h.anisotropy), (0.0, 0.0, None));
     assert!(
-        host_sampler(&s, None, Class::Float, None)
-            .unwrap_err()
-            .contains("unnormalised")
+        !host_sampler(&sampler(), None, Class::Float, None)
+            .unwrap()
+            .unnormalised
+    );
+    let mut wrapped = s;
+    wrapped.wrap[1] = Wrap::Repeat;
+    let why = host_sampler(&wrapped, None, Class::Float, None).unwrap_err();
+    assert!(
+        why.contains("unnormalised") && why.contains("Repeat"),
+        "{why}"
+    );
+    let mut compared = s;
+    compared.compare = Some(0);
+    let why = host_sampler(&compared, None, Class::Float, None).unwrap_err();
+    assert!(
+        why.contains("unnormalised") && why.contains("comparison"),
+        "{why}"
     );
 }
 

@@ -15,7 +15,8 @@
 //!   the bound register whose number the register holds, chosen by
 //!   `OpSelect` among every register the iterator can read. The point
 //!   coordinate (coefficient source 2, [`SLOT_POINT_COORD`]) is
-//!   `PointCoord`.
+//!   `PointCoord` in a draw of points, and fixed values in any other
+//!   ([`PointCoord`], GZ30e).
 //! - `ldcf`: the three plane coefficients `A`, `B`, `C` of a component,
 //!   with `A x + B y + C` its value at the pixel `(x, y)` of the tile. A flat
 //!   component is `(0, v, v)` (Mesa's lowering takes `C`, or `B` for the
@@ -26,6 +27,12 @@
 //!   once at the start of the module, before any of its control flow, and
 //!   the instruction copies the result. This needs no
 //!   `VK_KHR_fragment_shader_barycentric` (GH4), which lavapipe lacks.
+//!   GZ30e: an `ldcf` whose coefficient register is named by a register
+//!   reads the coefficients of the bound register whose number the
+//!   register holds, chosen by `OpSelect` among every bound register the
+//!   prologue computed; a number that names none reads 0. The primitive
+//!   ID (coefficient source 3, [`SLOT_PRIMITIVE_ID`]) is flat:
+//!   `PrimitiveId`'s bits, as Mesa reads an integer varying.
 //! - `ld_tile` (GH3): the tile is the colour output of the render target;
 //!   a program that reads a render target loads its output from the input
 //!   attachment of that target (`VK_KHR_dynamic_rendering_local_read`) at
@@ -57,6 +64,35 @@ pub const SLOT_POS: u32 = 0;
 /// `sprite_coord_enable` replaces. It is no varying of the vertex stage:
 /// component 0 and 1 are `PointCoord`'s, 2 and 3 are 0 and 1.
 pub const SLOT_POINT_COORD: u32 = u32::MAX;
+
+/// The `slot` of a binding of the primitive ID (GZ30e): coefficient
+/// source 3 of the CF binding (`AGX_COEFFICIENT_SOURCE_PRIMITIVE_ID`),
+/// which Mesa's linker gives `VARYING_SLOT_PRIMITIVE_ID` when the vertex
+/// stage writes none (`agx_link_varyings_vs_fs`). It is no varying of the
+/// vertex stage: its one component is the host's `PrimitiveId`, flat.
+pub const SLOT_PRIMITIVE_ID: u32 = u32::MAX - 1;
+
+/// What a binding of [`SLOT_POINT_COORD`] reads in a draw (GZ30b, GZ30e).
+/// The coordinate is defined in a draw of points only: GL leaves
+/// `gl_PointCoord` undefined in any other, Mesa's GL driver gives a
+/// texture coordinate the point coordinate only in a draw of points
+/// (`sprite_coord_enable`, `agx_encode_state`), and Vulkan leaves
+/// `PointCoord` undefined outside a point. So a draw that is not of
+/// points reads fixed values, `(0, 0, 0, 1)`, and not the host's
+/// `PointCoord`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PointCoord {
+    /// A draw that is not of points.
+    #[default]
+    NotPoints,
+    /// A draw of points, the origin at the upper left as the host's
+    /// `PointCoord` (object type `Point sprite UV=01`).
+    UpperLeft,
+    /// A draw of points, the origin at the lower left (object type `Point
+    /// sprite UV=10`, which Mesa's GL driver writes for
+    /// `PIPE_SPRITE_COORD_LOWER_LEFT`, `agx_point_object_type`).
+    LowerLeft,
+}
 
 /// One coefficient register binding of a fragment program, as Mesa's
 /// compiler reports it (`agx_cf_binding`): `count` components of `slot`
@@ -91,6 +127,8 @@ pub(super) struct FragState {
     coefficients: HashMap<u32, [Id; 3]>,
     /// The `PointCoord` input (GZ30b).
     point_coord: Option<Id>,
+    /// The `PrimitiveId` input (GZ30e).
+    primitive_id: Option<Id>,
     /// The private mask of killed samples.
     killed: Option<Id>,
     sample_mask: Option<Id>,
@@ -125,7 +163,7 @@ impl Tx<'_> {
             .varyings
             .iter()
             .map(|b| b.slot)
-            .filter(|s| *s != SLOT_POS && *s != SLOT_POINT_COORD)
+            .filter(|s| ![SLOT_POS, SLOT_POINT_COORD, SLOT_PRIMITIVE_ID].contains(s))
             .collect();
         slots.sort_unstable();
         slots.dedup();
@@ -189,9 +227,13 @@ impl Tx<'_> {
 
     /// Component `c` of the point coordinate (GZ30b): `PointCoord`'s x and
     /// y, its y from the lower left when the draw says so, and 0 and 1
-    /// after them, as Mesa's lowering fills a texture coordinate.
+    /// after them, as Mesa's lowering fills a texture coordinate. In a
+    /// draw that is not of points, x and y are 0 (GZ30e, [`PointCoord`]).
     fn point_coord_component(&mut self, c: u32) -> Id {
         match c {
+            0 | 1 if self.bindings.point_coord == PointCoord::NotPoints => {
+                return self.m.constant_f32(0.0);
+            }
             0 | 1 => {}
             2 => return self.m.constant_f32(0.0),
             _ => return self.m.constant_f32(1.0),
@@ -209,7 +251,7 @@ impl Tx<'_> {
         let v = self
             .m
             .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[coord, c]);
-        if c == 1 && self.bindings.point_coord_lower_left {
+        if c == 1 && self.bindings.point_coord == PointCoord::LowerLeft {
             let one = self.m.constant_f32(1.0);
             return self.m.emit(op::F_SUB, &Type::Float, &[one, v]);
         }
@@ -236,6 +278,11 @@ impl Tx<'_> {
             // and at any sample of the pixel, and linear, so projected
             // or not alike.
             return Ok(self.point_coord_component(b.offset + i));
+        }
+        if b.slot == SLOT_PRIMITIVE_ID {
+            return Err(format!(
+                "cf{cf} is the primitive ID, which is flat: Mesa reads it with ldcf"
+            ));
         }
         if !b.smooth {
             return Err(format!("cf{cf} is flat: Mesa reads it with ldcf"));
@@ -390,32 +437,76 @@ impl Tx<'_> {
     pub(super) fn ldcf_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
         for ins in code.iter().filter(|i| i.op == Op::Ldcf) {
             let cf = ins.srcs[0];
-            if cf.kind != Kind::Cf {
+            if !matches!(cf.kind, Kind::Cf | Kind::Reg) {
                 return Err(outside(
                     ins,
                     "main",
-                    "a coefficient register named by a register",
+                    "a coefficient register named by neither a number nor a register",
                 ));
             }
             if ins.srcs[1].kind != Kind::None {
                 return Err(outside(ins, "main", "ldcf at a sample"));
             }
-            let cf = cf.value as u32;
-            if self.fs.coefficients.contains_key(&cf) {
+            if cf.kind == Kind::Reg {
+                // GZ30e (L5 of GZ30b): the register names any bound
+                // register, so the prologue computes every one it can.
+                let mut any = false;
+                for b in self.bindings.varyings.clone() {
+                    for i in 0..b.count {
+                        any |= self.coefficient_vars(b.cf_base + i).is_ok();
+                    }
+                }
+                if !any {
+                    return Err(outside(
+                        ins,
+                        "main",
+                        "a coefficient register named by a register, and none bound",
+                    ));
+                }
                 continue;
             }
-            let set = self
-                .coefficients(cf)
+            self.coefficient_vars(cf.value as u32)
                 .map_err(|why| outside(ins, "main", why))?;
-            let mut vars = [0; 3];
-            for (k, value) in set.into_iter().enumerate() {
-                let v = self.m.variable(num::SC_PRIVATE, &Type::Float);
-                self.m.emit_void(op::STORE, &[v, value]);
-                vars[k] = v;
-            }
-            self.fs.coefficients.insert(cf, vars);
         }
         Ok(())
+    }
+
+    /// The private variables of the coefficients of `cf`, computed and
+    /// stored at the first call.
+    fn coefficient_vars(&mut self, cf: u32) -> Result<[Id; 3], String> {
+        if let Some(vars) = self.fs.coefficients.get(&cf) {
+            return Ok(*vars);
+        }
+        let set = self.coefficients(cf)?;
+        let mut vars = [0; 3];
+        for (k, value) in set.into_iter().enumerate() {
+            let v = self.m.variable(num::SC_PRIVATE, &Type::Float);
+            self.m.emit_void(op::STORE, &[v, value]);
+            vars[k] = v;
+        }
+        self.fs.coefficients.insert(cf, vars);
+        Ok(vars)
+    }
+
+    /// The `PrimitiveId` of the invocation (GZ30e), its bits as a float.
+    fn primitive_id_bits(&mut self) -> Id {
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        let var = match self.fs.primitive_id {
+            Some(v) => v,
+            None => {
+                self.m.capability(num::CAP_GEOMETRY);
+                let v = self.input(&int, num::BUILTIN_PRIMITIVE_ID);
+                self.m.decorate(v, num::DEC_FLAT, &[]);
+                self.fs.primitive_id = Some(v);
+                self.iface.primitive_id = true;
+                v
+            }
+        };
+        let v = self.m.emit(op::LOAD, &int, &[var]);
+        self.m.emit(op::BITCAST, &Type::Float, &[v])
     }
 
     fn coefficients(&mut self, cf: u32) -> Result<[Id; 3], String> {
@@ -430,6 +521,14 @@ impl Tx<'_> {
             self.frag_coord_component(3)
         } else if b.slot == SLOT_POINT_COORD {
             self.point_coord_component(b.offset + i)
+        } else if b.slot == SLOT_PRIMITIVE_ID {
+            if b.offset + i != 0 {
+                return Err(format!("component {} of the primitive ID", b.offset + i));
+            }
+            // Flat whatever its shade model: one value a primitive.
+            let v = self.primitive_id_bits();
+            let zero = self.m.constant_f32(0.0);
+            return Ok([zero, v, v]);
         } else {
             let var = self.input_var(b, i);
             let v = self.m.emit(op::LOAD, &Type::Float, &[var]);
@@ -460,11 +559,35 @@ impl Tx<'_> {
     }
 
     pub(super) fn ldcf(&mut self, ins: &Instr) -> Result<(), String> {
-        let cf = ins.srcs[0].value as u32;
+        let cf = ins.srcs[0];
+        if cf.kind == Kind::Reg {
+            // GZ30e: the coefficients of the bound register whose number
+            // the register holds, among those the prologue computed (in
+            // the order of their numbers, so the module is the same each
+            // time); a number that names none reads 0.
+            let index = self.read(&cf, 0, false).ok_or("the coefficient register")?;
+            let mut bound: Vec<(u32, [Id; 3])> =
+                self.fs.coefficients.iter().map(|(n, v)| (*n, *v)).collect();
+            bound.sort_unstable_by_key(|(n, _)| *n);
+            if bound.is_empty() {
+                return Err("an ldcf the prologue did not see".into());
+            }
+            let zero = self.m.constant_f32(0.0);
+            let mut values = [zero; 3];
+            for (n, vars) in bound {
+                let c = self.m.constant_u32(n);
+                let hit = self.m.emit(op::I_EQUAL, &Type::Bool, &[index, c]);
+                for (k, var) in vars.into_iter().enumerate() {
+                    let v = self.m.emit(op::LOAD, &Type::Float, &[var]);
+                    values[k] = self.m.emit(op::SELECT, &Type::Float, &[hit, v, values[k]]);
+                }
+            }
+            return self.write_floats(&ins.dests[0], &values);
+        }
         let vars = *self
             .fs
             .coefficients
-            .get(&cf)
+            .get(&(cf.value as u32))
             .ok_or("an ldcf the prologue did not see")?;
         let mut values = Vec::new();
         for v in vars {

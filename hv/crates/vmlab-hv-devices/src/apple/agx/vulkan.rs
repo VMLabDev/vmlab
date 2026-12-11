@@ -789,7 +789,10 @@ impl VulkanRenderer {
                     uses.push(out.uploads.len() - 1);
                     continue;
                 }
-                let mut ranges = ranges(users, slot, t.texture.address, tree.size).map_err(what)?;
+                // GZ28r: a texel buffer's last row past its elements reads
+                // zero.
+                let span = super::texture::read_span(&t.descriptor, &t.texture, &tree);
+                let mut ranges = ranges(users, slot, t.texture.address, span).map_err(what)?;
                 // GZ28a: a compressed texture's metadata is read and watched
                 // beside its texels, which it says how to read.
                 let meta = metadata_span(&t.texture, &tree).map_err(what)?;
@@ -808,7 +811,7 @@ impl VulkanRenderer {
                         || {
                             let mut guest = vec![0u8; tree.size as usize];
                             users
-                                .read(slot, t.texture.address, &mut guest)
+                                .read(slot, t.texture.address, &mut guest[..span as usize])
                                 .map_err(|f| f.to_string())?;
                             let metadata = match meta {
                                 Some((va, size)) => {
@@ -824,7 +827,7 @@ impl VulkanRenderer {
                             // the check reads them.
                             let mut h = Vec::new();
                             let mut at = 0usize;
-                            let read = [&guest[..], &metadata[..]].concat();
+                            let read = [&guest[..span as usize], &metadata[..]].concat();
                             for &(_, len) in &ranges {
                                 let part = &read[at..at + len as usize];
                                 h.extend_from_slice(&texcache::hash(part).to_le_bytes());
@@ -1413,6 +1416,9 @@ struct Features {
     /// texel offset the shader computes, on a sample that is not a gather
     /// (GZ28c, `translate::Interface::sample_offsets`).
     sample_offsets: bool,
+    /// `geometryShader`: `PrimitiveId` in a fragment shader, a binding of
+    /// coefficient source 3 (GZ30e, `translate::Interface::primitive_id`).
+    primitive_id: bool,
 }
 
 /// `VkPhysicalDeviceMaintenance8FeaturesKHR` (GZ28c), which the `ash` of
@@ -2564,6 +2570,7 @@ impl Gpu {
                     .max_per_stage_descriptor_input_attachments
                     .min(props.limits.max_descriptor_set_input_attachments),
                 sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
+                primitive_id: base.geometry_shader != 0,
             };
             let mut extensions = Vec::new();
             if local_read {
@@ -2618,7 +2625,8 @@ impl Gpu {
                 .occlusion_query_precise(features.occlusion_precise)
                 .multi_viewport(features.multi_viewport.is_some())
                 .sample_rate_shading(features.sample_rate_shading)
-                .shader_image_gather_extended(base.shader_image_gather_extended != 0);
+                .shader_image_gather_extended(base.shader_image_gather_extended != 0)
+                .geometry_shader(features.primitive_id);
             let mut eseam = vk::PhysicalDeviceNonSeamlessCubeMapFeaturesEXT::default()
                 .non_seamless_cube_map(true);
             let mut eprovoking =
@@ -3683,6 +3691,15 @@ impl Gpu {
                 {
                     Err(format!(
                         "a sample at a texel offset the shader computes, outside a gather, which needs VK_KHR_maintenance8 and shaderImageGatherExtended, which {} lacks (GZ28c)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.primitive_id
+                        && plan.draws.iter().any(|d| plan.shaders[d.fs].primitive_id) =>
+                {
+                    Err(format!(
+                        "a fragment shader that reads the primitive ID, which needs geometryShader, which {} lacks (GZ30e)",
                         self.name
                     ))
                 }
@@ -5736,7 +5753,9 @@ impl Gpu {
             .address_mode_v(h.address[1])
             .address_mode_w(h.address[2])
             .min_lod(h.min_lod)
-            .max_lod(h.max_lod);
+            .max_lod(h.max_lod)
+            // GZ28r: a sampler of `Pixel coordinates`.
+            .unnormalized_coordinates(h.unnormalised);
         // GZ28k: the depth comparison of a `Dref` sample.
         if let Some(op) = h.compare {
             info = info.compare_enable(true).compare_op(op);
