@@ -76,6 +76,19 @@ fn active_sr(code: u32) -> bool {
     (56..=59).contains(&code)
 }
 
+/// GD26 (GZ28x, "GX15 narrowed" of GS1-GPU.md): the special registers a
+/// vertex or fragment program reads with its thread alone as the SIMD
+/// group, at lane 0. They are the two that Mesa's rewrite of an atomic on
+/// one address writes into every stage (GF46): `elect` as
+/// `active_thread_index_in_simdgroup == 0`, and the count of a ballot of
+/// `true` as `total_active_threads_in_simdgroup`. Each thread then does its
+/// own atomic with its own operand, which is the program before the
+/// rewrite. `thread_index_in_simdgroup`, the quad's two and every
+/// instruction of the subgroup stay refused outside a kernel.
+pub(super) fn alone_sr(code: u32) -> bool {
+    matches!(code, 58 | 59)
+}
+
 /// Whether an instruction is an exchange of GD13: it needs the values of
 /// other threads of its subgroup or quad.
 pub(super) fn is_exchange(ins: &Instr) -> bool {
@@ -674,6 +687,22 @@ impl Tx<'_> {
         }
         self.write(&d, 0, v).ok_or("dest")?;
         Ok(())
+    }
+
+    /// A register of [`alone_sr`] in a vertex or fragment program (GD26):
+    /// `active_thread_index_in_simdgroup` (58) is 0, the thread being the
+    /// only lane, and `total_active_threads_in_simdgroup` (59) is 1 for an
+    /// active thread and 0 for one that is not. The execution flag guards
+    /// the write as any instruction's. What is left of "active" is the
+    /// coverage form Mesa reads both in (`agx_validate.c`), as it reads
+    /// `is_active_thread`: a helper invocation of a fragment program counts
+    /// 0. A vertex program has none.
+    pub(super) fn thread_alone(&mut self, code: u32) -> Id {
+        match code {
+            58 => self.m.constant_u32(0),
+            _ if self.stage == Stage::Fragment => self.active_thread(),
+            _ => self.m.constant_u32(1),
+        }
     }
 
     /// `thread_index_in_simdgroup` (52) and `simdgroup_index_in_threadgroup`

@@ -99,3 +99,33 @@ fn the_quad_prefix_translates() {
     assert_eq!(line(&code), " quad     $r2, r2, prefix, iadd");
     translate_code(&code, Stage::Kernel).unwrap_or_else(|e| panic!("{e}"));
 }
+
+/// `mov r1, total_active_threads_in_simdgroup` and `mov r0h,
+/// active_thread_index_in_simdgroup` of the corpus of `tests/vk_sg.rs`.
+const TOTAL: [u8; 4] = [0x72, 0x05, 0x3b, 0x00];
+const INDEX: [u8; 4] = [0x72, 0x02, 0x3a, 0x00];
+
+#[test]
+fn the_two_registers_of_mesas_rewrite_translate_in_a_vertex_or_fragment_program() {
+    for code in [&TOTAL, &INDEX] {
+        for stage in [Stage::Vertex, Stage::Fragment] {
+            let t = translate_code(code, stage).unwrap_or_else(|e| panic!("{stage:?}: {e}"));
+            // GD26 takes no exchange.
+            assert_eq!(t.interface.exchange_bytes, 0, "{stage:?}");
+        }
+    }
+}
+
+#[test]
+fn the_other_subgroup_registers_stay_refused_outside_a_kernel() {
+    // thread_index_in_simdgroup (52), simdgroup_index_in_threadgroup (53)
+    // and the quad's two (56, 57): the register field's low bits, 16 to 21.
+    for sr in [52u8, 53, 56, 57] {
+        let mut code = TOTAL;
+        code[2] = sr;
+        for stage in [Stage::Vertex, Stage::Fragment] {
+            let e = translate_code(&code, stage).unwrap_err();
+            assert_eq!(e.op, "mfsr", "{sr} {stage:?}: {e}");
+        }
+    }
+}
