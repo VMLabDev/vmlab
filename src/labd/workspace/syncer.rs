@@ -3926,7 +3926,9 @@ mod tests {
 
         std::fs::write(dir.path().join("missed.txt"), "missed edit").unwrap();
         assert!(eventually(|| syncer.report().rescans > rescans).await);
-        assert!(eventually(|| guest.text("/src/missed.txt").as_deref() == Some("missed edit")).await);
+        assert!(
+            eventually(|| guest.text("/src/missed.txt").as_deref() == Some("missed edit")).await
+        );
 
         std::fs::write(dir.path().join("later.txt"), "later edit").unwrap();
         assert!(eventually(|| guest.text("/src/later.txt").as_deref() == Some("later edit")).await);
