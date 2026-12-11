@@ -690,7 +690,12 @@ fn level_query(name: &str, dim: Option<u8>) -> (Value, Program) {
     let corpus = corpus();
     let mut p = corpus.into_iter().find(|p| p["name"] == name).unwrap();
     let program = program_of(&p).unwrap();
-    let at = program.main.iter().find(|i| i.op == Op::Smpf).unwrap().offset
+    let at = program
+        .main
+        .iter()
+        .find(|i| i.op == Op::Smpf)
+        .unwrap()
+        .offset
         + num(&p, "main_offset") as usize;
     let mut code = hex(p["code"].as_str().unwrap());
     code[at + 3] |= 0x80;

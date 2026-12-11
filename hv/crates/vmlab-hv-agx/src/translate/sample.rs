@@ -490,9 +490,11 @@ impl Tx<'_> {
                 None => f,
             });
         }
-        let xy = self
-            .m
-            .emit(op::COMPOSITE_CONSTRUCT, &vector(Type::Float, s.comps), &parts);
+        let xy = self.m.emit(
+            op::COMPOSITE_CONSTRUCT,
+            &vector(Type::Float, s.comps),
+            &parts,
+        );
         self.m.capability(num::CAP_IMAGE_QUERY);
         let v2 = vector(Type::Float, 2);
         let q = self.m.emit(op::IMAGE_QUERY_LOD, &v2, &[si, xy]);
@@ -524,9 +526,11 @@ impl Tx<'_> {
             let x = self.m.emit(op::COMPOSITE_EXTRACT, &f, &[q, 0]);
             let y = self.m.emit(op::COMPOSITE_EXTRACT, &f, &[q, 1]);
             let zero = self.m.constant_f32(0.0);
-            let t = self
-                .m
-                .emit(op::COMPOSITE_CONSTRUCT, &vec4(Class::Float), &[x, y, zero, zero]);
+            let t = self.m.emit(
+                op::COMPOSITE_CONSTRUCT,
+                &vec4(Class::Float),
+                &[x, y, zero, zero],
+            );
             return self.put_texel(&dest, ins.modifier("mask").unwrap_or(0), Class::Float, t);
         }
         let (heap, texture, sampler, coord, lod, zs) = (
