@@ -4845,6 +4845,85 @@ fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
     }
 }
 
+/// GZ31a (C1) on the host: the `tex2d` frame of
+/// [`a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device`],
+/// its texture named as Mesa's Vulkan driver names the view of one level
+/// of a block-compressed image in a format of its blocks: levels 0 to 1
+/// of sides that give one level (`pack_texture` of `hk_image_view.c`).
+/// Of a linear image of one level, and of a GPU-tiled mipmapped one of 1
+/// by 1, as the last level of an image is. The draw samples its level 0,
+/// and every pixel is the texel.
+#[test]
+fn a_view_of_one_level_named_as_levels_0_to_1_samples_its_level() {
+    use super::miptree::{Element, Miptree, Shape, Tiling};
+    use super::texture::{Dimension, Texture, encode_texture};
+    for (what, tiling, mipmapped) in [
+        ("linear, one level", Tiling::Linear, false),
+        ("GPU-tiled, mipmapped 1 by 1", Tiling::Gpu, true),
+    ] {
+        let fixed = 0;
+        let scene = pick_scene("tex2d", fixed);
+        let shape = Shape {
+            tiling,
+            element: Element::pixel(4),
+            width: 1,
+            height: 1,
+            layers: 1,
+            mipmapped,
+            mipmapped_z: false,
+            min_levels: 0,
+            stride_levels: 0,
+            linear_stride: if tiling == Tiling::Linear { 16 } else { 0 },
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples: 1,
+        };
+        let tree = Miptree::new(shape).unwrap();
+        assert_eq!(tree.levels.len(), 1, "{what}");
+        let texels = PICK_TEXTURES + 128 * u64::from(fixed);
+        assert!(
+            texels + tree.size <= PICK_HEAP,
+            "{what}: {} bytes",
+            tree.size
+        );
+        let mut guest = vec![0u8; tree.size as usize];
+        tree.to_guest(&pick_texel(50), &mut guest);
+        scene
+            .memory
+            .write_slice(&guest, GuestAddress(more_phys(texels)))
+            .unwrap();
+        let tex = encode_texture(&Texture {
+            dimension: Dimension::D2,
+            channels: 0x28,
+            kind: 0,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            first_level: 0,
+            last_level: 1,
+            address: texels,
+            acceleration: None,
+            sparse: false,
+            shape,
+        });
+        scene
+            .memory
+            .write_slice(
+                &tex,
+                GuestAddress(more_phys(PICK_SET + PICK_COMBINED + 64 * u64::from(fixed))),
+            )
+            .unwrap();
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{what}: {notes:?}");
+        let (count, wrong) = pick_wrong(&scene, |_, _| pick_texel(50));
+        assert_eq!(count, 0, "{what}: {count} pixels wrong: {wrong:#?}");
+    }
+}
+
 // ---------------------------------------------------------------------
 // GZ25: occlusion queries, and draws that kernels write.
 
