@@ -643,10 +643,10 @@ impl Format {
         if !self.host_swaps() {
             return;
         }
-        for t in texels.chunks_exact_mut(2) {
-            let v = u16::from_le_bytes([t[0], t[1]]);
+        for t in texels.as_chunks_mut::<2>().0 {
+            let v = u16::from_le_bytes(*t);
             let v = (v & 0x83e0) | (v & 0x1f) << 10 | (v >> 10) & 0x1f;
-            t.copy_from_slice(&v.to_le_bytes());
+            *t = v.to_le_bytes();
         }
     }
 
