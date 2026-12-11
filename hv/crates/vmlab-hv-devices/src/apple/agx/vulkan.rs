@@ -837,8 +837,8 @@ impl VulkanRenderer {
                             note_undefined_tiles(t.texture.address, undefined);
                             let host = tree.to_host(&guest);
                             Ok((
-                                match t.image.format.etc {
-                                    Some(etc) => super::etc::decode_host(&tree, etc, &host),
+                                match t.image.format.decoded {
+                                    Some(d) => d.decode_host(&tree, &host),
                                     None => host,
                                 },
                                 Some(texcache::hash(&h)),
@@ -931,8 +931,8 @@ impl VulkanRenderer {
                 users.read(slot, va, into).map_err(|f| f.to_string())
             })?;
             let host = tree.to_host(&guest);
-            Ok(match t.image.format.etc {
-                Some(etc) => super::etc::decode_host(tree, etc, &host),
+            Ok(match t.image.format.decoded {
+                Some(d) => d.decode_host(tree, &host),
                 None => host,
             })
         })

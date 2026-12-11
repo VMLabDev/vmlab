@@ -725,8 +725,8 @@ impl<'a> Dispatches<'a> {
             guest
         };
         let host = tree.to_host(&guest);
-        let host = match t.image.format.etc {
-            Some(etc) => super::super::etc::decode_host(&tree, etc, &host),
+        let host = match t.image.format.decoded {
+            Some(d) => d.decode_host(&tree, &host),
             None => host,
         };
         if t.image.samples > 1 {

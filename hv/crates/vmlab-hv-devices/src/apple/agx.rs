@@ -77,6 +77,7 @@
 //! name until kernels are dispatched, where the job completed with nothing
 //! done before (GF31).
 
+pub mod astc;
 pub mod background;
 pub mod cdm;
 #[cfg(test)]
@@ -704,6 +705,8 @@ impl Firmware {
     }
 }
 
+#[cfg(test)]
+mod astc_tests;
 #[cfg(test)]
 mod cdm_tests;
 #[cfg(test)]

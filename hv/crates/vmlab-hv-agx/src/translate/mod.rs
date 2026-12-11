@@ -91,7 +91,8 @@ pub use kernel::{
 pub use memory::DEVICE_SEQUENCE;
 pub use residency::{
     MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
-    ResidencyBlock, ResidencyLevel, encode as residency_block, lookup as residency_lookup,
+    ResidencyBlock, ResidencyLevel, cube_face, cube_gradient, encode as residency_block,
+    lookup as residency_lookup,
 };
 pub use sample::{SAMPLER_BINDING, Sampler};
 pub use subgroup::exchange_bytes;

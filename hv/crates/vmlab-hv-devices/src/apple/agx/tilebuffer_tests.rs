@@ -2,14 +2,12 @@
 //! card GZ26b of `hv/docs/plans/phase-asahi/GS1-GPU.md`, GP-l): the tile
 //! offset and the sRGB of each stored attachment from the stores of the
 //! end-of-tile program (F4, F5 of `GZ26-REPORT.md`), the samples of the
-//! job, its sample locations (GX18) and ASTC (GH15). None of them needs a
-//! device.
+//! job and its sample locations (GX18). None of them needs a device.
 
 use ash::vk;
 use vmlab_hv_agx::program::{Program, decode_run};
 
 use super::background;
-use super::sampling;
 use super::target::{self, Format, Layout, Target, TileStore, Tilebuffer, View};
 
 fn at(index: u32, format: Format) -> Target {
@@ -274,15 +272,6 @@ fn sample_locations_the_program_sets_are_refused() {
     assert!(why.contains("GX18"), "{why}");
     let why = target::sample_locations(0x1234_5678, 4).unwrap_err();
     assert!(why.contains("VK_EXT_sample_locations"), "{why}");
-}
-
-/// GH15: an ASTC texture a host does not sample is refused by name.
-#[test]
-fn an_astc_texture_the_host_does_not_sample_is_refused_by_name() {
-    let why = sampling::not_sampled("llvmpipe", vk::Format::ASTC_6X6_SRGB_BLOCK);
-    assert!(why.contains("ASTC") && why.contains("GH15"), "{why}");
-    let why = sampling::not_sampled("llvmpipe", vk::Format::BC7_UNORM_BLOCK);
-    assert!(!why.contains("GH15"), "{why}");
 }
 
 /// GH14: eight colour attachments fit the host's `maxColorAttachments` of
