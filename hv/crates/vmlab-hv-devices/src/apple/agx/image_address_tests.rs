@@ -295,7 +295,11 @@ fn the_packed_channels_with_a_one_bit_alpha_put_their_first_channel_in_the_low_b
         assert_eq!(f.bytes, 2, "{channels:#x}");
         // Components as memory channels: 0x0e's channel 3 and 0x0d's
         // channel 0 are the one-bit channel.
-        let (a, c) = if channels == 0x0e { (3, [0, 1, 2]) } else { (0, [1, 2, 3]) };
+        let (a, c) = if channels == 0x0e {
+            (3, [0, 1, 2])
+        } else {
+            (0, [1, 2, 3])
+        };
         let mut red = [0u32; 4];
         red[c[0]] = one;
         red[a] = one;

@@ -494,15 +494,25 @@ fn unnormalised_coordinates_are_the_hosts_on_the_base_level() {
     assert_eq!((h.mag, h.min), (vk::Filter::LINEAR, vk::Filter::LINEAR));
     assert_eq!(h.mipmap, vk::SamplerMipmapMode::NEAREST);
     assert_eq!((h.min_lod, h.max_lod, h.anisotropy), (0.0, 0.0, None));
-    assert!(!host_sampler(&sampler(), None, Class::Float, None).unwrap().unnormalised);
+    assert!(
+        !host_sampler(&sampler(), None, Class::Float, None)
+            .unwrap()
+            .unnormalised
+    );
     let mut wrapped = s;
     wrapped.wrap[1] = Wrap::Repeat;
     let why = host_sampler(&wrapped, None, Class::Float, None).unwrap_err();
-    assert!(why.contains("unnormalised") && why.contains("Repeat"), "{why}");
+    assert!(
+        why.contains("unnormalised") && why.contains("Repeat"),
+        "{why}"
+    );
     let mut compared = s;
     compared.compare = Some(0);
     let why = host_sampler(&compared, None, Class::Float, None).unwrap_err();
-    assert!(why.contains("unnormalised") && why.contains("comparison"), "{why}");
+    assert!(
+        why.contains("unnormalised") && why.contains("comparison"),
+        "{why}"
+    );
 }
 
 #[test]

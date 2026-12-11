@@ -334,7 +334,12 @@ fn a_store_of_a_packed_float_format_converts_three_components_into_one_word() {
     let model = |name: &str| {
         crate::translate::TexelFormat::packed_float(name)
             .unwrap()
-            .encode([floats[0].to_bits(), floats[1].to_bits(), floats[2].to_bits(), 0])[0]
+            .encode([
+                floats[0].to_bits(),
+                floats[1].to_bits(),
+                floats[2].to_bits(),
+                0,
+            ])[0]
     };
     for (format, name, want) in [
         (12u32, "rg11b10f", 0x3c0 | 0x380 << 11 | 0x200 << 22),
@@ -344,8 +349,7 @@ fn a_store_of_a_packed_float_format_converts_three_components_into_one_word() {
         let store = store_packed(format);
         let ins = crate::isa::decode_one(&store, 0).unwrap();
         assert!(
-            ins.disasm(0).contains(" store ")
-                && ins.disasm(0).contains(&format!("{name}, xyz")),
+            ins.disasm(0).contains(" store ") && ins.disasm(0).contains(&format!("{name}, xyz")),
             "{}",
             ins.disasm(0)
         );
