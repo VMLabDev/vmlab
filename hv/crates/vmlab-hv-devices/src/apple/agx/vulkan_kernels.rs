@@ -15,7 +15,9 @@
 //!   recorded into one command buffer with a barrier between each two, so a
 //!   launch sees the stores of the launches before it (GD9). A launch of
 //!   more groups than `cdm::first_part` gives runs in parts, each its own
-//!   submission from its first group (`vkCmdDispatchBase`), sized by the
+//!   submission from its first group (GZ28y: in the push constants,
+//!   `translate::PUSH_GROUP_BASE`, so that a part has at most
+//!   `cdm::MAX_GROUPS` groups on an axis however many the launch has), sized by the
 //!   time of the part before it to `cdm::PART_TARGET_NS` (#1882; #1937:
 //!   the device's time, under `cdm::SUBMISSION_BOUND_NS`): one
 //!   submission that runs past amdgpu's `lockup_timeout` of 2 s resets the
@@ -70,8 +72,8 @@ use std::collections::HashMap;
 
 use ash::vk;
 use vmlab_hv_agx::translate::{
-    HEAP_BINDING, KERNEL_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_KERNEL_LOOKUP,
-    PUSH_KERNEL_PROBE, SAMPLER_TABLE_BINDING, TABLE_BINDING, TEXTURE_BINDING, UNIFORM_BINDING,
+    HEAP_BINDING, KERNEL_PUSH_BYTES, PROBE_BYTES, PROBE_SLOTS_AT, PUSH_GROUP_BASE,
+    PUSH_KERNEL_LOOKUP, PUSH_KERNEL_PROBE, SAMPLER_TABLE_BINDING, TABLE_BINDING, TEXTURE_BINDING, UNIFORM_BINDING,
 };
 
 use super::super::cdm;
@@ -1263,10 +1265,18 @@ impl<'a> Dispatches<'a> {
                 &[set],
                 &[],
             );
-            d.cmd_push_constants(cb, k.layout, vk::ShaderStageFlags::COMPUTE, 0, push);
-            let [bx, by, bz] = part.base;
+            // GZ28y: the part's first group is the kernel's, in its push
+            // constants: `vkCmdDispatchBase`'s base counts toward the
+            // host's `maxComputeWorkGroupCount`, and a launch may have more
+            // groups on an axis than that.
+            let mut push = push.to_vec();
+            for (c, b) in part.base.iter().enumerate() {
+                let w = PUSH_GROUP_BASE as usize + 8 * c;
+                push[w..w + 8].copy_from_slice(&u64::from(*b).to_le_bytes());
+            }
+            d.cmd_push_constants(cb, k.layout, vk::ShaderStageFlags::COMPUTE, 0, &push);
             let [cx, cy, cz] = part.count;
-            d.cmd_dispatch_base(cb, bx, by, bz, cx, cy, cz);
+            d.cmd_dispatch(cb, cx, cy, cz);
             self.recorded += 1;
             self.launches.push(at);
         }
@@ -1342,9 +1352,30 @@ impl<'a> Dispatches<'a> {
                 took.host_ns / 1000,
                 on_device(took)
             );
+            self.log_misses();
             let launches = std::mem::take(&mut self.launches);
             let saved = self.steps_checked(&launches, took)?;
             Ok((took, saved))
+        }
+    }
+
+    /// N1 of #2006: the misses (GX16) of each real launch with a table
+    /// recorded since the last wait, logged after every submission and set
+    /// back to 0, so that a launch submitted in parts, or one whose last
+    /// part was submitted as it was recorded (#1912), logs every miss once.
+    unsafe fn log_misses(&mut self) {
+        for (at, map) in &self.misses {
+            // SAFETY: the function's contract: the buffer of
+            // `PROBE_SLOTS_AT` bytes is held until the next wait, mapped
+            // and host-coherent, and the submission that wrote it has been
+            // waited for.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(*map, PROBE_SLOTS_AT as usize) };
+            let misses = super::super::probe_set::take_misses(bytes);
+            if misses != 0 {
+                log::warn!(
+                    "apple/agx: GX16: the launch at {at:#x} took {misses} sample(s) of descriptors at computed offsets its probe did not see (rung 3 of GD18): they gave zero"
+                );
+            }
         }
     }
 
@@ -1434,25 +1465,12 @@ impl compute::Dispatcher for Dispatches<'_> {
         unsafe {
             self.record_downloads();
             let waited = self.submit_and_wait();
-            // GZ28v: the probe's set, and the misses of the real launches,
-            // before their buffers are freed.
+            // GZ28v: the probe's set, before its buffer is freed (the
+            // misses of the real launches are taken at each submission).
             if waited.is_ok() {
                 if let Some(map) = self.probe_map {
                     self.probe_bytes =
                         Some(std::slice::from_raw_parts(map, PROBE_BYTES as usize).to_vec());
-                }
-                for (at, map) in &self.misses {
-                    let m = PROBE_MISSES as usize;
-                    let misses = u32::from_le_bytes(
-                        std::slice::from_raw_parts(map.add(m), 4)
-                            .try_into()
-                            .expect("4 bytes"),
-                    );
-                    if misses != 0 {
-                        log::warn!(
-                            "apple/agx: GX16: the launch at {at:#x} took {misses} sample(s) of descriptors at computed offsets its probe did not see (rung 3 of GD18): they gave zero"
-                        );
-                    }
                 }
             }
             self.drop_recorded();
@@ -1616,9 +1634,9 @@ impl Gpu {
                     .stage(vk::ShaderStageFlags::COMPUTE)
                     .module(k.module)
                     .name(c"main");
-                // #1882: a launch split into parts names its first group.
+                // GZ28y: a part of a split launch names its first group in
+                // the push constants, not with `vkCmdDispatchBase`.
                 let info = vk::ComputePipelineCreateInfo::default()
-                    .flags(vk::PipelineCreateFlags::DISPATCH_BASE)
                     .stage(stage)
                     .layout(k.layout);
                 k.pipeline = self

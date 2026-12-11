@@ -3857,6 +3857,48 @@ fn a_launch_of_many_groups_runs_in_parts_that_each_start_at_their_own_group() {
     }
 }
 
+/// GZ28y on a device: a launch of more thread groups on an axis than the
+/// host's `maxComputeWorkGroupCount` minimum of 65,535 (dEQP's
+/// `precision_fconvert.f16_to_f32_size_1` launches 66,264 on axis 0) runs
+/// in parts of at most that many on each axis, each from group 0 on the
+/// host and from its own group in the kernel. Mesa's `atomic_noreturn`
+/// (`OUT[i % 5] += i + 1`, `i` the thread's place `x + 200 y`) over groups
+/// of one thread, 66,300 on axis x, then 2 by 66,000: each of the five
+/// words holds the sum of its threads, so every thread ran once at its
+/// own place.
+#[test]
+fn a_launch_of_more_groups_on_an_axis_than_the_host_runs_in_parts() {
+    use super::cdm_tests::Stream;
+    for global in [[66_300u32, 1, 1], [2, 66_000, 1]] {
+        let (scene, lists) = compute_scene(memfd_memory(), &["atomic_noreturn"]);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct(global, [1, 1, 1]).barrier().terminate();
+        put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        assert!(global.iter().any(|&g| g > super::cdm::MAX_GROUPS));
+        renderer
+            .run(&compute_job(), &mut users)
+            .unwrap_or_else(|e| panic!("{global:?}: {e}"));
+        let mut want = [UNWRITTEN; 5];
+        for y in 0..global[1] {
+            for x in 0..global[0] {
+                let i = x + 200 * y;
+                want[(i % 5) as usize] = want[(i % 5) as usize].wrapping_add(i + 1);
+            }
+        }
+        let got = out_words(&scene, 6);
+        assert_eq!(got[..5], want, "{global:?}");
+        assert_eq!(got[5], UNWRITTEN, "{global:?}");
+    }
+}
+
 /// #1912 on a device: a thread whose loop runs past its budget of steps
 /// saves itself and goes on in the next submission, where before the job
 /// was refused (#1882). Mesa's `loop` of the compute corpus (thread `x`

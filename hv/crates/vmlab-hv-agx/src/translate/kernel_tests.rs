@@ -103,11 +103,28 @@ fn bindings(local: [u32; 3]) -> Bindings {
 }
 
 fn run(code: &[u8], local: [u32; 3], groups: [u32; 3], global: [u32; 3], memory: &mut Memory) {
+    run_part(code, local, groups, global, [0; 3], memory);
+}
+
+/// [`run`] of the part of a launch whose first group is `base`
+/// ([`PUSH_GROUP_BASE`](crate::translate::PUSH_GROUP_BASE), GZ28y).
+fn run_part(
+    code: &[u8],
+    local: [u32; 3],
+    groups: [u32; 3],
+    global: [u32; 3],
+    base: [u32; 3],
+    memory: &mut Memory,
+) {
     let program = from_parts(code, None).unwrap();
     let t = translate(&program, Stage::Kernel, &bindings(local)).unwrap();
-    let mut push = vec![TABLE as u32, 0, ZERO as u32, 0];
-    for g in global {
-        push.extend([g, 0]);
+    let mut push = vec![0u32; (crate::translate::KERNEL_PUSH_BYTES / 4) as usize];
+    push[..4].copy_from_slice(&[TABLE as u32, 0, ZERO as u32, 0]);
+    for (c, g) in global.into_iter().enumerate() {
+        push[4 + 2 * c] = g;
+    }
+    for (c, b) in base.into_iter().enumerate() {
+        push[(crate::translate::PUSH_GROUP_BASE / 4) as usize + 2 * c] = b;
     }
     let grid = Grid {
         groups,
@@ -161,6 +178,36 @@ fn the_guard_stops_the_threads_past_the_global_size() {
         &mut m,
     );
     assert_eq!(m.writes, 0);
+}
+
+/// GZ28y: a part of a launch dispatched from group 0 on the host, with its
+/// first group in the push constants, reads its place in the launch:
+/// `threadgroup_in_grid` and `thread_in_grid` count from that group, and
+/// the guard of the global size holds at the launch's last group. Groups
+/// of 4, the part's three groups from group 1,000, a global size of 4,010.
+#[test]
+fn a_part_of_a_launch_reads_its_place_from_its_first_group() {
+    // threadgroup_in_grid_x (0) and thread_in_grid_x (80).
+    for (sr, want) in [(0u32, (|x: u64| x / 4) as fn(u64) -> u64), (80, |x| x)] {
+        let mut m = Memory::new(true);
+        run_part(
+            &kernel(sr, STORE, BASE_LO),
+            [4, 1, 1],
+            [3, 1, 1],
+            [4010, 1, 1],
+            [1000, 0, 0],
+            &mut m,
+        );
+        assert_eq!(m.writes, 10, "sr {sr}: the guard stops threads 4010 and 4011");
+        for x in 3990..4012u64 {
+            let want = if (4000..4010).contains(&x) {
+                want(x) as u32
+            } else {
+                0
+            };
+            assert_eq!(m.page[&(DEVICE_PAGE + 4 * x)], want, "sr {sr}, thread {x}");
+        }
+    }
 }
 
 #[test]

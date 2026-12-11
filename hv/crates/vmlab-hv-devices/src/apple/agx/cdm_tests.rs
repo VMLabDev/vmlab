@@ -202,6 +202,8 @@ fn parts(groups: [u32; 3], mut sizes: impl FnMut(&cdm::Part) -> u64, first: u64)
             part.groups() >= 1 && part.groups() <= max.max(1),
             "{part:?} of {max}"
         );
+        // GZ28y: no axis of a part passes the host's limit.
+        assert!(part.count.iter().all(|&c| c <= cdm::MAX_GROUPS), "{part:?}");
         for z in 0..part.count[2] {
             for y in 0..part.count[1] {
                 for x in 0..part.count[0] {
@@ -332,6 +334,57 @@ fn the_parts_of_a_grid_are_planes_rows_or_runs_and_cover_it_once() {
     );
     for groups in [[1, 1, 1], [7, 1, 1], [10, 4, 6], [3, 65535, 1], [5, 3, 9]] {
         for size in [1, 2, 5, 9, 31, 1000] {
+            parts(groups, |_| size, size);
+        }
+        // Sizes that change from part to part, as the host's rate does.
+        let mut n = 0;
+        parts(
+            groups,
+            |p| {
+                n += 1;
+                (p.groups() * 3 + n) % 17 + 1
+            },
+            4,
+        );
+    }
+}
+
+/// GZ28y: a launch of more thread groups on an axis than the host's
+/// [`cdm::MAX_GROUPS`] (dEQP's `precision_fconvert.f16_to_f32_size_1`
+/// launches 66,264 on axis 0) runs in parts of at most that many on each
+/// axis, which still cover every group once, in order.
+#[test]
+fn a_part_has_at_most_the_hosts_groups_on_each_axis() {
+    assert_eq!(
+        cdm::part([66264, 1, 1], 0, 1 << 20),
+        cdm::Part {
+            base: [0, 0, 0],
+            count: [65535, 1, 1]
+        }
+    );
+    assert_eq!(
+        cdm::part([66264, 1, 1], 65535, 1 << 20),
+        cdm::Part {
+            base: [65535, 0, 0],
+            count: [729, 1, 1]
+        }
+    );
+    assert_eq!(
+        cdm::part([2, 70000, 1], 0, 1 << 20),
+        cdm::Part {
+            base: [0, 0, 0],
+            count: [2, 65535, 1]
+        }
+    );
+    assert_eq!(
+        cdm::part([3, 2, 70000], 0, 1 << 20),
+        cdm::Part {
+            base: [0, 0, 0],
+            count: [3, 2, 65535]
+        }
+    );
+    for groups in [[66264, 1, 1], [70000, 2, 1], [2, 70000, 1], [3, 2, 70000]] {
+        for size in [1000, 70000, 1 << 20] {
             parts(groups, |_| size, size);
         }
         // Sizes that change from part to part, as the host's rate does.
@@ -917,7 +970,13 @@ fn the_grid_limits_are_held() {
     };
     refused([1, 1, 1], [0, 1, 1], "a local size of [0, 1, 1]");
     refused([1, 1, 1], [32, 32, 2], "2048 threads, more than 1024");
-    refused([65536, 1, 1], [1, 1, 1], "65536 thread groups on axis 0");
+    // GZ28y: past 2^32 groups of the launch; more than the host's on an
+    // axis is taken, and runs in parts.
+    refused(
+        [u32::MAX, 2, 1],
+        [1, 1, 1],
+        "8589934590 thread groups ([4294967295, 2, 1]), more than 4294967296",
+    );
     // Three axes whose product passes 64 bits (found by the fuzz body).
     refused([1, 1, 1], [u32::MAX, u32::MAX, u32::MAX], "more than 1024");
     // At the limits it is taken: 1024 threads, 65535 groups.
@@ -927,6 +986,11 @@ fn the_grid_limits_are_held() {
     m.at(BASE, &s.words);
     let grid = m.grid(&m.walk(BASE).unwrap()[0]).unwrap();
     assert_eq!(grid.groups(), [65535, 1, 1]);
+    let mut s = Stream::new();
+    s.direct([66264, 1, 1], [1, 1, 1]).terminate();
+    m.at(BASE, &s.words);
+    let grid = m.grid(&m.walk(BASE).unwrap()[0]).unwrap();
+    assert_eq!(grid.groups(), [66264, 1, 1]);
     // A global size of zero is an empty grid, not a refusal.
     let mut s = Stream::new();
     s.direct([0, 4, 1], [1, 1, 1]).terminate();

@@ -85,7 +85,7 @@ pub use flow::MEMORY_STEPS;
 pub use frag::{CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
 pub use kernel::{
     DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, KERNEL_PUSH_BYTES, PUSH_BUDGET,
-    PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS,
+    PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS,
     RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES,
 };
 pub use memory::DEVICE_SEQUENCE;
@@ -1017,20 +1017,29 @@ impl<'a> Tx<'a> {
             }
             // A vertex program reads no special register (`Op::Mfsr`).
             Stage::Vertex => self.m.constant_u32(0),
-            Stage::Compute | Stage::Kernel => {
-                let v3 = Type::Vector(Box::new(u32_type()), 3);
-                let var = match self.invocation {
-                    Some(v) => v,
-                    None => {
-                        let v = self.input(&v3, num::BUILTIN_GLOBAL_INVOCATION_ID);
-                        self.invocation = Some(v);
-                        v
-                    }
-                };
-                let id = self.m.emit(op::LOAD, &v3, &[var]);
-                self.m.emit(op::COMPOSITE_EXTRACT, &u32_type(), &[id, c])
+            Stage::Compute => self.host_invocation(c),
+            // GZ28y: the thread's place in the launch, which a part of a
+            // split launch offsets by its first group.
+            Stage::Kernel => {
+                let id = self.host_invocation(c);
+                self.in_launch(c, id)
             }
         }
+    }
+
+    /// Axis `c` of the host's `GlobalInvocationId`.
+    fn host_invocation(&mut self, c: u32) -> Id {
+        let v3 = Type::Vector(Box::new(u32_type()), 3);
+        let var = match self.invocation {
+            Some(v) => v,
+            None => {
+                let v = self.input(&v3, num::BUILTIN_GLOBAL_INVOCATION_ID);
+                self.invocation = Some(v);
+                v
+            }
+        };
+        let id = self.m.emit(op::LOAD, &v3, &[var]);
+        self.m.emit(op::COMPOSITE_EXTRACT, &u32_type(), &[id, c])
     }
 
     fn sample_bit(&mut self) -> Id {

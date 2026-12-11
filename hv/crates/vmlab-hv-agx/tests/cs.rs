@@ -277,8 +277,9 @@ fn push(global: [u32; 3]) -> Vec<u32> {
     }
     // No bound of the steps of a thread, and no status word (#1882); no
     // save area, and no resumption (#1912).
-    // GZ28v: no computed texture.
+    // GZ28v: no computed texture. GZ28y: the part's first group is 0.
     p.extend([u32::MAX, u32::MAX, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    p.extend([0; 6]);
     assert_eq!(p.len() * 4, KERNEL_PUSH_BYTES as usize);
     p
 }
