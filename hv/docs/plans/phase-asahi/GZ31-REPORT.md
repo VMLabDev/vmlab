@@ -263,6 +263,84 @@ GZ28_DIR=/home/vmlab/src/stc/b2071 hv/docs/plans/phase-asahi/measure/gz28/run.sh
 slices one after the other and resumes a slice that the timeout cut after
 its last recorded case.
 
+## GZ31d: C4 and C5 fixed, and their cases rerun (card #2084)
+
+Codes `E1` to `E4` belong to this section.
+
+**What changed** (`vmlab-hv-devices`, `apple/agx`):
+
+- **C4.** Every renderable format of a render target has a host colour
+  attachment now (`vulkan::host_format`). The formats GZ31 found without
+  one were three, in 214 cases: `R9G9B9E5` float (channels 39, 83
+  cases), `R5G5B5A1` (channels 14) in both orders, and `R4G4B4A4`
+  (channels 12) in both orders. Each takes the host format of its bits,
+  channel 0 in the low bits: `E5B9G9R9_UFLOAT_PACK32`, `A1R5G5B5_UNORM_PACK16`,
+  `A4B4G4R4_UNORM_PACK16` and `A4R4G4B4_UNORM_PACK16`. `R5G5B5A1` with red
+  in the low bits (Vulkan's `A1B5G5R5`, not in Vulkan 1.3) is the host's
+  `A1R5G5B5` with red and blue swapped at load and at store
+  (`Format::swap_host`, in `Target::load`, `Target::store` and the solid
+  tiles of `Target::load_meta`). Whether the device renders to the host
+  format is asked at each job (`colour_attachments`): where it does not,
+  the job is refused by name.
+- **C5.** The swizzles were `[3, 0, 1, 2]` and `[3, 2, 1, 0]` on the 4-bit
+  channels, 94 cases: Vulkan's `B4G4R4A4` and `R4G4B4A4`, alpha in the low
+  bits, whose PBE names alpha in memory channel 0 (the PBE's swizzle is the
+  component of each memory channel, GZ28n L5). They are formats of their
+  own (`Format::alpha_first`), whose host formats are
+  `B4G4R4A4_UNORM_PACK16` and `R4G4B4A4_UNORM_PACK16`. Other orders, and
+  alpha first on channels of another width, are still refused by name.
+- **Tests** (`target_tests.rs`):
+  `every_renderable_format_has_a_host_colour_attachment`,
+  `red_in_the_low_bits_of_r5g5b5a1_is_swapped_with_blue_at_store_and_load`,
+  `the_4_bit_formats_with_alpha_in_the_low_bits_are_stored`, and the two
+  formats with alpha first in GZ26's proof
+  `every_attachment_format_is_loaded_exactly_as_it_was_stored` (58 formats).
+
+**The rerun.** The 308 cases whose first lines named C4 or C5 (269 of
+`api`, 39 of `pipeline.monolithic`), by `GZ28_NAMES`, on helios in
+`/home/vmlab/src/stc/b2084` on the code at `e6e8bb1a7`, on RADV
+`renderD129` (RAPHAEL_MENDOCINO) and on lavapipe (Mesa 26.3.1) in its
+container. The lines are in `measure/gz31d/`, as in GZ31.
+
+| Run | Cause | Cases | Pass | Fail |
+|---|---|---|---|---|
+| RADV | C4 | 214 | 209 | 5 |
+| RADV | C5 | 94 | 92 | 2 |
+| lavapipe | C4 | 214 | 127 | 87 |
+| lavapipe | C5 | 94 | 90 | 4 |
+
+No case of either run has a line of C4 or C5. What is left:
+
+- **E1.** Six of `api` on RADV (four C4, two C5) are blits from
+  `a2b10g10r10` or `a2r10g10b10`: each fails on C3's line ("load: the format
+  rgb10a2 converts, which only i8, i16 and i32 do not"), in the kernel
+  that reads the source. The same six fail so on lavapipe.
+- **E2.** One case of `pipeline.monolithic` fails with no line of the
+  model on both devices:
+  `blend.dual_source.format.a1r5g5b5_unorm_pack16.output_variable.states.color_1ms1c_ca_add_alpha_1msa_cc_max-color_s1a_z_sub_alpha_sa_sc_add-color_da_da_max_alpha_s1a_cc_rsub-color_da_1ms1a_max_alpha_da_o_max`
+  ("Image mismatch"). The other 38 dual-source cases, `a1r5g5b5` ones among
+  them, pass. Not looked into.
+- **E3.** Lavapipe renders to no `E5B9G9R9_UFLOAT_PACK32` (its features are
+  `SAMPLED_IMAGE | BLIT_SRC | SAMPLED_IMAGE_FILTER_LINEAR | TRANSFER_SRC |
+  TRANSFER_DST`), so the 80 `R9G9B9E5` cases that fail there are
+  refused by name ("which llvmpipe ... does not render to"). RADV renders
+  to it and they pass.
+- **E4.** Lavapipe has no colour framebuffer and no image of 2 samples
+  (GZ26b2c's and GZ26b2d's refusals): four `clear_color_attachment` cases
+  of `sample_count_2` (two C4, two C5).
+
+Commands, as vmlab on helios from the checkout of the branch (the assets
+were copied from `b2082/assets`, as `b2071` was no longer on helios; they
+are the same pinned build):
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2084 GZ28_NAMES=/home/vmlab/src/stc/b2084/api.names hv/docs/plans/phase-asahi/measure/gz28/run.sh api 0
+GZ28_DIR=/home/vmlab/src/stc/b2084 GZ28_NAMES=/home/vmlab/src/stc/b2084/pipeline.names hv/docs/plans/phase-asahi/measure/gz28/run.sh pipeline.monolithic 0
+```
+
+and the same with `GZ28_LAVAPIPE=1`. The name lists are the cases of
+`measure/gz31/` whose lines name C4 or C5.
+
 ## GZ31a: the rerun of C1 (card #2081)
 
 Cause. Mesa's Vulkan driver views one level of a block-compressed image
@@ -377,9 +455,12 @@ are new and belong to this section.
   images, so the image's stale texels landed over the clear inside the
   image and the copies past its edge kept it. Fix: in `compute::run` a
   launch that stores, after a launch that wrote a storage image since the
-  job's host copies were last taken, waits first and forgets them. Test:
-  `a_store_after_a_written_storage_image_waits_for_its_write_back`
-  (`cdm_tests.rs`). Rerun: 2 pass.
+  job's host copies were last taken, waits first and forgets them. Rerun:
+  2 pass. GZ31b (#2082) found the same cause from C2 and fixed it the
+  same way, a superset of this rule, on `next` first; the merge of this
+  card keeps GZ31b's rule and its test
+  `a_launch_that_stores_follows_the_write_back_of_the_images_before_it`
+  in place of this card's.
 - **E6. One `pipeline.monolithic` case with no line**
   (`blend.dual_source...r16g16b16a16_unorm...color_1ms1c_ca_add_alpha_1msa_cc_max-...`).
   deqp-vk logs a difference of 1 in red and alpha, so some pixels are
@@ -446,4 +527,144 @@ are in `measure/gz31/c2-gz31e.txt.gz`.
 ```
 GZ28_DIR=/home/vmlab/src/stc/b2085 GZ28_NAMES=/home/vmlab/src/stc/b2085/c2-names.txt \
   hv/docs/plans/phase-asahi/measure/gz28/run.sh api 0 400 1
+```
+
+## GZ31b: C2 fixed (card #2082)
+
+Measured on helios on 2026-12-12 in the work folder
+`/home/vmlab/src/stc/b2082`, on RADV `renderD129` with
+`measure/gz28/run.sh api 0` and `GZ28_NAMES` naming the cases. The folder
+`b2071/assets` was no longer on helios and no other `deqp-vk.img` was
+found there, so `run.sh assets` built the assets again in `b2082/assets`,
+as D4 did. No device was lost and no line of any run names one or an Xid.
+
+**The cause.** The test records, in one command buffer, `vkCmdFillBuffer`
+of its staging buffer with zero, `vkCmdCopyBufferToImage` of it into the
+image, then `vkCmdClearColorImage` (or `vkCmdClearDepthStencilImage`), then
+the read back. Mesa's Vulkan driver makes each of the first three a kernel
+of one compute job (`hk_cmd_clear.c`): the copy writes the image through
+its PBE slot, and the clear is `libagx_fill_uint4` for a level that is not
+compressed and `libagx_fast_clear` for one that is, both of which store
+the packed colour by address, whatever the format. The model held the
+copied image as a host storage image of the job (GZ16) and wrote it back
+to guest memory at the job's wait, the bytes that differ from guest
+memory: so the zeros of the copy landed over the colour of the clear, and
+every case read back zero (`Color:(0, 0, 0, 0)`, or alpha 1 for a format
+without alpha; depth 0, stencil 0). That is the same for each format kind
+(unorm, snorm, float, int, sRGB, packed, depth and stencil), as the clear
+is a fill of bytes. The cases that passed before fit: a format the host
+binds no storage image of (`a1r5g5b5`, `a1b5g5r5`) is written by address
+(GZ16c), which waits around the copy, and the `clamp_input` cases expect
+zero.
+
+**The fix** (`compute.rs`, `run`): before a launch that stores by address,
+the job waits and forgets the host storage images it holds, so they are
+written back before the stores; and a launch with a storage image after a
+launch that stored waits first, as its image is read from guest memory
+when it is recorded. Two launches that store, with no image between them,
+still run with no wait between them. The test
+`a_launch_that_stores_follows_the_write_back_of_the_images_before_it`
+(`cdm_tests.rs`) records a copy into an image, the driver's
+`libagx_fill_uint4` and a copy again, and holds the waits and the forget
+between them.
+
+**The rerun** (`measure/gz31b/c2-rerun.txt.gz`): the 385 cases of C2,
+373 `clear_color_image` and 12 `clear_depth_stencil_image`, all **Pass**,
+341 s of case time, no line of vmlab-hv but the two INFO lines of the
+start.
+
+**No regression in `api.image_clearing`** (`measure/gz31b/image_clearing.txt.gz`,
+every line of vmlab-hv kept): the 2,238 cases of the GZ31 sample of the
+group again, 1,944 s in one run.
+
+| Run | Pass | Fail | NotSupported |
+|---|---|---|---|
+| GZ31 | 384 | 470 | 1,384 |
+| GZ31b | 771 | 83 | 1,384 |
+
+No case went from Pass to Fail. 387 went from Fail to Pass: the 385 of
+C2 and 2 more. The 83 that still fail each have a line of vmlab-hv, of
+causes already carded: C3 (`rgb10a2` converts) 33 on loads and 14 on
+stores, C4 (no host colour attachment) 22, C5 (a swizzle the renderer
+does not store) 8, C6 (a render of several layers whose end-of-tile
+program stores one layer) 6.
+
+## GZ31c: the `rgb10a2` conversion of a kernel's load and store (C3, #2083)
+
+Codes `E1` to `E4` are new and belong to this section.
+
+- **E1. What `rgb10a2` is.** The ISA format 8 is `R10G10B10A2_UNORM` and
+  nothing else (`AIL_ISA_FORMAT_RGB10A2` of Mesa's `layout.h`, read at
+  `mesa-26.1.0` for facts, D3): three 10-bit unorm channels and a 2-bit
+  unorm alpha, R in the low bits. The card's assumption of uint and snorm
+  forms is wrong: the ISA names none. Mesa gives `R10G10B10A2_UINT` the
+  ISA format `I16` and the sint forms none (`formats.c`), and its meta
+  copy takes every format of 10, 10, 10 and 2 bits, the uint and sint
+  ones too, through `R10G10B10A2_UNORM` (`hk_cmd_meta.c`,
+  `canonical_format_pipe` and `load_store_formatted`). A unorm channel
+  converted to a float and back gives its bits again, so the copy is a
+  bit copy.
+- **E2. The conversion.** `TexelFormat::isa_packed` (`texel.rs`, before
+  GZ28r's `packed_float`) gives `rgb10a2` as a format of four unorm
+  channels, and a `load` (`vertex.rs`) and a `store` (`kernel.rs`
+  `store_packed`) convert it with the conversions images by address
+  already had: a load divides each channel by its largest value, a store
+  clamps to 0 to 1 and rounds to the nearest even. A 16-bit register
+  takes the half float. Tests:
+  `a_load_of_rgb10a2_converts_its_four_unorm_channels`
+  (`vertex_tests.rs`),
+  `a_store_of_rgb10a2_converts_four_components_into_one_word`
+  (`kernel_tests.rs`), both against the model and the translated module,
+  and `rgb10a2_gives_every_word_back_through_its_floats`
+  (`texel_tests.rs`). Local memory's `lload` and `lstore` still take
+  `i8`, `i16` and `i32` only; no case of GZ31 failed on them.
+- **E3. The assets were built again.** `b2071/assets` was no longer on
+  helios, and no other copy was found. `run.sh assets` built them in
+  `b2083/assets`. GitHub answered the Asahi kernel's tarball with HTTP
+  429, so that tarball was copied from `b2081/assets` (the script checks
+  its pinned sha256).
+- **E4. The rerun.** The 463 cases whose first line of vmlab-hv was C3's
+  (443 of `api`, 20 of `pipeline.monolithic`, `GZ28_NAMES`) were rerun on
+  helios on 2026-12-12 in the work folder `/home/vmlab/src/stc/b2083`, on
+  RADV `renderD129` under `win3d-gpu-AMD1.lock`, at `e457ec228`. 341.6 s
+  of case time, the slowest case 7.3 s. No Xid and no lost device. No
+  case logs C3's line now. The lines are in
+  `measure/gz31/gz31c-api.txt.gz` and
+  `measure/gz31/gz31c-pipeline.monolithic.txt.gz`.
+
+| Group | Cases | Pass | Fail |
+|---|---|---|---|
+| api.copy_and_blit.copy_commands2.blit_image | 17 | 16 | 1 |
+| api.copy_and_blit.copy_commands2.image_to_image | 15 | 15 | 0 |
+| api.copy_and_blit.core.blit_image | 117 | 106 | 11 |
+| api.copy_and_blit.core.image_to_image | 219 | 219 | 0 |
+| api.copy_and_blit.dedicated_allocation.blit_image | 13 | 12 | 1 |
+| api.copy_and_blit.dedicated_allocation.image_to_image | 15 | 15 | 0 |
+| api.image_clearing.core.clear_color_attachment | 4 | 4 | 0 |
+| api.image_clearing.core.clear_color_image | 13 | 0 | 13 |
+| api.image_clearing.core.partial_clear_color_attachment | 3 | 3 | 0 |
+| api.image_clearing.dedicated_allocation.clear_color_attachment | 4 | 4 | 0 |
+| api.image_clearing.dedicated_allocation.clear_color_image | 20 | 0 | 20 |
+| api.image_clearing.dedicated_allocation.partial_clear_color_attachment | 3 | 3 | 0 |
+| pipeline.monolithic.blend.dual_source | 20 | 20 | 0 |
+| **all** | 463 | 417 | 46 |
+
+The 46 that still fail are other causes of GZ31, which the cases reached
+once the conversion no longer stopped them:
+
+| Cases | Result | First line of vmlab-hv in the case | Cause |
+|---|---|---|---|
+| 33 | `clear_color_image`: Color value mismatch, every value 0 | (no line of vmlab-hv) | C2 |
+| 6 | `blit_image`: Result image is incorrect | the renderer: AMD Ryzen N 9950X N-Core Processor (RADV RAPHAEL_MENDOCINO) samples no image of A2B10G10R10_SINT_PACK32 | new: the host device does not sample this format |
+| 4 | `blit_image`: Result image is incorrect | render target N: Format { ... }, which the renderer gives no host colour attachment | C4 |
+| 2 | `blit_image`: Result image is incorrect | render target N: ... a swizzle the renderer does not store | C5 |
+| 1 | `blit_image`: Result image is incorrect | render target N: a linear layered target | C6 |
+
+The 33 clears read 0 in every channel, as 207 of the 373 clears of C2
+did in GZ31.
+
+```
+GZ28_DIR=<work folder> GZ28_NAMES=<the 443 names> measure/gz28/run.sh api
+GZ28_DIR=<work folder> GZ28_NAMES=<the 20 names> measure/gz28/run.sh pipeline.monolithic
+python3 measure/gz28/table.py measure/gz31/gz31c-api.txt.gz 4
 ```

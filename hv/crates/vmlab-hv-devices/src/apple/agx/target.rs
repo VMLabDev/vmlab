@@ -450,6 +450,13 @@ pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebu
         let srgb = s.format == "srgba8";
         if srgb && !t.format.srgb {
             t.format = Format::renderable(t.format.channels, t.format.kind, true, t.format.bgra)
+                .and_then(|f| {
+                    if t.format.alpha_first {
+                        f.with_alpha_first()
+                    } else {
+                        Ok(f)
+                    }
+                })
                 .map_err(|why| name(format!("stored as srgba8, but {why}")))?;
         } else if !srgb && t.format.srgb {
             return Err(name(format!(
@@ -566,7 +573,10 @@ const CHANNELS: [u32; 15] = [
 /// The format of a render target as its PBE names it: the memory channels
 /// and their type, sRGB, and whether the first three components are
 /// stored in the order B, G, R (the swizzle Mesa writes for a BGRA
-/// format). The renderable formats are those of Mesa's table
+/// format), and whether alpha is in the first memory channel, the other
+/// three in the order R, G, B or (with `bgra`) B, G, R after it: the
+/// 4-bit formats whose alpha is in the low bits (GZ31d C5). The
+/// renderable formats are those of Mesa's table
 /// (`layout/formats.c`, `ail_pixel_format`, an entry with a renderable
 /// format), read for card GZ26 under D3: each has a renderable format of
 /// the ISA, which is what the tilebuffer holds ([`Format::tile_align`]).
@@ -576,6 +586,8 @@ pub struct Format {
     pub kind: u32,
     pub srgb: bool,
     pub bgra: bool,
+    /// Alpha in memory channel 0, only of `R4G4B4A4` (GZ31d C5).
+    pub alpha_first: bool,
 }
 
 #[allow(non_upper_case_globals)]
@@ -598,6 +610,54 @@ impl Format {
             kind,
             srgb,
             bgra,
+            alpha_first: false,
+        }
+    }
+
+    /// The format with alpha in memory channel 0 and the colour channels
+    /// after it (GZ31d C5), or why it has none: only the 4-bit channels of
+    /// `R4G4B4A4`, whose four are of one width, take it.
+    pub fn with_alpha_first(self) -> Result<Format, String> {
+        if self.channels != pbe::R4G4B4A4 {
+            return Err(format!(
+                "channels {:#x} with alpha in the first memory channel",
+                self.channels
+            ));
+        }
+        Ok(Format {
+            alpha_first: true,
+            ..self
+        })
+    }
+
+    /// Whether the host texel differs from the guest's by red and blue
+    /// swapped (GZ31d C4): `R5G5B5A1` with red in the low bits, which the
+    /// host holds as `A1R5G5B5` (`vulkan::host_format`).
+    pub fn host_swaps(self) -> bool {
+        self.channels == pbe::R5G5B5A1 && !self.bgra
+    }
+
+    /// Turn texels of the format between the guest's bytes and the host's,
+    /// in place: the conversion is its own inverse (GZ31d C4).
+    pub fn swap_host(self, texels: &mut [u8]) {
+        if !self.host_swaps() {
+            return;
+        }
+        for t in texels.as_chunks_mut::<2>().0 {
+            let v = u16::from_le_bytes(*t);
+            let v = (v & 0x83e0) | (v & 0x1f) << 10 | (v >> 10) & 0x1f;
+            *t = v.to_le_bytes();
+        }
+    }
+
+    /// The PBE's swizzle of a format of four components: the component
+    /// each memory channel holds (GZ28n L5).
+    pub fn pbe_swizzle(self) -> [u32; 4] {
+        match (self.alpha_first, self.bgra) {
+            (false, false) => [0, 1, 2, 3],
+            (false, true) => [2, 1, 0, 3],
+            (true, false) => [3, 0, 1, 2],
+            (true, true) => [3, 2, 1, 0],
         }
     }
 
@@ -631,6 +691,9 @@ impl Format {
                     for bgra in [false, true] {
                         if let Ok(f) = Format::renderable(channels, kind, srgb, bgra) {
                             out.push(f);
+                            if let Ok(a) = f.with_alpha_first() {
+                                out.push(a);
+                            }
                         }
                     }
                 }
@@ -906,12 +969,23 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         || swizzle[3] == 3
         || swizzle[3] == 0
         || bgr;
-    if !(rgb || bgr) || !alpha {
+    // GZ31d C5: Vulkan's `R4G4B4A4` and `B4G4R4A4` (alpha in the low bits)
+    // are Mesa's `A4B4G4R4` and `A4R4G4B4`, whose PBE puts alpha in memory
+    // channel 0 and the colour channels after it, `[3, 2, 1, 0]` and
+    // `[3, 0, 1, 2]`.
+    let alpha_first = channels == pbe::R4G4B4A4 && matches!(swizzle, [3, 0, 1, 2] | [3, 2, 1, 0]);
+    if !alpha_first && (!(rgb || bgr) || !alpha) {
         return Err(name(format!(
             "channels {channels:#x}, type {kind}, swizzle {swizzle:?}: a swizzle the renderer does not store"
         )));
     }
-    let format = Format::renderable(channels, kind, srgb, bgr && !rgb).map_err(name)?;
+    let format = if alpha_first {
+        Format::renderable(channels, kind, srgb, swizzle[1] == 2)
+            .and_then(Format::with_alpha_first)
+            .map_err(name)?
+    } else {
+        Format::renderable(channels, kind, srgb, bgr && !rgb).map_err(name)?
+    };
     if image_width > MAX_SIZE || image_height > MAX_SIZE {
         return Err(name(format!("{image_width} by {image_height}")));
     }
@@ -1210,13 +1284,21 @@ impl Target {
     /// is in guest memory: the bytes of each pixel move, the padding and
     /// every other level stay as they were (GD6).
     pub fn store(&self, packed: &[u8], guest: &mut [u8]) {
-        self.each(|p, g, n| guest[g..g + n].copy_from_slice(&packed[p..p + n]));
+        let f = self.format;
+        self.each(|p, g, n| {
+            guest[g..g + n].copy_from_slice(&packed[p..p + n]);
+            f.swap_host(&mut guest[g..g + n]);
+        });
     }
 
     /// The packed form of the image in `guest`, its span: the inverse of
     /// [`Target::store`], for the render pass's load of the target.
     pub fn load(&self, guest: &[u8], packed: &mut [u8]) {
-        self.each(|p, g, n| packed[p..p + n].copy_from_slice(&guest[g..g + n]));
+        let f = self.format;
+        self.each(|p, g, n| {
+            packed[p..p + n].copy_from_slice(&guest[g..g + n]);
+            f.swap_host(&mut packed[p..p + n]);
+        });
     }
 
     /// The bytes of the metadata of the view's layers of a compressed
@@ -1297,18 +1379,19 @@ impl Target {
                     let copies = guest.get(from..from + 8 * element).ok_or_else(|| {
                         format!("render target {}: a solid tile past the image", self.index)
                     })?;
-                    let colour = &copies[..bytes];
+                    let mut colour = copies[..bytes].to_vec();
                     if copies.chunks_exact(bytes).any(|c| c != colour) {
                         return Err(format!(
                             "render target {}: the solid tile ({tx}, {ty}) of layer {z} holds copies that differ",
                             self.index
                         ));
                     }
+                    self.format.swap_host(&mut colour);
                     for y in y0..(y0 + ph).min(self.height) {
                         for x in x0..(x0 + pw).min(self.width) {
                             let at = ((z * self.height + y) * self.width + x) as usize * element;
                             for s in packed[at..at + element].chunks_exact_mut(bytes) {
-                                s.copy_from_slice(colour);
+                                s.copy_from_slice(&colour);
                             }
                         }
                     }
@@ -1391,8 +1474,7 @@ pub fn encode_target_pbe(target: &Target) -> [u8; PBE_SIZE as usize] {
         (2, _) => [0, 1, 0, 0],
         (3, false) => [0, 1, 2, 0],
         (3, true) => [2, 1, 0, 0],
-        (_, false) => [0, 1, 2, 3],
-        (_, true) => [2, 1, 0, 3],
+        _ => f.pbe_swizzle().map(u64::from),
     };
     let dimension = match (v.samples > 1, v.layers > 1) {
         (false, false) => pbe::DIM_2D,

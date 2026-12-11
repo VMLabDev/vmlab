@@ -544,10 +544,10 @@ impl Tx<'_> {
         }
         let (value, base, index) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
-        // GZ28r: a packed float format converts the first three components,
-        // floats of 32 or 16 bits as the registers are, into one 32-bit
-        // element.
-        let packed = format.and_then(super::TexelFormat::packed_float);
+        // GZ28r, GZ31c: a packed format converts the components, floats
+        // of 32 or 16 bits as the registers are, into one 32-bit element:
+        // the first three of a packed float format, all four of rgb10a2.
+        let packed = format.and_then(super::TexelFormat::isa_packed);
         let size: u64 = match format {
             Some("i8") => 1,
             Some("i16") => 2,
@@ -606,8 +606,8 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// GZ28r: the store of the components of `mask` in `value` as one
-    /// element of the packed float format `f` at the GPU address `element`.
+    /// GZ28r, GZ31c: the store of the components of `mask` in `value` as
+    /// one element of the packed format `f` at the GPU address `element`.
     /// A component the mask leaves out is zero.
     fn store_packed(
         &mut self,

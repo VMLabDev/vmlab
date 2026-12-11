@@ -2234,25 +2234,34 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
     assert_eq!(atomic.uniforms[..8], heap.to_le_bytes());
 }
 
-/// GZ31e: a launch that stores to guest memory after a launch that wrote a
-/// host storage image waits for it first and forgets the job's host
-/// copies, so the image is written back before the store and not over it
-/// (the copy kernel of a depth or stencil image and `libagx_fast_clear` of
-/// its tiles in one job, GZ31's solid tiles whose copies differ). Mesa's
-/// `store_2d_r32ui` writes its image through its PBE slot, and
-/// `atomic_noreturn` stores by a global atomic; a store of the image after
-/// the atomic needs no wait.
+/// The code of Mesa's `libagx_fill_uint4` (the corpus
+/// `vmlab-hv-agx/tests/corpus/libagx.jsonl.gz`, its `code`): no preamble,
+/// its arguments in uniforms 0 to 13, four `store`s of a word each.
+const FILL_UINT4: &str = "f2011004f20511041e01c24658c006007e11860980007e15880980007e198a0980007e1d8c0980004521000e00c8f200880008000800080008000800";
+
+/// GZ31b (C2 of `GZ31-REPORT.md`): Mesa's `vkCmdClearColorImage` of an
+/// image that is not compressed is `libagx_fill_uint4`, a kernel that
+/// stores the colour by address, and deqp-vk records it after a copy into
+/// the image, a kernel that writes the image through its PBE slot, in one
+/// job. The job holds that image as a host storage image and writes it
+/// back at the next wait over guest memory: without a wait between them
+/// the copy's bytes landed over the clear's, and every clear read back as
+/// what was copied in. So before a launch that stores, the job waits and
+/// forgets the images it holds, which writes them back first; and a
+/// launch with a storage image after one that stores waits for it, as its
+/// image is read from guest memory when it is recorded.
 #[test]
-fn a_store_after_a_written_storage_image_waits_for_its_write_back() {
+fn a_launch_that_stores_follows_the_write_back_of_the_images_before_it() {
     use super::compute;
     use super::fuzzing::{self, Scene};
     use super::image::{WrittenImage, encode_pbe};
     use super::miptree::{Element, Shape, Tiling};
     use super::queue::{Job, pipe};
-    use super::target::{encode_texture_word, usc};
+    use super::target::{encode_texture_word, encode_uniform_word, usc};
     use super::texture::{Dimension, Texture, encode_texture};
     use super::uat::{PAGE, UserVm};
     use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_agx::isa::Op;
 
     let scene = Scene::new();
     let write = |va: u64, bytes: &[u8]| {
@@ -2304,8 +2313,12 @@ fn a_store_after_a_written_storage_image_waits_for_its_write_back() {
         address: image_va,
         shape,
     });
-    write(heap, &[tex, pbe].concat());
-    // The image store's word list at `words`, the atomic's after it.
+    let mut table = [tex, pbe].concat();
+    table.resize(8 * 24, 0);
+    write(heap, &table);
+
+    // The image store's word list at `words`, the fill's at `words + 0x100`
+    // with its arguments: the image's address, a layer stride and a colour.
     let (store, main) = img_program("store_2d_r32ui");
     let store_code = words + 0x400;
     let mut list = vec![usc::SHADER, 0];
@@ -2314,14 +2327,27 @@ fn a_store_after_a_written_storage_image_waits_for_its_write_back() {
     list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
     write(words, &list);
     write(store_code, &store);
-    let (atomic, main) = corpus_program("cs.jsonl", "atomic_noreturn");
-    let atomic_code = words + 0x1000;
+    let fill: Vec<u8> = (0..FILL_UINT4.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&FILL_UINT4[i..i + 2], 16).unwrap())
+        .collect();
+    let program = vmlab_hv_agx::program::from_parts(&fill, None).unwrap();
+    assert!(program.main.iter().any(|i| i.op == Op::Store));
+    let fill_code = words + 0x1000;
+    let args = heap + 0x200;
+    let mut a = image_va.to_le_bytes().to_vec();
+    for w in [64u32, 0x11, 0x22, 0x33, 0x44] {
+        a.extend_from_slice(&w.to_le_bytes());
+    }
+    write(args, &a);
     let mut list = vec![usc::SHADER, 0];
-    list.extend_from_slice(&((atomic_code + main - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&((fill_code - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&encode_uniform_word(0, 14, args));
     list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
     write(words + 0x100, &list);
-    write(atomic_code, &atomic);
+    write(fill_code, &fill);
 
+    // A copy into the image, its clear, and a copy into it again.
     let mut s = Stream::new();
     s.first_barrier();
     let mut launches = Vec::new();
@@ -2360,16 +2386,41 @@ fn a_store_after_a_written_storage_image_waits_for_its_write_back() {
         .collect();
     assert_eq!(
         kinds,
-        ["dispatch", "wait", "forget", "dispatch", "dispatch", "wait"],
+        [
+            "dispatch", "wait", "forget", "dispatch", "wait", "dispatch", "wait"
+        ],
         "{:?}",
         r.events
     );
-    let [first, atomic, last] = &r.dispatches[..] else {
+    let [first, clear, last] = &r.dispatches[..] else {
         panic!("{:?}", r.events)
     };
-    assert!(first.images.iter().any(|u| u.written) && !first.stores);
-    assert!(atomic.stores && !atomic.by_address && atomic.images.is_empty());
-    assert!(last.images.iter().any(|u| u.written));
+    assert_eq!((first.images.len(), last.images.len()), (1, 1));
+    assert!(!first.stores && !last.stores);
+    assert!(clear.stores && !clear.by_address && clear.images.is_empty());
+    assert_eq!(clear.uniforms[..8], image_va.to_le_bytes());
+
+    // Two launches that store, with no image between them, still run
+    // with no wait between them.
+    let mut s = Stream::new();
+    s.first_barrier();
+    let mut launches = Vec::new();
+    for _ in 0..2 {
+        launches.push(s.words.len());
+        s.direct([16, 8, 1], [8, 8, 1]).barrier();
+    }
+    s.terminate();
+    for at in launches {
+        s.words[at + 4..at + 8].copy_from_slice(&pack(
+            "CDM Launch Word 1",
+            &[("Pipeline", words + 0x100 - fuzzing::UVA)],
+        ));
+    }
+    write(stream, &s.words);
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
+    assert_eq!(r.events.len(), 3, "{:?}", r.events);
+    assert!(r.events[0].starts_with("dispatch") && r.events[1].starts_with("dispatch"));
 }
 
 /// The code of the kernel `name` of the Vulkan kernel corpus (#1843,
