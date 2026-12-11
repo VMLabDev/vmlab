@@ -325,7 +325,7 @@ fn a_load_of_a_packed_float_format_converts_its_three_channels() {
             "{}",
             ins.disasm(0)
         );
-        let f = TexelFormat::packed_float(name).unwrap();
+        let f = TexelFormat::isa_packed(name).unwrap();
         // Vertex v is the word at v * 16 bytes; the words after it are not
         // read.
         let memory = Memory::new(VA, |i| {
@@ -344,6 +344,48 @@ fn a_load_of_a_packed_float_format_converts_its_three_channels() {
             assert_eq!(fx.position, Some(want), "{name}, vertex {v}");
             assert_eq!(f.decode([word, 0, 0, 0]), want, "{name}, the model");
         }
+    }
+}
+
+/// GZ31c: the words of three vertices in `rgb10a2`, R in the low bits:
+/// all ones, all zeros, and channels of 1023, 512, 1 and alpha 1.
+const RGB10A2_WORDS: [u32; 3] = [u32::MAX, 0, 1023 | 512 << 10 | 1 << 20 | 1 << 30];
+
+#[test]
+fn a_load_of_rgb10a2_converts_its_four_unorm_channels() {
+    // Format 8 (rgb10a2) in the field "7:9 48": bit 48 alone.
+    let mut bytes = LOAD4;
+    for (k, bit) in [7usize, 8, 9, 48].into_iter().enumerate() {
+        set_bit(&mut bytes, bit, 8 & (1 << k) != 0);
+    }
+    let ins = decode_one(&bytes, 0).unwrap();
+    assert!(
+        ins.disasm(0).contains("lsl 2, rgb10a2, xyzw"),
+        "{}",
+        ins.disasm(0)
+    );
+    let f = TexelFormat::isa_packed("rgb10a2").unwrap();
+    f.check().unwrap();
+    let wants = [
+        [1.0f32, 1.0, 1.0, 1.0],
+        [0.0, 0.0, 0.0, 0.0],
+        [1.0, 512.0 / 1023.0, 1.0 / 1023.0, 1.0 / 3.0],
+    ];
+    let memory = Memory::new(VA, |i| {
+        if i % 4 == 0 {
+            RGB10A2_WORDS[(i / 4) % 3]
+        } else {
+            0xdead_beef
+        }
+    });
+    let program = from_parts(&fetch_program(&bytes), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    for v in 0..3u32 {
+        let word = RGB10A2_WORDS[v as usize];
+        let want = wants[v as usize].map(f32::to_bits);
+        let fx = run(&t.spirv, &uniforms(VA), &memory, v).unwrap();
+        assert_eq!(fx.position, Some(want), "vertex {v}");
+        assert_eq!(f.decode([word, 0, 0, 0]), want, "vertex {v}, the model");
     }
 }
 

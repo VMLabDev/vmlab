@@ -382,7 +382,7 @@ fn a_store_of_a_packed_float_format_converts_three_components_into_one_word() {
     // Each thread stores the same three floats; thread x at OUT + 4 * x.
     let floats = [1.0f32, 0.5, 2.0];
     let model = |name: &str| {
-        crate::translate::TexelFormat::packed_float(name)
+        crate::translate::TexelFormat::isa_packed(name)
             .unwrap()
             .encode([
                 floats[0].to_bits(),
@@ -417,6 +417,43 @@ fn a_store_of_a_packed_float_format_converts_three_components_into_one_word() {
             let want = if x < 3 { want } else { 0 };
             assert_eq!(m.page[&(DEVICE_PAGE + 4 * x)], want, "{name}, thread {x}");
         }
+    }
+}
+
+/// GZ31c: a store of `r4_r5_r6_r7` as one element of `rgb10a2` (format 8,
+/// bit 48 of the field "7:9 48"), mask `xyzw`, at `OUT + 4 * r0`: R, G and
+/// B unorm of 10 bits and A of 2, R in the low bits, each clamped to 0 to 1
+/// and rounded to the nearest even.
+#[test]
+fn a_store_of_rgb10a2_converts_four_components_into_one_word() {
+    let floats = [1.5f32, 0.25, -1.0, 0.4];
+    // 1.5 clamps to 1023, 0.25 is 255.75 and 256, -1 clamps to 0, and 0.4
+    // of the 2-bit alpha is 1.2 and 1.
+    let want = 1023 | 256 << 10 | 1 << 30;
+    let f = crate::translate::TexelFormat::isa_packed("rgb10a2").unwrap();
+    f.check().unwrap();
+    assert_eq!(f.encode(floats.map(f32::to_bits))[0], want, "the model");
+    let mut store = store_packed(8);
+    store[6] = (store[6] & 0x0f) | (0xf << 4);
+    let ins = crate::isa::decode_one(&store, 0).unwrap();
+    assert!(
+        ins.disasm(0).contains(" store ") && ins.disasm(0).contains("rgb10a2, xyzw"),
+        "{}",
+        ins.disasm(0)
+    );
+    let mut code = GRID_X.to_vec();
+    for (r, f) in floats.iter().enumerate() {
+        code.extend(ldimm(4 + r as u8, f.to_bits()));
+    }
+    code.extend(BASE_LO);
+    code.extend(BASE_HI);
+    code.extend(store);
+    code.extend(STOP);
+    let mut m = Memory::new(true);
+    run(&code, [4, 1, 1], [1, 1, 1], [3, 1, 1], &mut m);
+    for x in 0..4u64 {
+        let want = if x < 3 { want } else { 0 };
+        assert_eq!(m.page[&(DEVICE_PAGE + 4 * x)], want, "thread {x}");
     }
 }
 
