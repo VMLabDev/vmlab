@@ -206,7 +206,10 @@ fn coefficient_source_2_binds_the_point_coordinate() {
         let mut raw = vec![0u8; 4];
         raw.extend(entry(source, 0, 0, 1, 0x3));
         let e = cf_bindings_of(&raw).unwrap_err();
-        assert!(e.contains(&format!("Source is {source:#x}, which has no name")), "{e}");
+        assert!(
+            e.contains(&format!("Source is {source:#x}, which has no name")),
+            "{e}"
+        );
     }
 }
 
