@@ -436,7 +436,7 @@ fn a_store_of_rg11b10f_is_exact_on_nans_denormals_and_ties() {
         [2f32.powi(-22), -2.0, f32::INFINITY],
         [65024.0, 0.75 * 2f32.powi(-14), f32::from_bits(1)],
     ];
-    let format = crate::translate::TexelFormat::packed_float("rg11b10f").unwrap();
+    let format = crate::translate::TexelFormat::isa_packed("rg11b10f").unwrap();
     let wants = [
         0x7d0 | 1 << 11 | (0x3e0 | 2) << 22,
         0x3c0 | 2 << 11 | 0x3df << 22,
