@@ -840,7 +840,7 @@ impl VulkanRenderer {
                                         a.decode_block(blk, &mut one);
                                         if i < 99 || one.chunks(a.pixel_bytes()).all(|p| p[0] == 0xff && p[a.pixel_bytes() / 4] == 0 && p[a.pixel_bytes() - 1] == 0xff) {
                                             let hex: String = blk.iter().map(|b| format!("{b:02x}")).collect();
-                                            log::warn!("apple/agx DEBUG astc block {i} tiling {:?} compressed {} of {}x{} {}x{}: {hex}", tree.levels[0].width, tree.levels[0].height, a.width, a.height, tree.shape.tiling, tree.metadata.is_some());
+                                            log::warn!("apple/agx DEBUG astc block {i} tiling {:?} compressed {} of {}x{} {}x{}: {hex}", tree.shape.tiling, tree.metadata.is_some(), tree.levels[0].width, tree.levels[0].height, a.width, a.height);
                                         }
                                     }
                                 }
