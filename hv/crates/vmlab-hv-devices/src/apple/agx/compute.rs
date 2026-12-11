@@ -876,6 +876,9 @@ pub fn run(
     let mut translating = std::time::Duration::ZERO;
     let mut dispatched = 0usize;
     let mut pending = false;
+    // A launch since the job's host copies were last taken wrote a host
+    // storage image (GZ31e).
+    let mut images_written = false;
     for launch in launches(job, users)? {
         // GD10: an indirect launch's words may be the stores of the
         // dispatches before it.
@@ -963,6 +966,20 @@ pub fn run(
                     .map_err(|e| format!("the kernel of the launch at {:#x}: {e}", dispatch.at))?;
             }
         }
+        // GZ31e: a launch that stores to guest memory after a launch that
+        // wrote a host storage image, both before one wait, would have its
+        // stores overwritten by the image's write-back, which a wait makes
+        // after GD4's (the copy kernel of an image and the fast clear of
+        // its tiles in one job, `hk_cmd_clear.c`). The image is written
+        // back first, and the host copies of the job are taken again.
+        if dispatch.stores && images_written && !by_address {
+            if pending {
+                device.wait(users)?;
+                pending = false;
+            }
+            device.forget_images();
+            images_written = false;
+        }
         if by_address {
             // The images written back, and GD4's copies taken again from
             // the guest memory that holds them.
@@ -971,12 +988,15 @@ pub fn run(
             }
             device.forget_images();
         }
+        let writes_images = dispatch.images.iter().any(|u| u.written);
         device.dispatch(users, dispatch)?;
         pending = true;
+        images_written |= writes_images;
         if by_address {
             device.wait(users)?;
             device.forget_images();
             pending = false;
+            images_written = false;
         }
     }
     if pending {

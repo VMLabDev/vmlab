@@ -2234,6 +2234,144 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
     assert_eq!(atomic.uniforms[..8], heap.to_le_bytes());
 }
 
+/// GZ31e: a launch that stores to guest memory after a launch that wrote a
+/// host storage image waits for it first and forgets the job's host
+/// copies, so the image is written back before the store and not over it
+/// (the copy kernel of a depth or stencil image and `libagx_fast_clear` of
+/// its tiles in one job, GZ31's solid tiles whose copies differ). Mesa's
+/// `store_2d_r32ui` writes its image through its PBE slot, and
+/// `atomic_noreturn` stores by a global atomic; a store of the image after
+/// the atomic needs no wait.
+#[test]
+fn a_store_after_a_written_storage_image_waits_for_its_write_back() {
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Shape, Tiling};
+    use super::queue::{Job, pipe};
+    use super::target::{encode_texture_word, usc};
+    use super::texture::{Dimension, Texture, encode_texture};
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let heap = fuzzing::UVA + 4 * PAGE;
+    let image_va = fuzzing::UVA + 5 * PAGE;
+    let shape = Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(4),
+        width: 16,
+        height: 16,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        min_levels: 0,
+        stride_levels: 0,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    };
+    let tex = encode_texture(&Texture {
+        dimension: Dimension::D2,
+        channels: 0x21,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: image_va,
+        acceleration: None,
+        sparse: false,
+        shape,
+    });
+    let pbe = encode_pbe(&WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x21,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: image_va,
+        shape,
+    });
+    write(heap, &[tex, pbe].concat());
+    // The image store's word list at `words`, the atomic's after it.
+    let (store, main) = img_program("store_2d_r32ui");
+    let store_code = words + 0x400;
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((store_code + main - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&encode_texture_word(0, 2, heap));
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(words, &list);
+    write(store_code, &store);
+    let (atomic, main) = corpus_program("cs.jsonl", "atomic_noreturn");
+    let atomic_code = words + 0x1000;
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((atomic_code + main - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(words + 0x100, &list);
+    write(atomic_code, &atomic);
+
+    let mut s = Stream::new();
+    s.first_barrier();
+    let mut launches = Vec::new();
+    for list in [words, words + 0x100, words] {
+        launches.push((s.words.len(), list));
+        s.direct([16, 8, 1], [8, 8, 1]).barrier();
+    }
+    s.terminate();
+    for (at, list) in launches {
+        s.words[at + 4..at + 8].copy_from_slice(&pack(
+            "CDM Launch Word 1",
+            &[("Pipeline", list - fuzzing::UVA)],
+        ));
+    }
+    write(stream, &s.words);
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
+    let kinds: Vec<&str> = r
+        .events
+        .iter()
+        .map(|e| e.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["dispatch", "wait", "forget", "dispatch", "dispatch", "wait"],
+        "{:?}",
+        r.events
+    );
+    let [first, atomic, last] = &r.dispatches[..] else {
+        panic!("{:?}", r.events)
+    };
+    assert!(first.images.iter().any(|u| u.written) && !first.stores);
+    assert!(atomic.stores && !atomic.by_address && atomic.images.is_empty());
+    assert!(last.images.iter().any(|u| u.written));
+}
+
 /// The code of the kernel `name` of the Vulkan kernel corpus (#1843,
 /// `vmlab-hv-agx/tests/corpus/vk_kernel.jsonl`): the bytes of its main
 /// part and of its preamble, from Mesa's disassembly.
