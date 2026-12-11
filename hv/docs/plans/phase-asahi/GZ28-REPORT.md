@@ -1670,6 +1670,72 @@ Command (in the checkout of the branch; the names file is the 211 cases):
 GZ28_DIR=<work folder> GZ28_NAMES=<names file> measure/gz28/run.sh texture
 ```
 
+## GZ28u: the sparse form of a sample of a cube (#2005)
+
+The cause `smpf: the sparse form of a sample of a cube` of GZ28h's `glsl`
+failures, 103 cases (91 fragment, 12 vertex; 120 lines of
+`measure/gz28h/glsl.txt.gz`, some cases twice). Measured on helios on
+2026-12-11 in the work folder `/home/vmlab/src/stc/b2005`, on RADV
+`renderD129` with `measure/gz28/run.sh`, at `ecd3a4efe`, with the assets
+of `b1952` copied (through `b1995`) and not rebuilt. Codes `U1` to `U4`
+are new and belong to this section.
+
+- **U1. What Mesa writes.** The vk-sparse oracle at mesa-26.3.1 with a new
+  shader (`hv/scripts/agx-oracle/vk-sparse/sparse_cube.frag`) shows that
+  the driver keeps a cube's sparse sample a native `smpf ... sparse, cube`
+  (and `cube_array`) with the direction as three floats and, for an array,
+  the cube's index (not times six) in the next element, clamped in the
+  preamble to the cubes of the descriptor; a gather is `auto_lod,
+  gather_r`; `textureGrad` on a cube becomes an explicit level
+  (`lower_txd_cube_map`) that the program computes. A fetch of a cube is
+  not written, and stays refused by name.
+- **U2. The model.** The translator refused the sparse form on a cube
+  (GZ27b). Its residency lookup (`translate/residency.rs`) now treats a
+  cube as a 2D array of six layers a cube, which is how the renderer's
+  residency block of a cube already counts its layers: the direction
+  selects the face by Vulkan's cube map face selection (a tie to z over y
+  over x), the face's coordinate takes the place of a 2D coordinate, the
+  layer is `6 cube + face`, and the gradients of an implicit level (a
+  fragment shader's `texture` of a cube, with or without bias) are carried
+  onto the face by Vulkan's cube map derivative transformation. Like the
+  2D lookup it does not follow a filter across a tile's edge, nor here
+  across a face's.
+- **U3. The tests.** `residency_tests::a_direction_selects_the_face_and_the_coordinate_of_vulkans_table`
+  (the centre and an off-centre point of each face against the
+  specification's table, and the ties),
+  `residency_tests::the_gradient_on_a_face_is_the_derivative_of_its_coordinate`
+  (the transformed gradients against a difference on each face), and in
+  `tests/vk_sample.rs`
+  `the_sparse_forms_of_a_cube_give_the_residency_of_the_face_they_read`:
+  Mesa's program of `sparse_cube` decoded against its disassembly,
+  translated, validated, and run at four pixels of three descriptor sets
+  with residency blocks whose faces -x and +z are not resident and whose
+  other faces have one tile that is not. Each of the four samples (explicit
+  level, gather, lowered gradients, cube array at cube 1, whose cube 0 is
+  not resident) reads a resident and a non-resident tile, five faces in
+  all, and each code picks the colour the GLSL says. The corpus
+  `tests/corpus/vk_sparse.jsonl` holds the two programs; the first is
+  unchanged.
+- **U4. The rerun.** The 103 cases by name (`GZ28_NAMES`), one run of
+  218 s (194 s in cases, none longer than 5.1 s): **103 Pass**, from 103
+  Fail. No line of vmlab-hv above INFO, no Xid and no lost device. The
+  lines are in `measure/gz28/rerun-gz28u.txt.gz`.
+
+| Group | Cases | GZ28h Fail | GZ28u Pass |
+|---|---|---|---|
+| glsl.texture_functions (`texture`, `textureclamp`, `texturegrad`, `texturegradclamp`, `texturelod`) | 36 | 36 | 36 |
+| glsl.texture_gather (`basic.cube`) | 67 | 67 | 67 |
+| **all** | 103 | 103 | 103 |
+
+Commands (in the checkout of the branch; the names file is the 103
+cases, the oracle's work folder a folder of its own):
+
+```
+GZ28_DIR=<work folder> GZ28_NAMES=<names file> measure/gz28/run.sh glsl
+python3 measure/gz28/table.py measure/gz28/rerun-gz28u.txt.gz 2
+SHADERS=vk-sparse hv/scripts/agx-vk-oracle.sh <oracle work folder>
+```
+
 ## GZ28t: the level query `smpf: query_lod` (#2004)
 
 The second largest cause of GZ28h: 183 of the 190 cases of

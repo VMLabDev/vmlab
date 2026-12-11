@@ -38,7 +38,8 @@ use vmlab_hv_agx::translate::{
     Bindings, Class, Computed, DescriptorKind, EMPTY_KEY, HEAP_BINDING, HEAP_FIRST_HANDLE,
     PROBE_BYTES, PROBE_LOST, PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, RESIDENCY_WORDS,
     ResidencyLevel, SAMPLER_BINDING, Stage, TABLE_BINDING, TABLE_SECOND, TABLE_TOP,
-    TEXTURE_BINDING, computed_samples, descriptors, residency_block, table_entries, translate,
+    TEXTURE_BINDING, computed_samples, cube_face, descriptors, residency_block, table_entries,
+    translate,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e): the nine of
@@ -1124,8 +1125,8 @@ fn sparse_reference(x: u32, y: u32, set: Set, sparse: bool) -> Want {
 #[test]
 fn the_sparse_forms_give_the_residency_of_the_tile_they_read() {
     let corpus = sparse_corpus();
-    assert_eq!(corpus.len(), 1, "the sparse corpus has changed");
-    let p = &corpus[0];
+    assert_eq!(corpus.len(), 2, "the sparse corpus has changed");
+    let p = corpus.iter().find(|p| p["name"] == "sparse").unwrap();
     let name = p["name"].as_str().unwrap();
     // D.
     let plain = program(p);
@@ -1247,4 +1248,210 @@ fn the_sparse_forms_give_the_residency_of_the_tile_they_read() {
         not_resident > 0,
         "no point read a tile that is not resident"
     );
+}
+
+// GZ28u: the sparse forms of a sample of a cube (`sparse_cube` of the
+// sparse corpus): at an explicit level, a gather, a sample at gradients
+// (which Mesa lowers to an explicit level, `lower_txd_cube_map`) and a
+// sample of a cube array at an explicit level, each picking its colour by
+// its residency code. The block of each texture is a 2D array of six
+// layers a cube, each level in two tiles across and down, so the code
+// depends on the face and the tile and on no level: faces -x and +z are
+// not resident, and on the others the tile of s < 0.5, t < 0.5 is not
+// either. At the pixels of the harness each of the four samples reads a
+// tile that is resident and one that is not. In the cube array, cube 0 is not resident at all and the
+// program samples cube 1.
+
+/// The code of face `face` and tile (`tx`, `ty`) of a cube.
+fn cube_code(face: u32, tx: u32, ty: u32) -> u8 {
+    u8::from(matches!(face, 1 | 4) || (tx == 0 && ty == 0))
+}
+
+/// The block of a cube texture of `cubes` cubes, the levels of `set`;
+/// cube 0 of an array (`cubes` 2) is not resident.
+fn cube_block(set: Set, cubes: u32) -> Vec<u32> {
+    let layers = 6 * cubes;
+    let mut lv = Vec::new();
+    let mut codes = Vec::new();
+    for &(size, _) in &sparse_levels(set) {
+        lv.push(ResidencyLevel {
+            across: 2,
+            down: 2,
+            tile: (size / 2, size / 2),
+            size: (size, size),
+        });
+        for z in 0..layers {
+            for ty in 0..2 {
+                for tx in 0..2 {
+                    codes.push(if cubes > 1 && z < 6 {
+                        1
+                    } else {
+                        cube_code(z % 6, tx, ty)
+                    });
+                }
+            }
+        }
+    }
+    residency_block(&lv, layers, &codes).unwrap()
+}
+
+/// The code the reference gives a sample of direction `r`: its face and
+/// the tile its coordinate is in.
+fn cube_reference(r: [f32; 3]) -> u8 {
+    let (face, s, t) = cube_face(r);
+    let tile = |c: f32| u32::from(c >= 0.5);
+    cube_code(face, tile(s), tile(t))
+}
+
+#[test]
+fn the_sparse_forms_of_a_cube_give_the_residency_of_the_face_they_read() {
+    let corpus = sparse_corpus();
+    let p = corpus.iter().find(|p| p["name"] == "sparse_cube").unwrap();
+    let name = "sparse_cube";
+    // D.
+    let plain = program(p);
+    if let (Some(pre), Some(mesa)) = (&plain.preamble, p["preamble"].as_str()) {
+        check_disasm(pre, mesa, &format!("{name} preamble"));
+    }
+    check_disasm(
+        &plain.main[..plain.main.len() - 1],
+        p["main"].as_str().unwrap(),
+        name,
+    );
+    let prog = program_with_epilog(p);
+    let found = descriptors(&prog).unwrap();
+    let bindings = Bindings {
+        textures: found
+            .iter()
+            .filter(|d| d.kind == DescriptorKind::Texture)
+            .map(|t| (t.slot, Class::Float))
+            .collect(),
+        tile: vec![(0, 0)],
+        samples: 1,
+        heap_samplers: HEAP,
+        ..Bindings::default()
+    };
+    // T: two textures sampled sparse, a block each.
+    let t = translate(&prog, Stage::Fragment, &bindings).unwrap_or_else(|e| panic!("{e}"));
+    let blocks = &t.interface.residency;
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    // V.
+    if Command::new("spirv-val").arg("--version").output().is_ok() {
+        spirv_val(&t.spirv, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    // E.
+    let (mut points, mut not_resident, mut resident) = (0, 0, 0);
+    let mut seen = [[false; 2]; 4];
+    let mut faces = [false; 6];
+    let mut failures = Vec::new();
+    for set in SETS {
+        let mut bytes = set_bytes(set);
+        // Word 3 of binding 1's texture: the cube array's cubes less one
+        // in bits 14 to 27, which the preamble clamps the layer to.
+        bytes[64 + 12..64 + 16].copy_from_slice(&(1u32 << 14).to_le_bytes());
+        let memory = |a: u64| device_word(&bytes, a);
+        let end = blocks.iter().map(|b| b.word).max().unwrap() as usize + RESIDENCY_WORDS as usize;
+        let mut words = vec![0u32; end];
+        words[8] = SET as u32;
+        words[9] = (SET >> 32) as u32;
+        // The constants of the driver's word list.
+        words[33] = 0.6f32.to_bits();
+        words[34] = (1.7f32 * 0.3).to_bits();
+        words[37] = 1.7f32.to_bits();
+        for (w, v) in [(35, -1.0f32), (36, -2.0), (39, -3.0), (38, -4.0)] {
+            words[w] = v.to_bits();
+        }
+        for b in blocks {
+            let cubes = if b.slot == 0 { 1 } else { 2 };
+            let at = b.word as usize;
+            words[at..at + RESIDENCY_WORDS as usize].copy_from_slice(&cube_block(set, cubes));
+        }
+        for &(x, y) in &PIXELS {
+            let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+            let sample = |q: &Sample| {
+                if !q.neighbour {
+                    asked.borrow_mut().push(q.clone());
+                }
+                answer(q)
+            };
+            let fetch = |_, _, _, _| [0u32; 4];
+            let none = |_, _, _, _| [0u32; 4];
+            let env = Env {
+                frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+                sample_id: 0,
+                invocation: [x, y, 0],
+                uniforms: &words,
+                fetch: &fetch,
+                read: &none,
+                inputs: &exec::no_inputs,
+                sample: &sample,
+                vertex: [0; 2],
+                push: &[TABLE as u32, 0, ZERO as u32, 0],
+                memory: &memory,
+            };
+            // The directions of the GLSL.
+            let px = (x as f32 + 0.5) / 32.0 - 1.0;
+            let py = (y as f32 + 0.5) / 32.0 - 1.0;
+            let d = [px * 2.0, py * 1.7, 0.6];
+            let e = [py * (1.7f32 * 0.3), 0.6, d[0]];
+            let f = [0.6, d[1], -d[0]];
+            let want = [d, e, f, d].map(cube_reference);
+            let what = format!("({x}, {y}) {set:?}");
+            match exec::run(&t.spirv, &env) {
+                Ok(run) => {
+                    let out = run
+                        .outputs
+                        .get(&0)
+                        .copied()
+                        .unwrap_or([0; 4])
+                        .map(f32::from_bits);
+                    // The cube array is sampled at cube 1, its layer last.
+                    let arrays: Vec<f32> = asked
+                        .borrow()
+                        .iter()
+                        .filter(|q| q.arrayed)
+                        .map(|q| q.coord[3])
+                        .collect();
+                    if arrays.is_empty() || arrays.iter().any(|l| *l != 1.0) {
+                        failures.push(format!("{what}: cube array layers {arrays:?}"));
+                    }
+                    for (i, (&c, &o)) in want.iter().zip(&out).enumerate() {
+                        let ok = if c == 0 {
+                            o >= 0.0
+                        } else {
+                            o == -(i as f32 + 1.0)
+                        };
+                        seen[i][usize::from(c)] = true;
+                        if !ok {
+                            failures.push(format!("{what}: component {i} {o}, want code {c}"));
+                        } else if c == 0 {
+                            resident += 1;
+                        } else {
+                            not_resident += 1;
+                        }
+                    }
+                    for r in [d, e, f] {
+                        faces[cube_face(r).0 as usize] = true;
+                    }
+                    points += 1;
+                }
+                Err(e) => failures.push(format!("{what}: {e}")),
+            }
+        }
+    }
+    println!(
+        "GZ28u E: {points} points checked, {resident} codes resident, {not_resident} not, faces {faces:?}"
+    );
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{failures:#?}",
+        failures.len()
+    );
+    assert_eq!(points, SETS.len() * PIXELS.len());
+    assert!(resident > 0 && not_resident > 0);
+    assert_eq!(
+        seen, [[true; 2]; 4],
+        "a sample that reads only one kind of tile"
+    );
+    assert!(faces.iter().filter(|f| **f).count() >= 4, "{faces:?}");
 }
