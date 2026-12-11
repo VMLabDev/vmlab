@@ -603,6 +603,10 @@ impl Tx<'_> {
         if self.stage != Stage::Fragment {
             return Err("a derivative outside a fragment program".into());
         }
+        // GZ28t: a level query is taken whole where the quad runs.
+        if ins.op == Op::Smpf && ins.modifier("query_lod") == Some(1) {
+            return Ok(Hoisted::Value(self.query_lod(ins)?));
+        }
         if ins.op == Op::Smpf {
             let (dx, dy) = self.coordinate_gradients(ins)?;
             return Ok(Hoisted::Grad(dx, dy));
