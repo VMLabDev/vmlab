@@ -257,7 +257,12 @@ fn colour(name: &str, x: u32, y: u32) -> Vec<f32> {
         // The identities of `iadd`, `umin` (its high half) and `fmul`; the
         // inclusive scan is the operand.
         "scan" => vec![0.0, y as f32, 65535.0, 1.0],
-        "shuffle" => vec![(x * 2) as f32, (x + y) as f32, (y * 5) as f32, (x + 9) as f32],
+        "shuffle" => vec![
+            (x * 2) as f32,
+            (x + y) as f32,
+            (y * 5) as f32,
+            (x + 9) as f32,
+        ],
         _ => panic!("no colour for {name}"),
     }
 }
@@ -274,13 +279,28 @@ fn position(name: &str, v: u32) -> [f32; 4] {
         // the thread's in the low 16 bits.
         "vs_sg_index" => [v as f32, 1.0, 0.0, 65535.0],
         "vs_ballot" => [b(v & 1 == 1), b(v > 1), b(v == 2), b(v != 3)],
-        "vs_reduce" => [(i + 5) as f32, (i - 2) as f32, v as f32 + 1.5, (v << 3) as f32],
+        "vs_reduce" => [
+            (i + 5) as f32,
+            (i - 2) as f32,
+            v as f32 + 1.5,
+            (v << 3) as f32,
+        ],
         // The identities of `iadd` and of `smax` (compared with i32::MIN)
         // and of `fadd`; the inclusive `smax` is the operand.
         "vs_scan" => [0.0, (2 * i) as f32, 1.0, 0.0],
-        "vs_shuffle" => [(2 * v) as f32, (v + 4) as f32, (5 * v) as f32, (v + 9) as f32],
+        "vs_shuffle" => [
+            (2 * v) as f32,
+            (v + 4) as f32,
+            (5 * v) as f32,
+            (v + 9) as f32,
+        ],
         // The quad forms are the thread's own in a vertex program.
-        "vs_quad" => [(2 * v) as f32, (v + 7) as f32, (v + 3) as f32, (v << 2) as f32],
+        "vs_quad" => [
+            (2 * v) as f32,
+            (v + 7) as f32,
+            (v + 3) as f32,
+            (v << 2) as f32,
+        ],
         _ => panic!("no position for {name}"),
     }
 }
@@ -388,7 +408,10 @@ fn the_subgroup_programs_of_a_draw_are_the_thread_alone() {
                 panic!("{name}: translated, not refused at its quad shuffle");
             };
             assert_eq!(e.op, "shuffle", "{name}: {e}");
-            assert!(e.why.contains("quad") && e.why.contains("GX15"), "{name}: {e}");
+            assert!(
+                e.why.contains("quad") && e.why.contains("GX15"),
+                "{name}: {e}"
+            );
             points += 1;
             continue;
         }

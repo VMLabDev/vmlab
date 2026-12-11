@@ -91,7 +91,8 @@ fn the_subgroup_instructions_of_the_thread_alone_translate_without_an_exchange()
     assert_eq!(line(&simd), " simd     $r2, r2, iadd");
     for code in [&SHUFFLE[..], &BALLOT, &fcmp, &simd, &SIMD_PREFIX] {
         for stage in [Stage::Vertex, Stage::Fragment] {
-            let t = translate_code(code, stage).unwrap_or_else(|e| panic!("{stage:?} {code:02x?}: {e}"));
+            let t = translate_code(code, stage)
+                .unwrap_or_else(|e| panic!("{stage:?} {code:02x?}: {e}"));
             assert_eq!(t.interface.exchange_bytes, 0, "{stage:?} {code:02x?}");
         }
     }
@@ -104,7 +105,7 @@ fn the_subgroup_instructions_of_the_thread_alone_translate_without_an_exchange()
 
 #[test]
 fn an_instruction_of_the_quad_is_the_threads_own_in_a_vertex_program_and_refused_in_a_fragment_program()
-{
+ {
     assert_eq!(line(&quad_shuffle()), " shuffle  $r2, r2, r0h, quad");
     let mut swap = quad_shuffle();
     swap[4] |= 0x40;
