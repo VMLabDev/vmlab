@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify, WatchDescriptor};
+use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify, InotifyEvent, WatchDescriptor};
 use tokio::sync::mpsc;
 
 use super::ignore::join_rel;
@@ -104,7 +104,14 @@ impl HostWatch {
     /// Start the watcher, registering nothing yet — the first
     /// [`register`](HostWatch::register) does that from the scan's own
     /// directory list, so the watch and the ignore rules can never disagree.
-    pub fn start() -> Result<HostWatch> {
+    pub fn start(root: &Path) -> Result<HostWatch> {
+        Self::start_with_reader(root, Inotify::read_events)
+    }
+
+    pub(super) fn start_with_reader(
+        root: &Path,
+        read_events: impl Fn(&Inotify) -> nix::Result<Vec<InotifyEvent>> + Send + 'static,
+    ) -> Result<HostWatch> {
         let inotify = Arc::new(
             Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)
                 .context("starting the workspace watcher")?,
@@ -123,9 +130,15 @@ impl HostWatch {
                 registry.clone(),
                 reading.clone(),
             );
+            let root = root.to_path_buf();
             std::thread::Builder::new()
                 .name("vmlab-workspace-watch".into())
-                .spawn(move || pump(inotify, stop, registry, reading, tx))
+                .spawn(move || {
+                    if let Err(error) = pump(&inotify, &stop, &registry, &reading, &tx, read_events) {
+                        tracing::warn!(workspace = %root.display(), "workspace watcher failed: {error:#}");
+                    }
+                    // Dropping the sender tells the syncer to reopen and rescan.
+                })
                 .context("starting the workspace watcher thread")?;
         }
         Ok(HostWatch {
@@ -151,9 +164,19 @@ impl HostWatch {
         while let Ok(event) = self.events.try_recv() {
             out.push(event);
         }
-        // Non-blocking: an empty queue is `EAGAIN`, which is the answer.
-        if let Ok(events) = self.inotify.read_events() {
-            out.extend(decode(events, &self.registry));
+        // A single read takes only one buffer. A burst can leave saves made
+        // before the flush behind that buffer while the pump waits on this lock.
+        use nix::errno::Errno;
+        loop {
+            match self.inotify.read_events() {
+                Ok(events) => out.extend(decode(events, &self.registry)),
+                Err(Errno::EAGAIN) => break,
+                Err(Errno::EINTR) => continue,
+                Err(_) => {
+                    out.push(HostEvent::Rescan);
+                    break;
+                }
+            }
         }
         out
     }
@@ -252,18 +275,19 @@ impl Drop for HostWatch {
 /// that lock knows every event the kernel handed this thread is already in
 /// the channel — which is what [`HostWatch::settle`] relies on.
 fn pump(
-    inotify: Arc<Inotify>,
-    stop: Arc<AtomicBool>,
-    registry: Arc<std::sync::Mutex<Registry>>,
-    reading: Arc<std::sync::Mutex<()>>,
-    tx: mpsc::UnboundedSender<HostEvent>,
-) {
+    inotify: &Inotify,
+    stop: &AtomicBool,
+    registry: &std::sync::Mutex<Registry>,
+    reading: &std::sync::Mutex<()>,
+    tx: &mpsc::UnboundedSender<HostEvent>,
+    read_events: impl Fn(&Inotify) -> nix::Result<Vec<InotifyEvent>>,
+) -> Result<()> {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
     use std::os::fd::AsFd;
 
     loop {
         if stop.load(Ordering::Relaxed) {
-            return;
+            return Ok(());
         }
         let fd = inotify.as_fd();
         let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
@@ -271,27 +295,24 @@ fn pump(
             Ok(0) => continue,
             Ok(_) => {}
             Err(nix::errno::Errno::EINTR) => continue,
-            Err(_) => return,
+            Err(error) => return Err(error).context("polling inotify"),
         }
         let _reading = reading.lock_recover();
-        let events = match inotify.read_events() {
+        let events = match read_events(inotify) {
             Ok(events) => events,
             Err(nix::errno::Errno::EAGAIN) | Err(nix::errno::Errno::EINTR) => continue,
-            Err(_) => return,
+            Err(error) => return Err(error).context("reading inotify events"),
         };
-        for event in decode(events, &registry) {
+        for event in decode(events, registry) {
             if tx.send(event).is_err() {
-                return;
+                return Ok(());
             }
         }
     }
 }
 
 /// Turn what the kernel read into what the syncer acts on.
-fn decode(
-    events: Vec<nix::sys::inotify::InotifyEvent>,
-    registry: &std::sync::Mutex<Registry>,
-) -> Vec<HostEvent> {
+fn decode(events: Vec<InotifyEvent>, registry: &std::sync::Mutex<Registry>) -> Vec<HostEvent> {
     use nix::sys::inotify::AddWatchFlags as F;
     let mut out = Vec::new();
     for event in events {
@@ -468,7 +489,7 @@ mod tests {
     async fn a_host_side_edit_arrives_as_a_path() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("src")).unwrap();
-        let mut watch = HostWatch::start().unwrap();
+        let mut watch = HostWatch::start(dir.path()).unwrap();
         assert!(
             watch
                 .register(dir.path(), &["".to_string(), "src".to_string()])
@@ -500,11 +521,35 @@ mod tests {
     async fn registration_drops_directories_that_left_the_scan() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("node_modules")).unwrap();
-        let watch = HostWatch::start().unwrap();
+        let watch = HostWatch::start(dir.path()).unwrap();
         watch.register(dir.path(), &["".to_string(), "node_modules".to_string()]);
         assert_eq!(watch.registered(), 2);
         watch.register(dir.path(), &["".to_string()]);
         assert_eq!(watch.registered(), 1);
+    }
+
+    #[test]
+    fn settling_reads_the_whole_kernel_backlog() {
+        let dir = tempfile::tempdir().unwrap();
+        // Leave the queue to the synchronous drain, as when the pump has
+        // been descheduled through a burst.
+        let (_tx, events) = mpsc::unbounded_channel();
+        let mut watch = HostWatch {
+            inotify: Arc::new(
+                Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC).unwrap(),
+            ),
+            registry: Arc::default(),
+            stop: Arc::default(),
+            reading: Arc::default(),
+            events,
+        };
+        assert!(watch.register(dir.path(), &[String::new()]).is_empty());
+        for i in 0..256 {
+            std::fs::write(dir.path().join(format!("edit-{i}")), "x").unwrap();
+        }
+        let events = watch.settle();
+        assert!(events.contains(&HostEvent::Touched("edit-255".into())));
+        assert!(watch.settle().is_empty());
     }
 
     /// The kernel drops a watch with its directory, so a directory deleted
@@ -516,7 +561,7 @@ mod tests {
     fn a_directory_made_again_is_watched_again() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("d")).unwrap();
-        let mut watch = HostWatch::start().unwrap();
+        let mut watch = HostWatch::start(dir.path()).unwrap();
         let dirs = vec![String::new(), "d".to_string()];
         assert!(watch.register(dir.path(), &dirs).is_empty());
         std::fs::remove_dir(dir.path().join("d")).unwrap();
@@ -546,7 +591,7 @@ mod tests {
     fn a_directory_made_again_is_watched_before_its_events_are_read() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("d")).unwrap();
-        let mut watch = HostWatch::start().unwrap();
+        let mut watch = HostWatch::start(dir.path()).unwrap();
         let dirs = vec![String::new(), "d".to_string()];
         assert!(watch.register(dir.path(), &dirs).is_empty());
         {
@@ -571,7 +616,7 @@ mod tests {
     fn a_renamed_directory_and_the_name_it_left_are_both_watched() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("d")).unwrap();
-        let mut watch = HostWatch::start().unwrap();
+        let mut watch = HostWatch::start(dir.path()).unwrap();
         assert!(
             watch
                 .register(dir.path(), &[String::new(), "d".to_string()])
@@ -598,7 +643,7 @@ mod tests {
     #[tokio::test]
     async fn an_unwatchable_directory_is_reported() {
         let dir = tempfile::tempdir().unwrap();
-        let watch = HostWatch::start().unwrap();
+        let watch = HostWatch::start(dir.path()).unwrap();
         let failed = watch.register(dir.path(), &["gone".to_string()]);
         assert_eq!(failed.len(), 1);
         assert!(failed[0].contains("gone"), "{failed:?}");
