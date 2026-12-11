@@ -93,6 +93,9 @@ impl Val {
 pub struct ExecError(pub String);
 
 /// `Position`, `PointSize`, `VertexIndex` and `InstanceIndex` of SPIR-V.
+/// The side of the point whose `PointCoord` a fragment invocation reads
+/// (GZ30b): the coordinate is `FragCoord`'s x and y over it.
+pub const POINT_SIDE: f32 = 64.0;
 const BUILTIN_POSITION: u32 = 0;
 const BUILTIN_POINT_SIZE: u32 = 1;
 const BUILTIN_VERTEX_INDEX: u32 = 42;
@@ -1121,6 +1124,15 @@ fn run_parsed(
                     bits: env.sample_id as u32 as u64,
                     width: 32,
                 },
+                // GZ30b: the executor's point is a square of
+                // [`POINT_SIDE`] pixels at the origin, its coordinate from
+                // the upper left.
+                Some(num::BUILTIN_POINT_COORD) => Val::Composite(
+                    env.frag_coord[..2]
+                        .iter()
+                        .map(|f| Val::Float(*f / POINT_SIDE))
+                        .collect(),
+                ),
                 // GZ28: the executor runs no helper invocation.
                 Some(num::BUILTIN_HELPER_INVOCATION) => Val::Bool(false),
                 // GZ28e: the executor draws front faces.
