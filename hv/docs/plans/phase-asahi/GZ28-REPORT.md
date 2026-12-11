@@ -1520,3 +1520,76 @@ Command (in the checkout of the branch; the names file is the 211 cases):
 ```
 GZ28_DIR=<work folder> GZ28_NAMES=<names file> measure/gz28/run.sh texture
 ```
+
+## GZ28s: ASTC LDR decoded on the host at upload (#1995)
+
+GH15 of `GS1-GPU.md`, for the 100 `texture` cases of GZ28p that stopped at
+`an ASTC texture (ASTC_*), which ... does not sample and the renderer does
+not decode (GH15)`. Codes `S1` to `S4` are new and belong to this section.
+
+- **S1. The decoder.** `agx/astc.rs` decodes ASTC LDR from the Khronos
+  Data Format Specification: the block modes, the integer sequence
+  encoding, the unquantization of endpoints and weights, the partition
+  hash, the weight infill, dual planes, the LDR endpoint modes and the void
+  extent. A UNORM texture becomes `R16G16B16A16_UNORM` (the 16-bit value of
+  the interpolation) and an sRGB one `R8G8B8A8_SRGB` (its top 8 bits),
+  which `sampling::host_format` names with `Decoded::Astc` beside GH6's
+  `Decoded::Etc`; the three upload paths (a draw's texture, a sparse
+  texture, a kernel's texture) call `Decoded::decode_host`. The decode
+  runs on every host and is not conditional on the device: GZ1 measured
+  that neither RADV nor lavapipe samples ASTC, and a native path would be
+  a branch that no host here can test. The AGX descriptor names only the
+  14 two-dimensional footprints, so the `compressed_3D` cases are 3D
+  textures of 2D blocks; the cases of Vulkan's 3D
+  footprints (`VK_EXT_texture_compression_astc_3d`) were NotSupported in
+  GZ28p.
+- **S2. The tests.** `astc_tests.rs` holds the decoder to ARM's astcenc
+  (`astc-encoder-py` 0.1.12) through `astc_vectors.txt`, which
+  `hv/scripts/agx-oracle/astc_vectors.py` generates: for each footprint one
+  block of every block mode that astcenc decodes for it (with a random
+  partition count), 48 more multi-partition blocks, 16 error blocks, 4
+  blocks with an HDR endpoint mode and 12 void extents, 6,195 lines. Each
+  line is compared in both the UNORM and the sRGB decode. astcenc gives an
+  LDR UNORM value as float16 truncated from the 16-bit value, which the
+  script checked for all 65,536 values and the test repeats; the sRGB
+  bytes compare exactly. Beside the vectors, 23,468 random blocks without
+  an HDR endpoint mode matched astcenc in a run by hand. The fuzz target
+  `apple_agx_texture` decodes its input as ASTC blocks and an ASTC miptree.
+- **S3. An HDR endpoint mode in the LDR profile.** The first rerun (at
+  `f09950d2d`) passed 48 of the 100; each of the 52 failures had one
+  magenta block in the result (`ErrorMask`: one 6x6 block of 36 texels in
+  `astc_6x6_unorm_block_2d_npot`). The block (`13d580b05b00619b3e38bb04518fca2e`)
+  has three partitions, the second with endpoint mode 2 (HDR luminance),
+  and that partition holds no texel. The conformance tests' reference
+  makes only the texels of an HDR partition the error colour, so to it the
+  block is valid and decodes in full; the decoder had made the whole block
+  magenta. astcenc decodes an HDR mode in the LDR profile, so the vectors'
+  `hdr` lines carry a digest per texel and a texel passes as either the
+  oracle's or the error colour. The fix is `3ea3de628`; the test is
+  `an_hdr_partition_without_a_texel_leaves_the_block_whole`, on that block.
+- **S4. What is not built.** HDR (`*_SFLOAT_BLOCK`, GH15 names LDR only)
+  and the decode-mode extension `VK_EXT_astc_decode_mode`.
+
+The rerun: the 100 cases (`GZ28_NAMES`, the names of the GH15 line in
+`gz28p-texture.txt.gz`) at `3ea3de628` on RADV `renderD129` under
+`flock win3d-gpu-AMD1.lock`, with the assets of `b1952` copied, in the
+work folder `/home/vmlab/src/stc/b1995`. The lines are in
+`measure/gz28/gz28s-radv.txt.gz`.
+
+| Cases | Count | Pass GZ28p | Pass at `f09950d2d` | Pass at `3ea3de628` |
+|---|---|---|---|---|
+| `compressed`, void extent | 34 | 0 | 34 | 34 |
+| `compressed`, the rest | 34 | 0 | 6 | 34 |
+| `compressed_3D` | 32 | 0 | 8 | 32 |
+| **all** | 100 | 0 | 48 | 100 |
+
+No case logs a line of vmlab-hv past `INFO`, no case took more than 3.3 s,
+and no Xid and no lost device was seen.
+
+Commands (in the checkout of the branch):
+
+```
+GZ28_DIR=<work folder> GZ28_NAMES=<the 100 names> measure/gz28/run.sh texture
+cargo test -p vmlab-hv-devices --lib astc
+uv run --no-project --with astc-encoder-py --with numpy python -I hv/scripts/agx-oracle/astc_vectors.py
+```
