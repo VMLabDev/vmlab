@@ -270,8 +270,13 @@ impl Compressed {
             return Ok(none);
         };
         let level = self.image.level;
-        let Some(&(_, tw, th)) = m.levels.get(level as usize) else {
-            // A level too small to have metadata is never compressed.
+        // A level too small to have metadata is never compressed, and
+        // GZ28y: nor is one whose smaller side is under a tile.
+        let Some(&(_, tw, th)) = m
+            .levels
+            .get(level as usize)
+            .filter(|_| (level as usize) < m.compressed)
+        else {
             return Ok(none);
         };
         let bytes = self.image.shape.element.bytes;
@@ -321,6 +326,15 @@ impl Compressed {
                         .ok_or("a compressed image: a solid tile past the image")?;
                     let colour = copies[..bytes as usize].to_vec();
                     if copies.chunks_exact(bytes as usize).any(|c| c != colour) {
+                        // GZ28y: the copies, for whoever asks the log.
+                        log::debug!(
+                            "apple/agx: a solid tile whose copies differ: level {level}, layer {z}, tile ({tx}, {ty}) at byte {from:#x} of the image, metadata {word:#018x} at byte {at:#x}, copies {:02x?}, the level {}x{} pixels, {}x{} tiles",
+                            copies,
+                            lv.width,
+                            lv.height,
+                            tw,
+                            th
+                        );
                         return Err(format!(
                             "a compressed image: the solid tile ({tx}, {ty}) of layer {z} holds copies that differ"
                         ));

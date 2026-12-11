@@ -1218,7 +1218,11 @@ impl Target {
     fn meta_level(&self, tree: &Miptree) -> Option<(usize, u32, u32)> {
         let m = tree.metadata.as_ref()?;
         let n = self.view.level as usize;
-        m.levels.get(n).map(|&(_, w, h)| (n, w, h))
+        // GZ28y: a level that is not compressed has none to read.
+        m.levels
+            .get(n)
+            .filter(|_| n < m.compressed)
+            .map(|&(_, w, h)| (n, w, h))
     }
 
     /// Fix up the packed form that [`Target::load`] made of a compressed

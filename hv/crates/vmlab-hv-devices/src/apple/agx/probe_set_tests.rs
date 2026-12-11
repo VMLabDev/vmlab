@@ -12,7 +12,7 @@ use vmlab_hv_agx::translate::{
 };
 
 use super::draw::{self, Cull, Draw, Plan, Shader, Topology, Viewport};
-use super::probe_set::{read_set, table_keys};
+use super::probe_set::{read_set, table_keys, take_misses};
 use super::probe_set_fuzzing;
 use super::sampling::{self, BLANK_TEXEL, Chan};
 use super::texture::TEXTURE_SIZE;
@@ -329,4 +329,23 @@ fn the_shader_of_no_program_and_the_unstored_reads_of_a_plan() {
         plan.unstored_reads(),
         vec![(1, Class::Uint), (2, Class::Float)]
     );
+}
+
+/// N1 of #2006: the miss count of a real launch's buffer is taken at each
+/// submission: read and set back to 0, so the next submission of a launch
+/// run in parts gives its own misses and none is counted twice or lost.
+#[test]
+fn the_misses_of_a_launch_are_taken_at_each_submission() {
+    let mut buffer = vec![0u8; PROBE_SLOTS_AT as usize];
+    let at = vmlab_hv_agx::translate::PROBE_MISSES as usize;
+    assert_eq!(take_misses(&mut buffer), 0, "no miss yet");
+    // The first part's submission missed three times.
+    buffer[at..at + 4].copy_from_slice(&3u32.to_le_bytes());
+    assert_eq!(take_misses(&mut buffer), 3);
+    assert_eq!(take_misses(&mut buffer), 0, "taken once");
+    // The second part's submission adds two to the word set back to 0.
+    buffer[at..at + 4].copy_from_slice(&2u32.to_le_bytes());
+    assert_eq!(take_misses(&mut buffer), 2);
+    assert!(buffer.iter().all(|&b| b == 0), "only the count is set back");
+    assert_eq!(take_misses(&mut [0u8; 2]), 0, "a buffer too short");
 }

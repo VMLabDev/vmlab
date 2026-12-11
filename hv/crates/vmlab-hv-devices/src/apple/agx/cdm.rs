@@ -46,9 +46,15 @@ pub const MAX_DEPTH: usize = 8;
 /// The most threads of one thread group (GH7: what the host must offer,
 /// and what Mesa's prefix sums launch).
 pub const MAX_LOCAL: u32 = 1024;
-/// The most thread groups on one axis of a dispatch: the Vulkan minimum of
-/// `maxComputeWorkGroupCount`.
+/// The most thread groups on one axis of one dispatch of the host: the
+/// Vulkan minimum of `maxComputeWorkGroupCount`. GZ28y: a launch may have
+/// more, as the M1 runs them; it runs in parts of at most this many on
+/// each axis ([`part`]), each part's first group in the kernel's push
+/// constants (`translate::PUSH_GROUP_BASE`).
 pub const MAX_GROUPS: u32 = 65535;
+/// The most thread groups of one launch (GR8): 2^32, so that a count of
+/// groups or threads of the grid fits 64 bits.
+pub const MAX_LAUNCH_GROUPS: u64 = 1 << 32;
 
 /// The block types (`CDM Block Type`).
 pub mod block {
@@ -154,7 +160,7 @@ pub fn first_part(threads_per_group: u32) -> u64 {
 pub const PART_TARGET_NS: u64 = SUBMISSION_BOUND_NS / 2;
 
 /// One part of a split launch: the first thread group and the groups on
-/// each axis, as `vkCmdDispatchBase` takes them.
+/// each axis, the base in the kernel's push constants (GZ28y).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Part {
     pub base: [u32; 3],
@@ -174,19 +180,22 @@ impl Part {
 /// plane and one fits, else whole rows of y when it starts a row and one
 /// fits, else a run of one row. The parts from 0, each starting where
 /// the one before ended, cover every group once.
+/// GZ28y: no part has more than [`MAX_GROUPS`] groups on an axis, so a
+/// plane or a row longer than that is taken in runs.
 pub fn part(groups: [u32; 3], start: u64, max: u64) -> Part {
     let [x, y, z] = groups.map(u64::from);
     let max = max.max(1);
+    let most = u64::from(MAX_GROUPS);
     let (sx, sy, sz) = (start % x, start / x % y, start / (x * y));
     let to_u32 = |v: u64| u32::try_from(v).expect("a count of the grid");
-    let (base, count) = if sx == 0 && sy == 0 && x * y <= max {
-        let planes = (max / (x * y)).min(z - sz);
+    let (base, count) = if sx == 0 && sy == 0 && x <= most && y <= most && x * y <= max {
+        let planes = (max / (x * y)).min(z - sz).min(most);
         ([0, 0, sz], [x, y, planes])
-    } else if sx == 0 && x <= max {
-        let rows = (max / x).min(y - sy);
+    } else if sx == 0 && x <= most && x <= max {
+        let rows = (max / x).min(y - sy).min(most);
         ([0, sy, sz], [x, rows, 1])
     } else {
-        ([sx, sy, sz], [max.min(x - sx), 1, 1])
+        ([sx, sy, sz], [max.min(x - sx).min(most), 1, 1])
     };
     Part {
         base: base.map(to_u32),
@@ -320,7 +329,9 @@ pub fn save_bytes(global: [u32; 3], record_bytes: u32) -> Option<u64> {
     if record_bytes == 0 {
         return None;
     }
-    let threads: u64 = global.iter().map(|&g| u64::from(g)).product();
+    let threads = global
+        .iter()
+        .try_fold(1u64, |n, &g| n.checked_mul(u64::from(g)))?;
     let bytes = threads.checked_mul(u64::from(record_bytes))?;
     (bytes != 0 && bytes <= MAX_SAVE_BYTES).then_some(bytes)
 }
@@ -539,10 +550,12 @@ fn check(global: [u32; 3], local: [u32; 3]) -> Result<Grid, String> {
         ));
     }
     let grid = Grid { global, local };
-    if let Some(d) = (0..3).find(|&d| grid.groups()[d] > MAX_GROUPS) {
+    // GZ28y: more than the host's groups on an axis run in parts (`part`).
+    let groups = grid.groups().iter().fold(1u128, |n, &g| n * u128::from(g));
+    if groups > u128::from(MAX_LAUNCH_GROUPS) {
         return Err(format!(
-            "{} thread groups on axis {d}, more than {MAX_GROUPS}",
-            grid.groups()[d]
+            "{groups} thread groups ({:?}), more than {MAX_LAUNCH_GROUPS}",
+            grid.groups()
         ));
     }
     Ok(grid)
