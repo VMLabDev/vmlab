@@ -170,6 +170,7 @@ pub fn read_span(descriptor: &[u8], t: &Texture, tree: &Miptree) -> u64 {
         && !s.flag("Extended")
         && t.shape.width == TEXTURE_BUFFER_WIDTH
         && t.shape.samples == 1
+        && !t.shape.element.is_block()
         && (t.first_level, t.last_level) == (0, 0)
         && size != 0
         && u64::from(t.shape.height) == size.div_ceil(u64::from(TEXTURE_BUFFER_WIDTH));
@@ -177,7 +178,7 @@ pub fn read_span(descriptor: &[u8], t: &Texture, tree: &Miptree) -> u64 {
         return tree.size;
     }
     let elements = size + s.get("Buffer offset (sw)");
-    (elements * u64::from(t.shape.element.pixel_bytes())).min(tree.size)
+    (elements * u64::from(t.shape.element.bytes)).min(tree.size)
 }
 
 /// Decode a `Texture` descriptor.
