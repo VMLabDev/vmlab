@@ -733,7 +733,7 @@ fn decode(f: Astc, v: u128, out: &mut [[u16; 4]]) -> Option<()> {
             let w11 = (fs * ft + 8) >> 4;
             let w10 = ft - w11;
             let w01 = fs - w11;
-            let w00 = 16 - fs - ft + w11;
+            let w00 = 16 + w11 - fs - ft;
             let v0 = js + jt * gw;
             let w_at = |i: u32, plane: u32| -> u32 {
                 weights
