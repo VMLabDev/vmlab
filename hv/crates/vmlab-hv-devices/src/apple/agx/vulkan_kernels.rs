@@ -1468,11 +1468,11 @@ impl compute::Dispatcher for Dispatches<'_> {
             let waited = self.submit_and_wait();
             // GZ28v: the probe's set, before its buffer is freed (the
             // misses of the real launches are taken at each submission).
-            if waited.is_ok() {
-                if let Some(map) = self.probe_map {
-                    self.probe_bytes =
-                        Some(std::slice::from_raw_parts(map, PROBE_BYTES as usize).to_vec());
-                }
+            if waited.is_ok()
+                && let Some(map) = self.probe_map
+            {
+                self.probe_bytes =
+                    Some(std::slice::from_raw_parts(map, PROBE_BYTES as usize).to_vec());
             }
             self.drop_recorded();
             // #1912: a launch whose threads save themselves was submitted
