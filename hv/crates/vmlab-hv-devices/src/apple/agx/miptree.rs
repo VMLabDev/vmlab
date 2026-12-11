@@ -178,6 +178,13 @@ pub struct Metadata {
     pub layer_stride: u64,
     /// The bytes of the buffer, all layers.
     pub size: u64,
+    /// GZ28y: the levels from level 0 that are compressed
+    /// (`ail_is_level_logically_compressed`): whose smaller side, in
+    /// samples, is 16 or more. A level after them has metadata (its larger
+    /// side is, `ail_is_level_allocated_compressed`) that the GPU does not
+    /// read: its texels are plain, whatever the metadata holds, which is
+    /// what the memory held before.
+    pub compressed: usize,
 }
 
 /// The layout of an image in guest memory.
@@ -581,10 +588,15 @@ impl Miptree {
             w = w.div_ceil(2);
             h = h.div_ceil(2);
         }
+        let smaller = shape.width.min(shape.height);
+        let compressed = (0..levels.len() as u32)
+            .take_while(|&l| minify(smaller, l) >= 16)
+            .count();
         Metadata {
             levels,
             layer_stride: at,
             size: at * u64::from(shape.layers),
+            compressed,
         }
     }
 
@@ -636,6 +648,7 @@ impl Miptree {
         tree.levels.truncate(level as usize + 1);
         if let Some(m) = &mut tree.metadata {
             m.levels.truncate(level as usize + 1);
+            m.compressed = m.compressed.min(m.levels.len());
         }
         let bytes = u64::from(self.shape.pixel_bytes());
         let elements = tree.levels.iter().enumerate().map(|(l, lv)| {
@@ -778,7 +791,8 @@ impl Miptree {
             .ok_or_else(|| format!("a compressed image of {bytes}-byte pixels"))?;
         let n = bytes as usize;
         let mut undefined = 0;
-        for (level, &(_, tw, th)) in m.levels.iter().enumerate() {
+        // GZ28y: a level that is not compressed has plain texels.
+        for (level, &(_, tw, th)) in m.levels.iter().enumerate().take(m.compressed) {
             let lv = &self.levels[level];
             for z in 0..self.shape.layers {
                 for ty in 0..th {

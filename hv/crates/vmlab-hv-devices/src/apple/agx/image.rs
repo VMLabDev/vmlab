@@ -270,8 +270,13 @@ impl Compressed {
             return Ok(none);
         };
         let level = self.image.level;
-        let Some(&(_, tw, th)) = m.levels.get(level as usize) else {
-            // A level too small to have metadata is never compressed.
+        // A level too small to have metadata is never compressed, and
+        // GZ28y: nor is one whose smaller side is under a tile.
+        let Some(&(_, tw, th)) = m
+            .levels
+            .get(level as usize)
+            .filter(|_| (level as usize) < m.compressed)
+        else {
             return Ok(none);
         };
         let bytes = self.image.shape.element.bytes;

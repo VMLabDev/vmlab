@@ -251,6 +251,52 @@ fn a_tile_neither_plain_nor_solid_is_undefined_texels_and_a_solid_one_is_checked
     assert!((guest, meta) == before);
 }
 
+/// GZ28y: dEQP's `texture_gather.offset.*.2d.rgba8i.size_npot.*`. Level 1
+/// of a mipmapped 17 by 23 image is 8 by 11: its larger side, 16 padded,
+/// gives it metadata (`ail_is_level_allocated_compressed`), and its smaller
+/// side under 16 makes it not compressed
+/// (`ail_is_level_logically_compressed`), so the GPU reads its texels
+/// plainly whatever its metadata holds: here a solid word over texels
+/// that differ, what a buffer the guest's allocator gave again held. The
+/// copy into level 1 leaves texels and metadata as they are; level 0 is
+/// still decompressed, and the reader of the texture reads level 1 plain.
+#[test]
+fn a_level_whose_smaller_side_is_under_a_tile_is_not_compressed() {
+    let mut s = shape(4, 17, 23, 1);
+    s.mipmapped = true;
+    let at_level = |level| Compressed {
+        image: image(Dimension::D2, s, level),
+        meta: META,
+    };
+    let tree = at_level(1).tree().unwrap();
+    let m = tree.metadata.as_ref().unwrap();
+    assert!(m.levels.len() >= 2, "{m:?}");
+    assert_eq!(m.compressed, 1, "{m:?}");
+    let size = m.size as usize;
+    let solid = solid_tile_word(4).unwrap();
+    let mut meta = vec![0u8; size];
+    set_word(&tree, &mut meta, 1, 0, 0, 0, solid);
+    let mut guest = noise(tree.size as usize, 7);
+    let before = (guest.clone(), meta.clone());
+    assert_eq!(
+        at_level(1).decompress(&tree, &mut guest, &mut meta).unwrap(),
+        Decompressed::default()
+    );
+    assert!((guest.clone(), meta.clone()) == before, "level 1 is left as it is");
+    let mut read = guest.clone();
+    assert_eq!(tree.resolve_compression(&mut read, &meta), Ok(0));
+    assert!(read == guest, "the reader takes level 1 plain");
+    // Level 0, 17 by 23, is compressed: its solid tile is filled.
+    let tree0 = at_level(0).tree().unwrap();
+    let mut meta0 = vec![0u8; tree0.metadata.as_ref().unwrap().size as usize];
+    set_word(&tree0, &mut meta0, 0, 0, 0, 0, solid);
+    let mut guest0 = vec![0x5au8; tree0.size as usize];
+    let n = at_level(0)
+        .decompress(&tree0, &mut guest0, &mut meta0)
+        .unwrap();
+    assert_eq!(n.solid, 1);
+}
+
 /// A 4-sample image's metadata is in samples: a 16 by 16 tile of it holds
 /// 8 by 8 pixels, and its solid colour is that of every sample.
 #[test]
