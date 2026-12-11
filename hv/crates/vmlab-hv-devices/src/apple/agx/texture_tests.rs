@@ -968,7 +968,11 @@ fn a_view_of_one_level_in_a_format_of_its_blocks_is_its_level_0() {
         let got = decode_texture(&encode_texture(&t)).unwrap();
         assert_eq!((got.first_level, got.last_level), (0, 0), "{what}");
         let plain = Texture { last_level: 0, ..t };
-        assert_eq!(got, decode_texture(&encode_texture(&plain)).unwrap(), "{what}");
+        assert_eq!(
+            got,
+            decode_texture(&encode_texture(&plain)).unwrap(),
+            "{what}"
+        );
         let tree = got.read_tree().unwrap();
         assert_eq!(tree.levels.len(), 1, "{what}");
         assert_eq!(tree, plain.read_tree().unwrap(), "{what}");

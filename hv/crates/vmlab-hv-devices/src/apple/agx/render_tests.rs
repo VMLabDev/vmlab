@@ -4882,7 +4882,11 @@ fn a_view_of_one_level_named_as_levels_0_to_1_samples_its_level() {
         let tree = Miptree::new(shape).unwrap();
         assert_eq!(tree.levels.len(), 1, "{what}");
         let texels = PICK_TEXTURES + 128 * u64::from(fixed);
-        assert!(texels + tree.size <= PICK_HEAP, "{what}: {} bytes", tree.size);
+        assert!(
+            texels + tree.size <= PICK_HEAP,
+            "{what}: {} bytes",
+            tree.size
+        );
         let mut guest = vec![0u8; tree.size as usize];
         tree.to_guest(&pick_texel(50), &mut guest);
         scene
