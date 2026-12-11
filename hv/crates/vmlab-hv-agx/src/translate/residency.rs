@@ -177,6 +177,63 @@ pub(super) struct Look {
     pub(super) coord: Vec<Id>,
     pub(super) texels: bool,
     pub(super) layer: Option<Id>,
+    /// A cube (GZ28u): `coord` is the direction, `layer` the cube of an
+    /// array, and the gradients of [`Lod::Grad`] are of the direction.
+    pub(super) cube: bool,
+}
+
+/// The face of a cube that direction `r` selects, and the coordinate on
+/// it in 0 to 1 (GZ28u): Vulkan's cube map face selection, the faces +x,
+/// -x, +y, -y, +z and -z as layers 0 to 5, a tie going to z over y over x.
+/// What the SPIR-V of [`Tx::residency_code`] computes, for the tests.
+pub fn cube_face(r: [f32; 3]) -> (u32, f32, f32) {
+    let (sel, [sc, tc, m]) = cube_pick(r, r);
+    (sel.face(), 0.5 * sc / m + 0.5, 0.5 * tc / m + 0.5)
+}
+
+/// The gradients on the face of direction `r` of the gradients `dr` of
+/// the direction: Vulkan's cube map derivative transformation, in the
+/// face's 0 to 1.
+pub fn cube_gradient(r: [f32; 3], dr: [f32; 3]) -> (f32, f32) {
+    let (_, [sc, tc, m]) = cube_pick(r, r);
+    let (_, [dsc, dtc, dm]) = cube_pick(r, dr);
+    let k = 0.5 / (m * m);
+    (k * (m * dsc - sc * dm), k * (m * dtc - tc * dm))
+}
+
+/// The axis and the sign the direction `r` selects.
+#[derive(Clone, Copy)]
+struct CubeSel {
+    axis: u32,
+    positive: bool,
+}
+
+impl CubeSel {
+    fn face(self) -> u32 {
+        2 * self.axis + u32::from(!self.positive)
+    }
+}
+
+/// `sc`, `tc` and the major axis made positive of `v`, by the face of `r`:
+/// a linear map of `v`, so that the gradients take the direction's.
+fn cube_pick(r: [f32; 3], v: [f32; 3]) -> (CubeSel, [f32; 3]) {
+    let a = r.map(f32::abs);
+    let axis = if a[2] >= a[0] && a[2] >= a[1] {
+        2
+    } else if a[1] >= a[0] {
+        1
+    } else {
+        0
+    };
+    let positive = r[axis] >= 0.0;
+    let sg = if positive { 1.0 } else { -1.0 };
+    let [x, y, z] = v;
+    let parts = match axis {
+        0 => [-sg * z, -y, sg * x],
+        1 => [x, sg * z, sg * y],
+        _ => [sg * x, -y, sg * z],
+    };
+    (CubeSel { axis, positive }, parts)
 }
 
 impl Tx<'_> {
@@ -235,10 +292,125 @@ impl Tx<'_> {
         self.m.emit(op::CONVERT_F_TO_U, &u32_type(), &[c])
     }
 
+    /// The selection of [`cube_pick`] in SPIR-V: the booleans of the face
+    /// of direction `r`, x major, y major and positive.
+    fn cube_select(&mut self, r: &[Id]) -> (Id, Id, Id) {
+        let b = Type::Bool;
+        let a: Vec<Id> = r.iter().map(|v| self.ext(num::GLSL_FABS, &[*v])).collect();
+        let ge = |t: &mut Self, p: Id, q: Id| t.m.emit(op::F_ORD_GREATER_THAN_EQUAL, &b, &[p, q]);
+        let zx = ge(self, a[2], a[0]);
+        let zy = ge(self, a[2], a[1]);
+        let zmaj = self.m.emit(op::LOGICAL_AND, &b, &[zx, zy]);
+        let notz = self.m.emit(op::LOGICAL_NOT, &b, &[zmaj]);
+        let yx = ge(self, a[1], a[0]);
+        let ymaj = self.m.emit(op::LOGICAL_AND, &b, &[notz, yx]);
+        let noty = self.m.emit(op::LOGICAL_NOT, &b, &[yx]);
+        let xmaj = self.m.emit(op::LOGICAL_AND, &b, &[notz, noty]);
+        let zero = self.m.constant_f32(0.0);
+        let major = self.m.emit(op::SELECT, &Type::Float, &[zmaj, r[2], r[0]]);
+        let major = self.m.emit(op::SELECT, &Type::Float, &[ymaj, r[1], major]);
+        let positive = ge(self, major, zero);
+        (xmaj, ymaj, positive)
+    }
+
+    /// [`cube_pick`] of `v` in SPIR-V, under the selection of
+    /// [`Tx::cube_select`].
+    fn cube_parts(&mut self, sel: (Id, Id, Id), v: &[Id]) -> [Id; 3] {
+        let (xmaj, ymaj, positive) = sel;
+        let f = Type::Float;
+        let neg: Vec<Id> = v.iter().map(|c| self.m.emit(op::F_NEGATE, &f, &[*c])).collect();
+        let signed = |t: &mut Self, i: usize| t.m.emit(op::SELECT, &f, &[positive, v[i], neg[i]]);
+        let sx = signed(self, 0);
+        let sy = signed(self, 1);
+        let sz = signed(self, 2);
+        let nsz = self.m.emit(op::F_NEGATE, &f, &[sz]);
+        // x major: (-sg z, -y, sg x); y major: (x, sg z, sg y); z major:
+        // (sg x, -y, sg z).
+        let sc = self.m.emit(op::SELECT, &f, &[ymaj, v[0], sx]);
+        let sc = self.m.emit(op::SELECT, &f, &[xmaj, nsz, sc]);
+        let tc = self.m.emit(op::SELECT, &f, &[ymaj, sz, neg[1]]);
+        let m = self.m.emit(op::SELECT, &f, &[ymaj, sy, sz]);
+        let m = self.m.emit(op::SELECT, &f, &[xmaj, sx, m]);
+        [sc, tc, m]
+    }
+
+    /// The lookup of a sample of a cube as the lookup of a 2D array: the
+    /// face's coordinate, the layer `6 cube + face`, and gradients on the
+    /// face (GZ28u).
+    fn cube_look(&mut self, look: Look) -> Result<Look, String> {
+        if look.texels || look.coord.len() != 3 {
+            return Err("the sparse form of a fetch of a cube".into());
+        }
+        let f = Type::Float;
+        let u = u32_type();
+        let r = look.coord;
+        let sel = self.cube_select(&r);
+        let [sc, tc, m] = self.cube_parts(sel, &r);
+        let half = self.m.constant_f32(0.5);
+        let on_face = |t: &mut Self, c: Id| {
+            let q = t.m.emit(op::F_DIV, &f, &[c, m]);
+            let q = t.m.emit(op::F_MUL, &f, &[q, half]);
+            t.m.emit(op::F_ADD, &f, &[q, half])
+        };
+        let s = on_face(self, sc);
+        let t = on_face(self, tc);
+        let (xmaj, ymaj, positive) = sel;
+        let c = |t: &mut Self, v: u32| t.m.constant_u32(v);
+        let (zero, one, two, four, six) = (c(self, 0), c(self, 1), c(self, 2), c(self, 4), c(self, 6));
+        let axis = self.m.emit(op::SELECT, &u, &[ymaj, two, four]);
+        let axis = self.m.emit(op::SELECT, &u, &[xmaj, zero, axis]);
+        let back = self.m.emit(op::SELECT, &u, &[positive, zero, one]);
+        let face = self.m.emit(op::I_ADD, &u, &[axis, back]);
+        let layer = match look.layer {
+            Some(z) => {
+                let z = self.m.emit(op::I_MUL, &u, &[z, six]);
+                self.m.emit(op::I_ADD, &u, &[z, face])
+            }
+            None => face,
+        };
+        let lod = match look.lod {
+            Lod::Grad(dx, dy, bias, min) => {
+                if dx.len() != 3 || dy.len() != 3 {
+                    return Err("the gradients of a cube".into());
+                }
+                let mm = self.m.emit(op::F_MUL, &f, &[m, m]);
+                let k = self.m.emit(op::F_DIV, &f, &[half, mm]);
+                let mut face_grad = |t: &mut Self, d: &[Id]| {
+                    let [dsc, dtc, dm] = t.cube_parts(sel, d);
+                    [(dsc, sc), (dtc, tc)]
+                        .into_iter()
+                        .map(|(dc, cc)| {
+                            let a = t.m.emit(op::F_MUL, &f, &[m, dc]);
+                            let b = t.m.emit(op::F_MUL, &f, &[cc, dm]);
+                            let a = t.m.emit(op::F_SUB, &f, &[a, b]);
+                            t.m.emit(op::F_MUL, &f, &[k, a])
+                        })
+                        .collect::<Vec<Id>>()
+                };
+                let gx = face_grad(self, &dx);
+                let gy = face_grad(self, &dy);
+                Lod::Grad(gx, gy, bias, min)
+            }
+            other => other,
+        };
+        Ok(Look {
+            lod,
+            coord: vec![s, t],
+            texels: false,
+            layer: Some(layer),
+            cube: false,
+        })
+    }
+
     /// The residency code of the sparse form of a sample of texture slot
     /// `slot` at `look`: 0 resident, 1 not, from the slot's block of the
     /// uniform buffer.
     pub(super) fn residency_code(&mut self, slot: u32, look: Look) -> Result<Id, String> {
+        let look = if look.cube {
+            self.cube_look(look)?
+        } else {
+            look
+        };
         let base = *self
             .residency
             .get(&slot)

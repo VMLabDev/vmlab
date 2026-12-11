@@ -529,8 +529,8 @@ impl Tx<'_> {
                 Some("a multisampled image")
             } else if s.dim == num::DIM_3D {
                 Some("a 3D image")
-            } else if s.dim == num::DIM_CUBE {
-                Some("a cube")
+            } else if s.dim == num::DIM_CUBE && fetch {
+                Some("a fetch of a cube")
             } else if shadow {
                 Some("a comparison")
             } else if ins.modifier("mask") != Some(0xf) {
@@ -680,6 +680,7 @@ impl Tx<'_> {
                         coord: parts[..s.comps as usize].to_vec(),
                         texels: true,
                         layer: s.arrayed.then(|| parts[s.comps as usize]),
+                        cube: s.dim == num::DIM_CUBE,
                     });
                 }
             }
@@ -770,6 +771,7 @@ impl Tx<'_> {
                         coord: floats.clone(),
                         texels: false,
                         layer,
+                        cube: s.dim == num::DIM_CUBE,
                     });
                 }
             } else {
@@ -861,6 +863,7 @@ impl Tx<'_> {
                         coord: floats.clone(),
                         texels: false,
                         layer,
+                        cube: s.dim == num::DIM_CUBE,
                     });
                 }
             }
