@@ -10,8 +10,8 @@ use super::*;
 use crate::exec::{self, Env, Sample};
 use crate::program::from_parts;
 use crate::translate::{
-    Bindings, Class, HEAP_BINDING, KERNEL_PUSH_BYTES, Stage, computed_samples, descriptors,
-    translate,
+    AddressImage, Bindings, Channel, ChannelKind, Class, Encoding, HEAP_BINDING, KERNEL_PUSH_BYTES,
+    Stage, TexelFormat, TexelLayout, TexelTiling, computed_samples, descriptors, translate,
 };
 
 const SMPF_MEMORY: &str = "31814000c8620f4a01000000";
@@ -66,13 +66,37 @@ impl Device {
         self.words.borrow()[&a]
     }
 
-    fn slots(&self) -> Vec<u64> {
+    /// The keys of the set, with their tags (GZ31z).
+    fn raw_slots(&self) -> Vec<u64> {
         (0..PROBE_SLOTS)
             .map(|i| PROBE + PROBE_SLOTS_AT + 8 * i)
             .map(|a| u64::from(self.word(a)) | u64::from(self.word(a + 4)) << 32)
             .filter(|k| *k != 0)
             .collect()
     }
+
+    /// The keys of the set without their tags.
+    fn slots(&self) -> Vec<u64> {
+        self.raw_slots()
+            .into_iter()
+            .map(|k| k & (key_address(k) | SAMPLER_KEY))
+            .collect()
+    }
+}
+
+/// GZ31z: `keys` as the renderer gives them to a module of one computed
+/// sample, `t`: each texture's key with the tag of that sample.
+fn tagged(keys: &[u64], t: &crate::translate::Translation) -> Vec<u64> {
+    let tag = t.interface.table_tags.first().map_or(0, |u| u.tag);
+    keys.iter()
+        .map(|k| {
+            if *k == EMPTY_KEY || k & SAMPLER_KEY != 0 {
+                *k
+            } else {
+                k | u64::from(tag) << 48
+            }
+        })
+        .collect()
 }
 
 /// Run the module with `u10` = `offset`, and give the samples it asked
@@ -166,7 +190,8 @@ fn the_probe_counts_a_key_that_finds_no_slot() {
     let t = translate(&program(), Stage::Fragment, &bindings(Computed::Probe)).unwrap();
     let device = Device::new(&[]);
     // Fill every slot the search for the key tries with another key.
-    let key = SET + 0x40;
+    // The key with the tag of the sample: the main part at byte 6.
+    let key = (SET + 0x40) | 3 << 48;
     let first = probe_slot(key);
     for k in 0..PROBE_TRIES {
         let a = PROBE + PROBE_SLOTS_AT + 8 * ((first + k) % PROBE_SLOTS);
@@ -174,7 +199,7 @@ fn the_probe_counts_a_key_that_finds_no_slot() {
     }
     run(&t.spirv, &device, 0x40);
     assert_eq!(device.word(PROBE + PROBE_LOST), 1);
-    assert!(!device.slots().contains(&key));
+    assert!(!device.raw_slots().contains(&key));
 }
 
 #[test]
@@ -206,7 +231,7 @@ fn the_real_draw_samples_the_element_of_its_key_and_counts_a_miss() {
     keys.sort_unstable();
     keys.resize(table_entries(images) as usize, EMPTY_KEY);
     assert_eq!(keys.len(), 8);
-    let device = Device::new(&keys);
+    let device = Device::new(&tagged(&keys, &t));
     for (i, k) in keys.iter().take(images as usize).enumerate() {
         let asked = run(&t.spirv, &device, (k - SET) as u32);
         assert_eq!(asked.len(), 1);
@@ -377,7 +402,7 @@ fn the_real_draw_samples_the_texture_and_the_sampler_of_their_keys() {
         (SET + 64 + 24) | SAMPLER_KEY,
         (SET + 128 + 24) | SAMPLER_KEY,
     ];
-    let device = Device::new(&keys);
+    let device = Device::new(&tagged(&keys, &t));
     for (i, offset) in [64u32, 128].into_iter().enumerate() {
         let asked = run_class_b(&t.spirv, &device, offset);
         assert_eq!(asked.len(), 1, "offset {offset}");
@@ -432,6 +457,11 @@ impl exec::DeviceMemory for KernelDevice<'_> {
 /// words after the words of a kernel.
 fn run_kernel(spirv: &[u32], device: &Device, uniforms: &[u32]) -> Vec<Sample> {
     let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    // The address table and the zero bytes ([`map_page`]).
+    push[0] = ADDRESS_TABLE as u32;
+    push[1] = (ADDRESS_TABLE >> 32) as u32;
+    push[2] = ZERO_BYTES as u32;
+    push[3] = (ZERO_BYTES >> 32) as u32;
     // A global size of one thread, no bound of its steps.
     push[4] = 1;
     push[6] = 1;
@@ -491,7 +521,7 @@ fn a_kernel_probes_and_takes_its_table_at_the_words_of_a_kernel() {
         class: Class::Float,
     };
     let t = translate(&program(), Stage::Kernel, &kernel_bindings(computed)).unwrap();
-    let device = Device::new(&[SET + 0x60]);
+    let device = Device::new(&tagged(&[SET + 0x60], &t));
     let asked = run_kernel(&t.spirv, &device, &uniforms);
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].image, TABLE_BINDING);
@@ -514,7 +544,7 @@ fn a_kernel_takes_a_state_store_at_an_offset_the_preamble_computes() {
         class: Class::Float,
     };
     let t = translate(&p, Stage::Kernel, &kernel_bindings(computed)).unwrap();
-    let device = Device::new(&keys);
+    let device = Device::new(&tagged(&keys, &t));
     let asked = run_kernel(&t.spirv, &device, &class_b_uniforms(128));
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].image, TABLE_BINDING);
@@ -639,7 +669,7 @@ fn the_real_draw_takes_the_texture_of_a_preamble_sample_from_its_table() {
         let p = preamble_program(sample);
         let t = translate(&p, Stage::Fragment, &bindings(computed)).unwrap();
         assert_eq!(t.interface.table_images, 2);
-        let device = Device::new(&keys);
+        let device = Device::new(&tagged(&keys, &t));
         for (i, k) in keys.iter().enumerate() {
             let (asked, fetched) = run_fetching(&t.spirv, &device, (k - SET) as u32);
             let images: Vec<u32> = if fetch {
@@ -677,7 +707,7 @@ fn a_kernel_takes_a_preamble_sample_at_an_offset_the_preamble_computes() {
             class: Class::Float,
         };
         let t = translate(&p, Stage::Kernel, &kernel_bindings(computed)).unwrap();
-        let device = Device::new(&[SET + 0x60]);
+        let device = Device::new(&tagged(&[SET + 0x60], &t));
         let asked = run_kernel(&t.spirv, &device, &uniforms);
         assert_eq!(asked.len(), 1);
         assert_eq!(asked[0].image, TABLE_BINDING);
@@ -797,7 +827,7 @@ fn a_fragment_shaders_image_load_at_a_computed_offset_fetches_from_the_table() {
     );
     let mut keys = vec![SET, SET + 64, SET + 160];
     keys.resize(table_entries(images) as usize, EMPTY_KEY);
-    let device = Device::new(&keys);
+    let device = Device::new(&tagged(&keys, &t));
     for (i, offset) in [0u32, 64, 160].into_iter().enumerate() {
         let asked = run_load(&t.spirv, &device, offset);
         assert_eq!(
@@ -807,4 +837,234 @@ fn a_fragment_shaders_image_load_at_a_computed_offset_fetches_from_the_table() {
         );
     }
     assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+}
+
+// GZ31z: two computed samples of one module, of two classes and two image
+// types (U2 of GZ31t, N2 of GZ31s): `descriptorset_random` indexes an
+// array of `texture2D` and one of `itexture2DArray` by dynamic values in
+// one shader. The second sample is the first's in `2d_array`.
+
+/// `smpf` of `du2` at `r4`, as [`SMPF_MEMORY`] but `2d_array`.
+const SMPF_MEMORY_ARRAY: &str = "31814000c8630f4a01000000";
+
+/// The keys of a module of the two samples, each with its tag: the main
+/// part at byte 6 and at byte 18.
+const TAG_2D: u16 = 3;
+const TAG_ARRAY: u16 = 9;
+
+fn two_samples() -> crate::program::Program {
+    let s: String = [MOV_R4, SMPF_MEMORY, SMPF_MEMORY_ARRAY, STOP].concat();
+    let main: Vec<u8> = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect();
+    from_parts(&main, None).unwrap()
+}
+
+#[test]
+fn one_table_holds_textures_of_two_classes_and_two_image_types() {
+    let p = two_samples();
+    assert_eq!(computed_samples(&p).unwrap(), 2);
+    // The probe puts one key a sample: the same descriptor, two tags.
+    let t = translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+    let device = Device::new(&[]);
+    assert!(run(&t.spirv, &device, 0x40).is_empty());
+    let mut keys = device.raw_slots();
+    keys.sort_unstable();
+    let tagged_key = |tag: u16| (SET + 0x40) | u64::from(tag) << 48;
+    assert_eq!(keys, vec![tagged_key(TAG_2D), tagged_key(TAG_ARRAY)]);
+    assert_eq!(key_tag(keys[1]), TAG_ARRAY);
+    assert_eq!(key_address(keys[1]), SET + 0x40);
+
+    // The real draw: a float 2D texture for the first sample and a sint
+    // 2D array for the second, two arrays at one binding.
+    let mut b = bindings(Computed::Table {
+        images: 2,
+        samplers: 0,
+        class: Class::Float,
+    });
+    b.table_classes = vec![(TAG_2D, Class::Float), (TAG_ARRAY, Class::Sint)];
+    let t = translate(&p, Stage::Fragment, &b).unwrap();
+    assert_eq!(t.interface.table_images, 2);
+    let tags: Vec<(u16, Class, u32, bool, bool)> = t
+        .interface
+        .table_tags
+        .iter()
+        .map(|u| {
+            (
+                u.tag,
+                u.image.class,
+                u.image.dim,
+                u.image.arrayed,
+                u.image.binding == TABLE_BINDING,
+            )
+        })
+        .collect();
+    let dim_2d = crate::spirv::num::DIM_2D;
+    assert_eq!(
+        tags,
+        vec![
+            (TAG_2D, Class::Float, dim_2d, false, true),
+            (TAG_ARRAY, Class::Sint, dim_2d, true, true),
+        ]
+    );
+    assert!(t.interface.table_tags.iter().all(|u| !u.load));
+    let device = Device::new(&keys);
+    let asked = run(&t.spirv, &device, 0x40);
+    // The executor names an element by its binding; the type of each
+    // array is in `table_tags` above.
+    let got: Vec<u32> = asked.iter().map(|s| s.image).collect();
+    assert_eq!(got, vec![TABLE_BINDING, TABLE_BINDING + 1]);
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+}
+
+#[test]
+fn a_sample_past_the_bytes_a_tag_holds_is_refused_by_name() {
+    let mut s: String = MOV_R4.to_string();
+    // `mov r4, u10` again until the sample is past the tag's bytes.
+    while s.len() / 2 < TAG_PART_BYTES {
+        s.push_str(MOV_R4);
+    }
+    s.push_str(SMPF_MEMORY);
+    s.push_str(STOP);
+    let main: Vec<u8> = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect();
+    let p = from_parts(&main, None).unwrap();
+    let e = translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap_err();
+    assert!(e.why.contains("a key's tag holds"), "{e}");
+}
+
+// GZ31z (U3 of GZ31t): an `imgw` whose PBE descriptor is at the base in
+// `du22` plus an offset the program computes, as Mesa's Vulkan driver
+// writes a storage image of `descriptorset_random` whose offset the
+// preamble computes into `u26`: `mov r1, u26` and the `imgw` of
+// `r8_r9_r10_r11` at (`r6`, `r7`) through `du22` plus `r1`.
+
+/// `mov r1, u26`.
+const MOV_R1_U26: &str = "7e05b4098000";
+/// `imgw r8_r9_r10_r11, du22, r1, r6, 0, 2d`.
+const IMGW_COMPUTED: &str = "f1a18c80c24a0b00";
+/// The image the PBE descriptor names: 4 by 4 texels of four bytes.
+const IMG: u64 = 0x9000_0000;
+
+/// The address table of GD4 a kernel reaches guest memory through, and
+/// its eight zero bytes.
+const ADDRESS_TABLE: u64 = 0x1000_0000;
+const ZERO_BYTES: u64 = 0x2000_0000;
+
+/// Map the 16 KiB page of `va` to itself in the address table of
+/// `device`, as the renderer maps a page of guest memory to its host copy.
+fn map_page(device: &Device, va: u64) {
+    use crate::translate::{TABLE_SECOND, TABLE_TOP};
+    let mut w = device.words.borrow_mut();
+    let mut put = |at: u64, v: u64| {
+        w.insert(at, v as u32);
+        w.insert(at + 4, (v >> 32) as u32);
+    };
+    let second = ADDRESS_TABLE + 8 * TABLE_TOP;
+    put(ADDRESS_TABLE + 8 * ((va >> 25) & (TABLE_TOP - 1)), second);
+    put(second + 8 * ((va >> 14) & (TABLE_SECOND - 1)), va & !0x3fff);
+    put(ZERO_BYTES, 0);
+}
+
+fn computed_imgw() -> crate::program::Program {
+    let s: String = [MOV_R1_U26, IMGW_COMPUTED, STOP].concat();
+    let main: Vec<u8> = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect();
+    from_parts(&main, None).unwrap()
+}
+
+fn pbe_uniforms(offset: u32) -> Vec<u32> {
+    let mut u = vec![0u32; 28];
+    u[22] = SET as u32;
+    u[23] = (SET >> 32) as u32;
+    u[26] = offset;
+    u
+}
+
+fn pbe_image() -> AddressImage {
+    let chan = |shift| {
+        Some(Channel {
+            kind: ChannelKind::Uint,
+            bits: 8,
+            shift,
+        })
+    };
+    AddressImage {
+        slot: COMPUTED_PBE_SLOT,
+        format: TexelFormat {
+            bytes: 4,
+            encoding: Encoding::Channels([chan(0), chan(8), chan(16), chan(24)]),
+            srgb: false,
+            store_swizzle: [0, 1, 2, 3],
+            load_swizzle: [0, 1, 2, 3],
+        },
+        layout: TexelLayout {
+            base: IMG,
+            layer_stride: 64,
+            bytes: 4,
+            width: 4,
+            height: 4,
+            layers: 1,
+            tiling: TexelTiling::Linear { stride: 16 },
+            samples: 1,
+        },
+    }
+}
+
+#[test]
+fn an_imgw_at_an_offset_the_program_computes_takes_the_probe_and_its_image() {
+    let p = computed_imgw();
+    assert_eq!(computed_samples(&p).unwrap(), 1);
+    let e = translate(&p, Stage::Kernel, &kernel_bindings(Computed::Refused)).unwrap_err();
+    assert!(
+        e.why
+            .contains("PBE descriptor at an offset the program computes"),
+        "{e}"
+    );
+    assert!(e.why.contains("ran no probe"), "{e}");
+
+    // The probe puts the key of the PBE descriptor, with the tag of the
+    // `imgw` at byte 6 and the PBE bit, and writes nothing.
+    let t = translate(&p, Stage::Kernel, &kernel_bindings(Computed::Probe)).unwrap();
+    let device = Device::new(&[]);
+    for i in 0..16 {
+        device.words.borrow_mut().insert(IMG + 4 * i, 0xdead_beef);
+    }
+    run_kernel(&t.spirv, &device, &pbe_uniforms(0x40));
+    let keys = device.raw_slots();
+    assert_eq!(keys.len(), 1);
+    let key = keys[0];
+    assert!(key_is_pbe(key), "{key:#x}");
+    assert_eq!(key_address(key), SET + 0x40);
+    assert_eq!(key_tag(key) & 0xfff, 3);
+    assert_eq!(device.word(IMG), 0xdead_beef, "the probe wrote");
+
+    // The real launch writes the texel at (0, 0) of the key's image by
+    // address; another offset writes nothing and counts a miss.
+    let mut b = kernel_bindings(Computed::Table {
+        images: 0,
+        samplers: 0,
+        class: Class::Float,
+    });
+    b.computed_pbes = vec![(key, COMPUTED_PBE_SLOT)];
+    b.address_images = vec![pbe_image()];
+    let t = translate(&p, Stage::Kernel, &b).unwrap();
+    let device = Device::new(&[EMPTY_KEY]);
+    map_page(&device, IMG);
+    for i in 0..16 {
+        device.words.borrow_mut().insert(IMG + 4 * i, 0xdead_beef);
+    }
+    run_kernel(&t.spirv, &device, &pbe_uniforms(0x40));
+    assert_eq!(device.word(IMG), 0, "the texel of the key's image");
+    assert_eq!(device.word(IMG + 4), 0xdead_beef);
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+    device.words.borrow_mut().insert(IMG, 0xdead_beef);
+    run_kernel(&t.spirv, &device, &pbe_uniforms(0x80));
+    assert_eq!(device.word(IMG), 0xdead_beef, "a key the probe did not see");
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 1);
 }
