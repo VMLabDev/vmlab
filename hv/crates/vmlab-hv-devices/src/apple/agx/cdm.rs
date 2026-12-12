@@ -347,6 +347,21 @@ pub fn save_bytes(global: [u32; 3], record_bytes: u32) -> Option<u64> {
 /// bounded no submission that the count does not bound.
 pub const MAX_RENDER_STEPS: u64 = 1 << 32;
 
+/// The environment variable of vmlab-hv that pins the budget of a render's
+/// steps (GZ32a, GU25): a measurement of the device time of a render at a
+/// budget it chose. Unset, the budget starts at [`MAX_RENDER_STEPS`] and
+/// [`next_budget`] sizes it after each render. Set, every render of the
+/// device runs under [`pinned_render_steps`] of it and no render sizes it.
+pub const RENDER_STEPS_ENV: &str = "VMLAB_HV_AGX_RENDER_STEPS";
+
+/// The pinned budget of a render's steps from the value of
+/// [`RENDER_STEPS_ENV`] (GZ32a): a decimal count of steps, held to one
+/// step at least and [`MAX_RENDER_STEPS`] at most, else `None`.
+pub fn pinned_render_steps(value: Option<&str>) -> Option<u64> {
+    let steps: u64 = value?.trim().parse().ok()?;
+    Some(steps.clamp(1, MAX_RENDER_STEPS))
+}
+
 /// The limit of the render's count of steps that the draws' threads add to
 /// (#1908, `translate::DRAW_STATUS_LIMIT`), in chunks of
 /// `1 << translate::RENDER_CHUNK_SHIFT` steps: the budget of the render,
