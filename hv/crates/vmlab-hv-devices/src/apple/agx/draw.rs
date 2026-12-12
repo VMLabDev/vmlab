@@ -433,12 +433,14 @@ pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<(PolygonMode, f
         return Ok((PolygonMode::Fill, 1.0));
     };
     let polygon = match (topology, face.get("Polygon mode")) {
-        (Topology::Points | Topology::Lines | Topology::LineStrip, _) | (_, 0) => {
-            PolygonMode::Fill
-        }
+        (Topology::Points | Topology::Lines | Topology::LineStrip, _) | (_, 0) => PolygonMode::Fill,
         (_, 1) => PolygonMode::Line,
         (_, 2) => PolygonMode::Point,
-        (_, other) => return Err(format!("the polygon mode {other:#x}, which no driver writes")),
+        (_, other) => {
+            return Err(format!(
+                "the polygon mode {other:#x}, which no driver writes"
+            ));
+        }
     };
     let width = (face.get("Line width") + 1) as f32 / 16.0;
     Ok((polygon, width))

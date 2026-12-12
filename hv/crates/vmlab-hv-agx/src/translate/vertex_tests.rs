@@ -603,13 +603,14 @@ fn st_var_of_a_clip_distance_writes_its_plane_of_clip_distance() {
     };
     let t = translate(&program, Stage::Vertex, &clipped).unwrap();
     assert_eq!(t.interface.clip_distances, 3);
-    assert!(t.interface.varyings.is_empty(), "{:?}", t.interface.varyings);
+    assert!(
+        t.interface.varyings.is_empty(),
+        "{:?}",
+        t.interface.varyings
+    );
     let memory = Memory::new(VA, |_| 0);
     let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
-    assert_eq!(
-        fx.clip_distances,
-        Some(vec![0, (-1.0f32).to_bits(), 0])
-    );
+    assert_eq!(fx.clip_distances, Some(vec![0, (-1.0f32).to_bits(), 0]));
     assert_eq!(fx.point_size, Some(1.0f32.to_bits()));
     // Without the binding, index 6 is a user varying.
     let t = translate(&program, Stage::Vertex, &bindings()).unwrap();

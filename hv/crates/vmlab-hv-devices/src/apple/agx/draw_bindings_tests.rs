@@ -305,7 +305,10 @@ fn the_fragment_face_names_the_polygon_mode_and_the_line_width() {
         by_name("Fragment face").pack(&[("Polygon mode", mode), ("Line width", width)])
     };
     let mut ppp = PppState::default();
-    assert_eq!(raster(Topology::Triangles, &ppp), Ok((PolygonMode::Fill, 1.0)));
+    assert_eq!(
+        raster(Topology::Triangles, &ppp),
+        Ok((PolygonMode::Fill, 1.0))
+    );
     for (mode, want) in [
         (0, PolygonMode::Fill),
         (1, PolygonMode::Line),
@@ -322,7 +325,10 @@ fn the_fragment_face_names_the_polygon_mode_and_the_line_width() {
     ppp.parts.insert(Part::FrontFace, face(1, 79));
     assert_eq!(raster(Topology::Lines, &ppp), Ok((PolygonMode::Fill, 5.0)));
     ppp.parts.insert(Part::FrontFace, face(1, 255));
-    assert_eq!(raster(Topology::Triangles, &ppp), Ok((PolygonMode::Line, 16.0)));
+    assert_eq!(
+        raster(Topology::Triangles, &ppp),
+        Ok((PolygonMode::Line, 16.0))
+    );
     ppp.parts.insert(Part::FrontFace, face(3, 15));
     let e = raster(Topology::Triangles, &ppp).unwrap_err();
     assert!(e.contains("polygon mode 0x3"), "{e}");

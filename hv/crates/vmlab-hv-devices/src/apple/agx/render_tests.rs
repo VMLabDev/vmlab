@@ -2719,11 +2719,17 @@ fn a_user_clip_distance_clips_the_triangle_where_it_is_negative() {
         assert!(notes.is_empty(), "clip {clip}: {notes:?}");
         for (x, y) in drawn {
             let got = pixel_at(&scene, x, y);
-            assert!(near(got, TRI_COLOUR), "clip {clip}: drawn at ({x}, {y}): {got:?}");
+            assert!(
+                near(got, TRI_COLOUR),
+                "clip {clip}: drawn at ({x}, {y}): {got:?}"
+            );
         }
         for (x, y) in clear {
             let got = pixel_at(&scene, x, y);
-            assert!(near(got, COLOUR), "clip {clip}: clear at ({x}, {y}): {got:?}");
+            assert!(
+                near(got, COLOUR),
+                "clip {clip}: clear at ({x}, {y}): {got:?}"
+            );
         }
     }
 }
