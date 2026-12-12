@@ -522,6 +522,169 @@ fn a_kernel_takes_a_state_store_at_an_offset_the_preamble_computes() {
     assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
 }
 
+// GZ31s: a sample of the preamble in the memory form at an offset the
+// preamble computes, as Mesa's Vulkan driver writes it for a texel buffer
+// or a texture whose descriptor index is a uniform
+// (`binding_model.shader_access`, `descriptorset_random`,
+// `mutable_descriptor`): `mov r4, u10` and the sample of `du2` at `r4`,
+// both in the preamble.
+
+/// `smpi r0_r1_r2_r3, du2, r4, ...`: [`SMPF_MEMORY`] as a fetch.
+const SMPI_MEMORY: &str = "71814000c8620f4a01000000";
+
+fn preamble_program(sample: &str) -> crate::program::Program {
+    let pre = bytes(&[MOV_R4, sample, STOP]);
+    let main = bytes(&[STOP]);
+    from_parts(&main, Some(&pre)).unwrap()
+}
+
+/// Run a fragment module with `u10` = `offset`: the samples and the
+/// bindings of the fetches it asked for.
+fn run_fetching(spirv: &[u32], device: &Device, offset: u32) -> (Vec<Sample>, Vec<u32>) {
+    let mut uniforms = vec![0u32; 12];
+    uniforms[2] = SET as u32;
+    uniforms[3] = (SET >> 32) as u32;
+    uniforms[10] = offset;
+    let push = [
+        0,
+        0,
+        0,
+        0,
+        LOOKUP as u32,
+        (LOOKUP >> 32) as u32,
+        PROBE as u32,
+        (PROBE >> 32) as u32,
+    ];
+    let read = |a: u64| device.words.borrow().get(&a).copied();
+    let store = |a: u64, v: u32| match device.words.borrow_mut().get_mut(&a) {
+        Some(slot) => {
+            *slot = v;
+            true
+        }
+        None => false,
+    };
+    let asked = RefCell::new(Vec::new());
+    let fetched = RefCell::new(Vec::new());
+    let sample = |s: &Sample| {
+        asked.borrow_mut().push(s.clone());
+        [0; 4]
+    };
+    let fetch = |binding: u32, _: u32, _: u32, _: u32| {
+        fetched.borrow_mut().push(binding);
+        [0u32; 4]
+    };
+    let none = |_: u32, _: u32, _: u32, _: u32| [0u32; 4];
+    let env = Env {
+        frag_coord: [0.5, 0.5, 0.0, 1.0],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &uniforms,
+        fetch: &fetch,
+        read: &none,
+        inputs: &exec::no_inputs,
+        vertex: [0; 2],
+        push: &push,
+        memory: &read,
+        sample: &sample,
+    };
+    exec::run_device(spirv, &env, &store).unwrap();
+    (asked.into_inner(), fetched.into_inner())
+}
+
+#[test]
+fn a_sample_of_the_preamble_at_an_offset_the_preamble_computes_takes_the_probe() {
+    for (sample, op) in [(SMPF_MEMORY, "smpf"), (SMPI_MEMORY, "smpi")] {
+        let p = preamble_program(sample);
+        assert!(descriptors(&p).unwrap().is_empty(), "{op}");
+        assert_eq!(computed_samples(&p).unwrap(), 1, "{op}");
+        for stage in [Stage::Fragment, Stage::Vertex, Stage::Kernel] {
+            let b = if stage == Stage::Kernel {
+                kernel_bindings(Computed::Refused)
+            } else {
+                bindings(Computed::Refused)
+            };
+            let e = translate(&p, stage, &b).unwrap_err();
+            assert_eq!((e.part, e.op), ("preamble", op), "{stage:?}: {e}");
+            assert!(e.why.contains("preamble computes"), "{e}");
+            assert!(e.why.contains("ran no probe"), "{e}");
+        }
+        let t = translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+        assert!(t.interface.computed);
+        assert_eq!(t.interface.push_bytes, COMPUTED_PUSH_BYTES);
+        let device = Device::new(&[]);
+        for i in 0..4 {
+            let (asked, fetched) = run_fetching(&t.spirv, &device, 32 * i);
+            assert!(
+                asked.is_empty() && fetched.is_empty(),
+                "{op}: the probe sampled"
+            );
+        }
+        let mut keys = device.slots();
+        keys.sort_unstable();
+        let want: Vec<u64> = (0..4).map(|i| SET + 32 * i).collect();
+        assert_eq!(keys, want, "{op}");
+        assert_eq!(device.word(PROBE + PROBE_LOST), 0);
+    }
+}
+
+#[test]
+fn the_real_draw_takes_the_texture_of_a_preamble_sample_from_its_table() {
+    let computed = Computed::Table {
+        images: 2,
+        samplers: 0,
+        class: Class::Float,
+    };
+    let keys = [SET + 0x20, SET + 0x60];
+    for (sample, fetch) in [(SMPF_MEMORY, false), (SMPI_MEMORY, true)] {
+        let p = preamble_program(sample);
+        let t = translate(&p, Stage::Fragment, &bindings(computed)).unwrap();
+        assert_eq!(t.interface.table_images, 2);
+        let device = Device::new(&keys);
+        for (i, k) in keys.iter().enumerate() {
+            let (asked, fetched) = run_fetching(&t.spirv, &device, (k - SET) as u32);
+            let images: Vec<u32> = if fetch {
+                assert!(asked.is_empty(), "a fetch sampled");
+                fetched
+            } else {
+                assert!(fetched.is_empty(), "a sample fetched");
+                asked.iter().map(|s| s.image).collect()
+            };
+            assert_eq!(images, vec![TABLE_BINDING + i as u32], "key {k:#x}");
+        }
+        assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+        // A key the probe did not see samples zero and counts (GX16).
+        run_fetching(&t.spirv, &device, 0x40);
+        assert_eq!(device.word(PROBE + PROBE_MISSES), 1, "fetch {fetch}");
+    }
+}
+
+#[test]
+fn a_kernel_takes_a_preamble_sample_at_an_offset_the_preamble_computes() {
+    let mut uniforms = vec![0u32; 12];
+    uniforms[2] = SET as u32;
+    uniforms[3] = (SET >> 32) as u32;
+    uniforms[10] = 0x60;
+    for sample in [SMPF_MEMORY, SMPI_MEMORY] {
+        let p = preamble_program(sample);
+        let t = translate(&p, Stage::Kernel, &kernel_bindings(Computed::Probe)).unwrap();
+        assert_eq!(t.interface.push_bytes, KERNEL_PUSH_BYTES);
+        let device = Device::new(&[]);
+        assert!(run_kernel(&t.spirv, &device, &uniforms).is_empty());
+        assert_eq!(device.slots(), vec![SET + 0x60]);
+        let computed = Computed::Table {
+            images: 1,
+            samplers: 0,
+            class: Class::Float,
+        };
+        let t = translate(&p, Stage::Kernel, &kernel_bindings(computed)).unwrap();
+        let device = Device::new(&[SET + 0x60]);
+        let asked = run_kernel(&t.spirv, &device, &uniforms);
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].image, TABLE_BINDING);
+        assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+    }
+}
+
 // GZ31t: a fragment shader's load of a storage image (an `smpi` marked
 // `rw`) at an offset the thread computes, as Mesa's Vulkan driver writes
 // it for an element of an array of storage images indexed by a dynamic
