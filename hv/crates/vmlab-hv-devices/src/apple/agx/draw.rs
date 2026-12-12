@@ -435,7 +435,15 @@ pub struct Raster {
     /// A draw of lines whose `Cull` word sets `Primitive MSAA`, which
     /// Mesa's Vulkan driver sets for the lines of
     /// `VK_LINE_RASTERIZATION_MODE_BRESENHAM` alone (`hk_cmd_draw.c`):
-    /// the host draws Bresenham lines.
+    /// the host draws Bresenham lines. A draw of triangles never is, in
+    /// any polygon mode (N1 of #2100, card GZ31n): Mesa sets the bit only
+    /// when the object type is a line (`object_type ==
+    /// AGX_OBJECT_TYPE_LINE`, the topology that `hk_rast_prim` gives after
+    /// a geometry shader), so the hardware draws the edges of a pipeline
+    /// of triangles in polygon mode `Line` that asks for Bresenham lines
+    /// with its default line mode, and so does the host. The bit on a
+    /// triangle object is a word that no driver writes, whose effect on
+    /// the hardware is not known, and the model does not guess it.
     pub bresenham: bool,
 }
 
@@ -464,7 +472,8 @@ impl Default for Raster {
 /// neither, which no driver writes, is taken as a depth clip. The host
 /// clamps to the viewport's depth range, which Mesa's Vulkan driver gives
 /// as the scissor's `Min Z` and `Max Z` of a draw that clamps. A draw of
-/// lines whose `Cull` word sets `Primitive MSAA` is of Bresenham lines
+/// lines whose `Cull` word sets `Primitive MSAA` is of Bresenham lines,
+/// a draw of triangles in polygon mode `Line` is not
 /// ([`Raster::bresenham`]). Read for facts under D3 at `mesa-26.1`.
 pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<Raster, String> {
     let mut raster = Raster::default();
