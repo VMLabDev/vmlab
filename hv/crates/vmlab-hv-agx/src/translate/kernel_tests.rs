@@ -1025,11 +1025,16 @@ fn the_coverage_mask_drops_the_samples_sample_mask_killed() {
     let two = [0xc1, 0x09, 0x80, 0x00];
     use crate::isa::Kind::Imm;
     for (kill, target) in [(all, 0xff), (two, 4)] {
-        let program = from_parts(&kill, None).unwrap();
+        let program = from_parts(&[&kill[..], &STOP[..]].concat(), None).unwrap();
         let ins = &program.main[0];
         assert_eq!(ins.op, crate::isa::Op::SampleMask);
         assert_eq!(
-            (ins.srcs[0].kind, ins.srcs[0].value, ins.srcs[1].kind, ins.srcs[1].value),
+            (
+                ins.srcs[0].kind,
+                ins.srcs[0].value,
+                ins.srcs[1].kind,
+                ins.srcs[1].value
+            ),
             (Imm, target, Imm, 0)
         );
     }
