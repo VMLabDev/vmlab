@@ -25,7 +25,8 @@
 //! too. The base must be a uniform pair that the program never writes: its
 //! value is the word list's, which the renderer reads. An offset of the
 //! memory form that the main part computes is rung 2 ([`super::computed`],
-//! GZ24). A state store whose offset the preamble computes (class B of
+//! GZ24), and so is one that the preamble computes for a sample of the
+//! preamble (GZ31s). A state store whose offset the preamble computes (class B of
 //! GZ21) keeps the key of its descriptor, and the samples of its slot take
 //! the same table (GZ28v, [`Found::computed_slots`]). Anything else is
 //! refused by name (GD8).
@@ -139,10 +140,11 @@ pub struct Descriptor {
 pub(super) struct Found {
     pub descriptors: Vec<Descriptor>,
     pub memory: HashMap<(bool, usize), u32>,
-    /// The samples in the memory form of the main part whose offset the
-    /// thread computes (rung 2, GZ24), by offset: the uniform half of the
-    /// base.
-    pub computed: HashMap<usize, u16>,
+    /// The samples in the memory form whose offset the thread computes
+    /// (rung 2, GZ24), or in the preamble the preamble computes (GZ31s),
+    /// by their part (whether the preamble) and offset: the uniform half
+    /// of the base, and the instruction (`smpf` or `smpi`).
+    pub computed: HashMap<(bool, usize), (u16, Op)>,
     /// GZ28v: the state stores of the preamble whose offset the preamble
     /// computes (class B of GZ21), by whether a sampler and the slot, with
     /// the offset of the first: the samples of such a slot take the
@@ -178,21 +180,24 @@ impl Found {
     }
 
     /// The first instruction that takes a descriptor at a computed offset,
-    /// for a refusal by name: its part, its offset and its name.
+    /// in the order of the code (the preamble first), for a refusal by
+    /// name: its part, its offset and its name.
     pub fn first_computed(&self) -> Option<(&'static str, usize, &'static str)> {
-        if let Some(store) = self.computed_slots.values().min() {
-            let op = if self
-                .computed_slots
-                .iter()
-                .any(|((sampler, _), at)| at == store && !*sampler)
-            {
-                "tex_state_store"
-            } else {
+        let stores = self.computed_slots.iter().map(|((sampler, _), at)| {
+            let op = if *sampler {
                 "sampler_state_store"
+            } else {
+                "tex_state_store"
             };
-            return Some(("preamble", *store, op));
-        }
-        self.computed.keys().min().map(|at| ("main", *at, "smpf"))
+            ((false, *at), op)
+        });
+        let samples = self
+            .computed
+            .iter()
+            .map(|((preamble, at), (_, op))| ((!*preamble, *at), op.name()));
+        // The key sorts the preamble first.
+        let ((main, at), op) = stores.chain(samples).min_by_key(|(k, _)| *k)?;
+        Some((if main { "main" } else { "preamble" }, at, op))
     }
 
     /// The value of the halves of `o` where the instruction at `offset` of
@@ -217,6 +222,35 @@ pub fn descriptors(program: &Program) -> Result<Vec<Descriptor>, TranslateError>
 /// slot.
 pub fn heap_images(program: &Program) -> Result<Vec<HeapImage>, TranslateError> {
     find(program).map(|f| f.heap_images)
+}
+
+/// GZ31t: the slots of the images that `program` loads (an `smpi` marked
+/// `rw`) in the memory form, at a base and an offset the trace knows: each
+/// a slot from [`MEMORY_SLOT`], whose descriptor [`descriptors`] names.
+/// Mesa's Vulkan driver loads a storage image or a storage texel buffer of
+/// a fragment shader so, in its preamble where the texel is the same for
+/// every pixel; the device names each by address, as it does the state
+/// slots of GZ28e.
+pub fn memory_image_loads(program: &Program) -> Result<Vec<u32>, TranslateError> {
+    let found = find(program)?;
+    let pre: &[Instr] = program.preamble.as_deref().unwrap_or(&[]);
+    let mut out = Vec::new();
+    for (preamble, part) in [(true, pre), (false, &program.main[..])] {
+        for ins in part {
+            if ins.op != Op::Smpi
+                || ins.modifier("rw") != Some(1)
+                || ins.srcs[0].kind != Kind::Uniform
+            {
+                continue;
+            }
+            if let Some(&slot) = found.memory.get(&(preamble, ins.offset))
+                && !out.contains(&slot)
+            {
+                out.push(slot);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The number of samples of `program` that take a texture at an offset
@@ -599,9 +633,14 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 Some(v) => v,
                 // A texture sampled at an offset that the thread computes
                 // is rung 2 (GZ24, [`super::computed`]): the main part
-                // takes it from the table of the draw.
-                None if slot.is_none() && !preamble => {
-                    found.computed.insert(ins.offset, base.value as u16);
+                // takes it from the table of the draw. GZ31s: so does a
+                // sample of the preamble at an offset the preamble
+                // computes (`smpi` of a texel buffer, `smpf`), which the
+                // translated preamble runs in each thread.
+                None if slot.is_none() => {
+                    found
+                        .computed
+                        .insert((preamble, ins.offset), (base.value as u16, ins.op));
                     continue;
                 }
                 // GZ28v: a state store whose offset the preamble computes

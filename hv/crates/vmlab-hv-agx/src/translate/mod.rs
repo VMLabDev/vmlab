@@ -74,6 +74,7 @@ pub use bindless::computed_samples;
 pub use bindless::{
     Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, HEAP_IMAGE_SLOT, HeapImage,
     MAX_HEAP_IMAGES, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors, heap_images,
+    memory_image_loads,
 };
 pub use computed::{
     COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
@@ -498,8 +499,10 @@ pub fn translate(
     if bindings.computed == Computed::Refused
         && let Some((part, offset, op)) = found.first_computed()
     {
-        let why = if op == "smpf" {
+        let why = if part == "main" {
             "a texture at an offset the thread computes, and the draw ran no probe (rung 2 of GD18, GZ24)"
+        } else if matches!(op, "smpf" | "smpi") {
+            "a texture at an offset that the preamble computes, and the draw ran no probe (rung 2 of GD18, GZ31s)"
         } else {
             "a descriptor offset that the preamble computes, and the draw ran no probe (rung 2 of GD18, GZ28v)"
         };

@@ -185,13 +185,13 @@ fn an_offset_the_thread_computes_is_rung_2() {
 }
 
 #[test]
-fn a_sample_in_memory_at_an_offset_the_preamble_computes_is_refused() {
-    // The memory form in the preamble at an offset in a register the
-    // preamble never wrote: no rung takes it (a state store at such an
-    // offset takes the probe, GZ28v, `computed_tests.rs`).
+fn a_sample_in_memory_at_an_offset_the_preamble_computes_takes_the_probe() {
+    // GZ31s: the memory form in the preamble at an offset no trace knows
+    // takes rung 2 as a state store at such an offset does (GZ28v,
+    // `computed_tests.rs`).
     let p = program(&[SMPF_MEMORY, STOP], &[STOP]);
-    let e = descriptors(&p).unwrap_err();
-    assert!(e.why.contains("no rung of GD18"), "{e}");
+    assert!(descriptors(&p).unwrap().is_empty());
+    assert_eq!(computed_samples(&p).unwrap(), 1);
 }
 
 #[test]
