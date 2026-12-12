@@ -367,6 +367,98 @@ fn a_load_of_a_normalised_format_converts_each_element() {
     }
 }
 
+/// The float of the IEEE half float `h`, written out apart from the model.
+fn half_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = i32::from((h >> 10) & 0x1f);
+    let mantissa = f32::from(h & 0x3ff);
+    assert_ne!(exponent, 0x1f, "{h:#06x} is not finite");
+    sign * match exponent {
+        0 => mantissa * 2f32.powi(-24),
+        e => (1.0 + mantissa / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+#[test]
+fn a_load_of_a_normalised_format_into_16_bit_registers_converts_to_half_floats() {
+    // N1 of #2099 (card GZ31n): `LOAD4` with bit 49, the 32-bit size of
+    // the registers, clear is `load r8l_r8h_r9l_r9h`, the path of
+    // `translate/vertex.rs` that converts each normalised element to a
+    // half float. The `st_var` of r8 and r9 then carries the four halves,
+    // the first component in r8's low half. The words are those of
+    // `a_load_of_a_normalised_format_converts_each_element`.
+    let words: [u32; 8] = [
+        0x8180_7fff,
+        0x0001_00ff,
+        0x7fff_ffff,
+        0x8001_0000,
+        0x8000_0001,
+        0x0000_ffff,
+        0x0000_0000,
+        0x1234_8765,
+    ];
+    let memory = Memory::new(VA, |i| words[i % 8]);
+    for (format, name, kind, bits) in [
+        (4u32, "u8norm", ChannelKind::Unorm, 8u32),
+        (5, "s8norm", ChannelKind::Snorm, 8),
+        (6, "u16norm", ChannelKind::Unorm, 16),
+        (7, "s16norm", ChannelKind::Snorm, 16),
+    ] {
+        let mut bytes = load4_of(format);
+        set_bit(&mut bytes, 49, false);
+        let ins = decode_one(&bytes, 0).unwrap();
+        let d = ins.dests[0];
+        assert_eq!((d.kind, d.value, d.size, d.count), (Kind::Reg, 16, 16, 4));
+        assert!(
+            ins.disasm(0)
+                .contains(&format!("load     r8l_r8h_r9l_r9h, du0, r0, lsl 2, {name}, xyzw")),
+            "{}",
+            ins.disasm(0)
+        );
+        let program = from_parts(&fetch_program(&bytes), None).unwrap();
+        let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+        let mut exact = 0;
+        for v in 0..4u32 {
+            let raw: [u32; 4] = std::array::from_fn(|c| {
+                let at = (4 * v + c as u32) * bits / 8;
+                let word = words[(at / 4) as usize % 8];
+                (word >> (8 * (at % 4))) & ((1u64 << bits) - 1) as u32
+            });
+            let want = raw.map(|r| match kind {
+                ChannelKind::Unorm => f64::from(r) / ((1u64 << bits) - 1) as f64,
+                _ => {
+                    let s = ((r << (32 - bits)) as i32) >> (32 - bits);
+                    (f64::from(s) / f64::from((1u32 << (bits - 1)) - 1)).max(-1.0)
+                }
+            });
+            let fx = run(&t.spirv, &uniforms(VA), &memory, v).unwrap();
+            let p = fx.position.unwrap();
+            let halves = [p[0] as u16, (p[0] >> 16) as u16, p[1] as u16, (p[1] >> 16) as u16];
+            for c in 0..4 {
+                let got = f64::from(half_to_f32(halves[c]));
+                // Within half a step of a half float at the value: the
+                // nearest half, whichever way a tie goes.
+                let step = if want[c].abs() < 2f64.powi(-14) {
+                    2f64.powi(-24)
+                } else {
+                    2f64.powi(want[c].abs().log2().floor() as i32 - 10)
+                };
+                assert!(
+                    (got - want[c]).abs() <= step / 2.0,
+                    "{name}, vertex {v}, component {c}: {:#06x} is {got}, not {}",
+                    halves[c],
+                    want[c]
+                );
+                if [1.0, -1.0, 0.0].contains(&want[c]) {
+                    assert_eq!(got, want[c], "{name}, vertex {v}, component {c}");
+                    exact += 1;
+                }
+            }
+        }
+        assert!(exact > 0, "{name}: the words give 1, -1 or 0");
+    }
+}
+
 /// GZ28r: the words of three vertices, each of the format's three
 /// channels exact in both packed float formats: `rg11b10f` (R and G of 6
 /// mantissa bits, B of 5, all with an exponent bias of 15) and `rgb9e5`
