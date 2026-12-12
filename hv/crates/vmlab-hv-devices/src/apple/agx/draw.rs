@@ -217,6 +217,12 @@ pub struct Shader {
     /// The render targets a fragment shader reads as input attachments
     /// (GZ9b).
     pub attachments: Vec<u32>,
+    /// The render targets a fragment shader writes, each with the
+    /// components it writes (GZ31i, `translate::Output::mask`): the host
+    /// attachment's write mask, so a component outside a `st_tile`'s mask
+    /// keeps what the tile held. A target not listed takes every
+    /// component.
+    pub writes: Vec<(u32, u32)>,
     /// Those of [`Shader::attachments`] that the job does not store, with
     /// the class of the shader's writes of them (GZ25d): the tile offset
     /// of an attachment whose `storeOp` is DONT_CARE, which the shader
@@ -287,6 +293,7 @@ impl Shader {
             heap: Vec::new(),
             push: false,
             attachments: Vec::new(),
+            writes: Vec::new(),
             unstored: Vec::new(),
             varyings: Vec::new(),
             flat_last: false,
@@ -1971,6 +1978,7 @@ fn build(
     Ok(Shader {
         push: i.push_bytes != 0,
         attachments: i.attachments.iter().map(|a| a.slot).collect(),
+        writes: i.outputs.iter().map(|o| (o.rt, o.mask)).collect(),
         unstored,
         varyings,
         flat_last: cf.1,

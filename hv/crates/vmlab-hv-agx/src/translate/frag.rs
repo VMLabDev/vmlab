@@ -682,6 +682,8 @@ impl Tx<'_> {
                 self.m.emit(op::IMAGE_READ, &vec4(class), &[image, origin])
             };
             self.m.emit_void(op::STORE, &[out, value]);
+            // The output holds the whole tile now, so all of it goes back.
+            self.writes_components(rt, 0xf);
             self.fs.subpasses.insert(rt, var);
         }
         Ok(())
