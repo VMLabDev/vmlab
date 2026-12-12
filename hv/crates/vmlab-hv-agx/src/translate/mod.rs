@@ -287,6 +287,13 @@ pub struct Bindings {
     /// host's `PointCoord` from the upper left or the lower left in a draw
     /// of points, and fixed values in any other draw ([`PointCoord`]).
     pub point_coord: PointCoord,
+    /// GZ32c (V11): the texture state slots whose descriptor is a null
+    /// descriptor (Mesa's `agx_set_null_texture`). A level query of one
+    /// is `(0, 0)`, as robustness2 has every query of a null descriptor
+    /// read 0: the host image that stands for it is of one texel, whose
+    /// level of detail is that of the coordinate's derivatives, and a
+    /// cube's face coordinate gives a negative one.
+    pub null_textures: Vec<u32>,
 }
 
 /// The imageblock of a kernel (GZ18c): the extent of level 0 of the view
