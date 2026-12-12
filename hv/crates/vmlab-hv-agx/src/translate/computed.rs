@@ -34,10 +34,20 @@
 //! two descriptors of one image with two formats or views stay two host
 //! copies. So the shader reads no descriptor itself.
 //!
-//! Every image of the table is of one SPIR-V type, the one the sample
-//! names, and of [`Computed::Table`]'s class: a program that samples the
-//! table as two types is refused by name. The index of an element, and of
-//! a sampler of the heap in such a program, is not uniform, so the access
+//! GZ31z: each computed sample puts its key with its **tag** in bits 48
+//! to 62 ([`key_tag`]): the stage, the part and the offset of the sample.
+//! The renderer reads the class of each tag's textures from their
+//! descriptors ([`Bindings::table_classes`](super::Bindings)), and the
+//! sample takes its keys' elements as an image of that class and of the
+//! type the sample names. The module declares one array of each image
+//! type it samples, all at [`TABLE_BINDING`] and of one length (aliased
+//! descriptors, as `VK_EXT_descriptor_indexing` allows), and tells the
+//! renderer the type of each tag ([`TableTag`]), so element `i` is a view
+//! of the type of key `i`'s tag. One table so holds textures of several
+//! classes and image types; a descriptor that two samples of two types
+//! read is two keys, and two elements. One sample whose keys are of two
+//! classes is still refused by name. The index of an element, and of a
+//! sampler of the heap in such a program, is not uniform, so the access
 //! and its results are `NonUniform` (`VK_EXT_descriptor_indexing`, GH12).
 //!
 //! Sources: GW2, Mesa at `mesa-26.3.1`: `vulkan/hk_nir_lower_descriptors.c`
@@ -85,6 +95,51 @@ pub const PROBE_TRIES: u64 = 8;
 pub const PROBE_BYTES: u64 = PROBE_SLOTS_AT + 8 * PROBE_SLOTS;
 /// The key of a padding entry of the table: no descriptor is there.
 pub const EMPTY_KEY: u64 = u64::MAX;
+
+/// GZ31z: the first bit of a key's tag, and its width: a texture's key
+/// is the descriptor's address (below bit 48) and the tag of the sample
+/// that reads it.
+const TAG_SHIFT: u32 = 48;
+const TAG_MASK: u64 = 0x7fff;
+/// The tag's bits for a vertex shader's sample, a preamble's, and the
+/// `imgw` of a PBE descriptor (U3 of GZ31t), and the bytes of a part whose
+/// samples take a tag (the offset in half words in the 12 bits below).
+const TAG_VERTEX: u16 = 1 << 14;
+const TAG_PREAMBLE: u16 = 1 << 13;
+const TAG_PBE: u16 = 1 << 12;
+pub const TAG_PART_BYTES: usize = 2 << 12;
+/// The first slot of the images by address of the PBE descriptors of a
+/// table ([`Bindings::computed_pbes`](super::Bindings)), and the most of
+/// them.
+pub const COMPUTED_PBE_SLOT: u32 = 1024;
+pub const MAX_COMPUTED_PBES: u32 = 64;
+
+/// The tag of a texture's key (GZ31z): which sample put it.
+pub fn key_tag(key: u64) -> u16 {
+    ((key >> TAG_SHIFT) & TAG_MASK) as u16
+}
+
+/// GZ31z: whether a key is a PBE descriptor's, which an `imgw` at an
+/// offset the program computes put (U3 of GZ31t): 32 bytes, read as a PBE
+/// descriptor, an image by address, and not in the sorted keys.
+pub fn key_is_pbe(key: u64) -> bool {
+    key & SAMPLER_KEY == 0 && key_tag(key) & TAG_PBE != 0
+}
+
+/// The address of the descriptor of a key, without its tag or
+/// [`SAMPLER_KEY`].
+pub fn key_address(key: u64) -> u64 {
+    key & ((1 << TAG_SHIFT) - 1)
+}
+
+/// The image type a computed sample of `tag` takes its elements as
+/// (GZ31z), and whether it is a load (`rw`) of a storage image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableTag {
+    pub tag: u16,
+    pub image: super::Image,
+    pub load: bool,
+}
 
 /// How the translation takes a texture at a computed offset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -149,6 +204,113 @@ impl Tx<'_> {
 
     /// The key of a computed sample: the 64-bit base in the uniform pair
     /// at `base` plus the offset register.
+    /// GZ31z: the tag of the sample being translated: the stage, the part
+    /// and its offset.
+    pub(super) fn sample_tag(&self) -> Result<u16, String> {
+        if self.current >= TAG_PART_BYTES || !self.current.is_multiple_of(2) {
+            return Err(format!(
+                "a sample at a computed offset at byte {} of its part, past the {TAG_PART_BYTES} a key's tag holds",
+                self.current
+            ));
+        }
+        let mut tag = (self.current / 2) as u16;
+        if self.stage == Stage::Vertex {
+            tag |= TAG_VERTEX;
+        }
+        if self.in_preamble {
+            tag |= TAG_PREAMBLE;
+        }
+        Ok(tag)
+    }
+
+    /// The key of a computed sample with the tag of the sample (GZ31z).
+    pub(super) fn tagged_key(
+        &mut self,
+        from: KeyFrom,
+        texture: &Operand,
+    ) -> Result<(Id, u16), String> {
+        let key = self.key_of(from, texture)?;
+        let tag = self.sample_tag()?;
+        Ok((self.with_tag(key, tag), tag))
+    }
+
+    /// `key` with `tag` in its bits 48 to 62.
+    fn with_tag(&mut self, key: Id, tag: u16) -> Id {
+        let bits = self.m.constant_u64(u64::from(tag) << TAG_SHIFT);
+        self.m.emit(op::BITWISE_OR, &u64_type(), &[key, bits])
+    }
+
+    /// GZ31z (U3 of GZ31t): an `imgw` whose PBE descriptor is at the base
+    /// in the uniform pair at `base` plus the offset in `offset`, which the
+    /// program computes. The probe puts its key; the real draw writes the
+    /// image by address of the key the renderer read
+    /// ([`Bindings::computed_pbes`](super::Bindings)), each a selection on
+    /// the key, which is uniform where the preamble computed the offset,
+    /// and counts a miss where no key is the thread's (GX16).
+    pub(super) fn imgw_computed(
+        &mut self,
+        base: u16,
+        offset: &Operand,
+        mut write: impl FnMut(&mut Self, &super::AddressImage) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let tag = self.sample_tag()? | TAG_PBE;
+        let key = self.computed_key(base, offset)?;
+        let key = self.with_tag(key, tag);
+        match self.bindings.computed {
+            Computed::Refused => Err(
+                "a PBE descriptor at an offset the program computes, and the draw ran no probe"
+                    .into(),
+            ),
+            Computed::Probe => {
+                self.probe_key(key);
+                Ok(())
+            }
+            Computed::Table { .. } => {
+                let mine: Vec<(u64, u32)> = self
+                    .bindings
+                    .computed_pbes
+                    .iter()
+                    .filter(|(k, _)| key_tag(*k) == tag)
+                    .copied()
+                    .collect();
+                let b = Type::Bool;
+                let mut hit = self.m.constant_bool(false);
+                for (k, slot) in mine {
+                    let img = self.address_image(slot).ok_or_else(|| {
+                        format!("the PBE descriptor of key {k:#x} has no image by address")
+                    })?;
+                    let want = self.m.constant_u64(k);
+                    let here = self.m.emit(op::I_EQUAL, &b, &[key, want]);
+                    hit = self.m.emit(op::LOGICAL_OR, &b, &[hit, here]);
+                    let then = self.m.id();
+                    let merge = self.m.id();
+                    self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+                    self.m
+                        .emit_void(op::BRANCH_CONDITIONAL, &[here, then, merge]);
+                    self.m.label(then);
+                    write(self, &img)?;
+                    self.m.emit_void(op::BRANCH, &[merge]);
+                    self.m.label(merge);
+                }
+                self.count_miss(hit);
+                Ok(())
+            }
+        }
+    }
+
+    /// The class of the textures of a computed sample's tag (GZ31z).
+    pub(super) fn tag_class(&self, tag: u16) -> super::Class {
+        let fallback = match self.bindings.computed {
+            Computed::Table { class, .. } => class,
+            _ => super::Class::Float,
+        };
+        self.bindings
+            .table_classes
+            .iter()
+            .find(|(t, _)| *t == tag)
+            .map_or(fallback, |(_, c)| *c)
+    }
+
     pub(super) fn computed_key(&mut self, base: u16, offset: &Operand) -> Result<Id, String> {
         let w = u64_type();
         let pair = Operand {
@@ -339,24 +501,47 @@ impl Tx<'_> {
     }
 
     /// The image of element `index` of the table's array of `images`
-    /// images of type `t`, declared at its first use.
-    pub(super) fn table_image(&mut self, t: &Type, images: u32, index: Id) -> Result<Id, String> {
-        let var = match &self.table {
-            Some((v, known)) if known == t => *v,
-            Some(_) => {
-                return Err("the table of computed textures sampled as two kinds of image".into());
-            }
+    /// images of type `t`, of the class `class`, declared at its first use
+    /// (GZ24); GZ31z: an array of each type, each at [`TABLE_BINDING`],
+    /// and the type of the sample's `tag` told to the renderer.
+    pub(super) fn table_image(
+        &mut self,
+        t: &Type,
+        images: u32,
+        index: Id,
+        tag: u16,
+        class: super::Class,
+        load: bool,
+    ) -> Result<Id, String> {
+        let images = images.max(1);
+        let Type::Image {
+            dim,
+            depth,
+            arrayed,
+            ms,
+            ..
+        } = t
+        else {
+            return Err("a table of no image type".into());
+        };
+        let image = super::Image {
+            slot: super::MEMORY_SLOT,
+            binding: TABLE_BINDING,
+            class,
+            ms: *ms,
+            dim: *dim,
+            arrayed: *arrayed,
+            depth: *depth,
+        };
+        let var = match self.table.iter().find(|(known, _)| known == t) {
+            Some((_, v)) => *v,
             None => {
-                let images = images.max(1);
                 if images > MAX_TABLE_IMAGES {
                     return Err(format!(
                         "a table of {images} images, outside 1 to {MAX_TABLE_IMAGES}"
                     ));
                 }
-                if let Type::Image { dim, arrayed, .. } = t
-                    && *dim == num::DIM_CUBE
-                    && *arrayed
-                {
+                if *dim == num::DIM_CUBE && *arrayed {
                     self.m.capability(num::CAP_SAMPLED_CUBE_ARRAY);
                 }
                 self.m
@@ -366,33 +551,21 @@ impl Tx<'_> {
                 self.m
                     .decorate(v, num::DEC_DESCRIPTOR_SET, &[descriptor_set(self.stage)]);
                 self.m.decorate(v, num::DEC_BINDING, &[TABLE_BINDING]);
-                self.table = Some((v, t.clone()));
+                self.table.push((t.clone(), v));
                 self.iface.table_images = images;
-                if let Type::Image {
-                    dim,
-                    depth,
-                    arrayed,
-                    ms,
-                    ..
-                } = t
-                {
-                    let class = match self.bindings.computed {
-                        super::Computed::Table { class, .. } => class,
-                        _ => super::Class::Float,
-                    };
-                    self.iface.table_image = Some(super::Image {
-                        slot: super::MEMORY_SLOT,
-                        binding: TABLE_BINDING,
-                        class,
-                        ms: *ms,
-                        dim: *dim,
-                        arrayed: *arrayed,
-                        depth: *depth,
-                    });
+                if self.iface.table_image.is_none() {
+                    self.iface.table_image = Some(image);
                 }
                 v
             }
         };
+        match self.iface.table_tags.iter_mut().find(|u| u.tag == tag) {
+            Some(u) if u.image != image => {
+                return Err("one sample at a computed offset as two kinds of image".into());
+            }
+            Some(u) => u.load |= load,
+            None => self.iface.table_tags.push(TableTag { tag, image, load }),
+        }
         let ptr_t = Type::Pointer(num::SC_UNIFORM_CONSTANT, Box::new(t.clone()));
         let ptr = self.m.emit(op::ACCESS_CHAIN, &ptr_t, &[var, index]);
         self.non_uniform(ptr);

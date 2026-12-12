@@ -1920,7 +1920,7 @@ fn build(
         Some(table) => Computed::Table {
             images: table.textures.len() as u32,
             samplers: table.samplers.len() as u32,
-            class: table_class(&table.textures).map_err(|e| format!("{what} at {va:#x}: {e}"))?,
+            class: table_class(&table.textures),
         },
     };
     // R1 of GZ25b: a fragment shader's write of a tile offset that no
@@ -1985,6 +1985,10 @@ fn build(
         },
     };
     bindings.computed = computed;
+    if let Some(table) = table {
+        bindings.table_classes =
+            table_classes(table).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+    }
     bindings.bound_samplers = bound_samplers(&words);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
@@ -2000,6 +2004,17 @@ fn build(
             &program,
             &format!("{what} at {va:#x}"),
         )?);
+        // GZ31z: the images of the PBE descriptors at computed offsets.
+        if let Some(table) = table {
+            for (key, at, image) in computed_pbes(table, &format!("{what} at {va:#x}"))? {
+                bindings.address_images.push(
+                    image
+                        .address_image(at, [0, 1, 2, 3])
+                        .map_err(|e| format!("{what} at {va:#x}: the PBE of key {key:#x}: {e}"))?,
+                );
+                bindings.computed_pbes.push((key, at));
+            }
+        }
     }
     // GZ31j: a vertex shader's storage images, by address.
     if stage == Stage::Vertex {
@@ -2083,7 +2098,12 @@ fn build(
         blank: table_blank,
         samplers: table_samplers,
     } = match table {
-        Some(table) => table_parts(i, table, &format!("{what} at {va:#x}"))?,
+        Some(table) => table_parts(
+            i,
+            table,
+            &written_images(&bindings, &program),
+            &format!("{what} at {va:#x}"),
+        )?,
         None => TableParts::default(),
     };
     let mut uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
@@ -2296,7 +2316,14 @@ pub fn storage_images(
     }
     let bytes = |ts: u32| {
         found.textures.get(&ts).ok_or_else(|| {
-            format!("{what}: a storage image of state slot {ts}, which no state store fills")
+            // N2 of GZ31t: a slot of the memory form is no state slot.
+            if ts >= translate::MEMORY_SLOT {
+                format!(
+                    "{what}: a storage image loaded in the memory form (slot {ts}), whose descriptor no trace read"
+                )
+            } else {
+                format!("{what}: a storage image of state slot {ts}, which no state store fills")
+            }
         })
     };
     let mut out = Vec::new();
@@ -2321,6 +2348,25 @@ pub fn storage_images(
         out.push(image.address_image(ts, t.swizzle).map_err(named)?);
     }
     Ok(out)
+}
+
+/// GZ31z: the base addresses of the images a shader writes by address
+/// (`bindings.address_images`): the spilled render targets and the
+/// storage images of its `imgw`s, so a load at a computed offset of one of
+/// them is refused ([`table_parts`]).
+pub fn written_images(bindings: &Bindings, program: &vmlab_hv_agx::program::Program) -> Vec<u64> {
+    let (written, _) = super::compute::image_slots(program);
+    let heap = translate::heap_images(program).unwrap_or_default();
+    bindings
+        .address_images
+        .iter()
+        .filter(|a| {
+            written.contains(&a.slot)
+                || heap.iter().any(|h| h.slot == a.slot)
+                || bindings.computed_pbes.iter().any(|(_, s)| *s == a.slot)
+        })
+        .map(|a| a.layout.base)
+        .collect()
 }
 
 /// The [`SlotDescriptors`] of `program` and its USC `words`, read from
@@ -2599,6 +2645,13 @@ pub fn log_program(what: &str, how: &str, program: &vmlab_hv_agx::program::Progr
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Table {
     pub textures: Vec<[u8; TEXTURE_SIZE]>,
+    /// GZ31z: the tag of each texture's key (`translate::key_tag`): the
+    /// sample that read it.
+    pub tags: Vec<u16>,
+    /// GZ31z (U3 of GZ31t): the PBE descriptor at each key of an `imgw` at
+    /// an offset the program computes (`translate::key_is_pbe`), with its
+    /// key.
+    pub pbes: Vec<(u64, [u8; image::PBE_SIZE])>,
     pub samplers: Vec<[u8; SAMPLER_SIZE]>,
 }
 
@@ -2609,7 +2662,14 @@ pub struct Table {
 pub fn read_table(users: &mut UserVm, slot: u32, keys: &[u64]) -> Result<Table, String> {
     let mut table = Table::default();
     for key in keys {
-        if key & translate::SAMPLER_KEY != 0 {
+        if translate::key_is_pbe(*key) {
+            let at = translate::key_address(*key);
+            let mut bytes = [0u8; image::PBE_SIZE];
+            users
+                .read(slot, at, &mut bytes)
+                .map_err(|f| format!("the PBE descriptor at a computed offset at {at:#x}: {f}"))?;
+            table.pbes.push((*key, bytes));
+        } else if key & translate::SAMPLER_KEY != 0 {
             let at = key & !translate::SAMPLER_KEY;
             let mut bytes = [0u8; SAMPLER_SIZE];
             users.read(slot, at, &mut bytes).map_err(|f| {
@@ -2620,11 +2680,13 @@ pub fn read_table(users: &mut UserVm, slot: u32, keys: &[u64]) -> Result<Table, 
             if !table.samplers.is_empty() {
                 return Err(format!("the key {key:#x} of a texture after a sampler's"));
             }
+            let at = translate::key_address(*key);
             let mut bytes = [0u8; TEXTURE_SIZE];
-            users.read(slot, *key, &mut bytes).map_err(|f| {
-                format!("the descriptor of a texture at a computed offset at {key:#x}: {f}")
+            users.read(slot, at, &mut bytes).map_err(|f| {
+                format!("the descriptor of a texture at a computed offset at {at:#x}: {f}")
             })?;
             table.textures.push(bytes);
+            table.tags.push(translate::key_tag(*key));
         }
     }
     Ok(table)
@@ -2632,7 +2694,11 @@ pub fn read_table(users: &mut UserVm, slot: u32, keys: &[u64]) -> Result<Table, 
 
 /// The sorted keys of a table padded with [`translate::EMPTY_KEY`] to
 /// [`translate::table_entries`], at least one (GZ24).
+///
+/// GZ31z: the keys of PBE descriptors are not among them: an `imgw` finds
+/// its image by address by a key the translation holds.
 pub fn padded_keys(mut keys: Vec<u64>) -> Vec<u64> {
+    keys.retain(|k| !translate::key_is_pbe(*k));
     if keys.is_empty() {
         keys.push(translate::EMPTY_KEY);
     }
@@ -2652,7 +2718,7 @@ pub fn table_samplers_of(table: &Table, declared: u32) -> Result<Vec<HostSampler
     if declared == 0 {
         return Ok(Vec::new());
     }
-    let class = table_class(&table.textures)?;
+    let class = table_class(&table.textures);
     let mut out = Vec::with_capacity(table.samplers.len().max(1));
     for (n, bytes) in table.samplers.iter().enumerate() {
         let one = || -> Result<HostSampler, String> {
@@ -2680,9 +2746,16 @@ pub struct TableParts {
 
 /// The [`TableParts`] of `table` for a translation whose interface is
 /// `i`. Shared by draws and kernels (GZ28v).
+///
+/// GZ31z: element `i` is a view of the image type of the tag of key `i`
+/// (`translate::Interface::table_tags`). A load (`rw`) of a texture whose
+/// image the program also writes, at an address of `written`, is refused
+/// by name: the load reads the table's host copy, made before the draw,
+/// so it would not see the program's own stores (N1 of GZ31t).
 pub fn table_parts(
     i: &translate::Interface,
     table: &Table,
+    written: &[u64],
     what: &str,
 ) -> Result<TableParts, String> {
     let mut out = TableParts {
@@ -2704,13 +2777,30 @@ pub fn table_parts(
         );
     }
     for (n, descriptor) in table.textures.iter().enumerate() {
+        let tag = table.tags.get(n).copied().unwrap_or(0);
+        let used = i.table_tags.iter().find(|u| u.tag == tag);
         let element = translate::Image {
             binding: translate::TABLE_BINDING + n as u32,
-            ..image
+            ..used.map_or(image, |u| u.image)
         };
         let one = || -> Result<TextureUse, String> {
+            if used.is_none() && !i.table_tags.is_empty() {
+                return Err(format!(
+                    "a key of tag {tag:#x}, which no sample of the program has"
+                ));
+            }
             let (descriptor, texture) = null_shaped(*descriptor, &element)?;
             let tree = texture.miptree()?;
+            if used.is_some_and(|u| u.load)
+                && let Some(w) = written
+                    .iter()
+                    .find(|w| (texture.address..texture.address + tree.size).contains(w))
+            {
+                return Err(format!(
+                    "a load at a computed offset of the image at {:#x}, which the program also writes (at {w:#x}): the load reads the table's copy from before the draw, which holds none of the program's stores",
+                    texture.address
+                ));
+            }
             let host = sampling::host_image(&texture, &tree, &element)?;
             Ok(TextureUse {
                 binding: element.binding,
@@ -2725,19 +2815,67 @@ pub fn table_parts(
     Ok(out)
 }
 
-/// The class of the textures of a draw's table (GZ24): one class, as the
-/// table is one array of one image type; `Float` for an empty table.
-pub fn table_class(descriptors: &[[u8; TEXTURE_SIZE]]) -> Result<Class, String> {
-    let mut classes = descriptors
-        .iter()
-        .map(|d| sampling::class(super::cmdbuf::bits(d, 13, 3)));
-    let first = classes.next().unwrap_or(Class::Float);
-    match classes.find(|c| *c != first) {
-        None => Ok(first),
-        Some(other) => Err(format!(
-            "textures at computed offsets of two classes, {first:?} and {other:?}, which one table of one image type does not hold"
-        )),
+/// GZ31z (U3 of GZ31t): the image by address of each PBE descriptor of
+/// `table`, at a slot from `translate::COMPUTED_PBE_SLOT`, with its key:
+/// the images an `imgw` at an offset the program computes writes.
+pub fn computed_pbes(table: &Table, what: &str) -> Result<Vec<(u64, u32, WrittenImage)>, String> {
+    if table.pbes.len() > translate::MAX_COMPUTED_PBES as usize {
+        return Err(format!(
+            "{what}: {} PBE descriptors at computed offsets, past the {}",
+            table.pbes.len(),
+            translate::MAX_COMPUTED_PBES
+        ));
     }
+    let mut out = Vec::new();
+    for (n, (key, bytes)) in table.pbes.iter().enumerate() {
+        let at = translate::key_address(*key);
+        let image = image::decode_pbe(bytes).map_err(|e| {
+            format!("{what}: the PBE descriptor at a computed offset at {at:#x}: {e}")
+        })?;
+        out.push((*key, translate::COMPUTED_PBE_SLOT + n as u32, image));
+    }
+    Ok(out)
+}
+
+/// The class of the textures of a draw's table (GZ24): their one class,
+/// `Float` for an empty table. GZ31z: the class the table's samplers are
+/// made for, and of a sample the probe did not see; with textures of two
+/// classes, each sample takes the class of its tag ([`table_classes`]),
+/// and the samplers `Float`'s.
+pub fn table_class(descriptors: &[[u8; TEXTURE_SIZE]]) -> Class {
+    let mut classes = descriptors.iter().map(descriptor_class);
+    let first = classes.next().unwrap_or(Class::Float);
+    if classes.all(|c| c == first) {
+        first
+    } else {
+        Class::Float
+    }
+}
+
+/// The class of a texture descriptor's format.
+fn descriptor_class(d: &[u8; TEXTURE_SIZE]) -> Class {
+    sampling::class(super::cmdbuf::bits(d, 13, 3))
+}
+
+/// GZ31z: the class of the textures of each tag of `table`, the class the
+/// sample of that tag takes its elements as (`Bindings::table_classes`).
+/// One sample whose keys are of two classes is refused by name, as one
+/// image type does not hold them.
+pub fn table_classes(table: &Table) -> Result<Vec<(u16, Class)>, String> {
+    let mut out: Vec<(u16, Class)> = Vec::new();
+    for (d, tag) in table.textures.iter().zip(&table.tags) {
+        let class = descriptor_class(d);
+        match out.iter().find(|(t, _)| t == tag) {
+            Some((_, c)) if *c != class => {
+                return Err(format!(
+                    "textures at computed offsets of two classes, {c:?} and {class:?}, which the one sample of tag {tag:#x} reads"
+                ));
+            }
+            Some(_) => {}
+            None => out.push((*tag, class)),
+        }
+    }
+    Ok(out)
 }
 
 /// The real form of each probed draw of `plan` (GZ24): the descriptor at

@@ -392,12 +392,13 @@ impl WrittenImage {
             Dimension::D3 => Dimension::D3,
             _ => Dimension::D2Array,
         };
-        if dimension == Dimension::D3 && t.shape.mipmapped && t.first_level != 0 {
-            return Err(format!(
-                "a loaded image: level {} of a mipmapped 3D image",
-                t.first_level
-            ));
-        }
+        // U4 of GZ31t: a view of a later level of a mipmapped 3D image is
+        // taken as a view of a level of any other image. Unlike a PBE
+        // descriptor, a texture descriptor names the image's base width,
+        // height and depth with the view's first level
+        // (`hk_image_view.c`'s `pack_texture`: `depth` is the layout's
+        // depth for a 3D view), so the miptree of its shape has the level
+        // and its minified slices.
         // GZ28m (T4): a texture descriptor names no count of levels, and a
         // view of a level past those its sides give is of an image that
         // has more: the copy kernels of `hk_cmd_meta.c` load the 2D array

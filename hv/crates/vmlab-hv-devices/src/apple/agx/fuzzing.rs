@@ -603,6 +603,8 @@ pub fn shaders(data: &[u8]) -> bool {
                 local_bytes: 256,
                 address_images: Vec::new(),
                 computed: Default::default(),
+                table_classes: Vec::new(),
+                computed_pbes: Vec::new(),
                 count_steps: data.get(1).is_some_and(|b| b & 1 != 0),
                 imageblock: None,
                 point_coord: Default::default(),

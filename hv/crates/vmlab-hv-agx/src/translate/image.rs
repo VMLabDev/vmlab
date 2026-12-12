@@ -220,6 +220,18 @@ impl Tx<'_> {
         }
         let dim = ins.modifier("dim").unwrap_or(u32::MAX);
         let s = Self::address_shape(dim)?;
+        // GZ31z (U3 of GZ31t): a PBE descriptor at an offset the program
+        // computes, by the probe and the images by address of its keys.
+        if heap.kind != Kind::None
+            && let Some(&base) = self
+                .found
+                .computed_pbes
+                .get(&(self.in_preamble, ins.offset))
+        {
+            return self.imgw_computed(base, &texture, |t, img| {
+                t.imgw_by_address(img, &value, &coord, s)
+            });
+        }
         if heap.kind != Kind::None {
             // GZ16e: the image of a PBE descriptor from the heap is reached
             // by address only.
