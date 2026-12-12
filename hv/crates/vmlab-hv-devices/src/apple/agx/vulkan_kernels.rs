@@ -1688,7 +1688,7 @@ impl Gpu {
                 k.module = self
                     .device
                     .create_shader_module(
-                        &vk::ShaderModuleCreateInfo::default().code(&self.host_module(spirv)),
+                        &vk::ShaderModuleCreateInfo::default().code(&self.host_module(spirv)?),
                         None,
                     )
                     .map_err(vkerr("vkCreateShaderModule of a translated kernel"))?;
