@@ -95,7 +95,7 @@ fn tagged(keys: &[u64], t: &crate::translate::Translation) -> Vec<u64> {
             if *k == EMPTY_KEY || k & SAMPLER_KEY != 0 {
                 *k
             } else {
-                k | u64::from(tag) << 48
+                k | u64::from(tag) << 40
             }
         })
         .collect()
@@ -193,7 +193,7 @@ fn the_probe_counts_a_key_that_finds_no_slot() {
     let device = Device::new(&[]);
     // Fill every slot the search for the key tries with another key.
     // The key with the tag of the sample: the main part at byte 6.
-    let key = (SET + 0x40) | 3 << 48;
+    let key = (SET + 0x40) | 3 << 40;
     let first = probe_slot(key);
     for k in 0..PROBE_TRIES {
         let a = PROBE + PROBE_SLOTS_AT + 8 * ((first + k) % PROBE_SLOTS);
@@ -877,7 +877,7 @@ fn one_table_holds_textures_of_two_classes_and_two_image_types() {
     assert!(run(&t.spirv, &device, 0x40).is_empty());
     let mut keys = device.raw_slots();
     keys.sort_unstable();
-    let tagged_key = |tag: u16| (SET + 0x40) | u64::from(tag) << 48;
+    let tagged_key = |tag: u16| (SET + 0x40) | u64::from(tag) << 40;
     assert_eq!(keys, vec![tagged_key(TAG_2D), tagged_key(TAG_ARRAY)]);
     assert_eq!(key_tag(keys[1]), TAG_ARRAY);
     assert_eq!(key_address(keys[1]), SET + 0x40);
@@ -1047,7 +1047,7 @@ fn an_imgw_at_an_offset_the_program_computes_takes_the_probe_and_its_image() {
     let key = keys[0];
     assert!(key_is_pbe(key), "{key:#x}");
     assert_eq!(key_address(key), SET + 0x40);
-    assert_eq!(key_tag(key) & 0xfff, 3);
+    assert_eq!(key_tag(key) & 0x1fff, 3);
     assert_eq!(device.word(IMG), 0xdead_beef, "the probe wrote");
 
     // The real launch writes the texel at (0, 0) of the key's image by
@@ -1119,7 +1119,7 @@ fn an_imgw_through_a_slot_filled_at_a_computed_offset_takes_the_probe_and_its_im
     let key = keys[0];
     assert!(key_is_pbe(key), "{key:#x}");
     assert_eq!(key_address(key), SET + 0x40);
-    assert_eq!(key_tag(key) & 0xfff, 0, "the imgw at byte 0 of the main part");
+    assert_eq!(key_tag(key) & 0x1fff, 0, "the imgw at byte 0 of the main part");
     assert_eq!(device.word(IMG), 0xdead_beef, "the probe wrote");
 
     let mut b = kernel_bindings(Computed::Table {

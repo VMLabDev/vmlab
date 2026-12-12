@@ -34,8 +34,11 @@
 //! two descriptors of one image with two formats or views stay two host
 //! copies. So the shader reads no descriptor itself.
 //!
-//! GZ31z: each computed sample puts its key with its **tag** in bits 48
-//! to 62 ([`key_tag`]): the stage, the part and the offset of the sample.
+//! GZ31z: each computed sample puts its key with its **tag** in bits 40
+//! to 55 ([`key_tag`]): the stage, the part and the offset of the sample.
+//! GZ32b: bits 40 and up, not 48, so the offset of a sample may reach
+//! 16 KiB into its part: a GPU address of the guest's user space has 39
+//! bits (`uat::VA_BITS` of the device).
 //! The renderer reads the class of each tag's textures from their
 //! descriptors ([`Bindings::table_classes`](super::Bindings)), and the
 //! sample takes its keys' elements as an image of that class and of the
@@ -97,17 +100,17 @@ pub const PROBE_BYTES: u64 = PROBE_SLOTS_AT + 8 * PROBE_SLOTS;
 pub const EMPTY_KEY: u64 = u64::MAX;
 
 /// GZ31z: the first bit of a key's tag, and its width: a texture's key
-/// is the descriptor's address (below bit 48) and the tag of the sample
+/// is the descriptor's address (below bit 40) and the tag of the sample
 /// that reads it.
-const TAG_SHIFT: u32 = 48;
-const TAG_MASK: u64 = 0x7fff;
+const TAG_SHIFT: u32 = 40;
+const TAG_MASK: u64 = 0xffff;
 /// The tag's bits for a vertex shader's sample, a preamble's, and the
 /// `imgw` of a PBE descriptor (U3 of GZ31t), and the bytes of a part whose
-/// samples take a tag (the offset in half words in the 12 bits below).
-const TAG_VERTEX: u16 = 1 << 14;
-const TAG_PREAMBLE: u16 = 1 << 13;
-const TAG_PBE: u16 = 1 << 12;
-pub const TAG_PART_BYTES: usize = 2 << 12;
+/// samples take a tag (the offset in half words in the 13 bits below).
+const TAG_VERTEX: u16 = 1 << 15;
+const TAG_PREAMBLE: u16 = 1 << 14;
+const TAG_PBE: u16 = 1 << 13;
+pub const TAG_PART_BYTES: usize = 2 << 13;
 /// The first slot of the images by address of the PBE descriptors of a
 /// table ([`Bindings::computed_pbes`](super::Bindings)), and the most of
 /// them.
@@ -234,7 +237,7 @@ impl Tx<'_> {
         Ok((self.with_tag(key, tag), tag))
     }
 
-    /// `key` with `tag` in its bits 48 to 62.
+    /// `key` with `tag` in its bits 40 to 55.
     fn with_tag(&mut self, key: Id, tag: u16) -> Id {
         let bits = self.m.constant_u64(u64::from(tag) << TAG_SHIFT);
         self.m.emit(op::BITWISE_OR, &u64_type(), &[key, bits])
