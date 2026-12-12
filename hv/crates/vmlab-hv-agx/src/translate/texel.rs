@@ -1396,7 +1396,11 @@ impl Tx<'_> {
         coord: &Operand,
         s: Shape,
     ) -> Result<(), String> {
-        kernel_or_fragment(self)?;
+        // GZ31j: a vertex shader loads a storage image by address too; it
+        // writes none so.
+        if self.stage != super::Stage::Vertex {
+            kernel_or_fragment(self)?;
+        }
         img.format.check()?;
         let class = img.format.class();
         let (va, inside) = self.texel_place(img, coord, s)?;
