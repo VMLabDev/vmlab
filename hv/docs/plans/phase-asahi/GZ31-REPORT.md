@@ -265,7 +265,7 @@ its last recorded case.
 
 ## GZ32i: one thread of a draw at 2^23 steps on RADV (GU25's second half), and the null-descriptor cases of GZ32c on RADV (card #2157)
 
-Codes `I1` to `I7` belong to this section. Its sources are A7 of GZ32a,
+Codes `K1` to `K7` belong to this section. Its sources are A7 of GZ32a,
 W7 of GZ32c (V13 of GZ31v), and GU25 of `GS1-GPU.md`. No Apple file is in
 the repo or in CI (C2). The host GPU was `renderD129` (RADV
 `RAPHAEL_MENDOCINO`, Mesa and `vulkan-radeon` 26.2.6-1,
@@ -277,7 +277,7 @@ folder `/home/vmlab/src/stc/b2157`, code at `86c9b6328`. No device was
 lost: no line of any run names a lost device, a ring timeout or an Xid,
 and every case and every render gave a result.
 
-- **I1. What changed.** A device test,
+- **K1. What changed.** A device test,
   `render_tests::one_thread_of_a_draw_at_up_to_a_threads_most_steps_is_stopped_by_its_own_budget`,
   and a test-only reader of the last render's time on the host and on the
   device (`VulkanRenderer::last_render_time`). The test draws the looping
@@ -295,7 +295,7 @@ and every case and every render gave a result.
   `GZ32i` line a render. On a host with no Vulkan device it returns early.
   `MAX_RENDER_STEPS`, `MAX_THREAD_STEPS`, `SUBMISSION_BOUND_NS` and
   `next_budget` do not change.
-- **I2. GU25's second half on RADV: one thread of a draw at 2^23 steps
+- **K2. GU25's second half on RADV: one thread of a draw at 2^23 steps
   took 86.2 ms on the device in a draw of one fragment, and 88.9 ms in a
   draw of 64.** Three runs gave 86.1 to 86.2 ms and 88.9 to 89.0 ms. The
   time grows in proportion to the steps, about 10.3 ns a step for a
@@ -306,13 +306,13 @@ and every case and every render gave a result.
   (the first run) and `radv-thread-budget-again.txt.gz` (the third; the
   second's log was overwritten by it, its two lines at 2^23 are in the
   table).
-- **I3. On lavapipe** one thread at 2^23 steps took 18.3 ms in a draw of
+- **K3. On lavapipe** one thread at 2^23 steps took 18.3 ms in a draw of
   one fragment. In a draw of 64 the render passed `SUBMISSION_BOUND_NS`
   at 8 tenths (130.9 ms), so the raising stopped there and 2^23 did not
   run (`measure/gz32i/lavapipe-thread-budget.txt.gz`). The first render
   of a start of the test, at a tenth, took 45.3 ms with lavapipe's
   start-up (G16).
-- **I4. The thread budget fits in a submission on this GPU, by 11 %.**
+- **K4. The thread budget fits in a submission on this GPU, by 11 %.**
   `MAX_THREAD_STEPS` (2^23) of a thread of a draw took at most 89.0 ms of
   the 100 ms of `SUBMISSION_BOUND_NS` on RADV's device. The steps of this
   loop are integer arithmetic. A thread of a kernel took 4.2 ns a step at
@@ -323,18 +323,18 @@ and every case and every render gave a result.
   draw's thread was not measured; if it is as much slower as an
   arithmetic step is, a thread of such accesses would pass the bound.
   No bound in the code changed.
-- **I5. W7 and V13 on RADV: the 4 cases of W1 pass**
+- **K5. W7 and V13 on RADV: the 4 cases of W1 pass**
   (`measure/gz32c/cases-robustness.txt`, one start of `deqp-vk` a case, in
   39 s, `measure/gz32i/radv-gz32c-robustness.txt.gz`).
-- **I6. The 37 cases of `measure/gz31v/cases-robustness.txt` all pass on
+- **K6. The 37 cases of `measure/gz31v/cases-robustness.txt` all pass on
   RADV, and all pass on lavapipe** at the same code, one start of
   `deqp-vk` a case each (RADV in 84 s,
   `measure/gz32i/radv-gz31v-robustness.txt.gz`; lavapipe in 110 s,
   `measure/gz32i/lavapipe-gz31v-robustness.txt.gz`). RADV gives no other
   result than lavapipe for any of them. With A8 of GZ32a, V13 of GZ31v
   is answered for these cases.
-- **I7. Left open.** The time on RADV of a draw's thread whose steps are
-  accesses through the address table (I4).
+- **K7. Left open.** The time on RADV of a draw's thread whose steps are
+  accesses through the address table (K4).
 
 The thread at each budget on RADV, from the first run: the render's time
 on the device and on the host in ms.
@@ -353,7 +353,7 @@ on the device and on the host in ms.
 
 The 37 cases (`dEQP-VK.robustness.` left out of each name): the result
 and the case's time in s. *W1*: one of the 4 cases of GZ32c, which also
-ran alone on RADV (I5) and passed.
+ran alone on RADV (K5) and passed.
 
 | Case | Lavapipe | RADV |
 |---|---|---|
@@ -411,6 +411,49 @@ On helios `b2157-cases.sh <case file> [lvp]` runs the first or the
 second, `b2157-devbuild.sh` builds the test binary of `vmlab-hv-devices`,
 `b2157-devradv.sh <filter> <label>` runs its tests on `renderD129` and
 `b2157-devlvp.sh <filter> <label>` on lavapipe in the container.
+
+## GZ32h: the review notes of #2143 and #2144 (N1, N2 of #2143, F1 of #2144, card #2153)
+
+Codes `J1` to `J5` belong to this section. No Apple file is in the repo
+or in CI (C2). The card ran on lavapipe only, in the container of MD15:
+no host GPU and no lock.
+
+- **J1. N1 of #2143.** An `imgw` of the preamble through a state slot
+  that a state store fills at a computed offset (GZ32b) was taken
+  without a word, where a sample in the same position is refused
+  (`translate/sample.rs`). It is now refused by name: "an imgw in the
+  preamble of a slot filled at a computed offset" (`translate/image.rs`,
+  `imgw`). Test:
+  `computed_tests::an_imgw_or_a_sample_in_the_preamble_through_a_slot_filled_at_a_computed_offset_is_refused`
+  (the `imgw` and the `smpi` of GZ32b's tests in the preamble, as a
+  kernel and as a fragment program, each refused by its line).
+- **J2. N2 of #2143.** `compute::image_slots` took an error of
+  `translate::computed_state_slots` as no computed slot
+  (`unwrap_or_default`). It now returns the error, and
+  `compute::translate_kernel`, `draw::storage_images` and
+  `draw::written_images` pass it on with the name of the program. Test:
+  `spill_tests::image_slots_passes_on_an_error_of_the_computed_slots` (a
+  state store in the main part, which `bindless::find` refuses, is
+  refused by name by all three).
+- **J3. F1 of #2144.** The sentence of W4 of GZ32c that said the
+  bindings key the translation is corrected: a draw's shaders are kept
+  per plan by stage, USC word list and link (`known` in `draw.rs`), and
+  the null slots come from the descriptors of that word list, so one key
+  cannot have two sets of null slots within a plan.
+- **J4. The rerun.** The 9 cases of `measure/gz32b/cases-binding_model.txt`
+  on lavapipe (`vulkan-swrast 1:26.3.1-3`, `mesa 1:26.3.1-3`, llvmpipe on
+  LLVM 23.1.5) in its container, on helios on 2026-12-13, in
+  `/home/vmlab/src/stc/b2153`, at `da20f8913` (J1 and J2; the next commit
+  changes only the formatting), with the assets of `gpu-assets` copied:
+  5 pass and 4 fail, the same cases with the same lines as B6 of GZ32b.
+  No new failure. The lines are in `measure/gz32h/lavapipe-binding_model.txt.gz`.
+- **J5. Commands.** `b2153-run.sh ''` on helios (the scripts of GZ32b
+  with `b2153` for `b2143`), which is:
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2153 GZ28_LAVAPIPE=1 GZ28_CASES=hv/docs/plans/phase-asahi/measure/gz32b/cases-binding_model.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh binding_model 0 100000 1
+```
 
 ## GZ32e: a computed `imgw` in a vertex shader, a stale load that overlaps from below, and the doc of `computed_key` (N1 to N3 of the review of #2136, card #2146)
 
@@ -847,9 +890,12 @@ lavapipe only, in the container of MD15: no host GPU and no lock.
   (`sampling::null_slots`, from `sampling::is_null`: the zero page, not
   sparse, every channel the constant 0), and the draw fills it. A level
   query of such a slot is the constant `(0, 0)` and asks the host
-  nothing (`translate/sample.rs`, `query_lod`). The bindings key the
-  translation, so a program keeps one translation for each set of null
-  slots. Test: `a_level_query_of_a_null_descriptor_reads_zero`
+  nothing (`translate/sample.rs`, `query_lod`). The bindings do not key
+  the translation: a draw's shaders are kept per plan by their stage,
+  USC word list and link (`known` in `draw.rs`, `shader`), and the null
+  slots are read from the descriptors of that same word list, so within
+  one plan the null slots of one key cannot differ (GZ32h, F1 of the
+  review of #2144). Test: `a_level_query_of_a_null_descriptor_reads_zero`
   (`vmlab-hv-agx/tests/sample.rs`: the 2D, 2D array, 3D and cube
   queries and the biased one, as 2D and as cube, at every pixel and
   uniform of the test of GZ28t, read `(0, 0, 0, 0)`, ask the host
