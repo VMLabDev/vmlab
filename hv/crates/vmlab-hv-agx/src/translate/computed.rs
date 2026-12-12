@@ -247,14 +247,18 @@ impl Tx<'_> {
     /// ([`Bindings::computed_pbes`](super::Bindings)), each a selection on
     /// the key, which is uniform where the preamble computed the offset,
     /// and counts a miss where no key is the thread's (GX16).
+    /// GZ32b (V10 of GZ31v): so is an `imgw` through a state slot that a
+    /// state store filled at an offset the preamble computes
+    /// ([`KeyFrom::Slot`]), by the key the store kept: the 24 bytes the
+    /// store copied are the PBE descriptor the renderer reads at the key.
     pub(super) fn imgw_computed(
         &mut self,
-        base: u16,
-        offset: &Operand,
+        from: KeyFrom,
+        operand: &Operand,
         mut write: impl FnMut(&mut Self, &super::AddressImage) -> Result<(), String>,
     ) -> Result<(), String> {
         let tag = self.sample_tag()? | TAG_PBE;
-        let key = self.computed_key(base, offset)?;
+        let key = self.key_of(from, operand)?;
         let key = self.with_tag(key, tag);
         match self.bindings.computed {
             Computed::Refused => Err(

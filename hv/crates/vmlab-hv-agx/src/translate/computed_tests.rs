@@ -8,10 +8,12 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::exec::{self, Env, Sample};
+use crate::isa::{Kind, Op};
 use crate::program::from_parts;
 use crate::translate::{
     AddressImage, Bindings, Channel, ChannelKind, Class, Encoding, HEAP_BINDING, KERNEL_PUSH_BYTES,
-    Stage, TexelFormat, TexelLayout, TexelTiling, computed_samples, descriptors, translate,
+    Stage, TexelFormat, TexelLayout, TexelTiling, computed_samples, computed_state_slots,
+    descriptors, translate,
 };
 
 const SMPF_MEMORY: &str = "31814000c8620f4a01000000";
@@ -742,6 +744,10 @@ fn computed_load() -> crate::program::Program {
 /// and give the fetches it asked for: binding, x, y and level.
 fn run_load(spirv: &[u32], device: &Device, offset: u32) -> Vec<[u32; 4]> {
     let mut uniforms = vec![0u32; 32];
+    // The set in `du8` for the memory form, and in `du4` for a state
+    // store (GZ32b).
+    uniforms[4] = SET as u32;
+    uniforms[5] = (SET >> 32) as u32;
     uniforms[8] = SET as u32;
     uniforms[9] = (SET >> 32) as u32;
     uniforms[10] = offset;
@@ -1066,5 +1072,128 @@ fn an_imgw_at_an_offset_the_program_computes_takes_the_probe_and_its_image() {
     device.words.borrow_mut().insert(IMG, 0xdead_beef);
     run_kernel(&t.spirv, &device, &pbe_uniforms(0x80));
     assert_eq!(device.word(IMG), 0xdead_beef, "a key the probe did not see");
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 1);
+}
+
+// GZ32b (V10 of GZ31v): an `imgw` and an image load (`rw`) through a state
+// slot that a state store of the preamble fills at an offset the preamble
+// computes, as Mesa's Vulkan driver writes a storage image of
+// `descriptorset_random` (`load ts0, du2, r1` after `imul` and `iadd` of an
+// index it loads): here `mov r4, u10` and `load ts0, du4, r4` in the
+// preamble, as in class B above.
+
+/// `imgw r8_r9_r10_r11, ts0, r6, 0, 2d`: [`IMGW_COMPUTED`] through `ts0`.
+const IMGW_TS0: &str = "f1a18c80004a0000";
+/// `smpi r8, ts0, ss0, r6, u48l, rw, 2d, x, lod_min, a`:
+/// [`SMPI_RW_DU8_R5`] through `ts0`.
+const SMPI_RW_TS0: &str = "71a10c20006a210000100000";
+
+fn slot_program(main: &[&str]) -> crate::program::Program {
+    let pre = bytes(&[PRE_MOV_R4, TS0_R4, STOP]);
+    from_parts(&bytes(main), Some(&pre)).unwrap()
+}
+
+/// The probe puts the key of the PBE descriptor the store would copy, with
+/// the tag of the `imgw` and the PBE bit, and writes nothing; the real
+/// launch writes the texel into the image by address of that key, and a
+/// key the probe did not see writes nothing and counts a miss. Without a
+/// probe the store is refused by name, as before.
+#[test]
+fn an_imgw_through_a_slot_filled_at_a_computed_offset_takes_the_probe_and_its_image() {
+    let p = slot_program(&[IMGW_TS0, STOP]);
+    let main = &p.main[0];
+    assert_eq!((main.op, main.srcs[1].kind, main.srcs[2].kind), (Op::Imgw, Kind::None, Kind::Ts));
+    assert_eq!(computed_samples(&p).unwrap(), 1);
+    assert_eq!(computed_state_slots(&p).unwrap(), vec![0]);
+    let e = translate(&p, Stage::Kernel, &kernel_bindings(Computed::Refused)).unwrap_err();
+    assert!(e.why.contains("ran no probe"), "{e}");
+
+    let t = translate(&p, Stage::Kernel, &kernel_bindings(Computed::Probe)).unwrap();
+    let device = Device::new(&[]);
+    for i in 0..16 {
+        device.words.borrow_mut().insert(IMG + 4 * i, 0xdead_beef);
+    }
+    run_kernel(&t.spirv, &device, &class_b_uniforms(0x40));
+    let keys = device.raw_slots();
+    assert_eq!(keys.len(), 1);
+    let key = keys[0];
+    assert!(key_is_pbe(key), "{key:#x}");
+    assert_eq!(key_address(key), SET + 0x40);
+    assert_eq!(key_tag(key) & 0xfff, 0, "the imgw at byte 0 of the main part");
+    assert_eq!(device.word(IMG), 0xdead_beef, "the probe wrote");
+
+    let mut b = kernel_bindings(Computed::Table {
+        images: 0,
+        samplers: 0,
+        class: Class::Float,
+    });
+    b.computed_pbes = vec![(key, COMPUTED_PBE_SLOT)];
+    b.address_images = vec![pbe_image()];
+    let t = translate(&p, Stage::Kernel, &b).unwrap();
+    let device = Device::new(&[EMPTY_KEY]);
+    map_page(&device, IMG);
+    for i in 0..16 {
+        device.words.borrow_mut().insert(IMG + 4 * i, 0xdead_beef);
+    }
+    run_kernel(&t.spirv, &device, &class_b_uniforms(0x40));
+    assert_eq!(device.word(IMG), 0, "the texel of the key's image");
+    assert_eq!(device.word(IMG + 4), 0xdead_beef);
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+    device.words.borrow_mut().insert(IMG, 0xdead_beef);
+    run_kernel(&t.spirv, &device, &class_b_uniforms(0x80));
+    assert_eq!(device.word(IMG), 0xdead_beef, "a key the probe did not see");
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 1);
+
+    // A fragment program takes the same `imgw`: it was refused as a state
+    // slot that the draw names no image of by address (GZ28e).
+    translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+    let mut b = bindings(Computed::Table {
+        images: 0,
+        samplers: 0,
+        class: Class::Float,
+    });
+    b.computed_pbes = vec![(key, COMPUTED_PBE_SLOT)];
+    b.address_images = vec![pbe_image()];
+    translate(&p, Stage::Fragment, &b).unwrap();
+}
+
+/// A fragment program's image load through the slot takes the probe and
+/// the table as a load in the memory form at a computed offset does
+/// (GZ31t): the probe puts the key and loads nothing, and the real draw
+/// fetches the texel from the table's element of its key.
+#[test]
+fn an_image_load_through_a_slot_filled_at_a_computed_offset_fetches_from_the_table() {
+    let p = slot_program(&[LDIMM_R6_3, LDIMM_R7_0, SMPI_RW_TS0, WAIT_A, STOP]);
+    assert_eq!(computed_state_slots(&p).unwrap(), vec![0]);
+    let t = translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+    let device = Device::new(&[]);
+    for i in [2u32, 0, 2] {
+        assert!(
+            run_load(&t.spirv, &device, 32 * i).is_empty(),
+            "the probe loaded"
+        );
+    }
+    let mut keys = device.slots();
+    keys.sort_unstable();
+    assert_eq!(keys, [SET, SET + 64]);
+
+    let computed = Computed::Table {
+        images: 2,
+        samplers: 0,
+        class: Class::Uint,
+    };
+    let t = translate(&p, Stage::Fragment, &bindings(computed)).unwrap();
+    assert!(t.interface.table_tags.iter().all(|u| u.load));
+    let device = Device::new(&tagged(&[SET, SET + 64], &t));
+    for (i, offset) in [0u32, 64].into_iter().enumerate() {
+        let asked = run_load(&t.spirv, &device, offset);
+        assert_eq!(
+            asked,
+            [[TABLE_BINDING + i as u32, 3, 0, 0]],
+            "offset {offset}"
+        );
+    }
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+    run_load(&t.spirv, &device, 128);
     assert_eq!(device.word(PROBE + PROBE_MISSES), 1);
 }

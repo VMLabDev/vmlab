@@ -613,9 +613,10 @@ impl Tx<'_> {
         // fetch of the table's host copy of its image, as a kernel's is
         // (the fall through below): Mesa's Vulkan driver loads an element
         // of an array of storage images so (dEQP's
-        // `binding_model.descriptorset_random`).
-        let computed_load =
-            fetch && matches!(computed, Some(KeyFrom::Memory(_))) && self.stage == Stage::Fragment;
+        // `binding_model.descriptorset_random`). GZ32b: so is a load
+        // through a state slot that a state store filled at an offset the
+        // preamble computes, by the key the store kept.
+        let computed_load = fetch && computed.is_some() && self.stage == Stage::Fragment;
         if image_load && !(fetch && self.stage == Stage::Kernel) && !computed_load {
             return Err("rw outside a fetch of a kernel".into());
         }

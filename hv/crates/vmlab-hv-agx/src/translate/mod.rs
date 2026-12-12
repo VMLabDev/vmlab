@@ -70,7 +70,7 @@ mod subgroup;
 mod texel;
 mod vertex;
 
-pub use bindless::computed_samples;
+pub use bindless::{computed_samples, computed_state_slots};
 pub use bindless::{
     Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, HEAP_IMAGE_SLOT, HeapImage,
     MAX_HEAP_IMAGES, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors, heap_images,
@@ -1265,14 +1265,11 @@ impl<'a> Tx<'a> {
             // every store, atomic, tile write and image write; an atomic's
             // old value reads 0.
             // GZ31z: but an `imgw` at an offset the program computes puts
-            // its key.
+            // its key; GZ32b: so does one through a state slot filled at an
+            // offset the preamble computes.
             Op::Store | Op::StTile | Op::Imgw | Op::Imgwblk
                 if self.bindings.computed == Computed::Probe
-                    && !(ins.op == Op::Imgw
-                        && self
-                            .found
-                            .computed_pbes
-                            .contains_key(&(self.in_preamble, ins.offset))) => {}
+                    && !(ins.op == Op::Imgw && self.found.imgw_computed(self.in_preamble, ins)) => {}
             Op::Atomic | Op::Latomic if self.bindings.computed == Computed::Probe => {
                 let d = ins.dests[0];
                 if d.kind != Kind::None {
