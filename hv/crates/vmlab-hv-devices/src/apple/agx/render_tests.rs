@@ -1629,6 +1629,93 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
     }
 }
 
+/// S3 of GZ31h (GZ31u): the background program loads two attachments that
+/// the job does not store, of different classes: an `r32_uint` one from
+/// texture slot 0 into tile offset 0 and an `r8g8b8a8_unorm` one from
+/// slot 2 into offset 4, as Mesa's `hk_build_bg_eot` builds it for a
+/// render pass that loads both and stores neither. Each load samples an
+/// image of no contents of the class its discarded write has, and the
+/// program is not refused. This needs no device.
+#[test]
+fn loads_of_two_unstored_attachments_of_different_classes_are_discarded() {
+    use vmlab_hv_agx::translate::Class;
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "load");
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    // Two of the corpus's load programs one after the other: the second's
+    // `smpi` names ts2 (bits 32:37) and its `st_tile` offset 4 (bits
+    // 28:34), then one `stop`.
+    let code: Vec<u8> = [
+        "72001004",
+        "72021104",
+        "7101400000e20100",
+        "3800",
+        "0901000210fc0003",
+        "72001004",
+        "72021104",
+        "7101400002e20f00",
+        "3800",
+        "09010044f0fc0003",
+        "8800",
+        "08000800080008000800080008000800",
+    ]
+    .concat()
+    .as_bytes()
+    .chunks(2)
+    .map(|h| u8::from_str_radix(std::str::from_utf8(h).unwrap(), 16).unwrap())
+    .collect();
+    write(BG_CODE, &code);
+    let before = [
+        target::encode_texture_word(0, 1, USC_PAGE + 0x700),
+        target::encode_texture_word(2, 1, USC_PAGE + 0x700),
+    ];
+    write(BG_WORDS, &program_words(&before, BG_CODE, 0, None));
+    let fragment = super::queue::Fragment {
+        width: WIDTH,
+        height: HEIGHT,
+        usc_base: fuzzing::UVA,
+        eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
+        bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
+        zs: Default::default(),
+        sampler_heap: 0,
+        sampler_count: 0,
+        multisamplectl: 0,
+        oclqry_base: 0,
+    };
+    // Render target 2 is the one stored, at offset 8.
+    let stored = Target {
+        index: 2,
+        format: Format::Rgba8Unorm,
+        layout: Layout::Linear { stride: STRIDE },
+        width: WIDTH,
+        height: HEIGHT,
+        address: LINEAR,
+        view: target::View::PLAIN,
+    };
+    let tile = target::Tilebuffer {
+        offsets: vec![(8, 2)],
+        samples: 1,
+        layered: false,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let bg = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &[stored], &tile)
+        .unwrap_or_else(|why| panic!("{why}"));
+    // Offset 0 goes to number 0 and offset 4 to number 1, the free ones;
+    // each texture is bound to the number its slot names, of the class
+    // its write has.
+    assert_eq!(bg.discarded, [(0, Class::Uint), (1, Class::Float)]);
+    let mut outputs = bg.outputs.clone();
+    outputs.sort_unstable();
+    assert_eq!(outputs, [0, 1]);
+    let mut loaded: Vec<u32> = bg.textures.iter().map(|t| t.1).collect();
+    loaded.sort_unstable();
+    assert_eq!(loaded, [0, 1]);
+}
+
 /// Every pixel of target `which` of the scene is `pixel` (by whether the
 /// target is BGRA) within one step of each channel, and no byte of padding
 /// is written.
