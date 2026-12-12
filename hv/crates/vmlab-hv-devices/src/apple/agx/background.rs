@@ -357,24 +357,32 @@ pub fn background(
     let unmapped = unmapped_writes(&program, tile);
     let (map, mut discarded) =
         discard_map(&unmapped, targets, tile).map_err(|why| format!("{what}: {why}"))?;
-    // The load of an attachment that is not stored samples the class of
-    // the writes that are discarded, which must be one.
-    let discarded_class = match unmapped.first() {
-        Some((_, c)) if unmapped.iter().all(|(_, d)| d == c) => Some(*c),
-        _ => None,
-    };
     let mut textures = Vec::new();
     for word in &list.textures {
         for ts in word.start..word.start + word.count {
             let rt = ts / 2;
             match target_of(rt) {
                 Some(t) if ts % 2 == 0 => textures.push((ts, class(t.format))),
-                None if ts % 2 == 0 && rt < target::MAX_TARGETS && discarded_class.is_some() => {
-                    let class = discarded_class.unwrap();
+                // F3 of GZ26b, and S3 of GZ31h: the load of an attachment
+                // that the job does not store (Mesa's `hk_build_bg_eot`
+                // loads each attachment of load op LOAD, stored or not).
+                // Its writes are discarded, so what it samples is never
+                // seen: an image of no contents. The class only has to be
+                // the one the host makes that image of, which is the
+                // class `discarded` holds for the number. A number that
+                // has none takes the class of the discarded writes, the
+                // first one where several attachments of different
+                // classes are loaded and not stored (S3), else float.
+                None if ts % 2 == 0 && rt < target::MAX_TARGETS => {
+                    let class = match discarded.iter().find(|(r, _)| *r == rt) {
+                        Some((_, c)) => *c,
+                        None => {
+                            let c = unmapped.first().map_or(Class::Float, |(_, c)| *c);
+                            discarded.push((rt, c));
+                            c
+                        }
+                    };
                     textures.push((ts, class));
-                    if !discarded.iter().any(|(r, _)| *r == rt) {
-                        discarded.push((rt, class));
-                    }
                 }
                 _ => {
                     return Err(format!(

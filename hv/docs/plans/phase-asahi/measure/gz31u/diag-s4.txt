@@ -1,0 +1,2 @@
+dEQP-VK.renderpasses.renderpass1.suballocation.multisample_resolve.r16g16b16a16_uint.samples_4_resolve_level_2
+dEQP-VK.renderpasses.renderpass2.suballocation.multisample_resolve.r8g8b8a8_uint.samples_4_resolve_level_2
