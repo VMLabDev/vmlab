@@ -207,7 +207,7 @@ impl Tx<'_> {
     /// GZ31z: the tag of the sample being translated: the stage, the part
     /// and its offset.
     pub(super) fn sample_tag(&self) -> Result<u16, String> {
-        if self.current >= TAG_PART_BYTES || self.current % 2 != 0 {
+        if self.current >= TAG_PART_BYTES || !self.current.is_multiple_of(2) {
             return Err(format!(
                 "a sample at a computed offset at byte {} of its part, past the {TAG_PART_BYTES} a key's tag holds",
                 self.current
