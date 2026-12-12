@@ -410,8 +410,9 @@ fn a_load_of_a_normalised_format_into_16_bit_registers_converts_to_half_floats()
         let d = ins.dests[0];
         assert_eq!((d.kind, d.value, d.size, d.count), (Kind::Reg, 16, 16, 4));
         assert!(
-            ins.disasm(0)
-                .contains(&format!("load     r8l_r8h_r9l_r9h, du0, r0, lsl 2, {name}, xyzw")),
+            ins.disasm(0).contains(&format!(
+                "load     r8l_r8h_r9l_r9h, du0, r0, lsl 2, {name}, xyzw"
+            )),
             "{}",
             ins.disasm(0)
         );
@@ -433,7 +434,12 @@ fn a_load_of_a_normalised_format_into_16_bit_registers_converts_to_half_floats()
             });
             let fx = run(&t.spirv, &uniforms(VA), &memory, v).unwrap();
             let p = fx.position.unwrap();
-            let halves = [p[0] as u16, (p[0] >> 16) as u16, p[1] as u16, (p[1] >> 16) as u16];
+            let halves = [
+                p[0] as u16,
+                (p[0] >> 16) as u16,
+                p[1] as u16,
+                (p[1] >> 16) as u16,
+            ];
             for c in 0..4 {
                 let got = f64::from(half_to_f32(halves[c]));
                 // Within half a step of a half float at the value: the
