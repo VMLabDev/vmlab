@@ -870,10 +870,10 @@ fn aliases_held(held: &[WrittenImage], images: &[ImageUse]) -> bool {
 }
 
 /// Add `images` to the images the job holds, each once.
-fn hold(held: &mut Vec<WrittenImage>, images: &[WrittenImage]) {
+fn hold(held: &mut Vec<WrittenImage>, images: impl IntoIterator<Item = WrittenImage>) {
     for i in images {
-        if !held.contains(i) {
-            held.push(*i);
+        if !held.contains(&i) {
+            held.push(i);
         }
     }
 }
@@ -948,7 +948,7 @@ pub fn run(
                 device.forget_images();
                 held.clear();
             }
-            hold(&mut held, &images);
+            hold(&mut held, images);
             let bytes = device.probe(users, dispatch)?;
             if by_address {
                 device.forget_images();
@@ -1049,7 +1049,7 @@ pub fn run(
             device.forget_images();
             held.clear();
         }
-        hold(&mut held, &dispatch.images.iter().map(|u| u.image).collect::<Vec<_>>());
+        hold(&mut held, dispatch.images.iter().map(|u| u.image));
         stored |= dispatch.stores;
         device.dispatch(users, dispatch)?;
         pending = true;
