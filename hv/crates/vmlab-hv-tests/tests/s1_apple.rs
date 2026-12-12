@@ -1246,7 +1246,10 @@ fn watched_deqp_output_survives_split_lines_and_a_restart() {
     let out = log.poll("@@B2@@", "@@E2@@", |_| {}).unwrap();
     assert_eq!(log.bytes, restart);
     let last = settle_start(&first.again, &results(&out));
-    assert_eq!(last.records, [("dEQP-VK.c".into(), Some("Pass (OK)".into()))]);
+    assert_eq!(
+        last.records,
+        [("dEQP-VK.c".into(), Some("Pass (OK)".into()))]
+    );
     assert!(last.again.is_empty());
 }
 
