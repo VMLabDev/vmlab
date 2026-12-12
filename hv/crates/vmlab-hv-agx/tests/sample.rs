@@ -148,6 +148,7 @@ fn bindings(p: &Value) -> Bindings {
         uvs_varyings: false,
         float_targets: Vec::new(),
         sint_targets: Vec::new(),
+        target_components: Vec::new(),
         local_size: [0; 3],
         heap_samplers: 0,
         bound_samplers: 0,

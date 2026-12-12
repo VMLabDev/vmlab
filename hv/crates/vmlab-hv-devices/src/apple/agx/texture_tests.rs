@@ -393,6 +393,78 @@ fn a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel() {
     assert_eq!(same, before);
 }
 
+/// GZ31m (L6 of GZ31l, #2106): a multisampled compressed texture, a
+/// render target a shader samples, has a solid tile where Mesa's driver
+/// cleared it. Its tile is 16 by 16 samples, so 8 by 8 pixels of 4
+/// samples and 16 by 8 of 2, and `libagx_fast_clear` writes the colour
+/// into every sample of the tile's first 8 pixels. Through its metadata
+/// the tile is the colour in every sample of each of its pixels, a tile
+/// cut by the image's edge as far as the image goes, and every other
+/// sample keeps its value; copies that differ in one sample are refused
+/// by name.
+#[test]
+fn a_solid_tile_of_a_multisampled_texture_is_its_colour_in_every_sample() {
+    for (samples, pw, ph) in [(4u32, 8u32, 8u32), (2, 16, 8)] {
+        // 40 by 20 pixels: the last column and row of tiles are cut.
+        let mut s = shape(Tiling::Gpu, RGBA8, 40, 20);
+        s.samples = samples;
+        s.compressed = true;
+        let t = Miptree::new(s).unwrap();
+        let m = t.metadata.as_ref().unwrap();
+        let host = pattern(&t);
+        let mut guest = vec![0u8; t.size as usize];
+        t.to_guest(&host, &mut guest);
+        let colour = [0x10u8, 0x20, 0x30, 0xff];
+        let n = 4 * samples as usize;
+        let mut meta = vec![0u8; m.size as usize];
+        t.mark_uncompressed(&mut meta);
+        let at = |x, y| t.metadata_offset(0, 0, x, y).unwrap() as usize;
+        let (tw, th) = (40u32.div_ceil(pw), 20u32.div_ceil(ph));
+        // Tile (1, 1) and the cut last tile solid, each as the clear
+        // writes it: every sample of its first 8 pixels.
+        let solid = [(1, 1), (tw - 1, th - 1)];
+        for &(tx, ty) in &solid {
+            meta[at(tx, ty)..at(tx, ty) + 8]
+                .copy_from_slice(&solid_tile_word(4).unwrap().to_le_bytes());
+            let first = t.offset(0, 0, tx * pw, ty * ph) as usize;
+            for k in 0..8 * samples as usize {
+                guest[first + 4 * k..first + 4 * k + 4].copy_from_slice(&colour);
+            }
+        }
+        let before = guest.clone();
+        let mut read = guest.clone();
+        assert_eq!(t.resolve_compression(&mut read, &meta), Ok(0));
+        for y in 0..20 {
+            for x in 0..40 {
+                let o = t.offset(0, 0, x, y) as usize;
+                let inside = solid.contains(&(x / pw, y / ph));
+                for k in 0..samples as usize {
+                    let o = o + 4 * k;
+                    let want = if inside {
+                        &colour[..]
+                    } else {
+                        &before[o..o + 4]
+                    };
+                    assert_eq!(
+                        &read[o..o + 4],
+                        want,
+                        "{samples} samples: ({x}, {y}) sample {k}"
+                    );
+                }
+            }
+        }
+        // One sample of the copies differs: refused by name.
+        let first = t.offset(0, 0, pw, ph) as usize;
+        let mut differ = guest.clone();
+        differ[first + 8 * n - 4] ^= 1;
+        let e = t.resolve_compression(&mut differ, &meta).unwrap_err();
+        assert!(
+            e.contains(&format!("{} colours differ", 8 * samples)),
+            "{e}"
+        );
+    }
+}
+
 /// GZ28l (F9): a texture view is read through its last level. A view of
 /// one level of a block-compressed image in a format of its blocks names
 /// the image's `Page-aligned layers`, so its padded span is a page from the
