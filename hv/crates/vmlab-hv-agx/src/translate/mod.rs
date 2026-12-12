@@ -499,8 +499,10 @@ pub fn translate(
     if bindings.computed == Computed::Refused
         && let Some((part, offset, op)) = found.first_computed()
     {
-        let why = if op == "smpf" {
+        let why = if part == "main" {
             "a texture at an offset the thread computes, and the draw ran no probe (rung 2 of GD18, GZ24)"
+        } else if matches!(op, "smpf" | "smpi") {
+            "a texture at an offset that the preamble computes, and the draw ran no probe (rung 2 of GD18, GZ31s)"
         } else {
             "a descriptor offset that the preamble computes, and the draw ran no probe (rung 2 of GD18, GZ28v)"
         };
