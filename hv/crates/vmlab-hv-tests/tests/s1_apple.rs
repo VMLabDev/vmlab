@@ -1175,6 +1175,44 @@ fn shell(machine: &mut Running, serial: &mut UnixStream, n: &mut u32, command: &
     log[from..to].to_string()
 }
 
+/// [`shell`] for a command that runs long: `each` is called with the
+/// machine and the output so far, every 100 ms while the command runs and
+/// once with the whole output (GZ31x: the host time of each case of a
+/// start of `deqp-vk` as its line comes).
+fn shell_watched(
+    machine: &mut Running,
+    serial: &mut UnixStream,
+    n: &mut u32,
+    command: &str,
+    mut each: impl FnMut(&Running, &str),
+) -> String {
+    *n += 1;
+    let (begin, end) = (format!("@@B{}@@", *n), format!("@@E{}@@", *n));
+    let line = format!("echo @@B$(({}))@@; {command}; echo @@E$(({}))@@\n", *n, *n);
+    serial.write_all(line.as_bytes()).unwrap();
+    loop {
+        let log = machine.serial();
+        if let Some(from) = log.rfind(&begin).map(|at| at + begin.len()) {
+            if let Some(to) = log[from..].find(&end) {
+                let out = log[from..from + to].to_string();
+                each(machine, &out);
+                return out;
+            }
+            each(machine, &log[from..]);
+        }
+        if log.contains("Kernel panic") {
+            panic!("the guest kernel panicked\n{}", machine.diagnostics());
+        }
+        if machine.child.0.try_wait().unwrap().is_some() {
+            panic!(
+                "the machine ended before {end:?}\n{}",
+                machine.diagnostics()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// The sum over the CPUs of each line of `/proc/interrupts` that holds
 /// `name`, and the count of each CPU.
 fn interrupts(table: &str, name: &str) -> (u64, Vec<u64>) {
@@ -6325,35 +6363,69 @@ fn a_textured_mipmapped_quad_with_two_samplers_on_mesa_honeykrisp_is_read_back()
     machine.quit();
 }
 
-/// The result of each case of a run of `deqp-vk`: the name, and the status
-/// word of the line after it (`Pass`, `Fail`, `NotSupported`, ...).
-fn deqp_results(out: &str) -> Vec<(String, String)> {
-    let mut results = Vec::new();
-    let mut case: Option<String> = None;
+/// The status words a line of `deqp-vk` gives a case with (its
+/// `qpGetTestResultName`; `DeviceLost` and `Waiver` since GZ31x).
+const DEQP_RESULTS: &[&str] = &[
+    "Pass",
+    "Fail",
+    "NotSupported",
+    "QualityWarning",
+    "CompatibilityWarning",
+    "InternalError",
+    "Crash",
+    "Timeout",
+    "ResourceError",
+    "DeviceLost",
+    "Waiver",
+];
+
+/// One case of a run of `deqp-vk`, as its output shows it: the name, the
+/// line of its result (none when `deqp-vk` gave none), and the output from
+/// its `Test case` line to the next.
+#[derive(Debug, PartialEq)]
+struct DeqpCase {
+    name: String,
+    result: Option<String>,
+    text: String,
+}
+
+/// The cases of a run of `deqp-vk` in the order it ran them; the text
+/// before the first case goes with the first.
+fn deqp_cases(out: &str) -> Vec<DeqpCase> {
+    let mut cases: Vec<DeqpCase> = Vec::new();
+    let mut before = String::new();
     for line in out.lines() {
         if let Some(rest) = line.trim().strip_prefix("Test case '") {
-            case = rest.split('\'').next().map(str::to_string);
-        } else if let Some(name) = &case {
+            cases.push(DeqpCase {
+                name: rest.split('\'').next().unwrap_or("").to_string(),
+                result: None,
+                text: std::mem::take(&mut before),
+            });
+        }
+        let Some(case) = cases.last_mut() else {
+            before.push_str(line);
+            before.push('\n');
+            continue;
+        };
+        case.text.push_str(line);
+        case.text.push('\n');
+        if case.result.is_none() && !line.trim().starts_with("Test case '") {
             let word = line.trim().split([' ', '(']).next().unwrap_or("");
-            if [
-                "Pass",
-                "Fail",
-                "NotSupported",
-                "QualityWarning",
-                "CompatibilityWarning",
-                "InternalError",
-                "Crash",
-                "Timeout",
-                "ResourceError",
-            ]
-            .contains(&word)
-            {
-                results.push((name.clone(), line.trim().to_string()));
-                case = None;
+            if DEQP_RESULTS.contains(&word) {
+                case.result = Some(line.trim().to_string());
             }
         }
     }
-    results
+    cases
+}
+
+/// The result of each case of a run of `deqp-vk`: the name, and the status
+/// word of the line after it (`Pass`, `Fail`, `NotSupported`, ...).
+fn deqp_results(out: &str) -> Vec<(String, String)> {
+    deqp_cases(out)
+        .into_iter()
+        .filter_map(|case| Some((case.name, case.result?)))
+        .collect()
 }
 
 /// The dEQP baseline of row GZ23: `dEQP-VK.api.smoke.triangle` and the 163
@@ -7296,22 +7368,190 @@ fn the_deqp_vk_sample_of_gz28_passes() {
     machine.quit();
 }
 
+/// What the runner of [`deqp_vk_cases_each_give_a_result`] counts, and
+/// the file its lines go to.
+struct Tally {
+    row: String,
+    record: Option<std::fs::File>,
+    counts: std::collections::BTreeMap<String, usize>,
+    missing: Vec<String>,
+    cut: Vec<String>,
+}
+
+impl Tally {
+    /// The lines of one case: `first` (its `@I` or `@S` lines), the
+    /// kernel's lines in `out` and in `ring` (`@C`, `@K`), its result
+    /// (`@R`), its host time (`@T`) and the lines of vmlab-hv `hv` (`@H`).
+    #[allow(clippy::too_many_arguments)]
+    fn case(
+        &mut self,
+        name: &str,
+        result: Option<&str>,
+        out: &str,
+        ring: &str,
+        took: f64,
+        first: Vec<String>,
+        hv: &[String],
+    ) {
+        let row = &self.row;
+        let mut lines = first;
+        // GZ31n: a kernel line on the console in spite of the level, by
+        // the case whose output it came into, and the kernel's lines of
+        // the case from its ring.
+        for (line, inside) in kernel_lines_in(out) {
+            if inside {
+                eprintln!("{row} {name}: the kernel cut a line of the console: {line}");
+                self.cut.push(format!("{name}: {line}"));
+                lines.push(format!("@C {name} {line}"));
+            } else {
+                lines.push(format!("@K {name} {line}"));
+            }
+        }
+        lines.extend(
+            ring.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| format!("@K {name} {line}")),
+        );
+        match result {
+            Some(result) => {
+                let word = result.split([' ', '(']).next().unwrap_or("").to_string();
+                *self.counts.entry(word).or_default() += 1;
+                lines.push(format!("@R {name} {result}"));
+            }
+            None => {
+                self.missing.push(name.to_string());
+                lines.push(format!("@R {name} NoResult"));
+                eprintln!("{out}");
+            }
+        }
+        eprintln!("{}", lines.last().unwrap());
+        lines.push(format!("@T {name} {took:.1}"));
+        lines.extend(hv.iter().map(|line| format!("@H {name} {line}")));
+        self.write(&lines);
+    }
+
+    /// Each case's lines go out as soon as it has its result, so a run
+    /// that is ended part-way keeps what it measured.
+    fn write(&mut self, lines: &[String]) {
+        if let Some(file) = self.record.as_mut() {
+            for line in lines {
+                writeln!(file, "{line}").unwrap();
+            }
+        }
+    }
+}
+
+/// The commands that write the case file `path` of `names` in the guest's
+/// shell, one name a line, each command at most `budget` bytes of names
+/// (and at least one name), so that a typed line stays short.
+fn case_file_commands(names: &[&str], path: &str, budget: usize) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut words = String::new();
+    let flush = |words: &mut String, commands: &mut Vec<String>| {
+        let to = if commands.is_empty() { ">" } else { ">>" };
+        commands.push(format!("printf '%s\\n'{words} {to}{path}"));
+        words.clear();
+    };
+    for name in names {
+        assert!(!name.contains('\''), "{name:?} is a case name");
+        if !words.is_empty() && words.len() + name.len() + 3 > budget {
+            flush(&mut words, &mut commands);
+        }
+        words.push_str(&format!(" '{name}'"));
+    }
+    if !words.is_empty() || commands.is_empty() {
+        flush(&mut words, &mut commands);
+    }
+    commands
+}
+
+/// One start of `deqp-vk` over a case file, as the runner settles it
+/// (GZ31x).
+#[derive(Debug, PartialEq)]
+struct Settled<'a> {
+    /// The cases recorded, in the order they ran, with their results.
+    records: Vec<(String, Option<String>)>,
+    /// The case that ended the start before all its cases ran.
+    bad: Option<String>,
+    /// The cases of the start that did not run, or ran after `bad`, in
+    /// the order they were given: the next start runs them.
+    again: Vec<&'a str>,
+}
+
+/// The result words after which a start of `deqp-vk` runs no case that
+/// counts: it ends its session (`DeviceLost` with
+/// `--deqp-terminate-on-device-lost`, on by default, and
+/// `ResourceError`), or it crashed or hung.
+const DEQP_ENDS_A_START: &[&str] = &["DeviceLost", "ResourceError", "Crash", "Timeout"];
+
+/// The cases of one start of `deqp-vk` over the case file of `given`:
+/// `ran` is each case it started, in its order, with its result. The
+/// cases up to the first that gave no result or a result of
+/// [`DEQP_ENDS_A_START`] are recorded, and that case is the one that ended
+/// the start; a start that ran fewer cases than it was given without one
+/// was ended by its last case. A start that ran no case records the first
+/// case given, with no result, so that each start records one case at
+/// least.
+fn settle_start<'a>(given: &[&'a str], ran: &[(String, Option<String>)]) -> Settled<'a> {
+    let mut records = Vec::new();
+    let mut bad = None;
+    for (name, result) in ran {
+        records.push((name.clone(), result.clone()));
+        let ends = result.as_deref().is_none_or(|result| {
+            let word = result.split([' ', '(']).next().unwrap_or("");
+            DEQP_ENDS_A_START.contains(&word)
+        });
+        if ends {
+            bad = Some(name.clone());
+            break;
+        }
+    }
+    if records.is_empty()
+        && let Some(first) = given.first()
+    {
+        records.push((first.to_string(), None));
+        bad = Some(first.to_string());
+    }
+    let again: Vec<&str> = given
+        .iter()
+        .copied()
+        .filter(|name| !records.iter().any(|(done, _)| done == name))
+        .collect();
+    if bad.is_none() && !again.is_empty() {
+        bad = records.last().map(|(name, _)| name.clone());
+    }
+    Settled {
+        records,
+        bad,
+        again,
+    }
+}
+
 /// The cases of the case list `list` of the image of [`gs3_machine`], from
 /// the case `VMLAB_HV_TEST_APPLE_<row>_FROM` (0) for
 /// `VMLAB_HV_TEST_APPLE_<row>_COUNT` cases (all), one in
-/// `VMLAB_HV_TEST_APPLE_<row>_EVERY` (1) of them, each run by a start of
-/// `deqp-vk` of its own, so that each line vmlab-hv logs about the GPU is
-/// kept with the case that made it. It holds only that every case gave a
-/// result (a crash of `deqp-vk` gives none), and appends `@R <case>
-/// <result>`, `@T <case> <seconds the case took on the host>` and `@H
-/// <case> <line of vmlab-hv>` for each case to
-/// `VMLAB_HV_TEST_APPLE_<row>_OUT` when it is set. With
-/// `VMLAB_HV_TEST_APPLE_<row>_PRINT` set it prints the output of each case
-/// and the end of its log (the `.qpa` file). With
-/// `VMLAB_HV_TEST_APPLE_<row>_NAMES`, a file of the host with one case a
-/// line, only the cases of the list it names are taken, in the list's
-/// order (GZ28c: a rerun of the cases of one cause). `what` names the run
-/// when the inputs of [`gs3_machine`] are not set.
+/// `VMLAB_HV_TEST_APPLE_<row>_EVERY` (1) of them. With
+/// `VMLAB_HV_TEST_APPLE_<row>_BATCH` unset or 1 each case is run by a
+/// start of `deqp-vk` of its own; with `n` the cases run `n` to a start,
+/// and with 0 all in one start, each start from a case file
+/// (`--deqp-caselist-file`, GZ31x), and a case that ends its start before
+/// its other cases ran is named and the start after it runs them
+/// ([`settle_start`]). Each line vmlab-hv logs about the GPU is kept with
+/// the case that made it: in a start of more than one case, with the case
+/// whose `Test case` line came last before it. It holds only that every
+/// case gave a result (a crash of `deqp-vk` gives none), and appends `@R
+/// <case> <result>`, `@T <case> <seconds the case took on the host>` and
+/// `@H <case> <line of vmlab-hv>` for each case to
+/// `VMLAB_HV_TEST_APPLE_<row>_OUT` when it is set; a start of more than
+/// one case adds `@S <first case> <seconds from the command to the first
+/// case>` (the start of `deqp-vk`) and `@N <case> <the case that ended the
+/// start>` for each case run again. With `VMLAB_HV_TEST_APPLE_<row>_PRINT`
+/// set it prints the output of each start and the end of its log (the
+/// `.qpa` file). With `VMLAB_HV_TEST_APPLE_<row>_NAMES`, a file of the
+/// host with one case a line, only the cases of the list it names are
+/// taken, in the list's order (GZ28c: a rerun of the cases of one cause).
+/// `what` names the run when the inputs of [`gs3_machine`] are not set.
 fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     assert!(
         list.chars()
@@ -7328,6 +7568,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     let take = number(&format!("VMLAB_HV_TEST_APPLE_{row}_COUNT")).unwrap_or(usize::MAX);
     let every = number(&format!("VMLAB_HV_TEST_APPLE_{row}_EVERY")).unwrap_or(1);
     assert!(every > 0, "VMLAB_HV_TEST_APPLE_{row}_EVERY is not 0");
+    let batch = number(&format!("VMLAB_HV_TEST_APPLE_{row}_BATCH")).unwrap_or(1);
     let print =
         std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_PRINT")).is_some_and(|v| !v.is_empty());
     // #1945: the images a case logs (a result that differs from its
@@ -7435,7 +7676,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     let mut seen = gpu_lines(&machine).len();
     // Each case's lines go out as soon as it has its result, so a run that
     // is ended part-way keeps what it measured.
-    let mut record = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT"))
+    let record = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT"))
         .filter(|out| !out.is_empty())
         .map(|out| {
             std::fs::OpenOptions::new()
@@ -7444,91 +7685,199 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                 .open(PathBuf::from(out))
                 .unwrap()
         });
-    let mut lines: Vec<String> = Vec::new();
-    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
-    let mut missing = Vec::new();
-    let mut cut = Vec::new();
-    for name in &names {
-        // #1951 (F7 of GZ28): the host time of each case, so that a slow
-        // case is named by the run rather than by the timeout that ends it.
-        let started = std::time::Instant::now();
-        let out = shell(
-            &mut machine,
-            &mut serial,
-            &mut n,
-            &format!("{deqp} --deqp-case={name}; echo deqp-vk exit $?; cd /"),
-        );
-        let took = started.elapsed();
-        if print {
-            let log = shell(
+    let mut tally = Tally {
+        row: row.to_string(),
+        record,
+        counts: Default::default(),
+        missing: Vec::new(),
+        cut: Vec::new(),
+    };
+    if batch == 1 {
+        for name in &names {
+            // #1951 (F7 of GZ28): the host time of each case, so that a slow
+            // case is named by the run rather than by the timeout that ends it.
+            let started = std::time::Instant::now();
+            let out = shell(
                 &mut machine,
                 &mut serial,
                 &mut n,
-                "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 80",
+                &format!("{deqp} --deqp-case={name}; echo deqp-vk exit $?; cd /"),
             );
-            eprintln!("== {name} ==\n{out}\n{log}");
+            let took = started.elapsed();
+            if print {
+                let log = shell(
+                    &mut machine,
+                    &mut serial,
+                    &mut n,
+                    "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 80",
+                );
+                eprintln!("== {name} ==\n{out}\n{log}");
+            }
+            let mut first = Vec::new();
+            if images {
+                let logged = shell(
+                    &mut machine,
+                    &mut serial,
+                    &mut n,
+                    "sed -n '/<Image /,/<\\/Image>/p' /tmp/cases.qpa",
+                );
+                first.extend(
+                    logged
+                        .lines()
+                        .map(|line| format!("@I {name} {}", line.trim())),
+                );
+            }
+            let result = deqp_results(&out)
+                .into_iter()
+                .find(|(case, _)| case == *name)
+                .map(|(_, result)| result);
+            let ring = shell(&mut machine, &mut serial, &mut n, "dmesg -c");
+            let now = gpu_lines(&machine);
+            let new = now[seen.min(now.len())..].to_vec();
+            seen = now.len();
+            tally.case(
+                name,
+                result.as_deref(),
+                &out,
+                &ring,
+                took.as_secs_f64(),
+                first,
+                &new,
+            );
         }
-        if images {
-            let logged = shell(
+    } else {
+        // GZ31x (#2131): the cases in starts of `deqp-vk` of `batch` cases
+        // (all of them for 0), each from a case file, so that the start,
+        // which builds the whole group of the case (17 s of a case of
+        // `spirv_assembly`, R4 of GZ31q), is paid once a start. A case
+        // that ends its start (no result, or `DeviceLost`,
+        // `ResourceError`, `Crash` or `Timeout`) is named, the cases of
+        // the start after it are recorded as not run (`@N`) and run again
+        // in the next start (`settle_start`).
+        assert!(
+            !images,
+            "VMLAB_HV_TEST_APPLE_{row}_IMAGES needs a start of deqp-vk a case: set _BATCH to 1"
+        );
+        let size = if batch == 0 { names.len() } else { batch };
+        let mut left: std::collections::VecDeque<&str> =
+            names.iter().map(|name| name.as_str()).collect();
+        let mut starts = 0;
+        while !left.is_empty() {
+            let given: Vec<&str> = left.drain(..size.min(left.len())).collect();
+            for command in case_file_commands(&given, "/tmp/batch.txt", 480) {
+                shell(&mut machine, &mut serial, &mut n, &command);
+            }
+            let written = shell(
                 &mut machine,
                 &mut serial,
                 &mut n,
-                "sed -n '/<Image /,/<\\/Image>/p' /tmp/cases.qpa",
+                "echo cases $(wc -l < /tmp/batch.txt)",
             );
-            lines.extend(
-                logged
-                    .lines()
-                    .map(|line| format!("@I {name} {}", line.trim())),
+            assert!(
+                written.contains(&format!("cases {}", given.len())),
+                "the case file of {} cases was not written whole\n{written}\n{}",
+                given.len(),
+                machine.diagnostics()
             );
-        }
-        let result = deqp_results(&out)
-            .into_iter()
-            .find(|(case, _)| case == *name)
-            .map(|(_, result)| result);
-        // GZ31n: a kernel line on the console in spite of the level, by
-        // the case whose output it came into, and the kernel's lines of
-        // the case from its ring.
-        for (line, inside) in kernel_lines_in(&out) {
-            if inside {
-                eprintln!("{row} {name}: the kernel cut a line of the console: {line}");
-                cut.push(format!("{name}: {line}"));
-                lines.push(format!("@C {name} {line}"));
-            } else {
-                lines.push(format!("@K {name} {line}"));
+            starts += 1;
+            // The host time and the count of vmlab-hv's lines at the
+            // `Test case` line of each case, as it comes.
+            let sent = Instant::now();
+            let mut stamps: Vec<(Instant, usize)> = Vec::new();
+            let out = shell_watched(
+                &mut machine,
+                &mut serial,
+                &mut n,
+                &format!("{deqp} --deqp-caselist-file=/tmp/batch.txt; echo deqp-vk exit $?; cd /"),
+                |machine, so_far| {
+                    let started = so_far.matches("Test case '").count();
+                    if stamps.len() < started {
+                        let at = (Instant::now(), gpu_lines(machine).len());
+                        stamps.resize(started, at);
+                    }
+                },
+            );
+            let ended = Instant::now();
+            if print {
+                let log = shell(
+                    &mut machine,
+                    &mut serial,
+                    &mut n,
+                    "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 80",
+                );
+                eprintln!(
+                    "== start {starts} of {} cases ==\n{out}\n{log}",
+                    given.len()
+                );
+            }
+            let ring = shell(&mut machine, &mut serial, &mut n, "dmesg -c");
+            let now = gpu_lines(&machine);
+            let ran = deqp_cases(&out);
+            let settled = settle_start(
+                &given,
+                &ran.iter()
+                    .map(|case| (case.name.clone(), case.result.clone()))
+                    .collect::<Vec<_>>(),
+            );
+            let kept = settled.records.len();
+            for (i, (name, result)) in settled.records.iter().enumerate() {
+                let last = i + 1 == kept;
+                let (at, from) = stamps.get(i).copied().unwrap_or((ended, now.len()));
+                // The case that ends the start keeps the lines to its end.
+                let (until, to) = match stamps.get(i + 1) {
+                    Some(&next) if !last => next,
+                    _ => (ended, now.len()),
+                };
+                let from = if i == 0 { seen } else { from };
+                let mut first = Vec::new();
+                if i == 0 {
+                    // The start of deqp-vk, before its first case.
+                    first.push(format!(
+                        "@S {name} {:.1}",
+                        at.saturating_duration_since(sent).as_secs_f64()
+                    ));
+                }
+                let text = ran.get(i).map(|case| case.text.as_str()).unwrap_or(&out);
+                tally.case(
+                    name,
+                    result.as_deref(),
+                    text,
+                    // The kernel's ring of the start goes with the case
+                    // that ends it.
+                    if last { &ring } else { "" },
+                    until.saturating_duration_since(at).as_secs_f64(),
+                    first,
+                    &now[from.min(now.len())..to.min(now.len()).max(from.min(now.len()))],
+                );
+            }
+            seen = now.len();
+            if let Some(bad) = &settled.bad {
+                eprintln!(
+                    "{row} start {starts}: {bad} ended deqp-vk, {} cases of the start run again",
+                    settled.again.len()
+                );
+            }
+            let notes: Vec<String> = settled
+                .again
+                .iter()
+                .map(|name| format!("@N {name} {}", settled.bad.as_deref().unwrap_or("")))
+                .collect();
+            tally.write(&notes);
+            for name in settled.again.into_iter().rev() {
+                left.push_front(name);
             }
         }
-        let ring = shell(&mut machine, &mut serial, &mut n, "dmesg -c");
-        lines.extend(
-            ring.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(|line| format!("@K {name} {line}")),
+        eprintln!(
+            "{row} {list}: {} cases in {starts} starts of deqp-vk",
+            names.len()
         );
-        let now = gpu_lines(&machine);
-        let new = now[seen.min(now.len())..].to_vec();
-        seen = now.len();
-        match &result {
-            Some(result) => {
-                let word = result.split([' ', '(']).next().unwrap_or("").to_string();
-                *counts.entry(word).or_default() += 1;
-                lines.push(format!("@R {name} {result}"));
-            }
-            None => {
-                missing.push(name.to_string());
-                lines.push(format!("@R {name} NoResult"));
-                eprintln!("{out}");
-            }
-        }
-        eprintln!("{}", lines.last().unwrap());
-        lines.push(format!("@T {name} {:.1}", took.as_secs_f64()));
-        lines.extend(new.iter().map(|line| format!("@H {name} {line}")));
-        if let Some(file) = record.as_mut() {
-            for line in &lines {
-                writeln!(file, "{line}").unwrap();
-            }
-        }
-        lines.clear();
     }
+    let Tally {
+        counts,
+        missing,
+        cut,
+        ..
+    } = tally;
     eprintln!(
         "{row} baseline {list}: {} of {} cases gave a result: {counts:?}; {} lines cut by the kernel",
         names.len() - missing.len(),
@@ -7613,6 +7962,165 @@ onditional_break_vertex'..\r
         ]
     );
     assert!(kernel_lines_in("Test case 'a'..\n  Pass (ok)\n").is_empty());
+}
+
+/// GZ31x (#2131): a start of `deqp-vk` over a case file is settled case
+/// by case: all its cases when they all gave a result; up to the case that
+/// lost the device (`DeviceLost` ends the session), the cases after it run
+/// again; a case with no result (a crash) is recorded without one and the
+/// cases after it, run or not, run again; a start that ended between two
+/// cases was ended by the last that ran; a start that ran none records its
+/// first case without a result, so that each start moves on.
+#[test]
+fn a_start_of_deqp_vk_is_settled_case_by_case() {
+    let given = ["a", "b", "c", "d"];
+    let ran = |cases: &[(&str, Option<&str>)]| -> Vec<(String, Option<String>)> {
+        cases
+            .iter()
+            .map(|(name, result)| (name.to_string(), result.map(String::from)))
+            .collect()
+    };
+    let records = |cases: &[(&str, Option<&str>)]| ran(cases);
+    let all = [
+        ("a", Some("Pass (ok)")),
+        ("b", Some("Fail (no)")),
+        ("c", Some("NotSupported (x)")),
+        ("d", Some("Pass (ok)")),
+    ];
+    assert_eq!(
+        settle_start(&given, &ran(&all)),
+        Settled {
+            records: records(&all),
+            bad: None,
+            again: vec![],
+        }
+    );
+    let lost = [
+        ("a", Some("Pass (ok)")),
+        ("b", Some("DeviceLost (VK_ERROR_DEVICE_LOST)")),
+    ];
+    assert_eq!(
+        settle_start(&given, &ran(&lost)),
+        Settled {
+            records: records(&lost),
+            bad: Some("b".into()),
+            again: vec!["c", "d"],
+        }
+    );
+    // A run that went on after a lost device: what ran after it is not kept.
+    let on = [("a", Some("DeviceLost (lost)")), ("b", Some("Fail (lost)"))];
+    assert_eq!(
+        settle_start(&given, &ran(&on)),
+        Settled {
+            records: records(&[("a", Some("DeviceLost (lost)"))]),
+            bad: Some("a".into()),
+            again: vec!["b", "c", "d"],
+        }
+    );
+    let crash = [("a", Some("Pass (ok)")), ("b", None)];
+    assert_eq!(
+        settle_start(&given, &ran(&crash)),
+        Settled {
+            records: records(&crash),
+            bad: Some("b".into()),
+            again: vec!["c", "d"],
+        }
+    );
+    let between = [("a", Some("Pass (ok)")), ("b", Some("InternalError (x)"))];
+    assert_eq!(
+        settle_start(&given, &ran(&between)),
+        Settled {
+            records: records(&between),
+            bad: Some("b".into()),
+            again: vec!["c", "d"],
+        }
+    );
+    assert_eq!(
+        settle_start(&given, &[]),
+        Settled {
+            records: records(&[("a", None)]),
+            bad: Some("a".into()),
+            again: vec!["b", "c", "d"],
+        }
+    );
+    // The order deqp-vk ran them in is kept; the rest in the order given.
+    let order = [("c", Some("Pass (ok)")), ("a", Some("Crash (x)"))];
+    assert_eq!(
+        settle_start(&given, &ran(&order)),
+        Settled {
+            records: records(&order),
+            bad: Some("a".into()),
+            again: vec!["b", "d"],
+        }
+    );
+}
+
+/// GZ31x: the output of a start of `deqp-vk` read case by case, a
+/// `DeviceLost` among the results, a case with none, and the text before
+/// the first case kept with it.
+#[test]
+fn the_cases_of_a_start_of_deqp_vk_are_read_in_order() {
+    let out = "\
+Writing test log into /tmp/cases.qpa
+Test case 'dEQP-VK.a.one'..
+  Pass (Rendering succeeded)
+  Fail (a later line)
+Test case 'dEQP-VK.a.two'..
+[   17.123456] asahi: fault
+  DeviceLost (VK_ERROR_DEVICE_LOST)
+Test case 'dEQP-VK.a.three'..
+deqp-vk exit 139
+";
+    let cases = deqp_cases(out);
+    let got: Vec<(&str, Option<&str>)> = cases
+        .iter()
+        .map(|case| (case.name.as_str(), case.result.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("dEQP-VK.a.one", Some("Pass (Rendering succeeded)")),
+            ("dEQP-VK.a.two", Some("DeviceLost (VK_ERROR_DEVICE_LOST)")),
+            ("dEQP-VK.a.three", None),
+        ]
+    );
+    assert!(cases[0].text.starts_with("Writing test log"));
+    assert_eq!(
+        kernel_lines_in(&cases[1].text),
+        vec![("[   17.123456] asahi: fault".to_string(), false)]
+    );
+    assert_eq!(
+        deqp_results(out),
+        vec![
+            (
+                "dEQP-VK.a.one".to_string(),
+                "Pass (Rendering succeeded)".to_string()
+            ),
+            (
+                "dEQP-VK.a.two".to_string(),
+                "DeviceLost (VK_ERROR_DEVICE_LOST)".to_string()
+            ),
+        ]
+    );
+}
+
+/// GZ31x: the case file is written by lines of at most the budget of
+/// names, the first over the file and the rest after it, and one name
+/// longer than the budget still has a line.
+#[test]
+fn a_case_file_is_written_in_short_lines() {
+    let commands = case_file_commands(&["dEQP-VK.a", "dEQP-VK.b", "dEQP-VK.c"], "/tmp/f", 26);
+    assert_eq!(
+        commands,
+        vec![
+            "printf '%s\\n' 'dEQP-VK.a' 'dEQP-VK.b' >/tmp/f",
+            "printf '%s\\n' 'dEQP-VK.c' >>/tmp/f",
+        ]
+    );
+    assert_eq!(
+        case_file_commands(&["dEQP-VK.a-very-long-name"], "/tmp/f", 4),
+        vec!["printf '%s\\n' 'dEQP-VK.a-very-long-name' >/tmp/f"]
+    );
 }
 
 /// GZ25b (S2 of `hv/docs/plans/phase-asahi/GZ25-REPORT.md`, the seam of
