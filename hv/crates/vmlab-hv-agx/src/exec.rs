@@ -1486,6 +1486,13 @@ fn run_parsed(
             op::IS_NAN => Val::Bool(float(&get(&values, w[2])?)?.is_nan()),
             op::IS_INF => Val::Bool(float(&get(&values, w[2])?)?.is_infinite()),
             op::F_NEGATE => Val::Float(-float(&get(&values, w[2])?)?),
+            // GZ31w: `SPV_KHR_fma`'s fused multiply-add.
+            op::FMA_KHR => {
+                let a = float(&get(&values, w[2])?)?;
+                let b = float(&get(&values, w[3])?)?;
+                let c = float(&get(&values, w[4])?)?;
+                Val::Float(a.mul_add(b, c))
+            }
             op::F_ADD | op::F_SUB | op::F_MUL | op::F_DIV => {
                 let a = float(&get(&values, w[2])?)?;
                 let b = float(&get(&values, w[3])?)?;

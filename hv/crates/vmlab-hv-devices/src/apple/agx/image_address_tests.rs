@@ -234,6 +234,10 @@ fn run(name: &str, f: &Format, table: &mut Vec<String>) -> usize {
             global[0] * global[1],
             "{what}: a texel for each thread"
         );
+        // GZ31w: the AGX flushes a denormal float result of 32 bits, which
+        // the GLSL's executor keeps: a 32-bit float channel the GLSL wrote
+        // a denormal into holds the zero of its sign.
+        let flushes = f.kind == 4 && f.bytes == 16;
         for (a, w) in &ours.words {
             if *w != before.words[a] {
                 assert!(
@@ -241,8 +245,12 @@ fn run(name: &str, f: &Format, table: &mut Vec<String>) -> usize {
                     "{what}: the translation changed {a:#x}, which holds no texel the GLSL wrote"
                 );
             }
+            let mut want = theirs.words[a];
+            if flushes && written.contains(a) && want & 0x7f80_0000 == 0 {
+                want &= 0x8000_0000;
+            }
             assert_eq!(
-                *w, theirs.words[a],
+                *w, want,
                 "{what}: the word at {a:#x}: the translation {w:#010x}, the GLSL {:#010x}",
                 theirs.words[a]
             );

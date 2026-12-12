@@ -814,7 +814,35 @@ impl Tx<'_> {
             }
             _ => return Err("not a float operation of slice 3".into()),
         };
+        // GZ31w (R3): a 32-bit result flushes its denormals.
+        let r = if d.size == 32 {
+            self.flush_denormal(r)
+        } else {
+            r
+        };
         self.write_float(&d, r, sat).ok_or_else(|| "dest".into())
+    }
+
+    /// GZ31w (R3): `f` with a denormal as the zero of its sign. The AGX's
+    /// float instructions flush 32-bit denormals (Mesa's
+    /// `agx_nir_lower_fminmax.c`, read for facts under D3: "AGX generally
+    /// flushes FP32 denorms"), and Mesa's compiler relies on it: an `fmin`
+    /// or `fmax` is an `fcmpsel`, which does not flush, followed by an
+    /// `fadd` of -0.0 that does. The host keeps denormals, so the
+    /// translation flushes the result of each float operation of 32 bits.
+    /// Its sources are as the host takes them (Vulkan lets a flushing
+    /// implementation keep a denormal source).
+    pub(super) fn flush_denormal(&mut self, f: Id) -> Id {
+        let u = u32_type();
+        let bits = self.m.emit(op::BITCAST, &u, &[f]);
+        let exp = self.m.constant_u32(0x7f80_0000);
+        let sign = self.m.constant_u32(0x8000_0000);
+        let zero = self.m.constant_u32(0);
+        let e = self.m.emit(op::BITWISE_AND, &u, &[bits, exp]);
+        let small = self.m.emit(op::I_EQUAL, &Type::Bool, &[e, zero]);
+        let signed_zero = self.m.emit(op::BITWISE_AND, &u, &[bits, sign]);
+        let r = self.m.emit(op::SELECT, &u, &[small, signed_zero, bits]);
+        self.m.emit(op::BITCAST, &Type::Float, &[r])
     }
 
     /// GZ31p (M5): `a * b + c` of three halves (as exact floats) as a float

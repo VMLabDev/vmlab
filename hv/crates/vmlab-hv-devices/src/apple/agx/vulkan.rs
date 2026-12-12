@@ -53,6 +53,7 @@
 //! `measure/gz1/gz1probe.c` (ours) for the import; the Linux UAPI
 //! `linux/udmabuf.h` (`UDMABUF_CREATE`, `F_SEAL_SHRINK`).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, c_void};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
@@ -1495,6 +1496,9 @@ struct Features {
     /// `geometryShader`: `PrimitiveId` in a fragment shader, a binding of
     /// coefficient source 3 (GZ30e, `translate::Interface::primitive_id`).
     primitive_id: bool,
+    /// `VK_KHR_shader_fma` and `shaderFmaFloat32`: a translated module's
+    /// `Fma` is the fused `OpFmaKHR` (GZ31w, `spirv::fuse_fma`).
+    fused_fma: bool,
     /// How the host bounds an image access outside its image (GZ31v, S5,
     /// [`robust_images`]).
     robust_images: RobustImages,
@@ -1565,6 +1569,41 @@ impl Maintenance8Features {
 unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for Maintenance8Features {}
 // SAFETY: as above.
 unsafe impl vk::ExtendsDeviceCreateInfo for Maintenance8Features {}
+
+/// `VkPhysicalDeviceShaderFmaFeaturesKHR` (GZ31w), which the `ash` of the
+/// workspace predates too.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShaderFmaFeatures {
+    s_type: vk::StructureType,
+    p_next: *mut c_void,
+    float16: vk::Bool32,
+    float32: vk::Bool32,
+    float64: vk::Bool32,
+}
+
+/// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR`.
+const SHADER_FMA_FEATURES: vk::StructureType = vk::StructureType::from_raw(1_000_579_000);
+/// `VK_KHR_SHADER_FMA_EXTENSION_NAME`.
+const SHADER_FMA_NAME: &CStr = c"VK_KHR_shader_fma";
+
+impl ShaderFmaFeatures {
+    fn new(float32: bool) -> Self {
+        ShaderFmaFeatures {
+            s_type: SHADER_FMA_FEATURES,
+            p_next: std::ptr::null_mut(),
+            float16: vk::FALSE,
+            float32: float32.into(),
+            float64: vk::FALSE,
+        }
+    }
+}
+
+// SAFETY: the layout of `VkPhysicalDeviceShaderFmaFeaturesKHR`, an `sType`
+// and a `pNext` first as every structure of a chain has.
+unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for ShaderFmaFeatures {}
+// SAFETY: as above.
+unsafe impl vk::ExtendsDeviceCreateInfo for ShaderFmaFeatures {}
 
 /// The layers a fragment job's render pass draws (GZ26b2b): those of its
 /// vertex job's tiling parameters (`vertex`, [`super::queue::layers_of`]),
@@ -2350,6 +2389,18 @@ pub(super) fn device_lost(why: &str) -> bool {
 }
 
 impl Gpu {
+    /// A translated module as this host takes it: with `fused_fma`, each
+    /// `Fma` the fused `OpFmaKHR` (GZ31w, M5, `spirv::fuse_fma`).
+    pub(super) fn host_module<'a>(&self, words: &'a [u32]) -> Cow<'a, [u32]> {
+        if self.features.fused_fma
+            && let Some(fused) = vmlab_hv_agx::spirv::fuse_fma(words)
+        {
+            Cow::Owned(fused)
+        } else {
+            Cow::Borrowed(words)
+        }
+    }
+
     /// Open the device of `node`, check GH1 and GH2, and import guest RAM.
     pub fn open(node: &Node, memory: &GuestMemory, mode: ImportMode) -> VkResult<Self> {
         // SAFETY: the loader is called with structures ash builds and with
@@ -2620,9 +2671,11 @@ impl Gpu {
                     })
                     .ok_or("no software Vulkan device")?,
             };
+            let mut v12 = vk::PhysicalDeviceVulkan12Properties::default();
             let mut v13 = vk::PhysicalDeviceVulkan13Properties::default();
             let mut host = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
             let mut props = vk::PhysicalDeviceProperties2::default()
+                .push_next(&mut v12)
                 .push_next(&mut v13)
                 .push_next(&mut host);
             instance.get_physical_device_properties2(physical, &mut props);
@@ -2635,6 +2688,13 @@ impl Gpu {
                     "{name} has Vulkan {:#x}, GH1 needs 1.3",
                     props.api_version
                 ));
+            }
+            // GZ31w (R3): every translated module asks the host to keep
+            // signed zeros, infinities and NaNs of 32 bits.
+            if v12.shader_signed_zero_inf_nan_preserve_float32 == 0 {
+                log::warn!(
+                    "apple/agx: {name} lacks shaderSignedZeroInfNanPreserveFloat32: its compiler may fold a NaN or an infinity of a translated shader (GZ31w)"
+                );
             }
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default();
@@ -2697,6 +2757,13 @@ impl Gpu {
                 instance.get_physical_device_features2(physical, &mut features);
                 m8.maintenance8 != 0
             };
+            // GZ31w (M5): a fused `Fma`.
+            let fused_fma = has(SHADER_FMA_NAME) && {
+                let mut fma = ShaderFmaFeatures::new(false);
+                let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut fma);
+                instance.get_physical_device_features2(physical, &mut features);
+                fma.float32 != 0
+            };
             let robustness2 = has(ash::ext::robustness2::NAME);
             let access2 = robustness2 && {
                 let mut r2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
@@ -2757,6 +2824,7 @@ impl Gpu {
                     .min(props.limits.max_descriptor_set_input_attachments),
                 sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
                 primitive_id: base.geometry_shader != 0,
+                fused_fma,
                 robust_images: robust_images(robustness2, access2, f13.robust_image_access != 0),
             };
             let mut extensions = Vec::new();
@@ -2793,6 +2861,9 @@ impl Gpu {
             }
             if features.sample_offsets {
                 extensions.push(MAINTENANCE_8_NAME.as_ptr());
+            }
+            if features.fused_fma {
+                extensions.push(SHADER_FMA_NAME.as_ptr());
             }
             if features.robust_images == RobustImages::Access2 {
                 extensions.push(ash::ext::robustness2::NAME.as_ptr());
@@ -2882,6 +2953,10 @@ impl Gpu {
             let mut em8 = Maintenance8Features::new(true);
             if features.sample_offsets {
                 info = info.push_next(&mut em8);
+            }
+            let mut efma = ShaderFmaFeatures::new(true);
+            if features.fused_fma {
+                info = info.push_next(&mut efma);
             }
             let device = instance
                 .create_device(physical, &info, None)
@@ -6190,7 +6265,7 @@ impl Gpu {
                 guest.module = self
                     .device
                     .create_shader_module(
-                        &vk::ShaderModuleCreateInfo::default().code(&bg.spirv),
+                        &vk::ShaderModuleCreateInfo::default().code(&self.host_module(&bg.spirv)),
                         None,
                     )
                     .map_err(vkerr("vkCreateShaderModule of a translated program"))?;
@@ -6642,7 +6717,7 @@ impl Gpu {
                 let module = |code: &[u32]| {
                     self.device
                         .create_shader_module(
-                            &vk::ShaderModuleCreateInfo::default().code(code),
+                            &vk::ShaderModuleCreateInfo::default().code(&self.host_module(code)),
                             None,
                         )
                         .map_err(vkerr("vkCreateShaderModule of a translated shader"))
