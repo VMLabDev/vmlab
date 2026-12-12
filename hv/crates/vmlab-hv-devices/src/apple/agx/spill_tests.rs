@@ -1122,3 +1122,41 @@ fn a_storage_image_through_a_slot_filled_at_a_computed_offset_is_the_probes() {
         assert!(t.interface.computed, "{access}");
     }
 }
+
+/// GZ32h (N2 of #2143): `image_slots` passed a translate error of the
+/// trace that finds the computed slots on as no slot at all
+/// (`unwrap_or_default`), and named the image of `ts0` as the renderer's.
+/// A state store in the main program is such an error: it is passed on by
+/// name, and so is it by `storage_images` and `written_images`.
+#[test]
+fn image_slots_passes_on_an_error_of_the_computed_slots() {
+    use super::draw::{SlotDescriptors, storage_images, written_images};
+    use vmlab_hv_agx::program::from_parts;
+
+    let pre: Vec<u8> = ["7e1194098000", "8800"] // mov r4, u10; stop
+        .iter()
+        .flat_map(|s| bytes(s))
+        .collect();
+    let main: Vec<u8> = [
+        "ed00102000000010", // load ts0, du4, r4, a
+        "f1a18c80004a0000", // imgw r8_r9_r10_r11, ts0, r6, 0, 2d
+        "8800",             // stop
+    ]
+    .iter()
+    .flat_map(|s| bytes(s))
+    .collect();
+    let program = from_parts(&main, Some(&pre)).unwrap();
+    let why = "a state store outside the preamble";
+    let e = super::compute::image_slots(&program).unwrap_err();
+    assert!(e.contains(why), "{e}");
+    let found = SlotDescriptors {
+        textures: HashMap::new(),
+        sources: HashMap::new(),
+        classes: Vec::new(),
+        samplers: HashMap::new(),
+    };
+    let e = storage_images(&found, &program, "the test").unwrap_err();
+    assert!(e.starts_with("the test: ") && e.contains(why), "{e}");
+    let e = written_images(&Bindings::default(), &program).unwrap_err();
+    assert!(e.contains(why), "{e}");
+}
