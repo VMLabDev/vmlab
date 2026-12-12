@@ -449,6 +449,12 @@ impl Tx<'_> {
         if coord.kind != Kind::Reg || coord.size != 32 {
             return Err("coordinates of a level query not in 32-bit registers".into());
         }
+        let v2 = vector(Type::Float, 2);
+        // GZ32c (V11): a query of a null descriptor reads 0.
+        if self.bindings.null_textures.contains(&slot) {
+            let zero = self.m.constant_f32(0.0);
+            return Ok(self.m.constant_composite(&v2, &[zero, zero]));
+        }
         let class = self
             .bindings
             .textures
@@ -501,7 +507,6 @@ impl Tx<'_> {
             &parts,
         );
         self.m.capability(num::CAP_IMAGE_QUERY);
-        let v2 = vector(Type::Float, 2);
         let q = self.m.emit(op::IMAGE_QUERY_LOD, &v2, &[si, xy]);
         Ok(match bias {
             Some(b) if cube => {
@@ -613,9 +618,10 @@ impl Tx<'_> {
         // fetch of the table's host copy of its image, as a kernel's is
         // (the fall through below): Mesa's Vulkan driver loads an element
         // of an array of storage images so (dEQP's
-        // `binding_model.descriptorset_random`).
-        let computed_load =
-            fetch && matches!(computed, Some(KeyFrom::Memory(_))) && self.stage == Stage::Fragment;
+        // `binding_model.descriptorset_random`). GZ32b: so is a load
+        // through a state slot that a state store filled at an offset the
+        // preamble computes, by the key the store kept.
+        let computed_load = fetch && computed.is_some() && self.stage == Stage::Fragment;
         if image_load && !(fetch && self.stage == Stage::Kernel) && !computed_load {
             return Err("rw outside a fetch of a kernel".into());
         }

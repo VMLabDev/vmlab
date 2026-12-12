@@ -70,12 +70,12 @@ mod subgroup;
 mod texel;
 mod vertex;
 
-pub use bindless::computed_samples;
 pub use bindless::{
     Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, HEAP_IMAGE_SLOT, HeapImage,
     MAX_HEAP_IMAGES, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors, heap_images,
     memory_image_loads,
 };
+pub use bindless::{computed_samples, computed_state_slots};
 pub use computed::{
     COMPUTED_PBE_SLOT, COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_COMPUTED_PBES,
     MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST, PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT,
@@ -287,6 +287,13 @@ pub struct Bindings {
     /// host's `PointCoord` from the upper left or the lower left in a draw
     /// of points, and fixed values in any other draw ([`PointCoord`]).
     pub point_coord: PointCoord,
+    /// GZ32c (V11): the texture state slots whose descriptor is a null
+    /// descriptor (Mesa's `agx_set_null_texture`). A level query of one
+    /// is `(0, 0)`, as robustness2 has every query of a null descriptor
+    /// read 0: the host image that stands for it is of one texel, whose
+    /// level of detail is that of the coordinate's derivatives, and a
+    /// cube's face coordinate gives a negative one.
+    pub null_textures: Vec<u32>,
 }
 
 /// The imageblock of a kernel (GZ18c): the extent of level 0 of the view
@@ -1265,14 +1272,12 @@ impl<'a> Tx<'a> {
             // every store, atomic, tile write and image write; an atomic's
             // old value reads 0.
             // GZ31z: but an `imgw` at an offset the program computes puts
-            // its key.
+            // its key; GZ32b: so does one through a state slot filled at an
+            // offset the preamble computes.
             Op::Store | Op::StTile | Op::Imgw | Op::Imgwblk
                 if self.bindings.computed == Computed::Probe
-                    && !(ins.op == Op::Imgw
-                        && self
-                            .found
-                            .computed_pbes
-                            .contains_key(&(self.in_preamble, ins.offset))) => {}
+                    && !(ins.op == Op::Imgw && self.found.imgw_computed(self.in_preamble, ins)) => {
+            }
             Op::Atomic | Op::Latomic if self.bindings.computed == Computed::Probe => {
                 let d = ins.dests[0];
                 if d.kind != Kind::None {

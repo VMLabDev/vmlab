@@ -721,6 +721,18 @@ impl<'a> Dispatches<'a> {
     /// leaves it ready for the compute stage.
     unsafe fn texture(&mut self, users: &mut UserVm, t: &TextureUse) -> VkResult<vk::ImageView> {
         let what = |e: String| format!("the texture at {:#x}: {e}", t.texture.address);
+        if t.image.samples > 1 {
+            // GZ32c (V12): a null descriptor of a multisampled binding reads
+            // 0 through its view, every channel of which is the constant 0
+            // (`sampling::null_texture`), so its image needs no texel.
+            if sampling::is_null(&t.texture) {
+                // SAFETY: the function's contract.
+                return unsafe { self.blank(&t.image) };
+            }
+            // GZ26b2d: a draw's multisampled texture is filled by a pass
+            // of a render pass, which a kernel's job does not record.
+            return Err(what("a multisampled texture in a kernel".into()));
+        }
         // GZ28l (F9): the span ends at the view's last level.
         let tree = t.texture.read_tree().map_err(what)?;
         let mut before_read = self.texture_bytes;
@@ -771,14 +783,47 @@ impl<'a> Dispatches<'a> {
             Some(d) => d.decode_host(&tree, &host),
             None => host,
         };
-        if t.image.samples > 1 {
-            // GZ26b2d: a draw's multisampled texture is filled by a pass
-            // of a render pass, which a kernel's job does not record.
-            return Err(what("a multisampled texture in a kernel".into()));
-        }
         sampling::charge_texture_bytes(&mut self.texture_bytes, host.len() as u64).map_err(what)?;
         // SAFETY: the function's contract.
         unsafe { self.upload(&t.image, &host, &sampling::copies(&tree, &t.image)) }
+    }
+
+    /// A sampled image of `image` whose texels are not written, moved to
+    /// the layout the compute stage reads (GZ32c, V12): for a view that
+    /// reads no texel, such as a null descriptor's; freed after the wait.
+    unsafe fn blank(&mut self, image: &sampling::HostImage) -> VkResult<vk::ImageView> {
+        // SAFETY: the function's contract: handles of this live device; the
+        // command buffer is waited for before any object it uses is freed.
+        unsafe {
+            let made = self.gpu.sampled_image(image)?;
+            self.textures.push(made);
+            let range = vk::ImageSubresourceRange {
+                aspect_mask: image.aspect(),
+                base_mip_level: 0,
+                level_count: image.levels,
+                base_array_layer: 0,
+                layer_count: image.layers,
+            };
+            let cb = self.begin()?;
+            self.gpu.device.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[vk::ImageMemoryBarrier::default()
+                    .image(made.0)
+                    .subresource_range(range)
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_access_mask(vk::AccessFlags::empty())
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)],
+            );
+            Ok(made.1)
+        }
     }
 
     /// A sampled image of `image` made from the host bytes `host` by a copy
@@ -1471,6 +1516,27 @@ impl<'a> Dispatches<'a> {
             "a thread of the launch at {} ran past its {budget} steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission",
             at.join(", ")
         ))
+    }
+}
+
+#[cfg(test)]
+impl Dispatches<'_> {
+    /// The view of `t` as a launch of context `slot` takes it, its commands
+    /// submitted and waited for, then everything freed: for a test of
+    /// what a kernel's texture needs (GZ32c, V12).
+    pub(super) fn texture_alone(
+        gpu: &mut Gpu,
+        users: &mut UserVm,
+        slot: u32,
+        t: &TextureUse,
+    ) -> Result<(), String> {
+        let mut d = Dispatches::new(gpu, slot);
+        // SAFETY: the command buffer is waited for before `release` frees
+        // what it uses.
+        let made = unsafe { d.texture(users, t) }.map(|_| ());
+        let waited = compute::Dispatcher::wait(&mut d, users);
+        d.release();
+        made.and(waited)
     }
 }
 

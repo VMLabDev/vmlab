@@ -265,16 +265,16 @@ its last recorded case.
 
 ## GZ32d: `SignedZeroInfNanPreserve` only on a host that has `shaderSignedZeroInfNanPreserveFloat32` (N1 and N2 of #2130, card #2145)
 
-Codes `B1` to `B6` belong to this section; `W6` and `W7` are those of
+Codes `H1` to `H6` belong to this section; `W6` and `W7` are those of
 GZ31w. No Apple file is in the repo or in CI (C2). The card ran on
 lavapipe only, in the container of MD15: no host GPU and no lock.
 
-- **B1. The fault.** GZ31w (W7) put the execution mode
+- **H1. The fault.** GZ31w (W7) put the execution mode
   `SignedZeroInfNanPreserve` of 32 bits on every translated module, and
   the device only logged a warning on a host without
   `shaderSignedZeroInfNanPreserveFloat32`. Vulkan does not allow the mode
   on such a host.
-- **B2. The fix.** The device reads the property with Vulkan 1.2's other
+- **H2. The fix.** The device reads the property with Vulkan 1.2's other
   float-control properties (`Features::float_preserve`). On a host that
   has it, a module goes to the host as the translator wrote it. On a host
   without it, `vulkan::host_module` takes the mode, its capability and
@@ -283,7 +283,7 @@ lavapipe only, in the container of MD15: no host GPU and no lock.
   (`spirv::without_float_preserve`). The translator still writes the mode,
   so the translation and the cache of translated kernels do not depend on
   the host.
-- **B3. The refusal.** The plain path does not give the same bytes in
+- **H3. The refusal.** The plain path does not give the same bytes in
   general: W6 is a program whose result changed without the mode. So on a
   host without the property a module is refused, by name and position
   ("a translated module needs SignedZeroInfNanPreserve, which the host
@@ -303,7 +303,7 @@ lavapipe only, in the container of MD15: no host GPU and no lock.
   instructions, after the host's compiler has propagated constants, is not
   found by this check. RADV and lavapipe have the property, so no host of
   this phase takes the plain path.
-- **B4. Tests.** `spirv::tests`:
+- **H4. Tests.** `spirv::tests`:
   `a_module_for_a_host_without_the_float_control_has_no_preserve_mode`
   and `a_module_whose_result_depends_on_the_preserve_mode_is_refused_by_name`
   (each refused operation, and the exact zeros and an integer zero kept).
@@ -314,7 +314,7 @@ lavapipe only, in the container of MD15: no host GPU and no lock.
   `render_tests::a_module_has_the_preserve_mode_only_on_a_host_with_the_feature`
   (`vulkan::host_module` with and without the property, with and without
   the fused `Fma`).
-- **B5. N2, the numbers.** Checked on helios on 2026-12-13 against
+- **H5. N2, the numbers.** Checked on helios on 2026-12-13 against
   `spirv-headers 1:1.4.363.0-1` and `vulkan-headers 1:1.4.363.0-1`:
   `SpvOpFmaKHR = 4427`, `SpvCapabilityFMAKHR = 6030`,
   `SpvCapabilitySignedZeroInfNanPreserve = 4466`,
@@ -323,7 +323,7 @@ lavapipe only, in the container of MD15: no host GPU and no lock.
   with `VkPhysicalDeviceShaderFmaFeaturesKHR` an `sType`, a `pNext` and
   `shaderFmaFloat16`, `shaderFmaFloat32`, `shaderFmaFloat64`, as
   `ShaderFmaFeatures` declares it. All match `spirv.rs` and `vulkan.rs`.
-- **B6. The rerun.** The five cases of `measure/gz31w/cases.txt` on
+- **H6. The rerun.** The five cases of `measure/gz31w/cases.txt` on
   lavapipe (`vulkan-swrast 1:26.3.1-3`, `mesa 1:26.3.1-3`, llvmpipe on
   LLVM 23.1.5) in its container, on helios on 2026-12-13, in
   `/home/vmlab/src/stc/b2145`, at `3619ed987` (the fix), with the assets
@@ -339,6 +339,196 @@ lavapipe only, in the container of MD15: no host GPU and no lock.
 | `graphics.float_controls.fp32.input_args.denorm_max_denorm_flush_to_zero_vert` | Pass | Pass |
 | `graphics.float_controls2.fp32.input_args.refract_testedWithout_NotNaN_OR_NotInf_arg1_inf_arg2_unused_res_nan_deco_vert` | Pass | Pass |
 | `compute.float_controls.fp32.input_args.denorm_max_denorm_flush_to_zero` | Pass | Pass |
+
+## GZ32b: an image write and an image load through a state slot that a state store fills at a computed offset (V10 of GZ31v, card #2143)
+
+Codes `B1` to `B8` belong to this section. `V9` and `V10` are those of
+GZ31v. No Apple file is in the repo or in CI (C2). The card ran on
+lavapipe only, in the container of MD15: no host GPU and no lock.
+
+- **B1. The cases.** The 9 cases of V9 whose line was "a storage image of
+  state slot N, which no state store fills" (8 fragment shaders) or "no
+  texture word and no state store names state slot N" (1 kernel), in
+  `measure/gz32b/cases-binding_model.txt`.
+- **B2. Before.** On helios on 2026-12-13, in the work folder
+  `/home/vmlab/src/stc/b2143`, on lavapipe in the archlinux container
+  (`GZ28_LAVAPIPE=1`, `vulkan-swrast 1:26.3.1-3`), at `20eba270c` (the
+  `next` the card started from, `4c5c91f7e`, and the case list), with the
+  assets of `/home/vmlab/src/stc/gpu-assets` copied: all 9 fail, each with
+  its line of V9 (`measure/gz32b/lavapipe-before-binding_model.txt.gz`).
+- **B3. The cause, from the debug log of the kernel.** The preamble of
+  `sets4.unifindexed...comp.noia.8` loads an index (`load r0, du0, 61`),
+  computes an offset from it (`imul r0, r0, 48`, `iadd r1, r0, 120`) and
+  copies the PBE descriptor there into a state slot (`load ts0, du2, r1`);
+  the next state store does the same at `r0 + 24` into `ts1`. The main
+  part writes both slots by `imgw`, beside two slots at constant offsets.
+  `bindless::find` took such a store as GZ28v's (the slot keeps its key),
+  but only a sample of the slot read that key. The device then looked for
+  the slot's descriptor among those read before the draw
+  (`compute::image_slots`, `draw::storage_images`), where it is not.
+- **B4. The fix.** An `imgw` through such a slot takes the path of an
+  `imgw` whose PBE descriptor is at a computed offset (GZ31z):
+  `imgw_computed` takes the key from `KeyFrom::Slot`, the key the store
+  kept, so the probe puts it with the tag of the `imgw` and the PBE bit,
+  and the real draw or launch writes the image by address of that key,
+  counting a miss where no key is the thread's (GX16). The probe form
+  keeps such an `imgw` (`Found::imgw_computed`), and a fragment program
+  takes it as it takes a spilled render target. An image load (`rw`)
+  through such a slot in a fragment program fetches the table's host copy
+  of its key, as a load in the memory form at a computed offset does
+  (GZ31t). `translate::computed_state_slots` names the slots, and
+  `compute::image_slots` leaves them out, so neither a kernel nor
+  `draw::storage_images` looks for their descriptors. Tests:
+  `computed_tests::an_imgw_through_a_slot_filled_at_a_computed_offset_takes_the_probe_and_its_image`,
+  `computed_tests::an_image_load_through_a_slot_filled_at_a_computed_offset_fetches_from_the_table`
+  and
+  `spill_tests::a_storage_image_through_a_slot_filled_at_a_computed_offset_is_the_probes`.
+- **B5. The tag of a key.** After B4 one case stopped at "a sample at a
+  computed offset at byte 8208 of its part, past the 8192 a key's tag
+  holds". A key's tag now starts at bit 40, not 48, with 13 bits of the
+  offset in half words: a part of 16 KiB. A GPU address of the guest's
+  user space has 39 bits (`uat::VA_BITS`). The tests of `computed_tests`
+  that build tagged keys take the new place.
+- **B6. After.** At `c85497dea`, in
+  `measure/gz32b/lavapipe-binding_model.txt.gz`: 5 pass and 4 fail. The
+  device tests of `apple::agx` on lavapipe (`b2143-unit.sh apple::agx::`)
+  at `c85497dea`: 449 passed, 0 failed, 1 ignored; the tests of
+  `vmlab-hv-agx`: every binary passed.
+
+| Case (`descriptorset_random.`) | Before | After |
+|---|---|---|
+| `sets4.unifindexed.noubo.nosbo.nosampledimg.outimgtexlow.noiub.uab.frag.noia.0` | Fail | Pass |
+| `sets4.unifindexed.noubo.nosbo.nosampledimg.lowimgnotex.noiub.nouab.comp.noia.8` | Fail | Pass |
+| `sets4.unifindexed.ubolimitlow.sbolimitlow.nosampledimg.lowimgnotex.noiub.uab.frag.ialimitlow.2` | Fail | Pass |
+| `sets4.unifindexed.ubolimitlow.sbolimithigh.nosampledimg.lowimgnotex.iublimithigh.nouab.frag.ialimitlow.0` | Fail | Pass |
+| `sets4.runtimesize.noubo.nosbo.nosampledimg.lowimgnotex.iublimitlow.nouab.frag.noia.0` | Fail | Pass |
+| `sets4.runtimesize.ubolimitlow.sbolimitlow.sampledimglow.storageimghigh.iublimithigh.nouab.frag.ialimitlow.0` | Fail | Fail: "the descriptor of a texture at a computed offset at 0x30ff691490: no entry at level 1" |
+| `sets8.dynindexed.noubo.nosbo.nosampledimg.storageimghigh.iublimithigh.uab.frag.noia.0` | Fail | Fail: "the descriptor of a texture at a computed offset at 0x30ffb21700: no entry at level 1" |
+| `sets8.unifindexed.noubo.nosbo.nosampledimg.storageimghigh.iublimithigh.uab.frag.noia.0` | Fail | Fail: "computed texture 0: a load at a computed offset of the image at 0x2fff390040, which the program also writes (at 0x2fff390080)" |
+| `sets8.unifindexed.ubolimitlow.sbolimithigh.nosampledimg.outimgtexlow.iublimithigh.nouab.frag.ialimitlow.0` | Fail | Fail: "computed texture 0: a load at a computed offset of the image at 0x2fff42c900, which the program also writes (at 0x2fff435300)" |
+
+- **B7. The 4 that fail.** Two stop at "no entry at level 1": a computed
+  offset that comes from what the program loads, rung 3 of GD18 (U1 of
+  GZ31t, GX16), left by design. Two stop at N1 of GZ31t: an image load at
+  a computed offset of an image that the same program writes, which the
+  table's host copy, made before the draw, cannot serve. A count of the
+  bytes the loaded image's elements take, in place of its padded size
+  (`c38370d89`, reverted in `c85497dea`), did not change either line: the
+  written address is inside the elements of the loaded image, not in the
+  padding before a neighbour in the set's memory.
+- **B8. The cause for the leader to card.** An image load (`rw`) at a
+  computed offset of an image the program also writes (N1 of GZ31t, the 2
+  cases of B7): the load by address of each key, as GZ28e loads a slot
+  the draw names, in place of the table's host copy.
+
+### Commands
+
+On helios, as vmlab, with the assets at `/home/vmlab/src/stc/b2143/assets`:
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2143 GZ28_LAVAPIPE=1 GZ28_CASES=hv/docs/plans/phase-asahi/measure/gz32b/cases-binding_model.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh binding_model 0 100000 1
+```
+
+`b2143-run.sh <log filter>` on helios brings `b2143/src` to the newest
+`card-2143` and runs the list; `b2143-unit.sh apple::agx::` runs the
+tests of `vmlab-hv-agx` and the device tests of that filter on lavapipe.
+
+## GZ32c: a level query of a null descriptor, and a null multisampled texture in a kernel (V11, V12 of GZ31v, card #2144)
+
+Codes `W1` to `W7` belong to this section; `V8`, `V11` and `V12` are those
+of GZ31v. No Apple file is in the repo or in CI (C2). The card ran on
+lavapipe only, in the container of MD15: no host GPU and no lock.
+
+- **W1. The cases.** The 4 `robustness2` null descriptor cases that
+  still failed after GZ31v (V8): `samples_1.3d.frag` (`rgba32f`),
+  `samples_1.cube.frag` (`rg32f`), `samples_1.cube_array.frag` (`r32ui`)
+  and `samples_4.2d.comp` (`r32f`), in `measure/gz32c/cases-robustness.txt`.
+- **W2. Before.** On helios on 2026-12-13, in the work folder
+  `/home/vmlab/src/stc/b2144`, on lavapipe in the archlinux container
+  (`GZ28_LAVAPIPE=1`, `vulkan-swrast 1:26.3.1-3`), at `c01fb7ae5` (the
+  `next` the card started from and the case list), with the assets of
+  `/home/vmlab/src/stc/gpu-assets` copied: all 4 fail. `samples_4.2d.comp`
+  stops at "the texture at 0x100000000: a multisampled texture in a
+  kernel". The three `.frag` cases fail with no line. In this run the
+  `3d` case also met a guest GPU timeout (one render of 2.4 s on the
+  host); a second run of it alone with the debug log had no timeout and
+  still failed, so the timeout was the load of the host, not the cause.
+  The lines are in `measure/gz32c/lavapipe-before-robustness.txt.gz`.
+- **W3. The cause of V11.** The fragment cases check, once per
+  invocation, that `textureQueryLod(texture0_1, gl_FragCoord.xyz)` of
+  the null descriptor reads 0 in both components (`vktRobustnessExtsTests.cpp`,
+  "textureQueryLod returns 0 when texture0_1 is null"). The `query_lod`
+  of the slot named in V8 is that query. GZ28t made it `OpImageQueryLod`
+  on the host image of the slot, which for a null descriptor is GZ31v's
+  one-texel image (V7). The host computes a level from the derivatives
+  of the coordinate. For a cube that coordinate is a direction, and the
+  face coordinate of `gl_FragCoord.xyz` changes by far less than one
+  texel a pixel, so the unclamped level (the second component) is
+  negative and the check reads it. The `1d` and `2d` cases pass because
+  their coordinate is in pixels, one texel of the one-texel image a
+  pixel, so the level is 0. The `3d` case ran in the same program form
+  and passes with the fix; its host level was not read on its own.
+- **W4. The fix of V11.** `Bindings::null_textures` names the texture
+  state slots whose descriptor is a null descriptor
+  (`sampling::null_slots`, from `sampling::is_null`: the zero page, not
+  sparse, every channel the constant 0), and the draw fills it. A level
+  query of such a slot is the constant `(0, 0)` and asks the host
+  nothing (`translate/sample.rs`, `query_lod`). The bindings key the
+  translation, so a program keeps one translation for each set of null
+  slots. Test: `a_level_query_of_a_null_descriptor_reads_zero`
+  (`vmlab-hv-agx/tests/sample.rs`: the 2D, 2D array, 3D and cube
+  queries and the biased one, as 2D and as cube, at every pixel and
+  uniform of the test of GZ28t, read `(0, 0, 0, 0)`, ask the host
+  nothing, and pass `spirv-val`).
+- **W5. V12, fixed.** A kernel's job records no pass that fills a
+  multisampled texture (GZ26b2d), so the renderer refused one. A null
+  descriptor needs no texel: its view reads the constant 0 in every
+  channel (V7). A kernel now takes a multisampled texture that is a null
+  descriptor as an image of four samples whose texels are not written,
+  moved to the layout the compute stage reads (`Dispatches::blank` in
+  `vulkan_kernels.rs`), and reads no guest memory for it. Any other
+  multisampled texture in a kernel is refused with the same line as
+  before, now before its bytes are read. Test:
+  `render_tests::a_kernel_takes_a_null_descriptor_of_a_multisampled_texture_and_refuses_another`
+  (on the device: the null descriptor shaped as a multisampled binding
+  of each class is made and submitted with no error, and the same image
+  at another address with its channels is refused by name).
+- **W6. After.** The same list at `a3593f906` (the two fixes), in
+  `measure/gz32c/lavapipe-robustness.txt.gz`: all 4 pass. The device
+  tests of `apple::agx` on lavapipe (`b2144-devlvp.sh apple::agx::`) at
+  `a3593f906`: 449 passed, 0 failed, 1 ignored.
+
+| Case | Before | After |
+|---|---|---|
+| `rgba32f ... samples_1.3d.frag` | Fail, no line | Pass |
+| `rg32f ... samples_1.cube.frag` | Fail, no line | Pass |
+| `r32ui ... samples_1.cube_array.frag` | Fail, no line | Pass |
+| `r32f ... samples_4.2d.comp` | Fail, "a multisampled texture in a kernel" | Pass |
+
+- **W7. No case of GZ31v went back.** At `a3593f906` the null sweep of
+  GZ31v (`measure/gz31v/cases-null-sweep.txt`) gives 14 passes and the 7
+  `vert` cases NotSupported, as before, with the 3 `.frag` cases of `3d`,
+  `cube` and `cube_array` that failed in V8 now passing
+  (`measure/gz32c/lavapipe-null-sweep-robustness.txt.gz`). The 37 cases
+  of `measure/gz31v/cases-robustness.txt` all pass
+  (`measure/gz32c/lavapipe-gz31v-robustness.txt.gz`); in V8 4 of them
+  failed, the 4 of W1. Not run: RADV, and any other driver (V13 of GZ31v
+  stays open).
+
+### Commands
+
+On helios, as vmlab, with the assets at `/home/vmlab/src/stc/b2144/assets`:
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2144 GZ28_LAVAPIPE=1 GZ28_CASES=hv/docs/plans/phase-asahi/measure/gz32c/cases-robustness.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh robustness 0 100000 1
+```
+
+`b2144-setup.sh` brings `b2144/src` to the newest `card-2144`,
+`b2144-lvp.sh <case file> robustness [<log filter>]` runs a case list as
+above, and `b2144-devlvp.sh apple::agx::` runs the device tests on
+lavapipe.
 
 ## GZ31y (design row GZ31s): the count of a render alone bounds the steps of its draws (card #2135)
 
