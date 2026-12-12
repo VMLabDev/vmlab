@@ -112,6 +112,8 @@ pub mod op {
     pub const BRANCH: u16 = 249;
     pub const BRANCH_CONDITIONAL: u16 = 250;
     pub const RETURN: u16 = 253;
+    /// `OpFmaKHR` of `SPV_KHR_fma` (GZ31w).
+    pub const FMA_KHR: u16 = 4427;
 }
 
 /// Enumerants of the specification that the translator uses.
@@ -142,6 +144,12 @@ pub mod num {
     pub const MODE_ORIGIN_UPPER_LEFT: u32 = 7;
     pub const MODE_LOCAL_SIZE: u32 = 17;
     pub const MODE_DEPTH_REPLACING: u32 = 12;
+    /// GZ31w (R3): `SignedZeroInfNanPreserve` of `SPV_KHR_float_controls`
+    /// (core in Vulkan 1.2), the capability and the execution mode.
+    pub const CAP_SIGNED_ZERO_INF_NAN_PRESERVE: u32 = 4466;
+    pub const MODE_SIGNED_ZERO_INF_NAN_PRESERVE: u32 = 4461;
+    /// `FMAKHR` of `SPV_KHR_fma` (GZ31w).
+    pub const CAP_FMA_KHR: u32 = 6030;
     pub const SC_UNIFORM_CONSTANT: u32 = 0;
     pub const SC_INPUT: u32 = 1;
     pub const SC_UNIFORM: u32 = 2;
@@ -295,6 +303,63 @@ pub struct Module {
     glsl: Option<Id>,
     /// The addressing model: 0 (logical), or 5348 (`PhysicalStorageBuffer64`).
     addressing: u32,
+}
+
+/// GZ31w (M5): `words`, a module of the translator, with each
+/// GLSL.std.450 `Fma` the `OpFmaKHR` of `SPV_KHR_fma`, or `None` where it
+/// has no `Fma`. The AGX's `ffma` is fused, but Vulkan gives `Fma` the
+/// precision of an `OpFMul` and an `OpFAdd`, and a host may split it (RADV
+/// does on chips that prefer `v_mad_f32`, Mesa's
+/// `nir_float_muladd_support_prefers_split`): the product is then rounded,
+/// and one past the largest float is an infinity, which an infinite
+/// addend of the other sign makes a NaN. `OpFmaKHR` is fused on every
+/// host that takes it (`VK_KHR_shader_fma`, `shaderFmaFloat32`), so the
+/// device gives it the modules where it has that feature. The ids, the
+/// types and the operands are the same: only the instruction changes,
+/// and the capability and the extension go in front.
+pub fn fuse_fma(words: &[u32]) -> Option<Vec<u32>> {
+    if words.len() < 5 {
+        return None;
+    }
+    // Each instruction, checked to lie inside the module.
+    let mut instructions = Vec::new();
+    let mut i = 5;
+    while i < words.len() {
+        let n = (words[i] >> 16) as usize;
+        if n == 0 || i + n > words.len() {
+            return None;
+        }
+        instructions.push(&words[i..i + n]);
+        i += n;
+    }
+    let name = string_words("GLSL.std.450");
+    let glsl = instructions.iter().find(|w| {
+        w[0] & 0xffff == u32::from(op::EXT_INST_IMPORT) && w.len() > 2 && w[2..] == name[..]
+    })?[1];
+    let is_fma = |w: &[u32]| {
+        w[0] & 0xffff == u32::from(op::EXT_INST)
+            && w.len() == 8
+            && w[3] == glsl
+            && w[4] == num::GLSL_FMA
+    };
+    if !instructions.iter().any(|w| is_fma(w)) {
+        return None;
+    }
+    let mut out = words[..5].to_vec();
+    inst(&mut out, op::CAPABILITY, &[num::CAP_FMA_KHR]);
+    let mut extension = false;
+    for w in instructions {
+        if !extension && w[0] & 0xffff != u32::from(op::CAPABILITY) {
+            inst(&mut out, op::EXTENSION, &string_words("SPV_KHR_fma"));
+            extension = true;
+        }
+        if is_fma(w) {
+            inst(&mut out, op::FMA_KHR, &[w[1], w[2], w[5], w[6], w[7]]);
+        } else {
+            out.extend_from_slice(w);
+        }
+    }
+    Some(out)
 }
 
 impl Module {

@@ -50,6 +50,16 @@
 use super::Tx;
 use crate::spirv::{Id, Type, num, op, u32_type};
 
+/// The code that the sparse form writes for a tile that is not resident:
+/// bit 0 set, which is all that Mesa's driver tests (`iand` with 1) and
+/// combines (`ior`), in a normal float (1 and one place, GZ31w). Mesa's
+/// border emulation mixes the code of the twin's sample as it mixes a
+/// component, `b * (x - y) + y` in `fadd` and `ffma`, which keeps a code
+/// where both samples give it only while the code is not a denormal,
+/// which the AGX's float operations flush (`flush_denormal` of
+/// `alu.rs`): a code of 1 would become 0, resident.
+pub const NOT_RESIDENT: u32 = 0x3f80_0001;
+
 /// The words of the block of one texture slot.
 pub const RESIDENCY_WORDS: u32 = 1024;
 /// The levels a block describes: every level of an image of up to 32,768
@@ -134,7 +144,8 @@ pub fn encode(levels: &[ResidencyLevel], layers: u32, codes: &[u8]) -> Result<Ve
 /// The code the sparse form gives at level `level`, layer `layer` and
 /// texel (`x`, `y`), each clamped to the view, from `block`
 /// ([`RESIDENCY_WORDS`] words): what the SPIR-V of `sample.rs` computes,
-/// for the tests and the renderer's.
+/// for the tests and the renderer's, as the bit of the block (the SPIR-V
+/// writes [`NOT_RESIDENT`] for a 1).
 pub fn lookup(block: &[u32], level: u32, layer: u32, x: u32, y: u32) -> u32 {
     let word = |i: u32| block.get(i as usize).copied().unwrap_or(0);
     let levels = word(0) & 0xff;
@@ -550,6 +561,9 @@ impl Tx<'_> {
         let bit = self.m.emit(op::BITWISE_AND, &u, &[i, thirty_one]);
         let code = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[word, bit]);
         let code = self.m.emit(op::BITWISE_AND, &u, &[code, one]);
+        let code = self.m.emit(op::I_EQUAL, &Type::Bool, &[code, one]);
+        let not_resident = c(self, NOT_RESIDENT);
+        let code = self.m.emit(op::SELECT, &u, &[code, not_resident, zero]);
         Ok(self.m.emit(op::SELECT, &u, &[not_sparse, zero, code]))
     }
 }

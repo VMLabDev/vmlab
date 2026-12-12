@@ -1799,8 +1799,8 @@ impl<'a> Tx<'a> {
         Ok(self.m.emit(op::BITWISE_AND, &u32_type(), &[v, mask]))
     }
 
-    fn finish(self) -> Translation {
-        let (model, modes) = match self.stage {
+    fn finish(mut self) -> Translation {
+        let (model, mut modes) = match self.stage {
             Stage::Fragment if self.fs.depth_replacing => (
                 num::MODEL_FRAGMENT,
                 vec![
@@ -1822,6 +1822,16 @@ impl<'a> Tx<'a> {
                 )
             }
         };
+        // GZ31w (R3): the AGX keeps signed zeros, infinities and NaNs
+        // through its float operations (Mesa's `hk` names them preserved
+        // for 32 bits), so the host may not take `0 * x` as 0 or `x - x`
+        // as 0: without the mode, the host's compiler folded Mesa's
+        // `fmul x, 0.0` of `refract` and lost the NaN of an infinite
+        // argument. The 16-bit floats of the module are carried as 32-bit
+        // ones (`half_to_float`), so the mode of 32 bits covers them.
+        self.m.capability(num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE);
+        self.m.extension("SPV_KHR_float_controls");
+        modes.push(vec![num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32]);
         Translation {
             stage: self.stage,
             spirv: self.m.finish(model, &self.interface, &modes),
