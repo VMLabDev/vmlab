@@ -411,6 +411,39 @@ pub struct Cull {
     pub front_ccw: bool,
 }
 
+/// How the host fills a draw's triangles (GZ31k): the `Polygon mode` of
+/// the front `Fragment face` word, which Mesa's Vulkan driver writes from
+/// the pipeline's `VkPolygonMode`, whose values it has
+/// (`translate_polygon_mode` of `hk_cmd_draw.c`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PolygonMode {
+    Fill,
+    Line,
+    Point,
+}
+
+/// The polygon mode and the line width of a draw of `topology` (GZ31k),
+/// from the front `Fragment face` word: a draw of points or lines fills
+/// nothing, so its polygon mode is `Fill`. The line width is a 4:4 fixed
+/// point number less one sixteenth (`agx_pack_line_width` of Mesa's
+/// `agx_helpers.h`), 1 when the state has no such word. Read for facts
+/// under D3 at `mesa-26.1`.
+pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<(PolygonMode, f32), String> {
+    let Some(face) = ppp.part(Part::FrontFace) else {
+        return Ok((PolygonMode::Fill, 1.0));
+    };
+    let polygon = match (topology, face.get("Polygon mode")) {
+        (Topology::Points | Topology::Lines | Topology::LineStrip, _) | (_, 0) => {
+            PolygonMode::Fill
+        }
+        (_, 1) => PolygonMode::Line,
+        (_, 2) => PolygonMode::Point,
+        (_, other) => return Err(format!("the polygon mode {other:#x}, which no driver writes")),
+    };
+    let width = (face.get("Line width") + 1) as f32 / 16.0;
+    Ok((polygon, width))
+}
+
 /// The index buffer of a draw, copied from guest memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexData {
@@ -460,6 +493,10 @@ pub struct Draw {
     pub depth_bias: Option<zs::DepthBias>,
     /// The host's provoking vertex is the last (GZ9c).
     pub provoking_last: bool,
+    /// How the host fills the draw's triangles, and the width of its
+    /// lines (GZ31k, [`raster`]).
+    pub polygon: PolygonMode,
+    pub line_width: f32,
     /// The sorted keys of the draw's table of computed textures, padded
     /// with [`translate::EMPTY_KEY`] to [`translate::table_entries`]; empty
     /// for a draw with no table (GZ24).
@@ -518,6 +555,14 @@ impl Draw {
     /// Whether the draw tests or writes depth.
     pub fn uses_depth(&self) -> bool {
         self.zs.depth_compare != Compare::Always || self.zs.depth_write
+    }
+
+    /// Whether the host draws lines for the draw (GZ31k): a draw of lines,
+    /// or of triangles in the polygon mode `Line`, whose width is then
+    /// [`Draw::line_width`].
+    pub fn draws_lines(&self) -> bool {
+        matches!(self.topology, Topology::Lines | Topology::LineStrip)
+            || self.polygon == PolygonMode::Line
     }
 }
 
@@ -1177,6 +1222,7 @@ fn one(
     };
     let state = zs::state(&d.ppp)?;
     let occlusion = occlusion(&d.ppp)?;
+    let (polygon, line_width) = raster(topology, &d.ppp)?;
     let depth_bias = if state.depth_bias {
         Some(depth_bias(users, slot, fragment, d)?)
     } else {
@@ -1404,6 +1450,8 @@ fn one(
         zs: state,
         depth_bias,
         provoking_last: shaders[fs].flat_last,
+        polygon,
+        line_width,
         keys: Vec::new(),
         occlusion,
     }))

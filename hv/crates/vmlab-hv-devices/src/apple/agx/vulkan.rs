@@ -1098,7 +1098,8 @@ struct DrawPipeline {
 /// What a draw pipeline is cached by: the two modules, the attachment
 /// formats, the depth and stencil formats, the topology, the primitive
 /// restart, the push constants, the last vertex as the provoking one, the
-/// probe and the samples of the attachments (GZ26b2c).
+/// probe, the samples of the attachments (GZ26b2c) and the polygon mode
+/// (GZ31k).
 type DrawKey = (
     Vec<u32>,
     Vec<u32>,
@@ -1110,6 +1111,7 @@ type DrawKey = (
     bool,
     bool,
     u32,
+    draw::PolygonMode,
 );
 
 /// The host write mask of render target `rt` (GZ31i): the components of
@@ -1405,6 +1407,12 @@ struct Features {
     /// `maxClipDistances` when the device has `shaderClipDistance`, else
     /// 0: the user clip distances of a draw's vertex shader (GZ31k).
     clip_distances: u32,
+    /// `fillModeNonSolid`: a draw of triangles in the polygon mode `Line`
+    /// or `Point` (GZ31k).
+    fill_non_solid: bool,
+    /// `wideLines`, with the most of `lineWidthRange`: a draw of lines
+    /// wider than one pixel (GZ31k).
+    wide_lines: Option<f32>,
     /// `multiViewport`, with `maxViewports`: a draw of several viewports
     /// (GZ28d).
     multi_viewport: Option<u32>,
@@ -2599,6 +2607,8 @@ impl Gpu {
                 fragment_stores: base.fragment_stores_and_atomics != 0,
                 occlusion_precise: base.occlusion_query_precise != 0,
                 output_layer: f12.shader_output_layer != 0 && f12.shader_output_viewport_index != 0,
+                fill_non_solid: base.fill_mode_non_solid != 0,
+                wide_lines: (base.wide_lines != 0).then_some(props.limits.line_width_range[1]),
                 clip_distances: if base.shader_clip_distance != 0 {
                     props.limits.max_clip_distances
                 } else {
@@ -2673,6 +2683,8 @@ impl Gpu {
                 .occlusion_query_precise(features.occlusion_precise)
                 .multi_viewport(features.multi_viewport.is_some())
                 .shader_clip_distance(features.clip_distances != 0)
+                .fill_mode_non_solid(features.fill_non_solid)
+                .wide_lines(features.wide_lines.is_some())
                 .sample_rate_shading(features.sample_rate_shading)
                 .shader_image_gather_extended(base.shader_image_gather_extended != 0)
                 .geometry_shader(features.primitive_id);
@@ -3217,6 +3229,7 @@ impl Gpu {
                 true,
                 &[],
                 samples,
+                vk::PolygonMode::FILL,
             )
         }
     }
@@ -3228,7 +3241,9 @@ impl Gpu {
     /// formats (`UNDEFINED` for none), the depth and stencil state is
     /// dynamic too (GZ9b). The attachments have `samples` samples
     /// (GZ26b2c). `writes` are the components `frag` writes into each
-    /// render target it names ([`write_mask`]).
+    /// render target it names ([`write_mask`]). GZ31k: the triangles are
+    /// filled in the polygon mode `polygon`, and with `cull` the line
+    /// width is dynamic too.
     #[allow(clippy::too_many_arguments)]
     unsafe fn pipeline_of(
         &self,
@@ -3244,6 +3259,7 @@ impl Gpu {
         colour_writes: bool,
         writes: &[(u32, u32)],
         samples: u32,
+        polygon: vk::PolygonMode,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -3275,7 +3291,7 @@ impl Gpu {
                 vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT::default()
                     .provoking_vertex_mode(vk::ProvokingVertexModeEXT::LAST_VERTEX);
             let mut raster = vk::PipelineRasterizationStateCreateInfo::default()
-                .polygon_mode(vk::PolygonMode::FILL)
+                .polygon_mode(polygon)
                 .cull_mode(vk::CullModeFlags::NONE)
                 .line_width(1.0);
             // GZ9c: GL's provoking vertex, the last.
@@ -3305,7 +3321,11 @@ impl Gpu {
                 vk::DynamicState::SCISSOR_WITH_COUNT,
             ];
             if cull {
-                dynamic.extend([vk::DynamicState::CULL_MODE, vk::DynamicState::FRONT_FACE]);
+                dynamic.extend([
+                    vk::DynamicState::CULL_MODE,
+                    vk::DynamicState::FRONT_FACE,
+                    vk::DynamicState::LINE_WIDTH,
+                ]);
             }
             if zs.is_some() {
                 dynamic.extend([
@@ -3665,6 +3685,33 @@ impl Gpu {
                     "a layered render pass, which needs shaderOutputLayer, which {} lacks (GZ26b2b)",
                     self.name
                 )),
+                Some(plan)
+                    if plan
+                        .draws
+                        .iter()
+                        .any(|d| d.polygon != draw::PolygonMode::Fill)
+                        && !self.features.fill_non_solid =>
+                {
+                    Err(format!(
+                        "a draw in the polygon mode Line or Point, which needs fillModeNonSolid, which {} lacks (GZ31k)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if plan.draws.iter().any(|d| {
+                        d.draws_lines() && d.line_width != 1.0 && self.features.wide_lines.is_none()
+                    }) =>
+                {
+                    Err(format!(
+                        "a draw of lines {} pixels wide, which needs wideLines, which {} lacks (GZ31k)",
+                        plan.draws
+                            .iter()
+                            .filter(|d| d.draws_lines())
+                            .map(|d| d.line_width)
+                            .fold(1.0, f32::max),
+                        self.name
+                    ))
+                }
                 Some(plan)
                     if plan
                         .draws
@@ -6318,6 +6365,7 @@ impl Gpu {
                 d.provoking_last,
                 probe,
                 samples,
+                d.polygon,
             )
         };
         let keys: Vec<DrawKey> = plan.draws.iter().map(key).collect();
@@ -6359,6 +6407,7 @@ impl Gpu {
                     k.7,
                     !k.8,
                     samples,
+                    k.10,
                 )?
             };
             self.draws.insert(k, p);
@@ -6384,6 +6433,7 @@ impl Gpu {
         provoking_last: bool,
         colour_writes: bool,
         samples: u32,
+        polygon: draw::PolygonMode,
     ) -> VkResult<DrawPipeline> {
         let mut p = DrawPipeline {
             vs: vk::ShaderModule::null(),
@@ -6522,6 +6572,11 @@ impl Gpu {
                     colour_writes && !fs.is_none(),
                     &fs.writes,
                     samples,
+                    match polygon {
+                        draw::PolygonMode::Fill => vk::PolygonMode::FILL,
+                        draw::PolygonMode::Line => vk::PolygonMode::LINE,
+                        draw::PolygonMode::Point => vk::PolygonMode::POINT,
+                    },
                 )?;
                 Ok(())
             })()
@@ -6598,6 +6653,15 @@ impl Gpu {
                 cull |= vk::CullModeFlags::BACK;
             }
             d.cmd_set_cull_mode(cb, cull);
+            // GZ31k: the width of the draw's lines, at most the host's
+            // widest, as Vulkan clamps it; 1 on a host without `wideLines`,
+            // which the plan's check refuses when the draw has wider lines.
+            d.cmd_set_line_width(
+                cb,
+                self.features
+                    .wide_lines
+                    .map_or(1.0, |most| draw.line_width.min(most)),
+            );
             // `Front face CCW` is gallium's counter-clockwise, rows counted
             // down as the host counts them, under a viewport that gives the
             // host the guest's framebuffer coordinates (`draw.rs`).
@@ -7138,6 +7202,7 @@ impl Gpu {
                     true,
                     &[],
                     samples,
+                    vk::PolygonMode::FILL,
                 )?,
                 ZsPass::GatherDepth => {
                     self.graphics(self.zs_gather_depth, self.ms_layout, &[formats.0], 1)?
