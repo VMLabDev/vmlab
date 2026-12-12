@@ -10,9 +10,8 @@ use super::*;
 use crate::exec::{self, Env, Sample};
 use crate::program::from_parts;
 use crate::translate::{
-    AddressImage, Bindings, Channel, ChannelKind, Class, Encoding, HEAP_BINDING,
-    KERNEL_PUSH_BYTES, Stage, TexelFormat, TexelLayout, TexelTiling, computed_samples,
-    descriptors, translate,
+    AddressImage, Bindings, Channel, ChannelKind, Class, Encoding, HEAP_BINDING, KERNEL_PUSH_BYTES,
+    Stage, TexelFormat, TexelLayout, TexelTiling, computed_samples, descriptors, translate,
 };
 
 const SMPF_MEMORY: &str = "31814000c8620f4a01000000";
@@ -1022,7 +1021,11 @@ fn an_imgw_at_an_offset_the_program_computes_takes_the_probe_and_its_image() {
     let p = computed_imgw();
     assert_eq!(computed_samples(&p).unwrap(), 1);
     let e = translate(&p, Stage::Kernel, &kernel_bindings(Computed::Refused)).unwrap_err();
-    assert!(e.why.contains("PBE descriptor at an offset the program computes"), "{e}");
+    assert!(
+        e.why
+            .contains("PBE descriptor at an offset the program computes"),
+        "{e}"
+    );
     assert!(e.why.contains("ran no probe"), "{e}");
 
     // The probe puts the key of the PBE descriptor, with the tag of the

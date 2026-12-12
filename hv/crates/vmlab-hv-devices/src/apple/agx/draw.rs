@@ -2686,9 +2686,9 @@ pub fn read_table(users: &mut UserVm, slot: u32, keys: &[u64]) -> Result<Table, 
         if translate::key_is_pbe(*key) {
             let at = translate::key_address(*key);
             let mut bytes = [0u8; image::PBE_SIZE];
-            users.read(slot, at, &mut bytes).map_err(|f| {
-                format!("the PBE descriptor at a computed offset at {at:#x}: {f}")
-            })?;
+            users
+                .read(slot, at, &mut bytes)
+                .map_err(|f| format!("the PBE descriptor at a computed offset at {at:#x}: {f}"))?;
             table.pbes.push((*key, bytes));
         } else if key & translate::SAMPLER_KEY != 0 {
             let at = key & !translate::SAMPLER_KEY;
@@ -2806,7 +2806,9 @@ pub fn table_parts(
         };
         let one = || -> Result<TextureUse, String> {
             if used.is_none() && !i.table_tags.is_empty() {
-                return Err(format!("a key of tag {tag:#x}, which no sample of the program has"));
+                return Err(format!(
+                    "a key of tag {tag:#x}, which no sample of the program has"
+                ));
             }
             let (descriptor, texture) = null_shaped(*descriptor, &element)?;
             let tree = texture.miptree()?;
@@ -2848,8 +2850,9 @@ pub fn computed_pbes(table: &Table, what: &str) -> Result<Vec<(u64, u32, Written
     let mut out = Vec::new();
     for (n, (key, bytes)) in table.pbes.iter().enumerate() {
         let at = translate::key_address(*key);
-        let image = image::decode_pbe(bytes)
-            .map_err(|e| format!("{what}: the PBE descriptor at a computed offset at {at:#x}: {e}"))?;
+        let image = image::decode_pbe(bytes).map_err(|e| {
+            format!("{what}: the PBE descriptor at a computed offset at {at:#x}: {e}")
+        })?;
         out.push((*key, translate::COMPUTED_PBE_SLOT + n as u32, image));
     }
     Ok(out)

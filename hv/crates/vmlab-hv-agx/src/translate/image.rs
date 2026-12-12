@@ -223,7 +223,10 @@ impl Tx<'_> {
         // GZ31z (U3 of GZ31t): a PBE descriptor at an offset the program
         // computes, by the probe and the images by address of its keys.
         if heap.kind != Kind::None
-            && let Some(&base) = self.found.computed_pbes.get(&(self.in_preamble, ins.offset))
+            && let Some(&base) = self
+                .found
+                .computed_pbes
+                .get(&(self.in_preamble, ins.offset))
         {
             return self.imgw_computed(base, &texture, |t, img| {
                 t.imgw_by_address(img, &value, &coord, s)

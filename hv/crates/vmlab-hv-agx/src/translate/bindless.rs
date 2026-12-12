@@ -174,7 +174,9 @@ impl Found {
     /// computes: a draw or a launch of it runs the probe first (GZ24,
     /// GZ28v).
     pub fn has_computed(&self) -> bool {
-        !self.computed.is_empty() || !self.computed_slots.is_empty() || !self.computed_pbes.is_empty()
+        !self.computed.is_empty()
+            || !self.computed_slots.is_empty()
+            || !self.computed_pbes.is_empty()
     }
 
     /// Whether the state slot `slot` (a sampler's when `sampler`) is

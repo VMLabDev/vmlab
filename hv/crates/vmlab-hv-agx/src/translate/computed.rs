@@ -224,7 +224,11 @@ impl Tx<'_> {
     }
 
     /// The key of a computed sample with the tag of the sample (GZ31z).
-    pub(super) fn tagged_key(&mut self, from: KeyFrom, texture: &Operand) -> Result<(Id, u16), String> {
+    pub(super) fn tagged_key(
+        &mut self,
+        from: KeyFrom,
+        texture: &Operand,
+    ) -> Result<(Id, u16), String> {
         let key = self.key_of(from, texture)?;
         let tag = self.sample_tag()?;
         Ok((self.with_tag(key, tag), tag))
@@ -253,9 +257,10 @@ impl Tx<'_> {
         let key = self.computed_key(base, offset)?;
         let key = self.with_tag(key, tag);
         match self.bindings.computed {
-            Computed::Refused => {
-                Err("a PBE descriptor at an offset the program computes, and the draw ran no probe".into())
-            }
+            Computed::Refused => Err(
+                "a PBE descriptor at an offset the program computes, and the draw ran no probe"
+                    .into(),
+            ),
             Computed::Probe => {
                 self.probe_key(key);
                 Ok(())
