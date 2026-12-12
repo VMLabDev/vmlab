@@ -419,9 +419,13 @@ fn code_address(base: u64, list: &UscList) -> CodeAddress {
 /// preamble computes is neither: its image is the probe's key's
 /// (`translate::computed_state_slots`), an image by address of the table
 /// for an `imgw` and the table's host copy for a load.
-pub(super) fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>) {
+///
+/// GZ32h (N2 of #2143): an error of the trace that finds those slots is
+/// passed on, where it was dropped and every slot taken as one the
+/// renderer names an image of.
+pub(super) fn image_slots(program: &Program) -> Result<(Vec<u32>, Vec<u32>), String> {
     let (mut written, mut loaded) = (Vec::new(), Vec::new());
-    let computed = translate::computed_state_slots(program).unwrap_or_default();
+    let computed = translate::computed_state_slots(program).map_err(|e| e.to_string())?;
     for ins in program.preamble.iter().flatten().chain(&program.main) {
         let slot = |o: &Operand| {
             (o.kind == Kind::Ts && !computed.contains(&(o.value as u32))).then_some(o.value as u32)
@@ -448,7 +452,7 @@ pub(super) fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>) {
             _ => {}
         }
     }
-    (written, loaded)
+    Ok((written, loaded))
 }
 
 /// The descriptor bytes of state slot `ts`: those a state store of the
@@ -548,7 +552,7 @@ fn translate_kernel(
     table: Option<(&draw::Table, &[u64])>,
 ) -> Result<Dispatch, String> {
     let what = what.to_string();
-    let (written, loaded) = image_slots(&kernel.program);
+    let (written, loaded) = image_slots(&kernel.program).map_err(|e| format!("{what}: {e}"))?;
     let local_bytes = local_bytes(&kernel.list).map_err(|e| format!("{what}: {e}"))?;
     let imageblock = imageblock(&kernel.list);
     // #1843: the textures it may sample, by the words and by state stores.

@@ -2019,7 +2019,8 @@ fn build(
         // GZ32g (N1 of GZ31t): the textures of the table whose image a
         // fragment program also writes, by address, for a load of them.
         if stage == Stage::Fragment {
-            let written = written_images(&bindings, &program);
+            let written = written_images(&bindings, &program)
+                .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
             for (key, at, image) in computed_loads(table, &written) {
                 bindings.address_images.push(image);
                 bindings.computed_loads.push((key, at));
@@ -2107,7 +2108,7 @@ fn build(
         Some(table) => table_parts(
             i,
             table,
-            &written_images(&bindings, &program),
+            &written_images(&bindings, &program).map_err(|e| format!("{what} at {va:#x}: {e}"))?,
             &bindings.computed_loads,
             &format!("{what} at {va:#x}"),
         )?,
@@ -2315,7 +2316,8 @@ pub fn storage_images(
     program: &vmlab_hv_agx::program::Program,
     what: &str,
 ) -> Result<Vec<translate::AddressImage>, String> {
-    let (written, mut loaded) = super::compute::image_slots(program);
+    let (written, mut loaded) =
+        super::compute::image_slots(program).map_err(|e| format!("{what}: {e}"))?;
     for ts in translate::memory_image_loads(program).map_err(|e| format!("{what}: {e}"))? {
         if !loaded.contains(&ts) {
             loaded.push(ts);
@@ -2365,10 +2367,10 @@ pub fn storage_images(
 pub fn written_images(
     bindings: &Bindings,
     program: &vmlab_hv_agx::program::Program,
-) -> Vec<Range<u64>> {
-    let (written, _) = super::compute::image_slots(program);
+) -> Result<Vec<Range<u64>>, String> {
+    let (written, _) = super::compute::image_slots(program)?;
     let heap = translate::heap_images(program).unwrap_or_default();
-    bindings
+    Ok(bindings
         .address_images
         .iter()
         .filter(|a| {
@@ -2377,7 +2379,7 @@ pub fn written_images(
                 || bindings.computed_pbes.iter().any(|(_, s)| *s == a.slot)
         })
         .map(|a| written_span(&a.layout))
-        .collect()
+        .collect())
 }
 
 /// GZ32e (N3 of #2136): the addresses a level of an image by address may

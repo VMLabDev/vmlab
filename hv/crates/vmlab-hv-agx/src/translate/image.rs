@@ -196,6 +196,9 @@ impl Tx<'_> {
         // computes; GZ32b: or through a state slot that a state store
         // filled at an offset the preamble computes. Both take the probe
         // and the images by address of their keys.
+        // GZ32h (N1 of #2143): an `imgw` of the preamble through such a
+        // slot is refused by name, as a sample in the same position is
+        // (`sample.rs`): the key of the slot is the main program's.
         let computed = if heap.kind != Kind::None {
             self.found
                 .computed_pbes
@@ -203,6 +206,9 @@ impl Tx<'_> {
                 .map(|&base| KeyFrom::Memory(base))
         } else if texture.kind == Kind::Ts && self.found.computed_slot(false, texture.value as u32)
         {
+            if self.in_preamble {
+                return Err("an imgw in the preamble of a slot filled at a computed offset".into());
+            }
             Some(KeyFrom::Slot(texture.value as u32))
         } else {
             None

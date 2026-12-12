@@ -1164,6 +1164,32 @@ fn an_imgw_through_a_slot_filled_at_a_computed_offset_takes_the_probe_and_its_im
     translate(&p, Stage::Fragment, &b).unwrap();
 }
 
+/// GZ32h (N1 of #2143): an `imgw` of the preamble through the slot is
+/// refused by name, as a sample of the preamble through it is: it was
+/// taken without a word, where the key of the slot is the main
+/// program's.
+#[test]
+fn an_imgw_or_a_sample_in_the_preamble_through_a_slot_filled_at_a_computed_offset_is_refused() {
+    for (access, why) in [
+        (
+            IMGW_TS0,
+            "an imgw in the preamble of a slot filled at a computed offset",
+        ),
+        (
+            SMPI_RW_TS0,
+            "a sample in the preamble of a slot filled at a computed offset",
+        ),
+    ] {
+        let pre = bytes(&[PRE_MOV_R4, TS0_R4, access, STOP]);
+        let p = from_parts(&bytes(&[STOP]), Some(&pre)).unwrap();
+        assert_eq!(computed_state_slots(&p).unwrap(), vec![0], "{access}");
+        let e = translate(&p, Stage::Kernel, &kernel_bindings(Computed::Probe)).unwrap_err();
+        assert!(e.why.contains(why), "{access}: {e}");
+        let e = translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap_err();
+        assert!(e.why.contains(why), "{access}: {e}");
+    }
+}
+
 /// A fragment program's image load through the slot takes the probe and
 /// the table as a load in the memory form at a computed offset does
 /// (GZ31t): the probe puts the key and loads nothing, and the real draw
