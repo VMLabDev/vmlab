@@ -614,7 +614,10 @@ fn a_sample_of_the_preamble_at_an_offset_the_preamble_computes_takes_the_probe()
         let device = Device::new(&[]);
         for i in 0..4 {
             let (asked, fetched) = run_fetching(&t.spirv, &device, 32 * i);
-            assert!(asked.is_empty() && fetched.is_empty(), "{op}: the probe sampled");
+            assert!(
+                asked.is_empty() && fetched.is_empty(),
+                "{op}: the probe sampled"
+            );
         }
         let mut keys = device.slots();
         keys.sort_unstable();
