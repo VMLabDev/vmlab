@@ -352,7 +352,11 @@ fn the_cull_word_names_the_depth_clip_and_the_depth_clamp() {
         ((0, 0), (true, false)),
         ((1, 1), (true, true)),
     ] {
-        let cull = by_name("Cull").pack(&[("Depth clip", clip), ("Depth clamp", clamp)]);
+        let cull = by_name("Cull").pack(&[
+            ("Flat shading vertex", 3),
+            ("Depth clip", clip),
+            ("Depth clamp", clamp),
+        ]);
         ppp.parts.insert(Part::Cull, cull);
         let r = raster(Topology::Triangles, &ppp).unwrap();
         assert_eq!(
@@ -373,7 +377,11 @@ fn primitive_msaa_names_the_bresenham_lines_of_a_draw_of_lines() {
     use super::vdm::{Part, PppState};
     let mut ppp = PppState::default();
     for msaa in [0, 1] {
-        let cull = by_name("Cull").pack(&[("Depth clip", 1), ("Primitive MSAA", msaa)]);
+        let cull = by_name("Cull").pack(&[
+            ("Flat shading vertex", 3),
+            ("Depth clip", 1),
+            ("Primitive MSAA", msaa),
+        ]);
         ppp.parts.insert(Part::Cull, cull);
         for topology in [Topology::Lines, Topology::LineStrip] {
             assert_eq!(raster(topology, &ppp).unwrap().bresenham, msaa == 1);
