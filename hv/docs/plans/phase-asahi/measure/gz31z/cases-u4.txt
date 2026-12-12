@@ -1,0 +1,1 @@
+dEQP-VK.binding_model.shader_access.secondary_cmd_buf.bind.storage_image.fragment.multiple_descriptor_sets.multiple_contiguous_descriptors.3d_base_mip
