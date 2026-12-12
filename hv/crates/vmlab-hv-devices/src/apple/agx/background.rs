@@ -426,6 +426,7 @@ pub fn background(
         // address, from the table of `hk_usc_upload_spilled_rt_descs`.
         address_images: super::draw::spilled_images(users, slot, &list, &program, what)?,
         computed: Default::default(),
+        table_classes: Vec::new(),
         count_steps: false,
         imageblock: None,
         point_coord: Default::default(),
@@ -551,6 +552,7 @@ pub fn end_of_tile(
         local_bytes: 0,
         address_images: Vec::new(),
         computed: Default::default(),
+        table_classes: Vec::new(),
         count_steps: false,
         imageblock: None,
         point_coord: Default::default(),
