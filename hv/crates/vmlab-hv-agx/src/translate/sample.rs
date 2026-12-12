@@ -605,7 +605,14 @@ impl Tx<'_> {
         {
             return self.image_read_address(ins, slot);
         }
-        if image_load && !(fetch && self.stage == Stage::Kernel) {
+        // GZ31t: a load at an offset the thread computes (rung 2) is a
+        // fetch of the table's host copy of its image, as a kernel's is
+        // (the fall through below): Mesa's Vulkan driver loads an element
+        // of an array of storage images so (dEQP's
+        // `binding_model.descriptorset_random`).
+        let computed_load =
+            fetch && matches!(computed, Some(KeyFrom::Memory(_))) && self.stage == Stage::Fragment;
+        if image_load && !(fetch && self.stage == Stage::Kernel) && !computed_load {
             return Err("rw outside a fetch of a kernel".into());
         }
         if ins.modifier("coherent") == Some(1) && !image_load {

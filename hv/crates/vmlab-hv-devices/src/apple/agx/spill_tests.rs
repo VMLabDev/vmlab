@@ -896,3 +896,170 @@ fn a_vertex_shader_loads_a_storage_image_by_address() {
         assert_eq!(fx.position, Some(want), "vertex {v}: its texel");
     }
 }
+
+/// GZ31t: the fragment shader of dEQP's
+/// `binding_model.shader_access.*.storage_image.fragment.*` loads two
+/// storage images in its preamble in the memory form (an `smpi` marked
+/// `rw` with the base `du8` or `du10` of a descriptor set and an offset
+/// the preamble puts in a register), at one texel for every pixel, adds
+/// them and passes the sum to the main part in uniforms, which stores it.
+/// Its instructions as Mesa wrote them (the log of the debug run of
+/// GZ31t), one texel of the four. Without an image by address it is
+/// refused by name, as S2 of GZ31h was; with the images
+/// [`draw::storage_images`] makes of the two descriptors at their slots of
+/// the memory form, the pixel's colour is the sum of the two texels read
+/// from guest memory.
+#[test]
+fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_address() {
+    use super::draw::{SlotDescriptors, storage_images};
+    use super::image_tests::shape;
+    use super::miptree::{Miptree, Tiling};
+    use super::texture::{Texture, encode_texture};
+    use vmlab_hv_agx::program::from_parts;
+    use vmlab_hv_agx::translate::{MEMORY_SLOT, memory_image_loads};
+
+    const FIRST: u64 = 0x12_3456_0000;
+    const SECOND: u64 = 0x12_3460_0000;
+    let preamble: Vec<u8> = [
+        "e20500000000",             // ldimm $r1, 0
+        "62000000",                 // ldimm r0l, 0
+        "620906000000",             // ldimm r2, 6
+        "7e0d820a8000",             // mov r3, $r1
+        "71910400c26a6f0004000000", // smpi r4_r5_r6_r7, du8, r1, ss0, r2, r0l, rw, 2d, xyzw, lod_min, a
+        "71a14400c26a6f8005000000", // smpi r8_r9_r10_r11, du10, r1, ss0, ^r2, r0l, rw, 2d, xyzw, lod_min, b
+        "3800",                     // wait a
+        "3801",                     // wait b
+        "2a89c8022d00",             // fadd r2, ^r4, ^r8
+        "c510a03d01803000",         // mov u13, r2
+        "2a89ca222d00",             // fadd r2, ^r5, ^r9
+        "c510c03d01803000",         // mov u14, r2
+        "2a89cc422d00",             // fadd r2, ^r6, ^r10
+        "c510e03d01803000",         // mov u15, r2
+        "2a89ce622d00",             // fadd r2, ^r7, ^r11
+        "c510003d02803000",         // mov u16, r2
+        "8800",                     // stop
+    ]
+    .iter()
+    .flat_map(|s| bytes(s))
+    .collect();
+    let main: Vec<u8> = [
+        "7e119a098000",     // mov r4, u13
+        "7e159c098000",     // mov r5, u14
+        "7e199e098000",     // mov r6, u15
+        "7e1da0098000",     // mov r7, u16
+        "480c0000",         // pixwait 12, 0
+        "09110004f0fc0003", // st_tile r4_r5_r6_r7, 0, 255, 0, u8norm, xyzw
+        "8800",             // stop
+    ]
+    .iter()
+    .flat_map(|s| bytes(s))
+    .collect();
+    let program = from_parts(&main, Some(&preamble)).unwrap();
+    let image_shape = shape(Tiling::Gpu, 4, 8, 8, 1);
+    let tree = Miptree::new(image_shape).unwrap();
+    let texture = |address: u64| -> [u8; 24] {
+        encode_texture(&Texture {
+            dimension: Dimension::D2,
+            channels: 0x28,
+            kind: 0,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            first_level: 0,
+            last_level: 0,
+            address,
+            acceleration: None,
+            sparse: false,
+            shape: image_shape,
+        })[..]
+            .try_into()
+            .unwrap()
+    };
+
+    // The slots of the memory form, one for each base, in the order of
+    // the loads.
+    let slots = memory_image_loads(&program).unwrap();
+    assert_eq!(slots, [MEMORY_SLOT, MEMORY_SLOT + 1]);
+
+    // R: no image by address, a refusal by name.
+    let mut bindings = Bindings {
+        tile: vec![(0, 0)],
+        samples: 1,
+        ..Bindings::default()
+    };
+    let e = translate(&program, Stage::Fragment, &bindings).expect_err("no image by address");
+    assert!(e.to_string().contains("rw outside a fetch"), "{e}");
+
+    // The device's part: the two descriptors `slot_descriptors` read at
+    // the two slots of the memory form.
+    let found = SlotDescriptors {
+        textures: HashMap::from([
+            (MEMORY_SLOT, texture(FIRST)),
+            (MEMORY_SLOT + 1, texture(SECOND)),
+        ]),
+        sources: HashMap::new(),
+        classes: Vec::new(),
+        samplers: HashMap::new(),
+    };
+    let images = storage_images(&found, &program, "the test").unwrap();
+    assert_eq!(
+        images.iter().map(|a| a.slot).collect::<Vec<_>>(),
+        [MEMORY_SLOT, MEMORY_SLOT + 1]
+    );
+    bindings.address_images = images;
+    let t = translate(&program, Stage::Fragment, &bindings).unwrap();
+    let i = &t.interface;
+    assert!(!i.stores, "it writes no guest memory");
+    assert!(
+        i.images.is_empty() && i.textures.is_empty(),
+        "no host image"
+    );
+    assert_eq!(i.push_bytes, PUSH_BYTES, "the address table only");
+
+    let pages: HashSet<u64> = [FIRST, SECOND]
+        .iter()
+        .flat_map(|&a| (a..a + tree.size).step_by(PAGE as usize))
+        .collect();
+    let memory = Memory::new(pages);
+    // Each texel distinct; the one at (6, 0) is the one the shader loads.
+    let texel = |base: u64, x: u32, y: u32| -> [u8; 4] {
+        let k = (base == SECOND) as u32;
+        [
+            (x * 16 + y) as u8,
+            (40 + 60 * k) as u8,
+            (2 * (x + y) + 100 * k) as u8,
+            (200 + 30 * k) as u8,
+        ]
+    };
+    for base in [FIRST, SECOND] {
+        for y in 0..8 {
+            for x in 0..8 {
+                memory.put(base + tree.offset(0, 0, x, y), &texel(base, x, y));
+            }
+        }
+    }
+    let unorm = |c: u8| f32::from(c) / 255.0;
+    let (a, b) = (texel(FIRST, 6, 0), texel(SECOND, 6, 0));
+    let want: Vec<f32> = (0..4).map(|c| unorm(a[c]) + unorm(b[c])).collect();
+    let uniforms = vec![0u32; (i.uniform_halves as usize).div_ceil(2).max(32)];
+    let push = [TABLE as u32, 0, ZERO as u32, 0];
+    let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("no host image access") };
+    for (x, y) in [(0, 0), (3, 5), (7, 7)] {
+        let read = |a: u64| memory.word(a);
+        let env = Env {
+            frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+            sample_id: 0,
+            invocation: [x, y, 0],
+            uniforms: &uniforms,
+            fetch: &none,
+            read: &none,
+            inputs: &exec::no_inputs,
+            sample: &exec::no_samples,
+            vertex: [0; 2],
+            push: &push,
+            memory: &read,
+        };
+        let fx = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("({x}, {y}): {e}"));
+        let got: Vec<f32> = fx.outputs[&0].iter().map(|w| f32::from_bits(*w)).collect();
+        assert_eq!(got, want, "({x}, {y}): the sum of the two texels at (6, 0)");
+    }
+}
