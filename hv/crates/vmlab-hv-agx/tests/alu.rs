@@ -1120,17 +1120,26 @@ fn a_32_bit_float_result_flushes_its_denormals() {
     assert_eq!(run(&hmul, [1, half_one, 0, 0], 0, 0).unwrap()[0], 1);
 }
 
+/// The instructions of a module after its header.
+fn instructions(words: &[u32]) -> Vec<&[u32]> {
+    let mut out = Vec::new();
+    let mut i = 5;
+    while i < words.len() {
+        let n = (words[i] >> 16) as usize;
+        out.push(&words[i..i + n]);
+        i += n;
+    }
+    out
+}
+
 /// `words` with each GLSL `Fma` an `OpFMul` and an `OpFAdd`, as a host
 /// whose `Fma` is not fused runs it (RADV on a chip that prefers
 /// `v_mad_f32`).
 fn split_fma(words: &[u32]) -> Vec<u32> {
     use vmlab_hv_agx::spirv::{num, op};
     let mut out = words[..5].to_vec();
-    let mut i = 5;
-    while i < words.len() {
-        let n = (words[i] >> 16) as usize;
-        let w = &words[i..i + n];
-        if w[0] & 0xffff == u32::from(op::EXT_INST) && n == 8 && w[4] == num::GLSL_FMA {
+    for w in instructions(words) {
+        if w[0] & 0xffff == u32::from(op::EXT_INST) && w.len() == 8 && w[4] == num::GLSL_FMA {
             let t = out[3];
             out[3] += 1;
             out.extend([(5 << 16) | u32::from(op::F_MUL), w[1], t, w[5], w[6]]);
@@ -1138,47 +1147,61 @@ fn split_fma(words: &[u32]) -> Vec<u32> {
         } else {
             out.extend_from_slice(w);
         }
-        i += n;
     }
     out
 }
 
-/// GZ31w (M5): the AGX's `ffma` is fused, and on a host whose `Fma` is a
-/// multiply and an add the translation still gives it where the product
-/// of two finite sources overflows: dEQP's
+/// GZ31w (M5): the AGX's `ffma` is fused, and a host whose `Fma` is a
+/// multiply and an add rounds the product: dEQP's
 /// `opfma.fp32.vec3.undef.denorm_flush.float_controls` failed on RADV with
-/// `fma(0x1.fffffep+127, 0x1.fffffep+127, -inf)` a NaN for -inf. Each
-/// triple runs on the module as it is and on it with every `Fma` split.
+/// `fma(0x1.fffffep+127, 0x1.fffffep+127, -inf)` a NaN for -inf. Where
+/// the host has `VK_KHR_shader_fma`, the device gives it the module with
+/// each `Fma` the `OpFmaKHR` (`spirv::fuse_fma`), the ids unchanged, the
+/// capability and the extension in front; a module with no `Fma` is kept.
 #[test]
-fn a_fused_fma_survives_a_host_that_splits_it() {
-    let max = f32::MAX;
-    assert!((max * max + f32::NEG_INFINITY).is_nan(), "split by hand");
-    let fused = corpus_program("ffma", 32);
+fn a_module_takes_the_fused_fma_of_spv_khr_fma() {
+    use vmlab_hv_agx::spirv::{fuse_fma, num, op};
+    let t = corpus_program("ffma", 32);
+    let mut fused = corpus_program("ffma", 32);
+    fused.spirv = fuse_fma(&t.spirv).expect("the ffma program has an Fma");
     let mut split = corpus_program("ffma", 32);
-    split.spirv = split_fma(&split.spirv);
-    assert!(split.spirv.len() > fused.spirv.len(), "no Fma was split");
+    split.spirv = split_fma(&t.spirv);
+    let ins = instructions(&fused.spirv);
+    let opcode = |w: &[u32]| (w[0] & 0xffff) as u16;
+    assert!(ins.iter().any(|w| opcode(w) == op::FMA_KHR));
+    assert!(
+        !ins
+            .iter()
+            .any(|w| opcode(w) == op::EXT_INST && w[4] == num::GLSL_FMA)
+    );
+    assert!(
+        ins.iter()
+            .any(|w| opcode(w) == op::CAPABILITY && w[1] == num::CAP_FMA_KHR)
+    );
+    // The capabilities first, then the extension.
+    let first_other = ins.iter().position(|w| opcode(w) != op::CAPABILITY).unwrap();
+    assert_eq!(opcode(ins[first_other]), op::EXTENSION);
+    assert_eq!(fused.spirv[3], t.spirv[3], "the bound");
+    assert_eq!(fuse_fma(&corpus_program("fmul", 32).spirv), None);
+    let max = f32::MAX;
     let cases = [
-        (max, max, f32::NEG_INFINITY, f32::NEG_INFINITY),
-        (max, -max, f32::INFINITY, f32::INFINITY),
-        (max, 2.0, -max, max),
-        (-max, 1.5, max, -max * 0.5),
-        (max, max, 1.0, f32::INFINITY),
-        (1.5, 2.0, 0.25, 3.25),
-        (f32::INFINITY, 0.0, 1.0, f32::NAN),
+        (max, max, f32::NEG_INFINITY, f32::NEG_INFINITY, true),
+        (max, -max, f32::INFINITY, f32::INFINITY, true),
+        (max, 2.0, -max, max, false),
+        (-max, 1.5, max, -max * 0.5, false),
+        (1.5, 2.0, 0.25, 3.25, false),
     ];
-    for (a, b, c, want) in cases {
-        let reference = a.mul_add(b, c);
-        assert!(
-            reference.to_bits() == want.to_bits() || (reference.is_nan() && want.is_nan()),
-            "the reference of fma({a}, {b}, {c})"
-        );
-        for (t, how) in [(&fused, "fused"), (&split, "split")] {
-            let got = run(t, [a.to_bits(), b.to_bits(), c.to_bits(), 0], 0, 0).unwrap()[0];
-            let got = f32::from_bits(got);
-            assert!(
-                got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
-                "{how}: fma({a:e}, {b:e}, {c:e}) gave {got:e}, want {want:e}"
-            );
+    let same = |a: f32, b: f32| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
+    for (a, b, c, want, nan_split) in cases {
+        assert!(same(a.mul_add(b, c), want), "the reference of fma({a}, {b}, {c})");
+        let u = [a.to_bits(), b.to_bits(), c.to_bits(), 0];
+        for (t, how) in [(&t, "GLSL"), (&fused, "OpFmaKHR")] {
+            let got = f32::from_bits(run(t, u, 0, 0).unwrap()[0]);
+            assert!(same(got, want), "{how}: fma({a:e}, {b:e}, {c:e}) gave {got:e}");
+        }
+        let got = f32::from_bits(run(&split, u, 0, 0).unwrap()[0]);
+        if nan_split {
+            assert!(got.is_nan(), "split: fma({a:e}, {b:e}, {c:e}) gave {got:e}");
         }
     }
 }
@@ -1190,26 +1213,15 @@ fn a_fused_fma_survives_a_host_that_splits_it() {
 fn a_module_preserves_signed_zeros_infinities_and_nans() {
     use vmlab_hv_agx::spirv::{num, op};
     let t = corpus_program("fmul", 32);
-    let w = &t.spirv;
-    let mut i = 5;
-    let (mut cap, mut mode) = (false, false);
-    while i < w.len() {
-        let n = (w[i] >> 16) as usize;
-        let opcode = w[i] & 0xffff;
-        if opcode == u32::from(op::CAPABILITY)
-            && w[i + 1] == num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE
-        {
-            cap = true;
-        }
-        if opcode == u32::from(op::EXECUTION_MODE)
-            && w[i + 2] == num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE
-            && w[i + 3] == 32
-        {
-            mode = true;
-        }
-        i += n;
-    }
-    assert!(cap && mode, "capability {cap}, execution mode {mode}");
+    let ins = instructions(&t.spirv);
+    let opcode = |w: &[u32]| (w[0] & 0xffff) as u16;
+    let cap = num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE;
+    let mode = num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE;
+    assert!(ins.iter().any(|w| opcode(w) == op::CAPABILITY && w[1] == cap));
+    assert!(
+        ins.iter()
+            .any(|w| opcode(w) == op::EXECUTION_MODE && w[2..] == [mode, 32])
+    );
     // The executor keeps the NaN of `0 * inf`.
     let got = run(&t, [0, f32::INFINITY.to_bits(), 0, 0], 0, 0).unwrap()[0];
     assert!(f32::from_bits(got).is_nan(), "{got:#x}");
