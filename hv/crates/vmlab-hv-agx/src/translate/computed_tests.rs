@@ -606,8 +606,7 @@ fn run_load(spirv: &[u32], device: &Device, offset: u32) -> Vec<[u32; 4]> {
 /// The load takes the probe and the table as a sample at a computed
 /// offset does: the probe puts its key and loads nothing, and the real
 /// draw fetches the texel from the table's element of its key at level
-/// 0. In a vertex shader too; a computed load is refused by name only
-/// where no probe ran.
+/// 0. Without a probe it is refused by name, as a computed sample is.
 #[test]
 fn a_fragment_shaders_image_load_at_a_computed_offset_fetches_from_the_table() {
     let p = computed_load();
@@ -631,23 +630,18 @@ fn a_fragment_shaders_image_load_at_a_computed_offset_fetches_from_the_table() {
         samplers: 0,
         class: Class::Uint,
     };
-    for stage in [Stage::Fragment, Stage::Vertex] {
-        let t = translate(&p, stage, &bindings(computed)).unwrap();
-        if stage == Stage::Vertex {
-            continue;
-        }
-        let table = t.interface.table_image.expect("the table's image type");
-        assert_eq!(
-            (table.binding, table.class, table.dim),
-            (TABLE_BINDING, Class::Uint, crate::spirv::num::DIM_2D)
-        );
-        let mut keys = vec![SET, SET + 64, SET + 160];
-        keys.resize(table_entries(images) as usize, EMPTY_KEY);
-        let device = Device::new(&keys);
-        for (i, offset) in [0u32, 64, 160].into_iter().enumerate() {
-            let asked = run_load(&t.spirv, &device, offset);
-            assert_eq!(asked, [[TABLE_BINDING + i as u32, 3, 0, 0]], "offset {offset}");
-        }
-        assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+    let t = translate(&p, Stage::Fragment, &bindings(computed)).unwrap();
+    let table = t.interface.table_image.expect("the table's image type");
+    assert_eq!(
+        (table.binding, table.class, table.dim),
+        (TABLE_BINDING, Class::Uint, crate::spirv::num::DIM_2D)
+    );
+    let mut keys = vec![SET, SET + 64, SET + 160];
+    keys.resize(table_entries(images) as usize, EMPTY_KEY);
+    let device = Device::new(&keys);
+    for (i, offset) in [0u32, 64, 160].into_iter().enumerate() {
+        let asked = run_load(&t.spirv, &device, offset);
+        assert_eq!(asked, [[TABLE_BINDING + i as u32, 3, 0, 0]], "offset {offset}");
     }
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
 }

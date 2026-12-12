@@ -612,7 +612,7 @@ impl Tx<'_> {
         // `binding_model.descriptorset_random`).
         let computed_load = fetch
             && matches!(computed, Some(KeyFrom::Memory(_)))
-            && matches!(self.stage, Stage::Fragment | Stage::Vertex);
+            && self.stage == Stage::Fragment;
         if image_load && !(fetch && self.stage == Stage::Kernel) && !computed_load {
             return Err("rw outside a fetch of a kernel".into());
         }
