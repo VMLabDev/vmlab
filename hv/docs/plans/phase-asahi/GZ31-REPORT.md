@@ -319,6 +319,9 @@ lavapipe only, in the container of MD15: no host GPU and no lock.
   launch is submitted as it is recorded). `render_tests::a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission`
   also runs with `OUT` in GD4's copies. On lavapipe in the container, both
   fail without P5 and pass with it (`b2112-unit.sh`, on `93269ed00`).
+  The tests of `apple::agx` on lavapipe in the container, with
+  `VMLAB_HV_TEST_REQUIRE_VULKAN` set, on `93269ed00`: 436 passed, 0
+  failed, 1 ignored.
 - **P7. Left.** `image.queue_transfer.2d.16x15x16.e5b9g9r9_ufloat_pack32`
   of M2 still fails ("Transfer queue test") with no line. It failed the
   same way before, and it is not a storage-image case. Nine `format_reinterpret`
