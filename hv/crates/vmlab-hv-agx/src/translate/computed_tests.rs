@@ -906,11 +906,10 @@ fn one_table_holds_textures_of_two_classes_and_two_image_types() {
     assert!(t.interface.table_tags.iter().all(|u| !u.load));
     let device = Device::new(&keys);
     let asked = run(&t.spirv, &device, 0x40);
-    let got: Vec<(u32, bool)> = asked.iter().map(|s| (s.image, s.arrayed)).collect();
-    assert_eq!(
-        got,
-        vec![(TABLE_BINDING, false), (TABLE_BINDING + 1, true)]
-    );
+    // The executor names an element by its binding; the type of each
+    // array is in `table_tags` above.
+    let got: Vec<u32> = asked.iter().map(|s| s.image).collect();
+    assert_eq!(got, vec![TABLE_BINDING, TABLE_BINDING + 1]);
     assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
 }
 

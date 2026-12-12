@@ -374,3 +374,140 @@ fn the_misses_of_a_launch_are_taken_at_each_submission() {
     assert!(buffer.iter().all(|&b| b == 0), "only the count is set back");
     assert_eq!(take_misses(&mut [0u8; 2]), 0, "a buffer too short");
 }
+
+/// GZ31z: a texture descriptor of `dimension` and `kind` at `address`,
+/// of 8 by 8 texels of four bytes and two layers.
+fn table_texture(
+    dimension: super::texture::Dimension,
+    kind: u64,
+    address: u64,
+) -> [u8; TEXTURE_SIZE] {
+    use super::miptree::{Element, Shape, Tiling};
+    let shape = Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(4),
+        width: 8,
+        height: 8,
+        layers: 2,
+        mipmapped: false,
+        mipmapped_z: false,
+        min_levels: 0,
+        stride_levels: 0,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    };
+    super::texture::encode_texture(&super::texture::Texture {
+        dimension,
+        channels: 0x28,
+        kind,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address,
+        acceleration: None,
+        sparse: false,
+        shape,
+    })[..]
+        .try_into()
+        .unwrap()
+}
+
+/// U2 of GZ31t, N2 of GZ31s: the table of one draw holds a float 2D
+/// texture for one sample and a sint 2D array for another, each element a
+/// view of the image type of its key's tag.
+#[test]
+fn each_element_of_a_table_is_a_view_of_the_type_of_its_tag() {
+    use super::texture::Dimension;
+    let table = draw::Table {
+        textures: vec![
+            table_texture(Dimension::D2, 0, 0x15_0000_0000),
+            table_texture(Dimension::D2Array, 3, 0x16_0000_0000),
+        ],
+        tags: vec![3, 9],
+        samplers: Vec::new(),
+    };
+    assert_eq!(
+        draw::table_classes(&table).unwrap(),
+        vec![(3, Class::Float), (9, Class::Sint)]
+    );
+    let tag = |tag, class, arrayed, load| vmlab_hv_agx::translate::TableTag {
+        tag,
+        image: Image {
+            arrayed,
+            ..table_image(1, false, class)
+        },
+        load,
+    };
+    let i = vmlab_hv_agx::translate::Interface {
+        table_images: 2,
+        table_image: Some(table_image(1, false, Class::Float)),
+        table_tags: vec![
+            tag(3, Class::Float, false, false),
+            tag(9, Class::Sint, true, false),
+        ],
+        ..Default::default()
+    };
+    let parts = draw::table_parts(&i, &table, &[], "the draw").unwrap();
+    let got: Vec<(u32, vk::ImageViewType, u32)> = parts
+        .textures
+        .iter()
+        .map(|t| (t.binding, t.image.view_type, t.image.layers))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (TABLE_BINDING, vk::ImageViewType::TYPE_2D, 1),
+            (TABLE_BINDING + 1, vk::ImageViewType::TYPE_2D_ARRAY, 2),
+        ]
+    );
+    assert!(parts.blank.is_none());
+    // Before GZ31z the one type of the table refused the second texture.
+    let one = vmlab_hv_agx::translate::Interface {
+        table_tags: Vec::new(),
+        ..i.clone()
+    };
+    assert!(draw::table_parts(&one, &table, &[], "the draw").is_err());
+    // A key whose tag no sample of the program has is refused by name.
+    let other = draw::Table {
+        tags: vec![3, 11],
+        ..table.clone()
+    };
+    let e = draw::table_parts(&i, &other, &[], "the draw").unwrap_err();
+    assert!(e.contains("which no sample of the program has"), "{e}");
+}
+
+/// N1 of GZ31t: a load at a computed offset reads the table's copy from
+/// before the draw, so a load of an image the program also writes is
+/// refused by name; a sample of it, or a load of another image, is not.
+#[test]
+fn a_computed_load_of_an_image_the_program_writes_is_refused() {
+    use super::texture::Dimension;
+    let at = 0x15_0000_0000;
+    let table = draw::Table {
+        textures: vec![table_texture(Dimension::D2, 2, at)],
+        tags: vec![3],
+        samplers: Vec::new(),
+    };
+    let interface = |load| vmlab_hv_agx::translate::Interface {
+        table_images: 1,
+        table_image: Some(table_image(1, false, Class::Uint)),
+        table_tags: vec![vmlab_hv_agx::translate::TableTag {
+            tag: 3,
+            image: table_image(1, false, Class::Uint),
+            load,
+        }],
+        ..Default::default()
+    };
+    let e = draw::table_parts(&interface(true), &table, &[at], "the draw").unwrap_err();
+    assert!(e.contains("which the program also writes"), "{e}");
+    assert!(e.contains("computed texture 0"), "{e}");
+    // Inside the image's span, a later layer.
+    let e = draw::table_parts(&interface(true), &table, &[at + 256], "the draw").unwrap_err();
+    assert!(e.contains("also writes"), "{e}");
+    draw::table_parts(&interface(false), &table, &[at], "the draw").unwrap();
+    draw::table_parts(&interface(true), &table, &[0x40_0000_0000], "the draw").unwrap();
+}
