@@ -27,6 +27,10 @@
 # GZ28_PRINT=1 prints each case's output and the end of its .qpa log into
 # the run's log (card #1969); GZ28_VALIDATE=1 adds Khronos validation with
 # GPU-assisted checks to a lavapipe run, its messages in results/vvl-<time>.txt.
+# The guest console takes the kernel's emergencies alone while the cases
+# run (GZ31n, #2107): the kernel's lines of a case are its `@K` lines, and a
+# kernel line that still cut a line of the console is an `@C` line, which
+# the run names at its end with the cases that gave no result.
 # check-shell-paths: no-errexit the exit status of the run is reported, not acted on
 set -u
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
@@ -64,6 +68,12 @@ sample) test=the_deqp_vk_sample_of_gz28_passes ;;
 *) test=the_deqp_vk_cases_of_gz28_each_give_a_result ;;
 esac
 start=$(date +%s)
+# GZ31n: the cases without a result and the lines the kernel cut, by name.
+lost() {
+	[ -f "$1" ] || return 0
+	echo "$(grep -c ' NoResult$' "$1") cases without a result, $(grep -c '^@C ' "$1") lines cut by the kernel, in $1"
+	grep -e ' NoResult$' -e '^@C ' "$1"
+}
 [ -z "${GZ28_LOG:-}" ] || export VMLAB_HV_LOG="$GZ28_LOG"
 if [ "${GZ28_LAVAPIPE:-0}" = 1 ]; then
 	# Lavapipe exists in the container only (MD15): the machine's GPU is
@@ -120,6 +130,7 @@ VK_DRIVER_FILES="$icd" VMLAB_HV_BIN=/in/vmlab-hv \
 	timeout "${GZ28_TIMEOUT:-1800}" /in/s1_apple --nocapture --test-threads 1 --exact "$TEST"
 ' >"$log" 2>&1
 	r=$?
+	lost "$b/results/lavapipe-$what-$from-$stamp.txt"
 	echo "lavapipe $what $from exit $r in $(($(date +%s) - start)) s, log $log"
 	exit "$r"
 fi
@@ -139,4 +150,5 @@ VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 r=$?
 # A run that the timeout ends can leave its machine: only ours, by path.
 pkill -f "^$b/target/release/vmlab-hv "
+lost "$b/results/$what-$from-$stamp.txt"
 echo "$what $from exit $r in $(($(date +%s) - start)) s, log $log"
