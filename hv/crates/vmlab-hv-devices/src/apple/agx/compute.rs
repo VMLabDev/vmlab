@@ -414,10 +414,18 @@ fn code_address(base: u64, list: &UscList) -> CodeAddress {
 /// The slots of the images of `program`: those an `imgw` writes, and
 /// those an `smpi` marked `rw` loads (GZ16). Any other sampling samples a
 /// texture (#1843), which [`draw::slot_descriptors`] finds.
+///
+/// GZ32b (V10 of GZ31v): a slot that a state store fills at an offset the
+/// preamble computes is neither: its image is the probe's key's
+/// (`translate::computed_state_slots`), an image by address of the table
+/// for an `imgw` and the table's host copy for a load.
 pub(super) fn image_slots(program: &Program) -> (Vec<u32>, Vec<u32>) {
     let (mut written, mut loaded) = (Vec::new(), Vec::new());
+    let computed = translate::computed_state_slots(program).unwrap_or_default();
     for ins in program.preamble.iter().flatten().chain(&program.main) {
-        let slot = |o: &Operand| (o.kind == Kind::Ts).then_some(o.value as u32);
+        let slot = |o: &Operand| {
+            (o.kind == Kind::Ts && !computed.contains(&(o.value as u32))).then_some(o.value as u32)
+        };
         match ins.op {
             // GZ18c: an `imgwblk` of a kernel writes the image of its slot.
             Op::Imgw | Op::Imgwblk => {

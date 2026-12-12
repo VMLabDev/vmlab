@@ -265,12 +265,12 @@ its last recorded case.
 
 ## GZ32e: a computed `imgw` in a vertex shader, a stale load that overlaps from below, and the doc of `computed_key` (N1 to N3 of the review of #2136, card #2146)
 
-Codes `B1` to `B6` belong to this section. `N1` to `N3` are the notes of
+Codes `I1` to `I6` belong to this section. `N1` to `N3` are the notes of
 the review of #2136 (GZ31z). No Apple file is in the repo or in CI (C2).
 The card ran on lavapipe only, in the container of MD15: no host GPU and
 no lock.
 
-- **B1. N2: a vertex shader's `imgw` at a computed offset.** The draw
+- **I1. N2: a vertex shader's `imgw` at a computed offset.** The draw
   gave the images by address of the table's PBE descriptors, and their
   keys (`Bindings::computed_pbes`), to a fragment shader only. A vertex
   shader's `imgw` at a computed offset put its key in the probe, and in
@@ -283,7 +283,7 @@ no lock.
   `probe_set_tests::a_shader_of_either_stage_takes_the_images_of_the_computed_pbes`
   (a vertex shader's key and an 8 by 8 PBE give the key at
   `COMPUTED_PBE_SLOT` and the image by address at its base).
-- **B2. N3: a stale load that overlaps from below.** The stale-load check
+- **I2. N3: a stale load that overlaps from below.** The stale-load check
   of Z5 (`draw::table_parts`) asked only whether the base of a written
   image fell in the loaded texture's range, so a write that starts before
   the texture and reaches into it passed. `draw::written_images` now
@@ -299,15 +299,15 @@ no lock.
   `the_span_of_a_written_image_covers_its_last_row_and_layer` (a linear
   level of two layers and a tiled multisampled one), both in
   `probe_set_tests.rs`.
-- **B3. N1.** The doc line of `computed_key` (`translate/computed.rs`)
+- **I3. N1.** The doc line of `computed_key` (`translate/computed.rs`)
   sat above `sample_tag`. It is back on `computed_key`. No test: no code
   changed.
-- **B4. The rerun.** The 50 `binding_model` cases of Z8
+- **I4. The rerun.** The 50 `binding_model` cases of Z8
   (`measure/gz31z/cases-binding_model.txt`), on helios on 2026-12-13, in
   `/home/vmlab/src/stc/b2146` (assets copied from `gpu-assets`), on
   lavapipe in its container (`vulkan-swrast 1:26.3.1-3`, `mesa
   1:26.3.1-3`, `vulkan-icd-loader 1.4.363.0-1`), in one start of
-  `deqp-vk`, at `1cbfddf9c` (B1 and B2; the later commits of the card
+  `deqp-vk`, at `1cbfddf9c` (I1 and I2; the later commits of the card
   change only the format of the code and the tests): 21 pass and 29 fail,
   as in Z8. The same cases pass, and each failure has the same first line
   of vmlab-hv as in Z8 but for its addresses; the 2 lines of Z5 now give
@@ -315,11 +315,11 @@ no lock.
   was without a result and no line was cut by the kernel. The lines are in
   `measure/gz32e/lavapipe-binding_model.txt.gz` (the `@H` lines at INFO
   that are not channel errors left out).
-- **B5. No new failure.** B1 and B2 change no result of the 50 cases.
+- **I5. No new failure.** I1 and I2 change no result of the 50 cases.
   Which of them, if any, has a vertex shader with an `imgw` at a computed
-  offset was not read from the logs. The tests of B1 and B2 are the
+  offset was not read from the logs. The tests of I1 and I2 are the
   evidence of the fixes.
-- **B6. Not run.** RADV and any other driver.
+- **I6. Not run.** RADV and any other driver.
 
 ### Commands
 
@@ -333,6 +333,253 @@ GZ28_DIR=/home/vmlab/src/stc/b2146 GZ28_LAVAPIPE=1 GZ28_TIMEOUT=5400 \
 
 `b2146-setup.sh` brings `b2146/src` to the newest `card-2146` and copies
 the assets, and `b2146-lvp.sh <tag>` runs the command above from it.
+
+## GZ32a: the device time of a render at its whole budget on RADV (GU25, GR25), and S5 on RADV (V13, card #2142)
+
+Codes `A1` to `A8` belong to this section. Its sources are Y7 to Y9 of
+GZ31y, V13 of GZ31v, and GU25, GR25 and GQ16 of `GS1-GPU.md`. No Apple
+file is in the repo or in CI (C2). The cases ran on the host GPU,
+`renderD129` (RADV `RAPHAEL_MENDOCINO`, Mesa and `vulkan-radeon`
+26.2.6-1, `vulkan-icd-loader` 1.4.363.0-1.1, kernel 7.3.1), each run
+under `flock win3d-gpu-AMD1.lock` with `timeout 1800`, through
+`measure/gz28/run.sh` with RADV's ICD alone. No device was lost: no line
+of any run names a lost device, a ring timeout or an Xid, and every case
+gave a result.
+
+- **A1. What changed.** `VMLAB_HV_AGX_RENDER_STEPS`
+  (`cdm::RENDER_STEPS_ENV`, `cdm::pinned_render_steps`), read by
+  vmlab-hv when the renderer opens its device, pins the budget of a
+  render's steps for a measurement: every render runs under that many
+  steps (held to 1 and `MAX_RENDER_STEPS`) and `next_budget` does not
+  size it. Unset, as in every machine vmlab starts, nothing changes. A
+  value that is not a count is warned about and pins nothing. The card
+  named `set_step_budget`, but that setter is a kernel thread's, and it
+  and `set_render_steps` exist in unit tests only, which do not run
+  dEQP. Test:
+  `cdm_tests::a_pinned_render_budget_is_a_count_of_steps_within_the_renders_most`.
+  `MAX_RENDER_STEPS`, `MAX_THREAD_STEPS`, `SUBMISSION_BOUND_NS` and
+  `next_budget` do not change.
+- **A2. What ran (GU25).** The 37 `type.*_frag` cases of R1 of GZ31y by
+  name (`measure/gz32a/names-37.txt`), on helios on 2026-12-13, work
+  folder `/home/vmlab/src/stc/b2142`, code at `9e843877a`, the debug
+  lines of `apple::agx::vulkan` on. One run a budget, one machine a run,
+  and one start of `deqp-vk` a case (`GZ28_BATCH=1`), with the budget
+  pinned at 1, 2, 4, 6 and 8 tenths of 2^32 steps and then at the whole
+  2^32. A case went on to the next budget while its render was refused
+  and no render of it had passed `SUBMISSION_BOUND_NS` (100 ms) on the
+  device. A case whose render passed was not raised further, because a
+  render that passes takes the same steps under any larger budget. The
+  run at the whole budget took all 37 again. The six runs took 729 s at
+  most, each under one hold of the lock. The lines are in
+  `measure/gz32a/radv-budget-<n>-tenths.txt.gz`. A first run of the 37
+  in one start of `deqp-vk` gave the same steps, but there the host's
+  lines of a render reach the `.txt` one case late, so its lines are
+  not used.
+- **A3. 30 of the 37 pass at the whole budget on RADV, and 7 are still
+  past it**: the same 30 and 7 as on lavapipe (Y5), each of the 7
+  refused by the render's count. Every case that passes counts the same
+  steps as on lavapipe, to the step. RADV gives no other result than
+  lavapipe for any of the 37: each case that passes there passes here.
+- **A4. No render passed `SUBMISSION_BOUND_NS` on RADV**, at any budget,
+  so the rule that stops the raising never stopped a case. The renders
+  that pass at the whole budget took 5.9 ms to 57.5 ms on the device
+  (`vec2.i64.clamp_frag`, 2,648,702,976 steps). A render refused at its
+  whole budget of 2^32 steps took 54.5 ms to 75.3 ms (the `vec4` insert
+  cases of 16 bits): about 57 to 79 million steps a millisecond in
+  8,192 fragments. A render refused at a budget took close to the time
+  in proportion to that budget, from 3.9 to 7.4 ms at a tenth. This is
+  GU25's first half on RADV. Lavapipe took 6 to 62 times as long for
+  the same renders (Y7: 108 ms to 1,432 ms).
+- **A5. The host's time of a render** is its device's time and under
+  1.5 ms more, except the first render of a start of `deqp-vk`, which
+  took 440 ms to 677 ms on the host for under 58 ms on the device:
+  RADV's start-up of the device (G16 of GZ27i). `next_budget` takes the
+  device's time (#1928), so the start-up sizes no budget.
+- **A6. GR25 and Y9: `next_budget` need not size the budget down after a
+  slow render that passes on RADV.** It leaves the budget after a render
+  that passes in more than half the bound, and doubles it after one in
+  less. On RADV no render that passes can take longer than a render that
+  takes the whole budget, and the longest of those was 75.3 ms, under
+  the bound. The 12 times the bound of Y9 is lavapipe's alone. And a
+  refusal at the whole budget sizes the next budget to 2^32 × 100 ms
+  over 54.5 to 75.3 ms, more than 2^32, so it stays at 2^32: in one
+  machine on RADV the budget does not fall from case to case as it did
+  on lavapipe (Y6). Nothing in the code changed for this. The answer
+  holds for these 37 renders of 8,192 fragments, whose steps are mostly
+  arithmetic. A render whose steps are mostly accesses through the
+  address table (about 9 ns a step, G2 of `GZ27-REPORT.md`) is slower a
+  step and was not measured.
+- **A7. For GQ16** (no card made): on RADV the 7 that need a render in
+  parts are the 7 of lavapipe. Their whole budget took at most 75 ms, so
+  on this GPU a render of 2^32 steps is bounded by `MAX_RENDER_STEPS`,
+  not by the time of a submission. GU25's second half, one thread of a
+  draw at 2^23 steps, is still not measured: no fragment of the 37
+  reaches it (the most is 458,240 steps, Y5).
+- **A8. V13: S5 on RADV.** The 22 cases of S5 (V1, the 18 `1d` storage
+  and `cube_array` sampled images of `image_robustness`, the 2 of
+  `pipeline_robustness.robustness2` and the 2 buffer cases of
+  `robustness2`, `measure/gz32a/cases-s5.txt`) at `9e843877a`, which has
+  V5's fix, on `renderD129`, one start of `deqp-vk` a case, the budget
+  not pinned: **all 22 pass**, in 65 s. The lines are in
+  `measure/gz32a/radv-s5-robustness.txt.gz`. The RADV failure of the 4
+  buffer cases that V5 names did not occur.
+
+The table of the 37. Each budget's cell is the render's result and its
+time on RADV's device in ms; *–* is a budget not run, because the case
+had passed under a smaller one. The budgets are 429,496,729,
+858,993,459, 1,717,986,918, 2,576,980,377, 3,435,973,836 and
+4,294,967,296 steps; the limit of the count is the budget in whole
+chunks of 256 steps. *Steps at the full budget*: the render's count,
+"past" where the count refused it. *Lavapipe*: the result and the device
+time in ms at the full budget, from GZ31y's table.
+
+| Case (`type.`) | 1/10 | 2/10 | 4/10 | 6/10 | 8/10 | Full budget | Steps at the full budget | Lavapipe (GZ31y) |
+|---|---|---|---|---|---|---|---|---|
+| `vec2.i16.bit_field_s_extract_offset8_count64_frag` | refused, 5.4 | pass, 9.7 | – | – | – | pass, 9.7 | 754,974,720 | Pass, 361.5 |
+| `vec2.i32.bit_field_s_extract_offset64_count64_frag` | refused, 5.8 | pass, 10.0 | – | – | – | pass, 9.7 | 744,488,960 | Pass, 110.3 |
+| `vec2.i64.bit_field_insert_offset8_count16_frag` | refused, 7.0 | refused, 14.4 | pass, 20.6 | – | – | pass, 20.7 | 1,199,570,944 | Pass, 183.7 |
+| `vec2.i64.clamp_frag` | refused, 7.4 | refused, 17.5 | refused, 35.5 | refused, 53.1 | pass, 56.9 | pass, 57.5 | 2,648,702,976 | Pass, 363.4 |
+| `vec2.i8.bit_field_insert_offset16_count16_frag` | refused, 3.9 | refused, 8.4 | pass, 9.6 | – | – | pass, 10.1 | 1,042,284,544 | Pass, 149.5 |
+| `vec2.i8.bit_field_u_extract_offset64_count16_frag` | refused, 3.9 | pass, 7.3 | – | – | – | pass, 7.2 | 811,597,824 | Pass, 130.7 |
+| `vec2.u16.bit_field_s_extract_offset8_count64_frag` | refused, 5.5 | pass, 10.2 | – | – | – | pass, 9.9 | 754,974,720 | Pass, 131.3 |
+| `vec2.u32.bit_field_u_extract_offset32_count64_frag` | refused, 5.7 | pass, 9.7 | – | – | – | pass, 9.7 | 738,197,504 | Pass, 108.5 |
+| `vec2.u64.bit_field_u_extract_offset16_count16_frag` | refused, 6.6 | refused, 13.9 | pass, 16.0 | – | – | pass, 16.2 | 979,369,984 | Pass, 161.9 |
+| `vec2.u8.bit_field_s_extract_offset64_count8_frag` | refused, 4.0 | refused, 7.8 | pass, 7.7 | – | – | pass, 7.9 | 859,832,320 | Pass, 135.6 |
+| `vec3.i16.bit_field_s_extract_offset32_count32_frag` | refused, 6.7 | refused, 12.8 | refused, 25.4 | pass, 26.0 | – | pass, 26.0 | 1,721,761,792 | Pass, 510.0 |
+| `vec3.i16.div_frag` | pass, 5.8 | – | – | – | – | pass, 6.1 | 304,087,040 | Pass, 169.4 |
+| `vec3.i16.shift_right_logical_shift32_frag` | pass, 5.9 | – | – | – | – | pass, 5.9 | 268,435,456 | Pass, 154.4 |
+| `vec3.i32.bit_field_s_extract_offset16_count32_frag` | refused, 6.5 | refused, 12.9 | pass, 24.9 | – | – | pass, 24.6 | 1,709,178,880 | Pass, 197.0 |
+| `vec3.i64.bit_field_insert_offset16_count8_frag` | refused, 4.8 | refused, 9.1 | refused, 22.2 | refused, 30.9 | refused, 45.3 | refused, 54.5 | 4,295,987,712 (past) | Fail, 344.6 |
+| `vec3.i64.bit_field_u_extract_offset64_count8_frag` | refused, 4.7 | refused, 11.1 | refused, 22.0 | refused, 33.3 | pass, 43.2 | pass, 42.9 | 3,349,151,744 | Pass, 519.0 |
+| `vec3.i64.sub_frag` | refused, 6.7 | pass, 8.1 | – | – | – | pass, 8.4 | 553,648,128 | Pass, 357.5 |
+| `vec3.i8.bit_field_s_extract_offset8_count8_frag` | refused, 5.2 | refused, 10.7 | refused, 23.2 | pass, 27.0 | – | pass, 27.0 | 1,956,642,816 | Pass, 705.3 |
+| `vec3.i8.shift_right_arithmetic_shift16_frag` | pass, 5.9 | – | – | – | – | pass, 6.2 | 306,184,192 | Pass, 379.2 |
+| `vec3.u16.bit_field_s_extract_offset32_count32_frag` | refused, 6.7 | refused, 12.6 | refused, 25.5 | pass, 26.0 | – | pass, 25.8 | 1,721,761,792 | Pass, 660.3 |
+| `vec3.u32.bit_field_s_extract_offset8_count32_frag` | refused, 6.5 | refused, 12.4 | refused, 24.5 | pass, 24.9 | – | pass, 24.8 | 1,721,761,792 | Pass, 363.8 |
+| `vec3.u64.bit_field_s_extract_offset32_count8_frag` | refused, 4.7 | refused, 10.9 | refused, 22.3 | refused, 33.5 | pass, 43.4 | pass, 43.6 | 3,384,803,328 | Pass, 504.0 |
+| `vec3.u64.sgreaterthanequal_frag` | refused, 6.5 | pass, 8.3 | – | – | – | pass, 8.3 | 559,939,584 | Pass, 347.0 |
+| `vec3.u8.bit_field_s_extract_offset16_count64_frag` | refused, 4.8 | refused, 10.5 | refused, 23.0 | pass, 27.3 | – | pass, 27.4 | 2,004,877,312 | Pass, 702.8 |
+| `vec3.u8.mod_frag` | pass, 9.7 | – | – | – | – | pass, 9.6 | 360,710,144 | Pass, 506.6 |
+| `vec4.i16.bit_field_insert_offset8_count16_frag` | refused, 6.3 | refused, 12.1 | refused, 24.2 | refused, 42.5 | refused, 54.0 | refused, 75.3 | 4,296,015,872 (past) | Fail, 1390.5 |
+| `vec4.i32.bit_field_insert_offset64_count16_frag` | refused, 6.1 | refused, 11.6 | refused, 23.3 | refused, 40.5 | refused, 51.8 | refused, 71.9 | 4,296,015,872 (past) | Fail, 576.3 |
+| `vec4.i32.ulessthan_frag` | pass, 8.0 | – | – | – | – | pass, 8.2 | 343,932,928 | Pass, 306.4 |
+| `vec4.i64.bit_field_u_extract_offset16_count64_frag` | refused, 5.0 | refused, 9.3 | refused, 22.6 | refused, 31.3 | refused, 45.7 | refused, 54.9 | 4,295,946,752 (past) | Fail, 523.3 |
+| `vec4.i64.shift_right_arithmetic_shift8_frag` | refused, 5.8 | refused, 11.6 | pass, 12.2 | – | – | pass, 12.2 | 899,678,208 | Pass, 387.1 |
+| `vec4.i8.bit_field_s_extract_offset32_count64_frag` | refused, 5.4 | refused, 10.9 | refused, 22.9 | refused, 36.2 | refused, 49.4 | pass, 55.9 | 3,753,902,080 | Pass, 1161.9 |
+| `vec4.u16.bit_field_insert_offset8_count16_frag` | refused, 6.0 | refused, 12.1 | refused, 24.3 | refused, 42.3 | refused, 54.1 | refused, 75.3 | 4,296,015,872 (past) | Fail, 1431.6 |
+| `vec4.u32.bit_field_s_extract_offset32_count16_frag` | refused, 5.7 | refused, 13.4 | refused, 27.1 | refused, 41.2 | pass, 50.0 | pass, 50.0 | 3,103,784,960 | Pass, 501.3 |
+| `vec4.u32.min_frag` | pass, 8.1 | – | – | – | – | pass, 8.3 | 343,932,928 | Pass, 316.2 |
+| `vec4.u64.bit_field_insert_offset8_count64_frag` | refused, 5.0 | refused, 9.8 | refused, 19.3 | refused, 28.7 | refused, 41.2 | refused, 60.5 | 4,296,770,048 (past) | Fail, 557.9 |
+| `vec4.u8.bit_field_insert_offset64_count32_frag` | refused, 6.0 | refused, 10.9 | refused, 22.2 | refused, 40.8 | refused, 51.2 | refused, 66.6 | 4,296,125,440 (past) | Fail, 1340.5 |
+| `vec4.u8.bitwise_and_frag` | pass, 8.8 | – | – | – | – | pass, 8.8 | 356,515,840 | Pass, 407.1 |
+
+### Commands
+
+On helios, as vmlab, from a checkout of the branch, with the assets at
+`<work folder>/assets` (a copy of `/home/vmlab/src/stc/gpu-assets`):
+
+```
+GZ28_BATCH=1 VMLAB_HV_AGX_RENDER_STEPS=<steps> GZ28_DIR=<work folder> GZ28_NAMES=<names> GZ28_LOG=info,vmlab_hv_devices::apple::agx::vulkan=debug hv/docs/plans/phase-asahi/measure/gz28/run.sh spirv_assembly
+GZ28_BATCH=1 GZ28_DIR=<work folder> GZ28_NAMES=hv/docs/plans/phase-asahi/measure/gz32a/cases-s5.txt GZ28_LOG=info,vmlab_hv_devices::apple::agx=debug hv/docs/plans/phase-asahi/measure/gz28/run.sh robustness
+```
+
+On helios `b2142/b2142-level.sh <label> <steps> [<names>]` runs the
+first for the names in `b2142/level-<label>.txt`, and `b2142-s5.sh` the
+second.
+
+## GZ32b: an image write and an image load through a state slot that a state store fills at a computed offset (V10 of GZ31v, card #2143)
+
+Codes `B1` to `B8` belong to this section. `V9` and `V10` are those of
+GZ31v. No Apple file is in the repo or in CI (C2). The card ran on
+lavapipe only, in the container of MD15: no host GPU and no lock.
+
+- **B1. The cases.** The 9 cases of V9 whose line was "a storage image of
+  state slot N, which no state store fills" (8 fragment shaders) or "no
+  texture word and no state store names state slot N" (1 kernel), in
+  `measure/gz32b/cases-binding_model.txt`.
+- **B2. Before.** On helios on 2026-12-13, in the work folder
+  `/home/vmlab/src/stc/b2143`, on lavapipe in the archlinux container
+  (`GZ28_LAVAPIPE=1`, `vulkan-swrast 1:26.3.1-3`), at `20eba270c` (the
+  `next` the card started from, `4c5c91f7e`, and the case list), with the
+  assets of `/home/vmlab/src/stc/gpu-assets` copied: all 9 fail, each with
+  its line of V9 (`measure/gz32b/lavapipe-before-binding_model.txt.gz`).
+- **B3. The cause, from the debug log of the kernel.** The preamble of
+  `sets4.unifindexed...comp.noia.8` loads an index (`load r0, du0, 61`),
+  computes an offset from it (`imul r0, r0, 48`, `iadd r1, r0, 120`) and
+  copies the PBE descriptor there into a state slot (`load ts0, du2, r1`);
+  the next state store does the same at `r0 + 24` into `ts1`. The main
+  part writes both slots by `imgw`, beside two slots at constant offsets.
+  `bindless::find` took such a store as GZ28v's (the slot keeps its key),
+  but only a sample of the slot read that key. The device then looked for
+  the slot's descriptor among those read before the draw
+  (`compute::image_slots`, `draw::storage_images`), where it is not.
+- **B4. The fix.** An `imgw` through such a slot takes the path of an
+  `imgw` whose PBE descriptor is at a computed offset (GZ31z):
+  `imgw_computed` takes the key from `KeyFrom::Slot`, the key the store
+  kept, so the probe puts it with the tag of the `imgw` and the PBE bit,
+  and the real draw or launch writes the image by address of that key,
+  counting a miss where no key is the thread's (GX16). The probe form
+  keeps such an `imgw` (`Found::imgw_computed`), and a fragment program
+  takes it as it takes a spilled render target. An image load (`rw`)
+  through such a slot in a fragment program fetches the table's host copy
+  of its key, as a load in the memory form at a computed offset does
+  (GZ31t). `translate::computed_state_slots` names the slots, and
+  `compute::image_slots` leaves them out, so neither a kernel nor
+  `draw::storage_images` looks for their descriptors. Tests:
+  `computed_tests::an_imgw_through_a_slot_filled_at_a_computed_offset_takes_the_probe_and_its_image`,
+  `computed_tests::an_image_load_through_a_slot_filled_at_a_computed_offset_fetches_from_the_table`
+  and
+  `spill_tests::a_storage_image_through_a_slot_filled_at_a_computed_offset_is_the_probes`.
+- **B5. The tag of a key.** After B4 one case stopped at "a sample at a
+  computed offset at byte 8208 of its part, past the 8192 a key's tag
+  holds". A key's tag now starts at bit 40, not 48, with 13 bits of the
+  offset in half words: a part of 16 KiB. A GPU address of the guest's
+  user space has 39 bits (`uat::VA_BITS`). The tests of `computed_tests`
+  that build tagged keys take the new place.
+- **B6. After.** At `c85497dea`, in
+  `measure/gz32b/lavapipe-binding_model.txt.gz`: 5 pass and 4 fail. The
+  device tests of `apple::agx` on lavapipe (`b2143-unit.sh apple::agx::`)
+  at `c85497dea`: 449 passed, 0 failed, 1 ignored; the tests of
+  `vmlab-hv-agx`: every binary passed.
+
+| Case (`descriptorset_random.`) | Before | After |
+|---|---|---|
+| `sets4.unifindexed.noubo.nosbo.nosampledimg.outimgtexlow.noiub.uab.frag.noia.0` | Fail | Pass |
+| `sets4.unifindexed.noubo.nosbo.nosampledimg.lowimgnotex.noiub.nouab.comp.noia.8` | Fail | Pass |
+| `sets4.unifindexed.ubolimitlow.sbolimitlow.nosampledimg.lowimgnotex.noiub.uab.frag.ialimitlow.2` | Fail | Pass |
+| `sets4.unifindexed.ubolimitlow.sbolimithigh.nosampledimg.lowimgnotex.iublimithigh.nouab.frag.ialimitlow.0` | Fail | Pass |
+| `sets4.runtimesize.noubo.nosbo.nosampledimg.lowimgnotex.iublimitlow.nouab.frag.noia.0` | Fail | Pass |
+| `sets4.runtimesize.ubolimitlow.sbolimitlow.sampledimglow.storageimghigh.iublimithigh.nouab.frag.ialimitlow.0` | Fail | Fail: "the descriptor of a texture at a computed offset at 0x30ff691490: no entry at level 1" |
+| `sets8.dynindexed.noubo.nosbo.nosampledimg.storageimghigh.iublimithigh.uab.frag.noia.0` | Fail | Fail: "the descriptor of a texture at a computed offset at 0x30ffb21700: no entry at level 1" |
+| `sets8.unifindexed.noubo.nosbo.nosampledimg.storageimghigh.iublimithigh.uab.frag.noia.0` | Fail | Fail: "computed texture 0: a load at a computed offset of the image at 0x2fff390040, which the program also writes (at 0x2fff390080)" |
+| `sets8.unifindexed.ubolimitlow.sbolimithigh.nosampledimg.outimgtexlow.iublimithigh.nouab.frag.ialimitlow.0` | Fail | Fail: "computed texture 0: a load at a computed offset of the image at 0x2fff42c900, which the program also writes (at 0x2fff435300)" |
+
+- **B7. The 4 that fail.** Two stop at "no entry at level 1": a computed
+  offset that comes from what the program loads, rung 3 of GD18 (U1 of
+  GZ31t, GX16), left by design. Two stop at N1 of GZ31t: an image load at
+  a computed offset of an image that the same program writes, which the
+  table's host copy, made before the draw, cannot serve. A count of the
+  bytes the loaded image's elements take, in place of its padded size
+  (`c38370d89`, reverted in `c85497dea`), did not change either line: the
+  written address is inside the elements of the loaded image, not in the
+  padding before a neighbour in the set's memory.
+- **B8. The cause for the leader to card.** An image load (`rw`) at a
+  computed offset of an image the program also writes (N1 of GZ31t, the 2
+  cases of B7): the load by address of each key, as GZ28e loads a slot
+  the draw names, in place of the table's host copy.
+
+### Commands
+
+On helios, as vmlab, with the assets at `/home/vmlab/src/stc/b2143/assets`:
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2143 GZ28_LAVAPIPE=1 GZ28_CASES=hv/docs/plans/phase-asahi/measure/gz32b/cases-binding_model.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh binding_model 0 100000 1
+```
+
+`b2143-run.sh <log filter>` on helios brings `b2143/src` to the newest
+`card-2143` and runs the list; `b2143-unit.sh apple::agx::` runs the
+tests of `vmlab-hv-agx` and the device tests of that filter on lavapipe.
 
 ## GZ32c: a level query of a null descriptor, and a null multisampled texture in a kernel (V11, V12 of GZ31v, card #2144)
 

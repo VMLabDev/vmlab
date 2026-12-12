@@ -2187,6 +2187,10 @@ O3 or O4.
   37 did (108 ms to 1,432 ms, Y7 and Y8 of the section "GZ31y (design row
   GZ31s)" of `GZ31-REPORT.md`). No case ran on the host GPU, so GU25 on
   RADV is still open.
+  Card #2142 ran the 37 on `renderD129` (section GZ32a of
+  `GZ31-REPORT.md`): a render at its whole budget took 54.5 ms to 75.3 ms
+  on RADV's device, 30 pass and 7 are refused by the count, and GU25's
+  second half, one thread at 2^23 steps, is still not measured.
 - **GQ16. Is GZ31t built?** O1: yes, after GZ31s. O2: no, the refusal
   stays for a render past its budget: 5 or 6 of the 37, about 400 to 480
   cases of the list (*est.*), and more on a host whose budget shrank.
