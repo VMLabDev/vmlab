@@ -511,6 +511,28 @@ impl HostImage {
 /// every context: a null descriptor's texture names it.
 pub const ZERO_PAGE: u64 = 1 << 32;
 
+/// Whether `t` is Mesa's null texture (`agx_set_null_texture`): at the
+/// zero page, not sparse, every channel the constant 0.
+pub fn is_null(t: &Texture) -> bool {
+    t.address == ZERO_PAGE && !t.sparse && t.swizzle == [5; 4]
+}
+
+/// GZ32c (V11): the texture state slots of `textures` whose descriptor is
+/// a null descriptor ([`is_null`]), sorted, for
+/// `Bindings::null_textures`. A descriptor that does not decode is not
+/// one: its draw names it where it samples it.
+pub fn null_slots<'a>(
+    textures: impl IntoIterator<Item = (&'a u32, &'a [u8; super::texture::TEXTURE_SIZE])>,
+) -> Vec<u32> {
+    let mut slots: Vec<u32> = textures
+        .into_iter()
+        .filter(|(_, d)| super::texture::decode_texture(&d[..]).is_ok_and(|t| is_null(&t)))
+        .map(|(ts, _)| *ts)
+        .collect();
+    slots.sort_unstable();
+    slots
+}
+
 /// GZ31v (S8): `t` shaped as `image` declares it when `t` is a null
 /// descriptor, else `None`. Mesa writes a null texture as one R8 texel at
 /// the zero page with every channel the constant 0 (`agx_set_null_texture`),
@@ -520,7 +542,7 @@ pub const ZERO_PAGE: u64 = 1 << 32;
 /// image's layers are a page each), of the class the binding samples, and
 /// the swizzle keeps every channel 0.
 pub fn null_texture(t: &Texture, image: &Image) -> Option<Texture> {
-    if t.address != ZERO_PAGE || t.sparse || t.swizzle != [5; 4] {
+    if !is_null(t) {
         return None;
     }
     let (dimension, layers) = match (image.dim, image.arrayed) {

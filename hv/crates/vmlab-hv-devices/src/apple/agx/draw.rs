@@ -1989,6 +1989,8 @@ fn build(
         bindings.table_classes =
             table_classes(table).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     }
+    // GZ32c (V11): a level query of a null descriptor reads 0.
+    bindings.null_textures = sampling::null_slots(&found.textures);
     bindings.bound_samplers = bound_samplers(&words);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;

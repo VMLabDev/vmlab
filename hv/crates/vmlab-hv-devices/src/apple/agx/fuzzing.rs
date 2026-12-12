@@ -608,6 +608,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 count_steps: data.get(1).is_some_and(|b| b & 1 != 0),
                 imageblock: None,
                 point_coord: Default::default(),
+                null_textures: Vec::new(),
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
         }
