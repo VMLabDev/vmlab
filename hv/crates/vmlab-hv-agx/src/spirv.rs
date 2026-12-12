@@ -333,9 +333,9 @@ pub fn fuse_fma(words: &[u32]) -> Option<Vec<u32>> {
         i += n;
     }
     let name = string_words("GLSL.std.450");
-    let glsl = instructions.iter().find_map(|w| {
-        (w[0] & 0xffff == u32::from(op::EXT_INST_IMPORT) && w[2..] == name[..]).then_some(w[1])
-    })?;
+    let glsl = instructions.iter().find(|w| {
+        w[0] & 0xffff == u32::from(op::EXT_INST_IMPORT) && w.len() > 2 && w[2..] == name[..]
+    })?[1];
     let is_fma = |w: &[u32]| {
         w[0] & 0xffff == u32::from(op::EXT_INST)
             && w.len() == 8

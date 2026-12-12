@@ -1170,8 +1170,7 @@ fn a_module_takes_the_fused_fma_of_spv_khr_fma() {
     let opcode = |w: &[u32]| (w[0] & 0xffff) as u16;
     assert!(ins.iter().any(|w| opcode(w) == op::FMA_KHR));
     assert!(
-        !ins
-            .iter()
+        !ins.iter()
             .any(|w| opcode(w) == op::EXT_INST && w[4] == num::GLSL_FMA)
     );
     assert!(
@@ -1179,7 +1178,10 @@ fn a_module_takes_the_fused_fma_of_spv_khr_fma() {
             .any(|w| opcode(w) == op::CAPABILITY && w[1] == num::CAP_FMA_KHR)
     );
     // The capabilities first, then the extension.
-    let first_other = ins.iter().position(|w| opcode(w) != op::CAPABILITY).unwrap();
+    let first_other = ins
+        .iter()
+        .position(|w| opcode(w) != op::CAPABILITY)
+        .unwrap();
     assert_eq!(opcode(ins[first_other]), op::EXTENSION);
     assert_eq!(fused.spirv[3], t.spirv[3], "the bound");
     assert_eq!(fuse_fma(&corpus_program("fmul", 32).spirv), None);
@@ -1193,11 +1195,17 @@ fn a_module_takes_the_fused_fma_of_spv_khr_fma() {
     ];
     let same = |a: f32, b: f32| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
     for (a, b, c, want, nan_split) in cases {
-        assert!(same(a.mul_add(b, c), want), "the reference of fma({a}, {b}, {c})");
+        assert!(
+            same(a.mul_add(b, c), want),
+            "the reference of fma({a}, {b}, {c})"
+        );
         let u = [a.to_bits(), b.to_bits(), c.to_bits(), 0];
         for (t, how) in [(&t, "GLSL"), (&fused, "OpFmaKHR")] {
             let got = f32::from_bits(run(t, u, 0, 0).unwrap()[0]);
-            assert!(same(got, want), "{how}: fma({a:e}, {b:e}, {c:e}) gave {got:e}");
+            assert!(
+                same(got, want),
+                "{how}: fma({a:e}, {b:e}, {c:e}) gave {got:e}"
+            );
         }
         let got = f32::from_bits(run(&split, u, 0, 0).unwrap()[0]);
         if nan_split {
@@ -1217,7 +1225,10 @@ fn a_module_preserves_signed_zeros_infinities_and_nans() {
     let opcode = |w: &[u32]| (w[0] & 0xffff) as u16;
     let cap = num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE;
     let mode = num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE;
-    assert!(ins.iter().any(|w| opcode(w) == op::CAPABILITY && w[1] == cap));
+    assert!(
+        ins.iter()
+            .any(|w| opcode(w) == op::CAPABILITY && w[1] == cap)
+    );
     assert!(
         ins.iter()
             .any(|w| opcode(w) == op::EXECUTION_MODE && w[2..] == [mode, 32])
