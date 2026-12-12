@@ -337,28 +337,24 @@ pub fn save_bytes(global: [u32; 3], record_bytes: u32) -> Option<u64> {
 }
 
 /// The most steps all the threads of the draws of one render may take
-/// (#1889): the budget of a render, which [`render_thread_budget`] shares
-/// out among its threads. A draw cannot be split into parts as a launch
-/// is, so the budget of each thread is what this leaves for each of the
-/// draws' invocations.
+/// (#1889): the budget of a render, which the render's count bounds
+/// ([`render_chunk_limit`], #1908). A draw cannot be split into parts as a
+/// launch is. GD28 of GZ31y: each thread of the draws may take
+/// [`MAX_THREAD_STEPS`], not a share of this by pixels, because a draw
+/// that covers few of the render's pixels would be refused by the share
+/// long before the render had taken its budget. With every pixel covered,
+/// a share by pixels times the pixels was this same budget, so the share
+/// bounded no submission that the count does not bound.
 pub const MAX_RENDER_STEPS: u64 = 1 << 32;
-
-/// The budget of each thread of the draws of a render whose shaders count
-/// their steps, from the budget of the render (`render_steps`) and the
-/// invocations of those shaders (`invocations`): an equal share, at most
-/// [`MAX_THREAD_STEPS`], at least one step.
-pub fn render_thread_budget(render_steps: u64, invocations: u64) -> u64 {
-    (render_steps / invocations.max(1)).clamp(1, MAX_THREAD_STEPS)
-}
 
 /// The limit of the render's count of steps that the draws' threads add to
 /// (#1908, `translate::DRAW_STATUS_LIMIT`), in chunks of
 /// `1 << translate::RENDER_CHUNK_SHIFT` steps: the budget of the render,
-/// at least one chunk. The share of [`render_thread_budget`] counts each
-/// pixel once, so it bounds no render with overdraw, and at least one step
-/// a thread bounds no render of more invocations than steps. The count
-/// bounds the steps of the render whatever its invocations, to this limit
-/// and the steps short of a chunk that each invocation does not count.
+/// at least one chunk. The count bounds the steps of the render whatever
+/// its invocations, its overdraw and the pixels its draws cover, to this
+/// limit and the steps short of a chunk that each invocation does not
+/// count. A refusal by the count has taken the whole budget, which
+/// [`next_budget`] assumes (GD28 of GZ31y).
 pub fn render_chunk_limit(render_steps: u64) -> u32 {
     let chunks = render_steps >> vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
     u32::try_from(chunks).unwrap_or(u32::MAX).max(1)
