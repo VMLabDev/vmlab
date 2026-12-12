@@ -861,6 +861,23 @@ pub fn imageblock(list: &UscList) -> bool {
         .is_some_and(|w| w.uses && w.layout == target::SHARED_LAYOUT_32X32)
 }
 
+/// GZ31o: a use of `images` is another view of the texels of an image in
+/// `held` ([`WrittenImage::aliases`]).
+fn aliases_held(held: &[WrittenImage], images: &[ImageUse]) -> bool {
+    images
+        .iter()
+        .any(|u| held.iter().any(|h| h.aliases(&u.image)))
+}
+
+/// Add `images` to the images the job holds, each once.
+fn hold(held: &mut Vec<WrittenImage>, images: impl IntoIterator<Item = WrittenImage>) {
+    for i in images {
+        if !held.contains(&i) {
+            held.push(i);
+        }
+    }
+}
+
 /// Run a compute job: each launch with threads is translated and given to
 /// `device` in the order of the stream, and the job ends with a wait, so
 /// that its stamp follows the last dispatch (GD9). The translations come
@@ -879,7 +896,7 @@ pub fn run(
     // GZ31b (C2 of `GZ31-REPORT.md`): the job holds host storage images
     // since the last `forget_images`, and a dispatch since the last wait
     // stores by address.
-    let mut held = false;
+    let mut held: Vec<WrittenImage> = Vec::new();
     let mut stored = false;
     for launch in launches(job, users)? {
         // GD10: an indirect launch's words may be the stores of the
@@ -914,7 +931,13 @@ pub fn run(
                 pending = false;
                 stored = false;
             }
-            held |= !dispatch.images.is_empty();
+            // GZ31o: the probe's images, after any other view of their
+            // texels that the job holds is written back and forgotten.
+            if aliases_held(&held, &dispatch.images) {
+                device.forget_images();
+                held.clear();
+            }
+            let images: Vec<WrittenImage> = dispatch.images.iter().map(|u| u.image).collect();
             let at = dispatch.at;
             let what = |e: String| format!("the kernel of the launch at {at:#x}: {e}");
             let by_address = dispatch.by_address;
@@ -923,12 +946,13 @@ pub fn run(
             }
             if by_address || !dispatch.decompress.is_empty() {
                 device.forget_images();
-                held = false;
+                held.clear();
             }
+            hold(&mut held, images);
             let bytes = device.probe(users, dispatch)?;
             if by_address {
                 device.forget_images();
-                held = false;
+                held.clear();
             }
             let (keys, lost) = super::probe_set::read_set(&bytes).map_err(what)?;
             if lost != 0 {
@@ -966,14 +990,31 @@ pub fn run(
         // image. That image is written back at the wait after it, over
         // the stores, and a later load of it would read the copy taken
         // before them. So the images are written back and forgotten first.
-        if dispatch.stores && held && !by_address {
+        if dispatch.stores && !held.is_empty() && !by_address {
             if pending {
                 device.wait(users)?;
                 pending = false;
                 stored = false;
             }
             device.forget_images();
-            held = false;
+            held.clear();
+        }
+        // GZ31o (M1, M2 of `GZ31-REPORT.md`): a storage image that is
+        // another view of the texels of an image the job holds, in another
+        // format or layout (Mesa's copies view an image in a format of
+        // their own, a reinterpreting view in the view's), is a host image
+        // of its own, read from guest memory when it is made. So the
+        // images held are written back and forgotten first: the new view
+        // reads what the launches before it wrote through the other, and
+        // no stale copy is written back over its writes.
+        if aliases_held(&held, &dispatch.images) {
+            if pending {
+                device.wait(users)?;
+                pending = false;
+                stored = false;
+            }
+            device.forget_images();
+            held.clear();
         }
         // GZ31b (C2): a storage image is read from guest memory when the
         // launch is recorded, so a launch with one waits for the stores of
@@ -993,7 +1034,7 @@ pub fn run(
                 stored = false;
             }
             device.forget_images();
-            held = false;
+            held.clear();
             for c in &dispatch.decompress {
                 decompress(users, job.vm_slot, c)
                     .map_err(|e| format!("the kernel of the launch at {:#x}: {e}", dispatch.at))?;
@@ -1006,9 +1047,9 @@ pub fn run(
                 device.wait(users)?;
             }
             device.forget_images();
-            held = false;
+            held.clear();
         }
-        held |= !dispatch.images.is_empty();
+        hold(&mut held, dispatch.images.iter().map(|u| u.image));
         stored |= dispatch.stores;
         device.dispatch(users, dispatch)?;
         pending = true;
@@ -1016,7 +1057,7 @@ pub fn run(
             device.wait(users)?;
             device.forget_images();
             pending = false;
-            held = false;
+            held.clear();
             stored = false;
         }
     }
