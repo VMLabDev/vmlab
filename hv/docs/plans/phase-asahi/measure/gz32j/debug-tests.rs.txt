@@ -1,0 +1,105 @@
+// GZ32j (#2161): the debug tests behind radv-thread-budget-retried.txt.gz and
+// radv-probe-uniform.txt.gz / lavapipe-probe-uniform.txt.gz, appended to
+// render_tests.rs of the card's commit on helios for the runs only (not in the crate).
+
+#[test]
+fn gz32j_debug_table() {
+    let (x, y) = (
+        u64::from(((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32),
+        u64::from(((-0.3f32 + 1.0) / 2.0 * HEIGHT as f32) as u32),
+    );
+    for side in [1u64, 8] {
+        for tenths in [1u64, 2, 4, 6, 8, 10] {
+            let steps = super::cdm::MAX_THREAD_STEPS * tenths / 10;
+            let (left, top) = (x - side / 2, y - side / 2);
+            let mut early = Vec::new();
+            let mut done = None;
+            for _ in 0..8 {
+                let scene = endless_loads_scene([left, top, left + side, top + side]);
+                let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+                if open(&mut renderer).is_none() {
+                    return;
+                }
+                renderer.set_render_steps(super::cdm::MAX_RENDER_STEPS);
+                renderer.set_draw_thread_steps(steps);
+                let (notes, _) = run_kicks(&scene, &mut renderer, None);
+                let took = renderer.last_render_time().expect("the render ran");
+                if notes.iter().any(|n| n.contains("#1889")) {
+                    done = Some(took);
+                    break;
+                }
+                early.push((took.device_ns.unwrap_or(0) / 1000, pixel_at(&scene, x as u32, y as u32), pixel_at(&scene, 2, 2), pixel_at(&scene, 95, 65)));
+            }
+            eprintln!("GZ32j-table: {} fragments, {steps} steps ({tenths} tenths): {}; early ends before it (device us, pixel, pixel (2,2), pixel (95,65)): {early:?}",
+                side * side,
+                done.map_or_else(|| "never refused".to_string(), |t| format!("{} us on the host, {} us on the device", t.host_ns / 1000, t.device_ns.unwrap_or(0) / 1000)));
+            if done.is_some_and(|t| t.budget_ns() > super::cdm::SUBMISSION_BOUND_NS) {
+                break;
+            }
+        }
+    }
+}
+
+// The probe: a load of the word 0.5 at USC_PAGE + 0x3f00 into r6, inside
+// the loop of LOOP_101 (its `while` immediate set to `passes`) or before
+// it, and Mesa's uniform-colour program without its `mov r6, u10`, so that
+// blue is the loaded word.
+fn gz32j_probe_program(inside: bool, passes: u8) -> Vec<u8> {
+    let ldimm = |n: u8, bits: u32| {
+        let b = bits.to_le_bytes();
+        vec![0x62, 1 | (4 * n), b[0], b[1], b[2], b[3]]
+    };
+    let mut load_r6 = LOAD_R2_AT_R2;
+    load_r6[1] = 0x31;
+    let mut code = ldimm(1, 0);
+    code.extend(ldimm(2, 0xfc0));
+    code.extend(ldimm(4, USC_PAGE as u32));
+    code.extend(ldimm(5, (USC_PAGE >> 32) as u32));
+    if !inside {
+        code.extend(load_r6);
+    }
+    let head = code.len();
+    code.extend(LOOP_101[1]);
+    let mut w = LOOP_101[2].to_vec();
+    let imm = u32::from(passes);
+    w[3] = (w[3] & 0x0f) | ((imm as u8 & 0x0f) << 4);
+    w[4] = ((imm >> 4) & 0x3f) as u8;
+    w[5] &= !0x03;
+    code.extend(&w);
+    if inside {
+        code.extend(load_r6);
+    } else {
+        code.extend(LOOP_101[3]);
+    }
+    let back = (head as i64 - code.len() as i64) as i32;
+    code.extend([0x00, 0xc0]);
+    code.extend(back.to_le_bytes());
+    code.extend(LOOP_101[11]);
+    let (uniform, _) = tri_program("uniform");
+    code.extend(&uniform[..12]);
+    code.extend(&uniform[18..]);
+    code
+}
+
+#[test]
+fn gz32j_debug_probe() {
+    let (x, y) = (
+        u64::from(((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32),
+        u64::from(((-0.3f32 + 1.0) / 2.0 * HEIGHT as f32) as u32),
+    );
+    for (inside, passes, side) in [(false, 3u8, 1u64), (true, 3, 1), (true, 1, 1), (true, 3, 8), (false, 3, 8), (true, 40, 1)] {
+        let mut got = Vec::new();
+        for _ in 0..4 {
+            let scene = endless_loads_scene([x, y, x + side, y + side]);
+            write(&scene, FS_CODE, &gz32j_probe_program(inside, passes));
+            write(&scene, USC_PAGE + 0x3f00, &0.5f32.to_bits().to_le_bytes());
+            let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+            if open(&mut renderer).is_none() {
+                return;
+            }
+            let (notes, ran) = run_kicks(&scene, &mut renderer, None);
+            got.push((ran, notes.len(), pixel_at(&scene, x as u32, y as u32)));
+        }
+        eprintln!("GZ32j-probe: load inside the loop {inside}, {passes} passes, side {side}: {got:?}");
+    }
+}
