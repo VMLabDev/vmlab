@@ -70,12 +70,12 @@ mod subgroup;
 mod texel;
 mod vertex;
 
-pub use bindless::{computed_samples, computed_state_slots};
 pub use bindless::{
     Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, HEAP_IMAGE_SLOT, HeapImage,
     MAX_HEAP_IMAGES, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors, heap_images,
     memory_image_loads,
 };
+pub use bindless::{computed_samples, computed_state_slots};
 pub use computed::{
     COMPUTED_PBE_SLOT, COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_COMPUTED_PBES,
     MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST, PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT,
@@ -1269,7 +1269,8 @@ impl<'a> Tx<'a> {
             // offset the preamble computes.
             Op::Store | Op::StTile | Op::Imgw | Op::Imgwblk
                 if self.bindings.computed == Computed::Probe
-                    && !(ins.op == Op::Imgw && self.found.imgw_computed(self.in_preamble, ins)) => {}
+                    && !(ins.op == Op::Imgw && self.found.imgw_computed(self.in_preamble, ins)) => {
+            }
             Op::Atomic | Op::Latomic if self.bindings.computed == Computed::Probe => {
                 let d = ins.dests[0];
                 if d.kind != Kind::None {

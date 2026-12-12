@@ -1102,7 +1102,10 @@ fn slot_program(main: &[&str]) -> crate::program::Program {
 fn an_imgw_through_a_slot_filled_at_a_computed_offset_takes_the_probe_and_its_image() {
     let p = slot_program(&[IMGW_TS0, STOP]);
     let main = &p.main[0];
-    assert_eq!((main.op, main.srcs[1].kind, main.srcs[2].kind), (Op::Imgw, Kind::None, Kind::Ts));
+    assert_eq!(
+        (main.op, main.srcs[1].kind, main.srcs[2].kind),
+        (Op::Imgw, Kind::None, Kind::Ts)
+    );
     assert_eq!(computed_samples(&p).unwrap(), 1);
     assert_eq!(computed_state_slots(&p).unwrap(), vec![0]);
     let e = translate(&p, Stage::Kernel, &kernel_bindings(Computed::Refused)).unwrap_err();
@@ -1119,7 +1122,11 @@ fn an_imgw_through_a_slot_filled_at_a_computed_offset_takes_the_probe_and_its_im
     let key = keys[0];
     assert!(key_is_pbe(key), "{key:#x}");
     assert_eq!(key_address(key), SET + 0x40);
-    assert_eq!(key_tag(key) & 0x1fff, 0, "the imgw at byte 0 of the main part");
+    assert_eq!(
+        key_tag(key) & 0x1fff,
+        0,
+        "the imgw at byte 0 of the main part"
+    );
     assert_eq!(device.word(IMG), 0xdead_beef, "the probe wrote");
 
     let mut b = kernel_bindings(Computed::Table {
