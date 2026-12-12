@@ -2470,19 +2470,19 @@ impl Gpu {
                 features,
             } = selected;
             // GZ32a (GU25): a budget of a render pinned for a measurement.
-            let pinned = std::env::var(super::cdm::RENDER_STEPS_ENV).ok();
-            let pinned = match (pinned.as_deref(), super::cdm::pinned_render_steps(pinned.as_deref())) {
-                (Some(value), None) => {
+            let value = std::env::var(super::cdm::RENDER_STEPS_ENV).ok();
+            let pinned = super::cdm::pinned_render_steps(value.as_deref());
+            match (pinned, value) {
+                (Some(steps), _) => {
+                    log::info!("apple/agx: the budget of a render's steps is pinned at {steps}");
+                }
+                (None, Some(value)) => {
                     log::warn!(
                         "apple/agx: {} is not a count of steps: {value:?}",
                         super::cdm::RENDER_STEPS_ENV
                     );
-                    None
                 }
-                (_, steps) => steps,
-            };
-            if let Some(steps) = pinned {
-                log::info!("apple/agx: the budget of a render's steps is pinned at {steps}");
+                (None, None) => {}
             }
             let depth_bias2 = features
                 .depth_bias_float
