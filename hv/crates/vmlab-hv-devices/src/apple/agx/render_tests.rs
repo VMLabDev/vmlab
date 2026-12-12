@@ -4369,6 +4369,139 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
     }
 }
 
+/// GZ31p (M3) on a device: a storage texel buffer, the linear 2D image of
+/// `TEXTURE_BUFFER_WIDTH` rgba32f elements a row Mesa's Vulkan driver makes
+/// of one, whose row runs 256 KiB past its address where only `OUT`'s two
+/// pages map. Mesa's `read_write` kernel over its first 16 elements runs:
+/// the image is read and written back up to the last page that maps, each
+/// element comes back as twice what the guest put there plus (x, 0, 0.5,
+/// 1), and no other byte of the two pages changes (the second holds the
+/// descriptors, inside the row but past the buffer). Before GZ31p the read
+/// of the whole row failed on its first unmapped page.
+#[test]
+fn a_kernel_reads_and_writes_a_texel_buffer_whose_last_row_does_not_map() {
+    use super::cdm_tests::{Stream, img_program};
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Miptree, Shape, Tiling};
+    use super::texture::{Dimension, TEXTURE_BUFFER_WIDTH, Texture, encode_texture};
+    let (scene, _) = compute_scene(memfd_memory(), &[]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let shape = Shape {
+        tiling: Tiling::Linear,
+        element: Element::pixel(16),
+        width: TEXTURE_BUFFER_WIDTH,
+        height: 1,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        min_levels: 0,
+        stride_levels: 0,
+        linear_stride: 16 * TEXTURE_BUFFER_WIDTH,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    };
+    let tree = Miptree::new(shape).unwrap();
+    assert!(tree.size > OUT_PAGES * uat::PAGE, "{}", tree.size);
+    let texel = |x: u32| [x as f32 + 0.25, 3.0, 1.0, 2.0];
+    let read_pages = |scene: &Scene| {
+        (0..OUT_PAGES)
+            .flat_map(|p| {
+                let mut page = vec![0u8; uat::PAGE as usize];
+                scene
+                    .memory
+                    .read_slice(&mut page, GuestAddress(out_phys(OUT_VA + p * uat::PAGE)))
+                    .unwrap();
+                page
+            })
+            .collect::<Vec<u8>>()
+    };
+    let mut first = vec![0u8; 16 * 16];
+    for x in 0..16u32 {
+        for (c, v) in texel(x).iter().enumerate() {
+            let at = (16 * x + 4 * c as u32) as usize;
+            first[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    scene
+        .memory
+        .write_slice(&first, GuestAddress(out_phys(OUT_VA)))
+        .unwrap();
+    // The buffer's texture descriptor at slot 0 and its PBE at slot 1, in
+    // OUT's second page.
+    let heap = OUT_VA + uat::PAGE;
+    let tex = encode_texture(&Texture {
+        dimension: Dimension::D2,
+        channels: 0x38,
+        kind: 4,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: OUT_VA,
+        acceleration: None,
+        sparse: false,
+        shape,
+    });
+    let pbe = encode_pbe(&WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x38,
+        kind: 4,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: OUT_VA,
+        shape,
+    });
+    scene
+        .memory
+        .write_slice(&[tex, pbe].concat(), GuestAddress(out_phys(heap)))
+        .unwrap();
+    let before = read_pages(&scene);
+    let (code, main) = img_program("read_write");
+    let code_va = CS_USC + 0x40;
+    let mut list = vec![target::usc::SHADER, 0];
+    list.extend_from_slice(&((code_va + main - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&target::encode_texture_word(0, 2, heap));
+    list.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+    list.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+    for (va, bytes) in [(CS_USC, &list), (code_va, &code)] {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    }
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([16, 1, 1], [8, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(a, CS_USC - fuzzing::UVA)]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    renderer
+        .run(&compute_job(), &mut users)
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let after = read_pages(&scene);
+    for x in 0..16u32 {
+        let add = [x as f32, 0.0, 0.5, 1.0];
+        for (c, (t, add)) in texel(x).iter().zip(add).enumerate() {
+            let at = 16 * x as usize + 4 * c;
+            let v = f32::from_le_bytes(after[at..at + 4].try_into().unwrap());
+            assert_eq!(v, t * 2.0 + add, "element {x} component {c}");
+        }
+    }
+    assert_eq!(
+        &after[16 * 16..],
+        &before[16 * 16..],
+        "the pages past the buffer"
+    );
+}
+
 /// GR11 and GD14 on a device (GZ16b): a compute job of two launches over
 /// one GPU-tiled 16 by 16 image of r32ui in guest RAM, Mesa's
 /// `store_2d_r32ui` through the image's PBE slot (a host copy, written
