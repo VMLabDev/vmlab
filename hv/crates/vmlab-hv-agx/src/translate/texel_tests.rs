@@ -304,3 +304,39 @@ fn a_one_channel_store_takes_the_component_its_channel_names() {
     r32ui.store_swizzle = [4, 4, 4, 4];
     assert_eq!(r32ui.encode([7, 8, 9, 10])[0], 0, "no component is stored");
 }
+
+/// GZ31e: the encode of the 11-bit and 10-bit unsigned floats is exact on
+/// every value of the format, so a copy of a texel's bits through floats
+/// (Mesa's copy of an image into R11G11B10) gives the bits back: every
+/// pattern of both widths, denormals and NaNs included (a quiet NaN keeps
+/// its payload; the decode quiets a signalling one, as `f16_to_f32` does),
+/// and the rounding is once, to the nearest even.
+#[test]
+fn every_value_of_the_packed_float_round_trips_bit_for_bit() {
+    let r11 = format(4, Encoding::Rg11B10F, false);
+    for (bits, shift, width) in [(11u32, 0u32, 11u32), (11, 11, 11), (10, 22, 10)] {
+        let mb = width - 5;
+        for p in 0..(1u32 << bits) {
+            let mut word = [0u32; 4];
+            word[0] = p << shift;
+            let back = r11.encode(r11.decode(word))[0] >> shift & ((1 << bits) - 1);
+            let nan = p >> mb == 0x1f && p & ((1 << mb) - 1) != 0;
+            let want = if nan { p | 1 << (mb - 1) } else { p };
+            assert_eq!(back, want, "{width}-bit pattern {p:#x}");
+        }
+    }
+    let one = |v: f32| r11.encode(f([v, 0.0, 0.0, 0.0]))[0];
+    // The least denormal, 2^-20, and half of it, a tie to even (0).
+    assert_eq!(one(2f32.powi(-20)), 1);
+    assert_eq!(one(2f32.powi(-21)), 0);
+    assert_eq!(one(1.5 * 2f32.powi(-20)), 2, "a tie rounds to even");
+    // 1 + 1/128 lies halfway between 1 and 1 + 1/64: to even, 1.
+    assert_eq!(one(1.0 + 1.0 / 128.0), 0x3c0);
+    assert_eq!(one(1.0 + 3.0 / 128.0), 0x3c2);
+    // A float denormal, -0 and a NaN of a payload.
+    assert_eq!(one(f32::from_bits(1)), 0);
+    assert_eq!(one(-0.0), 0);
+    assert_eq!(one(f32::from_bits(0x7fa0_0000)), 0x7c0 | 0x10);
+    assert_eq!(one(f32::from_bits(0x7f80_0001)), 0x7c1);
+    assert_eq!(one(f32::NEG_INFINITY), 0);
+}

@@ -21,6 +21,13 @@ fn byte(n: usize, seed: u64) -> u8 {
     (x >> 32) as u8
 }
 
+fn linear_stride(t: &Target) -> u32 {
+    match t.layout {
+        Layout::Linear { stride } => stride,
+        Layout::GpuTiled => unreachable!("a linear target"),
+    }
+}
+
 fn gpu(format: Format, width: u32, height: u32, view: View) -> Target {
     Target {
         index: 0,
@@ -58,9 +65,21 @@ fn forms(format: Format) -> Vec<(&'static str, Target)> {
         page_aligned_layers: true,
         ..View::PLAIN
     };
+    // GZ31e: a linear 2D array, its layers a stride past the rows' that
+    // the extended word names.
+    let linear_layers = Target {
+        view: View {
+            layers: 3,
+            linear_layer_stride: (u64::from(linear_stride(&linear)) * 21).next_multiple_of(0x80)
+                + 0x100,
+            ..View::PLAIN
+        },
+        ..linear
+    };
     let meta = Some(0x2_0000_0000);
     vec![
         ("linear", linear),
+        ("linear, 3 layers", linear_layers),
         ("GPU-tiled", gpu(format, 100, 70, View::PLAIN)),
         ("level 2 of 7", gpu(format, 25, 17, level)),
         ("3 layers", gpu(format, 40, 24, layered)),
@@ -194,7 +213,7 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 58 * 9);
+    assert_eq!(checked, 58 * 10);
 }
 
 /// A sample of a multisampled pixel is beside the pixel's others, and the
@@ -238,6 +257,59 @@ fn the_samples_of_a_pixel_are_side_by_side_in_a_tile_of_the_whole_pixel() {
         (32, 32),
         "16-byte pixels"
     );
+}
+
+/// GZ31e: the end-of-tile PBE that Mesa's Vulkan driver writes for a
+/// view of a linear image whose view type is an array (`pack_pbe`) has
+/// the extended word of a linear 2D array, with no acceleration buffer:
+/// its layers and layer stride. A layered store puts each layer a layer
+/// stride on, a 2D store of it is its first layer, and the bytes between
+/// the layers keep their values.
+#[test]
+fn a_linear_layered_target_stores_each_layer_a_layer_stride_on() {
+    let format = Format::Rgba8Unorm;
+    let stride = 16 * 4 + 32;
+    let layer_stride = 0x80 * 12;
+    let t = Target {
+        view: View {
+            layers: 4,
+            linear_layer_stride: layer_stride,
+            ..View::PLAIN
+        },
+        ..Target::plain(0, format, Layout::Linear { stride }, 16, 9, 0x1_0000_0000)
+    };
+    let mut pbe = target::encode_target_pbe(&t);
+    assert_eq!(pbe[15] >> 7, 1, "the extended bit");
+    let ext = u64::from_le_bytes(pbe[16..].try_into().unwrap());
+    assert_eq!(ext & 0x7ff, 3, "Depth (linear), less 1");
+    assert_eq!(ext >> 11 & 0x7ff_ffff, (layer_stride - 0x80) >> 7);
+    assert_eq!(target::decode_pbe(0, &pbe), Ok(t));
+    let tree = t.tree().unwrap();
+    assert_eq!(tree.layer_stride, layer_stride);
+    assert_eq!(
+        t.span() as u64,
+        3 * layer_stride + u64::from(stride) * 8 + 16 * 4
+    );
+    let mut guest = vec![0u8; t.span()];
+    let packed: Vec<u8> = (0..t.packed_size()).map(|i| byte(i, 3)).collect();
+    t.store(&packed, &mut guest);
+    for z in 0..4usize {
+        for y in 0..9usize {
+            let row = &guest[z * layer_stride as usize + y * stride as usize..][..16 * 4];
+            let want = &packed[(z * 9 + y) * 16 * 4..][..16 * 4];
+            assert_eq!(row, want, "layer {z}, row {y}");
+        }
+        let gap = z * layer_stride as usize + stride as usize * 8 + 16 * 4;
+        let end = (gap + layer_stride as usize - stride as usize * 8 - 16 * 4).min(guest.len());
+        assert!(guest[gap..end].iter().all(|b| *b == 0), "past layer {z}");
+    }
+    // The 2D end-of-tile store of a view of one layer of it (the
+    // dimension of `HK_DESC_USAGE_BG_EOT`): its first layer.
+    pbe[0] = (pbe[0] & 0xf0) | 2;
+    let first = target::decode_pbe(0, &pbe).unwrap();
+    assert_eq!(first.view.layers, 1);
+    assert_eq!(first.view.linear_layer_stride, layer_stride);
+    assert_eq!(first.offset(3, 2), 2 * stride as usize + 3 * 4);
 }
 
 /// A layer of a view is a layer stride after the one before it, and a
