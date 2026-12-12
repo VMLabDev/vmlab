@@ -878,6 +878,24 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// `internal_coverage_mask` of a fragment program (GZ26b4, and S4 of
+    /// GZ31h): the samples of the invocation that are still covered. An
+    /// invocation runs for one sample here, so its coverage is that
+    /// sample's bit, less the samples `sample_mask` killed so far. Mesa
+    /// writes a multisampled spilled render target by address only where
+    /// this mask has the sample (`store_memory` of
+    /// `agx_nir_lower_tilebuffer.c`), so a `gl_SampleMask` that drops the
+    /// sample reaches the spilled target as it reaches the tile.
+    pub(super) fn coverage(&mut self) -> Id {
+        let bit = self.sample_bit();
+        let Some(killed) = self.fs.killed else {
+            return bit;
+        };
+        let killed = self.m.emit(op::LOAD, &u32_type(), &[killed]);
+        let live = self.m.emit(op::NOT, &u32_type(), &[killed]);
+        self.m.emit(op::BITWISE_AND, &u32_type(), &[bit, live])
+    }
+
     pub(super) fn sample_mask(&mut self, ins: &Instr) -> Result<(), String> {
         if self.stage != Stage::Fragment {
             return Err("sample_mask outside a fragment program".into());

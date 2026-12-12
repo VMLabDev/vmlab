@@ -1012,6 +1012,74 @@ fn a_fragment_shader_stores_its_sample_masks_and_the_samples_of_the_tile() {
     }
 }
 
+/// S4 of GZ31h (GZ31u): `internal_coverage_mask` (60) after a
+/// `sample_mask` is the invocation's sample bit less the samples it
+/// killed, as Mesa's store of a multisampled spilled render target reads
+/// it (`store_memory`): a `gl_SampleMask` of 0 keeps that store from
+/// every sample. `input_sample_mask` (124), the rasteriser's coverage,
+/// stays the sample's bit.
+#[test]
+fn the_coverage_mask_drops_the_samples_sample_mask_killed() {
+    // `sample_mask 255, 0` kills every sample, `sample_mask 4, 0` sample 2.
+    let all = [0xc1, 0x7f, 0x80, 0x03];
+    let two = [0xc1, 0x09, 0x80, 0x00];
+    use crate::isa::Kind::Imm;
+    for (kill, target) in [(all, 0xff), (two, 4)] {
+        let program = from_parts(&kill, None).unwrap();
+        let ins = &program.main[0];
+        assert_eq!(ins.op, crate::isa::Op::SampleMask);
+        assert_eq!(
+            (ins.srcs[0].kind, ins.srcs[0].value, ins.srcs[1].kind, ins.srcs[1].value),
+            (Imm, target, Imm, 0)
+        );
+    }
+    for (kill, sr, sample_id, want) in [
+        (all, 60u32, 2i32, 0u32),
+        (all, 60, 0, 0),
+        (two, 60, 2, 0),
+        (two, 60, 1, 2),
+        (two, 124, 2, 4),
+        (all, 124, 3, 8),
+    ] {
+        let mut code = kill.to_vec();
+        code.extend(kernel(sr, STORE, BASE_LO));
+        let program = from_parts(&code, None).unwrap();
+        let b = Bindings {
+            samples: 4,
+            ..Bindings::default()
+        };
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        let memory = Memory::new(true);
+        let read = |a: u64| memory.read(a);
+        let writes = std::cell::RefCell::new(Vec::new());
+        let store = |a: u64, v: u32| {
+            writes.borrow_mut().push((a, v));
+            true
+        };
+        let push = [TABLE as u32, 0, ZERO as u32, 0];
+        let none = |_: u32, _: u32, _: u32, _: u32| [0u32; 4];
+        let env = exec::Env {
+            frag_coord: [3.5, 1.5, 0.0, 1.0],
+            sample_id,
+            invocation: [0; 3],
+            uniforms: &[0, 0, 15, 0],
+            fetch: &none,
+            read: &none,
+            inputs: &exec::no_inputs,
+            vertex: [0, 0],
+            push: &push,
+            memory: &read,
+            sample: &exec::no_samples,
+        };
+        exec::run_device(&t.spirv, &env, &store).unwrap();
+        assert_eq!(
+            *writes.borrow(),
+            vec![(DEVICE_PAGE + 12, want)],
+            "sr {sr}, kill {kill:x?}, sample {sample_id}"
+        );
+    }
+}
+
 /// GZ28e: Mesa's background program clears an `rgba8i` target, and a
 /// fragment shader writes an `ivec` output, with a `st_tile` of the integer
 /// format `i32`. Into a signed target ([`Bindings::sint_targets`]) the
