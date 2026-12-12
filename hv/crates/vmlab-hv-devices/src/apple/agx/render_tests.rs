@@ -3101,11 +3101,11 @@ fn looping_layers_scene(layers: usize) -> Scene {
 }
 
 /// #1889 on a device: a draw's fragment shader with a loop counts its
-/// steps against the budget of the render. Under the first budget each of
-/// the 7,000 pixels has far more than the loop's 909 steps, and the
-/// triangle is drawn in its colour. Under a budget of 500 steps a pixel
-/// the loop's thread stops, sets the status word, and the job is refused
-/// by name.
+/// steps against its thread's budget. Under the first budgets the loop's
+/// 909 steps fit, and the triangle is drawn in its colour. Under a budget
+/// of 500 steps a thread (GD28 of GZ31y: set only by a test, a thread's
+/// budget is otherwise a kernel thread's most) the loop's thread stops,
+/// sets the status word, and the job is refused by name.
 #[test]
 fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     let scene = looping_triangle_scene();
@@ -3126,7 +3126,7 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     );
     let got = pixel_at(&scene, x, y);
     assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
-    renderer.set_render_steps(u64::from(WIDTH * HEIGHT) * 500);
+    renderer.set_draw_thread_steps(500);
     let scene = looping_triangle_scene();
     let started = std::time::Instant::now();
     let notes = run_job_to(&scene, &mut renderer, false);
@@ -3140,9 +3140,49 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     );
 }
 
+/// GD28 of GZ31y on a device: a draw of few fragments whose loop passes
+/// the old share of the render's budget by pixels and fits the render is
+/// drawn. Under a render budget of 500 steps a pixel (3.5 million steps),
+/// the share of a pixel was 500 steps, under the loop's 909, and refused
+/// the job. Each thread now takes a kernel thread's most, and the one
+/// layer of the looping triangle (about 1,100 pixels, 768 counted steps
+/// each, under a million) is drawn in its colour. Sixteen layers over the
+/// same pixels count about 13.8 million steps, past the render's budget,
+/// and the job is refused by the render's count, by name.
+#[test]
+fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is_refused() {
+    let scene = looping_layers_scene(1);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let budget = u64::from(WIDTH * HEIGHT) * 500;
+    renderer.set_render_steps(budget);
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (x, y) = (
+        ((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32,
+        ((-0.3f32 + 1.0) / 2.0 * HEIGHT as f32) as u32,
+    );
+    let got = pixel_at(&scene, x, y);
+    assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
+    let scene = looping_layers_scene(16);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer).expect("the device opened once");
+    renderer.set_render_steps(budget);
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("the threads of draw 0 ran past the") && n.contains("(#1908)")),
+        "{notes:?}"
+    );
+    assert!(!notes.iter().any(|n| n.contains("(#1889)")), "{notes:?}");
+}
+
 /// #1908 on a device: overdraw. Under a render budget of 1,000 steps a
-/// pixel, a thread's share is past the loop's 909 steps, so no thread
-/// stops by its own budget. One layer of the looping triangle (about 1,100
+/// pixel, a thread's budget (a kernel thread's most since GD28 of GZ31y)
+/// is past the loop's 909 steps, so no thread stops by its own budget. One layer of the looping triangle (about 1,100
 /// of the 7,000 pixels, 768 counted steps each) is drawn in its colour.
 /// Sixteen layers over the same pixels in one draw count about 13.8
 /// million steps, past the render's 7 million, and the job is refused by

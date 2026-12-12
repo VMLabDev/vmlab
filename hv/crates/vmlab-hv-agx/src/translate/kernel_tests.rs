@@ -872,6 +872,57 @@ fn overdraw_of_a_looping_fragment_shader_stops_at_the_steps_of_the_render() {
     }
 }
 
+/// GD28 of GZ31y: a draw of few fragments under the budgets the host now
+/// gives, a thread's most of 2^23 steps and a render's count. Under the
+/// old share of a render of 1,000 pixels at 500 steps a pixel (half a
+/// million steps), the loop's 909 steps stopped the first thread. Under
+/// 2^23 a thread, 100 fragments of the loop (300 chunks) are drawn whole
+/// within the render's limit of 1,953 chunks, and the render stops only
+/// where its count passes that limit: the invocation of the same loop
+/// after the 651st is refused, at the pass that reached a chunk past it.
+#[test]
+fn a_draw_of_few_fragments_is_bounded_by_its_render_not_by_a_share() {
+    let mut code = loop_101();
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Fragment, &draw_bindings()).unwrap();
+    let render = 1_000u64 * 500;
+    let limit = (render >> RENDER_CHUNK_SHIFT) as u32;
+    assert_eq!(limit, 1_953);
+    let chunks = ((101 * LOOP_101_PASS) >> RENDER_CHUNK_SHIFT) as u32;
+    // The old share: refused at the first thread.
+    let share = render / 1_000;
+    let status = std::cell::RefCell::new(status_buffer(limit));
+    assert_eq!(
+        run_draw_on(&t.spirv, &draw_push(share), &status),
+        vec![(DRAW_STATUS, 1)],
+        "the share of 500 steps"
+    );
+    // A thread's most: drawn.
+    let push = draw_push(1 << 23);
+    let status = std::cell::RefCell::new(status_buffer(limit));
+    for n in 1..=100 {
+        assert_eq!(
+            run_draw_on(&t.spirv, &push, &status),
+            Vec::new(),
+            "fragment {n}"
+        );
+    }
+    assert_eq!(status.borrow()[1], 100 * chunks);
+    // Past the count: the invocation whose chunks pass the limit stops.
+    let fit = limit / chunks;
+    assert_eq!(fit, 651);
+    for _ in 100..fit {
+        assert_eq!(run_draw_on(&t.spirv, &push, &status), Vec::new());
+    }
+    assert_eq!(
+        run_draw_on(&t.spirv, &push, &status),
+        vec![(DRAW_STATUS, 1)],
+        "the fragment past the count"
+    );
+    assert!(status.borrow()[1] > limit);
+}
+
 /// #1916: the render's count cannot wrap. A count two chunks short of
 /// 2^32 under the highest limit: the loop of 101 passes reaches its first
 /// chunk at `u32::MAX`, not past the limit, and its second wraps the 32-bit

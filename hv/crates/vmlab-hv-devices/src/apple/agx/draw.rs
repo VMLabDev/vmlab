@@ -734,27 +734,6 @@ impl Plan {
         self.shaders[d.vs].steps || self.shaders[d.fs].steps
     }
 
-    /// The invocations of the shaders of the plan's draws that count their
-    /// steps, in a render of `pixels` pixels of each of its layers (#1889):
-    /// a vertex shader's vertices of each instance, a fragment shader's
-    /// pixels. A fragment shader runs once a pixel for each primitive that
-    /// covers it, so overdraw is past this: the render's count of steps
-    /// bounds it (#1908, `cdm::render_chunk_limit`).
-    pub fn counted_invocations(&self, pixels: u64) -> u64 {
-        self.draws
-            .iter()
-            .map(|d| {
-                let vs = if self.shaders[d.vs].steps {
-                    u64::from(d.count) * u64::from(d.instances.max(1))
-                } else {
-                    0
-                };
-                let fs = if self.shaders[d.fs].steps { pixels } else { 0 };
-                vs.saturating_add(fs)
-            })
-            .fold(0u64, u64::saturating_add)
-    }
-
     /// Whether a draw runs a probe first: a shader of it is in the probe
     /// form (GZ24).
     pub fn probes(&self, d: &Draw) -> bool {
