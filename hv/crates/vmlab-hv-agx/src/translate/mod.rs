@@ -1451,18 +1451,24 @@ impl<'a> Tx<'a> {
             Op::Barrier => self.barrier().map_err(|w| bad(&w))?,
             // GX13: the memory barriers order caches the host does not
             // have. `flush_memory_to_texture` is GD14's mark (GZ16b),
-            // below.
+            // below. GZ31p (M4): a fragment shader's is the host's
+            // device-wide memory barrier, which orders its loads and
+            // stores by address against those of the other invocations.
             Op::MemoryBarrier
             | Op::MemoryBarrier2
             | Op::MemoryBarrier3
             | Op::UnknownBarrier1
             | Op::UnknownBarrier2
             | Op::DeviceBarrier1
-            | Op::DeviceBarrier2 => {
-                if self.stage != Stage::Kernel {
-                    return Err(bad("a memory barrier outside a kernel"));
+            | Op::DeviceBarrier2 => match self.stage {
+                Stage::Kernel => {}
+                Stage::Fragment => self.memory_barrier(),
+                _ => {
+                    return Err(bad(
+                        "a memory barrier outside a kernel or a fragment shader",
+                    ));
                 }
-            }
+            },
             Op::Iter | Op::Iterproj => self.iter(ins).map_err(|w| bad(&w))?,
             Op::Ldcf => self.ldcf(ins).map_err(|w| bad(&w))?,
             Op::LdTile => self.ld_tile(ins).map_err(|w| bad(&w))?,
