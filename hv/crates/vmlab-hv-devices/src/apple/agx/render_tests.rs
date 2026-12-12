@@ -4395,18 +4395,65 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
 /// element comes back as twice what the guest put there plus (x, 0, 0.5,
 /// 1), and no other byte of the two pages changes (the second holds the
 /// descriptors, inside the row but past the buffer). Before GZ31p the read
-/// of the whole row failed on its first unmapped page.
+/// of the whole row failed on its first unmapped page. GZ31r: the count of
+/// 16 elements is the texture descriptor's, beside the PBE, as Mesa's
+/// driver writes a storage texel buffer's (`hk_buffer_view.c`).
 #[test]
 fn a_kernel_reads_and_writes_a_texel_buffer_whose_last_row_does_not_map() {
+    let Some((run, before, after)) = read_write_over_a_long_row(16) else {
+        return;
+    };
+    run.unwrap_or_else(|e| panic!("{e}"));
+    for x in 0..16u32 {
+        let add = [x as f32, 0.0, 0.5, 1.0];
+        for (c, (t, add)) in long_row_texel(x).iter().zip(add).enumerate() {
+            let at = 16 * x as usize + 4 * c;
+            let v = f32::from_le_bytes(after[at..at + 4].try_into().unwrap());
+            assert_eq!(v, t * 2.0 + add, "element {x} component {c}");
+        }
+    }
+    assert_eq!(
+        &after[16 * 16..],
+        &before[16 * 16..],
+        "the pages past the buffer"
+    );
+}
+
+/// GZ31r on a device: the image of GZ31p's texel buffer test, its width
+/// `TEXTURE_BUFFER_WIDTH`, but a real image: its texture descriptor names
+/// no count of elements, as Mesa's driver writes an image view's
+/// (`hk_image_view.c`). Its width does not make it a texel buffer: it is
+/// read whole, and its first page that does not map fails the job by name,
+/// and no byte of guest memory changes.
+#[test]
+fn a_real_image_as_wide_as_a_texel_buffer_is_read_whole() {
+    let Some((run, before, after)) = read_write_over_a_long_row(0) else {
+        return;
+    };
+    let e = run.expect_err("a real image past the mapped pages");
+    assert!(e.contains(&format!("the image at {OUT_VA:#x}")), "{e}");
+    assert_eq!(after, before, "guest memory");
+}
+
+/// GZ31p's element `x` of the texel buffer.
+fn long_row_texel(x: u32) -> [f32; 4] {
+    [x as f32 + 0.25, 3.0, 1.0, 2.0]
+}
+
+/// Mesa's `read_write` kernel over the first 16 elements of a linear rgba32f
+/// image of `TEXTURE_BUFFER_WIDTH` a row at `OUT`, its texture descriptor
+/// naming `elements` (`Buffer size (sw)`, 0 for none) and its PBE beside
+/// it in `OUT`'s second page: the job's result and `OUT`'s pages before
+/// and after it. `None` without a device.
+#[allow(clippy::type_complexity)]
+fn read_write_over_a_long_row(elements: u64) -> Option<(Result<(), String>, Vec<u8>, Vec<u8>)> {
     use super::cdm_tests::{Stream, img_program};
     use super::image::{WrittenImage, encode_pbe};
     use super::miptree::{Element, Miptree, Shape, Tiling};
     use super::texture::{Dimension, TEXTURE_BUFFER_WIDTH, Texture, encode_texture};
     let (scene, _) = compute_scene(memfd_memory(), &[]);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    if open(&mut renderer).is_none() {
-        return;
-    }
+    open(&mut renderer)?;
     let shape = Shape {
         tiling: Tiling::Linear,
         element: Element::pixel(16),
@@ -4425,7 +4472,7 @@ fn a_kernel_reads_and_writes_a_texel_buffer_whose_last_row_does_not_map() {
     };
     let tree = Miptree::new(shape).unwrap();
     assert!(tree.size > OUT_PAGES * uat::PAGE, "{}", tree.size);
-    let texel = |x: u32| [x as f32 + 0.25, 3.0, 1.0, 2.0];
+    let texel = long_row_texel;
     let read_pages = |scene: &Scene| {
         (0..OUT_PAGES)
             .flat_map(|p| {
@@ -4452,7 +4499,7 @@ fn a_kernel_reads_and_writes_a_texel_buffer_whose_last_row_does_not_map() {
     // The buffer's texture descriptor at slot 0 and its PBE at slot 1, in
     // OUT's second page.
     let heap = OUT_VA + uat::PAGE;
-    let tex = encode_texture(&Texture {
+    let mut tex = encode_texture(&Texture {
         dimension: Dimension::D2,
         channels: 0x38,
         kind: 4,
@@ -4465,6 +4512,7 @@ fn a_kernel_reads_and_writes_a_texel_buffer_whose_last_row_does_not_map() {
         sparse: false,
         shape,
     });
+    super::cmdbuf::set_bits(&mut tex, 128, 32, elements);
     let pbe = encode_pbe(&WrittenImage {
         dimension: Dimension::D2,
         channels: 0x38,
@@ -4500,24 +4548,10 @@ fn a_kernel_reads_and_writes_a_texel_buffer_whose_last_row_does_not_map() {
     put_stream(&scene, s.words.clone(), &[(a, CS_USC - fuzzing::UVA)]);
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     users.bind(fuzzing::VM_SLOT).unwrap();
-    renderer
+    let run = renderer
         .run(&compute_job(), &mut users)
-        .unwrap_or_else(|e| panic!("{e}"));
-
-    let after = read_pages(&scene);
-    for x in 0..16u32 {
-        let add = [x as f32, 0.0, 0.5, 1.0];
-        for (c, (t, add)) in texel(x).iter().zip(add).enumerate() {
-            let at = 16 * x as usize + 4 * c;
-            let v = f32::from_le_bytes(after[at..at + 4].try_into().unwrap());
-            assert_eq!(v, t * 2.0 + add, "element {x} component {c}");
-        }
-    }
-    assert_eq!(
-        &after[16 * 16..],
-        &before[16 * 16..],
-        "the pages past the buffer"
-    );
+        .map_err(|e| e.to_string());
+    Some((run, before, read_pages(&scene)))
 }
 
 /// GR11 and GD14 on a device (GZ16b): a compute job of two launches over

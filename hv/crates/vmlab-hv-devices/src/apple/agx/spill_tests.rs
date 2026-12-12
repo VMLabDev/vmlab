@@ -719,6 +719,7 @@ fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
             (0, texture[..].try_into().unwrap()),
             (1, pbe[..].try_into().unwrap()),
         ]),
+        sources: HashMap::new(),
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
@@ -848,6 +849,7 @@ fn a_vertex_shader_loads_a_storage_image_by_address() {
 
     let found = SlotDescriptors {
         textures: HashMap::from([(0, texture[..].try_into().unwrap())]),
+        sources: HashMap::new(),
         classes: Vec::new(),
         samplers: HashMap::new(),
     };

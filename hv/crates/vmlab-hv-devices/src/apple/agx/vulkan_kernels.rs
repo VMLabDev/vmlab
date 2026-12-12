@@ -93,18 +93,19 @@ use super::{Allocation, Gpu, KERNEL_TIMESTAMPS, Table, VkResult, on_device, vker
 /// The most bytes the storage images of one job take on the host (GR8).
 pub const MAX_JOB_IMAGE_BYTES: usize = 512 << 20;
 
-/// GZ31p (M3): the bytes of `tree` from `image`'s address that a storage
-/// image of the host takes from guest memory and writes back: all of them
-/// but for a texel buffer ([`WrittenImage::texel_buffer`]), whose last row
-/// is read up to the first page that does not map. One that maps no byte
-/// is read whole, which names the fault.
-fn image_span(users: &mut UserVm, slot: u32, image: &WrittenImage, tree: &Miptree) -> u64 {
-    if !image.texel_buffer() {
-        return tree.size;
-    }
-    match super::mapped_prefix(users, slot, image.address, tree.size) {
-        0 => tree.size,
-        n => n,
+/// GZ31p (M3), GZ31r: the bytes of `tree` from the image's address that a
+/// storage image of the host takes from guest memory and writes back: all
+/// of them but for a texel buffer, whose texture descriptor names its count
+/// of elements ([`ImageUse::elements`]) and whose last row runs past the
+/// buffer into memory that need not map. The width alone is no sign: a real
+/// image may be as wide, and it is read whole, so a page of it that does not
+/// map names the fault.
+fn image_span(u: &ImageUse, tree: &Miptree) -> u64 {
+    match u.elements {
+        Some(n) => n
+            .saturating_mul(u64::from(u.image.shape.element.bytes))
+            .min(tree.size),
+        None => tree.size,
     }
 }
 
@@ -464,7 +465,7 @@ impl<'a> Dispatches<'a> {
                     self.gpu.name
                 )));
             }
-            let span = image_span(users, self.slot, &u.image, &tree);
+            let span = image_span(u, &tree);
             let mut guest = vec![0u8; tree.size as usize];
             users
                 .read(self.slot, u.image.address, &mut guest[..span as usize])
