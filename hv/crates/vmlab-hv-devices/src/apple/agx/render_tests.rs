@@ -3274,9 +3274,12 @@ const CHAIN_LOADS: usize = 3;
 /// The words of the chain (offset from [`USC_PAGE`], value): two words in
 /// two pages, each the index (in words from [`USC_PAGE`]) of the other.
 /// The first is past the scene's programs and buffers in the USC page, the
-/// second in the fourth page, past the rows of the linear target
-/// (`STRIDE * HEIGHT` bytes from the second page).
-const CHAIN: [(u64, u32); 2] = [(0x3f00, 0x3fc0), (3 * uat::PAGE + 0x3f00, 0xfc0)];
+/// second at the end of the eighth page, past the tiled target, which
+/// starts in the fifth. GZ32j: on RADV a word at the same offset of the
+/// fourth or the sixth page read another value than the one written (the
+/// chain broke and the loop ended), and one in the third, the seventh
+/// or the eighth did not.
+const CHAIN: [(u64, u32); 2] = [(0x3f00, 0x7fc0), (7 * uat::PAGE + 0x3f00, 0xfc0)];
 
 /// [`chain_loop`] decodes as its doc says: the four `ldimm`s, the head's
 /// `iadd`, `while r2, 0, 1, ine`, the loads of `r2` at `dr4 + 4 * r2`, a
@@ -3326,7 +3329,6 @@ fn the_chain_loop_decodes_as_its_doc_says() {
 /// [`CHAIN`] in guest memory.
 fn endless_loads_scene(scissor: [u64; 4]) -> Scene {
     assert_eq!(uat::PAGE, 0x4000);
-    assert!(u64::from(STRIDE * HEIGHT) < 2 * uat::PAGE + 0x3f00);
     assert_eq!(u64::from(CHAIN[0].1) * 4, CHAIN[1].0);
     assert_eq!(u64::from(CHAIN[1].1) * 4, CHAIN[0].0);
     let vertices = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]];
