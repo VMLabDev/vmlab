@@ -684,3 +684,127 @@ fn a_kernel_takes_a_preamble_sample_at_an_offset_the_preamble_computes() {
         assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
     }
 }
+
+// GZ31t: a fragment shader's load of a storage image (an `smpi` marked
+// `rw`) at an offset the thread computes, as Mesa's Vulkan driver writes
+// it for an element of an array of storage images indexed by a dynamic
+// value (dEQP's `binding_model.descriptorset_random.*.dynindexed.*`): the
+// descriptor at the base in `du8` plus `r5`, the texel at `(r6, r7)`, the
+// level the zero in `u48l` that the word list fills.
+
+/// `mov r5, u10`: the offset the thread computes.
+const MOV_R5: &str = "7e1594098000";
+/// `ldimm r6, 3`.
+const LDIMM_R6_3: &str = "621903000000";
+/// `ldimm r7, 0`.
+const LDIMM_R7_0: &str = "621d00000000";
+/// `smpi r8, du8, r5, ss0, r6, u48l, rw, 2d, x, lod_min, a`.
+const SMPI_RW_DU8_R5: &str = "71a10c20ca6a210004100000";
+/// `wait a`.
+const WAIT_A: &str = "3800";
+
+fn computed_load() -> crate::program::Program {
+    let main = bytes(&[MOV_R5, LDIMM_R6_3, LDIMM_R7_0, SMPI_RW_DU8_R5, WAIT_A, STOP]);
+    from_parts(&main, None).unwrap()
+}
+
+/// Run the fragment module of the computed load with `u10` = `offset`,
+/// and give the fetches it asked for: binding, x, y and level.
+fn run_load(spirv: &[u32], device: &Device, offset: u32) -> Vec<[u32; 4]> {
+    let mut uniforms = vec![0u32; 32];
+    uniforms[8] = SET as u32;
+    uniforms[9] = (SET >> 32) as u32;
+    uniforms[10] = offset;
+    let push = [
+        0,
+        0,
+        0,
+        0,
+        LOOKUP as u32,
+        (LOOKUP >> 32) as u32,
+        PROBE as u32,
+        (PROBE >> 32) as u32,
+    ];
+    let read = |a: u64| device.words.borrow().get(&a).copied();
+    let store = |a: u64, v: u32| {
+        let mut w = device.words.borrow_mut();
+        match w.get_mut(&a) {
+            Some(slot) => {
+                *slot = v;
+                true
+            }
+            None => false,
+        }
+    };
+    let asked = RefCell::new(Vec::new());
+    let fetch = |b: u32, x: u32, y: u32, l: u32| {
+        asked.borrow_mut().push([b, x, y, l]);
+        [0u32; 4]
+    };
+    let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("no storage image") };
+    let env = Env {
+        frag_coord: [0.5, 0.5, 0.0, 1.0],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &uniforms,
+        fetch: &fetch,
+        read: &none,
+        inputs: &exec::no_inputs,
+        vertex: [0; 2],
+        push: &push,
+        memory: &read,
+        sample: &exec::no_samples,
+    };
+    exec::run_device(spirv, &env, &store).unwrap();
+    asked.into_inner()
+}
+
+/// The load takes the probe and the table as a sample at a computed
+/// offset does: the probe puts its key and loads nothing, and the real
+/// draw fetches the texel from the table's element of its key at level
+/// 0. Without a probe it is refused by name, as a computed sample is.
+#[test]
+fn a_fragment_shaders_image_load_at_a_computed_offset_fetches_from_the_table() {
+    let p = computed_load();
+    assert_eq!(computed_samples(&p).unwrap(), 1);
+    let e = translate(&p, Stage::Fragment, &bindings(Computed::Refused)).unwrap_err();
+    assert!(e.why.contains("ran no probe"), "{e}");
+
+    let t = translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+    assert!(t.interface.computed);
+    let device = Device::new(&[]);
+    for i in [2u32, 0, 5, 2] {
+        assert!(
+            run_load(&t.spirv, &device, 32 * i).is_empty(),
+            "the probe loaded"
+        );
+    }
+    let mut keys = device.slots();
+    keys.sort_unstable();
+    assert_eq!(keys, [SET, SET + 64, SET + 160]);
+
+    let images = 3;
+    let computed = Computed::Table {
+        images,
+        samplers: 0,
+        class: Class::Uint,
+    };
+    let t = translate(&p, Stage::Fragment, &bindings(computed)).unwrap();
+    let table = t.interface.table_image.expect("the table's image type");
+    assert_eq!(
+        (table.binding, table.class, table.dim),
+        (TABLE_BINDING, Class::Uint, crate::spirv::num::DIM_2D)
+    );
+    let mut keys = vec![SET, SET + 64, SET + 160];
+    keys.resize(table_entries(images) as usize, EMPTY_KEY);
+    let device = Device::new(&keys);
+    for (i, offset) in [0u32, 64, 160].into_iter().enumerate() {
+        let asked = run_load(&t.spirv, &device, offset);
+        assert_eq!(
+            asked,
+            [[TABLE_BINDING + i as u32, 3, 0, 0]],
+            "offset {offset}"
+        );
+    }
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+}

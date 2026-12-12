@@ -224,6 +224,35 @@ pub fn heap_images(program: &Program) -> Result<Vec<HeapImage>, TranslateError> 
     find(program).map(|f| f.heap_images)
 }
 
+/// GZ31t: the slots of the images that `program` loads (an `smpi` marked
+/// `rw`) in the memory form, at a base and an offset the trace knows: each
+/// a slot from [`MEMORY_SLOT`], whose descriptor [`descriptors`] names.
+/// Mesa's Vulkan driver loads a storage image or a storage texel buffer of
+/// a fragment shader so, in its preamble where the texel is the same for
+/// every pixel; the device names each by address, as it does the state
+/// slots of GZ28e.
+pub fn memory_image_loads(program: &Program) -> Result<Vec<u32>, TranslateError> {
+    let found = find(program)?;
+    let pre: &[Instr] = program.preamble.as_deref().unwrap_or(&[]);
+    let mut out = Vec::new();
+    for (preamble, part) in [(true, pre), (false, &program.main[..])] {
+        for ins in part {
+            if ins.op != Op::Smpi
+                || ins.modifier("rw") != Some(1)
+                || ins.srcs[0].kind != Kind::Uniform
+            {
+                continue;
+            }
+            if let Some(&slot) = found.memory.get(&(preamble, ins.offset))
+                && !out.contains(&slot)
+            {
+                out.push(slot);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The number of samples of `program` that take a texture at an offset
 /// the thread computes (rung 2 of GD18, GZ24), and of state stores at an
 /// offset the preamble computes (GZ28v): a draw or a launch of such a
