@@ -404,16 +404,34 @@ mod tests {
         std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o700)).unwrap();
         let output = dir.join("recording.mp4");
         let settings = Settings::resolve(&output, &RecordOptions::default()).unwrap();
-        let (_tx, inputs) = mpsc::unbounded_channel();
-        Recorder::start(RecorderSpec {
-            source: StreamSource::Vnc(server.path.clone()),
-            output,
-            settings,
-            ffmpeg,
-            inputs,
-        })
-        .await
-        .unwrap()
+        // A parallel test's fork can inherit fs::write's handle until exec
+        // or exit, and spawning the script then fails with ETXTBSY. Retry
+        // only that error, bounded. The sleep is a real one: some callers
+        // run on a paused clock.
+        for attempt in 0..50 {
+            let (_tx, inputs) = mpsc::unbounded_channel();
+            match Recorder::start(RecorderSpec {
+                source: StreamSource::Vnc(server.path.clone()),
+                output: output.clone(),
+                settings: settings.clone(),
+                ffmpeg: ffmpeg.clone(),
+                inputs,
+            })
+            .await
+            {
+                Ok(recorder) => return recorder,
+                Err(error)
+                    if attempt < 49
+                        && error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                            e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        }) =>
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => panic!("starting the recorder: {error:#}"),
+            }
+        }
+        unreachable!("the last attempt returns or panics")
     }
 
     #[tokio::test(start_paused = true)]
