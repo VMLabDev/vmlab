@@ -383,6 +383,15 @@ impl VulkanRenderer {
         }
     }
 
+    /// Set the steps one thread of a draw may take (GD28 of GZ31y), once the
+    /// device is open: for a test of the refusal of one thread.
+    #[cfg(test)]
+    pub fn set_draw_thread_steps(&mut self, steps: u64) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.draw_thread_steps = steps;
+        }
+    }
+
     /// Set the budget of a kernel thread's steps and the most it grows to
     /// (#1912), once the device is open: for a test of a loop that goes on
     /// in the next submission.
@@ -1770,8 +1779,12 @@ pub struct Gpu {
     #[cfg(test)]
     save_always: bool,
     /// The steps all the threads of the draws of one render may take, from
-    /// the rate of the renders before (#1889, `cdm::render_thread_budget`).
+    /// the rate of the renders before (#1889, `cdm::next_budget`).
     render_steps: u64,
+    /// The steps one thread of a draw may take in one submission (GD28 of
+    /// GZ31y): [`super::cdm::MAX_THREAD_STEPS`], less in a test of the
+    /// refusal of one thread.
+    draw_thread_steps: u64,
     /// #1916: two timestamps that bracket each submission of kernels
     /// ([`KERNEL_TIMESTAMPS`]) and two each render's
     /// ([`RENDER_TIMESTAMPS`], #1928), the nanoseconds of a tick and the
@@ -2497,6 +2510,7 @@ impl Gpu {
                 #[cfg(test)]
                 save_always: false,
                 render_steps: super::cdm::MAX_RENDER_STEPS,
+                draw_thread_steps: super::cdm::MAX_THREAD_STEPS,
                 timestamps: vk::QueryPool::null(),
                 timestamp_ns: 0.0,
                 timestamp_bits: 0,
@@ -3893,13 +3907,10 @@ impl Gpu {
             let mut sampled: Made = Vec::new();
             let mut samplers = Vec::new();
             let plan = plan.filter(|p| !p.draws.is_empty());
-            // #1889: each thread's share of the budget of the render's
-            // steps.
-            let pixels = u64::from(extent.0) * u64::from(extent.1) * u64::from(layers.max(1));
-            let thread_steps = super::cdm::render_thread_budget(
-                self.render_steps,
-                plan.map_or(0, |p| p.counted_invocations(pixels)),
-            );
+            // GD28 of GZ31y: each thread of the draws may take a kernel
+            // thread's most, and the render's count alone bounds the steps
+            // of the render (#1908), whatever the pixels its draws cover.
+            let thread_steps = self.draw_thread_steps;
             // GZ9b: the depth and stencil attachment, its values from guest
             // memory where the job loads them.
             let zs = plan.and_then(|p| p.zs).map(|z| (z, ZsHost::of(&z)));
@@ -4412,13 +4423,13 @@ impl Gpu {
     ) -> Result<(), String> {
         // #1908: the host time of every render's submission, as a kernel's
         // is traced (#1882), and #1928 the device's.
-        log::debug!(
-            "apple/agx: a render of {} draws took {} us on the host{}",
-            plan.map_or(0, |p| p.draws.len()),
-            took.host_ns / 1000,
-            on_device(took)
-        );
         let Some((plan, status)) = plan.zip(buffers.steps_status) else {
+            log::debug!(
+                "apple/agx: a render of {} draws took {} us on the host{}",
+                plan.map_or(0, |p| p.draws.len()),
+                took.host_ns / 1000,
+                on_device(took)
+            );
             return Ok(());
         };
         // SAFETY: the function's contract: the host-coherent words are
@@ -4434,6 +4445,19 @@ impl Gpu {
             let carry = std::ptr::read_volatile(at(vmlab_hv_agx::translate::DRAW_STATUS_CARRY));
             (word != 0, super::cdm::render_count(count, carry), limit)
         };
+        // GD28 of GZ31y (GU24): the render's count of steps in the line, in
+        // whole chunks (the steps short of a chunk of each invocation are
+        // not counted), and the limit it ran under.
+        let chunk = 1u64 << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
+        log::debug!(
+            "apple/agx: a render of {} draws took {} us on the host{}, {} counted steps of a limit of {}{}",
+            plan.draws.len(),
+            took.host_ns / 1000,
+            on_device(took),
+            count.saturating_mul(chunk),
+            u64::from(limit) * chunk,
+            if over { ", refused" } else { "" }
+        );
         let budget = self.render_steps;
         self.render_steps =
             super::cdm::next_budget(budget, super::cdm::MAX_RENDER_STEPS, took.budget_ns(), over);
@@ -4456,7 +4480,6 @@ impl Gpu {
             .collect();
         if count > u64::from(limit) {
             // #1908: the render's count, which overdraw reaches.
-            let chunk = 1u64 << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
             return Err(format!(
                 "the threads of draw {} ran past the {} steps of their render in one submission (#1908): a draw cannot be split into parts, and the host would run it past its time of a submission",
                 draws.join(", "),

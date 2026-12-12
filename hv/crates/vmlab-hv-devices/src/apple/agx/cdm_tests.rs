@@ -655,63 +655,58 @@ fn a_looping_launch_holds_the_bound_on_the_device_from_its_first_submission() {
     }
 }
 
-/// #1889: each thread of a render's draws that count their steps takes an
-/// equal share of the render's budget, at most a kernel thread's most and
-/// at least one step.
+/// GD28 of GZ31y: a thread of a draw may take a kernel thread's most,
+/// whatever the pixels of the render, and the render's count bounds the
+/// steps of all of them. The draw of R1's `type.*_frag` cases (GF51) is
+/// four corner triangles of 2,048 pixels in a target of 256 by 256, about
+/// 8,200 fragments. Under the old share of 65,536 steps a fragment the
+/// loops of two operands fit and the 27 others were refused at their
+/// share. Under GD28 a fragment of the heaviest, a `vec4` insert at about
+/// a million steps (GF53), is under a thread's most, and the render's
+/// count alone holds it to the budget: 8,200 such fragments are past it,
+/// a `vec2` extract (108,000) is not.
 #[test]
-fn a_thread_of_a_draw_takes_its_share_of_the_budget_of_the_render() {
-    let render = cdm::MAX_RENDER_STEPS;
-    // A full-screen draw at 1920x1080: 2,071 steps a pixel.
-    assert_eq!(cdm::render_thread_budget(render, 1920 * 1080), 2071);
-    // A few vertices: a kernel thread's most.
-    assert_eq!(cdm::render_thread_budget(render, 3), cdm::MAX_THREAD_STEPS);
-    assert_eq!(cdm::render_thread_budget(render, 0), cdm::MAX_THREAD_STEPS);
-    // Never below one step.
-    assert_eq!(cdm::render_thread_budget(1, u64::MAX), 1);
+fn a_thread_of_a_draw_takes_a_kernel_threads_most_and_the_count_bounds_the_render() {
+    let budget = cdm::MAX_RENDER_STEPS;
+    let chunk = 1u64 << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
+    let limit = u64::from(cdm::render_chunk_limit(budget)) * chunk;
+    assert_eq!(limit, budget);
+    // The old share of a pixel of the 256 by 256 target.
+    let share = budget / (256 * 256);
+    assert_eq!(share, 65_536);
+    let fragments = 4 * 2048u64;
+    for (case, steps, fits) in [
+        ("vec3 two operands", 41_000u64, true),
+        ("vec2 extract", 108_000, true),
+        ("vec3 extract", 242_000, true),
+        ("vec4 extract", 430_000, true),
+        ("vec4 insert", 1_024_000, false),
+    ] {
+        assert!(steps < cdm::MAX_THREAD_STEPS, "{case}");
+        // Each fragment's steps in chunks, as the count adds them.
+        let counted = fragments * (steps / chunk * chunk);
+        assert_eq!(counted <= limit, fits, "{case}: {counted} of {limit}");
+        if case != "vec3 two operands" {
+            assert!(steps > share, "{case} was refused by its share");
+        }
+    }
+    // The bounds of a submission are those of #1889 and #1908: one thread
+    // at its most, and the render at its budget.
+    assert_eq!(cdm::MAX_THREAD_STEPS, 1 << 23);
+    assert!(cdm::MAX_THREAD_STEPS < budget);
 }
 
-/// #1908: the share of a pixel falls as the resolution rises, about 517
-/// steps at 4K, but the steps of the whole render do not rise with it:
-/// the shares of one pass over each pixel stay within the budget at every
-/// resolution where a pixel gets at least one step. Past that (a render of
-/// more invocations than steps, a budget that refusals made small, or
-/// overdraw) the floor of one step a thread would let the render run past
-/// its budget, so the render's count stops it at its limit in chunks,
-/// which is the budget to within a chunk and never zero.
+/// #1908: the render's count bounds a render of any resolution, layers
+/// and overdraw, to its limit in chunks, which is the budget to within a
+/// chunk and never zero, as the budget shrinks under refusals.
 #[test]
 fn a_render_at_a_high_resolution_takes_no_more_steps_than_its_budget() {
     let chunk = 1u64 << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
-    for budget in [cdm::MAX_RENDER_STEPS, 6_540_824, 1 << 20] {
-        for (w, h, layers) in [
-            (1920u64, 1080u64, 1u64),
-            (2560, 1440, 1),
-            (3840, 2160, 1),
-            (7680, 4320, 1),
-            (16384, 16384, 1),
-            (16384, 16384, 64),
-        ] {
-            let invocations = w * h * layers;
-            let share = cdm::render_thread_budget(budget, invocations);
-            if invocations <= budget {
-                assert!(
-                    share * invocations <= budget,
-                    "{w}x{h}x{layers} under {budget}: {share} a pixel"
-                );
-            } else {
-                // The floor: more steps than the budget, which the render's
-                // count bounds.
-                assert_eq!(share, 1);
-                assert!(share * invocations > budget);
-            }
-            let limit = u64::from(cdm::render_chunk_limit(budget));
-            assert!(limit * chunk <= budget.max(chunk));
-            assert!(limit * chunk + chunk > budget);
-        }
+    for budget in [cdm::MAX_RENDER_STEPS, 6_540_824, 1 << 20, 1] {
+        let limit = u64::from(cdm::render_chunk_limit(budget));
+        assert!(limit * chunk <= budget.max(chunk));
+        assert!(limit * chunk + chunk > budget);
     }
-    assert_eq!(
-        cdm::render_thread_budget(cdm::MAX_RENDER_STEPS, 3840 * 2160),
-        517
-    );
     assert_eq!(cdm::render_chunk_limit(cdm::MAX_RENDER_STEPS), 1 << 24);
     assert_eq!(cdm::render_chunk_limit(0), 1);
     assert_eq!(cdm::render_chunk_limit(u64::MAX), u32::MAX);

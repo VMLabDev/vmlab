@@ -2181,6 +2181,12 @@ O3 or O4.
   O1: yes, one check on `renderD129` under the lock, after lavapipe, as
   #1908 did. O2: no, lavapipe only, and GR25 stays open. Recommended:
   O1.
+  **Decided by the board lead for card #2135 (GZ31y, design row GZ31s):
+  O1.** The check was not run: the card allowed it only once every
+  render stayed under `SUBMISSION_BOUND_NS` on lavapipe, and none of the
+  37 did (108 ms to 1,432 ms, Y7 and Y8 of the section "GZ31y (design row
+  GZ31s)" of `GZ31-REPORT.md`). No case ran on the host GPU, so GU25 on
+  RADV is still open.
 - **GQ16. Is GZ31t built?** O1: yes, after GZ31s. O2: no, the refusal
   stays for a render past its budget: 5 or 6 of the 37, about 400 to 480
   cases of the list (*est.*), and more on a host whose budget shrank.
