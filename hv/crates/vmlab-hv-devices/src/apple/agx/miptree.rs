@@ -823,7 +823,9 @@ impl Miptree {
                         let (x0, y0) = (tx * pw, ty * ph);
                         let first = self.offset(level as u32, z, x0, y0) as usize;
                         let colour = guest[first..first + n].to_vec();
-                        if (1..copies).any(|k| guest[first + k * n..first + (k + 1) * n] != colour[..]) {
+                        if (1..copies)
+                            .any(|k| guest[first + k * n..first + (k + 1) * n] != colour[..])
+                        {
                             return Err(format!(
                                 "a solid {tile} whose {copies} colours differ, which the model does not decode (GD6)"
                             ));

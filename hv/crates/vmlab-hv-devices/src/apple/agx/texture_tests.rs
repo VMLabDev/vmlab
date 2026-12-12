@@ -440,8 +440,16 @@ fn a_solid_tile_of_a_multisampled_texture_is_its_colour_in_every_sample() {
                 let inside = solid.contains(&(x / pw, y / ph));
                 for k in 0..samples as usize {
                     let o = o + 4 * k;
-                    let want = if inside { &colour[..] } else { &before[o..o + 4] };
-                    assert_eq!(&read[o..o + 4], want, "{samples} samples: ({x}, {y}) sample {k}");
+                    let want = if inside {
+                        &colour[..]
+                    } else {
+                        &before[o..o + 4]
+                    };
+                    assert_eq!(
+                        &read[o..o + 4],
+                        want,
+                        "{samples} samples: ({x}, {y}) sample {k}"
+                    );
                 }
             }
         }
@@ -450,7 +458,10 @@ fn a_solid_tile_of_a_multisampled_texture_is_its_colour_in_every_sample() {
         let mut differ = guest.clone();
         differ[first + 8 * n - 4] ^= 1;
         let e = t.resolve_compression(&mut differ, &meta).unwrap_err();
-        assert!(e.contains(&format!("{} colours differ", 8 * samples)), "{e}");
+        assert!(
+            e.contains(&format!("{} colours differ", 8 * samples)),
+            "{e}"
+        );
     }
 }
 
