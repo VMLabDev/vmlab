@@ -627,9 +627,12 @@ lavapipe only, in the container of MD15: no host GPU and no lock.
   (`sampling::null_slots`, from `sampling::is_null`: the zero page, not
   sparse, every channel the constant 0), and the draw fills it. A level
   query of such a slot is the constant `(0, 0)` and asks the host
-  nothing (`translate/sample.rs`, `query_lod`). The bindings key the
-  translation, so a program keeps one translation for each set of null
-  slots. Test: `a_level_query_of_a_null_descriptor_reads_zero`
+  nothing (`translate/sample.rs`, `query_lod`). The bindings do not key
+  the translation: a draw's shaders are kept per plan by their stage,
+  USC word list and link (`known` in `draw.rs`, `shader`), and the null
+  slots are read from the descriptors of that same word list, so within
+  one plan the null slots of one key cannot differ (GZ32h, F1 of the
+  review of #2144). Test: `a_level_query_of_a_null_descriptor_reads_zero`
   (`vmlab-hv-agx/tests/sample.rs`: the 2D, 2D array, 3D and cube
   queries and the biased one, as 2D and as cube, at every pixel and
   uniform of the test of GZ28t, read `(0, 0, 0, 0)`, ask the host
