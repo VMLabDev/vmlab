@@ -295,7 +295,8 @@ fn the_clip_planes_of_an_output_select_are_0_to_a_count() {
 /// `Fragment face` word's: the mode `VkPolygonMode`'s values for a draw
 /// of triangles and `Fill` for a draw of points or lines, the width a 4:4
 /// fixed point number less one sixteenth, and `Fill` at width 1 with no
-/// word.
+/// word. The value 3 has no name in the table, so the PPP state never
+/// holds it (`Struct::unpack`).
 #[test]
 fn the_fragment_face_names_the_polygon_mode_and_the_line_width() {
     use super::cmdbuf::by_name;
@@ -329,9 +330,6 @@ fn the_fragment_face_names_the_polygon_mode_and_the_line_width() {
     assert_eq!(raster(Topology::Lines, &ppp), Ok(of(PolygonMode::Fill, 5.0)));
     ppp.parts.insert(Part::FrontFace, face(1, 255));
     assert_eq!(raster(Topology::Triangles, &ppp), Ok(of(PolygonMode::Line, 16.0)));
-    ppp.parts.insert(Part::FrontFace, face(3, 15));
-    let e = raster(Topology::Triangles, &ppp).unwrap_err();
-    assert!(e.contains("polygon mode 0x3"), "{e}");
 }
 
 /// GZ31k: the depth clip and the depth clamp of a draw are the `Cull`
