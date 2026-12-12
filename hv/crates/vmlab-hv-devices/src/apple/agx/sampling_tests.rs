@@ -661,3 +661,62 @@ fn a_seamful_sampler_filters_a_cube_within_one_face() {
         assert!(h.compare.is_some());
     }
 }
+
+/// GZ31v (S8): Mesa's null texture (`agx_set_null_texture`): one twiddled
+/// R8 texel at the zero page, every channel the constant 0, of the
+/// descriptor's default dimension, 1D.
+fn null_texture() -> Texture {
+    let mut s = shape(1, 1, 1, false);
+    s.tiling = Tiling::Twiddled;
+    s.element = Element::pixel(1);
+    let mut t = texture(s, Dimension::D1, 0x00, 0);
+    t.swizzle = [5; 4];
+    t.address = super::sampling::ZERO_PAGE;
+    t
+}
+
+#[test]
+fn a_null_descriptor_reads_zero_in_any_dimension_and_as_a_multisampled_texture() {
+    use super::sampling::null_texture as shaped;
+    use super::texture::{decode_texture, encode_texture};
+    let null = null_texture();
+    // As decoded from what Mesa writes, a 1D null refuses a cube.
+    let tree = Miptree::new(null.shape).unwrap();
+    assert!(host_image(&null, &tree, &image(3, true, Class::Uint)).is_err());
+    let zero = [vk::ComponentSwizzle::ZERO; 4];
+    for (dim, arrayed, ms, view, layers) in [
+        (1, false, false, vk::ImageViewType::TYPE_2D, 1),
+        (1, true, false, vk::ImageViewType::TYPE_2D_ARRAY, 1),
+        (2, false, false, vk::ImageViewType::TYPE_3D, 1),
+        (3, false, false, vk::ImageViewType::CUBE, 6),
+        (3, true, false, vk::ImageViewType::CUBE_ARRAY, 6),
+        (1, false, true, vk::ImageViewType::TYPE_2D, 1),
+    ] {
+        for class in [Class::Float, Class::Uint, Class::Sint] {
+            let mut declared = image(dim, arrayed, class);
+            declared.ms = ms;
+            let t = shaped(&null, &declared).unwrap();
+            let tree = t.miptree().unwrap();
+            let h = host_image(&t, &tree, &declared)
+                .unwrap_or_else(|e| panic!("Dim {dim} arrayed {arrayed} ms {ms}: {e}"));
+            assert_eq!((h.view_type, h.layers), (view, layers));
+            assert_eq!(h.samples > 1, ms);
+            assert_eq!(h.components, zero);
+            // The texels lie in the zero page, which the driver binds.
+            assert_eq!(t.address, super::sampling::ZERO_PAGE);
+            assert!(tree.size <= super::miptree::PAGE, "{}", tree.size);
+            // The descriptor written again decodes to the same texture,
+            // which keys the texture cache by its shape.
+            assert_eq!(decode_texture(&encode_texture(&t)).unwrap(), t);
+        }
+    }
+    // A texture at another address, or with a channel that is not the
+    // constant 0, is not a null descriptor.
+    let declared = image(3, false, Class::Float);
+    let mut other = null;
+    other.address = 0x15_0000_0000;
+    assert_eq!(shaped(&other, &declared), None);
+    let mut other = null;
+    other.swizzle = [0, 5, 5, 5];
+    assert_eq!(shaped(&other, &declared), None);
+}

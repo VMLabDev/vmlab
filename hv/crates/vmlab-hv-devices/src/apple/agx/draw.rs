@@ -2483,6 +2483,25 @@ pub struct Sampled {
     pub heap: Vec<HostSampler>,
 }
 
+/// A texture descriptor decoded, or a null descriptor in the shape `image`
+/// declares (GZ31v, S8, [`sampling::null_texture`]) with its descriptor
+/// written again in that shape, so the texture cache, which keys a
+/// conversion by the descriptor, keeps one host image a shape.
+fn null_shaped(
+    descriptor: [u8; TEXTURE_SIZE],
+    image: &translate::Image,
+) -> Result<([u8; TEXTURE_SIZE], texture::Texture), String> {
+    let t = texture::decode_texture(&descriptor)?;
+    Ok(match sampling::null_texture(&t, image) {
+        Some(null) => {
+            let mut packed = [0u8; TEXTURE_SIZE];
+            packed.copy_from_slice(&texture::encode_texture(&null));
+            (packed, null)
+        }
+        None => (descriptor, t),
+    })
+}
+
 /// The [`Sampled`] of a program whose translation's interface is `i`: each
 /// texture of `found` decoded with its host image, each sampler from its
 /// state store or its USC word (with its border when `extended`), and the
@@ -2506,7 +2525,7 @@ pub fn sampled(
             .get(&ts)
             .ok_or_else(|| format!("{what} samples texture {ts}, which no word names"))?;
         let one = || -> Result<TextureUse, String> {
-            let texture = texture::decode_texture(&descriptor)?;
+            let (descriptor, texture) = null_shaped(descriptor, image)?;
             let tree = texture.miptree()?;
             let host = sampling::host_image(&texture, &tree, image)?;
             Ok(TextureUse {
@@ -2789,7 +2808,7 @@ pub fn table_parts(
             if used.is_none() && !i.table_tags.is_empty() {
                 return Err(format!("a key of tag {tag:#x}, which no sample of the program has"));
             }
-            let texture = texture::decode_texture(descriptor)?;
+            let (descriptor, texture) = null_shaped(*descriptor, &element)?;
             let tree = texture.miptree()?;
             if used.is_some_and(|u| u.load)
                 && let Some(w) = written
@@ -2804,7 +2823,7 @@ pub fn table_parts(
             let host = sampling::host_image(&texture, &tree, &element)?;
             Ok(TextureUse {
                 binding: element.binding,
-                descriptor: *descriptor,
+                descriptor,
                 texture,
                 image: host,
             })
