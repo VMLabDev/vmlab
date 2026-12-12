@@ -121,7 +121,7 @@
 //!   depth units of 0 to 1 for each unit of `glPolygonOffset` on a
 //!   `Z16_UNORM` buffer, which the model gives as the hardware would;
 //! - a compressed depth or stencil buffer, loaded and stored in the form of
-//!   GD6 with its metadata ([`zs::check_plain`]).
+//!   GD6 with its metadata, its solid tiles decoded ([`zs::load_meta`]).
 //!
 //! GZ24 adds the textures at an offset the thread computes (rungs 2 and 3
 //! of GD18, `vmlab_hv_agx::translate::computed`). A shader with such a
