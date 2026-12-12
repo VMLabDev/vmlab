@@ -352,3 +352,132 @@ fn a_loaded_textures_one_and_zero_are_dropped_from_its_stores() {
         u32::from_le_bytes([1, 2, 3, 0])
     );
 }
+
+/// GZ31r: a texel buffer is known by the count of elements its texture
+/// descriptor names (`Buffer size (sw)` and `Buffer offset (sw)`), read
+/// from the texture beside its PBE (`hk_storage_image_descriptor`), and not
+/// by its width. A real linear image of the same width, whose texture
+/// leaves those words zero (`hk_image_view.c`), has no count, and so does a
+/// texture of another image or a count its height does not hold.
+#[test]
+fn a_texel_buffers_count_is_read_from_the_texture_beside_its_pbe() {
+    use super::cmdbuf::set_bits;
+    use super::texture::TEXTURE_BUFFER_WIDTH;
+    let mut sh = shape(Tiling::Linear, 16, TEXTURE_BUFFER_WIDTH, 2, 1);
+    sh.linear_stride = 16 * TEXTURE_BUFFER_WIDTH;
+    let image = WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x38,
+        kind: 4,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: ADDRESS,
+        shape: sh,
+    };
+    let texture = |t: Texture, size: u64, offset: u64| {
+        let mut bytes = encode_texture(&t);
+        set_bits(&mut bytes, 128, 32, size);
+        set_bits(&mut bytes, 160, 32, offset);
+        bytes
+    };
+    let t = Texture {
+        dimension: Dimension::D2,
+        channels: 0x38,
+        kind: 4,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: ADDRESS,
+        acceleration: None,
+        sparse: false,
+        shape: sh,
+    };
+    // A texel buffer of 20,000 elements from its third: two rows.
+    assert_eq!(image.buffer_elements(&texture(t, 20_000, 3)), Some(20_003));
+    assert_eq!(
+        image.buffer_elements(&texture(t, TEXTURE_BUFFER_WIDTH as u64 + 1, 0)),
+        Some(TEXTURE_BUFFER_WIDTH as u64 + 1)
+    );
+    // A real image of the same width and height: no count, read whole.
+    assert_eq!(image.buffer_elements(&texture(t, 0, 0)), None);
+    // A count of three rows or of one, for an image of two.
+    assert_eq!(image.buffer_elements(&texture(t, 40_000, 0)), None);
+    assert_eq!(image.buffer_elements(&texture(t, 100, 0)), None);
+    // The texture of another image: another address, format or height.
+    let other = Texture {
+        address: ADDRESS + 0x1000,
+        ..t
+    };
+    assert_eq!(image.buffer_elements(&texture(other, 20_000, 0)), None);
+    let other = Texture { channels: 0x28, ..t };
+    assert_eq!(image.buffer_elements(&texture(other, 20_000, 0)), None);
+    let mut one_row = sh;
+    one_row.height = 1;
+    let other = Texture {
+        shape: one_row,
+        ..t
+    };
+    assert_eq!(image.buffer_elements(&texture(other, 100, 0)), None);
+    // Bytes that are no texture: a PBE.
+    assert_eq!(image.buffer_elements(&encode_pbe(&image)), None);
+    // The same count on an image of another width is no texel buffer.
+    let mut narrow = sh;
+    narrow.width = 8192;
+    narrow.linear_stride = 16 * 8192;
+    let image = WrittenImage {
+        shape: narrow,
+        ..image
+    };
+    let t = Texture { shape: narrow, ..t };
+    assert_eq!(image.buffer_elements(&texture(t, 10_000, 0)), None);
+}
+
+/// GZ31r: a view whose layout cannot be read has no size, so it aliases
+/// every view of its level that starts at or after its first byte, however
+/// far: before, it spanned one byte and missed a view a page later. A view
+/// that ends before it still does not alias it.
+#[test]
+fn a_view_whose_layout_cannot_be_read_aliases_each_view_after_it() {
+    let sh = shape(Tiling::Gpu, 4, 16, 16, 1);
+    let view = WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x21,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: ADDRESS,
+        shape: sh,
+    };
+    let mut wide = sh;
+    wide.width = 1 << 20;
+    let unreadable = WrittenImage {
+        shape: wide,
+        kind: 3,
+        ..view
+    };
+    assert!(unreadable.miptree().is_err());
+    for at in [ADDRESS, ADDRESS + 1, ADDRESS + 0x1000, ADDRESS + (1 << 30)] {
+        let later = WrittenImage {
+            address: at,
+            ..view
+        };
+        assert!(unreadable.aliases(&later), "{at:#x}");
+        assert!(later.aliases(&unreadable), "{at:#x}");
+    }
+    let tree = view.miptree().unwrap();
+    let before = WrittenImage {
+        address: ADDRESS - tree.size,
+        ..view
+    };
+    assert!(!unreadable.aliases(&before));
+    assert!(!before.aliases(&unreadable));
+    let other_level = WrittenImage {
+        level: 1,
+        address: ADDRESS + 0x1000,
+        ..view
+    };
+    assert!(!unreadable.aliases(&other_level));
+}

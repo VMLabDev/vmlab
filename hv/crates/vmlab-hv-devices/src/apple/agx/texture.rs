@@ -156,17 +156,28 @@ pub const TEXTURE_BUFFER_WIDTH: u32 = 16384;
 /// GZ28r: the bytes from the texture's address that a reader of `t`, whose
 /// descriptor is `descriptor` and the layout it reads `tree`, takes from
 /// guest memory; the rest of `tree.size` reads zero. That is all of it but
-/// for a texel buffer: Mesa's Vulkan driver gives one a linear 2D image of
+/// for a texel buffer ([`buffer_elements`]), whose last row runs past the
+/// buffer, into memory that need not map.
+pub fn read_span(descriptor: &[u8], t: &Texture, tree: &Miptree) -> u64 {
+    match buffer_elements(descriptor, t) {
+        Some(n) => (n * u64::from(t.shape.element.bytes)).min(tree.size),
+        None => tree.size,
+    }
+}
+
+/// GZ28r, GZ31r: the elements from the texture's address that a reader of a
+/// texel buffer takes, when `t`, whose descriptor is `descriptor`, is one:
+/// Mesa's Vulkan driver gives a texel buffer a linear 2D image of
 /// [`TEXTURE_BUFFER_WIDTH`] elements a row and the rows its elements fill,
 /// with its count of elements in `Buffer size (sw)` and the elements before
 /// its first in `Buffer offset (sw)` (`hk_buffer_view.c`), and a shader
 /// reads no element at or past the count (`agx_nir_lower_texture.c`,
 /// `lower_buffer_texture`, which sends such an index out of the image). The
-/// last row runs past the buffer, into memory that need not map.
-pub fn read_span(descriptor: &[u8], t: &Texture, tree: &Miptree) -> u64 {
-    let Ok(s) = by_name("Texture").unpack(descriptor) else {
-        return tree.size;
-    };
+/// descriptor of an image view leaves those words zero when it is not
+/// extended (`hk_image_view.c`), so a count that is not zero and fills the
+/// rows the height gives names a texel buffer.
+pub fn buffer_elements(descriptor: &[u8], t: &Texture) -> Option<u64> {
+    let s = by_name("Texture").unpack(descriptor).ok()?;
     let size = s.get("Buffer size (sw)");
     let buffer = t.dimension == Dimension::D2
         && t.shape.tiling == Tiling::Linear
@@ -177,11 +188,7 @@ pub fn read_span(descriptor: &[u8], t: &Texture, tree: &Miptree) -> u64 {
         && (t.first_level, t.last_level) == (0, 0)
         && size != 0
         && u64::from(t.shape.height) == size.div_ceil(u64::from(TEXTURE_BUFFER_WIDTH));
-    if !buffer {
-        return tree.size;
-    }
-    let elements = size + s.get("Buffer offset (sw)");
-    (elements * u64::from(t.shape.element.bytes)).min(tree.size)
+    buffer.then(|| size + s.get("Buffer offset (sw)"))
 }
 
 /// Decode a `Texture` descriptor.

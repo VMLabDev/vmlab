@@ -2161,6 +2161,10 @@ fn build(
 #[derive(Clone, Debug, Default)]
 pub struct SlotDescriptors {
     pub textures: HashMap<u32, [u8; TEXTURE_SIZE]>,
+    /// GZ31r: the address each of `textures` was read from, which a
+    /// written image's texture descriptor lies before
+    /// (`WrittenImage::buffer_elements`).
+    pub sources: HashMap<u32, u64>,
     pub classes: Vec<(u32, vmlab_hv_agx::translate::Class)>,
     /// The samplers of state stores: 8 bytes, with no border behind them.
     pub samplers: HashMap<u32, [u8; SAMPLER_SIZE]>,
@@ -2340,6 +2344,7 @@ pub fn slot_descriptors(
     // Each texture slot the words name, with the class its `Type` gives the
     // program; decoded in full only where the program samples it.
     let mut descriptors = HashMap::new();
+    let mut sources = HashMap::new();
     let mut classes = Vec::new();
     for word in &words.textures {
         for ts in word.start..word.start + word.count {
@@ -2355,6 +2360,7 @@ pub fn slot_descriptors(
                 .map_err(|f| format!("{what}: texture {ts} at {at:#x}: {f}"))?;
             classes.push((ts, sampling::class(super::cmdbuf::bits(&bytes, 13, 3))));
             descriptors.insert(ts, bytes);
+            sources.insert(ts, at);
         }
     }
     // GZ23: the descriptors the program takes from memory, at a base the
@@ -2392,6 +2398,7 @@ pub fn slot_descriptors(
                     classes.retain(|(ts, _)| *ts != d.slot);
                     classes.push((d.slot, sampling::class(super::cmdbuf::bits(&bytes, 13, 3))));
                     descriptors.insert(d.slot, bytes);
+                    sources.insert(d.slot, at);
                 }
                 translate::DescriptorKind::Sampler => {
                     let mut bytes = [0u8; SAMPLER_SIZE];
@@ -2403,6 +2410,7 @@ pub fn slot_descriptors(
     }
     Ok(SlotDescriptors {
         textures: descriptors,
+        sources,
         classes,
         samplers: memory_samplers,
     })
