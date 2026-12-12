@@ -8176,8 +8176,7 @@ fn a_kernel_takes_a_null_descriptor_of_a_multisampled_texture_and_refuses_anothe
             .kernel_texture(&mut users, fuzzing::VM_SLOT, &t)
             .unwrap_err();
         assert_eq!(
-            err,
-            "the texture at 0x1500000000: a multisampled texture in a kernel",
+            err, "the texture at 0x1500000000: a multisampled texture in a kernel",
             "{class:?}"
         );
     }
