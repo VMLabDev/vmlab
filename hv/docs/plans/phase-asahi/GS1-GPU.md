@@ -25,7 +25,9 @@ the GPU on helios.
 The section "GS2: the compute stage" near the end is a later addition (card
 #1766, 2026-12-08). It continues every list of codes and says so at its
 start. The section "GS3: the Vulkan driver of Mesa" after it is the addition
-of card #1784 (2026-12-08), and does the same.
+of card #1784 (2026-12-08), and does the same. Its subsection "The step
+budget of a draw that loops in every fragment" is the addition of card
+#2129 (2026-12-12).
 
 A number marked *measured* was counted in the sources at the commits of
 "What was read", in the sandbox of the card on 2026-12-06. "How to read
@@ -1918,6 +1920,271 @@ property of the host (GU23), and clears 2 cases of the baselines.
   **Answered (MD18: GQ13 O1).** The operator, 2026-12-11: O1, GD26 as
   written, and the quad instructions stay refused. GZ28s is not carded.
   Card #2049 (GZ28x2) builds the rest of row GZ28r.
+
+### The step budget of a draw that loops in every fragment
+
+This subsection is the design addition of card #2129, for R1 of GZ31q
+(`GZ31-REPORT.md`). It is a design: it adds no model code and creates no
+card. The codes continue those of this document: `GF50` to `GF55`, `GD28`
+to `GD31`, `GR25` to `GR27`, `GU24` to `GU28`, `GZ31s` and `GZ31t`, `GQ14`
+to `GQ16`. `O1` to `O6` are the options of this subsection only. Read for
+facts under D3, nothing copied: of GW8 at `067e8832`,
+`vktSpvAsmTypeTests.cpp` and `vktSpvAsmGraphicsShaderTestUtil.cpp`
+(Apache-2.0). Of this repo: `cdm.rs`, `draw.rs` and `vulkan.rs` of
+`apple/agx`, `translate/kernel.rs`, `flow.rs` and `memory.rs`, and
+GZ27f to GZ27k of `GZ27-REPORT.md`. *Measured* here is read from
+`measure/gz31/gz31q-spirv_assembly-rerun-lavapipe.txt.gz`, the rerun of
+GZ31q. Nothing was run on a device for this card, so every count of cases
+that an option "clears" is *est.* from the sources.
+
+**One assumption of the card is not exact.** R1 says that the budget of
+the render is shared by 65,536 fragments. The share divides by the 65,536
+pixels of the render area, but the draw of these cases covers about an
+eighth of them (GF51). So most of the 37 are refused by the division, not
+by the steps their render takes (GF53). That gives an option the card
+does not list (O6), and it is the cheapest.
+
+**The facts.**
+
+- **GF50. The loop stores in every pass.** The test function of
+  `type.*_frag` loops over the output array, and each pass loads one
+  element of each input buffer and stores one result to the output
+  buffer (`createStageTests`, `%loop`, `OpStore %output_loc`). The test
+  asks for `fragmentStoresAndAtomics`. So every one of the 37 draws
+  writes shared memory, and every fragment writes the same values. The
+  passes are a constant of the shader (`num_elements`). At most, by the
+  `combine` functions (a filter removes some for `div`, `mod` and
+  `clamp`), with 10 values for each component (`TEST_DATASET_SIZE`):
+
+  | Kind | Of the 37 (vec2, vec3, vec4) | Buffers loaded | Passes: vec2, vec3, vec4 |
+  |---|---|---|---|
+  | two operands (`div`, `mod`, `sub`, `min`, the shifts, the compares, `bitwise_and`) | 10 (0, 6, 4) | 2 | 200, 300, 400 |
+  | `bit_field_s_extract`, `bit_field_u_extract` | 18 (7, 8, 3) | 3 | 640, 1,440, 2,560 |
+  | `bit_field_insert` | 8 (2, 1, 5) | 4 | 640, 2,160, 5,120 |
+  | `clamp` | 1 (1, 0, 0) | 3 | 4,000 |
+
+- **GF51. The draw is four corner triangles.** The render target is 256
+  by 256. The draw is 12 vertices: one right triangle in each corner,
+  its two short sides a quarter of the target, 64 pixels
+  (`vertexData`, `vertexCount` without `renderFullSquare`). That is
+  2,048 pixels a triangle and about 8,200 fragments in all (*est.*, the
+  exact count follows the fill rule), an eighth of 65,536.
+  `Plan::counted_invocations` counts the 65,536 pixels of the render
+  area, because the host cannot know the coverage before the render.
+- **GF52. What the model does with this draw today.** A fragment program
+  that stores sets `Interface::stores`, so the draw is issued one
+  primitive at a time, each in a rendering of its own (`Plan::split`,
+  GZ26b4): four renderings in one submission. Each thread gets
+  2^32 / 65,536 = 65,536 steps (`cdm::render_thread_budget`). The count
+  of the render (G14 of GZ27h, G17 of GZ27i) adds the steps of all the
+  threads and stops every thread when the sum passes the budget of the
+  render, whatever the invocations are. A load or a store is 32 steps
+  (`MEMORY_STEPS`), so a pass of these loops is at least 96 steps with
+  two buffers, 128 with three and 160 with four.
+- **GF53. The steps a fragment needs** (*est.*: the passes of GF50 times
+  the memory steps of GF52 plus 10 to 40 instructions a pass).
+  *Measured* brackets: `vec4.u32.min_frag` passed under a share of 44,750
+  steps, so its 400 passes took fewer than 112 steps each. The three
+  `vec2` extract cases that GZ31q names were refused at 65,536 steps, so
+  their 640 passes took more than 102 each.
+
+  | Kind | vec2 | vec3 | vec4 |
+  |---|---|---|---|
+  | two operands | none of the 37 | 29,000 to 41,000 | 38,000 to 54,000 |
+  | extract | 82,000 to 108,000 | 184,000 to 242,000 | 328,000 to 430,000 |
+  | insert | 102,000 to 128,000 | 346,000 to 432,000 | 819,000 to 1,024,000 |
+  | `clamp` | at most 512,000 to 672,000 | none of the 37 | none of the 37 |
+
+  Against the share of 65,536: the 10 cases of two operands fit, and the
+  27 others do not, on any host. GZ31q measured three of the 27 at the
+  full budget in both runs and a fourth in one. Against the whole budget
+  of the render, 2^32 steps over about 8,200 fragments, 524,000 steps
+  each: all fit but the 5 `vec4` insert cases, with `clamp` at the edge.
+  The heaviest render, a `vec4` insert, takes about 8.4 thousand million
+  steps, twice the budget. No fragment needs more than
+  `MAX_THREAD_STEPS` (2^23).
+- **GF54. Why the budget shrank on lavapipe** (*measured*). The 36
+  refused renders of the rerun took 16.1 to 180.8 ms on the device under
+  budgets of 0.50 to 4.29 thousand million steps, and the time does not
+  follow the budget: 82.7 ms and 165.4 ms at 2^32 steps, 113.0 ms at an
+  eighth of it. The passing render of `min_frag` took 102.2 ms, and the
+  two vertex cases of R3, which have no loop of this size, 46.9 ms and
+  19.8 ms. Two causes. First, a thread refused at its share has taken
+  about 8,200 times its share, an eighth of the budget, but
+  `cdm::next_budget` takes a refused render to have run its whole budget,
+  so it reads the rate eight times too low. Second, lavapipe counts its
+  start-up in the device time (G16 of GZ27i, most likely its shader
+  compile), and each case brings a new shader. So the 34 cases that
+  "depend on the host's speed" depend on these two, not on the speed of
+  the loop. RADV compiles before the submission is timed (G16), so there
+  the second cause is absent. That is not measured for a render.
+- **GF55. The order that the hardware gives.** The GPU of the M1 renders
+  tile by tile (*from memory*): the background program, the fragments of
+  every draw and the end-of-tile program (GF13) run for one tile, then
+  for the next. So on the hardware the stores of fragment programs come
+  in the order of the tiles, not of the draws. Vulkan promises the order
+  of primitives within one pixel and no order between the fragments of
+  different pixels (*from memory*). A render run region by region keeps
+  both. GZ31t checks the two facts before it builds on them.
+
+**What bounds the time of a submission** (GZ27f to GZ27k). Two numbers,
+and neither is the share. One thread runs its steps one after another:
+`MAX_THREAD_STEPS` (2^23) took 35 to 89 ms on RADV's device for a kernel
+thread (G16, G22). All threads together take the steps of the render
+divided among the threads the GPU runs at one time: `MAX_RENDER_STEPS`
+(2^32), which a refusal sizes down to 100 ms at the measured rate
+(`next_budget`, `SUBMISSION_BOUND_NS`). The count of GF52 enforces the
+second for any coverage and any overdraw. The share by pixels was the
+first bound (#1889) and came before the count (#1908). Since the count,
+the share bounds no submission that the count does not bound: with every
+pixel covered, share times pixels is the same 2^32.
+
+**The options.** The device-loss risk is that of amdgpu's job timeout
+(2,000 ms). Since #1937 the longest job on RADV's device was 89.1 ms.
+
+| Option | What it is | Cost | Risk of device loss | Clears of the 37 (*est.*) |
+|---|---|---|---|---|
+| O1 | Split a render by screen regions into several submissions (GD29 to GD31) | M: *est.* 900 lines in `vulkan.rs`, `draw.rs` and `cdm.rs` with tests. Each part records the draws again and runs the vertex stage again | As today for each submission: every part runs under the count and the budget. More submissions back to back, which amdgpu times one by one | 37, on any host, with O6 |
+| O2 | Split a draw by primitive ranges into several submissions | S to M: the draws of these cases are already four renderings (GF52) | As today for each submission | With O6: 37 at the full budget, because each triangle is 2,048 pixels. Without O6: none. It bounds nothing for a primitive that covers the target, so it is a part of what O1 does |
+| O3 | A fragment thread saves itself and goes on in a later submission, as #1912 does for a kernel | L and not exact: a fragment has no place of its own in a save area (overdraw, samples), the later draws of the same pixel must wait for it in every program of the render, and a record of about 1 KiB a fragment is 64 MiB at 256 by 256 and 2 GiB at 1920 by 1080 (`MAX_SAVE_BYTES` is 64 MiB) | As today for each submission | 37 if built. Not recommended |
+| O4 | A larger budget for draws that write no shared memory | S | Higher: the budget is the only bound of the job's time, and what a draw writes does not change that time | 0: all 37 store (GF50) |
+| O5 | Keep the refusal | none | none | 0. About 2,960 cases of the 61,631 of `spirv_assembly` at one in 80 (*est.*) |
+| O6 | The count of the render alone bounds the steps of a draw: a thread's budget is `MAX_THREAD_STEPS`, not a share by pixels (GD28) | S: *est.* 150 lines, most of them tests | As today in steps: the same 2^32 for the render and the same 2^23 for a thread, which a render of 512 pixels may already take. New in practice: few threads that each run long (GU25) | 31 or 32 at the full budget: all but the 5 `vec4` insert cases, `clamp` at the edge. Fewer on a host whose budget shrank (GF54) |
+
+O4 rests on a wrong reason. What a draw writes matters for running it a
+second time, which GD30 uses, not for how long it may run.
+
+**The decisions.**
+
+- **GD28. The count bounds the render, and the share by pixels goes**
+  (O6). `render_thread_budget` gives each counting thread
+  `MAX_THREAD_STEPS`, for vertex and fragment programs alike. The render
+  is refused when its count passes its limit (the words of #1908) or
+  when one thread passes 2^23 steps (the words of #1889). A refusal by
+  the count has taken the whole budget, which `next_budget` assumes, so
+  the first cause of GF54 goes with the share. `MAX_RENDER_STEPS`,
+  `MAX_THREAD_STEPS`, `SUBMISSION_BOUND_NS` and `next_budget` do not
+  change. The debug line of a render gains its count of steps, which
+  settles GU24.
+- **GD29. A render past its budget runs in parts by screen regions**
+  (O1). A part is a rectangle of the render area: whole rows when a row
+  fits, else a run within one row, as `cdm::part` cuts a launch. Each
+  part is one submission: the job's renderings as they are today, with
+  the render area and every scissor cut to the rectangle. The host
+  images of the attachments stay between the parts. The background
+  program runs in each part for its rectangle, as the hardware runs it
+  for each tile (GF55), and the write-back to guest RAM runs once, after
+  the last part. Every fragment of the render runs in exactly one part,
+  and the draws of one pixel keep their order. Each part runs under the
+  count and the budget of GD28, and its device time sizes the next
+  budget as any render's does. The host's queries of a render are taken
+  for each part and added. At most `MAX_RENDER_PARTS` parts a job
+  (GQ14), then the refusal by name.
+- **GD30. When a render is split, and how its parts are sized.** The
+  steps a render needs are not known before it runs, and a fragment that
+  has stored cannot run again. So there are two cases, told by
+  `Interface::stores` of the fragment programs.
+  - No fragment program of the render stores: the render runs whole
+    first, as today. When the count refuses it, nothing of it has
+    reached guest RAM, because the write-back has not run. It then runs
+    again in parts. A render that passes today costs nothing more.
+  - A fragment program stores (the 37): the render runs in parts from
+    the start and no part runs twice. The first part is as many pixels
+    as the budget holds at `MAX_THREAD_STEPS` each (512 at the full
+    budget), so the count cannot refuse it without overdraw.
+  - In both cases each next part is sized from a new word of the status
+    buffer, the most steps one thread of the render has taken so far (an
+    atomic maximum beside the add of the count, once a chunk): as many
+    pixels as the budget holds at twice that, and at most eight times
+    the pixels of the part before, as `cdm::next_part` grows a launch.
+    For the heaviest of the 37 that is 512 pixels, then about 2,000
+    pixels a part: about 33 submissions (*est.*).
+  - A part that the count still refuses ends the job with the refusal by
+    name, as today (GR26).
+- **GD31. What is not split.** A render with a vertex program that
+  stores (GZ18b, `Plan::resumes_before`): its vertex stage would store
+  once for each part. A render whose only counting programs are vertex
+  programs: regions do not divide vertex work. A thread past
+  `MAX_THREAD_STEPS`: no fragment thread goes on in a later submission
+  (O3). Each keeps the refusal by name. O2 is not built: GD29 covers it.
+  A bound read from the program, the constant passes of GF50, would size
+  the parts with no first part and no guess. It needs an analysis of
+  loops in the machine code that the translator does not have, and is
+  left out until a case needs it.
+
+**The risks.**
+
+- **GR25. Few threads that run long** (GD28). Under the share, a render
+  of many pixels gave each thread a short run. Under GD28 a draw of a
+  few thousand fragments may run each to 2^23 steps. The steps are
+  within both bounds, but the time of such a render on RADV is not
+  measured (GU25). The rate rule answers it after the first refusal,
+  not before.
+- **GR26. A split render that ends refused has stored in part** (GD30).
+  The parts before the refused one have run their stores, and no
+  attachment is written back. Today's refusal is the same: the threads
+  that finished have stored. It happens when the heavy fragments lie in
+  a region that a part reaches after it grew on light ones. No render
+  that passes whole under GD28 can fail this way, because a part is
+  never given fewer steps than the whole render had.
+- **GR27. A region is not a tile of the host.** The picture must be the
+  same as the whole render's at the edges of a part: derivatives of a
+  quad that the edge cuts, multisampling, wide lines and points
+  (GU26). And one guest job holds the vCPU thread and the host GPU for
+  the sum of its parts (GU27, GQ14).
+
+**The unknowns.**
+
+- **GU24.** The steps and the fragments of each of the 37, which GF51
+  and GF53 estimate. GZ31s prints the count and records them.
+- **GU25.** The device time on RADV of a render that takes its whole
+  budget in about 8,000 threads, and of one thread of a draw at 2^23
+  steps. GZ31s measures both, on lavapipe first and then once on
+  `renderD129` under the lock, if GQ15 allows it.
+- **GU26.** Whether a render in parts gives the same bytes as the whole
+  render on lavapipe and on RADV. GZ31t tests it first.
+- **GU27.** How long the guest's driver waits for a render job. The
+  looping launches of GZ27j ran 41 submissions of about 90 ms each in
+  one job, 3.7 s, and passed. GZ31t reads the kernel driver for the
+  limit (D3).
+- **GU28.** How the parts combine with what a job already repeats: the
+  probe of a computed texture (GZ24), the draws issued one primitive at
+  a time (`MAX_SPLIT_PRIMITIVES`) and the renderings that resume
+  (GZ30a). GD29 repeats each inside its part. GZ31t names what it
+  cannot repeat and leaves it refused.
+
+**The cards**, in the form of the GZ table. The rules of the GZ table
+hold, with the lines of GR9 and MD15. No test asserts a time.
+
+| Card | Title | What to do | Proof | Size | After | With |
+|---|---|---|---|---|---|---|
+| GZ31s | asahi GPU: the count of a render alone bounds the steps of its draws | GD28: the thread budget, the two refusals, the count in the debug line. GU24 and GU25. The 37 cases run again by name in the lavapipe container with the debug lines. One check on `renderD129` under the lock if GQ15 says so: the looping draw's tests and the cases that GU25 names, with the device time of each render. | Tests: a draw of few fragments whose loop passes the old share and fits the render is drawn, and one past the count is refused by name, on the executor and on a device. `cdm_tests.rs` for the budget. A table of the 37: fragments, steps, device time, result, with the number that passes at the full budget beside the 31 or 32 of this design. | S | none | none |
+| GZ31t | asahi GPU: a render past its budget runs in parts by screen regions | Only if GQ16 says so. GF55 and GU26 first, then GD29 to GD31: the parts as values before the submission (`cdm.rs`), the word of the most steps of a thread, the two cases of GD30, the queries added, `MAX_RENDER_PARTS`. GU27 and GU28. | Tests: the parts of a render cover each pixel once at every size and budget. A render in parts gives the bytes of the whole render for a scene with a cut quad, a multisampled target and a wide line. A storing fragment loop past the budget stores each element once. The 37 again in the lavapipe container, each pass or its first line named, at the full budget and at a budget a tenth of it (`set_step_budget`). | M | GZ31s | none |
+
+**Recommendation.** Card GZ31s now: O6 is small, changes no bound of a
+submission, removes the cause that makes 34 cases depend on the host
+(GF54), and by GF53 clears 31 or 32 of the 37 at the full budget. Card
+GZ31t after GZ31s has measured GU24 and GU25, for the cases whose render
+is past the budget and for hosts whose budget shrank. Do not build O2,
+O3 or O4.
+
+- **GQ14. How long may one guest job hold the host GPU?** A split render
+  takes up to 100 ms on the device for each part. O1: at most 4,096
+  parts, as `MAX_RESUMES` of #1912 allows a kernel, about seven minutes.
+  O2: at most 1,024 parts, under two minutes. O3: at most 64 parts,
+  about six seconds, which still holds the 37 at the full budget.
+  Recommended: O2. Only the operator can weigh a guest that holds the
+  GPU against a refused job.
+- **GQ15. May GZ31s use the GPU of helios once?** The rules of this card
+  allow the GPU only where a card says so, and the time of a render at
+  its whole budget on RADV was never measured (GU25, R1 of GZ31q).
+  O1: yes, one check on `renderD129` under the lock, after lavapipe, as
+  #1908 did. O2: no, lavapipe only, and GR25 stays open. Recommended:
+  O1.
+- **GQ16. Is GZ31t built?** O1: yes, after GZ31s. O2: no, the refusal
+  stays for a render past its budget: 5 or 6 of the 37, about 400 to 480
+  cases of the list (*est.*), and more on a host whose budget shrank.
+  O3: decide on the table of GZ31s. Recommended: O3.
 
 ### Risks of GS3
 
